@@ -918,6 +918,8 @@ export interface StudioRuntime {
 
 /** Internal cross-slice methods wired during store construction (never exported to UI). */
 export interface StoreInternals {
+  /** No promise for a local chapter. A switch returns null if another pick wins. */
+  switchBookForNode: (nodeId: number) => Promise<SelectionPick | null> | null;
   flushImposition: () => void;
   resetWorkspaceState: (nextCompileState: CompileState) => void;
   syncAfterProjectLoad: (

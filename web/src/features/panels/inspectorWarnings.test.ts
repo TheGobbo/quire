@@ -7,6 +7,7 @@ import esMessages from '@/i18n/locales/es.json';
 import frMessages from '@/i18n/locales/fr.json';
 import ptBrMessages from '@/i18n/locales/pt-BR.json';
 import { makeTestImageDiagnostic } from '@/state/store/testFixtures';
+import { makeEpubReport } from '@/state/store/testHarness';
 import {
   activeImageWarnings,
   activeTypesetWarnings,
@@ -14,6 +15,7 @@ import {
   buildImportReport,
   collectEngineWarnings,
   dpiSeverityLabel,
+  exportPreflightEngineWarnings,
   extractOpeningLetter,
   imageRoleLabel,
   imageWarningHint,
@@ -35,6 +37,22 @@ const fr = frI18n.t;
 const de = deI18n.t;
 
 describe('inspectorWarnings', () => {
+  it('warns about a deliberate exclusion only while that chapter is open', () => {
+    const structure = makeEpubReport();
+    const [excluded, printed] = structure.tree;
+    const divider = { ...printed, id: 3, title: 'Part', children: [excluded, printed] };
+    structure.tree = [divider];
+    structure.volumes[0].node_ids = [printed.id];
+    for (const kind of ['reading', 'imposed'] as const) {
+      const warnings = (selectedNodeId: number | null) =>
+        exportPreflightEngineWarnings(kind, { selection: { structure, selectedNodeId } }, enI18n);
+      expect(warnings(excluded.id)).toMatchObject([{
+        uiKind: 'excluded', message: expect.stringContaining(excluded.title),
+      }]);
+      for (const id of [null, printed.id, divider.id]) expect(warnings(id)).toEqual([]);
+    }
+  });
+
   it('shows a single actionable entry for each oversized image, with no block when hidden', () => {
     const image = makeTestImageDiagnostic({
       asset_id: 'plate.png',

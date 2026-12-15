@@ -27,6 +27,7 @@ export function ExportPreflightDialog() {
     exportPreflight,
     structure,
     activeVolumeId,
+    selectedNodeId,
     volumeSettings,
     diagnostics,
     imposedOutput,
@@ -41,6 +42,7 @@ export function ExportPreflightDialog() {
     exportPreflight: s.exportPreflight,
     structure: s.structure,
     activeVolumeId: s.activeVolumeId,
+    selectedNodeId: s.selectedNodeId,
     volumeSettings: s.volumeSettings,
     diagnostics: s.diagnostics,
     imposedOutput: selectCurrentSheets(s),
@@ -68,7 +70,7 @@ export function ExportPreflightDialog() {
   );
   const engineWarnings = exportPreflightEngineWarnings(
     exportPreflight.kind,
-    { diagnostics, volumeSettings, imposedOutput },
+    { diagnostics, volumeSettings, imposedOutput, selection: { structure, selectedNodeId } },
     i18n,
     exportPreflight.delivery,
   );

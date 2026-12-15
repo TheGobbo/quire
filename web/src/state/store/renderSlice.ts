@@ -403,7 +403,12 @@ export function createRenderSlice(
     );
     const engineWarns = exportPreflightEngineWarnings(
       kind,
-      { diagnostics: s.diagnostics, volumeSettings: s.volumeSettings, imposedOutput: selectCurrentSheets(s) },
+      {
+        diagnostics: s.diagnostics,
+        volumeSettings: s.volumeSettings,
+        imposedOutput: selectCurrentSheets(s),
+        selection: s,
+      },
       deps.i18n,
       opts?.delivery,
     );
@@ -898,7 +903,9 @@ export function createRenderSlice(
       if (diagnostics?.image_warnings.some(isOversizedImage)) return;
       const warnings = exportPreflightEngineWarnings(
         preflight.kind,
-        { diagnostics, volumeSettings, imposedOutput: selectCurrentSheets(state) },
+        {
+          diagnostics, volumeSettings, imposedOutput: selectCurrentSheets(state), selection: state,
+        },
         deps.i18n,
         preflight.delivery,
       );

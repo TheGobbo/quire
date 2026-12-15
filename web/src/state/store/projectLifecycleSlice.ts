@@ -16,7 +16,6 @@ import {
 } from '@/features/tutorial/progress';
 import {
   STUDIO_READ_CHAPTER_OPTS,
-  cacheCompiledVolume,
   closeModalPatch,
   commitTutorialProgress,
   forgetTutorialBook,
@@ -27,7 +26,8 @@ import {
   structureSlicePatch,
 } from './helpers';
 import type { RuntimeHelpers } from './runtimeHelpers';
-import type { SelectionController, SelectionPick } from './selection';
+import { createBookNavigation } from './bookNavigation';
+import type { SelectionController } from './selection';
 import type {
   ApplyReplaceManuscriptResult,
   CompileState,
@@ -84,6 +84,7 @@ export function createProjectLifecycleSlice(
   resetWorkspaceState: StoreInternals['resetWorkspaceState'];
   syncAfterProjectLoad: StoreInternals['syncAfterProjectLoad'];
   refreshStructureAndSettings: StoreInternals['refreshStructureAndSettings'];
+  switchBookForNode: StoreInternals['switchBookForNode'];
   enqueueImport: StoreInternals['enqueueImport'];
   guardReplaceOrRun: StoreInternals['guardReplaceOrRun'];
 } {
@@ -232,51 +233,9 @@ export function createProjectLifecycleSlice(
     forgetTutorialBook(deps.localStorage, set, progress, docId);
   };
 
-  // The ribbon is usable while the first sheets download. An edit can retire that
-  // reply before any sheets exist for the normal auto-imposition path to refresh.
-  const loadInitialSheets = async (
-    client: QuireClient,
-    pick: SelectionPick,
-    prepare: (current: () => boolean) => Promise<void>,
-  ) => {
-    if (!selection.isVolumePickCurrent(pick)) return get().projectGen === pick.gen;
-    const seq = ++rt.imposeSeq;
-    const unchanged = h.captureOutput();
-    const current = () => seq === rt.imposeSeq && unchanged();
-    set({ compileState: 'imposing' });
-    try {
-      await prepare(current);
-      if (!current()) return get().projectGen === pick.gen;
-      const imposed = await client.imposePdf(pick.volumeId);
-      if (!current()) return get().projectGen === pick.gen;
-      set((s) => ({
-        compiledPdfBytes: s.memoryProfile === 'low_memory' ? null : s.compiledPdfBytes,
-        imposedOutput: imposed,
-        reimposeOwed: false,
-        compileState: 'ready',
-      }));
-      return true;
-    } catch (err) {
-      if (!current()) return get().projectGen === pick.gen;
-      set({ compileState: 'error' });
-      h.reportProblem(err, null);
-      return false;
-    } finally {
-      const s = get();
-      if (!rt.disposed && seq === rt.imposeSeq && h.isStillActive(pick.gen, pick.volumeId) &&
-          s.compileState === 'imposing' && !unchanged()) {
-        // Do not wait for the opening task from inside itself. Only retry sheets for
-        // an already compiled book, and leave a newer request in charge of its state.
-        const settings = s.volumeSettings;
-        if (settings && s.diagnostics && s.canvasView === 'imposed') {
-          set({ reimposeOwed: true });
-          internals.scheduleAutoImpose(pick.volumeId, settings.paper_caliper_mm, 0);
-        } else {
-          set({ compileState: s.diagnostics ? 'ready' : 'idle' });
-        }
-      }
-    }
-  };
+  const { loadInitialSheets, selectVolume, switchBookForNode } = createBookNavigation(
+    set, get, rt, deps, h, internals, selection,
+  );
 
   const syncAfterProjectLoad: StoreInternals['syncAfterProjectLoad'] = async (
     report,
@@ -754,7 +713,6 @@ export function createProjectLifecycleSlice(
     return get().tutorialBookOpen;
   };
 
-  let loadingVolume: SelectionPick | null = null;
   const actions: ProjectLifecycleSliceActions = {
     closeProject: async () => {
       const client = get().client;
@@ -1064,237 +1022,8 @@ export function createProjectLifecycleSlice(
       });
     },
 
-    selectVolume: async (volumeId: number) => {
-      const settled = h.booksSettled();
-      if (settled) {
-        // The work in flight may renumber the books: remember the picked book by its chapters and
-        // open the book that holds them once the work is done, unless the user has picked since.
-        const snap = selection.snapshot();
-        const waiting = selection.beginWaitingBookPick();
-        const bookRef = selection.captureBookRef(volumeId);
-        set({ pendingVolumeId: volumeId });
-        await settled;
-        const stillWaiting =
-          selection.isUserPickCurrent(snap) && selection.isWaitingBookPickCurrent(waiting);
-        if (!stillWaiting) {
-          if (selection.isWaitingBookPickCurrent(waiting) && get().pendingVolumeId === volumeId) {
-            set({ pendingVolumeId: null });
-          }
-          return;
-        }
-        const targetVolId = selection.resolveBookRef(bookRef);
-        set({ pendingVolumeId: null });
-        if (targetVolId !== null) await get().selectVolume(targetVolId);
-        return;
-      }
-      const cur = get();
-      const targetVol = cur.structure?.volumes.find((v) => v.volume_id === volumeId);
-      const firstNode = targetVol?.first_node ?? null;
-      const sameBook = volumeId === cur.activeVolumeId;
-      // A repeated click keeps the switch that owns the settings, cache check and first sheets.
-      if (sameBook && loadingVolume && selection.isPickCurrent(loadingVolume)) {
-        set({ activeSpreadPage: 1, previewSpreadPage: 1, activeSheetIndex: 0 });
-        return;
-      }
-      // Returning to the start of a loaded book only supersedes the chapter pick.
-      if (sameBook && cur.volumeSettings && (cur.compiledPdfBytes || cur.imposedOutput)) {
-        const pick = selection.pick({
-          volumeId,
-          ...(firstNode !== null ? { nodeId: firstNode } : {}),
-          bumpVolume: false,
-          bumpNode: firstNode !== null,
-          extra: (s) => ({
-            pendingVolumeId: null,
-            activeSpreadPage: 1,
-            previewSpreadPage: 1,
-            activeSheetIndex: 0,
-            inspectorPeek: null,
-            inspectorScrollTop: 0,
-            editTool:
-              s.editTool.peeking || s.editTool.peekItems.length > 0
-                ? { ...s.editTool, peeking: false, peekItems: [] }
-                : s.editTool,
-          }),
-        });
-        if (firstNode !== null) {
-          await h.runAction(async (client) => {
-            const ch = await client.readChapter(firstNode, 0, 80, STUDIO_READ_CHAPTER_OPTS);
-            selection.showForPick(pick, { chapter: ch });
-          });
-        }
-        return;
-      }
-
-      // Only a book that already shows sheets follows the switch onto sheets; otherwise the impose
-      // card stays until the user imposes (PDF projects are always imposed).
-      const hadSheets = cur.imposedOutput !== null || cur.isPdfProject;
-      if (
-        cur.diagnostics &&
-        cur.compileState === 'ready' &&
-        !rt.typoInFlight &&
-        !rt.impInFlight &&
-        !sameBook
-      ) {
-        cacheCompiledVolume(
-          rt.compiledByVol,
-          cur.activeVolumeId,
-          {
-            diagnostics: cur.diagnostics,
-            compiledPdfBytes: cur.compiledPdfBytes,
-            activeSpreadPage: cur.activeSpreadPage,
-          },
-          cur.memoryProfile,
-          cur.isPdfProject,
-        );
-      }
-      const cachedTarget =
-        !cur.isPdfProject && cur.memoryProfile !== 'low_memory'
-          ? rt.compiledByVol.get(volumeId)
-          : undefined;
-      let started: SelectionPick | null = null;
-      await h.runAction(
-        async (client) => {
-          if (rt.imposeTimer !== null) {
-            globalThis.clearTimeout(rt.imposeTimer);
-            rt.imposeTimer = null;
-          }
-          rt.imposeSeq += 1;
-          // Switching books selects the book's first node, so it is a pick: it supersedes earlier
-          // picks, and a node picked while the switch still awaits keeps its chapter and preview.
-          const pick = selection.pick({
-            volumeId,
-            nodeId: firstNode,
-            ...(!sameBook && { chapter: null, preview: null }),
-            bumpVolume: true,
-            bumpNode: firstNode !== null,
-            extra: (s) => ({
-              pendingVolumeId: null,
-              ...(!sameBook && { volumeSettings: null, images: [] }),
-              inspectorOverrideDrafts: {},
-              inspectorPeek: null,
-              inspectorScrollTop: 0,
-              editTool:
-                s.editTool.peeking || s.editTool.peekItems.length > 0
-                  ? { ...s.editTool, peeking: false, peekItems: [] }
-                  : s.editTool,
-              diagnostics: cachedTarget?.diagnostics ?? null,
-              compiledPdfBytes: cachedTarget?.compiledPdfBytes ?? null,
-              imposedOutput: null,
-              reimposeOwed: false,
-              compileState: cachedTarget ? 'ready' : 'idle',
-              activeSpreadPage: cachedTarget?.activeSpreadPage ?? 1,
-              activeSheetIndex: 0,
-            }),
-          });
-          started = pick;
-          loadingVolume = pick;
-          const { volumeSettings, images } = get();
-          const [settings, imgs] = await Promise.all([
-            client.getVolumeSettings(volumeId),
-            client.inspectImages(volumeId),
-          ]);
-          if (!selection.isVolumePickCurrent(pick)) {
-            return;
-          }
-          // A write or export may already have refreshed the selected book.
-          // Each opening read can replace only the data it started with.
-          const state = get();
-          const loaded = {
-            ...(state.volumeSettings === volumeSettings && {
-              volumeSettings: h.withQueuedOptimistic(volumeId, settings),
-            }),
-            ...(state.images === images && { images: imgs }),
-          };
-          if (
-            cachedTarget &&
-            state.diagnostics === cachedTarget.diagnostics &&
-            settings.compiled_signature_plan == null
-          ) {
-            rt.compiledByVol.delete(volumeId);
-            // If a chapter was picked while the stale cached compile still looked live, clear any
-            // lingering preview from the previous book immediately as the cache is dropped.
-            selection.showForPick(selection.volumeScope(pick), {
-              clearPreviewIfMismatch: !selection.isPickCurrent(pick),
-              extra: {
-                ...loaded,
-                diagnostics: null,
-                compiledPdfBytes: null,
-                compileState: 'idle',
-                activeSpreadPage: 1,
-              },
-            });
-          } else {
-            set(loaded);
-          }
-          if (firstNode !== null) {
-            try {
-              const ch = await client.readChapter(firstNode, 0, 80, STUDIO_READ_CHAPTER_OPTS);
-              if (!selection.isVolumePickCurrent(pick)) return;
-              selection.showForPick(pick, { chapter: ch });
-            } catch {
-              selection.showForPick(pick, { chapter: null });
-            }
-          }
-          if (get().canvasView === 'imposed' && hadSheets) {
-            return loadInitialSheets(client, pick, async (current) => {
-              const compiled = await client.compileBook(volumeId, { fetchPdf: false });
-              if (!current()) return;
-              cacheCompiledVolume(
-                rt.compiledByVol,
-                volumeId,
-                {
-                  diagnostics: compiled.diagnostics,
-                  compiledPdfBytes: compiled.pdfBytes,
-                  activeSpreadPage: 1,
-                },
-                get().memoryProfile,
-                get().isPdfProject,
-              );
-              set({ diagnostics: compiled.diagnostics, compiledPdfBytes: compiled.pdfBytes });
-              const compiledSettings = await client.getVolumeSettings(volumeId);
-              if (!current()) return;
-              set({ volumeSettings: h.withQueuedOptimistic(volumeId, compiledSettings) });
-            });
-          }
-          if (get().diagnostics) return true;
-          // A node picked during the switch renders its own preview; do not supersede it. When a
-          // stale cached compile made the book look compiled at the moment of that pick, drop any
-          // old-book preview and render the picked chapter if Spread view is active.
-          if (!selection.isPickCurrent(pick)) {
-            if (cachedTarget && selection.isVolumePickCurrent(pick)) {
-              selection.showForPick(selection.volumeScope(pick), { clearPreviewIfMismatch: true });
-              if (
-                get().canvasView === 'spread' &&
-                get().chapterPreview?.node_id !== get().selectedNodeId
-              ) {
-                await internals.refreshQuickPreview(volumeId, get().selectedNodeId);
-              }
-            }
-            return true;
-          }
-          try {
-            const previewPick = selection.beginPreview({ pick, volumeId });
-            const previewPages = MEMORY_PROFILE_VIEW[get().memoryProfile].previewPages;
-            const prev = await client.previewChapterSvg(
-              volumeId,
-              firstNode ?? undefined,
-              previewPages,
-              0,
-              true,
-            );
-            selection.showForPick(previewPick, {
-              preview: prev,
-              extra: { previewSpreadPage: (prev.page_offset ?? 0) + 1 },
-            });
-          } catch {
-            selection.showForPick(pick, { preview: null });
-          }
-          return true;
-        },
-        deps.i18n.t('busy.openVolume', { id: volumeId }),
-        'structural',
-      );
-      if (loadingVolume === started) loadingVolume = null;
+    selectVolume: async (volumeId) => {
+      await selectVolume(volumeId);
     },
 
     startTutorial: async () => {
@@ -1356,6 +1085,7 @@ export function createProjectLifecycleSlice(
     resetWorkspaceState,
     syncAfterProjectLoad,
     refreshStructureAndSettings,
+    switchBookForNode,
     enqueueImport,
     guardReplaceOrRun,
   };

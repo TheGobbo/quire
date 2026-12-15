@@ -555,7 +555,7 @@ const WORKS: Work[] = [
   },
   {
     name: 'a book switch',
-    covers: ['projectLifecycleSlice.ts:selectVolume'],
+    covers: ['bookNavigation.ts:selectVolume'],
     run: (s) => s.selectVolume(2),
   },
   {
@@ -584,31 +584,33 @@ const WORKS: Work[] = [
 
 interface Pick {
   name: string;
-  switchesBook: boolean;
+  target: 'current' | 'otherChapter' | 'otherBook';
   run: (s: StudioStore, target: { node: number; volume: number }) => Promise<unknown>;
 }
 
 const PICKS: Pick[] = [
-  { name: 'a tree click', switchesBook: false, run: (s, t) => s.selectNode(t.node) },
+  { name: 'a tree click', target: 'current', run: (s, t) => s.selectNode(t.node) },
   {
     name: 'a tree click that opens Text',
-    switchesBook: false,
+    target: 'current',
     run: (s, t) => s.selectNode(t.node, true),
   },
-  { name: 'a Find result', switchesBook: false, run: (s, t) => s.jumpToBlock(t.node, 0) },
-  { name: 'a book switch', switchesBook: true, run: (s, t) => s.selectVolume(t.volume) },
+  { name: 'a Find result', target: 'current', run: (s, t) => s.jumpToBlock(t.node, 0) },
+  { name: 'a book switch', target: 'otherBook', run: (s, t) => s.selectVolume(t.volume) },
+  { name: 'a chapter in another book', target: 'otherChapter', run: (s, t) => s.selectNode(t.node) },
+  { name: 'a Find result in another book', target: 'otherChapter', run: (s, t) => s.jumpToBlock(t.node, 0) },
 ];
 
 /**
- * Read from the book list on screen at the pick: the last chapter of the open book, or for a switch
- * the first chapter of the last book (of the first book when the last one is open).
+ * Target the last chapter of a book so a chapter pick and a book switch exercise
+ * different destinations. Picking the book itself always opens its first chapter.
  */
 function pickTarget(s: StudioStore, pick: Pick) {
   const volumes = s.structure?.volumes ?? [];
-  if (pick.switchesBook) {
+  if (pick.target !== 'current') {
     const last = volumes[volumes.length - 1];
     const other = last.volume_id === s.activeVolumeId ? volumes[0] : last;
-    return { node: other.first_node!, volume: other.volume_id };
+    return { node: pick.target === 'otherBook' ? other.first_node! : other.last_node!, volume: other.volume_id };
   }
   const nodeIds = volumes.find((v) => v.volume_id === s.activeVolumeId)?.node_ids ?? [];
   return { node: nodeIds[nodeIds.length - 1], volume: s.activeVolumeId };
@@ -651,6 +653,7 @@ async function pickDuring(work: Work, pick: Pick, order: ReplyOrder, step: numbe
     }
     const target = pickTarget(s(), pick);
     const genAtPick = s().projectGen;
+    const bookAtPick = s().activeVolumeId;
     const previewAtPick = s().chapterPreview?.node_id ?? null;
     const callsAtPick = queue.calls.length;
     const picked = pick.run(s(), target);
@@ -667,7 +670,7 @@ async function pickDuring(work: Work, pick: Pick, order: ReplyOrder, step: numbe
     // A book picked while the work ran is opened after it, so it also wins over the work's result.
     const treeOk = moot
       ? tree === BOOKS[1][0]
-      : tree === target.node || (!pick.switchesBook && tree === own?.node);
+      : tree === target.node || (pick.target === 'current' && tree === own?.node);
     if (!treeOk) broken.push(`${at}: the tree shows ${tree}, picked ${target.node}`);
     // A group the work selects opens nothing, so Text keeps the chapter picked before it.
     const shown = own && tree === own.node && !own.opensText ? target.node : tree;
@@ -686,7 +689,10 @@ async function pickDuring(work: Work, pick: Pick, order: ReplyOrder, step: numbe
         .slice(0, callsAtPick)
         .filter((c) => c.name === 'previewChapterSvg')
         .map((c) => c.args[1]);
-      if (preview !== shown && preview !== previewAtPick && !askedBeforePick.includes(preview)) {
+      // Switching books clears the old preview. Text does not request a replacement until
+      // the user returns to Spread, checked below.
+      const clearedOnSwitch = preview === null && bookAtPick !== end.activeVolumeId;
+      if (!clearedOnSwitch && preview !== shown && preview !== previewAtPick && !askedBeforePick.includes(preview)) {
         broken.push(`${at}: the hidden preview shows ${preview}, selected ${shown}`);
       }
       if (end.canvasView === 'edit' && !typeset) {
@@ -703,8 +709,9 @@ async function pickDuring(work: Work, pick: Pick, order: ReplyOrder, step: numbe
     if (settingsBook !== end.activeVolumeId || asset !== imageForBook(end.activeVolumeId)) {
       broken.push(`${at}: book ${end.activeVolumeId} shows settings ${settingsBook} and image ${asset}`);
     }
-    if (pick.switchesBook && !moot && !engineBooks[end.activeVolumeId]?.includes(target.node)) {
-      broken.push(`${at}: book ${end.activeVolumeId} is open, picked the book of ${target.node}`);
+    const printed = tree !== null && Object.values(engineBooks).some((ids) => ids.includes(tree));
+    if (!moot && printed && !engineBooks[end.activeVolumeId]?.includes(tree)) {
+      broken.push(`${at}: book ${end.activeVolumeId} is open, chapter ${tree} prints elsewhere`);
     }
     return broken;
   } finally {
@@ -948,7 +955,7 @@ describe('a book picked while the books are being renumbered', () => {
     await queue.drain();
     await Promise.all([done, book, chapter]);
     expect(s().pendingVolumeId).toBeNull();
-    expect(view(s())).toEqual({ book: 1, holds: [1], tree: 3, text: 3, spread: 3 });
+    expect(view(s())).toEqual({ book: 2, holds: [2, 3], tree: 3, text: 3, spread: 3 });
     handle.dispose();
   });
 

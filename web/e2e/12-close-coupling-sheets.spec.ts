@@ -574,10 +574,18 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     await page.getByTestId(`tree-node-${chapterIds[2]}`).click();
     await page.getByTestId('ribbon-split-here').click();
     await expect(page.getByTestId('book-folder-2')).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByTestId('tree-vol-divider-2')).toHaveAttribute('aria-current', 'true');
     const contRow = page.getByTestId('book-tree-2').getByTestId(`tree-node-${partId}-cont-2`);
     await expect(contRow).toBeVisible();
     await expect(contRow).toContainText('(cont.)');
     await expect(page.getByTestId('book-tree-1').getByTestId(`tree-node-${partId}`)).toBeVisible();
+
+    // A click on a chapter in another folder changes the print target as well as the text.
+    for (const [index, book] of [[1, 1], [3, 2]]) {
+      await page.getByTestId(`tree-node-${chapterIds[index]}`).click();
+      await expect(page.getByTestId(`tree-vol-divider-${book}`)).toHaveAttribute('aria-current', 'true');
+      await expect.poll(() => page.evaluate(() => window.__quireAgent.getCraftTelemetry().volumeId)).toBe(book);
+    }
 
     // Clicking the continued row opens Book 2, not the Part's start in Book 1.
     await page.getByTestId('tree-vol-divider-1').click();
