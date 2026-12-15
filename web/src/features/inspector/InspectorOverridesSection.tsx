@@ -2,16 +2,17 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ChapterOverride, ChapterOverrideBounds } from '@/client/types';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
-import { QButton, QNumberInput, QSelect } from '@/ui';
+import { QBadge, QButton, QNumberInput, QSelect } from '@/ui';
 import { Eraser, SlidersHorizontal, Trash2 } from '@/ui/icons';
 import { CappedSectionList, formatSignedDelta, InspectorRow } from './InspectorRow';
+import type { overrideScope } from './overrideScope';
 import styles from './Inspector.module.css';
 
 export interface InspectorOverridesSectionProps {
   bounds: ChapterOverrideBounds;
   chapterTitleById: ReadonlyMap<number, string>;
   openingLetterById: ReadonlyMap<number, string>;
-  activeVolNodeSet: ReadonlySet<number>;
+  scope: ReturnType<typeof overrideScope>;
   held: boolean;
   holdTip: string;
   onTuneChapter: (nodeId: number) => void;
@@ -28,7 +29,7 @@ export function InspectorOverridesSection({
   bounds,
   chapterTitleById,
   openingLetterById,
-  activeVolNodeSet,
+  scope,
   held,
   holdTip,
   onTuneChapter,
@@ -37,6 +38,7 @@ export function InspectorOverridesSection({
   const { t, formatNumber } = useI18n();
   const {
     selectedNodeId,
+    activeVolumeId,
     volumeSettings,
     localAssets,
     inspectorSeedOverride,
@@ -47,6 +49,7 @@ export function InspectorOverridesSection({
     updateTypography,
   } = useStudioShallow((s) => ({
     selectedNodeId: s.selectedNodeId,
+    activeVolumeId: s.activeVolumeId,
     volumeSettings: s.volumeSettings,
     localAssets: s.localAssets,
     inspectorSeedOverride: s.inspectorSeedOverride,
@@ -57,21 +60,32 @@ export function InspectorOverridesSection({
     updateTypography: s.updateTypography,
   }));
 
-  const chapterOverrides = useMemo(
-    () => volumeSettings?.layout.chapter_overrides ?? {},
-    [volumeSettings?.layout.chapter_overrides],
-  );
+  const { owner, entries: overrideEntries, multipleBooks } = scope;
+  const bookName = (id: number) => t('pane.volBadge', { id });
+  const book = bookName(activeVolumeId);
+  const titleCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const title of chapterTitleById.values()) counts.set(title, (counts.get(title) ?? 0) + 1);
+    return counts;
+  }, [chapterTitleById]);
+  const titleOf = (id: number) => {
+    const title = chapterTitleById.get(id);
+    const position = owner.get(id)?.position;
+    if (!position) return title || t('pane.excludedTag');
+    if (!title) return t('inspector.overrideFallbackTitle', { id: position });
+    return titleCounts.get(title) === 1 ? title : `${formatNumber(position, 0)} · ${title}`;
+  };
+  const selectedOwner = selectedNodeId === null ? undefined : owner.get(selectedNodeId)?.book;
   const initials = useMemo(() => localAssets?.initials ?? [], [localAssets?.initials]);
 
   const activeNodeId =
     selectedNodeId !== null &&
-    activeVolNodeSet.has(selectedNodeId) &&
-    chapterTitleById.has(selectedNodeId)
+    (selectedOwner === activeVolumeId || (selectedOwner === undefined && chapterTitleById.has(selectedNodeId)))
       ? selectedNodeId
       : null;
 
   const savedOverride: ChapterOverride | undefined =
-    activeNodeId !== null ? chapterOverrides[String(activeNodeId)] : undefined;
+    activeNodeId !== null ? volumeSettings?.layout.chapter_overrides?.[String(activeNodeId)] : undefined;
 
   const seedMatch =
     inspectorSeedOverride && activeNodeId === inspectorSeedOverride.nodeId
@@ -206,14 +220,6 @@ export function InspectorOverridesSection({
     }
   };
 
-  const overrideEntries = useMemo(
-    () =>
-      Object.entries(chapterOverrides)
-        .map(([k, ov]) => ({ nodeId: Number(k), override: ov }))
-        .filter((e) => Number.isFinite(e.nodeId)),
-    [chapterOverrides],
-  );
-
   const dropCapOptions = useMemo(() => {
     const ids = new Set(initials);
     if (selectedAssetId) ids.add(selectedAssetId);
@@ -237,12 +243,12 @@ export function InspectorOverridesSection({
 
   return (
     <>
-      {activeNodeId === null ? (
+      {activeNodeId === null || !volumeSettings ? (
         <div
           className={`${styles.overrideEditor} ${styles.overrideEditorEmpty}`}
           data-testid="override-editor-empty"
         >
-          <p className={styles.emptyHint}>{t('inspector.overridesEmpty')}</p>
+          <p className={styles.emptyHint}>{t(volumeSettings ? 'inspector.overridesEmpty' : 'common.loading')}</p>
         </div>
       ) : (
         <div
@@ -250,8 +256,9 @@ export function InspectorOverridesSection({
           data-testid={`override-editor-${activeNodeId}`}
         >
           <strong className={styles.overrideChapterTitle}>
-            {chapterTitleById.get(activeNodeId) ??
-              t('inspector.overrideFallbackTitle', { id: activeNodeId })}
+            {multipleBooks && `${book} · `}
+            {selectedOwner === undefined && `${t('pane.excludedTag')} · `}
+            {titleOf(activeNodeId)}
           </strong>
 
           <div className={styles.fields2}>
@@ -349,9 +356,16 @@ export function InspectorOverridesSection({
         activeIndex={activeListIndex}
         resetKey={resetKey}
         showMoreTestId="inspector-overrides-show-more"
-        renderRow={({ nodeId, override }) => {
-          const title =
-            chapterTitleById.get(nodeId) ?? t('inspector.overrideFallbackTitle', { id: nodeId });
+        renderRow={({ nodeId, override, printedBy }) => {
+          const title = titleOf(nodeId);
+          const foreign = printedBy !== undefined && printedBy !== activeVolumeId;
+          const status = foreign
+            ? t('inspector.overrideInactive')
+            : printedBy === undefined && chapterTitleById.has(nodeId) ? t('pane.excludedTag') : undefined;
+          const tune = [t('inspector.overrideTune'), title, multipleBooks && bookName(printedBy ?? activeVolumeId)]
+            .filter(Boolean).join(' · ');
+          const remove = [t('inspector.removeOverrideAria', { title }), multipleBooks && book, status]
+            .filter(Boolean).join(' · ');
           const parts: string[] = [];
           if (Math.abs(override.leading_delta_pt) > 1e-6) {
             parts.push(
@@ -376,24 +390,27 @@ export function InspectorOverridesSection({
               key={nodeId}
               title={title}
               current={activeNodeId === nodeId}
+              outcomeSlot={status && <QBadge tone="neutral">{status}</QBadge>}
               testId={`override-row-${nodeId}`}
               meta={<span>{parts.join(' · ')}</span>}
               actions={
                 <>
                   <QButton
-                    variant="ghost"
+                    variant={foreign ? 'secondary' : 'ghost'}
                     size="xs"
-                    icon={<SlidersHorizontal size={13} />}
-                    ariaLabel={t('inspector.overrideTune')}
-                    title={t('inspector.overrideTune')}
+                    icon={foreign ? undefined : <SlidersHorizontal size={13} />}
+                    ariaLabel={tune}
+                    title={tune}
                     onClick={() => onTuneChapter(nodeId)}
-                  />
+                  >
+                    {foreign && bookName(printedBy)}
+                  </QButton>
                   <QButton
                     variant="ghost"
                     size="xs"
                     icon={<Trash2 size={13} />}
-                    ariaLabel={t('inspector.removeOverrideAria', { title })}
-                    title={t('inspector.removeOverrideAria', { title })}
+                    ariaLabel={remove}
+                    title={remove}
                     testId={`override-delete-${nodeId}`}
                     busy={busyAction === nodeId}
                     held={busyAction !== nodeId && (isBusy || held)}
@@ -418,7 +435,7 @@ export function InspectorOverridesSection({
             testId="override-clear-all-btn"
             onClick={() => void handleClearAll()}
           >
-            {t('inspector.clearOverrides')}
+            {t('inspector.clearOverrides')}{multipleBooks && ` · ${book}`}
           </QButton>
         </div>
       )}

@@ -36,6 +36,7 @@ import { InspectorImagesSection } from './InspectorImagesSection';
 import { InspectorOverridesSection } from './InspectorOverridesSection';
 import { CappedSectionList, InspectorRow } from './InspectorRow';
 import { InspectorTrailingSection } from './InspectorTrailingSection';
+import { overrideScope } from './overrideScope';
 import { useNudgePreview } from './useNudgePreview';
 import styles from './Inspector.module.css';
 
@@ -328,7 +329,12 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
   );
   const warnCount = activeWarnings.length;
 
-  const overrideCount = Object.keys(volumeSettings?.layout.chapter_overrides ?? {}).length;
+  const overrides = volumeSettings?.layout.chapter_overrides;
+  const scope = useMemo(
+    () => overrideScope(structure?.volumes ?? [], activeVolumeId, overrides ?? {}),
+    [structure?.volumes, activeVolumeId, overrides],
+  );
+  const overrideCount = volumeSettings ? scope.printedCount : null;
   const bounds = volumeSettings?.bounds ?? structure?.bounds;
   const nudge = useNudgePreview();
 
@@ -748,7 +754,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
             ariaLabel={headAria(t('inspector.tab.overrides'), overrideCount)}
             open={openSet.has('overrides')}
             onToggle={() => toggleInspectorSection('overrides')}
-            countSlot={<QBadge tone="neutral">{formatBadgeCount(overrideCount, formatNumber)}</QBadge>}
+            countSlot={overrideCount !== null && renderCountBadge(overrideCount, 'neutral', true)}
             headRef={(el) => {
               headRefs.current.overrides = el;
             }}
@@ -759,7 +765,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
               bounds={bounds.chapter_override}
               chapterTitleById={chapterTitleById}
               openingLetterById={openingLetterById}
-              activeVolNodeSet={activeVolNodeSet}
+              scope={scope}
               held={structuralBusy || isCompiling}
               holdTip={holdTip}
               onTuneChapter={(nodeId) => handleTuneChapter(nodeId)}
