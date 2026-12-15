@@ -6,7 +6,7 @@ import { expect, test } from './test';
 type Gate = Window & { releaseCommands?: () => void };
 
 /** Hold the real worker request so both sides of the loading transition are observable. */
-async function holdCommands(page: Page, operation: 'chapters' | 'scan' | 'split') {
+async function holdCommands(page: Page, operation: 'chapters' | 'scan' | 'split' | 'organize') {
   await page.evaluate((operation) => {
     const post = Worker.prototype.postMessage;
     const queued: (() => void)[] = [];
@@ -15,16 +15,18 @@ async function holdCommands(page: Page, operation: 'chapters' | 'scan' | 'split'
         method?: string;
         args?: {
           inspect_structure?: { tree_limit?: number };
+          organize_literary?: unknown;
           set_physical_splits?: { explicit?: { dry_run?: boolean } };
           edit_text?: { smart_typography?: { dry_run?: boolean } };
         }[];
       };
       const cmd = message?.args?.[0];
-      const hold = operation === 'chapters'
-        ? (cmd?.inspect_structure?.tree_limit ?? 0) > 200
-        : operation === 'split'
-          ? cmd?.set_physical_splits?.explicit?.dry_run
-          : cmd?.edit_text?.smart_typography?.dry_run;
+      const hold = {
+        chapters: (cmd?.inspect_structure?.tree_limit ?? 0) > 200,
+        organize: cmd?.organize_literary,
+        split: cmd?.set_physical_splits?.explicit?.dry_run,
+        scan: cmd?.edit_text?.smart_typography?.dry_run,
+      }[operation];
       const send = () => post.apply(this, args as Parameters<Worker['postMessage']>);
       if (message?.method === 'command' && hold) queued.push(send);
       else send();
@@ -95,6 +97,51 @@ test('Include all uses the current exclusions while the split preview is pending
   await expect(dialog.getByTestId('splits-summary')).toContainText('240 ch');
   await expect(apply).toBeDisabled();
 });
+
+for (const action of ['rename-node', 'group-nodes']) {
+  test(`${action} accepts no further edits or dismissals during a save`, async ({ page }) => {
+    const id = (name: string) => page.getByTestId(name);
+    await id('tree-node-2').click();
+    await id('ribbon-tab-structure').click();
+    await id(`ribbon-${action}`).click();
+    const dialog = id(`${action}-dialog`);
+    const title = dialog.getByRole('textbox', { name: 'Section title' });
+    const tooLong = 'Spring '.repeat(120);
+    await title.fill(tooLong);
+    await title.press('Enter');
+    await expect.poll(() => page.evaluate(() => window.__quireAgent.getCraftTelemetry().lastError)).toBeTruthy();
+    await expect(title).toHaveValue(tooLong);
+    await expect(title).toBeFocused();
+    await title.fill('Early spring');
+    await title.dispatchEvent('keydown', { key: 'Enter', isComposing: true });
+    await title.press('Escape');
+    await expect(id('dialog-dirty-guard')).toBeVisible();
+    const release = await holdCommands(page, 'organize');
+    try {
+      await title.press('Enter');
+      await expect(title).not.toBeEditable();
+      await expect(title).toBeFocused();
+      await page.keyboard.type('!');
+      await page.keyboard.press('Enter');
+      await expect(dialog.getByRole('combobox').first()).toBeDisabled();
+      await expect(dialog.getByRole('checkbox').first()).toBeDisabled();
+      await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+      await expect(dialog.locator('[data-q-dialog-dismiss]')).toBeDisabled();
+      await page.keyboard.press('Escape');
+      await expect(id('dialog-dirty-guard')).toBeHidden();
+      await expect(title).toHaveValue('Early spring');
+      expect(await page.evaluate(() =>
+        window.dispatchEvent(new Event('beforeunload', { cancelable: true })),
+      )).toBe(false);
+    } finally {
+      await release();
+    }
+    await expect(dialog).toBeHidden();
+    await expect(id('literary-tree')).toContainText('Early spring');
+    await id('btn-undo').click();
+    await expect(id('literary-tree')).not.toContainText('Early spring');
+  });
+}
 
 test('initial scan has one status and a rescan never blanks the refresh button', async ({ page }) => {
   const release = await holdCommands(page, 'scan');

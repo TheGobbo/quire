@@ -18,6 +18,7 @@ export interface QInputProps {
   placeholder?: string;
   /** Longest text the field accepts, such as a core `ContractBounds` character limit. */
   maxLength?: number;
+  readOnly?: boolean;
   disabled?: boolean;
   /** Marks the input invalid (`aria-invalid="true"`) when a commit is refused. */
   invalid?: boolean;
@@ -40,6 +41,7 @@ export function QInput({
   onEnter,
   placeholder,
   maxLength,
+  readOnly,
   disabled = false,
   invalid = false,
   type = 'text',
@@ -69,6 +71,7 @@ export function QInput({
         id={id}
         type={type}
         value={value}
+        readOnly={readOnly}
         disabled={disabled}
         aria-invalid={invalid ? true : undefined}
         aria-describedby={ariaDescribedBy}
@@ -77,7 +80,7 @@ export function QInput({
         aria-label={ariaLabel ?? label}
         data-testid={testId}
         className={styles.input}
-        onValueChange={(next) => onChange(next)}
+        onValueChange={readOnly ? undefined : (next) => onChange(next)}
         onBlur={onBlur ? () => onBlur() : undefined}
         onKeyDown={
           onEnter || onKeyDown

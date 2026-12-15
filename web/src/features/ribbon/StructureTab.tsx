@@ -242,10 +242,11 @@ function GroupNodesDialog({
       onOpenChange={onOpenChange}
       title={t('structure.groupSelected')}
       testId="group-nodes-dialog"
+      dismissDisabled={groupPending}
       dirtyGuard={groupGuard}
       footer={({ requestClose }) => (
         <>
-          <QButton variant="secondary" dialogDismiss onClick={requestClose}>
+          <QButton variant="secondary" dialogDismiss disabled={groupPending} onClick={requestClose}>
             {t('common.cancel')}
           </QButton>
           <QButton
@@ -264,6 +265,7 @@ function GroupNodesDialog({
         <QSelect<GroupKind>
           label={t('structure.nodeKind')}
           value={groupKind}
+          disabled={groupPending}
           testId="group-kind-select"
           onChange={(kind) => updateGroup((prev) => ({ ...prev, kind }))}
           options={[
@@ -275,6 +277,7 @@ function GroupNodesDialog({
         <QInput
           label={t('structure.nodeTitle')}
           value={groupTitle}
+          readOnly={groupPending}
           testId="group-title-input"
           onChange={(title) => updateGroup((prev) => ({ ...prev, title }))}
           onEnter={() => void submitGroup()}
@@ -284,6 +287,7 @@ function GroupNodesDialog({
       {siblingGroups.length > 1 && (
         <QSelect
           label={t('structure.groupParent')}
+          disabled={groupPending}
           value={groupParentId === null ? 'root' : String(groupParentId)}
           userText
           testId="select-group-parent"
@@ -337,6 +341,7 @@ function GroupNodesDialog({
             <GroupMemberRow
               node={child}
               checked={groupSelectedSet.has(child.id)}
+              disabled={groupPending}
               onToggle={toggleGroupMember}
             />
           )}
@@ -420,10 +425,11 @@ function RenameNodeDialog({ onOpenChange }: { onOpenChange: (open: boolean) => v
       onOpenChange={onOpenChange}
       title={t('structure.renameTitle')}
       testId="rename-node-dialog"
+      dismissDisabled={renamePending}
       dirtyGuard={renameGuard}
       footer={({ requestClose }) => (
         <>
-          <QButton variant="secondary" dialogDismiss onClick={requestClose}>
+          <QButton variant="secondary" dialogDismiss disabled={renamePending} onClick={requestClose}>
             {t('common.cancel')}
           </QButton>
           <QButton
@@ -441,6 +447,7 @@ function RenameNodeDialog({ onOpenChange }: { onOpenChange: (open: boolean) => v
       <QInput
         label={t('structure.nodeTitle')}
         value={renameTitle}
+        readOnly={renamePending}
         placeholder={initialState.placeholder}
         testId="rename-node-title"
         onChange={(title) => rename.update((prev) => ({ ...prev, title }))}
@@ -449,6 +456,7 @@ function RenameNodeDialog({ onOpenChange }: { onOpenChange: (open: boolean) => v
       <QSelect<NodeKind>
         label={t('structure.nodeKind')}
         value={renameKind}
+        disabled={renamePending}
         testId="rename-node-kind"
         onChange={(kind) => rename.update((prev) => ({ ...prev, kind }))}
         options={[
@@ -464,6 +472,7 @@ function RenameNodeDialog({ onOpenChange }: { onOpenChange: (open: boolean) => v
         <QCheckbox
           label={t('structure.includeInPrint')}
           checked={renameIncluded}
+          disabled={renamePending}
           testId="rename-node-include"
           onChange={(included) => rename.update((prev) => ({ ...prev, included }))}
         />
@@ -675,10 +684,12 @@ export function StructureTab({
 const GroupMemberRow = memo(function GroupMemberRow({
   node,
   checked,
+  disabled,
   onToggle,
 }: {
   node: NodeSummary;
   checked: boolean;
+  disabled: boolean;
   onToggle: (id: number, checked: boolean) => void;
 }) {
   const { t, formatNumber } = useI18n();
@@ -691,6 +702,7 @@ const GroupMemberRow = memo(function GroupMemberRow({
           label={nodeDisplayTitle(node)}
           title={nodeDisplayTitle(node)}
           checked={checked}
+          disabled={disabled}
           testId={`group-member-${node.id}`}
           onChange={(next) => onToggle(node.id, next)}
         />
