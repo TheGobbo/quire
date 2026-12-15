@@ -6,6 +6,7 @@ import { I18nProvider } from '@/i18n';
 import { createStudioStore } from '@/state/store/createStudioStore';
 import { createMockClient, makeFile } from '@/state/store/testHarness';
 import { StudioStoreContext } from '@/state/studioStore';
+import { EditScope } from './EditScope';
 import { FindOptionsBar } from './FindOptionsBar';
 import { QuickFindBar } from './QuickFindBar';
 
@@ -15,7 +16,7 @@ describe('FindOptionsBar & QuickFindBar skip invalidation', () => {
     vi.useRealTimers();
   });
 
-  it('clears skippedKeys on every Find option toggle (Aa, ab, T, current chapter)', async () => {
+  it('clears skippedKeys on every Find option and scope change', async () => {
     const client = createMockClient();
     const handle = createStudioStore({
       createClient: async () => client,
@@ -43,6 +44,7 @@ describe('FindOptionsBar & QuickFindBar skip invalidation', () => {
         <I18nProvider initialLocale="en">
           <StudioStoreContext.Provider value={store}>
             <FindOptionsBar onOptionChange={onOptionChange} />
+            <EditScope />
           </StudioStoreContext.Provider>
         </I18nProvider>,
       );
@@ -53,6 +55,8 @@ describe('FindOptionsBar & QuickFindBar skip invalidation', () => {
       'find-whole-word',
       'find-include-titles',
       'find-scope-current',
+      'edit-scope-book',
+      'edit-scope-manuscript',
     ]) {
       store.getState().patchEditTool({
         skippedKeys: ['1:0:0'],
@@ -66,7 +70,7 @@ describe('FindOptionsBar & QuickFindBar skip invalidation', () => {
       expect(store.getState().editTool.skippedKeys, `${testId} must clear skippedKeys`).toEqual([]);
       expect(store.getState().editTool.skipsResetChapter).toBeNull();
     }
-    expect(onOptionChange).toHaveBeenCalledTimes(4);
+    expect(onOptionChange).toHaveBeenCalledTimes(3);
 
     act(() => {
       root.unmount();

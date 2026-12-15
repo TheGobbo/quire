@@ -8,6 +8,7 @@ import {
   chapterMarksAction,
   createApplyEpoch,
   collectOccurrenceKeys,
+  editScopeIds,
   extractSampleOccurrences,
   fetchAllSamplePages,
   findNoEffectCase,
@@ -25,6 +26,16 @@ import {
 } from './editReviewModel';
 
 describe('editReviewModel', () => {
+  it('uses only the requested scope and never treats a missing selection as the manuscript', () => {
+    for (const book of [undefined, [], [8], [3, 8, 13]]) {
+      for (const chapter of [null, 3, 8, 21]) {
+        expect(editScopeIds('manuscript', book, chapter)).toBeUndefined();
+        expect(editScopeIds('book', book, chapter)).toEqual(book?.length ? book : null);
+        expect(editScopeIds('chapter', book, chapter)).toEqual(chapter === null ? null : [chapter]);
+      }
+    }
+  });
+
   it('round-trips occurrence keys for blocks and titles', () => {
     const kBlock = occurrenceKey(12, 4, 2);
     expect(kBlock).toBe('12:4:2');
@@ -217,10 +228,12 @@ describe('readChapterMatches', () => {
   });
 
   it('runs the whole scope once and scopes every later page to the chapter', async () => {
-    const { calls, replaceText } = core(1000);
-    await readChapterMatches(replaceText, query, 7, 200, () => false);
-    expect(calls[0].scopeNodeIds).toBeUndefined();
-    for (const later of calls.slice(1)) expect(later.scopeNodeIds).toEqual([7]);
+    for (const scopeNodeIds of [undefined, [1, 7, 9], [7]]) {
+      const { calls, replaceText } = core(1000);
+      await readChapterMatches(replaceText, { ...query, scopeNodeIds }, 7, 200, () => false);
+      expect(calls[0].scopeNodeIds).toEqual(scopeNodeIds);
+      for (const later of calls.slice(1)) expect(later.scopeNodeIds).toEqual([7]);
+    }
   });
 
   it('stops paging once superseded and keeps what the first read gave', async () => {

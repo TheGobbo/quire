@@ -10,15 +10,45 @@ import type {
   SampleLocationKind,
   SmartRule,
   TypographyDiffSample,
+  StructureReport,
 } from '@/client/types';
-import type { EditTextMark, StudioState } from '@/state/store/types';
-import { findNodeSummary, nodeDisplayTitle } from '@/state/structureTree';
+import type { EditTextMark, EditToolState, StudioState } from '@/state/store/types';
+import { collectLeafIds, findNodeSummary, nodeDisplayTitle } from '@/state/structureTree';
 
 /** A part heading has no chapter of its own. Scoping to it would search its children. */
-export function canLimitToChapter({ activeChapter, selectedNodeId, structure }: StudioState): boolean {
-  if (!activeChapter) return selectedNodeId !== null;
-  return activeChapter.total_blocks > 0 ||
-    !findNodeSummary(structure?.tree ?? [], activeChapter.node_id)?.children.length;
+export function editChapterId({
+  activeChapter,
+  selectedNodeId,
+  structure,
+}: StudioState): number | null {
+  const id = activeChapter?.node_id ?? selectedNodeId;
+  if (id === null || activeChapter?.total_blocks) return id;
+  const node = findNodeSummary(structure?.tree ?? [], id);
+  return node && (node.block_count > 0 || !node.children.length) ? id : null;
+}
+
+/** Both clients treat an empty ID array as the whole manuscript. Never send an unavailable scope. */
+export function editScopeIds(
+  scope: EditToolState['scope'],
+  book: number[] | undefined,
+  chapter: number | null,
+): number[] | null | undefined {
+  if (scope === 'manuscript') return undefined;
+  if (scope === 'book') return book?.length ? book : null;
+  return chapter === null ? null : [chapter];
+}
+
+/** Pure divider titles have no assigned chapter ID, even when their chapters print. */
+export function excludedReviewNodes(groups: ReviewGroupRow[], structure: StructureReport | null) {
+  const excluded = new Set<number>();
+  if (!structure || !groups.length) return excluded;
+  const printed = new Set(structure.volumes.flatMap((v) => v.node_ids ?? []));
+  if (!printed.size) return excluded;
+  const leaves = new Set(collectLeafIds(structure.tree));
+  for (const { nodeId, isContainer } of groups) {
+    if (!printed.has(nodeId) && (!isContainer || leaves.has(nodeId))) excluded.add(nodeId);
+  }
+  return excluded;
 }
 
 /** Every Smart Typography rule, in the order the engine reports them. */
@@ -49,7 +79,6 @@ export interface SampleOccurrenceItem {
   blockIndex: number | null;
   ordinal: number;
   locationKind: SampleLocationKind;
-  rule?: SmartRule;
   leftContext: string;
   before: string;
   after: string;
@@ -277,7 +306,6 @@ export function extractSampleOccurrences(sample: TypographyDiffSample): SampleOc
       blockIndex,
       ordinal,
       locationKind: sample.location_kind,
-      rule: seg.rule,
       leftContext: trimContext(prevText, 'left'),
       before: seg.text,
       after: seg.after,
