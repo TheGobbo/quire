@@ -407,7 +407,13 @@ export interface CraftRegisterResult {
   project_changed?: boolean;
 }
 
+export interface LibraryChange {
+  changed: boolean;
+  project_changed?: boolean;
+}
+
 export interface FontRegisterResult {
+  project_changed?: boolean;
   families: string[];
   filenames: string[];
   skippedVariableCount: number;
@@ -779,11 +785,11 @@ export interface QuireClient {
   ): Promise<CraftRegisterResult>;
   listLocalAssets(): Promise<LocalAssetListing>;
   /** Lifts the crash quarantine of one font, matched by filename or SHA-256 digest. */
-  reenableQuarantinedFont(idOrDigest: string): Promise<boolean>;
+  reenableQuarantinedFont(idOrDigest: string): Promise<LibraryChange>;
   removeLocalAsset?(
     category: 'fonts' | 'initials' | 'ornaments' | 'pages',
     assetId: string,
-  ): Promise<boolean>;
+  ): Promise<LibraryChange>;
 
   saveCustomThemeCss?(
     cssText: string,

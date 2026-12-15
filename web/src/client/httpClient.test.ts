@@ -734,8 +734,8 @@ describe('LocalHttpQuireClient', () => {
         { digest, name: 'Crashy.ttf', is_system_font: false },
         { digest: systemDigest, name: 'SystemSans.ttf', is_system_font: true },
       ]);
-      expect(await client.reenableQuarantinedFont(digest)).toBe(true);
-      expect(await client.reenableQuarantinedFont('other.ttf')).toBe(false);
+      expect(await client.reenableQuarantinedFont(digest)).toMatchObject({ changed: true });
+      expect(await client.reenableQuarantinedFont('other.ttf')).toMatchObject({ changed: false });
       expect(toolCalls.filter((a) => a.name === 'reenable_font')).toEqual([
         { name: 'reenable_font', asset_id: digest },
         { name: 'reenable_font', asset_id: 'other.ttf' },
@@ -2019,7 +2019,7 @@ describe('LocalHttpQuireClient', () => {
       expect(await client.registerCraftAsset('initials', 'drop-a', 'a.png', bytes)).toMatchObject({
         project_changed: true,
       });
-      expect(await client.removeLocalAsset('initials', 'drop-a')).toBe(true);
+      expect(await client.removeLocalAsset('initials', 'drop-a')).toMatchObject({ changed: true });
       expect(await client.listBookshelf()).toEqual([]);
       await client.saveToBookshelf(undefined, 'Draft');
       await client.openFromBookshelf('p', 'cp-1', 'original');
@@ -2511,6 +2511,7 @@ describe('LocalHttpQuireClient', () => {
                 type: 'text',
                 text: JSON.stringify({
                   filenames: ['good.ttf'],
+                  project_changed: true,
                   loaded_font_families: ['Good Serif'],
                   skipped_variable_count: 1,
                   skipped_corrupt_count: 2,
@@ -2578,6 +2579,7 @@ describe('LocalHttpQuireClient', () => {
       });
       const reg = await client.registerUserFont('bundle.zip', new Uint8Array([0x50, 0x4b, 0x03, 0x04]));
       expect(reg.skippedVariableCount).toBe(1);
+      expect(reg.project_changed).toBe(true);
       expect(reg.skippedCorruptCount).toBe(2);
       expect(reg.skippedCorruptNames).toEqual(['bad1.ttf', 'bad2.otf']);
 

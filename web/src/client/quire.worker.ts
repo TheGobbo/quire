@@ -638,7 +638,10 @@ async function handleCall(
       replayCustomAssetsIntoProject(s);
       return { value: report };
     }
+    case 'archiveFontKey':
+      return { value: s.archive_font_key() };
     case 'registerUserFont': {
+      const previousFontKey = s.archive_font_key();
       const [filename, bytes, overwrite = true] = args as [string, Uint8Array, boolean?];
       if (isZipUpload(filename, bytes)) {
         // The core validated every extracted font and named it by the upload rule, so conflicts
@@ -691,6 +694,7 @@ async function handleCall(
           value: {
             families: JSON.parse(s.font_families()) as string[],
             filenames: added.map((f) => f.filename),
+            previousFontKey,
             skippedVariableCount,
             skippedCorruptCount,
             skippedCorruptNames,
@@ -721,6 +725,7 @@ async function handleCall(
         value: {
           families: JSON.parse(s.font_families()) as string[],
           filenames: [storedName],
+          previousFontKey,
           skippedVariableCount: 0,
           skippedCorruptCount: 0,
           skippedCorruptNames: [],
@@ -791,7 +796,8 @@ async function handleCall(
     }
     case 'reenableQuarantinedFont': {
       const [stateJson, query] = args as [string, string];
-      return { value: JSON.parse(font_quarantine_reenable(stateJson, query)) };
+      const result = JSON.parse(font_quarantine_reenable(stateJson, query));
+      return { value: { ...result, previousFontKey: s.archive_font_key() } };
     }
     case 'removeQuarantinedFontRecord': {
       const [stateJson, query] = args as [string, string];
@@ -854,6 +860,7 @@ async function handleCall(
     }
     case 'removeLocalAsset': {
       if (args[0] === 'fonts') {
+        const previousFontKey = s.archive_font_key();
         // Font files live in the client's library; the worker drops its records and any
         // archive-embedded font with a matching digest, and names the client's stored files
         // (`storedNames`) that collide with a removed name or an `aliasNames` entry. The client
@@ -891,6 +898,7 @@ async function handleCall(
         );
         return {
           value: {
+            previousFontKey,
             removedNames,
             removedDigests: Array.from(digests),
             removedArchive,

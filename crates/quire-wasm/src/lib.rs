@@ -372,6 +372,11 @@ impl WasmQuireSession {
         self.inner.add_user_font_bytes(name, font_bytes.to_vec())
     }
 
+    pub fn archive_font_key(&self) -> Result<String, JsValue> {
+        serde_json::to_string(&self.inner.archive_font_key())
+            .map_err(|error| JsValue::from_str(&error.to_string()))
+    }
+
     pub fn clear_fonts(&mut self) {
         self.inner.clear_fonts();
     }

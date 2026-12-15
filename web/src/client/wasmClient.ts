@@ -45,6 +45,7 @@ import {
   type ImpositionPreviewQuery,
   type ImpositionPreviewResult,
   type ImpositionSpec,
+  type LibraryChange,
   type LiteraryMergeResult,
   type LiterarySplitResult,
   type LocalAssetListing,
@@ -1331,6 +1332,13 @@ export class WasmWorkerQuireClient implements QuireClient {
     );
   }
 
+  // A replacement may rebuild the registry after updating browser storage. Only
+  // the final selection tells us which files the open book would save.
+  private async projectFontsChanged(previous?: string): Promise<boolean | undefined> {
+    if (previous === undefined) return undefined;
+    return previous !== await this.call<string>('archiveFontKey');
+  }
+
   async registerUserFont(
     filename: string,
     bytes: Uint8Array,
@@ -1339,6 +1347,7 @@ export class WasmWorkerQuireClient implements QuireClient {
     const copy = new Uint8Array(bytes);
     const res = await this.call<
       FontRegisterResult & {
+        previousFontKey?: string;
         extracted?: Array<{ filename: string; bytes: Uint8Array }>;
         replacedNames?: string[];
         overwroteExisting?: boolean;
@@ -1376,6 +1385,7 @@ export class WasmWorkerQuireClient implements QuireClient {
     return {
       families,
       filenames: res.filenames,
+      project_changed: await this.projectFontsChanged(res.previousFontKey),
       skippedVariableCount: res.skippedVariableCount,
       skippedCorruptCount: res.skippedCorruptCount ?? 0,
       skippedCorruptNames: Array.isArray(res.skippedCorruptNames) ? res.skippedCorruptNames : [],
@@ -1457,11 +1467,11 @@ export class WasmWorkerQuireClient implements QuireClient {
     return { ...listing, quarantined_fonts: readQuarantinedFontsFromStorage() };
   }
 
-  async reenableQuarantinedFont(idOrDigest: string): Promise<boolean> {
+  async reenableQuarantinedFont(idOrDigest: string): Promise<LibraryChange> {
     const res = await this.quarantineTransition<
-      QuarantineTransition & { reenabled: QuarantinedFontEntry | null }
+      QuarantineTransition & { reenabled: QuarantinedFontEntry | null; previousFontKey?: string }
     >('reenableQuarantinedFont', [idOrDigest], true);
-    if (!res?.reenabled) return false;
+    if (!res?.reenabled) return { changed: false };
     // Send the library again: a quarantined file was never handed to the core.
     const fonts = await this.collectLibraryFonts();
     await this.call(
@@ -1469,7 +1479,7 @@ export class WasmWorkerQuireClient implements QuireClient {
       [quarantinedDigests(res.quarantined), fonts],
       fonts.map((f) => f.bytes.buffer),
     );
-    return true;
+    return { changed: true, project_changed: await this.projectFontsChanged(res.previousFontKey) };
   }
 
   /** Deletes the quarantine entries matching `query`, or resolves `null` when none are stored. */
@@ -1481,9 +1491,9 @@ export class WasmWorkerQuireClient implements QuireClient {
 
   /**
    * Removes a font by filename or digest: the library file, any archive-embedded copy, and its
-   * quarantine entry. Returns `true` when any of the three was removed.
+   * quarantine entry. Reports whether any of the three was removed.
    */
-  private async removeFont(assetId: string): Promise<boolean> {
+  private async removeFont(assetId: string): Promise<LibraryChange> {
     const firstRemoval = await this.removeQuarantineRecord(assetId);
     const quarantineRemoved = firstRemoval?.removed ?? [];
     let quarantinedAfter = firstRemoval?.quarantined ?? null;
@@ -1498,6 +1508,7 @@ export class WasmWorkerQuireClient implements QuireClient {
     const report =
       res && typeof res === 'object'
         ? (res as {
+            previousFontKey?: string;
             removedNames?: unknown;
             removedDigests?: unknown;
             removedArchive?: unknown;
@@ -1533,13 +1544,16 @@ export class WasmWorkerQuireClient implements QuireClient {
       await this.call('setQuarantinedFontDigests', [quarantinedDigests(quarantinedAfter ?? [])]);
     }
     await this.rebuildWorkerFonts(library.filter((f) => !gone.has(f.id)));
-    return removedLocal || removedQuarantine || report.removedArchive === true;
+    return {
+      changed: removedLocal || removedQuarantine || report.removedArchive === true,
+      project_changed: await this.projectFontsChanged(report.previousFontKey),
+    };
   }
 
   async removeLocalAsset(
     category: 'fonts' | 'initials' | 'ornaments' | 'pages',
     assetId: string,
-  ): Promise<boolean> {
+  ): Promise<LibraryChange> {
     if (category === 'fonts') {
       return this.removeFont(assetId);
     }
@@ -1549,7 +1563,7 @@ export class WasmWorkerQuireClient implements QuireClient {
     } catch {
       // Best-effort IndexedDB cleanup; worker asset tracking stays authoritative.
     }
-    return removedId !== null;
+    return { changed: removedId !== null };
   }
 
   getTraces(clear = false): Promise<unknown> {

@@ -14,6 +14,7 @@ describe('library writes and the open book', () => {
     ['registerUserFont', (s) => s.registerUserFont(font())],
     ['reenableQuarantinedFont', (s) => s.reenableQuarantinedFont('rose', 'rose.ttf')],
     ['removeLocalAsset', (s) => s.removeQuarantinedFont('rose', 'rose.ttf')],
+    ['removeLocalAsset', (s) => s.removeLocalAssets('fonts', ['rose.ttf'], 'Rose')],
   ] as const satisfies ReadonlyArray<[string, (s: StudioStore) => Promise<unknown>]>;
 
   it.each(changes)('retires old pages when %s advances the book without a reply or undo step', async (method, change) => {
@@ -40,6 +41,30 @@ describe('library writes and the open book', () => {
       expect(state().compiledPdfBytes).toBeNull();
       await state().downloadReadingPdf();
       expect(client.compileBook).toHaveBeenCalledTimes(2);
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it.each([true, false])('marks font edits before a failed refresh only when saved files change (%s)', async (changed) => {
+    const answer = { changed: true, project_changed: changed };
+    const client = createMockClient({
+      registerUserFont: async () => ({ ...answer, families: ['Rose'], filenames: ['rose.ttf'], skippedVariableCount: 0 }),
+      removeLocalAsset: async () => answer,
+      reenableQuarantinedFont: async () => answer,
+    });
+    const handle = createStudioStore({ createClient: async () => client });
+    const state = handle.store.getState;
+    try {
+      await state().connectClient();
+      await state().importManuscript(makeFile('book.epub', [0x50, 0x4b]));
+      vi.mocked(client.listLocalAssets).mockRejectedValue(new QuireError('read failed', 'request_timeout'));
+      for (const [method, change] of changes) {
+        if (method === 'registerCraftAsset') continue;
+        handle.store.setState({ hasUnsavedChanges: false });
+        await change(state());
+        expect(state().hasUnsavedChanges).toBe(changed);
+      }
     } finally {
       handle.dispose();
     }

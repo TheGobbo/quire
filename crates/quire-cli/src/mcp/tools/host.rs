@@ -50,6 +50,7 @@ impl McpServer {
     ) -> Result<Value, McpToolError> {
         let parsed: RegisterFontMcpArgs = parse_args(args)?;
         let (filename, bytes) = parsed.input.resolve_bytes(http_ctx, "font.ttf")?;
+        let fonts = self.session.archive_font_key();
         let report = self.host.assets().install_font_upload(
             &mut self.session,
             &filename,
@@ -69,6 +70,7 @@ impl McpServer {
         }
         let mut out = json!({
             "filenames": report.filenames,
+            "project_changed": self.session.archive_font_key() != fonts,
             "faces_added": report.faces_added,
             "skipped_variable_count": report.skipped_variable_count,
             "skipped_corrupt_count": report.skipped_corrupt_count,
@@ -131,6 +133,7 @@ impl McpServer {
     pub(super) fn tool_remove_local_asset(&mut self, args: &Value) -> Result<Value, McpToolError> {
         let parsed: RemoveLocalAssetMcpArgs = parse_args(args)?;
         let category = parsed.category.as_str();
+        let fonts = (category == "fonts").then(|| self.session.archive_font_key());
         let (removed, rev) = self.host.assets().remove_asset(
             &mut self.session,
             &mut self.library_craft_ids,
@@ -153,7 +156,8 @@ impl McpServer {
         let mut out = json!({
             "category": category,
             "asset_id": parsed.asset_id,
-            "removed": removed
+            "removed": removed,
+            "project_changed": fonts.is_some_and(|before| before != self.session.archive_font_key())
         });
         if category == "fonts"
             && let Some(obj) = out.as_object_mut()
@@ -169,6 +173,7 @@ impl McpServer {
     pub(super) fn tool_reenable_font(&mut self, args: &Value) -> Result<Value, McpToolError> {
         let parsed: AssetIdMcpArgs = parse_args(args)?;
         let assets = self.host.assets();
+        let fonts = self.session.archive_font_key();
         let (reenabled, rev) =
             assets.reenable_quarantined_font(&mut self.session, &parsed.asset_id)?;
         if reenabled {
@@ -181,6 +186,7 @@ impl McpServer {
         Ok(json!({
             "asset_id": parsed.asset_id,
             "reenabled": reenabled,
+            "project_changed": self.session.archive_font_key() != fonts,
             "quarantined_fonts": assets.list().quarantined_fonts,
             "loaded_font_families": self.session.font_families()
         }))
