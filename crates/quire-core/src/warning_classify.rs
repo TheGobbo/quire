@@ -2301,11 +2301,10 @@ impl StructuredWarning {
             ""
         };
         let message = if only_blank {
-            "the range selects only blank pages. Change it or clear it to print the whole book"
-                .into()
+            "the range selects only blank pages. Change or clear the range".into()
         } else {
             format!(
-                "page range selects {selected_pages} of {total_pages} source pages{order}. Clear the range to print the whole book in order"
+                "page range selects {selected_pages} of {total_pages} source pages{order}. Clear the range to include all pages in order"
             )
         };
         Self::new(

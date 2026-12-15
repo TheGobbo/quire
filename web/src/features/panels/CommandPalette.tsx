@@ -2,6 +2,7 @@ import { Search, X } from '@/ui/icons';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { resolveDefaultBookPagesTarget } from '@/features/bookPages/bookPagesModel';
 import { useImposeOptionsSpotlight, useRibbonSpotlight } from '@/features/ribbon/useRibbonSpotlight';
+import { printPass } from '@/features/printSummary';
 import { useI18n } from '@/i18n';
 import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import { useTheme } from '@/theme/ThemeProvider';
@@ -48,6 +49,7 @@ export function CommandPalette() {
     capabilities,
     isLocalBookshelf,
     customSignatures,
+    duplexMode,
     sewingEnabled,
     setRibbonTab,
     setCanvasView,
@@ -78,6 +80,7 @@ export function CommandPalette() {
     capabilities: s.capabilities,
     isLocalBookshelf: s.runtime?.capabilities.bookshelf ?? false,
     customSignatures: Boolean(s.volumeSettings?.imposition.custom_signatures?.length),
+    duplexMode: s.volumeSettings?.imposition.duplex_mode,
     sewingEnabled: Boolean(
       s.volumeSettings?.imposition.sewing_marks?.mode &&
         s.volumeSettings.imposition.sewing_marks.mode !== 'none',
@@ -631,7 +634,7 @@ export function CommandPalette() {
         id: 'download-sheets',
         label: t('palette.cmd.downloadSheets.label'),
         group: gImpose,
-        hint: t('tip.imposeDownload'),
+        hint: printPass(t, duplexMode) ?? t('tip.imposeDownload'),
         keywords: 'download print imposed sheets pdf export',
         requiresBook: true,
         run: () => void requestExportPdf('imposed'),
@@ -859,6 +862,7 @@ export function CommandPalette() {
     canTypeset,
     isLocalBookshelf,
     customSignatures,
+    duplexMode,
     sewingEnabled,
     goTab,
     goImposeOpt,

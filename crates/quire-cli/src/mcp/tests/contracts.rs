@@ -732,26 +732,34 @@ fn imposed_downloads_and_extracted_signatures_identify_the_same_print_pass() {
     srv.session
         .load_project_archive(&sample_archive("Press"))
         .unwrap();
-    let download = |srv: &mut McpServer, args: Value| {
-        let out = srv.dispatch_tool("impose_pdf", &args, Some(&http)).unwrap();
-        let token = out["download_url"]
-            .as_str()
-            .unwrap()
-            .rsplit('/')
-            .next()
-            .unwrap();
-        files.get_for_session(token, &http.session_id).unwrap()
-    };
-    for (mode, pass) in [
-        ("duplex", ""),
-        ("manual_duplex", "-manual"),
-        ("fronts_only", "-fronts"),
-        ("backs_only", "-backs"),
+    for (mode, pass, reverse) in [
+        ("duplex", "", true),
+        ("manual_duplex", "-manual", false),
+        ("fronts_only", "-fronts", false),
+        ("backs_only", "-backs", true),
     ] {
+        let download = |srv: &mut McpServer, mut args: Value| {
+            let out = srv.dispatch_tool("impose_pdf", &args, Some(&http)).unwrap();
+            let token = out["download_url"]
+                .as_str()
+                .unwrap()
+                .rsplit('/')
+                .next()
+                .unwrap();
+            let file = files.get_for_session(token, &http.session_id).unwrap();
+            args["output_path"] = json!(tmp.join(&file.filename));
+            let saved = srv.dispatch_tool("impose_pdf", &args, None).unwrap();
+            for result in [&out, &saved] {
+                assert_eq!(result["duplex_mode"], mode);
+                assert_eq!(result["reverse_manual_backs"], reverse);
+            }
+            file
+        };
         srv.dispatch_tool(
             "set_imposition",
             &json!({ "volume_id": 1, "patch": {
-                "duplex_mode": mode, "sheet_width_mm": 420, "sheet_height_mm": 297,
+                "duplex_mode": mode, "reverse_manual_backs": reverse,
+                "sheet_width_mm": 420, "sheet_height_mm": 297,
                 "sheets_per_signature": 1, "front_flyleaves": 2
             } }),
             Some(&http),

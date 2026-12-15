@@ -496,7 +496,7 @@ impl McpServer {
             .ok_or(quire_core::error::SessionError::VolumeNotFound(volume_id))?
             .imposition;
         let pass = spec.duplex_mode.filename_suffix();
-        match output {
+        let mut out = match output {
             CoreOutput::ImposedSignaturesZip {
                 zip_bytes,
                 signature_count,
@@ -515,19 +515,13 @@ impl McpServer {
                 } else {
                     None
                 };
-                let mut out = json!({
+                json!({
                     "download_url": download_url,
                     "bytes": zip_bytes.len(),
                     "signature_count": signature_count,
                     "warnings": warning_messages(&structured_warnings),
                     "structured_warnings": structured_warnings
-                });
-                if http_ctx.is_none()
-                    && let Some(obj) = out.as_object_mut()
-                {
-                    obj.insert("output_path".into(), json!(output_path));
-                }
-                Ok(out)
+                })
             }
             CoreOutput::ImposedPdf(imposed) => {
                 if full_volume && !parsed.proof {
@@ -553,7 +547,7 @@ impl McpServer {
                 } else {
                     None
                 };
-                let mut out = json!({
+                json!({
                     "download_url": download_url,
                     "bytes": imposed.pdf_bytes.len(),
                     "output_pdf_pages": imposed.output_pdf_pages,
@@ -561,16 +555,16 @@ impl McpServer {
                     "warnings": imposed.warnings,
                     "structured_warnings": imposed.structured_warnings,
                     "plan": imposed.plan
-                });
-                if http_ctx.is_none()
-                    && let Some(obj) = out.as_object_mut()
-                {
-                    obj.insert("output_path".into(), json!(output_path));
-                }
-                Ok(out)
+                })
             }
             _ => unreachable!(),
+        };
+        out["duplex_mode"] = json!(spec.duplex_mode);
+        out["reverse_manual_backs"] = json!(spec.reverse_manual_backs);
+        if http_ctx.is_none() {
+            out["output_path"] = json!(output_path);
         }
+        Ok(out)
     }
 
     pub(super) fn tool_export_test_print(

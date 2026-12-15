@@ -24,7 +24,7 @@ import styles from './SignaturesMapDialog.module.css';
 import { buildSignatureRuns, signatureSlot, type SignatureRun } from '@/features/canvas/signatureRuns';
 import { revealCurrentSignature, useActiveSignature } from '@/features/canvas/useActiveSignature';
 import { gatheringMode, hasCustomSignatures } from '@/features/imposeOptions/imposeOptionsModel';
-import { printMode } from '@/features/printSummary';
+import { printPass } from '@/features/printSummary';
 import { encodeOutputSide } from '@/features/canvas/spreadMath';
 
 export { signatureOfSheet } from '@/features/canvas/signatureRuns';
@@ -263,7 +263,7 @@ export function SignaturesMapDialog() {
   const impBounds = volumeSettings?.bounds.imposition;
   const format = imp?.format ?? 'folio';
   const duplexMode = imp?.duplex_mode ?? 'duplex';
-  const pass = imp && duplexMode !== 'duplex' ? printMode(t, imp) : null;
+  const pass = printPass(t, duplexMode);
   const reverseManualBacks = imp?.reverse_manual_backs ?? true;
   const totalSheets = plan.total_sheets;
   const busy = impositionPending || compileState === 'imposing' || compileState === 'compiling';

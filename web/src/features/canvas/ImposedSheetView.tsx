@@ -4,6 +4,7 @@ import { formatPrintScalePercent, formatStructuredWarning } from '@/client/human
 import { FoldGuides } from '@/components/FoldGuides';
 import { useImposeOptionsSpotlight, useRibbonSpotlight } from '@/features/ribbon/useRibbonSpotlight';
 import { signatureOfSheet } from './signatureRuns';
+import { printPass } from '@/features/printSummary';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
 import { QBadge, QButton, QSheet, QSwitch, usePhoneLayout } from '@/ui';
@@ -228,7 +229,9 @@ export function ImposedSheetView() {
       <div className={styles.canvasStage} data-testid="imposed-empty-stage">
         <div className={styles.emptyCard} data-q-empty-card="">
           <h2 className={styles.emptyCardTitle}>{t('canvas.imposeTitle')}</h2>
-          <p className={styles.emptyCardBody}>{t('canvas.imposePrompt')}</p>
+          <p className={styles.emptyCardBody}>
+            {printPass(t, duplexMode) ?? t('canvas.imposePrompt')}
+          </p>
           <QButton
             variant="primary"
             size="md"
@@ -471,9 +474,7 @@ export function ImposedSheetView() {
                   {t('canvas.sheetBack')}
                 </QButton>
               ) : (
-                <QBadge tone="neutral">
-                  {duplexMode === 'fronts_only' ? t('impose.duplexFronts') : t('impose.duplexBacks')}
-                </QBadge>
+                <QBadge tone="neutral">{printPass(t, duplexMode)}</QBadge>
               )}
               {!foldTools && duplexMode === 'manual_duplex' && (
                 <QBadge tone="neutral">
