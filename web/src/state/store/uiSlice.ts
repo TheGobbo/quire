@@ -1,6 +1,5 @@
 import type { ChapterOverridePatch, MemoryProfile } from '@/client/types';
 import { activeImageWarnings, collectCountedEngineWarnings } from '@/features/panels/inspectorWarnings';
-import { DEFAULT_PAPER_CALIPER_MM } from '@/features/imposeOptions/caliperStack';
 import {
   activeModalOf,
   closeModalPatch,
@@ -164,10 +163,7 @@ export function createUiSlice(
     if (rt.impInFlight || !rt.pendingReimpose) return;
     rt.pendingReimpose = false;
     const s = get();
-    if (s.reimposeOwed) {
-      const caliper = s.volumeSettings?.paper_caliper_mm ?? DEFAULT_PAPER_CALIPER_MM;
-      internals.scheduleAutoImpose(s.activeVolumeId, caliper, 0);
-    }
+    if (s.reimposeOwed) internals.scheduleAutoImpose(s.activeVolumeId, 0);
   };
 
   /** Shared reducer patch for every path that closes Edit Review or Quick Find cleanly. */

@@ -341,7 +341,7 @@ export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {
     structure: s.structure,
     isPdfProject: s.isPdfProject,
     diagnostics: s.diagnostics,
-    imposedOutput: selectCurrentSheets(s),
+    imposedOutput: s.canvasView === 'imposed' ? s.imposedOutput : selectCurrentSheets(s),
     canvasView: s.canvasView,
     leftPaneTab: s.leftPaneTab,
     activeVolumeId: s.activeVolumeId,

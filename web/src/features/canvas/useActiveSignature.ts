@@ -8,14 +8,15 @@ import { decodeOutputSide } from './spreadMath';
 export function useActiveSignature(plan: SignaturePlan | null): number {
   return useStudioSelector((s) => {
     if (!plan || s.canvasView !== 'imposed' || !s.imposedOutput) return 0;
-    const imp = s.volumeSettings?.imposition;
+    const { imposition: imp, plan: displayed } = s.imposedOutput;
     const { sheetNum } = decodeOutputSide(
       s.activeSheetIndex,
-      plan.total_sheets,
-      imp?.duplex_mode,
-      imp?.reverse_manual_backs,
+      displayed?.total_sheets ?? plan.total_sheets,
+      imp.duplex_mode,
+      imp.reverse_manual_backs,
     );
-    return signatureOfSheet(plan, sheetNum);
+    const active = signatureOfSheet(displayed ?? plan, sheetNum);
+    return active <= plan.sheets_per_sig.length ? active : 0;
   });
 }
 

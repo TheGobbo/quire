@@ -208,6 +208,89 @@ describe('export preflight decides from a compile of the current state', () => {
     },
   );
 
+  it.each(['row', 'turn', 'retry', 'superseded', 'library check', 'edit before print'] as const)(
+    'shares automatic sheets with preview and print while honoring a later %s',
+    async (later) => {
+      vi.useFakeTimers();
+      let settings = makeTestVolumeSettings();
+      const client = createMockClient({
+        getVolumeSettings: vi.fn(async () => settings),
+        setImposition: vi.fn(async (_, patch) => {
+          settings = applyOptimisticImposition(settings, patch);
+          return settings;
+        }),
+      });
+      const reply = holdReply();
+      const checking = holdReply();
+      const triggerDownload = vi.fn();
+      const handle = createStudioStore({ createClient: async () => client, triggerDownload });
+      const state = handle.store.getState;
+      const impose = vi.mocked(client.imposePdf);
+      const total = 9;
+      const plan = { ...BASE_SIGNATURE_PLAN, total_sheets: total, sheets_per_sig: [3, 4, 2] };
+      impose.mockImplementation(async () => {
+        const call = impose.mock.calls.length;
+        if (call === 2) {
+          await reply.reply;
+          if (later === 'retry' || later === 'superseded') throw new Error('Failed to impose');
+        }
+        return {
+          plan, warnings: [], pdfBytes: new Uint8Array([call]), outputPdfPages: call === 1 ? 2 * total : total,
+        };
+      });
+      try {
+        await state().connectClient();
+        await state().importManuscript(makeFile('book.epub', [0x50, 0x4b]));
+        state().switchCanvasView('imposed');
+        await state().imposeActiveVolume();
+        await state().updateImposition({ duplex_mode: 'backs_only', reverse_manual_backs: true });
+        await vi.advanceTimersByTimeAsync(200);
+        expect(impose).toHaveBeenCalledTimes(2);
+        if (later === 'library check') client.checkLibrary = () => checking.reply;
+        if (later === 'edit before print') {
+          await state().updateImposition({ duplex_mode: 'fronts_only' });
+        }
+        const jump = state().jumpToSignature(3);
+        const print = state().requestExportPdf('imposed');
+        await vi.advanceTimersByTimeAsync(0);
+        if (later === 'edit before print') {
+          expect(impose).toHaveBeenCalledTimes(3);
+          expect(state().imposedOutput?.imposition.duplex_mode).toBe('fronts_only');
+        } else {
+          expect(impose).toHaveBeenCalledTimes(2);
+          expect(triggerDownload).not.toHaveBeenCalled();
+        }
+        if (later === 'turn') state().setActiveSheetIndex(3);
+        if (later === 'superseded') {
+          await state().updateImposition({ duplex_mode: 'fronts_only' });
+          await vi.advanceTimersByTimeAsync(200);
+        }
+        reply.release();
+        await vi.advanceTimersByTimeAsync(0);
+        checking.release();
+        await Promise.all([jump, print]);
+        if (later === 'library check') expect(impose).toHaveBeenCalledTimes(2);
+        if (later === 'retry' || later === 'superseded') {
+          expect(triggerDownload).not.toHaveBeenCalled();
+          expect(state().compileState).toBe(later === 'retry' ? 'error' : 'ready');
+          await state().requestExportPdf('imposed');
+        }
+        if (later === 'row' || later === 'turn') {
+          expect(state().activeSheetIndex).toBe(later === 'row' ? 1 : total - 2);
+        }
+        expect(state().compileState).toBe('ready');
+        expect(triggerDownload).toHaveBeenCalledOnce();
+        expect(triggerDownload.mock.calls[0][0]).toBe(state().imposedOutput?.pdfBytes);
+        expect(triggerDownload.mock.calls[0][1]).toContain(later === 'superseded' || later === 'edit before print' ? '-fronts-' : '-backs-');
+      } finally {
+        reply.release();
+        checking.release();
+        handle.dispose();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   const twoBooks = () => {
     const volume = (id: number) => ({
       ...makeEpubReport().volumes[0],

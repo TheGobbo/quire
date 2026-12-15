@@ -27,7 +27,6 @@ import { WasmQuireSession, initSync } from '@/wasm-pkg/quire_wasm.js';
 import { SAMPLE_MANIFEST as M } from './manifest';
 import {
   firstChapterId,
-  impositionKey,
   latchRows,
   rowsSkipped,
   markerRemoved,
@@ -172,11 +171,10 @@ function freshStudioSlice(): TutorialSlice {
 
 /**
  * Store-shaped state fed by the real engine. Each method does what the matching store action does
- * to the fields the row checks read; `imposedFor` is what the tutorial records when sheets land.
+ * to the fields the row checks read.
  */
 class Walk {
   s: TutorialSlice;
-  imposedFor: string | null = null;
 
   constructor(readonly book: SampleBook) {
     this.s = freshStudioSlice();
@@ -184,7 +182,7 @@ class Walk {
   }
 
   ctx(starter: TutorialSlice): CheckContext {
-    return { starter, imposedFor: this.imposedFor, manifest: M };
+    return { starter, manifest: M };
   }
 
   set(p: Partial<TutorialSlice>) {
@@ -360,7 +358,7 @@ class Walk {
         patch: { sewing_marks: { mode: M.expected.sewingMode } },
       },
     });
-    this.set({ volumeSettings: settings });
+    this.set({ volumeSettings: settings, reimposeOwed: this.s.imposedOutput !== null });
     return settings;
   }
 
@@ -368,8 +366,12 @@ class Walk {
   impose(): ImposedOutput {
     this.ensureCompiled();
     const imposed = this.book.impose();
-    this.set({ imposedOutput: imposed, compileState: 'ready', canvasView: 'imposed' });
-    this.imposedFor = impositionKey(this.s.volumeSettings?.imposition);
+    const { imposition, imposition_summary } = this.s.volumeSettings!;
+    this.set({
+      imposedOutput: { ...imposed, imposition, imposition_summary },
+      reimposeOwed: false,
+      compileState: 'ready', canvasView: 'imposed',
+    });
     return imposed;
   }
 
@@ -769,6 +771,8 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
       expect(imposed.outputPdfPages).toBe(2 * M.expected.totalSheets);
       expect(imposeRow.done(w.s, ctx())).toBe(true);
       expect(imposeRow.done({ ...w.s, canvasView: 'spread' }, ctx())).toBe(false);
+      expect(imposeRow.done({ ...w.s, impositionPending: true }, ctx())).toBe(false);
+      expect(imposeRow.done({ ...w.s, reimposeOwed: true }, ctx())).toBe(false);
     },
     COMPILE_TIMEOUT_MS,
   );
@@ -849,7 +853,7 @@ describe('the step 4 starter on a store holding the real diagnostics', () => {
     const opened = handle.store.getState();
     expect(opened.inspectorOpen).toBe(true);
     expect(opened.inspectorOpenSections).not.toContain('trailing');
-    const ctx: CheckContext = { starter, imposedFor: null, manifest: M };
+    const ctx: CheckContext = { starter, manifest: M };
     expect(latchRows(step('inspect'), 0, opened, ctx)).toBe(1);
     handle.dispose();
   });

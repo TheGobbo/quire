@@ -110,7 +110,7 @@ export interface RuntimeHelpers extends ReturnType<typeof createWriteRecovery> {
     preferredDocId?: string | null,
   ) => Promise<void>;
   hasPendingPatches: () => boolean;
-  waitForPendingPatches: () => Promise<void>;
+  waitForPendingPatches: (options?: { releaseStaged?: boolean }) => Promise<void>;
   clearPendingPatches: () => void;
   withQueuedOptimistic: (volId: number, base: VolumeSettingsView) => VolumeSettingsView;
   isStillActive: (gen: number, volId: number) => boolean;
@@ -548,10 +548,10 @@ export function createRuntimeHelpers(
     return false;
   };
 
-  const waitForPendingPatches = async () => {
+  const waitForPendingPatches = async ({ releaseStaged = true } = {}) => {
     // Release only edits already staged. A reopened Options dialog can start a new draft
     // while this one is saving.
-    internals.flushImposition();
+    if (releaseStaged) internals.flushImposition();
     while (rt.typoInFlight || rt.impInFlight) {
       if (rt.typoInFlight) {
         await new Promise<void>((resolve) => rt.typoWaiters.push(resolve));

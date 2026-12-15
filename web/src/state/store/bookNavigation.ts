@@ -1,6 +1,7 @@
 import type { QuireClient } from '@/client/types';
 import { chapterLocation } from '@/state/structureTree';
 import { cacheCompiledVolume, MEMORY_PROFILE_VIEW, STUDIO_READ_CHAPTER_OPTS } from './helpers';
+import { renderedSheets, showSheets } from './renderedSheets';
 import type { RuntimeHelpers } from './runtimeHelpers';
 import type { SelectionController, SelectionPick } from './selection';
 import type { SliceSet, StoreGet, StoreInternals, StudioDeps, StudioRuntime } from './types';
@@ -30,12 +31,12 @@ export function createBookNavigation(
     try {
       await prepare(current);
       if (!current()) return get().projectGen === pick.gen;
-      const imposed = await client.imposePdf(pick.volumeId);
+      const settings = get().volumeSettings;
+      const imposed = settings ? renderedSheets(settings, await client.imposePdf(pick.volumeId)) : null;
       if (!current()) return get().projectGen === pick.gen;
       set((s) => ({
         compiledPdfBytes: s.memoryProfile === 'low_memory' ? null : s.compiledPdfBytes,
-        imposedOutput: imposed,
-        reimposeOwed: false,
+        ...showSheets(s, imposed),
         compileState: 'ready',
       }));
       return true;
@@ -53,7 +54,7 @@ export function createBookNavigation(
         const settings = s.volumeSettings;
         if (settings && s.diagnostics && s.canvasView === 'imposed') {
           set({ reimposeOwed: true });
-          internals.scheduleAutoImpose(pick.volumeId, settings.paper_caliper_mm, 0);
+          internals.scheduleAutoImpose(pick.volumeId, 0);
         } else {
           set({ compileState: s.diagnostics ? 'ready' : 'idle' });
         }

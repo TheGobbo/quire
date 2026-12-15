@@ -812,6 +812,7 @@
   "canvas.imposeTitle": "Imposer sur feuilles d'imprimante",
   "canvas.zoomFitSheet": "Ajuster à la feuille",
   "canvas.imposePrompt": "Dispose les pages sur feuilles recto verso prêtes à imprimer, avec repères de pli, de coupe et indices de collationnement en option.",
+  "canvas.previousSheets": "Ces feuilles utilisent les réglages précédents.",
   "canvas.spreadPages": "Pages {left}–{right} sur {total}",
   "canvas.spreadPage": "Page {page} sur {total}",
   "canvas.totalEst": "~{total}",

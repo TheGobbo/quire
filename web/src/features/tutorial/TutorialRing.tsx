@@ -34,6 +34,8 @@ function ringSlice(s: StudioStore): TutorialSlice {
     inspectorOpenSections: s.inspectorOpenSections,
     inspectorNudgeState: s.inspectorNudgeState,
     imposedOutput: s.imposedOutput,
+    impositionPending: s.impositionPending,
+    reimposeOwed: s.reimposeOwed,
     exportPreflight: s.exportPreflight,
     exportedImposedPdfCount: s.exportedImposedPdfCount,
     spotlight: s.spotlight,

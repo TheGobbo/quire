@@ -812,6 +812,7 @@
   "canvas.imposeTitle": "Auf Druckbogen ausschießen",
   "canvas.zoomFitSheet": "Bogen einpassen",
   "canvas.imposePrompt": "Ordnet Seiten auf druckfertigen Duplexbogen an, optional mit Falz-, Beschnitt- und Flattermarken.",
+  "canvas.previousSheets": "Diese Bogen zeigen frühere Einstellungen.",
   "canvas.spreadPages": "Seiten {left}–{right} von {total}",
   "canvas.spreadPage": "Seite {page} von {total}",
   "canvas.totalEst": "~{total}",
