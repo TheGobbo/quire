@@ -1865,6 +1865,7 @@
   "warn.sourcePdfFormAppearance.other": "Page {page} has {count} fields that may print blank or show old values. Check and flatten the form in the original PDF, then reopen it.",
   "warn.sourcePdfUnflattenedAnnotations.one": "Page {page} is missing {count} printable annotation. Flatten annotations in the source PDF and try again.",
   "warn.sourcePdfUnflattenedAnnotations.other": "Page {page} is missing {count} printable annotations. Flatten annotations in the source PDF and try again.",
+  "warn.sourcePdfRecoveredStreams": "Quire recovered content on source PDF page {page} despite a checksum error. Check the page before printing.",
   "warn.sourcePdfUndecodableStreams.one": "Quire could not decode {count} content stream on source PDF page {page}. The sheet may be incomplete. Re-export the PDF and import it again.",
   "warn.sourcePdfUndecodableStreams.other": "Quire could not decode {count} content streams on source PDF page {page}. The sheet may be incomplete. Re-export the PDF and import it again.",
   "warn.mixedPageSizes": "Source PDF contains mixed page sizes ({minW}-{maxW} × {minH}-{maxH} mm); each page will be placed individually in its sheet cell.",

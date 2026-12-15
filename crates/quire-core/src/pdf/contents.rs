@@ -1,5 +1,10 @@
-use std::collections::{BTreeMap, HashMap};
+mod flate;
 
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap};
+use std::io::Write;
+
+use flate2::{Compression, write::ZlibEncoder};
 use lopdf::{DecompressError, Dictionary, Document, Object, ObjectId, Stream};
 
 use super::{ImposeError, SourceObjects};
@@ -156,13 +161,20 @@ fn parameter_dict(doc: &Document, value: &Object) -> lopdf::Result<Object> {
     Ok(Object::Dictionary(direct))
 }
 
-fn decode(doc: &Document, stream: &Stream, budget: usize) -> lopdf::Result<Vec<u8>> {
-    if !stream.dict.has(b"Filter") {
-        return stream.get_plain_content_with_limit(budget);
+fn decode(
+    doc: &Document,
+    stream: &Stream,
+    limit: usize,
+    peak: &mut usize,
+) -> lopdf::Result<(Vec<u8>, bool)> {
+    let filters = if stream.dict.has(b"Filter") {
+        entries(stream.dict.get_deref(b"Filter", doc)?)
+    } else {
+        &[]
+    };
+    if filters.is_empty() {
+        return Ok((stream.get_plain_content_with_limit(limit)?, false));
     }
-    // ISO 32000-1 Table 5 and §7.3.10. lopdf expects direct names and treats
-    // a failed filter lookup as unencoded data. Validate before handing it bytes.
-    let filters = entries(stream.dict.get_deref(b"Filter", doc)?);
     if filters.len() > Stream::MAX_FILTERS {
         return Err(DecompressError::TooManyFilters {
             count: filters.len(),
@@ -170,33 +182,49 @@ fn decode(doc: &Document, stream: &Stream, budget: usize) -> lopdf::Result<Vec<u
         }
         .into());
     }
-    if filters.is_empty() || (!stream.dict.has(b"DecodeParms") && stream.filters().is_ok()) {
-        return stream.get_plain_content_with_limit(budget);
+    // Decode in order so even a Flate member inside a filter chain has to
+    // finish before any downstream decoder gets its input.
+    let params = stream
+        .dict
+        .get(b"DecodeParms")
+        .ok()
+        .map(|p| doc.dereference(p).map(|(_, p)| p))
+        .transpose()?;
+    let mut bytes = Cow::Borrowed(stream.content.as_slice());
+    let mut recovered = false;
+    for (index, filter) in filters.iter().enumerate() {
+        let name = doc.dereference(filter)?.1.as_name()?;
+        let param = match params {
+            Some(Object::Array(items)) => items.get(index),
+            other => other,
+        }
+        .map(|p| parameter_dict(doc, p))
+        .transpose()?;
+        if name == b"FlateDecode" {
+            let member = flate::complete(&bytes, limit, peak)?;
+            recovered |= member.recovered;
+            if !matches!(&param, Some(Object::Dictionary(p)) if p.has(b"Predictor")) {
+                bytes = Cow::Owned(member.bytes);
+                continue;
+            }
+            // lopdf applies TIFF/PNG predictors privately during decompression.
+            // Only a recovered member needs a fresh wrapper for that step.
+            if member.recovered {
+                let mut encoder = ZlibEncoder::new(Vec::new(), Compression::none());
+                encoder.write_all(&member.bytes)?;
+                bytes = Cow::Owned(encoder.finish()?);
+            }
+        }
+        let mut direct = Dictionary::new();
+        direct.set("Filter", Object::Name(name.to_vec()));
+        if let Some(param) = param {
+            direct.set("DecodeParms", param);
+        }
+        let layer = Stream::new(direct, bytes.into_owned());
+        bytes = Cow::Owned(layer.decompressed_content_with_limit(limit)?);
+        *peak = (*peak).max(bytes.len());
     }
-
-    let mut direct = Dictionary::new();
-    let names = filters
-        .iter()
-        .map(|name| {
-            let (_, name) = doc.dereference(name)?;
-            Ok(Object::Name(name.as_name()?.to_vec()))
-        })
-        .collect::<lopdf::Result<Vec<_>>>()?;
-    direct.set("Filter", names);
-    if stream.dict.has(b"DecodeParms") {
-        let params = match stream.dict.get_deref(b"DecodeParms", doc)? {
-            Object::Array(items) => Object::Array(
-                items
-                    .iter()
-                    .take(filters.len())
-                    .map(|item| parameter_dict(doc, item))
-                    .collect::<lopdf::Result<_>>()?,
-            ),
-            value => parameter_dict(doc, value)?,
-        };
-        direct.set("DecodeParms", params);
-    }
-    Stream::new(direct, stream.content.clone()).decompressed_content_with_limit(budget)
+    Ok((bytes.into_owned(), recovered))
 }
 
 pub(crate) fn page_stream<'a>(
@@ -240,9 +268,12 @@ pub(crate) fn page_stream<'a>(
     let mut merged = Vec::new();
     let mut budget = MAX_PAGE_CONTENT_DECOMPRESS_BYTES;
     let mut skipped = 0;
+    let mut recovered = 0;
     for stream in std::iter::once(first).chain(streams) {
-        match decode(doc, stream, budget) {
-            Ok(bytes) => {
+        let mut peak = 0;
+        match decode(doc, stream, budget, &mut peak) {
+            Ok((bytes, repaired)) => {
+                recovered += usize::from(repaired);
                 budget -= bytes.len();
                 merged.extend_from_slice(&bytes);
                 merged.push(b'\n');
@@ -250,12 +281,21 @@ pub(crate) fn page_stream<'a>(
             Err(lopdf::Error::Decompress(DecompressError::MemoryLimitExceeded { .. })) => {
                 return Err(ImposeError::PageContentLimit { page: number });
             }
-            Err(_) => skipped += 1,
+            Err(_) => {
+                // A repeated broken member cannot repeatedly inflate to the full limit.
+                budget -= peak;
+                skipped += 1;
+            }
         }
     }
     if skipped > 0 {
         warnings.push(StructuredWarning::source_pdf_undecodable_streams(
             number, skipped,
+        ));
+    }
+    if recovered > 0 {
+        warnings.push(StructuredWarning::source_pdf_recovered_streams(
+            number, recovered,
         ));
     }
     let mut stream = Stream::new(Dictionary::new(), merged);
@@ -280,7 +320,16 @@ mod tests {
         chunk.compress()?;
         chunk.dict.set("Filter", filter);
         let id = doc.add_object(chunk);
-        let page = doc.add_object(dictionary! { "Contents" => vec![Object::Reference(id); 4] });
+        // A PNG row needs one extra decoded byte for its filter. Only
+        // final content counts against the budget of the following members.
+        let mut row = vec![b' '; MAX_PAGE_CONTENT_DECOMPRESS_BYTES / 4 + 1];
+        row[0] = 0;
+        let params = dictionary! { "Predictor" => 15, "Columns" => (row.len() - 1) as i64 };
+        let mut predicted = Stream::new(dictionary! { "DecodeParms" => params }, row);
+        predicted.compress()?;
+        let mut members = vec![Object::Reference(id); 4];
+        members[0] = doc.add_object(predicted).into();
+        let page = doc.add_object(dictionary! { "Contents" => members });
         let extra = doc.add_object(Stream::new(
             dictionary! { "Filter" => Object::Array(vec![]) },
             vec![b' '],

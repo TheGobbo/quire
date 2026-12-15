@@ -247,3 +247,104 @@ fn one_stream_pages_keep_compression_and_indirect_parameters() -> lopdf::Result<
     }
     Ok(())
 }
+
+#[test]
+fn a_flate_member_never_leaves_an_open_token_in_the_next_stream() -> lopdf::Result<()> {
+    let mut doc = document()?;
+    let pages = doc.get_pages();
+    let flate = doc.add_object(Object::from("FlateDecode"));
+    let mut expected = Vec::new();
+    for i in 1..=8 {
+        let text = format!("BT /F1 12 Tf 36 96 Td (Recovered {i}) Tj ET");
+        let mut data = text.as_bytes().to_vec();
+        if i % 2 == 0 {
+            data = hex(&data);
+        }
+        let mut encoding = dictionary! { "Filter" => flate };
+        if i % 3 == 0 {
+            encoding.set(
+                "DecodeParms",
+                dictionary! { "Predictor" => 2, "Columns" => data.len() as i64 },
+            );
+            data = deflate_row(&data);
+        } else {
+            let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+            encoder.write_all(&data)?;
+            data = encoder.finish()?;
+        }
+        *data.last_mut().unwrap() ^= 1;
+        let mut filters = vec![Object::Reference(flate)];
+        if i % 2 == 0 {
+            filters.push(Object::from("ASCIIHexDecode"));
+        }
+        if i > 4 {
+            data = hex(&data);
+            filters.insert(0, "ASCIIHexDecode".into());
+        }
+        if filters.len() > 1 {
+            if let Some(params) = encoding.remove(b"DecodeParms") {
+                let mut values = vec![Object::Null; filters.len()];
+                values[usize::from(i > 4)] = params;
+                encoding.set("DecodeParms", values);
+            }
+            encoding.set("Filter", filters);
+        }
+        let damaged = doc.add_object(Stream::new(encoding, data));
+        let neighbor = doc.get_dictionary(pages[&i])?.get(b"Contents")?.clone();
+        let mut members = vec![damaged.into(), neighbor];
+        if i % 4 == 0 {
+            let mut enc = ZlibEncoder::new(Vec::new(), Compression::none());
+            enc.write_all(b"BT (an incomplete string) Tj ET")?;
+            let mut cut = enc.finish()?;
+            cut.truncate(cut.len() - 13);
+            let invalid = doc.add_object(Stream::new(dictionary! { "Filter" => flate }, cut));
+            members.insert(1, invalid.into());
+        }
+        doc.get_dictionary_mut(pages[&i])?.set("Contents", members);
+        expected.push(format!("{text} BT /F1 12 Tf 36 72 Td (Page {i}) Tj ET"));
+    }
+    let loaded = load_pdf_for_imposition(&save(&mut doc)?).unwrap();
+    let spec = ImpositionSpec {
+        sheets_per_signature: 1,
+        ..Default::default()
+    };
+    for (signature, pages) in [(None, 0..8), (Some(1), 0..4), (Some(2), 4..8)] {
+        let imposed = impose_loaded_pdf_with_options(&loaded, &spec, 0.1, signature).unwrap();
+        let out = Document::load_mem(&imposed.pdf_bytes)?;
+        let mut printed = Vec::new();
+        for form in forms(&out) {
+            let bytes = form.get_plain_content()?;
+            printed.push(
+                String::from_utf8_lossy(&bytes)
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            );
+        }
+        printed.sort();
+        assert_eq!(printed, expected[pages.clone()]);
+        let mut warnings = imposed
+            .structured_warnings
+            .iter()
+            .filter(|w| w.code == quire_core::diagnostics::WarningCode::SourcePdfDamaged);
+        for page in pages.map(|index| index + 1) {
+            if page % 4 == 0 {
+                let skipped = warnings.next().unwrap();
+                assert_eq!(skipped.page, Some(page));
+                assert_eq!(
+                    skipped.detail,
+                    Some(WarningDetail::SourcePdfUndecodableStreams { page, count: 1 })
+                );
+            }
+            let recovered = warnings.next().unwrap();
+            assert_eq!(recovered.page, Some(page));
+            assert!(!recovered.is_informational());
+            assert_eq!(
+                recovered.detail,
+                Some(WarningDetail::SourcePdfRecoveredStreams { page, count: 1 })
+            );
+        }
+        assert!(warnings.next().is_none());
+    }
+    Ok(())
+}

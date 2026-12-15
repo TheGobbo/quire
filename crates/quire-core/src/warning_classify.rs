@@ -383,6 +383,10 @@ pub enum WarningDetail {
         page: usize,
         count: usize,
     },
+    SourcePdfRecoveredStreams {
+        page: usize,
+        count: usize,
+    },
     SourcePdfUndecodableStreams {
         page: usize,
         count: usize,
@@ -776,6 +780,7 @@ impl WarningDetail {
             | Self::SourcePdfDamaged { .. }
             | Self::SourcePdfUnflattenedAnnotations { .. }
             | Self::SourcePdfFormAppearance { .. }
+            | Self::SourcePdfRecoveredStreams { .. }
             | Self::SourcePdfUndecodableStreams { .. }
             | Self::MixedPageSizes { .. }
             | Self::DroppedContent { .. }
@@ -965,6 +970,7 @@ impl StructuredWarning {
                 WarningDetail::LineOverflow { page, .. }
                 | WarningDetail::SourcePdfUnflattenedAnnotations { page, .. }
                 | WarningDetail::SourcePdfFormAppearance { page, .. }
+                | WarningDetail::SourcePdfRecoveredStreams { page, .. }
                 | WarningDetail::SourcePdfUndecodableStreams { page, .. },
             ) => Some(*page),
             Some(WarningDetail::SourcePdfDamaged { page, .. }) => *page,
@@ -2674,6 +2680,16 @@ impl StructuredWarning {
         )
     }
 
+    pub(crate) fn source_pdf_recovered_streams(page: usize, count: usize) -> Self {
+        Self::new(
+            WarningCode::SourcePdfDamaged,
+            format!(
+                "recovered content on source PDF page {page} despite a checksum error. Check the page before printing"
+            ),
+            Some(WarningDetail::SourcePdfRecoveredStreams { page, count }),
+        )
+    }
+
     pub(crate) fn source_pdf_undecodable_streams(page: usize, count: usize) -> Self {
         Self::new(
             WarningCode::SourcePdfDamaged,
@@ -3276,6 +3292,7 @@ mod tests {
             ("sheet_orientation_mismatch", false),
             ("source_pdf_damaged", false),
             ("source_pdf_form_appearance", false),
+            ("source_pdf_recovered_streams", false),
             ("source_pdf_undecodable_streams", false),
             ("source_pdf_unflattened_annotations", false),
             ("spine_thick", false),
@@ -3753,6 +3770,7 @@ mod tests {
             "running_head_truncated",
             "sheet_orientation_mismatch",
             "source_pdf_form_appearance",
+            "source_pdf_recovered_streams",
             "source_pdf_undecodable_streams",
             "source_pdf_unflattened_annotations",
             "spine_thick",

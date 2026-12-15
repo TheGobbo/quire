@@ -517,7 +517,7 @@ export function countedWarnings(warnings: InspectorWarning[]): InspectorWarning[
     if (blocksPrint(warning)) blocked.push(warning);
     else if (
       warning.code === 'missing_glyphs' || warning.code === 'dropped_content' ||
-      warning.code === 'source_pdf_damaged' ||
+      (warning.code === 'source_pdf_damaged' && warning.detail?.kind !== 'source_pdf_recovered_streams') ||
       warning.code === 'back_page_clipped' || warning.code === 'creep_clips_page'
     ) missing.push(warning);
     else others.push(warning);
