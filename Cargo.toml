@@ -67,6 +67,10 @@ todo = "warn"
 
 [profile.dev]
 debug = 0
+# Incremental caches grow target/ by tens of GB across repeated agent, editor, and check runs.
+# Keeping this in Cargo.toml covers direct `cargo` calls as well as `make` and preserves one
+# shared fingerprint. Set CARGO_INCREMENTAL=1 to opt back in for local edit-compile loops.
+incremental = false
 # Light optimization for workspace crates keeps edit-compile loops fast and preserves
 # debug_assertions + overflow-checks while making hostile-input tests and debug E2E ~8x faster
 # and sharing one unified fingerprint across `cargo build`, `clippy`, and `test`.

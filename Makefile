@@ -5,16 +5,14 @@ CARGO_PROFILE_FLAG := $(if $(filter 1 true yes,$(DEV)),,--release)
 BIN := target/$(if $(filter 1 true yes,$(DEV)),debug,release)/quire
 ARGS ?=
 VERSION ?=
-# Incremental caches grow target/ by tens of GB across repeated agent and check runs.
-# Set CARGO_INCREMENTAL=1 to opt back in for local edit-compile loops.
-export CARGO_INCREMENTAL ?= 0
+DAYS ?= 7
 
-.PHONY: help list install wasm front back native build all dev serve serve-web dev-web ts-bindings check check-rust check-web e2e e2e-smoke e2e-record report release
+.PHONY: help list install wasm front back native build all dev serve serve-web dev-web ts-bindings check check-rust check-web check-scripts prune-target e2e e2e-smoke e2e-record report release
 
 help: ## Show available build, serve, and test targets
 	@awk 'BEGIN {FS = ":.*##"; printf "\n\033[1mQuire Makefile\033[0m\n\n"} \
 		/^[a-zA-Z0-9_-]+:.*?##/ { printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2 } \
-		END { printf "\nOptions:\n  DEV=1          Use debug Rust build (target/debug/quire) instead of --release\n  ARGS=\"...\"     Extra flags passed to quire serve (e.g. ARGS=\"--port 7420 --verbose\")\n  VERSION=...    Release version YYYY.MM.DD[.N] for make release (default: today, UTC)\n  PUSH=1         Push main and the tag to origin after make release\n  DRY_RUN=1      Print what make release would change, without changing anything\n  NO_CHECK=1     Skip make check during make release\n\n" }' $(MAKEFILE_LIST)
+		END { printf "\nOptions:\n  DEV=1          Use debug Rust build (target/debug/quire) instead of --release\n  ARGS=\"...\"     Extra flags passed to quire serve (e.g. ARGS=\"--port 7420 --verbose\")\n  VERSION=...    Release version YYYY.MM.DD[.N] for make release (default: today, UTC)\n  DAYS=...       Age threshold in days for make prune-target (default: 7)\n  PUSH=1         Push main and the tag to origin after make release\n  DRY_RUN=1      Preview make release or make prune-target without changing anything\n  NO_CHECK=1     Skip make check during make release\n\n" }' $(MAKEFILE_LIST)
 
 list: help ## Alias for help (list available make targets)
 
@@ -58,12 +56,12 @@ dev-web: web/node_modules ## Run Vite dev server for Studio frontend
 	cd web && pnpm dev
 
 ts-bindings: ## Regenerate TypeScript contracts in web/src/client/generated/core.ts from quire-core
-	QUIRE_UPDATE_TS_BINDINGS=1 cargo test -p quire-core --features ts-rs --test suite ts_bindings
+	QUIRE_UPDATE_TS_BINDINGS=1 cargo test --workspace --test suite --features quire-core/ts-rs,quire-core/schemars -- --exact ts_bindings::ts_bindings_are_up_to_date
 
 check-rust: ## Run Rust fmt check, clippy (-D warnings), tests, TS contract check, and wasm32 typecheck (no release WASM build)
 	cargo fmt --all -- --check
 	cargo clippy --workspace --all-targets --features quire-core/ts-rs,quire-core/schemars -- -D warnings
-	cargo test --workspace --features quire-core/ts-rs
+	cargo test --workspace --features quire-core/ts-rs,quire-core/schemars
 	cargo check --target wasm32-unknown-unknown -p quire-wasm
 
 web/src/wasm-pkg/quire_wasm.d.ts:
@@ -72,7 +70,13 @@ web/src/wasm-pkg/quire_wasm.d.ts:
 check-web: web/node_modules web/src/wasm-pkg/quire_wasm.d.ts ## Run TypeScript typecheck, Vitest unit tests, and ESLint (bootstraps dev WASM bindings if missing)
 	cd web && pnpm typecheck && pnpm test:unit && pnpm lint
 
-check: check-rust check-web ## Run all Rust and Web checks (bootstraps dev WASM bindings if missing; CI also builds web/dist and gates the release WASM size)
+check-scripts: ## Run Node tests for repository maintenance scripts
+	node --test scripts/prune-target.test.mjs
+
+check: check-rust check-web check-scripts ## Run all Rust, Web, and script checks (bootstraps dev WASM bindings if missing; CI also builds web/dist and gates the release WASM size)
+
+prune-target: ## Prune Cargo target caches unused for DAYS (default: 7; DRY_RUN=1 to preview; run with no active cargo build)
+	node scripts/prune-target.mjs --days $(DAYS) $(if $(filter 1 true yes,$(DRY_RUN)),--dry-run)
 
 e2e: wasm front ## Rebuild WASM + Studio UI + debug binary, then run the dual-runtime + Firefox/WebKit smoke Playwright E2E suite
 	cargo build -p quire-cli

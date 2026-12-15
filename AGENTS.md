@@ -199,7 +199,7 @@ Run these before you report a change as done:
 
 | Command | What it checks |
 |---|---|
-| `make check` | Rust fmt, clippy, tests, the `ts-rs` contract, the wasm32 typecheck, then TypeScript, Vitest, and ESLint (bootstraps dev WASM bindings if `web/src/wasm-pkg` is missing). |
+| `make check` | Rust fmt, clippy, tests, the `ts-rs` contract, the wasm32 typecheck, then TypeScript, Vitest, ESLint, and maintenance script tests (bootstraps dev WASM bindings if `web/src/wasm-pkg` is missing). |
 | `make ts-bindings` | Regenerates `web/src/client/generated/core.ts` after a contract change. |
 | `make wasm` | Builds the release WASM. Warns above `24.00 MiB` and fails above `24.50 MiB` (the Cloudflare Pages cap is `25 MiB`). CI runs the same gate on release tags and manual runs, and on PRs when `crates/`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `web/scripts/build-wasm.mjs`, or `.github/workflows/ci.yml` change. |
 | `make front` | Builds `web/dist`. The native binary embeds it, so rebuild before native tests. |
