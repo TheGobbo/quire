@@ -332,7 +332,7 @@ export interface ExportedArchive {
   structured_warnings: StructuredWarning[];
 }
 
-export interface ExportedTestPrint {
+export interface PrintExport {
   bytes: Uint8Array;
   structured_warnings: StructuredWarning[];
 }
@@ -719,11 +719,11 @@ export interface QuireClient {
     opts?: { fetchPdf?: boolean },
   ): Promise<{ diagnostics: BookDiagnostics; pdfBytes: Uint8Array | null }>;
   imposePdf(volumeId: number, signatureIndex?: number): Promise<ImposedOutput>;
-  exportAllSignaturesZip(volumeId: number): Promise<Uint8Array>;
+  exportAllSignaturesZip(volumeId: number): Promise<PrintExport>;
   exportTestPrintPdf(
     volumeId: number,
     opts: { nodeId?: number; page: number; imposedSheet: boolean },
-  ): Promise<ExportedTestPrint>;
+  ): Promise<PrintExport>;
   calibrationSheetPdf(volumeId?: number): Promise<Uint8Array>;
 
   exportProjectArchive(): Promise<Uint8Array>;

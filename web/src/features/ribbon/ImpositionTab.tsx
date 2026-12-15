@@ -114,7 +114,7 @@ export function ImpositionTab() {
             title={sheetsCurrent ? t('common.upToDate') : t('tip.imposeView')}
             disabled={disabled || working || sheetsCurrent}
             testId="ribbon-impose-view"
-            onClick={() => void imposeActiveVolume(false)}
+            onClick={() => void imposeActiveVolume()}
             {...cmdLabel(t('impose.imposeAndView'))}
           />
           {/* Print Sheets PDF never disables for being current: it is the one-click export. */}

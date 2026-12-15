@@ -2,7 +2,7 @@ use std::sync::Once;
 
 use wasm_bindgen::prelude::*;
 
-use quire_core::command::{CoreCommand, CoreOutput, ExportTestPrintArgs};
+use quire_core::command::{CoreCommand, CoreOutput, ExportTestPrintArgs, ImposePdfArgs};
 use quire_core::diagnostics::StructuredWarning;
 use quire_core::error::SessionError;
 use quire_core::export::ExportManuscriptArgs;
@@ -86,6 +86,22 @@ extern "C" {
 fn export_result(report: &impl serde::Serialize, bytes: &[u8]) -> Result<JsValue, JsValue> {
     let json = serde_json::to_string(report).map_err(|e| JsValue::from_str(&e.to_string()))?;
     Ok(create_export_result(&json, bytes))
+}
+
+fn print_result(
+    bytes: &[u8],
+    structured_warnings: Vec<StructuredWarning>,
+) -> Result<JsValue, JsValue> {
+    #[derive(serde::Serialize)]
+    struct PrintReport {
+        structured_warnings: Vec<StructuredWarning>,
+    }
+    export_result(
+        &PrintReport {
+            structured_warnings,
+        },
+        bytes,
+    )
 }
 
 static PANIC_HOOK_INIT: Once = Once::new();
@@ -732,12 +748,23 @@ impl WasmQuireSession {
             .map_err(session_err)
     }
 
-    pub fn export_all_signatures_zip(&mut self, volume_id: u32) -> Result<Vec<u8>, JsValue> {
-        let (bytes, _) = self
+    pub fn export_all_signatures_zip(&mut self, volume_id: u32) -> Result<JsValue, JsValue> {
+        let CoreOutput::ImposedSignaturesZip {
+            zip_bytes,
+            structured_warnings,
+            ..
+        } = self
             .inner
-            .export_all_signatures_zip(volume_id)
-            .map_err(session_err)?;
-        Ok(bytes)
+            .execute(CoreCommand::ImposePdf(ImposePdfArgs {
+                volume_id,
+                signature_index: None,
+                all_signatures_zip: true,
+            }))
+            .map_err(session_err)?
+        else {
+            unreachable!()
+        };
+        print_result(&zip_bytes, structured_warnings)
     }
 
     pub fn export_test_print_pdf(
@@ -747,10 +774,6 @@ impl WasmQuireSession {
         page_1based: usize,
         imposed_sheet: bool,
     ) -> Result<JsValue, JsValue> {
-        #[derive(serde::Serialize)]
-        struct TestPrintReport {
-            structured_warnings: Vec<StructuredWarning>,
-        }
         let args = ExportTestPrintArgs {
             volume_id,
             node_id: node_id.map(NodeId),
@@ -767,12 +790,7 @@ impl WasmQuireSession {
         else {
             unreachable!()
         };
-        export_result(
-            &TestPrintReport {
-                structured_warnings,
-            },
-            &pdf_bytes,
-        )
+        print_result(&pdf_bytes, structured_warnings)
     }
 
     pub fn export_project_archive(&mut self) -> Result<Vec<u8>, JsValue> {

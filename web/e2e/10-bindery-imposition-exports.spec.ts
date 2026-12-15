@@ -657,6 +657,66 @@ test('a uniform schedule shows its extra paper and leads straight back to the sw
   await expect(id('status-warnings')).toHaveCount(0);
 });
 
+test('signature downloads review only the printable annotations in that file while the canvas is stale', async ({ page }) => {
+  const id = (name: string) => page.getByTestId(name);
+  await openStudio(page);
+  const pdf = buildSamplePdf({
+    title: 'Stamp collection', pages: 32, widthMm: 128, heightMm: 190, missingStampPages: [18],
+  });
+  await importPdfFromWelcome(page, 'stamps.pdf', pdf, 'Stamp collection');
+  await expect(id('imposed-sheet-stage')).toBeVisible();
+  await id('status-open-signatures-map').click();
+
+  // The new sheets are deferred until the dialog closes.
+  await id('sig-dialog-uniform-sigs').click();
+  await expect(id('sig-dialog-uniform-sigs')).toBeChecked();
+  const downloads: string[] = [];
+  page.on('download', (file) => downloads.push(file.suggestedFilename()));
+  for (const target of ['sig-dialog-download-2', 'btn-download-all-sigs-zip']) {
+    const previous = downloads.length;
+    await id(target).click();
+    await expect(id('export-preflight-dialog')).toContainText('Page 18 is missing 1 printable annotation');
+    expect(downloads).toHaveLength(previous);
+    const [file] = await Promise.all([
+      page.waitForEvent('download'), id('preflight-download-anyway').click(),
+    ]);
+    const bytes = await readDownloadBuffer(file);
+    if (target.endsWith('zip')) expectValidSignaturesZip(bytes, 2);
+    else expectValidPdfBuffer(bytes);
+  }
+  const [clean] = await Promise.all([page.waitForEvent('download'), id('sig-dialog-download-1').click()]);
+  expectValidPdfBuffer(await readDownloadBuffer(clean));
+  await expect(id('export-preflight-dialog')).toHaveCount(0);
+  expect(downloads).toHaveLength(3);
+});
+
+test('inspect keeps the reprint page when the book clips a different page', async ({ page }) => {
+  const id = (name: string) => page.getByTestId(name);
+  await openStudio(page);
+  const pdf = buildSamplePdf({
+    title: 'Back register', pages: 12, widthMm: 148.5, heightMm: 210,
+    pageSizesMm: { 9: [100, 160], 10: [100, 210], 11: [100, 160], 12: [100, 160] },
+  });
+  await importPdfFromWelcome(page, 'register.pdf', pdf, 'Back register');
+  await expect(id('imposed-sheet-stage')).toBeVisible();
+  await id('ribbon-impose-options').click();
+  await openOptionsSection(page, 'duplex', 'impose-options-dialog');
+  await setField(page, 'input-offset-x', '6');
+  await setField(page, 'input-offset-y', '6');
+  await openOptionsSection(page, 'signatures', 'impose-options-dialog');
+  await setField(page, 'input-custom-signatures', '1, 1, 1, 1');
+  await id('impose-options-open-signatures-map').click();
+  await id('sig-dialog-download-3').click();
+  await expect(id('export-preflight-dialog')).toContainText(/10 · Back offset clips a page/);
+  await id('preflight-inspect').click();
+  const inspector = id('craft-inspector-body');
+  await expect(inspector).toContainText('Signature 3 PDF');
+  const links = inspector.getByTestId('inspector-warning-page');
+  await expect(links.filter({ hasText: /\b2$/ }).first()).toBeVisible();
+  await links.filter({ hasText: /\b10$/ }).first().click();
+  await expect.poll(() => page.evaluate(() => window.__quireAgent.getCraftTelemetry().activeSpreadPage)).toBe(10);
+});
+
 test('a blank print pass warns only on the affected reprint and locates its source page', async ({ page }) => {
   const id = (name: string) => page.getByTestId(name);
   await openStudio(page);

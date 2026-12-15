@@ -58,7 +58,7 @@ describe('Output tracks the accepted book revision', () => {
       expect(state().imposedOutput).toBeNull();
       expect(state().compileState).toBe('error');
       expect(isImposedViewCurrent(state())).toBe(false);
-      const retried = await state().imposeActiveVolume(false);
+      const retried = await state().imposeActiveVolume();
       expect(retried).not.toBe(before);
       expect(state().imposedOutput).toBe(retried);
       expect(isImposedViewCurrent(state())).toBe(true);
@@ -96,7 +96,7 @@ describe('Output tracks the accepted book revision', () => {
         if (kind === 'book switch') {
           await state().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
           state().setCanvasView('imposed');
-          await state().imposeActiveVolume(false);
+          await state().imposeActiveVolume();
         }
         const impose = vi.mocked(client.imposePdf);
         const render = impose.getMockImplementation()!;
@@ -192,7 +192,7 @@ describe('Output tracks the accepted book revision', () => {
         const request = () => {
           switch (kind) {
             case 'compile': return [delay(client.compileBook), state().compileActiveVolume()] as const;
-            case 'sheets': return [delay(client.imposePdf), state().imposeActiveVolume(false)] as const;
+            case 'sheets': return [delay(client.imposePdf), state().imposeActiveVolume()] as const;
             case 'cached PDF': return [delay(client.getCompiledPdf!), state().downloadReadingPdf()] as const;
             case 'signature': return [delay(client.imposePdf), state().downloadSignaturePdf(1)] as const;
             case 'test print': return [delay(client.exportTestPrintPdf), state().downloadTestPrint({ page: 1, imposedSheet: false })] as const;
@@ -220,14 +220,14 @@ describe('Output tracks the accepted book revision', () => {
     const { handle, client, state } = await openImposeOptions();
     try {
       state().setImposeOptionsOpen(false);
-      await state().imposeActiveVolume(false);
+      await state().imposeActiveVolume();
       handle.store.setState({ activeSheetIndex: 3, canvasView: 'imposed' });
       await state().requestExportPdf('imposed');
       state().cancelExportPreflight();
       expect(state().activeSheetIndex).toBe(3);
       const imposed = state().imposedOutput!;
       vi.mocked(client.imposePdf).mockResolvedValueOnce({ ...imposed, outputPdfPages: 2 });
-      await state().imposeActiveVolume(false);
+      await state().imposeActiveVolume();
       expect(state().activeSheetIndex).toBe(1);
     } finally {
       handle.dispose();
@@ -322,7 +322,7 @@ describe('Impose Options preview edits', () => {
 
   it('retains the confirmed geometry and refreshes existing sheets after a separate setting fails', async () => {
     const { handle, client, state } = await openImposeOptions();
-    await state().imposeActiveVolume(false);
+    await state().imposeActiveVolume();
     vi.mocked(client.imposePdf).mockClear();
     const first = applyOptimisticImposition(state().volumeSettings!, { creep_mm: 0.7 });
     vi.mocked(client.setImposition)
@@ -349,7 +349,7 @@ describe('Impose Options preview edits', () => {
       let release!: () => void;
       const reply = new Promise<void>((resolve) => { release = resolve; });
       try {
-        await state().imposeActiveVolume(false);
+        await state().imposeActiveVolume();
         const impose = vi.mocked(client.imposePdf).mockClear();
         const render = impose.getMockImplementation()!;
         impose.mockImplementationOnce(async (...args) => {
@@ -374,7 +374,7 @@ describe('Impose Options preview edits', () => {
         expect(state().imposedOutput).toBeNull();
         expect(state().lastError).toBeNull();
 
-        await state().imposeActiveVolume(false);
+        await state().imposeActiveVolume();
         expect(state().imposedOutput).not.toBeNull();
         expect(state().compileState).toBe('ready');
       } finally {
@@ -684,7 +684,7 @@ describe('createStudioStore (layout, compile & dialog handoffs)', () => {
     await store.getState().importManuscript(makeFile('lowmem.epub', [0x50, 0x4b, 0x03, 0x04]));
     store.getState().setMemoryProfile('low_memory');
 
-    await store.getState().imposeActiveVolume(false);
+    await store.getState().imposeActiveVolume();
     // low_memory releases reading bytes while keeping diagnostics and imposedOutput,
     // and diagnostics.estimated_spine_mm uses core's compiled_spine_mm (7.4 mm).
     expect(store.getState().compiledPdfBytes).toBeNull();

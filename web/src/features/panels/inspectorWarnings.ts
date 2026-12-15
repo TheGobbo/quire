@@ -13,6 +13,7 @@ import type {
   ImageDiagnostic,
   ImageRole,
   ImposedOutput,
+  PrintExport,
   PreambleDecision,
   StructureDecision,
   StructurePolicy,
@@ -23,7 +24,7 @@ import type {
 } from '@/client/types';
 import type { I18nContextValue } from '@/i18n';
 import { chapterLocation, nodeDisplayTitle } from '@/state/structureTree';
-import type { ExportPreflightDelivery } from '@/state/store/types';
+import type { ExportPreflightDelivery, InspectorPrintReport } from '@/state/store/types';
 import type { RibbonTabId } from '@/state/studioStore';
 
 export interface GuidedWarningAction {
@@ -48,6 +49,7 @@ export interface InspectorWarning {
   /** The core's `StructuredWarning.informational`; absent on warnings the Studio makes. */
   informational?: boolean;
   uiKind?: 'oversize' | 'excluded' | 'preview';
+  printTarget?: InspectorPrintReport['target'];
 }
 
 /** Chapter overrides can address both typesetting limits and rejected opening artwork. */
@@ -282,6 +284,9 @@ export interface EngineWarningSources {
     Partial<Pick<BookDiagnostics, 'image_warnings'>>) | null;
   chapterPreview?: Pick<ChapterPreview, 'structured_warnings'> | null;
   imposedOutput?: Pick<ImposedOutput, 'warnings' | 'structured_warnings'> | null;
+  /** A reprint or archive can include a different set of pages from the canvas. */
+  prepared?: Pick<PrintExport, 'structured_warnings'>;
+  printReport?: InspectorPrintReport | null;
   /** The Inspector shows both outputs. An export only checks the file being saved. */
   output?: 'reading' | 'imposed';
   extra?: InspectorWarning[];
@@ -329,7 +334,7 @@ export function collectEngineWarnings(
   sources: EngineWarningSources,
   i18n: WarningI18n,
 ): InspectorWarning[] {
-  const imposedWarnings = toStructuredList(
+  const imposedWarnings = sources.prepared?.structured_warnings ?? toStructuredList(
     sources.imposedOutput?.structured_warnings,
     sources.imposedOutput?.warnings,
   );
@@ -350,13 +355,20 @@ export function collectEngineWarnings(
     sources.structure?.structured_warnings,
     sources.structure?.warnings,
   );
+  const { printReport } = sources;
+  const keepPrediction = (warning: InspectorWarning) => sources.prepared
+    ? !isSheetImpositionOnlyWarning(warning)
+    : !(imposedScaleWarn && warning.code === 'pages_scaled_down');
   const rawWarnings: InspectorWarning[] = [
     ...(sources.extra ?? []),
     ...structureImportWarnings,
     ...structureWarnings,
-    ...volumeWarnings.filter((w) => !(imposedScaleWarn && w.code === 'pages_scaled_down')),
-    ...diagWarnings.filter((w) => !(imposedScaleWarn && w.code === 'pages_scaled_down')),
+    ...volumeWarnings.filter(keepPrediction),
+    ...diagWarnings.filter(keepPrediction),
     ...imposedWarnings,
+    // A reprint can name a different page than the book's worst case. Retain
+    // its source link, but let duplicate findings keep their book-wide label.
+    ...(printReport?.warnings.map((w) => ({ ...w, printTarget: printReport.target })) ?? []),
   ];
   const seen = new Set<string>();
   return rawWarnings.filter((w) => {
@@ -521,7 +533,7 @@ export function exportPreflightEngineWarnings(
   if (kind === 'imposed') {
     const { diagnostics, volumeSettings, imposedOutput } = sources;
     const warnings = collectCountedEngineWarnings({
-      diagnostics, volumeSettings, imposedOutput, extra, output: kind,
+      diagnostics, volumeSettings, imposedOutput, extra, output: kind, prepared: delivery?.file,
     }, i18n);
     return warnings.flatMap((warning) => imposedWarningForDelivery(warning, delivery));
   }

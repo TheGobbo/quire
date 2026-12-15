@@ -15,7 +15,7 @@ import {
   type EditBlockResult,
   type ExportedArchive,
   type ExportedManuscript,
-  type ExportedTestPrint,
+  type PrintExport,
   type ExportManuscriptFormat,
   type ExportManuscriptInput,
   type ExportPresetArgs,
@@ -1453,9 +1453,9 @@ export class LocalHttpQuireClient implements QuireClient {
     return this.fetchBinary(res.download_url, gen);
   }
 
-  async exportAllSignaturesZip(volumeId: number): Promise<Uint8Array> {
+  async exportAllSignaturesZip(volumeId: number): Promise<PrintExport> {
     const gen = this.closeGen;
-    const res = await this.callTool<{ download_url?: string }>('impose_pdf', {
+    const res = await this.callTool<{ download_url?: string; structured_warnings?: StructuredWarning[] }>('impose_pdf', {
       volume_id: volumeId,
       all_signatures_zip: true,
     });
@@ -1465,13 +1465,16 @@ export class LocalHttpQuireClient implements QuireClient {
     if (!res.download_url) {
       throw new QuireError('Server did not return signatures ZIP download_url', 'internal');
     }
-    return this.fetchBinary(res.download_url, gen);
+    return {
+      bytes: await this.fetchBinary(res.download_url, gen),
+      structured_warnings: res.structured_warnings ?? [],
+    };
   }
 
   async exportTestPrintPdf(
     volumeId: number,
     opts: { nodeId?: number; page: number; imposedSheet: boolean },
-  ): Promise<ExportedTestPrint> {
+  ): Promise<PrintExport> {
     const gen = this.closeGen;
     const args: Record<string, unknown> = {
       volume_id: volumeId,

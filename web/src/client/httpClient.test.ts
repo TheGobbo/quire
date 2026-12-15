@@ -99,6 +99,7 @@ describe('LocalHttpQuireClient', () => {
 
   it('requests proofs only for the full-volume views that precede print preflight', async () => {
     const requests: unknown[] = [];
+    const warnings = [{ code: 'dropped_content', page: 6, message: 'Missing annotation', informational: false }];
     vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
       if (init?.method === 'DELETE') return new Response(null, { status: 204 });
       if (String(input).includes('/api/files/')) return new Response(new Uint8Array([1]));
@@ -109,7 +110,9 @@ describe('LocalHttpQuireClient', () => {
       requests.push(params);
       return jsonResponse({
         jsonrpc: '2.0', id,
-        result: { content: [{ type: 'text', text: '{"download_url":"/api/files/print"}' }] },
+        result: { content: [{ type: 'text', text: JSON.stringify({
+          download_url: '/api/files/print', structured_warnings: warnings,
+        }) }] },
       });
     });
     const client = makeClient();
@@ -118,7 +121,9 @@ describe('LocalHttpQuireClient', () => {
       await client.compileBook(2);
       await client.imposePdf(2);
       await client.imposePdf(2, 3);
-      await client.exportAllSignaturesZip(2);
+      expect(await client.exportAllSignaturesZip(2)).toEqual({
+        bytes: new Uint8Array([1]), structured_warnings: warnings,
+      });
       expect(requests).toEqual([
         { name: 'compile_book', arguments: { volume_id: 2, proof: true } },
         { name: 'impose_pdf', arguments: { volume_id: 2, proof: true } },

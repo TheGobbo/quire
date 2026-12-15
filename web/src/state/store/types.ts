@@ -31,6 +31,7 @@ import type {
   PhysicalSplitSpec,
   PresetApplied,
   PresetExported,
+  PrintExport,
   ProjectCapabilities,
   QuireClient,
   ReplaceManuscriptStageOptions,
@@ -43,6 +44,7 @@ import type {
   SmartTypographyOptions,
   StagedBatchFilePayload,
   StructureReport,
+  StructuredWarning,
   TextFormat,
   TypographyCleanReport,
   TypographyPatch,
@@ -76,9 +78,13 @@ export interface HeldExportImposed {
 }
 
 /** Non-default download target gated by the export preflight (e.g. Signatures Map downloads). */
-export type ExportPreflightDelivery =
+export type ExportPreflightDelivery = (
   | { type: 'signature'; signatureIndex: number }
-  | { type: 'all_signatures_zip' };
+  | { type: 'all_signatures_zip' }
+) & {
+  /** Absent until the initial safety checks allow rendering the requested file. */
+  file?: PrintExport;
+};
 
 /**
  * An open export preflight. An Imposed PDF preflight holds the sheets it decided from, so every
@@ -89,6 +95,12 @@ export interface ExportPreflightState {
   imposed?: HeldExportImposed;
   /** Present when confirming the preflight delivers a Signatures Map export instead of the full PDF. */
   delivery?: ExportPreflightDelivery;
+}
+
+/** Only the findings follow the reader into the Inspector. Release the download bytes. */
+export interface InspectorPrintReport {
+  target: number | 'zip';
+  warnings: StructuredWarning[];
 }
 
 /** `returnToBookOptions` reopens Book Options when Book Pages closes. */
@@ -323,6 +335,7 @@ export interface StudioState {
   inspectorHasOpened: boolean;
   /** One-shot reveal target scrolled and focused when an opener jumps to a section. */
   inspectorReveal: { section: InspectorTabId; token: number } | null;
+  inspectorPrintReport: (InspectorPrintReport & { volumeId: number; version: number }) | null;
   /** Persisted nudge limits (null = use `ContractBounds` default). */
   inspectorNudgeMaxLeading: number | null;
   inspectorNudgeMaxTracking: number | null;
@@ -513,6 +526,7 @@ export interface StudioActions {
     sections?: InspectorTabId[];
     addSections?: InspectorTabId[];
     reveal?: InspectorTabId;
+    printReport?: InspectorPrintReport;
   }) => void;
   toggleInspectorSection: (section: InspectorTabId) => void;
   /**
@@ -667,7 +681,7 @@ export interface StudioActions {
   stageImposition: (patch: ImpositionPatch) => void;
   updateImposition: (patch: ImpositionPatch, onInvalid?: (message: string) => void) => Promise<boolean>;
   compileActiveVolume: (opts?: { preservePage?: boolean }) => Promise<BookDiagnostics | null>;
-  imposeActiveVolume: (download?: boolean) => Promise<ImposedOutput | null>;
+  imposeActiveVolume: () => Promise<ImposedOutput | null>;
   downloadSignaturePdf: (signatureIndex: number) => Promise<void>;
   downloadAllSignaturesZip: () => Promise<void>;
   downloadTestPrint: (opts: { page: number; imposedSheet: boolean; nodeId?: number }) => Promise<TestPrintReport | null>;

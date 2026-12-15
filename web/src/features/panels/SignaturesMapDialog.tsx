@@ -276,7 +276,7 @@ export function SignaturesMapDialog() {
     let firstSheet = row.firstSheet;
     let sheetsTotal = totalSheets;
     if (!imposedOutput) {
-      const imposed = await imposeActiveVolume(false);
+      const imposed = await imposeActiveVolume();
       if (!imposed) return;
       outputPages = imposed.outputPdfPages;
       // A new plan or duplex mode can change the sheet indices and output length.

@@ -166,7 +166,7 @@ export function ImposedSheetView() {
       compileState !== 'error'
     ) {
       reimposeRequested.current = true;
-      void imposeActiveVolume(false);
+      void imposeActiveVolume();
     }
   }, [
     imposedOutput,
@@ -236,7 +236,7 @@ export function ImposedSheetView() {
             busy={compileState === 'imposing'}
             disabled={compileState === 'compiling'}
             testId="btn-impose-from-canvas"
-            onClick={() => void imposeActiveVolume(false)}
+            onClick={() => void imposeActiveVolume()}
           >
             {t('impose.imposeAndView')}
           </QButton>

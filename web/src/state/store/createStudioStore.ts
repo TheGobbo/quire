@@ -259,6 +259,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       inspectorOpenSections: [],
       inspectorHasOpened: false,
       inspectorReveal: null,
+      inspectorPrintReport: null,
       inspectorNudgeMaxLeading: null,
       inspectorNudgeMaxTracking: null,
       inspectorNudgeState: null,

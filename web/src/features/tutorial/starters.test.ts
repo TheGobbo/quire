@@ -131,18 +131,18 @@ describe('the Imposed PDF download count step 6 reads', () => {
     expect(get().exportedImposedPdfCount).toBe(0);
     await get().compileActiveVolume();
 
-    await get().imposeActiveVolume(true);
+    await get().requestExportPdf('imposed');
     expect(triggerDownload).toHaveBeenCalledTimes(1);
     expect(get().exportedImposedPdfCount).toBe(1);
-    await get().imposeActiveVolume(false);
+    await get().imposeActiveVolume();
     expect(get().exportedImposedPdfCount).toBe(1);
-    await get().imposeActiveVolume(true);
+    await get().requestExportPdf('imposed');
     expect(get().exportedImposedPdfCount).toBe(2);
 
     expect(await get().importManuscript(makeFile('next.epub', [0x50, 0x4b, 0x03, 0x04]))).toBe(true);
     expect(get().exportedImposedPdfCount).toBe(0);
     await get().compileActiveVolume();
-    await get().imposeActiveVolume(true);
+    await get().requestExportPdf('imposed');
     expect(get().exportedImposedPdfCount).toBe(1);
 
     await get().closeProject();

@@ -146,6 +146,7 @@ export function createProjectLifecycleSlice(
     inspectorOpenSections: [],
     inspectorHasOpened: false,
     inspectorReveal: null,
+    inspectorPrintReport: null,
     inspectorNudgeMaxLeading: null,
     inspectorNudgeMaxTracking: null,
     inspectorNudgeState: null,
