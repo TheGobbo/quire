@@ -65,7 +65,7 @@ import {
   subscribePhoneKeyBarHost,
 } from './phoneKeyBarHost';
 import { preformattedEditFormat, preformattedEditorText } from './preformattedText';
-import { alignAttr, headingClass, ReadOnlyBlockContent } from './ReadOnlyBlockContent';
+import { alignAttr, CaptionRuns, headingClass, ReadOnlyBlockContent } from './ReadOnlyBlockContent';
 import {
   chapterHasCjk,
   findRichInlineKinds,
@@ -741,7 +741,15 @@ const BlockCard = memo(function BlockCard({
           </div>
           {parsedImage.caption && (
             <div className={styles.msImageCaption} dir={bookDir}>
-              {parsedImage.caption}
+              {block.caption ? (
+                <CaptionRuns
+                  block={block}
+                  marks={blockMarks}
+                  footnoteLabel={footnoteLabel}
+                  showAfter={showResult}
+                  onClickMark={onMarkClick}
+                />
+              ) : parsedImage.caption}
             </div>
           )}
         </div>
@@ -1090,6 +1098,9 @@ const BlockCard = memo(function BlockCard({
           bookDir={bookDir}
           sceneBreakGlyph={sceneBreakGlyph}
           footnoteLabel={footnoteLabel}
+          marks={blockMarks}
+          showAfter={showResult}
+          onClickMark={onMarkClick}
         />
       )}
     </div>
@@ -1610,7 +1621,11 @@ export function TextEditView({
   });
 
   return (
-    <div className={styles.textViewShell} data-testid="text-edit-view" inert={openingProject || indicesChanging}>
+    <div
+      className={`${styles.textViewShell} ${reviewPanel !== null ? styles.edReview : ''}`}
+      data-testid="text-edit-view"
+      inert={openingProject || indicesChanging}
+    >
       <div className={styles.edTextHead} data-q-slot="pane-header">
         <div className={styles.editorContainer}>
           {selectedContainer && (
@@ -1638,8 +1653,19 @@ export function TextEditView({
 
           <div className={styles.editorHeader} data-sticky-header="">
             <div className={styles.editorIdentity}>
-              <h2 className={styles.editorTitle} title={nodeDisplayTitle(activeChapter)}>
-                {nodeDisplayTitle(activeChapter)}
+              <h2
+                className={styles.editorTitle}
+                ref={(heading) => {
+                  if (heading) heading.title = heading.textContent ?? '';
+                }}
+              >
+                <InlineRuns
+                  fallbackText={activeChapterMarks.title ? activeChapter.title : nodeDisplayTitle(activeChapter)}
+                  footnoteLabel={footnoteLabel}
+                  marks={activeChapterMarks.title}
+                  showAfter={showResult}
+                  onClickMark={handleMarkClick}
+                />
               </h2>
               <span className={styles.editorMeta} title={chapterMeta}>
                 {chapterMeta}
@@ -1738,7 +1764,7 @@ export function TextEditView({
           )}
           <div
             ref={sheetRef}
-            className={`${styles.manuscriptSheet} ${reviewPanel !== null ? styles.edReview : ''}`}
+            className={styles.manuscriptSheet}
           >
             {Array.from(detached, (key) => (
               <DraftRecovery key={key} draftKey={key} text={textDrafts[key].value} />

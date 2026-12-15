@@ -258,48 +258,46 @@ export function extractSampleOccurrences(sample: TypographyDiffSample): SampleOc
 
     const key = occurrenceKey(sample.node_id, blockIndex, ordinal);
     const marks: EditTextMark[] = [];
-    if (blockIndex !== null) {
-      if (seg.marks && seg.marks.length > 0) {
-        // The leaves partition the change's text in order, so each leaf expects its own slice.
-        const leafTotal = seg.marks.reduce((sum, m) => sum + (m.end - m.start), 0);
-        let consumed = 0;
-        for (const [i, m] of seg.marks.entries()) {
-          const expect =
-            leafTotal === seg.text.length ? seg.text.slice(consumed, consumed + (m.end - m.start)) : undefined;
-          consumed += m.end - m.start;
-          marks.push({
-            key,
-            nodeId: sample.node_id,
-            blockIndex,
-            ordinal,
-            leaf: m.leaf,
-            start: m.start,
-            end: m.end,
-            plainStart: seg.plain_start,
-            plainEnd: seg.plain_end,
-            expect,
-            after: seg.after,
-            continuation: i > 0,
-            skipped: false,
-            current: false,
-          });
-        }
-      } else if (seg.plain_start != null && seg.plain_end != null) {
+    if (seg.marks && seg.marks.length > 0) {
+      // The leaves partition the change's text in order, so each leaf expects its own slice.
+      const leafTotal = seg.marks.reduce((sum, m) => sum + (m.end - m.start), 0);
+      let consumed = 0;
+      for (const [i, m] of seg.marks.entries()) {
+        const expect =
+          leafTotal === seg.text.length ? seg.text.slice(consumed, consumed + (m.end - m.start)) : undefined;
+        consumed += m.end - m.start;
         marks.push({
           key,
           nodeId: sample.node_id,
           blockIndex,
           ordinal,
-          start: seg.plain_start,
-          end: seg.plain_end,
+          leaf: m.leaf,
+          start: m.start,
+          end: m.end,
           plainStart: seg.plain_start,
           plainEnd: seg.plain_end,
-          expect: seg.text,
+          expect,
           after: seg.after,
+          continuation: i > 0,
           skipped: false,
           current: false,
         });
       }
+    } else if (seg.plain_start != null && seg.plain_end != null) {
+      marks.push({
+        key,
+        nodeId: sample.node_id,
+        blockIndex,
+        ordinal,
+        start: seg.plain_start,
+        end: seg.plain_end,
+        plainStart: seg.plain_start,
+        plainEnd: seg.plain_end,
+        expect: seg.text,
+        after: seg.after,
+        skipped: false,
+        current: false,
+      });
     }
 
     items.push({
@@ -319,23 +317,22 @@ export function extractSampleOccurrences(sample: TypographyDiffSample): SampleOc
   return items;
 }
 
-/** Builds the active chapter's inline mark table keyed by block index for `InlineRuns`. */
+/** Builds the active chapter's title and block marks for Text view. */
 export function buildChapterMarks(
   samples: readonly TypographyDiffSample[],
   activeNodeId: number | null,
   currentOccurrenceKey: string | null,
   skippedSet: ReadonlySet<string>,
-): Record<number, EditTextMark[]> {
+): EditToolState['activeChapterMarks'] {
   if (activeNodeId === null || samples.length === 0) return {};
-  const out: Record<number, EditTextMark[]> = {};
+  const out: EditToolState['activeChapterMarks'] = {};
   for (const sample of samples) {
-    // Titles get no marks: Text view draws the title in its header, outside the marked blocks, so
-    // the result view does not show title changes.
-    if (sample.node_id !== activeNodeId || sample.block_index == null) continue;
+    if (sample.node_id !== activeNodeId) continue;
+    const index = sample.block_index ?? 'title';
     const occs = extractSampleOccurrences(sample);
     for (const occ of occs) {
       if (occ.marks.length === 0) continue;
-      const list = out[sample.block_index] ?? [];
+      const list = (out[index] ??= []);
       for (const m of occ.marks) {
         list.push({
           ...m,
@@ -343,7 +340,6 @@ export function buildChapterMarks(
           current: occ.key === currentOccurrenceKey,
         });
       }
-      out[sample.block_index] = list;
     }
   }
   return out;
