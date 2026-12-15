@@ -1,90 +1,10 @@
-import type { Locator, Page } from '@playwright/test';
-import type { CoreCommand } from '../src/client/generated/core';
+import type { Locator } from '@playwright/test';
 import { buildSampleEpub, buildZip, extractZipEntries } from './fixtures';
 import { importEpubFromWelcome, openStudio, readDownloadBuffer, waitForDraftSaved } from './helpers';
+import { whilePending } from './pendingOperation';
 import { expect, test } from './test';
 
 const chapterCount = 240;
-
-/** Pause delivery to the engine. Check UI state only once the intended request is queued. */
-async function whilePending(
-  page: Page,
-  operation: 'chapters' | 'scan' | 'split' | 'organize' | 'partition' | 'preset' | 'combine' | 'manuscript' | 'archive',
-  start: () => Promise<void>,
-  check: () => Promise<void>,
-) {
-  const gate = await page.evaluateHandle(({ operation, chapterCount }) => {
-    const queued: (() => void)[] = [];
-    const post = Worker.prototype.postMessage;
-    const send = window.fetch;
-    if (document.querySelector('[data-quire-runtime="local_native"]')) {
-      window.fetch = async (...args) => {
-        const [url, init] = args;
-        if (typeof url === 'string' && url.endsWith('/mcp') && typeof init?.body === 'string') {
-          const { params } = JSON.parse(init.body) as {
-            params?: { name: string; arguments: { tree_limit?: number; dry_run?: boolean; include_system_fonts?: boolean } };
-          };
-          const name = params?.name;
-          const fields = params?.arguments;
-          const hold = {
-            chapters: name === 'inspect_structure' && (fields?.tree_limit ?? 0) >= chapterCount,
-            organize: name === 'update_node' || name === 'group_nodes',
-            partition: name === 'set_explicit_splits' && !fields?.dry_run,
-            preset: name === 'export_preset',
-            combine: name === 'import_manuscripts',
-            manuscript: name === 'export_manuscript',
-            archive: name === 'save_project_archive' && fields?.include_system_fonts,
-            split: name === 'set_explicit_splits' && fields?.dry_run,
-            scan: name === 'smart_typography' && fields?.dry_run,
-          }[operation];
-          if (hold) await new Promise<void>((resolve) => queued.push(resolve));
-        }
-        return send(...args);
-      };
-    } else {
-      Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
-        const message = args[0] as { method?: string; args?: CoreCommand[] };
-        const cmd = message?.method === 'command' ? message.args?.[0] : undefined;
-        const action = typeof cmd === 'object' ? cmd : undefined;
-        const splits = action && 'set_physical_splits' in action ? action.set_physical_splits : undefined;
-        const explicit = splits && 'explicit' in splits ? splits.explicit : undefined;
-        const edit = action && 'edit_text' in action ? action.edit_text : undefined;
-        const hold = {
-          chapters: action && 'inspect_structure' in action && action.inspect_structure.tree_limit >= chapterCount,
-          organize: action && 'organize_literary' in action,
-          partition: explicit?.dry_run === false,
-          preset: action && 'export_preset' in action,
-          combine: message?.method === 'importManuscripts',
-          manuscript: message?.method === 'exportManuscript',
-          archive: message?.method === 'exportProjectArchive',
-          split: explicit?.dry_run,
-          scan: edit && 'smart_typography' in edit && edit.smart_typography.dry_run,
-        }[operation];
-        const deliver = () => post.apply(this, args as Parameters<Worker['postMessage']>);
-        if (hold) queued.push(deliver);
-        else deliver();
-      };
-    }
-    return {
-      queued,
-      release() {
-        window.fetch = send;
-        Worker.prototype.postMessage = post;
-        queued.forEach((deliver) => deliver());
-      },
-    };
-  }, { operation, chapterCount });
-  try {
-    await start();
-    await expect.poll(() => gate.evaluate((g) => g.queued.length), {
-      message: `Expected a pending ${operation} request`,
-    }).toBeGreaterThan(0);
-    await check();
-  } finally {
-    await gate.evaluate((g) => g.release());
-    await gate.dispose();
-  }
-}
 
 test.beforeEach(async ({ page }) => {
   await openStudio(page);
@@ -120,7 +40,7 @@ test('slow chapter loading stays centered and a late reply respects Escape', asy
   const dialog = page.getByTestId('split-books-dialog');
   const stage = dialog.getByTestId('split-books-loading');
   const card = stage.getByRole('status', { name: /Loading chapters/ });
-  await whilePending(page, 'chapters', () => page.getByTestId('ribbon-split-books').click(), async () => {
+  await whilePending(page, { chapters: chapterCount }, () => page.getByTestId('ribbon-split-books').click(), async () => {
     await expect(card).toBeVisible();
     const offset = await card.evaluate((el) => {
       const body = el.parentElement!.getBoundingClientRect();
@@ -156,7 +76,7 @@ test('Include all uses the current exclusions while the split preview is pending
     await dialog.getByTestId('split-include-all').click();
     await expect(note).toHaveCount(0);
   });
-  await expect(dialog.getByTestId('splits-summary')).toContainText('240 ch');
+  await expect(dialog.getByTestId('splits-summary')).toContainText(`${chapterCount} ch`);
   await expect(apply).toBeDisabled();
 });
 

@@ -26,6 +26,7 @@ import { createMockClient } from '@/state/store/testHarness';
 import { WasmQuireSession, initSync } from '@/wasm-pkg/quire_wasm.js';
 import { SAMPLE_MANIFEST as M } from './manifest';
 import {
+  checkRows,
   firstChapterId,
   latchRows,
   rowsSkipped,
@@ -33,6 +34,7 @@ import {
   STEPS,
   TRIM_SPOTLIGHT,
   type CheckContext,
+  type RowProgress,
   type StepId,
   type TutorialSlice,
   type TutorialStep,
@@ -577,9 +579,17 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
       w.saveMarkerFix();
       expect(w.markerBlock().text).not.toContain(M.markerText);
       expect(fix.done(w.s, ctx)).toBe(true);
+      const saved = w.s;
+      const away = { ...saved, activeChapter: book.chapter(second) };
+      const progress = checkRows(step('edit'), { latched: 0, skipped: [] }, saved, ctx);
+      expect(progress.latched).toBe(1);
+      for (const other of [away, { ...saved, activeChapter: null }]) {
+        expect(checkRows(step('edit'), progress, other, ctx, saved)).toBe(progress);
+      }
       // Reopening the saved paragraph with an unsaved draft unticks the check until it is saved.
       w.draftMarkerFix();
       expect(fix.done(w.s, ctx)).toBe(false);
+      expect(checkRows(step('edit'), progress, w.s, ctx, saved).latched).toBe(0);
       w.saveMarkerFix();
       expect(fix.done(w.s, ctx)).toBe(true);
 
@@ -588,6 +598,11 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
       expect(w.s.smartTypographyCount).toBe(starter.smartTypographyCount + 1);
       expect(smart.done(w.s, ctx)).toBe(true);
       expect(fix.done(w.s, ctx)).toBe(true);
+      // An old paragraph, or a different chapter after a text revision, cannot prove the fix.
+      for (const stale of [away, saved]) {
+        const changed = { ...stale, structure: w.s.structure };
+        expect(checkRows(step('edit'), progress, changed, ctx, stale).latched).toBe(0);
+      }
     },
     COMPILE_TIMEOUT_MS,
   );
@@ -689,7 +704,11 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
       w.expandTrailing();
       const latched = latchRows(st, 0, w.s, ctx());
       expect(latched).toBe(2);
+      const before = w.s;
       w.tightenSpacing();
+      const shortcut = checkRows(st, { latched, skipped: [] }, w.s, ctx());
+      expect(shortcut).toEqual({ latched: st.rows.length, skipped: [2, 3] });
+      expect(checkRows(st, shortcut, before, ctx())).toEqual({ latched, skipped: [] });
       // No short page is left to see or preview: in order, the walk would stop at row 3 for good.
       expect(w.s.diagnostics!.short_trailing_pages).toHaveLength(0);
       expect(row('inspect.showShortPage').done(w.s, ctx())).toBe(false);
@@ -756,6 +775,7 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
       // Sheets imposed before the sewing change stay on screen but stop counting once it lands.
       // (Alone the row passes here; it waits behind the sewing row, which latches first.)
       w.impose();
+      const oldSheets = w.s.imposedOutput;
       expect(imposeRow.done(w.s, ctx())).toBe(true);
       w.openModal('imposeOptions');
       w.setSewingMarks();
@@ -770,6 +790,7 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
       expect(imposed.plan?.blank_pages).toBe(M.expected.blankPages);
       expect(imposed.outputPdfPages).toBe(2 * M.expected.totalSheets);
       expect(imposeRow.done(w.s, ctx())).toBe(true);
+      expect(imposeRow.done({ ...w.s, imposedOutput: oldSheets }, ctx())).toBe(false);
       expect(imposeRow.done({ ...w.s, canvasView: 'spread' }, ctx())).toBe(false);
       expect(imposeRow.done({ ...w.s, impositionPending: true }, ctx())).toBe(false);
       expect(imposeRow.done({ ...w.s, reimposeOwed: true }, ctx())).toBe(false);
@@ -876,12 +897,16 @@ describe('tutorial rows on a learner walk through the real engine', () => {
         STARTERS[st.id](w);
         const starter = w.s;
         const seen: Array<[TutorialSlice, CheckContext]> = [[starter, w.ctx(starter)]];
+        let progress: RowProgress = { latched: 0, skipped: [] };
         let latched = latchRows(st, 0, starter, w.ctx(starter));
         expect(latched, `${st.id}: a row ticked with no action`).toBe(0);
         expect(st.rows[0].done(starter, w.ctx(starter)), st.rows[0].id).toBe(false);
 
         for (const action of ACTIONS[st.id]) {
+          const previous = w.s;
           action.run(w);
+          progress = checkRows(st, progress, w.s, w.ctx(starter), previous);
+          expect(progress.latched, action.does).toBe(action.latched);
           seen.push([w.s, w.ctx(starter)]);
           const next = latchRows(st, latched, w.s, w.ctx(starter));
           expect(next, `${st.id} after "${action.does}"`).toBe(action.latched);
@@ -890,6 +915,15 @@ describe('tutorial rows on a learner walk through the real engine', () => {
           latched = next;
         }
         expect(latched, `${st.id} finishes`).toBe(st.rows.length);
+
+        // Replay every earlier snapshot during the completion delay. The lesson retains
+        // its events, but the first result no longer present must become current again.
+        for (const [earlier, ctx] of seen) {
+          const restored = checkRows(st, progress, earlier, ctx, w.s);
+          const lost = st.rows.findIndex((r) => r.recheck && !r.done(earlier, ctx));
+          expect(restored.latched, st.id).toBe(lost < 0 ? st.rows.length : lost);
+          expect(checkRows(st, restored, w.s, ctx, earlier)).toEqual(progress);
+        }
 
         // latchRows, on every state of the step and every latched count: never lower, never past
         // a failing row unless that row is one rowsSkipped names, and it stops at the first row
