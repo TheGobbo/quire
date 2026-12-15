@@ -1238,6 +1238,7 @@
   "errors.imposeFailed": "Das Ausschießen wurde angehalten. {cause}",
   "errors.serverBusy": "Quire hat bereits die maximale Zahl gleichzeitig geöffneter Bücher erreicht. Schließe ein ungenutztes Fenster oder einen Tab und versuche es erneut.",
   "errors.tooManyConnections": "Quire verarbeitet gerade zu viele Anfragen. Warte einen Moment und versuche es erneut.",
+  "errors.recoveryRequired": "Eine Datei ließ sich nicht wiederherstellen. Speichere deine Arbeit separat. Den Namen der versteckten Sicherung findest du unter Diagnose.",
   "errors.writeUnconfirmed": "Änderung nicht bestätigt. Prüfe das Buch vor einem weiteren Versuch.",
   "errors.invalidResponse": "Die Antwort des lokalen Quire konnte nicht gelesen werden.",
   "errors.serverUnreachable": "Lokales Quire antwortet nicht. Starte die App neu und versuche es erneut.",

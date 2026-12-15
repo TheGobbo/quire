@@ -4,7 +4,7 @@ use quire_core::archive::export_project_archive;
 use quire_core::library_rules::{extract_font_upload_zip, font_upload_name};
 use quire_core::model::{AssetId, AssetStore, LiteraryNode, NodeId, NodeKind, Project, Work};
 
-fn session_with_project() -> QuireSession {
+pub(super) fn session_with_project() -> QuireSession {
     let work = Work {
         tree: vec![LiteraryNode {
             id: NodeId(1),

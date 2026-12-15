@@ -231,6 +231,12 @@ function sentence(text: string): string {
 function localize(err: QuireError, t: Translate): string | HumanError | null {
   const { code, detail } = err;
   const { reason, limit, volume_id: id } = detail;
+  if (code === 'recovery_required') {
+    return {
+      kind: 'generic', raw: err.message, localized: true, rawIsCause: true,
+      message: t('errors.recoveryRequired'),
+    };
+  }
   if (detail.oversize) {
     const o = detail.oversize;
     const message =

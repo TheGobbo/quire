@@ -1238,6 +1238,7 @@
   "errors.imposeFailed": "Imposition stopped. {cause}",
   "errors.serverBusy": "Quire already has the maximum number of open books running. Close an unused window or tab and try again.",
   "errors.tooManyConnections": "Quire is handling too many requests right now. Wait a moment and try again.",
+  "errors.recoveryRequired": "A file couldn’t be restored. Save your work separately. Check Diagnostics for the hidden backup name.",
   "errors.writeUnconfirmed": "Couldn't confirm the change. Check the book before trying again.",
   "errors.invalidResponse": "Couldn't read the reply from Local Quire.",
   "errors.serverUnreachable": "Local Quire isn't responding. Restart the app and try again.",

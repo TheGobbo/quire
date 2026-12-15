@@ -5,7 +5,7 @@ use super::{
     BookshelfEntry, HostOpError, MAX_CHECKPOINTS, list_checkpoints, prune_old_checkpoints,
     unique_checkpoint_name,
 };
-use crate::host::{PendingFile, atomic_write};
+use crate::host::{BackupFile, PendingFile, atomic_write};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -63,7 +63,7 @@ impl<'a> PendingSave<'a> {
                 .try_exists()
                 .map_err(|e| HostOpError::io(format!("read bookshelf metadata: {e}")))?
         {
-            Some(PendingFile::copy(&meta, &meta)?)
+            Some(BackupFile::prepare(&meta)?)
         } else {
             None
         };
@@ -72,7 +72,7 @@ impl<'a> PendingSave<'a> {
             && let Err(error) = next.commit()
         {
             match previous {
-                Some(file) => file.commit()?,
+                Some(file) => file.restore()?,
                 None => fs::remove_file(&meta)
                     .map_err(|e| HostOpError::io(format!("roll back bookshelf metadata: {e}")))?,
             }

@@ -1238,6 +1238,7 @@
   "errors.imposeFailed": "A imposição parou. {cause}",
   "errors.serverBusy": "O Quire já atingiu o limite de livros abertos ao mesmo tempo. Feche uma janela ou aba sem uso e tente novamente.",
   "errors.tooManyConnections": "O Quire está atendendo muitas solicitações no momento. Aguarde um instante e tente novamente.",
+  "errors.recoveryRequired": "Não foi possível restaurar um arquivo. Salve seu trabalho à parte. Consulte o nome da cópia de segurança oculta em Diagnóstico.",
   "errors.writeUnconfirmed": "Não foi possível confirmar a alteração. Confira o livro antes de tentar de novo.",
   "errors.invalidResponse": "Não foi possível ler a resposta do Quire local.",
   "errors.serverUnreachable": "O Quire local não está respondendo. Reinicie o app e tente de novo.",

@@ -33,7 +33,7 @@ use self::quarantine::FontQuarantineStore;
 
 use crate::files::sanitize_filename;
 use crate::host::{
-    HostOpError, PendingFile, atomic_write, is_regular_non_symlink_file, lock_store,
+    BackupFile, HostOpError, PendingFile, atomic_write, is_regular_non_symlink_file, lock_store,
 };
 
 use self::system_fonts::{shared_base_system_fonts, shared_cjk_system_fonts};
@@ -851,7 +851,7 @@ impl AssetLibrary {
                     let mut backup = None;
                     if let Some(target) = path {
                         if update_quarantine {
-                            backup = Some(PendingFile::copy(&target, &target)?);
+                            backup = Some(BackupFile::prepare(&target)?);
                         }
                         fs::remove_file(target)
                             .map_err(|e| HostOpError::io(format!("remove asset: {e}")))?;
@@ -860,7 +860,7 @@ impl AssetLibrary {
                         && let Err(err) = self.quarantine.replace_quarantined(&after.quarantined)
                     {
                         if let Some(file) = backup {
-                            file.commit().map_err(PublishFailure::Rollback)?;
+                            file.restore().map_err(PublishFailure::Rollback)?;
                         }
                         return Err(err.into());
                     }

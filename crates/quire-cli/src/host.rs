@@ -132,6 +132,7 @@ pub enum HostOpError {
     AssetLibraryChanged,
     Conflict(String),
     Io(String),
+    RecoveryRequired(String),
 }
 
 impl HostOpError {
@@ -149,7 +150,9 @@ impl HostOpError {
 
     pub fn message(&self) -> &str {
         match self {
-            Self::InvalidInput(m) | Self::Conflict(m) | Self::Io(m) => m,
+            Self::InvalidInput(m) | Self::Conflict(m) | Self::Io(m) | Self::RecoveryRequired(m) => {
+                m
+            }
             Self::FontAdmission { message, .. } => message,
             Self::Session(se) => &se.message,
             Self::AssetLibraryChanged => {
@@ -231,6 +234,7 @@ pub(crate) struct PendingFile {
 impl PendingFile {
     fn prepare(
         target: &Path,
+        kind: &str,
         fill: impl FnOnce(&mut File) -> std::io::Result<()>,
     ) -> Result<Self, HostOpError> {
         let seq = ATOMIC_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -238,7 +242,7 @@ impl PendingFile {
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("quire-file");
-        let path = target.with_file_name(format!(".{name}.tmp-{}-{seq}", std::process::id()));
+        let path = target.with_file_name(format!(".{name}.{kind}-{}-{seq}", std::process::id()));
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -256,14 +260,20 @@ impl PendingFile {
     }
 
     pub(crate) fn write(target: &Path, bytes: &[u8]) -> Result<Self, HostOpError> {
-        Self::prepare(target, |file| file.write_all(bytes))
+        Self::prepare(target, "tmp", |file| file.write_all(bytes))
     }
 
     /// Streaming a checkpoint keeps a second copy of the whole archive out of memory.
     pub(crate) fn copy(source: &Path, target: &Path) -> Result<Self, HostOpError> {
+        Self::copy_as(source, target, "tmp")
+    }
+
+    fn copy_as(source: &Path, target: &Path, kind: &str) -> Result<Self, HostOpError> {
         let mut reader =
             File::open(source).map_err(|e| HostOpError::io(format!("open source file: {e}")))?;
-        Self::prepare(target, |file| std::io::copy(&mut reader, file).map(|_| ()))
+        Self::prepare(target, kind, |file| {
+            std::io::copy(&mut reader, file).map(|_| ())
+        })
     }
 
     pub(crate) fn commit(mut self) -> Result<(), HostOpError> {
@@ -279,6 +289,29 @@ impl Drop for PendingFile {
         if !self.path.as_os_str().is_empty() {
             let _ = fs::remove_file(&self.path);
         }
+    }
+}
+
+/// Unused rollback copies are disposable. Once a restore is attempted the
+/// copy may be the only good version left, even if the rename fails.
+pub(crate) struct BackupFile(PendingFile);
+
+impl BackupFile {
+    pub(crate) fn prepare(target: &Path) -> Result<Self, HostOpError> {
+        PendingFile::copy_as(target, target, "backup").map(Self)
+    }
+
+    pub(crate) fn restore(mut self) -> Result<(), HostOpError> {
+        let backup = std::mem::take(&mut self.0.path);
+        fs::rename(&backup, &self.0.target).map_err(|err| {
+            if !is_regular_non_symlink_file(&backup) {
+                return HostOpError::io(format!("Restore failed. Cannot verify the backup. {err}"));
+            }
+            let name = backup.file_name().unwrap_or_default().to_string_lossy();
+            HostOpError::RecoveryRequired(format!(
+                "Restore failed. Preserve the hidden backup {name} in the same folder. {err}"
+            ))
+        })
     }
 }
 
@@ -327,4 +360,39 @@ fn resolve_data_root_from_env() -> PathBuf {
             .join("quire");
     }
     PathBuf::from(".quire-data")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_publication_cleans_new_writes_and_only_reports_backups_that_survive() {
+        let dir = env::temp_dir().join(format!("quire-backup-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        for name in ["Book.ttf", "meta.json"] {
+            let path = dir.join(name);
+            fs::write(&path, b"original").unwrap();
+            drop(BackupFile::prepare(&path).unwrap());
+            let missing = BackupFile::prepare(&path).unwrap();
+            fs::remove_file(&missing.0.path).unwrap();
+            assert!(matches!(missing.restore(), Err(HostOpError::Io(_))));
+            let backup = BackupFile::prepare(&path).unwrap();
+            let saved = backup.0.path.clone();
+            let fresh = PendingFile::write(&path, b"replacement").unwrap();
+            fs::remove_file(&path).unwrap();
+            fs::create_dir(&path).unwrap();
+            assert!(matches!(fresh.commit(), Err(HostOpError::Io(_))));
+            let error = backup.restore().unwrap_err();
+            assert!(matches!(error, HostOpError::RecoveryRequired(_)));
+            assert!(error.contains(saved.file_name().unwrap().to_str().unwrap()));
+            assert!(!error.contains(dir.to_str().unwrap()));
+            assert_eq!(fs::read(&saved).unwrap(), b"original");
+            assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+            fs::remove_dir(&path).unwrap();
+            fs::remove_file(saved).unwrap();
+        }
+        fs::remove_dir(dir).unwrap();
+    }
 }
