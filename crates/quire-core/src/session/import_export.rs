@@ -1748,7 +1748,7 @@ impl QuireSession {
             .volume(volume_id)
             .ok_or(SessionError::VolumeNotFound(volume_id))?
             .layout;
-        let mut loaded = load_pdf_for_imposition(&compiled.pdf_bytes)?;
+        let mut loaded = crate::pdf::prepare_pdf_for_imposition(&compiled.pdf_bytes)?;
         loaded.facing_margins_mm = Some((layout.margin_inner_mm, layout.margin_outer_mm));
         loaded
             .blank_pages
@@ -2124,14 +2124,14 @@ impl QuireSession {
                     // Use the same actual-size settings as a compiled trim proof.
                     return Ok(PrintExport {
                         bytes: crate::pdf::extract_pdf_pages_with_warnings(
-                            load_pdf_for_imposition(&sample)?,
+                            crate::pdf::prepare_pdf_for_imposition(&sample)?,
                             &[1],
                             &mut warnings,
                         )?,
                         structured_warnings: warnings,
                     });
                 }
-                let mut loaded = load_pdf_for_imposition(&sample)?;
+                let mut loaded = crate::pdf::prepare_pdf_for_imposition(&sample)?;
                 loaded.facing_margins_mm = Some(margins);
                 let mut imposed = crate::impose::render::impose_owned_pdf_with_options(
                     loaded, &test_imp, caliper_mm, None,

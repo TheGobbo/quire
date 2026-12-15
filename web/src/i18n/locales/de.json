@@ -1865,6 +1865,7 @@
   "warn.sourcePdfFormAppearance.other": "Auf Seite {page} können {count} Felder leer oder mit alten Werten gedruckt werden. Prüfen und reduzieren Sie das Formular im Original-PDF und öffnen Sie es erneut.",
   "warn.sourcePdfUnflattenedAnnotations.one": "Auf Seite {page} fehlt {count} druckbare Anmerkung. Reduzieren Sie die Anmerkungen im Quell-PDF und versuchen Sie es erneut.",
   "warn.sourcePdfUnflattenedAnnotations.other": "Auf Seite {page} fehlen {count} druckbare Anmerkungen. Reduzieren Sie die Anmerkungen im Quell-PDF und versuchen Sie es erneut.",
+  "warn.sourcePdfUnknownFilter": "Quire konnte Seite {page} der Quell-PDF nicht prüfen. Kontrollieren Sie sie vor dem Druck.",
   "warn.sourcePdfRecoveredStreams": "Quire hat trotz eines Prüfsummenfehlers Inhalte auf Seite {page} der Quell-PDF wiederhergestellt. Prüfen Sie die Seite vor dem Druck.",
   "warn.sourcePdfUndecodableStreams.one": "Quire konnte auf Seite {page} des Quell-PDFs {count} Inhaltsstrom nicht dekodieren. Der Bogen ist eventuell unvollständig. Exportieren und importieren Sie das PDF erneut.",
   "warn.sourcePdfUndecodableStreams.other": "Quire konnte auf Seite {page} des Quell-PDFs {count} Inhaltsströme nicht dekodieren. Der Bogen ist eventuell unvollständig. Exportieren und importieren Sie das PDF erneut.",

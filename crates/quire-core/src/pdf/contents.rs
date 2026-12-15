@@ -1,4 +1,7 @@
 mod flate;
+mod preserved;
+
+pub(super) use preserved::PreservedStreams;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};

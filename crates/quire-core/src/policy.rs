@@ -96,6 +96,16 @@ pub(crate) const PDF_RENUMBER_AT_ID: u32 = 1_000_000;
 /// 16 MiB leaves over 600x headroom for multi-stream pages while bounding expansion on WASM.
 pub(crate) const MAX_PAGE_CONTENT_DECOMPRESS_BYTES: usize = 16 * 1024 * 1024;
 
+/// Share one source PDF's byte allowance across distinct pass-through Flate members,
+/// independent of preview order or selection. This bounds optional verification only.
+/// Hitting it leaves the payload unverified and never changes or rejects the export.
+///
+/// Calibration: 512 distinct streams get 256 KiB each, over 9x the corpus peak of
+/// 26,568 bytes. Repeated references and blank pages consume no additional share.
+pub(crate) fn preserved_flate_budget(members: usize) -> usize {
+    MAX_PAGE_CONTENT_DECOMPRESS_BYTES.min(crate::model::MAX_SOURCE_PDF_BYTES / members.max(1))
+}
+
 /// Nested SVG documents loaded through image data URLs, excluding the outer document.
 /// The bundled book and proof fixtures use none. Eight levels allow repeated artwork
 /// wrappers while bounding the recursive SVG parser stack on WASM.

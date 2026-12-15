@@ -383,6 +383,9 @@ pub enum WarningDetail {
         page: usize,
         count: usize,
     },
+    SourcePdfUnknownFilter {
+        page: usize,
+    },
     SourcePdfRecoveredStreams {
         page: usize,
         count: usize,
@@ -780,6 +783,7 @@ impl WarningDetail {
             | Self::SourcePdfDamaged { .. }
             | Self::SourcePdfUnflattenedAnnotations { .. }
             | Self::SourcePdfFormAppearance { .. }
+            | Self::SourcePdfUnknownFilter { .. }
             | Self::SourcePdfRecoveredStreams { .. }
             | Self::SourcePdfUndecodableStreams { .. }
             | Self::MixedPageSizes { .. }
@@ -970,6 +974,7 @@ impl StructuredWarning {
                 WarningDetail::LineOverflow { page, .. }
                 | WarningDetail::SourcePdfUnflattenedAnnotations { page, .. }
                 | WarningDetail::SourcePdfFormAppearance { page, .. }
+                | WarningDetail::SourcePdfUnknownFilter { page }
                 | WarningDetail::SourcePdfRecoveredStreams { page, .. }
                 | WarningDetail::SourcePdfUndecodableStreams { page, .. },
             ) => Some(*page),
@@ -2680,6 +2685,14 @@ impl StructuredWarning {
         )
     }
 
+    pub(crate) fn source_pdf_unknown_filter(page: usize) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!("Quire couldn’t verify source page {page}. Check it before printing"),
+            Some(WarningDetail::SourcePdfUnknownFilter { page }),
+        )
+    }
+
     pub(crate) fn source_pdf_recovered_streams(page: usize, count: usize) -> Self {
         Self::new(
             WarningCode::SourcePdfDamaged,
@@ -3292,6 +3305,7 @@ mod tests {
             ("sheet_orientation_mismatch", false),
             ("source_pdf_damaged", false),
             ("source_pdf_form_appearance", false),
+            ("source_pdf_unknown_filter", false),
             ("source_pdf_recovered_streams", false),
             ("source_pdf_undecodable_streams", false),
             ("source_pdf_unflattened_annotations", false),
@@ -3770,6 +3784,7 @@ mod tests {
             "running_head_truncated",
             "sheet_orientation_mismatch",
             "source_pdf_form_appearance",
+            "source_pdf_unknown_filter",
             "source_pdf_recovered_streams",
             "source_pdf_undecodable_streams",
             "source_pdf_unflattened_annotations",

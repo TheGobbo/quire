@@ -1865,6 +1865,7 @@
   "warn.sourcePdfFormAppearance.other": "Na página {page}, {count} campos podem sair em branco ou com valores antigos. Confira e achate o formulário no PDF original e abra o arquivo de novo.",
   "warn.sourcePdfUnflattenedAnnotations.one": "Falta {count} anotação imprimível na página {page}. Achate as anotações no PDF original e tente de novo.",
   "warn.sourcePdfUnflattenedAnnotations.other": "Faltam {count} anotações imprimíveis na página {page}. Achate as anotações no PDF original e tente de novo.",
+  "warn.sourcePdfUnknownFilter": "O Quire não conseguiu verificar a página {page} do PDF de origem. Confira a página antes de imprimir.",
   "warn.sourcePdfRecoveredStreams": "O Quire recuperou conteúdo da página {page} do PDF de origem apesar de um erro na soma de verificação. Confira a página antes de imprimir.",
   "warn.sourcePdfUndecodableStreams.one": "O Quire não conseguiu decodificar {count} fluxo de conteúdo na página {page} do PDF de origem. A folha pode estar incompleta. Exporte e importe o PDF de novo.",
   "warn.sourcePdfUndecodableStreams.other": "O Quire não conseguiu decodificar {count} fluxos de conteúdo na página {page} do PDF de origem. A folha pode estar incompleta. Exporte e importe o PDF de novo.",
