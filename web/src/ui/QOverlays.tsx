@@ -8,6 +8,7 @@ import {
 } from '@ui-sdk/react/dialog';
 import { Button } from '@ui-sdk/react/button';
 import { ArrowLeft, ChevronDown, X } from './icons';
+import { FOCUSABLE_QUERY, isUsableFocusTarget } from './dialogFocus';
 import { useUiLabels } from './labels';
 import { useBeforeUnloadGuard } from './useBeforeUnloadGuard';
 import { QButton } from './QButton';
@@ -73,14 +74,6 @@ function isEventInPersistentOverlay(event: Event | undefined): boolean {
   }
   const target = event.target;
   return target instanceof Element && target.closest(PERSISTENT_OVERLAY_QUERY) !== null;
-}
-
-function isUsableFocusTarget(el: HTMLElement | null | undefined): el is HTMLElement {
-  if (!el || !el.isConnected || el === document.body) return false;
-  if (el.closest('[inert]')) return false;
-  if ('disabled' in el && Boolean((el as HTMLButtonElement).disabled)) return false;
-  if (typeof el.checkVisibility === 'function' && !el.checkVisibility()) return false;
-  return true;
 }
 
 /** Wait for the panel to unmount without taking focus from a newer interaction. */
@@ -181,8 +174,6 @@ export interface QDialogProps {
   children: React.ReactNode | ((actions: QDialogActions) => React.ReactNode);
 }
 
-const FOCUSABLE_QUERY =
-  'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
 const FOCUS_KEY_ATTRS = ['data-testid', 'data-section-tab', 'data-side-tab', 'data-field'] as const;
 
 /** An attribute selector that finds `el` again after its dialog content remounts. */

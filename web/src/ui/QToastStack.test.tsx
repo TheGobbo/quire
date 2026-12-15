@@ -50,7 +50,7 @@ describe('QToastStack DOM placement', () => {
     message,
   });
 
-  it('places a lone notice in the free stretch of the dialog footer lane when it fits', () => {
+  it.each([1, 2, 3])('fits all %i notices in free footer space before reducing a tall stack', (count) => {
     const dialog = document.createElement('div');
     dialog.setAttribute('data-q-slot', 'dialog');
     setBox(dialog, 240, 80, 800, 680);
@@ -76,13 +76,15 @@ describe('QToastStack DOM placement', () => {
       this: HTMLElement,
     ) {
       if (this.getAttribute('data-testid') === 'toast-stack') {
-        return domRect(480, 720, 320, 36);
+        const height = this.hasAttribute('data-q-toast-lane') ? 36 : 200 * count;
+        return domRect(480, 756 - height, 320, height);
       }
       return domRect(0, 0, 0, 0);
     });
 
     act(() => {
-      root.render(<QToastStack toasts={[notice(1, 'Saved')]} onDismiss={() => {}} />);
+      const notices = Array.from({ length: count }, (_, id) => notice(id, 'Saved ' + id));
+      root.render(<QToastStack toasts={notices} onDismiss={() => {}} />);
     });
 
     const stack = document.querySelector<HTMLElement>('[data-testid="toast-stack"]');
@@ -90,6 +92,8 @@ describe('QToastStack DOM placement', () => {
     expect(stack!.hasAttribute('data-q-dialog-open')).toBe(true);
     expect(stack!.hasAttribute('data-q-toast-docked')).toBe(true);
     expect(stack!.hasAttribute('data-q-toast-lane')).toBe(true);
+    expect(stack!.hasAttribute('data-q-toast-dock-one')).toBe(false);
+    expect(stack!.childElementCount).toBe(count);
     expect(stack!.style.getPropertyValue('--q-toast-left')).toBeTruthy();
     expect(stack!.style.getPropertyValue('--q-toast-right')).toBeTruthy();
     expect(stack!.style.getPropertyValue('--q-toast-lift')).toBeTruthy();
@@ -185,6 +189,55 @@ describe('QToastStack DOM placement', () => {
     render([imported, actionable, warning]);
     render([actionable, warning, notice(4, 'Copied')]);
     expect(onDismiss.mock.calls).toEqual([[imported.id]]);
+  });
+
+  it.each([true, false])('wraps focus inside a modal with or without a leading link (%s)', (withLink) => {
+    const dialog = document.createElement('div');
+    dialog.setAttribute('data-q-slot', 'dialog');
+    dialog.tabIndex = -1;
+    setBox(dialog, 200, 40, 880, 720);
+    const link = document.createElement('a');
+    link.href = '#help';
+    const disabled = document.createElement('button');
+    disabled.disabled = true;
+    dialog.append(disabled);
+    if (withLink) dialog.append(link);
+    document.body.append(dialog);
+
+    act(() => {
+      root.render(<QToastStack toasts={[notice(1, 'Saved')]} onDismiss={() => {}} />);
+    });
+    const card = dialog.querySelector<HTMLElement>('[role="status"]')!;
+    const dismiss = card.querySelector('button')!;
+    setBox(dismiss, 620, 700, 26, 26);
+    act(() => {
+      dismiss.focus();
+      dismiss.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+    });
+    expect(document.activeElement).toBe(withLink ? link : card);
+    if (!withLink) {
+      act(() => {
+        card.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true }));
+      });
+      expect(document.activeElement).toBe(dismiss);
+    }
+  });
+
+  it('returns focus when a focused notice is retired without interrupting a newer interaction', () => {
+    const opener = document.createElement('button');
+    const other = document.createElement('input');
+    document.body.append(opener, other);
+    const render = (toasts: ToastNotice[]) => {
+      act(() => root.render(<QToastStack toasts={toasts} onDismiss={() => {}} />));
+    };
+    for (const moved of [false, true]) {
+      opener.focus();
+      render([notice(1, 'Saved')]);
+      act(() => document.querySelector<HTMLElement>('[data-testid="toast-ok"]')!.focus());
+      if (moved) other.focus();
+      render([]);
+      expect(document.activeElement).toBe(moved ? other : opener);
+    }
   });
 
   it('lifts the toast stack above a floating canvas bar sharing horizontal columns', () => {

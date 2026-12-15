@@ -1,5 +1,7 @@
+import { createPortal } from 'react-dom';
 import { ChevronRight, X } from './icons';
 import React, { useEffect, useEffectEvent, useLayoutEffect, useRef } from 'react';
+import { firstDialogTabStop, isUsableFocusTarget, MODAL_LAYER_QUERY, MODAL_QUERY } from './dialogFocus';
 import { useUiLabels } from './labels';
 import { useTopLayer } from './topLayer';
 import btnStyles from './buttons.module.css';
@@ -268,6 +270,13 @@ function shownBox(el: Element): boolean {
   return r.width > 0 && r.height > 0;
 }
 
+// A sheet behind the active dialog can come later in the DOM and still have a box.
+function activeModalLayer(): HTMLElement | null {
+  return Array.from(document.querySelectorAll<HTMLElement>(MODAL_LAYER_QUERY))
+    .filter((node) => !node.closest('[inert]') && shownBox(node))
+    .at(-1) ?? null;
+}
+
 /** Narrowest free stretch of a footer row that holds a notice. */
 export const TOAST_LANE_MIN_PX = 200;
 /** Space a notice in a footer row keeps from the row's content on either side. */
@@ -298,13 +307,9 @@ export function toastFooterLane(
   return best.right - best.left >= TOAST_LANE_MIN_PX ? best : null;
 }
 
-/**
- * Whether a dialog's footer row holds the stack: only while one notice is up, so the row never
- * hides a second notice whose time runs out unseen, and only when that notice is no taller than
- * the row allows. Otherwise the stack sits over the body's lower edge, where every notice shows.
- */
-export function toastFitsFooterRow(noticeCount: number, noticeHeight: number, rowHeight: number): boolean {
-  return noticeCount === 1 && noticeHeight <= rowHeight - 4;
+/** The complete compact row must fit, including wrapped messages and the buttons beside them. */
+export function toastFitsFooterRow(height: number, rowHeight: number, overflow: number): boolean {
+  return height > 0 && height <= rowHeight - 4 && overflow <= 0;
 }
 
 /** The free stretch of a footer row (see `toastFooterLane`): its controls, text and icons take room. */
@@ -330,20 +335,16 @@ function footerLane(footer: HTMLElement): { left: number; right: number } | null
 }
 
 /**
- * Keeps the stack at its bottom-centre place. While it would touch the top modal dialog, a lone
- * notice sits compact in the free stretch of the dialog's footer row, when the row has one wide
- * enough (`TOAST_LANE_MIN_PX`) and tall enough, so it covers nothing in the body. Otherwise the stack
- * sits over the lower edge of that dialog's body, centred on the dialog and just above its footer.
- * Either way a notice never covers a dialog action and nothing in the dialog moves when it comes or
- * goes. Over the body, when
- * the whole stack would leave less than `TOAST_DOCK_MIN_BODY_PX` of the body uncovered, it shows one
- * notice (the newest error, else the newest); when even that is too tall, every notice shows,
- * lifted clear of the footer. Otherwise the stack is lifted above open bottom sheets.
+ * A notice never changes the dialog's layout. When the stack touches a modal, try its free
+ * footer space first. If the complete row would clip, float it over the lower edge of the
+ * body. A short body shows one notice when that keeps the rest of the form usable.
  */
 function useToastPlacement(
+  host: HTMLElement,
   ref: React.RefObject<HTMLElement | null>,
   toasts: ToastNotice[],
   onDismiss: (id: number) => void,
+  releaseInteraction: () => void,
 ): void {
   const active = toasts.length > 0;
   const currentNotices = useEffectEvent(() => toasts);
@@ -438,10 +439,17 @@ function useToastPlacement(
     };
     const update = (force = false) => {
       frame = 0;
-      // A sheet behind the active dialog can come later in the DOM and still have a box.
-      const dialog = Array.from(document.querySelectorAll<HTMLElement>('[data-q-slot="dialog"]'))
-        .filter((node) => !node.closest('[inert]') && shownBox(node))
-        .at(-1);
+      const modal = activeModalLayer();
+      // Persistent overlays accept clicks, but the SDK Tab cycle only includes modal descendants.
+      // Moving the portal keeps the same notice nodes. Reattach a popover closed by the move.
+      const owner = modal ?? document.body;
+      if (host.parentElement !== owner) {
+        // A retiring dialog can remove the focused node without firing blur or mouseleave.
+        releaseInteraction();
+        owner.append(host);
+        if (el.hasAttribute('popover') && !el.matches(':popover-open')) el.showPopover();
+      }
+      const dialog = modal?.matches(MODAL_QUERY) ? modal : null;
       // Modal sheets are dialogs and hold the stack; non-modal bottom sheets and bottom bars that
       // mark themselves `data-q-toast-clear` (the tutorial strip and phone dock) lift the stack,
       // and so do bars marked `data-q-toast-float` (the canvas pill) the stack would cover.
@@ -488,7 +496,7 @@ function useToastPlacement(
       let footer: HTMLElement | null = null;
       let footerTop: number | null = null;
       for (const node of dialog.querySelectorAll<HTMLElement>('[data-q-dialog-footer]')) {
-        if (node.closest('[data-q-slot="dialog"]') !== dialog || !shownBox(node)) continue;
+        if (node.closest(MODAL_QUERY) !== dialog || !shownBox(node)) continue;
         const top = node.getBoundingClientRect().top;
         if (footerTop === null || top > footerTop) {
           footer = node;
@@ -530,25 +538,13 @@ function useToastPlacement(
       const touchesDialog = toastStackTouchesDialog(stackRect, rect);
       // The stack's lower edge: just above the action row, else the dialog's inner bottom edge.
       const edge = footerTop ?? rect.bottom - Number.parseFloat(getComputedStyle(dialog).borderBottomWidth || '0');
-      // The body above that edge, which the stack partly covers.
-      const room = edge - bodyTop;
-      let fits = false;
-      if (body && touchesDialog) {
-        fits = toastFitsOverBody(stackRect.height, room);
-        if (!fits && el.childElementCount > 1) {
-          el.setAttribute(TOAST_DOCK_ONE_ATTR, '');
-          fits = toastFitsOverBody(el.getBoundingClientRect().height, room);
-        }
-      }
-      // A footer row with a free stretch holds a lone notice, compact and centred in that stretch,
-      // so nothing in the body is covered (see `toastFitsFooterRow` for when it does not).
-      const lane = fits && footer && el.childElementCount === 1 ? footerLane(footer) : null;
+      const lane = touchesDialog && footer ? footerLane(footer) : null;
       if (lane && footer) {
         el.setAttribute(TOAST_LANE_ATTR, '');
         el.style.setProperty('--q-toast-max-w', `${Math.floor(lane.right - lane.left)}px`);
         const height = el.getBoundingClientRect().height;
         const row = footer.getBoundingClientRect();
-        if (toastFitsFooterRow(el.childElementCount, height, row.height)) {
+        if (toastFitsFooterRow(height, row.height, el.scrollWidth - el.clientWidth)) {
           el.setAttribute('data-q-toast-docked', '');
           el.style.setProperty('--q-toast-left', `${Math.round(lane.left)}px`);
           el.style.setProperty('--q-toast-right', `${Math.round(window.innerWidth - lane.right)}px`);
@@ -571,6 +567,17 @@ function useToastPlacement(
           }
         }
         canvasConfirmations = [];
+      }
+
+      // The body above that edge, which the stack partly covers.
+      const room = edge - bodyTop;
+      let fits = false;
+      if (body && touchesDialog) {
+        fits = toastFitsOverBody(stackRect.height, room);
+        if (!fits && el.childElementCount > 1) {
+          el.setAttribute(TOAST_DOCK_ONE_ATTR, '');
+          fits = toastFitsOverBody(el.getBoundingClientRect().height, room);
+        }
       }
 
       if (!fits) {
@@ -598,7 +605,7 @@ function useToastPlacement(
     };
     // A sheet sliding in is measured at a shifted place; measure again once it comes to rest.
     const onDialogMotionEnd = (e: Event) => {
-      if (e.target instanceof Element && e.target.matches('[data-q-slot="dialog"]')) schedule();
+      if (e.target instanceof Element && e.target.matches(MODAL_QUERY)) schedule();
     };
     updateRef.current = (force) => {
       if (frame !== 0) {
@@ -628,11 +635,26 @@ function useToastPlacement(
       el.removeAttribute('data-q-sheet-open');
       resetStack();
     };
-  }, [ref, active]);
+  }, [ref, active, host, releaseInteraction]);
   // A new or expired notice changes the stack height: place it before paint.
   useLayoutEffect(() => {
     updateRef.current?.(true);
   }, [toasts]);
+}
+
+// A portal's keyboard events bubble through its React parent, outside the modal's Tab handler.
+// Only wrap at a boundary within the notices. The SDK handles entry from the rest of the dialog.
+function wrapNoticeTab(event: React.KeyboardEvent<HTMLDivElement>) {
+  if (event.key !== 'Tab' || event.defaultPrevented) return;
+  const stack = event.currentTarget;
+  const owner = stack.closest<HTMLElement>(MODAL_LAYER_QUERY);
+  if (!owner || owner.closest('[inert]')) return;
+  const last = Array.from(stack.querySelectorAll('button')).filter(shownBox).at(-1);
+  if (!last || (!event.shiftKey && event.target !== last)) return;
+  const first = firstDialogTabStop(owner);
+  if (event.shiftKey && event.target !== first) return;
+  event.preventDefault();
+  (event.shiftKey ? last : first).focus({ preventScroll: true });
 }
 
 export function QToastStack({
@@ -648,18 +670,41 @@ export function QToastStack({
   const stackRef = useRef<HTMLDivElement | null>(null);
   const hoverRef = useRef(false);
   const focusRef = useRef(false);
-  useTopLayer(stackRef, toasts.length > 0, 4);
-  useToastPlacement(stackRef, toasts, onDismiss);
+  const lastFocus = useRef<HTMLElement | null>(null);
+  const active = toasts.length > 0;
+  const [host] = React.useState(() => {
+    const node = document.createElement('div');
+    node.style.display = 'contents';
+    return node;
+  });
+  useLayoutEffect(() => {
+    document.body.append(host);
+    return () => host.remove();
+  }, [host, active]);
+  const releaseInteraction = React.useCallback(() => {
+    lastFocus.current = null;
+    hoverRef.current = false;
+    focusRef.current = false;
+    onPauseChange?.(false);
+  }, [onPauseChange]);
+  useTopLayer(stackRef, active, 4);
+  useToastPlacement(host, stackRef, toasts, onDismiss, releaseInteraction);
 
   const syncPause = () => {
     onPauseChange?.(hoverRef.current || focusRef.current);
   };
 
   useEffect(() => {
+    // An expired or superseded notice can leave the document without keyboard focus.
+    const back = lastFocus.current;
+    if (
+      focusRef.current && document.activeElement === document.body &&
+      isUsableFocusTarget(back) && back.closest(MODAL_LAYER_QUERY) === activeModalLayer()
+    ) {
+      back.focus({ preventScroll: true });
+    }
     if (toasts.length === 0) {
-      hoverRef.current = false;
-      focusRef.current = false;
-      onPauseChange?.(false);
+      releaseInteraction();
     } else if (focusRef.current) {
       const stack = stackRef.current;
       const active = document.activeElement;
@@ -668,19 +713,26 @@ export function QToastStack({
         onPauseChange?.(hoverRef.current);
       }
     }
-  }, [toasts, onPauseChange]);
+  }, [toasts, onPauseChange, releaseInteraction]);
 
   const dismissOne = (id: number) => {
-    // Release pointer pause after dismissing so any remaining toast sliding under a stationary
-    // pointer keeps its normal auto-dismiss timer unless the pointer actively moves over it.
-    hoverRef.current = false;
-    focusRef.current = false;
-    onPauseChange?.(false);
+    // Restore the opener before an action opens a new dialog and records its return target.
+    const stack = stackRef.current;
+    if (stack?.contains(document.activeElement)) {
+      const back = lastFocus.current;
+      const owner = stack.closest<HTMLElement>(MODAL_LAYER_QUERY);
+      const target = isUsableFocusTarget(back) && (!owner || owner.contains(back))
+        ? back
+        : owner && firstDialogTabStop(owner, stack);
+      target?.focus({ preventScroll: true });
+    }
+    // A toast sliding under a stationary pointer keeps its timer until the pointer moves.
+    releaseInteraction();
     onDismiss(id);
   };
 
   // Mounted while empty (hidden by CSS) so dialogs that open first keep it persistent; see QOverlays.
-  return (
+  return createPortal(
     <div
       ref={stackRef}
       className={overlayStyles.toastStack}
@@ -700,7 +752,11 @@ export function QToastStack({
         hoverRef.current = false;
         syncPause();
       }}
-      onFocus={() => {
+      onKeyDown={wrapNoticeTab}
+      onFocus={(event) => {
+        if (!focusRef.current) {
+          lastFocus.current = event.relatedTarget instanceof HTMLElement ? event.relatedTarget : null;
+        }
         focusRef.current = true;
         syncPause();
       }}
@@ -726,8 +782,8 @@ export function QToastStack({
               type="button"
               data-testid={`toast-action-${toast.tone}`}
               onClick={() => {
-                toast.action?.onClick();
                 dismissOne(toast.id);
+                toast.action?.onClick();
               }}
               className={`${btnStyles.btn} ${btnStyles['btn-ghost']} ${btnStyles['btn-xs']}`}
             >
@@ -744,7 +800,8 @@ export function QToastStack({
           </button>
         </div>
       ))}
-    </div>
+    </div>,
+    host,
   );
 }
 
