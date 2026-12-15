@@ -1,12 +1,13 @@
 import { BookMarked, EyeOff, FolderPlus, FolderMinus, Merge, Pencil, Split } from '@/ui/icons';
 import { memo, useCallback, useMemo, useRef, useState } from 'react';
-import type { NodeKind, NodeSummary } from '@/client/types';
+import type { NodeKind, NodeSummary, StructureReport } from '@/client/types';
 import {
   collectSiblingGroups,
   findNodeSummary,
   findParentId,
   nodeDisplayTitle,
 } from '@/state/structureTree';
+import { FullTreeDialog } from '@/features/FullTreeDialog';
 import { useDirtyForm, useDirtyGuard } from '@/features/useDirtyGuard';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
@@ -121,14 +122,24 @@ export function StructureDialogs({
   lastGroupKind,
   onCommitGroupKind,
 }: StructureDialogsProps) {
+  const { t } = useI18n();
   return (
     <>
       {groupOpen && (
-        <GroupNodesDialog
-          initialKind={lastGroupKind}
-          onCommitKind={onCommitGroupKind}
-          onOpenChange={onGroupOpenChange}
-        />
+        <FullTreeDialog
+          title={t('structure.groupSelected')}
+          testId="group-nodes"
+          onClose={() => onGroupOpenChange(false)}
+        >
+          {(structure) => (
+            <GroupNodesDialog
+              structure={structure}
+              initialKind={lastGroupKind}
+              onCommitKind={onCommitGroupKind}
+              onOpenChange={onGroupOpenChange}
+            />
+          )}
+        </FullTreeDialog>
       )}
       {renameOpen && <RenameNodeDialog onOpenChange={onRenameOpenChange} />}
     </>
@@ -136,10 +147,12 @@ export function StructureDialogs({
 }
 
 function GroupNodesDialog({
+  structure,
   initialKind,
   onCommitKind,
   onOpenChange,
 }: {
+  structure: StructureReport;
   initialKind: GroupKind;
   onCommitKind: (kind: GroupKind) => void;
   onOpenChange: (open: boolean) => void;
@@ -148,8 +161,7 @@ function GroupNodesDialog({
   const coarsePointer = useMediaQuery('(pointer: coarse)');
   const stacked = useMediaQuery('(max-width: 480px)');
   const rowHeight = stacked ? STACKED_GROUP_ROW_HEIGHT : coarsePointer ? COARSE_GROUP_ROW_HEIGHT : GROUP_ROW_HEIGHT;
-  const { structure, selectedNodeId, organizeGroup } = useStudioShallow((s) => ({
-    structure: s.structure,
+  const { selectedNodeId, organizeGroup } = useStudioShallow((s) => ({
     selectedNodeId: s.selectedNodeId,
     organizeGroup: s.organizeGroup,
   }));
@@ -157,7 +169,7 @@ function GroupNodesDialog({
   const [initialForm] = useState<GroupForm>(() => ({
     kind: initialKind,
     title: t('structure.groupTitleDefault'),
-    parentId: structure ? findParentId(structure.tree, selectedNodeId) : null,
+    parentId: findParentId(structure.tree, selectedNodeId),
     selectedIds: selectedNodeId !== null ? [selectedNodeId] : [],
   }));
   const group = useDirtyForm(initialForm, groupFormDiffers);
@@ -171,7 +183,7 @@ function GroupNodesDialog({
   const [groupPending, runGroup] = useInFlight();
 
   const siblingGroups = useMemo(
-    () => (structure ? collectSiblingGroups(structure.tree, t('structure.topLevel')) : []),
+    () => collectSiblingGroups(structure.tree, t('structure.topLevel')),
     [structure, t],
   );
   const activeSiblingGroup = useMemo(

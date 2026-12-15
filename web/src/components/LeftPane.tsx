@@ -192,14 +192,20 @@ function firstShelfLeaf(sn: ShelfNode): number {
   return sn.children.length === 0 ? sn.node.id : firstShelfLeaf(sn.children[0]);
 }
 
-/** The literary tree as tree data, one item per node. */
-function treeItems(nodes: NodeSummary[]): ChapterItem[] {
-  return nodes.map((node) => ({
-    value: String(node.id),
-    label: nodeDisplayTitle(node),
-    node,
-    ...(node.children.length > 0 ? { children: treeItems(node.children) } : {}),
-  }));
+/** Count every loaded node while building the rows. The window limit applies only to roots. */
+function treeItems(nodes: NodeSummary[]) {
+  let count = 0;
+  const rows = (list: NodeSummary[]): ChapterItem[] => {
+    count += list.length;
+    return list.map((node) => ({
+      value: String(node.id),
+      label: nodeDisplayTitle(node),
+      node,
+      ...(node.children.length > 0 ? { children: rows(node.children) } : {}),
+    }));
+  };
+  const items = rows(nodes);
+  return { items, count };
 }
 
 /** A Book folder's rows as tree data; continued containers keep their per-book value. */
@@ -725,7 +731,7 @@ function ChaptersView({
     ],
   );
 
-  const literaryItems = useMemo(() => treeItems(structure.tree), [structure.tree]);
+  const literaryTree = useMemo(() => treeItems(structure.tree), [structure.tree]);
   const shelfItems = useMemo(() => shelves?.books.map((b) => shelfTreeItems(b.roots)) ?? [], [shelves]);
   const excludedItems = useMemo(
     () =>
@@ -799,7 +805,7 @@ function ChaptersView({
     return (
       <>
         <QTree
-          items={literaryItems}
+          items={literaryTree.items}
           renderItem={renderLiteraryItem}
           ariaLabel={t('pane.literary')}
           value={selectedValue}
@@ -818,7 +824,7 @@ function ChaptersView({
               onClick={loadMoreTreeNodes}
             >
               {t('pane.loadMore', {
-                shown: structure.tree.length,
+                shown: literaryTree.count,
                 total: structure.total_nodes,
               })}
             </QButton>

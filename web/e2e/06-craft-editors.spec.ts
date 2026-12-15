@@ -31,6 +31,27 @@ const LONG_CHAPTER_EPUB = buildSampleEpub({
 });
 
 test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (Dual Runtime)', () => {
+  test('the loaded node count includes all children of a group in a partial outline', async ({ page }) => {
+    await openStudio(page);
+    await importEpubFromWelcome(page, 'many.epub', MANY_CHAPTERS_EPUB, 'Two Hundred Thirty Chapters');
+    await page.getByTestId('tree-node-2').click();
+    await page.getByTestId('ribbon-tab-structure').click();
+    await page.getByTestId('ribbon-group-nodes').click();
+    await page.getByTestId('group-member-7').click();
+    await page.getByTestId('btn-fill-group-range').click();
+    await page.getByTestId('confirm-group-nodes').click();
+    await expect(page.getByTestId('group-nodes-dialog')).toBeHidden();
+
+    const tree = page.getByTestId('literary-tree');
+    const roots = Number(await tree.locator('[aria-level="1"]').first().getAttribute('aria-setsize'));
+    const children = tree.locator('[aria-level="2"]').first();
+    await expect(children).toHaveAttribute('aria-setsize', '6');
+    const more = page.getByTestId('btn-load-more-nodes');
+    await expect(more).toContainText(`(${roots + 6} / 231)`);
+    await more.click();
+    await expect(more).toHaveCount(0);
+  });
+
   test('bulk A–Z initials with overwrite confirmation, per-chapter overrides, and visual node pickers', async ({
     page,
   }) => {
