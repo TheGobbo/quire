@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::batch_zip::{
     MAX_BATCH_FILES, MAX_BATCH_INPUT_BYTES, MAX_BATCH_UNMATCHED_ROWS, basename_from_raw,
@@ -50,6 +50,15 @@ use super::{
     remap_keep_with_next_after_delete, remap_occurrence_caption_overrides_after_delete,
     summarize_siblings,
 };
+
+/// Cache effects are deferred until the full node edit, including its printed lines, validates.
+enum ExclusionChange {
+    AllBooks,
+    Book {
+        id: u32,
+        continuations: Vec<(u32, BTreeSet<NodeId>)>,
+    },
+}
 
 impl QuireSession {
     pub fn inspect_structure(
@@ -401,6 +410,21 @@ impl QuireSession {
         })
     }
 
+    /// A group edit can make a generated line too long. Restore the same snapshot
+    /// as Undo before exposing a failed edit to history or the compiled cache.
+    fn refresh_group_subtitles(
+        &mut self,
+        snapshot: &mut Option<super::ProjectSnapshot>,
+    ) -> Result<(), SessionError> {
+        if let Err(error) = self.project_mut()?.refresh_book_subtitles() {
+            if let Some(previous) = snapshot.take() {
+                self.apply_snapshot_to_project(previous)?;
+            }
+            return Err(error.into());
+        }
+        Ok(())
+    }
+
     pub fn group_literary(
         &mut self,
         kind: NodeKind,
@@ -455,6 +479,7 @@ impl QuireSession {
             }
             let id = group_literary_nodes(work, kind, title, member_ids)
                 .map_err(SessionError::InvalidInput)?;
+            self.refresh_group_subtitles(&mut snap)?;
             self.invalidate_compiled_all();
             Ok(id)
         })();
@@ -523,6 +548,7 @@ impl QuireSession {
                 });
             }
             prune_occurrence_caption_overrides_for_node(&mut project.image_overrides, container_id);
+            self.refresh_group_subtitles(&mut snap)?;
             self.invalidate_compiled_all();
             Ok(restored)
         })();
@@ -552,7 +578,7 @@ impl QuireSession {
         let prev_excluded = self.exclusions.clone();
         let prev_merged_kinds = self.merged_heading_kinds.clone();
         let mut metadata_changed = false;
-        let mut exclusion_changed = false;
+        let mut exclusion_change = None;
         let exclusion_only = title.is_none() && kind.is_none();
         let res = (|| {
             self.require_editable_work("update_node")?;
@@ -574,29 +600,40 @@ impl QuireSession {
             metadata_changed = update_node_metadata(work, node_id, title, kind)
                 .map_err(SessionError::InvalidInput)?;
             if let Some(excluded) = excluded {
-                exclusion_changed = self.set_exclusion_in_place(node_id, excluded)?;
+                exclusion_change = self.set_exclusion_in_place(node_id, excluded)?;
             }
-            if metadata_changed {
-                if let Some(k) = kind
-                    && !matches!(k, NodeKind::Part | NodeKind::Volume | NodeKind::Book)
-                {
-                    for vol in &mut self.project_mut()?.volumes {
-                        vol.layout.divider_page_assets.remove(&node_id);
-                        vol.layout.divider_page_framings.remove(&node_id);
-                        vol.layout.added_pages.retain(|p| {
-                            !matches!(
-                                p.position,
-                                AddedPagePosition::AfterDivider { node_id: nid } if nid == node_id
-                            )
-                        });
-                    }
+            if !metadata_changed && exclusion_change.is_none() {
+                return Ok(());
+            }
+            self.project_mut()?.refresh_book_subtitles()?;
+            if metadata_changed
+                && let Some(k) = kind
+                && !matches!(k, NodeKind::Part | NodeKind::Volume | NodeKind::Book)
+            {
+                for vol in &mut self.project_mut()?.volumes {
+                    vol.layout.divider_page_assets.remove(&node_id);
+                    vol.layout.divider_page_framings.remove(&node_id);
+                    vol.layout.added_pages.retain(|p| {
+                        !matches!(
+                            p.position,
+                            AddedPagePosition::AfterDivider { node_id: nid } if nid == node_id
+                        )
+                    });
                 }
+            }
+            if !metadata_changed
+                && let Some(ExclusionChange::Book { id, continuations }) = &exclusion_change
+            {
+                self.invalidate_compiled_volume(*id);
+                // A neighbour can now open a group that used to start in the edited book.
+                self.evict_changed_continuations(continuations);
+            } else {
                 self.invalidate_compiled_all();
             }
             Ok(())
         })();
         if let Some(mut s) = snap {
-            if res.is_ok() && (metadata_changed || exclusion_changed) {
+            if res.is_ok() && (metadata_changed || exclusion_change.is_some()) {
                 if metadata_changed {
                     s.scope = s.scope.in_place(Vec::new());
                 } else if !exclusion_only {
@@ -606,9 +643,8 @@ impl QuireSession {
                     s.tree = TreeSnapshot::Unchanged;
                 }
                 self.push_snapshot_with_meta(s, prev_excluded, prev_merged_kinds);
-            } else if res.is_err() && metadata_changed {
-                // The exclusion step validates before it mutates, so only the node's own
-                // metadata needs restoring, and no cache saw the change.
+            } else if res.is_err() {
+                // New membership can change a generated subtitle as well as the node itself.
                 self.exclusions = prev_excluded;
                 self.merged_heading_kinds = prev_merged_kinds;
                 let _ = self.apply_snapshot_to_project(s);
@@ -621,15 +657,15 @@ impl QuireSession {
         })
     }
 
-    /// Sets the print exclusion of node `node_id` without pushing history. Validates before
-    /// mutating. Uses the canonical document reading order in `project.work`, preserves every
+    /// Sets the print exclusion of node `node_id` within the caller's undo transaction.
+    /// Uses the canonical document reading order in `project.work`, preserves every
     /// physical volume's settings, and refuses to empty a book by excluding its last chapter.
-    /// Returns whether anything changed.
+    /// Returns the affected books, or None when the requested state is already set.
     fn set_exclusion_in_place(
         &mut self,
         node_id: NodeId,
         excluded: bool,
-    ) -> Result<bool, SessionError> {
+    ) -> Result<Option<ExclusionChange>, SessionError> {
         let anchor = self.exclusions.anchors.get(&node_id).copied();
         let was_excluded = self.exclusions.ids.contains(&node_id);
         let project = self.project_mut()?;
@@ -677,15 +713,14 @@ impl QuireSession {
             // Marking a split gap as intentional clears a project-wide
             // omission warning even though no book's page list changes.
             self.exclusions.exclude(node_id, None);
-            self.invalidate_compiled_all();
-            return Ok(true);
+            return Ok(Some(ExclusionChange::AllBooks));
         }
         if owner.is_some() != excluded {
-            return Ok(false);
+            return Ok(None);
         }
-        let continued_before = Self::continuation_snapshot(project);
+        let continuations = Self::continuation_snapshot(project);
 
-        if let Some((v_idx, at)) = owner {
+        let id = if let Some((v_idx, at)) = owner {
             let siblings = &mut vol_leaves[v_idx];
             let vol = &mut project.volumes[v_idx];
             // Removing a book also discards its inserts and settings. Only
@@ -702,9 +737,9 @@ impl QuireSession {
             siblings.remove(at);
             let anchor = siblings.get(at).or_else(|| siblings.last()).copied();
             vol.node_ids = std::mem::take(siblings);
-            let vid = vol.id;
+            let id = vol.id;
             self.exclusions.exclude(node_id, anchor);
-            self.invalidate_compiled_volume(vid);
+            id
         } else {
             if project.volumes.is_empty() {
                 return Err(SessionError::InvalidInput(
@@ -737,19 +772,16 @@ impl QuireSession {
             next_ids.dedup();
             let vol = &mut project.volumes[dest_idx];
             vol.node_ids = next_ids;
-            let vid = vol.id;
+            let id = vol.id;
             self.exclusions.remove(&node_id);
-            if was_excluded {
-                self.invalidate_compiled_volume(vid);
-            } else {
+            if !was_excluded {
                 // Assigning a previously unclaimed chapter resolves the
                 // omission in the diagnostics of every book.
-                self.invalidate_compiled_all();
+                return Ok(Some(ExclusionChange::AllBooks));
             }
-        }
-        // Moving a chapter can change which volume opens a Volume/Part in a neighbour.
-        self.evict_changed_continuations(&continued_before);
-        Ok(true)
+            id
+        };
+        Ok(Some(ExclusionChange::Book { id, continuations }))
     }
 
     /// Merges a leaf chapter onto the end of its immediately preceding leaf sibling (`DA-09`),
@@ -872,6 +904,7 @@ impl QuireSession {
                 spec.occurrence_caption_overrides = next;
             }
 
+            self.refresh_group_subtitles(&mut snap)?;
             self.exclusions.remove(&node_id);
             self.exclusions.redirect_anchor(node_id, Some(target_id));
             if !self.merged_heading_kinds.is_empty() || delta.heading_block_index.is_some() {
@@ -1033,6 +1066,7 @@ impl QuireSession {
                 spec.occurrence_caption_overrides = next;
             }
 
+            self.refresh_group_subtitles(&mut snap)?;
             if self.exclusions.ids.contains(&node_id) {
                 let anchor = self.exclusions.anchors.get(&node_id).copied();
                 self.exclusions.exclude(new_id, anchor);
@@ -1641,6 +1675,9 @@ impl QuireSession {
             )
             .map_err(SessionError::InvalidInput)?;
             if !dry_run && report.replacements > 0 {
+                if opts.include_titles {
+                    self.refresh_group_subtitles(&mut snap)?;
+                }
                 self.invalidate_compiled_all();
             }
             report.state_version = self.state_version;
@@ -1709,6 +1746,9 @@ impl QuireSession {
                 apply_smart_typography(work, &mut project.image_overrides, scope, dry_run, opts)
                     .map_err(SessionError::InvalidInput)?;
             if !dry_run && (report.blocks_modified > 0 || report.titles_modified > 0) {
+                if report.titles_modified > 0 {
+                    self.refresh_group_subtitles(&mut snap)?;
+                }
                 self.invalidate_compiled_all();
             }
             report.state_version = self.state_version;

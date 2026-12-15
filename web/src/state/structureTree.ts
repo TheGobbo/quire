@@ -46,14 +46,6 @@ export function collectLeafIds(nodes: NodeSummary[], out: number[] = []): number
   return out;
 }
 
-/**
- * True for a volume subtitle that is only a sequence number ("Book 2", "Vol. 2", "Volume 2", "Part 2"),
- * as auto-split writes it. Such a subtitle carries no meaning beyond the book's position.
- */
-export function isBareBookNumber(subtitle: string | null | undefined): boolean {
-  return /^(book|vol\.?|volume|part)\s*\d+$/i.test(subtitle?.trim() ?? '');
-}
-
 /** Resolve the text to open and the book that actually prints it together.
  * Printed membership extends beyond the loaded tree window. A divider
  * belongs to the first book containing one of its printed descendants. */

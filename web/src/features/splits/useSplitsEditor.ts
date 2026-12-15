@@ -11,6 +11,7 @@ import {
   bookRange,
   buildInitialSplitDraft,
   buildLeafGroupMap,
+  draftSubtitlePattern,
   draftToSpecs,
   edgeMoveAtLeaf,
   isSplitImpact,
@@ -137,15 +138,13 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
 
   // Single-flight stale-safe dry run for the current draft partition.
   const draftDryRun = useSingleFlightDryRun<
-    { specs: ReturnType<typeof draftToSpecs>; subtitlePattern: string },
+    { specs: ReturnType<typeof draftToSpecs>; subtitlePattern?: string },
     { specs: ReturnType<typeof draftToSpecs>; report: SplitPreviewReport }
   >({
     generation: projectGen,
     execute: async ({ specs, subtitlePattern }) => {
       if (!client) throw new Error('Engine not ready');
-      const report = await client.previewPhysicalSplits(specs, {
-        subtitlePattern: subtitlePattern.trim() || undefined,
-      });
+      const report = await client.previewPhysicalSplits(specs, { subtitlePattern });
       return { specs, report };
     },
   });
@@ -170,15 +169,16 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
   );
 
   // Preview the draft whenever partition, exclusions, names, or subtitle pattern change.
+  const subtitlePattern = draftSubtitlePattern(draft, initialDraft, structure.volumes);
   const draftSpecs = useMemo(
     () => draftToSpecs(draft, leaves, structure.title),
     [draft, leaves, structure.title],
   );
   useEffect(() => {
     if (!client || draftSpecs.length === 0) return;
-    draftDryRun.run({ specs: draftSpecs, subtitlePattern: draft.subtitlePattern });
+    draftDryRun.run({ specs: draftSpecs, subtitlePattern });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client, draftSpecs, draft.subtitlePattern]);
+  }, [client, draftSpecs, subtitlePattern]);
 
   // Preview the suggestion whenever target, keepGroups, or printed leaves change.
   const suggestArgs = useMemo<SuggestArgs>(
@@ -249,8 +249,7 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
         i === idx
           ? {
               title: editing.title.trim() || structure.title,
-              subtitle: nextSub,
-              customSubtitle: nextSub.length > 0,
+              subtitle: nextSub === (cur.subtitle ?? '').trim() ? cur.subtitle : nextSub || undefined,
               authorLine: editing.authorLine.trim(),
             }
           : b,
@@ -275,7 +274,7 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
     setEditing({
       bookIdx,
       title: vol?.title || book.title || t('structure.untitledVolume'),
-      subtitle: book.customSubtitle ? book.subtitle : '',
+      subtitle: book.subtitle ?? '',
       authorLine: book.authorLine,
     });
   };
@@ -287,7 +286,7 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
     if (!book) return false;
     return (
       editing.title.trim() !== book.title.trim() ||
-      editing.subtitle.trim() !== book.subtitle.trim() ||
+      editing.subtitle.trim() !== (book.subtitle ?? '').trim() ||
       editing.authorLine.trim() !== book.authorLine.trim()
     );
   }, [editing, draft.books]);
@@ -297,7 +296,7 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
   const apply = useCallback(async (): Promise<boolean> => {
     if (applyingRef.current || draftDryRun.pending) return false;
     if (!draftCurrent || !previewReport) {
-      draftDryRun.run({ specs: draftSpecs, subtitlePattern: draft.subtitlePattern });
+      draftDryRun.run({ specs: draftSpecs, subtitlePattern });
       return false;
     }
     const finalized = commitInlineEdit(draft);
@@ -308,14 +307,14 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
     setApplying(true);
     try {
       const ok = await setPhysicalSplits(specs, {
-        subtitlePattern: finalized.subtitlePattern.trim() || undefined,
+        subtitlePattern,
         expectedStateVersion: previewReport.state_version,
       });
       if (ok) {
         onApplied();
       } else if (finalized === draft) {
         // A finalized inline edit already triggers its own new preview.
-        draftDryRun.run({ specs: draftSpecs, subtitlePattern: draft.subtitlePattern });
+        draftDryRun.run({ specs: draftSpecs, subtitlePattern });
       }
       return ok;
     } finally {
@@ -330,6 +329,7 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
     previewReport,
     draftCurrent,
     draftSpecs,
+    subtitlePattern,
     setPhysicalSplits,
     draftDryRun,
     onApplied,

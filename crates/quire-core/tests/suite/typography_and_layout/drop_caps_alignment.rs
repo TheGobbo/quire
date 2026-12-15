@@ -177,6 +177,7 @@ fn drop_cap_preserves_inlines_and_next_paragraph_indent_plus_woodcut_mode() {
         id: 1,
         title: work.metadata.title.clone(),
         subtitle: None,
+        subtitle_pattern: None,
         author_line: None,
         node_ids: vec![NodeId(1)],
         toc: TocConfig {
@@ -485,6 +486,7 @@ fn drop_cap_preserves_line_breaks_and_nbsp_in_opening_paragraph() {
         id: 1,
         title: work.metadata.title.clone(),
         subtitle: None,
+        subtitle_pattern: None,
         author_line: None,
         node_ids: vec![NodeId(1)],
         toc: TocConfig {
@@ -598,6 +600,7 @@ fn drop_cap_size_never_divides_by_a_zero_cap_height() {
         id: 1,
         title: "Caps".into(),
         subtitle: None,
+        subtitle_pattern: None,
         author_line: None,
         node_ids: vec![NodeId(1)],
         toc: TocConfig::default(),

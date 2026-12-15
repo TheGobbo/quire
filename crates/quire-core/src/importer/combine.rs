@@ -1173,6 +1173,8 @@ pub fn append_into(
             id: next_vol_id,
             title: new_title,
             subtitle: None,
+            subtitle_pattern: crate::structure::subtitles::active_pattern(&project.volumes)
+                .map(str::to_owned),
             author_line,
             node_ids: added_leaf_ids.clone(),
             toc,
@@ -1196,7 +1198,10 @@ pub fn append_into(
         (vol.id, false)
     };
 
-    if let Err(err) = project.validate() {
+    if let Err(err) = project
+        .validate()
+        .and_then(|()| project.refresh_book_subtitles())
+    {
         // Roll back every mutation cleanly so `project` is never left half-mutated.
         if created_new_volume {
             project.volumes.pop();

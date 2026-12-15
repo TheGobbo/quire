@@ -1,13 +1,17 @@
 import { describe, expect, it } from 'vitest';
+import { makeEpubReport } from '@/state/store/testHarness';
 import type { LeafNodeEntry } from '@/state/structureTree';
 import {
   applySuggestedSplits,
   bookHoldingChapter,
   bookRange,
+  buildInitialSplitDraft,
   buildLeafGroupMap,
   canSplitHereAtLeaf,
   checkBoundaryLegality,
   computeLegalPositions,
+  currentBookSpecs,
+  draftSubtitlePattern,
   draftToSpecs,
   edgeMoveAtLeaf,
   excludeBookFromDraft,
@@ -35,6 +39,65 @@ function makeLeaves(count: number): LeafNodeEntry[] {
 }
 
 describe('splitsModel', () => {
+  it.each([
+    ['Book {n}', 'Book 2'],
+    ['Buch {n}', 'Buch 2'],
+    ['Livro {n}', 'Livro 2'],
+    ['Livre {n}', 'Livre 2'],
+    ['Libro {n}', 'Libro 2'],
+    ['{volume} · {n}/{total}', 'Autumn · 2/3'],
+  ])('keeps %s across edits and treats identical typed text as a literal', (pattern, printed) => {
+    const report = makeEpubReport();
+    const leaves = makeLeaves(6);
+    const [book] = report.volumes;
+    report.volumes = [
+      { ...book, node_ids: [1, 2], subtitle: printed },
+      { ...book, volume_id: 2, node_ids: [3, 4], subtitle: printed, subtitle_pattern: pattern },
+      { ...book, volume_id: 3, node_ids: [5, 6], subtitle: null },
+    ];
+    const { draft } = buildInitialSplitDraft(report, leaves, 'Other {n}');
+    const request = currentBookSpecs(report.volumes, 'Other {n}');
+    expect(request.subtitlePattern).toBe(pattern);
+    expect(request.specs.map((s) => s.subtitle)).toEqual([printed, undefined, '']);
+    const subtitles = (next: SplitDraft) => {
+      expect(draftSubtitlePattern(next, draft, report.volumes)).toBe(pattern);
+      return draftToSpecs(next, leaves, report.title).map((s) => s.subtitle);
+    };
+    expect(subtitles(splitAtLeaf(draft, 1, report.title))).toEqual([printed, undefined, undefined, '']);
+    expect(subtitles(mergeBookIntoPrev(draft, 2))).toEqual([printed, undefined]);
+    expect(subtitles(excludeBookFromDraft(draft, 0, leaves))).toEqual([undefined, '']);
+    expect(subtitles(applySuggestedSplits(draft, [1, 2], leaves, report.title, ''))).toEqual([printed, undefined]);
+  });
+
+  it('leaves a single book unnumbered unless the binder set a pattern for it', () => {
+    const report = makeEpubReport();
+    const leaves = makeLeaves(2);
+    const [book] = report.volumes;
+    const pattern = 'Livre {n}';
+    const { draft } = buildInitialSplitDraft(report, leaves, pattern);
+    expect(draftSubtitlePattern(draft, draft, report.volumes)).toBeUndefined();
+    expect(draftSubtitlePattern(splitAtLeaf(draft, 1, report.title), draft, report.volumes)).toBe(pattern);
+    report.volumes = [1, 2].map((id) => ({
+      ...book, volume_id: id, node_ids: [id], subtitle_pattern: pattern,
+    }));
+    const { draft: two } = buildInitialSplitDraft(report, leaves, 'Book {n}');
+    const one = mergeBookIntoPrev(two, 1);
+    expect(draftSubtitlePattern(one, two, report.volumes)).toBeUndefined();
+    const custom = { ...one, subtitlePattern: '{volume}' };
+    expect(draftSubtitlePattern(custom, two, report.volumes)).toBe('{volume}');
+    expect(draftSubtitlePattern(one, one, [report.volumes[0]])).toBe(pattern);
+  });
+
+  it('does not infer a pattern or silently change numbers in an older archive', () => {
+    const [book] = makeEpubReport().volumes;
+    const existing = ['Book 1', 'Book 2'].map((subtitle, i) => ({
+      ...book, volume_id: i + 1, subtitle, node_ids: [i + 1],
+    }));
+    const request = currentBookSpecs(existing, 'Book {n}');
+    expect(request.subtitlePattern).toBe('');
+    expect(request.specs.map((s) => s.subtitle)).toEqual(['Book 1', 'Book 2']);
+  });
+
   it('computes legal positions respecting printed chapters, excluded runs, and groups', () => {
     const leaves = makeLeaves(6);
     const groupMap = buildLeafGroupMap([
@@ -61,8 +124,8 @@ describe('splitsModel', () => {
       splitIndices: [1],
       excludedIds: new Set(),
       books: [
-        { title: 'Work', subtitle: '', customSubtitle: false, authorLine: 'Author' },
-        { title: 'Work', subtitle: 'Custom', customSubtitle: true, authorLine: 'Author' },
+        { title: 'Work', authorLine: 'Author' },
+        { title: 'Work', subtitle: 'Custom', authorLine: 'Author' },
       ],
       subtitlePattern: 'Book {n}',
     };
@@ -85,7 +148,7 @@ describe('splitsModel', () => {
     const base: SplitDraft = {
       splitIndices: [],
       excludedIds: new Set(),
-      books: [{ title: 'Work', subtitle: '', customSubtitle: false, authorLine: 'Author' }],
+      books: [{ title: 'Work', authorLine: 'Author' }],
       subtitlePattern: 'Book {n}',
     };
 
@@ -169,7 +232,7 @@ describe('splitsModel', () => {
   });
   it("offers a row's edge moves only where a neighbouring book takes the chapters and none is emptied", () => {
     const leaves = makeLeaves(9);
-    const book = { title: 'Work', subtitle: '', customSubtitle: false, authorLine: '' };
+    const book = { title: 'Work', authorLine: '' };
     // Books: [0,1,2] [3,4,5] [6,7,8].
     const draft: SplitDraft = {
       splitIndices: [3, 6],
@@ -218,7 +281,7 @@ describe('splitsModel', () => {
   it('keeps the open book on its chapters through every edit that adds or removes a book', () => {
     const leaves = makeLeaves(14);
     const idx = new Map(leaves.map((l, i) => [l.node.id, i] as const));
-    const book = { title: 'Work', subtitle: '', customSubtitle: false, authorLine: '' };
+    const book = { title: 'Work', authorLine: '' };
     const drafts: SplitDraft[] = [
       [3, 6, 9, 12],
       [1, 2, 3],

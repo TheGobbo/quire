@@ -70,6 +70,7 @@ fn apply_typography_patch(
             )));
         }
         next.subtitle = cleaned;
+        next.subtitle_pattern = None;
     }
     if let Some(v) = patch.author_line {
         let cleaned = v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());

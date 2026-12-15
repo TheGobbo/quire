@@ -173,7 +173,7 @@ export function SplitsList({ editor }: { editor: SplitsEditor }) {
             const collapsed = collapsedBooks.has(b);
             const badgeText = t('pane.volBadge', { id: bookNum });
             const shownTitle = vol?.title || book.title || t('structure.untitledVolume');
-            const shownSub = vol?.subtitle ?? (book.customSubtitle ? book.subtitle : '');
+            const shownSub = vol?.subtitle ?? book.subtitle;
             const showSub = Boolean(shownSub && shownSub !== badgeText);
             const isEditingThis = editing?.bookIdx === b;
             const bookWarns = vol?.structured_warnings ?? [];

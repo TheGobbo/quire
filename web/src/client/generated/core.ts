@@ -730,7 +730,11 @@ structured_warnings: Array<StructuredWarning>, sig_index: number, sheet_index: n
 
 export type PhysicalSplitSpec = { title: string, subtitle?: string, author_line?: string, node_ids: Array<NodeId>, include_toc?: boolean, toc?: TocPatch, };
 
-export type VolumeEstimate = { volume_id: number, title: string, subtitle?: string | null, author_line?: string | null, 
+export type VolumeEstimate = { volume_id: number, title: string, subtitle?: string | null, 
+/**
+ * Pattern producing the printed subtitle. Absent for literal text.
+ */
+subtitle_pattern?: string | null, author_line?: string | null, 
 /**
  * Number of `NodeKind::Chapter` nodes assigned to this volume (matches `StructureReport.chapter_count` sums).
  */

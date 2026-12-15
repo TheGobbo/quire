@@ -382,10 +382,11 @@ export function BookPagesDialog() {
         return false;
       }
       const nextSub = d.subtitle.trim() || null;
+      const subtitleChanged = (nextSub ?? '') !== savedText.subtitle.trim();
       const nextAuth = d.author.trim() || null;
       if (
         nextTitle === savedText.title.trim() &&
-        (nextSub ?? '') === savedText.subtitle.trim() &&
+        !subtitleChanged &&
         (nextAuth ?? '') === savedText.author.trim()
       ) {
         clearDraftIfUnchanged();
@@ -395,7 +396,7 @@ export function BookPagesDialog() {
         () =>
           updateTypography({
             title: nextTitle,
-            subtitle: nextSub,
+            ...(subtitleChanged && { subtitle: nextSub }),
             author_line: nextAuth,
           }),
         titleInputRef,

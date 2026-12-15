@@ -6,11 +6,7 @@ import { buildSignatureRuns } from '@/features/canvas/signatureRuns';
 import { encodeOutputSide } from '@/features/canvas/spreadMath';
 import { revealCurrentSignature, useActiveSignature } from '@/features/canvas/useActiveSignature';
 import { pageRefFormatter, useI18n } from '@/i18n';
-import {
-  findAncestorIds,
-  isBareBookNumber,
-  nodeDisplayTitle,
-} from '@/state/structureTree';
+import { findAncestorIds, nodeDisplayTitle } from '@/state/structureTree';
 import { type LeftPaneTab, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import { LazySlot, QBadge, QButton, QPendingSpinner, QSegmentedControl, QTree, QTreeItem } from '@/ui';
 import styles from './LeftPane.module.css';
@@ -225,14 +221,9 @@ function rowTestId(node: NodeSummary, key: string): string {
   return suffix === 'x' ? `tree-node-${node.id}-excluded` : `tree-node-${node.id}-cont-${suffix}`;
 }
 
-/**
- * The printed subtitle only when it says more than the folder's own "Book N". A bare numbering
- * ("Book 2", "Vol 2") adds nothing, and after a later split it can even disagree with the order.
- */
-function folderSubtitle(vol: VolumeEstimate): string | null {
-  const sub = vol.subtitle?.trim();
-  if (!sub || isBareBookNumber(sub)) return null;
-  return sub;
+function bookSubtitle(vol: VolumeEstimate, badge: string): string | null {
+  const subtitle = vol.subtitle?.trim();
+  return subtitle && subtitle !== badge.trim() ? subtitle : null;
 }
 
 type BookFolders = ReturnType<typeof useBookFolders>;
@@ -578,11 +569,9 @@ export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {
                     {t('pane.volBadge', { id: vol.volume_id })} · {vol.title}
                   </span>
                 </div>
-                {vol.subtitle &&
-                  !isBareBookNumber(vol.subtitle) &&
-                  vol.subtitle.trim() !== t('pane.volBadge', { id: vol.volume_id }).trim() && (
-                    <span className={styles.volumeCardSub}>{vol.subtitle}</span>
-                  )}
+                {bookSubtitle(vol, t('pane.volBadge', { id: vol.volume_id })) && (
+                  <span className={styles.volumeCardSub}>{vol.subtitle}</span>
+                )}
                 {vol.literary_containers.length > 0 && (
                   <span className={styles.volumeCardSub}>
                     {vol.literary_containers.join(' › ')}
@@ -847,7 +836,7 @@ function ChaptersView({
         const active = id === activeVolumeId;
         const pending = id === pendingVolumeId;
         const label = t('pane.volBadge', { id });
-        const subtitle = folderSubtitle(vol);
+        const subtitle = bookSubtitle(vol, label);
         const titleId = `book-folder-title-${id}`;
         const panelId = `book-folder-panel-${id}`;
         return (
