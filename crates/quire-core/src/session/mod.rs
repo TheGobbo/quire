@@ -197,13 +197,14 @@ pub(super) struct StagedAssetBatch {
 /// User-library or archive-embedded font buffer paired with its pre-parsed `Arc`-backed faces so
 /// `rebuild_fonts` enforces `user_fonts > archive_fonts > system_fonts` variant priority
 /// without re-parsing or copying font bytes.
+#[derive(Clone)]
 struct UserFontEntry {
     mime: String,
     digest: String,
     face_count: usize,
     families_lower: Vec<String>,
     parsed: FontRegistry,
-    bytes: Vec<u8>,
+    bytes: typst::foundations::Bytes,
 }
 
 fn volume_font_nodes<'a>(
@@ -834,8 +835,9 @@ impl QuireSession {
             } else if entry.face_count == 0 {
                 let mut parsed = FontRegistry::new();
                 let (face_count, families_lower) =
-                    parsed.add_font_bytes_with_families(entry.bytes.clone());
+                    parsed.add_font_bytes_with_families(entry.bytes.as_slice().to_vec());
                 if face_count > 0 {
+                    entry.bytes = parsed.fonts()[0].data().clone();
                     entry.face_count = face_count;
                     entry.families_lower = families_lower;
                     entry.parsed = parsed;
@@ -1056,34 +1058,19 @@ impl QuireSession {
     fn resolved_fonts(&self) -> FontRegistry {
         let mut fonts = FontRegistry::new();
         let mut committed = FontShadowState::default();
-        let mut seen_bytes: Vec<&[u8]> = Vec::new();
+        let mut seen = HashSet::new();
 
         // Removing a library file moves it into the book. Break ties between
         // unrelated automatic families in the same order they reopen at rank 0,
         // independently of the tier shadows that choose each family's variants.
         let mut fallback_files = Vec::new();
-        // Tier 1: user_fonts (one committed tier; single-face registers before collections so
-        // static exact-variant ties still pick single-face first without shadowing same-tier VFs).
         let mut user_stage = FontShadowState::default();
-        for single_face_pass in [true, false] {
-            for (name, entry) in &self.user_fonts {
-                if self.is_font_quarantined(&entry.digest)
-                    || (entry.face_count == 1) != single_face_pass
-                {
-                    continue;
-                }
-                if !seen_bytes.contains(&entry.bytes.as_slice()) {
-                    seen_bytes.push(entry.bytes.as_slice());
-                    let start = fonts.face_count();
-                    fonts.extend_from_unshadowed(&entry.parsed, &committed, &mut user_stage);
-                    if !self.archive_fonts.is_empty() {
-                        fallback_files.push((
-                            !single_face_pass,
-                            import_export::escape_rank_zero_font_name(name),
-                            start..fonts.face_count(),
-                        ));
-                    }
-                }
+        for (_, name, entry) in self.active_library_fonts() {
+            seen.insert(&entry.digest);
+            let start = fonts.face_count();
+            fonts.extend_from_unshadowed(&entry.parsed, &committed, &mut user_stage);
+            if !self.archive_fonts.is_empty() {
+                fallback_files.push((entry.face_count != 1, name, start..fonts.face_count()));
             }
         }
         committed.merge(user_stage);
@@ -1098,8 +1085,7 @@ impl QuireSession {
                     {
                         continue;
                     }
-                    if !seen_bytes.contains(&entry.bytes.as_slice()) {
-                        seen_bytes.push(entry.bytes.as_slice());
+                    if seen.insert(&entry.digest) {
                         let start = fonts.face_count();
                         fonts.extend_from_unshadowed(&entry.parsed, &committed, &mut rank_stage);
                         if tier <= BookFontTier::Embedded(0) {
@@ -1196,7 +1182,7 @@ impl QuireSession {
             if self
                 .archive_fonts
                 .values()
-                .any(|e| e.bytes == font_asset.bytes)
+                .any(|e| e.bytes.as_slice() == font_asset.bytes)
             {
                 continue;
             }
@@ -1212,26 +1198,14 @@ impl QuireSession {
                         face_count: 0,
                         families_lower: Vec::new(),
                         parsed: FontRegistry::new(),
-                        bytes: font_asset.bytes,
+                        bytes: typst::foundations::Bytes::new(font_asset.bytes),
                     },
                 );
                 continue;
             }
-            let mut parsed = FontRegistry::new();
-            let (face_count, families_lower) =
-                parsed.add_font_bytes_with_families(font_asset.bytes.clone());
-            if face_count > 0 {
-                self.archive_fonts.insert(
-                    BookFontKey::embedded(id.0),
-                    UserFontEntry {
-                        mime: font_asset.mime,
-                        digest,
-                        face_count,
-                        families_lower,
-                        parsed,
-                        bytes: font_asset.bytes,
-                    },
-                );
+            if let Some(entry) = self.parsed_font_entry(font_asset.mime, font_asset.bytes, digest) {
+                self.archive_fonts
+                    .insert(BookFontKey::embedded(id.0), entry);
             }
         }
         self.rebuild_fonts();
@@ -1239,22 +1213,35 @@ impl QuireSession {
 
     fn user_font_entry(&self, name: &str, bytes: Vec<u8>) -> Option<UserFontEntry> {
         crate::typeset::validate_font_for_typst(&bytes).ok()?;
-        let mime = font_mime_for_name(name).to_owned();
-        if let Some(existing) = self.user_fonts.values().find(|e| e.bytes == bytes) {
+        let digest = font_bytes_digest(&bytes);
+        self.parsed_font_entry(font_mime_for_name(name).to_owned(), bytes, digest)
+    }
+
+    fn parsed_font_entry(
+        &self,
+        mime: String,
+        bytes: Vec<u8>,
+        digest: String,
+    ) -> Option<UserFontEntry> {
+        if let Some(existing) = self
+            .user_fonts
+            .values()
+            .chain(self.archive_fonts.values())
+            .find(|entry| entry.face_count > 0 && entry.digest == digest)
+        {
             return Some(UserFontEntry {
                 mime,
-                digest: existing.digest.clone(),
-                face_count: existing.face_count,
-                families_lower: existing.families_lower.clone(),
-                parsed: existing.parsed.clone(),
-                bytes,
+                ..existing.clone()
             });
         }
         let mut parsed = FontRegistry::new();
-        let (face_count, families_lower) = parsed.add_font_bytes_with_families(bytes.clone());
-        (face_count > 0).then(|| UserFontEntry {
+        let (face_count, families_lower) = parsed.add_font_bytes_with_families(bytes);
+        // The parsed faces already share the entire file, including every
+        // face of a collection. Aliases and the book keep the same buffer.
+        let bytes = parsed.fonts().first()?.data().clone();
+        Some(UserFontEntry {
             mime,
-            digest: font_bytes_digest(&bytes),
+            digest,
             face_count,
             families_lower,
             parsed,
@@ -1268,7 +1255,7 @@ impl QuireSession {
     pub fn add_user_font_bytes(&mut self, name: impl Into<String>, bytes: Vec<u8>) -> usize {
         let name = name.into();
         if let Some(existing) = self.user_fonts.get(&name)
-            && existing.bytes == bytes
+            && existing.bytes.as_slice() == bytes
         {
             return existing.face_count;
         }

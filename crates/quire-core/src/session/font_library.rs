@@ -58,6 +58,45 @@ impl FontRemoval {
 }
 
 impl QuireSession {
+    // The library owns the active variants, but an identical book copy can
+    // have the earlier rank-zero name. Keep that name for shaping and saving
+    // until another file claims it. Supplemental ranks never promote a file.
+    fn portable_library_name(&self, name: &str, font: &UserFontEntry) -> String {
+        let escaped = import_export::escape_rank_zero_font_name(name);
+        let Some((key, _)) = self.archive_fonts.iter().find(|(key, entry)| {
+            key.tier <= BookFontTier::Embedded(0)
+                && key.name < escaped
+                && entry.digest == font.digest
+        }) else {
+            return escaped;
+        };
+        let raw = key
+            .name
+            .strip_prefix("~sys~")
+            .map(|tail| format!("~sys{tail}"));
+        let claimed = crate::library_rules::find_colliding_name(
+            self.user_fonts.keys().map(String::as_str),
+            raw.as_deref().unwrap_or(&key.name),
+        );
+        if claimed.is_some_and(|live| self.user_fonts[live].digest != font.digest) {
+            escaped
+        } else {
+            key.name.clone()
+        }
+    }
+
+    pub(super) fn active_library_fonts(&self) -> Vec<(&str, String, &UserFontEntry)> {
+        let mut seen = HashSet::new();
+        let mut files = Vec::new();
+        for (name, font) in &self.user_fonts {
+            if !self.is_font_quarantined(&font.digest) && seen.insert(&font.digest) {
+                files.push((name.as_str(), self.portable_library_name(name, font), font));
+            }
+        }
+        files.sort_by(|a, b| (a.2.face_count != 1, &a.1).cmp(&(b.2.face_count != 1, &b.1)));
+        files
+    }
+
     pub(super) fn named_custom_fonts(&self) -> impl Iterator<Item = (&str, &UserFontEntry)> {
         self.user_fonts
             .iter()
@@ -300,7 +339,7 @@ impl QuireSession {
                 name.clone(),
                 BookFontKey {
                     tier: BookFontTier::Retained(Reverse(self.font_rev)),
-                    name: import_export::escape_rank_zero_font_name(name),
+                    name: self.portable_library_name(name, font),
                 },
             ));
         }
@@ -405,7 +444,7 @@ impl QuireSession {
             if self
                 .user_fonts
                 .get(name)
-                .is_some_and(|font| font.bytes == bytes)
+                .is_some_and(|font| font.bytes.as_slice() == bytes)
             {
                 changes.remove(name);
                 continue;
@@ -422,7 +461,7 @@ impl QuireSession {
             } else if font.face_count == 0 && lifted.contains(&font.digest) {
                 embedded.insert(
                     name.clone(),
-                    self.user_font_entry(&name.name, font.bytes.clone()),
+                    self.user_font_entry(&name.name, font.bytes.as_slice().to_vec()),
                 );
             }
         }
