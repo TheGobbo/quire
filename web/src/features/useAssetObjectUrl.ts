@@ -27,6 +27,7 @@ export function scheduleRevokeObjectUrl(url: string, delayMs = REVOKE_DELAY_MS):
 }
 
 export interface LoadedAssetUrl {
+  mime: string;
   assetId: string;
   category: AssetObjectUrlCategory | undefined;
   url: string;
@@ -94,7 +95,7 @@ export function createAssetObjectUrlController(
             new Blob([bin.bytes as BlobPart], { type: bin.mime }),
           );
           const supersededUrl = current?.url ?? null;
-          current = { assetId, category, url: nextUrl };
+          current = { assetId, category, url: nextUrl, mime: bin.mime };
           if (supersededUrl && supersededUrl !== nextUrl) {
             scheduleRevokeObjectUrl(supersededUrl, revokeDelayMs);
           }
@@ -127,11 +128,11 @@ export function createAssetObjectUrlController(
  * - Defers `URL.revokeObjectURL` by `REVOKE_DELAY_MS` on replacement, invalidation, or unmount
  *   so in-flight browser image loads never hit `net::ERR_FILE_NOT_FOUND`.
  */
-export function useAssetObjectUrl(
+export function useAssetPreviewUrl(
   assetId: string | null | undefined,
   category?: AssetObjectUrlCategory,
   rev = 0,
-): string | null {
+): LoadedAssetUrl | null {
   const client = useStudioSelector((s) => s.client);
   const assetVersion = useStudioSelector((s) => s.assetVersion);
   const [entry, setEntry] = useState<LoadedAssetUrl | null>(null);
@@ -152,6 +153,14 @@ export function useAssetObjectUrl(
   }, []);
 
   return assetId && entry && entry.assetId === assetId && entry.category === category
-    ? entry.url
+    ? entry
     : null;
+}
+
+export function useAssetObjectUrl(
+  assetId: string | null | undefined,
+  category?: AssetObjectUrlCategory,
+  rev = 0,
+): string | null {
+  return useAssetPreviewUrl(assetId, category, rev)?.url ?? null;
 }

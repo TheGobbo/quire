@@ -17,10 +17,10 @@ use crate::edit::{
 use crate::error::{ErrorReason, RangeUnit, SessionError, SpecError};
 use crate::images::{
     AssetBatchPayload, AssetBatchRow, AssetBatchRowStatus, AssetBatchStageReport, ImageDiagnostic,
-    MAX_IMAGE_ASSET_BYTES, collect_image_occurrences_with_title, collect_image_usages,
-    collect_source_captions, compute_book_asset_export_names, inspect_image_with_occurrences,
-    inspect_image_with_occurrences_for_volume, inspect_layout_artwork,
-    validate_and_decode_image_asset,
+    ImageIntrinsicDims, MAX_IMAGE_ASSET_BYTES, collect_image_occurrences_with_title,
+    collect_image_usages, collect_source_captions, compute_book_asset_export_names,
+    inspect_image_with_occurrences, inspect_image_with_occurrences_for_volume,
+    inspect_layout_artwork, resolve_asset, validate_and_decode_image_asset,
 };
 use crate::impose::{PageSource, book_print_preflight, plan_signatures_for_document};
 use crate::model::{
@@ -446,6 +446,32 @@ impl QuireSession {
                 page_basis,
             )
         });
+        let mut unprinted_page_svg_viewports = BTreeMap::new();
+        if let Some(work) = project.work()
+            && book_pages
+                .iter()
+                .any(|row| row.has_artwork && (!row.enabled || row.inactive_reason.is_some()))
+        {
+            // Reuse a printed occurrence of the same image and never decode raster previews here.
+            let mut ids: BTreeSet<_> = vol.layout.page_artwork_assets().collect();
+            for image in &artwork_diagnostics {
+                if image
+                    .limits
+                    .as_ref()
+                    .is_some_and(|limits| limits.svg_viewport.is_some())
+                {
+                    ids.remove(&image.asset_id);
+                }
+            }
+            for id in ids {
+                if let Some(asset) = resolve_asset(id, &work.assets, &project.custom_assets)
+                    && asset.mime.eq_ignore_ascii_case("image/svg+xml")
+                    && let Ok(dims @ ImageIntrinsicDims::Svg { .. }) = asset.cached_intrinsic_dims()
+                {
+                    unprinted_page_svg_viewports.insert(id.clone(), dims.aspect_dims());
+                }
+            }
+        }
         let mut layout = vol.layout.clone();
         // Show the same assignment as the typesetter without rewriting an older project.
         for item in layout.chapter_overrides.values_mut() {
@@ -469,6 +495,7 @@ impl QuireSession {
             compiled_spine_mm,
             compiled_warnings,
             compiled_structured_warnings,
+            unprinted_page_svg_viewports,
             artwork_diagnostics,
             toc_preview,
             bounds: ContractBounds::current(),

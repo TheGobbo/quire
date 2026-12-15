@@ -1538,6 +1538,10 @@ compiled_warnings?: Array<string> | null, compiled_structured_warnings?: Array<S
  */
 artwork_diagnostics?: Array<ImageDiagnostic>, 
 /**
+ * Viewport units for assigned SVG pages without a printed occurrence in this volume.
+ */
+unprinted_page_svg_viewports?: { [key in AssetId]: [number, number] }, 
+/**
  * Entries the volume's TOC lists at its depth, with each divider's and chapter's start page:
  * exact once the volume is compiled, estimated before. Listed whether or not the TOC is
  * enabled. Empty for PDF projects.

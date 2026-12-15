@@ -72,6 +72,89 @@ fn vector_pages_report_the_typesetter_viewport_and_each_physical_frame() {
 }
 
 #[test]
+fn unprinted_page_vectors_keep_their_viewport_without_print_diagnostics() {
+    use quire_core::images::probe_image_intrinsic_dims;
+    let work = Work {
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "First".into(),
+            blocks: vec![Block::paragraph(vec![Inline::Text("First page.".into())])],
+            children: vec![],
+        }],
+        ..Default::default()
+    };
+    let mut session = common::make_session(work, false).unwrap();
+    let mime = "image/svg+xml";
+    let raster = session
+        .add_custom_asset("photo", "image/png", common::make_png(20, 30))
+        .unwrap();
+    for size in [r#"viewBox="0 0 148 210""#, r#"width="148.4" height="210""#] {
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" {size}><path d="M0 0h10v10z"/></svg>"#
+        );
+        let viewport = probe_image_intrinsic_dims(mime, svg.as_bytes())
+            .unwrap()
+            .aspect_dims();
+        let vector = session
+            .add_custom_asset("plate", mime, svg.into_bytes())
+            .unwrap();
+        for (title, end) in [(false, false), (true, false), (false, true), (false, false)] {
+            let view = session
+                .set_typography(
+                    1,
+                    TypographyPatch {
+                        include_title_page: Some(title),
+                        title_page_asset: Some(Some(vector.clone())),
+                        include_end_page: Some(end),
+                        end_page_asset: Some(Some(vector.clone())),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            assert_eq!(
+                view.artwork_diagnostics.len(),
+                usize::from(title) + usize::from(end)
+            );
+            let wire = serde_json::to_value(&view).unwrap();
+            if title || end {
+                assert_eq!(
+                    view.artwork_diagnostics[0]
+                        .limits
+                        .as_ref()
+                        .unwrap()
+                        .svg_viewport,
+                    Some(viewport)
+                );
+                assert!(wire.get("unprinted_page_svg_viewports").is_none());
+            } else {
+                assert_eq!(
+                    wire["unprinted_page_svg_viewports"],
+                    serde_json::json!({"plate": viewport})
+                );
+            }
+        }
+    }
+    let view = session
+        .set_typography(
+            1,
+            TypographyPatch {
+                title_page_asset: Some(Some(raster)),
+                end_page_asset: Some(None),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(view.artwork_diagnostics.is_empty());
+    assert!(
+        serde_json::to_value(view)
+            .unwrap()
+            .get("unprinted_page_svg_viewports")
+            .is_none()
+    );
+}
+
+#[test]
 fn layout_artwork_dpi_warnings_cover_every_role_before_and_after_compile() {
     use quire_core::images::ImageRole;
     use quire_core::session::ChapterOverridePatch;
