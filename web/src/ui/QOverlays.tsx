@@ -935,11 +935,29 @@ const MODAL_DIALOG_QUERY = '[role="dialog"], [role="alertdialog"]';
 const modalOpenAtKeydown = new WeakSet<KeyboardEvent>();
 
 if (typeof window !== 'undefined') {
+  // A held key belongs to the dialog or workspace that received its first press.
+  // Focus can move before the key is released, including when a dialog unmounts.
+  const heldKeys = new Map<string, WeakRef<Node>>();
+  window.addEventListener('keyup', (event) => heldKeys.delete(event.key), true);
+  window.addEventListener('blur', () => heldKeys.clear());
+
   // Window capture runs before every other listener for the press. This module loads before any
   // component mounts, so the listener also precedes the capture listeners components add.
   window.addEventListener(
     'keydown',
     (event) => {
+      if (!event.isComposing && (event.key === 'Enter' || event.key === 'Escape')) {
+        const dialog = event.target instanceof Element ? event.target.closest(MODAL_DIALOG_QUERY) : null;
+        const owner = dialog ?? document;
+        const first = heldKeys.get(event.key);
+        if (!event.repeat || !first) {
+          heldKeys.set(event.key, new WeakRef(owner));
+        } else if (first.deref() !== owner) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          return;
+        }
+      }
       if (document.querySelector(MODAL_DIALOG_QUERY) === null) return;
       modalOpenAtKeydown.add(event);
       // WebKit can route Undo from a dialog button to the last edited field behind it.

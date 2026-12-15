@@ -54,6 +54,40 @@ test.describe('Cross-engine Studio smoke', () => {
     await checkReadingOrder(id('ribbon-impose-download'), id('export-preflight-dialog'), id('preflight-inspect'));
   });
 
+  test('holding Enter or Escape cannot activate the next dialog or its opener', async ({ page }) => {
+    const id = (name: string) => page.getByTestId(name);
+    const hold = async (key: 'Enter' | 'Escape', target: Locator) => {
+      try {
+        await page.keyboard.down(key);
+        await expect(target).toBeFocused();
+        await page.keyboard.down(key);
+        await expect(target).toBeFocused();
+      } finally {
+        await page.keyboard.up(key);
+      }
+    };
+    await openStudio(page);
+    const settings = id('btn-settings');
+    await settings.focus();
+    await hold('Enter', id('settings-dialog').locator('[data-q-dialog-dismiss]'));
+    await hold('Enter', settings);
+
+    await id('input-import-file').setInputFiles({
+      name: 'proof.md', mimeType: 'text/markdown', buffer: Buffer.from('# Proof\n\nOriginal\n'),
+    });
+    await id('tree-node-1').click();
+    await id('view-mode-edit').click();
+    await id('block-prose-1-0').click();
+    const editor = id('block-editor-1-0');
+    await editor.fill('Revised');
+    await page.keyboard.press('ControlOrMeta+k');
+    await expect(id('command-palette-input')).toBeFocused();
+    await hold('Escape', editor);
+    await page.keyboard.press('Escape');
+    await expect(id('cancel-block-1-0')).toBeFocused();
+    await expect(editor).toHaveValue('Revised');
+  });
+
   test('native undo stays in the active dialog and resumes in the manuscript after cancel', async ({ page }) => {
     const id = (name: string) => page.getByTestId(name);
     await openStudio(page);
