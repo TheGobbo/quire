@@ -5,8 +5,12 @@ mod inlines;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
+use std::ops::Range;
 
-use crate::diagnostics::StructuredWarning;
+use typst::syntax::{Source, ast};
+use typst::text::{Glyph, TextItem};
+
+use crate::diagnostics::{SourceBlock, StructuredWarning};
 use crate::images::{
     body_width_mm, compute_framed_geometry, effective_inline_box_f64, fit_contain_f64,
     plate_frame_mm_with_caption,
@@ -264,8 +268,62 @@ pub fn generate_typst_source(
 pub(crate) struct VolumeSource {
     pub(crate) markup: String,
     pub(crate) warnings: Vec<StructuredWarning>,
+    pub(crate) blocks: PrintedBlocks,
+}
+
+/// Facts collected as blocks are emitted. Byte ranges are disjoint and in source order.
+#[derive(Default)]
+pub(crate) struct PrintedBlocks {
     /// Paragraphs set line by line as verse (`model::is_verse_paragraph`).
     pub(crate) verse_paragraphs: usize,
+    ranges: Vec<(Range<usize>, SourceBlock)>,
+}
+
+impl PrintedBlocks {
+    fn record(&mut self, range: Range<usize>, block: &Block, node_id: NodeId, block_index: usize) {
+        // Quoted text is recorded by its children. Images can consume a neighbouring
+        // caption or print an override, and scene ornaments come from the layout.
+        if !range.is_empty()
+            && !matches!(
+                block,
+                Block::BlockQuote(_) | Block::Image { .. } | Block::SceneBreak
+            )
+        {
+            self.ranges.push((
+                range,
+                SourceBlock {
+                    node_id,
+                    block_index,
+                },
+            ));
+        }
+    }
+}
+
+pub(crate) struct GlyphSources<'a> {
+    pub(crate) source: &'a Source,
+    pub(crate) blocks: &'a PrintedBlocks,
+    pub(crate) block_base: usize,
+}
+
+impl GlyphSources<'_> {
+    pub(crate) fn locate(&self, run: &TextItem, glyph: &Glyph) -> Option<SourceBlock> {
+        // The span identifies a single literal even when Typst's u16 offset
+        // within it overflows. Never search other literals for a matching glyph.
+        let token = self.source.find(glyph.span.0)?;
+        let literal = token.cast::<ast::Str>()?.get();
+        if !literal.contains(run.text.get(glyph.range())?) {
+            return None;
+        }
+        let text = token.range();
+        let ranges = &self.blocks.ranges;
+        let index = ranges.partition_point(|(range, _)| range.end <= text.start);
+        let (range, block) = ranges.get(index)?;
+        (range.start <= text.start && text.end <= range.end).then(|| SourceBlock {
+            node_id: block.node_id,
+            block_index: self.block_base + block.block_index,
+        })
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -839,7 +897,7 @@ pub(crate) fn generate_typst_source_with_options(
 
     let mut active_ancestors: Vec<(NodeId, &str)> = Vec::new();
     let mut prev_ended_with_plate = false;
-    let mut verse_paragraphs = 0usize;
+    let mut printed_blocks = PrintedBlocks::default();
     let mut warnings = Vec::new();
     // The innermost container a recto running head names, recorded whenever it changes.
     let tracks_parts =
@@ -938,7 +996,7 @@ pub(crate) fn generate_typst_source_with_options(
             prepared_assets,
             image_overrides,
             &prelude,
-            &mut verse_paragraphs,
+            &mut printed_blocks,
             opener,
             label.as_deref(),
         );
@@ -961,7 +1019,7 @@ pub(crate) fn generate_typst_source_with_options(
     VolumeSource {
         markup: out,
         warnings,
-        verse_paragraphs,
+        blocks: printed_blocks,
     }
 }
 
@@ -1776,7 +1834,7 @@ fn emit_chapter(
     prepared_assets: &HashMap<AssetId, PreparedAsset>,
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
     page_prelude: &str,
-    verse_paragraphs: &mut usize,
+    printed_blocks: &mut PrintedBlocks,
     opener: Option<(usize, String)>,
     label: Option<&str>,
 ) -> bool {
@@ -1869,6 +1927,7 @@ fn emit_chapter(
     let mut after_plate = false;
     let mut bi = 0usize;
     while bi < node.blocks.len() {
+        let start = out.len();
         let block = &node.blocks[bi];
         let keep_with_next = kwn_set.is_some_and(|s| s.contains(&bi));
         if let Some((index, markup)) = &opener
@@ -1887,6 +1946,7 @@ fn emit_chapter(
                 out.push_str("]\n\n");
             }
             suppress_next_indent = false;
+            printed_blocks.record(start..out.len(), block, node.id, bi);
             bi += 1;
             continue;
         }
@@ -1947,7 +2007,7 @@ fn emit_chapter(
                         follows_verse_paragraph(&node.blocks, bi),
                         0,
                     );
-                    *verse_paragraphs += 1;
+                    printed_blocks.verse_paragraphs += 1;
                 } else if keep_with_next {
                     let breakable = block.word_count() > 40;
                     let _ = writeln!(
@@ -2009,7 +2069,7 @@ fn emit_chapter(
                     &mut open_pads,
                     1,
                     &mut after_plate,
-                    verse_paragraphs,
+                    printed_blocks,
                 );
                 close_quote_pads(out, &mut open_pads, 0);
                 suppress_next_indent = false;
@@ -2035,6 +2095,7 @@ fn emit_chapter(
             }
             Block::Image { .. } => unreachable!("handled above"),
         }
+        printed_blocks.record(start..out.len(), block, node.id, bi);
         bi += 1;
     }
 
@@ -2670,10 +2731,11 @@ fn emit_blockquote_blocks(
     open_pads: &mut usize,
     target_pads: usize,
     after_plate: &mut bool,
-    verse_paragraphs: &mut usize,
+    printed_blocks: &mut PrintedBlocks,
 ) {
     let mut idx = 0usize;
     while idx < blocks.len() {
+        let start = out.len();
         match &blocks[idx] {
             Block::Image { asset_id, alt, .. } => {
                 let spec = image_overrides
@@ -2737,7 +2799,7 @@ fn emit_blockquote_blocks(
                     open_pads,
                     target_pads + 1,
                     after_plate,
-                    verse_paragraphs,
+                    printed_blocks,
                 );
                 close_quote_pads(out, open_pads, target_pads);
             }
@@ -2764,7 +2826,7 @@ fn emit_blockquote_blocks(
                         stanza_break,
                         target_pads,
                     );
-                    *verse_paragraphs += 1;
+                    printed_blocks.verse_paragraphs += 1;
                 } else {
                     emit_paragraph(out, inlines, *align, false);
                 }
@@ -2824,6 +2886,7 @@ fn emit_blockquote_blocks(
                 }
             }
         }
+        printed_blocks.record(start..out.len(), &blocks[idx], node_id, path_prefix[0]);
         idx += 1;
     }
 }

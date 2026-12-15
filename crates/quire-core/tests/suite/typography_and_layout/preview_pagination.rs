@@ -1276,6 +1276,117 @@ fn nudge_trailing_pages_dry_run_cache_reuses_compile_supports_undo_and_invalidat
 }
 
 #[test]
+fn a_glyph_beyond_the_typst_offset_limit_still_identifies_its_paragraph() {
+    use quire_core::diagnostics::WarningCode;
+    use quire_core::importer::MarkdownImporter;
+    use quire_core::session::QuireSession;
+
+    let words = "Bound in cloth. ";
+    let body = words.repeat(usize::from(u16::MAX) / words.len() + 1) + "\u{e222}";
+    let manuscript = format!("# Inventory\n\nOpening.\n\n{body}");
+    let mut session = QuireSession::new();
+    session.add_font_bytes(common::load_test_font_bytes().unwrap());
+    session
+        .import_source(&MarkdownImporter, manuscript.as_bytes())
+        .unwrap();
+    let book = session.compile_and_inspect(1).unwrap();
+    let warning = book
+        .structured_warnings
+        .iter()
+        .find(|w| w.code == WarningCode::MissingGlyphs)
+        .unwrap();
+    assert!(warning.page.unwrap() > book.chapters[0].start_page);
+    let block = warning.source_block.unwrap();
+    let read = session
+        .read_chapter(block.node_id, block.block_index, 1)
+        .unwrap();
+    assert_eq!(read.blocks[0].text, body);
+}
+
+#[test]
+fn printed_glyph_targets_follow_the_source_literal_across_shared_pages_and_generated_text() {
+    use quire_core::diagnostics::{SourceBlock, StructuredWarning, WarningCode};
+
+    let chapter = |id, blocks| LiteraryNode {
+        id: NodeId(id),
+        kind: NodeKind::Chapter,
+        title: "Folds".into(),
+        blocks,
+        children: vec![],
+    };
+    let line = Block::paragraph(vec![Inline::Strong(vec![Inline::Text(
+        "Folio \"Été\" \\ \u{e222}".into(),
+    )])]);
+    for (headers, ornament, printed_body) in [
+        (false, "*", true),
+        (false, "\u{e222}", false),
+        (true, "*", false),
+    ] {
+        let mut blocks = vec![Block::BlockQuote(vec![Block::SceneBreak])];
+        if headers {
+            blocks.extend(vec![
+                Block::paragraph(vec![Inline::Text("Folio".into())]);
+                160
+            ]);
+        }
+        let block_index = blocks.len();
+        blocks.extend([Block::BlockQuote(vec![line.clone()]), line.clone()]);
+        let work = Work {
+            metadata: WorkMetadata {
+                title: "Inventory".into(),
+                authors: vec!["Printer \u{e222}".into()],
+                ..Default::default()
+            },
+            tree: vec![
+                chapter(
+                    17,
+                    vec![Block::paragraph(vec![Inline::Text("First".into())])],
+                ),
+                chapter(22, blocks),
+            ],
+            ..Default::default()
+        };
+        let mut session = common::make_session(work, true).unwrap();
+        session
+            .set_typography(
+                1,
+                TypographyPatch {
+                    include_title_page: Some(false),
+                    chapter_start: Some(ChapterStart::SamePage),
+                    running_headers: Some(headers),
+                    scene_break_glyph: Some(ornament.into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let book = session.compile_and_inspect(1).unwrap();
+        assert_eq!(book.chapters[0].start_page, book.chapters[1].start_page);
+        let warning = book
+            .structured_warnings
+            .iter()
+            .find(|w| w.code == WarningCode::MissingGlyphs)
+            .unwrap();
+        if headers {
+            let page = warning.page.unwrap();
+            assert!(page > book.chapters[1].start_page && page < book.chapters[1].end_page);
+        } else {
+            assert_eq!(warning.page, Some(book.chapters[1].start_page));
+        }
+        assert_eq!(
+            warning.source_block,
+            printed_body.then_some(SourceBlock {
+                node_id: NodeId(22),
+                block_index
+            })
+        );
+        let encoded = serde_json::to_value(warning).unwrap();
+        assert_eq!(encoded.get("source_block").is_some(), printed_body);
+        let decoded: StructuredWarning = serde_json::from_value(encoded).unwrap();
+        assert_eq!(&decoded, warning);
+    }
+}
+
+#[test]
 fn preview_diagnostics_follow_only_the_rendered_chapter_pages() {
     use quire_core::diagnostics::WarningDetail;
 
@@ -1331,6 +1442,8 @@ fn preview_diagnostics_follow_only_the_rendered_chapter_pages() {
         .find(|w| matches!(w.detail, Some(WarningDetail::MissingGlyphs { .. })))
         .unwrap();
     assert_eq!(missing.page, Some(book_start));
+    assert_eq!(missing.source_block.unwrap().node_id, NodeId(1));
+    assert_eq!(missing.source_block.unwrap().block_index, 0);
     assert!(missing.message.contains("U+0378") && missing.message.contains("U+0379"));
 
     for format in [PreviewFormat::Svg, PreviewFormat::Pdf] {
@@ -1345,6 +1458,8 @@ fn preview_diagnostics_follow_only_the_rendered_chapter_pages() {
             assert_eq!(preview.rendered_pages, take);
             let first = preview.page_offset + 1;
             let end = first + preview.rendered_pages;
+            let mut source_block = None;
+            let mut fallback_block = None;
             let mut glyphs = None;
             let mut fallback = None;
             let mut sink = None;
@@ -1360,17 +1475,32 @@ fn preview_diagnostics_follow_only_the_rendered_chapter_pages() {
                     }) => {
                         assert_eq!(*distinct_count, 1);
                         assert_eq!(warning.page, Some(first));
+                        let block = warning.source_block.expect("printed paragraph");
+                        assert_eq!(block.node_id, NodeId(node));
+                        if node == 1 {
+                            assert_eq!(block.block_index, if first == 1 { 0 } else { 179 });
+                        } else if let Some(pdf) = &preview.pdf_bytes
+                            && let Some(text) = common::pdftotext(pdf, &["-layout"])
+                        {
+                            let sheet = text.split_once("Sheet ").unwrap().1;
+                            assert!(sheet.starts_with(&format!("{} has", block.block_index)));
+                        }
+                        source_block = Some(block);
                         glyphs = Some(samples.as_str());
                     }
                     Some(WarningDetail::FallbackFontUsed { sample, .. }) => {
                         assert_eq!(sample, "\u{f001}");
                         assert!(warning.message.contains(&format!("Page {first} ")));
+                        fallback_block = warning.source_block;
                         fallback = warning.page;
                     }
                     Some(WarningDetail::ChapterTitleExceedsSink { .. }) => sink = warning.page,
                     Some(WarningDetail::RunningHeadTruncated { .. }) => head = warning.page,
                     _ => {}
                 }
+            }
+            if fallback.is_some() {
+                assert_eq!(fallback_block, source_block);
             }
             assert_eq!(sink, (first == 1).then_some(first));
             assert_eq!(fallback, (node == 2 || first == 1).then_some(first));
