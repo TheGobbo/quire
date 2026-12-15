@@ -38,7 +38,7 @@ export function IllustrationsFooterStart({ lowDpiCount, onNextLowDpi }: Illustra
 export interface IllustrationsFooterEndProps {
   canShowInBook: boolean;
   isModified: boolean;
-  /** A structural edit or Replace All batch is running: Reset and Close wait for it. */
+  /** Reset and all exits wait for the current edit or replacement batch. */
   busy: boolean;
   busyLabel: string | null;
   onShowInView: (view: 'edit' | 'spread') => void;
@@ -66,6 +66,7 @@ export function IllustrationsFooterEnd({
         icon={<FileText size={14} />}
         ariaLabel={isPhone ? t('images.showInText') : undefined}
         disabled={!canShowInBook}
+        held={busy}
         title={canShowInBook ? t('images.showInTextTip') : t('images.unusedTip')}
         testId="image-show-in-text"
         onClick={() => onShowInView('edit')}
@@ -78,6 +79,7 @@ export function IllustrationsFooterEnd({
         icon={<BookOpen size={14} />}
         ariaLabel={isPhone ? t('images.showInSpread') : undefined}
         disabled={!canShowInBook}
+        held={busy}
         title={canShowInBook ? t('images.showInSpreadTip') : t('images.unusedTip')}
         testId="image-show-in-spread"
         onClick={() => onShowInView('spread')}

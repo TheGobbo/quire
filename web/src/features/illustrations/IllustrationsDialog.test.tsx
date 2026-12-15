@@ -68,6 +68,32 @@ describe('IllustrationsDialog edit ownership and recovery', () => {
     return { store, configureImage, inspectImages, replies, drain, input, click, dispose };
   }
 
+  it.each(['image-replace-file-input', 'images-replace-all-input'])(
+    'holds every exit during a replacement read and releases it after a failure (%s)',
+    async (fileInput) => {
+      const { input, drain, dispose } = await openIllustrations(makeTestImageDiagnostic({ node_id: 1 }));
+      const file = makeFile('art.png', [137, 80, 78, 71]);
+      let reject!: (reason: Error) => void;
+      vi.spyOn(file, 'arrayBuffer').mockReturnValue(new Promise((_, fail) => { reject = fail; }));
+      const checkExits = (disabled: boolean) => {
+        const header = input('images-dialog').querySelector('[data-q-dialog-dismiss]')!;
+        for (const el of [header, input('images-close'), input('image-show-in-text'), input('image-show-in-spread')]) {
+          expect(el.matches(':disabled, [aria-disabled="true"]')).toBe(disabled);
+        }
+      };
+      try {
+        checkExits(false);
+        const target = input(fileInput);
+        Object.defineProperty(target, 'files', { configurable: true, value: [file] });
+        await act(async () => { target.dispatchEvent(new Event('change', { bubbles: true })); });
+        checkExits(true);
+        await act(async () => reject(new Error('read failed')));
+        await drain();
+        checkExits(false);
+      } finally { dispose(); }
+    },
+  );
+
   describe('matching image review', () => {
     const zip = () => makeFile('art.zip', [80, 75, 3, 4]);
     const loose = () => makeFile('art.png', [137, 80, 78, 71]);
@@ -202,6 +228,27 @@ describe('IllustrationsDialog edit ownership and recovery', () => {
         } finally { dispose(); }
       },
     );
+
+    it('holds both dismiss controls through Apply and restores them on refusal', async () => {
+      const { pick, drain, input, click, dispose } = await openReview({
+        applyBookAssetBatch: async () => { throw new QuireError('busy', 'server_busy'); },
+      });
+      const checkExits = (disabled: boolean) => {
+        const header = input('images-replace-all-dialog').querySelector('[data-q-dialog-dismiss]')!;
+        for (const el of [header, input('replace-all-cancel')]) {
+          expect(el.matches(':disabled, [aria-disabled="true"]')).toBe(disabled);
+        }
+      };
+      try {
+        await pick(zip());
+        await drain();
+        checkExits(false);
+        await click('replace-all-apply');
+        checkExits(true);
+        await drain();
+        checkExits(false);
+      } finally { dispose(); }
+    });
 
     it('retains the previous review after a failed refresh and never reapplies it', async () => {
       const { pick, drain, toggle, click, input, disabled, calls, dispose } = await openReview({
