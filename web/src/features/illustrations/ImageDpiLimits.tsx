@@ -5,11 +5,12 @@ import styles from './Illustrations.module.css';
 
 interface ImageDpiLimitsProps {
   images: ImageDiagnostic[];
+  scope?: string;
   disabled: boolean;
   onChange: (enabled: boolean) => Promise<boolean>;
 }
 
-export function ImageDpiLimits({ images, disabled, onChange }: ImageDpiLimitsProps) {
+export function ImageDpiLimits({ images, scope, disabled, onChange }: ImageDpiLimitsProps) {
   const { t, formatNumber } = useI18n();
   const eligible = images.filter((item) => item.dpi_cap_eligible);
   const total = eligible.length;
@@ -23,6 +24,7 @@ export function ImageDpiLimits({ images, disabled, onChange }: ImageDpiLimitsPro
   });
   return (
     <div className={styles.dpiLimits} data-testid="image-dpi-limits">
+      {scope && <div className={styles.allBooks}>{scope}</div>}
       <QSegmentedControl
         ariaLabel={tip}
         label={label}
