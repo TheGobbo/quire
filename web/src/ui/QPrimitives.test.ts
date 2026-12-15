@@ -94,6 +94,21 @@ describe('toast over an open dialog', () => {
     }
   });
 
+  it('uses the safe upper margin of bottom-aligned dialogs', () => {
+    for (const { width, height } of viewports) {
+      for (const inset of [0, 24, 68]) {
+        const safe = box(inset, 16, width - inset, height - 16);
+        const sheet = box(0, height / 2, width, height / 2);
+        const above = toastOutsideSlots(sheet, safe).find((slot) => slot.position === 'above')!;
+        expect(above.left).toBeGreaterThanOrEqual(safe.left);
+        expect(above.right).toBeLessThanOrEqual(safe.right);
+        expect(above.top).toBeGreaterThanOrEqual(safe.top);
+        expect(above.bottom).toBeLessThan(sheet.top);
+        expect(above.bottom - above.top).toBeGreaterThan(96);
+      }
+    }
+  });
+
   it('tries a dialog-width row before a wider one and then a side stack', () => {
     const dialog = box(200, 52, 460, 640);
     const slots = toastOutsideSlots(dialog, box(0, 0, 860, 744));
