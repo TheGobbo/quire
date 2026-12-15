@@ -142,6 +142,10 @@ describe('arrivalGuard', () => {
     onStep.cancel();
     expect(onStep.isCurrent()).toBe(false);
 
+    const beforeRestart = arrivalGuard(handle.store, 4);
+    handle.store.setState({ tutorialRunId: get().tutorialRunId + 1 });
+    expect(beforeRestart.isCurrent()).toBe(false);
+
     const beforeLoad = arrivalGuard(handle.store, 4);
     await get().importManuscript(makeFile('other.epub', [0x50, 0x4b, 0x03, 0x04]));
     handle.store.setState({ tutorialStep: 4 });

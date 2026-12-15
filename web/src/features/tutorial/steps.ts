@@ -1,4 +1,4 @@
-import { isImposedViewCurrent, selectCurrentSheets } from '@/state/store/helpers';
+import { isCompileCurrent, isImposedViewCurrent, selectCurrentSheets } from '@/state/store/helpers';
 import { encodeOutputSide, spreadStart } from '@/features/canvas/spreadMath';
 import type { MessageKey } from '@/i18n';
 import type { RibbonTabId, StudioStore } from '@/state/studioStore';
@@ -73,8 +73,10 @@ export interface TutorialRow {
   label: MessageKey;
   /** Placeholders filled from studio keys, so a renamed control renames the row. */
   labelParams?: Readonly<Record<string, MessageKey>>;
-  /** Reads store state only, never click counts. Rows latch once true and tick in order. */
+  /** Reads store state only, never click counts. */
   done: (s: TutorialSlice, ctx: CheckContext) => boolean;
+  /** Events stay earned. A required result must still pass while the lesson is open. */
+  recheck?: true | ((s: TutorialSlice, previous: TutorialSlice) => boolean);
   /**
    * `data-testid`s of the control the learner can touch now, best first. The ring takes the first
    * visible, enabled one; a control behind an open modal falls back to that modal's exit.
@@ -118,6 +120,7 @@ export function markerRemoved(s: TutorialSlice, m: SampleManifest): boolean {
   if (first === null || chapter?.node_id !== first) return false;
   const block = chapter.blocks.find((b) => b.index === m.targets.markerBlock);
   if (!block || block.text.includes(m.markerText)) return false;
+  if (chapter.state_version !== undefined && chapter.state_version < (s.structure?.review_version ?? 0)) return false;
   return s.textDrafts[`${first}:${m.targets.markerBlock}`] === undefined;
 }
 
@@ -162,6 +165,7 @@ async function ensureCompiled(get: () => StudioStore) {
 /** The inspector's ring chain: open it, expand Short Trailing Pages, then `testIds`. */
 function trailingRing(s: TutorialSlice, testIds: readonly string[]): readonly string[] {
   if (!s.inspectorOpen) return ['status-inspector-toggle'];
+  if (!s.diagnostics) return ['inspector-compile-btn'];
   if (!s.inspectorOpenSections.includes('trailing')) return ['inspector-tab-trailing'];
   return testIds;
 }
@@ -229,6 +233,10 @@ export const STEPS: readonly TutorialStep[] = [
         id: 'edit.fixParagraph',
         label: 'tutorial.row.fixParagraph',
         done: (s, { manifest }) => markerRemoved(s, manifest),
+        // Reading another chapter does not undo the saved fix. A text revision needs fresh proof.
+        recheck: (s, previous) =>
+          s.activeChapter?.node_id === firstChapterId(s) ||
+          s.structure?.review_version !== previous.structure?.review_version,
         ring: (s) => {
           if (s.canvasView !== 'edit') return ['view-mode-edit'];
           const first = firstChapterId(s);
@@ -266,6 +274,7 @@ export const STEPS: readonly TutorialStep[] = [
       },
       {
         id: 'typeset.setPageNumbers',
+        recheck: true,
         label: 'tutorial.row.setPageNumbers',
         labelParams: { field: 'typeset.pageNumberPosition', value: 'typeset.pageNumberBottomOuter' },
         done: (s, { manifest }) =>
@@ -279,12 +288,9 @@ export const STEPS: readonly TutorialStep[] = [
         // A layout change clears `diagnostics`, so diagnostics present after row 2 latched come
         // from a compile of the current layout.
         id: 'typeset.compile',
+        recheck: true,
         label: 'typeset.compileBook',
-        done: (s) =>
-          s.activeModal === null &&
-          !s.typographyPending &&
-          s.compileState === 'ready' &&
-          s.diagnostics !== null,
+        done: (s) => s.activeModal === null && isCompileCurrent(s),
         ring: (s, env) =>
           s.activeModal?.kind === 'bookOptions'
             ? ['book-options-close']
@@ -322,7 +328,7 @@ export const STEPS: readonly TutorialStep[] = [
         label: 'tutorial.row.expandTrailing',
         labelParams: { section: 'inspector.tab.trailing' },
         done: (s) => s.inspectorOpenSections.includes('trailing'),
-        ring: (s) => (s.inspectorOpen ? ['inspector-tab-trailing'] : ['status-inspector-toggle']),
+        ring: (s) => trailingRing(s, ['inspector-tab-trailing']),
       },
       {
         id: 'inspect.showShortPage',
@@ -350,11 +356,13 @@ export const STEPS: readonly TutorialStep[] = [
       },
       {
         id: 'inspect.tightenSpacing',
+        recheck: true,
         label: 'inspector.nudgeApply',
         done: (s, { starter }) => {
           const now = shortTrailingCount(s);
           const before = shortTrailingCount(starter);
           return (
+            isCompileCurrent(s) &&
             now !== null &&
             before !== null &&
             now < before &&
@@ -388,6 +396,7 @@ export const STEPS: readonly TutorialStep[] = [
       },
       {
         id: 'impose.setSewingMarks',
+        recheck: true,
         label: 'tutorial.row.setSewingMarks',
         labelParams: { field: 'impose.sewingMarks', value: 'impose.sewingCenter' },
         done: (s, { manifest }) =>
@@ -399,8 +408,12 @@ export const STEPS: readonly TutorialStep[] = [
       },
       {
         id: 'impose.imposeSheets',
+        recheck: true,
         label: 'impose.imposeAndView',
-        done: (s) => s.activeModal === null && isImposedViewCurrent(s),
+        done: (s) =>
+          s.activeModal === null &&
+          isImposedViewCurrent(s) &&
+          s.imposedOutput?.imposition.sewing_marks.mode === s.volumeSettings?.imposition.sewing_marks.mode,
         ring: (s, env) =>
           s.activeModal?.kind === 'imposeOptions'
             ? ['impose-options-close']
@@ -489,6 +502,33 @@ export const STEPS: readonly TutorialStep[] = [
     ],
   },
 ];
+
+export interface RowProgress {
+  latched: number;
+  /** Unticked rows bypassed by a result that completed the lesson directly. */
+  skipped: readonly number[];
+}
+
+/** Resume at the first lost result, or the first bypassed action if its shortcut was undone. */
+export function checkRows(
+  step: TutorialStep,
+  progress: RowProgress,
+  s: TutorialSlice,
+  ctx: CheckContext,
+  previous: TutorialSlice = s,
+): RowProgress {
+  let from = progress.latched;
+  for (let i = 0; i < from; i += 1) {
+    const row = step.rows[i];
+    if ((row.recheck === true || row.recheck?.(s, previous)) && !row.done(s, ctx)) {
+      from = Math.min(i, progress.skipped[0] ?? i);
+      break;
+    }
+  }
+  const latched = latchRows(step, from, s, ctx);
+  if (latched === progress.latched) return progress;
+  return { latched, skipped: rowsSkipped(step, from, s, ctx) };
+}
 
 /**
  * Rows latch in order: from `latched` on, each row that passes ticks, and the first one that

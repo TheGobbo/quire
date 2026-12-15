@@ -18,7 +18,7 @@ import { prefersReducedMotion } from './confetti';
 import { preloadConfettiSound, primeConfettiSound, releaseConfettiSound } from './confettiSound';
 import { useModalDialogShown } from './dialogPresence';
 import { SAMPLE_MANIFEST } from './manifest';
-import { type CheckContext, latchRows, rowsSkipped, STEPS, type TutorialStep } from './steps';
+import { checkRows, type RowProgress, STEPS, type TutorialStep } from './steps';
 import type { GuideActions, GuideState } from './tutorialView';
 
 /** The one surface the guide shows on, so its controls never appear twice. */
@@ -80,30 +80,40 @@ export function placeGuide(p: PlacementInput): GuidePlacement {
   };
 }
 
+/** Undo and Redo hold the text write queue even for a settings change with no busy overlay. */
+function bookChanging(s: StudioStore): boolean {
+  return s.openingProject || s.structuralBusy || s.textRewrite !== null;
+}
+
+function sameVisit(
+  s: StudioStore,
+  visit: Pick<StudioStore, 'projectGen' | 'tutorialRunId' | 'tutorialStep'>,
+): boolean {
+  return s.projectGen === visit.projectGen && s.tutorialRunId === visit.tutorialRunId &&
+    s.tutorialStep === visit.tutorialStep;
+}
+
 /**
  * `isCurrent()` holds while the arrival at step `index` still stands: not cancelled, the same
- * book open (`projectGen`), and the tutorial still on that step. A starter checks it after each
+ * book open, and the same tutorial run still on that step. A starter checks it after each
  * `await`, so a step left mid-compile never imposes or switches views behind the learner.
  */
 export function arrivalGuard(store: StoreApi<StudioStore>, index: number) {
-  const gen = store.getState().projectGen;
+  const { projectGen, tutorialRunId } = store.getState();
+  const visit = { projectGen, tutorialRunId, tutorialStep: index };
   let cancelled = false;
   return {
-    isCurrent: () =>
-      !cancelled && store.getState().projectGen === gen && store.getState().tutorialStep === index,
+    isCurrent: () => !cancelled && sameVisit(store.getState(), visit),
     cancel: () => {
       cancelled = true;
     },
   };
 }
 
-interface Arrival {
+interface Arrival extends RowProgress {
   key: string;
   /** The store once the step's starter finished. */
   starter: StudioStore;
-  latched: number;
-  /** Rows below `latched` the learner never did: a `completesStep` row completed the step. */
-  skipped: readonly number[];
   /** Some row was still open on arrival, so completing them all moves the tutorial on. */
   armed: boolean;
 }
@@ -182,6 +192,7 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
   const {
     tutorialStep,
     tutorialRunId,
+    changingBook,
     hasBook,
     isPdfProject,
     inspectorOpen,
@@ -196,6 +207,7 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
   } = useStudioShallow((s) => ({
     tutorialStep: s.tutorialStep,
     tutorialRunId: s.tutorialRunId,
+    changingBook: s.tutorialStep !== null && bookChanging(s),
     hasBook: s.structure !== null,
     isPdfProject: s.isPdfProject,
     inspectorOpen: s.inspectorOpen,
@@ -299,36 +311,32 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
       }
       if (!isCurrent()) return;
       const snapshot = store.getState();
-      const ctx: CheckContext = {
+      const progress = checkRows(step, { latched: 0, skipped: NO_ROWS }, snapshot, {
         starter: snapshot,
         manifest: SAMPLE_MANIFEST,
-      };
-      const latched = latchRows(step, 0, snapshot, ctx);
+      });
       setArrival({
         key: arrivalKey,
         starter: snapshot,
-        latched,
-        skipped: rowsSkipped(step, 0, snapshot, ctx),
-        armed: latched < step.rows.length,
+        ...progress,
+        armed: progress.latched < step.rows.length,
       });
     })();
     return cancel;
   }, [arrivalKey, step, index, store]);
 
-  // Rows latch in order as the store changes; a latched row never unticks.
+  // Observe transitions, including short-lived events between React renders.
   const currentKey = current?.key ?? null;
   useEffect(() => {
     if (!step || currentKey === null) return;
-    return store.subscribe((s) => {
+    return store.subscribe((s, previous) => {
       setArrival((prev) => {
         if (!prev || prev.key !== currentKey) return prev;
-        const ctx: CheckContext = {
+        const progress = checkRows(step, prev, s, {
           starter: prev.starter,
           manifest: SAMPLE_MANIFEST,
-        };
-        const latched = latchRows(step, prev.latched, s, ctx);
-        if (latched === prev.latched) return prev;
-        return { ...prev, latched, skipped: [...prev.skipped, ...rowsSkipped(step, prev.latched, s, ctx)] };
+        }, previous);
+        return progress === prev ? prev : { ...prev, ...progress };
       });
     });
   }, [currentKey, step, store]);
@@ -341,12 +349,19 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
   const needsCheck = atTighten && !(preview?.dry_run && preview.actions.some((a) => a.resolved));
   const latched = needsCheck ? completed - 1 : completed;
   const skipped = current?.skipped ?? NO_ROWS;
-  const advancing = step !== null && current !== null && shouldAdvance(step.rows.length, current);
+  const advancing =
+    !changingBook && step !== null && current !== null && shouldAdvance(step.rows.length, current);
   useEffect(() => {
     if (!advancing) return;
-    const id = window.setTimeout(() => setTutorialStep(Math.min(STEPS.length, index + 1)), ADVANCE_MS);
+    const id = window.setTimeout(() => {
+      // A change can land after the last render but before effect cleanup.
+      const s = store.getState();
+      if (bookChanging(s) || !sameVisit(s, current.starter)) return;
+      const progress = checkRows(step, current, s, { starter: current.starter, manifest: SAMPLE_MANIFEST });
+      if (progress.latched === step.rows.length) setTutorialStep(index + 1);
+    }, ADVANCE_MS);
     return () => window.clearTimeout(id);
-  }, [advancing, index, setTutorialStep]);
+  }, [advancing, current, index, setTutorialStep, step, store]);
   // A phone bar replaces the guide, but Save and Return are still the learner's next targets.
   const returnToSheet = placement.surface === 'none' && peekActive;
   const savingMarker = phoneKeyBarActive && step?.rows[latched]?.id === 'edit.fixParagraph';

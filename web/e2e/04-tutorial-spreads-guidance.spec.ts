@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { expect, type Locator, type Page, test } from './test';
 import { buildSampleEpub } from './fixtures';
+import { whilePending } from './pendingOperation';
 import {
   closeTutorialGuide,
   expectRingOn,
@@ -636,6 +637,43 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expect(shell).toHaveAttribute('data-landing-state', 'shelf');
     await expect(page.getByTestId('welcome-tutorial-card')).toHaveCount(0);
     await expect(page.getByTestId('welcome-tutorial-replay')).toBeVisible();
+  });
+
+  test('reversing a required choice restores its guide and cancels an imminent advance', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await openTutorialBook(page, { width: 1366, height: 768 });
+    await jumpToStep(page, 5);
+    await expectRingOn(page, 'ribbon-tab-impose');
+    await page.getByTestId('ribbon-tab-impose').click();
+    await page.getByTestId('ribbon-impose-options').click();
+    const mode = 'select-sewing-mode';
+    await expectRingOn(page, mode);
+    await pickOption(page, mode, 'Signature centerfold');
+    await expectRingOn(page, 'impose-options-close');
+    await pickOption(page, mode, 'Off');
+    await expectRows(page, ['done', 'current', 'upcoming']);
+    await expectRingOn(page, mode);
+    await pickOption(page, mode, 'Signature centerfold');
+    await page.keyboard.press('Escape');
+    await expectRingOn(page, 'ribbon-impose-view');
+
+    // Hold the completion delay while the actual render and Undo run in the engine.
+    await page.clock.install();
+    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 60_000);
+    await page.getByTestId('ribbon-impose-view').press('Enter');
+    await expectRows(page, ['done', 'done', 'done']);
+    await whilePending(page, 'undo', () => page.getByTestId('btn-undo').press('Enter'), async () => {
+      await page.clock.runFor(2_000);
+      await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-tutorial-step', '5');
+    });
+    await expectRows(page, ['done', 'current', 'upcoming']);
+    await page.clock.runFor(2_000);
+    await page.clock.resume();
+    await expectRingOn(page, 'ribbon-impose-options');
+
+    // Explicit navigation stays available even with an unfinished goal.
+    await page.getByTestId('tutorial-next').press('Enter');
+    await expect(page.getByTestId('tutorial-title')).toHaveText('Download the sheets');
   });
 
   test('the close button ends the tutorial at any step and the top-bar button reopens it there', async ({ page }) => {
