@@ -768,6 +768,36 @@ const reviewPanelMisfits = (page: Page, panelId: string) =>
     return problems;
   }, panelId);
 
+test.describe('French chapter grouping', () => {
+  test.use({ locale: 'fr-FR' });
+
+  test('the picker inflects selection, group size and word counts independently', async ({ page }) => {
+    const id = (name: string) => page.getByTestId(name);
+    await openStudio(page);
+    await id('input-import-file').setInputFiles({
+      name: 'chapitres.md', mimeType: 'text/markdown',
+      buffer: Buffer.from('# A\n\nDébut\n\n# B\n\nSuite\n\n# C\n\n# D\n\nLa fin'),
+    });
+    await id('tree-node-1').click();
+    await id('ribbon-tab-structure').click();
+    await id('ribbon-group-nodes').click();
+    await id('confirm-group-nodes').click();
+    const dialog = id('group-nodes-dialog');
+    await expect(dialog).toBeHidden();
+    await id('ribbon-group-nodes').click();
+    for (const label of ['1 élément', '1 mot', '0 mot', '2 mots']) {
+      await expect(id('group-node-picker').getByText(label, { exact: true })).toBeVisible();
+    }
+    const selected = dialog.getByRole('checkbox', { checked: true });
+    await expect(dialog.getByText('1 sélectionné', { exact: true })).toBeVisible();
+    await selected.click();
+    await expect(dialog.getByText('0 sélectionné', { exact: true })).toBeVisible();
+    await id('group-member-2').click();
+    await id('group-member-3').click();
+    await expect(dialog.getByText('2 sélectionnés', { exact: true })).toBeVisible();
+  });
+});
+
 test.describe('German Smart Typography', () => {
   test.use({ locale: 'de' });
 
