@@ -3,7 +3,6 @@ import { Book, Check, ChevronRight, EyeOff, FileText, FolderTree, Layers, X } fr
 import { lazy, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { NodeSummary, StructureReport, VolumeEstimate } from '@/client/types';
 import { buildSignatureRuns } from '@/features/canvas/signatureRuns';
-import { encodeOutputSide } from '@/features/canvas/spreadMath';
 import { revealCurrentSignature, useActiveSignature } from '@/features/canvas/useActiveSignature';
 import { pageRefFormatter, useI18n } from '@/i18n';
 import { findAncestorIds, nodeDisplayTitle } from '@/state/structureTree';
@@ -328,7 +327,6 @@ export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {
     isPdfProject,
     diagnostics,
     imposedOutput,
-    volumeSettings,
     canvasView,
     leftPaneTab,
     activeVolumeId,
@@ -337,14 +335,13 @@ export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {
     rightToolPanel,
     setLeftPaneTab,
     setActiveSpreadPage,
-    setActiveSheetIndex,
+    jumpToSignature,
     selectVolume,
   } = useStudioShallow((s) => ({
     structure: s.structure,
     isPdfProject: s.isPdfProject,
     diagnostics: s.diagnostics,
     imposedOutput: selectCurrentSheets(s),
-    volumeSettings: s.volumeSettings,
     canvasView: s.canvasView,
     leftPaneTab: s.leftPaneTab,
     activeVolumeId: s.activeVolumeId,
@@ -353,7 +350,7 @@ export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {
     rightToolPanel: s.rightToolPanel,
     setLeftPaneTab: s.setLeftPaneTab,
     setActiveSpreadPage: s.setActiveSpreadPage,
-    setActiveSheetIndex: s.setActiveSheetIndex,
+    jumpToSignature: s.jumpToSignature,
     selectVolume: s.selectVolume,
   }));
   const folders = useBookFolders(structure);
@@ -381,10 +378,6 @@ export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {
 
   if (isPdfProject && structure?.pdf_source) {
     const info = structure.pdf_source;
-    const imp = volumeSettings?.imposition;
-    const duplexMode = imp?.duplex_mode ?? 'duplex';
-    const reverseBacks = imp?.reverse_manual_backs ?? true;
-
     return (
       <aside className={styles.leftPane} aria-label={t('pane.pdfSource')} data-testid="left-pane">
         <div className={styles.leftPaneHeader} data-q-slot="pane-header">
@@ -457,15 +450,8 @@ export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {
                         if (item.startPage !== null) {
                           setActiveSpreadPage(item.startPage);
                         }
-                      } else if (pdfSigPlan) {
-                        const targetSide = encodeOutputSide(
-                          item.firstSheet + 1,
-                          duplexMode === 'backs_only' ? 'back' : 'front',
-                          pdfSigPlan.total_sheets,
-                          duplexMode,
-                          reverseBacks,
-                        );
-                        setActiveSheetIndex(targetSide);
+                      } else {
+                        void jumpToSignature(item.sig);
                       }
                       onRequestClose?.();
                     }}

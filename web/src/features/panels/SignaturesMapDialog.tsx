@@ -21,11 +21,10 @@ import {
 } from '@/ui';
 import studioStyles from '@/components/studio.module.css';
 import styles from './SignaturesMapDialog.module.css';
-import { buildSignatureRuns, signatureSlot, type SignatureRun } from '@/features/canvas/signatureRuns';
+import { buildSignatureRuns, signatureSlot } from '@/features/canvas/signatureRuns';
 import { revealCurrentSignature, useActiveSignature } from '@/features/canvas/useActiveSignature';
 import { gatheringMode, hasCustomSignatures } from '@/features/imposeOptions/imposeOptionsModel';
 import { printPass } from '@/features/printSummary';
-import { encodeOutputSide } from '@/features/canvas/spreadMath';
 
 export { signatureOfSheet } from '@/features/canvas/signatureRuns';
 
@@ -189,9 +188,8 @@ export function SignaturesMapDialog() {
     diagnostics,
     compileState,
     canvasView,
-    setActiveSheetIndex,
+    jumpToSignature,
     switchCanvasView,
-    imposeActiveVolume,
     downloadSignaturePdf,
     downloadAllSignaturesZip,
     updateImposition,
@@ -208,9 +206,8 @@ export function SignaturesMapDialog() {
     diagnostics: s.diagnostics,
     compileState: s.compileState,
     canvasView: s.canvasView,
-    setActiveSheetIndex: s.setActiveSheetIndex,
+    jumpToSignature: s.jumpToSignature,
     switchCanvasView: s.switchCanvasView,
-    imposeActiveVolume: s.imposeActiveVolume,
     downloadSignaturePdf: s.downloadSignaturePdf,
     downloadAllSignaturesZip: s.downloadAllSignaturesZip,
     updateImposition: s.updateImposition,
@@ -264,37 +261,14 @@ export function SignaturesMapDialog() {
   const format = imp?.format ?? 'folio';
   const duplexMode = imp?.duplex_mode ?? 'duplex';
   const pass = printPass(t, duplexMode);
-  const reverseManualBacks = imp?.reverse_manual_backs ?? true;
   const totalSheets = plan.total_sheets;
   const busy = impositionPending || compileState === 'imposing' || compileState === 'compiling';
   const flyleafPages = (plan.front_flyleaf_pages ?? 0) + (plan.back_flyleaf_pages ?? 0);
 
-  const jumpToSignature = async (row: SignatureRun) => {
+  const viewSignature = (signature: number) => {
     setSignaturesDialogOpen(false, { returnToImposeOptions: false });
     if (canvasView !== 'imposed') switchCanvasView('imposed');
-    let outputPages = imposedOutput?.outputPdfPages;
-    let firstSheet = row.firstSheet;
-    let sheetsTotal = totalSheets;
-    if (!imposedOutput) {
-      const imposed = await imposeActiveVolume();
-      if (!imposed) return;
-      outputPages = imposed.outputPdfPages;
-      // A new plan or duplex mode can change the sheet indices and output length.
-      if (imposed.plan) {
-        const perSig = imposed.plan.sheets_per_sig;
-        const sigIdx = Math.min(row.sig, perSig.length) - 1;
-        firstSheet = perSig.slice(0, Math.max(sigIdx, 0)).reduce((sum, n) => sum + n, 0);
-        sheetsTotal = imposed.plan.total_sheets;
-      }
-    }
-    const idx = encodeOutputSide(
-      firstSheet + 1,
-      duplexMode === 'backs_only' ? 'back' : 'front',
-      sheetsTotal,
-      duplexMode,
-      reverseManualBacks,
-    );
-    setActiveSheetIndex(outputPages ? Math.min(outputPages - 1, idx) : idx);
+    void jumpToSignature(signature);
   };
 
   return (
@@ -418,7 +392,7 @@ export function SignaturesMapDialog() {
                   size="xs"
                   disabled={busy}
                   testId={`sig-dialog-jump-${row.sig}`}
-                  onClick={() => void jumpToSignature(row)}
+                  onClick={() => viewSignature(row.sig)}
                 >
                   {t('sig.jumpToSheet')}
                 </QButton>
