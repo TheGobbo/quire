@@ -2,6 +2,7 @@ import { BookMarked, EyeOff, FolderPlus, FolderMinus, Merge, Pencil, Split } fro
 import { memo, useCallback, useMemo, useRef, useState } from 'react';
 import type { NodeKind, NodeSummary, StructureReport } from '@/client/types';
 import {
+  chapterLocation,
   collectSiblingGroups,
   findNodeSummary,
   findParentId,
@@ -471,22 +472,6 @@ function RenameNodeDialog({ onOpenChange }: { onOpenChange: (open: boolean) => v
   );
 }
 
-/** First content-bearing leaf beneath `node` that belongs to a printed volume, returning its volume index. */
-function findFirstVolumeLeafIndex(
-  node: NodeSummary,
-  volumeIndexByNode: ReadonlyMap<number, number>,
-): number | undefined {
-  if (node.block_count > 0 || node.children.length === 0) {
-    const pos = volumeIndexByNode.get(node.id);
-    if (pos !== undefined) return pos;
-  }
-  for (const child of node.children) {
-    const pos = findFirstVolumeLeafIndex(child, volumeIndexByNode);
-    if (pos !== undefined) return pos;
-  }
-  return undefined;
-}
-
 export function StructureTab({
   dialogController,
 }: {
@@ -561,15 +546,14 @@ export function StructureTab({
     return candidates.filter((c) => volumeIndexByNode.has(c.node_id)).length;
   }, [structure, volumeIndexByNode]);
 
-  // Mirrors the store's splitVolumeAtNode: a container splits at its first printed chapter, and
-  // a chapter that already opens its book has nothing to split.
+  // A chapter that already opens its book has nothing to split.
   const canSplitHere = useMemo(() => {
     if (!structure || selectedNodeId === null || !canSplitVolumes) return false;
     const directPos = volumeIndexByNode.get(selectedNodeId);
     if (directPos !== undefined) return directPos > 0;
     // Outside the loaded tree window: let the store load the full tree and decide.
     if (!selectedNode) return structure.tree_truncated;
-    const leafPos = findFirstVolumeLeafIndex(selectedNode, volumeIndexByNode);
+    const leafPos = volumeIndexByNode.get(chapterLocation(structure, selectedNodeId).leafId);
     return leafPos !== undefined && leafPos > 0;
   }, [structure, selectedNodeId, selectedNode, canSplitVolumes, volumeIndexByNode]);
 

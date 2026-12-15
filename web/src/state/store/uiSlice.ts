@@ -769,6 +769,10 @@ export function createUiSlice(
     openSplitEditor: async (targetPages?: number) => {
       const { capabilities, activeModal, projectGen } = get();
       if (!capabilities.can_split_volumes) return;
+      if (h.hasPendingPatches() || h.pendingBookWrites()) {
+        await h.waitForOutput();
+        if (rt.disposed || get().projectGen !== projectGen || get().activeModal !== activeModal) return;
+      }
       const ready = internals.ensureBookSelection();
       if (ready !== true && !(await ready)) return;
       if (rt.disposed || get().projectGen !== projectGen || get().activeModal !== activeModal) return;

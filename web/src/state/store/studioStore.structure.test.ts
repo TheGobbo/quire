@@ -68,7 +68,7 @@ describe('structural writes', () => {
           ...before, state_version: 1,
           boilerplate_candidates: [{ node_id: 1, title: 'Front', reason: 'copyright', kind: 'front_matter', word_count: 10 }],
         } });
-        vi.mocked(client.inspectStructure).mockResolvedValue({
+        vi.mocked(client.inspectStructure).mockResolvedValueOnce(store.getState().structure!).mockResolvedValue({
           ...before, state_version: 2, undo_depth: 1, volumes: [{ ...before.volumes[0], node_ids: [1] }],
         });
         vi.mocked(client.setPhysicalSplits).mockRejectedValueOnce(new QuireError('stale partition', 'stale_preview'));
@@ -83,6 +83,51 @@ describe('structural writes', () => {
       }
     },
   );
+
+  it.each(['split here', 'exclude boilerplate'] as const)(
+    'uses current layout revisions for %s without overwriting unseen chapter changes',
+    async (path) => {
+      for (const changed of [false, true]) {
+        const { client, handle, store } = await openStore();
+        try {
+          const state = store.getState;
+          const shown = state().structure!;
+          const candidates = [{ node_id: 1, title: 'Front', reason: 'copyright', kind: 'front_matter' as const, word_count: 10 }];
+          store.setState({ structure: { ...shown, boilerplate_candidates: candidates } });
+          const live = {
+            ...state().structure!, state_version: 2,
+            volumes: changed ? [{ ...shown.volumes[0], node_ids: [1] }] : shown.volumes,
+          };
+          vi.mocked(client.inspectStructure).mockResolvedValue(live);
+          if (path === 'split here') await state().splitVolumeAtNode(2);
+          else await state().excludeBoilerplate();
+          if (changed) {
+            expect(client.setPhysicalSplits).not.toHaveBeenCalled();
+            expect(state().structure?.volumes[0].node_ids).toEqual([1]);
+          } else {
+            expect(client.setPhysicalSplits).toHaveBeenCalledExactlyOnceWith(
+              expect.any(Array), expect.objectContaining({ expectedStateVersion: 2 }),
+            );
+          }
+        } finally {
+          handle.dispose();
+        }
+      }
+    },
+  );
+
+  it('uses the complete dialog tree even when the sidebar last refreshed before a font or layout change', async () => {
+    const { client, handle, store } = await openStore();
+    try {
+      const state = store.getState;
+      const version = state().structure!.state_version + 1;
+      const specs = [{ title: 'Book', node_ids: [1, 2] }];
+      expect(await state().setPhysicalSplits(specs, { expectedStateVersion: version }, version)).toBe(true);
+      expect(client.setPhysicalSplits).toHaveBeenCalledExactlyOnceWith(specs, { expectedStateVersion: version });
+    } finally {
+      handle.dispose();
+    }
+  });
 
   it.each([[1, 2], [2, 1]])('rejects a partition based on tree %i and preview %i', async (tree, preview) => {
     const { client, handle, store } = await openStore();
@@ -118,7 +163,7 @@ describe('structural writes', () => {
         vi.mocked(client.getVolumeSettings).mockImplementation(async (volume_id) => ({
           ...settings, volume_id, state_version: 1,
         }));
-        const inspect = vi.mocked(client.inspectStructure).mockRejectedValue(
+        const inspect = vi.mocked(client.inspectStructure).mockResolvedValueOnce(before).mockRejectedValue(
           new QuireError('No chapter list', 'network_error'),
         );
         await state().splitVolumeAtNode(2);
@@ -252,6 +297,7 @@ describe('createStudioStore (chapter boundaries)', () => {
       { ...book, volume_id: 2, node_ids: [3, 4], subtitle: 'Band 2/2', subtitle_pattern: pattern },
     ];
     store.setState({ structure: { ...structure, volumes } });
+    vi.mocked(client.inspectStructure).mockResolvedValueOnce(store.getState().structure!);
     expect(await store.getState().splitVolumeAtNode(2)).toBe(true);
     const [specs, options] = vi.mocked(client.setPhysicalSplits).mock.calls[0];
     expect(options?.subtitlePattern).toBe(pattern);
@@ -263,6 +309,7 @@ describe('createStudioStore (chapter boundaries)', () => {
       volumes,
       boilerplate_candidates: [{ node_id: 3, title: 'Front', reason: 'copyright', kind: 'front_matter', word_count: 10 }],
     } });
+    vi.mocked(client.inspectStructure).mockResolvedValueOnce(store.getState().structure!);
     await store.getState().excludeBoilerplate();
     const [cleaned, exclusion] = vi.mocked(client.setPhysicalSplits).mock.calls[1];
     expect(exclusion?.subtitlePattern).toBe(pattern);
