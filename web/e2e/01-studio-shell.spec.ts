@@ -548,6 +548,7 @@ test.describe('Studio Shell, Theme & Explicit Updates', () => {
     const baseURL = testInfo.project.use.baseURL;
     const iosStandaloneCtx = await browser.newContext({
       baseURL,
+      serviceWorkers: 'block',
       viewport: { width: 390, height: 844 },
       userAgent:
         'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1',
@@ -558,7 +559,11 @@ test.describe('Studio Shell, Theme & Explicit Updates', () => {
         Object.defineProperty(navigator, 'standalone', { value: true, configurable: true });
       });
       await iosPage.goto('/download');
-      await expect(iosPage.getByTestId('download-pwa-standalone')).toBeVisible();
+      // The display mode proves installation even when no worker can prepare the offline files.
+      const status = iosPage.getByTestId('download-pwa-standalone');
+      await expect(status).toBeVisible();
+      await expect(status).toContainText(/\binstalled\b/i);
+      await expect(status).not.toContainText(/\b(?:ready|available)\b.*\boffline\b/i);
       await expect(iosPage.getByTestId('download-pwa-install')).toHaveCount(0);
       await expect(iosPage.getByTestId('download-pwa-steps-ios')).toBeVisible();
       // Mobile visitors should not get a "For your OS" badge on desktop binary cards.
