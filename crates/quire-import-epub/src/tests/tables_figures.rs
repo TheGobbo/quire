@@ -211,9 +211,8 @@ fn unclosed_p_ends_where_a_block_container_starts() {
 
 #[test]
 fn figure_ends_an_unclosed_paragraph_and_keeps_its_own_direction() {
-    // Inside a blockquote a `<figure>` is not tracked as a figure, so only the implicit close
-    // releases the frames of the unclosed `<p>`. Released late, at the `<div>`, they would take
-    // the `dir="rtl"` frame of the figure with them and `end` would resolve as the right edge.
+    // The implicit close must release the paragraph's frames before the figure opens.
+    // Releasing them at the inner div would also drop the figure's RTL direction.
     let blocks = import_chapter_blocks(
         r#"<blockquote dir="ltr"><p>unclosed<figure dir="rtl"><div style="text-align:end">in figure</div></figure></blockquote>"#,
     );
@@ -1092,6 +1091,84 @@ fn block_boundaries_in_cells_captions_and_items_separate_words() {
                 let pretty_blocks = import_chapter_blocks(&pretty(&minified));
                 assert_eq!(read(&pretty_blocks), text, "{}", pretty(&minified));
             }
+        }
+    }
+}
+
+#[test]
+fn nested_figure_captions_belong_only_to_their_images() {
+    fn take_captions(blocks: &mut [Block], captions: &mut Vec<Option<String>>) {
+        for block in blocks {
+            match block {
+                Block::Image { caption, .. } => captions.push(caption.take()),
+                Block::BlockQuote(children) => take_captions(children, captions),
+                _ => {}
+            }
+        }
+    }
+
+    let png = base64::engine::general_purpose::STANDARD.encode(MINIMAL_PNG_BYTES);
+    let img = format!(r#"<img src="data:image/png;base64,{png}" alt="bird"/>"#);
+    let cap = "<figcaption>  Blue <em>bird</em><br/>on a branch  </figcaption>";
+    for (before, after) in [
+        (
+            "<blockquote><p>Lead</p>",
+            "<p style='text-align:right'>Tail</p></blockquote>",
+        ),
+        ("<ol start='4'><li>Lead ", " Tail</li><li>Next</li></ol>"),
+        ("<ul><li>", "</li><li>Next</li></ul>"),
+        ("<blockquote><ul><li>Lead ", " Tail</li></ul></blockquote>"),
+    ] {
+        for source in [img.clone(), format!("<p><a href='#'>{img}</a></p>")] {
+            for inner in [format!("{cap}\n{source}"), format!("{source}\n{cap}")] {
+                let body = format!(
+                    "{before}<figure>\n{inner}\n</figure><figure>{img}<figcaption>Second</figcaption></figure>{after}"
+                );
+                let mut actual = import_chapter_blocks(&body);
+                let mut captions = Vec::new();
+                take_captions(&mut actual, &mut captions);
+                assert_eq!(
+                    captions,
+                    [Some("Blue bird\non a branch".into()), Some("Second".into())],
+                    "{body}"
+                );
+                let expected = import_chapter_blocks(
+                    &body
+                        .replace(cap, "")
+                        .replace("<figcaption>Second</figcaption>", ""),
+                );
+                assert_eq!(actual, expected, "{body}");
+            }
+        }
+    }
+}
+
+#[test]
+fn ambiguous_or_unclosed_nested_figures_keep_their_words_in_order() {
+    let png = base64::engine::general_purpose::STANDARD.encode(MINIMAL_PNG_BYTES);
+    let img = format!(r#"<img src="data:image/png;base64,{png}" alt="bird"/>"#);
+    for (before, after) in [
+        ("<blockquote><p>Lead</p>", "<p>Tail</p></blockquote>"),
+        ("<ol><li>Lead ", " Tail</li></ol>"),
+    ] {
+        for inner in [
+            format!("{img}{img}<figcaption>Both birds</figcaption>"),
+            format!("{img}<figcaption>Unclosed"),
+            format!("{img}<figcaption>  </figcaption>"),
+            format!("{img}<p>Other prose</p>"),
+            format!("{img}<figcaption>First</figcaption><figcaption>Second</figcaption>"),
+            format!("{img}<p>Context</p><figcaption>Not the whole item</figcaption>"),
+            "<img src='missing.png'/><figcaption>Missing bird</figcaption>".into(),
+        ] {
+            let body = format!("{before}<figure>{inner}</figure>{after}");
+            let ordinary = body
+                .replace("<figure>", "<div>")
+                .replace("</figure>", "</div>");
+            assert_eq!(
+                import_chapter_blocks(&body),
+                import_chapter_blocks(&ordinary),
+                "{body}"
+            );
         }
     }
 }
