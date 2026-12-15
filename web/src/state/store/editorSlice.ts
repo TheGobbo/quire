@@ -950,19 +950,19 @@ export function createEditorSlice(
           const duplexMode = s.volumeSettings?.imposition.duplex_mode ?? 'duplex';
           const reverseBacks = s.volumeSettings?.imposition.reverse_manual_backs ?? true;
           const pageRange = s.volumeSettings?.imposition.page_range;
-          const totalPages = s.diagnostics?.total_pages ?? s.imposedOutput.plan.logical_pages;
-          let logicalPage: number | null = targetPage;
+          const plan = s.imposedOutput.plan;
+          const outputSide = (page: number) => sheetIndexForPage(plan, page, duplexMode, reverseBacks);
+          let logicalPage = targetPage;
           if (pageRange?.trim()) {
+            const totalPages = s.diagnostics?.total_pages ?? plan.logical_pages;
             const selected = resolveSelectedPages(pageRange, totalPages);
-            const selectedIdx = selected.indexOf(targetPage);
-            logicalPage = selectedIdx >= 0 ? selectedIdx + 1 : null;
+            // A later copy can print even when the first falls on an omitted side.
+            // Keep the first sheet as the fallback only if this pass omits every copy.
+            const printed = selected.findIndex((page, i) => page === targetPage && outputSide(i + 1) !== null);
+            logicalPage = (printed >= 0 ? printed : selected.indexOf(targetPage)) + 1;
           }
-          const loc =
-            logicalPage !== null ? sheetLocationForPage(s.imposedOutput.plan, logicalPage) : null;
-          const sheetIdx =
-            logicalPage !== null
-              ? sheetIndexForPage(s.imposedOutput.plan, logicalPage, duplexMode, reverseBacks)
-              : null;
+          const loc = sheetLocationForPage(plan, logicalPage);
+          const sheetIdx = outputSide(logicalPage);
           const labelTitle =
             dividerMarker?.title ?? chapterMetric?.title ?? (summary ? nodeDisplayTitle(summary) : '');
           if (sheetIdx !== null && loc) {
@@ -983,7 +983,7 @@ export function createEditorSlice(
             const fallbackIdx = encodeOutputSide(
               loc.sheetNum,
               printedSide,
-              s.imposedOutput.plan.total_sheets,
+              plan.total_sheets,
               duplexMode,
               reverseBacks,
             );

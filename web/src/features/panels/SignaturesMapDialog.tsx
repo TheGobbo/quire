@@ -1,5 +1,5 @@
 import { Download, Package } from '@/ui/icons';
-import { type CSSProperties, useCallback, useMemo, useState } from 'react';
+import { type CSSProperties, useCallback, useId, useMemo, useState } from 'react';
 import type {
   BlankPlacement,
   ImpositionFormat,
@@ -24,6 +24,7 @@ import styles from './SignaturesMapDialog.module.css';
 import { buildSignatureRuns, type SignatureSlot } from '@/features/canvas/signatureRuns';
 import { revealCurrentSignature, useActiveSignature } from '@/features/canvas/useActiveSignature';
 import { gatheringMode, hasCustomSignatures } from '@/features/imposeOptions/imposeOptionsModel';
+import { printMode } from '@/features/printSummary';
 import {
   encodeOutputSide,
   type PageRefFormatter,
@@ -217,6 +218,7 @@ function SlotHalf({ slots }: { slots: SigSlot[] }) {
  */
 export function SignaturesMapDialog() {
   const { t, tp } = useI18n();
+  const passId = useId();
   const {
     structure,
     isPdfProject,
@@ -318,6 +320,7 @@ export function SignaturesMapDialog() {
   const impBounds = volumeSettings?.bounds.imposition;
   const format = imp?.format ?? 'folio';
   const duplexMode = imp?.duplex_mode ?? 'duplex';
+  const pass = imp && duplexMode !== 'duplex' ? printMode(t, imp) : null;
   const reverseManualBacks = imp?.reverse_manual_backs ?? true;
   const totalSheets = plan.total_sheets;
   const busy = impositionPending || compileState === 'imposing' || compileState === 'compiling';
@@ -365,6 +368,7 @@ export function SignaturesMapDialog() {
             size="sm"
             icon={<Package size={13} />}
             title={t('sig.downloadAllZipTip')}
+            ariaDescribedBy={pass ? passId : undefined}
             disabled={zipExporting || busy}
             testId="btn-download-all-sigs-zip"
             onClick={() => void handleDownloadAllZip()}
@@ -419,6 +423,12 @@ export function SignaturesMapDialog() {
             {t('sig.legendFlyleaf')} ({flyleafPages})
           </span>
           <QBadge tone="accent">{t(FORMAT_BADGE_KEY[format])}</QBadge>
+          {pass && (
+            <QBadge tone={duplexMode === 'manual_duplex' ? 'neutral' : 'warn'} testId="sig-dialog-pass">
+              <Download size={12} aria-hidden="true" />
+              <span id={passId}>{pass}</span>
+            </QBadge>
+          )}
           {isEstimated && (
             <QBadge tone="neutral" testId="sig-dialog-estimated-badge" title={t('sig.estimatedTip')}>
               {t('sig.estimated')}
@@ -475,6 +485,7 @@ export function SignaturesMapDialog() {
                   icon={<Download size={12} />}
                   title={t('sig.downloadSingle', { sig: row.sig })}
                   ariaLabel={t('sig.downloadSingle', { sig: row.sig })}
+                  ariaDescribedBy={pass ? passId : undefined}
                   disabled={busy}
                   testId={`sig-dialog-download-${row.sig}`}
                   onClick={() => void downloadSignaturePdf(row.sig)}

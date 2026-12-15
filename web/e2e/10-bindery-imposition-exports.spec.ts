@@ -624,6 +624,15 @@ test('the last signature opens on the right sheet when the printer mode changes 
     await expect(page.getByTestId('pdf-sig-jump-10')).toHaveAttribute('aria-current', 'true');
     await page.getByTestId('status-open-signatures-map').click();
     await expect(page.getByTestId('sig-dialog-row-10')).toHaveAttribute('aria-current', 'true');
+    const pass = page.getByTestId('sig-dialog-pass');
+    if (mode.startsWith('Auto')) {
+      await expect(pass).toHaveCount(0);
+    } else {
+      await expect(pass).toHaveText(mode);
+      await expect(pass).toBeInViewport({ ratio: 1 });
+      await expect(page.getByTestId('sig-dialog-download-10')).toHaveAccessibleDescription(mode);
+      await expect(page.getByTestId('btn-download-all-sigs-zip')).toHaveAccessibleDescription(mode);
+    }
     await page.keyboard.press('Escape');
     await expect(page.getByTestId('signatures-dialog')).toBeHidden();
   }
