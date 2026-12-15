@@ -16,7 +16,7 @@ export function flipInstruction(t: Translate, imp: ImpositionSpec) {
   return t(imp.flip_edge === 'short_edge' ? 'print.flipShort' : 'print.flipLong');
 }
 
-function printMode(t: Translate, imp: ImpositionSpec) {
+export function printMode(t: Translate, imp: ImpositionSpec) {
   switch (imp.duplex_mode) {
     case 'duplex': return flipInstruction(t, imp);
     case 'manual_duplex': return t('impose.duplexManual');

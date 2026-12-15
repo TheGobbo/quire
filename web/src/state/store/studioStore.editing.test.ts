@@ -999,7 +999,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     handle.dispose();
   });
 
-  it('maps selectNode sheet jumps through page_range and flags pages before the range start as out of range', async () => {
+  it('jumps to the first printed occurrence and distinguishes omitted sides from unselected pages', async () => {
     const client = createMockClient();
     const handle = createStudioStore({
       createClient: async () => client,
@@ -1067,6 +1067,41 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     await store.getState().selectNode(2);
     expect(store.getState().activeSheetIndex).toBe(2);
     expect(store.getState().lastToast).toContain('11');
+
+    // Source p. 11 occurs twice. The two-sheet folio places logical pages 1 and 3 on
+    // fronts, 2 and 4 on backs. When neither copy prints, show the first sheet's other side.
+    const output = store.getState().imposedOutput!;
+    for (const [mode, reverse, range, expected, omitted] of [
+      ['fronts_only', false, '9,11,11,12-16', 1, false],
+      ['backs_only', false, '11,9,10,11,12-15', 1, false],
+      ['backs_only', true, '11,9,10,11,12-15', 0, false],
+      ['manual_duplex', true, '9,11,11,12-16', 3, false],
+      ['duplex', false, '9,11,11,12-16', 1, false],
+      ['fronts_only', false, '9,11,10,11,12-15', 0, true],
+      ['backs_only', true, '11,9,11,10,12-15', 1, true],
+    ] as const) {
+      store.setState({
+        volumeSettings: {
+          ...settings,
+          imposition: {
+            ...settings.imposition,
+            page_range: range,
+            duplex_mode: mode,
+            reverse_manual_backs: reverse,
+          },
+        },
+        imposedOutput: {
+          ...output,
+          outputPdfPages: mode === 'duplex' || mode === 'manual_duplex' ? 4 : 2,
+        },
+        activeSheetIndex: expected === 0 ? 1 : 0,
+      });
+      await store.getState().selectNode(2);
+      const { activeSheetIndex, lastToast } = store.getState();
+      expect(activeSheetIndex, mode).toBe(expected);
+      expect(lastToast, mode).toContain('11');
+      expect(lastToast?.includes('omitted'), mode).toBe(omitted);
+    }
 
     handle.dispose();
   });

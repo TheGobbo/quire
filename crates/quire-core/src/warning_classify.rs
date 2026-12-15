@@ -2123,7 +2123,7 @@ impl StructuredWarning {
         Self::new(
             WarningCode::PageRangeApplied,
             format!(
-                "page_range selects {duplicate_count} duplicate page(s) (e.g. {}) which will print more than once",
+                "{duplicate_count} duplicate page selection(s) in the requested range (e.g. {})",
                 sample.join(", ")
             ),
             Some(WarningDetail::PageRangeDuplicates {
