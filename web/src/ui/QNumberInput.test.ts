@@ -56,6 +56,22 @@ describe('parseTypedNumber', () => {
     expect(Object.is(parseTypedNumber('-0.0001', { min: -5, max: 5, maxFractionDigits: 3 }), 0)).toBe(true);
   });
 
+  it('preserves an exact re-entry, but still rounds edits and enforces the field bounds', () => {
+    for (const locale of ['en', 'de', 'fr', 'es', 'pt-BR']) {
+      for (const currentValue of [301.0011, 104.9976, -0.000018, 0.123456789]) {
+        const opts = { locale, currentValue, min: -25, max: 1000, maxFractionDigits: 3 };
+        const format = (digits: number) =>
+          currentValue.toLocaleString(locale, { maximumFractionDigits: digits, useGrouping: false });
+        expect(parseTypedNumber(format(12), opts)).toBe(currentValue);
+        expect(parseTypedNumber(format(3), opts)).toBe(Number(currentValue.toFixed(3)) || 0);
+        expect(parseTypedNumber('1.2346', opts)).toBe(1.235);
+      }
+    }
+    expect(parseTypedNumber('1,200', { locale: 'en', currentValue: 1.2, max: 1200 })).toBe(1200);
+    expect(parseTypedNumber('1.7', { currentValue: 1.7, integer: true })).toBe(2);
+    expect(parseTypedNumber('1.2345', { currentValue: 1.2345, max: 1, maxFractionDigits: 3 })).toBe(1);
+  });
+
   it('handles signs, unicode minus, full-width digits, and normalizes -0', () => {
     expect(parseTypedNumber('-3.75', { min: -25, max: 25 })).toBe(-3.75);
     expect(parseTypedNumber('\u22123.75', { min: -25, max: 25 })).toBe(-3.75);

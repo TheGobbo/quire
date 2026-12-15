@@ -84,13 +84,14 @@ export interface ParseTypedNumberOptions {
   integer?: boolean;
   /** Maximum decimal places to keep (rounds typed precision to match the displayed value). */
   maxFractionDigits?: number;
+  /** Re-entering the exact saved value must preserve any precision beyond the display. */
+  currentValue?: number;
   locale?: string;
 }
 
 /**
  * Parses a user-typed numeric string without snapping to `step`.
- * Clamps to `[min, max]` and rounds to display precision (`0` when `integer` is true, or
- * `maxFractionDigits` when provided) so stored values never carry hidden extra digits.
+ * Clamps to `[min, max]` and rounds new values to display precision.
  */
 export function parseTypedNumber(
   raw: string,
@@ -166,7 +167,11 @@ export function parseTypedNumber(
 
   if (opts.integer) {
     num = Math.round(num);
-  } else if (opts.maxFractionDigits !== undefined && Number.isFinite(opts.maxFractionDigits)) {
+  } else if (
+    num !== opts.currentValue &&
+    opts.maxFractionDigits !== undefined &&
+    Number.isFinite(opts.maxFractionDigits)
+  ) {
     const digits = Math.min(Math.max(0, Math.trunc(opts.maxFractionDigits)), 100);
     num = Number(num.toFixed(digits));
   }
@@ -246,7 +251,7 @@ export function QNumberInput({
     ? `${title} · ${value.toLocaleString(currentLocale(), { maximumSignificantDigits: 17, useGrouping: false })}`
     : title;
   const parseDraft = (raw: string) =>
-    parseTypedNumber(raw, { min, max, integer, maxFractionDigits, locale: currentLocale() });
+    parseTypedNumber(raw, { min, max, integer, maxFractionDigits, currentValue: value, locale: currentLocale() });
 
   // The SDK steps from the uncommitted text. Give it the same decimal reading as blur
   // without committing an intermediate value or losing the original draft while typing.
