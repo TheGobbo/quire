@@ -701,19 +701,22 @@ export function buildShortTrailingEpub(): Buffer {
 }
 
 /**
- * Builds a valid standalone TTF derived from bundled LiberationSerif-Regular.ttf with its family
+ * Builds a valid standalone TTF derived from a bundled Liberation Serif face with its family
  * name patched in-place to a distinct 16-ASCII-character family (default `"Quire Test Serif"`),
  * so dual-runtime E2E tests can upload a font under an unrelated filename (e.g. `mystery-font.ttf`)
  * and verify core-parsed family detection offline.
  */
-export function buildRenamedTestFontTtf(familyName = 'Quire Test Serif'): Buffer {
+export function buildRenamedTestFontTtf(
+  familyName = 'Quire Test Serif',
+  face: 'Regular' | 'Italic' = 'Regular',
+): Buffer {
   const from = 'Liberation Serif';
   if (familyName.length !== from.length || /[^\x20-\x7e]/.test(familyName)) {
     throw new Error(`familyName must be exactly ${from.length} printable ASCII characters`);
   }
   const fixtureDir = dirname(fileURLToPath(import.meta.url));
   const buf = Buffer.from(
-    readFileSync(resolve(fixtureDir, '../public/fonts/LiberationSerif-Regular.ttf')),
+    readFileSync(resolve(fixtureDir, `../public/fonts/LiberationSerif-${face}.ttf`)),
   );
   const fromAscii = Buffer.from(from, 'ascii');
   const toAscii = Buffer.from(familyName, 'ascii');

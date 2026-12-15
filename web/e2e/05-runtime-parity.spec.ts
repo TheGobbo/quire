@@ -1,6 +1,8 @@
 import { expect, type Page, test } from './test';
-import { buildRenamedTestFontTtf, buildSampleEpub, buildSamplePng, buildZip } from './fixtures';
-import { openAssetsFromPalette, openOptionsSection, openStudio, waitForDraftSaved } from './helpers';
+import { buildRenamedTestFontTtf, buildSampleEpub, buildSamplePng, buildZip, extractZipEntries } from './fixtures';
+import {
+  importEpubFromWelcome, openAssetsFromPalette, openOptionsSection, openStudio, readDownloadBuffer, waitForDraftSaved,
+} from './helpers';
 
 const SAMPLE_EPUB = buildSampleEpub({
   title: 'Parity Verification Book',
@@ -314,6 +316,74 @@ test.describe('Dual-Runtime Parity (Browser WASM vs Local Native)', () => {
     await expect(page.getByTestId(`assets-font-${original}`)).toHaveCount(0);
     await page.getByTestId(`remove-font-${replacement}`).click();
     await expect(page.getByTestId(`assets-font-${replacement}`)).toHaveCount(0);
+  });
+
+  test('rejects a stale family removal without changing any member or the open book', async ({
+    page, context,
+  }) => {
+    const family = 'Guarded Serif 01';
+    const replacement = 'Guarded Serif 02';
+    const files = (['Italic', 'Regular'] as const).map((face) => ({
+      name: `Guarded-${face}.ttf`, data: buildRenamedTestFontTtf(family, face),
+    }));
+    const save = async () => {
+      await page.getByTestId('ribbon-tab-file').click();
+      const download = page.waitForEvent('download');
+      await page.getByTestId('ribbon-export-archive').click();
+      return readDownloadBuffer(await download);
+    };
+    await openStudio(page);
+    await importEpubFromWelcome(page, 'book.epub', SAMPLE_EPUB, 'Parity Verification Book');
+    await openAssetsFromPalette(page);
+    await page.getByTestId('assets-font-file').setInputFiles({
+      name: 'family.zip', mimeType: 'application/zip', buffer: buildZip(files),
+    });
+    await expect(page.getByTestId(`assets-font-${family}`)).toContainText('2 files');
+    await page.keyboard.press('Escape');
+    await page.getByTestId('ribbon-tab-typeset').click();
+    await page.getByTestId('select-font-family').click();
+    await page.getByRole('option', { name: family, exact: true }).click();
+
+    // Reopen the archive so its two faces are pinned, including on Local Native.
+    const archive = await save();
+    await page.reload();
+    await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
+    await page.getByTestId('input-import-file').setInputFiles({
+      name: 'book.quire', mimeType: 'application/zip', buffer: archive,
+    });
+    await expect(page.getByTestId('project-title')).toHaveText('Parity Verification Book');
+    await openAssetsFromPalette(page);
+    await page.getByTestId(`remove-font-${family}`).click();
+    const confirm = page.getByTestId('confirm-remove-inuse-asset');
+    await expect(confirm).toBeVisible();
+
+    const peer = await context.newPage();
+    await openStudio(peer);
+    await openAssetsFromPalette(peer);
+    await expect(peer.getByTestId(`assets-font-${family}`)).toContainText('2 files');
+    await peer.getByTestId('assets-font-file').setInputFiles({
+      name: files[1].name, mimeType: 'font/ttf', buffer: buildRenamedTestFontTtf(replacement),
+    });
+    await peer.getByTestId('confirm-assets-overwrite').click();
+    await expect(peer.getByTestId(`assets-font-${replacement}`)).toBeVisible();
+    await confirm.click();
+    await expect(page.getByTestId('toast-danger').last()).toBeVisible();
+    await expect(confirm).toBeHidden();
+    await page.keyboard.press('Escape');
+    await page.getByTestId('ribbon-tab-typeset').click();
+    await expect(page.getByTestId('select-font-family')).toContainText(family);
+    const members = extractZipEntries(await save()).filter((e) => e.name.startsWith('custom_fonts/'));
+    for (const file of files) expect(members.some((e) => e.data.equals(file.data)), file.name).toBe(true);
+
+    await peer.reload();
+    await openAssetsFromPalette(peer);
+    for (const name of [family, replacement]) {
+      const row = peer.getByTestId(`assets-font-${name}`);
+      await expect(row).toContainText('1 file');
+      await peer.getByTestId(`remove-font-${name}`).click();
+      await expect(row).toHaveCount(0);
+    }
+    await peer.close();
   });
 
   test('records invalid-EPUB rejection identically, preserves problem log & unsaved draft across reload', async ({

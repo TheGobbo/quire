@@ -36,7 +36,7 @@ describe('library writes and the open book', () => {
     ['registerUserFont', (s) => s.registerUserFont(font())],
     ['reenableQuarantinedFont', (s) => s.reenableQuarantinedFont('rose', 'rose.ttf')],
     ['removeLocalAsset', (s) => s.removeQuarantinedFont('rose', 'rose.ttf')],
-    ['removeLocalAsset', (s) => s.removeLocalAssets('fonts', ['rose.ttf'], 'Rose')],
+    ['removeFonts', (s) => s.removeLocalAssets('fonts', ['rose.ttf'], 'Rose')],
   ] as const satisfies ReadonlyArray<[string, (s: StudioStore) => Promise<unknown>]>;
 
   it.each(changes)('retires old pages when %s advances the book without a reply or undo step', async (method, change) => {
@@ -73,6 +73,7 @@ describe('library writes and the open book', () => {
     const client = createMockClient({
       registerUserFont: async () => ({ ...answer, families: ['Rose'], filenames: ['rose.ttf'], skippedVariableCount: 0 }),
       removeLocalAsset: async () => answer,
+      removeFonts: async () => ({ ...answer, state_version: 1 }),
       reenableQuarantinedFont: async () => answer,
     });
     const handle = createStudioStore({ createClient: async () => client });

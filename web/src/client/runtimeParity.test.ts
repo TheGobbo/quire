@@ -32,6 +32,7 @@ describe('L4 Browser WASM and Local Native client parity', () => {
     'getBookshelfCover',
     'getCompiledPdf',
     'normalizeFontFilename',
+    'removeFonts',
     'removeLocalAsset',
     'setMaxCompilePagesOverride',
     'setMemoryProfile',

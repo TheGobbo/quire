@@ -247,7 +247,16 @@ export type RegisterFontOutcome =
   | { status: 'ok'; result: FontRegisterResult }
   | { status: 'conflict'; message: string };
 
+/** A follow-up edit can use only the revision acknowledged by its predecessor. */
+export interface BookEditGuard {
+  expectedStateVersion: number;
+  onApplied: (version: number) => void;
+  /** Stop the sequence and describe the incomplete operation after a stale or uncertain write. */
+  onInterrupted?: () => string;
+}
+
 export interface PendingTypography {
+  guard?: BookEditGuard;
   gen: number;
   patch: TypographyPatch;
   preview: 'live' | 'onClose' | 'off';
@@ -396,6 +405,7 @@ export interface StudioState {
   activeChapter: ChapterView | null;
   images: ImageDiagnostic[];
   localAssets: LocalAssetListing | null;
+  pendingAssetWrites: Record<'fonts' | 'initials' | 'ornaments' | 'pages', number>;
   bookshelf: ShelfEntry[];
   shelfUsage: ShelfUsage | null;
   activeShelfDocId: string | null;
@@ -690,7 +700,7 @@ export interface StudioActions {
   updateTypography: (
     patch: TypographyPatch,
     autoPreview?: boolean,
-    opts?: { recompileIfCompiled?: boolean; volumeId?: number },
+    opts?: { recompileIfCompiled?: boolean; volumeId?: number; guard?: BookEditGuard },
   ) => Promise<boolean>;
   stageImposition: (patch: ImpositionPatch) => void;
   updateImposition: (patch: ImpositionPatch, onInvalid?: (message: string) => void) => Promise<boolean>;
@@ -792,10 +802,10 @@ export interface StudioActions {
    * the host removed every id.
    */
   removeLocalAssets: (
-    category: 'fonts' | 'initials' | 'ornaments' | 'pages',
+    category: keyof StudioState['pendingAssetWrites'],
     assetIds: readonly string[],
     name: string,
-    libraryRevision?: string,
+    opts?: { libraryRevision?: string; guard?: BookEditGuard; deferSuccess?: boolean },
   ) => Promise<boolean>;
   /**
    * Lifts the crash quarantine of one font (filename or digest); `displayName` labels the toast.

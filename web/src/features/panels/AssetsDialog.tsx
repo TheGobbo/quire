@@ -11,13 +11,14 @@ import type {
   ImageDiagnostic,
   ImageRole,
   LayoutSpec,
+  TypographyPatch,
   VolumeSettingsView,
 } from '@/client/types';
 import styles from '@/components/studio.module.css';
 import { useI18n } from '@/i18n';
 import { useAssetObjectUrl } from '@/features/useAssetObjectUrl';
 import { useDirtyGuard, useDirtyState } from '@/features/useDirtyGuard';
-import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
+import { type StudioState, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import { QBadge, QButton, QDialog, QInput, QNumberInput, QSectionHeading, QSelect } from '@/ui';
 import localStyles from './AssetsDialog.module.css';
 import {
@@ -260,17 +261,21 @@ type PendingOverwrite =
 
 type GuardedAssetCategory = 'fonts' | 'initials' | 'ornaments';
 
-interface PendingRemoveConfirm {
+interface RemovalScope {
+  modal: StudioState['activeModal'];
   projectGen: number;
   activeVolumeId: number;
   stateVersion?: number;
+}
+
+interface PendingRemoveConfirm extends RemovalScope {
   libraryRevision?: string;
   removed?: boolean;
   category: GuardedAssetCategory;
   assetIds: string[];
   name: string;
   usages: string[];
-  affectedVolumes: VolumeSettingsView[];
+  unlinks: Array<{ volumeId: number; patch: TypographyPatch }>;
 }
 
 /** Builds the typography patch that unlinks `assetIds` from one volume's layout, or null when unused. */
@@ -279,8 +284,8 @@ export function buildUnlinkPatch(
   assetIds: readonly string[],
   layout: LayoutSpec,
   fontRemovalUnsets: (ids: readonly string[], family: string | null | undefined) => boolean,
-): Record<string, unknown> | null {
-  const patch: Record<string, unknown> = {};
+): TypographyPatch | null {
+  const patch: TypographyPatch = {};
   if (category === 'fonts') {
     if (fontRemovalUnsets(assetIds, layout.font_family)) {
       patch.font_family = DEFAULT_FONT_FAMILY;
@@ -373,9 +378,10 @@ export function AssetsDialog() {
     structure,
     volumeSettings,
     missingSamples,
-    assetsOpen,
+    assetsModal,
     setAssetsOpen,
     localAssets,
+    pendingAssetWrites,
     refreshAssets,
     registerUserFont,
     normalizeFontFilename,
@@ -395,9 +401,10 @@ export function AssetsDialog() {
     missingSamples: s.capabilities.can_typeset && s.activeModal?.kind === 'assets'
       ? activeMissingGlyphWarning(s)?.detail
       : null,
-    assetsOpen: s.activeModal?.kind === 'assets',
+    assetsModal: s.activeModal?.kind === 'assets' ? s.activeModal : null,
     setAssetsOpen: s.setAssetsOpen,
     localAssets: s.localAssets,
+    pendingAssetWrites: s.pendingAssetWrites,
     refreshAssets: s.refreshAssets,
     registerUserFont: s.registerUserFont,
     normalizeFontFilename: s.normalizeFontFilename,
@@ -410,6 +417,7 @@ export function AssetsDialog() {
     pushToast: s.pushToast,
   }));
 
+  const assetsOpen = assetsModal !== null;
   const samples = missingSamples?.kind === 'missing_glyphs' ? missingSamples.samples : null;
   const fontInputRef = useRef<HTMLInputElement | null>(null);
   const ornamentInputRef = useRef<HTMLInputElement | null>(null);
@@ -439,9 +447,9 @@ export function AssetsDialog() {
   const libraryRevision = pendingOverwrite ? pendingOverwrite.libraryRevision : localAssets?.library_revision;
   const setPendingOverwrite = (target: PendingOverwrite | null) =>
     queueOverwrite(target && { ...target, libraryRevision });
-  const [pendingRemoveInUse, setPendingRemoveInUse] = useState<PendingRemoveConfirm | null>(null);
+  const [pendingRemoval, setPendingRemoveInUse] = useState<PendingRemoveConfirm | null>(null);
+  const pendingRemoveInUse = pendingRemoval?.modal === assetsModal ? pendingRemoval : null;
   const [removingInUse, setRemovingInUse] = useState(false);
-  const [quarantineBusy, setQuarantineBusy] = useState(false);
   const [pendingQuarantinedRemoval, setPendingQuarantinedRemoval] =
     useState<PendingQuarantinedRemoval | null>(null);
   const removingInUseRef = useRef(false);
@@ -464,14 +472,7 @@ export function AssetsDialog() {
 
   const quarantinedFonts = localAssets?.quarantined_fonts ?? [];
   const fonts = libraryFontsOutsideQuarantine(localAssets);
-  const runQuarantineAction = async (action: () => Promise<boolean>) => {
-    setQuarantineBusy(true);
-    try {
-      await action();
-    } finally {
-      setQuarantineBusy(false);
-    }
-  };
+  const fontBusy = pendingAssetWrites.fonts > 0;
   const initials = localAssets?.initials ?? [];
   const initialLetters = new Map(Object.entries(localAssets?.initial_letters ?? {}));
   const ornaments = localAssets?.ornaments ?? [];
@@ -546,46 +547,56 @@ export function AssetsDialog() {
     return uses;
   };
 
-  // Each physical book has its own layout, so a multi-book project reads every book's settings.
-  // Fail closed when any book cannot be read so an in-use asset is never removed silently.
+  const removalCurrent = (scope: RemovalScope, interrupted?: string) => {
+    const state = studio.getState();
+    if (state.openingProject || state.projectGen !== scope.projectGen) return false;
+    if (state.activeModal !== scope.modal) {
+      if (interrupted) pushToast('warn', interrupted);
+      return false;
+    }
+    // A failed refresh may leave the displayed report behind our acknowledged write.
+    // A newer revision can never authorize an older patch, even after Undo.
+    if (state.activeVolumeId !== scope.activeVolumeId || state.typographyPending ||
+        state.impositionPending || (scope.stateVersion !== undefined && (
+          (state.structure?.state_version ?? 0) > scope.stateVersion ||
+          (state.volumeSettings?.state_version ?? 0) > scope.stateVersion
+        ))) {
+      pushToast('warn', interrupted ?? t('toast.historyChanged'));
+      return false;
+    }
+    return true;
+  };
+
+  // Freeze both the explanation and the patches against one reviewed library and book.
+  // The listing after deletion can no longer tell us which fonts the removed files supplied.
   const findAssetUsages = async (
     category: GuardedAssetCategory,
     assetIds: readonly string[],
-  ): Promise<{ ok: true; usages: string[]; affectedVolumes: VolumeSettingsView[] } | { ok: false }> => {
-    if (!canTypeset || !volumeSettings) return { ok: true, usages: [], affectedVolumes: [] };
-    const otherIds = (structure?.volumes ?? [])
-      .map((v) => v.volume_id)
-      .filter((id) => id !== volumeSettings.volume_id);
-    if (!client || otherIds.length === 0) {
-      const uses = layoutUsages(category, assetIds, volumeSettings.layout);
-      return {
-        ok: true,
-        usages: uses,
-        affectedVolumes: uses.length > 0 ? [volumeSettings] : [],
-      };
-    }
-    let others: VolumeSettingsView[];
-    try {
-      others = await Promise.all(otherIds.map((id) => client.getVolumeSettings(id)));
-    } catch {
-      return { ok: false };
-    }
-    const ordered = [volumeSettings, ...others].sort((a, b) => a.volume_id - b.volume_id);
+  ): Promise<Pick<PendingRemoveConfirm, 'usages' | 'unlinks' | 'stateVersion'> | null> => {
     const usages: string[] = [];
-    const affectedVolumes: VolumeSettingsView[] = [];
-    for (const vs of ordered) {
-      const uses = layoutUsages(category, assetIds, vs.layout);
-      if (uses.length > 0) {
-        affectedVolumes.push(vs);
-        for (const use of uses) {
-          usages.push(t('common.colonPair', { a: t('pane.volBadge', { id: vs.volume_id }), b: use }));
-        }
-      }
+    const unlinks: PendingRemoveConfirm['unlinks'] = [];
+    if (!canTypeset) return { usages, unlinks };
+    if (!client || !structure?.volumes.length) return null;
+    let books: VolumeSettingsView[];
+    try {
+      books = await Promise.all(structure.volumes.map((v) => client.getVolumeSettings(v.volume_id)));
+    } catch {
+      return null;
     }
-    return { ok: true, usages, affectedVolumes };
+    const stateVersion = books[0].state_version;
+    if (!Number.isSafeInteger(stateVersion)) return null;
+    for (const [i, book] of books.entries()) {
+      if (book.state_version !== stateVersion || book.volume_id !== structure.volumes[i].volume_id) return null;
+      const patch = buildUnlinkPatch(category, assetIds, book.layout, fontRemovalUnsets);
+      if (!patch) continue;
+      unlinks.push({ volumeId: book.volume_id, patch });
+      const uses = layoutUsages(category, assetIds, book.layout).join(', ');
+      usages.push(books.length === 1 ? uses :
+        t('common.colonPair', { a: t('pane.volBadge', { id: book.volume_id }), b: uses }));
+    }
+    return { usages, unlinks, stateVersion };
   };
 
-  // The usage lookup reads other books asynchronously; a second click meanwhile is ignored.
   const removeRequestRef = useRef(false);
   const requestRemoveAsset = async (
     category: GuardedAssetCategory,
@@ -594,84 +605,58 @@ export function AssetsDialog() {
   ) => {
     if (removeRequestRef.current) return;
     removeRequestRef.current = true;
-    const { projectGen: gen, activeVolumeId } = studio.getState();
+    const scope = { modal: assetsModal, projectGen, activeVolumeId: studio.getState().activeVolumeId };
     try {
-      const result = await findAssetUsages(category, assetIds);
-      if (!assetsOpenRef.current || projectGenRef.current !== gen) return;
-      if (!result.ok) {
+      const usage = await findAssetUsages(category, assetIds);
+      if (!removalCurrent({ ...scope, stateVersion: usage?.stateVersion })) return;
+      if (!usage) {
         pushToast('danger', t('assets.usageCheckFailed', { id: name }));
         return;
       }
-      if (result.usages.length > 0 || (category === 'fonts' && assetIds.length > 1)) {
-        setPendingRemoveInUse({
-          projectGen: gen,
-          activeVolumeId,
-          stateVersion: structure?.state_version,
-          libraryRevision,
-          category,
-          assetIds,
-          name,
-          usages: result.usages,
-          affectedVolumes: result.affectedVolumes,
-        });
-        return;
+      const target = { ...scope, ...usage, category, assetIds, name, libraryRevision };
+      if (usage.unlinks.length > 0 || (category === 'fonts' && assetIds.length > 1)) {
+        setPendingRemoveInUse(target);
+      } else {
+        await removeAndUnlink(target);
       }
-      await removeLocalAssets(category, assetIds, name, libraryRevision);
     } finally {
       removeRequestRef.current = false;
     }
   };
 
-  const unlinkAndRemove = async (target: PendingRemoveConfirm): Promise<boolean> => {
-    let stateVersion = target.stateVersion;
-    const current = () => {
-      const state = studio.getState();
-      if (state.activeModal?.kind !== 'assets' || state.openingProject || state.projectGen !== target.projectGen) {
-        setPendingRemoveInUse(null);
-        return false;
-      }
-      if (state.activeVolumeId !== target.activeVolumeId || state.typographyPending ||
-          state.structure?.state_version !== stateVersion) {
-        setPendingRemoveInUse(null);
-        pushToast('warn', t('toast.historyChanged'));
-        return false;
-      }
-      return true;
+  const removeAndUnlink = async (target: PendingRemoveConfirm): Promise<void> => {
+    const scope = { ...target };
+    const interrupted = t('assets.unlinkInterrupted', { id: target.name });
+    let stop = false;
+    const guard = () => scope.stateVersion === undefined ? undefined : {
+      expectedStateVersion: scope.stateVersion,
+      onApplied: (version: number) => { scope.stateVersion = version; },
+      onInterrupted: () => {
+        stop = true;
+        return interrupted;
+      },
     };
-    if (!current()) return false;
-    const remove = () =>
-      removeLocalAssets(target.category, target.assetIds, target.name, target.libraryRevision);
-    // The core pins referenced artwork in the book and history. Check and remove the
-    // library copy first so a stale confirmation cannot unlink the author's copy.
-    const artwork = target.category !== 'fonts';
-    if (artwork && !target.removed && !(await remove())) return false;
-    for (const [index, vol] of target.affectedVolumes.entries()) {
-      if (!current()) return false;
-      const patch = buildUnlinkPatch(
-        target.category,
-        target.assetIds,
-        vol.layout,
-        fontRemovalUnsets,
-      );
-      if (patch) {
-        const updated = await updateTypography(
-          patch as Parameters<typeof updateTypography>[0],
-          true,
-          { volumeId: vol.volume_id },
-        );
-        if (!updated) {
-          if (artwork && current()) {
-            // A retry can only finish the unlink. A peer may have reused the library name.
-            setPendingRemoveInUse({
-              ...target, stateVersion, removed: true, affectedVolumes: target.affectedVolumes.slice(index),
-            });
-          }
-          return false;
+    if (!removalCurrent(scope, target.removed ? interrupted : undefined)) return;
+    if (!target.removed) {
+      const removed = await removeLocalAssets(target.category, target.assetIds, target.name, {
+        libraryRevision: target.libraryRevision, guard: guard(), deferSuccess: target.unlinks.length > 0,
+      });
+      if (!removed) return;
+    }
+    for (const [index, { volumeId, patch }] of target.unlinks.entries()) {
+      if (!removalCurrent(scope, interrupted)) return;
+      const updated = await updateTypography(patch, true, { volumeId, guard: guard() });
+      if (!updated) {
+        if (!stop && removalCurrent(scope, interrupted)) {
+          // A peer may already have reused the name. Retry only the remaining edits.
+          setPendingRemoveInUse({ ...scope, removed: true, unlinks: target.unlinks.slice(index) });
         }
-        stateVersion = studio.getState().structure?.state_version;
+        return;
       }
     }
-    return current() && (artwork || remove());
+    if (target.unlinks.length && removalCurrent(scope, interrupted)) {
+      pushToast('neutral', t('toast.assetRemoved', { id: target.name }));
+    }
   };
 
   const confirmRemoveInUseAsset = async () => {
@@ -680,12 +665,30 @@ export function AssetsDialog() {
     removingInUseRef.current = true;
     setRemovingInUse(true);
     try {
-      const removed = await unlinkAndRemove(target);
-      if (removed) setPendingRemoveInUse(null);
+      await removeAndUnlink(target);
+      // A lost reply is not permission to delete again. A retry has its own target.
+      setPendingRemoveInUse((pending) => pending === target ? null : pending);
     } finally {
       removingInUseRef.current = false;
       setRemovingInUse(false);
     }
+  };
+
+  const removalMessage = ({ name: id, category, removed, usages, assetIds }: PendingRemoveConfirm) => {
+    const lead = (text: string) => <p className={styles.preflightLead} style={{ overflowWrap: 'anywhere' }}>{text}</p>;
+    if (removed) return lead(t('assets.unlinkIncomplete', { id }));
+    if (category !== 'fonts') return lead(t('assets.removeInUseBody', { id, usages: usages.join(', ') }));
+    const files = assetIds.join(', ');
+    if (!usages.length) return lead(t('assets.removeFontFamilyBody', { id, count: assetIds.length, files }));
+    return (
+      <>
+        {lead(t('assets.removeFontInUseBody', { id }))}
+        <ul className={styles.preflightList}>
+          {usages.map((usage) => <li key={usage}>{usage}</li>)}
+          <li>{t('common.colonPair', { a: tp('assets.fontFiles', assetIds.length), b: files })}</li>
+        </ul>
+      </>
+    );
   };
 
   const syncActiveWoodcutLetters = async (items: InitialUploadItem[]) => {
@@ -1127,15 +1130,11 @@ export function AssetsDialog() {
                         <QButton
                           variant="secondary"
                           size="xs"
-                          disabled={quarantineBusy}
+                          disabled={fontBusy}
                           ariaLabel={t('fontQuarantine.reenableAria', { name: label })}
                           title={t('fontQuarantine.reenableTip')}
                           testId={`reenable-quarantined-font-${label}`}
-                          onClick={() =>
-                            void runQuarantineAction(() =>
-                              reenableQuarantinedFont(entry.digest, label),
-                            )
-                          }
+                          onClick={() => void reenableQuarantinedFont(entry.digest, label)}
                         >
                           {t('fontQuarantine.reenable')}
                         </QButton>
@@ -1144,7 +1143,7 @@ export function AssetsDialog() {
                             variant="ghost"
                             size="xs"
                             icon={<Trash2 size={12} />}
-                            disabled={quarantineBusy}
+                            disabled={fontBusy}
                             ariaLabel={t('assets.removeFontAria', { name: label })}
                             testId={`remove-quarantined-font-${label}`}
                             onClick={() =>
@@ -1178,11 +1177,12 @@ export function AssetsDialog() {
                           {` (${fileList})`}
                         </span>
                       </span>
-                      {canRemove && (
+                      {client?.removeFonts && (
                         <QButton
                           variant="ghost"
                           size="xs"
                           icon={<Trash2 size={12} />}
+                          disabled={fontBusy}
                           ariaLabel={t('assets.removeFontAria', { name: family })}
                           ariaDescribedBy={filesId}
                           testId={`remove-font-${family}`}
@@ -1293,6 +1293,7 @@ export function AssetsDialog() {
                           <QButton
                             variant="ghost"
                             size="xs"
+                            disabled={pendingAssetWrites.ornaments > 0}
                             ariaLabel={t('assets.removeOrnamentAria', { id })}
                             testId={`remove-ornament-${id}`}
                             icon={<Trash2 size={12} />}
@@ -1400,6 +1401,7 @@ export function AssetsDialog() {
                         <QButton
                           variant="ghost"
                           size="xs"
+                          disabled={pendingAssetWrites.initials > 0}
                           ariaLabel={t('assets.removeInitialAria', { id })}
                           icon={<Trash2 size={12} />}
                           onClick={() => void requestRemoveAsset('initials', [id], id)}
@@ -1459,22 +1461,7 @@ export function AssetsDialog() {
           )
         }
       >
-        {pendingRemoveInUse && (
-          <p className={styles.preflightLead}>
-            {pendingRemoveInUse.removed
-              ? t('assets.unlinkIncomplete', { id: pendingRemoveInUse.name })
-              : pendingRemoveInUse.usages.length > 0
-                ? t('assets.removeInUseBody', {
-                    id: pendingRemoveInUse.name,
-                    usages: pendingRemoveInUse.usages.join(', '),
-                  })
-                : t('assets.removeFontFamilyBody', {
-                    id: pendingRemoveInUse.name,
-                    count: pendingRemoveInUse.assetIds.length,
-                    files: pendingRemoveInUse.assetIds.join(', '),
-                  })}
-          </p>
-        )}
+        {pendingRemoveInUse && removalMessage(pendingRemoveInUse)}
       </QDialog>
 
       <QuarantinedFontRemoveConfirm

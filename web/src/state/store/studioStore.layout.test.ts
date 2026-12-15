@@ -656,6 +656,43 @@ describe('createStudioStore (layout, compile & dialog handoffs)', () => {
     handle.dispose();
   });
 
+  it.each(['accepted', 'refused', 'incomplete'])(
+    'keeps a versioned edit separate from the ordinary changes on both sides (%s)',
+    async (outcome) => {
+      const { handle, state, client } = await openImposeOptions();
+      let settings = state().volumeSettings!;
+      const onApplied = vi.fn();
+      const onInterrupted = vi.fn(() => 'Review the book');
+      try {
+        const set = vi.mocked(client.setTypography).mockImplementation(async (_id, patch, opts) => {
+          if (opts && outcome === 'refused') throw new QuireError('Refused', 'invalid_input');
+          settings = { ...applyOptimisticTypography(settings, patch), state_version: settings.state_version + 1 };
+          return opts && outcome === 'incomplete' ? { ...settings, volume_id: 2 } : settings;
+        });
+        vi.mocked(client.getVolumeSettings).mockImplementation(async () => settings);
+        const guard = { expectedStateVersion: 2, onApplied, onInterrupted };
+        const updates = [
+          state().updateTypography({ font_size_pt: 12 }, false),
+          state().updateTypography({ leading_pt: 16 }, false),
+          state().updateTypography({ chapter_heading_font: null }, false, { guard }),
+          state().updateTypography({ indent_em: 2 }, false),
+        ];
+        expect(await Promise.all(updates)).toEqual([true, true, outcome === 'accepted', true]);
+        expect(set.mock.calls).toEqual([
+          [1, { font_size_pt: 12 }],
+          [1, { leading_pt: 16 }],
+          [1, { chapter_heading_font: null }, { expectedStateVersion: 2 }],
+          [1, { indent_em: 2 }],
+        ]);
+        if (outcome === 'accepted') expect(onApplied).toHaveBeenCalledExactlyOnceWith(3);
+        else expect(onApplied).not.toHaveBeenCalled();
+        expect(onInterrupted).toHaveBeenCalledTimes(outcome === 'incomplete' ? 1 : 0);
+      } finally {
+        handle.dispose();
+      }
+    },
+  );
+
   it('applies optimistic typography immediately, coalesces queued patches, and rolls back on error', async () => {
     let resolveFirst!: (val: VolumeSettingsView) => void;
     let callCount = 0;

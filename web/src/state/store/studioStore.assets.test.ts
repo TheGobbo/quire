@@ -250,6 +250,70 @@ describe('createStudioStore (assets, fonts & images)', () => {
     handle.dispose();
   });
 
+  for (const files of [['Mono.ttf'], ['Serif.ttf', 'Italic.ttf']]) {
+    it.each(['refused', 'edited', 'missing', 'unconfirmed', 'removed', 'refresh failed'])(
+      `submits ${files.length} reviewed font file(s) as one conditional change (%s)`,
+      async (outcome) => {
+        const removeFonts = vi.fn(async () => {
+          if (outcome === 'refused') throw new QuireError('conflict', 'local_asset_library_changed');
+          if (outcome === 'edited') throw new QuireError('book changed', 'stale_preview');
+          if (outcome === 'unconfirmed') throw new QuireError('truncated', 'invalid_response');
+          return { changed: outcome !== 'missing', state_version: 8, project_changed: false };
+        });
+        const client = createMockClient({
+          removeFonts,
+          removeLocalAsset: vi.fn(async () => ({ changed: true })),
+        });
+        client.info.mode = 'local_native';
+        const handle = createStudioStore({ createClient: async () => client });
+        const state = handle.store.getState;
+        try {
+          await state().connectClient();
+          await state().importManuscript(makeFile('book.epub', [0x50, 0x4b]));
+          handle.store.setState({ localAssets: { ...state().localAssets!, library_revision: 'later' } });
+          if (outcome === 'refresh failed') vi.mocked(client.listLocalAssets).mockRejectedValue(new Error('read failed'));
+          const onApplied = vi.fn();
+          const removed = await state().removeLocalAssets('fonts', files, 'Serif', {
+            libraryRevision: 'reviewed', guard: { expectedStateVersion: 0, onApplied },
+          });
+          expect(removeFonts).toHaveBeenCalledExactlyOnceWith(files, 'reviewed', 0);
+          if (outcome === 'edited') expect(state().lastToast).toContain('book changed');
+          expect(client.removeLocalAsset).not.toHaveBeenCalled();
+          expect(removed).toBe(outcome === 'removed' || outcome === 'refresh failed');
+          if (removed) expect(onApplied).toHaveBeenCalledExactlyOnceWith(8);
+          else expect(onApplied).not.toHaveBeenCalled();
+          expect(state().toasts.at(-1)?.tone).toBe(
+            outcome === 'removed' ? 'neutral' : outcome === 'missing' ? 'warn' : 'danger',
+          );
+        } finally {
+          handle.dispose();
+        }
+      },
+    );
+  }
+
+  it.each(['family', 'quarantine', 'ornament'])(
+    'keeps the raw storage error in Details and translates the %s removal failure',
+    async (action) => {
+      const refuse = async () => { throw new QuireError('storage unavailable', 'io_error'); };
+      const client = createMockClient({ removeFonts: refuse, removeLocalAsset: refuse });
+      const handle = createStudioStore({ createClient: async () => client });
+      try {
+        const state = handle.store.getState;
+        await state().connectClient();
+        const removed = action === 'quarantine'
+          ? await state().removeQuarantinedFont('a'.repeat(64), 'Rose')
+          : await state().removeLocalAssets(action === 'family' ? 'fonts' : 'ornaments', ['Rose'], 'Rose');
+        expect(removed).toBe(false);
+        expect(state().lastToast).toBe('Could not remove "Rose"');
+        expect(state().problemLog[0]?.raw).toBe('storage unavailable');
+        expect(state().pendingAssetWrites).toEqual({ fonts: 0, initials: 0, ornaments: 0, pages: 0 });
+      } finally {
+        handle.dispose();
+      }
+    },
+  );
+
   it.each([true, false])('preserves the removal outcome through a failed refresh (removed=%s)', async (changed) => {
     const client = createMockClient({ removeLocalAsset: async () => ({ changed }) });
     const handle = createStudioStore({ createClient: async () => client });
@@ -940,9 +1004,9 @@ describe('createStudioStore (assets, fonts & images)', () => {
         hasCjkFont = true;
         return { families: ['Noto Serif JP'], filenames: [filename], skippedVariableCount: 0 };
       }),
-      removeLocalAsset: vi.fn(async (category: string) => {
-        if (category === 'fonts') hasCjkFont = false;
-        return { changed: true };
+      removeFonts: vi.fn(async () => {
+        hasCjkFont = false;
+        return { changed: true, state_version: 1 };
       }),
     });
     const handle = createStudioStore({

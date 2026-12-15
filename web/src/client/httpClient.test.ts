@@ -1945,6 +1945,7 @@ describe('LocalHttpQuireClient', () => {
       register_font: { filenames: ['a.ttf'], loaded_font_families: ['A'] },
       register_local_asset: { project_changed: true },
       remove_local_asset: { removed: true },
+      remove_fonts: { removed: true, project_changed: false, state_version: 9 },
       list_bookshelf: { projects: [] },
       delete_from_bookshelf: { project_id: 'p', deleted: true },
     };
@@ -2010,6 +2011,12 @@ describe('LocalHttpQuireClient', () => {
       });
       expect(await client.removeLocalAsset('initials', 'drop-a', revision)).toMatchObject({ changed: true });
       await client.removeLocalAsset('initials', 'other');
+      expect(await client.removeFonts(['a.ttf', 'b.ttf'], revision, 7)).toEqual({
+        changed: true, project_changed: false, state_version: 9,
+      });
+      await client.removeFonts(['c.ttf'], revision);
+      replies.remove_fonts = { removed: true };
+      await expect(client.removeFonts(['d.ttf'], revision, 9)).rejects.toMatchObject({ code: 'invalid_response' });
       expect(await client.listBookshelf()).toEqual([]);
       await client.saveToBookshelf(undefined, 'Draft');
       await client.openFromBookshelf('p', 'cp-1', 'original');
@@ -2051,6 +2058,15 @@ describe('LocalHttpQuireClient', () => {
           args: { category: 'initials', asset_id: 'drop-a', expected_library_revision: 'reviewed' },
         },
         { name: 'remove_local_asset', args: { category: 'initials', asset_id: 'other' } },
+        {
+          name: 'remove_fonts',
+          args: { filenames: ['a.ttf', 'b.ttf'], expected_library_revision: 'reviewed', expected_state_version: 7 },
+        },
+        { name: 'remove_fonts', args: { filenames: ['c.ttf'], expected_library_revision: 'reviewed' } },
+        {
+          name: 'remove_fonts',
+          args: { filenames: ['d.ttf'], expected_library_revision: 'reviewed', expected_state_version: 9 },
+        },
         { name: 'list_bookshelf', args: {} },
         { name: 'save_to_bookshelf', args: { label: 'Draft' } },
         { name: 'open_from_bookshelf', args: { project_id: 'p', checkpoint: 'cp-1', book_key: 'original' } },
