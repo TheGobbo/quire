@@ -826,7 +826,7 @@ export interface StudioActions {
   deleteFromBookshelf: (id: string, bookKey?: string) => Promise<boolean>;
 
   getTraces: (clear?: boolean) => Promise<unknown>;
-  shutdownLocalServer: () => Promise<void>;
+  shutdownLocalServer: () => Promise<boolean>;
   retryConnect: () => void;
   /** Connects the active client (called by StudioProvider on mount or tests). */
   connectClient: (isCancelled?: () => boolean) => Promise<void>;

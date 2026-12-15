@@ -65,6 +65,28 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     for (const store of draftStores.splice(0)) store.dispose();
   });
 
+  it('never retires a newer book on an earlier shutdown reply', async () => {
+    let acknowledge!: () => void;
+    const shutdownServer = vi.fn(() => new Promise<void>((resolve) => { acknowledge = resolve; }));
+    const client = createShelfClient({ shutdownServer });
+    client.info.capabilities.canShutdown = true;
+    const handle = createStudioStore({ createClient: async () => client });
+    const state = handle.store.getState;
+    try {
+      await state().connectClient();
+      const quit = state().shutdownLocalServer();
+      await state().importManuscript(makeFile('other.md', [65]));
+      state().setTextDraft('1:0', 'New work');
+      acknowledge();
+      expect(await quit).toBe(false);
+      expect(state().serverStopped).toBe(false);
+      expect(state().structure).not.toBeNull();
+      expect(state().hasUnsavedChanges).toBe(true);
+    } finally {
+      handle.dispose();
+    }
+  });
+
   it('collapses concurrent problems while visible and reports a new failure after dismissal', async () => {
     vi.useFakeTimers();
     const client = createMockClient();

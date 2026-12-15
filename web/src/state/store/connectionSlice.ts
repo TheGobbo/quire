@@ -81,6 +81,8 @@ export function createConnectionSlice(
     }
   };
 
+  let shutdownRequest: Promise<boolean> | null = null;
+
   return {
     connectClient: async (isCancelled?: () => boolean) => {
       try {
@@ -197,12 +199,22 @@ export function createConnectionSlice(
       }
     },
 
-    shutdownLocalServer: async () => {
-      await h.runAction(async (client) => {
-        if (!client.shutdownServer) return;
+    shutdownLocalServer: () => {
+      if (shutdownRequest) return shutdownRequest;
+      const { projectGen, serverStopped } = get();
+      if (serverStopped) return Promise.resolve(false);
+      shutdownRequest = h.runAction(async (client) => {
+        if (!client.info.capabilities.canShutdown || !client.shutdownServer) return false;
         await client.shutdownServer();
+        if (rt.disposed || get().client !== client || get().projectGen !== projectGen || get().openingProject) {
+          return false;
+        }
+        // Retire pending work and the unload guard without deleting the native recovery draft.
+        internals.resetWorkspaceState('idle');
         set({ serverStopped: true });
-      });
+        return true;
+      }).then((stopped) => stopped === true).finally(() => { shutdownRequest = null; });
+      return shutdownRequest;
     },
   };
 }

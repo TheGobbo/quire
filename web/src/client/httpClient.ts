@@ -102,6 +102,10 @@ interface RawApiInfo {
   local_mcp_url?: string;
 }
 
+// Shutdown is acknowledged before the server drains connections. Allow a slow tunnel,
+// but return control to the open book if that immediate reply never arrives.
+const SHUTDOWN_TIMEOUT_MS = 10_000;
+
 /** `fetch` whose network failures reject with a typed `network_error`. */
 async function request(input: string, init?: RequestInit): Promise<Response> {
   try {
@@ -1934,13 +1938,24 @@ export class LocalHttpQuireClient implements QuireClient {
   }
 
   async shutdownServer(): Promise<void> {
-    const resp = await request(`${this.baseUrl}/api/shutdown`, {
-      method: 'POST',
-      headers: this.headers(),
-    });
-    if (!resp.ok) {
-      const raw = await resp.text().catch(() => resp.statusText);
-      throw buildHttpQuireError(raw, resp.statusText, `Shutdown refused (${resp.status}): `);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), SHUTDOWN_TIMEOUT_MS);
+    try {
+      const resp = await request(`${this.baseUrl}/api/shutdown`, {
+        method: 'POST',
+        headers: this.headers(),
+        signal: controller.signal,
+      });
+      if (!resp.ok) {
+        const raw = await resp.text().catch(() => resp.statusText);
+        throw buildHttpQuireError(raw, resp.statusText, `Shutdown refused (${resp.status}): `, resp.status);
+      }
+      const reply = await readReply<{ shutting_down?: boolean }>(resp);
+      if (reply.shutting_down !== true) {
+        throw new QuireError('Unconfirmed Local Quire shutdown', 'invalid_response');
+      }
+    } finally {
+      clearTimeout(timer);
     }
   }
 }

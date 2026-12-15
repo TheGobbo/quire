@@ -176,6 +176,8 @@ export interface QDialogProps {
    * return early while one is open (`data-q-confirm`), so a dropped book never acts behind it.
    */
   confirm?: boolean;
+  /** Hold all dismissals while a confirmed action cannot be cancelled. */
+  dismissDisabled?: boolean;
   /** A render function gets `requestClose` so footer Close/Cancel buttons share every exit's rules. */
   footer?: React.ReactNode | ((actions: QDialogActions) => React.ReactNode);
   dirtyGuard?: QDialogDirtyGuard;
@@ -315,6 +317,7 @@ export function QDialog({
   bodyLayout = 'scroll',
   testId,
   confirm = false,
+  dismissDisabled = false,
   footer,
   dirtyGuard,
   children,
@@ -379,18 +382,16 @@ export function QDialog({
     flushFocusedNumberInput(content);
     onOpenChange(false);
   };
-  const requestClose = () => {
-    if (isDirtyNow()) askToDiscard(true, undefined);
-    else closeClean();
-  };
-  const requestCloseAnd = (afterClose: () => void) => {
+  const requestCloseAnd = (afterClose?: () => void) => {
+    if (dismissDisabled) return;
     if (isDirtyNow()) {
       askToDiscard(true, afterClose);
     } else {
       closeClean();
-      afterClose();
+      afterClose?.();
     }
   };
+  const requestClose = () => requestCloseAnd();
   const requestGuard = (action: () => void) => {
     if (isDirtyNow()) {
       askToDiscard(false, action);
@@ -435,8 +436,9 @@ export function QDialog({
     <Dialog
       open={open}
       persistentElements={DIALOG_PERSISTENT_ELEMENTS}
-      dismissible={!dirty}
+      dismissible={!dirty && !dismissDisabled}
       onDismissAttempt={(details) => {
+        if (dismissDisabled) return;
         if (details.reason === 'outside-press' && isEventInPersistentOverlay(details.event)) {
           return;
         }
@@ -454,7 +456,7 @@ export function QDialog({
           onOpenChange(true);
           return;
         }
-        if (details.reason === 'outside-press' && isEventInPersistentOverlay(details.event)) {
+        if (dismissDisabled || (details.reason === 'outside-press' && isEventInPersistentOverlay(details.event))) {
           details.cancel();
           return;
         }
@@ -491,6 +493,7 @@ export function QDialog({
               type="button"
               aria-label={labels.dismissDialog}
               data-q-dialog-dismiss=""
+              disabled={dismissDisabled}
               className={`${btnStyles.btn} ${btnStyles['btn-ghost']} ${btnStyles['btn-xs']} ${btnStyles['btn-iconOnly']}`}
               onClick={requestClose}
             >
