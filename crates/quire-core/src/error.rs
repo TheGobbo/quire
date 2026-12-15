@@ -154,6 +154,7 @@ pub enum ErrorReason {
     ImageTooLarge,
     ImagePixelLimit,
     PageHidden,
+    WouldEmptyBook,
     TextOutsideTrim,
     InvalidImage,
     NoIllustrations,

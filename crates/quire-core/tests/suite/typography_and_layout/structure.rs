@@ -949,9 +949,21 @@ fn continuation_physical_book_does_not_repeat_divider_of_volume_opened_earlier()
         .unwrap();
     assert_eq!(opening.node_id, NodeId(10));
 
-    // Book 2 opens Volume 1 itself once Book 1 no longer holds any of it.
+    // Book 2 continues Volume 1 until the split explicitly removes Book 1.
     session
         .update_node(NodeId(1), None, None, Some(true))
+        .unwrap();
+    assert!(
+        session
+            .update_node(NodeId(2), None, None, Some(true))
+            .is_err()
+    );
+    assert_eq!(
+        dividers(&session.compile_and_inspect(2).unwrap()),
+        [NodeId(20)]
+    );
+    session
+        .set_physical_splits(vec![split("Book 2", &[3, 4])])
         .unwrap();
     session
         .update_node(NodeId(2), None, None, Some(true))

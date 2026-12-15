@@ -255,28 +255,26 @@ fn sliding_window_preview_keep_with_next_and_compile_limit_override() {
         "generated Typst markup must emit #block(sticky: true, ...) for keep_with_next_blocks"
     );
 
-    // 8. Excluding a node with update_node preserves surviving volume's custom typography when an
-    //    earlier 1-chapter volume becomes empty, and refuses to exclude the last printed chapter.
-    session
-        .set_physical_splits(vec![
-            quire_core::structure::PhysicalSplitSpec {
-                title: "Vol One".into(),
-                subtitle: None,
-                author_line: None,
-                node_ids: vec![NodeId(1)],
-                include_toc: None,
-                toc: None,
-            },
-            quire_core::structure::PhysicalSplitSpec {
-                title: "Vol Two".into(),
-                subtitle: None,
-                author_line: None,
-                node_ids: vec![NodeId(2)],
-                include_toc: None,
-                toc: None,
-            },
-        ])
-        .unwrap();
+    // 8. Only a deliberate split change removes a book. The survivor keeps its typography.
+    let mut splits = vec![
+        quire_core::structure::PhysicalSplitSpec {
+            title: "Vol One".into(),
+            subtitle: None,
+            author_line: None,
+            node_ids: vec![NodeId(1)],
+            include_toc: None,
+            toc: None,
+        },
+        quire_core::structure::PhysicalSplitSpec {
+            title: "Vol Two".into(),
+            subtitle: None,
+            author_line: None,
+            node_ids: vec![NodeId(2)],
+            include_toc: None,
+            toc: None,
+        },
+    ];
+    session.set_physical_splits(splits.clone()).unwrap();
     session
         .set_typography(
             2,
@@ -286,6 +284,13 @@ fn sliding_window_preview_keep_with_next_and_compile_limit_override() {
             },
         )
         .unwrap();
+    assert!(
+        session
+            .update_node(NodeId(1), None, None, Some(true))
+            .is_err()
+    );
+    splits.remove(0);
+    session.set_physical_splits(splits).unwrap();
     session
         .update_node(NodeId(1), None, None, Some(true))
         .unwrap();

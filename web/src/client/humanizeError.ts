@@ -245,6 +245,7 @@ function localize(err: QuireError, t: Translate): string | HumanError | null {
   }
   if (detail.markup) return humanizeMarkupError(detail.markup, t);
   if (reason === 'text_outside_trim') return t('errors.textOutsideTrim');
+  if (reason === 'would_empty_book') return t('errors.wouldEmptyBook', { dialog: t('structure.explicitTitle') });
   if (reason === 'page_hidden') return t('errors.pageHidden');
   if (reason === 'invalid_inline_markup') return t('errors.markupInvalid');
   if (detail.range) return formatRange(detail.range, t);

@@ -210,7 +210,8 @@ test.describe('Sliding Preview, Exclusion, Keep-with-Next, Auto-Split & Red Path
     await expect(studio).toHaveAttribute('data-quire-last-toast', /Imported "Sole Chapter"/i);
     const onlyExcludeBtn = page.locator('[data-testid^="toggle-exclude-"]').first();
     await onlyExcludeBtn.click();
-    await expect(studio).toHaveAttribute('data-quire-last-toast', /only printed chapter|cannot exclude/i);
+    await expect(studio).toHaveAttribute('data-quire-last-toast', /Each book needs a chapter.*Split into Books/);
+    await expect(onlyExcludeBtn).toHaveAttribute('aria-checked', 'true');
     await expect(page.locator('[data-testid^="excluded-badge-"]')).toHaveCount(0);
 
     // Red path 2: Low-memory profile sets single-volume limit to 500 pp -> oversize book triggers OversizeGuidance

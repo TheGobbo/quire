@@ -12,7 +12,7 @@ use crate::edit::{
     TypographyCleanReport, apply_smart_typography, delete_blocks, detect_boilerplate,
     edit_block_text_with_detail, read_chapter_with, replace_text_with_archive_overhead,
 };
-use crate::error::{RangeUnit, SessionError};
+use crate::error::{ErrorReason, RangeUnit, SessionError};
 use crate::images::{
     AssetBatchApplyReport, AssetBatchPayload, AssetBatchRow, AssetBatchRowStatus,
     AssetBatchStageReport, ImageDiagnostic, MAX_IMAGE_ASSET_BYTES,
@@ -610,7 +610,7 @@ impl QuireSession {
 
     /// Sets the print exclusion of node `node_id` without pushing history. Validates before
     /// mutating. Uses the canonical document reading order in `project.work`, preserves every
-    /// surviving physical volume's own settings, and refuses to exclude the last printed chapter.
+    /// physical volume's settings, and refuses to empty a book by excluding its last chapter.
     /// Returns whether anything changed.
     fn set_exclusion_in_place(
         &mut self,
@@ -673,31 +673,25 @@ impl QuireSession {
         let continued_before = Self::continuation_snapshot(project);
 
         if let Some((v_idx, at)) = owner {
-            let total_assigned: usize = vol_leaves.iter().map(Vec::len).sum();
-            if total_assigned <= 1 {
-                return Err(SessionError::InvalidInput(
-                    "cannot exclude the only printed chapter in the book".into(),
-                ));
-            }
             let siblings = &mut vol_leaves[v_idx];
-            siblings.remove(at);
-            if siblings.is_empty() {
-                // Drop the emptied volume cleanly while preserving each surviving volume's
-                // exact settings, then re-number IDs sequentially 1..=N.
-                project.volumes.remove(v_idx);
-                for (idx, vol) in project.volumes.iter_mut().enumerate() {
-                    vol.id = (idx + 1) as u32;
-                }
-                self.exclusions.exclude(node_id, None);
-                self.invalidate_compiled_all();
-            } else {
-                let anchor = siblings.get(at).or_else(|| siblings.last()).copied();
-                let vol = &mut project.volumes[v_idx];
-                vol.node_ids = std::mem::take(siblings);
-                let vid = vol.id;
-                self.exclusions.exclude(node_id, anchor);
-                self.invalidate_compiled_volume(vid);
+            let vol = &mut project.volumes[v_idx];
+            // Removing a book also discards its inserts and settings. Only
+            // an explicit change to the physical splits should do that.
+            if siblings.len() == 1 {
+                return Err(SessionError::Rejected {
+                    reason: ErrorReason::WouldEmptyBook,
+                    message: format!(
+                        "cannot exclude the only printed chapter in book {}. Include another chapter or revise the book splits first.",
+                        vol.id
+                    ),
+                });
             }
+            siblings.remove(at);
+            let anchor = siblings.get(at).or_else(|| siblings.last()).copied();
+            vol.node_ids = std::mem::take(siblings);
+            let vid = vol.id;
+            self.exclusions.exclude(node_id, anchor);
+            self.invalidate_compiled_volume(vid);
         } else {
             if project.volumes.is_empty() {
                 return Err(SessionError::InvalidInput(

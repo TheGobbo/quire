@@ -1298,6 +1298,68 @@ mod exclusion_restoration {
     }
 
     #[test]
+    fn excluding_the_last_chapter_preserves_each_book_and_its_history() {
+        use quire_core::error::{ErrorCode, ErrorReason};
+        use quire_core::model::NodeKind;
+        use quire_core::session::ImpositionPatch;
+
+        for book in 1..=3 {
+            let mut session = common::make_session(make_flat_work(6, 8), false).unwrap();
+            session
+                .set_physical_splits(books(&[&[1, 2], &[3, 4], &[5, 6]]))
+                .unwrap();
+            session
+                .set_imposition(
+                    book,
+                    ImpositionPatch {
+                        page_range: Some(Some("1".into())),
+                        custom_signatures: Some(Some(vec![2])),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let original = session.project().unwrap().volumes.clone();
+            let last = NodeId(2 * book);
+            let sibling = last.0 - 1;
+            set_excluded(&mut session, sibling, true);
+            let partial = session.project().unwrap().volumes.clone();
+            set_excluded(&mut session, sibling, false);
+            session.undo().unwrap();
+            let version = session.state_version();
+            let history = (session.undo_depth(), session.redo_depth());
+
+            for combined in [false, true] {
+                let error = session
+                    .update_node(
+                        last,
+                        combined.then(|| "New title".into()),
+                        combined.then_some(NodeKind::FrontMatter),
+                        Some(true),
+                    )
+                    .unwrap_err()
+                    .to_structured();
+                assert_eq!(error.code, ErrorCode::InvalidInput);
+                assert_eq!(error.reason, Some(ErrorReason::WouldEmptyBook));
+                let project = session.project().unwrap();
+                assert_eq!(project.volumes, partial);
+                let chapter = project.work().unwrap().find_node(last).unwrap();
+                assert_eq!(chapter.title, format!("Chapter {}", last.0));
+                assert_eq!(chapter.kind, NodeKind::Chapter);
+                assert_eq!(session.state_version(), version);
+                assert_eq!((session.undo_depth(), session.redo_depth()), history);
+            }
+
+            session.redo().unwrap();
+            assert_eq!(session.project().unwrap().volumes, original);
+            session.undo().unwrap();
+            reopen(&mut session);
+            assert_eq!(session.project().unwrap().volumes, partial);
+            set_excluded(&mut session, sibling, false);
+            assert_eq!(session.project().unwrap().volumes, original);
+        }
+    }
+
+    #[test]
     fn adjacent_exclusions_restore_the_original_books_and_overrides_in_any_order() {
         for boundary in [4, 8] {
             for reverse in [false, true] {
@@ -1351,6 +1413,10 @@ mod exclusion_restoration {
             .set_physical_splits(books(&[&[1], &[2, 3], &[4, 5, 6, 7]]))
             .unwrap();
         set_excluded(&mut session, 4, true);
+        // Explicitly remove the first book, then mark its gap intentional.
+        session
+            .set_physical_splits(books(&[&[2, 3], &[5, 6, 7]]))
+            .unwrap();
         set_excluded(&mut session, 1, true);
         reopen(&mut session);
         set_excluded(&mut session, 4, false);
