@@ -668,7 +668,7 @@
 }
 
 .welcomeBody {
-  margin: 0;
+  margin: 0 auto;
   font-size: var(--q-text-md);
   line-height: 1.5;
   color: var(--q-ink-secondary);
