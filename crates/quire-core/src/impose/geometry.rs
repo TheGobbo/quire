@@ -1159,10 +1159,11 @@ fn preview_with_source(
         .max(1);
     let sheet_in_sig = query.sheet_in_sig.min(sheets_in_sig - 1);
 
-    let sig_page_offset: usize = plan.sheets_per_sig[..sig_index]
-        .iter()
-        .map(|&k| k * plan.pages_per_sheet)
-        .sum();
+    let (_, sig_page_offset) = super::packing::signature_window(
+        &plan.sheets_per_sig,
+        plan.pages_per_sheet,
+        Some(sig_index + 1),
+    );
     let content_start = plan.front_flyleaf_pages + plan.leading_blank_pages;
     let resolve_source_page = |sig_page_1based: usize| -> Option<usize> {
         let logical_idx = super::packing::selected_page(

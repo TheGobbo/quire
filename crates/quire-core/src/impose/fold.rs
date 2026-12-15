@@ -1,4 +1,4 @@
-use super::packing::selected_page;
+use super::packing::{advance_signature, selected_page, signature_window};
 use crate::model::{DuplexMode, ImpositionFormat, ImpositionSpec, PageDirection, SignaturePlan};
 
 mod cells;
@@ -216,40 +216,36 @@ pub(super) fn planned_sides(
     signature_1based: Option<usize>,
 ) -> impl Iterator<Item = SheetSide> + '_ {
     let layout = format.layout();
-    let mut offset = 0;
+    let sizes = &plan.sheets_per_sig;
+    let (signatures, mut offset) =
+        signature_window(sizes, layout.pages_per_sheet, signature_1based);
     let content_start = plan.front_flyleaf_pages + plan.leading_blank_pages;
     let logical_pages = plan.logical_pages;
-    plan.sheets_per_sig
-        .iter()
-        .enumerate()
-        .flat_map(move |(sig_index, &count)| {
-            let sig_pages = count * layout.pages_per_sheet;
-            let start = offset;
-            offset += sig_pages;
-            let included = signature_1based.is_none_or(|chosen| sig_index + 1 == chosen);
-            let sides = if included { count * 2 } else { 0 };
-            (0..sides).map(move |side| {
-                let sheet_in_sig = side / 2;
-                let is_back = side % 2 == 1;
-                let cells = build_side_cells_from_layout(
-                    layout,
-                    page_direction,
-                    sig_pages,
-                    sheet_in_sig,
-                    is_back,
-                    |local| selected_page(start, local, content_start, logical_pages),
-                );
-                SheetSide {
-                    sig_index,
-                    sheet_in_sig,
-                    sheets_in_sig: count,
-                    is_back,
-                    cols: layout.cols,
-                    rows: layout.rows,
-                    cells,
-                }
-            })
+    signatures.flat_map(move |sig_index| {
+        let count = sizes[sig_index];
+        let (start, sig_pages) = advance_signature(&mut offset, count, layout.pages_per_sheet);
+        (0..count * 2).map(move |side| {
+            let sheet_in_sig = side / 2;
+            let is_back = side % 2 == 1;
+            let cells = build_side_cells_from_layout(
+                layout,
+                page_direction,
+                sig_pages,
+                sheet_in_sig,
+                is_back,
+                |local| selected_page(start, local, content_start, logical_pages),
+            );
+            SheetSide {
+                sig_index,
+                sheet_in_sig,
+                sheets_in_sig: count,
+                is_back,
+                cols: layout.cols,
+                rows: layout.rows,
+                cells,
+            }
         })
+    })
 }
 
 /// Orders interleaved `[F0, B0, F1, B1, ...]` sheet sides according to `DuplexMode`
