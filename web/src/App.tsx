@@ -780,7 +780,9 @@ function StudioOverlays() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        if (e.isComposing) return;
         e.preventDefault();
+        if (e.repeat) return;
         // The shortcut still closes the palette; it never opens it over another dialog.
         if (!commandPaletteOpen && modalDialogOpen(e)) return;
         setCommandPaletteOpen(!commandPaletteOpen);
