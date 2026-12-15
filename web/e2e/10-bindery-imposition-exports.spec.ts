@@ -1433,48 +1433,72 @@ test.describe('Impose & Sewing Options figures', () => {
     expect(await background()).toEqual(before);
   });
 
-  test('the Not to scale chip shows only while a figure draws a shift larger than life', async ({ page }) => {
-    await openTutorialImpose(page, { width: 390, height: 844 }, /Sextodecimo/);
-    const chip = page.getByTestId('impose-preview-not-to-scale');
-    await openOptionsSection(page, 'duplex', 'impose-options-dialog');
-    await page.getByTestId('impose-preview-duplex').click();
-    const table = page.getByTestId('impose-preview-light-table');
-    await expect(pageLabels(table).first()).toBeVisible();
-    await expect(chip).toHaveCount(0);
-    const paperAt = async () => (await page.getByTestId('impose-preview-paper').boundingBox())!;
-    const paperBefore = await paperAt();
-    const offset = page.getByTestId('input-offset-x');
-    const fieldBefore = await offset.boundingBox();
+  for (const fold of ['Octavo', 'Sextodecimo']) {
+    test(`${fold}: the Not to scale chip shows only while a figure draws a shift larger than life`, async ({ page }) => {
+      await openTutorialImpose(page, { width: 390, height: 844 }, new RegExp(fold));
+      const chip = page.getByTestId('impose-preview-not-to-scale');
+      await openOptionsSection(page, 'duplex', 'impose-options-dialog');
+      await page.getByTestId('impose-preview-duplex').click();
+      const table = page.getByTestId('impose-preview-light-table');
+      const labels = pageLabels(table);
+      const readPages = async () => {
+        if (fold === 'Octavo') {
+          await expect(labels).toHaveCount(16);
+          await expect(labels.first()).toBeVisible();
+          return labels.allTextContents();
+        }
+        // On dense sheets the front and back numbers share a keyboard tooltip.
+        await expect(labels).toHaveCount(0);
+        const image = table.getByRole('img');
+        await image.press('Shift+Tab');
+        await page.keyboard.press('Tab');
+        await expect(image).toBeFocused();
+        const tip = page.getByRole('tooltip');
+        await expect(tip).toContainText(/Front \d.*Back \d/);
+        const numbers = (await tip.innerText()).match(/\d+/g);
+        expect(numbers).toHaveLength(32);
+        return numbers;
+      };
+      const pages = await readPages();
+      await expect(chip).toHaveCount(0);
+      const paperAt = async () => (await page.getByTestId('impose-preview-paper').boundingBox())!;
+      const paperBefore = await paperAt();
+      const offset = page.getByTestId('input-offset-x');
+      const fieldBefore = await offset.boundingBox();
 
-    await setField(page, 'input-offset-x', '1.5');
-    await expect(chip).toBeVisible();
-    await expect(chip).toHaveAttribute('data-q-tip', /×/);
-    // The chip moves nothing and covers no page number.
-    expect(await paperAt(), 'paper box after the chip appears').toEqual(paperBefore);
-    expect(await offset.boundingBox(), 'stepper after the chip appears').toEqual(fieldBefore);
-    const c = (await chip.boundingBox())!;
-    const hits = await pageLabels(table).evaluateAll(
-      (els, box) =>
-        els
-          .map((el) => ({ label: el.textContent, r: el.getBoundingClientRect() }))
-          .filter(
-            ({ r }) => r.left < box.x + box.width && box.x < r.right && r.top < box.y + box.height && box.y < r.bottom,
-          )
-          .map(({ label }) => label),
-      c,
-    );
-    expect(hits, 'page numbers under the chip').toEqual([]);
+      await setField(page, 'input-offset-x', '1.5');
+      await expect(chip).toBeVisible();
+      await expect(chip).toHaveAttribute('data-q-tip', /×/);
+      expect(await readPages()).toEqual(pages);
+      // The chip moves nothing and covers no page number.
+      expect(await paperAt(), 'paper box after the chip appears').toEqual(paperBefore);
+      expect(await offset.boundingBox(), 'stepper after the chip appears').toEqual(fieldBefore);
+      if (fold === 'Octavo') {
+        const c = (await chip.boundingBox())!;
+        const hits = await labels.evaluateAll(
+          (els, box) =>
+            els
+              .map((el) => ({ label: el.textContent, r: el.getBoundingClientRect() }))
+              .filter(
+                ({ r }) => r.left < box.x + box.width && box.x < r.right && r.top < box.y + box.height && box.y < r.bottom,
+              )
+              .map(({ label }) => label),
+          c,
+        );
+        expect(hits, 'page numbers under the chip').toEqual([]);
+      }
 
-    await page.getByTestId('impose-preview-sheet').click();
-    await expect(page.getByTestId('impose-preview-sheet-face')).toBeVisible();
-    await expect(chip).toHaveCount(0);
-    await openOptionsSection(page, 'creep', 'impose-options-dialog');
-    await page.getByTestId('impose-preview-creep-tab').click();
-    await expect(page.getByTestId('impose-preview-creep-sheet')).toBeVisible();
-    await expect(chip).toHaveCount(0);
-    await setField(page, 'input-creep-mm', '0.6');
-    await expect(chip).toBeVisible();
-  });
+      await page.getByTestId('impose-preview-sheet').click();
+      await expect(page.getByTestId('impose-preview-sheet-face')).toBeVisible();
+      await expect(chip).toHaveCount(0);
+      await openOptionsSection(page, 'creep', 'impose-options-dialog');
+      await page.getByTestId('impose-preview-creep-tab').click();
+      await expect(page.getByTestId('impose-preview-creep-sheet')).toBeVisible();
+      await expect(chip).toHaveCount(0);
+      await setField(page, 'input-creep-mm', '0.6');
+      await expect(chip).toBeVisible();
+    });
+  }
 
   test('light table: turn edge per flip edge, back offsets move the back blocks, printer mode picks the sides', async ({
     page,
