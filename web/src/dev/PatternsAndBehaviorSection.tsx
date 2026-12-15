@@ -206,11 +206,14 @@ export function PatternsAndBehaviorSection({ onRaiseToast }: PatternsAndBehavior
         (c) => getComputedStyle(c).display !== 'none',
       ).length;
       const lift = stack.style.getPropertyValue('--q-toast-lift').trim() || '0px';
-      const dock = stack.hasAttribute('data-q-toast-lane')
-        ? 'in the footer row'
-        : stack.hasAttribute('data-q-toast-docked')
-          ? 'over the dialog body'
-          : 'none';
+      const outside = stack.getAttribute('data-q-toast-docked');
+      const dock = outside
+        ? `${outside} the dialog`
+        : stack.hasAttribute('data-q-toast-lane')
+          ? 'in the footer row'
+          : stack.hasAttribute('data-q-toast-docked')
+            ? 'over the dialog body'
+            : 'none';
       const inDialog = stack.hasAttribute('data-q-dialog-open');
       out.textContent = `toasts: ${visible}/${stack.children.length} visible · lift: ${lift} · dock: ${dock}${inDialog ? ' · dialog' : ''}`;
     };
