@@ -6,14 +6,13 @@ import { type Translate, useI18n } from '@/i18n';
 import {
   type OptionsSubjectItem,
   QBadge,
-  type QBadgeTone,
   QButton,
   QSheet,
   QWindowedList,
 } from '@/ui';
 import { ChevronDown, Download, TriangleAlert, Upload } from '@/ui/icons';
 import { imageReadoutFlags } from './illustrationsModel';
-import { imageDpiBadge } from './IllustrationsResolution';
+import { imageDpiBadge, type ImageDpiBadge } from './IllustrationsResolution';
 import styles from './Illustrations.module.css';
 
 const RAIL_PITCH_PX = 64;
@@ -36,9 +35,11 @@ function railBadge(item: ImageDiagnostic, t: Translate) {
 export function illustrationsRailItems(
   images: readonly ImageDiagnostic[],
   t: Translate,
+  selectedId: string,
+  selectedBadge: ImageDpiBadge,
 ): OptionsSubjectItem[] {
   return images.map((item) => {
-    const badge = railBadge(item, t);
+    const badge = item.asset_id === selectedId ? selectedBadge : railBadge(item, t);
     return {
       id: item.asset_id,
       label: shortAssetName(item.export_name || item.asset_id),
@@ -115,16 +116,17 @@ export function IllustrationsRailActions({
 function RailCard({
   item,
   selected,
+  badge,
   onSelect,
 }: {
   item: ImageDiagnostic;
   selected: boolean;
+  badge: ImageDpiBadge;
   onSelect: (assetId: string) => void;
 }) {
   const { t } = useI18n();
   const { isUnreadable } = imageReadoutFlags(item);
   const thumbUrl = useAssetObjectUrl(isUnreadable ? null : item.asset_id);
-  const badge = railBadge(item, t);
 
   return (
     <div className={styles.railCardWrap} role="listitem">
@@ -160,8 +162,7 @@ export interface IllustrationsPhoneRailProps
   selected: ImageDiagnostic;
   /** Selected image's object URL for the picker trigger thumbnail. */
   previewUrl: string | null;
-  dpiBadgeTone: QBadgeTone;
-  dpiBadgeText: string;
+  dpiBadge: ImageDpiBadge;
   onSelect: (assetId: string) => void;
   /** Commits pending caption drafts; resolves false when a draft was refused. */
   commitCaption: () => Promise<boolean>;
@@ -176,8 +177,7 @@ export function IllustrationsPhoneRail({
   images,
   selected,
   previewUrl,
-  dpiBadgeTone,
-  dpiBadgeText,
+  dpiBadge,
   onSelect,
   commitCaption,
   onOpenReplaceAllPicker,
@@ -206,7 +206,7 @@ export function IllustrationsPhoneRail({
             {formatNumber(position, 0)}/{formatNumber(images.length, 0)}
           </span>
         </span>
-        <QBadge tone={dpiBadgeTone}>{dpiBadgeText}</QBadge>
+        <QBadge tone={dpiBadge.tone}>{dpiBadge.text}</QBadge>
         <ChevronDown size={15} aria-hidden="true" />
       </button>
 
@@ -246,6 +246,7 @@ export function IllustrationsPhoneRail({
             <RailCard
               item={img}
               selected={img.asset_id === selected.asset_id}
+              badge={img.asset_id === selected.asset_id ? dpiBadge : railBadge(img, t)}
               onSelect={(id) => {
                 setPickerOpen(false);
                 onSelect(id);

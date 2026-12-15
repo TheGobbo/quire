@@ -36,7 +36,7 @@ export interface IllustrationsOptionsContext {
   flags: ImageReadoutFlags;
   /** The last crop drag or step tried to shrink the frame past the largest zoom. */
   cropHitMax: boolean;
-  /** Live effective print DPI at the current crop/width (falls back to `item.effective_dpi`). */
+  /** Live DPI at the current crop/width. An explicit null means this use has no reading. */
   effectiveDpi?: number | null;
   captions: IllustrationCaptions;
   t: Translate;
@@ -367,7 +367,7 @@ export function buildIllustrationsSections(
 
   const [placement, plateFit, alignment, caption] = pageFields;
   const [rotation, cropBase] = cropFields;
-  const cropDpi = effectiveDpi ?? item.effective_dpi ?? null;
+  const cropDpi = effectiveDpi === undefined ? item.effective_dpi : effectiveDpi;
   // Cropping to the smallest frame is allowed, so it is a note on the crop row, not an off state.
   const crop: IllustrationsField = {
     ...cropBase,

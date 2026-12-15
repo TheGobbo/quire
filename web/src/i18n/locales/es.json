@@ -501,6 +501,8 @@
   "images.captionResetTip": "Restaurar el pie original del libro",
   "images.usedInPlaces": "Usada en {count} lugares",
   "images.occurrenceLabel": "Figura {index}",
+  "images.otherBookPreview": "Vista previa aproximada. Abre el Libro {id} para ver los detalles de impresión.",
+  "images.excludedPreview": "Vista previa aproximada. Este capítulo está excluido de la impresión.",
   "images.dpiValue": "{dpi} DPI",
   "images.vector": "Vectorial",
   "images.toneApprox": "Aproximado",

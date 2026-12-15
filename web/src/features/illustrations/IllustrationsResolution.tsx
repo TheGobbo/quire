@@ -133,6 +133,9 @@ export function imageDpiHint(
   metrics: LiveImageMetrics,
   t: I18nContextValue['t'],
 ): string | null {
+  if (metrics.severity == null) {
+    return item.unreadable || item.raster_overflow ? imageWarningHint(item, t) : null;
+  }
   return imageWarningHint(
     {
       ...item,
@@ -179,7 +182,8 @@ export function StageDpiNotice({ hint, dpiBadge }: StageDpiNoticeProps) {
 }
 
 export interface ResolutionBlockProps {
-  item: ImageDiagnostic;
+  capDpi: number | null;
+  dpiHint: string | null;
   values: ImageSpecValues;
   metrics: LiveImageMetrics;
   flags: ImageReadoutFlags;
@@ -190,7 +194,8 @@ export interface ResolutionBlockProps {
 
 /** Resolution heading, DPI badge, DPI meter, and the natural-size cap switch. */
 export function ResolutionBlock({
-  item,
+  capDpi,
+  dpiHint,
   values,
   metrics,
   flags,
@@ -201,12 +206,10 @@ export function ResolutionBlock({
   const { t } = useI18n();
   const capReasonId = useId();
   const { isSvg, isHidden, isUnreadable } = flags;
-  const showReading = hasReading(flags);
+  const showReading = hasReading(flags) && metrics.severity != null;
 
-  const capDpi = metrics.capMark?.dpi ?? null;
   const meterScale = meterScaleFor(metrics);
   const meterMarks = [...metrics.marks].sort((a, b) => a.dpi - b.dpi);
-  const dpiBadgeTip = imageDpiHint(item, values, metrics, t);
 
   const capDisabled = isPlate || isSvg || isHidden || isUnreadable;
   const capReason = isSvg
@@ -221,8 +224,8 @@ export function ResolutionBlock({
         <QSectionHeading>{t('images.resolution')}</QSectionHeading>
         <span
           role="note"
-          tabIndex={dpiBadgeTip ? 0 : undefined}
-          data-q-tip={dpiBadgeTip ?? undefined}
+          tabIndex={dpiHint ? 0 : undefined}
+          data-q-tip={dpiHint ?? undefined}
           data-q-tip-place="above"
           className={styles.dpiBadgeWrap}
           data-testid="image-dpi-badge"

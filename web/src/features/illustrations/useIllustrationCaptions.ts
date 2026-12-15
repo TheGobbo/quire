@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { humanizeError } from '@/client/humanizeError';
-import type { ImageDiagnostic, ImageSpecPatch } from '@/client/types';
+import type { ImageDiagnostic, ImageSpecPatch, StructureReport } from '@/client/types';
 import { useI18n } from '@/i18n';
 import { useStudioStoreApi } from '@/state/studioStore';
 import { occurrenceCaptionPatch } from './illustrationsModel';
@@ -12,6 +12,7 @@ export interface IllustrationCaptions {
   drafts: Record<string, string>;
   errors: Record<string, string>;
   activeOccurrenceKey: string | null;
+  inactivePlacements: ReadonlyMap<string, { label: string; hint: string }>;
   setActiveOccurrenceKey: (key: string | null) => void;
   /** Ref callback target for each caption input, so a refused commit can focus it. */
   registerInput: (key: string, el: HTMLInputElement | null) => void;
@@ -27,6 +28,7 @@ export interface IllustrationCaptions {
 
 interface UseIllustrationCaptionsParams {
   selected: ImageDiagnostic | null;
+  volumes: StructureReport['volumes'] | undefined;
   maxCaptionChars: number | undefined;
   currentWrite: () => Promise<boolean> | undefined;
   configureImage: (assetId: string, patch: ImageSpecPatch) => Promise<boolean>;
@@ -60,6 +62,7 @@ function stageCaptionFor(
  */
 export function useIllustrationCaptions({
   selected,
+  volumes,
   maxCaptionChars,
   currentWrite,
   configureImage,
@@ -239,11 +242,29 @@ export function useIllustrationCaptions({
     inputRefs.current[key] = el;
   }, []);
 
+  const inactivePlacements = useMemo(() => {
+    const placements = new Map<string, { label: string; hint: string }>();
+    const inactive = selected?.occurrences?.filter((occ) => occ.severity == null);
+    if (!inactive?.length) return placements;
+    const books = new Map<number, number>();
+    for (const volume of volumes ?? []) {
+      for (const node of volume.node_ids ?? []) books.set(node, volume.volume_id);
+    }
+    for (const occ of inactive) {
+      const id = books.get(occ.node_id);
+      placements.set(occ.occurrence_key, id == null
+        ? { label: t('pane.excludedTag'), hint: t('images.excludedPreview') }
+        : { label: t('pane.volBadge', { id }), hint: t('images.otherBookPreview', { id }) });
+    }
+    return placements;
+  }, [selected?.occurrences, volumes, t]);
+
   const occurrenceKey = activeOccurrenceKey ?? selected?.occurrence_key ?? null;
   return {
     drafts,
     errors,
     activeOccurrenceKey: occurrenceKey,
+    inactivePlacements,
     setActiveOccurrenceKey,
     registerInput,
     stageCaption: selected ? stageCaptionFor(selected, drafts, errors, occurrenceKey) : '',
