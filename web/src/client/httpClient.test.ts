@@ -1313,6 +1313,8 @@ describe('LocalHttpQuireClient', () => {
         dryRun: false,
         expectedStateVersion: 10,
       });
+      await client.undo(11);
+      await client.redo(12);
 
       expect(calls).toEqual([
         {
@@ -1377,6 +1379,8 @@ describe('LocalHttpQuireClient', () => {
             expected_state_version: 10,
           },
         },
+        { name: 'undo', args: { expected_state_version: 11 } },
+        { name: 'redo', args: { expected_state_version: 12 } },
       ]);
 
       await client.dispose();

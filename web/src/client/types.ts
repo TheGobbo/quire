@@ -646,8 +646,8 @@ export interface QuireClient {
   replaceText(opts: ReplaceTextOptions): Promise<ReplaceReport>;
   applySmartTypography(opts: SmartTypographyOptions): Promise<TypographyCleanReport>;
 
-  undo(): Promise<UndoReport>;
-  redo(): Promise<RedoReport>;
+  undo(expectedStateVersion?: number): Promise<UndoReport>;
+  redo(expectedStateVersion?: number): Promise<RedoReport>;
 
   inspectImages(volumeId: number): Promise<ImageDiagnostic[]>;
   configureImage(assetId: string, patch: ImageSpecPatch): Promise<ImageSpec>;

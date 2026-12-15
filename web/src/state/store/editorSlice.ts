@@ -14,7 +14,6 @@ import {
   type ReplaceTextOptions,
   type SmartTypographyOptions,
   type StagedBatchFilePayload,
-  type StructuredWarning,
   type TextFormat,
 } from '@/client/types';
 import {
@@ -45,7 +44,6 @@ import {
   chapterLocation,
   collectLeafIds,
   findNodeDisplayTitle,
-  findNodeSummary,
   nodeDisplayTitle,
 } from '@/state/structureTree';
 import {
@@ -421,13 +419,6 @@ export function createEditorSlice(
     return ok === true;
   };
 
-  const hasConflictingTextDrafts = (direction: 'undo' | 'redo'): boolean => {
-    const struct = get().structure;
-    const scope = direction === 'undo' ? struct?.undo_scope : struct?.redo_scope;
-    if (!scope) return false;
-    return Object.keys(get().textDrafts).some((key) => scopeCoversDraft(scope, key));
-  };
-
   const collectSubtreeNodeIds = (
     nodes: readonly NodeSummary[],
     targets: ReadonlySet<number>,
@@ -486,14 +477,25 @@ export function createEditorSlice(
       // against the pre-undo state.
       await h.waitForPendingPatches();
       if (queuedGen !== get().projectGen) return;
-      if (hasConflictingTextDrafts(direction)) {
-        h.pushToast(
-          'warn',
-          deps.i18n.t(
+      // A lost reply or another writer can leave the cached history pointing at a different
+      // paragraph. Hold the editor through inspection and apply exactly the inspected step.
+      let expectedVersion: number | undefined;
+      const drafts = Object.keys(get().textDrafts);
+      if (drafts.length) {
+        const live = await h.runAction((client) => client.inspectStructure(0, 0));
+        if (!live || queuedGen !== get().projectGen || rt.disposed) return;
+        const scope = direction === 'undo' ? live.undo_scope : live.redo_scope;
+        if (!scope || !Number.isSafeInteger(live.state_version)) {
+          h.pushToast('warn', deps.i18n.t('toast.historyChanged'));
+          return;
+        }
+        if (drafts.some((key) => scopeCoversDraft(scope, key))) {
+          h.pushToast('warn', deps.i18n.t(
             direction === 'undo' ? 'toast.undoBlockedByDrafts' : 'toast.redoBlockedByDrafts',
-          ),
-        );
-        return;
+          ));
+          return;
+        }
+        expectedVersion = live.state_version;
       }
       if (rt.imposeTimer !== null) {
         globalThis.clearTimeout(rt.imposeTimer);
@@ -510,84 +512,30 @@ export function createEditorSlice(
       const gen = get().projectGen;
       const prevUndoDepth = get().structure?.undo_depth ?? null;
       await h.runAction(async (client) => {
-        let actionName: string;
-        let scope: HistoryScope;
-        let historyWarnings: readonly StructuredWarning[];
-        let fallbackWarningStrings: readonly string[];
-        let historyEvicted = false;
-        if (direction === 'undo') {
-          const report = await client.undo();
-          if (gen !== get().projectGen) return;
-          actionName = report.reverted_action;
-          scope = report.scope;
-          historyWarnings = report.structured_warnings ?? [];
-          fallbackWarningStrings = report.warnings ?? [];
-          if (prevUndoDepth !== null && report.remaining_undo_depth !== prevUndoDepth - 1) {
-            historyEvicted = true;
+        const result = await client[direction](expectedVersion).catch((error: unknown) => {
+          if (!(error instanceof QuireError && error.code === 'stale_preview')) throw error;
+          if (gen === get().projectGen && !rt.disposed) {
+            h.pushToast('warn', deps.i18n.t('toast.historyChanged'));
           }
-        } else {
-          const report = await client.redo();
-          if (gen !== get().projectGen) return;
-          actionName = report.reapplied_action;
-          scope = report.scope;
-          historyWarnings = report.structured_warnings ?? [];
-          fallbackWarningStrings = report.warnings ?? [];
-          if (prevUndoDepth !== null && report.undo_depth !== prevUndoDepth + 1) {
-            historyEvicted = true;
-          }
-        }
+          return null;
+        });
+        if (!result || gen !== get().projectGen) return;
+        const undo = 'reverted_action' in result;
+        const actionName = undo ? result.reverted_action : result.reapplied_action;
+        const depth = undo ? result.remaining_undo_depth : result.undo_depth;
+        const historyEvicted = prevUndoDepth !== null && depth !== prevUndoDepth + (undo ? -1 : 1);
+        const { scope } = result;
         const affectedNodeIds = scope.node_ids ?? null;
-        // Drop every draft the reported step rewrote, even if the cached scope checked above was
-        // stale: a draft left on reverted text would overwrite the step when saved. A step that
-        // rewrites blocks in place keeps drafts on every other block of its chapters. The check
-        // above refused every draft it saw covered, so any draft dropped here gets a notice.
-        const draftCount = () => Object.keys(get().textDrafts).length;
-        const draftsBefore = draftCount();
-        if (scope.blocks) {
-          for (const key of Object.keys(get().textDrafts)) {
-            if (scopeCoversDraft(scope, key)) get().setTextDraft(key, null);
-          }
-        } else if (scope.affects_text) {
-          h.clearTextDrafts(affectedNodeIds ?? undefined);
+        const { textSelection } = get();
+        if (scope.affects_text && !scope.blocks && textSelection &&
+            (!affectedNodeIds || affectedNodeIds.includes(textSelection.nodeId))) {
+          set({ textSelection: null });
         }
-        const discardedDrafts = draftsBefore - draftCount();
         const report = await internals.refreshStructureAndSettings(undefined, get().treeLimit, {
           fromHistory: true,
           historyEvicted,
         });
         if (!report || gen !== get().projectGen) return;
-        // Prune any open drafts, block errors, or selections whose node IDs no longer exist in
-        // the post-undo/redo tree (e.g. after undoing an appended manuscript).
-        const curDraftState = get();
-        const draftNodeIds = new Set<number>();
-        for (const key of Object.keys(curDraftState.textDrafts)) {
-          const parsed = parseDraftKey(key);
-          if (parsed !== null) draftNodeIds.add(parsed.nodeId);
-        }
-        for (const key of Object.keys(curDraftState.textBlockErrors)) {
-          const parsed = parseDraftKey(key);
-          if (parsed !== null) draftNodeIds.add(parsed.nodeId);
-        }
-        if (curDraftState.textSelection) {
-          draftNodeIds.add(curDraftState.textSelection.nodeId);
-        }
-        if (draftNodeIds.size > 0) {
-          const assignedAll = new Set<number>();
-          for (const v of report.volumes) {
-            for (const nid of v.node_ids ?? []) assignedAll.add(nid);
-          }
-          let missingIds = Array.from(draftNodeIds).filter(
-            (nid) => findNodeSummary(report.tree, nid) === null && !assignedAll.has(nid),
-          );
-          if (missingIds.length > 0 && report.tree_truncated) {
-            const full = await client.inspectStructure(0, report.total_nodes + 1);
-            if (gen !== get().projectGen) return;
-            missingIds = missingIds.filter((nid) => findNodeSummary(full.tree, nid) === null);
-          }
-          if (missingIds.length > 0) {
-            h.clearTextDrafts(missingIds);
-          }
-        }
         if (
           actionName === 'replace_book_asset' ||
           actionName === 'replace_book_asset_batch' ||
@@ -643,13 +591,9 @@ export function createEditorSlice(
         }
         if (!get().isPdfProject) await internals.invalidateCompiled(true);
         const label = formatHistoryAction(actionName, deps.i18n.t);
-        const warningNotes =
-          historyWarnings.length > 0
-            ? historyWarnings.map((w) => formatStructuredWarning(w, deps.i18n))
-            : [...fallbackWarningStrings];
-        if (discardedDrafts > 0) {
-          warningNotes.push(deps.i18n.tp('toast.historyDiscardedDrafts', discardedDrafts));
-        }
+        const warningNotes = result.structured_warnings?.length
+          ? result.structured_warnings.map((w) => formatStructuredWarning(w, deps.i18n))
+          : result.warnings ?? [];
         if (warningNotes.length > 0) {
           h.pushToast('warn', warningNotes.join(' '));
         } else {

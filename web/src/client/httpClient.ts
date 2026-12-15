@@ -1044,12 +1044,12 @@ export class LocalHttpQuireClient implements QuireClient {
     return this.callTool<TypographyCleanReport>('smart_typography', args);
   }
 
-  async undo(): Promise<UndoReport> {
-    return this.callTool<UndoReport>('undo');
+  async undo(expectedStateVersion?: number): Promise<UndoReport> {
+    return this.callTool<UndoReport>('undo', { expected_state_version: expectedStateVersion });
   }
 
-  async redo(): Promise<RedoReport> {
-    return this.callTool<RedoReport>('redo');
+  async redo(expectedStateVersion?: number): Promise<RedoReport> {
+    return this.callTool<RedoReport>('redo', { expected_state_version: expectedStateVersion });
   }
 
   async inspectImages(volumeId: number): Promise<ImageDiagnostic[]> {

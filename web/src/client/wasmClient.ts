@@ -950,12 +950,12 @@ export class WasmWorkerQuireClient implements QuireClient {
     });
   }
 
-  undo(): Promise<UndoReport> {
-    return this.command('undo');
+  undo(expectedStateVersion?: number): Promise<UndoReport> {
+    return this.command(expectedStateVersion === undefined ? 'undo' : { undo_at: expectedStateVersion });
   }
 
-  redo(): Promise<RedoReport> {
-    return this.command('redo');
+  redo(expectedStateVersion?: number): Promise<RedoReport> {
+    return this.command(expectedStateVersion === undefined ? 'redo' : { redo_at: expectedStateVersion });
   }
 
   inspectImages(volumeId: number): Promise<ImageDiagnostic[]> {

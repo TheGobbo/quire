@@ -433,6 +433,9 @@ describe('WasmWorkerQuireClient', () => {
       expect(await client.deleteBlocks(4, [0, 1])).toBe(2);
       await client.deleteBlock(4, 3);
       await client.undo();
+      await client.redo();
+      await client.undo(14);
+      await client.redo(15);
 
       expect(sent.slice(1).every((m) => m.method === 'command')).toBe(true);
       // JSON drops undefined fields, as the worker's `JSON.stringify` does.
@@ -537,6 +540,9 @@ describe('WasmWorkerQuireClient', () => {
         { edit_text: { delete_blocks: { node_id: 4, block_indices: [0, 1] } } },
         { edit_text: { delete_blocks: { node_id: 4, block_indices: [3] } } },
         'undo',
+        'redo',
+        { undo_at: 14 },
+        { redo_at: 15 },
       ]);
 
       await client.dispose();
