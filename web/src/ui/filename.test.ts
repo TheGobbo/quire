@@ -42,6 +42,25 @@ it('keeps distinguishing words in view, including in rows too narrow for a singl
   }
 });
 
+it('keeps a distinguishing middle grapheme in fixed rows with a shared beginning and ending', () => {
+  const segmenter = new Intl.Segmenter();
+  const measure = (text: string) => Array.from(segmenter.segment(text)).length;
+  for (const pair of [['102', '103'], ['04-11', '04-12'], ['شَ', 'شُ'], ['e\u0301', 'e\u0300'], ['👩🏾‍🔬', '👨🏾‍🔬']]) {
+    for (const separator of [' ', '']) {
+      const names = pair.map((word) => ['測'.repeat(30), word, 'ע'.repeat(30)].join(separator));
+      const edges = filenameEdges(names);
+      for (let width = 6; width <= 32; width++) {
+        const labels = names.map((name) => fitFilename(name, edges.get(name)!, width, measure, true)!);
+        expect(new Set(labels).size).toBe(pair.length);
+        for (const label of labels) {
+          expect(label.startsWith('測') && label.endsWith('ע')).toBe(true);
+          expect(measure(label)).toBeLessThanOrEqual(width);
+        }
+      }
+    }
+  }
+});
+
 it('uses a logarithmic number of text measurements even for long unbroken identifiers', () => {
   for (const size of [64, 512, 4096]) {
     const names = ['A', 'B'].map((v) => 'W'.repeat(size) + v + 'W'.repeat(size) + '.svg');

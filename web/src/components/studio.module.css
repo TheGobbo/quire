@@ -138,12 +138,6 @@
   border-radius: var(--q-radius-xs);
 }
 
-.titleText {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .saveStatus {
   display: inline-flex;
   flex: none;
