@@ -960,6 +960,22 @@ describe('humanizeError', () => {
     ).toContain('3 distinct characters');
   });
 
+  it('identifies private-use fallback samples even when the UI font cannot draw them', () => {
+    const family = 'Fallback';
+    for (const [sample, display] of [
+      ['真 ب 𝄞', '真 ب 𝄞'],
+      ['\uE000', 'U+E000'],
+      ['\uF8FF\u{F0000}\u{10FFFD}', 'U+F8FF U+F0000 U+10FFFD'],
+      ['真 \u{FFFFD} 𝄞', '真 U+FFFFD 𝄞'],
+    ]) {
+      for (const { tr } of ALL) {
+        const detail: WarningDetail = { kind: 'fallback_font_used', family, sample };
+        expect(formatStructuredWarning({ code: 'general', message: '', detail }, tr))
+          .toBe(tr.t('warn.fallbackFontUsed', { font: family, sample: display }));
+      }
+    }
+  });
+
   it('takes informational from the core flag, never from the detail kind', () => {
     const summary: WarningDetail = {
       kind: 'import_structure_summary',
