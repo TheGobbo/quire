@@ -11,7 +11,7 @@ import {
 } from './helpers';
 import type { SelectionController } from './selection';
 import { createTextWrites } from './textWrites';
-import { createWriteRecovery } from './writeRecovery';
+import { createWriteRecovery, outcomeUnknown } from './writeRecovery';
 import type {
   BusyKind,
   SliceSet,
@@ -299,13 +299,23 @@ export function createRuntimeHelpers(
     // Until the incoming structure is published, the visible controls belong to
     // the outgoing book but the engine can already be operating on its replacement.
     if (kind !== 'open' && get().openingProject) return null;
-    const client = get().client;
+    const { client, projectGen } = get();
     if (!client) return null;
     const exec = async (): Promise<T | null> => {
       try {
         set({ lastError: null, lastOversizeError: null });
         return await fn(client);
       } catch (err) {
+        if (kind === 'open' && !rt.disposed && get().projectGen === projectGen &&
+            get().openingProject && outcomeUnknown(err)) {
+          // A lost load reply proves neither shelf identity. Retire the session's
+          // project before the next open, keeping both books and any recovery draft.
+          const previous = deps.browserDraftStore.getActiveDocId() ?? get().activeShelfDocId;
+          internals.resetWorkspaceState('error');
+          await client.closeProject().catch(() => {});
+          if (rt.shelf?.kind === 'local_bookshelf') await refreshNativeRecoveryDraft(undefined, previous);
+          else await refreshShelfState();
+        }
         reportProblem(err, busy ?? null);
         return null;
       }

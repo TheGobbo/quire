@@ -1,6 +1,7 @@
 import { formatBookChanges } from '@/client/humanizeError';
 import {
   type AppendInput,
+  BeforeCommandError,
   type ApplyReplaceManuscriptArgs,
   type CombineInput,
   type QuireClient,
@@ -69,6 +70,14 @@ export type ProjectLifecycleSliceActions = Pick<
   | 'resumeTutorial'
   | 'requestTutorial'
 >;
+
+async function readFileBytes(file: File) {
+  try {
+    return new Uint8Array(await file.arrayBuffer());
+  } catch (error) {
+    throw new BeforeCommandError(error);
+  }
+}
 
 /**
  * Open-book lifecycle: load, combine, append, replace source, close, volume and tree paging,
@@ -316,12 +325,13 @@ export function createProjectLifecycleSlice(
     // Preview or imposition failures must not strand a successfully imported book.
     if (!opts?.skipInitialDraft) h.scheduleDraftSnapshot(report.title, report.asset_bytes);
 
+    const currentVolume = () => !rt.disposed && selection.isVolumePickCurrent(openPick);
     if (isPdf) {
-      return loadInitialSheets(client, openPick, async (current) => {
+      const ready = await loadInitialSheets(client, openPick, async (current) => {
         const [settings, assets, compiled] = await Promise.all([
-          client.getVolumeSettings(volId),
-          client.listLocalAssets(),
-          client.compileBook(volId, { fetchPdf: false }),
+          retryRead(() => client.getVolumeSettings(volId), current),
+          retryRead(() => client.listLocalAssets(), current),
+          retryRead(() => client.compileBook(volId, { fetchPdf: false }), current),
         ]);
         if (!current()) return;
         set({
@@ -331,12 +341,14 @@ export function createProjectLifecycleSlice(
           compiledPdfBytes: compiled.pdfBytes,
         });
       });
+      if (!ready && currentVolume() && !get().volumeSettings) internals.requireLayoutRead();
+      return ready;
     } else {
       try {
         const [settings, imgs, assets] = await Promise.all([
-          client.getVolumeSettings(volId),
-          client.inspectImages(volId),
-          client.listLocalAssets(),
+          retryRead(() => client.getVolumeSettings(volId), currentVolume),
+          retryRead(() => client.inspectImages(volId), currentVolume),
+          retryRead(() => client.listLocalAssets(), currentVolume),
         ]);
         if (get().projectGen !== nextGen) return false;
         if (!selection.isVolumePickCurrent(openPick)) {
@@ -345,7 +357,10 @@ export function createProjectLifecycleSlice(
         }
         set({ volumeSettings: h.withQueuedOptimistic(volId, settings), images: imgs, localAssets: assets });
         if (firstNode !== null) {
-          const ch = await client.readChapter(firstNode, 0, 80, STUDIO_READ_CHAPTER_OPTS);
+          const ch = await retryRead(
+            () => client.readChapter(firstNode, 0, 80, STUDIO_READ_CHAPTER_OPTS),
+            () => !rt.disposed && selection.isPickCurrent(openPick),
+          );
           if (get().projectGen !== nextGen) return false;
           selection.showForPick(openPick, { chapter: ch });
         } else {
@@ -356,7 +371,10 @@ export function createProjectLifecycleSlice(
           try {
             const previewPick = selection.beginPreview({ pick: openPick, volumeId: volId });
             const previewPages = MEMORY_PROFILE_VIEW[get().memoryProfile].previewPages;
-            const prev = await client.previewChapterSvg(volId, firstNode ?? undefined, previewPages);
+            const prev = await retryRead(
+              () => client.previewChapterSvg(volId, firstNode ?? undefined, previewPages),
+              () => !rt.disposed && selection.isPickCurrent(previewPick),
+            );
             if (get().projectGen !== nextGen) return false;
             selection.showForPick(previewPick, {
               preview: prev,
@@ -369,6 +387,7 @@ export function createProjectLifecycleSlice(
         }
       } catch (err) {
         if (get().projectGen !== nextGen) return false;
+        if (currentVolume() && !get().volumeSettings) internals.requireLayoutRead();
         h.reportProblem(err, null);
         return false;
       }
@@ -619,7 +638,7 @@ export function createProjectLifecycleSlice(
     enqueueImport(async (isLatest) => {
       const ok = await h.runAction(
         async (client) => {
-          const bytes = new Uint8Array(await file.arrayBuffer());
+          const bytes = await readFileBytes(file);
           if (!isLatest()) return false;
           const report = await load(client, bytes);
           if (!isLatest()) return false;
@@ -650,7 +669,7 @@ export function createProjectLifecycleSlice(
         async (client) => {
           const payload: Array<{ filename: string; bytes: Uint8Array }> = [];
           for (const file of files) {
-            const bytes = new Uint8Array(await file.arrayBuffer());
+            const bytes = await readFileBytes(file);
             if (!isLatest()) return false;
             payload.push({ filename: file.name, bytes });
           }
@@ -849,7 +868,7 @@ export function createProjectLifecycleSlice(
       const prevUndoDepth = startState.structure.undo_depth;
       const ok = await h.runAction(
         async (client) => {
-          const bytes = new Uint8Array(await file.arrayBuffer());
+          const bytes = await readFileBytes(file);
           if (gen !== get().projectGen) return false;
           const report = await h.writeBook(client, () => client.appendManuscript(file.name, bytes, options));
           if (gen !== get().projectGen) return false;
