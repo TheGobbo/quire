@@ -148,8 +148,9 @@ impl McpServer {
         let view = parsed.view.unwrap_or_default();
         let query = ImpositionPreviewQuery {
             is_back: matches!(view, ImpositionPreviewView::Back),
-            sheet_in_sig: parsed.sheet_index.unwrap_or(0),
-            sig_index: parsed.sig_index.unwrap_or(0),
+            sheet_in_sig: parsed.sheet_index,
+            sig_index: parsed.sig_index,
+            sheet_target: parsed.sheet_target,
             logical_pages: Some(pages),
             source_page_w_mm: Some(width),
             source_page_h_mm: Some(height),

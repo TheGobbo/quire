@@ -47,7 +47,7 @@ fn stepped_bars_stay_on_the_trimmed_spine_and_separate_in_the_printed_pdf() {
                     &spec,
                     &ImpositionPreviewQuery {
                         logical_pages: Some(1),
-                        sig_index,
+                        sig_index: Some(sig_index),
                         source_page_w_mm: Some(width),
                         source_page_h_mm: Some(height),
                         ..Default::default()

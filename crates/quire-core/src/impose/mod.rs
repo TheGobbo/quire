@@ -28,9 +28,9 @@ pub use fold::{
 };
 pub use geometry::{
     ImpositionPreviewQuery, ImpositionPreviewResult, ImpositionSummary, LightTableGeometry,
-    MarkBox, MarkLine, PlacedCellGeometry, SheetGeometry, SheetMarksGeometry, SourceTurnSuggestion,
-    ThroughCellGeometry, compute_imposition_summary, compute_sheet_geometry, effective_creep_mm,
-    preview_imposition, suggested_creep_mm,
+    MarkBox, MarkLine, PlacedCellGeometry, PreviewSheetTarget, SheetGeometry, SheetMarksGeometry,
+    SourceTurnSuggestion, ThroughCellGeometry, compute_imposition_summary, compute_sheet_geometry,
+    effective_creep_mm, preview_imposition, suggested_creep_mm,
 };
 pub(crate) use geometry::{
     preview_imposition_for_source, sheet_orientation_mismatch_structured_warning,
@@ -271,8 +271,8 @@ mod tests {
                     let preview = preview_imposition(
                         &spec,
                         &ImpositionPreviewQuery {
-                            sig_index: side.sig_index,
-                            sheet_in_sig: side.sheet_in_sig,
+                            sig_index: Some(side.sig_index),
+                            sheet_in_sig: Some(side.sheet_in_sig),
                             is_back: side.is_back,
                             logical_pages: Some(total),
                             ..Default::default()
@@ -362,8 +362,9 @@ mod tests {
             &spec,
             &ImpositionPreviewQuery {
                 is_back: false,
-                sheet_in_sig: 0,
-                sig_index: 0,
+                sheet_in_sig: Some(0),
+                sig_index: Some(0),
+                sheet_target: None,
                 logical_pages: Some(32),
                 source_page_w_mm: Some(210.0),
                 source_page_h_mm: Some(148.0),

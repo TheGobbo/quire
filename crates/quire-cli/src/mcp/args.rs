@@ -497,13 +497,12 @@ pub(super) struct PreviewImpositionMcpArgs {
     #[serde(default = "default_volume_id")]
     #[schemars(range(min = 1))]
     pub(super) volume_id: u32,
-    /// Zero-based sheet in signature.
     #[serde(default)]
     pub(super) sheet_index: Option<usize>,
-    /// Zero-based signature index.
     #[serde(default)]
     pub(super) sig_index: Option<usize>,
-    /// Sheet view (`front`, `back`, or `light_table`).
+    #[serde(default)]
+    pub(super) sheet_target: Option<quire_core::impose::PreviewSheetTarget>,
     #[serde(default)]
     pub(super) view: Option<ImpositionPreviewView>,
 }

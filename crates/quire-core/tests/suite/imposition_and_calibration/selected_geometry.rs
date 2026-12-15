@@ -5,8 +5,63 @@ use super::{
 };
 use quire_core::command::{CoreCommand, CoreOutput, PreviewImpositionArgs};
 use quire_core::diagnostics::{StructuredWarning, WarningCode};
-use quire_core::impose::ImpositionPreviewResult;
+use quire_core::impose::{ImpositionPreviewResult, PreviewSheetTarget};
 use quire_core::session::{ImpositionPatch, QuireSession};
+
+#[test]
+fn a_preview_draws_the_requested_sheet_or_reports_an_invalid_address() {
+    for sizes in [vec![1, 3, 2], vec![4, 1, 4], vec![2], vec![1, 1, 3, 5]] {
+        let spec = ImpositionSpec {
+            custom_signatures: Some(sizes.clone()),
+            ..Default::default()
+        };
+        let query = |sig_index, sheet_in_sig, sheet_target| {
+            preview_imposition(
+                &spec,
+                &ImpositionPreviewQuery {
+                    logical_pages: Some(
+                        sizes.iter().sum::<usize>() * spec.format.pages_per_sheet(),
+                    ),
+                    sig_index,
+                    sheet_in_sig,
+                    sheet_target,
+                    include_light_table: true,
+                    ..Default::default()
+                },
+            )
+        };
+        for (i, &sheets) in sizes.iter().enumerate() {
+            for j in 0..sheets {
+                let p = query(Some(i), Some(j), None).unwrap();
+                assert_eq!((p.sig_index, p.sheet_index), (i, j));
+            }
+            for j in [sheets, usize::MAX] {
+                assert!(query(Some(i), Some(j), None).is_err());
+            }
+            let last = query(Some(i), None, Some(PreviewSheetTarget::Innermost)).unwrap();
+            let exact = query(Some(i), Some(sheets - 1), None).unwrap();
+            assert_eq!(
+                serde_json::to_value(last).unwrap(),
+                serde_json::to_value(exact).unwrap()
+            );
+        }
+        for i in [sizes.len(), usize::MAX] {
+            assert!(query(Some(i), Some(0), None).is_err());
+            assert!(query(Some(i), None, Some(PreviewSheetTarget::Innermost)).is_err());
+        }
+        let largest = sizes
+            .iter()
+            .position(|n| n == sizes.iter().max().unwrap())
+            .unwrap();
+        let deepest = query(None, None, Some(PreviewSheetTarget::InnermostOfLargest)).unwrap();
+        assert_eq!(
+            (deepest.sig_index, deepest.sheet_index),
+            (largest, sizes[largest] - 1)
+        );
+        assert!(query(None, Some(0), Some(PreviewSheetTarget::Innermost)).is_err());
+        assert!(query(Some(0), None, Some(PreviewSheetTarget::InnermostOfLargest)).is_err());
+    }
+}
 
 pub(super) fn preview(
     session: &mut QuireSession,
@@ -53,7 +108,7 @@ fn selected_cells_and_light_table_match_the_page_matrices_in_a_reprint() {
                 for (side, page) in order.into_iter().enumerate() {
                     let query = ImpositionPreviewQuery {
                         is_back: side == 1,
-                        sig_index: sig,
+                        sig_index: Some(sig),
                         include_light_table: true,
                         ..Default::default()
                     };

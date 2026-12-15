@@ -666,6 +666,8 @@ effective_creep_mm: number,
  */
 creep_step_mm: number, source_turn_suggestion?: SourceTurnSuggestion | null, sewing_layout?: SewingLayout | null, };
 
+export type PreviewSheetTarget = "innermost" | "innermost_of_largest";
+
 export type ImpositionPreviewQuery = { is_back?: boolean, sheet_in_sig?: number, sig_index?: number, logical_pages?: number | null, source_page_w_mm?: number | null, source_page_h_mm?: number | null, upright_source?: boolean, caliper_mm?: number | null, 
 /**
  * Inner (gutter) margin of the typeset page. When set, the result reports `creep_excessive`
@@ -676,7 +678,7 @@ margin_inner_mm?: number | null,
  * Adds `light_table` to the result: the queried sheet's front face with the other side seen
  * through the paper.
  */
-include_light_table?: boolean, margin_outer_mm?: number | null, };
+include_light_table?: boolean, margin_outer_mm?: number | null, sheet_target?: PreviewSheetTarget | null, };
 
 export type ThroughCellGeometry = { 
 /**
@@ -724,7 +726,7 @@ bifolium_creep_mm: Array<number>, summary: ImpositionSummary,
 /**
  * Warnings for the previewed spec that the query gave enough context to judge.
  */
-structured_warnings: Array<StructuredWarning>, };
+structured_warnings: Array<StructuredWarning>, sig_index: number, sheet_index: number, };
 
 export type PhysicalSplitSpec = { title: string, subtitle?: string, author_line?: string, node_ids: Array<NodeId>, include_toc?: boolean, toc?: TocPatch, };
 

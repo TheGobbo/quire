@@ -331,6 +331,16 @@ pub struct ImpositionSummary {
     pub sewing_layout: Option<SewingLayout>,
 }
 
+// A relative selection follows changes to the plan without guessing an index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum PreviewSheetTarget {
+    Innermost,
+    InnermostOfLargest,
+}
+
 /// Stateless query describing which sheet side and book context to preview. Nothing stores it,
 /// so it rejects unknown keys: a renamed field fails loudly instead of being ignored.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -341,12 +351,12 @@ pub struct ImpositionPreviewQuery {
     #[serde(default)]
     #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
     pub is_back: bool,
-    #[serde(default)]
-    #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
-    pub sheet_in_sig: usize,
-    #[serde(default)]
-    #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
-    pub sig_index: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional))]
+    pub sheet_in_sig: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional))]
+    pub sig_index: Option<usize>,
     #[serde(default)]
     #[cfg_attr(feature = "schemars", schemars(range(min = 0, max = 100_000)))]
     pub logical_pages: Option<usize>,
@@ -377,6 +387,40 @@ pub struct ImpositionPreviewQuery {
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     #[cfg_attr(feature = "schemars", schemars(range(min = 0.0)))]
     pub margin_outer_mm: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheet_target: Option<PreviewSheetTarget>,
+}
+
+impl ImpositionPreviewQuery {
+    // An omitted index defaults to zero. An explicit one must be honored, even if it is zero.
+    fn resolve_sheet(&self, sizes: &[usize], largest: usize) -> Result<(usize, usize), String> {
+        let signature = match (self.sheet_target, self.sig_index) {
+            (Some(PreviewSheetTarget::InnermostOfLargest), Some(_)) => {
+                return Err("innermost_of_largest cannot specify a signature index".into());
+            }
+            (Some(PreviewSheetTarget::InnermostOfLargest), None) => largest,
+            (_, index) => index.unwrap_or(0),
+        };
+        let Some(&sheets) = sizes.get(signature) else {
+            return Err(format!(
+                "signature index {signature} is out of range ({} signatures, zero-based)",
+                sizes.len()
+            ));
+        };
+        let sheet = match (self.sheet_target, self.sheet_in_sig) {
+            (Some(_), Some(_)) => {
+                return Err("a relative sheet target cannot specify a sheet index".into());
+            }
+            (Some(_), None) => sheets - 1,
+            (None, index) => index.unwrap_or(0),
+        };
+        if sheet >= sheets {
+            return Err(format!(
+                "sheet index {sheet} is out of range for signature index {signature} ({sheets} sheets, zero-based)"
+            ));
+        }
+        Ok((signature, sheet))
+    }
 }
 
 /// Single-source-of-truth imposition preview payload returned by Rust to the Studio UI.
@@ -394,6 +438,9 @@ pub struct ImpositionPreviewResult {
     pub summary: ImpositionSummary,
     /// Warnings for the previewed spec that the query gave enough context to judge.
     pub structured_warnings: Vec<StructuredWarning>,
+    // Zero-based position actually drawn, including for a relative selection.
+    pub sig_index: usize,
+    pub sheet_index: usize,
 }
 
 /// Creep (mm) that aligns the fore-edges of the largest signature: the innermost bifolium
@@ -1154,22 +1201,16 @@ fn preview_with_source(
         }
     };
 
-    let num_sigs = plan.sheets_per_sig.len().max(1);
-    let sig_index = query.sig_index.min(num_sigs - 1);
-    let sheets_in_sig = plan
-        .sheets_per_sig
-        .get(sig_index)
-        .copied()
-        .unwrap_or(1)
-        .max(1);
-    let max_sheets_in_sig = plan
+    let num_sigs = plan.sheets_per_sig.len();
+    // Prefer the first gathering on ties, as in reading order.
+    let (largest, &max_sheets_in_sig) = plan
         .sheets_per_sig
         .iter()
-        .copied()
-        .max()
-        .unwrap_or(1)
-        .max(1);
-    let sheet_in_sig = query.sheet_in_sig.min(sheets_in_sig - 1);
+        .enumerate()
+        .max_by_key(|(i, size)| (**size, std::cmp::Reverse(*i)))
+        .ok_or("the preview has no signatures")?;
+    let (sig_index, sheet_in_sig) = query.resolve_sheet(&plan.sheets_per_sig, largest)?;
+    let sheets_in_sig = plan.sheets_per_sig[sig_index];
 
     let (_, sig_page_offset) = super::packing::signature_window(
         &plan.sheets_per_sig,
@@ -1229,6 +1270,8 @@ fn preview_with_source(
         spec.format,
     );
     Ok(ImpositionPreviewResult {
+        sig_index,
+        sheet_index: sheet_in_sig,
         sheet,
         light_table,
         plan,

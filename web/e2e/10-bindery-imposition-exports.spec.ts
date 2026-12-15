@@ -741,6 +741,25 @@ test('the last signature opens on the right sheet when the printer mode changes 
   }
 });
 
+test('Creep follows the innermost sheet when the largest signature moves or ties', async ({ page }) => {
+  await openStudio(page, { width: 1366, height: 800 });
+  await importPdfFromWelcome(page, 'folio.pdf', buildSamplePdf({ pages: 16, title: 'Folio' }), 'Folio');
+  await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible();
+  await dismissVisibleNotices(page);
+  await page.getByTestId('ribbon-impose-options').click();
+  const stacked = page.getByTestId('impose-preview-creep-stacked');
+  for (const [sizes, pages] of [
+    ['1, 2, 1', ['10', '7']],
+    ['1, 1, 2', ['14', '11']],
+    ['2, 2', ['6', '3']],
+  ] as const) {
+    await openOptionsSection(page, 'signatures', 'impose-options-dialog');
+    await setField(page, 'input-custom-signatures', sizes);
+    await openOptionsSection(page, 'creep', 'impose-options-dialog');
+    await expect(stacked.locator('[data-page-label]')).toHaveText([...pages]);
+  }
+});
+
 test('Creep draws from one live geometry request per step and saves the last setting on close', async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== 'browser-wasm', 'Counts browser worker commands');
   await openTutorialImpose(page, { width: 1366, height: 800 });

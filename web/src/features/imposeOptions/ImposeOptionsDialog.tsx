@@ -45,10 +45,6 @@ import { type CreepView, renderImposeOptionsPreview } from './ImposePreview';
 import { useImpositionPreview } from './useImpositionPreview';
 import styles from './ImposeOptions.module.css';
 
-// `preview_imposition` clamps `sheet_in_sig` to `sheets_in_sig - 1`, so any large index
-// always selects the exact innermost sheet of the newly planned signature.
-const INNER_SHEET_IN_SIG = 1024;
-
 /**
  * Reports the view the shell drew. The shell calls `onViewChange` only for tab clicks; it sets the
  * view without calling it on open, on a reveal and when a focused field follows its section, so
@@ -302,10 +298,9 @@ export function ImposeOptionsDialog() {
       margin_inner_mm: marginInnerMm,
       margin_outer_mm: capabilities.can_typeset && layout ? layout.margin_outer_mm : null,
       is_back: !isCreep && side === 'back',
-      sheet_in_sig: isCreep || innerSheet ? INNER_SHEET_IN_SIG : 0,
+      sheet_target: isCreep ? 'innermost_of_largest' : innerSheet ? 'innermost' : undefined,
       include_light_table: renderedView === 'duplex',
     },
-    isCreep,
     // Only the compiled book knows which versos and inserted leaves are blank.
     pdf || compiledTotalPages ? activeVolumeId : undefined,
   );

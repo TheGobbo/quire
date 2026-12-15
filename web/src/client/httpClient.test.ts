@@ -375,6 +375,8 @@ describe('LocalHttpQuireClient', () => {
     let assetCalls = 0;
     const callOrder: string[] = [];
     const previewRes: ImpositionPreviewResult = {
+      sig_index: 0,
+      sheet_index: 0,
       sheet: {
         sheet_w: 297,
         sheet_h: 210,

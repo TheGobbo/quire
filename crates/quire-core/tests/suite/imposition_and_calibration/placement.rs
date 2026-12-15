@@ -256,7 +256,7 @@ fn an_entire_page_can_be_lost_even_without_a_known_text_margin() {
             let preview = preview_imposition(
                 &spec,
                 &ImpositionPreviewQuery {
-                    sheet_in_sig: 1,
+                    sheet_in_sig: Some(1),
                     ..query(2 * pps, width, height)
                 },
             )
