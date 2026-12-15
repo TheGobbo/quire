@@ -141,7 +141,7 @@ export interface EditTextMark {
   /** Stable occurrence key (`${nodeId}:${blockIndex ?? 'title'}:${ordinal}`). */
   key: string;
   nodeId: number;
-  blockIndex: number;
+  blockIndex: number | null;
   ordinal: number;
   leaf?: readonly number[];
   start: number;
@@ -183,8 +183,8 @@ export interface EditToolState {
   currentOccurrenceKey: string | null;
   /** Match counts per node ID (including container subtree sums) shown as badges in LeftPane. */
   nodeMatchCounts: Record<number, number>;
-  /** Exact inline review marks for the active chapter keyed by block index. */
-  activeChapterMarks: Record<number, EditTextMark[]>;
+  /** Review marks for the active chapter, keyed by block index or title. */
+  activeChapterMarks: Record<number, EditTextMark[]> & { title?: EditTextMark[] };
   /** `by_rule` counts from the latest Smart Typography dry run. */
   smartByRule: Partial<Record<SmartRule, number>>;
   /** First example pair per rule from the latest Smart Typography dry run. */

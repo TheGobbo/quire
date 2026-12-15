@@ -1,5 +1,6 @@
 import { expect, type Locator, test } from './test';
 import {
+  buildFormattedInlineEpub,
   buildRenamedTestFontTtf,
   buildSampleEpub,
   buildSampleFontZip,
@@ -506,6 +507,55 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
 
     await expect(lateBlock).toContainText(/bookbinder/, { timeout: 15_000 });
     await expect(lateBlock).not.toContainText(/craftsperson/);
+  });
+
+  test('title and nested marks follow the selected diff in plain and markup views', async ({ page }) => {
+    await openStudio(page, { width: 1366, height: 860 });
+    await importEpubFromWelcome(page, 'formatted.epub', buildFormattedInlineEpub(), 'Typesetter Proof');
+    const id = (name: string) => page.getByTestId(name);
+    const text = id('text-edit-view');
+    await id('view-mode-edit').click();
+    await id('ribbon-tab-edit').click();
+    await id('ribbon-find-replace').click();
+    await id('input-find-text').fill('h');
+    await id('input-replace-text').fill('X');
+    await id('find-include-titles').click();
+    await id('btn-quick-find-review').click();
+    const title = text.locator('h2 mark').first();
+    const quote = text.locator('blockquote mark').first();
+    const list = text.locator('li strong mark').last();
+    const view = (name: 'After' | 'Now') =>
+      id('text-result-view').getByRole('radio', { name, exact: true });
+
+    await expect(title).toHaveText('X');
+    await expect(quote).toHaveText('X');
+    await expect(list).toHaveText('X');
+    await quote.click();
+    await expect(quote).toHaveAttribute('aria-current', 'true');
+    const key = await quote.getAttribute('data-ed-mark-key');
+    const check = id(`edit-occ-check-${key!.replaceAll(':', '-')}`);
+    await check.click();
+    await expect(check).toHaveAttribute('aria-checked', 'false');
+
+    for (const markup of [false, true]) {
+      if (markup) await id('btn-toggle-markup-mode').click();
+      await view('Now').click();
+      for (const hit of [title, quote, list]) await expect(hit).toHaveText('h');
+      await view('After').click();
+      await expect(title).toHaveText('X');
+      await expect(quote).toHaveText('h');
+      await expect(list).toHaveText('X');
+      await list.click();
+      await expect(list).toHaveAttribute('aria-current', 'true');
+    }
+
+    const shown = text.locator('h2, blockquote, li strong');
+    const expected = await shown.allTextContents();
+    await id('btn-replace-apply').click();
+    await expect(id('btn-undo')).toBeEnabled();
+    await id('btn-edit-review-close').click();
+    await expect(text.locator('mark')).toHaveCount(0);
+    await expect(shown).toHaveText(expected);
   });
 
   test('Text view marks every change of the open chapter and shows each review result through Now | After', async ({
