@@ -101,6 +101,7 @@ function quireSwPrecachePlugin(): Plugin {
 
       const assetFiles = collectEntryPrecacheAssets(distDir, assetsDir);
       const { assets: warmFiles, locales } = collectStudioWarmAssets(assetsDir);
+      // Include the unstamped worker so a cache-policy-only update also gets its own cache.
       const hasher = crypto.createHash('sha256');
       const walkHash = (relDir: string) => {
         const abs = path.join(distDir, relDir);
@@ -111,7 +112,6 @@ function quireSwPrecachePlugin(): Plugin {
             walkHash(rel);
           } else if (
             entry.isFile() &&
-            rel !== 'sw.js' &&
             // Synced from GitHub Releases after the build; `sw.js` never caches it.
             rel !== 'release.json' &&
             !rel.endsWith('.map')
@@ -622,7 +622,28 @@ export default defineConfig({
     outDir: 'dist',
     emptyOutDir: true,
     target: 'es2022',
-    rollupOptions: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            // Stable libraries, controls and catalog survive unrelated Studio updates.
+            // Keep SDK components used only by lazy dialogs out of the entry graph.
+            { name: 'react', test: /node_modules[\\/](react(-dom)?|scheduler)[\\/]/ },
+            { name: 'ui-sdk', tags: ['$initial'], test: /node_modules[\\/]@ui-sdk[\\/]/ },
+            { name: 'controls', tags: ['$initial'], test: /[\\/]src[\\/]ui[\\/]/ },
+            { name: 'english', test: /[\\/]i18n[\\/]locales[\\/]en\.json$/ },
+            // Fetch only the requested map families while warming a handful of files offline.
+            {
+              debugName: 'pdf-cmap',
+              test: /\.bcmap\?/,
+              name(id) {
+                const family = path.basename(id).match(/^(Uni(?:JIS(?:2004|X)?|GB|CNS|KS)|Adobe)/)?.[0] ?? 'legacy';
+                return 'pdf-cmap-' + family;
+              },
+            },
+          ],
+        },
+      },
       input: {
         landing: path.resolve(__dirname, 'index.html'),
         studio: path.resolve(__dirname, 'studio.html'),

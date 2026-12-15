@@ -41,6 +41,7 @@ function isNonLoopbackHttps(): boolean {
 async function bootQuireClient(
   onBootProgress?: (progress: BootProgress) => void,
   onModeDetected?: (mode: RuntimeInfo['mode']) => void,
+  studioOpened?: Promise<void>,
 ): Promise<QuireClient> {
   const forcedMode = new URLSearchParams(window.location.search).get('runtime');
   const shouldProbeLocalNative =
@@ -92,6 +93,8 @@ async function bootQuireClient(
   }
 
   onModeDetected?.('browser_wasm');
+  // A direct download visit needs the runtime mode for the release links, but no engine.
+  if (studioOpened) await studioOpened;
   const wasmClient = new WasmWorkerQuireClient(onBootProgress);
   await wasmClient.init();
   return wasmClient;
@@ -101,7 +104,7 @@ async function bootQuireClient(
  * Starts runtime detection and WASM worker boot ahead of React mount so locale chunk loading and
  * client initialization overlap. Consumed once by the next `createQuireClient` call.
  */
-export function prefetchStudioClient(): void {
+export function prefetchStudioClient(studioOpened?: Promise<void>): void {
   if (prefetchedBoot !== null) return;
   const slot: PrefetchedClientBoot = {
     promise: null as unknown as Promise<QuireClient>,
@@ -118,6 +121,7 @@ export function prefetchStudioClient(): void {
       slot.detectedMode = mode;
       slot.onModeDetected?.(mode);
     },
+    studioOpened,
   ).finally(() => {
     slot.settled = true;
   });

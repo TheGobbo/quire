@@ -1008,7 +1008,7 @@ function usePinnedPanelWidth(panelId: string, active: boolean) {
   return { controller, onLayoutCommit };
 }
 
-function StudioShell() {
+function StudioShell({ onStudioOpen }: { onStudioOpen?: () => void }) {
   const { t, formatNumber } = useI18n();
   const { store, notifyLoadError, handleTutorialChunkError } = useChunkLoadRecovery();
   const {
@@ -1047,7 +1047,7 @@ function StudioShell() {
     bootProgress: s.bootProgress,
     initError: s.initError,
     serverStopped: s.serverStopped,
-    runtimeMode: s.runtime?.mode ?? 'initializing',
+    runtimeMode: s.runtime?.mode ?? (s.route === 'download' ? s.detectedRuntimeMode : null) ?? 'initializing',
     route: s.route,
     hasStructure: s.structure !== null,
     sourceKind: s.structure?.source_kind ?? '',
@@ -1074,6 +1074,10 @@ function StudioShell() {
     importDroppedFiles: s.importDroppedFiles,
     retryConnect: s.retryConnect,
   }));
+
+  useEffect(() => {
+    if (route === 'studio') onStudioOpen?.();
+  }, [route, onStudioOpen]);
 
   const isPhone = usePhoneLayout();
   useKeyboardInset(isPhone);
@@ -1412,9 +1416,11 @@ function StudioErrorBoundary({ children }: { children: ReactNode }) {
 export function App({
   initialLocale,
   initialMessages,
+  onStudioOpen,
 }: {
   initialLocale?: string;
   initialMessages?: LocaleMessages | null;
+  onStudioOpen?: () => void;
 } = {}) {
   return (
     <ThemeProvider>
@@ -1423,7 +1429,7 @@ export function App({
           <UiLabelsBridge>
             <StudioProvider>
               <TutorialProvider>
-                <StudioShell />
+                <StudioShell onStudioOpen={onStudioOpen} />
               </TutorialProvider>
             </StudioProvider>
           </UiLabelsBridge>
