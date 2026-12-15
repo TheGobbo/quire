@@ -272,8 +272,15 @@ export function createRuntimeHelpers(
     const now = Date.now();
     const human = humanizeError(errOrRaw, deps.i18n.t);
     const message = shown ?? human.message;
-    // The same transport failure can require different advice after a write.
-    if (rt.lastProblem?.raw === raw && rt.lastProblem.message === message && now - rt.lastProblem.at < 2000) {
+    const tone = human.kind === 'oversize' ? 'warn' : 'danger';
+    const status = { lastError: raw, lastOversizeError: human.oversize ?? null };
+    // A retry clears the last error. It may reuse the same advice only while it is visible.
+    if (
+      rt.lastProblem?.raw === raw && rt.lastProblem.message === message &&
+      now - rt.lastProblem.at < 2000 &&
+      get().toasts.some((toast) => toast.tone === tone && toast.message === message)
+    ) {
+      set(status);
       return;
     }
     rt.lastProblem = { raw, message, at: now };
@@ -284,9 +291,9 @@ export function createRuntimeHelpers(
         ...s.problemLog,
       ].slice(0, MAX_PROBLEMS);
       writeStoredProblems(deps.sessionStorage, next);
-      return { lastError: raw, lastOversizeError: human.oversize ?? null, problemLog: next };
+      return { ...status, problemLog: next };
     });
-    pushToast(human.kind === 'oversize' ? 'warn' : 'danger', message, {
+    pushToast(tone, message, {
       label: deps.i18n.t('diagnostics.toastDetails'),
       onClick: () => get().openDiagnostics(),
     });
