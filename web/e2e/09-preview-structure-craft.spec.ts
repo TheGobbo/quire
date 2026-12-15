@@ -291,3 +291,31 @@ test('Inspector links leave an excluded preview and open the printed chapter wit
     await expect(id('excluded-badge-2')).toBeVisible();
   }
 });
+
+for (const width of [390, 1366]) {
+  test(`Inspector actions focus the affected book option or ribbon field at ${width}px`, async ({ page }) => {
+    const id = (name: string) => page.getByTestId(name);
+    await openStudio(page, { width, height: 844 });
+    await id('input-import-file').setInputFiles({
+      name: 'code.md',
+      mimeType: 'text/markdown',
+      buffer: Buffer.from(['# Code', '', '```', 'A'.repeat(160), '```'].join('\n')),
+    });
+    await id('ribbon-tab-typeset').click();
+    const bottom = id('input-margin-bottom');
+    await bottom.fill('4');
+    await bottom.press('Enter');
+    await id('ribbon-compile-book').click();
+    await expect(id('spread-toolbar')).toBeVisible();
+    await id('status-inspector-toggle').click();
+    const warnings = id('inspector-section-warnings');
+    await warnings.getByRole('button', { name: 'Monospace font', exact: true }).click();
+    await expect(id('select-code-font')).toBeFocused();
+    await expect(id('select-code-font')).toBeInViewport();
+    await page.keyboard.press('Escape');
+    await expect(id('typeset-craft-dialog')).toBeHidden();
+    await warnings.getByRole('button', { name: 'Bottom margin', exact: true }).click();
+    await expect(bottom).toBeFocused();
+    await expect(bottom).toBeInViewport();
+  });
+}

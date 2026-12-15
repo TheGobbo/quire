@@ -1412,7 +1412,6 @@
   "inspector.beaconScalingMode": "Skalierung auf Einpassen stellen oder Falzart ändern",
   "inspector.actInnerMargin": "Bundsteg",
   "inspector.beaconInnerMargin": "Bundsteg vergrößern",
-  "inspector.actFontsOrnaments": "Schriften & Ornamente",
   "inspector.beaconAddFont": "Schrift für diese Zeichen hinzufügen",
   "inspector.actAdjustCreep": "Bundzuwachs anpassen",
   "inspector.beaconReduceCreep": "Bundzuwachs-Ausgleich verringern",

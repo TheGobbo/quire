@@ -1412,7 +1412,6 @@
   "inspector.beaconScalingMode": "Passer l'échelle sur Ajuster ou changer le pliage",
   "inspector.actInnerMargin": "Petit fond",
   "inspector.beaconInnerMargin": "Augmenter le petit fond",
-  "inspector.actFontsOrnaments": "Polices et fleurons",
   "inspector.beaconAddFont": "Ajouter une police couvrant ces écritures",
   "inspector.actAdjustCreep": "Ajuster la chasse",
   "inspector.beaconReduceCreep": "Réduire la compensation de chasse",

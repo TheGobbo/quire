@@ -32,12 +32,13 @@ export interface GuidedWarningAction {
   tab: RibbonTabId;
   selector: string;
   beaconLabel: string;
-  dialog?: 'imposeOptions' | 'assets' | 'signatures';
+  dialog?: 'imposeOptions' | 'bookOptions' | 'assets' | 'signatures';
 }
 
 export interface ParsedWarning {
   text: string;
   actions: GuidedWarningAction[];
+  switchToVolume?: number;
 }
 
 export interface InspectorWarning {
@@ -62,13 +63,49 @@ export function overrideWarningNode({ detail }: InspectorWarning): number | null
 export function warningActionsFor(
   warn: InspectorWarning,
   i18n: WarningI18n,
-  opts: { creepAuto?: boolean; customSignatures?: boolean } = {},
+  opts: { creepAuto?: boolean; customSignatures?: boolean; activeVolumeId?: number } = {},
 ): ParsedWarning {
   const { t } = i18n;
   function imposeOption(label: string, testId: string, beaconLabel = label): GuidedWarningAction {
     return { label, tab: 'impose', selector: `[data-testid="${testId}"]`, beaconLabel, dialog: 'imposeOptions' };
   }
+  function typesetControl(label: string, testId: string): GuidedWarningAction {
+    return { label, tab: 'typeset', selector: `[data-testid="${testId}"]`, beaconLabel: label };
+  }
+  function bookOption(label: string, testId: string): GuidedWarningAction {
+    return { ...typesetControl(label, testId), dialog: 'bookOptions' };
+  }
+  function guided(...actions: GuidedWarningAction[]): ParsedWarning {
+    return { text: formatStructuredWarning(warn, i18n), actions };
+  }
+  const pageDirection = () => bookOption(t('typeset.direction'), 'select-page-direction');
+  const textDirection = () => bookOption(t('palette.cmd.textDirection.beacon'), 'select-text-direction');
+  const codeFont = () => bookOption(t('bookOpt.monospaceFont'), 'select-code-font');
+
   switch (warn.code) {
+    case 'outer_margins_narrow': {
+      const edges = [
+        ['outer_mm', 'palette.cmd.marginOuter.beacon', 'input-margin-outer'],
+        ['top_mm', 'palette.cmd.marginTop.beacon', 'input-margin-top'],
+        ['bottom_mm', 'palette.cmd.marginBottom.beacon', 'input-margin-bottom'],
+      ] as const;
+      const { detail } = warn;
+      const narrow = detail?.kind === 'outer_margins_narrow'
+        ? edges.filter(([edge]) => detail[edge] < detail.min_mm)
+        : [];
+      // Older reports may round a narrow edge up to the minimum.
+      const targets = narrow.length ? narrow : edges;
+      return guided(...targets.map(([, label, field]) => typesetControl(t(label), field)));
+    }
+    case 'mixed_page_sizes':
+      return guided(imposeOption(t('impose.scalingMode'), 'select-scaling-mode'));
+    case 'vertical_writing_fallback':
+      return guided(pageDirection());
+    case 'chapter_folio_overlap':
+      return guided(
+        bookOption(t('errors.field.chapterTitleSize'), 'input-chapter-title-size'),
+        bookOption(t('palette.cmd.chapterSpacing.beacon'), 'input-chapter-top-space'),
+      );
     case 'mixed_size_marks_suppressed': {
       const marks = warn.detail?.kind === 'mixed_size_marks_suppressed' ? warn.detail : null;
       const actions: GuidedWarningAction[] = [];
@@ -173,6 +210,41 @@ export function warningActionsFor(
     case 'missing_glyphs': {
       // The core also reports a named but unavailable family or style as a general warning.
       const kind = warn.detail?.kind;
+      switch (warn.detail?.kind) {
+        case 'body_font_no_coverage':
+          return guided(typesetControl(t('tip.fontFamily'), 'select-font-family'));
+        case 'chapter_heading_font_missing_glyphs':
+          return guided(bookOption(t('bookOpt.headingFont'), 'select-heading-font'));
+        case 'monospace_font_missing_glyphs':
+        case 'monospace_font_not_fixed_pitch':
+          return guided(codeFont());
+        case 'preformatted_lines_exceed_measure':
+          return guided(codeFont(), typesetControl(t('errors.field.fontSize'), 'input-font-size'));
+        case 'running_head_truncated':
+          return guided(bookOption(t('errors.field.runningHeadSize'), 'input-running-head-size'));
+        case 'chapter_title_exceeds_sink':
+          return guided(
+            bookOption(t('palette.cmd.chapterSpacing.beacon'), 'input-chapter-top-space'),
+            bookOption(t('errors.field.chapterTitleSize'), 'input-chapter-title-size'),
+          );
+        case 'drop_cap_cursive_skipped':
+          return guided(bookOption(t('typeset.dropCap'), 'select-drop-cap'));
+        case 'body_script_direction_mismatch':
+          return guided(textDirection());
+        case 'epub_unrecognized_direction':
+        case 'book_cjk_default_ltr':
+          return guided(pageDirection());
+        case 'book_rtl_direction_mismatch':
+          // The structure report includes warnings for other volumes too.
+          return warn.detail.volume_id === opts.activeVolumeId
+            ? guided(textDirection(), pageDirection())
+            : { ...guided(), switchToVolume: warn.detail.volume_id };
+        case 'epub_rtl_direction_conflict':
+        case 'combine_direction_mismatch':
+        case 'book_rtl_text_direction_mismatch':
+        case 'text_page_direction_mismatch':
+          return guided(textDirection(), pageDirection());
+      }
       const text = formatStructuredWarning(warn, i18n);
       if (
         warn.code !== 'missing_glyphs' &&

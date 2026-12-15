@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { toStructuredList } from '@/client/humanizeError';
-import type { ImageDiagnostic, StructureDecision, WarningCode } from '@/client/types';
+import type { ImageDiagnostic, StructureDecision, WarningCode, WarningDetail } from '@/client/types';
 import { createTranslator, defaultTranslator } from '@/i18n';
 import deMessages from '@/i18n/locales/de.json';
 import esMessages from '@/i18n/locales/es.json';
@@ -9,6 +9,7 @@ import ptBrMessages from '@/i18n/locales/pt-BR.json';
 import { makeTestImageDiagnostic } from '@/state/store/testFixtures';
 import { makeEpubReport } from '@/state/store/testHarness';
 import {
+  type GuidedWarningAction,
   activeImageWarnings,
   activeTypesetWarnings,
   isOversizedImage,
@@ -84,7 +85,7 @@ describe('inspectorWarnings', () => {
     const cases: Array<{
       code: WarningCode;
       expectedTabs: string[];
-      dialog?: 'imposeOptions' | 'assets' | 'signatures';
+      dialog?: GuidedWarningAction['dialog'];
     }> = [
       { code: 'trim_marks_suppressed', expectedTabs: ['impose', 'impose'], dialog: 'imposeOptions' },
       { code: 'mixed_size_marks_suppressed', expectedTabs: ['impose', 'impose'], dialog: 'imposeOptions' },
@@ -100,6 +101,10 @@ describe('inspectorWarnings', () => {
       { code: 'sewing_marks_suppressed', expectedTabs: ['impose'], dialog: 'imposeOptions' },
       { code: 'pages_scaled_down', expectedTabs: ['typeset', 'impose', 'impose'], dialog: 'imposeOptions' },
       { code: 'inner_gutter_narrow', expectedTabs: ['typeset'] },
+      { code: 'outer_margins_narrow', expectedTabs: ['typeset', 'typeset', 'typeset'] },
+      { code: 'mixed_page_sizes', expectedTabs: ['impose'], dialog: 'imposeOptions' },
+      { code: 'vertical_writing_fallback', expectedTabs: ['typeset'], dialog: 'bookOptions' },
+      { code: 'chapter_folio_overlap', expectedTabs: ['typeset', 'typeset'], dialog: 'bookOptions' },
       { code: 'missing_glyphs', expectedTabs: ['file'], dialog: 'assets' },
       { code: 'creep_excessive', expectedTabs: ['impose'], dialog: 'imposeOptions' },
       { code: 'page_range_applied', expectedTabs: ['impose'], dialog: 'imposeOptions' },
@@ -117,6 +122,34 @@ describe('inspectorWarnings', () => {
       if (c.dialog) expect(parsed.actions.map((a) => a.dialog)).toContain(c.dialog);
       else expect(parsed.actions.every((a) => !a.dialog)).toBe(true);
     }
+  });
+
+  it('links every affected edge using the threshold reported by the engine', () => {
+    const edges = ['outer', 'top', 'bottom'];
+    for (let mask = 1; mask < 8; mask++) {
+      const [outer_mm, top_mm, bottom_mm] = edges.map((_, index) => mask & (1 << index) ? 6 : 7);
+      const result = warningActionsFor({
+        code: 'outer_margins_narrow', message: '',
+        detail: { kind: 'outer_margins_narrow', outer_mm, top_mm, bottom_mm, min_mm: 7 },
+      }, enI18n);
+      expect(result.actions.map((action) => action.selector)).toEqual(
+        edges.filter((_, index) => mask & (1 << index)).map((edge) => `[data-testid="input-margin-${edge}"]`),
+      );
+    }
+  });
+
+  it('keeps text flow and binding separate and never points to another book’s controls', () => {
+    const text = '[data-testid="select-text-direction"]';
+    const binding = '[data-testid="select-page-direction"]';
+    const target = (detail: WarningDetail) =>
+      warningActionsFor({ code: 'general', message: '', detail }, enI18n, { activeVolumeId: 2 });
+    const selectors = (detail: WarningDetail) => target(detail).actions.map((action) => action.selector);
+    expect(selectors({ kind: 'body_script_direction_mismatch', rtl_text: false, rtl_letters: 200, ltr_letters: 0 }))
+      .toEqual([text]);
+    expect(selectors({ kind: 'text_page_direction_mismatch', rtl_text: true })).toEqual([text, binding]);
+    expect(selectors({ kind: 'book_rtl_direction_mismatch', lang: 'ar', volume_id: 2 })).toEqual([text, binding]);
+    expect(target({ kind: 'book_rtl_direction_mismatch', lang: 'ar', volume_id: 1 }))
+      .toMatchObject({ switchToVolume: 1, actions: [] });
   });
 
   it('names unavailable families and offers font upload for the affected role or style', () => {

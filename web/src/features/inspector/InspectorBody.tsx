@@ -108,6 +108,8 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     jumpToSpreadPage,
     setAssetsOpen,
     setSignaturesDialogOpen,
+    selectVolume,
+    setBookOptionsOpen,
     setRibbonTab,
     pulseSpotlight,
     openSplitEditor,
@@ -150,6 +152,8 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     jumpToSpreadPage: s.jumpToSpreadPage,
     setAssetsOpen: s.setAssetsOpen,
     setSignaturesDialogOpen: s.setSignaturesDialogOpen,
+    selectVolume: s.selectVolume,
+    setBookOptionsOpen: s.setBookOptionsOpen,
     setRibbonTab: s.setRibbonTab,
     pulseSpotlight: s.pulseSpotlight,
     openSplitEditor: s.openSplitEditor,
@@ -780,10 +784,12 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
               showMoreTestId="inspector-warnings-show-more"
               renderRow={(warn, idx) => {
                 const parsed = warningActionsFor(warn, i18n, {
+                  activeVolumeId,
                   creepAuto,
                   customSignatures: Boolean(volumeSettings?.imposition.custom_signatures?.length),
                 });
                 const pageLink = warningPageLink(warn);
+                const switchToVolume = canTypeset ? parsed.switchToVolume : undefined;
                 const overrideNode = canTypeset ? overrideWarningNode(warn) : null;
                 const canSplit = warn.uiKind === 'oversize' || (canTypeset && warn.code === 'spine_thick');
                 const isExcludedWarn = warn.uiKind === 'excluded' && selectedNodeId !== null;
@@ -822,9 +828,19 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
                         {t('assets.usageBodyFont')} · {volumeSettings.layout.font_family}
                       </span>
                     )}
-                    {(pageLink || overrideNode != null || visibleActions.length > 0 || canSplit || isExcludedWarn) && (
+                    {(pageLink || overrideNode != null || switchToVolume != null ||
+                      visibleActions.length > 0 || canSplit || isExcludedWarn) && (
                       <div className={styles.rowGuidedActions}>
                         {pageLink}
+                        {switchToVolume != null && (
+                          <QButton
+                            variant="secondary"
+                            size="xs"
+                            onClick={() => void selectVolume(switchToVolume)}
+                          >
+                            {t('pane.volBadge', { id: switchToVolume })}
+                          </QButton>
+                        )}
                         {overrideNode != null && (
                           <QButton
                             variant="secondary"
@@ -867,6 +883,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
                               } else if (act.dialog) {
                                 setRibbonTab(act.tab);
                                 if (act.dialog === 'signatures') setSignaturesDialogOpen(true);
+                                else if (act.dialog === 'bookOptions') setBookOptionsOpen(true);
                                 else setAssetsOpen(true);
                                 pulseSpotlight(act.selector, act.beaconLabel);
                               } else {

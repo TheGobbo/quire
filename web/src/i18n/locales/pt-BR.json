@@ -1412,7 +1412,6 @@
   "inspector.beaconScalingMode": "Mude a escala para Ajustar ou troque o formato",
   "inspector.actInnerMargin": "Margem interna",
   "inspector.beaconInnerMargin": "Aumentar a margem interna",
-  "inspector.actFontsOrnaments": "Fontes e ornamentos",
   "inspector.beaconAddFont": "Adicione uma fonte que cubra essas escritas",
   "inspector.actAdjustCreep": "Ajustar creep",
   "inspector.beaconReduceCreep": "Reduzir a compensação de creep",

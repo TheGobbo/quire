@@ -1412,7 +1412,6 @@
   "inspector.beaconScalingMode": "Switch Scaling to Fit or change format",
   "inspector.actInnerMargin": "Inner margin",
   "inspector.beaconInnerMargin": "Increase inner gutter margin",
-  "inspector.actFontsOrnaments": "Fonts & Ornaments",
   "inspector.beaconAddFont": "Add a font covering these scripts",
   "inspector.actAdjustCreep": "Adjust Creep",
   "inspector.beaconReduceCreep": "Reduce creep compensation",
