@@ -10,6 +10,7 @@ import {
   usePhoneLayout,
 } from '@/ui';
 import { Quote, RefreshCw, Replace } from '@/ui/icons';
+import { restoreEditOpener } from './editFocus';
 import { EditReviewBody } from './EditReviewBody';
 import styles from './EditReview.module.css';
 
@@ -52,26 +53,6 @@ export function EditReviewPanel() {
     }
   }, [rightToolPanel]);
 
-  const restoreFocusAfterClose = useCallback((panel: 'smart' | 'find' | null) => {
-    const savedOpener = openerRef.current;
-    window.requestAnimationFrame(() => {
-      const fallbackTestId =
-        panel === 'smart' ? 'ribbon-smart-typography' : 'ribbon-find-replace';
-      const candidates = [
-        savedOpener,
-        document.querySelector<HTMLElement>(`[data-testid="${fallbackTestId}"]`),
-        document.querySelector<HTMLElement>('[data-testid="ribbon-tab-edit"]'),
-        document.querySelector<HTMLElement>('[data-testid="view-mode-edit"]'),
-      ];
-      for (const el of candidates) {
-        if (el && el.isConnected && el.getClientRects().length > 0 && !el.closest('[inert]')) {
-          el.focus();
-          return;
-        }
-      }
-    });
-  }, []);
-
   if (prevScopeKey !== scopeKey) {
     setPrevScopeKey(scopeKey);
     setRulesView(false);
@@ -82,16 +63,16 @@ export function EditReviewPanel() {
     const closingPanel = rightToolPanel;
     closeEditReview('return_to_quick');
     if (closingPanel === 'smart') {
-      restoreFocusAfterClose(closingPanel);
+      restoreEditOpener(openerRef.current, closingPanel);
     }
-  }, [closeEditReview, rightToolPanel, restoreFocusAfterClose]);
+  }, [closeEditReview, rightToolPanel]);
 
   const handleButtonClose = useCallback(() => {
     const closingPanel = rightToolPanel;
     setRulesView(false);
     closeEditReview('close');
-    restoreFocusAfterClose(closingPanel);
-  }, [closeEditReview, rightToolPanel, restoreFocusAfterClose]);
+    restoreEditOpener(openerRef.current, closingPanel);
+  }, [closeEditReview, rightToolPanel]);
 
   const handleReturnFromPeek = useCallback(() => {
     patchEditTool({ peeking: false });

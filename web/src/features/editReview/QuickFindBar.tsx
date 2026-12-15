@@ -1,5 +1,6 @@
 import { ChevronDown, ChevronUp, X } from '@/ui/icons';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import type { ReplaceReport, ReplaceTextOptions } from '@/client/types';
 import { useI18n } from '@/i18n';
 import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
@@ -25,6 +26,7 @@ import {
   type SampleOccurrenceItem,
 } from './editReviewModel';
 import { EditScope, useEditScopeIds } from './EditScope';
+import { restoreEditOpener } from './editFocus';
 import { FindOptionsBar } from './FindOptionsBar';
 import styles from './EditReview.module.css';
 
@@ -42,6 +44,12 @@ interface QuickFindResult {
   scan: QuickFindScan;
   report: ReplaceReport;
   chapterId: number | null;
+}
+
+function focusFindInput() {
+  const input = document.querySelector<HTMLInputElement>('[data-testid="input-find-text"]');
+  input?.focus();
+  input?.select();
 }
 
 /**
@@ -101,38 +109,24 @@ export function QuickFindBar() {
   const [focusedField, setFocusedField] = useState<'find' | 'replace' | null>(null);
   const openerRef = useRef<HTMLElement | null>(null);
 
-  // Capture opener when transitioning closed -> open so closing returns focus cleanly.
-  useEffect(() => {
-    if (isShown) {
-      const active = document.activeElement;
-      if (
-        active instanceof HTMLElement &&
-        active !== document.body &&
-        !active.closest('[data-testid="quick-find-bar"]')
-      ) {
-        openerRef.current = active;
-      }
+  // Switch before the next keystroke can reach the manuscript. A later frame
+  // could also reselect Find after the user has moved on to Replace.
+  useLayoutEffect(() => {
+    if (!isShown) return;
+    const active = document.activeElement;
+    if (
+      active instanceof HTMLElement &&
+      active !== document.body &&
+      !active.closest('[data-testid="quick-find-bar"]')
+    ) {
+      openerRef.current = active;
     }
+    focusFindInput();
   }, [isShown]);
 
   const handleClose = useCallback(() => {
-    const savedOpener = openerRef.current;
+    restoreEditOpener(openerRef.current, 'find');
     closeQuickFind();
-    window.requestAnimationFrame(() => {
-      const candidates = [
-        savedOpener,
-        document.querySelector<HTMLElement>('[data-testid="ribbon-find-replace"]'),
-        document.querySelector<HTMLElement>('[data-testid="ribbon-tab-edit"]'),
-        document.querySelector<HTMLElement>('[data-testid="view-mode-edit"]'),
-        document.querySelector<HTMLElement>('[data-testid="canvas-area"] button:not(:disabled)'),
-      ];
-      for (const el of candidates) {
-        if (el && el.isConnected && el.getClientRects().length > 0 && !el.closest('[inert]')) {
-          el.focus();
-          return;
-        }
-      }
-    });
   }, [closeQuickFind]);
 
   const kbCollapse: 'query' | 'replace' | null =
@@ -158,31 +152,18 @@ export function QuickFindBar() {
         if (!st.structure || !st.capabilities.can_edit_text) return;
         e.preventDefault();
         if (st.rightToolPanel === 'find') {
-          if (!st.leftPaneOpen) st.setLeftPaneOpen(true);
+          // Compact layouts mount the Find inputs only while the Rules drawer is open.
+          if (!st.leftPaneOpen) flushSync(() => st.setLeftPaneOpen(true));
+          focusFindInput();
         } else {
           openQuickFind();
+          if (st.editFindBarOpen && !st.rightToolPanel) focusFindInput();
         }
-        window.requestAnimationFrame(() => {
-          const el = document.querySelector<HTMLInputElement>('[data-testid="input-find-text"]');
-          el?.focus();
-          el?.select();
-        });
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [openQuickFind, storeApi]);
-
-  // Focus the find input when Quick Find opens.
-  useEffect(() => {
-    if (!isShown) return;
-    const frame = window.requestAnimationFrame(() => {
-      const el = document.querySelector<HTMLInputElement>('[data-testid="input-find-text"]');
-      el?.focus();
-      el?.select();
-    });
-    return () => window.cancelAnimationFrame(frame);
-  }, [isShown]);
 
   // Escape closes Quick Find when focus is inside the bar (or Text view without an active block editor).
   useEffect(() => {

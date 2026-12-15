@@ -28,7 +28,7 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
-import { createPortal } from 'react-dom';
+import { createPortal, flushSync } from 'react-dom';
 import type {
   BlockAlignPatch,
   EditBlockOptions,
@@ -490,13 +490,13 @@ const BlockCard = memo(function BlockCard({
     }
     if (el.value === expected) {
       el.setSelectionRange(nextSelStart, nextSelEnd);
+    } else {
+      window.requestAnimationFrame(() => {
+        if (document.activeElement === el && el.value === expected) {
+          el.setSelectionRange(nextSelStart, nextSelEnd);
+        }
+      });
     }
-    window.requestAnimationFrame(() => {
-      el.focus();
-      if (el.value === expected) {
-        el.setSelectionRange(nextSelStart, nextSelEnd);
-      }
-    });
   };
 
   const triggerMarkupTool = (tool: MarkupToolId) => {
@@ -508,20 +508,20 @@ const BlockCard = memo(function BlockCard({
       const selStart = ta?.selectionStart ?? 0;
       const selEnd = ta?.selectionEnd ?? selStart;
       const canWrapImmediately = markupBaseline === block.text;
-      switchBlockFormat('markup');
-      window.requestAnimationFrame(() => {
-        const nextTa = stageRef.current?.querySelector<HTMLTextAreaElement>(
-          `[data-testid="block-editor-${nodeId}-${block.index}"]`,
-        );
-        if (!nextTa) return;
-        nextTa.focus();
-        if (canWrapImmediately) {
-          nextTa.setSelectionRange(selStart, selEnd);
-          if (tool !== 'ruby' || selEnd > selStart) {
-            applyMarkupTool(nextTa, tool);
-          }
+      // The selection belongs to this click. Commit the format change before
+      // wrapping it, so a later key cannot change the selection or its owner.
+      flushSync(() => switchBlockFormat('markup'));
+      const nextTa = stageRef.current?.querySelector<HTMLTextAreaElement>(
+        `[data-testid="block-editor-${nodeId}-${block.index}"]`,
+      );
+      if (!nextTa) return;
+      nextTa.focus();
+      if (canWrapImmediately) {
+        nextTa.setSelectionRange(selStart, selEnd);
+        if (tool !== 'ruby' || selEnd > selStart) {
+          applyMarkupTool(nextTa, tool);
         }
-      });
+      }
       return;
     }
     if (ta) applyMarkupTool(ta, tool);
@@ -1293,15 +1293,13 @@ export function TextEditView({
   const sheetRef = useRef<HTMLDivElement | null>(null);
 
   const openBlockEditor = useCallback((nodeId: number, blockIndex: number) => {
-    const key = `${nodeId}:${blockIndex}`;
-    setActiveBlockKey(key);
-    setPlainEnterErrorKey(null);
-    window.requestAnimationFrame(() => {
-      const ta = stageRef.current?.querySelector<HTMLTextAreaElement>(
-        `[data-testid="block-editor-${nodeId}-${blockIndex}"]`,
-      );
-      ta?.focus();
+    flushSync(() => {
+      setActiveBlockKey(`${nodeId}:${blockIndex}`);
+      setPlainEnterErrorKey(null);
     });
+    stageRef.current?.querySelector<HTMLTextAreaElement>(
+      `[data-testid="block-editor-${nodeId}-${blockIndex}"]`,
+    )?.focus();
   }, []);
 
   const scrollTopRef = useRef(0);
