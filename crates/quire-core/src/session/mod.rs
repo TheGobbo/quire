@@ -1,4 +1,5 @@
 pub mod editing;
+mod image_specs;
 pub mod import_export;
 pub mod layout_ops;
 mod nudge;
@@ -32,6 +33,7 @@ pub use crate::replace_plan::{
     ReplaceManuscriptStageReport, ReplaceMatchDecision, ReplaceMatchEvidence,
     ReplaceMatchReviewKind, ReplaceMatchReviewRow, SplitsMigrationStatus,
 };
+pub use image_specs::ImageDpiCapsReport;
 pub use import_export::ArchiveExportResult;
 pub use patches::{
     ChapterOverridePatch, HistoryScope, ImpositionPatch, LiteraryMergeReport, LiterarySplitReport,

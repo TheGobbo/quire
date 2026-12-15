@@ -23,10 +23,9 @@ use crate::images::{
 };
 use crate::impose::{PageSource, book_print_preflight, plan_signatures_for_document};
 use crate::model::{
-    AddedPagePosition, Asset, AssetId, ContractBounds, ImageSpec, ImageSpecPatch, LayoutSpec,
-    MAX_OCCURRENCE_CAPTION_OVERRIDES, NodeId, NodeKind, PageDirection, ProjectSource,
-    QUIRE_VERSION, SourceKind, SourceWritingMode, TextDirection, Work, bounds::BOUNDS,
-    is_cjk_traditionally_vertical_language, is_rtl_language,
+    AddedPagePosition, Asset, AssetId, ContractBounds, ImageSpec, LayoutSpec, NodeId, NodeKind,
+    PageDirection, ProjectSource, QUIRE_VERSION, SourceKind, SourceWritingMode, TextDirection,
+    Work, bounds::BOUNDS, is_cjk_traditionally_vertical_language, is_rtl_language,
 };
 use crate::structure::{
     PhysicalSplitSpec, SplitPreviewReport, VolumeEstimate,
@@ -1810,6 +1809,7 @@ impl QuireSession {
 
         let export_names: HashMap<AssetId, String> =
             compute_book_asset_export_names(work).into_iter().collect();
+        let included = project.included_leaf_set_with_map(&node_map);
         let mut out = Vec::with_capacity(work.assets.len());
         for (id, asset) in &work.assets.items {
             // EPUB artwork declared outside the reading order has no printed size or DPI.
@@ -1834,6 +1834,12 @@ impl QuireSession {
             if let Some(nodes) = image_usages.remove(id) {
                 diag.used_in_node_ids = nodes;
             }
+            diag.dpi_cap_eligible = super::image_specs::dpi_cap_eligible(
+                &included,
+                &diag.used_in_node_ids,
+                asset,
+                spec,
+            );
             diag.export_name = export_names.get(id).cloned();
             if let Some(compiled) = self.compiled_diagnostics(volume_id) {
                 diag.locate_illustration(&compiled.image_pages);
@@ -1919,6 +1925,12 @@ impl QuireSession {
             source_caption,
             occurrences,
             vol_node_order.as_ref(),
+        );
+        diag.dpi_cap_eligible = super::image_specs::dpi_cap_eligible(
+            &project.included_leaf_set_with_map(&node_map),
+            &used_in_node_ids,
+            asset,
+            spec,
         );
         diag.used_in_node_ids = used_in_node_ids;
         diag.export_name = compute_book_asset_export_names(work)
@@ -2769,95 +2781,6 @@ impl QuireSession {
         } else {
             false
         }
-    }
-
-    /// Merges a partial `ImageSpecPatch` into the asset's existing print configuration
-    /// and validates all bounds before committing.
-    pub fn configure_image(
-        &mut self,
-        asset_id: AssetId,
-        patch: ImageSpecPatch,
-    ) -> Result<ImageSpec, SessionError> {
-        let sw = Stopwatch::start();
-        let mut snap = None;
-        let mut changed = false;
-        let res = (|| {
-            self.require_editable_work("configure_image")?;
-            let project = self.project_mut()?;
-            if project
-                .work()
-                .is_none_or(|w| w.assets.get(&asset_id).is_none())
-                && project.custom_assets.get(&asset_id).is_none()
-            {
-                return Err(SessionError::AssetNotFound(asset_id.0));
-            }
-            let mut patch_occ_keys: Vec<String> = Vec::new();
-            if let Some(Some(ref entries)) = patch.occurrence_caption_overrides {
-                if entries.len() > MAX_OCCURRENCE_CAPTION_OVERRIDES * 2 {
-                    return Err(SessionError::InvalidInput(format!(
-                        "occurrence_caption_overrides exceeds maximum of {MAX_OCCURRENCE_CAPTION_OVERRIDES} entries (got {})",
-                        entries.len()
-                    )));
-                }
-                patch_occ_keys.extend(entries.keys().cloned());
-            }
-            let current = project
-                .image_overrides
-                .get(&asset_id)
-                .unwrap_or(ImageSpec::default_ref());
-            let mut merged = current.clone();
-            merged.apply_patch(patch);
-            merged.validate().map_err(SessionError::from)?;
-            if !patch_occ_keys.is_empty() || !merged.occurrence_caption_overrides.is_empty() {
-                let work = project
-                    .work()
-                    .ok_or(SessionError::UnsupportedForPdf("configure_image"))?;
-                let node_map = work.node_map();
-                for key in patch_occ_keys
-                    .iter()
-                    .chain(merged.occurrence_caption_overrides.keys())
-                {
-                    if ImageSpec::parse_occurrence_key(key).is_none() {
-                        return Err(SessionError::InvalidInput(format!(
-                            "invalid occurrence_caption_overrides key '{key}'; expected '<node_id>:<block_index>'"
-                        )));
-                    }
-                    if Work::image_asset_at_occurrence_key_with_map(&node_map, key)
-                        != Some(&asset_id)
-                    {
-                        return Err(SessionError::InvalidInput(format!(
-                            "occurrence_caption_overrides key '{key}' does not match an image block for asset '{}'",
-                            asset_id.0
-                        )));
-                    }
-                }
-            }
-            if merged != *current {
-                snap = Some(super::ProjectSnapshot {
-                    action: "configure_image".into(),
-                    scope: HistoryScope::default(),
-                    tree: super::TreeSnapshot::Unchanged,
-                    volumes: project.volumes.clone(),
-                    image_overrides: project.image_overrides.clone(),
-                    work_meta: None,
-                    asset_delta: super::AssetDeltaSnapshot::default(),
-                    replaced_asset_ids_delta: Vec::new(),
-                });
-                project.image_overrides.insert(asset_id, merged.clone());
-                self.invalidate_compiled_all();
-                changed = true;
-            }
-            Ok(merged)
-        })();
-        if res.is_ok()
-            && changed
-            && let Some(s) = snap
-        {
-            self.push_snapshot(s);
-        }
-        self.record_result("configure_image", &sw, res, |_| {
-            "updated image print spec".to_string()
-        })
     }
 }
 

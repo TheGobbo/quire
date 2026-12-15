@@ -241,6 +241,14 @@ pub struct ConfigureImageArgs {
     pub spec: ImageSpecPatch,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SetImageDpiCapsArgs {
+    pub enabled: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct ReplaceBookAssetCommand {
     pub asset_id: AssetId,
@@ -524,6 +532,7 @@ pub enum CoreCommand {
     Redo,
     InspectImages(InspectImagesArgs),
     ConfigureImage(ConfigureImageArgs),
+    SetImageDpiCaps(SetImageDpiCapsArgs),
     #[serde(skip)]
     ReplaceBookAsset(ReplaceBookAssetCommand),
     #[serde(skip)]
@@ -609,6 +618,7 @@ pub enum CoreOutput {
         asset_id: AssetId,
         spec: ImageSpec,
     },
+    ImageDpiCapsSet(crate::session::ImageDpiCapsReport),
     BookAssetReplaced(ImageDiagnostic),
     BookAssetBatchStaged(AssetBatchStageReport),
     BookAssetBatchApplied(AssetBatchApplyReport),
@@ -891,6 +901,9 @@ impl QuireSession {
                     spec,
                 })
             }
+            CoreCommand::SetImageDpiCaps(args) => Ok(CoreOutput::ImageDpiCapsSet(
+                self.set_image_dpi_caps(args.enabled)?,
+            )),
             CoreCommand::ReplaceBookAsset(args) => Ok(CoreOutput::BookAssetReplaced(
                 self.replace_book_asset_for_volume(
                     &args.asset_id,

@@ -866,7 +866,7 @@ impl Project {
             .collect()
     }
 
-    fn included_leaf_set_with_map(
+    pub(crate) fn included_leaf_set_with_map(
         &self,
         node_map: &HashMap<NodeId, &LiteraryNode>,
     ) -> HashSet<NodeId> {

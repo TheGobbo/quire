@@ -18,6 +18,7 @@ import type {
   ImpositionPatch,
   ImpositionSpec,
   ImageDiagnostic,
+  ImageDpiCapsReport,
   ImageSpecPatch,
   LiteraryMergeReport,
   LiterarySplitReport,
@@ -126,6 +127,7 @@ export type {
   ImageAlignment,
   ImageBounds,
   ImageDiagnostic,
+  ImageDpiCapsReport,
   ImageDpiMark,
   ImageHeldBy,
   ImageLimits,
@@ -647,6 +649,7 @@ export interface QuireClient {
 
   inspectImages(volumeId: number): Promise<ImageDiagnostic[]>;
   configureImage(assetId: string, patch: ImageSpecPatch): Promise<void>;
+  setImageDpiCaps(enabled: boolean): Promise<ImageDpiCapsReport>;
   replaceBookAsset(
     assetId: string,
     filename: string,

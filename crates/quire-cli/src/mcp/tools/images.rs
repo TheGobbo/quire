@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use quire_core::batch_zip::{MAX_BATCH_FILES, MAX_BATCH_INPUT_BYTES};
 use quire_core::command::{
     ApplyBookAssetBatchCommand, ConfigureImageArgs, CoreCommand, CoreOutput, InspectImagesArgs,
-    ReplaceBookAssetCommand, StageBookAssetBatchCommand,
+    ReplaceBookAssetCommand, SetImageDpiCapsArgs, StageBookAssetBatchCommand,
 };
 use quire_core::error::SessionError;
 use quire_core::images::{
@@ -27,6 +27,11 @@ impl McpServer {
     pub(super) fn tool_inspect_images(&mut self, args: &Value) -> Result<Value, McpToolError> {
         let parsed: InspectImagesArgs = parse_args(args)?;
         self.run_json_command(CoreCommand::InspectImages(parsed))
+    }
+
+    pub(super) fn tool_set_image_dpi_caps(&mut self, args: &Value) -> Result<Value, McpToolError> {
+        let parsed: SetImageDpiCapsArgs = parse_args(args)?;
+        self.run_json_command(CoreCommand::SetImageDpiCaps(parsed))
     }
 
     pub(super) fn tool_configure_image(&mut self, args: &Value) -> Result<Value, McpToolError> {

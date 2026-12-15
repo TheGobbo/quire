@@ -342,6 +342,8 @@ fn render_core_ts() -> String {
     export_decl::<EditTextCommand>(&cfg, &mut out);
     export_decl::<InspectImagesArgs>(&cfg, &mut out);
     export_decl::<ConfigureImageArgs>(&cfg, &mut out);
+    export_decl::<quire_core::command::SetImageDpiCapsArgs>(&cfg, &mut out);
+    export_decl::<quire_core::session::ImageDpiCapsReport>(&cfg, &mut out);
     export_decl::<ApplyBookAssetBatchCommand>(&cfg, &mut out);
     export_decl::<DiscardBookAssetBatchCommand>(&cfg, &mut out);
     export_decl::<DiscardReplaceManuscriptArgs>(&cfg, &mut out);

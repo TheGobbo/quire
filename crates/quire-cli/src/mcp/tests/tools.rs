@@ -258,6 +258,18 @@ fn mcp_replace_book_asset_and_export_book_assets_zip_roundtrip() {
     assert_eq!(inspected[0]["used_in_node_ids"], json!([7]));
     assert_eq!(inspected[0]["mime"], "image/png");
 
+    assert_eq!(inspected[0]["dpi_cap_eligible"], true);
+    let caps = srv
+        .dispatch_tool("set_image_dpi_caps", &json!({"enabled": false}), None)
+        .unwrap();
+    assert_eq!(caps, json!({"changed": 1, "eligible": 1}));
+    for args in [json!({}), json!({"enabled": true, "volume_id": 1})] {
+        assert!(
+            srv.dispatch_tool("set_image_dpi_caps", &args, None)
+                .is_err()
+        );
+    }
+
     // Replace over HTTP via upload_id with SVG payload.
     let files = Arc::new(FileStore::new().unwrap());
     let http_ctx = HttpContext {
@@ -288,6 +300,15 @@ fn mcp_replace_book_asset_and_export_book_assets_zip_roundtrip() {
     assert_eq!(replaced["mime"], "image/svg+xml");
     assert_eq!(replaced["severity"], "ok");
     assert_eq!(replaced["used_in_node_ids"], json!([7]));
+
+    let caps = srv
+        .dispatch_tool(
+            "set_image_dpi_caps",
+            &json!({"enabled": true}),
+            Some(&http_ctx),
+        )
+        .unwrap();
+    assert_eq!(caps, json!({"changed": 0, "eligible": 0}));
 
     // Export ZIP over HTTP returns download_url with Stored ZIP containing plate-01.svg.
     let zip_http = srv
