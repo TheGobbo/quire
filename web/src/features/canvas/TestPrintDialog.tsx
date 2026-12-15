@@ -32,6 +32,8 @@ export function TestPrintDialog({
   const { t, tp } = i18n;
   const {
     downloadTestPrint,
+    selectedPage,
+    setSelectedPage,
     projectGen,
     activeVolumeId,
     setSignaturesDialogOpen,
@@ -40,6 +42,8 @@ export function TestPrintDialog({
     isPdfProject,
   } = useStudioShallow((s) => ({
     downloadTestPrint: s.downloadTestPrint,
+    selectedPage: nodeId === undefined ? s.activeSpreadPage : s.previewSpreadPage,
+    setSelectedPage: nodeId === undefined ? s.setActiveSpreadPage : s.setPreviewSpreadPage,
     projectGen: s.projectGen,
     activeVolumeId: s.activeVolumeId,
     setSignaturesDialogOpen: s.setSignaturesDialogOpen,
@@ -49,9 +53,8 @@ export function TestPrintDialog({
   }));
   const choices = visiblePages.length > 0 ? visiblePages : [1];
   const blankSet = useMemo(() => new Set(blankPages ?? []), [blankPages]);
-  const [selectedPage, setSelectedPage] = useState<number | null>(null);
-  const activePage =
-    selectedPage !== null && choices.includes(selectedPage) ? selectedPage : choices[0];
+  // The chosen page must also be the page the canvas keeps when the spread narrows.
+  const activePage = choices.includes(selectedPage) ? selectedPage : choices[0];
   const isBlankActive = blankSet.has(activePage);
 
   // A dismissed request can finish after the user reopens Test Print for another page.

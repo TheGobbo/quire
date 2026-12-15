@@ -23,6 +23,26 @@ const BIG_PDF_160 = buildSamplePdf({
   title: 'Ten Signature Compendium',
 });
 
+async function expectProofAcrossLayouts(page: Page, source: 'spread' | 'preview-svg', selected: number) {
+  const id = (name: string) => page.getByTestId(name);
+  const dialog = id('test-print-dialog');
+  const desktop = page.viewportSize()!;
+  const choice = id(`test-print-pick-p${selected}`);
+  await expect(choice).toBeChecked();
+  // A short window can show a single page even before the workspace changes to phone sheets.
+  for (const viewport of [{ width: 430, height: 410 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport);
+    await expect(id('test-print-page-picker')).toBeHidden();
+    await expect(dialog).toHaveAccessibleDescription(new RegExp(`Page ${selected}\\b`));
+    await expect(id(`${source}-page-${selected}`)).toBeVisible();
+  }
+  await expect(id('btn-pill-more')).toBeVisible();
+  await page.keyboard.press('Tab');
+  await expect(dialog.locator(':focus')).toHaveCount(1);
+  await page.setViewportSize(desktop);
+  await expect(choice).toBeChecked();
+}
+
 test.describe('Bindery Marks, Test Print, Signatures Map Dialog & Batch ZIP', () => {
   test('fold marks default OFF, mark appearance styles update options, and Test Print works from Quick Preview (trim + imposed sheet)', async ({
     page,
@@ -55,6 +75,7 @@ test.describe('Bindery Marks, Test Print, Signatures Map Dialog & Batch ZIP', ()
     await expect(proof).toContainText('297 × 210 mm');
     await expect(proof).toContainText('Flip on the short edge');
     await expect(proof).not.toContainText('fold and trim marks');
+    await expectProofAcrossLayouts(page, 'preview-svg', 7);
     const [singleDl] = await Promise.all([
       page.waitForEvent('download'),
       page.getByTestId('btn-test-print-single').click(),
@@ -155,7 +176,9 @@ test.describe('Bindery Marks, Test Print, Signatures Map Dialog & Batch ZIP', ()
 
     await id('test-print-pick-p3').click();
     await expect(report).toBeHidden();
+    await expectProofAcrossLayouts(page, 'spread', 3);
     const clean = await download('single');
+    expect(clean).toMatch(/-test-page-p3\.pdf$/);
     await expect(id('test-print-dialog')).toBeHidden();
     await expect(id('toast-ok').filter({ hasText: clean })).toBeVisible();
   });
