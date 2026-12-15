@@ -719,11 +719,18 @@ pub fn plate_frame_mm_with_caption(
 
 /// The lower of the horizontal and vertical print DPI, rounded to 0.1 DPI.
 pub fn compute_effective_dpi(w_px: u32, h_px: u32, target_w_mm: f64, target_h_mm: f64) -> f64 {
-    let dpi_x = f64::from(w_px) / (target_w_mm / MM_PER_INCH).max(0.01);
-    let dpi_y = f64::from(h_px) / (target_h_mm / MM_PER_INCH).max(0.01);
+    let dpi = unrounded_dpi(w_px, h_px, target_w_mm, target_h_mm);
     // Rounding before the threshold comparison keeps an exact 150.0 DPI image out of
     // `Critical` when IEEE-754 noise yields 149.99999.
-    (dpi_x.min(dpi_y) * 10.0).round() / 10.0
+    (dpi * 10.0).round() / 10.0
+}
+
+fn unrounded_dpi(w_px: u32, h_px: u32, target_w_mm: f64, target_h_mm: f64) -> f64 {
+    // A one-pixel rule at 300 DPI is only 0.085 mm thick. A minimum
+    // physical size would make it look low-resolution at every scale.
+    let dpi_x = f64::from(w_px) * MM_PER_INCH / target_w_mm.max(f64::EPSILON);
+    let dpi_y = f64::from(h_px) * MM_PER_INCH / target_h_mm.max(f64::EPSILON);
+    dpi_x.min(dpi_y)
 }
 
 pub fn classify_dpi(dpi: f64) -> DpiSeverity {
@@ -736,16 +743,10 @@ pub fn classify_dpi(dpi: f64) -> DpiSeverity {
     }
 }
 
-fn round1_opt(v: Option<f64>) -> Option<f64> {
-    v.map(|x| (x * 10.0).round() / 10.0)
-}
-
-fn round3_opt(v: Option<f64>) -> Option<f64> {
-    v.map(|x| (x * 1000.0).round() / 1000.0)
-}
-
 /// Computes core resolution and geometry limit marks from the exact same DPI
 /// thresholds and box math as `classify_dpi` and `effective_inline_box_mm`.
+/// Keep these ratios unrounded. A drag interpolates DPI from them before
+/// rounding once, at the same precision as the saved measurement.
 pub fn compute_image_limits(
     raster_px: Option<(u32, u32)>,
     spec: &ImageSpec,
@@ -772,10 +773,10 @@ pub fn compute_image_limits(
                     is_cap,
                 })
                 .collect(),
-            column_width_mm: (body_w_mm * 10.0).round() / 10.0,
+            column_width_mm: body_w_mm,
             width_pct_page_height: None,
             width_pct_minimum: (spec.placement == ImagePlacement::Inline)
-                .then_some(((INLINE_MIN_WIDTH_MM / body_w_mm) * 1000.0).round() / 10.0),
+                .then_some((INLINE_MIN_WIDTH_MM / body_w_mm) * 100.0),
             min_width_mm: INLINE_MIN_WIDTH_MM,
             held_by: ImageHeldBy::None,
             visible_px: None,
@@ -798,7 +799,7 @@ pub fn compute_image_limits(
                     is_cap,
                 })
                 .collect(),
-            column_width_mm: (body_w_mm * 10.0).round() / 10.0,
+            column_width_mm: body_w_mm,
             width_pct_page_height: None,
             width_pct_minimum: None,
             min_width_mm: INLINE_MIN_WIDTH_MM,
@@ -810,7 +811,7 @@ pub fn compute_image_limits(
             let aspect = f64::from(rot_h) / f64::from(rot_w);
             let w_page_height_mm = max_h / aspect.max(1e-6);
             let asked_w_mm = body_w_mm * (spec.width_percent.clamp(5.0, 100.0) / 100.0);
-            let box_w_without_cap_mm = asked_w_mm.min(w_page_height_mm).max(0.01);
+            let box_w_without_cap_mm = asked_w_mm.min(w_page_height_mm);
 
             let nat_raw_mm = (visible_px / DPI_LOW_THRESHOLD) * MM_PER_INCH;
             let nat_clamped_mm = nat_raw_mm.max(INLINE_MIN_WIDTH_MM);
@@ -837,8 +838,8 @@ pub fn compute_image_limits(
                         Some((f64::from(rot_w) * MM_PER_INCH) / (dpi * box_w_without_cap_mm));
                     ImageDpiMark {
                         dpi,
-                        width_pct: round1_opt(width_pct),
-                        zoom: round3_opt(zoom),
+                        width_pct,
+                        zoom,
                         severity_below,
                         is_cap,
                     }
@@ -847,9 +848,9 @@ pub fn compute_image_limits(
 
             ImageLimits {
                 dpi_marks,
-                column_width_mm: (body_w_mm * 10.0).round() / 10.0,
-                width_pct_page_height: round1_opt(Some((w_page_height_mm / body_w_mm) * 100.0)),
-                width_pct_minimum: round1_opt(Some((INLINE_MIN_WIDTH_MM / body_w_mm) * 100.0)),
+                column_width_mm: body_w_mm,
+                width_pct_page_height: Some((w_page_height_mm / body_w_mm) * 100.0),
+                width_pct_minimum: Some((INLINE_MIN_WIDTH_MM / body_w_mm) * 100.0),
                 min_width_mm: INLINE_MIN_WIDTH_MM,
                 held_by,
                 visible_px: Some((visible_px * 10.0).round() / 10.0),
@@ -870,21 +871,20 @@ pub fn compute_image_limits(
                 spec.offset_x,
                 spec.offset_y,
             );
-            let dpi_at_1 =
-                compute_effective_dpi(rot_w, rot_h, base_geom.vis_w_mm, base_geom.vis_h_mm);
+            let dpi_at_1 = unrounded_dpi(rot_w, rot_h, base_geom.vis_w_mm, base_geom.vis_h_mm);
             let dpi_marks = thresholds
                 .into_iter()
                 .map(|(dpi, severity_below, is_cap)| ImageDpiMark {
                     dpi,
                     width_pct: None,
-                    zoom: round3_opt(Some(dpi_at_1 / dpi)),
+                    zoom: Some(dpi_at_1 / dpi),
                     severity_below,
                     is_cap,
                 })
                 .collect();
             ImageLimits {
                 dpi_marks,
-                column_width_mm: (body_w_mm * 10.0).round() / 10.0,
+                column_width_mm: body_w_mm,
                 width_pct_page_height: None,
                 width_pct_minimum: None,
                 min_width_mm: INLINE_MIN_WIDTH_MM,
