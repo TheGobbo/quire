@@ -911,6 +911,35 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     }
   });
 
+  test('a revision with identical page totals needs its own spacing check', async ({ page }) => {
+    const id = (name: string) => page.getByTestId(name);
+    const studio = await openStudio(page, { width: 1366, height: 860 });
+    await importEpubFromWelcome(page, 'tails.epub', buildShortTrailingEpub(), 'Short Trailing Study');
+    await id('ribbon-compile-book').click();
+    await expect(id('spread-toolbar')).toBeVisible();
+    await id('status-inspector-toggle').click();
+    const leading = id('inspector-max-leading');
+    await leading.fill('1');
+    await leading.blur();
+    const apply = id('inspector-nudge-apply-previewed');
+    await id('inspector-nudge-preview').click();
+    await expect(apply).toBeVisible();
+    const before = await page.evaluate(() => window.__quireAgent.getCraftTelemetry());
+
+    await id('ribbon-tab-impose').click();
+    await id('switch-trim-marks').click();
+    await expect(apply).toHaveCount(0);
+    await expect(id('nudge-preview-summary')).toBeEmpty();
+    await expect(studio).toHaveAttribute('data-quire-busy', '');
+    const after = await page.evaluate(() => window.__quireAgent.getCraftTelemetry());
+    expect(after).toMatchObject({ pages: before.pages, sheets: before.sheets, dryRunSummary: null });
+
+    await id('ribbon-tab-typeset').click();
+    await id('inspector-nudge-preview').click();
+    await apply.click();
+    await expect(id('nudge-preview-summary')).toContainText('Applied');
+  });
+
   test('Short Trailing Pages preview breakdown, cached apply, and stale-summary invalidation', async ({
     page,
   }) => {

@@ -448,6 +448,7 @@ function PhoneReturnBar() {
     patchEditTool,
     setInspectorPeek,
     returnToInspectorFromPeek,
+    selectNode,
     jumpToBlock,
     jumpToSpreadPage,
   } = useStudioShallow((s) => ({
@@ -457,6 +458,7 @@ function PhoneReturnBar() {
     patchEditTool: s.patchEditTool,
     setInspectorPeek: s.setInspectorPeek,
     returnToInspectorFromPeek: s.returnToInspectorFromPeek,
+    selectNode: s.selectNode,
     jumpToBlock: s.jumpToBlock,
     jumpToSpreadPage: s.jumpToSpreadPage,
   }));
@@ -508,7 +510,8 @@ function PhoneReturnBar() {
         if (item.kind === 'spread' && item.page !== undefined) {
           jumpToSpreadPage(item.page);
         } else if (item.kind === 'text' && item.nodeId !== undefined) {
-          void jumpToBlock(item.nodeId, item.blockIndex ?? 0);
+          if (item.blockIndex === undefined) void selectNode(item.nodeId, true);
+          else void jumpToBlock(item.nodeId, item.blockIndex);
         }
       },
     };

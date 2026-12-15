@@ -632,21 +632,18 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
                                 } else {
                                   void selectNode(nodeId, true);
                                 }
-                                const textItems: InspectorPeekItem[] = widows
-                                  .map((w) => {
-                                    const nid = w.node_id ?? chapterByPage.get(w.page)?.nodeId ?? null;
-                                    return nid !== null
-                                      ? { kind: 'text' as const, nodeId: nid, blockIndex: w.block_index ?? 0 }
-                                      : null;
-                                  })
-                                  .filter((x): x is NonNullable<typeof x> => x !== null);
-                                const peekIdx = Math.max(
-                                  0,
-                                  textItems.findIndex(
-                                    (it) => it.nodeId === nodeId && it.blockIndex === (item.block_index ?? 0),
-                                  ),
-                                );
-                                enterPhonePeek(textItems, peekIdx);
+                                if (!phoneMode) return;
+                                // One paragraph can span two findings. Keep the clicked row's position
+                                // even if both point to the same block or only the chapter is known.
+                                const textItems: InspectorPeekItem[] = [];
+                                let position = 0;
+                                for (const [i, w] of widows.entries()) {
+                                  const nid = w.node_id ?? chapterByPage.get(w.page)?.nodeId;
+                                  if (nid == null) continue;
+                                  if (i === idx) position = textItems.length;
+                                  textItems.push({ kind: 'text', nodeId: nid, blockIndex: w.block_index ?? undefined });
+                                }
+                                enterPhonePeek(textItems, position);
                               }}
                             />
                           </>

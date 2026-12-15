@@ -299,7 +299,7 @@ export function InspectorTrailingSection({
                     onClick={() => {
                       void selectNode(item.node_id, true);
                       onPeek?.(
-                        items.map((s) => ({ kind: 'text', nodeId: s.node_id, blockIndex: 0 })),
+                        items.map((s) => ({ kind: 'text', nodeId: s.node_id })),
                         idx,
                       );
                     }}
