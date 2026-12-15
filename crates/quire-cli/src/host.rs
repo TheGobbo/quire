@@ -1,6 +1,6 @@
 use std::env;
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read as _, Write as _};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::sync::Arc;
@@ -190,72 +190,69 @@ pub(crate) fn is_regular_non_symlink_file(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// Atomically writes `bytes` to `dst` via an exclusive sibling PID+sequence temp file and rename,
-/// removing the temp file if writing or renaming fails.
-pub(crate) fn atomic_write(dst: &Path, bytes: &[u8]) -> Result<(), HostOpError> {
-    let seq = ATOMIC_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
-    let fname = dst
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("quire-file");
-    let tmp = dst.with_file_name(format!(".{fname}.tmp-{}-{seq}", std::process::id()));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp)
-        .map_err(|e| HostOpError::io(format!("create temporary file: {e}")))?;
-    if let Err(e) = file.write_all(bytes) {
-        drop(file);
-        let _ = fs::remove_file(&tmp);
-        return Err(HostOpError::io(format!("write temporary file: {e}")));
-    }
-    drop(file);
-    fs::rename(&tmp, dst).map_err(|e| {
-        let _ = fs::remove_file(&tmp);
-        HostOpError::io(format!("commit file: {e}"))
-    })
+/// A complete sibling file ready for a single rename. Preparing the larger files
+/// first keeps failed allocations from replacing any published book.
+pub(crate) struct PendingFile {
+    path: PathBuf,
+    target: PathBuf,
 }
 
-/// Atomically copies `src` to `dst` in bounded 64 KiB chunks via an exclusive sibling temp file
-/// and rename so large archive checkpoints never require loading the source file into RAM.
-pub(crate) fn atomic_copy_file(src: &Path, dst: &Path) -> Result<(), HostOpError> {
-    let mut reader =
-        File::open(src).map_err(|e| HostOpError::io(format!("open source file: {e}")))?;
-    let seq = ATOMIC_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
-    let fname = dst
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("quire-file");
-    let tmp = dst.with_file_name(format!(".{fname}.tmp-{}-{seq}", std::process::id()));
-    let mut writer = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp)
-        .map_err(|e| HostOpError::io(format!("create temporary file: {e}")))?;
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        match reader.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => {
-                if let Err(e) = writer.write_all(&buf[..n]) {
-                    drop(writer);
-                    let _ = fs::remove_file(&tmp);
-                    return Err(HostOpError::io(format!("write temporary file: {e}")));
-                }
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(e) => {
-                drop(writer);
-                let _ = fs::remove_file(&tmp);
-                return Err(HostOpError::io(format!("read source file: {e}")));
-            }
+impl PendingFile {
+    fn prepare(
+        target: &Path,
+        fill: impl FnOnce(&mut File) -> std::io::Result<()>,
+    ) -> Result<Self, HostOpError> {
+        let seq = ATOMIC_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let name = target
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("quire-file");
+        let path = target.with_file_name(format!(".{name}.tmp-{}-{seq}", std::process::id()));
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .map_err(|e| HostOpError::io(format!("create temporary file: {e}")))?;
+        let pending = Self {
+            path,
+            target: target.to_path_buf(),
+        };
+        // Delayed write errors must surface before rename replaces the last good file.
+        let result = fill(&mut file).and_then(|()| file.sync_data());
+        drop(file);
+        result.map_err(|e| HostOpError::io(format!("write temporary file: {e}")))?;
+        Ok(pending)
+    }
+
+    pub(crate) fn write(target: &Path, bytes: &[u8]) -> Result<Self, HostOpError> {
+        Self::prepare(target, |file| file.write_all(bytes))
+    }
+
+    /// Streaming a checkpoint keeps a second copy of the whole archive out of memory.
+    pub(crate) fn copy(source: &Path, target: &Path) -> Result<Self, HostOpError> {
+        let mut reader =
+            File::open(source).map_err(|e| HostOpError::io(format!("open source file: {e}")))?;
+        Self::prepare(target, |file| std::io::copy(&mut reader, file).map(|_| ()))
+    }
+
+    pub(crate) fn commit(mut self) -> Result<(), HostOpError> {
+        fs::rename(&self.path, &self.target)
+            .map_err(|e| HostOpError::io(format!("commit file: {e}")))?;
+        self.path.clear();
+        Ok(())
+    }
+}
+
+impl Drop for PendingFile {
+    fn drop(&mut self) {
+        if !self.path.as_os_str().is_empty() {
+            let _ = fs::remove_file(&self.path);
         }
     }
-    drop(writer);
-    fs::rename(&tmp, dst).map_err(|e| {
-        let _ = fs::remove_file(&tmp);
-        HostOpError::io(format!("commit file: {e}"))
-    })
+}
+
+pub(crate) fn atomic_write(dst: &Path, bytes: &[u8]) -> Result<(), HostOpError> {
+    PendingFile::write(dst, bytes)?.commit()
 }
 
 fn resolve_data_root_from_env() -> PathBuf {
