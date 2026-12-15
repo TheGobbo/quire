@@ -1,0 +1,217 @@
+use super::*;
+use quire_core::library_rules::{
+    check_font_conflicts, extract_font_upload_zip, font_upload_name, validate_font_upload,
+};
+use quire_core::typeset::{ExtractedFontFile, FontZipExtraction, is_zip_bytes};
+
+impl AssetLibrary {
+    /// Individual files and ZIPs follow the same admission and publication rules.
+    pub fn install_font_upload(
+        &self,
+        session: &mut QuireSession,
+        raw_filename: &str,
+        bytes: Vec<u8>,
+        overwrite: bool,
+    ) -> Result<InstalledFontsReport, HostOpError> {
+        let extracted =
+            if raw_filename.to_ascii_lowercase().ends_with(".zip") || is_zip_bytes(&bytes) {
+                extract_font_upload_zip(&bytes)?
+            } else {
+                let filename = font_upload_name(raw_filename, &bytes)?;
+                FontZipExtraction {
+                    fonts: vec![ExtractedFontFile { filename, bytes }],
+                    skipped_variable_count: 0,
+                    skipped_corrupt_count: 0,
+                    skipped_corrupt_names: Vec::new(),
+                }
+            };
+        self.install_fonts(session, extracted, overwrite, PendingFile::write)
+    }
+
+    pub(super) fn install_fonts(
+        &self,
+        session: &mut QuireSession,
+        extracted: FontZipExtraction,
+        overwrite: bool,
+        stage: impl FnMut(&Path, &[u8]) -> Result<PendingFile, HostOpError>,
+    ) -> Result<InstalledFontsReport, HostOpError> {
+        let quarantined = self.quarantine.quarantined_digests();
+        let mut admission_records = Vec::new();
+        let mut faces_added = 0usize;
+        for font in &extracted.fonts {
+            if !quarantined.contains(&font_bytes_digest(&font.bytes)) {
+                let record = validate_font_upload(&font.bytes)?;
+                faces_added = faces_added.saturating_add(record.face_count);
+                admission_records.push(record);
+            }
+        }
+
+        let mut st = self.write_state();
+        let dir = self.root.join("fonts");
+        let mut stored_names = Vec::new();
+        let mut existing_paths = Vec::with_capacity(extracted.fonts.len());
+        for font in &extracted.fonts {
+            let existing = find_colliding_font_file(&dir, &font.filename)?;
+            if let Some(ref path) = existing {
+                stored_names.push(stored_file_name(path, &font.filename));
+            }
+            existing_paths.push(existing);
+        }
+        check_font_conflicts(&stored_names, overwrite)?;
+
+        // Overwriting reloads the whole library. Read it before any write so
+        // deferred sibling changes are included and a failed read changes nothing.
+        let reload = !stored_names.is_empty();
+        let mut replaced_digests = Vec::new();
+        let mut files = if reload {
+            read_user_font_files(&self.root)?
+        } else {
+            Vec::new()
+        };
+        files.retain(|(name, previous)| {
+            let Some(index) = existing_paths.iter().position(|p| {
+                p.as_ref()
+                    .is_some_and(|p| p.file_name() == Some(name.as_ref()))
+            }) else {
+                return true;
+            };
+            if *previous != extracted.fonts[index].bytes {
+                replaced_digests.push(font_bytes_digest(previous));
+            }
+            false
+        });
+        let retained = files.len();
+        files.extend(
+            extracted
+                .fonts
+                .into_iter()
+                .map(|font| (font.filename, font.bytes)),
+        );
+        if reload {
+            session.check_font_reload_capacity(&files, &[], &replaced_digests)
+        } else {
+            session.check_font_upload_capacity(
+                &[],
+                files.iter().map(|(n, b)| (n.as_str(), b.as_slice())),
+            )
+        }
+        .map_err(HostOpError::from_session)?;
+
+        let additions = &files[retained..];
+        publish_fonts(&dir, additions, existing_paths, stage)
+            .inspect_err(|_| self.invalidate_font_meta_cache())?;
+        for digest in replaced_digests {
+            let _ = self.quarantine.remove_matching(&digest);
+        }
+        let filenames: Vec<_> = additions.iter().map(|(name, _)| name.clone()).collect();
+        let saved_paths = filenames
+            .iter()
+            .map(|name| dir.join(name).display().to_string())
+            .collect();
+        if reload {
+            self.replace_session_fonts(session, files, self.quarantine.quarantined_digests());
+        } else {
+            let quarantined = self.quarantine.quarantined_digests();
+            for (name, bytes) in files {
+                if !quarantined.contains(&font_bytes_digest(&bytes)) {
+                    let _ = session.add_user_font_bytes(name, bytes);
+                }
+            }
+        }
+        Ok(InstalledFontsReport {
+            filenames,
+            saved_paths,
+            faces_added,
+            skipped_variable_count: extracted.skipped_variable_count,
+            skipped_corrupt_count: extracted.skipped_corrupt_count,
+            skipped_corrupt_names: extracted.skipped_corrupt_names,
+            admission_records,
+            font_rev: self.publish_font_revision(&mut st),
+            reloaded_session_fonts: reload,
+        })
+    }
+
+    #[cfg(test)]
+    pub fn install_font_bytes(
+        &self,
+        session: &mut QuireSession,
+        raw_filename: &str,
+        bytes: Vec<u8>,
+        overwrite: bool,
+    ) -> Result<(String, usize, u64), HostOpError> {
+        let report = self.install_font_upload(session, raw_filename, bytes, overwrite)?;
+        Ok((
+            report.saved_paths[0].clone(),
+            report.faces_added,
+            report.font_rev,
+        ))
+    }
+}
+
+/// The library write lock covers staging, publication and any rollback. A
+/// failed rename must not leave a mixture of old and new faces on disk.
+fn publish_fonts(
+    dir: &Path,
+    prepared: &[(String, Vec<u8>)],
+    existing_paths: Vec<Option<PathBuf>>,
+    mut stage: impl FnMut(&Path, &[u8]) -> Result<PendingFile, HostOpError>,
+) -> Result<(), HostOpError> {
+    enum Undo {
+        Remove(PathBuf),
+        Restore(PendingFile),
+    }
+    fs::create_dir_all(dir).map_err(|e| HostOpError::io(format!("create fonts dir: {e}")))?;
+    let mut writes = Vec::with_capacity(prepared.len());
+    let mut superseded = Vec::new();
+    for ((name, bytes), existing) in prepared.iter().zip(existing_paths) {
+        let dst = dir.join(name);
+        let pending = stage(&dst, bytes)?;
+        let undo = if let Some(old) = existing {
+            let backup = PendingFile::copy(&old, &old)?;
+            // On case-insensitive filesystems both spellings can name the
+            // same entry. Delete an old spelling only for a distinct new file.
+            if dst
+                .try_exists()
+                .map_err(|e| HostOpError::io(format!("stat font destination: {e}")))?
+            {
+                Undo::Restore(backup)
+            } else {
+                superseded.push((old, backup));
+                Undo::Remove(dst)
+            }
+        } else {
+            Undo::Remove(dst)
+        };
+        writes.push((pending, undo));
+    }
+    let mut applied = Vec::with_capacity(writes.len() + superseded.len());
+    let result = (|| {
+        for (pending, undo) in writes {
+            pending.commit()?;
+            applied.push(undo);
+        }
+        for (old, backup) in superseded {
+            fs::remove_file(&old)
+                .map_err(|e| HostOpError::io(format!("remove superseded font: {e}")))?;
+            applied.push(Undo::Restore(backup));
+        }
+        Ok(())
+    })();
+    result.map_err(|error| {
+        let mut failure = None;
+        for undo in applied.into_iter().rev() {
+            let restored = match undo {
+                Undo::Remove(path) => fs::remove_file(path)
+                    .map_err(|e| HostOpError::io(format!("remove new font: {e}"))),
+                Undo::Restore(file) => file.commit(),
+            };
+            if let Err(err) = restored {
+                failure = Some(err);
+            }
+        }
+        match failure {
+            Some(err) => HostOpError::io(format!("{error}. Font rollback failed: {err}")),
+            None => error,
+        }
+    })
+}

@@ -1,6 +1,7 @@
 use super::system_fonts::BUNDLED_LIBERATION_SERIF;
 use super::*;
 use quire_core::archive::export_project_archive;
+use quire_core::library_rules::{extract_font_upload_zip, font_upload_name};
 use quire_core::model::{AssetId, AssetStore, LiteraryNode, NodeId, NodeKind, Project, Work};
 
 fn session_with_project() -> QuireSession {
@@ -645,6 +646,78 @@ fn install_font_upload_extracts_zip_enforces_conflicts_and_supports_overwrite() 
         vec!["Pack-Bold.ttf", "Pack-Italic.ttf", "Pack-Regular.ttf"]
     );
 
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn failed_font_zip_staging_or_rename_preserves_library_and_session() {
+    let regular = BUNDLED_LIBERATION_SERIF[0];
+    let bold = BUNDLED_LIBERATION_SERIF[2];
+    let zip = build_stored_zip(&[
+        ("A.ttf", bold),
+        ("B.ttf", bold),
+        ("C.ttf", bold),
+        ("D.ttf", bold),
+    ]);
+    let tmp = std::env::temp_dir().join(format!("quire-font-zip-rollback-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    let lib = AssetLibrary::with_system_fonts(tmp.clone(), Arc::new(FontRegistry::new()));
+    let mut session = session_with_project();
+    let dir = tmp.join("fonts");
+
+    // Grow the same library from empty to mixed to fully populated.
+    for additions in [&[][..], &["A.ttf", "b.ttf"][..], &["C.ttf", "D.ttf"][..]] {
+        for name in additions {
+            lib.install_font_bytes(&mut session, name, regular.to_vec(), false)
+                .unwrap();
+        }
+        let before = lib.list();
+        let rev = lib.font_revision();
+        let version = session.state_version();
+        let key = session.archive_font_key();
+        for fail_stage in [true, false] {
+            let err = lib
+                .install_fonts(
+                    &mut session,
+                    extract_font_upload_zip(&zip).unwrap(),
+                    true,
+                    |dst, bytes| {
+                        if fail_stage && dst.ends_with("B.ttf") {
+                            return Err(HostOpError::io("stage second font"));
+                        }
+                        if !fail_stage && dst.ends_with("D.ttf") {
+                            // A real rename onto a directory fails on Windows and Unix.
+                            return PendingFile::write(&dir, bytes);
+                        }
+                        PendingFile::write(dst, bytes)
+                    },
+                )
+                .unwrap_err();
+            assert!(err.contains(if fail_stage {
+                "stage second font"
+            } else {
+                "commit file"
+            }));
+            assert_eq!(fs::read_dir(&dir).unwrap().count(), before.fonts.len());
+            for name in &before.fonts {
+                assert_eq!(fs::read(dir.join(name)).unwrap(), regular);
+            }
+            let after = lib.list();
+            assert_eq!(after.fonts, before.fonts);
+            assert_eq!(after.font_digests, before.font_digests);
+            assert_eq!(lib.font_revision(), rev);
+            assert_eq!(session.state_version(), version);
+            assert_eq!(session.archive_font_key(), key);
+        }
+    }
+    let installed = lib
+        .install_font_upload(&mut session, "fonts.zip", zip, true)
+        .unwrap();
+    assert_eq!(installed.filenames.len(), 4);
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 4);
+    for name in installed.filenames {
+        assert_eq!(fs::read(dir.join(name)).unwrap(), bold);
+    }
     let _ = fs::remove_dir_all(&tmp);
 }
 
