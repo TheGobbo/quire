@@ -631,32 +631,12 @@ fn render_sheets(
     } else {
         loaded.doc.clone()
     };
-    let mut page_warnings: Vec<StructuredWarning> = Vec::new();
-    if loaded.tail_damage.any() {
-        page_warnings.push(StructuredWarning::source_pdf_damaged(
-            None,
-            None,
-            format!(
-                "source PDF appears damaged or truncated: {}; cross-reference table was reconstructed and trailing pages may be incomplete",
-                loaded.tail_damage.label()
-            ),
-        ));
-    }
-
+    let mut page_warnings = loaded.document_damage.clone();
     let mut forms_by_source: BTreeMap<usize, FormPage> = BTreeMap::new();
     for src_idx in referenced_src_indices {
         if let std::collections::btree_map::Entry::Vacant(e) = forms_by_source.entry(src_idx) {
             let page_id = all_source_page_ids[src_idx];
-            if loaded.dangling_content_pages.contains(&src_idx) {
-                page_warnings.push(StructuredWarning::source_pdf_damaged(
-                    Some(src_idx + 1),
-                    None,
-                    format!(
-                        "source PDF page {} referenced a missing content object and was rendered blank",
-                        src_idx + 1
-                    ),
-                ));
-            }
+            page_warnings.extend(loaded.page_damage.get(&(src_idx + 1)).cloned());
             e.insert(page_to_form_xobject(
                 &mut doc,
                 page_id,

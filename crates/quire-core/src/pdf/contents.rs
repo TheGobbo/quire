@@ -1,8 +1,125 @@
+use std::collections::{BTreeMap, HashMap};
+
 use lopdf::{DecompressError, Dictionary, Document, Object, ObjectId, Stream};
 
 use super::{ImposeError, SourceObjects};
 use crate::diagnostics::StructuredWarning;
 use crate::policy::MAX_PAGE_CONTENT_DECOMPRESS_BYTES;
+
+/// Inspect raw references before sanitization turns missing objects into nulls.
+/// Keep page indices, since sparse object numbers may change before repair.
+#[derive(Default)]
+pub(super) struct PageContents {
+    pub damage: BTreeMap<usize, StructuredWarning>,
+    rewrite: Vec<usize>,
+}
+
+impl PageContents {
+    pub fn inspect(doc: &Document, pages: &[ObjectId]) -> Self {
+        let mut result = Self::default();
+        let mut shared = HashMap::new();
+        for (index, &page) in pages.iter().enumerate() {
+            let Ok(root) = doc.get_dictionary(page).and_then(|p| p.get(b"Contents")) else {
+                continue;
+            };
+            // Null at the dictionary level is absent. Inside an array every
+            // member must resolve to a stream (ISO 32000-1 §§7.3.9–10, Table 30).
+            let empty = match doc.dereference(root) {
+                Ok((_, Object::Null)) => continue,
+                Ok((id, Object::Stream(_))) => {
+                    if id != root.as_reference().ok() {
+                        result.rewrite.push(index);
+                    }
+                    continue;
+                }
+                Ok((id, Object::Array(items))) => {
+                    let check = || inspect_array(doc, items);
+                    let (kept, alias) = match id {
+                        Some(key) => *shared.entry(key).or_insert_with(check),
+                        None => check(),
+                    };
+                    if kept == items.len() {
+                        if alias || id != root.as_reference().ok() {
+                            result.rewrite.push(index);
+                        }
+                        continue;
+                    }
+                    kept == 0
+                }
+                _ => true,
+            };
+            result.rewrite.push(index);
+            let page = index + 1;
+            let risk = if empty {
+                "may render blank"
+            } else {
+                "may be incomplete"
+            };
+            let warning = StructuredWarning::source_pdf_damaged(
+                Some(page),
+                None,
+                format!(
+                    "source PDF appears damaged or truncated: page {page} has invalid or missing content objects and {risk}. Export a fresh PDF and import it again before printing"
+                ),
+            );
+            result.damage.insert(page, warning);
+        }
+        result
+    }
+
+    /// Keep other users of a shared array untouched. Resolve reference chains
+    /// in print copies because some readers only follow one link in an array.
+    pub fn apply(&self, doc: &mut Document, pages: &[ObjectId]) -> lopdf::Result<()> {
+        let mut shared = HashMap::new();
+        for &index in &self.rewrite {
+            let page = pages[index];
+            let value = doc.get_dictionary(page)?.get(b"Contents")?;
+            let replacement = match doc.dereference(value) {
+                Ok((id, Object::Stream(_))) => id,
+                Ok((Some(id), Object::Array(_))) if shared.contains_key(&id) => shared[&id],
+                Ok((id, Object::Array(items))) => {
+                    let kept: Vec<_> = items
+                        .iter()
+                        .filter_map(|item| stream_id(doc, item).map(Object::Reference))
+                        .collect();
+                    let replacement =
+                        (!kept.is_empty()).then(|| doc.add_object(Object::Array(kept)));
+                    if let Some(id) = id {
+                        shared.insert(id, replacement);
+                    }
+                    replacement
+                }
+                _ => None,
+            };
+            let page = doc.get_dictionary_mut(page)?;
+            if let Some(id) = replacement {
+                page.set("Contents", id);
+            } else {
+                page.remove(b"Contents");
+            }
+        }
+        Ok(())
+    }
+}
+
+fn stream_id(doc: &Document, item: &Object) -> Option<ObjectId> {
+    let (id, Object::Stream(_)) = doc.dereference(item).ok()? else {
+        return None;
+    };
+    id
+}
+
+fn inspect_array(doc: &Document, items: &[Object]) -> (usize, bool) {
+    let mut valid = 0;
+    let mut alias = false;
+    for item in items {
+        if let Some(target) = stream_id(doc, item) {
+            valid += 1;
+            alias |= Some(target) != item.as_reference().ok();
+        }
+    }
+    (valid, alias)
+}
 
 fn entries(value: &Object) -> &[Object] {
     match value {

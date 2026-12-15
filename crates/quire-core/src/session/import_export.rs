@@ -33,9 +33,8 @@ use crate::importer::{
 };
 use crate::impose::{
     CreepMode, DuplexMode, ImposedResult, LoadedPdf, effective_creep_mm,
-    generate_calibration_sheet_pdf, impose_loaded_pdf_with_options, impose_pdf_with_options,
-    inspect_pdf, load_pdf_for_imposition, parse_page_range, plan_signatures_for_document,
-    sheet_size_slug,
+    generate_calibration_sheet_pdf, impose_loaded_pdf_with_options, inspect_pdf,
+    load_pdf_for_imposition, parse_page_range, plan_signatures_for_document, sheet_size_slug,
 };
 use crate::model::layout::BUNDLED_DEFAULT_FONT;
 use crate::model::{
@@ -652,22 +651,8 @@ impl QuireSession {
                 vol.layout.drop_cap.normalize_keys();
             }
             if let ProjectSource::PreTypesetPdf(ref mut pdf) = project.source {
-                // Keep previously recorded damaged-source and dropped-content notices when the
-                // embedded PDF was already repaired before saving (pages whose content streams
-                // were missing still render blank after cross-reference repair). Legacy text-only
-                // PDF warnings are classified once at the archive load boundary in `archive.rs`,
-                // so `MixedPageSizes` is re-derived cleanly from `inspect_pdf` while
-                // `SourcePdfDamaged` deduplicates by `WarningCode` and carries into imposition.
-                let prior_preserved_warnings: Vec<StructuredWarning> = pdf
-                    .import_warnings
-                    .iter()
-                    .filter(|w| match w.code {
-                        WarningCode::SourcePdfDamaged | WarningCode::DroppedContent => true,
-                        WarningCode::General => w.detail.is_none(),
-                        _ => false,
-                    })
-                    .cloned()
-                    .collect();
+                // Reinspection sees repaired bytes. Preserve prior findings by
+                // source page and keep document-level notices separate.
                 let inspected = inspect_pdf(&pdf.bytes, Some(&pdf.title))
                     .map_err(|e| SessionError::Archive(ArchiveError::InvalidPdf(e.to_string())))?;
                 if let Some(repaired) = inspected.repaired_bytes {
@@ -675,13 +660,22 @@ impl QuireSession {
                 }
                 pdf.info = inspected.info;
                 let mut merged_warnings = inspected.warnings;
-                for warn in prior_preserved_warnings {
-                    let is_damage_dup = warn.code == WarningCode::SourcePdfDamaged
-                        && merged_warnings
-                            .iter()
-                            .any(|w| w.code == WarningCode::SourcePdfDamaged);
-                    if !is_damage_dup && !merged_warnings.iter().any(|w| w.message == warn.message)
-                    {
+                let mut damage: HashSet<_> = merged_warnings
+                    .iter()
+                    .filter(|w| w.code == WarningCode::SourcePdfDamaged)
+                    .map(|w| w.page)
+                    .collect();
+                let mut other = HashSet::new();
+                for warn in std::mem::take(&mut pdf.import_warnings) {
+                    let keep = match warn.code {
+                        WarningCode::SourcePdfDamaged => damage.insert(warn.page),
+                        WarningCode::DroppedContent => other.insert(warn.message.clone()),
+                        WarningCode::General if warn.detail.is_none() => {
+                            other.insert(warn.message.clone())
+                        }
+                        _ => false,
+                    };
+                    if keep {
                         merged_warnings.push(warn);
                     }
                 }
@@ -1727,27 +1721,15 @@ impl QuireSession {
         self.compiled_cache.get(&volume_id).map(|c| &c.diagnostics)
     }
 
-    fn ensure_loaded_pdf(
-        &mut self,
-        volume_id: u32,
-        is_pdf: bool,
-    ) -> Result<Arc<LoadedPdf>, SessionError> {
-        let key = (volume_id, is_pdf);
+    fn ensure_loaded_pdf(&mut self, volume_id: u32) -> Result<Arc<LoadedPdf>, SessionError> {
+        let key = (volume_id, self.project()?.is_pdf());
         if self.memory_profile != crate::typeset::MemoryProfile::LowMemory
             && let Some((cached_key, cached)) = &self.loaded_pdf_cache
             && *cached_key == key
         {
             return Ok(Arc::clone(cached));
         }
-        let loaded = if is_pdf {
-            let bytes = self
-                .project()?
-                .source_pdf_bytes()
-                .ok_or_else(|| SessionError::InvalidInput("missing source PDF bytes".into()))?;
-            load_pdf_for_imposition(bytes)?
-        } else {
-            self.load_compiled_pdf(volume_id)?
-        };
+        let loaded = self.load_book_pdf(volume_id)?;
         let loaded = Arc::new(loaded);
         if self.memory_profile != crate::typeset::MemoryProfile::LowMemory {
             self.loaded_pdf_cache = Some((key, Arc::clone(&loaded)));
@@ -1755,7 +1737,12 @@ impl QuireSession {
         Ok(loaded)
     }
 
-    fn load_compiled_pdf(&self, volume_id: u32) -> Result<LoadedPdf, SessionError> {
+    fn load_book_pdf(&self, volume_id: u32) -> Result<LoadedPdf, SessionError> {
+        if let Some(pdf) = self.project()?.pdf_project() {
+            let mut loaded = load_pdf_for_imposition(&pdf.bytes)?;
+            loaded.restore_damage(&pdf.import_warnings);
+            return Ok(loaded);
+        }
         let compiled = self
             .compiled_cache
             .get(&volume_id)
@@ -1791,75 +1778,29 @@ impl QuireSession {
                 });
             }
             let is_pdf = self.project()?.is_pdf();
-            if is_pdf {
-                let (imp_spec, caliper_mm, pdf_page_count, import_warnings) = {
-                    let project = self.project()?;
-                    let vol = project
-                        .volume(volume_id)
-                        .ok_or(SessionError::VolumeNotFound(volume_id))?;
-                    let ProjectSource::PreTypesetPdf(pdf) = &project.source else {
-                        unreachable!();
-                    };
-                    (
-                        vol.imposition.clone(),
-                        vol.paper_caliper_mm,
-                        pdf.info.page_count,
-                        pdf.import_warnings.clone(),
-                    )
-                };
-                imp_spec.validate().map_err(SessionError::from)?;
-                if signature_index.is_some() {
-                    crate::impose::render::check_impose_signature_index(
-                        pdf_page_count,
-                        &imp_spec,
-                        signature_index,
-                    )?;
-                }
-                let mut imposed = if self.memory_profile == crate::typeset::MemoryProfile::LowMemory
-                {
-                    let pdf_bytes = self.project()?.source_pdf_bytes().ok_or_else(|| {
-                        SessionError::InvalidInput("missing source PDF bytes".into())
-                    })?;
-                    impose_pdf_with_options(pdf_bytes, &imp_spec, caliper_mm, signature_index)?
-                } else {
-                    let loaded = self.ensure_loaded_pdf(volume_id, true)?;
-                    impose_loaded_pdf_with_options(&loaded, &imp_spec, caliper_mm, signature_index)?
-                };
-                for warn in &import_warnings {
-                    if warn.code == WarningCode::SourcePdfDamaged
-                        && !imposed.warnings.contains(&warn.message)
-                    {
-                        imposed.push_structured_warning(warn.clone());
-                    }
-                }
-                return Ok(imposed);
-            }
-
             if signature_index.is_some() {
                 self.ensure_imposed_print_ready(volume_id, signature_index)?;
-            } else if !self.compiled_cache.contains_key(&volume_id) {
+            } else if !is_pdf && !self.compiled_cache.contains_key(&volume_id) {
                 self.compile_and_inspect(volume_id)?;
             }
-            let (imp_spec, caliper_mm) = {
-                let vol = self
-                    .project()?
-                    .volume(volume_id)
-                    .ok_or(SessionError::VolumeNotFound(volume_id))?;
-                (
-                    engine_imposition(&vol.imposition, false),
-                    vol.paper_caliper_mm,
-                )
-            };
+            let project = self.project()?;
+            let vol = project
+                .volume(volume_id)
+                .ok_or(SessionError::VolumeNotFound(volume_id))?;
+            let imp_spec = engine_imposition(&vol.imposition, is_pdf);
+            let caliper_mm = vol.paper_caliper_mm;
             imp_spec.validate().map_err(SessionError::from)?;
             if signature_index.is_some() {
-                let total_pages = self
-                    .compiled_cache
-                    .get(&volume_id)
+                let total_pages = project
+                    .pdf_source()
+                    .map(|pdf| pdf.page_count)
+                    .or_else(|| {
+                        self.compiled_diagnostics(volume_id)
+                            .map(|diag| diag.total_pages)
+                    })
                     .ok_or_else(|| {
                         SessionError::InvalidInput("missing compiled book in cache".into())
-                    })?
-                    .diagnostics
-                    .total_pages;
+                    })?;
                 crate::impose::render::check_impose_signature_index(
                     total_pages,
                     &imp_spec,
@@ -1868,13 +1809,13 @@ impl QuireSession {
             }
             let mut imposed = if self.memory_profile == crate::typeset::MemoryProfile::LowMemory {
                 crate::impose::render::impose_owned_pdf_with_options(
-                    self.load_compiled_pdf(volume_id)?,
+                    self.load_book_pdf(volume_id)?,
                     &imp_spec,
                     caliper_mm,
                     signature_index,
                 )?
             } else {
-                let loaded = self.ensure_loaded_pdf(volume_id, false)?;
+                let loaded = self.ensure_loaded_pdf(volume_id)?;
                 impose_loaded_pdf_with_options(&loaded, &imp_spec, caliper_mm, signature_index)?
             };
             if let Some(diag) = self.compiled_diagnostics(volume_id) {
@@ -1955,7 +1896,7 @@ impl QuireSession {
             let imp_spec = engine_imposition(&vol.imposition, is_pdf);
             let caliper_mm = vol.paper_caliper_mm;
             imp_spec.validate().map_err(SessionError::from)?;
-            let loaded = self.ensure_loaded_pdf(volume_id, is_pdf)?;
+            let loaded = self.ensure_loaded_pdf(volume_id)?;
             let job = crate::impose::render::ImpositionJob::new(&loaded, &imp_spec, caliper_mm)?;
             let num_sigs = job.signature_count();
             let pad_w = num_sigs.to_string().len().max(2);
@@ -1968,10 +1909,15 @@ impl QuireSession {
                 let mut writer = ZipWriter::new(&mut cursor);
                 let opts =
                     SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+                let mut first_signature = BTreeMap::new();
                 let job_warnings = job.render_signatures(|sig, pdf_bytes, page_warnings| {
                     for warning in page_warnings {
-                        if warning.page.is_some() {
-                            warnings.push_structured_with(|| warning);
+                        if let Some(page) = warning.page {
+                            // Every copy of a source page has the same stream and
+                            // annotation findings. Count them once, even past the log cap.
+                            if *first_signature.entry(page).or_insert(sig) == sig {
+                                warnings.push_structured_with(|| warning);
+                            }
                         } else {
                             warnings.push_structured_summary(warning);
                         }
@@ -2001,13 +1947,6 @@ impl QuireSession {
                         warnings.push_structured_summary(warning.clone());
                     } else {
                         warnings.push_structured_with(|| warning.clone());
-                    }
-                }
-            }
-            if let ProjectSource::PreTypesetPdf(pdf) = &self.project()?.source {
-                for warning in &pdf.import_warnings {
-                    if warning.code == WarningCode::SourcePdfDamaged {
-                        warnings.push_structured_summary(warning.clone());
                     }
                 }
             }
@@ -2189,7 +2128,7 @@ impl QuireSession {
                     // Use the same actual-size settings as a compiled trim proof.
                     return Ok(PrintExport {
                         bytes: crate::pdf::extract_pdf_pages_with_warnings(
-                            &sample,
+                            load_pdf_for_imposition(&sample)?,
                             &[1],
                             &mut warnings,
                         )?,
@@ -2220,20 +2159,18 @@ impl QuireSession {
             } else if imposed_sheet {
                 // Use the job's modal page size for trim and sewing marks even when
                 // the sample includes an odd-sized cover.
-                let loaded = self.ensure_loaded_pdf(volume_id, is_pdf)?;
+                let loaded = self.ensure_loaded_pdf(volume_id)?;
                 let total = loaded.page_count();
                 check_page(total)?;
                 let end = start_page.saturating_add(sample_count - 1).min(total);
                 test_imp.page_range = Some(format!("{start_page}-{end}"));
                 impose_loaded_pdf_with_options(&loaded, &test_imp, caliper_mm, None)?
             } else {
-                let raw_pdf = self
-                    .compiled_pdf(volume_id)
-                    .ok_or_else(|| SessionError::InvalidInput("missing source PDF bytes".into()))?;
-                check_page(inspect_pdf(raw_pdf, None)?.info.page_count)?;
+                let loaded = self.load_book_pdf(volume_id)?;
+                check_page(loaded.page_count())?;
                 return Ok(PrintExport {
                     bytes: crate::pdf::extract_pdf_pages_with_warnings(
-                        raw_pdf,
+                        loaded,
                         &[page_1based],
                         &mut warnings,
                     )?,

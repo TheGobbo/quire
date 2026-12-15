@@ -7,12 +7,13 @@ use std::collections::{BTreeMap, HashSet};
 use lopdf::{Dictionary, Document, Object, ObjectId};
 use thiserror::Error;
 
-use crate::diagnostics::StructuredWarning;
+use crate::diagnostics::{StructuredWarning, WarningCode};
 use crate::error::ErrorReason;
 use crate::model::{
     MAX_PAGE_RANGE_PAGES, MAX_SOURCE_PDF_BYTES, MM_TO_PT, PageDirection, PdfSourceInfo,
 };
-use crate::policy::PAGE_TREE_DEPTH;
+use crate::policy::{PAGE_TREE_DEPTH, PDF_RENUMBER_AT_ID};
+use contents::PageContents;
 
 #[derive(Debug, Error)]
 #[non_exhaustive]
@@ -220,13 +221,8 @@ pub fn inspect_pdf(bytes: &[u8], filename: Option<&str>) -> Result<InspectedPdf,
     }
 
     let mut all_dims_pt = Vec::with_capacity(page_count);
-    let mut pages_with_missing_contents = 0usize;
-
     for &page_id in &page_ids {
         all_dims_pt.push(effective_page_size_pt(&doc, page_id)?);
-        if page_has_dangling_contents(&doc, page_id) {
-            pages_with_missing_contents += 1;
-        }
     }
 
     // Preserve the print geometry. Even rounding to a tenth of a millimetre can
@@ -241,32 +237,10 @@ pub fn inspect_pdf(bytes: &[u8], filename: Option<&str>) -> Result<InspectedPdf,
         sizes.observe(index + 1, *size, (page_width_mm, page_height_mm));
     }
 
-    let mut warnings = Vec::new();
-    let tail_damage = check_pdf_tail_damage(bytes);
-    let is_damaged = tail_damage.any() || pages_with_missing_contents > 0;
-    if is_damaged {
-        let detail = match (tail_damage.any(), pages_with_missing_contents) {
-            (true, n) if n > 0 => format!(
-                "{} and {n} page(s) reference missing content objects (those pages will render blank)",
-                tail_damage.label()
-            ),
-            (true, _) => format!(
-                "{}; cross-reference table was reconstructed and trailing pages may be incomplete",
-                tail_damage.label()
-            ),
-            (false, n) => {
-                format!("{n} page(s) reference missing content objects and will render blank")
-            }
-        };
-        warnings.push(StructuredWarning::source_pdf_damaged(
-            None,
-            (pages_with_missing_contents > 0).then_some(pages_with_missing_contents),
-            format!("source PDF appears damaged or truncated: {detail}"),
-        ));
-    }
+    let contents = PageContents::inspect(&doc, &page_ids);
+    let tail_warning = pdf_tail_warning(bytes);
     let mixed = sizes.warning();
     let mixed_page_sizes = mixed.is_some();
-    warnings.extend(mixed);
 
     let (meta_title, meta_author) = read_pdf_info_metadata(&doc);
     let title = meta_title
@@ -277,8 +251,8 @@ pub fn inspect_pdf(bytes: &[u8], filename: Option<&str>) -> Result<InspectedPdf,
     let page_direction = preferences::page_direction(&doc);
     // Repair is best-effort: if re-serialization fails or grows beyond `MAX_SOURCE_PDF_BYTES`,
     // keep the original bytes so damaged PDFs remain importable with their warning.
-    let repaired_bytes = if is_damaged {
-        match repair_damaged_pdf_doc(&mut doc, &page_ids) {
+    let repaired_bytes = if tail_warning.is_some() || !contents.damage.is_empty() {
+        match repair_damaged_pdf_doc(&mut doc, page_ids, &contents) {
             Ok(repaired) if repaired.len() <= MAX_SOURCE_PDF_BYTES => Some(repaired),
             _ => None,
         }
@@ -305,56 +279,13 @@ pub fn inspect_pdf(bytes: &[u8], filename: Option<&str>) -> Result<InspectedPdf,
                 Default::default()
             },
         },
-        warnings,
+        warnings: tail_warning
+            .into_iter()
+            .chain(contents.damage.into_values())
+            .chain(mixed)
+            .collect(),
         repaired_bytes,
     })
-}
-
-fn strip_dangling_page_contents(
-    doc: &mut Document,
-    page_ids: &[ObjectId],
-    existing: &HashSet<ObjectId>,
-) {
-    for &page_id in page_ids {
-        let contents = doc
-            .get_dictionary(page_id)
-            .ok()
-            .and_then(|d| d.get(b"Contents").ok().cloned());
-        match contents {
-            Some(Object::Reference(id)) if !existing.contains(&id) => {
-                if let Ok(dict) = doc.get_dictionary_mut(page_id) {
-                    dict.remove(b"Contents");
-                }
-            }
-            Some(Object::Reference(arr_id)) => {
-                let mut empty_array = false;
-                if let Some(Object::Array(items)) = doc.objects.get_mut(&arr_id) {
-                    items.retain(|it| {
-                        !matches!(it, Object::Reference(r) if !existing.contains(r))
-                            && !matches!(it, Object::Null)
-                    });
-                    empty_array = items.is_empty();
-                }
-                if empty_array && let Ok(dict) = doc.get_dictionary_mut(page_id) {
-                    dict.remove(b"Contents");
-                }
-            }
-            Some(Object::Array(mut items)) => {
-                items.retain(|it| {
-                    !matches!(it, Object::Reference(r) if !existing.contains(r))
-                        && !matches!(it, Object::Null)
-                });
-                if let Ok(dict) = doc.get_dictionary_mut(page_id) {
-                    if items.is_empty() {
-                        dict.remove(b"Contents");
-                    } else {
-                        dict.set("Contents", Object::Array(items));
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
 }
 
 fn prune_dangling_page_tree_kids(doc: &mut Document, existing: &HashSet<ObjectId>) {
@@ -408,7 +339,8 @@ fn prune_dangling_page_tree_kids(doc: &mut Document, existing: &HashSet<ObjectId
 
 fn repair_damaged_pdf_doc(
     doc: &mut Document,
-    page_ids: &[ObjectId],
+    page_ids: Vec<ObjectId>,
+    contents: &PageContents,
 ) -> Result<Vec<u8>, ImposeError> {
     // Reopening a repaired file must not mistake a broken visibility
     // condition for an explicitly null one and print previously hidden ink.
@@ -423,9 +355,8 @@ fn repair_damaged_pdf_doc(
         }
     }
     let existing: HashSet<ObjectId> = doc.objects.keys().copied().collect();
-    strip_dangling_page_contents(doc, page_ids, &existing);
     prune_dangling_page_tree_kids(doc, &existing);
-    nullify_dangling_references(doc, &existing);
+    prepare_page_contents(doc, page_ids, &existing, contents)?;
     let null_trailer_keys: Vec<Vec<u8>> = doc
         .trailer
         .iter()
@@ -438,11 +369,6 @@ fn repair_damaged_pdf_doc(
     if doc.version.is_empty() {
         doc.version = "1.5".to_string();
     }
-    if doc.max_id >= 1_000_000 {
-        doc.renumber_objects();
-    } else {
-        doc.max_id = doc.objects.keys().map(|&(n, _)| n).max().unwrap_or(0);
-    }
     let mut out = Vec::with_capacity(16_384);
     if doc.save_modern(&mut out).is_err() {
         out.clear();
@@ -451,55 +377,49 @@ fn repair_damaged_pdf_doc(
     Ok(out)
 }
 
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct PdfTailDamage {
-    pub(crate) missing_eof: bool,
-    pub(crate) missing_startxref: bool,
-}
-
-impl PdfTailDamage {
-    pub(crate) fn any(self) -> bool {
-        self.missing_eof || self.missing_startxref
-    }
-
-    pub(crate) fn label(self) -> &'static str {
-        match (self.missing_eof, self.missing_startxref) {
-            (true, true) => "missing startxref and %%EOF markers",
-            (true, false) => "missing %%EOF marker",
-            (false, true) => "missing startxref marker",
-            (false, false) => "",
-        }
-    }
-}
-
-fn check_pdf_tail_damage(bytes: &[u8]) -> PdfTailDamage {
+fn pdf_tail_warning(bytes: &[u8]) -> Option<StructuredWarning> {
     let tail = &bytes[bytes.len().saturating_sub(2048)..];
-    PdfTailDamage {
-        missing_eof: !tail.windows(5).any(|w| w == b"%%EOF"),
-        missing_startxref: !tail.windows(9).any(|w| w == b"startxref"),
-    }
+    let issue = match (
+        tail.windows(5).any(|w| w == b"%%EOF"),
+        tail.windows(9).any(|w| w == b"startxref"),
+    ) {
+        (false, false) => "missing startxref and %%EOF markers",
+        (false, true) => "missing %%EOF marker",
+        (true, false) => "missing startxref marker",
+        (true, true) => return None,
+    };
+    Some(StructuredWarning::source_pdf_damaged(
+        None,
+        None,
+        format!(
+            "source PDF appears damaged or truncated: {issue}. Trailing pages may be incomplete. Check the last pages or import a fresh PDF before printing"
+        ),
+    ))
 }
 
-fn page_has_dangling_contents(doc: &Document, page_id: ObjectId) -> bool {
-    let Ok(dict) = doc.get_dictionary(page_id) else {
-        return false;
-    };
-    let Ok(contents) = dict.get(b"Contents") else {
-        return false;
-    };
-    match contents {
-        Object::Reference(id) => match doc.objects.get(id) {
-            None => true,
-            Some(Object::Array(items)) => items
-                .iter()
-                .any(|it| matches!(it, Object::Reference(r) if !doc.objects.contains_key(r))),
-            _ => false,
-        },
-        Object::Array(items) => items
-            .iter()
-            .any(|it| matches!(it, Object::Reference(r) if !doc.objects.contains_key(r))),
-        _ => false,
+/// Clear broken references before allocating anything. Otherwise references
+/// to missing objects can start pointing at new streams or overflow max_id.
+fn prepare_page_contents(
+    doc: &mut Document,
+    mut page_ids: Vec<ObjectId>,
+    existing: &HashSet<ObjectId>,
+    contents: &PageContents,
+) -> Result<Vec<ObjectId>, ImposeError> {
+    nullify_dangling_references(doc, existing);
+    if doc.max_id >= PDF_RENUMBER_AT_ID {
+        let count = page_ids.len();
+        doc.renumber_objects();
+        page_ids = doc.get_pages().into_values().collect();
+        if page_ids.len() != count {
+            return Err(ImposeError::InvalidStructure(
+                "page tree changed during PDF repair".into(),
+            ));
+        }
+    } else {
+        doc.max_id = doc.objects.keys().map(|&(n, _)| n).max().unwrap_or(0);
     }
+    contents.apply(doc, &page_ids)?;
+    Ok(page_ids)
 }
 
 fn title_from_pdf_filename(filename: &str) -> Option<String> {
@@ -718,13 +638,34 @@ pub struct LoadedPdf {
     pub(crate) facing_margins_mm: Option<(f64, f64)>,
     /// Empty pages known from the original typeset frames, before imposition padding.
     pub(crate) blank_pages: Vec<usize>,
-    pub(crate) dangling_content_pages: HashSet<usize>,
+    pub(crate) page_damage: BTreeMap<usize, StructuredWarning>,
+    pub(crate) document_damage: Vec<StructuredWarning>,
     pub(crate) source_objects: SourceObjects,
     pub(crate) raw_len: usize,
-    pub(crate) tail_damage: PdfTailDamage,
 }
 
 impl LoadedPdf {
+    /// Repaired bytes no longer contain the original defects. Keep the page
+    /// identities recorded at import, including in a reopened project.
+    pub(crate) fn restore_damage(&mut self, warnings: &[StructuredWarning]) {
+        for warning in warnings
+            .iter()
+            .filter(|w| w.code == WarningCode::SourcePdfDamaged)
+        {
+            if let Some(page) = warning.page {
+                self.page_damage
+                    .entry(page)
+                    .or_insert_with(|| warning.clone());
+            } else if !self
+                .document_damage
+                .iter()
+                .any(|w| w.detail == warning.detail)
+            {
+                self.document_damage.push(warning.clone());
+            }
+        }
+    }
+
     pub fn page_count(&self) -> usize {
         self.all_source_page_ids.len()
     }
@@ -740,24 +681,10 @@ pub fn load_pdf_for_imposition(source_pdf: &[u8]) -> Result<LoadedPdf, ImposeErr
     }
 
     let initial_page_ids: Vec<ObjectId> = page_map.into_values().collect();
-    // Snapshot original object IDs, detect dangling /Contents refs for warnings, and rewrite
-    // every dangling indirect reference across the document to Null (ISO 32000-1 §7.3.10)
-    // BEFORE allocating any Form XObjects so damaged PDFs never collide with new objects or
-    // overflow `max_id` on huge dangling references (e.g. `u32::MAX 0 R`).
     let original_object_ids: HashSet<ObjectId> = doc.objects.keys().copied().collect();
-    let dangling_content_pages: HashSet<usize> = initial_page_ids
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, &pid)| page_has_dangling_contents(&doc, pid).then_some(idx))
-        .collect();
-    nullify_dangling_references(&mut doc, &original_object_ids);
-    let all_source_page_ids = if doc.max_id >= 1_000_000 {
-        doc.renumber_objects();
-        doc.get_pages().into_values().collect::<Vec<ObjectId>>()
-    } else {
-        doc.max_id = doc.objects.keys().map(|&(n, _)| n).max().unwrap_or(0);
-        initial_page_ids
-    };
+    let contents = PageContents::inspect(&doc, &initial_page_ids);
+    let all_source_page_ids =
+        prepare_page_contents(&mut doc, initial_page_ids, &original_object_ids, &contents)?;
     let source_objects = SourceObjects::capture(&doc);
     let sizes: Vec<_> = all_source_page_ids
         .iter()
@@ -776,7 +703,6 @@ pub fn load_pdf_for_imposition(source_pdf: &[u8]) -> Result<LoadedPdf, ImposeErr
             .collect(),
         _ => Vec::new(),
     };
-    let tail_damage = check_pdf_tail_damage(source_pdf);
 
     Ok(LoadedPdf {
         doc,
@@ -785,10 +711,10 @@ pub fn load_pdf_for_imposition(source_pdf: &[u8]) -> Result<LoadedPdf, ImposeErr
         page_sizes_mm,
         facing_margins_mm: None,
         blank_pages: Vec::new(),
-        dangling_content_pages,
+        page_damage: contents.damage,
+        document_damage: pdf_tail_warning(source_pdf).into_iter().collect(),
         source_objects,
         raw_len: source_pdf.len(),
-        tail_damage,
     })
 }
 
@@ -847,11 +773,15 @@ pub fn extract_pdf_pages(
     source_pdf: &[u8],
     pages_1based: &[usize],
 ) -> Result<Vec<u8>, ImposeError> {
-    extract_pdf_pages_with_warnings(source_pdf, pages_1based, &mut Vec::new())
+    extract_pdf_pages_with_warnings(
+        load_pdf_for_imposition(source_pdf)?,
+        pages_1based,
+        &mut Vec::new(),
+    )
 }
 
 pub(crate) fn extract_pdf_pages_with_warnings(
-    source_pdf: &[u8],
+    loaded: LoadedPdf,
     pages_1based: &[usize],
     warnings: &mut Vec<StructuredWarning>,
 ) -> Result<Vec<u8>, ImposeError> {
@@ -860,7 +790,7 @@ pub(crate) fn extract_pdf_pages_with_warnings(
             "pages_1based must contain at least one page".into(),
         ));
     }
-    let loaded = load_pdf_for_imposition(source_pdf)?;
+    warnings.extend(loaded.document_damage);
     let mut doc = loaded.doc;
     let all_page_ids = loaded.all_source_page_ids;
     let total = all_page_ids.len();
@@ -878,6 +808,7 @@ pub(crate) fn extract_pdf_pages_with_warnings(
                 "duplicate page {p} in pages_1based"
             )));
         }
+        warnings.extend(loaded.page_damage.get(&p).cloned());
         kept_ids.push(all_page_ids[p - 1]);
     }
 
@@ -1184,4 +1115,42 @@ fn resolve_page_rotate(doc: &Document, page_id: ObjectId) -> Result<i64, ImposeE
         90 | 180 | 270 => norm,
         _ => 0,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lopdf::{Stream, dictionary};
+
+    #[test]
+    fn sparse_object_numbers_cannot_redirect_missing_content_to_a_new_object()
+    -> Result<(), ImposeError> {
+        for highest in [PDF_RENUMBER_AT_ID - 1, PDF_RENUMBER_AT_ID] {
+            let mut doc = Document::new();
+            let root = doc.new_object_id();
+            let ink = (highest, 0);
+            let missing = (highest + 1, 0);
+            let page = doc.add_object(dictionary! {
+                "Type" => "Page", "Parent" => root,
+                "Contents" => vec![Object::Reference(ink), missing.into(), Object::Reference((u32::MAX,0))],
+            });
+            doc.set_object(
+                root,
+                dictionary! {"Type"=>"Pages","Kids"=>vec![page.into()],"Count"=>1},
+            );
+            let catalog = doc.add_object(dictionary! {"Type"=>"Catalog","Pages"=>root});
+            doc.trailer.set("Root", catalog);
+            doc.set_object(ink, Stream::new(Dictionary::new(), b"q Q".to_vec()));
+            doc.max_id = highest;
+            let existing = doc.objects.keys().copied().collect();
+            let contents = PageContents::inspect(&doc, &[page]);
+            assert_eq!(contents.damage[&1].page, Some(1));
+            let pages = prepare_page_contents(&mut doc, vec![page], &existing, &contents)?;
+            let streams = doc.get_page_contents(pages[0]);
+            assert_eq!(streams.len(), 1);
+            assert_eq!(doc.get_object(streams[0])?.as_stream()?.content, b"q Q");
+            assert_eq!(streams[0] != ink, highest >= PDF_RENUMBER_AT_ID);
+        }
+        Ok(())
+    }
 }
