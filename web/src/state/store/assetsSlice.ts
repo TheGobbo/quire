@@ -87,10 +87,13 @@ export function createAssetsSlice(
 
   const reportUploadProblem = (error: unknown, file: File) => {
     const { t } = deps.i18n;
-    const message = error instanceof QuireError && (error.code === 'invalid_input' || error.code === 'file_read_failed')
-      ? t('warn.withSourceFile', { file: file.name, message: humanizeError(error, t).message })
+    const notice = error instanceof QuireError && (error.code === 'invalid_input' || error.code === 'file_read_failed')
+      ? {
+          message: t('warn.withSourceFile', { file: file.name, message: humanizeError(error, t).message }),
+          summary: { label: t('toast.uploadFailed'), subject: file.name },
+        }
       : undefined;
-    h.reportProblem(error, null, message);
+    h.reportProblem(error, null, notice);
   };
 
   const batchReport = () => {

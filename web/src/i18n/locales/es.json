@@ -1166,6 +1166,8 @@
   "toast.assetRemoveFailed": "No se pudo quitar «{id}»",
   "toast.themeApplied": "theme.css personalizado aplicado",
   "toast.themeReset": "theme.css personalizado restablecido",
+  "toast.uploadFailed": "No se cargó",
+  "toast.shelfSavedShort": "Guardado",
   "toast.shelfSaved": "«{title}» guardado en la Estantería local",
   "toast.browserShelfSaved": "«{title}» guardado en el almacenamiento del navegador",
   "toast.shelfOpened": "«{title}» abierto desde la Estantería",

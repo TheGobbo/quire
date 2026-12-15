@@ -1166,6 +1166,8 @@
   "toast.assetRemoveFailed": "„{id}“ konnte nicht entfernt werden",
   "toast.themeApplied": "Eigene theme.css angewendet",
   "toast.themeReset": "Eigene theme.css zurückgesetzt",
+  "toast.uploadFailed": "Nicht geladen",
+  "toast.shelfSavedShort": "Gespeichert",
   "toast.shelfSaved": "„{title}“ im Buchregal gespeichert",
   "toast.browserShelfSaved": "„{title}“ im Browserspeicher gesichert",
   "toast.shelfOpened": "„{title}“ aus dem Buchregal geöffnet",

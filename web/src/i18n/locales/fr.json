@@ -1166,6 +1166,8 @@
   "toast.assetRemoveFailed": "Impossible de retirer « {id} »",
   "toast.themeApplied": "theme.css personnalisé appliqué",
   "toast.themeReset": "theme.css personnalisé réinitialisé",
+  "toast.uploadFailed": "Échec de l’envoi",
+  "toast.shelfSavedShort": "Enregistré",
   "toast.shelfSaved": "« {title} » enregistré dans la Bibliothèque locale",
   "toast.browserShelfSaved": "« {title} » enregistré dans le stockage du navigateur",
   "toast.shelfOpened": "« {title} » ouvert depuis la Bibliothèque",
