@@ -4,12 +4,12 @@ import {
   isInformationalWarning,
   toStructuredList,
 } from '@/client/humanizeError';
+import { matchedSheetPresetId, SHEET_PRESETS } from '@/client/sheetPresets';
 import type {
   ImpositionFormat,
   SewingMarksMode,
   WarningCode,
 } from '@/client/types';
-import { SHEET_PRESETS } from '@/features/ribbon/SheetControls';
 import { STEPS } from '@/features/tutorial/steps';
 import { useDirtyGuard, useDirtyState } from '@/features/useDirtyGuard';
 import { useI18n } from '@/i18n';
@@ -152,9 +152,9 @@ export function ImposeOptionsDialog() {
   const [creepPick, setCreepPick] = useState<{ format: ImpositionFormat; view: CreepView } | null>(
     null,
   );
-  const [forcedCustomAtDims, setForcedCustomAtDims] = useState<{ w: number; h: number } | null>(
-    null,
-  );
+  const [editedPreset, setEditedPreset] = useState<string | null>(null);
+  const sheetPreset = imp ? matchedSheetPresetId(imp) : null;
+  if (editedPreset !== null && editedPreset !== sheetPreset) setEditedPreset(null);
   const [resetNonce, setResetNonce] = useState(0);
 
   // Ruler calculator state for Paper caliper sub-settings (linked both ways to `caliperMm`).
@@ -179,7 +179,7 @@ export function ImposeOptionsDialog() {
     setSyncedVolumeId(activeVolumeId);
     if (reset) {
       setStackSheets(sheets);
-      setForcedCustomAtDims(null);
+      setEditedPreset(null);
     }
     if (
       reset ||
@@ -414,10 +414,10 @@ export function ImposeOptionsDialog() {
   const handleSelectSheetPreset = useCallback(
     (presetId: string, values: ImposeOptionsFormValues) => {
       if (presetId === 'custom') {
-        setForcedCustomAtDims({ w: values.sheet_width_mm, h: values.sheet_height_mm });
+        setEditedPreset(matchedSheetPresetId(values));
         return;
       }
-      setForcedCustomAtDims(null);
+      setEditedPreset(null);
       const preset = SHEET_PRESETS.find((p) => p.id === presetId);
       if (!preset) return;
       const portrait = values.sheet_height_mm > values.sheet_width_mm;
@@ -435,13 +435,10 @@ export function ImposeOptionsDialog() {
       const long = Math.max(values.sheet_width_mm, values.sheet_height_mm);
       const nextW = orientation === 'portrait' ? short : long;
       const nextH = orientation === 'portrait' ? long : short;
-      if (forcedCustomAtDims) {
-        setForcedCustomAtDims({ w: nextW, h: nextH });
-      }
       setInnerSheet(false);
       void updateImposition({ sheet_width_mm: nextW, sheet_height_mm: nextH });
     },
-    [forcedCustomAtDims, updateImposition],
+    [updateImposition],
   );
 
   const handleEditStack = useCallback(
@@ -492,10 +489,7 @@ export function ImposeOptionsDialog() {
 
   if (!imp || !bounds || !volumeSettings) return null;
 
-  const customSheetForced =
-    forcedCustomAtDims !== null &&
-    Math.abs(imp.sheet_width_mm - forcedCustomAtDims.w) < 0.01 &&
-    Math.abs(imp.sheet_height_mm - forcedCustomAtDims.h) < 0.01;
+  const customSheetForced = editedPreset !== null && editedPreset === sheetPreset;
 
   const stackCalc = caliperFromStack(stackMm, stackSheets, bounds.paper_caliper_mm);
   const stackRangeError =

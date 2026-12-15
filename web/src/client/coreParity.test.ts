@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_FONT_FAMILY } from '@/client/fontSummary';
+import { matchedSheetPresetId, SHEET_PRESETS } from '@/client/sheetPresets';
 import type { DuplexMode, SignaturePlan, VolumeSettingsView } from '@/client/types';
 import {
   decodeOutputSide,
@@ -29,7 +30,6 @@ import {
 import { markDash, markInk } from '@/features/imposeOptions/ImposePreview';
 import { frameAt } from '@/features/imposeOptions/imposePreviewStage';
 import { buildSignaturesMapSettingsSections } from '@/features/panels/SignaturesMapDialog';
-import { SHEET_PRESETS } from '@/features/ribbon/SheetControls';
 import {
   DEFAULT_IMPORT_BOUNDS,
   ENGINE_MAX_UNDO_DEPTH,
@@ -745,7 +745,7 @@ describe('quire-core mirror parity', () => {
     expect(flipped.cy(20)).toBeCloseTo(210 - -2.0 - 20, 6);
   });
 
-  it('keeps Studio numeric input bounds and sheetSizeSlug presets aligned with quire-core validate()', () => {
+  it('keeps Studio numeric input bounds aligned with quire-core validate()', () => {
     const layoutRust = readRust('crates/quire-core/src/model/layout.rs');
     const impRust = readRust('crates/quire-core/src/model/imposition.rs');
 
@@ -1040,34 +1040,21 @@ describe('quire-core mirror parity', () => {
     expect(widthTrackSrc).toContain('widthBounds.max');
     const bookPagesControlsSrc = readRust('web/src/features/bookPages/bookPages.options.ts');
     expect(bookPagesControlsSrc).toContain('bounds.page_artwork');
+  });
 
-    // Parse `crates/quire-core/src/impose/plan.rs::sheet_size_slug` directly so every Rust branch
-    // and every SheetControls preset stays in lockstep with `helpers.ts::sheetSizeSlug`.
-    const planRust = readRust('crates/quire-core/src/impose/plan.rs');
-    const slugFnMatch = /pub fn sheet_size_slug\b[\s\S]*?^\}/m.exec(planRust);
-    expect(slugFnMatch, 'missing sheet_size_slug in plan.rs').not.toBeNull();
-    const rustBranches = [
-      ...slugFnMatch![0].matchAll(
-        /near\(w,\s*([0-9.]+)\)\s*&&\s*near\(h,\s*([0-9.]+)\)\s*\{\s*"([^"]+)"\.into\(\)/g,
-      ),
-    ];
-    expect(rustBranches.length).toBeGreaterThanOrEqual(SHEET_PRESETS.length * 2);
-    for (const [, wStr, hStr, expectedSlug] of rustBranches) {
-      expect(
-        sheetSizeSlug({ sheet_width_mm: Number(wStr), sheet_height_mm: Number(hStr) }),
-        `plan.rs ${wStr}x${hStr} -> ${expectedSlug}`,
-      ).toBe(expectedSlug);
+  it('uses exact Rust paper dimensions for selectors and download names in either orientation', () => {
+    for (const { id, long, short } of SHEET_PRESETS) {
+      for (const [w, h] of [[long, short], [short, long]]) {
+        const sheet = { sheet_width_mm: w, sheet_height_mm: h };
+        expect(matchedSheetPresetId(sheet)).toBe(id);
+        expect(sheetSizeSlug(sheet)).toBe(w === long ? id : `${id}-portrait`);
+        for (const [x, y] of [[w - 0.4, h], [w, h + 0.5], [w + 0.125, h - 0.125]]) {
+          const custom = { sheet_width_mm: x, sheet_height_mm: y };
+          expect(matchedSheetPresetId(custom)).toBe('custom');
+          expect(sheetSizeSlug(custom)).toBe(`${x}x${y}mm`);
+        }
+      }
     }
-    for (const preset of SHEET_PRESETS) {
-      expect(sheetSizeSlug({ sheet_width_mm: preset.long, sheet_height_mm: preset.short })).toBe(
-        preset.id,
-      );
-      expect(sheetSizeSlug({ sheet_width_mm: preset.short, sheet_height_mm: preset.long })).toBe(
-        `${preset.id}-portrait`,
-      );
-    }
-    expect(slugFnMatch![0]).toContain('format!("{}x{}mm"');
-    expect(sheetSizeSlug({ sheet_width_mm: 250, sheet_height_mm: 180 })).toBe('250x180mm');
   });
 
   it('matches MISSING_GLYPH_SAMPLE_CAP against crates/quire-core/src/typeset/preflight.rs', () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SHEET_PRESETS } from './SheetControls';
+import { SHEET_PRESETS } from '@/client/sheetPresets';
 
 describe('sheet presets', () => {
   it('labels in inches only sizes that are exact half inches, and ISO sizes stay in mm', () => {

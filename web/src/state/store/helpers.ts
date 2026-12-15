@@ -1,4 +1,5 @@
 import type { ProblemEntry } from '@/client/diagnosticReport';
+import { matchedSheetPresetId } from '@/client/sheetPresets';
 import type {
   ChapterOverride,
   ChapterView,
@@ -369,23 +370,13 @@ export function slugFile(title: string, suffix: string): string {
   return `${slug || 'quire'}-${cleanSuffix}`;
 }
 
-// mirrors crates/quire-core/src/impose/plan.rs (sheet_size_slug)
 export function sheetSizeSlug(imp?: { sheet_width_mm: number; sheet_height_mm: number }): string {
   if (!imp) return 'a4';
   const w = imp.sheet_width_mm;
   const h = imp.sheet_height_mm;
-  const near = (a: number, b: number) => Math.abs(a - b) < 0.6;
-  if (near(w, 297) && near(h, 210)) return 'a4';
-  if (near(w, 210) && near(h, 297)) return 'a4-portrait';
-  if (near(w, 279.4) && near(h, 215.9)) return 'letter';
-  if (near(w, 215.9) && near(h, 279.4)) return 'letter-portrait';
-  if (near(w, 355.6) && near(h, 215.9)) return 'legal';
-  if (near(w, 215.9) && near(h, 355.6)) return 'legal-portrait';
-  if (near(w, 420) && near(h, 297)) return 'a3';
-  if (near(w, 297) && near(h, 420)) return 'a3-portrait';
-  if (near(w, 431.8) && near(h, 279.4)) return 'tabloid';
-  if (near(w, 279.4) && near(h, 431.8)) return 'tabloid-portrait';
-  return `${Math.round(w)}x${Math.round(h)}mm`;
+  const id = matchedSheetPresetId(imp);
+  if (id === 'custom') return `${w}x${h}mm`;
+  return h > w ? `${id}-portrait` : id;
 }
 
 /** Shared read_chapter options for Studio Text view: always fetch canonical markup + inline AST. */
