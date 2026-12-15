@@ -859,7 +859,7 @@ export function renderImposeOptionsPreview({
     g,
   );
 
-  const sheetDim = `${formatNumber(g.realW, g.realW % 1 ? 1 : 0)} × ${formatDimMm(g.realH, mmUnit, formatNumber)}`;
+  const sheetDim = `${formatNumber(g.realW, 3)} × ${formatDimMm(g.realH, mmUnit, formatNumber)}`;
   const sideLabel = side === 'back' ? t('impose.preview.back') : t('impose.preview.front');
   const hasTurnedCells = g.cells.some((c) => c.label !== null && c.angle === 180);
 

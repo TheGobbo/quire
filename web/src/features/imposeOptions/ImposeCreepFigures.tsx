@@ -21,7 +21,6 @@ import {
 import {
   computeCreepEdge,
   computeSheetDiagramGeo,
-  formatDimMm,
   formatScaleNote,
   IMPOSE_SHEET_LONG,
   type ImposeScaleSpecs,
@@ -33,6 +32,7 @@ import {
   type ImposeOptionsFormValues,
   type ImposePreviewLink,
   type ImposePreviewTab,
+  printMmPrecision,
   snapCreepMm,
 } from './imposeOptionsModel';
 import styles from './ImposeOptions.module.css';
@@ -41,9 +41,9 @@ export type CreepView = 'sheet' | 'stacked' | 'edge';
 
 type CssVars = CSSProperties & Record<`--${string}`, string | number | undefined>;
 
-/** Every creep number the preview prints, at the creep field's 0.001 mm precision. */
+/** The legend and linked dimensions use the creep field's precision. */
 export function creepMmText(formatNumber: I18nContextValue['formatNumber'], mm: number): string {
-  return formatNumber(snapCreepMm(mm), 3, 2);
+  return formatNumber(snapCreepMm(mm) || mm, printMmPrecision(mm), 2);
 }
 
 /** True-value summary sentence for the Creep stage foot (never derived from schematic pixels). */
@@ -148,7 +148,7 @@ export function renderCreepDiagram({
   const bifolia = ladder.length > 0 ? ladder.length : imp.sheets_per_signature * perSheet;
   const hasCreep = effectiveCreepMm > 0 && bifolia > 1;
   const mmUnit = t('unit.mm');
-  const creepDimValue = formatDimMm(effectiveCreepMm, mmUnit, formatNumber, 2);
+  const creepDimValue = `${creepMmText(formatNumber, effectiveCreepMm)} ${mmUnit}`;
   const creepLinked = ctx.isLinked('creep');
   const summaryText = creepSummaryLine(
     { t, formatNumber },

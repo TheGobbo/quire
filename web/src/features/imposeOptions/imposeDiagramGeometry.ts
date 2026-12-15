@@ -19,6 +19,7 @@ import {
   type DiagramStageBox,
   mapSchematic,
 } from '@/ui/diagram';
+import { printMmPrecision } from './imposeOptionsModel';
 
 /** Canonical long-side extent in schematic drawing units for every sheet size. */
 export const IMPOSE_SHEET_LONG = 297;
@@ -593,8 +594,7 @@ export function formatDimMm(
   value: number,
   unit: string,
   formatNumber: I18nContextValue['formatNumber'],
-  digits?: number,
+  minDigits = 0,
 ): string {
-  const d = digits ?? (Math.abs(value % 1) > 1e-4 ? 1 : 0);
-  return `${formatNumber(value, d, d)} ${unit}`;
+  return `${formatNumber(value, printMmPrecision(value), minDigits)} ${unit}`;
 }

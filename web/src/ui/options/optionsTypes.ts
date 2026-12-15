@@ -145,6 +145,8 @@ export interface OptionsFieldDef<
   labelId?: string;
   /** Numeric or slider UI step (`min` and `max` always come from `bounds[boundKey ?? id]`). */
   step?: number;
+  /** Fraction digits for the current number, independent of the arrow step. */
+  precision?: (value: number) => number;
   integer?: boolean;
   unit?: string;
   placeholder?: string;

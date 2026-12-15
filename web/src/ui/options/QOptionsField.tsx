@@ -187,6 +187,7 @@ export function QOptionsField<
             min={bound?.min}
             max={bound?.max}
             step={field.step}
+            precision={field.precision?.(numeric)}
             integer={field.integer}
             unit={field.unit}
             disabled={disabled}

@@ -232,6 +232,11 @@ export function viewForImposeLink(
   }
 }
 
+/** Keep a fourth decimal for a saved shift that would otherwise display as zero. */
+export function printMmPrecision(mm: number): number {
+  return mm !== 0 && Math.round(Math.abs(mm) * 1000) === 0 ? 4 : 3;
+}
+
 /** Snaps a creep shift in mm to 0.001 mm, stripping IEEE-754 noise so sibling pages round alike. */
 export function snapCreepMm(mm: number): number {
   const micro = Math.round(Math.abs(mm) * 1e6);

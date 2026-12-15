@@ -7,6 +7,7 @@ import {
   STACK_SHEETS_MAX,
   STACK_SHEETS_MIN,
 } from './caliperStack';
+import { printMmPrecision } from './imposeOptionsModel';
 import styles from './ImposeOptions.module.css';
 
 export interface ImposeBlurCommitInputProps {
@@ -149,6 +150,7 @@ export function CreepMmInput({
       min={bounds.creep_mm.min}
       max={bounds.creep_mm.max}
       step={0.05}
+      precision={printMmPrecision(value)}
       unit={unit}
       readOnly={autoCreep}
       testId="input-creep-mm"
