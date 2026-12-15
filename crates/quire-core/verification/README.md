@@ -76,6 +76,17 @@ remaining space using front and back weights.
 - `placements` checks all five weight pairs and the order of their leading
   blank counts. Reversing the two-to-one split exchanges whole blank leaves.
   An odd blank page remains at the back in both directions.
+- `ready_after_schedule` connects the occupied pages and schedule to the
+  Rust `finish_plan` constructor. The constructor checks all five
+  `BlankPlacement` choices against the expected number of leading leaves.
+  It preserves the sheet vector, the selected source indices and both
+  flyleaf counts. The padded count equals the offset after the last signature.
+
+[signature.rs](signature.rs) checks the two lookups on the actual
+[SignaturePlan](../src/model/imposition/signature.rs). `content_start` puts
+the first reading page after the front flyleaves and leading blanks.
+`source_page_index` returns the selected occurrence's source index, or the
+logical index itself when no range was supplied.
 
 ## Fold tables and page addresses
 
@@ -135,11 +146,12 @@ total large enough for the leading blanks and content, `every_page` and
 `page_order` prove that each reading index has a unique position in reading order.
 
 [`selected_occurrence`](reading.rs) connects a successful range expansion to
-that mapping and the fold model. Given a checked format and a schedule with
-room for the leading blanks and the full selection, each requested occurrence
-has a signature, sheet and table cell. Its folded position is upright and
-maps back to the requested source page, including repeated selections.
-This describes the complete book before a reprint or duplex pass filters its sides.
+that mapping and the fold model. Given a packed plan for the selection and a
+matching format, each requested occurrence has a signature, sheet and table
+cell. Its folded position is upright. The one-based label returned by the
+Rust `preview_source_page` and the zero-based source index used for print
+both name the requested page, including repeated selections. This describes
+the complete book before a reprint or duplex pass filters its sides.
 
 ## From table entries to sheet cells
 
@@ -170,6 +182,12 @@ of every side the caller requests. This includes preflight callers that stop
 early. `selected_occurrence` identifies the position in this iterator that
 carries each requested copy of a page.
 
+`printed_cell` works in the opposite direction. Starting at any cell the
+iterator produced, it recovers a position in the signature. Given a selected
+range within the document or a full book, source lookup at a reading cell
+stays in bounds and agrees with the preview. A cell outside the reading
+interval has no source, even in a signature filled entirely by blanks.
+
 ## Duplex output
 
 [duplex.rs](duplex.rs) checks the [print pass ordering](../src/impose/duplex.rs)
@@ -180,12 +198,15 @@ Separate passes keep just their own side. Only the manual and backs-only passes
 can reverse the back stack. The proof preserves repeated inputs and makes no
 assumption that the input already has matched pairs.
 
-The proofs assume consistent sheet counts and sizes representable by `usize`.
-The Rust suite checks the `BlankPlacement` weight dispatch and the outer
-[`planned_sides`](../src/impose/fold.rs) loop that calls `signature_sides` in
-order and joins the results. The proofs do not cover those calls, page-range
-string parsing, source-index lookup, allocation failures, physical dimensions,
-rendered ink, PDF serialization or a printer's duplex settings.
+## Proof boundaries
+
+The proofs assume representable sizes and consistent inputs. The Rust suite
+checks page-range string parsing, [the planner](../src/impose/plan.rs) passing
+the selected length and settings to the packing functions, and the outer
+[`planned_sides`](../src/impose/fold.rs) iterator joining signatures in order.
+It also checks the source forms painted into exported PDFs. Those calls,
+allocation failures, physical dimensions, rendered ink, PDF serialization
+and the printer's duplex settings remain outside the proofs.
 
 ## How to change a format
 

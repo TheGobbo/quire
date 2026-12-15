@@ -209,7 +209,7 @@ fn compute_signature_overflow_pages(plan: &SignaturePlan) -> Option<usize> {
     // side of the text, so the total number of placed pages is not its end.
     let last_capacity = plan.sheets_per_sig.last()? * plan.pages_per_sheet;
     let start = plan.padded_pages.saturating_sub(last_capacity);
-    let text_start = plan.front_flyleaf_pages + plan.leading_blank_pages;
+    let text_start = plan.content_start();
     let text_end = text_start + plan.logical_pages;
     let trailing = plan.front_flyleaf_pages.saturating_sub(start)
         + text_end.saturating_sub(start.max(text_start))

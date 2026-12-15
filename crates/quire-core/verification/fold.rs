@@ -9,6 +9,7 @@
 
 use crate::duplex::sides::{SheetCell, SheetSide};
 use crate::packing::signatures::{advance_signature, selected_page};
+use crate::signature::SignaturePlan;
 use assembly::CellPages;
 use cells::FoldCellTemplate;
 use layout::FoldLayout;

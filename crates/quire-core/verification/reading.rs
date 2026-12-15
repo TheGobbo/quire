@@ -1,6 +1,7 @@
 //! From a requested occurrence to its signature, sheet and cell.
 //! `p` is the one-based source page in segment `i`. Both `k` in the
 //! expanded selection and `local` in the padded signature are zero-based.
+use crate::duplex::sides::SheetSide;
 use crate::fold::assembly::{self, CellPages};
 use crate::fold::cells;
 use crate::fold::layout::{self, FoldLayout, binding::PageDirection};
@@ -8,22 +9,118 @@ use crate::fold::pairing;
 use crate::packing::signatures as packing;
 use crate::page_range::selection;
 use crate::physical;
+use crate::signature::{BlankPlacement, SignaturePlan, first_page, resolves};
 use vstd::prelude::*;
 
 verus! {
+    spec fn within_document(plan: SignaturePlan, total: usize) -> bool {
+        match plan.source_page_indices {
+            Some(pages) => selection::bounded(pages@, total),
+            None => plan.logical_pages == total,
+        }
+    }
+
+    // A printed source is zero-based. A one-based preview label names the
+    // same source. A blank slot never exposes either index.
+    spec fn agree(
+        plan: SignaturePlan, total: usize, base: usize, local: usize, printed: Option<usize>,
+    ) -> bool {
+        let position = (local + 1) as usize;
+        &&& local + 1 <= usize::MAX
+        &&& packing::can_preview(plan, base, position)
+        &&& match printed {
+            None => forall|shown: Option<usize>| #[trigger] packing::displays(plan, base, position, shown)
+                ==> shown.is_none(),
+            Some(k) => {
+                &&& k < plan.logical_pages
+                &&& exists|source: usize| #[trigger] resolves(plan, k, source)
+                &&& forall|source: usize| #[trigger] resolves(plan, k, source) ==> {
+                    &&& source < total
+                    &&& forall|shown: Option<usize>| #[trigger] packing::displays(plan, base, position, shown)
+                        ==> shown == Some((source + 1) as usize)
+                }
+            }
+        }
+    }
+
+    proof fn slot_agreement(
+        plan: SignaturePlan, placement: BlankPlacement, total: usize, sig: int, local: usize,
+        printed: Option<usize>,
+    )
+        requires
+            packing::packed(plan, placement), within_document(plan, total),
+            0 <= sig < plan.sheets_per_sig.len(),
+            local < plan.sheets_per_sig@[sig] * plan.pages_per_sheet,
+            packing::matches_selection(
+                packing::offset(plan.sheets_per_sig@, plan.pages_per_sheet, sig) + local,
+                first_page(plan) as usize, plan.logical_pages, printed,
+            ),
+        ensures agree(plan, total, packing::offset(plan.sheets_per_sig@, plan.pages_per_sheet, sig) as usize,
+            local, printed),
+    {
+        packing::step_fits(plan.sheets_per_sig@, plan.pages_per_sheet, sig);
+        if let Some(k) = printed {
+            match plan.source_page_indices {
+                Some(pages) => assert(resolves(plan, k, pages@[k as int])),
+                None => assert(resolves(plan, k, k)),
+            }
+        }
+    }
+
+    // Work backwards from any cell the iterator produced. This also covers
+    // jobs with no selection and signatures with only flyleaves or padding.
+    proof fn printed_cell(
+        plan: SignaturePlan, placement: BlankPlacement, total: usize, sig: int,
+        grid: FoldLayout, direction: PageDirection, out: Seq<SheetSide>, produced: Seq<bool>,
+        side: int, slot: int,
+    )
+        requires
+            packing::packed(plan, placement), within_document(plan, total),
+            plan.pages_per_sheet == grid.pages_per_sheet, 0 <= sig < plan.sheets_per_sig.len(),
+            pairing::paired(grid, direction, plan, sig, out, produced),
+            0 <= side < out.len(), produced[side], 0 <= slot < out[side].cells.len(),
+        ensures ({
+            let s = out[side];
+            let ts = layout::templates(grid, s.is_back);
+            let j = assembly::position(ts[slot], grid.cols, direction is Rtl);
+            let n = (plan.sheets_per_sig@[sig] * plan.pages_per_sheet) as usize;
+            let base = packing::offset(plan.sheets_per_sig@, plan.pages_per_sheet, sig) as usize;
+            &&& 0 <= j < ts.len()
+            &&& exists|local: usize| #[trigger] cells::is_page(
+                ts[j], n, plan.pages_per_sheet, s.sheet_in_sig, local,
+            ) && agree(plan, total, base, local, s.cells@[slot].page)
+        }),
+    {
+        let sizes = plan.sheets_per_sig@;
+        let pps = plan.pages_per_sheet;
+        packing::step_fits(sizes, pps, sig);
+        let base = packing::offset(sizes, pps, sig) as usize;
+        let n = (sizes[sig] * pps) as usize;
+        let s = out[side];
+        let ts = layout::templates(grid, s.is_back);
+        let t = ts[assembly::position(ts[slot], grid.cols, direction is Rtl)];
+        let printed = s.cells@[slot].page;
+        let local = choose|local: usize| #[trigger] cells::is_page(t, n, pps, s.sheet_in_sig, local)
+            && packing::matches_selection(base + local, first_page(plan) as usize, plan.logical_pages, printed);
+        slot_agreement(plan, placement, total, sig, local, printed);
+    }
+
     // The planner counts occurrences, including deliberate copies of a page.
     proof fn selected_occurrence(
         segments: Seq<selection::PageRangeSegment>, total: usize, limit: usize, pages: Vec<usize>,
-        i: int, p: usize, sizes: Seq<usize>, start: usize, grid: FoldLayout, direction: PageDirection,
+        i: int, p: usize, plan: SignaturePlan, placement: BlankPlacement,
+        grid: FoldLayout, direction: PageDirection,
     )
         requires
             selection::exact(segments, total, limit, Ok(pages)),
             0 <= i < segments.len(),
             segments[i].start <= p <= selection::last(segments[i], total),
             layout::layout_for(grid, grid.format),
-            start + pages.len() <= packing::offset(sizes, grid.pages_per_sheet, sizes.len() as int)
-                <= usize::MAX,
+            packing::packed(plan, placement), plan.pages_per_sheet == grid.pages_per_sheet,
+            plan.source_page_indices == Some(pages),
         ensures ({
+            let sizes = plan.sheets_per_sig@;
+            let start = first_page(plan) as usize;
             let pps = grid.pages_per_sheet;
             let cols = grid.cols;
             let rows = grid.rows;
@@ -34,12 +131,19 @@ verus! {
             let k = selection::position(segments, total, i, p as int);
             &&& 0 <= k < pages.len()
             &&& pages@[k] + 1 == p
+            &&& resolves(plan, k as usize, (p - 1) as usize)
             &&& exists|sig: int, local: usize, cell: int, sheet: usize| {
                 let n = (sizes[sig] * pps) as usize;
+                let base = packing::offset(sizes, pps, sig) as usize;
                 let ts = if cell >= front.len() { back } else { front };
                 &&& #[trigger] packing::maps_to(
                     sizes, pps, start, pages.len() as usize, sig, local, k as usize,
                 )
+                &&& local + 1 <= usize::MAX
+                &&& packing::can_preview(plan, base, (local + 1) as usize)
+                &&& forall|shown: Option<usize>| #[trigger] packing::displays(
+                    plan, base, (local + 1) as usize, shown,
+                ) ==> shown == Some(p)
                 &&& 0 <= cell < cs.len() && sheet < sizes[sig]
                 &&& cells::valid_address(cs[cell], n, pps, sheet)
                 &&& cells::is_page(cs[cell], n, pps, sheet, local)
@@ -58,13 +162,15 @@ verus! {
                     cs[cell], Some(k as usize),
                 )
                 &&& pairing::carries(
-                    grid, direction, sizes, sig, start, pages.len() as usize, sheet,
+                    grid, direction, plan, sig, sheet,
                     cell >= front.len(), cs[cell], k as usize,
                 )
             }
         }),
     {
         layout::checked_format(grid, grid.format);
+        let sizes = plan.sheets_per_sig@;
+        let start = first_page(plan) as usize;
         let pps = grid.pages_per_sheet;
         let cols = grid.cols;
         let rows = grid.rows;
@@ -79,6 +185,7 @@ verus! {
             #[trigger] packing::maps_to(sizes, pps, start, count, sig, local, k as usize);
 
         packing::step_fits(sizes, pps, sig);
+        slot_agreement(plan, placement, total, sig, local, Some(k as usize));
         let sheets = sizes[sig];
         let n = (sheets * pps) as usize;
         let w = pps as int / 2;

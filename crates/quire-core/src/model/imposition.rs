@@ -1,5 +1,7 @@
 mod duplex;
+mod signature;
 pub use duplex::DuplexMode;
+pub use signature::{BlankPlacement, SignaturePlan};
 
 use serde::{Deserialize, Serialize};
 
@@ -40,10 +42,6 @@ pub const MAX_SOURCE_PDF_BYTES: usize = 128 * 1024 * 1024;
 
 fn default_true() -> bool {
     true
-}
-
-fn default_folio_pages_per_sheet() -> usize {
-    4
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -220,24 +218,6 @@ impl SewingMarksSpec {
         b.sewing_tape_width_mm
             .check("sewing_marks.tape_width_mm", self.tape_width_mm, mm)
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
-#[serde(rename_all = "snake_case")]
-pub enum BlankPlacement {
-    /// Place all printer padding blanks at the end of the book (default).
-    #[default]
-    AllAtBack,
-    /// Split printer padding blanks between front and back, rounding leading blanks down to even whole leaves so page 1 starts on a recto.
-    Split,
-    /// Place roughly 2/3 of blank leaves at the front (rounded up to whole even leaves, so 1 or 2 blank leaves all go at the front while keeping page 1 on a recto) and the remainder at the back.
-    MoreInFront,
-    /// Place up to ~1/3 of blank leaves at the front (rounded down to even whole leaves so page 1 starts on a recto) and the remainder at the back.
-    MoreInBack,
-    /// Place every whole blank leaf at the front of the book so page 1 starts on a recto; an odd leftover blank page goes at the back.
-    AllAtFront,
 }
 
 /// Quarter turn applied to every imported source PDF page before it is scaled and placed in its
@@ -527,45 +507,6 @@ impl Default for ImpositionSpec {
             page_range: None,
             source_rotation: SourceRotation::None,
         }
-    }
-}
-
-/// `minimum_sheets` fits the selected pages and flyleaves before any gathering
-/// padding. `sheets_per_sig` lists the folded sheets in each actual gathering.
-/// Each sheet holds `pages_per_sheet` pages (4 Folio, 8 Quarto, 16 Octavo, 32 Sextodecimo).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
-pub struct SignaturePlan {
-    pub logical_pages: usize,
-    // Zero-based source page for each logical position in an explicit, valid range.
-    // Repetitions are intentional. Without a mapping, positions follow the source in order.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts-rs", ts(optional))]
-    pub source_page_indices: Option<Vec<usize>>,
-    pub padded_pages: usize,
-    pub blank_pages: usize,
-    #[serde(default = "default_folio_pages_per_sheet")]
-    pub pages_per_sheet: usize,
-    #[serde(default)]
-    pub front_flyleaf_pages: usize,
-    #[serde(default)]
-    pub back_flyleaf_pages: usize,
-    #[serde(default)]
-    pub leading_blank_pages: usize,
-    #[serde(default)]
-    pub trailing_blank_pages: usize,
-    #[serde(default)]
-    pub minimum_sheets: usize,
-    pub total_sheets: usize,
-    pub sheets_per_sig: Vec<usize>,
-}
-
-impl SignaturePlan {
-    pub(crate) fn source_page_index(&self, logical: usize) -> usize {
-        self.source_page_indices
-            .as_ref()
-            .map_or(logical, |pages| pages[logical])
     }
 }
 
