@@ -558,13 +558,13 @@ fn build_tool_definitions(transport: McpTransport) -> Value {
         tool_def::<StageAssetBatchMcpArgs>(
             transport,
             "stage_asset_batch",
-            "Stage replacement images from files or ZIP.",
+            "Stage images or a ZIP.",
             false,
         ),
         tool_def::<ApplyAssetBatchMcpArgs>(
             transport,
             "apply_asset_batch",
-            "Apply staged images.",
+            "Preview or apply staged images.",
             false,
         ),
         tool_def::<OutputPathMcpArgs>(

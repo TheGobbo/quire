@@ -1204,13 +1204,15 @@ export type AssetBatchStageReport = { batch_id: string, volume_id: number, state
  */
 project_headroom_bytes: number, 
 /**
- * Aggregate byte delta across all `matched` rows in this batch.
+ * Signed change in uncompressed archive bytes, including replacement metadata.
  */
 projected_delta_bytes: number, 
 /**
  * Non-zero when applying all `matched` rows would exceed the maximum project archive budget.
  */
 over_limit_bytes: number, rows: Array<AssetBatchRow>, };
+
+export type AssetBatchSelectionReport = { batch_id: string, state_version: number, projected_delta_bytes: number, over_limit_bytes: number, };
 
 export type AssetBatchApplyReport = { replaced_count: number, replaced_asset_ids: Array<AssetId>, diagnostics: Array<ImageDiagnostic>, state_version: number, warnings?: Array<string>, structured_warnings?: Array<StructuredWarning>, };
 
@@ -1968,7 +1970,7 @@ export type SetImageDpiCapsArgs = { enabled: boolean, };
 
 export type ImageDpiCapsReport = { eligible: number, changed: number, };
 
-export type ApplyBookAssetBatchCommand = { batch_id: string, selected_asset_ids?: Array<AssetId>, expected_state_version?: number, };
+export type ApplyBookAssetBatchCommand = { batch_id: string, dry_run?: boolean, selected_asset_ids?: Array<AssetId>, expected_state_version?: number, };
 
 export type DiscardBookAssetBatchCommand = { batch_id?: string, };
 

@@ -1716,6 +1716,28 @@ fn mcp_batch_replace_added_pages_edit_proofing_and_asset_sniff_contracts() {
         "invalid_input"
     );
 
+    for transport in [None, Some(&http)] {
+        let preview = srv
+            .dispatch_tool(
+                "apply_asset_batch",
+                &json!({
+                    "batch_id": batch_id, "dry_run": true,
+                    "selected_asset_ids": ["hero.svg"], "expected_state_version": staged_ver,
+                }),
+                transport,
+            )
+            .unwrap();
+        for field in [
+            "batch_id",
+            "state_version",
+            "projected_delta_bytes",
+            "over_limit_bytes",
+        ] {
+            assert_eq!(preview[field], staged[field]);
+        }
+        assert!(preview.get("replaced_count").is_none());
+    }
+
     let applied = srv
         .dispatch_tool(
             "apply_asset_batch",

@@ -430,3 +430,154 @@ fn book_settings_and_repeated_previews_use_the_same_archive_delta_as_export() {
         assert!(cached.after(available + 1).is_err());
     }
 }
+
+fn image_data(size: usize) -> Vec<u8> {
+    format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {size} {size}"><circle cx="8" cy="8" r="6"/></svg>"#).into_bytes()
+}
+
+fn batch_project() -> Project {
+    let mut work = Work::default();
+    let mut blocks = Vec::new();
+    for name in ["plate-a.svg", "plate-b.svg"] {
+        let id = work.assets.insert(name, "image/svg+xml", image_data(32));
+        blocks.push(Block::Image {
+            asset_id: id,
+            alt: String::new(),
+            caption: None,
+        });
+    }
+    work.tree.push(LiteraryNode {
+        id: NodeId(1),
+        title: "Plates".into(),
+        kind: NodeKind::Chapter,
+        blocks,
+        children: Vec::new(),
+    });
+    Project::from_work(work)
+}
+
+fn stage_images(s: &mut QuireSession) -> crate::images::AssetBatchStageReport {
+    use crate::images::{AssetBatchPayload, StagedBatchFileInput};
+    let files = s
+        .inspect_images(1)
+        .unwrap()
+        .into_iter()
+        .map(|diag| StagedBatchFileInput {
+            filename: diag.export_name.unwrap(),
+            bytes: image_data(256),
+            mime: None,
+            declared_size_bytes: None,
+        })
+        .collect();
+    let stage = s
+        .stage_book_asset_batch(AssetBatchPayload::Files(files), Some(1))
+        .unwrap();
+    assert_eq!(stage.matched_count, 2);
+    stage
+}
+
+fn uncompressed_bytes(s: &mut QuireSession) -> i64 {
+    let bytes = s.export_project_archive().unwrap();
+    let mut zip = ZipArchive::new(Cursor::new(bytes)).unwrap();
+    (0..zip.len())
+        .map(|i| zip.by_index(i).unwrap().size() as i64)
+        .sum()
+}
+
+#[test]
+fn selection_impact_matches_export_for_first_repeated_and_legacy_replacements() {
+    let a = AssetId("plate-a.svg".into());
+    let b = AssetId("plate-b.svg".into());
+    for history in 0..3 {
+        let mut project = batch_project();
+        let work = project.work_mut().unwrap();
+        if history > 0 {
+            work.replaced_asset_ids.insert(a.clone());
+        }
+        if history == 2 {
+            work.replaced_asset_source_hashes
+                .insert(a.clone(), "a".repeat(64));
+        }
+        for selection in [
+            None,
+            Some(vec![a.clone()]),
+            Some(vec![b.clone(), b.clone()]),
+            Some(vec![b.clone(), a.clone()]),
+        ] {
+            let mut s = session(&project);
+            let before = uncompressed_bytes(&mut s);
+            let review = s.review_version;
+            let stage = stage_images(&mut s);
+            let id = &stage.batch_id;
+            let selected = selection.as_deref();
+            let version = Some(stage.state_version);
+            let preview = s.preview_book_asset_batch(id, selected, version).unwrap();
+            assert_eq!(preview.over_limit_bytes, 0);
+            assert_eq!(s.state_version(), stage.state_version);
+            assert_eq!(s.undo_depth(), 0);
+            assert_eq!(uncompressed_bytes(&mut s), before);
+            let applied = s.apply_book_asset_batch(id, selected, version).unwrap();
+            assert!(applied.state_version > stage.state_version);
+            assert_eq!(s.review_version, review);
+            let after = uncompressed_bytes(&mut s);
+            assert_eq!(preview.projected_delta_bytes, after - before);
+            if applied.replaced_count == 2 {
+                assert_eq!(stage.projected_delta_bytes, preview.projected_delta_bytes);
+            }
+            s.undo().unwrap();
+            assert_eq!(uncompressed_bytes(&mut s), before);
+            s.redo().unwrap();
+            assert_eq!(uncompressed_bytes(&mut s), after);
+        }
+    }
+}
+
+#[test]
+fn asset_overflow_preserves_staged_bytes_for_a_smaller_selection() {
+    let mut project = batch_project();
+    let a = AssetId("plate-a.svg".into());
+    let b = AssetId("plate-b.svg".into());
+    project
+        .work_mut()
+        .unwrap()
+        .replaced_asset_ids
+        .insert(a.clone());
+    let mut s = session(&project);
+    let version = s.state_version();
+    let before = uncompressed_bytes(&mut s);
+    let remaining = image_data(256).len() - image_data(32).len();
+    for entry in [true, false] {
+        s.edit_capacity = if entry {
+            EditCapacity::new(MAX_ARCHIVE_ENTRY_BYTES as i64, 0)
+        } else {
+            EditCapacity::new(0, MAX_ARCHIVE_TOTAL_BYTES - remaining)
+        }
+        .into();
+        let stage = stage_images(&mut s);
+        let id = &stage.batch_id;
+        assert!(stage.over_limit_bytes > 0);
+        let preview = s.preview_book_asset_batch(id, None, Some(version)).unwrap();
+        assert_eq!(preview.over_limit_bytes, stage.over_limit_bytes);
+        for err in [
+            s.apply_book_asset_batch(id, None, Some(version))
+                .unwrap_err(),
+            s.replace_book_asset(&b, "image/svg+xml", image_data(256))
+                .unwrap_err(),
+        ] {
+            assert_eq!(err.reason(), Some(ErrorReason::ArchiveSizeLimit));
+        }
+        assert_eq!(s.state_version(), version);
+        assert_eq!(s.undo_depth(), 0);
+        assert_eq!(uncompressed_bytes(&mut s), before);
+        let selected = Some(std::slice::from_ref(&a));
+        let preview = s
+            .preview_book_asset_batch(id, selected, Some(version))
+            .unwrap();
+        assert_eq!(preview.over_limit_bytes, 0);
+        if !entry {
+            s.apply_book_asset_batch(id, selected, Some(version))
+                .unwrap();
+            assert_eq!(uncompressed_bytes(&mut s), before + remaining as i64);
+        }
+    }
+}

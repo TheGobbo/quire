@@ -17,7 +17,8 @@ pub use crate::export::{
     PresetExported, PresetInspection,
 };
 use crate::images::{
-    AssetBatchApplyReport, AssetBatchPayload, AssetBatchStageReport, ImageDiagnostic,
+    AssetBatchApplyReport, AssetBatchPayload, AssetBatchSelectionReport, AssetBatchStageReport,
+    ImageDiagnostic,
 };
 use crate::impose::{
     ImposedResult, ImpositionPreviewQuery, ImpositionPreviewResult, ImpositionSpec,
@@ -270,6 +271,7 @@ pub struct StageBookAssetBatchCommand {
 #[serde(deny_unknown_fields)]
 pub struct ApplyBookAssetBatchCommand {
     pub batch_id: String,
+    pub dry_run: Option<bool>,
     pub selected_asset_ids: Option<Vec<AssetId>>,
     pub expected_state_version: Option<u64>,
 }
@@ -625,6 +627,7 @@ pub enum CoreOutput {
     ImageDpiCapsSet(crate::session::ImageDpiCapsReport),
     BookAssetReplaced(ImageDiagnostic),
     BookAssetBatchStaged(AssetBatchStageReport),
+    BookAssetBatchPreview(AssetBatchSelectionReport),
     BookAssetBatchApplied(AssetBatchApplyReport),
     BookAssetBatchDiscarded {
         discarded: bool,
@@ -936,6 +939,13 @@ impl QuireSession {
             CoreCommand::StageBookAssetBatch(args) => Ok(CoreOutput::BookAssetBatchStaged(
                 self.stage_book_asset_batch(args.payload, args.volume_id)?,
             )),
+            CoreCommand::ApplyBookAssetBatch(args) if args.dry_run == Some(true) => Ok(
+                CoreOutput::BookAssetBatchPreview(self.preview_book_asset_batch(
+                    &args.batch_id,
+                    args.selected_asset_ids.as_deref(),
+                    args.expected_state_version,
+                )?),
+            ),
             CoreCommand::ApplyBookAssetBatch(args) => Ok(CoreOutput::BookAssetBatchApplied(
                 self.apply_book_asset_batch(
                     &args.batch_id,

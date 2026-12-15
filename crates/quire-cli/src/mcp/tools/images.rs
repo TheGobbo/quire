@@ -176,6 +176,7 @@ impl McpServer {
         self.run_json_command(CoreCommand::ApplyBookAssetBatch(
             ApplyBookAssetBatchCommand {
                 batch_id: parsed.batch_id,
+                dry_run: Some(parsed.dry_run),
                 selected_asset_ids: parsed.selected_asset_ids,
                 expected_state_version: parsed.expected_state_version,
             },

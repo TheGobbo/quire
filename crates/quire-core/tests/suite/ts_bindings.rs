@@ -35,9 +35,9 @@ use quire_core::export::{
     PresetInspection, PresetLayoutSpec, PresetPageArtworkFraming, PresetTocConfig,
 };
 use quire_core::images::{
-    AssetBatchApplyReport, AssetBatchRow, AssetBatchRowStatus, AssetBatchStageReport, DpiSeverity,
-    ImageDiagnostic, ImageDpiMark, ImageHeldBy, ImageLimits, ImageOccurrenceCaption, ImageRole,
-    RasterOverflow,
+    AssetBatchApplyReport, AssetBatchRow, AssetBatchRowStatus, AssetBatchSelectionReport,
+    AssetBatchStageReport, DpiSeverity, ImageDiagnostic, ImageDpiMark, ImageHeldBy, ImageLimits,
+    ImageOccurrenceCaption, ImageRole, RasterOverflow,
 };
 use quire_core::importer::{
     AppendOptions, CombineMode, CombineOptions, PreambleDecision, StructureDecision,
@@ -254,6 +254,7 @@ fn render_core_ts() -> String {
     export_decl::<AssetBatchRowStatus>(&cfg, &mut out);
     export_decl::<AssetBatchRow>(&cfg, &mut out);
     export_decl::<AssetBatchStageReport>(&cfg, &mut out);
+    export_decl::<AssetBatchSelectionReport>(&cfg, &mut out);
     export_decl::<AssetBatchApplyReport>(&cfg, &mut out);
 
     // Patches & session views

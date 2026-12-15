@@ -479,7 +479,9 @@ pub(super) struct StageAssetBatchMcpArgs {
 #[serde(deny_unknown_fields)]
 pub(super) struct ApplyAssetBatchMcpArgs {
     pub(super) batch_id: String,
-    /// Matched `asset_id`s to apply (default: all matched).
+    #[serde(default)]
+    pub(super) dry_run: bool,
+    /// All matches if omitted.
     #[serde(default)]
     pub(super) selected_asset_ids: Option<Vec<AssetId>>,
     /// `state_version` guard.

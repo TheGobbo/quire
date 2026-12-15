@@ -334,11 +334,21 @@ pub struct AssetBatchStageReport {
     pub unmatched_omitted: usize,
     /// Remaining project archive headroom (bytes) before applying any row in this batch.
     pub project_headroom_bytes: i64,
-    /// Aggregate byte delta across all `matched` rows in this batch.
+    /// Signed change in uncompressed archive bytes, including replacement metadata.
     pub projected_delta_bytes: i64,
     /// Non-zero when applying all `matched` rows would exceed the maximum project archive budget.
     pub over_limit_bytes: usize,
     pub rows: Vec<AssetBatchRow>,
+}
+
+/// Exact archive impact of a selection from a staged illustration batch.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct AssetBatchSelectionReport {
+    pub batch_id: String,
+    pub state_version: u64,
+    pub projected_delta_bytes: i64,
+    pub over_limit_bytes: usize,
 }
 
 /// Result returned by `apply_book_asset_batch`.

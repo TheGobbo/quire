@@ -199,20 +199,15 @@ impl<'a> ExportManifest<'a> {
 /// and the whole uncompressed archive. Signed so a shrinking edit can recover space.
 #[derive(Clone, Copy)]
 pub(crate) struct EditCapacity {
-    remaining: i64,
-    limit: usize,
+    manifest_left: i64,
+    pub(crate) archive_left: i64,
 }
 
 impl EditCapacity {
     pub(crate) fn new(manifest: i64, binary: usize) -> Self {
-        let total = MAX_ARCHIVE_TOTAL_BYTES as i64 - binary as i64;
         Self {
-            remaining: total.min(MAX_ARCHIVE_ENTRY_BYTES as i64) - manifest,
-            limit: if total < MAX_ARCHIVE_ENTRY_BYTES as i64 {
-                MAX_ARCHIVE_TOTAL_BYTES
-            } else {
-                MAX_ARCHIVE_ENTRY_BYTES
-            },
+            manifest_left: MAX_ARCHIVE_ENTRY_BYTES as i64 - manifest,
+            archive_left: MAX_ARCHIVE_TOTAL_BYTES as i64 - manifest - binary as i64,
         }
     }
 
@@ -244,24 +239,38 @@ impl EditCapacity {
         )
     }
 
-    /// A newly registered font can already put an open project over budget.
-    /// Permit edits that recover space without requiring recovery in one step.
-    pub(crate) fn check_change(self, previous: Self) -> Result<(), usize> {
-        if self.remaining < 0 && self.remaining < previous.remaining {
-            Err(self.limit)
-        } else {
-            Ok(())
+    pub(crate) fn changed(self, manifest: i64, binary: i64) -> Self {
+        Self {
+            manifest_left: self.manifest_left - manifest,
+            archive_left: self.archive_left - manifest - binary,
         }
     }
 
-    pub(crate) fn after(self, growth: i64) -> Result<Self, usize> {
-        if growth > 0 && growth > self.remaining {
-            return Err(self.limit);
+    /// A newly registered font can already put an open project over budget.
+    /// Permit recovery without requiring the whole deficit to be fixed in one step.
+    fn excess(self, previous: Self) -> (i64, usize) {
+        let entry = previous.manifest_left.min(0) - self.manifest_left;
+        let total = previous.archive_left.min(0) - self.archive_left;
+        if entry >= total {
+            (entry, MAX_ARCHIVE_ENTRY_BYTES)
+        } else {
+            (total, MAX_ARCHIVE_TOTAL_BYTES)
         }
-        Ok(Self {
-            remaining: self.remaining - growth,
-            ..self
-        })
+    }
+
+    pub(crate) fn over_limit(self, previous: Self) -> usize {
+        self.excess(previous).0.max(0) as usize
+    }
+
+    pub(crate) fn check_change(self, previous: Self) -> Result<(), usize> {
+        let (bytes, limit) = self.excess(previous);
+        if bytes > 0 { Err(limit) } else { Ok(()) }
+    }
+
+    pub(crate) fn after(self, growth: i64) -> Result<Self, usize> {
+        let next = self.changed(growth, 0);
+        next.check_change(self)?;
+        Ok(next)
     }
 }
 
