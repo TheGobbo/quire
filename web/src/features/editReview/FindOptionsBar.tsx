@@ -1,8 +1,8 @@
-import { FileText, Type } from '@/ui/icons';
+import { Type } from '@/ui/icons';
 import { useI18n } from '@/i18n';
 import { QButton } from '@/ui';
 import { useStudioShallow } from '@/state/studioStore';
-import { canLimitToChapter, findNoEffectCase, findNoEffectWholeWord } from './editReviewModel';
+import { findNoEffectCase, findNoEffectWholeWord } from './editReviewModel';
 import styles from './EditReview.module.css';
 
 export interface FindOptionsBarProps {
@@ -11,7 +11,7 @@ export interface FindOptionsBarProps {
 }
 
 /**
- * Shared Find & Replace option toggles (`Aa`, `ab`, `T`, current chapter) mounted in both
+ * Shared Find & Replace option toggles (`Aa`, `ab`, `T`) mounted in both
  * `QuickFindBar` and `EditRulesPane` so option toggles and skip-reset rules never diverge.
  */
 export function FindOptionsBar({ onOptionChange }: FindOptionsBarProps) {
@@ -21,16 +21,12 @@ export function FindOptionsBar({ onOptionChange }: FindOptionsBarProps) {
     caseSensitive,
     wholeWord,
     includeTitles,
-    currentChapterOnly,
-    noChapterSelected,
     patchEditTool,
   } = useStudioShallow((s) => ({
     findQuery: s.editTool.findQuery,
     caseSensitive: s.editTool.caseSensitive,
     wholeWord: s.editTool.wholeWord,
     includeTitles: s.editTool.includeTitles,
-    currentChapterOnly: s.editTool.currentChapterOnly,
-    noChapterSelected: !s.editTool.currentChapterOnly && !canLimitToChapter(s),
     patchEditTool: s.patchEditTool,
   }));
 
@@ -42,7 +38,6 @@ export function FindOptionsBar({ onOptionChange }: FindOptionsBarProps) {
       caseSensitive: boolean;
       wholeWord: boolean;
       includeTitles: boolean;
-      currentChapterOnly: boolean;
     }>,
   ) => {
     patchEditTool({
@@ -88,19 +83,6 @@ export function FindOptionsBar({ onOptionChange }: FindOptionsBarProps) {
         title={t('edit.includeTitles')}
         testId="find-include-titles"
         onClick={() => toggle({ includeTitles: !includeTitles })}
-      />
-      <QButton
-        variant="secondary"
-        size="xs"
-        ariaLabel={t('edit.scopeCurrentChapter')}
-        icon={<FileText aria-hidden="true" />}
-        pressed={currentChapterOnly}
-        disabled={noChapterSelected}
-        title={
-          noChapterSelected ? t('edit.tip.pickChapterFirst') : t('edit.scopeCurrentChapter')
-        }
-        testId="find-scope-current"
-        onClick={() => toggle({ currentChapterOnly: !currentChapterOnly })}
       />
     </div>
   );

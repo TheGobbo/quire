@@ -17,11 +17,13 @@ import {
   buildChapterMarks,
   buildNodeMatchCounts,
   buildReviewGroups,
+  excludedReviewNodes,
   extractSampleOccurrences,
   parseOccurrenceKey,
   readChapterMatches,
   type SampleOccurrenceItem,
 } from './editReviewModel';
+import { EditScope, useEditScopeIds } from './EditScope';
 import { FindOptionsBar } from './FindOptionsBar';
 import styles from './EditReview.module.css';
 
@@ -236,7 +238,7 @@ export function QuickFindBar() {
     },
   });
 
-  const scopeNode = editTool.currentChapterOnly ? activeNodeId : null;
+  const scopeNodeIds = useEditScopeIds();
   const findQuery = editTool.findQuery;
   const replaceVal = editTool.replaceText;
   const caseSensitive = editTool.caseSensitive;
@@ -245,10 +247,10 @@ export function QuickFindBar() {
   const rescanToken = editTool.rescanToken;
 
   // A chapter jump already reads its matches. Reuse that scan until the query or book changes.
-  const scan = useMemo<QuickFindScan>(
-    () => ({
+  const scan = useMemo<QuickFindScan | null>(
+    () => scopeNodeIds === null ? null : ({
       query: {
-        scopeNodeIds: scopeNode !== null ? [scopeNode] : undefined,
+        scopeNodeIds,
         find: findQuery,
         replace: replaceVal,
         caseSensitive,
@@ -260,16 +262,16 @@ export function QuickFindBar() {
       manualRescan,
     }),
     [
-      scopeNode, findQuery, replaceVal, caseSensitive, wholeWord, includeTitles,
+      scopeNodeIds, findQuery, replaceVal, caseSensitive, wholeWord, includeTitles,
       structure?.state_version, rescanToken, manualRescan,
     ],
   );
-  const scanCurrent = dryRun.data?.scan === scan && dryRun.data.chapterId === activeNodeId;
+  const scanCurrent = scan !== null && dryRun.data?.scan === scan && dryRun.data.chapterId === activeNodeId;
   const { reset, run, cancel } = dryRun;
 
   useEffect(() => {
     if (!isShown || !structure) return;
-    if (!findQuery) {
+    if (!findQuery || !scan) {
       reset();
       patchEditTool({
         nodeMatchCounts: {},
@@ -310,7 +312,7 @@ export function QuickFindBar() {
 
   // Sync counts and active-chapter inline marks into store for LeftPane + TextEditView.
   useEffect(() => {
-    if (!isShown || !findQuery) return;
+    if (!isShown || !findQuery || !scan) return;
     // A Text view click can land between the scan render and this effect. Keep the newer selection.
     if (storeApi.getState().editTool.currentOccurrenceKey !== editTool.currentOccurrenceKey) return;
     const data = dryRun.data;
@@ -336,11 +338,15 @@ export function QuickFindBar() {
       scanPending: dryRun.pending,
     });
   }, [
-    isShown, findQuery, scanCurrent, dryRun.data, dryRun.pending, activeNodeId,
+    isShown, findQuery, scan, scanCurrent, dryRun.data, dryRun.pending, activeNodeId,
     currentOcc?.key, editTool.currentOccurrenceKey, storeApi, patchEditTool,
   ]);
 
   const groups = useMemo(() => buildReviewGroups(dryRun.data?.report.by_node ?? []), [dryRun.data]);
+  const includesExcluded = useMemo(
+    () => excludedReviewNodes(groups, structure).size > 0,
+    [groups, structure],
+  );
   const groupIndex = groups.findIndex((group) => group.nodeId === activeNodeId);
   const preceding = groups.slice(0, Math.max(groupIndex, 0)).reduce((sum, group) => sum + group.count, 0);
 
@@ -376,7 +382,7 @@ export function QuickFindBar() {
     setApplying(true);
     try {
       const res = await fn();
-      if (res) {
+      if (res && storeApi.getState().projectGen === projectGen) {
         patchEditTool({ skippedKeys: [], skipsResetChapter: null });
       }
       setManualRescan((n) => n + 1);
@@ -387,7 +393,7 @@ export function QuickFindBar() {
   };
 
   const replaceCurrent = () => {
-    if (!currentOcc || !report || !scanCurrent) return;
+    if (!currentOcc || !report || !canStep) return;
     const occ = parseOccurrenceKey(currentOcc.key);
     if (!occ) return;
     void runApply(() =>
@@ -401,7 +407,7 @@ export function QuickFindBar() {
   };
 
   const replaceAll = () => {
-    if (!report || !scanCurrent || totalMatches === 0 || replaceAllNeedsText) return;
+    if (!report || !canStep || replaceAllNeedsText) return;
     void runApply(() =>
       replaceText({
         ...scan.query,
@@ -466,7 +472,7 @@ export function QuickFindBar() {
             aria-live="polite"
             data-testid="quick-find-count"
           >
-            {findQuery && report
+            {findQuery && report && scanCurrent
               ? chapterOccurrences.length > 0
                 ? t('edit.findOfTotal', {
                     current: formatNumber(preceding + matchIndex + 1, 0),
@@ -522,6 +528,7 @@ export function QuickFindBar() {
           </div>
         </div>
 
+        <EditScope />
         <div className={styles.quickFindRow2}>
           <div className={styles.quickFindInputWrap}>
             <QInput
@@ -535,23 +542,11 @@ export function QuickFindBar() {
             />
           </div>
 
-          {textDraftCount > 0 && (
-            <QButton
-              variant="ghost"
-              size="xs"
-              className={styles.reviewDraftsBtn}
-              testId="quick-find-drafts-jump"
-              onClick={jumpToTextDraft}
-            >
-              {tp('edit.unsavedDraftsShort', textDraftCount)}
-            </QButton>
-          )}
-
           <div className={styles.quickFindActions}>
             <QButton
               variant="secondary"
               size="xs"
-              disabled={!currentOcc || applying || !scanCurrent}
+              disabled={!currentOcc || !canStep}
               testId="btn-quick-find-replace-one"
               onClick={replaceCurrent}
             >
@@ -560,9 +555,7 @@ export function QuickFindBar() {
             <QButton
               variant="primary"
               size="xs"
-              disabled={
-                !findQuery || totalMatches === 0 || applying || !scanCurrent || replaceAllNeedsText
-              }
+              disabled={!canStep || replaceAllNeedsText}
               title={
                 replaceAllNeedsText
                   ? t('edit.tip.replaceNeedsText')
@@ -579,6 +572,20 @@ export function QuickFindBar() {
             </QButton>
           </div>
         </div>
+        {textDraftCount > 0 && (
+          <QButton
+            variant="ghost"
+            size="xs"
+            className={styles.reviewDraftsBtn}
+            testId="quick-find-drafts-jump"
+            onClick={jumpToTextDraft}
+          >
+            {tp('edit.unsavedDraftsShort', textDraftCount)}
+          </QButton>
+        )}
+        {includesExcluded && findQuery && dryRun.data?.scan.query.scopeNodeIds === scopeNodeIds && (
+          <span className={styles.excludedNote} role="status">{t('edit.includesExcluded')}</span>
+        )}
       </div>
     </div>
   );

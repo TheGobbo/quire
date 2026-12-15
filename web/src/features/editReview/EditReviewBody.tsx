@@ -12,7 +12,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   ReplaceReport,
   ReplaceTextOptions,
-  SmartRule,
   SmartTypographyOptions,
   TypographyCleanReport,
   TypographyDiffSample,
@@ -38,9 +37,9 @@ import {
   chapterMarksAction,
   createApplyEpoch,
   collectOccurrenceKeys,
+  excludedReviewNodes,
   extractSampleOccurrences,
   fetchAllSamplePages,
-  formatRulePair,
   isGlyphChange,
   parseOccurrenceKey,
   pruneSkippedKeysForNode,
@@ -51,6 +50,7 @@ import {
   SMART_RULES,
   visibleWhitespace,
 } from './editReviewModel';
+import { EditScope, useEditScopeIds } from './EditScope';
 import { EditRulesPane } from './EditRulesPane';
 import styles from './EditReview.module.css';
 
@@ -162,7 +162,7 @@ export function EditReviewBody({
   const textDraftCount = Object.keys(textDrafts).length;
   const bookDir = volumeSettings?.layout.text_direction ?? 'ltr';
   const activeNodeId = activeChapter?.node_id ?? selectedNodeId;
-  const scopeNode = editTool.currentChapterOnly ? activeNodeId : null;
+  const scopeNodeIds = useEditScopeIds();
 
   const [applying, setApplying] = useState(false);
   const applyingRef = useRef(false);
@@ -203,7 +203,28 @@ export function EditReviewBody({
     };
   }, []);
 
-  const enabledRulesKey = editTool.enabledRules.join(',');
+  const {
+    enabledRules, findQuery, replaceText: replacement, caseSensitive, wholeWord, includeTitles,
+    rescanToken, rescanNodeId,
+  } = editTool;
+  const request = useMemo(() => {
+    if (!structure || scopeNodeIds === null) return null;
+    if (mode === 'smart') {
+      const rules = enabledRules.length === SMART_RULES.length ? undefined : enabledRules;
+      return { mode, query: { scopeNodeIds, rules }, rescanToken } as const;
+    }
+    if (!findQuery) return null;
+    return {
+      mode,
+      query: {
+        scopeNodeIds, find: findQuery, replace: replacement, caseSensitive, wholeWord, includeTitles,
+      },
+      rescanToken,
+    } as const;
+  }, [
+    structure, scopeNodeIds, mode, enabledRules, findQuery, replacement, caseSensitive, wholeWord,
+    includeTitles, rescanToken,
+  ]);
 
   const dryRun = useSingleFlightDryRun<
     | { mode: 'smart'; query: SmartQuery; silent: boolean; rescanScope: RescanScope }
@@ -250,29 +271,30 @@ export function EditReviewBody({
     },
   });
 
-  // Trigger single-flight dry run on query/filter/scope/rescan changes.
+  const { run, reset, cancel } = dryRun;
+
+  // A scope or rule change invalidates every page of the previous preview before the debounce.
   useEffect(() => {
-    if (!structure) return;
-    const isAutoRescan = editTool.rescanToken !== lastRescanTokenRef.current;
-    lastRescanTokenRef.current = editTool.rescanToken;
+    const isAutoRescan = rescanToken !== lastRescanTokenRef.current;
+    lastRescanTokenRef.current = rescanToken;
     const isManualRescan = manualRescan !== lastManualRescanRef.current;
     lastManualRescanRef.current = manualRescan;
 
     if (isManualRescan) {
       pendingRescanScopeRef.current = 'all';
     } else if (isAutoRescan) {
-      if (editTool.rescanNodeId === null) {
+      if (rescanNodeId === null) {
         pendingRescanScopeRef.current = 'all';
       } else if (pendingRescanScopeRef.current !== 'all') {
         const set = pendingRescanScopeRef.current ?? new Set<number>();
-        set.add(editTool.rescanNodeId);
+        set.add(rescanNodeId);
         pendingRescanScopeRef.current = set;
       }
     }
 
-    if (mode === 'find' && !editTool.findQuery) {
+    if (!request) {
       pendingRescanScopeRef.current = null;
-      dryRun.reset();
+      reset();
       patchEditTool({
         nodeMatchCounts: {},
         activeChapterMarks: {},
@@ -294,97 +316,62 @@ export function EditReviewBody({
           : pendingScope && pendingScope.size > 0
             ? Array.from(pendingScope)
             : null;
-      if (mode === 'smart') {
-        const rules =
-          editTool.enabledRules.length === SMART_RULES.length ? undefined : [...editTool.enabledRules];
-        dryRun.run({
-          mode: 'smart',
-          query: {
-            scopeNodeIds: scopeNode !== null ? [scopeNode] : undefined,
-            rules,
-          },
-          silent: isAutoRescan,
-          rescanScope,
-        });
-      } else {
-        dryRun.run({
-          mode: 'find',
-          query: {
-            scopeNodeIds: scopeNode !== null ? [scopeNode] : undefined,
-            find: editTool.findQuery,
-            replace: editTool.replaceText,
-            caseSensitive: editTool.caseSensitive,
-            wholeWord: editTool.wholeWord,
-            includeTitles: editTool.includeTitles,
-          },
-          silent: isAutoRescan,
-          rescanScope,
-        });
-      }
+      run({ ...request, silent: isAutoRescan, rescanScope });
     }, delay);
-    return () => window.clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    structure,
-    mode,
-    scopeNode,
-    enabledRulesKey,
-    editTool.findQuery,
-    editTool.replaceText,
-    editTool.caseSensitive,
-    editTool.wholeWord,
-    editTool.includeTitles,
-    editTool.rescanToken,
-    editTool.rescanNodeId,
-    manualRescan,
-  ]);
+    return () => {
+      window.clearTimeout(timer);
+      cancel();
+    };
+  }, [mode, request, rescanToken, rescanNodeId, manualRescan, run, reset, cancel, patchEditTool]);
 
-  const scan = dryRun.data && dryRun.data.kind === mode ? dryRun.data : null;
+  // Matching only the first ID cannot distinguish a book from its opening chapter.
+  const scan = request && dryRun.data?.query === request.query ? dryRun.data : null;
 
   // Sync scan summary, rule counts, per-rule examples, and node match badges into store.
   useEffect(() => {
     if (!scan) {
-      patchEditTool({ scanPending: dryRun.pending });
+      patchEditTool({
+        scanPending: dryRun.pending,
+        nodeMatchCounts: {},
+        findTotalCount: null,
+        smartByRule: {},
+        smartRuleExamples: {},
+      });
       return;
     }
+    const nodeMatchCounts = buildNodeMatchCounts(scan.report.by_node);
     if (scan.kind === 'smart') {
-      const counts = buildNodeMatchCounts(scan.report.by_node);
-      const prevByRule = storeApi.getState().editTool.smartByRule;
-      const nextByRule: Partial<Record<SmartRule, number>> = { ...prevByRule };
-      const ranRules = scan.query.rules ?? SMART_RULES;
-      for (const r of ranRules) {
-        nextByRule[r] = scan.report.by_rule?.[r] ?? 0;
-      }
-      const nextExamples = {
-        ...storeApi.getState().editTool.smartRuleExamples,
-        ...(scan.report.first_sample_by_rule ?? {}),
-      };
       patchEditTool({
-        nodeMatchCounts: counts,
-        smartByRule: nextByRule,
-        smartRuleExamples: nextExamples,
+        nodeMatchCounts,
+        smartByRule: scan.report.by_rule ?? {},
+        smartRuleExamples: scan.report.first_sample_by_rule ?? {},
         scanPending: dryRun.pending,
       });
     } else {
-      const counts = buildNodeMatchCounts(scan.report.by_node);
       patchEditTool({
-        nodeMatchCounts: counts,
+        nodeMatchCounts,
         findTotalCount: scan.report.replacements,
         findScannedQuery: scan.query.find,
         findScannedReplacement: scan.query.replace,
         scanPending: dryRun.pending,
       });
     }
-  }, [scan, dryRun.pending, patchEditTool, storeApi]);
+  }, [scan, dryRun.pending, patchEditTool]);
 
-  // A rule filter only changes which loaded rows are visible, never the scan or its samples.
-  const scanKey = scan ? `${scan.kind}:${scan.state_version}:${JSON.stringify(scan.query)}` : '';
+  const scanKey = useMemo(
+    () => scan ? `${scan.kind}:${scan.state_version}:${JSON.stringify(scan.query)}` : '',
+    [scan],
+  );
 
   const groups = useMemo<ReviewGroupRow[]>(
     () => (scan ? buildReviewGroups(scan.report.by_node) : []),
     [scan],
   );
 
+  const excluded = useMemo(
+    () => excludedReviewNodes(groups, structure),
+    [groups, structure],
+  );
   const groupById = useMemo(() => new Map(groups.map((g) => [g.nodeId, g])), [groups]);
 
   const fetchNodeSamples = useCallback(
@@ -394,6 +381,7 @@ export function EditReviewBody({
       limit = GROUP_PAGE_SIZE,
     ): Promise<{ samples: TypographyDiffSample[]; total: number } | null> => {
       if (!scan) return null;
+      if (!groupById.has(nodeId)) return { samples: [], total: 0 };
       // A chapter scope expands a part without prose into its children. Keep the original
       // scope for containers and let the sample window select the exact node.
       const scopeNodeIds = groupById.get(nodeId)?.isContainer ? scan.query.scopeNodeIds : [nodeId];
@@ -632,14 +620,6 @@ export function EditReviewBody({
       for (const sample of page.samples) {
         const occs = extractSampleOccurrences(sample);
         for (const item of occs) {
-          if (
-            mode === 'smart' &&
-            editTool.activeRuleFilter !== 'all' &&
-            item.rule &&
-            item.rule !== editTool.activeRuleFilter
-          ) {
-            continue;
-          }
           rows.push({
             kind: 'change',
             key: `change-${item.key}`,
@@ -658,7 +638,7 @@ export function EditReviewBody({
       }
     }
     return rows;
-  }, [groups, openNodes, nodePages, scanKey, skippedSet, editTool.skippedKeys, editTool.activeRuleFilter, mode, containerPaths]);
+  }, [groups, openNodes, nodePages, scanKey, skippedSet, editTool.skippedKeys, containerPaths]);
 
   // Restore saved list scroll offset when returning from phone peek once rows are populated.
   useEffect(() => {
@@ -737,10 +717,9 @@ export function EditReviewBody({
           };
         });
       } else {
-        setNodePages((prev) => ({
-          ...prev,
-          [nodeId]: { ...cur, loading: false },
-        }));
+        setNodePages((prev) =>
+          prev[nodeId]?.scanKey === scanKey ? { ...prev, [nodeId]: { ...cur, loading: false } } : prev,
+        );
       }
     },
     [nodePages, fetchNodeSamples, scanKey],
@@ -755,35 +734,7 @@ export function EditReviewBody({
     [patchEditTool, storeApi],
   );
 
-  const scanCurrent = useMemo(() => {
-    if (!scan) return false;
-    if (scan.kind === 'smart') {
-      const scannedRules = scan.query.rules ?? SMART_RULES;
-      return (
-        (scan.query.scopeNodeIds?.[0] ?? null) === scopeNode &&
-        scannedRules.length === editTool.enabledRules.length &&
-        editTool.enabledRules.every((r) => scannedRules.includes(r))
-      );
-    }
-    return (
-      scan.query.find === editTool.findQuery &&
-      scan.query.replace === editTool.replaceText &&
-      scan.query.caseSensitive === editTool.caseSensitive &&
-      scan.query.wholeWord === editTool.wholeWord &&
-      scan.query.includeTitles === editTool.includeTitles &&
-      (scan.query.scopeNodeIds?.[0] ?? null) === scopeNode
-    );
-  }, [
-    scan,
-    scopeNode,
-    editTool.enabledRules,
-    editTool.findQuery,
-    editTool.replaceText,
-    editTool.caseSensitive,
-    editTool.wholeWord,
-    editTool.includeTitles,
-  ]);
-
+  const scanCurrent = scan !== null && !dryRun.pending;
   const refreshing = dryRun.pending && treeRows.length > 0;
   useEffect(() => {
     onScanPendingChange?.(refreshing);
@@ -974,6 +925,7 @@ export function EditReviewBody({
             <ChevronRight size={13} aria-hidden="true" />
           )}
           <span className={styles.groupTitle} data-q-user-text="">{row.title}</span>
+          {excluded.has(row.nodeId) && <QBadge tone="neutral">{t('pane.excludedTag')}</QBadge>}
           {pageRange && <span className={styles.groupPages}>{pageRange}</span>}
           <span className={styles.groupCount}>
             {row.skippedInGroup > 0
@@ -998,10 +950,7 @@ export function EditReviewBody({
   // Summary line describing the active rules or query.
   const ruleLineSummary = useMemo(() => {
     if (mode === 'smart') {
-      if (editTool.activeRuleFilter !== 'all') {
-        const pair = formatRulePair(editTool.activeRuleFilter, editTool.smartRuleExamples);
-        return `${t(`edit.rule.${editTool.activeRuleFilter}`)} · ${pair.before} → ${pair.after}`;
-      }
+      if (editTool.enabledRules.length === 1) return t(`edit.rule.${editTool.enabledRules[0]}`);
       return t('edit.rulesActiveCount', {
         enabled: formatNumber(editTool.enabledRules.length, 0),
         total: formatNumber(SMART_RULES.length, 0),
@@ -1016,9 +965,7 @@ export function EditReviewBody({
     return flags.length > 0 ? `${pairText} · ${flags.join(' ')}` : pairText;
   }, [
     mode,
-    editTool.activeRuleFilter,
-    editTool.smartRuleExamples,
-    editTool.enabledRules.length,
+    editTool.enabledRules,
     editTool.findQuery,
     editTool.replaceText,
     editTool.caseSensitive,
@@ -1033,6 +980,9 @@ export function EditReviewBody({
     patchEditTool({ listScrollTop: top });
   }, [patchEditTool]);
 
+  const includesExcluded = excluded.size > 0 && treeRows.some(
+    (row) => row.kind === 'group' && excluded.has(row.nodeId) && row.skippedInGroup < row.count,
+  );
   const title = mode === 'smart' ? t('edit.smartTypography') : t('edit.findReplace');
   const applyDisabled =
     (mode === 'find' && !editTool.findQuery) ||
@@ -1086,6 +1036,12 @@ export function EditReviewBody({
         </div>
       )}
 
+      <div className={styles.scopeRow}>
+        <EditScope />
+        {includesExcluded && (
+          <span className={styles.excludedNote} role="status">{t('edit.includesExcluded')}</span>
+        )}
+      </div>
       {phoneMode && rulesView ? (
         <div className={styles.reviewRulesHost}>
           <EditRulesPane mode={mode} />
@@ -1336,7 +1292,7 @@ export function EditReviewBody({
           disabled={applyDisabled}
           title={includedCount === 0 ? t('edit.noChanges') : undefined}
           testId={mode === 'smart' ? 'btn-smart-apply' : 'btn-replace-apply'}
-          onClick={() => applyScope(undefined, scopeNode === null && skippedCount === 0)}
+          onClick={() => applyScope(undefined, editTool.scope === 'manuscript' && skippedCount === 0)}
         >
           {includedCount > 0
             ? tp('edit.applyChangesCount', includedCount)

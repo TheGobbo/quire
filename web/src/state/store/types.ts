@@ -171,11 +171,9 @@ export interface EditToolState {
   caseSensitive: boolean;
   wholeWord: boolean;
   includeTitles: boolean;
-  currentChapterOnly: boolean;
+  scope: 'manuscript' | 'book' | 'chapter';
   /** Rules currently enabled for Smart Typography (all 7 enabled by default). */
   enabledRules: SmartRule[];
-  /** Active rule filter in Smart Typography review (`'all'` or a specific rule). */
-  activeRuleFilter: SmartRule | 'all';
   /** Skipped occurrence keys (`${nodeId}:${blockIndex ?? 'title'}:${ordinal}`) for the active scan. */
   skippedKeys: string[];
   /** Chapter title announced when a rescan had to drop stale skips after an edit/apply. */

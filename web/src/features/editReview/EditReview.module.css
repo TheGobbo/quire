@@ -62,6 +62,7 @@
   text-align: start;
   cursor: pointer;
   min-width: 0;
+  flex: 1;
   /* Long compound words must shrink with the flex item beside the example. */
   white-space: normal;
   hyphens: auto;
@@ -131,12 +132,28 @@
   }
 }
 
-.rulesFooter {
+.scopeRow {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  padding: var(--q-space-2) var(--q-space-1) 0;
-  border-block-start: var(--q-border-w) solid var(--q-border-subtle);
+  gap: var(--q-space-2);
+}
+
+.reviewBody > .scopeRow {
+  padding: var(--q-space-2) var(--q-space-3);
+  border-block-end: var(--q-border-w) solid var(--q-border-subtle);
+}
+
+.excludedNote {
+  grid-column: 1 / -1;
+  font-size: var(--q-text-xs);
+  color: var(--q-ink-secondary);
+}
+
+@media (pointer: coarse) {
+  .ruleFilterBtn {
+    min-height: var(--q-action-h-compact);
+  }
 }
 
 /* Find & Replace Rule Card inside LeftPane */
@@ -241,8 +258,15 @@
   width: 100%;
 }
 
-.quickFindRow2 .quickFindActions {
-  grid-column: 3 / -1;
+.quickFindBar > [data-q-slot='segmented-control'] {
+  grid-row: 2;
+  grid-column: 2 / 4;
+  justify-self: center;
+}
+
+.quickFindBar > .reviewDraftsBtn {
+  grid-column: 1 / -1;
+  justify-self: start;
 }
 
 .quickFindInputNoMatch input {
@@ -294,6 +318,12 @@
     grid-template-columns: minmax(0, 1fr) minmax(0, max(224px, 58%));
   }
 
+  .quickFindBar > [data-q-slot='segmented-control'] {
+    grid-row: 1;
+    grid-column: 1 / -1;
+    justify-self: start;
+  }
+
   .quickFindRow2 .quickFindActions {
     grid-column: 2;
     max-width: 100%;
@@ -312,11 +342,6 @@
     grid-column: 1;
     text-align: start;
   }
-
-  .quickFindRow2 .reviewDraftsBtn {
-    grid-column: 2;
-    justify-self: end;
-  }
 }
 
 @container quick-find (max-width: 350px) {
@@ -332,10 +357,6 @@
 
   .quickFindReadout {
     grid-column: 2;
-  }
-
-  .quickFindRow2 .reviewDraftsBtn {
-    grid-column: 1 / -1;
   }
 
   .quickFindOptionsSlot {
@@ -851,14 +872,20 @@
     min-height: 40px;
   }
 
+  .reviewHeader {
+    min-height: var(--q-action-h);
+  }
+
+  .reviewBody > .scopeRow,
   .reviewFooter {
-    padding: var(--q-space-1) var(--q-space-2);
+    padding: var(--q-space-05) var(--q-space-2);
+    row-gap: 0;
   }
 }
 
-/* Apply already shows the selection count. Keep warnings, drafts and empty states visible. */
-@container edit-review (max-height: 175px) {
-  .reviewTotalsRow:has(> [data-q-slot='badge']:first-child + span + .reviewRuleLine:last-child) {
+/* Apply and the chapter rows already show the selected counts. Keep warnings and drafts. */
+@container edit-review (max-height: 225px) {
+  .reviewTotalsRow:not(:has(.reviewStatusNote, .reviewDraftsBtn)) {
     display: none;
   }
 }

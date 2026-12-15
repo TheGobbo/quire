@@ -1183,3 +1183,102 @@ test('a part title cannot silently expand Current chapter to its children', asyn
   await scope.click();
   await expect(count).toHaveText('1 of 2');
 });
+
+test.describe('Bulk text scope', () => {
+  test.use({ hasTouch: true });
+
+  test.beforeEach(async ({ page }) => {
+    const studio = await openStudio(page);
+    const id = (name: string) => page.getByTestId(name);
+    await id('input-import-file').setInputFiles({
+      name: 'books.md',
+      mimeType: 'text/markdown',
+      buffer: Buffer.from(['One', 'Hidden', 'Three', 'Four', 'Five']
+        .map((title) => `# ${title}\n\nThe harbour. "${title}..."`).join('\n\n')),
+    });
+    await id('toggle-exclude-2').click();
+    await expect(studio).toHaveAttribute('data-quire-busy', '');
+    await id('tree-node-4').click();
+    await expect(studio).toHaveAttribute('data-quire-busy', '');
+    await id('ribbon-tab-structure').click();
+    await id('ribbon-split-here').click();
+    await expect(id('book-folder-2')).toBeVisible();
+    await id('tree-node-1').click();
+    await expect(studio).toHaveAttribute('data-quire-busy', '');
+    await dismissVisibleNotices(page);
+  });
+
+  test('Quick Find and Review use the printed chapter IDs and undo the entire selection once', async ({ page }) => {
+    const id = (name: string) => page.getByTestId(name);
+    const count = id('quick-find-count');
+    await id('ribbon-tab-edit').click();
+    await id('ribbon-find-replace').click();
+    await id('input-find-text').fill('harbour');
+    await id('input-replace-text').fill('harbor');
+    await expect(count).toHaveText('1 of 5');
+    await expect(id('quick-find-bar')).toContainText('Includes text excluded from print');
+    await id('edit-scope-book').click();
+    await expect(count).toHaveText('1 of 2');
+    await id('btn-quick-find-next').click();
+    await expect(count).toHaveText('2 of 2');
+    await expect(id('text-edit-view')).toContainText('Three');
+    await id('btn-quick-find-replace-all').click();
+    await expect(count).toHaveText('0 of 0');
+    await id('edit-scope-manuscript').click();
+    await expect(count).toHaveText('0 of 3');
+    await id('btn-undo').click();
+    await expect(count).toHaveText('3 of 5');
+
+    await id('tree-node-4').click();
+    await expect(id('edit-scope-book')).toHaveText('Book 2');
+    await id('edit-scope-book').click();
+    await id('btn-quick-find-review').click();
+    await expect(id('edit-group-4')).toBeVisible();
+    await expect(id('edit-group-5')).toBeVisible();
+    await expect(id('edit-totals')).toContainText('2 changes');
+    // Both targets start with chapter four. Stop the debounce before a new scan can cover a stale one.
+    await page.clock.install();
+    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 60_000);
+    await id('find-scope-current').click();
+    await expect(id('btn-replace-apply')).toBeDisabled();
+    await page.clock.resume();
+    await expect(id('edit-totals')).toContainText('1 change');
+    await expect(id('edit-group-5')).toHaveCount(0);
+    await id('edit-scope-manuscript').click();
+    await expect(id('edit-group-2')).toContainText('Excluded');
+    await expect(id('edit-totals')).toContainText('5 changes');
+
+    // Even with skipped and excluded matches the short dock keeps the remaining action in view.
+    await page.setViewportSize({ width: 480, height: 320 });
+    await page.locator('[data-testid^="edit-occ-check-"]').first().click();
+    await expect(id('btn-replace-apply')).toHaveText('Apply 4 changes');
+    await expect(id('btn-replace-apply')).toBeInViewport({ ratio: 0.99 });
+  });
+
+  test('a rule name selects exactly that rule for the phone preview and Apply', async ({ page }) => {
+    const id = (name: string) => page.getByTestId(name);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await id('ribbon-tab-edit').click();
+    await id('ribbon-smart-typography').click();
+    const apply = id('btn-smart-apply');
+    await expect(apply).toHaveText('Apply 15 changes');
+    await id('edit-scope-book').click();
+    await expect(apply).toHaveText('Apply 6 changes');
+    await id('btn-edit-open-rules').click();
+    await id('smart-rule-filter-ellipsis').click();
+    await expect(id('smart-rule-double_quotes')).not.toBeChecked();
+    await expect(apply).toHaveText('Apply 2 changes');
+    await id('smart-rule-all').getByRole('checkbox').click();
+    await expect(apply).toHaveText('Apply 6 changes');
+    await id('smart-rule-filter-ellipsis').click();
+    await page.keyboard.press('Escape');
+    await expect(id('edit-totals')).toContainText('2 changes');
+    await expect(id('edit-group-2')).toHaveCount(0);
+    await apply.click();
+    await expect(apply).toBeDisabled();
+    await id('btn-edit-review-close').click();
+    await expect(id('text-edit-view')).toContainText('"One…"');
+    await id('btn-undo').click();
+    await expect(id('text-edit-view')).toContainText('"One..."');
+  });
+});
