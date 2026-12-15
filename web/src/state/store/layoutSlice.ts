@@ -22,6 +22,7 @@ import {
   typographyStateDiffers,
 } from './helpers';
 import type { RuntimeHelpers } from './runtimeHelpers';
+import { outcomeUnknown } from './textWrites';
 import type {
   PendingTypography,
   SliceSet,
@@ -79,26 +80,27 @@ export function createLayoutSlice(
 ): {
   actions: LayoutSliceActions;
   flushImposition: StoreInternals['flushImposition'];
-  rollbackVolumeSettings: StoreInternals['rollbackVolumeSettings'];
+  requireLayoutRead: StoreInternals['requireLayoutRead'];
+  ensureLayoutSettings: StoreInternals['ensureLayoutSettings'];
+  writeLayoutReport: StoreInternals['writeLayoutReport'];
 } {
+  // Both queues receive a complete volume. The other queue may already have
+  // published a later edit by the time this reply reaches Studio.
+  const publishSettings = (volId: number, next: VolumeSettingsView) => {
+    const state = get();
+    if (state.activeVolumeId !== volId) return;
+    if (state.volumeSettings && state.volumeSettings.state_version > next.state_version) return;
+    set({ volumeSettings: h.withQueuedOptimistic(volId, next) });
+  };
+
   const rollbackVolumeSettings = async (
     volId: number,
     snapshot: VolumeSettingsView | null,
     gen: number,
   ) => {
-    const client = get().client;
-    let truth: VolumeSettingsView | null = null;
-    if (client) {
-      try {
-        truth = await client.getVolumeSettings(volId);
-      } catch {
-        truth = null;
-      }
-    }
-    if (get().projectGen !== gen || get().activeVolumeId !== volId) return;
-    const base = truth ?? snapshot;
-    if (!base) return;
-    set({ volumeSettings: h.withQueuedOptimistic(volId, base) });
+    if (rt.disposed || get().projectGen !== gen) return;
+    const settings = await get().client?.getVolumeSettings(volId).catch(() => null) ?? snapshot;
+    if (settings && !rt.disposed && get().projectGen === gen) publishSettings(volId, settings);
   };
 
   // A refused report must not roll back an accepted write or leave a saved book marked clean.
@@ -106,7 +108,9 @@ export function createLayoutSlice(
     try {
       const report = await client.inspectStructure(0, get().treeLimit);
       if (get().projectGen !== gen) return false;
-      set(structureSlicePatch(deps.browserDraftStore.withShelfTitle(report)));
+      if ((get().structure?.state_version ?? 0) <= report.state_version) {
+        set(structureSlicePatch(deps.browserDraftStore.withShelfTitle(report)));
+      }
       return true;
     } catch (error) {
       if (get().projectGen === gen) h.reportProblem(error, null);
@@ -129,10 +133,96 @@ export function createLayoutSlice(
     }
   };
 
+  const markLayoutUnsaved = () => {
+    h.markUnsaved();
+    const book = get().structure;
+    if (book) h.scheduleDraftSnapshot(book.title, book.asset_bytes);
+  };
+
+  // A retry may read the applied settings, but must never replay a mutation.
+  // If even that read fails, the next print operation must first retrieve the
+  // actual pass and sheet size, including for pre-typeset PDF books.
+  let unresolved: { gen: number; volId: number } | null = null;
+  const requireLayoutRead = () => {
+    unresolved = { gen: get().projectGen, volId: get().activeVolumeId };
+  };
+  const ensureLayoutSettings = async () => {
+    // A book switch can restore cached pages before its print settings arrive.
+    if (get().structure && !get().volumeSettings) requireLayoutRead();
+    const target = unresolved;
+    if (!target || !h.isStillActive(target.gen, target.volId)) return true;
+    const settings = await h.runAction(async (client) => {
+      const live = await client.getVolumeSettings(target.volId);
+      if (target === unresolved && h.isStillActive(target.gen, target.volId)) {
+        await inspectAfterWrite(client, target.gen);
+      }
+      return live;
+    });
+    if (!settings || rt.disposed || target !== unresolved || h.hasPendingPatches() ||
+        !h.isStillActive(target.gen, target.volId)) return false;
+    publishSettings(target.volId, settings);
+    unresolved = null;
+    return true;
+  };
+
+  const writeSettings = async (
+    client: QuireClient,
+    volId: number,
+    gen: number,
+    write: () => Promise<VolumeSettingsView>,
+  ) => {
+    try {
+      return { settings: await write(), acknowledged: true };
+    } catch (error) {
+      if (!outcomeUnknown(error)) throw error;
+      if (get().projectGen !== gen || rt.disposed) return null;
+      h.reportProblem(error, null);
+      const settings = await client.getVolumeSettings(volId).catch(() => null);
+      if (get().projectGen !== gen || rt.disposed) return null;
+      if (settings) return { settings, acknowledged: false };
+
+      if (get().activeVolumeId === volId) requireLayoutRead();
+      retireLayoutOutput(volId, 'error');
+      const inspected = await inspectAfterWrite(client, gen);
+      if (get().projectGen !== gen || rt.disposed) return null;
+      if (!inspected) rt.savedUndoDepth = null;
+      markLayoutUnsaved();
+      return null;
+    }
+  };
+
+  // Presets and nudges return reports, not settings. A lost report cannot tell
+  // which volumes changed. Refresh the entire book unless its version is intact.
+  const writeLayoutReport: StoreInternals['writeLayoutReport'] = async (client, write, preferredVolumeId) => {
+    const { projectGen: gen, volumeSettings, structure } = get();
+    const version = volumeSettings?.state_version ?? structure?.state_version;
+    const current = () => !rt.disposed && get().projectGen === gen;
+    const refresh = async (volumeId?: number) => {
+      const refreshed = await internals.refreshStructureAndSettings(volumeId);
+      if (!refreshed || !current()) return false;
+      if (get().capabilities.can_typeset) await internals.invalidateCompiled(true);
+      return current();
+    };
+    const result = await write().catch(async (error: unknown) => {
+      if (!current()) return null;
+      if (outcomeUnknown(error)) {
+        const live = await client.inspectStructure(0, 0).catch(() => null);
+        if (!current()) return null;
+        if (!live || live.state_version !== version) await refresh();
+      }
+      throw error;
+    });
+    if (!result || !current()) return null;
+    if ('volumes_updated' in result && result.volumes_updated.length > 0) {
+      if (!(await refresh(preferredVolumeId))) return null;
+    }
+    return result;
+  };
+
   // Typography and imposition advance history without rewriting literary text.
-  const advanceLayoutHistory = () => {
+  const advanceLayoutHistory = (version: number) => {
     const current = get().structure;
-    if (!current) return;
+    if (!current || current.state_version > version) return;
     set({
       structure: {
         ...current,
@@ -217,11 +307,16 @@ export function createLayoutSlice(
         const nextPatch = entry.patch;
 
         let succeeded = false;
+        let acknowledged = false;
         try {
           const ok = await h.runAction(async (client) => {
             let updated: VolumeSettingsView;
             try {
-              updated = await client.setImposition(volId, nextPatch);
+              const result = await writeSettings(client, volId, entryGen, () =>
+                client.setImposition(volId, nextPatch));
+              if (!result) return false;
+              acknowledged = result.acknowledged;
+              updated = result.settings;
             } catch (err) {
               if (!entry.onInvalid || !(err instanceof QuireError) || err.code !== 'invalid_input') throw err;
               if (h.isStillActive(entryGen, volId)) entry.onInvalid(humanizeError(err, deps.i18n.t).message);
@@ -231,17 +326,13 @@ export function createLayoutSlice(
             const prior = confirmed.get(volId) ?? entry.snapshot;
             confirmed.set(volId, updated);
 
-            if (get().activeVolumeId === volId) {
-              set({ volumeSettings: h.withQueuedOptimistic(volId, updated) });
-            }
+            publishSettings(volId, updated);
             if (prior && !impositionStateDiffers(prior, updated)) return true;
 
             const inspected = await inspectAfterWrite(client, entryGen);
             if (get().projectGen !== entryGen) return false;
-            if (!inspected) advanceLayoutHistory();
-            h.markUnsaved();
-            const structure = get().structure;
-            if (structure) h.scheduleDraftSnapshot(structure.title, structure.asset_bytes);
+            if (!inspected) advanceLayoutHistory(updated.state_version);
+            markLayoutUnsaved();
 
             rt.compiledByVol.delete(volId);
             if (get().activeVolumeId !== volId) return true;
@@ -304,7 +395,7 @@ export function createLayoutSlice(
           if (ok === null) {
             await rollbackVolumeSettings(volId, confirmed.get(volId) ?? entry.snapshot, entryGen);
           }
-          succeeded = ok === true;
+          succeeded = ok === true && acknowledged;
         } finally {
           for (const resolve of entry.resolvers) resolve(succeeded);
         }
@@ -461,17 +552,19 @@ export function createLayoutSlice(
           }
 
           let typographyCommitted = false;
+          let acknowledged = false;
           let succeeded = false;
           try {
             const ok = await h.runAction(async (client) => {
-              const updated = await client.setTypography(volId, entry.patch);
-              if (get().projectGen !== entryGen) return false;
+              const result = await writeSettings(client, volId, entryGen, () =>
+                client.setTypography(volId, entry.patch));
+              if (!result || get().projectGen !== entryGen) return false;
+              const updated = result.settings;
+              acknowledged = result.acknowledged;
               const prior = confirmed.get(volId) ?? entry.snapshot;
               confirmed.set(volId, updated);
 
-              if (get().activeVolumeId === volId) {
-                set({ volumeSettings: h.withQueuedOptimistic(volId, updated) });
-              }
+              publishSettings(volId, updated);
               // The engine pushes no undo step for a no-op patch, so neither do we.
               if (prior && !typographyStateDiffers(prior, updated)) {
                 if (
@@ -493,7 +586,7 @@ export function createLayoutSlice(
               const affectsPagination = typographyNeedsStructureInspect(entry.patch);
               const curStruct = state.structure;
               const needsInspect =
-                !prior || affectsPagination || spreadRefreshes.has(volId) ||
+                !acknowledged || !prior || affectsPagination || spreadRefreshes.has(volId) ||
                 (curStruct?.undo_depth ?? 0) === 0;
               if (entry.recompile || state.activeVolumeId !== volId) {
                 spreadRefreshes.delete(volId);
@@ -506,10 +599,8 @@ export function createLayoutSlice(
               const inspected =
                 needsInspect && !spreadRefreshes.has(volId) && await inspectAfterWrite(client, entryGen);
               if (get().projectGen !== entryGen) return false;
-              if (!inspected) advanceLayoutHistory();
-              const structure = get().structure;
-              if (structure) h.scheduleDraftSnapshot(structure.title, structure.asset_bytes);
-              h.markUnsaved();
+              if (!inspected) advanceLayoutHistory(updated.state_version);
+              markLayoutUnsaved();
 
               // Compiled output and the preview on screen belong to the active volume only.
               if (get().activeVolumeId !== volId) return true;
@@ -579,7 +670,7 @@ export function createLayoutSlice(
               }
             }
             if (spreadRefreshes.has(volId)) await refreshSpreadAndReport(volId, entryGen);
-            succeeded = ok === true && get().projectGen === entryGen;
+            succeeded = ok === true && acknowledged && get().projectGen === entryGen;
           } finally {
             for (const resolve of entry.resolvers) resolve(succeeded);
           }
@@ -615,8 +706,9 @@ export function createLayoutSlice(
       if (!checked()) return null;
       return h.runAction(
         async (client) => {
-          const report = await client.nudgeTrailingPages({ volumeId: volId, ...opts });
-          if (gen !== get().projectGen || (opts.dryRun && !checked())) return null;
+          const run = () => client.nudgeTrailingPages({ volumeId: volId, ...opts });
+          const report = opts.dryRun ? await run() : await writeLayoutReport(client, run);
+          if (!report || gen !== get().projectGen || (opts.dryRun && !checked())) return null;
           if (opts.dryRun) {
             set({
               dryRunSummary: `nudge dry-run: pages ${report.before_pages} -> ${report.after_pages}, short ends ${report.before_short_trailing} -> ${report.after_short_trailing}`,
@@ -628,10 +720,8 @@ export function createLayoutSlice(
             retireLayoutOutput(volId, 'compiling');
             const inspected = await inspectAfterWrite(client, gen);
             if (gen !== get().projectGen) return null;
-            if (!inspected) advanceLayoutHistory();
-            h.markUnsaved();
-            const structure = get().structure;
-            if (structure) h.scheduleDraftSnapshot(structure.title, structure.asset_bytes);
+            if (!inspected) advanceLayoutHistory(report.state_version);
+            markLayoutUnsaved();
             const current = h.captureOutput();
             let compiled;
             let settings;
@@ -689,5 +779,5 @@ export function createLayoutSlice(
     },
   };
 
-  return { actions, rollbackVolumeSettings, flushImposition };
+  return { actions, requireLayoutRead, ensureLayoutSettings, writeLayoutReport, flushImposition };
 }

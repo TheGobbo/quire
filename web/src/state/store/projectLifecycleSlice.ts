@@ -429,6 +429,7 @@ export function createProjectLifecycleSlice(
       h.markUnsaved();
       const book = get().structure;
       if (book) h.scheduleDraftSnapshot(book.title, book.asset_bytes);
+      internals.requireLayoutRead();
       if (get().isPdfProject) await internals.invalidateCompiled(false);
       else selection.showForPick(previous, { chapter: null, preview: null });
       throw error;
@@ -473,6 +474,7 @@ export function createProjectLifecycleSlice(
       if (chapter !== undefined) selection.showForPick(pick, { chapter });
     } catch (error) {
       if (get().projectGen !== gen) return null;
+      internals.requireLayoutRead();
       if (get().isPdfProject) await internals.invalidateCompiled(false);
       else selection.showForPick(pick, { chapter: null, preview: null });
       throw error;

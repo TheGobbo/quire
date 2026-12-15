@@ -167,6 +167,18 @@ export function createRenderSlice(
     }, delayMs);
   };
 
+  // Labels and file names follow the optimistic ribbon immediately. Until
+  // the engine settles, no earlier render can be delivered under those labels.
+  const captureOutput = () => {
+    const current = h.captureOutput();
+    return () => current() && !h.hasPendingPatches();
+  };
+
+  const waitForPrint = async () => {
+    await h.waitForOutput();
+    return await internals.ensureLayoutSettings() && !h.hasPendingPatches();
+  };
+
   const runOutput = <T>(
     current: () => boolean,
     operation: (client: QuireClient) => Promise<T>,
@@ -184,7 +196,7 @@ export function createRenderSlice(
     current: () => boolean, gen: number, volId: number, pending: 'compiling' | 'imposing',
   ) => {
     if (current()) set({ compileState: 'error' });
-    else if (h.isStillActive(gen, volId) && get().compileState === pending && !get().typographyPending) {
+    else if (h.isStillActive(gen, volId) && get().compileState === pending) {
       set({ compileState: get().diagnostics ? 'ready' : 'idle' });
     }
   };
@@ -339,8 +351,7 @@ export function createRenderSlice(
     fetchPdf = true,
   ): Promise<'ready' | 'aborted' | 'interrupted'> => {
     for (let round = 0; round < MAX_EXPORT_COMPILE_ROUNDS; round += 1) {
-      await h.waitForOutput();
-      if (!stillCurrent()) return 'aborted';
+      if (!(await waitForPrint()) || !stillCurrent()) return 'aborted';
       if (isCompileCurrent(get())) return 'ready';
       // Diagnostics present once patches have flushed are already current (for example under a
       // failed impose or an in-flight auto-impose), so settle error status without flashing a
@@ -349,7 +360,7 @@ export function createRenderSlice(
         if (get().compileState === 'error') set({ compileState: 'ready' });
         return 'ready';
       }
-      const unchanged = h.captureOutput();
+      const unchanged = captureOutput();
       const current = () => stillCurrent() && unchanged();
       set({ compileState: 'compiling' });
       const compiled = await runOutput(
@@ -367,8 +378,7 @@ export function createRenderSlice(
       }
       set({ compileState: 'ready' });
     }
-    await h.waitForOutput();
-    if (!stillCurrent()) return 'aborted';
+    if (!(await waitForPrint()) || !stillCurrent()) return 'aborted';
     if (isCompileCurrent(get()) || (get().diagnostics !== null && !get().typographyPending)) {
       if (get().compileState === 'error') set({ compileState: 'ready' });
       return 'ready';
@@ -387,7 +397,7 @@ export function createRenderSlice(
   // A confirmation only covers the revision whose warnings the user inspected.
   let preflightCurrent: (() => boolean) | null = null;
   const openPreflight = (exportPreflight: ExportPreflightState) => {
-    preflightCurrent = h.captureOutput();
+    preflightCurrent = captureOutput();
     set({ exportPreflight });
   };
 
@@ -450,7 +460,7 @@ export function createRenderSlice(
 
     // Flattening a particular annotation or placing a single signature can surface
     // warnings the full-book preview never saw. Keep the exact bytes under review.
-    const unchanged = h.captureOutput();
+    const unchanged = captureOutput();
     const valid = () => current() && unchanged();
     const file = await runOutput(
       valid,
@@ -549,9 +559,8 @@ export function createRenderSlice(
     compileActiveVolume: async (opts?: { preservePage?: boolean }) => {
       const gen = get().projectGen;
       const volId = get().activeVolumeId;
-      await h.waitForOutput();
-      if (!h.isStillActive(gen, volId)) return null;
-      const current = h.captureOutput();
+      if (!(await waitForPrint()) || !h.isStillActive(gen, volId)) return null;
+      const current = captureOutput();
       const preservePage = opts?.preservePage === true;
       const requestedPage = preservePage ? get().activeSpreadPage : 1;
       set({ compileState: 'compiling' });
@@ -580,8 +589,7 @@ export function createRenderSlice(
     imposeActiveVolume: async () => {
       const gen = get().projectGen;
       const volId = get().activeVolumeId;
-      await h.waitForOutput();
-      if (!h.isStillActive(gen, volId)) return null;
+      if (!(await waitForPrint()) || !h.isStillActive(gen, volId)) return null;
       // An explicit impose supersedes any debounced auto-impose (including one the flushed
       // patches just scheduled).
       if (rt.imposeTimer !== null) {
@@ -589,7 +597,7 @@ export function createRenderSlice(
         rt.imposeTimer = null;
       }
       const impSeq = ++rt.imposeSeq;
-      const unchanged = h.captureOutput();
+      const unchanged = captureOutput();
       const current = () => unchanged() && impSeq === rt.imposeSeq;
       set({ compileState: 'imposing' });
       const res = await runOutput(
@@ -652,9 +660,8 @@ export function createRenderSlice(
     downloadTestPrint: async (opts: { page: number; imposedSheet: boolean; nodeId?: number }) => {
       const gen = get().projectGen;
       const volId = get().activeVolumeId;
-      await h.waitForOutput();
-      if (!h.isStillActive(gen, volId)) return null;
-      const current = h.captureOutput();
+      if (!(await waitForPrint()) || !h.isStillActive(gen, volId)) return null;
+      const current = captureOutput();
       return runOutput(
         current,
         async (client) => {
@@ -686,9 +693,8 @@ export function createRenderSlice(
       if (!get().capabilities.can_typeset) return;
       const gen = get().projectGen;
       const volId = get().activeVolumeId;
-      await h.waitForOutput();
-      if (!h.isStillActive(gen, volId)) return;
-      const current = h.captureOutput();
+      if (!(await waitForPrint()) || !h.isStillActive(gen, volId)) return;
+      const current = captureOutput();
       // Compiled bytes in state are cleared on every settings change, so non-null bytes are current.
       // In low_memory mode, compiledPdfBytes is dropped while viewing sheets even though the
       // engine still holds the compiled PDF; fetch it directly before falling back to a recompile.
@@ -735,9 +741,8 @@ export function createRenderSlice(
 
     downloadCalibrationSheet: async () => {
       const { projectGen, activeVolumeId } = get();
-      await h.waitForOutput();
-      if (!h.isStillActive(projectGen, activeVolumeId)) return;
-      const current = h.captureOutput();
+      if (!(await waitForPrint()) || !h.isStillActive(projectGen, activeVolumeId)) return;
+      const current = captureOutput();
       await runOutput(current, async (client) => {
         const s = get();
         const bytes = await client.calibrationSheetPdf(s.structure ? s.activeVolumeId : undefined);
@@ -808,8 +813,14 @@ export function createRenderSlice(
         const preflight: ExportPreflightState = { kind };
         if (kind === 'imposed') {
           // Imposed warnings (scaled pages, page range) come from imposing the current compile.
+          const unchanged = captureOutput();
           const imposed = await get().imposeActiveVolume();
-          if (!imposed || !current()) return;
+          if (!current()) return;
+          if (!unchanged()) {
+            h.pushToast('warn', deps.i18n.t('toast.exportInterrupted'));
+            return;
+          }
+          if (!imposed) return;
           // A change during the impose cleared the compile or replaced the sheets: decide again.
           if (!get().diagnostics || get().imposedOutput !== imposed) continue;
           preflight.imposed = { output: imposed, gen, volId };
@@ -829,8 +840,7 @@ export function createRenderSlice(
     confirmExportPreflight: async () => {
       const { exportPreflight: preflight } = get();
       if (!preflight) return;
-      await h.waitForOutput();
-      if (get().exportPreflight !== preflight) return;
+      if (!(await waitForPrint()) || get().exportPreflight !== preflight) return;
       if (!preflightCurrent?.() || !get().diagnostics) {
         get().cancelExportPreflight();
         h.pushToast('warn', deps.i18n.t('toast.exportInterrupted'));

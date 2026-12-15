@@ -210,7 +210,9 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
     const exports = createExportSlice(get, rt, deps, h, internals);
 
     const layout = createLayoutSlice(sliceSet, get, rt, deps, h, internals);
-    internals.rollbackVolumeSettings = layout.rollbackVolumeSettings;
+    internals.requireLayoutRead = layout.requireLayoutRead;
+    internals.ensureLayoutSettings = layout.ensureLayoutSettings;
+    internals.writeLayoutReport = layout.writeLayoutReport;
     internals.flushImposition = layout.flushImposition;
 
     const editor = createEditorSlice(sliceSet, get, rt, deps, h, internals, selection);
