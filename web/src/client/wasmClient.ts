@@ -15,12 +15,15 @@ import {
   writeRawFontQuarantineJson,
 } from './fontQuarantine';
 import {
+  assetBatchCommand,
   parseErrorDetail,
   QuireError,
   type ActiveFontRef,
   type AppendInput,
   type ApplyReplaceManuscriptArgs,
   type AssetBatchApplyReport,
+  type AssetBatchSelection,
+  type AssetBatchSelectionReport,
   type AssetBatchStageReport,
   type AssetBinary,
   type BookDiagnostics,
@@ -1046,17 +1049,15 @@ export class WasmWorkerQuireClient implements QuireClient {
     );
   }
 
+  previewBookAssetBatch(batchId: string, selection: AssetBatchSelection): Promise<AssetBatchSelectionReport> {
+    return this.command({ apply_book_asset_batch: assetBatchCommand(batchId, selection, true) });
+  }
+
   applyBookAssetBatch(
     batchId: string,
-    opts?: { selectedAssetIds?: string[]; expectedStateVersion?: number },
+    opts?: Partial<AssetBatchSelection>,
   ): Promise<AssetBatchApplyReport> {
-    return this.command({
-      apply_book_asset_batch: {
-        batch_id: batchId,
-        selected_asset_ids: opts?.selectedAssetIds,
-        expected_state_version: opts?.expectedStateVersion,
-      },
-    });
+    return this.command({ apply_book_asset_batch: assetBatchCommand(batchId, opts) });
   }
 
   async discardBookAssetBatch(batchId?: string): Promise<boolean> {

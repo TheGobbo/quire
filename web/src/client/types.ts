@@ -1,7 +1,9 @@
 import type {
   AppendOptions,
+  ApplyBookAssetBatchCommand,
   ApplyReplaceManuscriptArgs,
   AssetBatchApplyReport,
+  AssetBatchSelectionReport,
   AssetBatchStageReport,
   BlockAlignPatch,
   BookDiagnostics as CoreBookDiagnostics,
@@ -74,6 +76,7 @@ export type {
   AccentTargets,
   AccentTargetsPatch,
   AssetBatchRowStatus,
+  AssetBatchSelectionReport,
   AssetBatchStageReport,
   AssetId,
   BlankPlacement,
@@ -324,6 +327,24 @@ export interface StagedBatchFilePayload {
   bytes?: Uint8Array;
   mime?: string;
   declaredSizeBytes?: number;
+}
+
+export interface AssetBatchSelection {
+  selectedAssetIds: string[];
+  expectedStateVersion: number;
+}
+
+export function assetBatchCommand(
+  batchId: string,
+  selection?: Partial<AssetBatchSelection>,
+  dryRun?: boolean,
+): ApplyBookAssetBatchCommand {
+  return {
+    batch_id: batchId,
+    selected_asset_ids: selection?.selectedAssetIds,
+    expected_state_version: selection?.expectedStateVersion,
+    dry_run: dryRun,
+  };
 }
 
 export interface ImposedOutput {
@@ -690,9 +711,10 @@ export interface QuireClient {
     files: StagedBatchFilePayload[],
     volumeId?: number,
   ): Promise<AssetBatchStageReport>;
+  previewBookAssetBatch(batchId: string, selection: AssetBatchSelection): Promise<AssetBatchSelectionReport>;
   applyBookAssetBatch(
     batchId: string,
-    opts?: { selectedAssetIds?: string[]; expectedStateVersion?: number },
+    opts?: Partial<AssetBatchSelection>,
   ): Promise<AssetBatchApplyReport>;
   discardBookAssetBatch(batchId?: string): Promise<boolean>;
   exportBookAssetsZip(): Promise<Uint8Array>;

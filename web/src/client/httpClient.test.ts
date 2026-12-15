@@ -1552,6 +1552,10 @@ describe('LocalHttpQuireClient', () => {
         ],
         1,
       );
+      await client.previewBookAssetBatch('batch-1', {
+        selectedAssetIds: ['img-1'],
+        expectedStateVersion: 12,
+      });
       await client.applyBookAssetBatch('batch-1', {
         selectedAssetIds: ['img-1'],
         expectedStateVersion: 12,
@@ -1599,6 +1603,15 @@ describe('LocalHttpQuireClient', () => {
               { filename: 'huge.png', declared_size_bytes: 70 * 1024 * 1024 },
             ],
             volume_id: 1,
+          },
+        },
+        {
+          name: 'apply_asset_batch',
+          args: {
+            batch_id: 'batch-1',
+            selected_asset_ids: ['img-1'],
+            expected_state_version: 12,
+            dry_run: true,
           },
         },
         {

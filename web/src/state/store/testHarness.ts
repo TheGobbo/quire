@@ -404,6 +404,12 @@ export function createMockClient(
       over_limit_bytes: 0,
       rows: [],
     }),
+    previewBookAssetBatch: async (batchId, selection) => ({
+      batch_id: batchId,
+      state_version: selection.expectedStateVersion,
+      projected_delta_bytes: 0,
+      over_limit_bytes: 0,
+    }),
     applyBookAssetBatch: async () => ({
       replaced_count: 0,
       replaced_asset_ids: [],
