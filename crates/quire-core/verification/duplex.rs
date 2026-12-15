@@ -5,10 +5,13 @@ pub(crate) mod model {
     include!("../src/model/imposition/duplex.rs");
 }
 
+use crate::packing::model::ImpositionSpec;
+use crate::signature::SignaturePlan;
 use model::DuplexMode;
 
 #[vstd::prelude::verus_verify]
 pub(crate) mod sides {
+    use crate::orientation;
     use vstd::prelude::*;
     use vstd::std_specs::iter::filter_keep;
     include!("../src/impose/duplex.rs");

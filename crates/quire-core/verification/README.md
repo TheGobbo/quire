@@ -136,9 +136,8 @@ signature depths. Nesting places the first halves of the folded sheets in
 outer-to-inner order, followed by the second halves in inner-to-outer order.
 
 The model views the back through the front after a turn about the vertical
-axis. It assumes [the renderer](../src/impose/render.rs) and printer together
-produce that turn, including any whole-side correction from
-`back_needs_180_rotation`.
+axis. The [orientation proof](orientation.rs) connects that convention to
+the flip edge and the cells of each print pass.
 
 ## Reading pages and reprints
 
@@ -228,6 +227,21 @@ The renderer orders passes once across the selected signatures.
 [`rendered_cell`](reading.rs) then checks source and preview agreement for
 every surviving cell, including reversed backs, repeated pages and blanks.
 
+## Page and sheet orientation
+
+[orientation.rs](orientation.rs) checks the [source and flip settings](../src/model/imposition.rs)
+and the [print cell lookup](../src/impose/duplex.rs) used by the PDF writer.
+The checks cover every cell in `rendered_cell`, including reprints and reversed backs.
+
+- `SheetCell::print_source` skips blanks. It resolves a reading index to its
+  original PDF page before applying odd/even rotation. The final quarter
+  turns compose that source turn with the row's half turn. They swap width
+  and height exactly when the source setting requires it.
+- `FlipEdge::turn_side` decides whether to rotate the entire side. Given the
+  sheet's portrait flag, `compensated` first applies the PDF correction and
+  then models a flip about the chosen edge. The resulting cell coordinates
+  and axes after folding agree with the physical model for both bindings.
+
 ## Proof boundaries
 
 Outside the bounds established above, callers must supply representable
@@ -236,8 +250,10 @@ the [callers](../src/impose/plan.rs) passing the expanded indices to
 `plan_pages`, the lazy [preflight traversal](../src/impose/fold.rs) and
 the [renderer](../src/impose/render.rs) using the ordered sides to paint
 source forms into exported PDFs. Those calls, allocation failures, physical
-dimensions, rendered ink, PDF serialization and the printer's duplex
-settings remain outside the proofs.
+dimensions (including the portrait comparison), PDF matrices, rendered ink,
+serialization and actual printer or manual feeding behaviour remain outside
+the proofs. Rust tests follow the source markers and read both the side and
+cell matrices from the exported PDF.
 
 ## How to change a format
 

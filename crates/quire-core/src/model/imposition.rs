@@ -62,6 +62,18 @@ pub enum FlipEdge {
     LongEdge,
 }
 
+impl FlipEdge {
+    #[cfg_attr(verus_keep_ghost, verus_spec(turn =>
+        ensures turn == orientation::side_turn(self, portrait, back),
+    ))]
+    fn turn_side(self, portrait: bool, back: bool) -> bool {
+        back && match self {
+            Self::LongEdge => !portrait,
+            Self::ShortEdge => portrait,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(
     not(verus_keep_ghost),
@@ -298,6 +310,9 @@ pub enum SourceRotation {
 impl SourceRotation {
     /// Quarter turns (`1` = 90° clockwise, `-1` = 90° counter-clockwise, `0` = none) for a
     /// 1-based source PDF page number.
+    #[cfg_attr(verus_keep_ghost, verus_spec(turns =>
+        ensures turns == orientation::source_turn(self, source_page_1based as int),
+    ))]
     pub fn quarter_turns_for_page(self, source_page_1based: usize) -> i8 {
         let odd = source_page_1based % 2 == 1;
         match self {
@@ -322,8 +337,11 @@ impl SourceRotation {
     }
 
     /// Whether every page is turned a quarter, so its width and height swap on the sheet.
+    #[cfg_attr(verus_keep_ghost, verus_spec(swaps =>
+        ensures swaps == !(self is None),
+    ))]
     pub fn swaps_dimensions(self) -> bool {
-        self != Self::None
+        !matches!(self, Self::None)
     }
 }
 
@@ -451,11 +469,12 @@ impl ImpositionSpec {
     /// - Landscape (`W >= H`): vertical axis is the SHORT edge → `ShortEdge` is upright, `LongEdge` rotates 180°.
     /// - Portrait  (`H > W`):  vertical axis is the LONG  edge → `LongEdge` is upright, `ShortEdge` rotates 180°.
     pub fn back_needs_180_rotation(&self) -> bool {
-        let is_portrait = self.sheet_height_mm > self.sheet_width_mm;
-        match self.flip_edge {
-            FlipEdge::LongEdge => !is_portrait,
-            FlipEdge::ShortEdge => is_portrait,
-        }
+        self.side_needs_180_rotation(true)
+    }
+
+    pub(crate) fn side_needs_180_rotation(&self, is_back: bool) -> bool {
+        self.flip_edge
+            .turn_side(self.sheet_height_mm > self.sheet_width_mm, is_back)
     }
 
     pub fn validate(&self) -> Result<(), SpecError> {

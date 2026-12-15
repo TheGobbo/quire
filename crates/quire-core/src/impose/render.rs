@@ -680,8 +680,6 @@ fn render_sheets(
     let pages_root_id = doc.new_object_id();
     let mut new_page_ids: Vec<ObjectId> = Vec::with_capacity(sides.len());
 
-    let back_rotate_180 = spec.back_needs_180_rotation();
-
     // Marks on every sheet (including blank sides, page_range subsets, and single-signature
     // exports) follow the document's modal page size computed once on `LoadedPdf`, matching
     // `inspect_pdf` and the Studio preview without rescanning pages per signature.
@@ -694,7 +692,7 @@ fn render_sheets(
 
         // Back-side registration offset always acts in the back side's upright reading frame
         // (+X right, +Y up when viewing the BACK upright).
-        let rotate_180 = side.is_back && back_rotate_180;
+        let rotate_180 = spec.side_needs_180_rotation(side.is_back);
         let off_x = if side.is_back {
             spec.back_offset_x_mm * MM_TO_PT
         } else {
@@ -719,10 +717,9 @@ fn render_sheets(
         }
 
         for (cell_idx, cell) in side.cells.iter().enumerate() {
-            let Some(logical_idx) = cell.page else {
+            let Some((logical_idx, src_idx, turns)) = cell.print_source(plan, spec) else {
                 continue;
             };
-            let src_idx = plan.source_page_index(logical_idx);
             let f = &forms_by_source[&src_idx];
 
             // Keep /PL and /PR names for Folio (preserves clean readability and test compatibility).
@@ -737,7 +734,6 @@ fn render_sheets(
             };
             xobjects.set(xobj_name.as_bytes(), Object::Reference(f.xobj_id));
 
-            let turns = spec.source_rotation.quarter_turns_for_page(src_idx + 1);
             let (width_pt, height_pt) = f.source.size_pt();
             let source_mm = (width_pt / MM_TO_PT, height_pt / MM_TO_PT);
             let placed = grid.place(cell, side.sheet_in_sig, Some(source_mm), false);
@@ -750,8 +746,7 @@ fn render_sheets(
             let py0 = placed.page_y * MM_TO_PT;
             let clip_x = placed.clip_x * MM_TO_PT;
             let clip_y = placed.clip_y * MM_TO_PT;
-            let [a, b, c, d, tx, ty] =
-                placement_matrix(turns, scale * f.source.unit, cell.rotate_180, w, h);
+            let [a, b, c, d, tx, ty] = placement_matrix(turns, scale * f.source.unit, w, h);
             // Decimal Display preserves nonzero coefficients at every scale.
             // Fixed precision can round a large source's transform to zero.
             let _ = writeln!(
@@ -849,33 +844,15 @@ fn render_sheets(
     })
 }
 
-/// Turn the source into its placed rectangle, then turn the head-to-head
-/// cells by 180°. Translation is in sheet points, scale includes /UserUnit.
-fn placement_matrix(
-    turns: i8,
-    scale: f64,
-    rotate_180: bool,
-    placed_w: f64,
-    placed_h: f64,
-) -> [f64; 6] {
-    let scaled = match turns {
+/// Translation is in sheet points. The scale includes /UserUnit.
+fn placement_matrix(turns: i8, scale: f64, placed_w: f64, placed_h: f64) -> [f64; 6] {
+    match turns {
         1 => [0.0, -scale, scale, 0.0, 0.0, placed_h],
         -1 => [0.0, scale, -scale, 0.0, placed_w, 0.0],
+        2 => [-scale, 0.0, 0.0, -scale, placed_w, placed_h],
         _ => [scale, 0.0, 0.0, scale, 0.0, 0.0],
-    };
-    let clean = |v: f64| if v == 0.0 { 0.0 } else { v };
-    if rotate_180 {
-        [
-            clean(-scaled[0]),
-            clean(-scaled[1]),
-            clean(-scaled[2]),
-            clean(-scaled[3]),
-            clean(placed_w - scaled[4]),
-            clean(placed_h - scaled[5]),
-        ]
-    } else {
-        scaled.map(clean)
     }
+    .map(|v| if v == 0.0 { 0.0 } else { v })
 }
 
 fn draw_print_marks(

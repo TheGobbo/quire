@@ -11,6 +11,7 @@ use model::{ImpositionSpec, MAX_FLYLEAVES, MAX_SHEETS_PER_SIGNATURE};
 #[vstd::prelude::verus_verify]
 pub(crate) mod model {
     use crate::duplex::model as duplex;
+    use crate::orientation;
     use crate::signature;
     use vstd::prelude::*;
     include!("../src/model/imposition.rs");

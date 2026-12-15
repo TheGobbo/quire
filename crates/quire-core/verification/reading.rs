@@ -6,7 +6,11 @@ use crate::fold::assembly::{self, CellPages};
 use crate::fold::cells;
 use crate::fold::layout::{self, FoldLayout, binding::PageDirection};
 use crate::fold::{output, pairing};
-use crate::packing::{model::ImpositionSpec, signatures as packing};
+use crate::orientation;
+use crate::packing::{
+    model::{FlipEdge, ImpositionSpec},
+    signatures as packing,
+};
 use crate::page_range::selection;
 use crate::physical;
 use crate::signature::{BlankPlacement, SignaturePlan, first_page, resolves};
@@ -75,10 +79,18 @@ verus! {
         let j = assembly::position(ts[slot], grid.cols, direction is Rtl);
         let n = (plan.sheets_per_sig@[sig] * plan.pages_per_sheet) as usize;
         let base = packing::offset(plan.sheets_per_sig@, plan.pages_per_sheet, sig) as usize;
+        let c = s.cells@[slot];
+        let rtl = direction is Rtl;
         &&& 0 <= j < ts.len()
-        &&& exists|local: usize| #[trigger] cells::is_page(
-            ts[j], n, plan.pages_per_sheet, s.sheet_in_sig, local,
-        ) && agree(plan, total, base, local, s.cells@[slot].page)
+        &&& exists|local: usize| {
+            &&& #[trigger] cells::is_page(ts[j], n, plan.pages_per_sheet, s.sheet_in_sig, local)
+            &&& agree(plan, total, base, local, c.page)
+            &&& forall|edge: FlipEdge, portrait: bool| physical::reads_at(
+                #[trigger] orientation::folded(c, s.cols, s.rows, s.is_back, rtl, edge, portrait),
+                s.cols * s.rows, s.sheets_in_sig, s.sheet_in_sig, local,
+            )
+            &&& orientation::matches_preview(plan, total, base, local, c)
+        }
     }
 
     // Work backwards from any cell the iterator produced. This also covers
@@ -91,7 +103,7 @@ verus! {
         requires
             packing::packed(plan, placement), within_document(plan, total),
             plan.pages_per_sheet == grid.pages_per_sheet, 0 <= sig < plan.sheets_per_sig.len(),
-            pairing::paired(grid, direction, plan, sig, out, produced),
+            layout::layout_for(grid, grid.format), pairing::paired(grid, direction, plan, sig, out, produced),
             0 <= side < out.len(), produced[side], 0 <= slot < out[side].cells.len(),
         ensures cell_agreement(plan, total, grid, direction, out[side], slot),
     {
@@ -102,11 +114,28 @@ verus! {
         let n = (sizes[sig] * pps) as usize;
         let s = out[side];
         let ts = layout::templates(grid, s.is_back);
-        let t = ts[assembly::position(ts[slot], grid.cols, direction is Rtl)];
-        let printed = s.cells@[slot].page;
+        let rtl = direction is Rtl;
+        let j = assembly::position(ts[slot], grid.cols, rtl);
+        let t = ts[j];
+        let c = s.cells@[slot];
+        let printed = c.page;
         let local = choose|local: usize| #[trigger] cells::is_page(t, n, pps, s.sheet_in_sig, local)
             && packing::matches_selection(base + local, first_page(plan) as usize, plan.logical_pages, printed);
         slot_agreement(plan, placement, total, sig, local, printed);
+
+        // Recover the original template from either face, including mirrored columns.
+        layout::checked_format(grid, grid.format);
+        assembly::reflection(ts, grid.cols, rtl, slot);
+        orientation::compensated(c, t, s.cols, s.rows, s.is_back, rtl);
+        let front = grid.front_cells_ltr@;
+        let cs = front + grid.back_cells_ltr@;
+        let i = if s.is_back { front.len() + j } else { j };
+        let sheets = sizes[sig];
+        assert(n == sheets * (pps as int / 2) * 2) by (nonlinear_arith)
+            requires n == sheets * pps, pps == 2 * (pps as int / 2);
+        cells::each_cell_is_valid(cs, n, pps, sheets, i, s.sheet_in_sig);
+        physical::nested_position(cs, s.cols as int, s.rows as int, i, rtl,
+            n, pps, sheets, s.sheet_in_sig, local);
     }
 
     // The format and source bounds used by the two cell proofs follow

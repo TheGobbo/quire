@@ -80,7 +80,7 @@ verus! {
 
     // Reflection is its own inverse. A template and its printed cell agree
     // on the row, with the same column for LTR and the opposite one for RTL.
-    proof fn reflection(ts: Seq<FoldCellTemplate>, cols: usize, rtl: bool, i: int)
+    pub(crate) proof fn reflection(ts: Seq<FoldCellTemplate>, cols: usize, rtl: bool, i: int)
         requires row_order(ts, cols as int), 0 <= i < ts.len(),
         ensures ({
             let j = position(ts[i], cols, rtl);
