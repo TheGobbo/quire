@@ -347,6 +347,15 @@ impl FontQuarantineState {
         {
             return false;
         }
+        // A previously unseen approval cannot predate the reader's snapshot,
+        // even if its last disabled copy is now held by an open book alone.
+        if self.decisions.iter().any(|(digest, decision)| {
+            decision.1 == FontDecision::Reenabled
+                && decision.0 <= seen
+                && prior.decisions.get(digest) != Some(decision)
+        }) {
+            return false;
+        }
         let active = self.quarantined_digests();
         prior.quarantined.iter().all(|entry| {
             active.contains(&entry.digest)
@@ -609,6 +618,13 @@ mod tests {
         stale.record_decision(digest, FontDecision::Reenabled);
         assert!(stale.valid_decisions());
         assert!(stale.follows(&state));
+        let mut purged = state.clone();
+        purged.quarantined.clear();
+        purged.record_decision(regular.digest.clone(), FontDecision::Purged);
+        assert!(!stale.follows(&purged));
+        let approved = stale.clone();
+        stale.record_decision("b".repeat(64), FontDecision::Purged);
+        assert!(stale.follows(&approved));
 
         for bad in ["x".into(), "A".repeat(64), "g".repeat(64)] {
             let mut malformed = stale.clone();

@@ -1203,6 +1203,7 @@
   "errors.localAssetLibraryChanged": "Die Bibliothek wurde geändert. Öffne diesen Dialog erneut und prüfe die Datei, bevor du es noch einmal versuchst.",
   "errors.assetLibraryChanged": "Die Bibliothek wurde geändert. Speichere deine Arbeit, lade diesen Tab neu und versuche es erneut.",
   "errors.assetNotFound": "Diese Illustration wurde in diesem Buch nicht gefunden.",
+  "errors.fontQuarantineStorage": "Die deaktivierten Schriften konnten nicht aktualisiert werden. Prüfe den Browserspeicher.",
   "errors.storageAccess": "Kein Dateizugriff. Prüfe die Berechtigungen und den freien Speicherplatz.",
   "errors.fontFilename": "Benenne die Schriftdatei um und versuche es erneut.",
   "errors.fontRejected": "Schrift nicht verwendbar. Wähle eine andere TTF-, OTF- oder TTC-Datei.",
