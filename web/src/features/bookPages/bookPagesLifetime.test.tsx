@@ -9,6 +9,7 @@ import { applyOptimisticTypography } from '@/state/store/helpers';
 import { makeTestVolumeSettings } from '@/state/store/testFixtures';
 import { createMockClient, createReplyQueue, makeFile, setInputValue } from '@/state/store/testHarness';
 import { type PageDesignTarget, StudioStoreContext } from '@/state/studioStore';
+import { PHONE_LAYOUT_MEDIA_QUERY } from '@/ui';
 import { BookPagesDialog } from './BookPagesDialog';
 import { makeNewAddedPage } from './bookPagesModel';
 
@@ -37,10 +38,10 @@ const insert = { kind: 'added_page', id: 'quote' } as const;
 const divider = { kind: 'divider_page', nodeId: 1, title: 'Part I' } as const;
 const leaf = (key: BookPageEntry['key'], name: string): BookPageEntry => ({
   key, title: name, enabled: true, level: 0, has_artwork: false, chapters_after: 0,
-  exact: true, facing: 'none',
+  exact: true, page: 1, facing: 'none',
 });
 
-async function open(target: PageDesignTarget, refuse = false) {
+async function open(target: PageDesignTarget, refuse = false, compiled = false) {
   let settings = makeTestVolumeSettings();
   settings.layout.added_pages = [
     makeNewAddedPage({ id: insert.id, kind: 'epigraph', name: 'Epigraph', position: { slot: 'after_title' } }),
@@ -78,6 +79,10 @@ async function open(target: PageDesignTarget, refuse = false) {
   const state = store.getState();
   await state.connectClient();
   await state.importManuscript(makeFile('pages.md', '# One\n\nFirst page'));
+  if (compiled) {
+    await state.compileActiveVolume();
+    state.switchCanvasView('edit');
+  }
   state.setPageDesignTarget(target);
   await act(async () => {
     root.render(
@@ -90,6 +95,7 @@ async function open(target: PageDesignTarget, refuse = false) {
   });
   const queue = createReplyQueue(client);
   return {
+    store,
     modal: () => store.getState().activeModal,
     move: (next: PageDesignTarget) => act(async () => state.retargetPageDesign(next)),
     release: () => act(async () => { await queue.drain(); }),
@@ -132,6 +138,24 @@ describe('Book Pages saves and navigation', () => {
       expect(modal()).toBe(opening);
     },
   );
+
+  it('keeps a newly opened phone picker above an earlier pending close', async () => {
+    const media = window.matchMedia.bind(window);
+    const phone = vi.spyOn(window, 'matchMedia').mockImplementation((query) =>
+      media(query === PHONE_LAYOUT_MEDIA_QUERY ? '(min-width: 1px)' : query),
+    );
+    onTestFinished(() => phone.mockRestore());
+    const { modal, release, writes } = await open(title);
+    const opening = modal();
+    await edit('page-design-title-input', 'New title');
+    await click('book-pages-close');
+    await click('book-pages-phone-picker-trigger');
+    await release();
+    expect(modal()).toBe(opening);
+    expect(writes()).toHaveLength(1);
+    await click('book-pages-card-end');
+    expect(modal()).toMatchObject({ kind: 'pageDesign', target: end });
+  });
 
   it('does not move a refusal to a new visit to the same page', async () => {
     const { move, release } = await open(insert, true);
@@ -266,5 +290,72 @@ describe('Book Pages saves and navigation', () => {
     await release();
     expect(writes()).toHaveLength(1);
     expect(modal()).toBeNull();
+  });
+});
+
+describe('Show in Spread', () => {
+  const show = 'book-pages-show-in-spread';
+  const disabled = () => control(show).matches(':disabled, [aria-disabled="true"]');
+
+  it('disables navigation while text is edited, saving or awaiting typesetting', async () => {
+    const { modal, release, writes } = await open(title, false, true);
+    const subtitle = 'page-design-subtitle-input';
+    expect(disabled()).toBe(false);
+    await edit(subtitle, 'Updated');
+    expect(disabled()).toBe(true);
+    await act(async () => {
+      control(subtitle).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    });
+    expect(disabled()).toBe(true);
+    await release();
+    expect(disabled()).toBe(true);
+    expect(writes()).toHaveLength(1);
+    expect(modal()?.kind).toBe('pageDesign');
+  });
+
+  it('distinguishes inactive pages from estimated page numbers', async () => {
+    const { store } = await open(title);
+    expect(disabled()).toBe(true);
+    const estimated = control(show).dataset.qTip;
+    const saved = store.getState().volumeSettings!;
+    await act(async () => {
+      store.setState({
+        volumeSettings: {
+          ...saved,
+          book_pages: saved.book_pages?.map((page) => ({ ...page, enabled: false })),
+        },
+      });
+    });
+    expect(disabled()).toBe(true);
+    expect(control(show).dataset.qTip).not.toBe(estimated);
+  });
+
+  it('uses the latest page after approving a no-op draft', async () => {
+    const { modal, store, writes } = await open(title, false, true);
+    await edit('page-design-subtitle-input', '  ');
+    expect(disabled()).toBe(false);
+    await act(async () => {
+      control(show).click();
+      const saved = store.getState().volumeSettings!;
+      store.setState({
+        volumeSettings: {
+          ...saved,
+          book_pages: saved.book_pages?.map((page) => ({ ...page, page: 4 })),
+        },
+      });
+    });
+    expect(writes()).toHaveLength(0);
+    expect(modal()).toBeNull();
+    expect(store.getState().activeSpreadPage).toBe(4);
+  });
+
+  it('keeps the dialog open if the compile expires while leaving', async () => {
+    const { modal, store } = await open(title, false, true);
+    await act(async () => {
+      control(show).click();
+      store.setState({ compileState: 'idle', diagnostics: null, compiledPdfBytes: null });
+    });
+    expect(modal()?.kind).toBe('pageDesign');
+    expect(disabled()).toBe(true);
   });
 });

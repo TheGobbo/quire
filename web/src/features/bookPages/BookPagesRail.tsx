@@ -46,6 +46,7 @@ export interface UseBookPagesRailParams {
   activeTitle: string;
   addPopoverOpen: boolean;
   onAddPopoverOpenChange: (open: boolean) => void;
+  onOpenPicker: () => void;
   onSelectTarget: (target: PageDesignTarget) => void;
   onOpenBookOptions: () => void;
   onAddPage: (page: AddedPage) => Promise<boolean>;
@@ -74,6 +75,7 @@ export function useBookPagesRail({
   activeTitle,
   addPopoverOpen,
   onAddPopoverOpenChange,
+  onOpenPicker,
   onSelectTarget,
   onOpenBookOptions,
   onAddPage,
@@ -554,7 +556,10 @@ export function useBookPagesRail({
           type="button"
           className={styles.phonePickerTrigger}
           data-testid="book-pages-phone-picker-trigger"
-          onClick={() => setPhonePickerOpen(true)}
+          onClick={() => {
+            onOpenPicker();
+            setPhonePickerOpen(true);
+          }}
         >
           <span className={styles.phonePickerTitle}>
             {activeTitle || t('pageDesign.slotTitle')}
