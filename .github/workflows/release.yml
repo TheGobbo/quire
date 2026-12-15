@@ -191,7 +191,7 @@ jobs:
           <dict>
             <key>CFBundleName</key><string>Quire</string>
             <key>CFBundleDisplayName</key><string>Quire</string>
-            <key>CFBundleIdentifier</key><string>party.magician.quire</string>
+            <key>CFBundleIdentifier</key><string>party.bookbinder.quire</string>
             <key>CFBundleVersion</key><string>${BUILD_VER}</string>
             <key>CFBundleShortVersionString</key><string>${SHORT_VER}</string>
             <key>CFBundleExecutable</key><string>quire</string>

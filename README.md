@@ -5,10 +5,10 @@ Sextodecimo signatures: a duplex PDF ready to print, fold, and sew. It reads EPU
 plain text, and HTML, and imposes a pre-typeset PDF as it is. It runs entirely on your own machine,
 in the browser or as a desktop app.
 
-**[Open Studio](https://quire.magician.party/studio)** ·
-**[Download](https://quire.magician.party/download)** ·
-**[Try the Tutorial](https://quire.magician.party/studio?tutorial=1)** ·
-**[Overview](https://quire.magician.party/)**
+**[Open Studio](https://bookbinder.party/studio)** ·
+**[Download](https://bookbinder.party/download)** ·
+**[Try the Tutorial](https://bookbinder.party/studio?tutorial=1)** ·
+**[Overview](https://bookbinder.party/)**
 
 ![Pages 2 and 3 of The Canterville Ghost, typeset by Quire, with running heads and page numbers](web/public/screenshots/typeset-spread.webp)
 

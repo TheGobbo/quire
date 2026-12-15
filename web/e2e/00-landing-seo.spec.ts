@@ -1,4 +1,7 @@
+import { readWorkspaceMeta } from '../scripts/workspace-meta.mjs';
 import { expect, test } from './test';
+
+const { homepage: SITE } = readWorkspaceMeta();
 
 test.describe('SEO Static Landing Page & Route Split', () => {
   // `/` redirects a Portuguese browser to `/pt-br/`; these checks are for the English page.
@@ -13,18 +16,18 @@ test.describe('SEO Static Landing Page & Route Split', () => {
     // 1. Static crawl & social preview assets exist and return proper MIME/status.
     const robotsResp = await request.get('/robots.txt');
     expect(robotsResp.status()).toBe(200);
-    expect(await robotsResp.text()).toContain('Sitemap: https://quire.magician.party/sitemap.xml');
+    expect(await robotsResp.text()).toContain(`Sitemap: ${SITE}/sitemap.xml`);
 
     const sitemapResp = await request.get('/sitemap.xml');
     expect(sitemapResp.status()).toBe(200);
     const sitemapXml = await sitemapResp.text();
-    expect(sitemapXml).toContain('https://quire.magician.party/');
-    expect(sitemapXml).toContain('https://quire.magician.party/studio');
-    expect(sitemapXml).toContain('https://quire.magician.party/download');
-    expect(sitemapXml).toContain('https://quire.magician.party/pt-br/');
-    expect(sitemapXml).toContain('https://quire.magician.party/es/');
-    expect(sitemapXml).toContain('https://quire.magician.party/fr/');
-    expect(sitemapXml).toContain('https://quire.magician.party/de/');
+    expect(sitemapXml).toContain(`${SITE}/`);
+    expect(sitemapXml).toContain(`${SITE}/studio`);
+    expect(sitemapXml).toContain(`${SITE}/download`);
+    expect(sitemapXml).toContain(`${SITE}/pt-br/`);
+    expect(sitemapXml).toContain(`${SITE}/es/`);
+    expect(sitemapXml).toContain(`${SITE}/fr/`);
+    expect(sitemapXml).toContain(`${SITE}/de/`);
 
     const ogResp = await request.get('/og-image.png');
     expect(ogResp.status()).toBe(200);
@@ -62,9 +65,9 @@ test.describe('SEO Static Landing Page & Route Split', () => {
     });
 
     expect(seoMeta.desc.length).toBeGreaterThan(80);
-    expect(seoMeta.canonical).toBe('https://quire.magician.party/');
+    expect(seoMeta.canonical).toBe(`${SITE}/`);
     expect(seoMeta.ogTitle).toContain('Quire');
-    expect(seoMeta.ogImage).toBe('https://quire.magician.party/og-image.png');
+    expect(seoMeta.ogImage).toBe(`${SITE}/og-image.png`);
     expect(seoMeta.twitterCard).toBe('summary_large_image');
     // No inline code (the CSP forbids it); the only scripts are the same-origin theme, locale and
     // hero stage glue.

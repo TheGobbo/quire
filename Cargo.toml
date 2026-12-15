@@ -21,7 +21,7 @@ version = "2026.11.29"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/TheGobbo/quire"
-homepage = "https://quire.magician.party"
+homepage = "https://bookbinder.party"
 
 [workspace.dependencies]
 quire-core = { path = "crates/quire-core" }
