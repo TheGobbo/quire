@@ -485,9 +485,45 @@ fn head_on_word(chars: &[char], n: usize) -> String {
     s
 }
 
+/// Top-level image text trims the caption. Its editable leaf and nested
+/// blockquote text retain the original padding, including space-only edits.
+pub(super) struct CaptionTrim {
+    leading: usize,
+    start: usize,
+    end: usize,
+}
+
+impl CaptionTrim {
+    pub(super) fn for_text(text: &str, prefix: usize) -> Option<Self> {
+        let visible = text.trim();
+        if visible.len() == text.len() {
+            return None;
+        }
+        let leading = text[..text.len() - text.trim_start().len()]
+            .encode_utf16()
+            .count();
+        let start = prefix + leading;
+        Some(Self {
+            leading,
+            start,
+            end: start + visible.encode_utf16().count(),
+        })
+    }
+
+    pub(super) fn align(&self, segments: &mut [DiffSegment]) {
+        for segment in segments {
+            for pos in [&mut segment.plain_start, &mut segment.plain_end]
+                .into_iter()
+                .flatten()
+            {
+                *pos = (*pos).clamp(self.start, self.end) - self.leading;
+            }
+        }
+    }
+}
+
 /// Splits plain string `text` into unchanged runs and selected matches, tracking UTF-16 offsets,
-/// `ordinal`s, and `DiffMark`s. `trim_lead_utf16` and `trimmed_len_utf16` align `plain_start` /
-/// `plain_end` when `ReadableBlock.text` displays a trimmed view (such as image captions).
+/// `ordinal`s, and `DiffMark`s.
 #[allow(clippy::too_many_arguments)]
 fn replace_string_segments(
     text: &str,
@@ -499,8 +535,6 @@ fn replace_string_segments(
     filter: &SelectionFilter,
     ordinal_cursor: &mut usize,
     plain_utf16_base: usize,
-    trim_lead_utf16: usize,
-    trimmed_len_utf16: Option<usize>,
 ) -> Vec<DiffSegment> {
     let chars: Vec<char> = text.chars().collect();
     let mut utf16_at: Vec<usize> = Vec::with_capacity(chars.len() + 1);
@@ -524,16 +558,13 @@ fn replace_string_segments(
         }
         let u_start = utf16_at[start];
         let u_end = utf16_at[end];
-        let max_rel = trimmed_len_utf16.unwrap_or(acc);
-        let p_start = plain_utf16_base + u_start.saturating_sub(trim_lead_utf16).min(max_rel);
-        let p_end = plain_utf16_base + u_end.saturating_sub(trim_lead_utf16).min(max_rel);
         out.push(DiffSegment {
             text: chars[start..end].iter().collect(),
             after: Some(replace.to_string()),
             rule: None,
             ordinal: Some(ord),
-            plain_start: Some(p_start),
-            plain_end: Some(p_end),
+            plain_start: Some(plain_utf16_base + u_start),
+            plain_end: Some(plain_utf16_base + u_end),
             marks: vec![DiffMark {
                 leaf: Vec::new(),
                 start: u_start,
@@ -705,8 +736,6 @@ pub(crate) fn replace_text_with_budget(
                                 filter,
                                 &mut ord,
                                 0,
-                                0,
-                                None,
                             );
                             report.samples.push(sample_from_segments(
                                 node.id,
@@ -1644,17 +1673,6 @@ fn replace_block_segments_inner(
             let header = format!("[Image: {}]", asset_id.0);
             let mut pos = plain_utf16_base + header.encode_utf16().count();
             let mut out = vec![same_segment(header)];
-            let trim_params = |raw: &str| -> (usize, Option<usize>) {
-                if in_blockquote {
-                    // `Block::plain_text()` inside a BlockQuote does not trim source captions.
-                    (0, None)
-                } else {
-                    let lead_bytes = raw.len() - raw.trim_start().len();
-                    let lead_u16 = raw[..lead_bytes].encode_utf16().count();
-                    let trimmed_u16 = raw.trim().encode_utf16().count();
-                    (lead_u16, Some(trimmed_u16))
-                }
-            };
             let occ_key = ImageSpec::occurrence_key_path(node_id, path);
             match active_image_caption(
                 asset_id,
@@ -1668,8 +1686,7 @@ fn replace_block_segments_inner(
                 | ActiveImageCaption::Source(ov) => {
                     push_same_seg(&mut out, ": ");
                     pos += 2;
-                    let (lead_u16, trimmed_u16) = trim_params(ov);
-                    for seg in replace_string_segments(
+                    let mut segments = replace_string_segments(
                         ov,
                         find,
                         replace,
@@ -1679,9 +1696,11 @@ fn replace_block_segments_inner(
                         filter,
                         ordinal_cursor,
                         pos,
-                        lead_u16,
-                        trimmed_u16,
-                    ) {
+                    );
+                    if !in_blockquote && let Some(trim) = CaptionTrim::for_text(ov, pos) {
+                        trim.align(&mut segments);
+                    }
+                    for seg in segments {
                         if seg.after.is_none() {
                             push_same_seg(&mut out, &seg.text);
                         } else {

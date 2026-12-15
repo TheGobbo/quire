@@ -3271,3 +3271,54 @@ fn quote_match_offsets_follow_effective_captions_and_the_prose_after_each_image(
         }
     }
 }
+
+#[test]
+fn top_level_caption_offsets_follow_trimmed_text_and_keep_untrimmed_leaf_marks() {
+    let (mut work, id, mut spec) = shared_plate();
+    let raw = "   🏮 Caption... Repeat...  ";
+    spec.caption_override = Some(raw.into());
+    spec.occurrence_caption_overrides
+        .insert("1:1".into(), raw.into());
+    work.tree.truncate(1);
+    let mut overrides = BTreeMap::from([(id, spec)]);
+    let read = read_chapter(&work, &overrides, NodeId(1), 0, 2).unwrap();
+    let slice = |s: &str, start, end| {
+        String::from_utf16(&s.encode_utf16().collect::<Vec<_>>()[start..end]).unwrap()
+    };
+    for caption_placements in [false, true] {
+        let replace = ReplaceOptions {
+            caption_placements,
+            ..exact()
+        };
+        let smart = SmartTypographyOptions {
+            caption_placements,
+            ..Default::default()
+        };
+        for samples in [
+            replace_text(&mut work, &mut overrides, None, "...", "!", &replace, true)
+                .unwrap()
+                .samples,
+            apply_smart_typography(&mut work, &mut overrides, None, true, &smart)
+                .unwrap()
+                .samples,
+        ] {
+            assert_eq!(samples.len(), 2);
+            for sample in samples {
+                let text = &read.blocks[sample.block_index.unwrap()].text;
+                let mut count = 0;
+                for change in sample.segments.iter().filter(|s| s.after.is_some()) {
+                    let mark = &change.marks[0];
+                    assert_eq!(slice(raw, mark.start, mark.end), change.text);
+                    let shown = slice(text, change.plain_start.unwrap(), change.plain_end.unwrap());
+                    if change.text.trim().is_empty() {
+                        assert!(shown.is_empty());
+                    } else {
+                        assert_eq!(shown, change.text);
+                        count += 1;
+                    }
+                }
+                assert_eq!(count, 2);
+            }
+        }
+    }
+}
