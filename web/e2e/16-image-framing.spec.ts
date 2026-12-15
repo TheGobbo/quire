@@ -5,6 +5,7 @@ import {
   importEpubFromWelcome,
   openOptionsSection,
   openStudio,
+  readDownloadBuffer,
   startTutorialFromWelcome,
 } from './helpers';
 import { expect, type Page, test } from './test';
@@ -123,6 +124,126 @@ test('Book Pages shows only the requested preview and keeps newer artwork steps 
   await page.getByTestId('book-pages-card-title').click();
   await page.getByTestId('book-pages-tab-artwork').click();
   await expect(zoom).toHaveValue('102');
+});
+
+// Keep the picked file real and release its read after a newer edit has reached the page.
+async function holdPageArtwork(page: Page, name: string, overwrite = false) {
+  type ReaderWindow = Window & { finishArtworkRead?: () => void };
+  await page.evaluate((filename) => {
+    const read = File.prototype.arrayBuffer;
+    File.prototype.arrayBuffer = async function () {
+      if (this.name === filename) {
+        File.prototype.arrayBuffer = read;
+        await new Promise<void>((resolve) => { (window as ReaderWindow).finishArtworkRead = resolve; });
+      }
+      return read.call(this);
+    };
+  }, name);
+  const upload = page.getByTestId('page-design-upload-btn');
+  const [chooser] = await Promise.all([page.waitForEvent('filechooser'), upload.click()]);
+  await chooser.setFiles({ name, mimeType: 'image/png', buffer: buildSamplePng(overwrite ? 293 : 509, 167) });
+  if (overwrite) await page.getByTestId('confirm-page-design-overwrite').click();
+  await page.waitForFunction(() => (window as ReaderWindow).finishArtworkRead !== undefined);
+  return async () => {
+    await page.evaluate(() => {
+      (window as ReaderWindow).finishArtworkRead!();
+      delete (window as ReaderWindow).finishArtworkRead;
+    });
+    await expect(upload).toBeEnabled();
+  };
+}
+
+test('a late page upload respects a newer selection, clear and reopened editor', async ({ page }) => {
+  const id = (testId: string) => page.getByTestId(testId);
+  const open = async () => {
+    await id('ribbon-book-pages').click();
+    await id('book-pages-tab-artwork').click();
+  };
+  const select = id('page-design-artwork-select');
+  const choose = async (name: RegExp) => {
+    await select.click();
+    await page.getByRole('option', { name }).click();
+    await expect(select).toHaveText(name);
+  };
+
+  await openStudio(page);
+  await importEpubFromWelcome(page, 'pages.epub', buildSampleEpub(), 'The Bindery Chronicles');
+  await id('ribbon-tab-edit').click();
+  await open();
+  for (const action of ['select', 'clear', 'reopen', 'overwrite']) {
+    const replace = action === 'overwrite';
+    const release = await holdPageArtwork(page, replace ? 'pending-select.png' : 'pending-' + action + '.png', replace);
+    if (action === 'reopen') {
+      await id('book-pages-close').click();
+      await open();
+    }
+    const choice = action === 'clear' ? /None/ : /plate/i;
+    if (replace) await choose(/None/);
+    await choose(choice);
+    await release();
+    await expect(select).toHaveText(choice);
+  }
+  await id('book-pages-close').click();
+  await open();
+  await expect(select).toHaveText(/plate/i);
+
+  const finish = await holdPageArtwork(page, 'spread.png');
+  await id('book-pages-stage').getByText('Spread', { exact: true }).click();
+  await finish();
+  await expect(select).toHaveText(/spread/i);
+  await expect(id('page-design-artwork-dpi')).toHaveText('87 DPI');
+  await expect(id('book-pages-spread-view')).toBeVisible();
+});
+
+test('delayed artwork cannot restore a removed page or roll back another insert', async ({ page }) => {
+  const id = (testId: string) => page.getByTestId(testId);
+  const add = async (kind: string) => {
+    await id('book-pages-add-btn').click();
+    await id('book-pages-add-kind-' + kind).click();
+    await id('book-pages-add-confirm').click();
+    await expect(id('page-design-added-text')).toBeVisible();
+  };
+  await openStudio(page);
+  await importEpubFromWelcome(page, 'pages.epub', buildSampleEpub(), 'The Bindery Chronicles');
+  await id('ribbon-tab-edit').click();
+  await id('ribbon-book-pages').click();
+  await add('epigraph');
+  await id('book-pages-tab-artwork').click();
+  const afterEdit = await holdPageArtwork(page, 'inscription.png');
+  await id('book-pages-tab-text').click();
+  await id('page-design-added-text').fill('Words on the first leaf');
+  await id('page-design-added-source').fill('The printers');
+  await id('book-pages-tab-artwork').click();
+  await afterEdit();
+  await expect(id('page-design-artwork-select')).toHaveText(/None/);
+  await id('book-pages-tab-text').click();
+  await expect(id('page-design-added-text')).toHaveValue('Words on the first leaf');
+  await expect(id('page-design-added-source')).toHaveValue('The printers');
+  await id('book-pages-tab-artwork').click();
+  const afterInsert = await holdPageArtwork(page, 'first-leaf.png');
+  await add('dedication');
+  const inscription = 'For my fellow readers';
+  await id('page-design-added-text').fill(inscription);
+  await id('book-pages-tab-artwork').click();
+  await afterInsert();
+  await id('book-pages-tab-text').click();
+  await expect(id('page-design-added-text')).toHaveValue(inscription);
+
+  await id('book-pages-rail-list').getByText('Epigraph', { exact: true }).click();
+  await id('book-pages-tab-artwork').click();
+  const afterRemoval = await holdPageArtwork(page, 'removed-leaf.png');
+  await id('book-pages-tab-placement').click();
+  await id('page-design-remove-added').click();
+  await id('book-pages-confirm-remove-btn').click();
+  await expect(id('book-pages-active-title')).toHaveText('Title Page');
+  await id('book-pages-tab-artwork').click();
+  await afterRemoval();
+  await id('book-pages-close').click();
+  await id('ribbon-tab-file').click();
+  const [archive] = await Promise.all([page.waitForEvent('download'), id('ribbon-export-archive').click()]);
+  const entries = extractZipEntries(await readDownloadBuffer(archive));
+  const manifest = JSON.parse(entries.find((e) => e.name === 'project.json')!.data.toString());
+  expect(manifest.volumes[0].layout.added_pages).toMatchObject([{ kind: 'dedication', text: inscription }]);
 });
 
 test.describe('Illustrations on a short touch screen', () => {

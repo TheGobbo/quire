@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { formatByteLimit, humanizeError } from '@/client/humanizeError';
+import { humanizeError } from '@/client/humanizeError';
 import type { AddedPage, BookPageEntry, PageArtworkFraming } from '@/client/types';
 import { computePreviewPlacement, DEFAULT_PAGE_FRAMING } from '@/features/panels/artworkFraming';
 import { useI18n } from '@/i18n';
@@ -32,7 +32,6 @@ import {
   type BookPagesFooterState,
 } from './BookPagesFooter';
 import {
-  artworkAssignmentPatchForTarget,
   assetForBookPageTarget,
   type BookPagesTab,
   type BookPagesView,
@@ -44,10 +43,10 @@ import {
   positionToOptionValue,
   railEntryToTarget,
   targetToRailId,
-  uploadedArtworkAssetId,
 } from './bookPagesModel';
 import { useBookPagesRail } from './BookPagesRail';
 import { BookPagesStage, formatBookPagesCaption } from './BookPagesStage';
+import { usePageArtwork } from './usePageArtwork';
 import styles from './BookPages.module.css';
 
 const FRAMING_DEBOUNCE_MS = 250;
@@ -78,9 +77,7 @@ export function BookPagesDialog() {
     jumpToSpreadPage,
     updateTypography,
     updateNode,
-    registerCraftAsset,
     refreshAssets,
-    pushToast,
   } = useStudioShallow((s) => ({
     structure: s.structure,
     projectGen: s.projectGen,
@@ -96,14 +93,15 @@ export function BookPagesDialog() {
     jumpToSpreadPage: s.jumpToSpreadPage,
     updateTypography: s.updateTypography,
     updateNode: s.updateNode,
-    registerCraftAsset: s.registerCraftAsset,
     refreshAssets: s.refreshAssets,
-    pushToast: s.pushToast,
   }));
 
   const open = pageDesignTarget !== null;
-  const [view, setView] = useState<BookPagesView>('page');
-  const [activeTab, setActiveTab] = useState<BookPagesTab>(pageDesignTarget?.openArtwork ? 'artwork' : 'text');
+  const [display, setDisplay] = useState<{ tab: BookPagesTab; view: BookPagesView }>({
+    tab: pageDesignTarget?.openArtwork ? 'artwork' : 'text',
+    view: 'page',
+  });
+  const { tab: activeTab, view } = display;
   const [stagePending, setStagePending] = useState(false);
   const [addPopoverOpen, setAddPopoverOpen] = useState(false);
   const [framingDraft, setFramingDraft] = useState<Partial<PageArtworkFraming> | null>(null);
@@ -112,17 +110,8 @@ export function BookPagesDialog() {
     null,
   );
   const [textError, setTextError] = useState<string | null>(null);
-  const [uploading, setUploading] = useState(false);
-  const [thumbRev, setThumbRev] = useState(0);
-  const [pendingOverwrite, setPendingOverwrite] = useState<{
-    libraryRevision?: string;
-    assetId: string;
-    file: File;
-    inBook?: boolean;
-  } | null>(null);
   const [pendingRemove, setPendingRemove] = useState<{ id: string; name: string } | null>(null);
 
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const framingTimerRef = useRef<number | null>(null);
   const pendingFramingRef = useRef<Partial<PageArtworkFraming>>({});
   const framingRevision = useRef(0);
@@ -159,12 +148,10 @@ export function BookPagesDialog() {
     [pageDesignTarget],
   );
   const activeRailId = targetToRailId(activeTarget);
-  const layoutRef = useRef(layout);
   const activeTargetRef = useRef(activeTarget);
   useEffect(() => {
-    layoutRef.current = layout;
     activeTargetRef.current = activeTarget;
-  }, [layout, activeTarget]);
+  }, [activeTarget]);
 
   // Capture opening metrics once so footer deltas show exact change since dialog opened.
   const activeVolEst = structure?.volumes.find((v) => v.volume_id === activeVolumeId);
@@ -213,8 +200,9 @@ export function BookPagesDialog() {
       pendingFramingRef.current = {};
       const state = storeApi.getState();
       if (state.projectGen !== projectGen || state.activeVolumeId !== activeVolumeId) return;
-      if (layoutRef.current && Object.keys(pending).length > 0) {
-        void state.updateTypography(framingPatchForTarget(layoutRef.current, activeTargetRef.current, pending));
+      const saved = state.volumeSettings;
+      if (saved?.volume_id === activeVolumeId && Object.keys(pending).length > 0) {
+        void state.updateTypography(framingPatchForTarget(saved.layout, activeTargetRef.current, pending));
       }
     };
   }, [storeApi, projectGen, activeVolumeId]);
@@ -287,11 +275,23 @@ export function BookPagesDialog() {
   // Added-page edits replace the whole list. Read it after any prior text or artwork save.
   const currentLayout = useCallback(() => {
     const state = storeApi.getState();
-    if (state.projectGen !== projectGen || state.activeVolumeId !== activeVolumeId) return null;
+    if (
+      state.openingProject || state.projectGen !== projectGen ||
+      state.activeVolumeId !== activeVolumeId || state.volumeSettings?.volume_id !== activeVolumeId
+    ) return null;
     const target = selectPageDesignTarget(state);
     if (!target || targetToRailId(target) !== activeRailId) return null;
-    return state.volumeSettings?.layout ?? null;
+    const latest = state.volumeSettings.layout;
+    if (target.kind === 'added_page' && !latest.added_pages?.some((p) => p.id === target.id)) return null;
+    return latest;
   }, [activeRailId, activeVolumeId, projectGen, storeApi]);
+
+  const patchAddedPage = useCallback((patch: Partial<AddedPage>) => {
+    const pages = currentLayout()?.added_pages;
+    if (activeTarget.kind !== 'added_page' || !pages) return Promise.resolve(false);
+    const next = pages.map((p) => p.id === activeTarget.id ? { ...p, ...patch } : p);
+    return updateTypography({ added_pages: next });
+  }, [activeTarget, currentLayout, updateTypography]);
 
   // The stage can move again while a write is in flight. Only its own revision can
   // clear a draft or restore a rejected patch, including when the user changes pages.
@@ -334,7 +334,7 @@ export function BookPagesDialog() {
     // the user moved on, rail select, close): show the Text section, and focus the field now or,
     // if it is not mounted yet, in the layout effect after the section renders.
     const showTextError = (focusRef: React.RefObject<HTMLInputElement | null>) => {
-      setActiveTab('text');
+      setDisplay((current) => ({ ...current, tab: 'text' }));
       const el = focusRef.current;
       if (el?.isConnected) el.focus();
       else pendingTextFocusRef.current = focusRef;
@@ -468,13 +468,8 @@ export function BookPagesDialog() {
         clearDraftIfUnchanged();
         return true;
       }
-      const nextAdded = addedPages.map((p) =>
-        p.id === activeAddedPage.id
-          ? { ...p, name: nextName, text: nextText, source: nextSource }
-          : p,
-      );
       return runCommit(
-        () => updateTypography({ added_pages: nextAdded }),
+        () => patchAddedPage({ name: nextName, text: nextText, source: nextSource }),
         addedNameInputRef,
       );
     }
@@ -485,7 +480,7 @@ export function BookPagesDialog() {
     savedText,
     activeTarget,
     activeAddedPage,
-    addedPages,
+    patchAddedPage,
     updateTypography,
     updateNode,
     retargetPageDesign,
@@ -538,11 +533,12 @@ export function BookPagesDialog() {
 
   const confirmRemove = useCallback(async () => {
     if (!pendingRemove || !(await saveFraming())) return;
+    const modal = storeApi.getState().activeModal;
     const latest = currentLayout();
     if (!latest) return;
     const remaining = (latest.added_pages ?? []).filter((p) => p.id !== pendingRemove.id);
     const ok = await updateTypography({ added_pages: remaining });
-    if (ok) {
+    if (ok && storeApi.getState().activeModal === modal) {
       setPendingRemove(null);
       retargetPageDesign({
         kind: 'title_page',
@@ -552,6 +548,7 @@ export function BookPagesDialog() {
   }, [
     pendingRemove,
     saveFraming,
+    storeApi,
     currentLayout,
     updateTypography,
     retargetPageDesign,
@@ -587,11 +584,11 @@ export function BookPagesDialog() {
       if (!(await commitText()) || !(await saveFraming())) return false;
       const latest = currentLayout();
       if (!latest) return false;
+      const modal = storeApi.getState().activeModal;
       const nextAdded = [...(latest.added_pages ?? []), page];
       const saved = await updateTypography({ added_pages: nextAdded });
-      if (saved) {
-        setActiveTab('text');
-        setView('page');
+      if (saved && storeApi.getState().activeModal === modal) {
+        setDisplay({ tab: 'text', view: 'page' });
         retargetPageDesign({
           kind: 'added_page',
           id: page.id,
@@ -617,9 +614,26 @@ export function BookPagesDialog() {
     dismiss();
   }, [addPopoverOpen, rail, pendingRemove, flushBeforeClose, dismiss]);
 
+  const {
+    input: artworkInput,
+    uploading,
+    accept: acceptArtwork,
+    supersede: cancelAssignment,
+    select: selectArtwork,
+    pick: pickArtwork,
+    overwrite: pendingOverwrite,
+    cancel: cancelOverwrite,
+    confirm: confirmOverwrite,
+  } = usePageArtwork(
+    activeTarget,
+    async () => (await commitText()) && saveFraming(),
+    () => setDisplay((current) => current === display ? { tab: 'artwork', view: 'page' } : current),
+  );
+
   if (!volumeSettings || !layout || !bounds) return null;
 
   const draftFraming = (patch: Partial<PageArtworkFraming>) => {
+    cancelAssignment();
     framingRevision.current += 1;
     setFramingDraft((prev) => ({ ...prev, ...patch }));
   };
@@ -632,53 +646,9 @@ export function BookPagesDialog() {
   };
 
   const commitFramingImmediate = (patch: Partial<PageArtworkFraming>) => {
+    cancelAssignment();
     setFrameBoundHit(null);
     void saveFraming(patch);
-  };
-
-  const assignArtwork = async (assetId: string | null, forceReset = false) => {
-    if (framingTimerRef.current !== null) window.clearTimeout(framingTimerRef.current);
-    framingTimerRef.current = null;
-    framingRevision.current += 1;
-    pendingFramingRef.current = {};
-    setFramingDraft(null);
-    const resetFraming = assetId !== null && (forceReset || assetId !== currentAssetId);
-    await updateTypography(
-      artworkAssignmentPatchForTarget(layout, activeTarget, assetId, resetFraming),
-    );
-  };
-
-  const uploadArtwork = async (
-    assetId: string, file: File, overwrite: boolean, libraryRevision = localAssets?.library_revision,
-  ) => {
-    setUploading(true);
-    try {
-      const ok = await registerCraftAsset('pages', assetId, file, overwrite, {
-        libraryRevision,
-        onConflict: () => setPendingOverwrite({ assetId, file, libraryRevision, inBook: true }),
-      });
-      if (!ok) return;
-      setThumbRev((n) => n + 1);
-      await assignArtwork(assetId, true);
-      setActiveTab('artwork');
-      setView('page');
-    } finally {
-      setUploading(false);
-    }
-  };
-
-  const handleUploadFile = async (file: File) => {
-    const maxBytes = bounds.image.max_asset_bytes;
-    if (typeof maxBytes === 'number' && file.size > maxBytes) {
-      pushToast('danger', t('errors.imageTooLarge', { size: formatByteLimit(maxBytes, t) }));
-      return;
-    }
-    const assetId = uploadedArtworkAssetId(file.name, activeTarget);
-    if (localAssets?.pages.includes(assetId)) {
-      setPendingOverwrite({ assetId, file, libraryRevision: localAssets.library_revision });
-      return;
-    }
-    await uploadArtwork(assetId, file, false);
   };
 
   // Compute pan room for X/Y number input disabling
@@ -751,10 +721,7 @@ export function BookPagesDialog() {
     } else if (activeTarget.kind === 'end_page') {
       void updateTypography({ include_end_page: enabled });
     } else if (activeAddedPage) {
-      const nextAdded = addedPages.map((p) =>
-        p.id === activeAddedPage.id ? { ...p, enabled } : p,
-      );
-      void updateTypography({ added_pages: nextAdded });
+      void patchAddedPage({ enabled });
     }
   };
 
@@ -793,28 +760,27 @@ export function BookPagesDialog() {
     uploading,
     t,
     onTextChange: (patch) => {
+      cancelAssignment();
       const nextOverride = { ...(textDraftOverrideRef.current ?? {}), ...patch };
       textDraftOverrideRef.current = nextOverride;
       setTextDraftOverride(nextOverride);
       if (textError) setTextError(null);
     },
     onCommitText: commitText,
-    onAssignArtwork: (assetId) => void assignArtwork(assetId),
-    onTriggerUpload: () => fileInputRef.current?.click(),
+    onAssignArtwork: selectArtwork,
+    onTriggerUpload: pickArtwork,
     onChangeFramingImmediate: commitFramingImmediate,
     onChangeFramingDebounced: scheduleFramingPatch,
     onResetFraming: () => commitFramingImmediate({ ...DEFAULT_PAGE_FRAMING }),
-    onUpdateAddedPage: (patch, bringSpreadForward) => {
-      if (!activeAddedPage) return;
-      if (bringSpreadForward) setView('spread');
-      const nextAdded = addedPages.map((p) =>
-        p.id === activeAddedPage.id ? { ...p, ...patch } : p,
-      );
-      void updateTypography({ added_pages: nextAdded });
+    onUpdateAddedPage: async (patch, bringSpreadForward) => {
+      if (await patchAddedPage(patch) && bringSpreadForward && currentLayout()) {
+        setDisplay((current) => current === display ? { ...current, view: 'spread' } : current);
+      }
     },
     onMoveAddedPage: (dir) => {
-      if (!activeAddedPage) return;
-      const next = moveAddedPage(addedPages, bookPages, activeAddedPage.id, dir);
+      const pages = currentLayout()?.added_pages;
+      if (!activeAddedPage || !pages) return;
+      const next = moveAddedPage(pages, bookPages, activeAddedPage.id, dir);
       if (next) void updateTypography({ added_pages: next });
     },
     onRequestRemoveAddedPage: () => {
@@ -866,7 +832,8 @@ export function BookPagesDialog() {
   return (
     <>
       <input
-        ref={fileInputRef}
+        ref={artworkInput}
+        disabled={uploading}
         type="file"
         accept={ACCEPTED_ARTWORK_TYPES}
         aria-label={t('pageDesign.importArtwork')}
@@ -875,7 +842,7 @@ export function BookPagesDialog() {
         onChange={(e) => {
           const file = e.currentTarget.files?.[0];
           e.currentTarget.value = '';
-          if (file) void handleUploadFile(file);
+          if (file) acceptArtwork(file);
         }}
       />
 
@@ -893,7 +860,7 @@ export function BookPagesDialog() {
         bounds={bounds.page_artwork}
         onChange={() => {}}
         sectionId={activeTab}
-        onSectionChange={(id) => setActiveTab(id as BookPagesTab)}
+        onSectionChange={(id) => setDisplay((current) => ({ ...current, tab: id as BookPagesTab }))}
         float={rail.float}
         subjects={{
           label: t('pageDesign.dialogTitle'),
@@ -943,7 +910,7 @@ export function BookPagesDialog() {
           pending: stagePending,
           pendingLabel: t('common.loading'),
           view,
-          onViewChange: setView,
+          onViewChange: (next) => setDisplay((current) => ({ ...current, view: next })),
           views: [
             { id: 'page', label: t('images.viewPage'), icon: <PageFrame size={13} /> },
             { id: 'spread', label: t('topbar.viewSpread'), icon: <BookOpen size={13} /> },
@@ -964,7 +931,6 @@ export function BookPagesDialog() {
                 assetId={currentAssetId}
                 bookImageIds={bookImageIds}
                 framing={currentFraming}
-                rev={thumbRev}
                 view={activeView}
                 activeTab={activeTab}
                 renderSignature={renderSignature}
@@ -1004,7 +970,7 @@ export function BookPagesDialog() {
       <QDialog
         open={pendingOverwrite !== null}
         onOpenChange={(next) => {
-          if (!next) setPendingOverwrite(null);
+          if (!next) cancelOverwrite();
         }}
         title={t('assets.overwriteTitle')}
         size="sm"
@@ -1013,18 +979,14 @@ export function BookPagesDialog() {
         footer={
           pendingOverwrite && (
             <>
-              <QButton variant="secondary" size="sm" onClick={() => setPendingOverwrite(null)}>
+              <QButton variant="secondary" size="sm" onClick={cancelOverwrite}>
                 {t('common.cancel')}
               </QButton>
               <QButton
                 variant="primary"
                 size="sm"
                 testId="confirm-page-design-overwrite"
-                onClick={() => {
-                  const target = pendingOverwrite;
-                  setPendingOverwrite(null);
-                  void uploadArtwork(target.assetId, target.file, true, target.libraryRevision);
-                }}
+                onClick={confirmOverwrite}
               >
                 {t('assets.replaceAll')}
               </QButton>
