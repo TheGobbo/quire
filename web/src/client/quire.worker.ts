@@ -31,7 +31,7 @@ import {
   type QuireErrorDetail,
   type StructureReport,
 } from './types';
-import type { CoreCommand, FontQuarantineState } from './generated/core';
+import type { CoreCommand, FontQuarantineState, FontRemovalTargets } from './generated/core';
 import { createBrowserDraftStore } from './draftStore';
 import {
   BrowserAssetConflict,
@@ -313,7 +313,14 @@ async function persistLibraryChange(
         return reviewed.has(digest) &&
           (purgedDigests.includes(digest) || registeredUserFontDigests.get(id) !== digest);
       } : undefined,
-      matches: (id, bytes) => expected.get(id) === (bytes && font_bytes_digest(bytes)),
+      matches: (id, bytes) => {
+        const digest = bytes && font_bytes_digest(bytes);
+        // A session-only replacement can still have different bytes on disk.
+        // A purge must match both the saved identity and the selected content.
+        return expected.get(id) === digest && (
+          !digest || uploads.length > 0 || !purgedDigests.length || purgedDigests.includes(digest)
+        );
+      },
       conflictsWithName: (id, other) =>
         (category === 'fonts') === (other === 'fonts') &&
         (other !== category || !previous(id)) &&
@@ -1055,14 +1062,14 @@ async function handleCall(
         ];
         const group = Array.isArray(fontId);
         if (group) checkFontReview(reviewed, fontId);
-        const digests = group ? [] : s.font_quarantine_removal(fontId, extraDigests);
-        // A quarantine record may outlive its file. A new upload under the same
-        // name does not belong to the old digest.
-        const key = group ? null : normalized_asset_key(fontId);
-        const removedNames = group ? fontId : storedNames.filter((name) => {
-          const digest = registeredUserFontDigests.get(name) ?? storedFonts.get(name)?.digest;
-          return normalized_asset_key(name) === key || (digest !== undefined && digests.includes(digest));
-        });
+        const { names: removedNames, digests }: FontRemovalTargets = group
+          ? { names: fontId, digests: [] }
+          : JSON.parse(s.font_removal_targets(
+            fontId,
+            extraDigests,
+            storedNames,
+            storedNames.map((name) => registeredUserFontDigests.get(name) ?? storedFonts.get(name)?.digest ?? ''),
+          ));
         const removal = group
           ? s.prepare_font_removal(removedNames, expectedVersion === undefined ? undefined : BigInt(expectedVersion))
           : s.prepare_file_removal(removedNames, digests);

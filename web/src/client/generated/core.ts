@@ -1948,6 +1948,8 @@ policy_revision?: number | null,
  */
 purge_floor?: number | null, };
 
+export type FontRemovalTargets = { names: Array<string>, digests: Array<string>, };
+
 export type InspectStructureArgs = { tree_offset: number, tree_limit: number, };
 
 export type GetVolumeSettingsArgs = { volume_id: number, };

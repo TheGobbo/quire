@@ -1,7 +1,7 @@
 mod history;
 
 use super::*;
-use crate::library_rules::normalized_asset_key;
+use crate::library_rules::{LibraryRuleError, normalized_asset_key, reviewed_quarantined_font};
 use crate::typeset::{FontQuarantineState, QuarantinedFontEntry};
 use std::cmp::Reverse;
 
@@ -144,17 +144,22 @@ impl QuireSession {
         );
     }
 
-    /// An archive-only approval always addresses the reviewed bytes by digest.
-    pub fn reenable_font_entry(
+    /// Resolve against the same rows as the listing. A book-only row may join
+    /// this transaction by digest without publishing any other book copies.
+    pub fn review_font_quarantine(
         &self,
         state: &mut FontQuarantineState,
         query: &str,
-    ) -> Option<QuarantinedFontEntry> {
-        state.reenable(query).or_else(|| {
-            self.quarantined_book_fonts()
-                .into_iter()
-                .find(|entry| entry.digest.eq_ignore_ascii_case(query.trim()))
-        })
+    ) -> Result<(), LibraryRuleError> {
+        let mut entries = state.quarantined.clone();
+        self.include_quarantined_book_fonts(&mut entries);
+        if let Some(entry) = reviewed_quarantined_font(query, &entries)?
+            && entry.digest.eq_ignore_ascii_case(query.trim())
+            && state.find_quarantined(query).is_none()
+        {
+            state.quarantined.push(entry.clone());
+        }
+        Ok(())
     }
 
     /// Replacing one filename cannot approve another copy of the same

@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
-use unicode_normalization::UnicodeNormalization;
 
+use crate::library_rules::reviewed_quarantined_font;
 use crate::policy::MAX_ASSET_HISTORY_ENTRIES;
 use crate::sha256::sha256_hex;
 
@@ -89,14 +89,6 @@ pub struct FontQuarantineState {
 /// Computes the canonical lowercase hex SHA-256 digest used to identify a font file in quarantine.
 pub fn font_bytes_digest(bytes: &[u8]) -> String {
     sha256_hex(bytes)
-}
-
-fn normalized_font_match_key(name: &str) -> String {
-    name.nfc()
-        .collect::<String>()
-        .to_lowercase()
-        .nfc()
-        .collect()
 }
 
 fn dedupe_and_sort_refs(refs: Vec<ActiveFontRef>) -> Vec<ActiveFontRef> {
@@ -375,57 +367,36 @@ impl FontQuarantineState {
         true
     }
 
-    /// Looks up a quarantined font entry by exact digest (case-insensitive) or normalized filename.
-    pub fn find_quarantined(&self, digest_or_name: &str) -> Option<&QuarantinedFontEntry> {
-        let query = digest_or_name.trim();
-        if query.is_empty() {
-            return None;
-        }
-        let norm_key = normalized_font_match_key(query);
-        self.quarantined.iter().find(|entry| {
-            entry.digest.eq_ignore_ascii_case(query)
-                || (!entry.name.is_empty() && normalized_font_match_key(&entry.name) == norm_key)
-        })
+    /// An ambiguous name cannot authorize a decision.
+    pub fn find_quarantined(&self, query: &str) -> Option<&QuarantinedFontEntry> {
+        reviewed_quarantined_font(query, &self.quarantined)
+            .ok()
+            .flatten()
     }
 
-    /// Re-enables a quarantined font (user, archive, or OS system font) by digest or filename.
-    pub fn reenable(&mut self, digest_or_name: &str) -> Option<QuarantinedFontEntry> {
-        let query = digest_or_name.trim();
-        if query.is_empty() {
+    fn take_quarantined(
+        &mut self,
+        query: &str,
+        allow_system: bool,
+    ) -> Option<QuarantinedFontEntry> {
+        let mut entry = self.find_quarantined(query)?.clone();
+        if entry.is_system_font && !allow_system {
             return None;
         }
-        let norm_key = normalized_font_match_key(query);
-        let idx = self.quarantined.iter().position(|entry| {
-            entry.digest.eq_ignore_ascii_case(query)
-                || (!entry.name.is_empty() && normalized_font_match_key(&entry.name) == norm_key)
-        })?;
-        Some(self.quarantined.remove(idx))
+        entry.digest.make_ascii_lowercase();
+        self.quarantined
+            .retain(|other| !other.digest.eq_ignore_ascii_case(&entry.digest));
+        Some(entry)
     }
 
-    /// Removes matching user/archive quarantine entries by digest or normalized filename.
-    /// OS system fonts (`is_system_font == true`) are never un-quarantined by `remove` because
-    /// Quire does not delete host OS font files; use `reenable` to turn them back on.
-    pub fn remove_matching(&mut self, digest_or_name: &str) -> Vec<QuarantinedFontEntry> {
-        let query = digest_or_name.trim();
-        if query.is_empty() {
-            return Vec::new();
-        }
-        let norm_key = normalized_font_match_key(query);
-        let mut removed = Vec::new();
-        self.quarantined.retain(|entry| {
-            if entry.is_system_font {
-                return true;
-            }
-            let matches = entry.digest.eq_ignore_ascii_case(query)
-                || (!entry.name.is_empty() && normalized_font_match_key(&entry.name) == norm_key);
-            if matches {
-                removed.push(entry.clone());
-                false
-            } else {
-                true
-            }
-        });
-        removed
+    /// Re-enable the selected user, archive or system font.
+    pub fn reenable(&mut self, query: &str) -> Option<QuarantinedFontEntry> {
+        self.take_quarantined(query, true)
+    }
+
+    /// Removal cannot lift a block on a system font that Quire cannot delete.
+    pub fn remove_matching(&mut self, query: &str) -> Vec<QuarantinedFontEntry> {
+        self.take_quarantined(query, false).into_iter().collect()
     }
 
     /// Returns `true` when no state needs to be kept on disk.
@@ -531,6 +502,60 @@ mod tests {
         assert_eq!(removed.len(), 1);
         assert_eq!(removed[0].name, "Second.otf");
         assert!(state.quarantined.is_empty());
+    }
+
+    #[test]
+    fn a_font_digest_never_selects_a_filename_in_any_order() {
+        let regular = font_ref(b"regular", "Book.ttf", false);
+        for id in [regular.digest.clone(), regular.digest.to_ascii_uppercase()] {
+            for system in [false, true] {
+                let alias = font_ref(b"italic", &id, false);
+                let mut selected = regular.clone();
+                selected.is_system_font = system;
+                let mut state = FontQuarantineState::default();
+                state.promote_refs(&[alias, selected]);
+                for _ in 0..2 {
+                    state.quarantined.reverse();
+                    let mut approval = state.clone();
+                    assert_eq!(
+                        approval.find_quarantined(&id).unwrap().digest,
+                        regular.digest
+                    );
+                    assert_eq!(approval.reenable(&id).unwrap().digest, regular.digest);
+                    assert!(approval.find_quarantined(&id).is_none());
+                    assert!(approval.reenable(&id).is_none());
+                    let mut removal = state.clone();
+                    let removed = removal.remove_matching(&id);
+                    if system {
+                        assert!(removed.is_empty());
+                        assert_eq!(removal, state);
+                    } else {
+                        assert_eq!(removed, [state.find_quarantined(&id).unwrap().clone()]);
+                        assert_eq!(removal, approval);
+                    }
+                    assert!(removal.remove_matching(&id).is_empty());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_shared_normalized_filename_cannot_choose_between_different_bytes() {
+        for system in [false, true] {
+            let mut state = FontQuarantineState::default();
+            state.promote_refs(&[
+                font_ref(b"regular", "Café.ttf", false),
+                font_ref(b"italic", "CAFE\u{301}.TTF", system),
+            ]);
+            for name in ["Café.ttf", "cafe\u{301}.ttf"] {
+                state.quarantined.reverse();
+                let before = state.clone();
+                assert!(state.find_quarantined(name).is_none());
+                assert!(state.reenable(name).is_none());
+                assert!(state.remove_matching(name).is_empty());
+                assert_eq!(state, before);
+            }
+        }
     }
 
     #[test]
