@@ -269,6 +269,7 @@ async function persistLibraryChange(
   category: BrowserAssetCategory,
   uploads: readonly Pick<StoredBrowserAsset, 'id' | 'mime' | 'bytes'>[],
   removed: readonly string[],
+  purgedDigests: readonly string[] = [],
 ): Promise<boolean> {
   const previous = (id: string) => category === 'fonts'
     ? storedFonts.get(id)
@@ -285,8 +286,19 @@ async function persistLibraryChange(
     expected.set(prior.id, prior.digest);
     if (prior.id !== name) deletes.add(prior.id);
   }
+  const reviewed = new Set(purgedDigests);
+  if (category === 'fonts' && uploads.length) {
+    for (const digest of expected.values()) {
+      if (quarantinedDigests.has(digest)) reviewed.add(digest);
+    }
+  }
   try {
     return await replaceBrowserAssets(category, uploads, Array.from(deletes), {
+      conflictsWithBytes: reviewed.size ? (id, bytes) => {
+        const digest = font_bytes_digest(bytes);
+        return reviewed.has(digest) &&
+          (purgedDigests.includes(digest) || registeredUserFontDigests.get(id) !== digest);
+      } : undefined,
       matches: (id, bytes) => expected.get(id) === (bytes && font_bytes_digest(bytes)),
       conflictsWithName: (id, other) =>
         (category === 'fonts') === (other === 'fonts') &&
@@ -302,9 +314,9 @@ async function persistLibraryChange(
   }
 }
 
-async function deleteStoredFonts(names: readonly string[]): Promise<void> {
-  const persisted = await persistLibraryChange('fonts', [], names);
-  if (!persisted && names.some((name) => storedFonts.has(name))) {
+async function deleteStoredFonts(names: readonly string[], digests: readonly string[]): Promise<void> {
+  const persisted = await persistLibraryChange('fonts', [], names, digests);
+  if (!persisted && (digests.length || names.some((name) => storedFonts.has(name)))) {
     throw new QuireError('Could not remove fonts from browser storage', 'io_error');
   }
   for (const name of names) {
@@ -774,7 +786,12 @@ async function handleCall(
           stored,
           replacedNames,
           overwroteExisting,
-          supersededDigests: Array.from(supersededDigests),
+          supersededDigests: stored && supersededDigests.size
+            ? s.superseded_font_digests(
+                Array.from(supersededDigests),
+                Array.from(registeredUserFontDigests.values()),
+              )
+            : [],
         },
         // Return the exact committed buffers for future rebuilds, including single uploads.
         transfer: added.map((font) => font.bytes.buffer),
@@ -943,34 +960,25 @@ async function handleCall(
         const [, fontId, extraDigests, storedNames, expectedVersion] = args as [
           'fonts', string | string[], string[], string[], number?,
         ];
-        if (Array.isArray(fontId)) {
-          const removal = s.prepare_font_removal(
-            fontId, expectedVersion === undefined ? undefined : BigInt(expectedVersion),
-          );
-          try {
-            await deleteStoredFonts(fontId);
-          } catch (error) {
-            removal.free();
-            throw error;
-          }
-          s.apply_font_removal(removal);
-          return {
-            value: {
-              previousFontKey, removedNames: fontId, removedDigests: [], removedArchive: false,
-              state_version: Number(s.state_version()),
-            },
-          };
-        }
-        const digests = s.font_quarantine_removal(fontId, extraDigests);
+        const group = Array.isArray(fontId);
+        const digests = group ? [] : s.font_quarantine_removal(fontId, extraDigests);
         // A quarantine record may outlive its file. A new upload under the same
         // name does not belong to the old digest.
-        const key = normalized_asset_key(fontId);
-        const removedNames = storedNames.filter((name) => {
+        const key = group ? null : normalized_asset_key(fontId);
+        const removedNames = group ? fontId : storedNames.filter((name) => {
           const digest = registeredUserFontDigests.get(name) ?? storedFonts.get(name)?.digest;
           return normalized_asset_key(name) === key || (digest !== undefined && digests.includes(digest));
         });
-        s.check_font_removal_capacity(removedNames, digests);
-        await deleteStoredFonts(removedNames);
+        const removal = group
+          ? s.prepare_font_removal(removedNames, expectedVersion === undefined ? undefined : BigInt(expectedVersion))
+          : s.prepare_file_removal(removedNames, digests);
+        try {
+          await deleteStoredFonts(removedNames, digests);
+        } catch (error) {
+          removal.free();
+          throw error;
+        }
+        s.apply_font_removal(removal);
         let removedArchive = false;
         for (const digest of digests) {
           if (s.remove_archive_font_by_digest(digest)) removedArchive = true;
@@ -981,6 +989,7 @@ async function handleCall(
             removedNames,
             removedDigests: digests,
             removedArchive,
+            state_version: Number(s.state_version()),
           },
         };
       }

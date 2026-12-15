@@ -330,8 +330,10 @@ fn mcp_cross_session_asset_and_font_refresh_propagates_add_overwrite_and_remove(
         Some(svg_v2.as_slice())
     );
 
-    // 3. Session A removes both the font and craft asset -> Session B drops both while keeping
-    //    its archive-embedded custom asset intact.
+    // 3. Removing both files drops the unreferenced library artwork. The
+    // open book keeps the selected body face and its own embedded artwork.
+    let body = session_b.session.archive_font_key();
+    assert_eq!(body.len(), 1);
     session_a
         .dispatch_tool(
             "remove_local_asset",
@@ -350,13 +352,9 @@ fn mcp_cross_session_asset_and_font_refresh_propagates_add_overwrite_and_remove(
     let b_after = session_b
         .dispatch_tool("list_local_assets", &json!({}), None)
         .expect("session B list after removal");
-    assert!(
-        b_after["loaded_font_families"]
-            .as_array()
-            .unwrap()
-            .is_empty(),
-        "session B should drop font removed by session A"
-    );
+    assert_eq!(b_after["library"]["fonts"], json!([]));
+    assert_eq!(b_after["loaded_font_families"], json!(b_fams));
+    assert_eq!(session_b.session.archive_font_key(), body);
     assert!(
         session_b
             .session

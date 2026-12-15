@@ -1173,8 +1173,7 @@ mod cjk_lazy_load_tests {
 
     #[test]
     fn font_removal_and_sync_resolve_missing_families_before_the_next_preview() {
-        // Use a non-CJK-hinted family name so the initial check passes while the user font is
-        // present, then triggers the lazy CJK tier only once that user font is removed.
+        // A non-CJK-hinted family only needs the lazy tier if genuinely unavailable.
         let family = "Studio Custom Tier";
         let (root, host) = temp_host_with_cjk_tier("reset-ver", family);
         let mut server_a = McpServer::with_host(Arc::clone(&host), false);
@@ -1193,7 +1192,16 @@ mod cjk_lazy_load_tests {
         let mut reinstalled = McpServer::with_host(Arc::clone(&host), false);
 
         let english_md = b"# Chapter One\n\nPlain English text.\n";
-        for s in [&mut server_a, &mut server_b, &mut history, &mut reinstalled] {
+        let mut retained = McpServer::with_host(Arc::clone(&host), false);
+        let mut installer = McpServer::with_host(Arc::clone(&host), false);
+        for s in [
+            &mut server_a,
+            &mut server_b,
+            &mut history,
+            &mut reinstalled,
+            &mut retained,
+            &mut installer,
+        ] {
             call_ok(
                 s,
                 "import_source",
@@ -1209,11 +1217,30 @@ mod cjk_lazy_load_tests {
         }
 
         call_ok(&mut history, "undo", json!({}));
-
+        let key = retained.session.archive_font_key();
         call_ok(
-            &mut server_a,
+            &mut installer,
             "remove_local_asset",
             json!({ "category": "fonts", "asset_id": "StudioCustomTier.ttf" }),
+        );
+        retained.sync_library();
+        for server in [&mut retained, &mut installer] {
+            assert_eq!(server.session.archive_font_key(), key);
+            assert!(!server.cjk_fonts_loaded);
+        }
+
+        // The other clients see a replacement under the same name. Only
+        // those missing the selected family need the lazy tier.
+        call_ok(
+            &mut installer,
+            "register_font",
+            json!({ "filename": "StudioCustomTier.ttf", "base64_data": b64(&renamed_font_bytes(family)) }),
+        );
+        server_a.sync_library();
+        call_ok(
+            &mut server_a,
+            "register_font",
+            json!({ "filename": "StudioCustomTier.ttf", "overwrite": true, "base64_data": b64(&renamed_font_bytes("Another Print Face")) }),
         );
         server_b.sync_library();
         assert_eq!(
@@ -1238,6 +1265,7 @@ mod cjk_lazy_load_tests {
             &mut server_a,
             "register_font",
             json!({
+                "overwrite": true,
                 "filename": "StudioCustomTier.ttf",
                 "base64_data": b64(&renamed_font_bytes(family))
             }),

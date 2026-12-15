@@ -23,7 +23,7 @@ impl McpServer {
         http_ctx: Option<&HttpContext>,
     ) -> Result<Value, McpToolError> {
         let _: EmptyArgs = parse_args(args)?;
-        let listing = self.host.assets().list();
+        let listing = self.host.assets().list_for_session(&self.session);
         let library = if http_ctx.is_some() {
             json!({
                 "library_revision": listing.library_revision,
@@ -213,7 +213,7 @@ impl McpServer {
             "asset_id": parsed.asset_id,
             "reenabled": reenabled,
             "project_changed": self.session.archive_font_key() != fonts,
-            "quarantined_fonts": self.host.assets().list().quarantined_fonts,
+            "quarantined_fonts": self.host.assets().list_for_session(&self.session).quarantined_fonts,
             "loaded_font_families": self.session.font_families()
         }))
     }

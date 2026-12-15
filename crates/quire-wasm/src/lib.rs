@@ -460,17 +460,26 @@ impl WasmQuireSession {
         self.inner.apply_font_removal(removal.0);
     }
 
+    pub fn superseded_font_digests(
+        &self,
+        candidates: Vec<String>,
+        remaining: Vec<String>,
+    ) -> Vec<String> {
+        self.inner.superseded_font_digests(candidates, remaining)
+    }
+
     pub fn font_quarantine_removal(&self, query: &str, candidates: Vec<String>) -> Vec<String> {
         library_rules::font_quarantine_removal(query, candidates)
     }
 
-    pub fn check_font_removal_capacity(
+    pub fn prepare_file_removal(
         &mut self,
         names: Vec<String>,
         digests: Vec<String>,
-    ) -> Result<(), JsValue> {
+    ) -> Result<WasmFontRemoval, JsValue> {
         self.inner
-            .check_font_library_change(&names, [], &digests, &digests)
+            .prepare_file_removal(&names, &digests)
+            .map(WasmFontRemoval)
             .map_err(session_err)
     }
 

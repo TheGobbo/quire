@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::host::{HostOpError, atomic_write, is_regular_non_symlink_file};
 
-// The two maps count aliases and 64-hex digest IDs as individual names.
+// Each history counts names and font decisions against the same entry limit.
+// A decision (64 hex digits, revision and enum) fits a single name allowance.
 // Allow six JSON bytes per filename byte, 20 digits plus punctuation per
 // revision, a full quarantine snapshot and 1 KiB for the envelope.
 const HISTORY_BYTES: usize =
@@ -128,11 +129,20 @@ impl AssetLibraryState {
             .unwrap_or_else(|| {
                 let mut state = Self::new(self.fonts.limit);
                 if self.checksum.is_some() {
+                    state.fonts.lost_decisions = true;
                     state.fonts.reset_after(self.fonts.rev);
                     state.craft.reset_after(self.craft.rev);
                 }
                 state
             });
+        if self.checksum.is_some() && next.epoch != self.epoch {
+            // Another process may already have replaced the broken history.
+            next.fonts.lost_decisions = true;
+            if next.fonts.rev == self.fonts.rev {
+                next.fonts.record([]);
+            }
+            next.checksum = None;
+        }
         next.instance = self.instance;
         next.fonts.limit = self.fonts.limit;
         next.craft.limit = self.craft.limit;
@@ -147,6 +157,10 @@ impl AssetLibraryState {
             };
             let old = keys(&next.quarantined);
             let new = keys(&quarantined);
+            // A new crash always supersedes a previous approval.
+            for (digest, _, _) in new.difference(&old) {
+                next.fonts.decisions.remove(digest);
+            }
             next.fonts.record(
                 old.symmetric_difference(&new)
                     .flat_map(|(digest, name, _)| [digest.as_str(), name.as_str()]),
@@ -165,6 +179,26 @@ impl AssetLibraryState {
             quarantined: self.quarantined.clone(),
             ..Default::default()
         }
+    }
+
+    /// Keep crash evidence for readers that missed both quarantine and removal.
+    /// A book that already disabled a face needs an explicit approval to lift it.
+    pub(super) fn blocked_digests(&self, book: Vec<QuarantinedFontEntry>) -> HashSet<String> {
+        let mut blocked = self.quarantine().quarantined_digests();
+        for (digest, (_, decision)) in &self.fonts.decisions {
+            if *decision == FontDecision::Purged {
+                blocked.insert(digest.clone());
+            }
+        }
+        for entry in book {
+            if !matches!(
+                self.fonts.decisions.get(&entry.digest),
+                Some((_, FontDecision::Reenabled))
+            ) {
+                blocked.insert(entry.digest);
+            }
+        }
+        blocked
     }
 
     pub(super) fn revision(&self) -> String {
@@ -208,11 +242,24 @@ impl AssetLibraryState {
     }
 }
 
+/// The exact digest, not a filename or system label, identifies a decision.
+/// An ordinary deletion authorizes retention but cannot lift a quarantine.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum FontDecision {
+    Removed,
+    Purged,
+    Reenabled,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct ChangeHistory {
     pub(super) rev: u64,
     pub(super) floor: u64,
     pub(super) touched: BTreeMap<String, u64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    decisions: BTreeMap<String, (u64, FontDecision)>,
+    #[serde(default)]
+    lost_decisions: bool,
     #[serde(skip)]
     limit: usize,
 }
@@ -223,13 +270,22 @@ impl ChangeHistory {
             rev,
             floor: 0,
             touched: BTreeMap::new(),
+            decisions: BTreeMap::new(),
+            lost_decisions: false,
             limit,
         }
     }
 
     fn valid(&self) -> bool {
         self.floor <= self.rev
-            && self.touched.len() <= super::MAX_ASSET_HISTORY_ENTRIES
+            && self.touched.len() + self.decisions.len() <= super::MAX_ASSET_HISTORY_ENTRIES
+            && self.decisions.iter().all(|(digest, (rev, _))| {
+                *rev <= self.rev
+                    && digest.len() == 64
+                    && digest
+                        .bytes()
+                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            })
             && self.touched.values().all(|r| *r <= self.rev)
     }
 
@@ -241,24 +297,83 @@ impl ChangeHistory {
     fn expire(&mut self) {
         self.floor = self.rev;
         self.touched.clear();
+        self.lost_decisions |= self
+            .decisions
+            .values()
+            .any(|(_, d)| *d == FontDecision::Purged);
+        self.decisions.clear();
+    }
+
+    pub(super) fn was_purged(&self, digest: &str) -> bool {
+        matches!(self.decisions.get(digest), Some((_, FontDecision::Purged)))
+    }
+
+    /// Reinstalling after a complete purge is a new admission, never an
+    /// approval of another book's disabled copy.
+    pub(super) fn reinstalled(&mut self, digests: &[String]) {
+        for digest in digests {
+            self.decisions.remove(digest);
+        }
+    }
+
+    pub(super) fn may_retain(&self, digest: &str) -> bool {
+        match self.decisions.get(digest) {
+            Some((_, decision)) => *decision != FontDecision::Purged,
+            None => !self.lost_decisions,
+        }
     }
 
     pub(super) fn record<'a>(&mut self, names: impl IntoIterator<Item = &'a str>) -> u64 {
+        self.record_fonts(names, [])
+    }
+
+    pub(super) fn record_fonts<'a>(
+        &mut self,
+        names: impl IntoIterator<Item = &'a str>,
+        decisions: impl IntoIterator<Item = (String, FontDecision)>,
+    ) -> u64 {
         self.rev = self.rev.wrapping_add(1).max(1);
         for name in names {
             self.touched.insert(name.to_owned(), self.rev);
-            if self.touched.len() > self.limit
-                && let Some((oldest_id, oldest_rev)) = self
-                    .touched
-                    .iter()
-                    .min_by_key(|(_, r)| **r)
-                    .map(|(k, r)| (k.clone(), *r))
-            {
-                self.touched.remove(&oldest_id);
-                self.floor = self.floor.max(oldest_rev);
-            }
+            self.evict_oldest();
+        }
+        for (digest, decision) in decisions {
+            // A file deletion alone can neither grant nor revoke approval.
+            let decision = match (decision, self.decisions.get(&digest)) {
+                (FontDecision::Removed, Some((_, previous))) => *previous,
+                _ => decision,
+            };
+            self.decisions.insert(digest, (self.rev, decision));
+            self.evict_oldest();
         }
         self.rev
+    }
+
+    fn evict_oldest(&mut self) {
+        if self.touched.len() + self.decisions.len() <= self.limit {
+            return;
+        }
+        // Prefer the decision to any number of aliases at the same revision.
+        let oldest = self
+            .touched
+            .iter()
+            .map(|(name, rev)| (*rev, false, name))
+            .chain(
+                self.decisions
+                    .iter()
+                    .map(|(digest, (rev, _))| (*rev, true, digest)),
+            )
+            .min();
+        if let Some((rev, decision, key)) = oldest {
+            let key = key.clone();
+            if decision {
+                self.lost_decisions |=
+                    matches!(self.decisions.remove(&key), Some((_, FontDecision::Purged)));
+            } else {
+                self.touched.remove(&key);
+                self.floor = self.floor.max(rev);
+            }
+        }
     }
 
     fn check<'a>(
@@ -289,6 +404,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn font_decisions_do_not_share_names_and_expire_conservatively() {
+        let digest = "a".repeat(64);
+        let legacy = format!(":off:{digest}");
+        let mut state = AssetLibraryState::new(1);
+        state.fonts.record([legacy.as_str()]);
+        assert!(state.blocked_digests(Vec::new()).is_empty());
+        // A v1 journal without decision fields remains usable.
+        let mut old = serde_json::to_value(&state).unwrap();
+        for history in ["fonts", "craft"] {
+            old[history]
+                .as_object_mut()
+                .unwrap()
+                .remove("lost_decisions");
+        }
+        let mut state: AssetLibraryState = serde_json::from_value(old).unwrap();
+        assert!(state.fonts.valid());
+        assert!(state.fonts.may_retain(&digest));
+        state.fonts.limit = 1;
+        state.fonts.record_fonts(
+            [legacy.as_str(), "A.ttf", "B.ttf", "C.ttf"],
+            [(digest.clone(), FontDecision::Purged)],
+        );
+        assert!(state.blocked_digests(Vec::new()).contains(&digest));
+        assert!(!state.fonts.may_retain(&digest));
+        let name = format!(":on:{digest}");
+        state.fonts.record([name.as_str()]);
+        let disabled = vec![QuarantinedFontEntry {
+            name,
+            digest: digest.clone(),
+            is_system_font: false,
+        }];
+        assert!(state.blocked_digests(disabled.clone()).contains(&digest));
+        assert!(!state.fonts.may_retain(&digest));
+        state
+            .fonts
+            .record_fonts(["A.ttf"], [(digest.clone(), FontDecision::Removed)]);
+        assert!(state.fonts.may_retain(&digest));
+        assert!(state.blocked_digests(disabled.clone()).contains(&digest));
+        state
+            .fonts
+            .record_fonts(["A.ttf"], [(digest.clone(), FontDecision::Reenabled)]);
+        assert!(state.blocked_digests(disabled).is_empty());
+    }
+
+    #[test]
     fn damaged_and_oversized_histories_expire_stale_tokens_without_blocking_fresh_edits() {
         let root = std::env::temp_dir().join(format!("quire-journal-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
@@ -313,6 +473,13 @@ mod tests {
                 Err(HostOpError::AssetLibraryChanged)
             );
             state.check_craft(Some(&state.revision()), "Petal").unwrap();
+            let digest = "b".repeat(64);
+            assert!(!state.fonts.may_retain(&digest));
+            state
+                .fonts
+                .record_fonts(["Body.ttf"], [(digest.clone(), FontDecision::Removed)]);
+            assert!(state.fonts.may_retain(&digest));
+            state.save(&root).unwrap();
         }
         let observed = state.revision();
         let escaped = "\0".repeat(HISTORY_BYTES / 5);
