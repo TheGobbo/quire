@@ -125,7 +125,7 @@ fn signature_size(
     requires offset + local <= usize::MAX,
     ensures matches_selection(offset + local, start, count, page),
 ))]
-pub(super) const fn selected_page(
+pub(crate) const fn selected_page(
     offset: usize,
     local: usize,
     start: usize,

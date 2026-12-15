@@ -8,7 +8,7 @@ mod model {
 use model::DuplexMode;
 
 #[vstd::prelude::verus_verify]
-mod sides {
+pub(crate) mod sides {
     use vstd::prelude::*;
     use vstd::std_specs::iter::filter_keep;
     include!("../src/impose/duplex.rs");

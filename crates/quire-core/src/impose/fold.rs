@@ -1,8 +1,10 @@
 use super::packing::{advance_signature, selected_page, signature_window};
 use crate::model::{ImpositionFormat, ImpositionSpec, PageDirection, SignaturePlan};
 
+mod assembly;
 mod cells;
 pub use super::duplex::{SheetCell, SheetSide, order_sides_for_output};
+pub(super) use assembly::CellPages;
 pub use cells::{FoldCellTemplate, SheetHalf};
 
 /// Single declarative geometry table for a sewn-signature fold format.
@@ -126,6 +128,26 @@ impl FoldLayout {
             self.front_cells_ltr
         }
     }
+
+    /// Use the same side, binding direction and grid for preview and print.
+    pub(super) fn side_cells(
+        &self,
+        is_back: bool,
+        direction: PageDirection,
+        sig_pages: usize,
+        sheet_in_sig: usize,
+        pages: CellPages,
+    ) -> Vec<SheetCell> {
+        assembly::assemble_cells(
+            self.side_templates(is_back),
+            self.cols,
+            direction == PageDirection::Rtl,
+            self.pages_per_sheet,
+            sig_pages,
+            sheet_in_sig,
+            pages,
+        )
+    }
 }
 
 impl ImpositionFormat {
@@ -138,37 +160,6 @@ impl ImpositionFormat {
             Self::Sextodecimo => &SEXTODECIMO_LAYOUT,
         }
     }
-}
-
-/// Builds the ordered `(row, col)` cells for one printed side of sheet `s` in a `k`-sheet signature.
-pub(super) fn build_side_cells_from_layout(
-    layout: &FoldLayout,
-    page_direction: PageDirection,
-    sig_pages: usize,
-    sheet_in_sig: usize,
-    is_back: bool,
-    mut map_page: impl FnMut(usize) -> Option<usize>,
-) -> Vec<SheetCell> {
-    let templates = layout.side_templates(is_back);
-    let mut cells: Vec<SheetCell> = templates
-        .iter()
-        .map(|t| {
-            let col = match page_direction {
-                PageDirection::Ltr => t.col,
-                PageDirection::Rtl => t.mirrored_column(layout.cols),
-            };
-            let local = t.sig_page(sig_pages, layout.pages_per_sheet, sheet_in_sig);
-            SheetCell {
-                col,
-                row: t.row,
-                rotate_180: t.rotate_180,
-                leaf_depth: t.leaf_depth(layout.pages_per_sheet),
-                page: map_page(local),
-            }
-        })
-        .collect();
-    cells.sort_by_key(|c| (c.row, c.col));
-    cells
 }
 
 /// Generates the full interleaved sequence of `SheetSide`s (Front, Back, Front, Back, …)
@@ -204,13 +195,16 @@ pub(super) fn planned_sides(
         (0..count * 2).map(move |side| {
             let sheet_in_sig = side / 2;
             let is_back = side % 2 == 1;
-            let cells = build_side_cells_from_layout(
-                layout,
+            let cells = layout.side_cells(
+                is_back,
                 page_direction,
                 sig_pages,
                 sheet_in_sig,
-                is_back,
-                |local| selected_page(start, local, content_start, logical_pages),
+                CellPages::Reading {
+                    offset: start,
+                    content_start,
+                    logical_pages,
+                },
             );
             SheetSide {
                 sig_index,
