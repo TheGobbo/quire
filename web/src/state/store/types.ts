@@ -55,6 +55,7 @@ import type {
 import type { ReleaseManifest } from '@/client/version';
 import type { I18nContextValue } from '@/i18n';
 import type { ToastNotice } from '@/ui';
+import type { RenderedSheets } from './renderedSheets';
 
 export type RibbonTabId = 'file' | 'structure' | 'edit' | 'typeset' | 'impose';
 export type CanvasViewMode = 'spread' | 'edit' | 'imposed';
@@ -442,7 +443,7 @@ export interface StudioState {
   dryRunSummary: string | null;
   diagnostics: BookDiagnostics | null;
   compiledPdfBytes: Uint8Array | null;
-  imposedOutput: ImposedOutput | null;
+  imposedOutput: RenderedSheets | null;
   chapterPreview: ChapterPreview | null;
   activeSpreadPage: number;
   activeSheetIndex: number;
@@ -737,7 +738,7 @@ export interface StudioActions {
   stageImposition: (patch: ImpositionPatch) => void;
   updateImposition: (patch: ImpositionPatch, onInvalid?: (message: string) => void) => Promise<boolean>;
   compileActiveVolume: (opts?: { preservePage?: boolean }) => Promise<BookDiagnostics | null>;
-  imposeActiveVolume: () => Promise<ImposedOutput | null>;
+  imposeActiveVolume: () => Promise<RenderedSheets | null>;
   downloadSignaturePdf: (signatureIndex: number) => Promise<void>;
   downloadAllSignaturesZip: () => Promise<void>;
   downloadTestPrint: (opts: { page: number; imposedSheet: boolean; nodeId?: number }) => Promise<TestPrintReport | null>;
@@ -1043,7 +1044,7 @@ export interface StoreInternals {
     volId?: number,
     nodeId?: number | null,
   ) => Promise<void>;
-  scheduleAutoImpose: (volId: number, caliperMm: number, delayMs?: number) => void;
+  scheduleAutoImpose: (volId: number, delayMs?: number) => void;
   requireLayoutRead: () => void;
   ensureBookSelection: () => boolean | Promise<boolean>;
   ensureLayoutSettings: () => Promise<boolean>;

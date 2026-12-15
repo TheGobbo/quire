@@ -812,6 +812,7 @@
   "canvas.imposeTitle": "Imponer en pliegos de impresora",
   "canvas.zoomFitSheet": "Ajustar al pliego",
   "canvas.imposePrompt": "Dispone las páginas en pliegos a doble cara listos para imprimir, con marcas opcionales de pliegue, corte y alzado.",
+  "canvas.previousSheets": "Estos pliegos usan los ajustes anteriores.",
   "canvas.spreadPages": "Páginas {left}–{right} de {total}",
   "canvas.spreadPage": "Página {page} de {total}",
   "canvas.totalEst": "~{total}",

@@ -7,7 +7,7 @@ import { signatureOfSheet } from './signatureRuns';
 import { printPass } from '@/features/printSummary';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
-import { QBadge, QButton, QSheet, QSwitch, usePhoneLayout } from '@/ui';
+import { QBadge, QButton, QPendingSpinner, QSheet, QSwitch, useDelayedPending, usePhoneLayout } from '@/ui';
 import styles from '@/components/studio.module.css';
 import {
   STAGE_PAD,
@@ -79,6 +79,8 @@ export function ImposedSheetView() {
     leftPaneOpen,
     volumeSettings,
     imposedOutput,
+    retained,
+    impositionPending,
     diagnostics,
     compileState,
     activeSheetIndex,
@@ -99,6 +101,8 @@ export function ImposedSheetView() {
     leftPaneOpen: s.leftPaneOpen,
     volumeSettings: s.volumeSettings,
     imposedOutput: s.imposedOutput,
+    retained: !!s.imposedOutput && (s.impositionPending || s.reimposeOwed),
+    impositionPending: s.impositionPending,
     diagnostics: s.diagnostics,
     compileState: s.compileState,
     activeSheetIndex: s.activeSheetIndex,
@@ -119,7 +123,11 @@ export function ImposedSheetView() {
   const [moreOpen, setMoreOpen] = usePillMoreSheet(foldTools, ribbonSheetOpen, isPhone && leftPaneOpen);
   const oversize = useOversizeInfo() !== null;
   // A PDF whose pages would print larger turned 90°: this view's scale banner carries the action.
-  const turn = useSourceTurnSuggestion();
+  const refreshing = impositionPending || compileState === 'imposing' || compileState === 'compiling';
+  const updating = useDelayedPending(retained);
+  const showPrevious = updating || (retained && compileState === 'error');
+  const suggestion = useSourceTurnSuggestion();
+  const turn = retained ? null : suggestion;
   const reimposeRequested = useRef(false);
   const [dismissedScaleKey, setDismissedScaleKey] = useState<string | null>(null);
   const zoomState = useFitZoom();
@@ -129,7 +137,7 @@ export function ImposedSheetView() {
   const sheetSize = usePdfPageSize(doc) ?? A4_LANDSCAPE_PT;
   const clampedIdx = Math.max(0, Math.min(numPages - 1, activeSheetIndex));
   const plan = imposedOutput?.plan ?? diagnostics?.signature_plan ?? null;
-  const imp = volumeSettings?.imposition;
+  const imp = imposedOutput?.imposition ?? volumeSettings?.imposition;
   const duplexMode = imp?.duplex_mode ?? 'duplex';
   const reverseManualBacks = imp?.reverse_manual_backs ?? true;
   const totalSheets = plan?.total_sheets ?? Math.max(1, Math.ceil(numPages / 2));
@@ -225,6 +233,14 @@ export function ImposedSheetView() {
     );
   }
 
+  if (imposedOutput && !doc) {
+    return (
+      <div className={styles.bootLoadingStage} ref={stageRef} aria-busy="true">
+        <QPendingSpinner pending label={t('common.loading')} />
+      </div>
+    );
+  }
+
   if (!doc || numPages === 0) {
     return (
       <div className={styles.canvasStage} data-testid="imposed-empty-stage">
@@ -249,8 +265,8 @@ export function ImposedSheetView() {
     );
   }
 
-  const verticalFoldFracs = volumeSettings?.imposition_summary?.vertical_fold_fracs ?? [0.5];
-  const horizontalFoldFracs = volumeSettings?.imposition_summary?.horizontal_fold_fracs ?? [];
+  const verticalFoldFracs = imposedOutput?.imposition_summary.vertical_fold_fracs ?? [0.5];
+  const horizontalFoldFracs = imposedOutput?.imposition_summary.horizontal_fold_fracs ?? [];
   const { sheetNum, side } = decodeOutputSide(
     clampedIdx,
     totalSheets,
@@ -295,7 +311,21 @@ export function ImposedSheetView() {
   return (
     <>
       <PdfPreviewNotice locations={skippedSides} missingResource={missingResource} />
-      {showScaleBanner && (
+      {showPrevious && (
+        <div
+          className={`${styles.banner} ${styles.bannerWarn} ${styles.inlineBanner}`}
+          role="status"
+          data-testid="previous-sheets"
+        >
+          <span>{t('canvas.previousSheets')}</span>
+          {!refreshing && (
+            <QButton size="xs" variant="secondary" onClick={() => void imposeActiveVolume()}>
+              {t('impose.imposeAndView')}
+            </QButton>
+          )}
+        </div>
+      )}
+      {!showPrevious && showScaleBanner && (
         <div
           className={`${styles.banner} ${styles.bannerWarn} ${styles.inlineBanner}`}
           data-testid="imposed-warnings-banner"
@@ -348,6 +378,7 @@ export function ImposedSheetView() {
           className={styles.spreadStage}
           ref={scrollStageRef}
           data-testid="imposed-sheet-stage"
+          aria-busy={retained && refreshing || undefined}
         >
           {scale > 0 && (
             <div

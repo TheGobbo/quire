@@ -1,4 +1,4 @@
-import type { ImpositionSpec } from '@/client/types';
+import { isImposedViewCurrent, selectCurrentSheets } from '@/state/store/helpers';
 import { encodeOutputSide, spreadStart } from '@/features/canvas/spreadMath';
 import type { MessageKey } from '@/i18n';
 import type { RibbonTabId, StudioStore } from '@/state/studioStore';
@@ -48,6 +48,8 @@ export type TutorialSlice = Pick<
   | 'inspectorOpenSections'
   | 'inspectorNudgeState'
   | 'imposedOutput'
+  | 'impositionPending'
+  | 'reimposeOwed'
   | 'exportPreflight'
   | 'exportedImposedPdfCount'
   | 'spotlight'
@@ -57,8 +59,6 @@ export type TutorialSlice = Pick<
 export interface CheckContext {
   /** The store as it stood once the step's starter finished. */
   starter: TutorialSlice;
-  /** `impositionKey` of the spec the current `imposedOutput` was built from, or null. */
-  imposedFor: string | null;
   manifest: SampleManifest;
 }
 
@@ -105,11 +105,6 @@ export interface TutorialStep {
    * learner left the step or another book opened meanwhile.
    */
   starter: (get: () => StudioStore, m: SampleManifest, isCurrent: () => boolean) => Promise<void>;
-}
-
-/** Identity of an imposition spec, to tell whether imposed sheets were built from it. */
-export function impositionKey(spec: ImpositionSpec | null | undefined): string | null {
-  return spec ? JSON.stringify(spec) : null;
 }
 
 export function firstChapterId(s: Pick<StudioStore, 'structure'>): number | null {
@@ -405,13 +400,7 @@ export const STEPS: readonly TutorialStep[] = [
       {
         id: 'impose.imposeSheets',
         label: 'impose.imposeAndView',
-        done: (s, { imposedFor }) =>
-          s.activeModal === null &&
-          s.imposedOutput !== null &&
-          s.canvasView === 'imposed' &&
-          s.compileState === 'ready' &&
-          imposedFor !== null &&
-          imposedFor === impositionKey(s.volumeSettings?.imposition),
+        done: (s) => s.activeModal === null && isImposedViewCurrent(s),
         ring: (s, env) =>
           s.activeModal?.kind === 'imposeOptions'
             ? ['impose-options-close']
@@ -429,10 +418,10 @@ export const STEPS: readonly TutorialStep[] = [
       closeInspector(get);
       await ensureCompiled(get);
       if (!isCurrent()) return;
-      const imposed = get().imposedOutput ?? (await get().imposeActiveVolume());
+      const imposed = selectCurrentSheets(get()) ?? (await get().imposeActiveVolume());
       if (!isCurrent()) return;
       const plan = imposed?.plan;
-      const spec = get().volumeSettings?.imposition;
+      const spec = imposed?.imposition;
       if (!plan || !spec) return;
       if (get().canvasView !== 'imposed') get().switchCanvasView('imposed');
       // View only: the sewing marks print on the back of signature 1's centre sheet.

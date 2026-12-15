@@ -1195,6 +1195,8 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
         structured_warnings: [],
       },
       imposedOutput: {
+        imposition: settings.imposition,
+        imposition_summary: settings.imposition_summary,
         pdfBytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
         warnings: [],
         outputPdfPages: 4,
@@ -1224,18 +1226,17 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
       ['fronts_only', false, [9, 11, 10, 11, 12, 13, 14, 15], 0, true],
       ['backs_only', true, [11, 9, 11, 10, 12, 13, 14, 15], 1, true],
     ] as const) {
+      const imposition = {
+        ...settings.imposition,
+        page_range: pages.map((page) => `+${page}`).join(','),
+        duplex_mode: mode,
+        reverse_manual_backs: reverse,
+      };
       store.setState({
-        volumeSettings: {
-          ...settings,
-          imposition: {
-            ...settings.imposition,
-            page_range: pages.map((page) => `+${page}`).join(','),
-            duplex_mode: mode,
-            reverse_manual_backs: reverse,
-          },
-        },
+        volumeSettings: { ...settings, imposition },
         imposedOutput: {
           ...output,
+          imposition,
           plan: { ...BASE_SIGNATURE_PLAN, source_page_indices: pages.map((page) => page - 1) },
           outputPdfPages: mode === 'duplex' || mode === 'manual_duplex' ? 4 : 2,
         },

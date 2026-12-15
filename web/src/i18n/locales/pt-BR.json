@@ -812,6 +812,7 @@
   "canvas.imposeTitle": "Impor nas folhas da impressora",
   "canvas.zoomFitSheet": "Ajustar à folha",
   "canvas.imposePrompt": "Dispõe as páginas em folhas frente e verso prontas para impressão, com marcas opcionais de dobra, corte e alceamento.",
+  "canvas.previousSheets": "Estas folhas usam os ajustes anteriores.",
   "canvas.spreadPages": "Páginas {left}–{right} de {total}",
   "canvas.spreadPage": "Página {page} de {total}",
   "canvas.totalEst": "~{total}",

@@ -5,7 +5,6 @@ import { chapterOnPage } from '@/features/canvas/readingSync';
 import { encodeOutputSide } from '@/features/canvas/spreadMath';
 import { countedWarnings } from '@/features/panels/inspectorWarnings';
 import { preflightSources, printPreflight } from '@/features/panels/printPreflight';
-import { DEFAULT_PAPER_CALIPER_MM } from '@/features/imposeOptions/caliperStack';
 import {
   cacheCompiledVolume,
   imposedFilenameSuffix,
@@ -14,6 +13,7 @@ import {
   sheetSizeSlug,
   slugFile,
 } from './helpers';
+import { renderedSheets, sheetIndex, showSheets, type RenderedSheets } from './renderedSheets';
 import type { RuntimeHelpers } from './runtimeHelpers';
 import type { SelectionController } from './selection';
 import type {
@@ -214,9 +214,6 @@ export function createRenderSlice(
     }
   };
 
-  const sheetIndex = (index: number, output: ImposedOutput) =>
-    output.outputPdfPages ? Math.max(0, Math.min(index, output.outputPdfPages - 1)) : index;
-
   const invalidateCompiled = async (
     refreshPreview = true,
     volId = get().activeVolumeId,
@@ -232,54 +229,6 @@ export function createRenderSlice(
     });
     if (!refreshPreview) return;
     await refreshQuickPreview(volId, nodeId);
-  };
-
-  const scheduleAutoImpose = (volId: number, caliperMm: number, delayMs = 160) => {
-    if (rt.imposeTimer !== null) {
-      globalThis.clearTimeout(rt.imposeTimer);
-    }
-    const seq = ++rt.imposeSeq;
-    if (rt.disposed) return;
-    // A text or typography edit can discard the sheets without starting another impose.
-    const current = () =>
-      !rt.disposed && seq === rt.imposeSeq && get().activeVolumeId === volId && get().reimposeOwed;
-    rt.imposeTimer = globalThis.setTimeout(() => {
-      rt.imposeTimer = null;
-      void (async () => {
-        const c = get().client;
-        if (!c || !current()) return;
-        set({ compileState: 'imposing' });
-        try {
-          const imposed = await c.imposePdf(volId);
-          if (!current()) return;
-          const dropReading = get().memoryProfile === 'low_memory';
-          set((s) => ({
-            compiledPdfBytes: dropReading ? null : s.compiledPdfBytes,
-            imposedOutput: imposed,
-            reimposeOwed: false,
-            activeSheetIndex: sheetIndex(s.activeSheetIndex, imposed),
-            diagnostics:
-              s.diagnostics && imposed.plan
-                ? {
-                    ...s.diagnostics,
-                    signature_plan: imposed.plan,
-                    estimated_spine_mm: resolveCompiledSpineMm(
-                      s.volumeSettings?.compiled_spine_mm,
-                      s.diagnostics.estimated_spine_mm,
-                      imposed.plan.padded_pages,
-                      caliperMm,
-                    ),
-                  }
-                : s.diagnostics,
-            compileState: 'ready',
-          }));
-        } catch (err) {
-          if (!current()) return;
-          set({ compileState: 'error' });
-          h.reportProblem(err, null);
-        }
-      })();
-    }, delayMs);
   };
 
   /** Re-reads `volumeSettings` after a compile so compiled TOC pages and signature plan replace estimates. */
@@ -546,10 +495,10 @@ export function createRenderSlice(
   // approval or navigation intent, even when it joins a render already under way.
   let rendering: {
     current: () => boolean;
-    result: Promise<ImposedOutput | null>;
+    result: Promise<RenderedSheets | null>;
   } | null = null;
 
-  const imposePrepared = async () => {
+  const imposePrepared = async (automatic = false) => {
     if (rendering?.current()) return rendering.result;
     const { projectGen: gen, activeVolumeId: volId } = get();
     // An explicit impose supersedes any debounced auto-impose (including one the flushed
@@ -572,15 +521,15 @@ export function createRenderSlice(
           !cur.isPdfProject &&
           cur.memoryProfile !== 'low_memory';
         if (!(await compileIfStale(client, volId, current, fetchPdf))) return null;
-        const imposed = await client.imposePdf(volId);
-        if (!current()) return null;
         const settings = get().volumeSettings;
+        if (!settings) return null;
+        const imposed = renderedSheets(settings, await client.imposePdf(volId));
+        if (!current()) return null;
         const dropReading = get().memoryProfile === 'low_memory';
         set((s) => ({
           // Drop the reading PDF from React/pdf.js while viewing imposed sheets to halve JS RAM.
           compiledPdfBytes: dropReading ? null : s.compiledPdfBytes,
-          imposedOutput: imposed,
-          reimposeOwed: false,
+          ...showSheets(s, imposed),
           diagnostics:
             s.diagnostics && imposed.plan
               ? {
@@ -590,37 +539,63 @@ export function createRenderSlice(
                     s.volumeSettings?.compiled_spine_mm,
                     s.diagnostics.estimated_spine_mm,
                     imposed.plan.padded_pages,
-                    settings?.paper_caliper_mm ?? DEFAULT_PAPER_CALIPER_MM,
+                    settings.paper_caliper_mm,
                   ),
                 }
               : s.diagnostics,
           compileState: 'ready',
-          activeSheetIndex: sheetIndex(s.activeSheetIndex, imposed),
         }));
-        // A finished preview should not interrupt a user who has switched back to editing.
-        const after = get();
-        if (
-          after.ribbonTab === 'impose' ||
-          after.canvasView === 'imposed' ||
-          after.isPdfProject
-        ) {
-          get().setCanvasView('imposed');
-        }
         return imposed;
       },
-      deps.i18n.t('busy.impose', { id: volId }),
+      automatic ? undefined : deps.i18n.t('busy.impose', { id: volId }),
     );
     rendering = { current, result };
     try {
       const imposed = await result;
-      if (!imposed && impSeq === rt.imposeSeq) finishInterrupted(current, gen, volId, 'imposing');
+      if (!imposed && impSeq === rt.imposeSeq) {
+        finishInterrupted(current, gen, volId, 'imposing');
+        // A write can interrupt the render and then leave the same book on screen.
+        if (!current() && h.isStillActive(gen, volId) && get().reimposeOwed) scheduleAutoImpose(volId, 0);
+      }
       return imposed;
     } finally {
       if (rendering?.result === result) rendering = null;
     }
   };
 
+  const scheduleAutoImpose = (volId: number, delayMs = 160) => {
+    if (rt.imposeTimer !== null) globalThis.clearTimeout(rt.imposeTimer);
+    if (rt.disposed) return;
+    const seq = rt.imposeSeq;
+    const refresh = async () => {
+      // Wait for writes already in progress without submitting a reopened Options dialog.
+      await h.waitForPendingPatches({ releaseStaged: false });
+      const state = get();
+      // An edit can retire the last PDF without starting another imposition.
+      if (rt.disposed || seq !== rt.imposeSeq || state.activeVolumeId !== volId ||
+          !state.reimposeOwed || h.hasPendingPatches()) return;
+      await imposePrepared(true);
+    };
+    rt.imposeTimer = globalThis.setTimeout(() => {
+      rt.imposeTimer = null;
+      void refresh();
+    }, delayMs);
+  };
+
+  // A preview can finish while a consumer waits for the library or queued settings.
+  // Only work overlapping that request can supply the result after the wait.
+  const observeSheetWork = () => {
+    const seq = rt.imposeSeq;
+    const pending = rendering?.current;
+    return () => {
+      const state = get();
+      if (state.compileState !== 'ready' || (seq === rt.imposeSeq && !pending?.())) return null;
+      return selectCurrentSheets(state);
+    };
+  };
+
   const requestExport = async (kind: 'reading' | 'imposed', delivery?: ExportPreflightDelivery) => {
+    const completed = observeSheetWork();
     if (kind === 'reading' && !get().capabilities.can_typeset) return;
     await withPrintRequest(async (approval) => {
       const { current } = approval;
@@ -641,7 +616,7 @@ export function createRenderSlice(
           if (!file || !current()) return;
           preflight.delivery = { ...delivery, file };
         } else if (kind === 'imposed') {
-          const imposed = await imposePrepared();
+          const imposed = (round === 0 ? completed() : null) ?? await imposePrepared();
           if (!imposed || !current()) return;
           if (!get().diagnostics || get().imposedOutput !== imposed) continue;
           preflight.imposed = { output: imposed, gen, volId };
@@ -730,13 +705,17 @@ export function createRenderSlice(
 
     imposeActiveVolume: async () => {
       const pick = selection.snapshot();
-      const start = rt.imposeSeq;
+      const completed = observeSheetWork();
+      const fromSheets = get().canvasView === 'imposed';
       const current = () => !rt.disposed && selection.isVolumePickCurrent(pick);
       if (!(await waitForPrint(current)) || !current()) return null;
-      // A print or another preview may have finished while the library was checked.
-      const sheets = selectCurrentSheets(get());
-      if (start !== rt.imposeSeq && sheets && get().compileState === 'ready') return sheets;
-      return imposePrepared();
+      const sheets = completed() ?? await imposePrepared();
+      const after = get();
+      // A completed jump must not take a reader back from a later switch to Spread.
+      if (sheets && current() && !fromSheets && (after.ribbonTab === 'impose' || after.isPdfProject)) {
+        after.setCanvasView('imposed');
+      }
+      return sheets;
     },
 
     setActiveSheetIndex: (idx) => {
@@ -747,13 +726,14 @@ export function createRenderSlice(
     jumpToSignature: async (signature) => {
       const request = ++sheetNavigation;
       const pick = selection.snapshot();
-      const sheets = selectCurrentSheets(get()) ?? await get().imposeActiveVolume();
+      const ready = h.hasPendingPatches() ? null : selectCurrentSheets(get());
+      const sheets = ready ?? await get().imposeActiveVolume();
       if (!sheets || request !== sheetNavigation || !selection.isVolumePickCurrent(pick)) return;
       const state = get();
       if (sheets !== selectCurrentSheets(state) || state.canvasView !== 'imposed') return;
       const plan = sheets.plan ?? state.diagnostics?.signature_plan;
-      const spec = state.volumeSettings?.imposition;
-      if (!plan || !spec) return;
+      const spec = sheets.imposition;
+      if (!plan) return;
       // The first sheet and its PDF position both belong to the rendered plan and print pass.
       const lengths = plan.sheets_per_sig;
       const preceding = Math.max(0, Math.min(signature, lengths.length) - 1);

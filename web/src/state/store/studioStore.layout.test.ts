@@ -6,9 +6,10 @@ import {
   type TypographyPatch,
   type VolumeSettingsView,
 } from '@/client/types';
+import { decodeOutputSide } from '@/features/canvas/spreadMath';
 import { defaultTranslator } from '@/i18n';
 import { createStudioStore } from './createStudioStore';
-import { applyOptimisticImposition, applyOptimisticTypography, isImposedViewCurrent } from './helpers';
+import { applyOptimisticImposition, applyOptimisticTypography, isImposedViewCurrent, selectCurrentSheets } from './helpers';
 import { BASE_SIGNATURE_PLAN, makeTestVolumeSettings } from './testFixtures';
 import { createMockClient, makeEpubReport, makeFile } from './testHarness';
 
@@ -399,6 +400,82 @@ describe('Output tracks the accepted book revision', () => {
     },
   );
 
+  it.each([
+    ['backs_only', true, 'back'], ['backs_only', false, 'back'],
+    ['manual_duplex', true, 'back'], ['manual_duplex', false, 'back'], ['fronts_only', false, 'front'],
+  ] as const)('keeps the physical sheet across %s (reversed %s) and a failed refresh', async (mode, reverse, side) => {
+    vi.useFakeTimers();
+    const { handle, client, state } = await openImposeOptions();
+    const render = vi.mocked(client.imposePdf);
+    const total = 7;
+    const plan = { ...BASE_SIGNATURE_PLAN, total_sheets: total, sheets_per_sig: [4, 3] };
+    render.mockImplementation(async () => ({
+      plan, warnings: [], pdfBytes: new Uint8Array([render.mock.calls.length]),
+      outputPdfPages: state().volumeSettings?.imposition.duplex_mode.endsWith('_only') ? total : 2 * total,
+    }));
+    try {
+      state().setImposeOptionsOpen(false);
+      await state().imposeActiveVolume();
+      state().setActiveSheetIndex(5);
+      const prior = state().imposedOutput;
+      render.mockRejectedValueOnce(new Error('Cannot refresh sheets'));
+      const patch = { duplex_mode: mode, reverse_manual_backs: reverse };
+      const updating = state().updateImposition(patch);
+      expect(selectCurrentSheets(state())).toBeNull();
+      await updating;
+      await vi.advanceTimersByTimeAsync(200);
+      expect(state().compileState).toBe('error');
+      expect(state().imposedOutput).toBe(prior);
+      expect(selectCurrentSheets(state())).toBeNull();
+      expect(state().lastError).toBe('Cannot refresh sheets');
+      await state().imposeActiveVolume();
+      expect(state().compileState).toBe('ready');
+      expect(decodeOutputSide(state().activeSheetIndex, total, mode, reverse)).toEqual({ sheetNum: 3, side });
+      expect(state().imposedOutput?.pdfBytes).not.toBe(prior?.pdfBytes);
+      expect(selectCurrentSheets(state())).toBe(state().imposedOutput);
+    } finally {
+      handle.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['refused', 'different book'] as const)(
+    'finishes owed sheets after a held typography write (%s)',
+    async (write) => {
+      vi.useFakeTimers();
+      const { handle, client, state } = await openImposeOptions();
+      let release!: () => void;
+      const pending = new Promise<void>((resolve) => { release = resolve; });
+      try {
+        state().setImposeOptionsOpen(false);
+        await state().imposeActiveVolume();
+        const prior = state().imposedOutput;
+        expect(await state().updateImposition({ duplex_mode: 'backs_only' })).toBe(true);
+        vi.mocked(client.setTypography).mockImplementationOnce(async (volume_id, patch) => {
+          await pending;
+          if (write === 'refused') throw new QuireError('Invalid size', 'invalid_input');
+          return applyOptimisticTypography({ ...makeTestVolumeSettings(), volume_id }, patch);
+        });
+        const editing = state().updateTypography({ font_size_pt: 16 }, false, {
+          volumeId: write === 'refused' ? 1 : 2,
+        });
+        await vi.advanceTimersByTimeAsync(200);
+        expect(state().imposedOutput).toBe(prior);
+        expect(state().reimposeOwed).toBe(true);
+        release();
+        expect(await editing).toBe(write !== 'refused');
+        await vi.advanceTimersByTimeAsync(200);
+        expect(state().reimposeOwed).toBe(false);
+        expect(state().imposedOutput?.imposition.duplex_mode).toBe('backs_only');
+        expect(client.imposePdf).toHaveBeenCalledTimes(2);
+      } finally {
+        release();
+        handle.dispose();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it('preserves the inspected sheet through PDF preflight and clamps it after reimposition', async () => {
     const { handle, client, state } = await openImposeOptions();
     try {
@@ -457,7 +534,8 @@ describe('Impose Options preview edits', () => {
     state().setImposeOptionsOpen(true);
     state().stageImposition({ back_offset_x_mm: 2 });
     release();
-    await vi.waitFor(() => expect(state().impositionPending).toBe(false));
+    await vi.waitFor(() => expect(state().hasUnsavedChanges).toBe(true));
+    expect(state().impositionPending).toBe(true);
     expect(state().volumeSettings?.imposition.back_offset_x_mm).toBe(2);
     expect(client.setImposition).toHaveBeenCalledTimes(1);
 
@@ -468,6 +546,7 @@ describe('Impose Options preview edits', () => {
     expect(client.setImposition).toHaveBeenLastCalledWith(1, { back_offset_x_mm: 3 });
     expect(client.calibrationSheetPdf).toHaveBeenCalledExactlyOnceWith(1);
     expect(handle.hasPendingPatches()).toBe(false);
+    expect(state().impositionPending).toBe(false);
     handle.dispose();
   });
 
@@ -568,12 +647,31 @@ describe('Impose Options preview edits', () => {
     },
   );
 
+  it('drops an unsubmitted draft with its book, leaving the next book ready', async () => {
+    const { handle, state } = await openImposeOptions();
+    try {
+      state().stageImposition({ creep_mm: 0.2 });
+      expect(state().impositionPending).toBe(true);
+      await state().closeProject();
+      expect(state().impositionPending).toBe(false);
+      expect(handle.hasPendingPatches()).toBe(false);
+      await state().importManuscript(makeFile('new.epub', [0x50, 0x4b, 0x03, 0x04]));
+      state().setAssetsOpen(true);
+      expect(state().activeModal?.kind).toBe('assets');
+      expect(state().impositionPending).toBe(false);
+    } finally {
+      handle.dispose();
+    }
+  });
+
   it('keeps a successful Map handoff edit dirty if the structure refresh fails', async () => {
     const { handle, client, state } = await openImposeOptions();
     vi.mocked(client.inspectStructure).mockRejectedValueOnce(new Error('report unavailable'));
     state().stageImposition({ creep_mm: 0.2 });
     state().setSignaturesDialogOpen(true, { returnToImposeOptions: true });
+    expect(state().impositionPending).toBe(true);
     await vi.waitFor(() => expect(handle.hasPendingPatches()).toBe(false));
+    expect(state().impositionPending).toBe(false);
     expect(state().volumeSettings?.imposition.creep_mm).toBe(0.2);
     expect(state().hasUnsavedChanges).toBe(true);
     expect(state().structure).toMatchObject({
@@ -1295,6 +1393,8 @@ describe('createStudioStore (layout, compile & dialog handoffs)', () => {
     try {
       handle.store.setState({
         imposedOutput: {
+          imposition: state().volumeSettings!.imposition,
+          imposition_summary: state().volumeSettings!.imposition_summary,
           pdfBytes, warnings: [stamp.message, '42.4'], structured_warnings: [stamp, spine(42.4)],
         },
       });
@@ -1349,6 +1449,8 @@ describe('createStudioStore (layout, compile & dialog handoffs)', () => {
       // Simulate an already-imposed Sheets view.
       store.setState({
         imposedOutput: {
+          imposition: settings.imposition,
+          imposition_summary: settings.imposition_summary,
           pdfBytes: new Uint8Array([37, 80, 68, 70]),
           outputPdfPages: 4,
           warnings: [],

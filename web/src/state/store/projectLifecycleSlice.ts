@@ -29,6 +29,7 @@ import {
   structureSlicePatch,
 } from './helpers';
 import { readLocalFile, type RuntimeHelpers } from './runtimeHelpers';
+import { renderedSheets, showSheets } from './renderedSheets';
 import { createBookNavigation } from './bookNavigation';
 import { rereadChapter } from './chapterWindow';
 import { retryRead } from './writeRecovery';
@@ -196,6 +197,7 @@ export function createProjectLifecycleSlice(
     inspectorSeedOverride: null,
     inspectorOverrideDrafts: {},
     typographyPending: false,
+    impositionPending: false,
     bookshelfOpen: false,
     exportPreflight: null,
     rightToolPanel: null,
@@ -442,16 +444,14 @@ export function createProjectLifecycleSlice(
       const state = get();
       const restoreSheets = fromHistory && (state.canvasView === 'imposed' || state.imposedOutput !== null);
       if (restoreSheets) set({ compileState: 'imposing' });
-      const imposed = restoreSheets ? await client.imposePdf(volId) : null;
+      const imposed = restoreSheets && state.volumeSettings
+        ? renderedSheets(state.volumeSettings, await client.imposePdf(volId))
+        : null;
       if (!current()) return false;
       set((s) => ({
         diagnostics: compiled.diagnostics,
         compiledPdfBytes: imposed && s.memoryProfile === 'low_memory' ? null : compiled.pdfBytes,
-        imposedOutput: imposed,
-        reimposeOwed: false,
-        activeSheetIndex: imposed?.outputPdfPages
-          ? Math.max(0, Math.min(imposed.outputPdfPages - 1, s.activeSheetIndex))
-          : s.activeSheetIndex,
+        ...showSheets(s, imposed),
         compileState: 'ready',
       }));
       return true;

@@ -3,7 +3,6 @@ import { BeforeCommandError, QuireError } from '@/client/types';
 import { isPrintedBindingWarning } from '@/features/panels/inspectorWarnings';
 import type {
   ImpositionPatch,
-  ImposedOutput,
   QuireClient,
   TypographyPatch,
   VolumeSettingsView,
@@ -22,6 +21,7 @@ import {
   typographyNeedsStructureInspect,
   typographyStateDiffers,
 } from './helpers';
+import type { RenderedSheets } from './renderedSheets';
 import type { RuntimeHelpers } from './runtimeHelpers';
 import { settleTypography, splitRefusedTypography } from './typographyQueue';
 import { outcomeUnknown, unconfirmedWrite } from './writeRecovery';
@@ -50,7 +50,7 @@ function hasUnverifiedAccentColor(patch: TypographyPatch): boolean {
 
 /** In manual creep the sheet pixels stay valid. Preserve findings from PDF conversion
  * while replacing the thickness-dependent measurements with the replanned book's. */
-function refreshBindingWarnings(output: ImposedOutput, settings: VolumeSettingsView): ImposedOutput {
+function refreshBindingWarnings(output: RenderedSheets, settings: VolumeSettingsView): RenderedSheets {
   const current = settings.compiled_structured_warnings ?? settings.structured_warnings ?? [];
   const structured = [
     ...toStructuredList(output.structured_warnings, output.warnings).filter((w) => !isPrintedBindingWarning(w)),
@@ -244,9 +244,13 @@ export function createLayoutSlice(
     }
     rt.impPendingByVol.set(targetVolId, queue);
 
-    if (!onInvalid && shownBefore && shownBefore.volume_id === targetVolId) {
-      set({ volumeSettings: applyOptimisticImposition(shownBefore, patch) });
-    }
+    // Observers can run before Options closes and releases a staged edit.
+    set({
+      impositionPending: true,
+      volumeSettings: !onInvalid && shownBefore?.volume_id === targetVolId
+        ? applyOptimisticImposition(shownBefore, patch)
+        : shownBefore,
+    });
   };
 
   const flushImposition = async () => {
@@ -258,7 +262,6 @@ export function createLayoutSlice(
     }
     if (rt.impInFlight) return;
     rt.impInFlight = true;
-    set({ impositionPending: true });
     let lastConfirmedGen = get().projectGen;
     const confirmed = new Map<number, VolumeSettingsView>();
     try {
@@ -390,12 +393,12 @@ export function createLayoutSlice(
           rt.pendingReimpose = true;
         } else {
           rt.pendingReimpose = false;
-          internals.scheduleAutoImpose(state.activeVolumeId, state.volumeSettings.paper_caliper_mm, 160);
+          internals.scheduleAutoImpose(state.activeVolumeId);
         }
       }
       rt.impInFlight = false;
       rt.impInFlightGen = null;
-      set({ impositionPending: false });
+      set({ impositionPending: rt.impPendingByVol.size > 0 });
       const waiters = rt.impWaiters.splice(0);
       for (const w of waiters) w();
     }

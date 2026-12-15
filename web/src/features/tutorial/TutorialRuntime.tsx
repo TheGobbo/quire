@@ -18,7 +18,7 @@ import { prefersReducedMotion } from './confetti';
 import { preloadConfettiSound, primeConfettiSound, releaseConfettiSound } from './confettiSound';
 import { useModalDialogShown } from './dialogPresence';
 import { SAMPLE_MANIFEST } from './manifest';
-import { type CheckContext, impositionKey, latchRows, rowsSkipped, STEPS, type TutorialStep } from './steps';
+import { type CheckContext, latchRows, rowsSkipped, STEPS, type TutorialStep } from './steps';
 import type { GuideActions, GuideState } from './tutorialView';
 
 /** The one surface the guide shows on, so its controls never appear twice. */
@@ -287,18 +287,6 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
   const current = arrival?.key === arrivalKey ? arrival : null;
   const starting = step !== null && current === null;
 
-  // The imposition spec the current imposed sheets were built from, kept from mount on, so a
-  // check can tell sheets made before a setting change from sheets made after it.
-  const imposedForRef = useRef<string | null>(null);
-  useEffect(() => {
-    const keyOf = (s: StudioStore) =>
-      s.imposedOutput ? impositionKey(s.volumeSettings?.imposition) : null;
-    imposedForRef.current = keyOf(store.getState());
-    return store.subscribe((s, prev) => {
-      if (s.imposedOutput !== prev.imposedOutput) imposedForRef.current = keyOf(s);
-    });
-  }, [store]);
-
   // Arrival: the starter puts the studio where the step begins, then the snapshot is taken.
   useEffect(() => {
     if (!step) return;
@@ -313,7 +301,6 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
       const snapshot = store.getState();
       const ctx: CheckContext = {
         starter: snapshot,
-        imposedFor: imposedForRef.current,
         manifest: SAMPLE_MANIFEST,
       };
       const latched = latchRows(step, 0, snapshot, ctx);
@@ -337,7 +324,6 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
         if (!prev || prev.key !== currentKey) return prev;
         const ctx: CheckContext = {
           starter: prev.starter,
-          imposedFor: imposedForRef.current,
           manifest: SAMPLE_MANIFEST,
         };
         const latched = latchRows(step, prev.latched, s, ctx);

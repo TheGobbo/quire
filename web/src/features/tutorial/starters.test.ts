@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createStudioStore, type StudioStoreHandle } from '@/state/store/createStudioStore';
+import { applyOptimisticImposition } from '@/state/store/helpers';
 import { createMockClient, makeFile } from '@/state/store/testHarness';
 import { SAMPLE_MANIFEST as M } from './manifest';
 import { latchRows, STEPS, type CheckContext, type StepId } from './steps';
@@ -47,7 +48,7 @@ describe('tutorial step starters on a real store', () => {
     expect(starter.canvasView).toBe('spread');
     expect(starter.activeSpreadPage).toBe(1);
     expect(starter.previewSpreadPage).toBe(1);
-    const ctx: CheckContext = { starter, imposedFor: null, manifest: M };
+    const ctx: CheckContext = { starter, manifest: M };
     expect(latchRows(step('spreads'), 0, get(), ctx)).toBe(0);
 
     get().setActiveSpreadPage(3);
@@ -76,6 +77,30 @@ describe('tutorial step starters on a real store', () => {
 
     await step(id).starter(get, M, always);
     expect(get().inspectorOpen).toBe(false);
+  });
+
+  it('closing Options cannot latch the impose row before the staged edit reaches the sheets', async () => {
+    const { handle, get, client } = await openBook();
+    await get().imposeActiveVolume();
+    get().setCanvasView('imposed');
+    const starter = get();
+    const prior = starter.imposedOutput;
+    expect(prior).not.toBeNull();
+    vi.mocked(client.setImposition).mockImplementationOnce(async (_, patch) =>
+      applyOptimisticImposition(starter.volumeSettings!, patch));
+    const current = () => latchRows(step('impose'), 2, get(), { starter, manifest: M }) === 3;
+    expect(current()).toBe(true);
+    starter.setImposeOptionsOpen(true);
+    const premature = vi.fn();
+    const stop = handle.store.subscribe((s) => {
+      if (s.imposedOutput === prior && current()) premature();
+    });
+    get().stageImposition({ sewing_marks: { mode: M.expected.sewingMode } });
+    get().setImposeOptionsOpen(false);
+    await vi.waitFor(() => expect(get().imposedOutput).not.toBe(prior));
+    stop();
+    expect(premature).not.toHaveBeenCalled();
+    expect(current()).toBe(true);
   });
 
   it('step 6 imposes the book and shows the sheets', async () => {

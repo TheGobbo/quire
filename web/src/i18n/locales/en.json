@@ -812,6 +812,7 @@
   "canvas.imposeTitle": "Impose onto printer sheets",
   "canvas.zoomFitSheet": "Fit sheet",
   "canvas.imposePrompt": "Arranges pages onto print-ready duplex sheets with optional fold, trim, and collation marks.",
+  "canvas.previousSheets": "These sheets use earlier settings.",
   "canvas.spreadPages": "Pages {left}–{right} of {total}",
   "canvas.spreadPage": "Page {page} of {total}",
   "canvas.totalEst": "~{total}",
