@@ -485,7 +485,7 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
       return t(detail.hidden_signatures.length ? 'warn.backPageHidden' : 'warn.backPageClipped', { axis });
     }
     case 'creep_clips_page':
-      return detail.hidden_signatures.length ? t('warn.creepHidesPage') : t('warn.creepClipsPage', { loss: fmt(detail.loss_mm, 2) });
+      return detail.hidden_signatures.length ? t('warn.creepHidesPage') : t('warn.creepClipsPage', { loss: fmt(detail.loss_mm, 4) });
     case 'creep_limited':
       return t('warn.creepLimited', { required: fmt(detail.required_mm, 2), applied: fmt(detail.applied_mm, 2) });
     case 'sewing_tape_ignored':

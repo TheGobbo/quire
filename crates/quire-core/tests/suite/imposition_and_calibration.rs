@@ -164,11 +164,18 @@ fn mixed_signature_creep_consistency_scaling_warnings_and_marks() {
         imposed.warnings
     );
 
-    // With trim_marks disabled, 1:1 A5 on A4 produces zero warnings.
-    let no_trim = ImpositionSpec {
+    // Disabling trim marks leaves only the shifted pages' loss at the fold.
+    let mut no_trim = ImpositionSpec {
         trim_marks: false,
         ..spec.clone()
     };
+    let shifted = impose_folio_pdf(&a5_pdf, &no_trim).unwrap();
+    assert_eq!(shifted.structured_warnings.len(), 1);
+    assert_eq!(
+        shifted.structured_warnings[0].code,
+        quire_core::diagnostics::WarningCode::CreepClipsPage
+    );
+    no_trim.creep_mm = 0.0;
     assert!(
         impose_folio_pdf(&a5_pdf, &no_trim)
             .unwrap()

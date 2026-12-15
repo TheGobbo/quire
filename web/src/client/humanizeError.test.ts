@@ -633,6 +633,16 @@ describe('humanizeError', () => {
     }
   });
 
+  it.each(ALL)('keeps small fold losses visible in $code', ({ tr }) => {
+    for (const loss_mm of [0.0004, 0.001, 0.11, 0.5]) {
+      const text = formatStructuredWarning({
+        code: 'creep_clips_page', message: '',
+        detail: { kind: 'creep_clips_page', loss_mm, hidden_signatures: [] },
+      }, tr);
+      expect(text).toContain(tr.formatNumber(loss_mm, 4));
+    }
+  });
+
   it('keeps just-under-limit margins visibly distinct from the warning threshold', () => {
     for (const { tr } of ALL) {
       const warn = (outer_mm: number) => formatStructuredWarning({
