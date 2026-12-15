@@ -600,7 +600,7 @@ pub(crate) fn generate_typst_source_with_options(
 // Each line is filled token by token to the narrowed measure, so lines never rewrap beside the
 // cap. `lead` styles the first `lead-words` tokens, or the first line when `lead-words` is 0.
 // Each token is `(plain, [markup], space-before, [footnote])`.
-#let quire-dropcap(cap, lines: 3, gap: 2mm, lead: none, lead-words: 0, tokens) = layout(avail => {{
+#let quire-dropcap(cap, lines: 3, gap: 2mm, lead: none, lead-words: 0, marker: none, tokens) = layout(avail => {{
   let span = {leading}pt * (lines - 1)
   let cap-box = if type(cap) == dictionary {{
     let body-cap = measure(text(top-edge: "bounds", bottom-edge: "baseline")[H]).height
@@ -650,7 +650,7 @@ pub(crate) fn generate_typst_source_with_options(
   }}
   let has-rest = idx < tokens.len()
   block(above: 0pt, below: {leading_gap:.3}pt)[
-    #grid(
+    #marker#grid(
       columns: (cap-w, gap, 1fr),
       align: (top + start, top, top + start),
       cap-box,
@@ -1578,7 +1578,7 @@ fn build_heading_rules(
             // line's descender room, which would print as extra space beside the heading gap.
             (
                 format!(
-                    "#block(image(\"{escaped}\", width: {draw_w_mm:.3}mm, height: {draw_h_mm:.3}mm, fit: \"contain\"))"
+                    "#metadata((kind: \"heading-ornament\")) <quire-marker>#block(image(\"{escaped}\", width: {draw_w_mm:.3}mm, height: {draw_h_mm:.3}mm, fit: \"contain\"))"
                 ),
                 draw_h_mm,
             )
@@ -2903,7 +2903,7 @@ fn emit_scene_break(
         let slot_h = (height_pt / lead).ceil().max(1.0) * lead;
         let _ = writeln!(
             out,
-            "#block(breakable: false, sticky: {sticky}, width: 100%, height: {slot_h:.3}pt, above: {pad:.3}pt, below: {pad:.3}pt)[#align(center + horizon)[#image(\"{}\", width: 100%, height: {height_pt:.2}pt, fit: \"contain\")]]\n",
+            "#block(breakable: false, sticky: {sticky}, width: 100%, height: {slot_h:.3}pt, above: {pad:.3}pt, below: {pad:.3}pt)[#metadata((kind: \"scene-ornament\")) <quire-marker>#align(center + horizon)[#image(\"{}\", width: 100%, height: {height_pt:.2}pt, fit: \"contain\")]]\n",
             escape_typst_string(&pa.vpath),
         );
     } else {
