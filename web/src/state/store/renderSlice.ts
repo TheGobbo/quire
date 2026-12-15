@@ -177,6 +177,15 @@ export function createRenderSlice(
   const waitForPrint = async () => {
     await h.waitForOutput();
     if (!(await internals.ensureBookSelection())) return false;
+    // A cached reading PDF or held preflight could otherwise bypass the native
+    // session entirely after another window replaced a font or illustration.
+    if (get().capabilities.can_typeset && get().client?.checkLibrary) {
+      const checked = await h.runAction(async (client) => {
+        await client.checkLibrary?.();
+        return true;
+      });
+      if (!checked) return false;
+    }
     return await internals.ensureLayoutSettings() && !h.hasPendingPatches();
   };
 
@@ -694,7 +703,12 @@ export function createRenderSlice(
       if (!get().capabilities.can_typeset) return;
       const gen = get().projectGen;
       const volId = get().activeVolumeId;
+      const reviewed = get().diagnostics;
       if (!(await waitForPrint()) || !h.isStillActive(gen, volId)) return;
+      if (reviewed && !get().diagnostics) {
+        h.pushToast('warn', deps.i18n.t('toast.exportInterrupted'));
+        return;
+      }
       const current = captureOutput();
       // Compiled bytes in state are cleared on every settings change, so non-null bytes are current.
       // In low_memory mode, compiledPdfBytes is dropped while viewing sheets even though the

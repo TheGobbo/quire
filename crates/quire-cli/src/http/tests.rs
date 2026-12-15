@@ -487,6 +487,22 @@ fn http_cross_session_asset_sync_serves_and_evicts_via_api_asset() {
     assert!(b_get.starts_with("HTTP/1.1 200 OK"), "{b_get}");
     assert!(b_get.contains("<circle r=\"4\"/>"));
     assert!(srv_b.lock().unwrap().session.has_custom_asset("star-orn"));
+    let change = srv_b.lock().unwrap().session.state_version();
+    assert!(b_get.contains(&format!("X-Quire-Library-Revision: {change}\r\n")));
+    assert!(b_get.contains("X-Quire-Book-Asset-Revision: 0\r\n"));
+    // Even if the thumbnail response was lost, an unrelated command reports
+    // the same watermark. The writing session has no peer change to announce.
+    assert!(!reg_resp.contains("X-Quire-Library-Revision:"));
+    let limits = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"set_session_limits","arguments":{}}}"#;
+    let check = send_raw_http(
+        &state,
+        &format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid_b}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{limits}",
+            limits.len()
+        ),
+    );
+    assert!(check.contains(&format!("X-Quire-Library-Revision: {change}\r\n")));
+    assert_eq!(srv_b.lock().unwrap().session.state_version(), change);
 
     // Session A removes `star-orn` -> Session B immediately sees 404 and drops it from custom_assets!
     let rm_body = serde_json::json!({
@@ -510,6 +526,20 @@ fn http_cross_session_asset_sync_serves_and_evicts_via_api_asset() {
         ),
     );
     assert!(rm_resp.starts_with("HTTP/1.1 200 OK"), "{rm_resp}");
+
+    let thumbnail = send_raw_http(
+        &state,
+        &format!(
+            "GET /api/asset?id=star-orn&preview=1 HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid_b}\r\n\r\n"
+        ),
+    );
+    assert!(
+        thumbnail.starts_with("HTTP/1.1 204 No Content"),
+        "{thumbnail}"
+    );
+    assert!(thumbnail.contains("Cache-Control: no-store"));
+    assert!(thumbnail.contains("X-Quire-Book-Asset-Revision: 0\r\n"));
+    assert!(srv_b.lock().unwrap().session.state_version() > change);
 
     let b_after = send_raw_http(
         &state,

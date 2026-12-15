@@ -1068,6 +1068,7 @@
   "toast.draftUnavailable": "El libro guardado «{title}» ya no está disponible y se eliminó.",
   "toast.draftCorrupt": "No se pudo leer «{title}» del almacenamiento del navegador. Puedes eliminarlo y volver a abrir el archivo original.",
   "toast.draftOpenInAnotherTab": "Ese libro guardado está abierto en otra pestaña.",
+  "toast.sharedAssetChanged": "Cambió una fuente o imagen de este libro en la biblioteca local. Revisa el diseño antes de imprimir.",
   "toast.assetStorageFailed": "Disponible solo en esta sesión. No se pudo guardar el archivo en este navegador.",
   "toast.browserSaveConflict": "Otra pestaña modificó el libro guardado. Descarga esta versión como archivo .quire.",
   "toast.browserSaveFailed": "No se pudo guardar en este navegador. Guarda una copia .quire.",

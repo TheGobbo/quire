@@ -38,6 +38,39 @@ function sessionExpiredResponse(): Response {
 }
 
 describe('LocalHttpQuireClient', () => {
+  it('processes peer edits once even if a later thumbnail arrives before the older command', async () => {
+    const client = makeClient();
+    const headers = (revision: number, book: number, sid = 'current') => ({
+      'Mcp-Session-Id': sid,
+      'X-Quire-Library-Revision': String(revision),
+      'X-Quire-Book-Asset-Revision': String(book),
+    });
+    const replies = [
+      jsonResponse({ result: {} }, 200, headers(0, 0)),
+      new Response(null, { status: 204, headers: headers(8, 5) }),
+      jsonResponse({ result: {} }, 200, headers(5, 5)),
+      jsonResponse({ result: {} }, 200, headers(8, 5)),
+      jsonResponse({ result: {} }, 200, headers(14, 14, 'retired')),
+      jsonResponse({ result: {} }, 200, headers(9, 5)),
+      jsonResponse({ result: {} }, 200, headers(10, 10)),
+    ];
+    vi.stubGlobal('fetch', async () => replies.shift() ?? new Response(null, { status: 204 }));
+    const listener = vi.fn();
+    try {
+      await client.init();
+      const unsubscribe = client.onLibraryChange(listener);
+      expect(await client.getAssetPreview('gone', 'pages')).toBeNull();
+      for (let i = 0; i < 4; i++) await client.checkLibrary();
+      expect(listener.mock.calls).toEqual([[true], [false]]);
+      unsubscribe();
+      await client.checkLibrary();
+      expect(listener).toHaveBeenCalledTimes(2);
+    } finally {
+      await client.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('detects 404 session-expired errors via isSessionExpiredError', () => {
     expect(isSessionExpiredError(404, '{"error":"gone","code":"session_expired"}')).toBe(true);
     expect(isSessionExpiredError(404, '{"error":"session asset missing","code":"asset_not_found"}')).toBe(false);

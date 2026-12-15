@@ -159,6 +159,8 @@ fn mcp_cross_session_asset_and_font_refresh_propagates_add_overwrite_and_remove(
     let mut session_b = McpServer::with_host(Arc::clone(&host), false);
     session_a.session.load_project_archive(&archive).unwrap();
     session_b.session.load_project_archive(&archive).unwrap();
+    let mut illustrated = McpServer::with_host(Arc::clone(&host), false);
+    illustrated.session.load_project_archive(&archive).unwrap();
 
     // 1. Session A registers a font from disk -> Session B immediately sees it on its next call!
     let font_src = tmp.join("test-serif.ttf");
@@ -212,6 +214,15 @@ fn mcp_cross_session_asset_and_font_refresh_propagates_add_overwrite_and_remove(
         )
         .expect("session A register_asset v1");
 
+    illustrated
+        .dispatch_tool(
+            "set_typography",
+            &json!({ "volume_id": 1, "patch": { "chapter_heading_ornament_asset": "fleuron" } }),
+            None,
+        )
+        .unwrap();
+    let before_overwrite = illustrated.session.state_version();
+    let unused = session_b.library_updates.book_revision;
     session_b.sync_library();
     assert_eq!(
         session_b
@@ -243,6 +254,13 @@ fn mcp_cross_session_asset_and_font_refresh_propagates_add_overwrite_and_remove(
         .expect("session A overwrite craft asset");
 
     session_b.sync_library();
+    assert_eq!(session_b.library_updates.book_revision, unused);
+    illustrated.sync_library();
+    let replaced = illustrated.session.state_version();
+    assert!(replaced > before_overwrite);
+    assert_eq!(illustrated.library_updates.book_revision, replaced);
+    illustrated.sync_library();
+    assert_eq!(illustrated.library_updates.revision, replaced);
     assert_eq!(
         session_b
             .session

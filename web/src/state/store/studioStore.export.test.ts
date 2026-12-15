@@ -88,6 +88,59 @@ describe('export preflight decides from a compile of the current state', () => {
     zip: (s) => s.downloadAllSignaturesZip(),
   };
 
+  it.each(Object.keys(exports))('checks shared files before %s review and again before delivery', async (kind) => {
+    const { client, engine } = versionedEngine();
+    const triggerDownload = vi.fn();
+    let notify: ((bookChanged: boolean) => void) | undefined;
+    let peerChange: boolean | undefined;
+    client.onLibraryChange = (listener) => {
+      notify = listener;
+      return () => { notify = undefined; };
+    };
+    client.checkLibrary = async () => {
+      if (peerChange === undefined) return;
+      engine.version++;
+      notify!(peerChange);
+      peerChange = undefined;
+    };
+    const handle = createStudioStore({ createClient: async () => client, triggerDownload });
+    const state = handle.store.getState;
+    try {
+      await state().connectClient();
+      await state().importManuscript(makeFile('book.epub', [0x50, 0x4b]));
+      await state().compileActiveVolume();
+      handle.store.setState({ hasUnsavedChanges: false });
+      expect(state().diagnostics?.total_pages).toBe(100);
+      peerChange = false;
+      await exports[kind](state());
+      expect(state().diagnostics?.total_pages).toBe(101);
+      expect(state().exportPreflight).not.toBeNull();
+      expect(state().hasUnsavedChanges).toBe(false);
+      peerChange = true;
+      await state().confirmExportPreflight();
+      expect(triggerDownload).not.toHaveBeenCalled();
+      expect(state().exportPreflight).toBeNull();
+      expect(state().diagnostics).toBeNull();
+      expect(state().compiledPdfBytes).toBeNull();
+      expect(state().imposedOutput).toBeNull();
+      expect(state().hasUnsavedChanges).toBe(true);
+
+      await exports[kind](state());
+      expect(state().diagnostics?.total_pages).toBe(102);
+      const checkLibrary = client.checkLibrary;
+      client.checkLibrary = async () => { throw new Error('Native unavailable'); };
+      await state().confirmExportPreflight();
+      expect(triggerDownload).not.toHaveBeenCalled();
+      expect(state().exportPreflight).not.toBeNull();
+      client.checkLibrary = checkLibrary;
+      await state().confirmExportPreflight();
+      expect(triggerDownload).toHaveBeenCalledTimes(1);
+    } finally {
+      handle.dispose();
+    }
+    expect(notify).toBeUndefined();
+  });
+
   it.each(Object.keys(exports))('waits for a submitted edit before %s preflight', async (kind) => {
     const { client, engine } = versionedEngine();
     const triggerDownload = vi.fn();

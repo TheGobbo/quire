@@ -364,6 +364,8 @@ export class LocalHttpQuireClient implements QuireClient {
   private compiledPdfGeneration = 0;
   private closeGen = 0;
   private sessionLostListeners = new Set<(rawError: string) => void>();
+  private libraryListeners = new Set<(bookChanged: boolean) => void>();
+  private libraryRevision = 0;
   private lastNotifiedExpiredSid: string | null | undefined = undefined;
   private rpcSeq = 1;
   private readonly baseUrl: string;
@@ -381,6 +383,27 @@ export class LocalHttpQuireClient implements QuireClient {
     return () => {
       this.sessionLostListeners.delete(listener);
     };
+  }
+
+  onLibraryChange(listener: (bookChanged: boolean) => void): () => void {
+    this.libraryListeners.add(listener);
+    return () => this.libraryListeners.delete(listener);
+  }
+
+  async checkLibrary(): Promise<void> {
+    // Every native tool synchronizes the library. An empty limits patch is a
+    // read of the current session, independent of manuscript and library size.
+    await this.callTool('set_session_limits', {});
+  }
+
+  private observeLibrary(response: Response): void {
+    if (!this.sessionId || response.headers.get('Mcp-Session-Id') !== this.sessionId) return;
+    const revision = Number(response.headers.get('X-Quire-Library-Revision'));
+    if (!Number.isSafeInteger(revision) || revision <= this.libraryRevision) return;
+    const bookChanged = Number(response.headers.get('X-Quire-Book-Asset-Revision')) > this.libraryRevision;
+    this.libraryRevision = revision;
+    this.invalidateCompiledUrls();
+    for (const listener of this.libraryListeners) listener(bookChanged);
   }
 
   /** Tells listeners the session is gone once per session id, and returns the error to throw. */
@@ -436,6 +459,7 @@ export class LocalHttpQuireClient implements QuireClient {
     }
     const run = (async () => {
       this.sessionId = null;
+      this.libraryRevision = 0;
       this.invalidateCompiledUrls();
       await this.rpc('initialize', {
         protocolVersion: '2025-03-26',
@@ -543,6 +567,7 @@ export class LocalHttpQuireClient implements QuireClient {
     this.closeGen += 1;
     this.invalidateCompiledUrls();
     this.sessionLostListeners.clear();
+    this.libraryListeners.clear();
     // A replacement session may already be opening. Dispose its ID too.
     if (!this.sessionId) await this.initSessionPromise?.catch(() => undefined);
     if (!this.sessionId) return;
@@ -605,6 +630,7 @@ export class LocalHttpQuireClient implements QuireClient {
         }
         throw buildHttpQuireError(errText, resp.statusText, `HTTP ${resp.status}: `, resp.status);
       }
+      this.observeLibrary(resp);
       const data = (await resp.json()) as JsonRpcResponse;
       if (data.error) {
         throw buildQuireError(data.error.message, data.error.data?.quire_error);
@@ -1246,6 +1272,7 @@ export class LocalHttpQuireClient implements QuireClient {
           resp.status === 404 ? 'asset_not_found' : resp.status >= 500 ? 'internal' : 'io_error',
         );
       }
+      this.observeLibrary(resp);
       if (resp.status === 204) return null;
       const mime = resp.headers.get('Content-Type') ?? 'application/octet-stream';
       return { mime, bytes: new Uint8Array(await resp.arrayBuffer()) };

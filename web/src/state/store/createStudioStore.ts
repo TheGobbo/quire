@@ -153,6 +153,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
     assetFailureUnsub: null,
     fatalUnsub: null,
     sessionLostUnsub: null,
+    libraryUnsub: null,
     disposed: false,
   };
 
@@ -206,7 +207,8 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
     internals.enqueueImport = project.enqueueImport;
     internals.guardReplaceOrRun = project.guardReplaceOrRun;
     const connection = createConnectionSlice(sliceSet, get, rt, deps, h, internals);
-    const assets = createAssetsSlice(sliceSet, get, rt, deps, h, internals);
+    const { handleLibraryChange, ...assets } = createAssetsSlice(sliceSet, get, rt, deps, h, internals);
+    internals.handleLibraryChange = handleLibraryChange;
     const bookshelf = createBookshelfSlice(sliceSet, get, rt, deps, h, internals);
     const exports = createExportSlice(get, rt, deps, h, internals);
 
@@ -412,6 +414,8 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       rt.fatalUnsub = null;
       rt.sessionLostUnsub?.();
       rt.sessionLostUnsub = null;
+      rt.libraryUnsub?.();
+      rt.libraryUnsub = null;
       rt.shelf = null;
       if (ownsBrowserDraftStore) {
         deps.browserDraftStore.dispose();

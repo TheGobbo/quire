@@ -38,10 +38,12 @@ describe('L4 Browser WASM and Local Native client parity', () => {
   ];
   const BROWSER_ONLY = ['onAssetStorageFailure', 'onFatalReset'];
   const NATIVE_ONLY = [
+    'checkLibrary',
     'deleteCustomThemeCss',
     'deleteFromBookshelf',
     'downloadBookshelfArchive',
     'listBookshelf',
+    'onLibraryChange',
     'onSessionLost',
     'openFromBookshelf',
     'saveCustomThemeCss',
