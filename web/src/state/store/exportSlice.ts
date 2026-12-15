@@ -101,8 +101,9 @@ export function createExportSlice(
           void _filename;
           const report: ManuscriptExportReport = { ...rest, bytes: bytes.byteLength };
           exportedReport = report;
-          const noteCount = countReportWarnings(report);
-          if (noteCount > 0) {
+          const warningCount = countReportWarnings(report);
+          if (warningCount > 0) {
+            const noteCount = report.structured_warnings.length || warningCount;
             h.pushToast(
               'warn',
               deps.i18n.tp('toast.exportedManuscriptWithNotes', noteCount, {

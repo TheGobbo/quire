@@ -158,6 +158,7 @@ export function ExportManuscriptDialog() {
       testId="export-manuscript-dialog"
       workspaceTestId="export-manuscript-body"
       ariaBusy={submitting}
+      dismissDisabled={submitting}
       sections={sections}
       values={currentState}
       onChange={(patch) => {
