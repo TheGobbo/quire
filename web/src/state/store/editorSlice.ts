@@ -56,7 +56,7 @@ import {
 } from './helpers';
 import type { RuntimeHelpers } from './runtimeHelpers';
 import type { SelectionController } from './selection';
-import { displayedVersion, draftLostTarget } from './textWrites';
+import { displayedVersion, draftLostTarget, outcomeUnknown } from './textWrites';
 import type {
   ApplyBookAssetBatchResult,
   CanvasViewMode,
@@ -334,6 +334,32 @@ export function createEditorSlice(
     await readAfterWrite(gen, () => internals.refreshStructureAndSettings());
   };
 
+  // A lost reply leaves the result unknown. A changed version can also come from
+  // another writer, so refresh the book without acknowledging a draft or shifting indices.
+  const reconcileUnconfirmedWrite = async (
+    client: QuireClient,
+    gen: number,
+    expectedVersion: number | undefined,
+    nodeId?: number,
+  ) => {
+    if (gen !== get().projectGen || rt.disposed) return;
+    const live = await client.inspectStructure(0, 0).catch(() => null);
+    if (gen !== get().projectGen || rt.disposed) return;
+    if (expectedVersion !== undefined && live?.state_version === expectedVersion &&
+        get().structure?.state_version === expectedVersion) return;
+    if (nodeId === undefined) {
+      set((s) => ({ assetVersion: s.assetVersion + 1, textSelection: null, focusedBlock: null }));
+    } else {
+      if (get().textSelection?.nodeId === nodeId) set({ textSelection: null });
+      if (get().focusedBlock?.nodeId === nodeId) set({ focusedBlock: null });
+    }
+    await readAfterWrite(gen, () => internals.refreshStructureAndSettings(
+      undefined, get().treeLimit, nodeId === undefined
+        ? { fromHistory: true, historyEvicted: true }
+        : { changedChapters: [nodeId] },
+    ));
+  };
+
   const refreshAfterDeletion = async (
     client: QuireClient,
     gen: number,
@@ -405,6 +431,10 @@ export function createEditorSlice(
             ? await client.deleteBlocks(nodeId, indices, version)
             : await client.deleteBlock(nodeId, indices[0], version).then(() => 1);
         } catch (error) {
+          if (outcomeUnknown(error)) {
+            await reconcileUnconfirmedWrite(client, projectGen, version, nodeId);
+            throw error;
+          }
           if (!(error instanceof QuireError && error.code === 'stale_preview')) throw error;
           await refreshConflict(client, projectGen, nodeId);
           return false;
@@ -512,7 +542,12 @@ export function createEditorSlice(
       const gen = get().projectGen;
       const prevUndoDepth = get().structure?.undo_depth ?? null;
       await h.runAction(async (client) => {
-        const result = await client[direction](expectedVersion).catch((error: unknown) => {
+        const previousVersion = expectedVersion ?? get().structure?.state_version;
+        const result = await client[direction](expectedVersion).catch(async (error: unknown) => {
+          if (outcomeUnknown(error)) {
+            await reconcileUnconfirmedWrite(client, gen, previousVersion);
+            throw error;
+          }
           if (!(error instanceof QuireError && error.code === 'stale_preview')) throw error;
           if (gen === get().projectGen && !rt.disposed) {
             h.pushToast('warn', deps.i18n.t('toast.historyChanged'));
@@ -1230,6 +1265,10 @@ export function createEditorSlice(
             await refreshConflict(client, gen, nodeId, hasText ? blockIndex : undefined);
             return null;
           }
+          if (outcomeUnknown(err)) {
+            await reconcileUnconfirmedWrite(client, gen, version, nodeId);
+            throw err;
+          }
           const raw = err instanceof Error ? err.message : String(err);
           const isTransportErr =
             (err instanceof QuireError &&
@@ -1237,13 +1276,8 @@ export function createEditorSlice(
                 err.code === 'wasm_oom' ||
                 err.code === 'session_expired' ||
                 err.code === 'server_busy' ||
-                err.code === 'session_limit' ||
-                err.code === 'request_timeout' ||
-                err.code === 'network_error' ||
-                err.code === 'internal')) ||
-            /^(?:TypeError:\s*)?(?:Failed to fetch|NetworkError|Load failed)\b|^Failed to reach Local Native server|^WASM (?:worker|panic:|out of memory)|^(?:Session expired|Unknown or expired Mcp-Session-Id)|^HTTP 5\d\d\b/i.test(
-              raw,
-            );
+                err.code === 'session_limit')) ||
+            /^(?:WASM (?:worker|panic:|out of memory)|Session expired|Unknown or expired Mcp-Session-Id)/i.test(raw);
           if (opts.format === 'markup' && !isTransportErr) {
             const msg =
               err instanceof QuireError && err.detail.markup

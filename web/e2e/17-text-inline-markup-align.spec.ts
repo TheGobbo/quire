@@ -82,6 +82,45 @@ test.describe('Text View Inline Formatting, Canonical Markup & Block Alignment',
     }
   });
 
+  test('a lost Save reply keeps both retry and restoring the old wording available', async ({
+    page, runtimeErrors,
+  }, info) => {
+    test.skip(info.project.name !== 'local-native', 'Drops the reply after a real MCP edit');
+    runtimeErrors.allow(/net::ERR_CONNECTION_RESET/);
+    const id = (key: string) => page.getByTestId(key);
+    await openStudio(page);
+    await id('input-import-file').setInputFiles({
+      name: 'review.md', mimeType: 'text/markdown', buffer: Buffer.from('# One\n\nFirst\n\nSecond\n'),
+    });
+    await id('tree-node-1').click();
+    await id('view-mode-edit').click();
+    let dropped = false;
+    await page.route('**/mcp', async (route) => {
+      const req = route.request();
+      if (dropped || req.method() !== 'POST' || req.postDataJSON().params?.name !== 'edit_block') {
+        return route.continue();
+      }
+      dropped = true;
+      const reply = await route.fetch();
+      expect((await reply.json()).result.isError).toBe(false);
+      await route.abort('connectionreset');
+    });
+    await id('block-prose-1-0').click();
+    const editor = id('block-editor-1-0');
+    await editor.fill('Replacement');
+    await editor.press('Control+s');
+    await expect.poll(() => page.evaluate(() => window.__quireAgent.getCraftTelemetry().lastError)).toBeTruthy();
+    await expect(id('save-block-1-0')).toBeEnabled();
+    await editor.press('Control+s');
+    await expect(id('block-error-1-0')).toBeVisible();
+    await expect(id('save-block-1-0')).toBeEnabled();
+    await editor.fill('First');
+    await editor.press('Control+s');
+    await expect(id('block-prose-1-0')).toHaveText('First');
+    await id('btn-undo').click();
+    await expect(id('block-prose-1-0')).toHaveText('Replacement');
+  });
+
   test('Delete protects the selected draft and keeps its text when other blocks shift', async ({ page }) => {
     const id = (s: string) => page.getByTestId(s);
     await openStudio(page);

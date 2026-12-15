@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { QuireError, type QuireClient } from '@/client/types';
 import { createStudioStore } from './createStudioStore';
 import { readChapterBlocks } from './helpers';
-import { createMockClient, createReplyQueue, makeChapter, makeFile } from './testHarness';
+import { createMockClient, createReplyQueue, createShelfClient, makeChapter, makeEpubReport, makeFile } from './testHarness';
 import { draftLostTarget } from './textWrites';
 import type { StudioStore } from './types';
 
@@ -56,6 +56,110 @@ describe('text writes and chapter refreshes', () => {
       expect(client.editBlock).not.toHaveBeenCalled();
       state().setTextDraft('1:1', null);
       expect(state().textDrafts).toEqual({});
+    } finally {
+      dispose();
+    }
+  });
+
+  it.each(['rejected', 'committed', 'changed by a peer'])(
+    'keeps the draft and reconciles the book after a lost reply when the write was %s',
+    async (outcome) => {
+      const chapter = makeChapter(1);
+      let version = 0;
+      const client = createShelfClient({
+        readChapter: async () => ({ ...structuredClone(chapter), state_version: version }),
+        inspectStructure: async () => makeEpubReport({ state_version: version }),
+      });
+      const { state, dispose } = await open(client);
+      try {
+        await state().compileActiveVolume();
+        const pdf = state().compiledPdfBytes;
+        expect(pdf).not.toBeNull();
+        vi.mocked(client.editBlock).mockImplementationOnce(async () => {
+          if (outcome !== 'rejected') {
+            version++;
+            chapter.blocks[0].text = outcome === 'committed' ? 'Submitted' : 'Changed elsewhere';
+          }
+          throw new QuireError('Lost reply', 'network_error');
+        });
+        state().setTextDraft('1:0', 'Submitted');
+        const first = state().editBlock(1, 0, 'Submitted');
+        state().setTextDraft('1:0', 'Queued');
+        const second = state().editBlock(1, 0, 'Queued');
+        expect(await Promise.all([first, second])).toEqual([null, null]);
+        expect(client.editBlock).toHaveBeenCalledTimes(1);
+        expect(state().activeChapter?.blocks).toEqual(chapter.blocks);
+        expect(state().structure?.state_version).toBe(version);
+        expect(state().compiledPdfBytes).toEqual(outcome === 'rejected' ? pdf : null);
+        expect(state().textDrafts['1:0']?.value).toBe('Queued');
+        if (outcome === 'changed by a peer') {
+          expect(await state().editBlock(1, 0, 'Queued')).toBeNull();
+          expect(state().textBlockErrors['1:0']).toBeTruthy();
+          expect(client.editBlock).toHaveBeenCalledTimes(1);
+        }
+        state().setTextDraft('1:0', null);
+        expect(state().hasUnsavedChanges).toBe(outcome !== 'rejected');
+      } finally {
+        dispose();
+      }
+    },
+  );
+
+  it.each(['deleteBlock', 'deleteBlocks'] as const)(
+    'never shifts a draft onto its neighbor after an unconfirmed %s',
+    async (method) => {
+      const chapter = makeChapter(1);
+      const repeated = { ...chapter.blocks[0], index: 1 };
+      chapter.blocks = [chapter.blocks[0], repeated, { ...repeated, index: 2 }];
+      chapter.total_blocks = 3;
+      let version = 0;
+      const client = createMockClient({
+        readChapter: async () => ({ ...structuredClone(chapter), state_version: version }),
+        inspectStructure: async () => makeEpubReport({ state_version: version }),
+      });
+      const { state, dispose } = await open(client);
+      try {
+        state().setTextDraft('1:1', 'Still editing');
+        vi.mocked(client[method]).mockImplementationOnce(async () => {
+          version++;
+          chapter.blocks.pop();
+          chapter.total_blocks--;
+          throw new QuireError('Timeout', 'request_timeout');
+        });
+        const removed = method === 'deleteBlock'
+          ? await state().deleteBlock(1, 0)
+          : await state().deleteBlocks(1, [0]);
+        expect(removed).toBe(false);
+        const draft = state().textDrafts['1:1'];
+        expect(draft?.value).toBe('Still editing');
+        expect(draftLostTarget(draft, state().activeChapter!, 1)).toBe(true);
+        expect(await state().editBlock(1, 1, draft.value)).toBeNull();
+        expect(client.editBlock).not.toHaveBeenCalled();
+      } finally {
+        dispose();
+      }
+    },
+  );
+
+  it.each(['undo', 'redo'] as const)('refreshes text and history after a lost %s reply', async (method) => {
+    const chapter = makeChapter(1);
+    let version = 0;
+    const client = createShelfClient({
+      readChapter: async () => ({ ...structuredClone(chapter), state_version: version }),
+      inspectStructure: async () => makeEpubReport({ state_version: version }),
+    });
+    const { state, dispose } = await open(client);
+    try {
+      vi.mocked(client[method]).mockImplementationOnce(async () => {
+        chapter.blocks[0].text = 'After history';
+        version++;
+        throw new SyntaxError('Truncated reply');
+      });
+      await state()[method]();
+      expect(client[method]).toHaveBeenCalledTimes(1);
+      expect(state().activeChapter?.blocks).toEqual(chapter.blocks);
+      expect(state().structure?.state_version).toBe(version);
+      expect(state().hasUnsavedChanges).toBe(true);
     } finally {
       dispose();
     }
