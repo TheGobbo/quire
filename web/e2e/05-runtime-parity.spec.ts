@@ -177,6 +177,33 @@ test.describe('Dual-Runtime Parity (Browser WASM vs Local Native)', () => {
     }
   });
 
+  test('shows the full disabled filename before and after choosing a recovery action', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name === 'local-native', 'The browser stores crash records in local storage');
+    const entries = ['a', 'b'].map((suffix) => ({
+      name: `${'W'.repeat(60)}${suffix}.ttf`, digest: suffix.repeat(64), is_system_font: false,
+    }));
+    await page.addInitScript((quarantined) => {
+      localStorage.setItem('quire.fontQuarantine.v1', JSON.stringify({ quarantined }));
+    }, entries);
+    await openStudio(page, { width: 390, height: 844 });
+    const banner = page.getByTestId('quarantined-font-banner');
+    await expect(banner).toContainText(entries[1].name);
+    expect(await banner.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await page.getByTestId('btn-quarantined-font-manage').click();
+    for (const { name } of entries) {
+      const row = page.getByTestId(`assets-quarantined-font-${name}`);
+      await expect(row).toContainText(name);
+      expect(await row.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+      await page.getByTestId(`reenable-quarantined-font-${name}`).click({ trial: true });
+      await page.getByTestId(`remove-quarantined-font-${name}`).click();
+      const confirm = page.getByTestId('assets-quarantined-font-remove-confirm');
+      await expect(confirm).toContainText(name);
+      expect(await confirm.locator('p').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+      await page.keyboard.press('Escape');
+      await expect(confirm).toBeHidden();
+    }
+  });
+
   test('keeps a font stored under a raw name by an earlier version and finds it when an upload collides with it', async ({
     page,
   }, testInfo) => {

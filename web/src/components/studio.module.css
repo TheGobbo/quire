@@ -844,6 +844,12 @@
   font-size: var(--q-text-sm);
 }
 
+.diagRow > span,
+.diagRow code,
+.inlineBanner > div:first-child {
+  overflow-wrap: anywhere;
+}
+
 /* Modals / Forms / Galleries */
 .formGrid {
   display: grid;
