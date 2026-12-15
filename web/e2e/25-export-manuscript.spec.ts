@@ -200,6 +200,14 @@ test.describe('Exit Doors manuscript export (EPUB, DOCX, Markdown, Typst)', () =
     await id('ribbon-tab-file').click();
     await id('ribbon-export-manuscript').click();
     await id('export-format-markdown').click();
+    const scopeEdge = await id('export-scope-control').evaluate((el) => el.getBoundingClientRect().right);
+    for (const group of [/^export-format-/, /^export-opt-/]) {
+      const edges = await id('export-manuscript-dialog')
+        .getByTestId(group)
+        .evaluateAll((controls) => controls.map((el) => el.getBoundingClientRect().right));
+      expect(edges.length, String(group)).toBeGreaterThan(0);
+      for (const edge of edges) expect(Math.abs(edge - scopeEdge), String(group)).toBeLessThanOrEqual(1);
+    }
     await id('export-opt-bundle-images').click();
     const submit = id('export-manuscript-submit');
     const report = id('export-manuscript-report');
