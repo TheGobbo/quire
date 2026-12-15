@@ -9,6 +9,179 @@ use quire_core::session::{ImpositionPatch, QuireSession};
 use quire_core::structure::PhysicalSplitSpec;
 
 #[test]
+fn every_document_plan_keeps_the_selected_copies_but_samples_each_repeated_page_once() {
+    let mut session = QuireSession::new();
+    session
+        .import_pdf(Some("source.pdf"), synthetic_pdf(12, 148., 210.))
+        .unwrap();
+    for (range, copies, sample) in [
+        ("+7-+8, +3, 5-6", vec![7, 8, 3, 5, 6], vec![]),
+        ("10-,5,5-7,7", vec![10, 11, 12, 5, 5, 6, 7, 7], vec![5, 7]),
+        ("4,4,4,4,4,4,5,5", vec![4, 4, 4, 4, 4, 4, 5, 5], vec![4, 5]),
+        (
+            "2-6,4-6,2-4",
+            vec![2, 3, 4, 5, 6, 4, 5, 6, 2, 3, 4],
+            vec![4, 5, 6, 2],
+        ),
+    ] {
+        let settings = session
+            .set_imposition(
+                1,
+                ImpositionPatch {
+                    page_range: Some(Some(range.into())),
+                    sheets_per_signature: Some(1),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let plan = settings.compiled_signature_plan.unwrap();
+        let indices: Vec<_> = copies.iter().map(|page| page - 1).collect();
+        assert_eq!(plan.logical_pages, copies.len());
+        assert_eq!(plan.source_page_indices.as_ref(), Some(&indices));
+        let report = session.inspect_structure(0, 1).unwrap();
+        assert_eq!(report.volumes[0].estimated_signature_plan, plan);
+        assert_eq!(session.compile_and_inspect(1).unwrap().signature_plan, plan);
+        let preview = super::selected_geometry::preview(
+            &mut session,
+            &settings.imposition,
+            Default::default(),
+        );
+        let imposed = session.impose_volume(1).unwrap();
+        assert_eq!(preview.plan, plan);
+        assert_eq!(imposed.plan, plan);
+        let distinct = copies
+            .iter()
+            .collect::<std::collections::HashSet<_>>()
+            .len();
+        for warnings in [
+            settings.structured_warnings,
+            preview.structured_warnings,
+            imposed.structured_warnings,
+        ] {
+            let repeats = warnings.iter().find_map(|w| match &w.detail {
+                Some(WarningDetail::PageRangeDuplicates {
+                    duplicate_count,
+                    sample_pages,
+                }) => Some((*duplicate_count, sample_pages)),
+                _ => None,
+            });
+            assert_eq!(
+                repeats,
+                (!sample.is_empty()).then_some((copies.len() - distinct, &sample))
+            );
+        }
+    }
+}
+
+#[test]
+fn rejected_ranges_keep_the_confirmed_plan_and_undo_depth_and_report_the_correct_bound() {
+    use quire_core::error::{ErrorCode, ErrorReason};
+    use quire_core::model::MAX_PAGE_RANGE_PAGES;
+
+    let mut session = QuireSession::new();
+    session
+        .import_pdf(Some("source.pdf"), synthetic_pdf(12, 148., 210.))
+        .unwrap();
+    let set_range = |session: &mut QuireSession, range: &str| {
+        session.set_imposition(
+            1,
+            ImpositionPatch {
+                page_range: Some(Some(range.into())),
+                ..Default::default()
+            },
+        )
+    };
+    let valid = set_range(&mut session, "5,3,5").unwrap();
+    let depth = session.undo_depth();
+    let excessive = "1-,".repeat(MAX_PAGE_RANGE_PAGES / 12) + "1-";
+    for raw in [
+        "1,,3",
+        "0-8",
+        "10-4",
+        "1-2-3",
+        "18446744073709551617",
+        "13-",
+        "1-13",
+        &excessive,
+    ] {
+        let error = set_range(&mut session, raw).unwrap_err().to_structured();
+        assert_eq!(error.code, ErrorCode::InvalidInput);
+        if raw == excessive {
+            assert_eq!(error.reason, Some(ErrorReason::TooManySelectedPages));
+            assert_eq!(error.limit, Some(MAX_PAGE_RANGE_PAGES as u64));
+        } else if raw == "13-" || raw == "1-13" {
+            let range = error.range.unwrap();
+            assert_eq!(range.field, "page_range");
+            assert_eq!((range.max, range.got), (12.0, 13.0));
+        } else {
+            assert_eq!(error.reason, Some(ErrorReason::InvalidPageRange));
+        }
+        assert_eq!(session.undo_depth(), depth);
+        let current = session.get_volume_settings(1).unwrap();
+        assert_eq!(current.imposition, valid.imposition);
+        assert_eq!(
+            current.compiled_signature_plan,
+            valid.compiled_signature_plan
+        );
+    }
+    let cleared = set_range(&mut session, " ").unwrap();
+    assert!(
+        cleared
+            .compiled_signature_plan
+            .unwrap()
+            .source_page_indices
+            .is_none()
+    );
+}
+
+#[test]
+fn uncompiled_ranges_reject_only_selections_that_cannot_fit_any_document() {
+    use quire_core::error::ErrorReason;
+    use quire_core::model::MAX_PAGE_RANGE_PAGES as CAP;
+
+    let mut session = QuireSession::new();
+    session
+        .import_source(
+            &quire_core::importer::MarkdownImporter,
+            b"# Opening\n\nText.",
+        )
+        .unwrap();
+    let mut set_range = |raw: &str| {
+        session.set_imposition(
+            1,
+            ImpositionPatch {
+                page_range: Some(Some(raw.into())),
+                ..Default::default()
+            },
+        )
+    };
+    // The estimate cannot tell where an open range will end, or even whether
+    // its first page will exist. The highest required page is a lower bound.
+    for raw in ["1-".into(), format!("{CAP}-"), format!("1-,{}", CAP - 1)] {
+        let settings = set_range(&raw).unwrap();
+        assert!(settings.compiled_signature_plan.is_none());
+        assert_eq!(
+            settings.imposition.page_range.as_deref(),
+            Some(raw.as_str())
+        );
+    }
+    for raw in [
+        format!("1-{}", CAP + 1),
+        format!("1-,{CAP}"),
+        "1,".repeat(CAP) + "1",
+    ] {
+        let error = set_range(&raw).unwrap_err().to_structured();
+        assert_eq!(error.reason, Some(ErrorReason::TooManySelectedPages));
+        assert_eq!(error.limit, Some(CAP as u64));
+    }
+    let malformed = "1,".repeat(CAP + 2) + "0";
+    assert_eq!(
+        set_range(&malformed).unwrap_err().to_structured().reason,
+        Some(ErrorReason::InvalidPageRange)
+    );
+}
+
+#[test]
 fn one_gathering_uses_only_the_sheets_required_by_selected_pages_and_flyleaves() {
     use ImpositionFormat::{Folio, Octavo, Quarto, Sextodecimo};
     for format in [Folio, Quarto, Octavo, Sextodecimo] {

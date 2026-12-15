@@ -6,10 +6,12 @@ use super::geometry::{
 };
 use super::placement::{PlacedPage, PlacementGrid};
 use super::{CreepMode, PagePositioning, ScalingMode, SignaturePlan};
-use crate::diagnostics::{StructuredWarning, WarningDetail};
+use crate::diagnostics::{SignatureMargin, StructuredWarning, WarningDetail};
 use crate::model::{LayoutSpec, MAX_CREEP_MM, PdfSourceInfo};
+use crate::policy::SPINE_THICKNESS_WARNING_MM;
+use crate::structure::estimate_spine_thickness_mm;
 use std::borrow::Cow;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::geometry::{
     PAGE_SIZE_TOLERANCE_PT, PrintMarkVisibility, back_mark_overhang, placed_row_vertical_span,
@@ -23,7 +25,6 @@ pub(crate) fn locate_text_warnings(
     warnings: &mut [StructuredWarning],
     spec: &ImpositionSpec,
     plan: &SignaturePlan,
-    total_pages: usize,
 ) {
     let mut affected = std::collections::HashMap::new();
     for warning in warnings {
@@ -43,23 +44,13 @@ pub(crate) fn locate_text_warnings(
     if affected.is_empty() {
         return;
     }
-    let selection = spec
-        .page_range
-        .as_deref()
-        .filter(|range| !range.trim().is_empty())
-        .and_then(|raw| super::parse_page_range(raw, total_pages).ok());
     for side in planned_sides(plan, spec.format, spec.page_direction, None) {
         if !spec.duplex_mode.prints_side(side.is_back) {
             continue;
         }
         let sig = side.sig_index + 1;
         for index in side.cells.iter().filter_map(|cell| cell.page) {
-            let page = selection
-                .as_ref()
-                .and_then(|pages| pages.get(index))
-                .copied()
-                .unwrap_or(index)
-                + 1;
+            let page = plan.source_page_index(index) + 1;
             if let Some(targets) = affected.get_mut(&page) {
                 for signatures in targets {
                     if signatures.last() != Some(&sig) {
@@ -171,27 +162,6 @@ pub(crate) fn book_print_warnings(
     book_print_preflight(total_pages, spec, caliper, plan, source).1
 }
 
-/// Keep previews usable when a saved page range outlives its book, and
-/// report why they had to fall back to showing the full book.
-pub(super) fn preflight_selection(
-    spec: &ImpositionSpec,
-    total_pages: usize,
-    warnings: &mut Vec<StructuredWarning>,
-) -> Option<Vec<usize>> {
-    spec.page_range
-        .as_deref()
-        .filter(|r| !r.trim().is_empty())
-        .and_then(
-            |range| match super::parse_page_range_structured(range, total_pages) {
-                Ok(pages) => Some(pages),
-                Err(warning) => {
-                    warnings.push(*warning);
-                    None
-                }
-            },
-        )
-}
-
 pub(crate) fn book_print_preflight(
     total_pages: usize,
     spec: &ImpositionSpec,
@@ -199,17 +169,9 @@ pub(crate) fn book_print_preflight(
     plan: &SignaturePlan,
     source: PageSource<'_>,
 ) -> (ImpositionSummary, Vec<StructuredWarning>) {
-    let mut warnings = Vec::new();
-    let selection = preflight_selection(spec, total_pages, &mut warnings);
-    warnings.extend(super::imposition_plan_structured_warnings(
-        total_pages,
-        spec,
-        plan,
-        selection.as_deref(),
-        source.blank_pages,
-    ));
-    let (summary, placement, _) =
-        print_preflight(spec, caliper, plan, source, selection.as_deref());
+    let mut warnings =
+        super::imposition_plan_structured_warnings(total_pages, spec, plan, source.blank_pages);
+    let (summary, placement, _) = print_preflight(spec, caliper, plan, source);
     warnings.extend(placement);
     (summary, warnings)
 }
@@ -299,7 +261,6 @@ pub(super) fn print_guides<'a>(
     caliper: f64,
     plan: &SignaturePlan,
     source: PageSource<'_>,
-    selection: Option<&[usize]>,
     mut checks: Option<&mut PlacementChecks>,
 ) -> PrintGuides<'a> {
     let (w, h) = SourceFit::new(spec, source.nominal, source.upright).placed_mm();
@@ -313,7 +274,7 @@ pub(super) fn print_guides<'a>(
             && spec.back_offset_x_mm == 0.0
             && spec.back_offset_y_mm == 0.0
             && effective_creep_mm(spec, caliper, max_sheets) == 0.0
-            && (selection.is_none() || source.margins.is_none());
+            && (plan.source_page_indices.is_none() || source.margins.is_none());
         'sides: for side in planned_sides(plan, spec.format, spec.page_direction, None) {
             // Fronts and backs can be printed in separate passes. The cut
             // always goes through both, even when the other pass is blank.
@@ -323,20 +284,25 @@ pub(super) fn print_guides<'a>(
             }
             for cell in &side.cells {
                 let Some(index) = cell.page else { continue };
-                let src = selection
-                    .and_then(|pages| pages.get(index))
-                    .copied()
-                    .unwrap_or(index);
+                let src = plan.source_page_index(index);
                 let size = source.sizes.get(src).copied().or(source.nominal);
                 let placed = grid.place(cell, side.sheet_in_sig, size, source.upright);
                 if printed && let Some(checks) = checks.as_deref_mut() {
                     checks.observe(spec, &side, index, src, &placed, &source);
+                    // A narrow fold needs the other affected signatures. When a
+                    // scale warning names a page, ties go to the first source page.
+                    if uniform
+                        && checks.narrow.is_empty()
+                        && (src == 0
+                            || source.upright
+                            || spec.scaling_mode != ScalingMode::Original)
+                        && source.blank_pages.binary_search(&(src + 1)).is_err()
+                    {
+                        break 'sides;
+                    }
                 }
                 if check_trim {
                     conflicts.check(&grid, &reference, h, cell, &placed, src + 1);
-                }
-                if uniform {
-                    break 'sides;
                 }
             }
         }
@@ -349,15 +315,14 @@ pub(super) fn print_preflight<'a>(
     caliper: f64,
     plan: &SignaturePlan,
     source: PageSource<'_>,
-    selection: Option<&[usize]>,
 ) -> (
     ImpositionSummary,
     Vec<StructuredWarning>,
     Cow<'a, ImpositionSpec>,
 ) {
     let max_sheets = plan.sheets_per_sig.iter().copied().max().unwrap_or(1);
-    let mut checks = PlacementChecks::default();
-    let guides = print_guides(spec, caliper, plan, source, selection, Some(&mut checks));
+    let mut checks = PlacementChecks::new(plan, caliper, source);
+    let guides = print_guides(spec, caliper, plan, source, Some(&mut checks));
     let mut warnings = Vec::new();
     let mut summary =
         compute_imposition_summary(spec, source.nominal, source.upright, caliper, max_sheets);
@@ -404,6 +369,10 @@ pub(super) fn creep_limit_warning(
         .then(|| StructuredWarning::creep_limited(required, MAX_CREEP_MM))
 }
 
+pub(crate) fn recommended_gutter_mm(spine_mm: f64) -> f64 {
+    (spine_mm * 0.35 + 4.0).max(8.0)
+}
+
 // A PDF has no declared gutter. Allow ordinary creep, but flag loss larger
 // than the same 2 mm reserve we keep inside a known typeset gutter.
 const GUTTER_RESERVE_MM: f64 = 2.0;
@@ -415,6 +384,8 @@ const EDGE_EPSILON: f64 = 0.001 / super::MM_TO_PT;
 /// disappears completely always takes priority over a partly cropped one.
 #[derive(Default)]
 pub(super) struct PlacementChecks {
+    spine: Option<PrintedSpine>,
+    narrow: BTreeMap<usize, SignatureMargin>,
     back: Option<BackClip>,
     gutter: Option<GutterClip>,
     scale: Option<Reduction>,
@@ -423,6 +394,11 @@ pub(super) struct PlacementChecks {
     swapped: Option<usize>,
     back_hidden: BTreeSet<usize>,
     gutter_hidden: BTreeSet<usize>,
+}
+
+struct PrintedSpine {
+    mm: f64,
+    is_pdf: bool,
 }
 
 struct BackClip {
@@ -446,6 +422,18 @@ struct Reduction {
 }
 
 impl PlacementChecks {
+    pub fn new(plan: &SignaturePlan, caliper: f64, source: PageSource<'_>) -> Self {
+        // A reprinted signature goes back into the same text block.
+        let spine = (plan.logical_pages > 0 && source.nominal.is_some()).then(|| PrintedSpine {
+            mm: estimate_spine_thickness_mm(plan.padded_pages, caliper),
+            is_pdf: source.margins.is_none(),
+        });
+        Self {
+            spine,
+            ..Self::default()
+        }
+    }
+
     pub fn observe(
         &mut self,
         spec: &ImpositionSpec,
@@ -474,8 +462,9 @@ impl PlacementChecks {
         }
         // Front flyleaves and leading blanks come in pairs. A range that
         // exchanges recto and verso puts the outside edge against the fold.
+        let uses_outer = index % 2 != src % 2;
         let facing_margin = source.margins.map(|(inner, outer)| {
-            if index % 2 != src % 2 {
+            if uses_outer {
                 if inner != outer {
                     self.swapped = Some(self.swapped.map_or(page, |old| old.min(page)));
                 }
@@ -484,9 +473,25 @@ impl PlacementChecks {
                 inner
             }
         });
-        self.check_gutter(spec, side.sig_index + 1, page, placed, facing_margin);
+        let signature = side.sig_index + 1;
+        let remaining = self.check_gutter(spec, signature, page, placed, facing_margin);
+        if let (Some(spine), Some(inner)) = (&self.spine, remaining)
+            && inner + EDGE_EPSILON < recommended_gutter_mm(spine.mm)
+        {
+            // Manual duplex may visit the same pages in reverse order.
+            let candidate = SignatureMargin {
+                signature,
+                page,
+                inner_mm: inner,
+                uses_outer,
+            };
+            let worst = self.narrow.entry(signature).or_insert(candidate);
+            if (inner, page, uses_outer) < (worst.inner_mm, worst.page, worst.uses_outer) {
+                *worst = candidate;
+            }
+        }
         if side.is_back && placed.w > EDGE_EPSILON && placed.h > EDGE_EPSILON {
-            self.check_back(spec, side.sig_index + 1, page, placed);
+            self.check_back(spec, signature, page, placed);
         }
     }
 
@@ -497,18 +502,17 @@ impl PlacementChecks {
         page: usize,
         placed: &PlacedPage,
         facing_margin: Option<f64>,
-    ) {
+    ) -> Option<f64> {
         let creep = placed.creep_dx.abs();
+        // Only the source margin scales. A centred page retains the gap
+        // beside the fold after trimming. Registration moves the ink and
+        // fold guides together. Keep the signed distance even past the fold.
+        let gap = match spec.page_positioning {
+            PagePositioning::SpineAligned => 0.0,
+            PagePositioning::Centered => (spec.cell_available_mm().0 - placed.page_w) * 0.5,
+        };
+        let margin = facing_margin.map(|m| m * placed.fit.scale + gap);
         if creep > 0.0 {
-            // A centred page first crosses the unused gap, then its own
-            // binding margin. Only the latter scales with the source.
-            let gap = match spec.page_positioning {
-                PagePositioning::SpineAligned => 0.0,
-                PagePositioning::Centered => {
-                    ((spec.cell_available_mm().0 - placed.page_w) * 0.5).max(0.0)
-                }
-            };
-            let margin = facing_margin.map(|m| m * placed.fit.scale + gap);
             let lost = (creep - gap).min(placed.page_w).max(0.0);
             let hidden = placed.w <= EDGE_EPSILON;
             if hidden {
@@ -520,8 +524,10 @@ impl PlacementChecks {
             };
             if (hidden || unsafe_gutter)
                 && self.gutter.as_ref().is_none_or(|old| {
-                    (hidden, creep - margin.unwrap_or(gap))
-                        > (old.hidden, old.margin.map_or(old.lost, |m| old.creep - m))
+                    let loss = margin.map_or(lost, |m| creep - m);
+                    let old_loss = old.margin.map_or(old.lost, |m| old.creep - m);
+                    (hidden, loss, std::cmp::Reverse(page))
+                        > (old.hidden, old_loss, std::cmp::Reverse(old.page))
                 })
             {
                 self.gutter = Some(GutterClip {
@@ -533,6 +539,7 @@ impl PlacementChecks {
                 });
             }
         }
+        margin.map(|m| m - creep)
     }
 
     fn check_back(
@@ -559,9 +566,9 @@ impl PlacementChecks {
             if let Some(clip) = &mut self.back {
                 clip.horizontal |= horizontal;
                 clip.vertical |= vertical;
-                if hidden && !clip.hidden {
+                if (hidden && !clip.hidden) || (hidden == clip.hidden && page < clip.page) {
                     clip.page = page;
-                    clip.hidden = true;
+                    clip.hidden = hidden;
                 }
             } else {
                 self.back = Some(BackClip {
@@ -592,6 +599,10 @@ impl PlacementChecks {
         self.scale.as_ref().map_or(1.0, |s| s.fit.scale)
     }
 
+    pub fn has_hidden_pages(&self) -> bool {
+        !self.back_hidden.is_empty() || !self.gutter_hidden.is_empty()
+    }
+
     pub fn warnings(&self) -> Vec<StructuredWarning> {
         let mut warnings = Vec::new();
         if let Some(b) = &self.back {
@@ -613,6 +624,30 @@ impl PlacementChecks {
                 ),
             };
             warnings.push(warning.on_page(Some(g.page)));
+        }
+        if let Some(spine) = &self.spine {
+            if spine.mm > SPINE_THICKNESS_WARNING_MM {
+                warnings.push(StructuredWarning::printed_spine_thick(
+                    spine.mm,
+                    SPINE_THICKNESS_WARNING_MM,
+                    spine.is_pdf,
+                ));
+            }
+            if let Some(worst) = self
+                .narrow
+                .values()
+                .min_by(|a, b| a.inner_mm.total_cmp(&b.inner_mm).then(a.page.cmp(&b.page)))
+            {
+                warnings.push(
+                    StructuredWarning::printed_gutter_narrow(
+                        worst.inner_mm,
+                        spine.mm,
+                        recommended_gutter_mm(spine.mm),
+                        self.narrow.values().copied(),
+                    )
+                    .on_page(Some(worst.page)),
+                );
+            }
         }
         if let Some(page) = self.swapped {
             warnings.push(StructuredWarning::page_sides_swapped().on_page(Some(page)));

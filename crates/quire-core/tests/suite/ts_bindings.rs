@@ -13,8 +13,9 @@ use quire_core::command::{
 };
 use quire_core::diagnostics::{
     BookDiagnostics, BreakIssueKind, ChapterMetrics, ImportSplitRule, OverflowSide,
-    PageRangeErrorKind, ShortTrailingPage, SpecialPageKind, SpecialPageMarker, StructuredWarning,
-    SystemFontSkipReason, TypstFontSkipReason, WarningCode, WarningDetail, WidowOrphanIssue,
+    PageRangeErrorKind, ShortTrailingPage, SignatureMargin, SpecialPageKind, SpecialPageMarker,
+    StructuredWarning, SystemFontSkipReason, TypstFontSkipReason, WarningCode, WarningDetail,
+    WidowOrphanIssue,
 };
 use quire_core::edit::{
     BlockAlignPatch, BoilerplateCandidate, ChangeOccurrence, ChapterView, DiffMark, DiffSegment,
@@ -279,6 +280,7 @@ fn render_core_ts() -> String {
     export_decl::<SystemFontSkipReason>(&cfg, &mut out);
     export_decl::<TypstFontSkipReason>(&cfg, &mut out);
     export_decl::<ImportSplitRule>(&cfg, &mut out);
+    export_decl::<SignatureMargin>(&cfg, &mut out);
     export_decl::<WarningDetail>(&cfg, &mut out);
     export_decl::<StructuredWarning>(&cfg, &mut out);
     export_decl::<ExportManuscriptFormat>(&cfg, &mut out);

@@ -591,7 +591,7 @@ export function createRuntimeHelpers(
       }
     }
     for (const imp of rt.impPendingByVol.get(volId) ?? []) {
-      if (imp.gen === gen) shown = applyOptimisticImposition(shown, imp.patch);
+      if (imp.gen === gen && !imp.onInvalid) shown = applyOptimisticImposition(shown, imp.patch);
     }
     return shown;
   };

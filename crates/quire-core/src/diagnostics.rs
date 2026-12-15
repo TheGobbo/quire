@@ -12,6 +12,7 @@ use crate::images::{
 };
 use crate::impose::{
     ImpositionSpec, PageSource, SignaturePlan, book_print_warnings, plan_signatures_for_document,
+    recommended_gutter_mm,
 };
 use crate::model::{
     AssetId, AssetStore, Block, ChapterStart, ImageSpec, LayoutSpec, LiteraryNode, MM_TO_PT,
@@ -21,8 +22,8 @@ use crate::structure::estimate_spine_thickness_mm;
 use crate::typeset::{FontRegistry, MissingGlyphTracker};
 
 pub use crate::warning_classify::{
-    ImportSplitRule, OverflowSide, PageRangeErrorKind, StructuredWarning, SystemFontSkipReason,
-    TypstFontSkipReason, WarningCode, WarningDetail,
+    ImportSplitRule, OverflowSide, PageRangeErrorKind, SignatureMargin, StructuredWarning,
+    SystemFontSkipReason, TypstFontSkipReason, WarningCode, WarningDetail,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -217,7 +218,6 @@ fn collect_imposition_structured_warnings(
     imposition: &ImpositionSpec,
     paper_caliper_mm: f64,
     signature_plan: &SignaturePlan,
-    estimated_spine_mm: f64,
 ) -> Vec<StructuredWarning> {
     let mut out = book_print_warnings(
         total_pages,
@@ -226,20 +226,21 @@ fn collect_imposition_structured_warnings(
         signature_plan,
         source,
     );
-    if estimated_spine_mm > crate::policy::SPINE_THICKNESS_WARNING_MM {
-        out.push(StructuredWarning::spine_thick(
-            estimated_spine_mm,
-            crate::policy::SPINE_THICKNESS_WARNING_MM,
-            !source.upright,
-        ));
-    }
     if let (Some((inner, _)), Some((width, height))) = (source.margins, source.nominal) {
-        let min_safe_gutter_mm = (estimated_spine_mm * 0.35 + 4.0).max(8.0);
-        if inner < min_safe_gutter_mm {
+        // The reading file has the full sequence, independent of the press selection or padding.
+        let reading_spine = estimate_spine_thickness_mm(total_pages, paper_caliper_mm);
+        if reading_spine > crate::policy::SPINE_THICKNESS_WARNING_MM {
+            out.push(StructuredWarning::reading_spine_thick(
+                reading_spine,
+                crate::policy::SPINE_THICKNESS_WARNING_MM,
+            ));
+        }
+        let recommended = recommended_gutter_mm(reading_spine);
+        if inner < recommended {
             out.push(StructuredWarning::inner_gutter_narrow(
                 inner,
-                estimated_spine_mm,
-                min_safe_gutter_mm,
+                reading_spine,
+                recommended,
             ));
         }
         let (cell_avail_w, cell_avail_h) = imposition.cell_available_mm();
@@ -650,19 +651,13 @@ pub fn analyze_document(
         0,
         &mut structured_warnings,
     );
-    crate::impose::locate_text_warnings(
-        &mut structured_warnings,
-        imposition,
-        &signature_plan,
-        total_pages,
-    );
+    crate::impose::locate_text_warnings(&mut structured_warnings, imposition, &signature_plan);
     structured_warnings.extend(collect_imposition_structured_warnings(
         total_pages,
         PageSource::for_manuscript(&book.layout, &blank_verso_pages),
         imposition,
         book.paper_caliper_mm,
         &signature_plan,
-        estimated_spine_mm,
     ));
     let warnings = structured_warnings
         .iter()
@@ -706,7 +701,6 @@ pub fn analyze_pdf_document(
         imposition,
         book.paper_caliper_mm,
         &signature_plan,
-        estimated_spine_mm,
     ));
     let warnings = structured_warnings
         .iter()
@@ -751,7 +745,6 @@ pub fn refresh_imposition_diagnostics(
         &mut diag.structured_warnings,
         imposition,
         &diag.signature_plan,
-        total_pages,
     );
     diag.structured_warnings
         .extend(collect_imposition_structured_warnings(
@@ -763,7 +756,6 @@ pub fn refresh_imposition_diagnostics(
             imposition,
             paper_caliper_mm,
             &diag.signature_plan,
-            diag.estimated_spine_mm,
         ));
     diag.warnings = diag
         .structured_warnings
@@ -1808,6 +1800,48 @@ mod tests {
     }
 
     #[test]
+    fn reading_binding_uses_all_source_leaves_independent_of_print_selection_and_padding() {
+        let layout = LayoutSpec {
+            margin_inner_mm: 10.0,
+            ..LayoutSpec::default()
+        };
+        for (pages, spine, minimum) in [(187, 23.5, 12.3), (188, 23.5, 12.3), (400, 50.0, 21.5)] {
+            for (range, signatures) in [
+                (None, None),
+                (Some("3-10"), None),
+                (Some("7,7,1"), Some(vec![64; 5])),
+            ] {
+                let spec = ImpositionSpec {
+                    page_range: range.map(str::to_owned),
+                    custom_signatures: signatures,
+                    ..ImpositionSpec::default()
+                };
+                let plan = plan_signatures_for_document(pages, &spec);
+                let warnings = collect_imposition_structured_warnings(
+                    pages,
+                    PageSource::for_manuscript(&layout, &[]),
+                    &spec,
+                    0.25,
+                    &plan,
+                );
+                assert!(warnings.iter().any(|w| w.detail
+                    == Some(WarningDetail::InnerGutterNarrow {
+                        inner_mm: 10.0,
+                        spine_mm: spine,
+                        recommended_mm: minimum,
+                    })));
+                assert_eq!(
+                    warnings.iter().any(|w| matches!(
+                        w.detail,
+                        Some(WarningDetail::SpineThick { is_pdf: false, .. })
+                    )),
+                    spine > crate::policy::SPINE_THICKNESS_WARNING_MM,
+                );
+            }
+        }
+    }
+
+    #[test]
     fn push_structured_warning_keeps_non_imposition_warnings_before_imposition_warnings() {
         let layout = LayoutSpec {
             margin_outer_mm: 3.0,
@@ -1841,7 +1875,6 @@ mod tests {
             &imp,
             0.12,
             &plan,
-            spine,
         ) {
             fresh.push_structured_warning(w);
         }

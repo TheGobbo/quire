@@ -2919,9 +2919,11 @@ fn whole_leaf_leading_blanks_and_landscape_quarto_structured_core_diagnostics() 
     );
 }
 
+mod binding;
 mod marks;
 mod mixed_marks;
 mod placement;
+mod placement_warnings;
 mod selected_geometry;
 mod selection;
 mod units;

@@ -88,6 +88,7 @@ const REASON_MESSAGES: Partial<Record<ErrorReason, MessageKey>> = {
   missing_asset: 'errors.assetNotFound',
   invalid_structure: 'errors.invalidStructure',
   invalid_settings: 'errors.invalidSettings',
+  invalid_page_range: 'impose.pageRangeError.syntax',
 };
 
 /** Why a source manuscript could not be read, completing `errors.importFailed`. */
@@ -114,6 +115,7 @@ const ARCHIVE_CAUSES: Partial<Record<ErrorReason, MessageKey>> = {
   pdf_invalid: 'errors.archiveCauseCorruptPdf',
   invalid_structure: 'errors.archiveCauseInvalidStructure',
   invalid_settings: 'errors.archiveCauseInvalidSettings',
+  invalid_page_range: 'errors.archiveCauseInvalidSettings',
 };
 
 /** Stage failures whose reason completes a `{cause}` sentence. */
@@ -170,6 +172,7 @@ const FIELD_LABELS: Record<string, MessageKey> = {
   back_offset_x_mm: 'impose.offsetX',
   back_offset_y_mm: 'impose.offsetY',
   custom_signatures: 'impose.customSigs',
+  page_range: 'impose.pageRange',
   sheet_margin_mm: 'impose.sheetMargin',
   'sewing_marks.stations': 'impose.sewingStations',
   'sewing_marks.margin_mm': 'impose.sewingMargin',
@@ -196,6 +199,9 @@ function fieldLabel(field: string): MessageKey | undefined {
 
 function formatRange(range: RangeViolation, t: Translate): string {
   const { field, min, max, unit, got } = range;
+  if (field === 'page_range' && got !== undefined) {
+    return t('impose.pageRangeError.exceeds', { page: got, total: max });
+  }
   if (field.includes('caption') && unit === 'characters' && got !== undefined) {
     return t('err.captionTooLong', { max, got });
   }
@@ -266,6 +272,7 @@ function localize(err: QuireError, t: Translate): string | HumanError | null {
   const stageCause = reason && STAGE_CAUSES[reason];
   if (stageCause) return t(stageCause[0], { cause: t(stageCause[1]) });
   if (limit !== undefined) {
+    if (reason === 'too_many_selected_pages') return t('warn.pageRangeTooManyPages', { limit });
     if (reason === 'image_pixel_limit') return t('errors.imagePixelLimit', { max: limit / 1_000_000 });
     if (reason === 'combine_too_many_files') return t('errors.combineTooManyFiles', { max: limit });
     const size = formatByteLimit(limit, t);
@@ -473,8 +480,9 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
         ? t('warn.pagesScaledTo', { page, cell, pct: formatPrintScalePercent(detail.scale_percent, fmt) })
         : t('warn.pagesWillScale', { page, cell });
     }
+    case 'printed_gutter_narrow':
     case 'inner_gutter_narrow':
-      return t('warn.innerGutterNarrow', {
+      return t(detail.kind === 'printed_gutter_narrow' ? 'warn.printedGutterNarrow' : 'warn.innerGutterNarrow', {
         inner: f1(detail.inner_mm),
         spine: f1(detail.spine_mm),
         recommended: f1(detail.recommended_mm),
@@ -648,13 +656,14 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
         sheet: `${f1(detail.sheet_w_mm)}×${f1(detail.sheet_h_mm)} mm`,
         page: `${f1(detail.page_w_mm)}×${f1(detail.page_h_mm)} mm`,
       });
+    case 'printed_spine_thick':
     case 'spine_thick':
       return detail.is_pdf
         ? t('warn.spineThickPdf', {
             spine: f1(detail.spine_mm),
             limit: f1(detail.limit_mm),
           })
-        : t('warn.spineThickEpub', {
+        : t(detail.kind === 'printed_spine_thick' ? 'warn.printedSpineThick' : 'warn.spineThickEpub', {
             spine: f1(detail.spine_mm),
             limit: f1(detail.limit_mm),
           });

@@ -20,7 +20,6 @@ import {
   parseCustomSigDraft,
   resolveSigPreset,
   snapCreepMm,
-  validatePageRangeDraft,
   viewForImposeLink,
 } from './imposeOptionsModel';
 
@@ -65,7 +64,6 @@ function buildTestSections(uprightSource = true) {
     onEditStack: () => {},
     onCaliperChange: () => {},
     onCustomSigsDraftChange: () => {},
-    onPageRangeDraftChange: () => {},
     onOpenSignaturesMap: () => {},
   });
 }
@@ -162,21 +160,6 @@ describe('Impose Options blur-commit draft validation invariants', () => {
     ).toContain('impose.customSigsError.outOfRange');
   });
 
-  it('validates 1-based page ranges including open-ended ranges, reversals, and page-count caps', () => {
-    expect(validatePageRangeDraft('   ', 32, t)).toEqual({ normalized: null, error: null });
-    expect(validatePageRangeDraft('1-8, 12, 20-', 32, t)).toEqual({
-      normalized: '1-8, 12, 20-',
-      error: null,
-    });
-    expect(validatePageRangeDraft('1,,3', 32, t).error).toContain('impose.pageRangeError.empty');
-    expect(validatePageRangeDraft('0-8', 32, t).error).toContain('impose.pageRangeError.startAtOne');
-    expect(validatePageRangeDraft('10-4', 32, t).error).toContain('impose.pageRangeError.reversed');
-    expect(validatePageRangeDraft('1-40', 32, t).error).toContain('impose.pageRangeError.exceeds');
-    expect(validatePageRangeDraft('40-', 32, t).error).toContain('impose.pageRangeError.exceeds');
-    expect(validatePageRangeDraft('1-2-3', 32, t).error).toContain(
-      'impose.pageRangeError.invalidRange',
-    );
-  });
 });
 
 describe('Impose Options presets, snapping, and section contracts', () => {

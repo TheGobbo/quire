@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { QuireError, type VolumeSettingsView } from '@/client/types';
+import { QuireError, type StructuredWarning, type VolumeSettingsView } from '@/client/types';
 import { defaultTranslator } from '@/i18n';
 import { createStudioStore } from './createStudioStore';
 import { applyOptimisticImposition, applyOptimisticTypography, isImposedViewCurrent } from './helpers';
@@ -286,6 +286,38 @@ describe('Impose Options preview edits', () => {
     expect(client.calibrationSheetPdf).toHaveBeenCalledExactlyOnceWith(1);
     expect(handle.hasPendingPatches()).toBe(false);
     handle.dispose();
+  });
+
+  it('isolates a refused range draft from both adjacent writes and reports it only at the field', async () => {
+    const { handle, client, state } = await openImposeOptions();
+    const setter = vi.mocked(client.setImposition);
+    const write = setter.getMockImplementation()!;
+    const initial = state().volumeSettings!.imposition;
+    const onInvalid = vi.fn();
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    try {
+      setter.mockImplementationOnce(async (...args) => {
+        await held;
+        return write(...args);
+      }).mockRejectedValueOnce(new QuireError('bad range', 'invalid_input', { reason: 'invalid_page_range' }));
+      const before = state().updateImposition({ creep_mm: 0.7 });
+      const range = state().updateImposition({ page_range: '3-1' }, onInvalid);
+      const after = state().updateImposition({ fold_marks: !initial.fold_marks });
+      expect(state().volumeSettings?.imposition.page_range).toBe(initial.page_range);
+      release();
+      expect(await Promise.all([before, range, after])).toEqual([true, false, true]);
+      expect(setter).toHaveBeenNthCalledWith(2, 1, { page_range: '3-1' });
+      expect(onInvalid).toHaveBeenCalledExactlyOnceWith(defaultTranslator.t('impose.pageRangeError.syntax'));
+      expect(state().volumeSettings?.imposition).toEqual({
+        ...initial, creep_mm: 0.7, fold_marks: !initial.fold_marks,
+      });
+      expect(state().problemLog).toHaveLength(0);
+      expect(state().lastError).toBeNull();
+    } finally {
+      release();
+      handle.dispose();
+    }
   });
 
   it('retains the confirmed geometry and refreshes existing sheets after a separate setting fails', async () => {
@@ -854,6 +886,37 @@ describe('createStudioStore (layout, compile & dialog handoffs)', () => {
     expect(store.getState().activeModal?.kind === 'imposeOptions').toBe(false);
 
     handle.dispose();
+  });
+
+  it('refreshes manual binding measurements while retaining rendered ink and conversion findings', async () => {
+    const spine = (mm: number): StructuredWarning => ({
+      code: 'spine_thick', message: String(mm), informational: false,
+      detail: { kind: 'printed_spine_thick', spine_mm: mm, limit_mm: 40, is_pdf: true },
+    });
+    const stamp: StructuredWarning = {
+      code: 'dropped_content', message: 'Missing printable annotation', page: 6, informational: false,
+    };
+    const { handle, client, state } = await openImposeOptions();
+    const pdfBytes = new Uint8Array([37, 80, 68, 70]);
+    try {
+      handle.store.setState({
+        imposedOutput: {
+          pdfBytes, warnings: [stamp.message, '42.4'], structured_warnings: [stamp, spine(42.4)],
+        },
+      });
+      for (const [caliper, warnings] of [[0.39, [spine(41.3)]], [0.1, []]] as const) {
+        vi.mocked(client.setImposition).mockResolvedValueOnce({
+          ...state().volumeSettings!, paper_caliper_mm: caliper, compiled_structured_warnings: [...warnings],
+        });
+        expect(await state().updateImposition({ paper_caliper_mm: caliper })).toBe(true);
+        expect(state().imposedOutput?.pdfBytes).toBe(pdfBytes);
+        expect(state().imposedOutput?.structured_warnings).toEqual([stamp, ...warnings]);
+        expect(state().imposedOutput?.warnings).toEqual([stamp, ...warnings].map((w) => w.message));
+        expect(state().reimposeOwed).toBe(false);
+      }
+    } finally {
+      handle.dispose();
+    }
   });
 
   it('re-imposes on a caliper-only patch in auto creep mode, skips in manual mode, and supports targeting another volume in updateTypography', async () => {

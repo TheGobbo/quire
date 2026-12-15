@@ -132,17 +132,32 @@ export function warningActionsFor(
           },
         ],
       };
-    case 'inner_gutter_narrow':
+    case 'inner_gutter_narrow': {
+      const printed = warn.detail?.kind === 'printed_gutter_narrow' ? warn.detail : null;
+      const outer = printed?.signature_margins.find(
+        (m) => m.page === warn.page && m.inner_mm === printed.inner_mm,
+      )?.uses_outer;
       return {
         text: formatStructuredWarning(warn, i18n),
         actions: [
           {
-            label: t('inspector.actInnerMargin'),
+            label: outer ? t('palette.cmd.marginOuter.beacon') : t('inspector.actInnerMargin'),
             tab: 'typeset',
-            selector: '[data-testid="input-margin-inner"]',
-            beaconLabel: t('inspector.beaconInnerMargin'),
+            selector: outer ? '[data-testid="input-margin-outer"]' : '[data-testid="input-margin-inner"]',
+            beaconLabel: outer ? t('palette.cmd.marginOuter.beacon') : t('inspector.beaconInnerMargin'),
           },
+          ...(printed
+            ? [imposeOption(t('impose.scalingMode'), 'select-scaling-mode')]
+            : []),
         ],
+      };
+    }
+    case 'spine_thick':
+      return {
+        text: formatStructuredWarning(warn, i18n),
+        actions: warn.detail?.kind === 'printed_spine_thick'
+          ? [imposeOption(t('impose.pageRange'), 'input-page-range')]
+          : [],
       };
     case 'general':
     case 'missing_glyphs': {
@@ -267,6 +282,8 @@ export interface EngineWarningSources {
     Partial<Pick<BookDiagnostics, 'image_warnings'>>) | null;
   chapterPreview?: Pick<ChapterPreview, 'structured_warnings'> | null;
   imposedOutput?: Pick<ImposedOutput, 'warnings' | 'structured_warnings'> | null;
+  /** The Inspector shows both outputs. An export only checks the file being saved. */
+  output?: 'reading' | 'imposed';
   extra?: InspectorWarning[];
   imageWarnings?: ImageDiagnostic[];
 }
@@ -343,6 +360,11 @@ export function collectEngineWarnings(
   ];
   const seen = new Set<string>();
   return rawWarnings.filter((w) => {
+    if (sources.output === 'reading' && isSheetImpositionOnlyWarning(w)) return false;
+    if (isReadingBindingWarning(w)) {
+      if (sources.output === 'imposed') return false;
+      if (!sources.output && samePrintedMeasurement(w.detail, rawWarnings)) return false;
+    }
     if (w.detail?.kind === 'unreadable_image' && oversized.has(w.detail.asset_id)) return false;
     const formatted = formatStructuredWarning(w, i18n);
     const chapter = w.detail?.kind === 'static_index_pages' ? w.detail.node_id : overrideWarningNode(w);
@@ -380,7 +402,10 @@ export function countedWarnings(warnings: InspectorWarning[]): InspectorWarning[
   for (const warning of warnings) {
     if (isInformationalWarning(warning)) continue;
     if (blocksPrint(warning)) blocked.push(warning);
-    else if (warning.code === 'missing_glyphs' || warning.code === 'dropped_content') missing.push(warning);
+    else if (
+      warning.code === 'missing_glyphs' || warning.code === 'dropped_content' ||
+      warning.code === 'back_page_clipped' || warning.code === 'creep_clips_page'
+    ) missing.push(warning);
     else others.push(warning);
   }
   return blocked.concat(missing, others);
@@ -439,8 +464,30 @@ const SHEET_IMPOSITION_ONLY_WARNING_CODES: Record<WarningCode, boolean> = {
   general: false,
 };
 
-export function isSheetImpositionOnlyWarning(warn: Pick<InspectorWarning, 'code'>): boolean {
-  return SHEET_IMPOSITION_ONLY_WARNING_CODES[warn.code];
+export function isPrintedBindingWarning({ detail }: Pick<InspectorWarning, 'detail'>): boolean {
+  return detail?.kind === 'printed_gutter_narrow'
+    || detail?.kind === 'printed_spine_thick'
+    || (detail?.kind === 'spine_thick' && detail.is_pdf);
+}
+
+export function isSheetImpositionOnlyWarning(warning: Pick<InspectorWarning, 'code' | 'detail'>): boolean {
+  return SHEET_IMPOSITION_ONLY_WARNING_CODES[warning.code] || isPrintedBindingWarning(warning);
+}
+
+function isReadingBindingWarning({ detail }: InspectorWarning): boolean {
+  return detail?.kind === 'inner_gutter_narrow'
+    || (detail?.kind === 'spine_thick' && !detail.is_pdf);
+}
+
+/** When both outputs agree, keep the sheet warning with its link to the tightest page. */
+function samePrintedMeasurement(reading: InspectorWarning['detail'], warnings: InspectorWarning[]): boolean {
+  return warnings.some(({ detail }) => {
+    if (reading?.kind === 'spine_thick' && detail?.kind === 'printed_spine_thick') {
+      return detail.spine_mm === reading.spine_mm;
+    }
+    return reading?.kind === 'inner_gutter_narrow' && detail?.kind === 'printed_gutter_narrow'
+      && detail.inner_mm === reading.inner_mm && detail.spine_mm === reading.spine_mm;
+  });
 }
 
 /** Deliberate exclusions only need a reminder while their text is open. */
@@ -473,12 +520,12 @@ export function exportPreflightEngineWarnings(
   const extra = excluded ? [excluded] : [];
   if (kind === 'imposed') {
     const { diagnostics, volumeSettings, imposedOutput } = sources;
-    const warnings = collectCountedEngineWarnings({ diagnostics, volumeSettings, imposedOutput, extra }, i18n);
+    const warnings = collectCountedEngineWarnings({
+      diagnostics, volumeSettings, imposedOutput, extra, output: kind,
+    }, i18n);
     return warnings.flatMap((warning) => imposedWarningForDelivery(warning, delivery));
   }
-  return collectCountedEngineWarnings({ diagnostics: sources.diagnostics, extra }, i18n).filter(
-    (w) => !isSheetImpositionOnlyWarning(w),
-  );
+  return collectCountedEngineWarnings({ diagnostics: sources.diagnostics, extra, output: kind }, i18n);
 }
 
 /** Keep the same groups as a full export, narrowing a reprint to its own signature. */
@@ -489,6 +536,14 @@ function imposedWarningForDelivery(warning: InspectorWarning, delivery?: ExportP
   }
   if (delivery?.type !== 'signature') return [warning];
   const signature = delivery.signatureIndex;
+  if (detail?.kind === 'printed_gutter_narrow') {
+    const margin = detail.signature_margins.find((m) => m.signature === signature);
+    return margin ? [{
+      ...warning,
+      page: margin.page,
+      detail: { ...detail, inner_mm: margin.inner_mm, signature_margins: [margin] },
+    }] : [];
+  }
   if (detail?.kind === 'empty_signature_pass') {
     if (detail.signature !== signature && !detail.additional_signatures?.includes(signature)) return [];
     return [{ ...warning, detail: { kind: detail.kind, signature, backs_only: detail.backs_only } }];

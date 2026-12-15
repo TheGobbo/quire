@@ -1730,30 +1730,14 @@ impl QuireSession {
             let sheet_tag = sheet_size_slug(&imp_spec);
 
             let mut warnings = ImportWarningLog::new();
-            for warning in job.plan_warnings() {
-                warnings.push_structured_summary(warning.clone());
-            }
-            let mut min_scale = 1.0;
-            let mut scale_warning = None;
             let mut cursor = Cursor::new(Vec::new());
-            {
+            let job_warnings = {
                 let mut writer = ZipWriter::new(&mut cursor);
                 let opts =
                     SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
-                for sig in 1..=num_sigs {
-                    let imposed = job.render_zip_member(sig)?;
-                    imposed.ensure_pages_visible()?;
-                    // Keep the worst actual reduction
-                    // across the set and bound page-specific source PDF warnings separately.
-                    for warning in imposed.structured_warnings {
-                        if warning.code == WarningCode::PagesScaledDown {
-                            if imposed.scale_factor < min_scale {
-                                min_scale = imposed.scale_factor;
-                                scale_warning = Some(warning);
-                            }
-                        } else if warning.page.is_some()
-                            && warning.code != WarningCode::MixedSizeMarksSuppressed
-                        {
+                let job_warnings = job.render_signatures(|sig, pdf_bytes, page_warnings| {
+                    for warning in page_warnings {
+                        if warning.page.is_some() {
                             warnings.push_structured_with(|| warning);
                         } else {
                             warnings.push_structured_summary(warning);
@@ -1766,14 +1750,16 @@ impl QuireSession {
                         .start_file(fname, opts)
                         .map_err(|e| SessionError::InvalidInput(format!("zip write error: {e}")))?;
                     writer
-                        .write_all(&imposed.pdf_bytes)
+                        .write_all(&pdf_bytes)
                         .map_err(|e| SessionError::InvalidInput(format!("zip write error: {e}")))?;
-                }
+                    Ok(())
+                })?;
                 writer
                     .finish()
                     .map_err(|e| SessionError::InvalidInput(format!("zip finalize error: {e}")))?;
-            }
-            if let Some(warning) = scale_warning {
+                job_warnings
+            };
+            for warning in job_warnings {
                 warnings.push_structured_summary(warning);
             }
             if let Some(diag) = self.compiled_diagnostics(volume_id) {
@@ -1987,6 +1973,14 @@ impl QuireSession {
                 for warning in &mut imposed.structured_warnings {
                     if let Some(page) = &mut warning.page {
                         *page += start_page - 1;
+                    }
+                    if let Some(WarningDetail::PrintedGutterNarrow {
+                        signature_margins, ..
+                    }) = &mut warning.detail
+                    {
+                        for margin in signature_margins {
+                            margin.page += start_page - 1;
+                        }
                     }
                 }
                 imposed

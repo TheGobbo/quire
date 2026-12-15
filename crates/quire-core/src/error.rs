@@ -149,6 +149,8 @@ pub enum ErrorReason {
     CorruptZip,
     InvalidStructure,
     InvalidSettings,
+    InvalidPageRange,
+    TooManySelectedPages,
     NoFonts,
     InvalidImposeOption,
     ImageTooLarge,
@@ -173,6 +175,7 @@ impl ErrorReason {
             Self::CombineTooLarge => Some(crate::model::bounds::MAX_COMBINE_INPUT_BYTES as u64),
             Self::ImageTooLarge => Some(crate::images::MAX_IMAGE_ASSET_BYTES as u64),
             Self::ImagePixelLimit => Some(crate::images::MAX_IMAGE_PIXELS),
+            Self::TooManySelectedPages => Some(crate::model::MAX_PAGE_RANGE_PAGES as u64),
             _ => None,
         }
     }
@@ -268,6 +271,10 @@ pub enum SpecError {
     #[error("{0}")]
     Settings(String),
     #[error("{0}")]
+    InvalidPageRange(String),
+    #[error("page_range selects more than {0} pages")]
+    TooManySelectedPages(usize),
+    #[error("{0}")]
     Structure(String),
     #[error("{0}")]
     MissingAsset(String),
@@ -279,6 +286,8 @@ impl SpecError {
     pub const fn reason(&self) -> ErrorReason {
         match self {
             Self::Range(_) | Self::Settings(_) => ErrorReason::InvalidSettings,
+            Self::InvalidPageRange(_) => ErrorReason::InvalidPageRange,
+            Self::TooManySelectedPages(_) => ErrorReason::TooManySelectedPages,
             Self::Structure(_) => ErrorReason::InvalidStructure,
             Self::MissingAsset(_) => ErrorReason::MissingAsset,
             Self::UnsupportedVersion(_) => ErrorReason::UnsupportedVersion,

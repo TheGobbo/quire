@@ -491,6 +491,12 @@ impl ImpositionSpec {
     }
 
     pub fn validate(&self) -> Result<(), SpecError> {
+        self.validate_and_parse_range().map(drop)
+    }
+
+    pub(crate) fn validate_and_parse_range(
+        &self,
+    ) -> Result<Option<Vec<PageRangeSegment>>, SpecError> {
         let b = BOUNDS.imposition;
         let mm = Some(RangeUnit::Mm);
         b.sheet_width_mm
@@ -536,13 +542,13 @@ impl ImpositionSpec {
             .check("front_flyleaves", self.front_flyleaves, None)?;
         b.back_flyleaves
             .check("back_flyleaves", self.back_flyleaves, None)?;
-        if let Some(ref raw) = self.page_range {
-            let trimmed = raw.trim();
-            if !trimmed.is_empty() {
-                validate_page_range_syntax(trimmed).map_err(SpecError::Settings)?;
-            }
-        }
-        Ok(())
+        self.page_range
+            .as_deref()
+            .map(str::trim)
+            .filter(|raw| !raw.is_empty())
+            .map(parse_page_range_segments)
+            .transpose()
+            .map_err(SpecError::InvalidPageRange)
     }
 }
 
@@ -591,6 +597,11 @@ impl Default for ImpositionSpec {
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct SignaturePlan {
     pub logical_pages: usize,
+    // Zero-based source page for each logical position in an explicit, valid range.
+    // Repetitions are intentional. Without a mapping, positions follow the source in order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional))]
+    pub source_page_indices: Option<Vec<usize>>,
     pub padded_pages: usize,
     pub blank_pages: usize,
     #[serde(default = "default_folio_pages_per_sheet")]
@@ -609,6 +620,14 @@ pub struct SignaturePlan {
     pub sheets_per_sig: Vec<usize>,
 }
 
+impl SignaturePlan {
+    pub(crate) fn source_page_index(&self, logical: usize) -> usize {
+        self.source_page_indices
+            .as_ref()
+            .map_or(logical, |pages| pages[logical])
+    }
+}
+
 /// Parses and validates the syntax of a 1-based page range string such as `"1-16"` or `"1-8, 25-32, 40-"`.
 pub(crate) fn parse_page_range_segments(raw: &str) -> Result<Vec<PageRangeSegment>, String> {
     let trimmed = raw.trim();
@@ -621,7 +640,7 @@ pub(crate) fn parse_page_range_segments(raw: &str) -> Result<Vec<PageRangeSegmen
         if tok.is_empty() {
             return Err(format!("page_range '{raw}' contains an empty range entry"));
         }
-        if let Some((start_s, end_s)) = tok.split_once('-') {
+        let segment = if let Some((start_s, end_s)) = tok.split_once('-') {
             let start: usize = start_s.trim().parse().map_err(|_| {
                 format!("page_range '{raw}': invalid start page '{start_s}' in '{tok}'")
             })?;
@@ -644,7 +663,7 @@ pub(crate) fn parse_page_range_segments(raw: &str) -> Result<Vec<PageRangeSegmen
                 }
                 Some(end)
             };
-            segments.push(PageRangeSegment { start, end });
+            PageRangeSegment { start, end }
         } else {
             let single: usize = tok
                 .parse()
@@ -654,10 +673,15 @@ pub(crate) fn parse_page_range_segments(raw: &str) -> Result<Vec<PageRangeSegmen
                     "page_range '{raw}': page numbers are 1-based (got 0)"
                 ));
             }
-            segments.push(PageRangeSegment {
+            PageRangeSegment {
                 start: single,
                 end: Some(single),
-            });
+            }
+        };
+        // Each entry selects at least one page. Expansion must stop by the first
+        // excess entry, but syntax errors anywhere in the input still take priority.
+        if segments.len() <= MAX_PAGE_RANGE_PAGES {
+            segments.push(segment);
         }
     }
     Ok(segments)

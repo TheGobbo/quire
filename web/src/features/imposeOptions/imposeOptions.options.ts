@@ -71,7 +71,6 @@ export interface ImposeOptionsBuilderContext {
   onEditStack: (mm: number, sheets: number) => void;
   onCaliperChange: (caliperMm: number) => void;
   onCustomSigsDraftChange: (next: string) => void;
-  onPageRangeDraftChange: (next: string) => void;
   /** Opens the Signatures Map, which replaces this dialog, through the dialog's guard. */
   onOpenSignaturesMap: (dialog: QDialogActions) => void;
 }
@@ -116,7 +115,6 @@ export function buildImposeOptionsSections(
     onEditStack,
     onCaliperChange,
     onCustomSigsDraftChange,
-    onPageRangeDraftChange,
     onOpenSignaturesMap,
   } = ctx;
 
@@ -245,7 +243,6 @@ export function buildImposeOptionsSections(
             disabled,
             testId: 'input-page-range',
             errorTestId: 'page-range-error',
-            onDraftChange: onPageRangeDraftChange,
           }),
       },
       {

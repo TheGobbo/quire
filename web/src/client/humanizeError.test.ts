@@ -144,6 +144,17 @@ describe('humanizeError', () => {
   it('formats range violations from the field, bounds, and unit the core reports', () => {
     const range = (r: RangeViolation) =>
       new QuireError('reworded range prose', 'invalid_input', { reason: 'invalid_settings', range: r });
+    expectLocalized(range({ field: 'page_range', min: 1, max: 16, unit: 'pages', got: 19 }), (t) =>
+      t('impose.pageRangeError.exceeds', { page: 19, total: 16 }),
+    );
+    expectLocalized(
+      new QuireError('wrong order', 'invalid_input', { reason: 'invalid_page_range' }),
+      (t) => t('impose.pageRangeError.syntax'),
+    );
+    expectLocalized(
+      new QuireError('too long', 'invalid_input', { reason: 'too_many_selected_pages', limit: 140 }),
+      (t) => t('warn.pageRangeTooManyPages', { limit: 140 }),
+    );
     expect(
       humanizeError(range({ field: 'trim_width_mm', min: 50, max: 500, unit: 'mm', got: 10 }), en.t)
         .message,
@@ -558,6 +569,8 @@ describe('humanizeError', () => {
       { kind: 'spine_bounds_suppressed', head: true, tail: true },
       { kind: 'pages_scaled_down', page_w_mm: 210, page_h_mm: 297, cell_w_mm: 148.5, cell_h_mm: 210, format: 'folio', scale_percent: 70.7 },
       { kind: 'pages_scaled_down', page_w_mm: 210, page_h_mm: 297, cell_w_mm: 148.5, cell_h_mm: 210, format: 'quarto', scale_percent: null },
+      { kind: 'printed_gutter_narrow', inner_mm: 7, spine_mm: 9, recommended_mm: 8,
+        signature_margins: [{ signature: 2, page: 5, inner_mm: 7, uses_outer: false }] },
       { kind: 'inner_gutter_narrow', inner_mm: 12, spine_mm: 24, recommended_mm: 18 },
       { kind: 'outer_margins_narrow', outer_mm: 6, top_mm: 10, bottom_mm: 10, min_mm: 8 },
       { kind: 'missing_glyphs', distinct_count: 1, samples: 'U+4E2D (中)' },
@@ -618,6 +631,7 @@ describe('humanizeError', () => {
       { kind: 'sheet_orientation_mismatch', format: 'quarto', sheet_w_mm: 297, sheet_h_mm: 210, page_w_mm: 105, page_h_mm: 148 },
       { kind: 'spine_thick', spine_mm: 48.2, limit_mm: 45, is_pdf: false },
       { kind: 'spine_thick', spine_mm: 48.2, limit_mm: 45, is_pdf: true },
+      { kind: 'printed_spine_thick', spine_mm: 48.2, limit_mm: 45, is_pdf: false },
       { kind: 'collation_marks_dense', signatures: 36, threshold: 30 },
       { kind: 'vertical_writing_fallback', right_bound: false },
       { kind: 'vertical_writing_fallback', right_bound: true },

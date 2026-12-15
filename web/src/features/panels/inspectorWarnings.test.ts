@@ -146,6 +146,55 @@ describe('inspectorWarnings', () => {
     ]);
   });
 
+  it('ties binding advice to the requested file, signature and source page', () => {
+    const gutter = { code: 'inner_gutter_narrow', message: '', informational: false } as const;
+    const reading = {
+      ...gutter,
+      detail: { kind: 'inner_gutter_narrow', inner_mm: 7, spine_mm: 4, recommended_mm: 8 },
+    } as const;
+    const folded = {
+      ...gutter,
+      page: 7,
+      detail: {
+        kind: 'printed_gutter_narrow' as const, inner_mm: 1, spine_mm: 46, recommended_mm: 20.1,
+        signature_margins: [
+          { signature: 1, page: 7, inner_mm: 1, uses_outer: false },
+          { signature: 3, page: 2, inner_mm: 12, uses_outer: true },
+        ],
+      },
+    };
+    const spine = { code: 'spine_thick', message: '', informational: false } as const;
+    const printedSpine = {
+      ...spine,
+      detail: { kind: 'printed_spine_thick', spine_mm: 46, limit_mm: 40, is_pdf: false },
+    } as const;
+    const readingSpine = {
+      ...spine,
+      detail: { kind: 'spine_thick', spine_mm: 70, limit_mm: 40, is_pdf: false },
+    } as const;
+    const sources = {
+      diagnostics: { warnings: [], structured_warnings: [reading, readingSpine, folded, printedSpine] },
+      imposedOutput: { warnings: [], structured_warnings: [folded, printedSpine] },
+    };
+    expect(exportPreflightEngineWarnings('reading', sources, enI18n)).toEqual([reading, readingSpine]);
+    expect(exportPreflightEngineWarnings('imposed', sources, enI18n)).toEqual([folded, printedSpine]);
+    const reprint = (signatureIndex: number) => exportPreflightEngineWarnings(
+      'imposed', sources, enI18n, { type: 'signature', signatureIndex },
+    );
+    expect(reprint(1)[0]).toMatchObject({ page: 7, detail: { inner_mm: 1 } });
+    expect(reprint(2)).toEqual([printedSpine]);
+    expect(reprint(3)[0]).toMatchObject({ page: 2, detail: { inner_mm: 12 } });
+    for (const i18n of [enI18n, ptI18n, esI18n, frI18n, deI18n]) {
+      expect(warningActionsFor(reprint(1)[0], i18n).actions[0].selector).toContain('input-margin-inner');
+      expect(warningActionsFor(reprint(3)[0], i18n).actions[0].selector).toContain('input-margin-outer');
+    }
+    expect(collectEngineWarnings(sources, enI18n)).toHaveLength(4);
+    const same = { ...reading, detail: { ...reading.detail, inner_mm: 1, spine_mm: 46, recommended_mm: 20.1 } };
+    expect(collectEngineWarnings({
+      diagnostics: { warnings: [], structured_warnings: [same, folded] },
+    }, enI18n)).toEqual([folded]);
+  });
+
   it('keeps skipped artwork actionable for each affected chapter, even on the same page', () => {
     const repeated = [4, 7, 4].map((node_id) => ({
       code: 'general' as const,

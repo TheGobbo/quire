@@ -101,6 +101,17 @@ pub enum ImportSplitRule {
     EpubSpineFiles,
 }
 
+/// The tightest printed fold on one affected signature. Page and signature are one-based.
+/// `uses_outer` indicates that the page selection put the original fore-edge against the fold.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct SignatureMargin {
+    pub signature: usize,
+    pub page: usize,
+    pub inner_mm: f64,
+    pub uses_outer: bool,
+}
+
 /// Structured payload attached to a [`StructuredWarning`] so adapters and the Studio UI can
 /// render localized messages with locale-formatted numbers without parsing English prose.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -153,6 +164,12 @@ pub enum WarningDetail {
         inner_mm: f64,
         spine_mm: f64,
         recommended_mm: f64,
+    },
+    PrintedGutterNarrow {
+        inner_mm: f64,
+        spine_mm: f64,
+        recommended_mm: f64,
+        signature_margins: Vec<SignatureMargin>,
     },
     OuterMarginsNarrow {
         outer_mm: f64,
@@ -300,6 +317,11 @@ pub enum WarningDetail {
         page_h_mm: f64,
     },
     SpineThick {
+        spine_mm: f64,
+        limit_mm: f64,
+        is_pdf: bool,
+    },
+    PrintedSpineThick {
         spine_mm: f64,
         limit_mm: f64,
         is_pdf: bool,
@@ -689,6 +711,7 @@ impl WarningDetail {
             | Self::SewingMarksSuppressed
             | Self::PagesScaledDown { .. }
             | Self::InnerGutterNarrow { .. }
+            | Self::PrintedGutterNarrow { .. }
             | Self::OuterMarginsNarrow { .. }
             | Self::MissingGlyphs { .. }
             | Self::FontFallback { .. }
@@ -720,6 +743,7 @@ impl WarningDetail {
             | Self::BlankSignatureSelection { .. }
             | Self::SheetOrientationMismatch { .. }
             | Self::SpineThick { .. }
+            | Self::PrintedSpineThick { .. }
             | Self::CollationMarksDense { .. }
             | Self::VerticalWritingFallback { .. }
             | Self::StaticIndexPages { .. }
@@ -878,6 +902,20 @@ fn round1(v: f64) -> f64 {
 fn round2(v: f64) -> f64 {
     let r = (v * 100.0).round() / 100.0;
     if r == 0.0 { 0.0 } else { r }
+}
+
+// Keep a narrow margin visibly below the recommendation at the displayed precision.
+fn gutter_measurements(inner: f64, spine: f64, recommended: f64) -> (f64, f64, f64) {
+    let minimum = (recommended * 10.0 - 1e-9).ceil() / 10.0;
+    // A PDF MediaBox has less precision than the layout. Ignore sub-micron noise at
+    // half-tenths so the same fold rounds identically in the preview and the file.
+    let shown = round1((inner * 10_000.0).round() / 10_000.0);
+    let available = if inner < recommended && shown >= minimum {
+        round1(minimum - 0.1)
+    } else {
+        shown
+    };
+    (available, round1(spine), minimum)
 }
 
 /// Constructors for core-emitted structured warnings: each producer builds the code, the
@@ -1817,16 +1855,44 @@ impl StructuredWarning {
 
     pub(crate) fn inner_gutter_narrow(inner_mm: f64, spine_mm: f64, recommended_mm: f64) -> Self {
         let (inner_mm, spine_mm, recommended_mm) =
-            (round1(inner_mm), round1(spine_mm), round1(recommended_mm));
+            gutter_measurements(inner_mm, spine_mm, recommended_mm);
         Self::new(
             WarningCode::InnerGutterNarrow,
             format!(
-                "inner gutter margin ({inner_mm:.1} mm) is narrow for a {spine_mm:.1} mm spine (>= {recommended_mm:.1} mm recommended so text stays legible near the fold)"
+                "Reading pages leave {inner_mm:.1} mm at the fold. Allow at least {recommended_mm:.1} mm for a {spine_mm:.1} mm spine."
             ),
             Some(WarningDetail::InnerGutterNarrow {
                 inner_mm,
                 spine_mm,
                 recommended_mm,
+            }),
+        )
+    }
+
+    pub(crate) fn printed_gutter_narrow(
+        inner_mm: f64,
+        spine_mm: f64,
+        recommended_mm: f64,
+        margins: impl Iterator<Item = SignatureMargin>,
+    ) -> Self {
+        let signature_margins = margins
+            .map(|margin| SignatureMargin {
+                inner_mm: gutter_measurements(margin.inner_mm.max(0.0), spine_mm, recommended_mm).0,
+                ..margin
+            })
+            .collect();
+        let (inner_mm, spine_mm, recommended_mm) =
+            gutter_measurements(inner_mm.max(0.0), spine_mm, recommended_mm);
+        Self::new(
+            WarningCode::InnerGutterNarrow,
+            format!(
+                "Printed sheets leave as little as {inner_mm:.1} mm at the fold. Allow at least {recommended_mm:.1} mm for a {spine_mm:.1} mm spine."
+            ),
+            Some(WarningDetail::PrintedGutterNarrow {
+                inner_mm,
+                spine_mm,
+                recommended_mm,
+                signature_margins,
             }),
         )
     }
@@ -2363,20 +2429,32 @@ impl StructuredWarning {
         )
     }
 
-    pub(crate) fn spine_thick(spine_mm: f64, limit_mm: f64, is_pdf: bool) -> Self {
-        let (spine_mm, limit_mm) = (round1(spine_mm), round1(limit_mm));
+    pub(crate) fn reading_spine_thick(spine_mm: f64, limit_mm: f64) -> Self {
+        Self::new(
+            WarningCode::SpineThick,
+            format!(
+                "Reading pages alone make a {spine_mm:.1} mm spine, above the {limit_mm:.0} mm hand-binding comfort limit. Consider splitting the book."
+            ),
+            Some(WarningDetail::SpineThick {
+                spine_mm,
+                limit_mm,
+                is_pdf: false,
+            }),
+        )
+    }
+
+    pub(crate) fn printed_spine_thick(spine_mm: f64, limit_mm: f64, is_pdf: bool) -> Self {
         let advice = if is_pdf {
-            "use a page range to bind in smaller volumes"
+            "Use a page range to bind smaller volumes."
         } else {
-            "consider splitting into smaller physical volumes"
+            "Consider splitting the book."
         };
         Self::new(
             WarningCode::SpineThick,
             format!(
-                "estimated spine thickness ({spine_mm:.1} mm) exceeds {} mm hand-binding comfort limit; {advice}",
-                limit_mm.round() as u32
+                "The printed spine is {spine_mm:.1} mm, above the {limit_mm:.0} mm hand-binding comfort limit. {advice}"
             ),
-            Some(WarningDetail::SpineThick {
+            Some(WarningDetail::PrintedSpineThick {
                 spine_mm,
                 limit_mm,
                 is_pdf,
@@ -3080,6 +3158,7 @@ mod tests {
             ("import_structure_summary", true),
             ("import_untitled_headings", false),
             ("inner_gutter_narrow", false),
+            ("printed_gutter_narrow", false),
             ("line_overflow", false),
             ("text_outside_trim", false),
             ("chapter_folio_overlap", false),
@@ -3117,6 +3196,7 @@ mod tests {
             ("source_pdf_undecodable_streams", false),
             ("source_pdf_unflattened_annotations", false),
             ("spine_thick", false),
+            ("printed_spine_thick", false),
             ("split_added_pages_changed", false),
             ("book_print_selection_reset", false),
             ("split_compile_limit_exceeded", false),
@@ -3225,9 +3305,7 @@ mod tests {
             ..Default::default()
         };
         let plan = crate::impose::plan_signatures_for_document(20, &dup_spec);
-        let selection = crate::impose::parse_page_range("1-4, 3-6", 20).unwrap();
-        let dup_warns =
-            imposition_plan_structured_warnings(20, &dup_spec, &plan, Some(&selection), &[]);
+        let dup_warns = imposition_plan_structured_warnings(20, &dup_spec, &plan, &[]);
         assert_eq!(dup_warns[0].code, WarningCode::PageRangeApplied);
         assert_eq!(
             dup_warns[0].detail,
@@ -3549,6 +3627,7 @@ mod tests {
             "font_missing_style_face",
             "heading_ornament_not_faded",
             "inner_gutter_narrow",
+            "printed_gutter_narrow",
             "line_overflow",
             "text_outside_trim",
             "chapter_folio_overlap",
@@ -3570,6 +3649,7 @@ mod tests {
             "source_pdf_undecodable_streams",
             "source_pdf_unflattened_annotations",
             "spine_thick",
+            "printed_spine_thick",
             "split_added_pages_changed",
             "book_print_selection_reset",
             "split_compile_limit_exceeded",

@@ -1,5 +1,9 @@
+import { humanizeError, toStructuredList } from '@/client/humanizeError';
+import { QuireError } from '@/client/types';
+import { isPrintedBindingWarning } from '@/features/panels/inspectorWarnings';
 import type {
   ImpositionPatch,
+  ImposedOutput,
   QuireClient,
   TypographyPatch,
   VolumeSettingsView,
@@ -39,6 +43,17 @@ function hasUnverifiedAccentColor(patch: TypographyPatch): boolean {
   const trimmed = patch.accent_color.trim();
   if (trimmed === '') return false;
   return !/^#[0-9a-fA-F]{6}$/.test(trimmed);
+}
+
+/** In manual creep the sheet pixels stay valid. Preserve findings from PDF conversion
+ * while replacing the thickness-dependent measurements with the replanned book's. */
+function refreshBindingWarnings(output: ImposedOutput, settings: VolumeSettingsView): ImposedOutput {
+  const current = settings.compiled_structured_warnings ?? settings.structured_warnings ?? [];
+  const structured = [
+    ...toStructuredList(output.structured_warnings, output.warnings).filter((w) => !isPrintedBindingWarning(w)),
+    ...current.filter(isPrintedBindingWarning),
+  ];
+  return { ...output, structured_warnings: structured, warnings: structured.map((w) => w.message) };
 }
 
 function canCoalesceTypographyPatch(base: TypographyPatch, incoming: TypographyPatch): boolean {
@@ -131,7 +146,11 @@ export function createLayoutSlice(
 
   // Geometry previews take the complete spec. Keep continuous edits in the ordinary per-volume
   // queue until leaving Options or a command needs committed settings, without a promise per step.
-  const enqueueImposition = (patch: ImpositionPatch, resolveResult?: (ok: boolean) => void) => {
+  const enqueueImposition = (
+    patch: ImpositionPatch,
+    resolveResult?: (ok: boolean) => void,
+    onInvalid?: (message: string) => void,
+  ) => {
     if (get().openingProject) {
       resolveResult?.(false);
       return;
@@ -144,13 +163,14 @@ export function createLayoutSlice(
     // A separately validated change (e.g. a sheet too small for its margin) must never
     // roll back the valid marks or offsets the user adjusted before it.
     const delivery = resolveResult ? 'immediate' : 'staged';
-    if (last && last.gen === callGen && last.delivery === delivery) {
+    if (last && last.gen === callGen && last.delivery === delivery && !last.onInvalid && !onInvalid) {
       last.patch = mergeImpositionPatch(last.patch, patch);
       if (resolveResult) last.resolvers.push(resolveResult);
     } else {
       queue.push({
         gen: callGen,
         delivery,
+        onInvalid,
         patch,
         snapshot: shownBefore?.volume_id === targetVolId ? shownBefore : null,
         resolvers: resolveResult ? [resolveResult] : [],
@@ -158,7 +178,7 @@ export function createLayoutSlice(
     }
     rt.impPendingByVol.set(targetVolId, queue);
 
-    if (shownBefore && shownBefore.volume_id === targetVolId) {
+    if (!onInvalid && shownBefore && shownBefore.volume_id === targetVolId) {
       set({ volumeSettings: applyOptimisticImposition(shownBefore, patch) });
     }
   };
@@ -199,7 +219,14 @@ export function createLayoutSlice(
         let succeeded = false;
         try {
           const ok = await h.runAction(async (client) => {
-            const updated = await client.setImposition(volId, nextPatch);
+            let updated: VolumeSettingsView;
+            try {
+              updated = await client.setImposition(volId, nextPatch);
+            } catch (err) {
+              if (!entry.onInvalid || !(err instanceof QuireError) || err.code !== 'invalid_input') throw err;
+              if (h.isStillActive(entryGen, volId)) entry.onInvalid(humanizeError(err, deps.i18n.t).message);
+              return false;
+            }
             if (get().projectGen !== entryGen) return false;
             const prior = confirmed.get(volId) ?? entry.snapshot;
             confirmed.set(volId, updated);
@@ -259,9 +286,10 @@ export function createLayoutSlice(
               }));
             }
 
-            // In manual creep mode, paper caliper only moves the spine estimate and the imposed
-            // sheets stay valid; in auto creep mode, caliper drives the imposed creep directly.
             if (isCaliperOnlyPatch(nextPatch) && updated.imposition.creep_mode !== 'auto') {
+              if (state.imposedOutput && !state.reimposeOwed) {
+                set({ imposedOutput: refreshBindingWarnings(state.imposedOutput, updated) });
+              }
               return true;
             }
 
@@ -567,8 +595,8 @@ export function createLayoutSlice(
 
     stageImposition: (patch) => enqueueImposition(patch),
 
-    updateImposition: (patch) => {
-      const result = new Promise<boolean>((resolve) => enqueueImposition(patch, resolve));
+    updateImposition: (patch, onInvalid) => {
+      const result = new Promise<boolean>((resolve) => enqueueImposition(patch, resolve, onInvalid));
       flushImposition();
       return result;
     },

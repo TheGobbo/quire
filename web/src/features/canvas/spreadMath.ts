@@ -201,43 +201,6 @@ export function encodeOutputSide(
 }
 
 /**
- * Resolves a 1-based page-range expression (e.g. `"10-20, 25"`) against `totalPages` into
- * the ordered list of selected source page numbers. Falls back to `1..totalPages` on empty or
- * invalid input.
- */
-// mirrors crates/quire-core/src/impose/plan.rs (parse_page_range)
-export function resolveSelectedPages(
-  pageRange: string | null | undefined,
-  totalPages: number,
-): number[] {
-  const all = () => Array.from({ length: totalPages }, (_, idx) => idx + 1);
-  const trimmed = pageRange?.trim();
-  if (!trimmed || totalPages <= 0) return all();
-  const selected: number[] = [];
-  for (const rawSeg of trimmed.split(',')) {
-    const seg = rawSeg.trim();
-    if (!seg) return all();
-    if (seg.includes('-')) {
-      const parts = seg.split('-');
-      if (parts.length !== 2) return all();
-      const startStr = parts[0].trim();
-      const endStr = parts[1].trim();
-      if (!/^\d+$/.test(startStr)) return all();
-      const start = Number(startStr);
-      const end = endStr === '' ? totalPages : /^\d+$/.test(endStr) ? Number(endStr) : NaN;
-      if (!Number.isInteger(end) || start < 1 || end < start || end > totalPages) return all();
-      for (let p = start; p <= end; p++) selected.push(p);
-    } else {
-      if (!/^\d+$/.test(seg)) return all();
-      const n = Number(seg);
-      if (n < 1 || n > totalPages) return all();
-      selected.push(n);
-    }
-  }
-  return selected.length > 0 ? selected : all();
-}
-
-/**
  * Wraps joined page runs in a page reference: `p. 5`, `pp. 2–4, 7`, or a locale's own form.
  * `plural` is true for anything other than one single page.
  */

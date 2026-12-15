@@ -1,8 +1,9 @@
 use crate::diagnostics::{PageRangeErrorKind, StructuredWarning};
+use crate::error::{RangeUnit, RangeViolation, SpecError};
 use crate::model::{
     BlankPlacement, DuplexMode, ImpositionSpec, MAX_FLYLEAVES, MAX_PAGE_RANGE_PAGES,
-    MAX_SHEETS_PER_SIGNATURE, PhysicalBook, RangeLimit, SignaturePlan, expand_page_range,
-    parse_page_range_segments,
+    MAX_SHEETS_PER_SIGNATURE, PageRangeSegment, PhysicalBook, RangeLimit, SignaturePlan,
+    expand_page_range, parse_page_range_segments,
 };
 
 impl ImpositionSpec {
@@ -25,8 +26,32 @@ pub fn parse_page_range(raw: &str, total_pages: usize) -> Result<Vec<usize>, Str
     parse_page_range_structured(raw, total_pages).map_err(|w| w.message)
 }
 
-/// Parses a 1-based page range string, returning a directly constructed [`StructuredWarning`]
-/// on failure so core diagnostics do not re-parse English error text.
+pub(crate) fn checked_page_range(
+    segments: &[PageRangeSegment],
+    total_pages: Option<usize>,
+) -> Result<Vec<usize>, SpecError> {
+    // Before typesetting, the highest requested page is a lower bound. Extending
+    // the book can only add pages to open ranges, never rescue an excessive draft.
+    let highest = || {
+        segments
+            .iter()
+            .map(|s| s.end.unwrap_or(s.start))
+            .max()
+            .unwrap_or_default()
+    };
+    let total_pages = total_pages.unwrap_or_else(highest);
+    expand_page_range(segments, total_pages, MAX_PAGE_RANGE_PAGES).map_err(|bound| match bound {
+        RangeLimit::Document(total) => SpecError::Range(RangeViolation {
+            field: "page_range".into(),
+            min: 1.0,
+            max: total as f64,
+            unit: Some(RangeUnit::Pages),
+            got: highest() as f64,
+        }),
+        RangeLimit::Selection(limit) => SpecError::TooManySelectedPages(limit),
+    })
+}
+
 pub(crate) fn parse_page_range_structured(
     raw: &str,
     total_pages: usize,
@@ -34,19 +59,24 @@ pub(crate) fn parse_page_range_structured(
     let segments = parse_page_range_segments(raw).map_err(|msg| {
         StructuredWarning::page_range_invalid(PageRangeErrorKind::Invalid, None, msg)
     })?;
-    expand_page_range(&segments, total_pages, MAX_PAGE_RANGE_PAGES).map_err(|bound| {
-        Box::new(match bound {
-            RangeLimit::Document(total) => StructuredWarning::page_range_invalid(
+    checked_page_range(&segments, Some(total_pages)).map_err(|err| {
+        Box::new(match err {
+            SpecError::Range(_) => StructuredWarning::page_range_invalid(
                 PageRangeErrorKind::OutOfBounds,
-                Some(total),
+                Some(total_pages),
                 format!(
-                    "page_range '{raw}' references page(s) past the document's {total} page(s)"
+                    "page_range '{raw}' references page(s) past the document's {total_pages} page(s)"
                 ),
             ),
-            RangeLimit::Selection(limit) => StructuredWarning::page_range_invalid(
+            SpecError::TooManySelectedPages(limit) => StructuredWarning::page_range_invalid(
                 PageRangeErrorKind::TooManyPages,
                 Some(limit),
-                format!("page_range selects more than {limit} pages"),
+                err.to_string(),
+            ),
+            _ => StructuredWarning::page_range_invalid(
+                PageRangeErrorKind::Invalid,
+                None,
+                err.to_string(),
             ),
         })
     })
@@ -96,23 +126,41 @@ pub fn sheet_size_slug(spec: &ImpositionSpec) -> String {
     format!("{w}x{h}mm")
 }
 
-/// Computes the number of logical pages that will actually be imposed after applying `spec.page_range`
-/// (falling back to `total_pages` when no range is set or if `total_pages == 0`).
-pub fn effective_logical_pages(total_pages: usize, spec: &ImpositionSpec) -> usize {
-    if total_pages == 0 {
-        return 0;
-    }
-    match spec.page_range.as_deref().map(str::trim) {
-        Some(raw) if !raw.is_empty() => parse_page_range(raw, total_pages)
-            .map(|sel| sel.len())
-            .unwrap_or(total_pages),
-        _ => total_pages,
-    }
+fn source_page_indices(
+    total_pages: usize,
+    spec: &ImpositionSpec,
+) -> Result<Option<Vec<usize>>, Box<StructuredWarning>> {
+    spec.page_range
+        .as_deref()
+        .map(str::trim)
+        .filter(|raw| !raw.is_empty())
+        .map(|raw| parse_page_range_structured(raw, total_pages))
+        .transpose()
 }
 
-/// Computes signature layout for a document of `total_pages`, honoring `spec.page_range` if active.
+/// An invalid range leaves the whole book available for inspection.
+pub fn effective_logical_pages(total_pages: usize, spec: &ImpositionSpec) -> usize {
+    source_page_indices(total_pages, spec)
+        .ok()
+        .flatten()
+        .map_or(total_pages, |pages| pages.len())
+}
+
+/// An invalid saved range must never expand to the full book at print time.
+pub(super) fn checked_signature_plan(
+    total_pages: usize,
+    spec: &ImpositionSpec,
+) -> Result<SignaturePlan, Box<StructuredWarning>> {
+    let pages = source_page_indices(total_pages, spec)?;
+    let mut plan = plan_signatures_for_spec(pages.as_ref().map_or(total_pages, Vec::len), spec);
+    plan.source_page_indices = pages;
+    Ok(plan)
+}
+
+/// A preview can fall back to the whole book. Preflight reports the rejected range.
 pub fn plan_signatures_for_document(total_pages: usize, spec: &ImpositionSpec) -> SignaturePlan {
-    plan_signatures_for_spec(effective_logical_pages(total_pages, spec), spec)
+    checked_signature_plan(total_pages, spec)
+        .unwrap_or_else(|_| plan_signatures_for_spec(total_pages, spec))
 }
 
 /// Computes non-fatal structured imposition planning warnings directly at the source.
@@ -120,7 +168,6 @@ pub(crate) fn imposition_plan_structured_warnings(
     total_pages: usize,
     spec: &ImpositionSpec,
     plan: &SignaturePlan,
-    selection: Option<&[usize]>,
     blank_pages: &[usize],
 ) -> Vec<StructuredWarning> {
     let mut warnings = Vec::new();
@@ -129,7 +176,7 @@ pub(crate) fn imposition_plan_structured_warnings(
     }
     let blank_pages: std::collections::HashSet<_> = blank_pages.iter().copied().collect();
     let mut only_blank = false;
-    if let Some(selected_indices) = selection {
+    if let Some(selected_indices) = plan.source_page_indices.as_deref() {
         let mut seen = std::collections::HashSet::with_capacity(selected_indices.len());
         let mut duplicates = Vec::new();
         let mut previous = None;
@@ -138,7 +185,7 @@ pub(crate) fn imposition_plan_structured_warnings(
             if seen.insert(idx) {
                 reordered |= previous.is_some_and(|last| idx < last);
                 previous = Some(idx);
-            } else if duplicates.len() < 4 {
+            } else if duplicates.len() < 4 && !duplicates.contains(&(idx + 1)) {
                 duplicates.push(idx + 1);
             }
         }
@@ -163,6 +210,8 @@ pub(crate) fn imposition_plan_structured_warnings(
                 only_blank,
             ));
         }
+    } else if let Err(warning) = source_page_indices(total_pages, spec) {
+        warnings.push(*warning);
     }
     if let Some(custom) = spec.custom_signatures.as_deref().filter(|s| !s.is_empty()) {
         let requested: usize = custom.iter().sum();
@@ -188,7 +237,7 @@ pub(crate) fn imposition_plan_structured_warnings(
         ));
     }
     if !only_blank {
-        warn_empty_signatures(spec, plan, selection, &blank_pages, &mut warnings);
+        warn_empty_signatures(spec, plan, &blank_pages, &mut warnings);
     }
     warnings
 }
@@ -198,7 +247,6 @@ pub(crate) fn imposition_plan_structured_warnings(
 fn warn_empty_signatures(
     spec: &ImpositionSpec,
     plan: &SignaturePlan,
-    selection: Option<&[usize]>,
     blank_pages: &std::collections::HashSet<usize>,
     warnings: &mut Vec<StructuredWarning>,
 ) {
@@ -209,7 +257,7 @@ fn warn_empty_signatures(
         DuplexMode::Duplex | DuplexMode::ManualDuplex => None,
     };
     let ink_page = |logical: usize| {
-        let source = selection.map_or(logical, |pages| pages[logical]) + 1;
+        let source = plan.source_page_index(logical) + 1;
         (!blank_pages.contains(&source)).then_some(source)
     };
     let mut blank = Vec::new();
@@ -311,6 +359,7 @@ pub fn plan_signatures_for_spec(logical_pages: usize, spec: &ImpositionSpec) -> 
 
     SignaturePlan {
         logical_pages,
+        source_page_indices: None,
         padded_pages,
         blank_pages: padding.total,
         pages_per_sheet: pps,

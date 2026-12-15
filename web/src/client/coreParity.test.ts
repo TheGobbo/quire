@@ -4,11 +4,11 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_FONT_FAMILY } from '@/client/fontSummary';
 import { matchedSheetPresetId, SHEET_PRESETS } from '@/client/sheetPresets';
-import type { DuplexMode, SignaturePlan, VolumeSettingsView } from '@/client/types';
+import { buildSignatureRuns, signatureSlot } from '@/features/canvas/signatureRuns';
+import type { DuplexMode, ImpositionPreviewResult, SignaturePlan, VolumeSettingsView } from '@/client/types';
 import {
   decodeOutputSide,
   encodeOutputSide,
-  resolveSelectedPages,
   sheetLocationForPage,
 } from '@/features/canvas/spreadMath';
 import { MISSING_GLYPH_SAMPLE_CAP } from '@/features/canvas/textViewCues';
@@ -221,7 +221,7 @@ describe('quire-core mirror parity', () => {
     }
   });
 
-  it('matches decodeOutputSide, encodeOutputSide, and resolveSelectedPages against fold.rs and plan.rs', () => {
+  it('matches decodeOutputSide and encodeOutputSide against fold.rs', () => {
     const foldRust = readRust('crates/quire-core/src/impose/fold.rs');
     const orderFn = foldRust.slice(
       foldRust.indexOf('pub fn order_sides_for_output'),
@@ -242,14 +242,45 @@ describe('quire-core mirror parity', () => {
         });
       }
     }
+  });
 
-    const planRust = readRust('crates/quire-core/src/impose/plan.rs');
-    expect(planRust).toContain('pub fn parse_page_range(raw: &str, total_pages: usize)');
-    expect(planRust).toContain('expand_page_range(&segments, total_pages, MAX_PAGE_RANGE_PAGES)');
-    expect(readRust('crates/quire-core/src/model/page_range.rs')).toContain('let end = seg.end.unwrap_or(total_pages);');
-    expect(resolveSelectedPages('2-4, 7-', 9)).toEqual([2, 3, 4, 7, 8, 9]);
-    expect(resolveSelectedPages('bad-range', 5)).toEqual([1, 2, 3, 4, 5]);
-    expect(resolveSelectedPages('', 4)).toEqual([1, 2, 3, 4]);
+  it('shows the source references the engine actually placed, including repeated and fallback pages', () => {
+    initSync({ module: readFileSync(path.join(REPO_ROOT, 'web/src/wasm-pkg/quire_wasm_bg.wasm')) });
+    const session = new WasmQuireSession();
+    try {
+      const all = Array.from({ length: 12 }, (_, index) => index + 1);
+      for (const [page_range, expected] of [
+        [null, all],
+        ['+7-+8, +3, 5-6', [7, 8, 3, 5, 6]],
+        ['10-, 5, 5-7, 7', [10, 11, 12, 5, 5, 6, 7, 7]],
+        ['2-13', all],
+        ['2-,'.repeat(1000) + '2-', all],
+      ] as const) {
+        for (const format of ['folio', 'quarto', 'octavo', 'sextodecimo']) {
+          const spec = {
+            ...makeTestVolumeSettings().imposition,
+            format, page_range, sheets_per_signature: 1, front_flyleaves: 1, back_flyleaves: 2,
+            blank_placement: 'split',
+          };
+          const { plan } = JSON.parse(session.execute_command(JSON.stringify({
+            preview_imposition: { spec, query: { logical_pages: all.length } },
+          }))) as ImpositionPreviewResult;
+          const runs = buildSignatureRuns(plan, { emptyLabel: 'blank' });
+          const slots = runs.flatMap((run) => {
+            const cells = Array.from({ length: run.pageCount }, (_, i) => signatureSlot(plan, run.pageOffset + i));
+            const pages = cells.filter((slot) => typeof slot === 'number');
+            expect(run.startPage).toBe(pages[0] ?? null);
+            return cells;
+          });
+          expect(slots.filter((slot) => typeof slot === 'number')).toEqual(expected);
+          expect(slots.filter((slot) => slot === 'blank')).toHaveLength(plan.blank_pages);
+          expect(slots.filter((slot) => slot === 'front_flyleaf')).toHaveLength(plan.front_flyleaf_pages);
+          expect(slots.filter((slot) => slot === 'back_flyleaf')).toHaveLength(plan.back_flyleaf_pages);
+        }
+      }
+    } finally {
+      session.free();
+    }
   });
 
   it('matches dialog Reset Defaults and DEFAULT_FONT_FAMILY against quire-core Default impls', () => {
@@ -979,7 +1010,6 @@ describe('quire-core mirror parity', () => {
       onEditStack: () => {},
       onCaliperChange: () => {},
       onCustomSigsDraftChange: () => {},
-      onPageRangeDraftChange: () => {},
       onOpenSignaturesMap: () => {},
     });
     const numericImposeBounds: string[] = [];
