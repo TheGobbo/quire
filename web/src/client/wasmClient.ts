@@ -235,6 +235,7 @@ export class WasmWorkerQuireClient implements QuireClient {
     method: string,
     args: unknown[],
     skipWhenEmpty = false,
+    transfer: Transferable[] = [],
   ): Promise<R | null> {
     const step = this.quarantineChain.then(async () => {
       await this.ensureInitialized();
@@ -243,7 +244,7 @@ export class WasmWorkerQuireClient implements QuireClient {
       return withQuarantineStateLock(async () => {
         const raw = readRawFontQuarantineJson();
         if (skipWhenEmpty && raw === '{}') return null;
-        const res = await this.rawCall<R>(method, [raw, ...args]);
+        const res = await this.rawCall<R>(method, [raw, ...args], transfer);
         if (res.state_json !== raw) writeRawFontQuarantineJson(res.state_json);
         return res;
       });
@@ -1476,17 +1477,15 @@ export class WasmWorkerQuireClient implements QuireClient {
   }
 
   async reenableQuarantinedFont(idOrDigest: string): Promise<LibraryChange> {
+    await this.ensureInitialized();
+    if (readRawFontQuarantineJson() === '{}') return { changed: false };
+    // Re-enable and check the recovered files in the same worker call, before
+    // publishing the quarantine transition to other tabs.
+    const fonts = await this.collectLibraryFonts();
     const res = await this.quarantineTransition<
       QuarantineTransition & { reenabled: QuarantinedFontEntry | null; previousFontKey?: string }
-    >('reenableQuarantinedFont', [idOrDigest], true);
+    >('reenableQuarantinedFont', [idOrDigest, fonts], true, fonts.map((f) => f.bytes.buffer));
     if (!res?.reenabled) return { changed: false };
-    // Send the library again: a quarantined file was never handed to the core.
-    const fonts = await this.collectLibraryFonts();
-    await this.call(
-      'setQuarantinedFontDigests',
-      [quarantinedDigests(res.quarantined), fonts],
-      fonts.map((f) => f.bytes.buffer),
-    );
     return { changed: true, project_changed: await this.projectFontsChanged(res.previousFontKey) };
   }
 
@@ -1502,10 +1501,15 @@ export class WasmWorkerQuireClient implements QuireClient {
    * quarantine entry. Reports whether any of the three was removed.
    */
   private async removeFont(assetId: string): Promise<LibraryChange> {
-    const firstRemoval = await this.removeQuarantineRecord(assetId);
-    const quarantineRemoved = firstRemoval?.removed ?? [];
-    let quarantinedAfter = firstRemoval?.quarantined ?? null;
+    await this.ensureInitialized();
     const library = await this.collectLibraryFonts();
+    // Resolve aliases without updating storage until the worker has accepted the removal.
+    const raw = readRawFontQuarantineJson();
+    const preview = raw === '{}' ? null : await this.call<{ removed: QuarantinedFontEntry[] }>(
+      'removeQuarantinedFontRecord',
+      [raw, assetId],
+    );
+    const quarantineRemoved = preview?.removed ?? [];
     const res = await this.call<unknown>('removeLocalAsset', [
       'fonts',
       assetId,
@@ -1527,7 +1531,9 @@ export class WasmWorkerQuireClient implements QuireClient {
       Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
     const workerNames = strings(report.removedNames);
     const removedDigests = strings(report.removedDigests);
-    let removedQuarantine = quarantineRemoved.length > 0;
+    const firstRemoval = await this.removeQuarantineRecord(assetId);
+    let quarantinedAfter = firstRemoval?.quarantined ?? null;
+    let removedQuarantine = (firstRemoval?.removed.length ?? 0) > 0;
     for (const digest of removedDigests) {
       const removal = await this.removeQuarantineRecord(digest);
       if (removal && removal.removed.length > 0) {

@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { buildSamplePdf } from '../../e2e/fixtures';
+import { buildSampleFontZip, buildSamplePdf } from '../../e2e/fixtures';
 import { DEFAULT_FONT_FAMILY } from '@/client/fontSummary';
 import { matchedSheetPresetId, SHEET_PRESETS } from '@/client/sheetPresets';
 import { buildSignatureRuns, signatureSlot } from '@/features/canvas/signatureRuns';
@@ -42,7 +42,6 @@ import { estimateSpineThicknessMm } from '@/state/store/renderSlice';
 import { TEST_CONTRACT_BOUNDS } from '@/state/store/testFixtures';
 import {
   WasmQuireSession,
-  check_font_conflicts,
   find_colliding_asset_name,
   font_upload_name,
   initSync,
@@ -567,8 +566,6 @@ describe('quire-core mirror parity', () => {
       }
       return 'ok';
     };
-    expect(codeOf(() => check_font_conflicts(['A.ttf'], false))).toBe('asset_exists');
-    expect(codeOf(() => check_font_conflicts(['A.ttf'], true))).toBe('ok');
     expect(codeOf(() => validate_font_upload(new Uint8Array([1, 2, 3])))).toBe('invalid_input');
 
     const signatures: Record<string, number[]> = {
@@ -591,6 +588,34 @@ describe('quire-core mirror parity', () => {
 
     const s = new WasmQuireSession();
     try {
+      const regular = readFileSync(path.join(REPO_ROOT, 'web/public/fonts/LiberationSerif-Regular.ttf'));
+      const zip = buildSampleFontZip('Book');
+      const check = (names: string[], aliases: string[], overwrite: boolean) =>
+        s.check_font_upload_capacity('Book-Regular.ttf', regular, names, aliases, overwrite);
+      const extract = (names: string[], aliases: string[], overwrite: boolean) =>
+        s.extract_fonts_from_zip(zip, names, aliases, overwrite) as {
+          fonts: Array<{ filename: string; bytes: Uint8Array; replaced?: string }>;
+        };
+      for (const run of [check, extract]) {
+        expect(codeOf(() => run(['old.bin'], [], true))).toBe('invalid_input');
+        expect(codeOf(() => run(['old.bin'], ['Book-Regular.ttf'], false))).toBe('asset_exists');
+        expect(codeOf(() => run(['BOOK-regular.TTF'], ['legacy.ttf'], false))).toBe('asset_exists');
+      }
+      const names = ['old.bin', 'BOOK-Italic.ttf'];
+      const aliases = ['Book-Regular.ttf', 'Book-Italic.ttf'];
+      expect(check([], [], false)).toBeUndefined();
+      expect(check(names, aliases, true)).toBe('old.bin');
+      expect(check([...names, 'Book-Regular.ttf'], [...aliases, 'other.ttf'], true)).toBe('Book-Regular.ttf');
+      const entries = extract(names, aliases, true).fonts;
+      expect(entries.map((e) => [e.filename, e.replaced])).toEqual([
+        ['Book-Italic.ttf', 'BOOK-Italic.ttf'],
+        ['Book-Regular.ttf', 'old.bin'],
+      ]);
+      expect(entries[0].bytes.buffer).not.toBe(entries[1].bytes.buffer);
+      expect(Buffer.from(entries[1].bytes).equals(regular)).toBe(true);
+      for (const { bytes } of entries) expect(bytes.byteLength).toBe(bytes.buffer.byteLength);
+      expect(s.archive_font_key()).toBe('[]');
+
       const stored = JSON.stringify({ ornaments: ['con'], initials: ['fleuron'] });
       const notAnImage = new Uint8Array([1, 2, 3]);
       // An invalid ID or image is reported before the collision it also has.
