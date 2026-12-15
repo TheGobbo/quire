@@ -67,6 +67,7 @@ function StudioLifecycle({ handle }: { handle: StudioStoreHandle }) {
   const route = useStore(store, (s) => s.route);
   const ready = useStore(store, (s) => s.ready);
   const hasStructure = useStore(store, (s) => s.structure !== null);
+  const hasDetachedText = useStore(store, (s) => s.detachedTextDrafts.length > 0);
   const canvasView = useStore(store, (s) => s.canvasView);
   const hasDiagnostics = useStore(store, (s) => s.diagnostics !== null);
   const hasCompiledPdf = useStore(store, (s) => s.compiledPdfBytes !== null);
@@ -114,9 +115,9 @@ function StudioLifecycle({ handle }: { handle: StudioStoreHandle }) {
     };
   }, [handle, store]);
 
-  useBeforeUnloadGuard(hasStructure, () => {
+  useBeforeUnloadGuard(hasStructure || hasDetachedText, () => {
     const state = store.getState();
-    return state.hasUnsavedChanges ||
+    return state.detachedTextDrafts.length > 0 || state.hasUnsavedChanges ||
       state.browserSave === 'pending' || state.browserSave === 'failed' ||
       Object.keys(state.textDrafts).length > 0 || handle.hasPendingPatches();
   });

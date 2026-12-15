@@ -5,6 +5,7 @@ import { LeftPane } from '@/components/LeftPane';
 import { BareTopBar, EmptyShellTopBar } from '@/components/TopBar';
 import styles from '@/components/studio.module.css';
 import { BusyOverlay } from '@/features/canvas/BusyOverlay';
+import { DetachedTextDrafts } from '@/features/canvas/DraftRecovery';
 import { OversizeGuidance } from '@/features/canvas/OversizeGuidance';
 import { setPhoneKeyBarHostEl } from '@/features/canvas/phoneKeyBarHost';
 import { SpreadView } from '@/features/canvas/SpreadView';
@@ -1026,8 +1027,8 @@ function StudioShell({ onStudioOpen }: { onStudioOpen?: () => void }) {
     hasStructure: s.structure !== null,
     sourceKind: s.structure?.source_kind ?? '',
     activeVolumeId: s.activeVolumeId,
-    hasUnsavedChanges: s.hasUnsavedChanges,
-    textDraftCount: Object.keys(s.textDrafts).length,
+    hasUnsavedChanges: s.hasUnsavedChanges || s.detachedTextDrafts.length > 0,
+    textDraftCount: Object.keys(s.textDrafts).length + s.detachedTextDrafts.length,
     pageDirection: s.volumeSettings?.layout.page_direction ?? 'ltr',
     compileState: s.compileState,
     lastError: s.lastError,
@@ -1127,17 +1128,6 @@ function StudioShell({ onStudioOpen }: { onStudioOpen?: () => void }) {
     };
   }, [importDroppedFiles, route, store]);
 
-  if (serverStopped) {
-    return (
-      <div className={styles.studioShell} data-testid="server-stopped-view">
-        <div className={styles.welcomeWrap} style={{ textAlign: 'center' }}>
-          <h1 className={styles.welcomeTitle}>{t('app.name')}</h1>
-          <p className={styles.welcomeBody}>{t('topbar.quitDone')}</p>
-        </div>
-      </div>
-    );
-  }
-
   if (initError) {
     const human = humanizeError(initError, t);
     const displayError = human.localized
@@ -1187,8 +1177,23 @@ function StudioShell({ onStudioOpen }: { onStudioOpen?: () => void }) {
     'data-quire-tutorial-step': tutorialStep !== null ? String(tutorialStep + 1) : '',
   };
 
+  if (serverStopped) {
+    return (
+      <div className={styles.studioShell} data-testid="server-stopped-view" {...telemetryAttrs}>
+        <DetachedTextDrafts />
+        <div className={styles.welcomeWrap} style={{ textAlign: 'center' }}>
+          <h1 className={styles.welcomeTitle}>{t('app.name')}</h1>
+          <p className={styles.welcomeBody}>
+            {t(textDraftCount > 0 ? 'topbar.quitWithDrafts' : 'topbar.quitDone')}
+          </p>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className={styles.studioShell} {...telemetryAttrs}>
+      <DetachedTextDrafts />
       {route === 'download' ? (
         <>
           <BareTopBar />

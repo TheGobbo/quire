@@ -344,6 +344,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       browserSave: null,
       hasUnsavedChanges: false,
       textDrafts: {},
+      detachedTextDrafts: [],
       textEditFormat: 'plain',
       textBlockErrors: {},
     };

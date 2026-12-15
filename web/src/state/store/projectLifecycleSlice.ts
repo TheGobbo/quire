@@ -10,6 +10,8 @@ import {
   type ReplaceManuscriptStageReport,
   type StructureReport,
 } from '@/client/types';
+import { parseDraftKey } from '@/features/canvas/readingSync';
+import { findNodeDisplayTitle } from '@/state/structureTree';
 import {
   clearTutorialProgress,
   matchesTutorialBook,
@@ -35,6 +37,7 @@ import type { SelectionController } from './selection';
 import type {
   ApplyReplaceManuscriptResult,
   CompileState,
+  DetachedTextDraft,
   SliceSet,
   SliceStatePatch,
   StoreGet,
@@ -43,11 +46,13 @@ import type {
   StudioDeps,
   StudioRuntime,
   StudioStore,
+  TextDraft,
 } from './types';
 
 export type ProjectLifecycleSliceActions = Pick<
   StudioActions,
   | 'closeProject'
+  | 'discardDetachedTextDraft'
   | 'requestCloseProject'
   | 'confirmPendingReplace'
   | 'cancelPendingReplace'
@@ -70,6 +75,30 @@ export type ProjectLifecycleSliceActions = Pick<
   | 'resumeTutorial'
   | 'requestTutorial'
 >;
+
+// A retired engine cannot verify a write or its target. Keep both versions if
+// the user continued typing after Save, even when a later book reuses the key.
+function detachTextDrafts(state: StudioStore): DetachedTextDraft[] {
+  const drafts = [...state.detachedTextDrafts];
+  const keep = (key: string, draft: TextDraft, submitted: boolean) => {
+    const block = parseDraftKey(key);
+    drafts.push({
+      id: `${state.projectGen}:${key}:${submitted ? 'save' : 'draft'}`,
+      bookTitle: state.structure?.title ?? '',
+      chapterTitle: findNodeDisplayTitle(state.structure?.tree ?? [], block?.nodeId ?? null) ?? '',
+      blockIndex: block?.blockIndex ?? null,
+      submitted,
+      value: draft.value,
+      format: draft.format,
+    });
+  };
+  for (const [key, draft] of Object.entries(state.textDrafts)) keep(key, draft, false);
+  for (const [key, save] of Object.entries(state.savingText)) {
+    const draft = state.textDrafts[key];
+    if (draft?.value !== save.value || draft.format !== save.format) keep(key, save, true);
+  }
+  return drafts;
+}
 
 async function readFileBytes(file: File) {
   try {
@@ -224,6 +253,7 @@ export function createProjectLifecycleSlice(
       bumpNode: false,
       extra: (s) => ({
         ...projectResetBasePatch(s, null),
+        detachedTextDrafts: nextCompileState === 'error' ? detachTextDrafts(s) : s.detachedTextDrafts,
         projectGen: s.projectGen + 1,
         activeShelfDocId: null,
         treeLimit: 200,
@@ -769,6 +799,14 @@ export function createProjectLifecycleSlice(
   };
 
   const actions: ProjectLifecycleSliceActions = {
+    discardDetachedTextDraft: (id) => {
+      const { detachedTextDrafts } = get();
+      const kept = detachedTextDrafts.filter((draft) => draft.id !== id);
+      if (kept.length === detachedTextDrafts.length) return false;
+      set({ detachedTextDrafts: kept });
+      return true;
+    },
+
     closeProject: async () => {
       const client = get().client;
       const wasTutorialBookOpen = get().tutorialBookOpen;

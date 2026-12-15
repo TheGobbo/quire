@@ -228,6 +228,7 @@ describe('L7 dialog dirty-guard and window/document keydown modal-guard contract
   const NON_DRAFT_DIALOG_ALLOWLIST: Record<string, string> = {
     'App.tsx': 'Confirm-close / replace-book / fatal recovery alert dialogs',
     'components/TopBar.tsx': 'Confirm-shutdown and close-book alert dialogs',
+    'features/canvas/DraftRecovery.tsx': 'Read-only drafts survive dismissal. Discard requires a separate confirmation.',
     'features/canvas/TestPrintDialog.tsx': 'Instant-apply calibration/test-print generator dialog',
     'features/FullTreeDialog.tsx': 'Read-only chapter loading and error states. The editor mounts its own guarded dialog after loading.',
     'features/panels/CommandPalette.tsx': 'Ephemeral keyboard command search dialog',
