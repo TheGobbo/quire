@@ -656,8 +656,8 @@ impl QuireSession {
             let repaired_pdf = if let ProjectSource::PreTypesetPdf(ref mut pdf) = project.source {
                 // Older projects may contain only the repaired copy. Preserve
                 // prior findings that reinspection can no longer recover.
-                let inspected = inspect_pdf(&pdf.bytes, Some(&pdf.title))
-                    .map_err(|e| SessionError::Archive(ArchiveError::InvalidPdf(e.to_string())))?;
+                let inspected =
+                    inspect_pdf(&pdf.bytes, Some(&pdf.title)).map_err(ArchiveError::InvalidPdf)?;
                 pdf.info = inspected.info;
                 let mut merged_warnings = inspected.warnings;
                 let mut damage: HashSet<_> = merged_warnings

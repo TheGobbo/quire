@@ -117,6 +117,9 @@ const ARCHIVE_CAUSES: Partial<Record<ErrorReason, MessageKey>> = {
   missing_asset: 'errors.archiveCauseMissingAsset',
   unsafe_path: 'errors.archiveCauseUnsafePath',
   pdf_invalid: 'errors.archiveCauseCorruptPdf',
+  pdf_empty: 'errors.pdfEmpty',
+  pdf_encrypted: 'errors.pdfEncrypted',
+  pdf_too_large: 'errors.pdfCauseTooLarge',
   invalid_structure: 'errors.archiveCauseInvalidStructure',
   invalid_settings: 'errors.archiveCauseInvalidSettings',
   invalid_page_range: 'errors.archiveCauseInvalidSettings',
@@ -230,7 +233,7 @@ function sentence(text: string): string {
 
 function localize(err: QuireError, t: Translate): string | HumanError | null {
   const { code, detail } = err;
-  const { reason, limit, volume_id: id } = detail;
+  const { reason, limit, page, volume_id: id } = detail;
   if (code === 'recovery_required') {
     return {
       kind: 'generic', raw: err.message, localized: true, rawIsCause: true,
@@ -265,6 +268,16 @@ function localize(err: QuireError, t: Translate): string | HumanError | null {
   if (reason === 'page_hidden') return t('errors.pageHidden');
   if (reason === 'invalid_inline_markup') return t('errors.markupInvalid');
   if (detail.range) return formatRange(detail.range, t);
+  if (reason === 'pdf_page_tree_limit' && limit !== undefined) {
+    const stage = code === 'archive_failed' ? 'errors.archiveFailedWithCause'
+      : code === 'impose_failed' ? 'errors.imposeFailed' : 'errors.pdfImportFailed';
+    return t(stage, { cause: t('errors.pdfPageTreeLimit', { limit }) });
+  }
+  if (reason === 'pdf_page_content_limit' && limit !== undefined && page !== undefined) {
+    return t('errors.imposeFailed', {
+      cause: t('errors.pdfPageContentLimit', { page, mib: limit / (1024 * 1024) }),
+    });
+  }
   const archiveCause = reason && ARCHIVE_CAUSES[reason];
   if (code === 'archive_failed') {
     // Both opening and saving an archive can hit the same bound.

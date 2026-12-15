@@ -116,6 +116,8 @@ pub(crate) struct McpStructuredError {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volume_id: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub markup: Option<MarkupErrorDetail>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font_admission_code: Option<FontAdmissionErrorCode>,
@@ -144,6 +146,7 @@ impl McpToolError {
                 range: se.range,
                 limit: se.limit,
                 volume_id: se.volume_id,
+                page: se.page,
                 markup: se.markup,
                 font_admission_code: None,
             }),
@@ -161,6 +164,7 @@ impl McpToolError {
                 range: None,
                 limit: None,
                 volume_id: None,
+                page: None,
                 markup: None,
                 font_admission_code: None,
             }),

@@ -1237,6 +1237,8 @@
   "errors.importCauseMalformedXml": "Um dos arquivos XML ou HTML internos está malformado.",
   "errors.importCauseUnreadable": "O conteúdo está danificado ou excede um limite de importação.",
   "errors.pdfCauseTooLarge": "O PDF ultrapassa o limite de tamanho ou de páginas suportado.",
+  "errors.pdfPageTreeLimit": "Reduza a árvore de páginas do PDF a no máximo {limit} níveis.",
+  "errors.pdfPageContentLimit": "A página {page} supera {mib} MiB sem compressão. Simplifique ou exclua essa página.",
   "errors.typesetCauseNoFonts": "Nenhuma fonte está carregada.",
   "errors.imposeCauseInvalidOption": "Uma das configurações de imposição está fora dos limites válidos.",
   "errors.causeInEngineMessage": "A mensagem do motor indica a causa.",

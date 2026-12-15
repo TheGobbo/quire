@@ -140,6 +140,8 @@ pub enum ErrorReason {
     PdfEncrypted,
     PdfEmpty,
     PdfTooLarge,
+    PdfPageTreeLimit,
+    PdfPageContentLimit,
     MissingManifest,
     UnsupportedVersion,
     MissingAsset,
@@ -168,7 +170,7 @@ pub enum ErrorReason {
 }
 
 impl ErrorReason {
-    /// The cap a reason refers to, in files for `CombineTooManyFiles`, pixels for `ImagePixelLimit`, bytes otherwise.
+    /// The cap in files, pixels, selected pages, page-tree levels or bytes, according to the reason.
     const fn limit(self) -> Option<u64> {
         match self {
             Self::CombineTooManyFiles => Some(crate::model::bounds::MAX_COMBINE_FILES as u64),
@@ -176,6 +178,10 @@ impl ErrorReason {
             Self::ImageTooLarge => Some(crate::images::MAX_IMAGE_ASSET_BYTES as u64),
             Self::ImagePixelLimit => Some(crate::images::MAX_IMAGE_PIXELS),
             Self::TooManySelectedPages => Some(crate::model::MAX_PAGE_RANGE_PAGES as u64),
+            Self::PdfPageTreeLimit => Some(crate::policy::PAGE_TREE_DEPTH as u64),
+            Self::PdfPageContentLimit => {
+                Some(crate::policy::MAX_PAGE_CONTENT_DECOMPRESS_BYTES as u64)
+            }
             _ => None,
         }
     }
@@ -345,6 +351,10 @@ pub struct StructuredError {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional))]
     pub volume_id: Option<u32>,
+    // One-based page in the source, before selection or imposition.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional))]
+    pub page: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional))]
     pub markup: Option<MarkupErrorDetail>,
@@ -362,6 +372,7 @@ impl StructuredError {
             range: None,
             limit: None,
             volume_id: None,
+            page: None,
             markup: None,
         }
     }
@@ -549,6 +560,7 @@ impl SessionError {
             Self::ProjectArchiveFull { max_mib } => out.limit = Some(max_mib as u64 * 1024 * 1024),
             Self::OutOfRange(ref range) => out.range = Some(range.clone()),
             Self::InvalidMarkup(ref err) => out.markup = Some(err.to_detail()),
+            Self::Impose(ImposeError::PageContentLimit { page }) => out.page = Some(page),
             _ => {}
         }
         out

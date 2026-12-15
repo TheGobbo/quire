@@ -32,6 +32,13 @@ pub enum ImposeError {
     InvalidOption(String),
     #[error("{0}")]
     TooLarge(String),
+    #[error("page lookup exceeds {PAGE_TREE_DEPTH} levels. Flatten the PDF page tree")]
+    PageTreeLimit,
+    #[error(
+        "source PDF page {page} exceeds {} MiB after decoding. Simplify or exclude this page",
+        crate::policy::MAX_PAGE_CONTENT_DECOMPRESS_BYTES / (1024 * 1024)
+    )]
+    PageContentLimit { page: usize },
     #[error("failed to serialize imposed PDF")]
     Io(#[from] std::io::Error),
 }
@@ -43,6 +50,8 @@ impl ImposeError {
             Self::EncryptedDocument => ErrorReason::PdfEncrypted,
             Self::EmptyDocument => ErrorReason::PdfEmpty,
             Self::TooLarge(_) => ErrorReason::PdfTooLarge,
+            Self::PageTreeLimit => ErrorReason::PdfPageTreeLimit,
+            Self::PageContentLimit { .. } => ErrorReason::PdfPageContentLimit,
             Self::InvalidOption(_) => ErrorReason::InvalidImposeOption,
             Self::Io(_) => return None,
         })
@@ -962,9 +971,7 @@ fn resolve_inherited_obj<'a>(
     let mut visited = HashSet::new();
     while visited.insert(id) {
         if visited.len() > PAGE_TREE_DEPTH {
-            return Err(ImposeError::InvalidStructure(format!(
-                "page tree exceeds {PAGE_TREE_DEPTH} levels. Flatten the page tree before printing"
-            )));
+            return Err(ImposeError::PageTreeLimit);
         }
         let Ok(dict) = doc.get_dictionary(id) else {
             break;
@@ -1121,6 +1128,40 @@ fn resolve_page_rotate(doc: &Document, page_id: ObjectId) -> Result<i64, ImposeE
 mod tests {
     use super::*;
     use lopdf::{Stream, dictionary};
+
+    #[test]
+    fn page_lookup_limit_applies_per_key_and_keeps_the_failed_operation() {
+        use crate::archive::ArchiveError;
+        use crate::error::{ErrorCode, SessionError};
+
+        let mut doc = Document::new();
+        let mut id = doc.add_object(dictionary! { "Rotate" => 90 });
+        for _ in 1..PAGE_TREE_DEPTH {
+            id = doc.add_object(dictionary! { "Parent" => id });
+        }
+        assert_eq!(resolve_page_rotate(&doc, id).unwrap(), 90);
+        let leaf = doc.add_object(dictionary! { "Parent" => id, "Resources" => Dictionary::new() });
+        assert!(
+            resolve_inherited_obj(&doc, leaf, b"Resources")
+                .unwrap()
+                .is_some()
+        );
+        let error = || resolve_page_rotate(&doc, leaf).unwrap_err();
+        for (code, err) in [
+            (ErrorCode::PdfImportFailed, SessionError::PdfImport(error())),
+            (ErrorCode::ImposeFailed, SessionError::Impose(error())),
+            (
+                ErrorCode::ArchiveFailed,
+                SessionError::Archive(ArchiveError::InvalidPdf(error())),
+            ),
+        ] {
+            let detail = err.to_structured();
+            assert_eq!(detail.code, code);
+            assert_eq!(detail.reason, Some(ErrorReason::PdfPageTreeLimit));
+            assert_eq!(detail.limit, Some(PAGE_TREE_DEPTH as u64));
+            assert_eq!(detail.causes.last(), Some(&error().to_string()));
+        }
+    }
 
     #[test]
     fn sparse_object_numbers_cannot_redirect_missing_content_to_a_new_object()

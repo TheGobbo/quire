@@ -1237,6 +1237,8 @@
   "errors.importCauseMalformedXml": "One of its internal XML or HTML files is malformed.",
   "errors.importCauseUnreadable": "Its contents are damaged or exceed an import limit.",
   "errors.pdfCauseTooLarge": "The PDF exceeds the supported size or page limit.",
+  "errors.pdfPageTreeLimit": "Flatten the PDF page tree to {limit} levels or fewer.",
+  "errors.pdfPageContentLimit": "Page {page} exceeds {mib} MiB uncompressed. Simplify or exclude it.",
   "errors.typesetCauseNoFonts": "No fonts are loaded.",
   "errors.imposeCauseInvalidOption": "One of the imposition settings is out of range.",
   "errors.causeInEngineMessage": "The engine message names the cause.",

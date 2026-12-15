@@ -248,10 +248,7 @@ pub(crate) fn page_stream<'a>(
                 merged.push(b'\n');
             }
             Err(lopdf::Error::Decompress(DecompressError::MemoryLimitExceeded { .. })) => {
-                return Err(ImposeError::TooLarge(format!(
-                    "source PDF page {number} content exceeds per-page decompressed size limit ({} MiB)",
-                    MAX_PAGE_CONTENT_DECOMPRESS_BYTES / (1024 * 1024)
-                )));
+                return Err(ImposeError::PageContentLimit { page: number });
             }
             Err(_) => skipped += 1,
         }
@@ -301,10 +298,14 @@ mod tests {
             .get_mut(b"Contents")?
             .as_array_mut()?;
         items.push(extra.into());
-        assert!(matches!(
-            page_stream(&doc, page, 1, &source, &mut warnings),
-            Err(ImposeError::TooLarge(_))
-        ));
+        let err = page_stream(&doc, page, 37, &source, &mut warnings).unwrap_err();
+        let detail = crate::error::SessionError::Impose(err).to_structured();
+        assert_eq!(
+            detail.reason,
+            Some(crate::error::ErrorReason::PdfPageContentLimit)
+        );
+        assert_eq!(detail.page, Some(37));
+        assert_eq!(detail.limit, Some(MAX_PAGE_CONTENT_DECOMPRESS_BYTES as u64));
         Ok(())
     }
 }
