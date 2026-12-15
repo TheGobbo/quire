@@ -12,9 +12,10 @@ import type {
 import { isSheetImpositionOnlyWarning } from '@/features/panels/inspectorWarnings';
 import { STEPS } from '@/features/tutorial/steps';
 import { useDirtyGuard, useDirtyState } from '@/features/useDirtyGuard';
+import { useOptionDrafts } from '@/features/useOptionDrafts';
 import { useI18n } from '@/i18n';
 import { selectCurrentSheets, suspendedModalOf } from '@/state/store/helpers';
-import { useStudioSelector, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
+import { useStudioSelector, useStudioShallow } from '@/state/studioStore';
 import { QOptionsDialog, type QDialogActions, useBlurCommitField } from '@/ui';
 import { RotateCcw } from '@/ui/icons';
 import {
@@ -32,7 +33,6 @@ import {
   type ImposePreviewSide,
   type ImposePreviewTab,
   isImposeOptionsAtDefaults,
-  leaveAfterFlush,
   parseCustomSigDraft,
   PRESET_PERFECT_SHEETS,
   PRESET_STANDARD_SHEETS,
@@ -80,7 +80,6 @@ function PreviewViewSync({
 export function ImposeOptionsDialog() {
   const i18n = useI18n();
   const { t, formatNumber } = i18n;
-  const storeApi = useStudioStoreApi();
   const {
     structure,
     capabilities,
@@ -192,21 +191,7 @@ export function ImposeOptionsDialog() {
   // PDF counts and page boxes come from the session. For manuscripts send the count before filtering.
   const logicalPages = pdf ? null : diagnostics?.total_pages ?? vol?.estimated_pages ?? null;
 
-  const studioCommitOpts = {
-    captureScope: () => {
-      const { projectGen, activeVolumeId: vid } = storeApi.getState();
-      return { projectGen, activeVolumeId: vid };
-    },
-    isScopeCurrent: (cap: { projectGen: number; activeVolumeId: number }) => {
-      const cur = storeApi.getState();
-      return cur.projectGen === cap.projectGen && cur.activeVolumeId === cap.activeVolumeId;
-    },
-    readError: () => {
-      const cur = storeApi.getState();
-      return (cur.lastError && cur.problemLog[0]?.message) || null;
-    },
-  };
-
+  const { flush, fieldOptions, invalidate } = useOptionDrafts('imposeOptions');
   const fallbackFieldError = t('errors.invalidSettings');
   const customSigsError = (raw: string) =>
     bounds ? parseCustomSigDraft(raw, bounds.sheets_per_signature, t).error : null;
@@ -221,7 +206,7 @@ export function ImposeOptionsDialog() {
     },
     fallbackFieldError,
     {
-      ...studioCommitOpts,
+      ...fieldOptions,
       validate: customSigsError,
       onInvalidChange: setCustomSigsInvalid,
     },
@@ -231,7 +216,7 @@ export function ImposeOptionsDialog() {
     imp?.page_range ?? '',
     (raw, _scope, onInvalid) => updateImposition({ page_range: raw }, onInvalid),
     fallbackFieldError,
-    { ...studioCommitOpts, onInvalidChange: setPageRangeInvalid },
+    { ...fieldOptions, onInvalidChange: setPageRangeInvalid },
   );
 
   // The field objects are new each render; their callbacks are stable, so the effect below runs
@@ -248,10 +233,16 @@ export function ImposeOptionsDialog() {
     cancelPendingTextDrafts();
   }, [activeVolumeId, cancelPendingTextDrafts]);
 
-  const flushAllTextDrafts = useCallback(async (): Promise<boolean> => {
-    const results = await Promise.all([commitCustomSigs(), commitPageRange()]);
-    return results.every(Boolean);
-  }, [commitCustomSigs, commitPageRange]);
+  const flushAllTextDrafts = useCallback(async (dialog?: QDialogActions): Promise<boolean> => {
+    const { current, failed } = await flush([commitCustomSigs, commitPageRange]);
+    if (!current()) return false;
+    // A refused Map request must offer Keep editing or Discard, just like Close.
+    dialog?.requestGuard(() => {
+      setSignaturesDialogOpen(true, { returnToImposeOptions: true });
+      setImposeOptionsOpen(false);
+    });
+    return failed < 0;
+  }, [flush, commitCustomSigs, commitPageRange, setSignaturesDialogOpen, setImposeOptionsOpen]);
 
   const dirtyGuard = useDirtyGuard(
     customSigsInvalid || pageRangeInvalid || Boolean(customSigsField.error || pageRangeField.error),
@@ -308,6 +299,7 @@ export function ImposeOptionsDialog() {
   const handlePatch = useCallback(
     (patch: Partial<ImposeOptionsFormValues>) => {
       if (Object.keys(patch).length === 0) return;
+      invalidate();
       if (patch.sewing_marks) {
         focusSewing(patch.sewing_marks.mode);
       } else if (patch.mark_tone !== undefined && imp?.sewing_marks?.mode === 'signature_center') {
@@ -337,7 +329,7 @@ export function ImposeOptionsDialog() {
       if (canStageImposition(patch)) stageImposition(patch);
       else void updateImposition(patch);
     },
-    [focusSewing, imp?.sewing_marks?.mode, stageImposition, updateImposition],
+    [invalidate, focusSewing, imp?.sewing_marks?.mode, stageImposition, updateImposition],
   );
 
   const handleSelectPreset = useCallback(
@@ -419,22 +411,6 @@ export function ImposeOptionsDialog() {
     [stackSheets, defaultCaliperMm, stageImposition],
   );
 
-  // Valid entries apply on the way out; a refused one asks first (Discard / Keep editing), as Close
-  // does, so the Map and a jump from it never drop it without a word.
-  const handleOpenSignaturesMap = useCallback(
-    (dialog: QDialogActions) =>
-      leaveAfterFlush(
-        flushAllTextDrafts,
-        () => storeApi.getState().activeModal?.kind === 'imposeOptions',
-        () =>
-          dialog.requestGuard(() => {
-            setSignaturesDialogOpen(true, { returnToImposeOptions: true });
-            setImposeOptionsOpen(false);
-          }),
-      ),
-    [flushAllTextDrafts, storeApi, setSignaturesDialogOpen, setImposeOptionsOpen],
-  );
-
   const liveWarnings = livePreview.preview?.structured_warnings;
   const planWarnings = useMemo(() => {
     const saved = toStructuredList(volumeSettings?.structured_warnings, volumeSettings?.warnings);
@@ -496,7 +472,7 @@ export function ImposeOptionsDialog() {
     onCustomSigsDraftChange: (next) => {
       setCustomSigsInvalid(Boolean(customSigsError(next)));
     },
-    onOpenSignaturesMap: handleOpenSignaturesMap,
+    onOpenSignaturesMap: flushAllTextDrafts,
   });
 
   const formValues: ImposeOptionsFormValues = {
@@ -556,7 +532,10 @@ export function ImposeOptionsDialog() {
         testId: 'impose-options-preview',
         stageTestId: 'impose-preview-stage',
         pending: stale,
-        onViewChange: setRenderedView,
+        onViewChange: (view, reason) => {
+          if (reason === 'manual') invalidate();
+          setRenderedView(view);
+        },
         pendingLabel: t('status.updating'),
         offViewForPart: (part, currentView) => viewForImposeLink(part, currentView),
         views: [
