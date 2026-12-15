@@ -1752,6 +1752,7 @@ export class LocalHttpQuireClient implements QuireClient {
     filename: string,
     bytes: Uint8Array,
     overwrite = true,
+    expectedLibraryRevision?: string,
   ): Promise<FontRegisterResult> {
     const uploadId = await this.uploadFile(filename, bytes);
     const res = await this.callTool<{
@@ -1762,7 +1763,9 @@ export class LocalHttpQuireClient implements QuireClient {
       skipped_corrupt_count?: number;
       skipped_corrupt_names?: string[];
       loaded_font_families: string[];
-    }>('register_font', { upload_id: uploadId, overwrite });
+    }>('register_font', {
+      upload_id: uploadId, overwrite, expected_library_revision: expectedLibraryRevision,
+    });
     const filenames =
       Array.isArray(res.filenames) && res.filenames.length > 0 ? res.filenames : [filename];
     return {
@@ -1822,6 +1825,7 @@ export class LocalHttpQuireClient implements QuireClient {
     filename: string,
     bytes: Uint8Array,
     overwrite = true,
+    expectedLibraryRevision?: string,
   ): Promise<CraftRegisterResult> {
     const uploadId = await this.uploadFile(filename, bytes);
     return this.callTool<CraftRegisterResult>('register_local_asset', {
@@ -1829,6 +1833,7 @@ export class LocalHttpQuireClient implements QuireClient {
       asset_id: assetId,
       upload_id: uploadId,
       overwrite,
+      expected_library_revision: expectedLibraryRevision,
     });
   }
 
@@ -1848,6 +1853,7 @@ export class LocalHttpQuireClient implements QuireClient {
   async listLocalAssets(): Promise<LocalAssetListing> {
     const res = await this.callTool<{
       library: {
+        library_revision?: string;
         fonts: string[];
         font_families?: Record<string, string[]>;
         font_digests?: Record<string, string>;
@@ -1860,6 +1866,7 @@ export class LocalHttpQuireClient implements QuireClient {
       loaded_font_families: string[];
     }>('list_local_assets');
     return {
+      library_revision: res.library.library_revision,
       fonts: res.library.fonts ?? [],
       initials: res.library.initials ?? [],
       initial_letters: res.library.initial_letters ?? {},
@@ -1872,9 +1879,10 @@ export class LocalHttpQuireClient implements QuireClient {
     };
   }
 
-  async reenableQuarantinedFont(idOrDigest: string): Promise<LibraryChange> {
+  async reenableQuarantinedFont(idOrDigest: string, expectedLibraryRevision?: string): Promise<LibraryChange> {
     const res = await this.callTool<{ reenabled?: boolean; project_changed?: boolean }>('reenable_font', {
       asset_id: idOrDigest,
+      expected_library_revision: expectedLibraryRevision,
     });
     return { changed: Boolean(res.reenabled), project_changed: res.project_changed };
   }
@@ -1882,10 +1890,12 @@ export class LocalHttpQuireClient implements QuireClient {
   async removeLocalAsset(
     category: 'fonts' | 'initials' | 'ornaments' | 'pages',
     assetId: string,
+    expectedLibraryRevision?: string,
   ): Promise<LibraryChange> {
     const res = await this.callTool<{ removed: boolean; project_changed?: boolean }>('remove_local_asset', {
       category,
       asset_id: assetId,
+      expected_library_revision: expectedLibraryRevision,
     });
     return { changed: res.removed, project_changed: res.project_changed };
   }

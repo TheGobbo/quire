@@ -2060,6 +2060,8 @@ describe('LocalHttpQuireClient', () => {
       export_test_print: { download_url: '/api/files/tok-test-print', structured_warnings: proofWarnings },
       export_preset: { name: 'House', preset_json: '{}', bytes: 2 },
       discard_staged: { kind: 'manuscript', discarded: true },
+      list_local_assets: { library: { library_revision: 'reviewed' } },
+      reenable_font: { reenabled: true },
       register_font: { filenames: ['a.ttf'], loaded_font_families: ['A'] },
       register_local_asset: { project_changed: true },
       remove_local_asset: { removed: true },
@@ -2120,11 +2122,14 @@ describe('LocalHttpQuireClient', () => {
       await client.applyPreset('{}', { volumeId: 2 });
       expect(await client.discardReplaceManuscript('stage-1')).toBe(true);
       await client.loadProjectArchive('p.quire', bytes);
-      expect((await client.registerUserFont('a.ttf', bytes)).filenames).toEqual(['a.ttf']);
-      expect(await client.registerCraftAsset('initials', 'drop-a', 'a.png', bytes)).toMatchObject({
+      const revision = (await client.listLocalAssets()).library_revision;
+      expect((await client.registerUserFont('a.ttf', bytes, true, revision)).filenames).toEqual(['a.ttf']);
+      expect(await client.reenableQuarantinedFont('a.ttf', revision)).toMatchObject({ changed: true });
+      expect(await client.registerCraftAsset('initials', 'drop-a', 'a.png', bytes, true, revision)).toMatchObject({
         project_changed: true,
       });
-      expect(await client.removeLocalAsset('initials', 'drop-a')).toMatchObject({ changed: true });
+      expect(await client.removeLocalAsset('initials', 'drop-a', revision)).toMatchObject({ changed: true });
+      await client.removeLocalAsset('initials', 'other');
       expect(await client.listBookshelf()).toEqual([]);
       await client.saveToBookshelf(undefined, 'Draft');
       await client.openFromBookshelf('p', 'cp-1', 'original');
@@ -2145,12 +2150,27 @@ describe('LocalHttpQuireClient', () => {
         { name: 'apply_preset', args: { preset_json: '{}', volume_id: 2 } },
         { name: 'discard_staged', args: { kind: 'manuscript', id: 'stage-1' } },
         { name: 'load_project_archive', args: { upload_id: 'up-1' } },
-        { name: 'register_font', args: { upload_id: 'up-2', overwrite: true } },
+        { name: 'list_local_assets', args: {} },
+        {
+          name: 'register_font',
+          args: { upload_id: 'up-2', overwrite: true, expected_library_revision: 'reviewed' },
+        },
+        {
+          name: 'reenable_font',
+          args: { asset_id: 'a.ttf', expected_library_revision: 'reviewed' },
+        },
         {
           name: 'register_local_asset',
-          args: { category: 'initials', asset_id: 'drop-a', upload_id: 'up-3', overwrite: true },
+          args: {
+            category: 'initials', asset_id: 'drop-a', upload_id: 'up-3', overwrite: true,
+            expected_library_revision: 'reviewed',
+          },
         },
-        { name: 'remove_local_asset', args: { category: 'initials', asset_id: 'drop-a' } },
+        {
+          name: 'remove_local_asset',
+          args: { category: 'initials', asset_id: 'drop-a', expected_library_revision: 'reviewed' },
+        },
+        { name: 'remove_local_asset', args: { category: 'initials', asset_id: 'other' } },
         { name: 'list_bookshelf', args: {} },
         { name: 'save_to_bookshelf', args: { label: 'Draft' } },
         { name: 'open_from_bookshelf', args: { project_id: 'p', checkpoint: 'cp-1', book_key: 'original' } },

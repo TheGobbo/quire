@@ -1,5 +1,5 @@
-import { expect, test } from './test';
-import { buildRenamedTestFontTtf, buildSampleEpub, buildZip } from './fixtures';
+import { expect, type Page, test } from './test';
+import { buildRenamedTestFontTtf, buildSampleEpub, buildSamplePng, buildZip } from './fixtures';
 import { openAssetsFromPalette, openOptionsSection, openStudio, waitForDraftSaved } from './helpers';
 
 const SAMPLE_EPUB = buildSampleEpub({
@@ -12,6 +12,17 @@ const SAMPLE_SVG = Buffer.from(
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="#8b3a2b"/></svg>',
   'utf8',
 );
+
+async function reopenLibrary(page: Page, native: boolean) {
+  if (native) {
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('assets-dialog')).toBeHidden();
+  } else {
+    await page.reload();
+    await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
+  }
+  await openAssetsFromPalette(page);
+}
 
 test.describe('Dual-Runtime Parity (Browser WASM vs Local Native)', () => {
   test('surfaces imposition scale warnings in both runtimes when trim exceeds half-sheet width', async ({
@@ -224,50 +235,46 @@ test.describe('Dual-Runtime Parity (Browser WASM vs Local Native)', () => {
   test('protects replacement artwork from an older confirmation and a later stale deletion', async ({
     page, context,
   }, testInfo) => {
-    test.skip(testInfo.project.name === 'local-native', 'Browser Storage is shared by tabs');
+    const native = testInfo.project.name === 'local-native';
+    const recovery = native ? /reopen this dialog/i : /reload this tab/i;
     const name = 'fleuron-peer';
-    const image = (color: string) => SAMPLE_SVG.toString().replace('#8b3a2b', color);
-    const upload = async (tab: typeof page, svg: string) => {
+    const upload = async (tab: Page, width: number) => {
       await tab.getByTestId('assets-craft-id').fill(name);
       await tab.getByTestId('assets-ornament-file').setInputFiles({
-        name: 'decoration.svg', mimeType: 'image/svg+xml', buffer: Buffer.from(svg),
+        name: 'decoration.png', mimeType: 'image/png', buffer: buildSamplePng(width, 32),
       });
     };
-    const thumbnail = (tab: typeof page) =>
-      tab.getByTestId(`asset-thumb-ornaments-${name}`).locator('img').evaluate(async (img) =>
-        (await fetch(img.src)).text(),
-      );
+    const thumbnailWidth = (tab: Page) =>
+      tab.getByTestId(`asset-thumb-ornaments-${name}`).locator('img').evaluate((img) => img.naturalWidth);
     await openStudio(page);
     await openAssetsFromPalette(page);
     await expect(page.getByTestId('assets-upload-craft')).toBeEnabled();
-    await upload(page, image('#770000'));
-    await expect.poll(() => thumbnail(page)).toBe(image('#770000'));
-    await upload(page, image('#000077'));
+    await upload(page, 32);
+    await expect.poll(() => thumbnailWidth(page)).toBe(32);
+    await upload(page, 48);
     await expect(page.getByTestId('confirm-assets-overwrite')).toBeVisible();
 
     const peer = await context.newPage();
     await openStudio(peer);
     await openAssetsFromPalette(peer);
-    await expect.poll(() => thumbnail(peer)).toBe(image('#770000'));
-    await upload(peer, image('#007700'));
+    await expect.poll(() => thumbnailWidth(peer)).toBe(32);
+    await upload(peer, 64);
     await peer.getByTestId('confirm-assets-overwrite').click();
-    await expect.poll(() => thumbnail(peer)).toBe(image('#007700'));
+    await expect.poll(() => thumbnailWidth(peer)).toBe(64);
     await peer.close();
 
     await page.getByTestId('confirm-assets-overwrite').click();
-    await expect(page.getByTestId('toast-danger')).toContainText(/reload this tab/i);
+    await expect(page.getByTestId('toast-danger')).toContainText(recovery);
     await expect(page.getByTestId('assets-craft-id')).toHaveValue(name);
     await page.getByTestId('toast-danger').getByRole('button', { name: 'Dismiss notification' }).click();
     await expect(page.getByTestId('toast-danger')).toHaveCount(0);
     await page.getByTestId(`remove-ornament-${name}`).click();
-    await expect(page.getByTestId('toast-danger').last()).toContainText(/reload this tab/i);
-    await expect.poll(() => thumbnail(page)).toBe(image('#770000'));
+    await expect(page.getByTestId('toast-danger').last()).toContainText(recovery);
+    if (!native) await expect.poll(() => thumbnailWidth(page)).toBe(32);
     await page.getByTestId('assets-craft-id').fill('');
 
-    await page.reload();
-    await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
-    await openAssetsFromPalette(page);
-    await expect.poll(() => thumbnail(page)).toBe(image('#007700'));
+    await reopenLibrary(page, native);
+    await expect.poll(() => thumbnailWidth(page)).toBe(64);
     await page.getByTestId(`remove-ornament-${name}`).click();
     await expect(page.getByTestId(`remove-ornament-${name}`)).toHaveCount(0);
   });
@@ -275,7 +282,8 @@ test.describe('Dual-Runtime Parity (Browser WASM vs Local Native)', () => {
   test('preserves a font replaced in another tab until the library is reloaded', async ({
     page, context,
   }, testInfo) => {
-    test.skip(testInfo.project.name === 'local-native', 'Browser Storage is shared by tabs');
+    const native = testInfo.project.name === 'local-native';
+    const recovery = native ? /reopen this dialog/i : /reload this tab/i;
     const original = 'Legacy Test Font';
     const replacement = 'Modern Test Font';
     const upload = (tab: typeof page, family: string) =>
@@ -299,12 +307,10 @@ test.describe('Dual-Runtime Parity (Browser WASM vs Local Native)', () => {
     await peer.close();
 
     await page.getByTestId(`remove-font-${original}`).click();
-    await expect(page.getByTestId('toast-danger')).toContainText(/reload this tab/i);
-    await expect(page.getByTestId(`assets-font-${original}`)).toBeVisible();
+    await expect(page.getByTestId('toast-danger')).toContainText(recovery);
+    if (!native) await expect(page.getByTestId(`assets-font-${original}`)).toBeVisible();
 
-    await page.reload();
-    await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
-    await openAssetsFromPalette(page);
+    await reopenLibrary(page, native);
     await expect(page.getByTestId(`assets-font-${original}`)).toHaveCount(0);
     await page.getByTestId(`remove-font-${replacement}`).click();
     await expect(page.getByTestId(`assets-font-${replacement}`)).toHaveCount(0);

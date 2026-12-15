@@ -405,6 +405,8 @@ export interface BookshelfEntry {
 }
 
 export interface LocalAssetListing {
+  /** Opaque token of the native listing shown before a library change. */
+  library_revision?: string;
   fonts: string[];
   initials: string[];
   /** Stored artwork ID to letter. The engine omits names with no unambiguous letter. */
@@ -465,6 +467,7 @@ export interface RuntimeCapabilities {
 export type AdapterErrorCode =
   | 'bookshelf_changed'
   | 'asset_library_changed'
+  | 'local_asset_library_changed'
   | 'font_library_changed'
   | 'io_error'
   | 'internal'
@@ -804,6 +807,7 @@ export interface QuireClient {
     filename: string,
     bytes: Uint8Array,
     overwrite?: boolean,
+    expectedLibraryRevision?: string,
   ): Promise<FontRegisterResult>;
   normalizeFontFilename?(filename: string, headerBytes?: Uint8Array): Promise<string>;
   identifyInitials(names: string[]): Promise<Record<string, string>>;
@@ -813,13 +817,15 @@ export interface QuireClient {
     filename: string,
     bytes: Uint8Array,
     overwrite?: boolean,
+    expectedLibraryRevision?: string,
   ): Promise<CraftRegisterResult>;
   listLocalAssets(): Promise<LocalAssetListing>;
   /** Lifts the crash quarantine of one font, matched by filename or SHA-256 digest. */
-  reenableQuarantinedFont(idOrDigest: string): Promise<LibraryChange>;
+  reenableQuarantinedFont(idOrDigest: string, expectedLibraryRevision?: string): Promise<LibraryChange>;
   removeLocalAsset?(
     category: 'fonts' | 'initials' | 'ornaments' | 'pages',
     assetId: string,
+    expectedLibraryRevision?: string,
   ): Promise<LibraryChange>;
 
   saveCustomThemeCss?(

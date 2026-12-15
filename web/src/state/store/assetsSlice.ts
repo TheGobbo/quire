@@ -134,6 +134,21 @@ export function createAssetsSlice(
     }
   };
 
+  // The initial listing can fail or finish after the dialog opens. A missing snapshot
+  // must never turn an overwrite into an unconditional write, even on a later retry.
+  const runLibraryWrite = <T>(
+    opts: { libraryRevision?: string } | undefined,
+    write: (client: QuireClient, revision?: string) => Promise<T>,
+  ) => h.runAction(async (client) => {
+    const revision = opts && 'libraryRevision' in opts
+      ? opts.libraryRevision
+      : get().localAssets?.library_revision;
+    if (client.info.mode === 'local_native' && !revision) {
+      throw new QuireError('The local asset library has not been reviewed', 'local_asset_library_changed');
+    }
+    return write(client, revision);
+  });
+
   const uploadCraftAsset = async (
     client: QuireClient,
     gen: number,
@@ -141,11 +156,12 @@ export function createAssetsSlice(
     assetId: string,
     file: File,
     overwrite: boolean,
+    libraryRevision?: string,
   ) => {
     const bytes = new Uint8Array(await file.arrayBuffer());
     if (gen !== get().projectGen || rt.disposed) return false;
     const result = await writeAsset(client, gen, () =>
-      client.registerCraftAsset(category, assetId, file.name, bytes, overwrite),
+      client.registerCraftAsset(category, assetId, file.name, bytes, overwrite, libraryRevision),
     );
     if (gen !== get().projectGen || rt.disposed) return false;
     const { structure } = get();
@@ -194,17 +210,19 @@ export function createAssetsSlice(
     registerUserFont: async (
       file: File,
       overwrite = true,
-      opts?: { silent?: boolean },
+      opts?: { silent?: boolean; libraryRevision?: string },
     ): Promise<RegisterFontOutcome | null> => {
       const prevFamilies = new Set(get().localAssets?.loaded_font_families ?? []);
       const prevFonts = new Set((get().localAssets?.fonts ?? []).map((f) => f.toLowerCase()));
-      return h.runAction(async (client): Promise<RegisterFontOutcome | null> => {
+      return runLibraryWrite(opts, async (client, libraryRevision): Promise<RegisterFontOutcome | null> => {
         const gen = get().projectGen;
         const bytes = new Uint8Array(await file.arrayBuffer());
         if (!current(gen)) return null;
         let result: FontRegisterResult;
         try {
-          result = await writeFont(client, gen, () => client.registerUserFont(file.name, bytes, overwrite));
+          result = await writeFont(client, gen, () =>
+            client.registerUserFont(file.name, bytes, overwrite, libraryRevision),
+          );
         } catch (err) {
           if (!overwrite && err instanceof QuireError && err.code === 'asset_exists') {
             return { status: 'conflict', message: err.message };
@@ -262,10 +280,10 @@ export function createAssetsSlice(
       assetId: string,
       file: File,
       overwrite = true,
-      opts?: { onConflict?: () => void },
+      opts?: { onConflict?: () => void; libraryRevision?: string },
     ): Promise<boolean> => {
       const gen = get().projectGen;
-      const ok = await h.runAction(async (client) => {
+      const ok = await runLibraryWrite(opts, async (client, revision) => {
         const existed = Boolean(get().localAssets?.[category]?.includes(assetId));
         const maxAssetBytes = get().structure?.bounds?.image?.max_asset_bytes;
         if (typeof maxAssetBytes === 'number' && file.size > maxAssetBytes) {
@@ -278,7 +296,7 @@ export function createAssetsSlice(
           return false;
         }
         try {
-          if (!(await uploadCraftAsset(client, gen, category, assetId, file, overwrite))) return false;
+          if (!(await uploadCraftAsset(client, gen, category, assetId, file, overwrite, revision))) return false;
         } catch (err) {
           if (!overwrite && err instanceof QuireError && err.code === 'asset_exists' && opts?.onConflict) {
             opts.onConflict();
@@ -303,17 +321,17 @@ export function createAssetsSlice(
       category: 'initials' | 'ornaments' | 'pages',
       items: Array<{ assetId: string; file: File }>,
       overwrite = true,
-      opts?: { onConflicts?: (conflictIds: string[]) => void },
+      opts?: { onConflicts?: (conflictIds: string[]) => void; libraryRevision?: string },
     ): Promise<string[]> => {
       const uploaded: string[] = [];
       const failed: string[] = [];
       let writeError: QuireError | undefined;
       const conflicts: string[] = [];
       const gen = get().projectGen;
-      await h.runAction(async (client) => {
+      await runLibraryWrite(opts, async (client, revision) => {
         for (const item of items) {
           try {
-            const ok = await uploadCraftAsset(client, gen, category, item.assetId, item.file, overwrite);
+            const ok = await uploadCraftAsset(client, gen, category, item.assetId, item.file, overwrite, revision);
             if (!ok) return;
             uploaded.push(item.assetId);
           } catch (err) {
@@ -326,10 +344,11 @@ export function createAssetsSlice(
               conflicts.push(item.assetId);
             } else if (
               err instanceof QuireError &&
-              (err.code === 'write_unconfirmed' || err.code === 'asset_library_changed')
+              (err.code === 'write_unconfirmed' || err.code === 'asset_library_changed' ||
+                err.code === 'local_asset_library_changed')
             ) {
               writeError ??= err;
-              if (err.code === 'asset_library_changed') failed.push(item.file.name);
+              if (err.code !== 'write_unconfirmed') failed.push(item.file.name);
             } else {
               failed.push(item.file.name);
             }
@@ -369,9 +388,10 @@ export function createAssetsSlice(
       category: 'fonts' | 'initials' | 'ornaments' | 'pages',
       assetIds: readonly string[],
       name: string,
+      libraryRevision = get().localAssets?.library_revision,
     ): Promise<boolean> => {
       const gen = get().projectGen;
-      const ok = await h.runAction(async (client) => {
+      const ok = await runLibraryWrite({ libraryRevision }, async (client, revision) => {
         if (!client.removeLocalAsset) return false;
         let removedAll = true;
         let firstErr: unknown = null;
@@ -380,7 +400,7 @@ export function createAssetsSlice(
           // keeps the files an earlier iteration already deleted.
           try {
             if (!current(gen)) return false;
-            const remove = () => client.removeLocalAsset!(category, assetId);
+            const remove = () => client.removeLocalAsset!(category, assetId, revision);
             const result = category === 'fonts' ? await writeFont(client, gen, remove) : await remove();
             if (!result.changed) removedAll = false;
           } catch (err) {
@@ -404,8 +424,10 @@ export function createAssetsSlice(
 
     reenableQuarantinedFont: async (idOrDigest: string, displayName: string): Promise<boolean> => {
       const gen = get().projectGen;
-      const ok = await h.runAction(async (client) => {
-        const { changed: reenabled } = await writeFont(client, gen, () => client.reenableQuarantinedFont(idOrDigest));
+      const ok = await runLibraryWrite(undefined, async (client, revision) => {
+        const { changed: reenabled } = await writeFont(client, gen, () =>
+          client.reenableQuarantinedFont(idOrDigest, revision),
+        );
         await refreshAfterAssetChange(client, gen, 'fonts');
         h.pushToast(
           reenabled ? 'ok' : 'warn',
@@ -418,11 +440,15 @@ export function createAssetsSlice(
       return ok === true;
     },
 
-    removeQuarantinedFont: async (idOrDigest: string, displayName: string): Promise<boolean> => {
+    removeQuarantinedFont: async (
+      idOrDigest: string, displayName: string, libraryRevision = get().localAssets?.library_revision,
+    ): Promise<boolean> => {
       const gen = get().projectGen;
-      const ok = await h.runAction(async (client) => {
+      const ok = await runLibraryWrite({ libraryRevision }, async (client, revision) => {
         if (!client.removeLocalAsset) return false;
-        const { changed: removed } = await writeFont(client, gen, () => client.removeLocalAsset!('fonts', idOrDigest));
+        const { changed: removed } = await writeFont(client, gen, () =>
+          client.removeLocalAsset!('fonts', idOrDigest, revision),
+        );
         await refreshAfterAssetChange(client, gen, 'fonts');
         h.pushToast(
           removed ? 'neutral' : 'warn',
