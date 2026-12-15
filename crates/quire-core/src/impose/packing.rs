@@ -157,3 +157,51 @@ pub(super) const fn split_blank_pages(
         back: total - front,
     }
 }
+
+/// Select all signatures or a single one-based reprint. Skipped signatures
+/// still contribute to the page offset of the first printed sheet.
+#[cfg_attr(verus_keep_ghost, verus_spec(window =>
+    requires offset(sizes@, pps, sizes.len() as int) <= usize::MAX,
+    ensures signature_range(sizes@, pps, chosen, window.0.start, window.0.end, window.1),
+))]
+pub(super) fn signature_window(
+    sizes: &[usize],
+    pps: usize,
+    chosen: Option<usize>,
+) -> (std::ops::Range<usize>, usize) {
+    let range = match chosen {
+        Some(n) if n > 0 && n <= sizes.len() => n - 1..n,
+        Some(_) => 0..0,
+        None => 0..sizes.len(),
+    };
+    let mut base = 0;
+    let mut index = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            offset(sizes@, pps, sizes.len() as int) <= usize::MAX,
+            index <= range.start <= sizes.len(),
+            base == offset(sizes@, pps, index as int),
+        decreases range.start - index,
+    ))]
+    while index < range.start {
+        #[cfg(verus_keep_ghost)]
+        proof! { step_fits(sizes@, pps, index as int); }
+        advance_signature(&mut base, sizes[index], pps);
+        index += 1;
+    }
+    (range, base)
+}
+
+/// Return a signature's start and page count, then advance to its successor.
+#[cfg_attr(verus_keep_ghost, verus_spec(span =>
+    requires *old(offset) + sheets * pps <= usize::MAX,
+    ensures
+        span.0 == *old(offset), span.1 == sheets * pps,
+        *final(offset) == span.0 + span.1,
+))]
+pub(super) fn advance_signature(offset: &mut usize, sheets: usize, pps: usize) -> (usize, usize) {
+    let start = *offset;
+    let pages = sheets * pps;
+    *offset += pages;
+    (start, pages)
+}

@@ -65,7 +65,7 @@ mod signatures {
         }
 
         // Actual sheet count in the first i entries of the resulting vector.
-        spec fn allocated(sizes: Seq<usize>, i: int) -> int
+        pub(super) open spec fn allocated(sizes: Seq<usize>, i: int) -> int
             recommends 0 <= i <= sizes.len(),
             decreases i,
         {
@@ -128,7 +128,7 @@ mod signatures {
 
         // Any schedule, including a uniform or custom one, counts positions
         // from the same origin. A signature starts after its predecessors.
-        spec fn offset(sizes: Seq<usize>, pps: usize, i: int) -> int {
+        pub(super) open spec fn offset(sizes: Seq<usize>, pps: usize, i: int) -> int {
             allocated(sizes, i) * pps
         }
 
@@ -272,5 +272,50 @@ mod signatures {
                 more_back.back == more_front.front + blanks % 2,
                 at_back.front <= more_back.front <= split.front <= more_front.front <= at_front.front,
         {}
+
+        proof fn step_fits(sizes: Seq<usize>, pps: usize, index: int)
+            requires
+                offset(sizes, pps, sizes.len() as int) <= usize::MAX,
+                0 <= index < sizes.len(),
+            ensures offset(sizes, pps, index) + sizes[index] * pps
+                == offset(sizes, pps, index + 1) <= usize::MAX,
+        {
+            offset_step(sizes, pps, index);
+            ordered_offsets(sizes, pps, index + 1, sizes.len() as int);
+        }
+
+        pub(super) open spec fn signature_range(
+            sizes: Seq<usize>, pps: usize, chosen: Option<usize>, start: usize, end: usize, base: usize,
+        ) -> bool {
+            &&& start <= end <= sizes.len()
+            &&& base == offset(sizes, pps, start as int)
+            &&& match chosen {
+                Some(n) if 1 <= n <= sizes.len() => start + 1 == n && end == n,
+                Some(_) => start == end,
+                None => start == 0 && end == sizes.len(),
+            }
+        }
+
+        // A reprint uses exactly the same local-to-logical mapping as the
+        // corresponding position in the complete book, including padding.
+        proof fn reprint_matches_book(
+            sizes: Seq<usize>, pps: usize, chosen: usize, first: usize, end: usize, base: usize,
+            local: usize, start: usize, count: usize, result: Option<usize>,
+        )
+            requires
+                signature_range(sizes, pps, Some(chosen), first, end, base), first < end,
+                offset(sizes, pps, sizes.len() as int) <= usize::MAX,
+                local < sizes[first as int] * pps,
+                matches_selection(base + local, start, count, result),
+            ensures
+                first + 1 == chosen, base + local <= usize::MAX,
+                contains(sizes, pps, chosen - 1, base + local),
+                match result {
+                    Some(p) => maps_to(sizes, pps, start, count, chosen - 1, local, p),
+                    None => base + local < start || base + local >= start + count,
+                },
+        {
+            step_fits(sizes, pps, first as int);
+        }
     }
 }

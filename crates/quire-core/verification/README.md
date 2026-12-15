@@ -62,7 +62,13 @@ from opposite ends of the signature. Both halves occur on each **printed side**.
 - The Rust methods for mirrored columns and leaf depth must satisfy their
   bounds and exact reflection and distance formulas.
 
-## Reading pages and padding
+## Reading pages and reprints
+
+`signature_window` selects every signature or a one-based reprint. An invalid
+request yields an empty range. The loop sums the page spans before the first
+selected signature using the same `advance_signature` step as full output.
+`step_fits` proves that each step fits if the book's total fits.
+`reprint_matches_book` ties a selected position to its place in the full book.
 
 The packing proof also checks `selected_page`. Given a signature's offset and
 a position inside it, the function returns the zero-based reading index or
@@ -74,7 +80,7 @@ A page range can intentionally select the same source page more than once.
 The proofs assume consistent sheet counts, offsets and sizes representable by
 `usize`. The Rust suite checks how the planner maps each `BlankPlacement` choice
 to weights. The proofs do not cover that dispatch, the choice of schedule or
-format, page-range parsing, accumulation of offsets in the iterator, allocation
+format, page-range parsing, iteration over printed sheet sides, allocation
 failures, paper geometry, rendered ink, PDF serialization or a printer's duplex
 settings.
 
@@ -86,9 +92,10 @@ page exactly once while putting a heading upside down or two pages out of order.
 
 ```sh
 make verify-imposition
-cargo test -p quire-core --test suite imposition_and_calibration
+cargo test -p quire-core --lib --test suite -- impose::tests imposition_and_calibration
 ```
 
 The Rust suite exercises the public planner and an independent fold simulation
 for both binding directions, every supported signature depth, and additional
-jobs with blanks and flyleaves.
+jobs with blanks and flyleaves. It compares each signature reprint with the
+corresponding sides in full output and checks the preview's source pages.

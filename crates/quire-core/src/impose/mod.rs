@@ -104,6 +104,57 @@ mod tests {
     }
 
     #[test]
+    fn signature_reprints_match_every_side_and_source_page_of_the_full_job() {
+        use ImpositionFormat::{Folio, Octavo, Quarto, Sextodecimo};
+
+        for format in [Folio, Quarto, Octavo, Sextodecimo] {
+            let pps = format.pages_per_sheet();
+            let total = 5 * pps + 4;
+            let range = format!("3-{},1-{},3", 3 * pps + 2, 2 * pps);
+            let sources = parse_page_range(&range, total).unwrap();
+            for page_direction in [PageDirection::Ltr, PageDirection::Rtl] {
+                let spec = ImpositionSpec {
+                    format,
+                    page_direction,
+                    page_range: Some(range.clone()),
+                    front_flyleaves: 1,
+                    back_flyleaves: 1,
+                    blank_placement: BlankPlacement::Split,
+                    custom_signatures: Some(vec![1, 3, 2, 1]),
+                    ..Default::default()
+                };
+                let plan = plan_signatures_for_document(total, &spec);
+                let full = build_sheet_sides(&plan, format, page_direction);
+                for chosen in 0..=plan.sheets_per_sig.len() + 1 {
+                    let reprint: Vec<_> =
+                        fold::planned_sides(&plan, format, page_direction, Some(chosen)).collect();
+                    let expected = full.iter().filter(|side| side.sig_index + 1 == chosen);
+                    assert!(reprint.iter().eq(expected));
+                }
+                for side in full {
+                    let preview = preview_imposition(
+                        &spec,
+                        &ImpositionPreviewQuery {
+                            sig_index: side.sig_index,
+                            sheet_in_sig: side.sheet_in_sig,
+                            is_back: side.is_back,
+                            logical_pages: Some(total),
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+                    let printed = side
+                        .cells
+                        .iter()
+                        .map(|cell| cell.page.map(|i| sources[i] + 1));
+                    let displayed = preview.sheet.cells.iter().map(|cell| cell.source_page);
+                    assert!(printed.eq(displayed));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn preview_imposition_matches_fold_layout_and_suggests_source_rotation() {
         // Landscape PDF on portrait A4 Folio cells -> suggests 90° turn.
         let spec = ImpositionSpec {
