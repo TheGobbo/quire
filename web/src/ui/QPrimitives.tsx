@@ -736,7 +736,6 @@ export function QToastStack({
     <div
       ref={stackRef}
       className={overlayStyles.toastStack}
-      role="region"
       aria-live="polite"
       data-testid="toast-stack"
       onMouseEnter={() => {
