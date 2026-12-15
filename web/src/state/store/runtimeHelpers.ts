@@ -1,5 +1,5 @@
 import { humanizeError } from '@/client/humanizeError';
-import type { ChapterView, QuireClient, VolumeSettingsView } from '@/client/types';
+import { type ChapterView, type QuireClient, QuireError, type VolumeSettingsView } from '@/client/types';
 import type { ToastNotice } from '@/ui';
 import { createDraftPersistence } from './draftPersistence';
 import {
@@ -20,6 +20,15 @@ import type {
   StudioDeps,
   StudioRuntime,
 } from './types';
+
+// A rejected local read happens before dispatch. It cannot be an unconfirmed write.
+export async function readLocalFile(file: Blob): Promise<Uint8Array> {
+  try {
+    return new Uint8Array(await file.arrayBuffer());
+  } catch (error) {
+    throw new QuireError(error instanceof Error ? error.message : String(error), 'file_read_failed');
+  }
+}
 
 /**
  * Remaps a `${nodeId}:${blockIndex}` draft or error key after blocks in `nodeId` are deleted.
@@ -69,7 +78,7 @@ export interface RuntimeHelpers extends ReturnType<typeof createWriteRecovery> {
   ) => void;
   dismissToast: (id: number) => void;
   setToastsPaused: (paused: boolean) => void;
-  reportProblem: (errOrRaw: unknown, context: string | null, shown?: string) => void;
+  reportProblem: (errOrRaw: unknown, context: string | null, shown?: string, tone?: 'warn' | 'danger') => void;
   syncDirtyFlag: (committedDirty?: boolean) => void;
   markUnsaved: () => void;
   markSaved: (revAtSave: number, undoDepthAtSave: number) => void;
@@ -267,12 +276,12 @@ export function createRuntimeHelpers(
     scheduleToastTimer(id, tone === 'danger' || tone === 'warn' ? 7000 : 4500);
   };
 
-  const reportProblem = (errOrRaw: unknown, context: string | null, shown?: string) => {
+  const reportProblem: RuntimeHelpers['reportProblem'] = (errOrRaw, context, shown, requestedTone) => {
     const raw = errOrRaw instanceof Error ? errOrRaw.message : String(errOrRaw);
     const now = Date.now();
     const human = humanizeError(errOrRaw, deps.i18n.t);
     const message = shown ?? human.message;
-    const tone = human.kind === 'oversize' ? 'warn' : 'danger';
+    const tone = requestedTone ?? (human.kind === 'oversize' ? 'warn' : 'danger');
     const status = { lastError: raw, lastOversizeError: human.oversize ?? null };
     // A retry clears the last error. It may reuse the same advice only while it is visible.
     if (

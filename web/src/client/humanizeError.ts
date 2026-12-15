@@ -54,6 +54,7 @@ const CODE_MESSAGES: Partial<Record<QuireErrorCode, MessageKey>> = {
   invalid_response: 'errors.invalidResponse',
   network_error: 'errors.serverUnreachable',
   io_error: 'errors.storageAccess',
+  file_read_failed: 'errors.fileReadFailed',
   write_unconfirmed: 'errors.writeUnconfirmed',
   no_project: 'errors.noProject',
   node_not_found: 'errors.nodeNotFound',

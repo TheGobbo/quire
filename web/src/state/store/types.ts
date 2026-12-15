@@ -247,7 +247,8 @@ export interface TestPrintReport {
 
 export type RegisterFontOutcome =
   | { status: 'ok'; result: FontRegisterResult }
-  | { status: 'conflict'; message: string };
+  | { status: 'conflict'; message: string }
+  | { status: 'rejected'; error: unknown };
 
 /** A follow-up edit can use only the revision acknowledged by its predecessor. */
 export interface BookEditGuard {
@@ -804,6 +805,11 @@ export interface StudioActions {
     overwrite?: boolean,
     opts?: { silent?: boolean; libraryRevision?: string },
   ) => Promise<RegisterFontOutcome | null>;
+  registerUserFontsBatch: (
+    files: File[],
+    overwrite: boolean,
+    opts?: { libraryRevision?: string },
+  ) => Promise<File[] | null>;
   registerCraftAsset: (
     category: 'initials' | 'ornaments' | 'pages',
     assetId: string,

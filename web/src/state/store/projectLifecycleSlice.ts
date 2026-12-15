@@ -28,7 +28,7 @@ import {
   sniffDroppedFileKind,
   structureSlicePatch,
 } from './helpers';
-import type { RuntimeHelpers } from './runtimeHelpers';
+import { readLocalFile, type RuntimeHelpers } from './runtimeHelpers';
 import { createBookNavigation } from './bookNavigation';
 import { rereadChapter } from './chapterWindow';
 import { retryRead } from './writeRecovery';
@@ -572,14 +572,12 @@ export function createProjectLifecycleSlice(
   };
 
   const readFileBytes = async (file: Blob, current: () => boolean) => {
-    let buffer: ArrayBuffer;
     try {
-      buffer = await file.arrayBuffer();
+      return await readLocalFile(file);
     } catch (error) {
-      if (current()) h.reportProblem(error, null, deps.i18n.t('errors.fileReadFailed'));
+      if (current()) h.reportProblem(error, null);
       return null;
     }
-    return new Uint8Array(buffer);
   };
 
   const enqueueImport = (fn: (isLatest: () => boolean) => Promise<boolean>): Promise<boolean> => {

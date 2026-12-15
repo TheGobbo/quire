@@ -3,6 +3,7 @@ import { createBrowserDraftStore } from '@/client/draftStore';
 import { createVirtualBrowser } from '@/client/testBrowserStorage';
 import { type ChapterView, QuireError, type VolumeSettingsView } from '@/client/types';
 import { createStudioStore } from './createStudioStore';
+import { MAX_PROBLEMS } from './helpers';
 import {
   BASE_SIGNATURE_PLAN,
   makeTestImageDiagnostic,
@@ -329,6 +330,127 @@ describe('createStudioStore (assets, fonts & images)', () => {
     }
   });
 
+  it.each(['fonts', 'initials'] as const)('reports each %s batch once, retaining rejected files after dismissal', async (kind) => {
+    const check = (name: string) => {
+      if (name.startsWith('existing')) throw new QuireError('conflict', 'asset_exists');
+      if (name.startsWith('unknown')) throw new QuireError('lost response', 'write_unconfirmed');
+      if (name.startsWith('bad')) throw new QuireError('engine detail', 'invalid_input', kind === 'fonts'
+        ? { font_admission_code: 'invalid_filename' } : { reason: 'image_pixel_limit', limit: 64_000_000 });
+    };
+    const client = createMockClient({
+      registerUserFont: async (name) => {
+        check(name);
+        return { filenames: [name], families: ['Body'], skippedVariableCount: 0 };
+      },
+      registerCraftAsset: async (_, id) => {
+        check(id);
+        return { project_changed: false };
+      },
+    });
+    const handle = createStudioStore({ createClient: async () => client });
+    const state = handle.store.getState;
+    try {
+      await state().connectClient();
+      const ext = kind === 'fonts' ? '.ttf' : '.svg';
+      const batches = [
+        ['ok1', 'moved', 'bad1', 'existing', 'ok2'],
+        ['bad3', 'bad4', 'existing'],
+        ['unknown', 'bad5', 'existing', 'ok3'],
+        ['ok4', 'existing', 'bad6', 'unknown'],
+      ];
+      for (const names of batches) {
+        const files = names.map((name) => makeFile(name + ext, [1]));
+        if (names.includes('moved')) {
+          vi.spyOn(files[names.indexOf('moved')], 'arrayBuffer').mockRejectedValue(new TypeError('file moved'));
+        }
+        const unknown = names.includes('unknown');
+        const partial = !unknown && names.some((name) => name.startsWith('ok'));
+        if (kind === 'fonts') {
+          expect(await state().registerUserFontsBatch(files, false)).toEqual([files[names.indexOf('existing')]]);
+        } else {
+          const onConflicts = vi.fn();
+          const items = names.map((assetId, i) => ({ assetId, file: files[i] }));
+          expect(await state().registerCraftAssetsBatch(kind, items, false, { onConflicts }))
+            .toEqual(names.filter((id) => id.startsWith('ok')));
+          expect(onConflicts).toHaveBeenCalledWith(['existing']);
+        }
+        expect(state().toasts).toHaveLength(1);
+        const [notice] = state().toasts;
+        expect(notice.tone).toBe(partial ? 'warn' : 'danger');
+        if (unknown) {
+          expect(notice.message).toContain('unknown' + ext);
+          expect(notice.message).not.toContain('failed');
+        } else {
+          expect(notice.message).toContain('2');
+        }
+        expect(notice.action).toBeDefined();
+        state().dismissToast(notice.id);
+        expect(state().toasts).toHaveLength(0);
+        const [entry] = state().problemLog;
+        expect(entry.message).toBe(notice.message);
+        expect(entry.raw).not.toContain('existing');
+        if (names.includes('moved')) {
+          expect(entry.raw).toContain('moved' + ext);
+          expect(entry.raw).toContain('Choose it again');
+          expect(entry.raw).toContain('file moved');
+        }
+        if (unknown) expect(entry.raw).toContain('lost response');
+        for (const name of names.filter((n) => n.startsWith('bad'))) expect(entry.raw).toContain(name + ext);
+        expect(entry.raw).toContain(kind === 'fonts' ? 'Rename' : '64 MP');
+        expect(entry.raw).toContain('engine detail');
+      }
+      expect(state().problemLog).toHaveLength(batches.length);
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it('bounds stored batch details and states the number of omitted problems', async () => {
+    const client = createMockClient({
+      registerCraftAsset: async () => { throw new QuireError('x'.repeat(50_000), 'invalid_input'); },
+    });
+    const handle = createStudioStore({ createClient: async () => client });
+    const state = handle.store.getState;
+    try {
+      await state().connectClient();
+      const items = Array.from({ length: MAX_PROBLEMS + 2 }, (_, i) => ({
+        assetId: String(i), file: makeFile('sample' + i + '.png', [1]),
+      }));
+      expect(await state().registerCraftAssetsBatch('pages', items)).toEqual([]);
+      const [entry] = state().problemLog;
+      expect(entry.raw).toContain('sample0.png');
+      expect(entry.raw).toContain('…');
+      expect(entry.raw).toContain('+2 more');
+      expect(entry.raw).not.toContain('sample' + MAX_PROBLEMS + '.png');
+      expect(entry.message).toContain(String(items.length));
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it.each(['fonts', 'initials'] as const)('drops late %s read errors and later files across a project change', async (kind) => {
+    const client = createMockClient();
+    const handle = createStudioStore({ createClient: async () => client });
+    const state = handle.store.getState;
+    try {
+      await state().connectClient();
+      await state().importManuscript(makeFile('book.epub', [0x50, 0x4b]));
+      const files = [makeFile('first', [1]), makeFile('later', [2])];
+      const moved = new Error('file moved');
+      vi.spyOn(files[0], 'arrayBuffer').mockImplementation(async () => {
+        await state().closeProject();
+        throw moved;
+      });
+      if (kind === 'fonts') await state().registerUserFontsBatch(files, false);
+      else await state().registerCraftAssetsBatch(kind, files.map((file) => ({ assetId: file.name, file })), false);
+      expect(state().problemLog).toEqual([]);
+      expect(client.registerUserFont).not.toHaveBeenCalled();
+      expect(client.registerCraftAsset).not.toHaveBeenCalled();
+    } finally {
+      handle.dispose();
+    }
+  });
+
   it.each([true, false])('reports stale artwork in a batch and returns only committed names (partial=%s)', async (partial) => {
     const client = createMockClient({
       registerCraftAsset: async (_, id) => {
@@ -452,6 +574,28 @@ describe('createStudioStore (assets, fonts & images)', () => {
     expect(store.getState().problemLog).toHaveLength(2);
 
     handle.dispose();
+  });
+
+  it.each([true, false])('reports unreadable image replacements only in the current project (closed=%s)', async (closed) => {
+    const client = createMockClient();
+    const handle = createStudioStore({ createClient: async () => client });
+    const state = handle.store.getState;
+    try {
+      await state().connectClient();
+      await state().importManuscript(makeFile('book.epub', [0x50, 0x4b]));
+      const file = makeFile('missing.png', [1]);
+      vi.spyOn(file, 'arrayBuffer').mockImplementation(async () => {
+        if (closed) await state().closeProject();
+        throw new TypeError('unavailable file');
+      });
+      expect(await state().replaceBookAsset('art', file)).toBeNull();
+      expect(client.replaceBookAsset).not.toHaveBeenCalled();
+      const log = state().problemLog;
+      if (closed) expect(log).toEqual([]);
+      else expect(log[0]).toMatchObject({ message: expect.stringContaining('Choose it again'), raw: 'unavailable file' });
+    } finally {
+      handle.dispose();
+    }
   });
 
   it('ignores image edits pending at project close, including files still being read', async () => {

@@ -1,8 +1,8 @@
 import { summarizeRegisteredFamilies } from '@/client/fontSummary';
 import { formatByteLimit, humanizeError } from '@/client/humanizeError';
 import { type FontRegisterResult, type QuireClient, QuireError } from '@/client/types';
-import { currentReport, structureSlicePatch } from './helpers';
-import type { RuntimeHelpers } from './runtimeHelpers';
+import { currentReport, MAX_PROBLEMS, structureSlicePatch } from './helpers';
+import { readLocalFile, type RuntimeHelpers } from './runtimeHelpers';
 import type {
   RegisterFontOutcome,
   SliceSet,
@@ -13,13 +13,14 @@ import type {
   StudioRuntime,
   StudioState,
 } from './types';
-import { outcomeUnknown, retryRead } from './writeRecovery';
+import { outcomeUnknown, retryRead, unconfirmedWrite } from './writeRecovery';
 
 export type AssetsSliceActions = Pick<
   StudioActions,
   | 'refreshAssets'
   | 'normalizeFontFilename'
   | 'registerUserFont'
+  | 'registerUserFontsBatch'
   | 'registerCraftAsset'
   | 'registerCraftAssetsBatch'
   | 'removeLocalAssets'
@@ -35,6 +36,9 @@ function markAssetChange(get: StoreGet, rt: StudioRuntime, h: RuntimeHelpers): v
   h.markUnsaved();
   h.scheduleDraftSnapshot(structure.title, structure.asset_bytes);
 }
+
+// Reserve space for a long filename and its explanation without retaining arbitrarily large engine traces.
+const MAX_UPLOAD_DETAIL_CHARS = 512;
 
 /** Local asset library: fonts, craft assets, and quarantined fonts, with the refreshes they cause. */
 export function createAssetsSlice(
@@ -83,11 +87,66 @@ export function createAssetsSlice(
 
   const reportUploadProblem = (error: unknown, file: File) => {
     const { t } = deps.i18n;
-    const message = error instanceof QuireError && error.code === 'invalid_input'
+    const message = error instanceof QuireError && (error.code === 'invalid_input' || error.code === 'file_read_failed')
       ? t('warn.withSourceFile', { file: file.name, message: humanizeError(error, t).message })
       : undefined;
     h.reportProblem(error, null, message);
   };
+
+  const batchReport = () => {
+    const { t } = deps.i18n;
+    const details: string[] = [];
+    let failed = 0;
+    let writeError: { error: QuireError; file: string } | undefined;
+    const reject = (file: File, error: unknown) => {
+      const err = outcomeUnknown(error) ? unconfirmedWrite(error) : error;
+      if (err instanceof QuireError && (
+        err.code === 'write_unconfirmed' || err.code === 'recovery_required' ||
+        err.code === 'asset_library_changed' || err.code === 'local_asset_library_changed' ||
+        err.code === 'font_library_changed'
+      )) {
+        if (!writeError || err.code === 'recovery_required' ||
+            (err.code === 'write_unconfirmed' && writeError.error.code !== 'recovery_required')) {
+          writeError = { error: err, file: file.name };
+        }
+        return;
+      }
+      failed++;
+      if (details.length >= MAX_PROBLEMS) return;
+      const reason = humanizeError(err, t);
+      const line = t('warn.withSourceFile', {
+        file: file.name,
+        message: reason.localized ? [reason.message, reason.raw].join('\n') : reason.raw,
+      });
+      details.push(line.length <= MAX_UPLOAD_DETAIL_CHARS ? line
+        : line.slice(0, MAX_UPLOAD_DETAIL_CHARS).replace(/[\uD800-\uDBFF]$/, '') + '…');
+    };
+    const finish = (saved: number, summary: () => string) => {
+      if (failed > details.length) details.push(t('replaceSource.moreOmitted', { count: failed - details.length }));
+      if (writeError) {
+        const { error, file } = writeError;
+        const message = t('warn.withSourceFile', { file, message: humanizeError(error, t).message });
+        const raw = [error.message, ...details].join('\n');
+        h.reportProblem(new QuireError(raw, error.code, error.detail), null, message);
+      } else if (failed > 0) {
+        const message = saved > 0 ? t('toast.assetsBatchPartial', { saved, failed })
+          : t('toast.assetsBatchFailed', { count: failed });
+        h.reportProblem(details.join('\n'), null, message, saved > 0 ? 'warn' : 'danger');
+      } else if (saved > 0) {
+        h.pushToast('ok', summary());
+      }
+    };
+    return { reject, finish, get hasWriteError() { return writeError !== undefined; } };
+  };
+
+  const fontSummary = (
+    previous: Set<string>, families: string[], names: string[], fallback: string, replaced: boolean,
+  ) => names.length <= 1
+    ? deps.i18n.t(replaced ? 'toast.fontReplaced' : 'toast.fontAdded', { name: names[0] ?? fallback })
+    : deps.i18n.tp(replaced ? 'toast.fontsReplaced' : 'toast.fontsAdded', names.length, {
+        count: names.length,
+        families: summarizeRegisteredFamilies(previous, families, names, fallback),
+      });
 
   const reportRemovalProblem = (error: unknown, id: string) => {
     const code = error instanceof QuireError ? error.code : undefined;
@@ -184,7 +243,7 @@ export function createAssetsSlice(
     overwrite: boolean,
     libraryRevision?: string,
   ) => {
-    const bytes = new Uint8Array(await file.arrayBuffer());
+    const bytes = await readLocalFile(file);
     if (gen !== get().projectGen || rt.disposed) return false;
     const result = await writeAsset(client, gen, () =>
       client.registerCraftAsset(category, assetId, file.name, bytes, overwrite, libraryRevision),
@@ -242,50 +301,28 @@ export function createAssetsSlice(
       const prevFonts = new Set((get().localAssets?.fonts ?? []).map((f) => f.toLowerCase()));
       return runLibraryWrite('fonts', opts, async (client, libraryRevision): Promise<RegisterFontOutcome | null> => {
         const gen = get().projectGen;
-        const bytes = new Uint8Array(await file.arrayBuffer());
-        if (!current(gen)) return null;
         let result: FontRegisterResult;
         try {
+          const bytes = await readLocalFile(file);
+          if (!current(gen)) return null;
           result = await writeFont(client, gen, () =>
             client.registerUserFont(file.name, bytes, overwrite, libraryRevision),
           );
         } catch (err) {
+          if (!current(gen)) return null;
           if (!overwrite && err instanceof QuireError && err.code === 'asset_exists') {
             return { status: 'conflict', message: err.message };
           }
+          if (opts?.silent) return { status: 'rejected', error: err };
           reportUploadProblem(err, file);
           return null;
         }
         await refreshAfterAssetChange(client, gen, 'fonts');
         if (!current(gen)) return null;
-        const replaced =
-          result.filenames.length > 0
-            ? result.filenames.some((name) => prevFonts.has(name.toLowerCase()))
-            : prevFonts.has(file.name.toLowerCase());
         if (!opts?.silent) {
-          if (result.filenames.length <= 1) {
-            h.pushToast(
-              'ok',
-              deps.i18n.t(replaced ? 'toast.fontReplaced' : 'toast.fontAdded', {
-                name: result.filenames[0] ?? file.name,
-              }),
-            );
-          } else {
-            const families = summarizeRegisteredFamilies(
-              prevFamilies,
-              result.families,
-              result.filenames,
-              file.name,
-            );
-            h.pushToast(
-              'ok',
-              deps.i18n.tp(
-                replaced ? 'toast.fontsReplaced' : 'toast.fontsAdded',
-                result.filenames.length,
-                { count: result.filenames.length, families },
-              ),
-            );
-          }
+          const names = result.filenames;
+          const replaced = (names.length > 0 ? names : [file.name]).some((name) => prevFonts.has(name.toLowerCase()));
+          h.pushToast('ok', fontSummary(prevFamilies, result.families, names, file.name, replaced));
         }
         const skippedCorrupt = result.skippedCorruptCount ?? 0;
         if (skippedCorrupt > 0) {
@@ -300,6 +337,27 @@ export function createAssetsSlice(
         }
         return { status: 'ok', result };
       });
+    },
+
+    registerUserFontsBatch: async (files, overwrite, opts) => {
+      const gen = get().projectGen;
+      const previous = new Set(get().localAssets?.loaded_font_families ?? []);
+      const names: string[] = [];
+      const conflicts: File[] = [];
+      const report = batchReport();
+      let families: string[] = [];
+      for (const file of files) {
+        const outcome = await get().registerUserFont(file, overwrite, { ...opts, silent: true });
+        if (!current(gen) || !outcome) return null;
+        if (outcome.status === 'conflict') conflicts.push(file);
+        else if (outcome.status === 'rejected') report.reject(file, outcome.error);
+        else {
+          names.push(...outcome.result.filenames);
+          families = outcome.result.families;
+        }
+      }
+      report.finish(names.length, () => fontSummary(previous, families, names, names.slice(0, 2).join(', '), overwrite));
+      return conflicts;
     },
 
     registerCraftAsset: async (
@@ -325,6 +383,7 @@ export function createAssetsSlice(
         try {
           if (!(await uploadCraftAsset(client, gen, category, assetId, file, overwrite, revision))) return false;
         } catch (err) {
+          if (!current(gen)) return false;
           if (!overwrite && err instanceof QuireError && err.code === 'asset_exists' && opts?.onConflict) {
             opts.onConflict();
             return false;
@@ -352,8 +411,7 @@ export function createAssetsSlice(
       opts?: { onConflicts?: (conflictIds: string[]) => void; libraryRevision?: string },
     ): Promise<string[]> => {
       const uploaded: string[] = [];
-      const failed: string[] = [];
-      let writeError: QuireError | undefined;
+      const report = batchReport();
       const conflicts: string[] = [];
       const gen = get().projectGen;
       await runLibraryWrite(category, opts, async (client, revision) => {
@@ -363,6 +421,7 @@ export function createAssetsSlice(
             if (!ok) return;
             uploaded.push(item.assetId);
           } catch (err) {
+            if (!current(gen)) return;
             if (
               !overwrite &&
               err instanceof QuireError &&
@@ -370,41 +429,18 @@ export function createAssetsSlice(
               opts?.onConflicts
             ) {
               conflicts.push(item.assetId);
-            } else if (
-              err instanceof QuireError &&
-              (err.code === 'write_unconfirmed' || err.code === 'asset_library_changed' ||
-                err.code === 'local_asset_library_changed')
-            ) {
-              writeError ??= err;
-              if (err.code !== 'write_unconfirmed') failed.push(item.file.name);
             } else {
-              failed.push(item.file.name);
+              report.reject(item.file, err);
             }
           }
         }
         if (uploaded.length > 0) await refreshAfterAssetChange(client, gen, 'upload');
-        else if (!writeError) await refreshLibrary(client, gen);
-        if (uploaded.length > 0) {
-          const summary = deps.i18n.t(
-            overwrite ? 'toast.assetsBatchUpdated' : 'toast.assetsBatchRegistered',
-            { count: uploaded.length, category: deps.i18n.t(`assets.category.${category}`) },
-          );
-          h.pushToast(
-            'ok',
-            failed.length > 0
-              ? deps.i18n.t('toast.assetsBatchPartial', { summary, failed: failed.length })
-              : summary,
-          );
-        } else if (failed.length > 0 && !writeError) {
-          h.pushToast(
-            'danger',
-            deps.i18n.t('toast.assetsBatchFailed', {
-              count: failed.length,
-              names: failed.slice(0, 3).join(', '),
-            }),
-          );
-        }
-        if (writeError) h.reportProblem(writeError, null);
+        else if (!report.hasWriteError) await refreshLibrary(client, gen);
+        if (!current(gen)) return;
+        report.finish(uploaded.length, () => deps.i18n.t(
+          overwrite ? 'toast.assetsBatchUpdated' : 'toast.assetsBatchRegistered',
+          { count: uploaded.length, category: deps.i18n.t(`assets.category.${category}`) },
+        ));
         if (conflicts.length > 0) {
           opts?.onConflicts?.(conflicts);
         }
