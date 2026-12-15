@@ -1,6 +1,6 @@
+import { assetBatchCommand, packAssetBatch } from './assetBatch';
 import {
   BeforeCommandError,
-  assetBatchCommand,
   parseErrorDetail,
   QuireError,
   type AppendInput,
@@ -244,57 +244,7 @@ function zipCrc32(bytes: Uint8Array): number {
   return (c ^ 0xffffffff) >>> 0;
 }
 
-function looksLikeZipBytes(bytes: Uint8Array): boolean {
-  return (
-    bytes.length >= 4 &&
-    bytes[0] === 0x50 &&
-    bytes[1] === 0x4b &&
-    ((bytes[2] === 0x03 && bytes[3] === 0x04) || (bytes[2] === 0x05 && bytes[3] === 0x06))
-  );
-}
-
-function hasControlChar(s: string): boolean {
-  for (let i = 0; i < s.length; i++) {
-    const code = s.charCodeAt(i);
-    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) return true;
-  }
-  return false;
-}
-
-/**
- * Normalizes a loose batch filename into a safe ZIP entry path prefixed with its index so
- * duplicate basenames never collide, `__MACOSX/` metadata remains detectable, and `batch_zip.rs`
- * recovers the exact original basename. Returns `null` for paths with control characters or
- * traversal/empty basenames that should be passed as individual entries instead.
- */
-function safeBatchZipEntryName(rawFilename: string, index: number): string | null {
-  const normalized = rawFilename.replace(/\\/g, '/');
-  if (!normalized || hasControlChar(normalized)) return null;
-  if (normalized.startsWith('/') || /^[A-Za-z]:/.test(normalized)) return null;
-  const segments = normalized.split('/');
-  const base = segments[segments.length - 1] ?? '';
-  if (!base || base === '.' || base === '..') return null;
-  if (segments.some((seg) => seg === '..')) return null;
-  return `f${index}/${normalized}`;
-}
-
-/**
- * Drops the archive name the core recorded for a batch this adapter packed from loose files. The
- * report names a ZIP only when the binder chose one, as Browser WASM reports the same pick; the
- * MCP tool always records a name for an archive (the upload's name when none is passed), so the
- * adapter that built the archive is the one place that knows the name is its own.
- */
-function withoutPackedArchiveName(report: AssetBatchStageReport): AssetBatchStageReport {
-  const unnamed = { ...report };
-  delete unnamed.source_zip_name;
-  return unnamed;
-}
-
-/**
- * Packs named byte buffers into a single uncompressed (Stored, method 0, UTF-8) ZIP archive.
- * Used by `LocalHttpQuireClient.stageBookAssetBatchFiles` so batches up to `MAX_BATCH_FILES` (500)
- * consume a single `/api/upload` slot instead of hitting the 256-file temporary store limit.
- */
+/** Packs the Combine manifest and its manuscripts into one uncompressed UTF-8 ZIP. */
 export function buildStoredZip(
   entries: ReadonlyArray<{ name: string; bytes: Uint8Array }>,
 ): Uint8Array {
@@ -1167,77 +1117,11 @@ export class LocalHttpQuireClient implements QuireClient {
     files: StagedBatchFilePayload[],
     volumeId?: number,
   ): Promise<AssetBatchStageReport> {
-    const hasUserZip = files.some((f) => f.bytes !== undefined && looksLikeZipBytes(f.bytes));
-    if (files.length === 0 || hasUserZip) {
-      const wireFiles: Array<Record<string, unknown>> = [];
-      for (const file of files) {
-        const entry: Record<string, unknown> = { filename: file.filename };
-        if (file.mime?.trim()) entry.mime = file.mime.trim();
-        if (file.declaredSizeBytes !== undefined) {
-          entry.declared_size_bytes = file.declaredSizeBytes;
-        }
-        if (file.bytes !== undefined) {
-          entry.upload_id = await this.uploadFile(file.filename, file.bytes);
-        }
-        wireFiles.push(entry);
-      }
-      const args: Record<string, unknown> = {
-        files: wireFiles,
-      };
-      if (volumeId !== undefined) args.volume_id = volumeId;
-      return this.callTool<AssetBatchStageReport>('stage_asset_batch', args);
-    }
-
-    const zipEntries: Array<{ name: string; bytes: Uint8Array }> = [];
-    const leftoverFiles: StagedBatchFilePayload[] = [];
-    for (let i = 0; i < files.length; i++) {
-      const file = files[i]!;
-      if (file.bytes !== undefined) {
-        const entryName = safeBatchZipEntryName(file.filename, i);
-        if (entryName !== null) {
-          zipEntries.push({ name: entryName, bytes: file.bytes });
-          continue;
-        }
-      }
-      leftoverFiles.push(file);
-    }
-
-    if (zipEntries.length > 0 && leftoverFiles.length === 0) {
-      const zipBytes = buildStoredZip(zipEntries);
-      const uploadId = await this.uploadFile('batch.zip', zipBytes);
-      const args: Record<string, unknown> = {
-        upload_id: uploadId,
-        filename: 'batch.zip',
-      };
-      if (volumeId !== undefined) args.volume_id = volumeId;
-      return withoutPackedArchiveName(
-        await this.callTool<AssetBatchStageReport>('stage_asset_batch', args),
-      );
-    }
-
-    const wireFiles: Array<Record<string, unknown>> = [];
-    if (zipEntries.length > 0) {
-      const zipBytes = buildStoredZip(zipEntries);
-      const uploadId = await this.uploadFile('batch.zip', zipBytes);
-      wireFiles.push({ filename: 'batch.zip', upload_id: uploadId });
-    }
-    for (const file of leftoverFiles) {
-      const entry: Record<string, unknown> = { filename: file.filename };
-      if (file.mime?.trim()) entry.mime = file.mime.trim();
-      if (file.declaredSizeBytes !== undefined) {
-        entry.declared_size_bytes = file.declaredSizeBytes;
-      }
-      if (file.bytes !== undefined) {
-        entry.upload_id = await this.uploadFile(file.filename, file.bytes);
-      }
-      wireFiles.push(entry);
-    }
-    const args: Record<string, unknown> = {
-      files: wireFiles,
-    };
+    const { manifest, packed } = packAssetBatch(files);
+    const args: Record<string, unknown> = { files: manifest };
+    if (packed.length) args.bundle_upload_id = await this.uploadFile('images.bin', packed);
     if (volumeId !== undefined) args.volume_id = volumeId;
-    const report = await this.callTool<AssetBatchStageReport>('stage_asset_batch', args);
-    return zipEntries.length > 0 ? withoutPackedArchiveName(report) : report;
+    return this.callTool<AssetBatchStageReport>('stage_asset_batch', args);
   }
 
   previewBookAssetBatch(batchId: string, selection: AssetBatchSelection): Promise<AssetBatchSelectionReport> {

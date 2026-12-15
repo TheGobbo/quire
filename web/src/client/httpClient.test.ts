@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from 'vitest';
 import { makeTestVolumeSettings } from '@/state/store/testFixtures';
 import { buildStoredZip, isSessionExpiredError, LocalHttpQuireClient } from './httpClient';
 import {
-  type AssetBatchStageReport,
   BeforeCommandError,
   type ImpositionPreviewResult,
   QuireError,
@@ -1585,7 +1584,7 @@ describe('LocalHttpQuireClient', () => {
         expectedStateVersion: 15,
       });
 
-      expect(uploadedFilenames).toEqual(['plates.zip', 'batch.zip']);
+      expect(uploadedFilenames).toEqual(['plates.zip', 'images.bin']);
       expect(toolCalls).toEqual([
         {
           name: 'stage_asset_batch',
@@ -1598,9 +1597,13 @@ describe('LocalHttpQuireClient', () => {
         {
           name: 'stage_asset_batch',
           args: {
+            bundle_upload_id: 'up-2',
             files: [
-              { filename: 'batch.zip', upload_id: 'up-2' },
-              { filename: 'huge.png', declared_size_bytes: 70 * 1024 * 1024 },
+              { filename: 'plate-01.png', mime: 'image/png', byte_offset: 0, byte_len: 3 },
+              {
+                filename: 'huge.png',
+                byte_offset: 3, byte_len: 0, declared_size_bytes: 70 * 1024 * 1024,
+              },
             ],
             volume_id: 1,
           },
@@ -1684,231 +1687,119 @@ describe('LocalHttpQuireClient', () => {
     }
   });
 
-  describe('a replacement batch names only an archive the binder chose', () => {
-    const png = (seed: number) => new Uint8Array([0x89, 0x50, 0x4e, 0x47, seed]);
-    const chosenZip = () => new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0, 0]);
-    const loosePngs = (count: number): StagedBatchFilePayload[] =>
-      Array.from({ length: count }, (_, i) => ({
-        filename: `plate-${String(i + 1).padStart(3, '0')}.png`,
-        bytes: png(i),
-        mime: 'image/png',
-      }));
+  describe('one upload preserves the original illustration selection', () => {
+    const png = (i: number) => ({
+      filename: 'plate-' + i + '.png',
+      bytes: new Uint8Array([255, i, i >> 8, 0, 255]).subarray(1, 4),
+      mime: 'image/png',
+    });
+    const archive = { filename: 'plates.zip', bytes: new Uint8Array([0x50, 0x4b, 3, 4]) };
+    const skipped = { filename: 'huge.png', declaredSizeBytes: 70 * 1024 * 1024 };
+    const empty = { filename: 'empty.png', bytes: new Uint8Array(0), declaredSizeBytes: 0 };
+    const many = Array.from({ length: 257 }, (_, i) => png(i));
+    it('refuses missing bytes before upload and never replays a token on a fresh session', async () => {
+      const requests: string[] = [];
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (init?.method === 'DELETE') return new Response(null, { status: 204 });
+        if (String(input).includes('/api/upload')) {
+          requests.push('upload');
+          return jsonResponse({ upload_id: 'old-token' });
+        }
+        const req = JSON.parse(String(init?.body));
+        if (req.method === 'initialize') {
+          return jsonResponse({ result: {} }, 200, { 'Mcp-Session-Id': 'sid' });
+        }
+        requests.push(req.params.name);
+        return sessionExpiredResponse();
+      });
+      const client = makeClient();
+      try {
+        await client.init();
+        const lost = vi.fn();
+        client.onSessionLost(lost);
+        await expect(client.stageBookAssetBatchFiles([archive, { filename: 'missing.png' }]))
+          .rejects.toMatchObject({ code: 'invalid_input' });
+        expect(requests).toEqual([]);
+        await expect(client.stageBookAssetBatchFiles([png(0), archive]))
+          .rejects.toMatchObject({ code: 'session_expired' });
+        expect(requests).toEqual(['upload', 'stage_asset_batch']);
+        expect(lost).toHaveBeenCalledOnce();
+      } finally {
+        await client.dispose();
+        vi.unstubAllGlobals();
+      }
+    });
 
-    type Pick = {
-      pick: string;
-      stage: (client: LocalHttpQuireClient) => Promise<AssetBatchStageReport>;
-      archiveName: string | undefined;
-    };
-    const picks: Pick[] = [
-      {
-        pick: 'loose files only',
-        stage: (c) => c.stageBookAssetBatchFiles(loosePngs(2), 1),
-        archiveName: undefined,
-      },
-      {
-        pick: 'more loose files than the upload store holds',
-        stage: (c) => c.stageBookAssetBatchFiles(loosePngs(257), 1),
-        archiveName: undefined,
-      },
-      {
-        pick: 'loose files with one too large to read',
-        stage: (c) =>
-          c.stageBookAssetBatchFiles(
-            [...loosePngs(1), { filename: 'huge.png', declaredSizeBytes: 70 * 1024 * 1024 }],
-            1,
-          ),
-        archiveName: undefined,
-      },
-      {
-        pick: 'loose files with one name that cannot be an archive entry',
-        stage: (c) =>
-          c.stageBookAssetBatchFiles(
-            [...loosePngs(1), { filename: '../outside.png', bytes: png(9), mime: 'image/png' }],
-            1,
-          ),
-        archiveName: undefined,
-      },
-      {
-        pick: 'a chosen ZIP opened as an archive',
-        stage: (c) => c.stageBookAssetBatchZip('plates.zip', chosenZip(), 1),
-        archiveName: 'plates.zip',
-      },
-      {
-        pick: 'a chosen ZIP among the loose files',
-        stage: (c) => c.stageBookAssetBatchFiles([{ filename: 'plates.zip', bytes: chosenZip() }], 1),
-        archiveName: 'plates.zip',
-      },
-      {
-        pick: 'a chosen ZIP with loose files',
-        stage: (c) =>
-          c.stageBookAssetBatchFiles([{ filename: 'plates.zip', bytes: chosenZip() }, ...loosePngs(2)], 1),
-        archiveName: 'plates.zip',
-      },
+    const picks: Array<[string, StagedBatchFilePayload[]]> = [
+      ['two loose images', [png(0), png(1)]],
+      ['more loose files than upload slots', many],
+      ['empty and skipped files', [empty, skipped]],
+      ['a skipped file between loaded files', [png(0), skipped, png(1)]],
+      ['unusual and duplicate names', [png(0), { ...png(1), filename: '../outside.png' }, png(0)]],
+      ['an archive among named files', [archive]],
+      ['an archive before loose files', [archive, ...many]],
+      ['an archive after loose files', [...many, archive]],
+      ['two archives around loose files', [archive, ...many, { ...archive, filename: 'other.zip' }]],
     ];
 
-    it.each(picks)('$pick', async ({ stage, archiveName }) => {
-      // The fake server records an archive name the way `stage_asset_batch` does: a single archive
-      // source takes `filename` or else the name it was uploaded under, and a `files` entry whose
-      // bytes are a ZIP lends the batch that entry's name.
-      const uploads = new Map<string, { name: string; bytes: Uint8Array }>();
-      const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = String(input);
-        if (url.includes('/api/upload')) {
-          const id = `up-${uploads.size + 1}`;
-          const body = init?.body;
-          const bytes = body instanceof ArrayBuffer ? new Uint8Array(body) : (body as Uint8Array);
-          uploads.set(id, { name: new URL(url).searchParams.get('filename') ?? '', bytes });
-          return jsonResponse({ upload_id: id });
-        }
-        if (!url.endsWith('/mcp')) throw new Error(`Unexpected URL: ${url}`);
+    it.each(picks)('%s', async (_, files) => {
+      const uploads: Uint8Array[] = [];
+      const calls: unknown[] = [];
+      const source = files.includes(archive) ? archive.filename : undefined;
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
         if (init?.method === 'DELETE') return new Response(null, { status: 204 });
-        const req = JSON.parse(String(init?.body ?? '{}')) as {
-          id: number;
-          method: string;
-          params?: { name?: string; arguments?: Record<string, unknown> };
-        };
+        if (String(input).includes('/api/upload')) {
+          uploads.push(new Uint8Array(init?.body as ArrayBuffer));
+          return jsonResponse({ upload_id: 'bundle' });
+        }
+        const req = JSON.parse(String(init?.body));
         if (req.method === 'initialize') {
-          return jsonResponse({ jsonrpc: '2.0', id: req.id, result: {} }, 200, {
-            'Mcp-Session-Id': 'sid-batch-name',
-          });
+          return jsonResponse({ result: {} }, 200, { 'Mcp-Session-Id': 'sid' });
         }
-        const args = req.params?.arguments ?? {};
-        const isZip = (b: Uint8Array) => b[0] === 0x50 && b[1] === 0x4b;
-        let recorded: string | undefined;
-        if (Array.isArray(args.files)) {
-          const entries = args.files as Array<{ filename: string; upload_id?: string }>;
-          recorded = entries.find((e) => e.upload_id && isZip(uploads.get(e.upload_id)!.bytes))?.filename;
-        } else {
-          recorded = (args.filename as string | undefined) ?? uploads.get(args.upload_id as string)!.name;
-        }
-        const report = {
-          batch_id: 'batch-1',
-          volume_id: 1,
-          state_version: 1,
-          ...(recorded !== undefined ? { source_zip_name: recorded } : {}),
-          total_files: 0,
-          matched_count: 0,
-          unchanged_count: 0,
-          too_large_count: 0,
-          unreadable_count: 0,
-          ambiguous_count: 0,
-          unmatched_count: 0,
-          unmatched_omitted: 0,
-          rows: [],
-        };
-        return jsonResponse({
-          jsonrpc: '2.0',
-          id: req.id,
-          result: { content: [{ type: 'text', text: JSON.stringify(report) }] },
-        });
+        calls.push(req.params);
+        return jsonResponse(toolReply({ batch_id: 'staged', source_zip_name: source }));
       });
-      vi.stubGlobal('fetch', fetchMock);
+      const client = makeClient();
       try {
-        const client = makeClient();
         await client.init();
-        const report = await stage(client);
-        expect(report.source_zip_name).toBe(archiveName);
-        expect('source_zip_name' in report).toBe(archiveName !== undefined);
-        await client.dispose();
+        const report = await client.stageBookAssetBatchFiles(files, 1);
+        expect(report.source_zip_name).toBe(source);
+        expect('source_zip_name' in report).toBe(source !== undefined);
+        const expected = files.flatMap((file) => Array.from(file.bytes ?? []));
+        expect(uploads).toEqual(expected.length ? [new Uint8Array(expected)] : []);
+        let offset = 0;
+        const ranges = files.map((file) => {
+          const byteLen = file.bytes?.length ?? 0;
+          const entry = {
+            filename: file.filename,
+            mime: file.mime,
+            byte_offset: offset,
+            byte_len: byteLen,
+            declared_size_bytes: file.declaredSizeBytes,
+          };
+          offset += byteLen;
+          return entry;
+        });
+        expect(calls).toEqual([{
+          name: 'stage_asset_batch',
+          arguments: {
+            ...(expected.length ? { bundle_upload_id: 'bundle' } : {}),
+            volume_id: 1,
+            files: ranges,
+          },
+        }]);
       } finally {
+        await client.dispose();
         vi.unstubAllGlobals();
       }
     });
   });
 
-  it('packs 257 loose batch files into a single Stored ZIP upload so Local Native matches MAX_BATCH_FILES', async () => {
-    const uploadedBodies: Uint8Array[] = [];
-    const uploadedFilenames: string[] = [];
-    const toolCalls: Array<{ name: string; args: Record<string, unknown> }> = [];
-    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-      if (url.endsWith('/mcp')) {
-        const req = JSON.parse(String(init?.body ?? '{}')) as {
-          id?: number;
-          method: string;
-          params?: { name?: string; arguments?: Record<string, unknown> };
-        };
-        if (req.method === 'initialize') {
-          return jsonResponse(
-            { jsonrpc: '2.0', id: req.id, result: { protocolVersion: '2025-03-26' } },
-            200,
-            { 'Mcp-Session-Id': 'sid-batch-257' },
-          );
-        }
-        if (req.method === 'notifications/initialized') {
-          return new Response('', { status: 202 });
-        }
-        const name = req.params?.name ?? '';
-        toolCalls.push({ name, args: req.params?.arguments ?? {} });
-        return jsonResponse({
-          jsonrpc: '2.0',
-          id: req.id,
-          result: {
-            content: [
-              {
-                type: 'text',
-                text: JSON.stringify({
-                  batch_id: 'batch-257',
-                  volume_id: 1,
-                  state_version: 2,
-                  total_files: 257,
-                  matched_count: 257,
-                  unchanged_count: 0,
-                  too_large_count: 0,
-                  unreadable_count: 0,
-                  ambiguous_count: 0,
-                  unmatched_count: 0,
-                  unmatched_omitted: 0,
-                  rows: [],
-                }),
-              },
-            ],
-          },
-        });
-      }
-      if (url.includes('/api/upload')) {
-        const parsed = new URL(url);
-        uploadedFilenames.push(parsed.searchParams.get('filename') ?? '');
-        const body = init?.body;
-        if (body instanceof Uint8Array) {
-          uploadedBodies.push(body);
-        } else if (body instanceof ArrayBuffer) {
-          uploadedBodies.push(new Uint8Array(body));
-        } else {
-          throw new Error('Expected binary upload body');
-        }
-        return jsonResponse({ upload_id: 'up-batch-zip' });
-      }
-      throw new Error(`Unexpected URL: ${url}`);
-    });
-    vi.stubGlobal('fetch', fetchMock);
-    try {
-      const client = makeClient();
-      await client.init();
-
-      const files = Array.from({ length: 257 }, (_, i) => ({
-        filename: `plate-${String(i + 1).padStart(3, '0')}.png`,
-        bytes: new TextEncoder().encode(i === 0 ? '123456789' : `img-${i + 1}`),
-        mime: 'image/png',
-      }));
-      const report = await client.stageBookAssetBatchFiles(files, 1);
-
-      expect(report.batch_id).toBe('batch-257');
-      expect(uploadedFilenames).toEqual(['batch.zip']);
-      expect(uploadedBodies).toHaveLength(1);
-      expect(toolCalls).toEqual([
-        {
-          name: 'stage_asset_batch',
-          args: {
-            upload_id: 'up-batch-zip',
-            filename: 'batch.zip',
-            volume_id: 1,
-          },
-        },
-      ]);
-
-      // Verify Stored ZIP framing, EOCD count = 257, and standard IEEE CRC32 check vector.
-      const zip = uploadedBodies[0]!;
+  it('retains the Stored ZIP framing and IEEE CRC32 of Combine bundles', () => {
+    const bytes = new TextEncoder().encode('123456789');
+    const entries = Array.from({ length: 257 }, (_, i) => ({ name: 'f' + i + '.bin', bytes }));
+    for (const files of [entries.slice(0, 1), entries]) {
+      const zip = buildStoredZip(files);
       const view = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
       expect(view.getUint32(0, true)).toBe(0x04034b50);
       expect(view.getUint16(6, true)).toBe(0x0800);
@@ -1916,19 +1807,8 @@ describe('LocalHttpQuireClient', () => {
       expect(view.getUint32(14, true)).toBe(0xcbf43926);
       const eocdPos = zip.byteLength - 22;
       expect(view.getUint32(eocdPos, true)).toBe(0x06054b50);
-      expect(view.getUint16(eocdPos + 8, true)).toBe(257);
-      expect(view.getUint16(eocdPos + 10, true)).toBe(257);
-
-      // Verify standalone helper also preserves exact filenames and payloads.
-      const tiny = buildStoredZip([{ name: 'f0/plate-001.png', bytes: new Uint8Array([1, 2, 3]) }]);
-      const tinyView = new DataView(tiny.buffer, tiny.byteOffset, tiny.byteLength);
-      expect(tinyView.getUint32(0, true)).toBe(0x04034b50);
-      expect(tinyView.getUint32(tiny.byteLength - 22, true)).toBe(0x06054b50);
-      expect(tinyView.getUint16(tiny.byteLength - 14, true)).toBe(1);
-
-      await client.dispose();
-    } finally {
-      vi.unstubAllGlobals();
+      expect(view.getUint16(eocdPos + 8, true)).toBe(files.length);
+      expect(view.getUint16(eocdPos + 10, true)).toBe(files.length);
     }
   });
 

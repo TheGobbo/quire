@@ -1064,16 +1064,26 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
       mimeType: 'application/zip',
       buffer: buildZip([{ name: 'plate-a.png', data: buildSamplePng(300, 300) }]),
     };
+    const loose = Array.from({ length: 257 }, (_, i) => ({
+      name: `spare-${i}.png`, mimeType: 'image/png', buffer: Buffer.from([i]),
+    }));
+    const extra = { ...plates, name: 'extra.zip' };
     const picks = [
       { pick: 'loose files only', files: [plate('plate.png', 300), plate('other.png', 200)], archive: null },
       { pick: 'a ZIP', files: [plates], archive: 'plates.zip' },
       { pick: 'a ZIP with a loose file', files: [plates, plate('other.png', 200)], archive: 'plates.zip' },
+      { pick: 'more loose files than upload slots followed by a ZIP', files: [...loose, plates], archive: plates.name },
+      { pick: 'a second ZIP stays a separate row', files: [plates, ...loose, extra], archive: plates.name },
     ];
     const batchDialog = page.getByTestId('images-replace-all-dialog');
     const sourceZip = batchDialog.getByTestId('replace-all-source-zip');
     for (const { pick, files, archive } of picks) {
       await page.getByTestId('images-replace-all-input').setInputFiles(files);
       await expect(batchDialog, pick).toBeVisible({ timeout: 15_000 });
+      await expect(batchDialog, pick).toContainText(`(${files.length} file${files.length === 1 ? '' : 's'})`);
+      if (files.includes(extra)) {
+        await expect(batchDialog.getByTestId('replace-all-summary')).toContainText('Unreadable: 1');
+      }
       if (archive === null) {
         await expect(sourceZip, pick).toBeHidden();
         await expect(sourceZip, pick).toHaveText(/^\s*$/);

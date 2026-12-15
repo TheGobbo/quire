@@ -1,6 +1,5 @@
 import type {
   AppendOptions,
-  ApplyBookAssetBatchCommand,
   ApplyReplaceManuscriptArgs,
   AssetBatchApplyReport,
   AssetBatchSelectionReport,
@@ -332,19 +331,6 @@ export interface StagedBatchFilePayload {
 export interface AssetBatchSelection {
   selectedAssetIds: string[];
   expectedStateVersion: number;
-}
-
-export function assetBatchCommand(
-  batchId: string,
-  selection?: Partial<AssetBatchSelection>,
-  dryRun?: boolean,
-): ApplyBookAssetBatchCommand {
-  return {
-    batch_id: batchId,
-    selected_asset_ids: selection?.selectedAssetIds,
-    expected_state_version: selection?.expectedStateVersion,
-    dry_run: dryRun,
-  };
 }
 
 export interface ImposedOutput {

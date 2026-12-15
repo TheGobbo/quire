@@ -735,9 +735,11 @@ describe('WasmWorkerQuireClient', () => {
       await client.init();
 
       await client.stageBookAssetBatchZip('plates.zip', new Uint8Array([0x50, 0x4b, 0x03, 0x04]), 2);
+      await expect(client.stageBookAssetBatchFiles([{ filename: 'missing.png' }]))
+        .rejects.toMatchObject({ code: 'invalid_input' });
       await client.stageBookAssetBatchFiles(
         [
-          { filename: 'plate-01.png', bytes: new Uint8Array([1, 2, 3]) },
+          { filename: 'plate-01.png', mime: ' image/png ', bytes: new Uint8Array([1, 2, 3]) },
           { filename: 'huge.png', declaredSizeBytes: 70 * 1024 * 1024 },
         ],
         1,
@@ -755,7 +757,6 @@ describe('WasmWorkerQuireClient', () => {
         { filename: 'plate-01.png', mime: 'image/png', byte_offset: 0, byte_len: 3 },
         {
           filename: 'huge.png',
-          mime: 'image/png',
           byte_offset: 3,
           byte_len: 0,
           declared_size_bytes: 70 * 1024 * 1024,
