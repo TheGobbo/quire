@@ -11,6 +11,7 @@ import {
   mockPageSizePx,
   previewCaptionStyle,
   rectoMarginRectPx,
+  svgAspectError,
   trimSizePt,
 } from '@/features/panels/artworkFraming';
 import { shortAssetName } from '@/features/panels/assetNames';
@@ -249,6 +250,7 @@ export function IllustrationsStage({
   const naturalSize = loadedSize && loadedSize.url === shownUrl ? loadedSize : null;
   const srcW = item.width_px ?? item.limits?.svg_viewport?.[0] ?? naturalSize?.w ?? 4;
   const srcH = item.height_px ?? item.limits?.svg_viewport?.[1] ?? naturalSize?.h ?? 3;
+  const aspectError = svgAspectError(item.limits?.svg_viewport);
   const swapped = !showOriginal && (values.rotation === 'deg90' || values.rotation === 'deg270');
   const rotW = swapped ? srcH : srcW;
   const rotH = swapped ? srcW : srcH;
@@ -281,6 +283,7 @@ export function IllustrationsStage({
     marginRect,
     srcW,
     srcH,
+    aspectError,
     visualWidthPct: metrics.printedPct,
     plateFrame: showOriginal ? undefined : metrics.plateFrame,
     caption: hasCaption ? caption : null,
@@ -314,6 +317,7 @@ export function IllustrationsStage({
     rotation: values.rotation,
     srcW,
     srcH,
+    aspectError,
     layout,
     plateFrame: metrics.plateFrame,
     caption: hasCaption ? caption : null,
@@ -399,19 +403,25 @@ export function IllustrationsStage({
     onDragMove: (ctx) => {
       const start = dragStartRef.current;
       if (!start) return;
-      const roomX = (1 - start.crop.width) * imageBox.w;
-      const roomY = (1 - start.crop.height) * imageBox.h;
-      const clampOff = (v: number) =>
-        Math.round(Math.max(offsetBounds.min, Math.min(offsetBounds.max, v)) * 100) / 100;
-      const nextOx = roomX > 1 ? clampOff(start.offsetX + (2 * ctx.dx) / roomX) : start.offsetX;
-      const nextOy = roomY > 1 ? clampOff(start.offsetY + (2 * ctx.dy) / roomY) : start.offsetY;
-      latestDraftRef.current = { zoom: start.zoom, offsetX: nextOx, offsetY: nextOy };
-      onDraftCrop({ offsetX: nextOx, offsetY: nextOy });
+      const next = applyDragDeltaToOffsets({
+        startOffsetX: start.offsetX,
+        startOffsetY: start.offsetY,
+        deltaPxX: ctx.dx,
+        deltaPxY: ctx.dy,
+        panRangeX: start.crop.canMoveX ? (1 - start.crop.width) * imageBox.w : 0,
+        panRangeY: start.crop.canMoveY ? (1 - start.crop.height) * imageBox.h : 0,
+      });
+      const last = latestDraftRef.current;
+      if (next.offsetX === last.offsetX && next.offsetY === last.offsetY) return;
+      latestDraftRef.current = { zoom: start.zoom, ...next };
+      onDraftCrop(next);
     },
     onDragEnd: () => {
       const d = latestDraftRef.current;
+      const start = dragStartRef.current;
       dragStartRef.current = null;
-      onCommitCrop({ offsetX: d.offsetX, offsetY: d.offsetY });
+      if (start && start.offsetX === d.offsetX && start.offsetY === d.offsetY) onCancelCrop();
+      else onCommitCrop({ offsetX: d.offsetX, offsetY: d.offsetY });
     },
     onDragCancel: () => {
       dragStartRef.current = null;
@@ -423,8 +433,9 @@ export function IllustrationsStage({
       const step = range * (coarse ? 0.1 : 0.01);
       const clampOff = (v: number) =>
         Math.round(Math.max(offsetBounds.min, Math.min(offsetBounds.max, v)) * 100) / 100;
-      const nextOx = crop.canMoveX ? clampOff(values.offsetX + dx * step) : values.offsetX;
-      const nextOy = crop.canMoveY ? clampOff(values.offsetY + dy * step) : values.offsetY;
+      const nextOx = dx && crop.canMoveX ? clampOff(values.offsetX + dx * step) : values.offsetX;
+      const nextOy = dy && crop.canMoveY ? clampOff(values.offsetY + dy * step) : values.offsetY;
+      if (nextOx === values.offsetX && nextOy === values.offsetY) return;
       setHitMaxRefusal(false);
       onStepCrop({ zoom: values.zoom, offsetX: nextOx, offsetY: nextOy, hitMax: false });
       announceCrop(values.zoom, nextOx, nextOy);
@@ -523,6 +534,7 @@ export function IllustrationsStage({
       const start = pagePanStartRef.current;
       if (!start) return;
       if (Math.hypot(ctx.dx, ctx.dy) >= 2) pagePanMovedRef.current = true;
+      if (!pagePanMovedRef.current) return;
       const next = applyDragDeltaToOffsets({
         startOffsetX: start.ox,
         startOffsetY: start.oy,
@@ -531,15 +543,18 @@ export function IllustrationsStage({
         panRangeX: controlsFrame.placement.panRangeX,
         panRangeY: controlsFrame.placement.panRangeY,
       });
+      const last = pagePanLatestRef.current;
+      if (next.offsetX === last.ox && next.offsetY === last.oy) return;
       pagePanLatestRef.current = { ox: next.offsetX, oy: next.offsetY };
       onDraftCrop({ offsetX: next.offsetX, offsetY: next.offsetY });
     },
     onDragEnd: () => {
       const d = pagePanLatestRef.current;
+      const start = pagePanStartRef.current;
       pagePanStartRef.current = null;
-      if (pagePanMovedRef.current) {
-        onCommitCrop({ offsetX: d.ox, offsetY: d.oy });
-      }
+      if (!pagePanMovedRef.current) return;
+      if (start && start.ox === d.ox && start.oy === d.oy) onCancelCrop();
+      else onCommitCrop({ offsetX: d.ox, offsetY: d.oy });
     },
     onDragCancel: () => {
       pagePanStartRef.current = null;

@@ -219,6 +219,22 @@ describe('illustrationsModel', () => {
     }
   });
 
+  it('allows source cropping on the overfilled axis even for a near-fit plate', () => {
+    const layout = imagePreviewLayout(null);
+    for (const [width, height] of [[148, 210], [127.5, 219.75]]) {
+      for (const [dx, dy] of [[0, 0], [0.001, 0], [0, 0.001]]) {
+        const crop = computeCropRect({
+          placement: 'full_page_plate', plateFit: 'cover', rotation: 'deg90',
+          srcW: height + dy, srcH: width + dx, layout, plateFrame: { width, height },
+          caption: null, zoom: 1, offsetX: 1, offsetY: 1, minZoom: 1,
+        });
+        expect([crop.canMoveX, crop.canMoveY]).toEqual([dx > 0, dy > 0]);
+        expect(crop.left + crop.width).toBeCloseTo(1, 12);
+        expect(crop.top + crop.height).toBeCloseTo(1, 12);
+      }
+    }
+  });
+
   it('computes crop frame and pixel dimensions from uniform zoom and offset', () => {
     const full = computeCropRect({
       placement: 'inline',

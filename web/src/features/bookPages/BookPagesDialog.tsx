@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { humanizeError } from '@/client/humanizeError';
 import type { AddedPage, BookPageEntry, PageArtworkFraming } from '@/client/types';
-import { computePreviewPlacement, DEFAULT_PAGE_FRAMING } from '@/features/panels/artworkFraming';
+import { DEFAULT_PAGE_FRAMING } from '@/features/panels/artworkFraming';
 import { useI18n } from '@/i18n';
 import {
   type PageDesignTarget,
@@ -47,6 +47,7 @@ import {
 import { useBookPagesRail } from './BookPagesRail';
 import { BookPagesStage, formatBookPagesCaption } from './BookPagesStage';
 import { usePageArtwork } from './usePageArtwork';
+import { usePageArtworkImage } from './usePageArtworkImage';
 import styles from './BookPages.module.css';
 
 const FRAMING_DEBOUNCE_MS = 250;
@@ -227,8 +228,6 @@ export function BookPagesDialog() {
     [activeTarget, addedPages],
   );
 
-  const bookImageIds = useMemo(() => new Set(images.map((i) => i.asset_id)), [images]);
-
   const savedText: BookPagesTextDrafts = useMemo(
     () => ({
       title: volumeSettings?.title ?? '',
@@ -271,6 +270,7 @@ export function BookPagesDialog() {
       ) ?? null
     );
   }, [currentAssetId, volumeSettings, activeTarget]);
+  const artworkImage = usePageArtworkImage(currentAssetId, currentArtworkDiagnostic, images);
 
   // Added-page edits replace the whole list. Read it after any prior text or artwork save.
   const currentLayout = useCallback(() => {
@@ -651,28 +651,8 @@ export function BookPagesDialog() {
     void saveFraming(patch);
   };
 
-  // Compute pan room for X/Y number input disabling
   const minZoom = pageArtworkMinZoom(currentFraming.fit, bounds.page_artwork);
-  const diagW = currentArtworkDiagnostic?.width_px ?? 4;
-  const diagH = currentArtworkDiagnostic?.height_px ?? 3;
-  const samplePlacement = computePreviewPlacement({
-    srcW: diagW,
-    srcH: diagH,
-    frameW:
-      currentFraming.fit === 'margins'
-        ? Math.max(20, layout.trim_width_mm - layout.margin_inner_mm - layout.margin_outer_mm)
-        : layout.trim_width_mm,
-    frameH:
-      currentFraming.fit === 'margins'
-        ? Math.max(20, layout.trim_height_mm - layout.margin_top_mm - layout.margin_bottom_mm)
-        : layout.trim_height_mm,
-    fit: currentFraming.fit,
-    rotation: currentFraming.rotation,
-    zoom: currentFraming.zoom,
-    minZoom,
-    offsetX: currentFraming.offset_x,
-    offsetY: currentFraming.offset_y,
-  });
+  const samplePlacement = artworkImage.place(layout, currentFraming, minZoom);
 
   const renderSignature = [
     volumeSettings.state_version,
@@ -929,7 +909,7 @@ export function BookPagesDialog() {
                 layout={layout}
                 bounds={bounds}
                 assetId={currentAssetId}
-                bookImageIds={bookImageIds}
+                artworkImage={artworkImage}
                 framing={currentFraming}
                 view={activeView}
                 activeTab={activeTab}

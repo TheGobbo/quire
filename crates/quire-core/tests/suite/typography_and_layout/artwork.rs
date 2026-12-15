@@ -10,6 +10,68 @@ use quire_core::session::TypographyPatch;
 use crate::common;
 
 #[test]
+fn vector_pages_report_the_typesetter_viewport_and_each_physical_frame() {
+    use quire_core::images::{
+        inspect_layout_artwork, page_artwork_frame_mm, probe_image_intrinsic_dims,
+    };
+    use quire_core::model::{
+        DEFAULT_PAPER_CALIPER_MM, ImageRotation, LayoutSpec, PageArtworkFit, PageArtworkFraming,
+        PhysicalBook,
+    };
+
+    let id = AssetId("frontispiece".into());
+    let mut book = PhysicalBook {
+        id: 1,
+        title: "Plates".into(),
+        subtitle: None,
+        subtitle_pattern: None,
+        author_line: None,
+        node_ids: Vec::new(),
+        toc: Default::default(),
+        imposition: Default::default(),
+        paper_caliper_mm: DEFAULT_PAPER_CALIPER_MM,
+        layout: LayoutSpec {
+            include_title_page: true,
+            title_page_asset: Some(id.clone()),
+            include_end_page: true,
+            end_page_asset: Some(id.clone()),
+            end_page_framing: PageArtworkFraming {
+                fit: PageArtworkFit::Margins,
+                rotation: ImageRotation::Deg90,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    };
+    for dimensions in [r#"viewBox="0 0 148 210""#, r#"width="148.4" height="210""#] {
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" {dimensions}><path d="M0 0h10v10h-10z"/></svg>"#
+        );
+        let viewport = probe_image_intrinsic_dims("image/svg+xml", svg.as_bytes())
+            .unwrap()
+            .aspect_dims();
+        let mut assets = AssetStore::default();
+        assets.insert(&id.0, "image/svg+xml", svg.into_bytes());
+        for fit in [PageArtworkFit::Contain, PageArtworkFit::Cover] {
+            book.layout.title_page_framing.fit = fit;
+            let diagnostics =
+                inspect_layout_artwork(&Work::default(), &assets, &book, &[], &Default::default());
+            assert_eq!(diagnostics.len(), 2);
+            for page in diagnostics {
+                let limits = page.limits.expect("vector page geometry");
+                assert_eq!(limits.svg_viewport, Some(viewport));
+                let frame = page_artwork_frame_mm(&book.layout, page.plate_fit);
+                assert_eq!(limits.plate_frame_mm, Some(frame));
+                assert!(page.width_px.is_none() && page.height_px.is_none());
+                assert!(page.effective_dpi.is_none() && limits.visible_px.is_none());
+                assert!(limits.dpi_marks.is_empty());
+                assert!(limits.min_width_mm > 0.0);
+            }
+        }
+    }
+}
+
+#[test]
 fn layout_artwork_dpi_warnings_cover_every_role_before_and_after_compile() {
     use quire_core::images::ImageRole;
     use quire_core::session::ChapterOverridePatch;
