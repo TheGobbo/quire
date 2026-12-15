@@ -15,6 +15,7 @@ export const TEST_CONTRACT_BOUNDS: ContractBounds = {
     margin_bottom_mm: { min: 0, max: 580, default: 18 },
     font_size_pt: { min: 4, max: 72, default: 10 },
     leading_pt: { min: 4, max: 288, default: 13.5 },
+    leading_ratio: { min: 1, max: 4, default: 1.35 },
     indent_em: { min: 0, max: 10, default: 1.2 },
     chapter_top_space_mm: { min: 0, max: 120, default: 14 },
     chapter_break_space_mm: { min: 0, max: 100, default: 12 },

@@ -838,25 +838,22 @@ describe('quire-core mirror parity', () => {
     expect(flipped.cy(20)).toBeCloseTo(210 - -2.0 - 20, 6);
   });
 
+  it('keeps the layout ranges exercised by the Studio controls equal to the engine contract', () => {
+    initSync({ module: readFileSync(path.join(REPO_ROOT, 'web/src/wasm-pkg/quire_wasm_bg.wasm')) });
+    const session = new WasmQuireSession();
+    try {
+      session.import_source_named('layout.md', new TextEncoder().encode('# Page\n\nText'));
+      const settings: VolumeSettingsView = JSON.parse(
+        session.execute_command(JSON.stringify({ get_volume_settings: { volume_id: 1 } })),
+      );
+      expect(TEST_CONTRACT_BOUNDS.layout).toEqual(settings.bounds.layout);
+    } finally {
+      session.free();
+    }
+  });
+
   it('keeps Studio numeric input bounds aligned with quire-core validate()', () => {
-    const layoutRust = readRust('crates/quire-core/src/model/layout.rs');
     const impRust = readRust('crates/quire-core/src/model/imposition.rs');
-
-    const readBounds = (relPath: string, testId: string): { min: number; max: number } => {
-      const src = readRust(relPath);
-      const idx = src.indexOf(testId);
-      expect(idx, `${relPath} missing ${testId}`).toBeGreaterThan(-1);
-      const windowStart = Math.max(0, src.lastIndexOf('<Q', idx));
-      const slice = src.slice(windowStart, idx + 80);
-      const minMatch = /\bmin=\{(-?[0-9.]+)\}/.exec(slice);
-      const maxMatch = /\bmax=\{(-?[0-9.]+)\}/.exec(slice);
-      expect(minMatch, `${relPath} ${testId} missing literal min`).not.toBeNull();
-      expect(maxMatch, `${relPath} ${testId} missing literal max`).not.toBeNull();
-      return { min: Number(minMatch![1]), max: Number(maxMatch![1]) };
-    };
-
-    // validate() must check each field against its ContractBounds entry, that entry must name the
-    // bounds.rs constants, and the UI literals must sit inside their values.
     const boundsRust = readRust('crates/quire-core/src/model/bounds.rs');
     const boundConst = (name: string): number => {
       const m = new RegExp(`pub const ${name}: f64 = (-?[0-9.]+);`).exec(boundsRust);
@@ -879,51 +876,6 @@ describe('quire-core mirror parity', () => {
       ).toContain(`${field}:NumericBound{min:${minConst},max:${maxConst},`);
       return [boundConst(minConst), boundConst(maxConst)];
     };
-
-    const assertWithin = (ui: { min: number; max: number }, [rMin, rMax]: [number, number], label: string) => {
-      expect(ui.min, `${label} min`).toBeGreaterThanOrEqual(rMin);
-      expect(ui.max, `${label} max`).toBeLessThanOrEqual(rMax);
-    };
-
-    // TypesetTab.tsx bounds vs LayoutSpec::validate()
-    assertWithin(
-      readBounds('web/src/features/ribbon/TypesetTab.tsx', 'input-trim-width'),
-      validatedRange(layoutRust, 'trim_width_mm', 'TRIM_WIDTH_MIN_MM', 'TRIM_WIDTH_MAX_MM'),
-      'trim_width_mm',
-    );
-    assertWithin(
-      readBounds('web/src/features/ribbon/TypesetTab.tsx', 'input-trim-height'),
-      validatedRange(layoutRust, 'trim_height_mm', 'TRIM_HEIGHT_MIN_MM', 'TRIM_HEIGHT_MAX_MM'),
-      'trim_height_mm',
-    );
-    assertWithin(
-      readBounds('web/src/features/ribbon/TypesetTab.tsx', 'input-font-size'),
-      validatedRange(layoutRust, 'font_size_pt', 'FONT_SIZE_MIN_PT', 'FONT_SIZE_MAX_PT'),
-      'font_size_pt',
-    );
-    assertWithin(
-      readBounds('web/src/features/ribbon/TypesetTab.tsx', 'input-indent'),
-      validatedRange(layoutRust, 'indent_em', 'INDENT_MIN_EM', 'INDENT_MAX_EM'),
-      'indent_em',
-    );
-    // LayoutSpec::validate() requires every page margin >= 0 and horizontal/vertical sums to leave
-    // at least `minTextMm` on the page. Verify the Rust anchors and that UI bounds respect >= 0.
-    validatedRange(layoutRust, 'margin_inner_mm', 'MARGIN_MIN_MM', 'MARGIN_H_MAX_MM');
-    const marginMinMm = boundConst('MARGIN_MIN_MM');
-    const minTextMatch = /self\.margin_inner_mm \+ self\.margin_outer_mm > self\.trim_width_mm - ([0-9.]+)/.exec(layoutRust);
-    expect(minTextMatch).not.toBeNull();
-    const minTextMm = Number(minTextMatch![1]);
-    const trimWidthBounds = validatedRange(
-      layoutRust,
-      'trim_width_mm',
-      'TRIM_WIDTH_MIN_MM',
-      'TRIM_WIDTH_MAX_MM',
-    );
-    for (const tid of ['input-margin-inner', 'input-margin-outer', 'input-margin-top', 'input-margin-bottom']) {
-      const b = readBounds('web/src/features/ribbon/TypesetTab.tsx', tid);
-      expect(b.min, tid).toBeGreaterThanOrEqual(marginMinMm);
-      expect(b.max, tid).toBeLessThanOrEqual((trimWidthBounds[1] - minTextMm) / 2);
-    }
 
     // ContractBounds binding: Book Options binds every numeric field through QOptionsField +
     // ContractBounds['layout'], while Inspector and Split bind them directly on their inputs.

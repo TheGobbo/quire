@@ -1,5 +1,5 @@
 import { createElement } from 'react';
-import { matchedSheetPresetId, SHEET_PRESETS } from '@/client/sheetPresets';
+import { inchesFromMm, matchedSheetPresetId, SHEET_PRESETS } from '@/client/sheetPresets';
 import type {
   ContractBounds,
   CreepMode,
@@ -45,8 +45,6 @@ import {
   resolveSigPreset,
   type SigPresetId,
 } from './imposeOptionsModel';
-
-const MM_PER_INCH = 25.4;
 
 type Translate = I18nContextValue['t'];
 type FormatNumber = I18nContextValue['formatNumber'];
@@ -287,7 +285,7 @@ export function buildImposeOptionsSections(
             ...SHEET_PRESETS.map((p) => {
               const w = portrait ? p.short : p.long;
               const h = portrait ? p.long : p.short;
-              const inch = (mm: number) => formatNumber(mm / MM_PER_INCH, 2);
+              const inch = (mm: number) => formatNumber(inchesFromMm(mm), 2);
               const size = p.inches
                 ? t('impose.sheetSizeIn', { w: inch(w), h: inch(h) })
                 : t('pane.pdfSize', { w: Math.round(w), h: Math.round(h) });

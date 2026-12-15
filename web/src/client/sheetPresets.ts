@@ -1,6 +1,10 @@
 import { SHEET_PRESETS as paperSizes } from './generated/core';
 import type { ImpositionSpec } from './types';
 
+export function inchesFromMm(mm: number): number {
+  return mm / 25.4;
+}
+
 export const SHEET_PRESETS = paperSizes.map(([name, long, short, inches]) => ({
   id: name.toLowerCase(),
   name,
