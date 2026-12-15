@@ -114,6 +114,7 @@ function readFixtureChapter(nodeId: number, offset = 0, limit = 80): ChapterView
     kind: 'chapter',
     word_count: 600,
     total_blocks: all.length,
+    state_version: DEFAULT_FIXTURE_REPORT.state_version,
     blocks: all.slice(offset, end),
   };
 }
@@ -761,6 +762,35 @@ describe('a pick made while earlier work is pending keeps what the screen shows'
     }
     expect(broken).toEqual([]);
   });
+
+  it.each(['current', 'new search', 'manual scroll', 'chapter pick'])(
+    'a delayed Quick Find window respects the latest navigation (%s)',
+    async (intent) => {
+      const { handle, store, queue } = await openFixtureBook();
+      const state = store.getState;
+      try {
+        state().openQuickFind();
+        await queue.drain();
+        const chapter = state().activeChapter!;
+        const target = chapter.total_blocks - 1;
+        expect(chapter.blocks.at(-1)!.index).toBeLessThan(target);
+        let current = true;
+        const read = state().jumpToBlock(chapter.node_id, target, () => current);
+        await queue.settle();
+        expect(queue.nextDue()?.name).toBe('readChapter');
+        if (intent === 'new search') current = false;
+        if (intent === 'manual scroll') state().setTextReadingBlock(state().projectGen, chapter.node_id, 0);
+        if (intent === 'chapter pick') void state().selectNode(2, true);
+        await queue.drain();
+        await read;
+        if (intent === 'current') expect(state().activeChapter?.blocks.at(-1)?.index).toBe(target);
+        else if (intent === 'chapter pick') expect(state().activeChapter?.node_id).toBe(2);
+        else expect(state().activeChapter).toBe(chapter);
+      } finally {
+        handle.dispose();
+      }
+    },
+  );
 
   it.each(['preview', 'compiled'])('keeps override drafts only within the selected book (%s)', async (view) => {
     const { handle, store, queue } = await openFixtureBook();

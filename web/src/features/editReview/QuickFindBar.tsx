@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronUp, X } from '@/ui/icons';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { type RefObject, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import type { ReplaceReport, ReplaceTextOptions } from '@/client/types';
 import { useI18n } from '@/i18n';
@@ -8,6 +8,7 @@ import {
   modalDialogOpen,
   QButton,
   QInput,
+  restoreFocusAfterClose,
   useBackDismiss,
   useCoarsePointer,
   useKeyboardInset,
@@ -27,6 +28,7 @@ import {
 } from './editReviewModel';
 import { EditScope, useEditScopeIds } from './EditScope';
 import { restoreEditOpener } from './editFocus';
+import { afterSingle, nextOriginal, useQuickFindTarget, type FindCursor } from './quickFindNavigation';
 import { FindOptionsBar } from './FindOptionsBar';
 import styles from './EditReview.module.css';
 
@@ -57,7 +59,11 @@ function focusFindInput() {
  * Shares `editTool` query/options state with `EditReviewBody` so opening `"Review"` carries over
  * everything seamlessly.
  */
-export function QuickFindBar() {
+export function QuickFindBar({ stageRef, activeBlockKey, editorInert }: {
+  stageRef: RefObject<HTMLDivElement | null>;
+  activeBlockKey: string | null;
+  editorInert: boolean;
+}) {
   const { t, tp, formatNumber } = useI18n();
   const storeApi = useStudioStoreApi();
   const {
@@ -108,6 +114,13 @@ export function QuickFindBar() {
   const [manualRescan, setManualRescan] = useState(0);
   const [focusedField, setFocusedField] = useState<'find' | 'replace' | null>(null);
   const openerRef = useRef<HTMLElement | null>(null);
+  const applyFocus = useRef<HTMLButtonElement | null>(null);
+
+  const pendingFocus = useRef<number | null>(null);
+  const requestFindFocus = useEffectEvent(() => {
+    pendingFocus.current = editorInert ? projectGen : null;
+    if (!editorInert) focusFindInput();
+  });
 
   // Switch before the next keystroke can reach the manuscript. A later frame
   // could also reselect Find after the user has moved on to Replace.
@@ -121,8 +134,25 @@ export function QuickFindBar() {
     ) {
       openerRef.current = active;
     }
-    focusFindInput();
+    requestFindFocus();
   }, [isShown]);
+
+  // Undo can leave the visible editor inert until its chapter read completes.
+  useLayoutEffect(() => {
+    if (isShown && editorInert) {
+      // A newer interaction wins even when focus cycles back to the opener.
+      const cancel = () => { pendingFocus.current = null; };
+      document.addEventListener('focusin', cancel, true);
+      document.addEventListener('pointerdown', cancel, true);
+      return () => {
+        document.removeEventListener('focusin', cancel, true);
+        document.removeEventListener('pointerdown', cancel, true);
+      };
+    }
+    const requested = pendingFocus.current === projectGen;
+    pendingFocus.current = null;
+    if (isShown && requested && !modalDialogOpen()) focusFindInput();
+  }, [editorInert, isShown, projectGen]);
 
   const handleClose = useCallback(() => {
     restoreEditOpener(openerRef.current, 'find');
@@ -157,7 +187,7 @@ export function QuickFindBar() {
           focusFindInput();
         } else {
           openQuickFind();
-          if (st.editFindBarOpen && !st.rightToolPanel) focusFindInput();
+          if (st.editFindBarOpen && !st.rightToolPanel) requestFindFocus();
         }
       }
     };
@@ -213,6 +243,9 @@ export function QuickFindBar() {
         const sample = report.samples.at(step === 1 ? 0 : -1);
         const match = sample && extractSampleOccurrences(sample).at(step === 1 ? 0 : -1);
         if (match) {
+          const now = storeApi.getState();
+          if (!now.editFindBarOpen || now.rightToolPanel || now.structure?.state_version !== scan.version ||
+            now.selectedNodeId !== selectedNodeId || now.editTool.findQuery !== query.find) return null;
           patchEditTool({ currentOccurrenceKey: match.key });
           void jumpToBlock(chapterId, match.blockIndex ?? 0);
         }
@@ -228,6 +261,16 @@ export function QuickFindBar() {
   const wholeWord = editTool.wholeWord;
   const includeTitles = editTool.includeTitles;
   const rescanToken = editTool.rescanToken;
+  const scope = editTool.scope;
+  const search = useMemo(
+    () => ({ isShown, projectGen, activeNodeId, scope, findQuery, caseSensitive, wholeWord, includeTitles }),
+    [isShown, projectGen, activeNodeId, scope, findQuery, caseSensitive, wholeWord, includeTitles],
+  );
+  const [afterReplace, setAfterReplace] = useState<{
+    search: typeof search;
+    version: number;
+    cursor?: FindCursor;
+  }>();
 
   // A chapter jump already reads its matches. Reuse that scan until the query or book changes.
   const scan = useMemo<QuickFindScan | null>(
@@ -254,7 +297,7 @@ export function QuickFindBar() {
   const { reset, run, cancel } = dryRun;
 
   useEffect(() => {
-    if (!isShown || !structure) return;
+    if (!isShown || !structure || applying) return;
     if (!findQuery || !scan) {
       reset();
       patchEditTool({
@@ -276,7 +319,7 @@ export function QuickFindBar() {
       runTokenRef.current += 1;
       cancel();
     };
-  }, [isShown, structure, findQuery, scan, scanCurrent, activeNodeId, reset, run, cancel, patchEditTool]);
+  }, [isShown, structure, applying, findQuery, scan, scanCurrent, activeNodeId, reset, run, cancel, patchEditTool]);
 
   const chapterOccurrences = useMemo<SampleOccurrenceItem[]>(() => {
     const samples = dryRun.data?.report.samples ?? [];
@@ -288,15 +331,16 @@ export function QuickFindBar() {
     return out;
   }, [dryRun.data, activeNodeId]);
 
-  const matchIndex = Math.max(
-    0,
-    chapterOccurrences.findIndex((occ) => occ.key === editTool.currentOccurrenceKey),
-  );
+  const cursor = afterReplace?.search === search && afterReplace.version === scan?.version
+    ? afterReplace.cursor : undefined;
+  const nextIndex = useMemo(() => nextOriginal(chapterOccurrences, cursor), [chapterOccurrences, cursor]);
+  const selected = chapterOccurrences.findIndex((occ) => occ.key === editTool.currentOccurrenceKey);
+  const matchIndex = selected >= 0 ? selected : nextIndex;
   const currentOcc = chapterOccurrences[matchIndex] ?? null;
 
   // Sync counts and active-chapter inline marks into store for LeftPane + TextEditView.
   useEffect(() => {
-    if (!isShown || !findQuery || !scan) return;
+    if (!isShown || !findQuery || !scan || applying) return;
     // A Text view click can land between the scan render and this effect. Keep the newer selection.
     if (storeApi.getState().editTool.currentOccurrenceKey !== editTool.currentOccurrenceKey) return;
     const data = dryRun.data;
@@ -322,7 +366,7 @@ export function QuickFindBar() {
       scanPending: dryRun.pending,
     });
   }, [
-    isShown, findQuery, scan, scanCurrent, dryRun.data, dryRun.pending, activeNodeId,
+    isShown, findQuery, scan, scanCurrent, applying, dryRun.data, dryRun.pending, activeNodeId,
     currentOcc?.key, editTool.currentOccurrenceKey, storeApi, patchEditTool,
   ]);
 
@@ -334,14 +378,35 @@ export function QuickFindBar() {
   const groupIndex = groups.findIndex((group) => group.nodeId === activeNodeId);
   const preceding = groups.slice(0, Math.max(groupIndex, 0)).reduce((sum, group) => sum + group.count, 0);
 
-  if (!isShown) return null;
-
   const report = dryRun.data?.report ?? null;
   const totalMatches = report?.replacements ?? 0;
-  const canStep = scanCurrent && totalMatches > 0 && !dryRun.pending && !applying;
+  const ready = isShown && scanCurrent && !dryRun.pending && !applying;
+  const canStep = ready && totalMatches > 0;
+  const marked = currentOcc && editTool.activeChapterMarks[currentOcc.blockIndex ?? 'title']
+    ?.some((mark) => mark.current && mark.key === currentOcc.key);
+  const target = useQuickFindTarget(
+    stageRef, activeChapter, search, scan?.version, currentOcc, ready && Boolean(marked), jumpToBlock,
+  );
+  const blockKey = currentOcc?.blockIndex == null ? null : `${currentOcc.nodeId}:${currentOcc.blockIndex}`;
+  const editing = blockKey && (activeBlockKey === blockKey || textDrafts[blockKey]);
+  const canReplace = canStep && currentOcc !== null && !editing && target.revealed;
+
+  useEffect(() => {
+    if (!isShown) applyFocus.current = null;
+    if (!applyFocus.current || !ready || (currentOcc && !target.revealed)) return;
+    const button = applyFocus.current;
+    if (document.activeElement === document.body || document.activeElement === button) {
+      restoreFocusAfterClose(button.matches('[aria-disabled=true]') ? null : button, '[data-testid="input-find-text"]');
+    }
+    applyFocus.current = null;
+  }, [isShown, ready, currentOcc, target.revealed]);
+
+  if (!isShown) return null;
+
   const stepMatch = (delta: 1 | -1) => {
     if (!canStep || !dryRun.data || !groups.length) return;
-    const next = matchIndex + delta;
+    setAfterReplace(undefined);
+    const next = matchIndex < 0 && delta < 0 ? chapterOccurrences.length - 1 : matchIndex + delta;
     if (!chapterOccurrences[next] && (groups.length > 1 || groupIndex < 0)) {
       // Without a local match, start at the first or last match in scope.
       const start = groupIndex < 0 && delta === -1 ? 0 : groupIndex;
@@ -352,22 +417,32 @@ export function QuickFindBar() {
     const count = chapterOccurrences.length;
     const match = chapterOccurrences[(next + count) % count];
     if (match) {
+      target.step();
       patchEditTool({ currentOccurrenceKey: match.key });
-      void jumpToBlock(match.nodeId, match.blockIndex ?? 0);
     }
   };
 
   const hasNoMatches = Boolean(findQuery && scanCurrent && totalMatches === 0);
   const replaceAllNeedsText = replaceVal.length === 0;
 
-  const runApply = async (fn: () => Promise<ReplaceReport | null>) => {
+  const runApply = async (fn: () => Promise<ReplaceReport | null>, single = false) => {
     if (applyingRef.current) return;
     applyingRef.current = true;
+    const active = document.activeElement;
+    applyFocus.current = active instanceof HTMLButtonElement && active.closest('[data-testid="quick-find-bar"]')
+      ? active : null;
     setApplying(true);
     try {
       const res = await fn();
       if (res && storeApi.getState().projectGen === projectGen) {
         patchEditTool({ skippedKeys: [], skipsResetChapter: null });
+        if (single && res.replacements === 1) {
+          setAfterReplace({
+            search,
+            version: res.state_version,
+            cursor: afterSingle(chapterOccurrences[matchIndex], nextIndex === matchIndex ? cursor : undefined),
+          });
+        }
       }
       setManualRescan((n) => n + 1);
     } finally {
@@ -377,7 +452,7 @@ export function QuickFindBar() {
   };
 
   const replaceCurrent = () => {
-    if (!currentOcc || !report || !canStep) return;
+    if (!currentOcc || !report || !canReplace || !target.confirm()) return;
     const occ = parseOccurrenceKey(currentOcc.key);
     if (!occ) return;
     void runApply(() =>
@@ -387,6 +462,7 @@ export function QuickFindBar() {
         expectedStateVersion: report.state_version,
         dryRun: false,
       }),
+      true,
     );
   };
 
@@ -457,7 +533,7 @@ export function QuickFindBar() {
             data-testid="quick-find-count"
           >
             {findQuery && report && scanCurrent
-              ? chapterOccurrences.length > 0
+              ? currentOcc
                 ? t('edit.findOfTotal', {
                     current: formatNumber(preceding + matchIndex + 1, 0),
                     total: formatNumber(totalMatches, 0),
@@ -530,7 +606,7 @@ export function QuickFindBar() {
             <QButton
               variant="secondary"
               size="xs"
-              disabled={!currentOcc || !canStep}
+              disabled={!canReplace}
               testId="btn-quick-find-replace-one"
               onClick={replaceCurrent}
             >

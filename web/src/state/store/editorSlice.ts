@@ -1222,7 +1222,22 @@ export function createEditorSlice(
       );
     },
 
-    jumpToBlock: async (nodeId: number, blockIndex: number) => {
+    jumpToBlock: async (nodeId, blockIndex, forCurrentMatch) => {
+      if (forCurrentMatch) {
+        // An automatic reveal owns neither the chapter selection nor a newer scroll.
+        const active = get().activeChapter;
+        if (active?.node_id !== nodeId || containsBlock(active, blockIndex)) return;
+        const pick = selection.snapshot();
+        const seq = rt.textNavSeq;
+        const version = get().structure?.state_version;
+        await h.runAction(async (client) => {
+          const chapter = await readChapterAt(client, nodeId, blockIndex);
+          if (!forCurrentMatch() || rt.textNavSeq !== seq || get().structure?.state_version !== version ||
+            chapter.state_version !== version || !containsBlock(chapter, blockIndex)) return;
+          selection.showForPick(pick, { chapter: (current) => current === active ? chapter : undefined });
+        });
+        return;
+      }
       const switching = internals.switchBookForNode(nodeId);
       const pick = switching ? await switching : selection.pick({ nodeId, extra: { pendingTextScrollBlock: null } });
       if (!pick || !selection.isPickCurrent(pick)) return;
