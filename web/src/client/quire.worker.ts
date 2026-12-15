@@ -26,6 +26,7 @@ import {
   type CraftRegisterResult,
   type PrintExport,
   type QuireErrorDetail,
+  type StructureReport,
 } from './types';
 import type { CoreCommand } from './generated/core';
 import { createBrowserDraftStore } from './draftStore';
@@ -331,6 +332,13 @@ function replayCustomAssetsIntoProject(s: WasmQuireSession): void {
   }
 }
 
+function finishProjectOpen(s: WasmQuireSession, report: StructureReport) {
+  replayCustomAssetsIntoProject(s);
+  // Replaying library assets can advance the session beyond the imported report.
+  report.state_version = Number(s.state_version());
+  return { value: report };
+}
+
 function rebuildWorkerFonts(
   s: WasmQuireSession,
   userFonts: Array<{ id: string; bytes: Uint8Array }>,
@@ -451,16 +459,14 @@ async function handleCall(
           structurePolicy ? JSON.stringify(structurePolicy) : undefined,
         ),
       );
-      replayCustomAssetsIntoProject(s);
-      return { value: report };
+      return finishProjectOpen(s, report);
     }
     case 'importManuscripts': {
       const [manifestJson, concatenatedBytes, options] = args as [string, Uint8Array, unknown];
       const report = JSON.parse(
         s.import_manuscripts(manifestJson, concatenatedBytes, JSON.stringify(options ?? {})),
       );
-      replayCustomAssetsIntoProject(s);
-      return { value: report };
+      return finishProjectOpen(s, report);
     }
     case 'appendManuscript': {
       const [filename, bytes, options] = args as [string, Uint8Array, unknown];
@@ -636,8 +642,7 @@ async function handleCall(
     case 'loadProjectArchive': {
       const [bytes] = args as [Uint8Array];
       const report = JSON.parse(s.load_project_archive(bytes));
-      replayCustomAssetsIntoProject(s);
-      return { value: report };
+      return finishProjectOpen(s, report);
     }
     case 'archiveFontKey':
       return { value: s.archive_font_key() };

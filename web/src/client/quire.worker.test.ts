@@ -50,8 +50,17 @@ it('keeps oversized browser originals recoverable and reserves their names witho
   expect(await call('getAssetPreview', 'Map', 'pages')).toBeNull();
 
   const replay = vi.spyOn(WasmQuireSession.prototype, 'ensure_custom_asset');
-  await call('importManuscript', 'book.md', new TextEncoder().encode('# Maps\n\nChapter.'));
+  const expectCurrent = async (report: unknown) => {
+    const current = await call('command', { inspect_structure: { tree_offset: 0, tree_limit: 1 } });
+    expect(report).toEqual(current);
+  };
+  const book = new TextEncoder().encode('# Maps\n\nChapter.');
+  await expectCurrent(await call('importManuscript', 'book.md', book));
   expect(replay.mock.calls.map(([id]) => id)).toEqual(['Small']);
+  const archive = await call('exportProjectArchive');
+  const manifest = JSON.stringify([{ filename: 'book.md', byte_offset: 0, byte_len: book.length }]);
+  await expectCurrent(await call('importManuscripts', manifest, book));
+  await expectCurrent(await call('loadProjectArchive', archive));
   for (const [category, id] of Object.entries(originals)) {
     await expect(
       call('registerCraftAsset', category, id.toLowerCase(), mime, small, false),

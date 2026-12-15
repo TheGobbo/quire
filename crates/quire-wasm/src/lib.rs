@@ -415,6 +415,10 @@ impl WasmQuireSession {
             .map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
+    pub fn state_version(&self) -> u64 {
+        self.inner.state_version()
+    }
+
     pub fn has_project(&self) -> bool {
         self.inner.has_project()
     }

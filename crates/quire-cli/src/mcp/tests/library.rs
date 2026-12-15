@@ -11,6 +11,50 @@ use crate::mcp::{HttpContext, McpServer};
 use super::{encode_base64, temp_mcp_host};
 
 #[test]
+fn opening_a_book_reports_the_version_after_replaying_library_art() {
+    let (tmp, host) = temp_mcp_host("opening-art");
+    let mut server = McpServer::with_host(host, false);
+    let svg =
+        br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><text>R</text></svg>"#;
+    let asset = json!({
+        "category": "ornaments", "asset_id": "rose", "filename": "rose.svg",
+        "base64_data": encode_base64(svg),
+    });
+    server
+        .dispatch_tool("register_local_asset", &asset, None)
+        .unwrap();
+    let book = json!({ "filename": "book.md", "base64_data": encode_base64(b"# First\n\nText.") });
+    let archive = tmp.join("book.quire");
+    for (tool, args) in [
+        ("import_source", book.clone()),
+        ("import_manuscripts", json!({ "files": [book] })),
+        ("load_project_archive", json!({ "path": archive })),
+        ("open_from_bookshelf", json!({ "project_id": "book" })),
+    ] {
+        let report = server.dispatch_tool(tool, &args, None).unwrap();
+        assert!(server.library_craft_ids.contains("rose"));
+        assert_eq!(
+            report["state_version"],
+            server.session.state_version(),
+            "{tool}"
+        );
+        if tool == "import_source" {
+            server
+                .dispatch_tool(
+                    "save_project_archive",
+                    &json!({ "output_path": archive }),
+                    None,
+                )
+                .unwrap();
+            server
+                .dispatch_tool("save_to_bookshelf", &json!({ "project_id": "book" }), None)
+                .unwrap();
+        }
+    }
+    let _ = fs::remove_dir_all(tmp);
+}
+
+#[test]
 fn mcp_bookshelf_open_remembers_project_id_and_woodcut_keys_normalize() {
     use quire_core::archive::export_project_archive;
     use quire_core::model::{

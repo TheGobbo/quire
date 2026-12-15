@@ -923,7 +923,7 @@ mod cjk_lazy_load_tests {
     }
 
     #[test]
-    fn source_open_append_and_replace_handlers_report_refreshed_loaded_font_families() {
+    fn source_changes_report_current_version_and_families_after_lazy_font_loading() {
         let english_md = b"# Chapter One\n\nPlain English chapter.\n";
         let japanese_md = "# 第一章\n\n吾輩は猫である。名前はまだ無い。\n".as_bytes();
 
@@ -935,6 +935,7 @@ mod cjk_lazy_load_tests {
             "import_source",
             json!({ "filename": "ja.md", "base64_data": b64(japanese_md) }),
         );
+        assert_eq!(r1["state_version"], s1.session.state_version());
         assert!(
             has_family_in_json(&r1["loaded_font_families"], "Noto Serif CJK JP"),
             "import_source must refresh loaded_font_families: {r1}"
@@ -957,6 +958,7 @@ mod cjk_lazy_load_tests {
             "load_project_archive",
             json!({ "path": archive_path.to_str().unwrap() }),
         );
+        assert_eq!(r_arch["state_version"], s_arch.session.state_version());
         assert!(
             has_family_in_json(&r_arch["loaded_font_families"], "Noto Serif CJK JP"),
             "load_project_archive must refresh loaded_font_families: {r_arch}"
@@ -969,6 +971,7 @@ mod cjk_lazy_load_tests {
             "open_from_bookshelf",
             json!({ "project_id": project_id }),
         );
+        assert_eq!(r_shelf["state_version"], s_shelf.session.state_version());
         assert!(
             has_family_in_json(&r_shelf["loaded_font_families"], "Noto Serif CJK JP"),
             "open_from_bookshelf must refresh loaded_font_families: {r_shelf}"
@@ -985,6 +988,7 @@ mod cjk_lazy_load_tests {
                 "files": [{ "filename": "ja.md", "base64_data": b64(japanese_md) }]
             }),
         );
+        assert_eq!(r2["state_version"], s2.session.state_version());
         assert!(
             has_family_in_json(&r2["loaded_font_families"], "Noto Serif CJK JP"),
             "import_manuscripts must refresh loaded_font_families: {r2}"
@@ -1008,6 +1012,7 @@ mod cjk_lazy_load_tests {
             "append_manuscript",
             json!({ "filename": "ja.md", "base64_data": b64(japanese_md) }),
         );
+        assert_eq!(r3_append["state_version"], s3.session.state_version());
         assert!(
             has_family_in_json(&r3_append["loaded_font_families"], "Noto Serif CJK JP"),
             "append_manuscript must refresh loaded_font_families: {r3_append}"
@@ -1043,6 +1048,7 @@ mod cjk_lazy_load_tests {
                 "expected_state_version": expected_ver
             }),
         );
+        assert_eq!(r4_apply["state_version"], s4.session.state_version());
         assert!(
             has_family_in_json(&r4_apply["loaded_font_families"], "Noto Serif CJK JP"),
             "apply_replace_manuscript must refresh loaded_font_families: {r4_apply}"
