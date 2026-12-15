@@ -315,7 +315,7 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
       const ok = await setPhysicalSplits(specs, {
         subtitlePattern,
         expectedStateVersion: previewReport.state_version,
-      });
+      }, structure.state_version);
       if (ok) {
         onApplied();
       } else if (finalized === draft) {
@@ -332,6 +332,7 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
     draft,
     leaves,
     structure.title,
+    structure.state_version,
     previewReport,
     draftCurrent,
     draftSpecs,

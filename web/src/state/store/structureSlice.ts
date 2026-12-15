@@ -4,6 +4,7 @@ import {
   type NodeKind,
   type PhysicalSplitSpec,
   type QuireClient,
+  type StructureReport,
   type VolumeEstimate,
 } from '@/client/types';
 import { pruneSkippedKeysForNodes } from '@/features/editReview/editReviewModel';
@@ -66,11 +67,36 @@ export function createStructureSlice(
     treeVersion: number,
     opts?: Parameters<QuireClient['setPhysicalSplits']>[1],
   ) => h.writeBook(client, () => {
-    if (opts?.expectedStateVersion !== undefined && opts.expectedStateVersion !== treeVersion) {
+    if ((opts?.expectedStateVersion !== undefined && opts.expectedStateVersion !== treeVersion) ||
+        (get().structure?.state_version ?? 0) > treeVersion) {
       throw new QuireError('Book changed while previewing splits', 'stale_preview');
     }
     return client.setPhysicalSplits(specs, { ...opts, expectedStateVersion: treeVersion });
   });
+
+  // The ribbon edits the partition shown in the sidebar, without a preview.
+  // A newer layout is fine. A different set of printed chapters or titles
+  // would turn this shortcut into an overwrite of someone else's changes.
+  const readPartition = async (
+    client: QuireClient, shown: StructureReport, gen: number, target: number | 'boilerplate',
+  ) => {
+    if (h.hasPendingPatches()) await h.waitForPendingPatches();
+    if (rt.disposed || get().projectGen !== gen) return null;
+    const container = target !== 'boilerplate' && !shown.volumes.some((v) => v.node_ids?.includes(target));
+    const live = await client.inspectStructure(0, container ? shown.total_nodes + 1 : 0);
+    if (rt.disposed || get().projectGen !== gen) return null;
+    if (live.state_version !== shown.state_version) {
+      const sameBooks = JSON.stringify(currentBookSpecs(shown.volumes)) === JSON.stringify(currentBookSpecs(live.volumes));
+      const sameTarget = target === 'boilerplate'
+        ? JSON.stringify(shown.boilerplate_candidates) === JSON.stringify(live.boilerplate_candidates)
+        : !container || chapterLocation(shown, target).leafId === chapterLocation(live, target).leafId;
+      if (!sameBooks || !sameTarget) {
+        await h.reconcileUnconfirmedWrite(client, gen, shown.state_version);
+        throw new QuireError('Chapter list changed', 'stale_preview');
+      }
+    }
+    return live;
+  };
 
   /**
    * Runs a merge or split that moves blocks between chapters, then selects the resulting chapter
@@ -151,12 +177,13 @@ export function createStructureSlice(
     setPhysicalSplits: async (
       specs: PhysicalSplitSpec[],
       opts?: Parameters<QuireClient['setPhysicalSplits']>[1],
+      sourceVersion?: number,
     ): Promise<boolean> => {
       const ok = await h.whileBooksChange(() => h.runAction(
         async (client) => {
           const { projectGen: gen, structure } = get();
           if (!structure?.capabilities.can_split_volumes) return false;
-          const vols = await writePartition(client, specs, structure.state_version, opts);
+          const vols = await writePartition(client, specs, sourceVersion ?? structure.state_version, opts);
           if (gen !== get().projectGen) return false;
           const refreshed = await internals.refreshStructureAndSettings(vols[0]?.volume_id ?? 1);
           if (!refreshed) return false;
@@ -172,25 +199,14 @@ export function createStructureSlice(
 
     splitVolumeAtNode: async (nodeId: number): Promise<boolean> => {
       const state = get();
-      const cur = state.structure;
-      if (!cur || !state.capabilities.can_split_volumes) return false;
+      const shown = state.structure;
+      if (!shown || !state.capabilities.can_split_volumes) return false;
       const ok = await h.whileBooksChange(() => h.runAction(
         async (client) => {
-          const gen = get().projectGen;
-          const inVolume = (id: number) => cur.volumes.some((v) => (v.node_ids ?? []).includes(id));
-          let leafId = nodeId;
-          if (!inVolume(nodeId)) {
-            // A container (or a node beyond the tree window): split at its first printed leaf.
-            let summary = findNodeSummary(cur.tree, nodeId);
-            if (!summary && cur.tree_truncated) {
-              const full = await client.inspectStructure(0, cur.total_nodes + 1);
-              if (gen !== get().projectGen) return false;
-              summary = findNodeSummary(full.tree, nodeId);
-            }
-            const firstLeaf = summary ? collectLeafIds([summary]).find(inVolume) : undefined;
-            if (firstLeaf === undefined) return false;
-            leafId = firstLeaf;
-          }
+          const gen = state.projectGen;
+          const cur = await readPartition(client, shown, gen, nodeId);
+          if (!cur) return false;
+          const { leafId } = chapterLocation(cur, nodeId);
           const volIdx = cur.volumes.findIndex((v) => (v.node_ids ?? []).includes(leafId));
           if (volIdx < 0) return false;
           const target = cur.volumes[volIdx];
@@ -245,8 +261,10 @@ export function createStructureSlice(
       }
       await h.whileBooksChange(() => h.runAction(
         async (client) => {
-          const gen = get().projectGen;
-          const vols = await writePartition(client, specs, cur.state_version, { subtitlePattern });
+          const gen = state.projectGen;
+          const live = await readPartition(client, cur, gen, 'boilerplate');
+          if (!live) return;
+          const vols = await writePartition(client, specs, live.state_version, { subtitlePattern });
           if (gen !== get().projectGen) return;
           const refreshed = await internals.refreshStructureAndSettings();
           if (!refreshed) return;

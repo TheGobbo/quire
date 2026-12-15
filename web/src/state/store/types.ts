@@ -714,6 +714,7 @@ export interface StudioActions {
   setPhysicalSplits: (
     specs: PhysicalSplitSpec[],
     opts?: { subtitlePattern?: string; expectedStateVersion?: number },
+    sourceVersion?: number,
   ) => Promise<boolean>;
   /**
    * Splits only the physical book that contains `nodeId` in two, starting the second at that
