@@ -11,8 +11,6 @@ import {
   editScopeIds,
   extractSampleOccurrences,
   fetchAllSamplePages,
-  findNoEffectCase,
-  findNoEffectWholeWord,
   isGlyphChange,
   occurrenceKey,
   parseOccurrenceKey,
@@ -59,11 +57,7 @@ describe('editReviewModel', () => {
     expect(pruned.nextSkipped).toEqual(['2:0:0']);
   });
 
-  it('detects no-effect Find toggles and glyph vs word changes', () => {
-    expect(findNoEffectCase('123--')).toBe(true);
-    expect(findNoEffectCase('Word')).toBe(false);
-    expect(findNoEffectWholeWord('...')).toBe(true);
-    expect(findNoEffectWholeWord('foo')).toBe(false);
+  it('distinguishes glyphs, words and visible whitespace in review chips', () => {
     expect(isGlyphChange('...', '…')).toBe(true);
     expect(isGlyphChange('Canterville', 'Otis')).toBe(false);
     expect(visibleWhitespace('')).toBe('∅');

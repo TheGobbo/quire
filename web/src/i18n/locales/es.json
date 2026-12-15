@@ -1955,8 +1955,6 @@
   "edit.skippedCount.other": "{count} omitidas",
   "edit.skipsResetIn": "Omitidos restablecidos en {chapter}",
   "edit.tip.fmtRubyNeedsSelection": "Selecciona primero el texto base para añadir una anotación ruby",
-  "edit.tip.noEffectCase": "La búsqueda no tiene letras, así que Mayúsculas/minúsculas no tiene efecto",
-  "edit.tip.noEffectWholeWord": "La búsqueda no tiene caracteres de palabra, así que Palabra completa no tiene efecto",
   "edit.tip.nothingToSave": "No hay cambios sin guardar en este bloque",
   "edit.tip.pickChapterFirst": "Selecciona primero un capítulo para limitar el alcance",
   "edit.tip.replaceNeedsText": "Escribe texto de reemplazo o abre Revisar para borrar coincidencias",

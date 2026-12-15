@@ -78,6 +78,40 @@ describe('FindOptionsBar & QuickFindBar skip invalidation', () => {
     handle.dispose();
   });
 
+  it('keeps both search filters reversible when the query changes', () => {
+    const handle = createStudioStore({
+      createClient: async () => createMockClient(),
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    act(() => {
+      root.render(
+        <I18nProvider initialLocale="en">
+          <StudioStoreContext.Provider value={store}>
+            <FindOptionsBar />
+          </StudioStoreContext.Provider>
+        </I18nProvider>,
+      );
+    });
+    for (const findQuery of ['\u05b0', '\u064e', '\u093f', '…', '2', 'ΟΣ']) {
+      act(() => {
+        store.getState().patchEditTool({ findQuery, wholeWord: true, caseSensitive: true });
+      });
+      for (const id of ['find-case-sensitive', 'find-whole-word']) {
+        const button = container.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!;
+        expect(button.getAttribute('aria-disabled'), findQuery).not.toBe('true');
+        act(() => button.click());
+        expect(button.getAttribute('aria-pressed')).toBe('false');
+      }
+    }
+    act(() => root.unmount());
+    handle.dispose();
+  });
+
   it('clears skippedKeys on Quick Find Replace-one', async () => {
     vi.useFakeTimers();
     const replaceText = vi.fn(async (opts: { dryRun?: boolean }) => ({

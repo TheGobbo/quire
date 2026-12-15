@@ -1229,6 +1229,14 @@ struct FlattenedScope {
     leaf_paths: Vec<Vec<usize>>,
 }
 
+/// Literal search lowercases one scalar at a time, preserving expansions and source offsets.
+/// Unicode SpecialCasing.txt gives final sigma a contextual lowercase form. Fold that form
+/// to the same scalar as medial sigma (CaseFolding.txt, U+03C2) even at a substring edge.
+fn search_lowercase(ch: char) -> std::char::ToLowercase {
+    let ch = if ch == 'ς' { 'σ' } else { ch };
+    ch.to_lowercase()
+}
+
 /// Fast pre-check so non-matching blocks skip flattening and char-owner allocation completely.
 fn str_may_contain_needle(haystack: &str, find: &str, case_sensitive: bool) -> bool {
     if find.is_empty() || haystack.is_empty() {
@@ -1242,7 +1250,8 @@ fn str_may_contain_needle(haystack: &str, find: &str, case_sensitive: bool) -> b
         let hb = haystack.as_bytes();
         return hb.len() >= fb.len() && hb.windows(fb.len()).any(|w| w.eq_ignore_ascii_case(fb));
     }
-    haystack.to_lowercase().contains(&find.to_lowercase())
+    let folded = |s: &str| s.chars().flat_map(search_lowercase).collect::<String>();
+    folded(haystack).contains(&folded(find))
 }
 
 fn inlines_may_contain_needle(inlines: &[Inline], find: &str, case_sensitive: bool) -> bool {
@@ -2372,7 +2381,7 @@ pub(super) fn find_match_char_ranges(
     let needle: Vec<char> = if case_sensitive {
         find.chars().collect()
     } else {
-        find.to_lowercase().chars().collect()
+        find.chars().flat_map(search_lowercase).collect()
     };
     if needle.is_empty() {
         return Vec::new();
@@ -2389,9 +2398,9 @@ pub(super) fn find_match_char_ranges(
             is_char_end.push(true);
             continue;
         }
-        let lower: Vec<char> = ch.to_lowercase().collect();
-        let last_idx = lower.len().saturating_sub(1);
-        for (k, lc) in lower.into_iter().enumerate() {
+        let lower = search_lowercase(ch);
+        let last_idx = lower.len() - 1;
+        for (k, lc) in lower.enumerate() {
             folded.push(lc);
             orig_char_idx.push(ci);
             is_char_start.push(k == 0);
