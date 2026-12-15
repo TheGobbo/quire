@@ -32,6 +32,7 @@ import type {
   PhysicalSplitSpec,
   PresetApplied,
   PresetExported,
+  PresetInspection,
   PreviewPageKind,
   QuarantinedFontEntry,
   RedoReport,
@@ -184,6 +185,7 @@ export type {
   PresetDirectionSpec,
   PresetDropCapSpec,
   PresetExported,
+  PresetInspection,
   PresetImpositionSpec,
   PresetLayoutSpec,
   PresetPageArtworkFraming,
@@ -730,6 +732,7 @@ export interface QuireClient {
   exportProjectArchiveWithReport(): Promise<ExportedArchive>;
   exportManuscript(args: ExportManuscriptInput): Promise<ExportedManuscript>;
   exportPreset(args?: Partial<ExportPresetArgs>): Promise<PresetExported>;
+  inspectPreset(presetJson: string): Promise<PresetInspection>;
   applyPreset(
     presetJson: string,
     opts?: { volumeId?: number | null; applyDirection?: boolean },

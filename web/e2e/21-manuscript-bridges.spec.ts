@@ -101,6 +101,74 @@ test.describe('Style & Imposition Presets and Staged Replace Manuscript Source',
     });
   }
 
+  test('only the latest applicable preset can replace the print setup', async ({ page }) => {
+    await openStudio(page, { width: 1024, height: 768 });
+    const title = 'Press proof';
+    await importPdfFromWelcome(page, 'press.pdf', buildSamplePdf({ title, pages: 16 }), title);
+    const id = (name: string) => page.getByTestId(name);
+    await id('ribbon-tab-file').click();
+    await id('ribbon-style-presets').click();
+    await id('preset-tab-apply').click();
+    const summary = id('preset-apply-summary');
+    const apply = id('preset-apply-submit');
+    const select = (input: unknown) => id('preset-apply-input').setInputFiles({
+      name: 'recipe.json',
+      mimeType: 'application/json',
+      buffer: Buffer.isBuffer(input) ? input : Buffer.from(JSON.stringify(input)),
+    });
+    await select({ schema_version: 1, imposition: { format: 'quarto' } });
+    await expect(summary).toContainText('Quarto');
+    await expect(summary).toContainText(/Sheet .+ mm/);
+    await expect(summary).toContainText('Auto duplex');
+    await expect(summary).toContainText('Back ΔX 0 mm');
+    await expect(id('preset-apply-dropzone')).toContainText('defaults');
+    await expect(apply).toBeEnabled();
+
+    // Hold one actual drop in flight while replacing it with a different file.
+    const release = await id('preset-apply-dropzone').evaluateHandle((zone) => {
+      const file = new File(['{"schema_version":1,"name":"Stale","paper_caliper_mm":0.1}'], 'slow.json');
+      const read = file.arrayBuffer.bind(file);
+      let finish!: () => void;
+      const gate = new Promise<void>((resolve) => { finish = resolve; });
+      file.arrayBuffer = async () => { await gate; return read(); };
+      const transfer = new DataTransfer();
+      transfer.items.add(file);
+      zone.dispatchEvent(new DragEvent('drop', { dataTransfer: transfer, bubbles: true, cancelable: true }));
+      return finish;
+    });
+    await expect(id('preset-apply-dropzone')).toContainText('slow.json');
+    await expect(apply).toBeDisabled();
+    await expect(summary).toHaveCount(0);
+    await select({
+      schema_version: 2, name: 'Current',
+      layout: { font_family: 'Ignored typeface' },
+      imposition: { duplex_mode: 'fronts_only', flip_edge: 'unknown_edge', back_offset_x_mm: 1.25 },
+    });
+    await expect(summary).toContainText('Fronts only');
+    await expect(summary).toContainText('Back ΔX 1.25 mm');
+    await expect(summary).toContainText('unknown_edge');
+    await expect(summary).not.toContainText('Ignored typeface');
+    await release.evaluate((finish) => finish());
+    await expect(summary).toContainText('Current');
+    for (const invalid of [
+      { schema_version: 1, name: 'Ink', sheets: [{}] },
+      { schema_version: 1, layout: { font_size_pt: 12 } },
+      { schema_version: 1, imposition: { unknown: true } },
+      { schema_version: 1, imposition: { sheet_width_mm: 1 } },
+      Buffer.from('{"schema_version":1,"paper_caliper_mm":0.1,"schema_version":1}'),
+      Buffer.from([0xff, 0xfe]),
+    ]) {
+      await select(invalid);
+      await expect(id('preset-apply-error')).toBeVisible();
+      await expect(summary).toHaveCount(0);
+      await expect(apply).toBeDisabled();
+    }
+    await id('preset-dialog-close').click();
+    await expect(id('preset-dialog')).toHaveCount(0);
+    await id('ribbon-tab-impose').click();
+    await expect(id('select-impose-format')).toContainText('Folio');
+  });
+
   test('exports and applies .quire-preset.json across literary RTL and pre-typeset PDF books with Preset Report', async ({
     page,
     context,

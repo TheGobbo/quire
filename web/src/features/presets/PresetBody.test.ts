@@ -10,8 +10,6 @@ import {
   buildExportPresetArgs,
   formatPresetReportText,
   localizePresetReportLines,
-  MAX_PRESET_JSON_BYTES,
-  parsePresetPreview,
 } from './PresetBody';
 import { exportTextDiffers } from './PresetDialog';
 
@@ -24,68 +22,6 @@ const CATALOGS: Record<'en' | 'pt-BR' | 'es' | 'fr' | 'de', LocaleMessages | nul
 };
 
 describe('PresetBody helpers', () => {
-  it('parses valid and forward-compatible presets while rejecting invalid or versionless JSON', () => {
-    expect(parsePresetPreview('{}')).toEqual({ ok: false, reason: 'missing_version' });
-    expect(parsePresetPreview('{"schema_version": 0}')).toEqual({
-      ok: false,
-      reason: 'missing_version',
-    });
-    expect(parsePresetPreview('not-json')).toEqual({ ok: false, reason: 'invalid_json' });
-    expect(parsePresetPreview('[]')).toEqual({ ok: false, reason: 'invalid_json' });
-    expect(parsePresetPreview('a'.repeat(MAX_PRESET_JSON_BYTES + 1))).toEqual({
-      ok: false,
-      reason: 'too_large',
-    });
-    expect(parsePresetPreview('{"schema_version":1,"name":"Custom"}', 10)).toEqual({
-      ok: false,
-      reason: 'too_large',
-    });
-
-    const parsed = parsePresetPreview(
-      JSON.stringify({
-        schema_version: 2,
-        name: 'Trade Octavo',
-        description: 'House style',
-        unknown_future_field: { enabled: true },
-        layout: {
-          trim_width_mm: 140,
-          trim_height_mm: 210,
-          font_family: 'EB Garamond',
-          font_size_pt: 11,
-        },
-        imposition: {
-          format: 'quarto',
-          sheets_per_signature: 4,
-          sheet_width_mm: 297,
-          sheet_height_mm: 210,
-        },
-        direction: {
-          text_direction: 'rtl',
-          page_direction: 'rtl',
-        },
-      }),
-    );
-    expect(parsed).toEqual({
-      ok: true,
-      summary: {
-        schemaVersion: 2,
-        name: 'Trade Octavo',
-        description: 'House style',
-        trimWidthMm: 140,
-        trimHeightMm: 210,
-        fontFamily: 'EB Garamond',
-        fontSizePt: 11,
-        imposeFormat: 'quarto',
-        sheetsPerSignature: 4,
-        sheetWidthMm: 297,
-        sheetHeightMm: 210,
-        hasDirection: true,
-        textDirection: 'rtl',
-        pageDirection: 'rtl',
-      },
-    });
-  });
-
   it('builds export and apply payloads respecting direction opt-in and multi-volume scope', () => {
     expect(
       buildExportPresetArgs({
@@ -105,7 +41,6 @@ describe('PresetBody helpers', () => {
       buildApplyPresetOptions(
         {
           filename: 'house.quire-preset.json',
-          rawJson: '{}',
           scope: 'volume',
           volumeId: 2,
           applyDirection: true,
@@ -122,7 +57,6 @@ describe('PresetBody helpers', () => {
       buildApplyPresetOptions(
         {
           filename: 'house.quire-preset.json',
-          rawJson: '{}',
           scope: 'all',
           volumeId: 2,
           applyDirection: true,

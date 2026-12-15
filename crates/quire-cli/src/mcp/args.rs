@@ -662,7 +662,6 @@ pub(super) struct GenerateCalibrationSheetMcpArgs {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ExportPresetMcpArgs {
-    /// Source volume (default: 1).
     #[serde(default)]
     #[schemars(range(min = 1))]
     pub(super) volume_id: Option<u32>,
@@ -679,14 +678,12 @@ pub(super) struct ExportPresetMcpArgs {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ApplyPresetMcpArgs {
-    /// Target volume (default: all).
     #[serde(default)]
     #[schemars(range(min = 1))]
     pub(super) volume_id: Option<u32>,
-    /// Apply `preset.direction` if present.
     #[serde(default)]
     pub(super) apply_direction: bool,
-    /// Inline preset JSON (`<= 256 KiB`).
+    /// Up to 256 KiB.
     #[serde(default)]
     pub(super) preset_json: Option<String>,
     #[serde(flatten)]

@@ -59,6 +59,7 @@ impl McpServer {
             "export_test_print" => self.tool_export_test_print(args, http_ctx),
             "export_manuscript" => self.tool_export_manuscript(args, http_ctx),
             "export_preset" => self.tool_export_preset(args, http_ctx),
+            "inspect_preset" => self.tool_inspect_preset(args),
             "apply_preset" => self.tool_apply_preset(args, http_ctx),
             "generate_calibration_sheet" => self.tool_generate_calibration_sheet(args, http_ctx),
             "set_session_limits" => self.tool_set_session_limits(args),

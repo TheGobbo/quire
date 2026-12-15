@@ -13,7 +13,8 @@ use crate::edit::{
 use crate::error::SessionError;
 pub use crate::export::{
     ApplyPresetArgs, ExportManuscriptArgs, ExportManuscriptFormat, ExportPresetArgs, ExportScope,
-    ManuscriptExportReport, ManuscriptExportResult, PresetApplied, PresetExported,
+    InspectPresetArgs, ManuscriptExportReport, ManuscriptExportResult, PresetApplied,
+    PresetExported, PresetInspection,
 };
 use crate::images::{
     AssetBatchApplyReport, AssetBatchPayload, AssetBatchStageReport, ImageDiagnostic,
@@ -534,6 +535,7 @@ pub enum CoreCommand {
     #[serde(skip)]
     ExportManuscript(ExportManuscriptArgs),
     ExportPreset(ExportPresetArgs),
+    InspectPreset(InspectPresetArgs),
     ApplyPreset(ApplyPresetArgs),
     ApplyReplaceManuscript(ApplyReplaceManuscriptArgs),
     DiscardReplaceManuscript(DiscardReplaceManuscriptArgs),
@@ -634,6 +636,7 @@ pub enum CoreOutput {
         structured_warnings: Vec<StructuredWarning>,
     },
     PresetExported(PresetExported),
+    PresetInspected(Box<PresetInspection>),
     PresetApplied(PresetApplied),
     Nudged(NudgeReport),
     ChapterPreview(ChapterPreview),
@@ -935,6 +938,13 @@ impl QuireSession {
             }
             CoreCommand::ExportPreset(args) => {
                 Ok(CoreOutput::PresetExported(self.export_preset(&args)?))
+            }
+            CoreCommand::InspectPreset(args) => {
+                let inspection = crate::export::preset::inspect_craft_preset(
+                    &args.preset_json,
+                    self.project()?.is_pdf(),
+                )?;
+                Ok(CoreOutput::PresetInspected(Box::new(inspection)))
             }
             CoreCommand::ApplyPreset(args) => {
                 Ok(CoreOutput::PresetApplied(self.apply_preset(&args)?))

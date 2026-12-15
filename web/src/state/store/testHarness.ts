@@ -211,6 +211,9 @@ export function createMockClient(
       warnings: [],
       structured_warnings: [],
     }),
+    inspectPreset: async () => {
+      throw new Error('Provide a preset inspection fixture');
+    },
     applyPreset: async (_presetJson, applyOpts) => ({
       preset_name: 'Craft Preset',
       volumes_updated: applyOpts?.volumeId ? [applyOpts.volumeId] : [1],
