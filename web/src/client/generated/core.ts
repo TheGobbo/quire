@@ -1099,7 +1099,11 @@ occurrence_key: string, node_id: NodeId, block_index: number, node_title: string
 /**
  * A caption can change the printed size of one use of a shared image.
  */
-effective_dpi?: number | null, severity?: DpiSeverity | null, };
+effective_dpi?: number | null, severity?: DpiSeverity | null, 
+/**
+ * Supplied only for a use whose geometry differs from the representative figure.
+ */
+limits?: ImageLimits | null, effective_width_percent?: number | null, };
 
 export type RasterOverflow = { width_px: number, height_px: number, max_pixels: number, };
 
@@ -1813,7 +1817,11 @@ total_pages_estimated: boolean, rendered_pages: number,
 /**
  * `true` when the chapter has more pages past this window or was truncated to fit preview budgets.
  */
-truncated: boolean, svgs?: Array<string>, warnings: Array<string>, 
+truncated: boolean, svgs?: Array<string>, 
+/**
+ * Figure occurrences in the typeset slice, in one-based chapter preview coordinates.
+ */
+image_pages?: { [key in string]: number }, warnings: Array<string>, 
 /**
  * Machine-readable counterpart to `warnings` with stable `WarningCode` tags.
  */

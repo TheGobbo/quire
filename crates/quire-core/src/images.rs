@@ -149,6 +149,13 @@ pub struct ImageOccurrenceCaption {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub severity: Option<DpiSeverity>,
+    /// Supplied only for a use whose geometry differs from the representative figure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub limits: Option<Box<ImageLimits>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub effective_width_percent: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1688,6 +1695,8 @@ pub fn collect_image_occurrences_with_title(
                             effective_caption,
                             effective_dpi: None,
                             severity: None,
+                            limits: None,
+                            effective_width_percent: None,
                         });
                 }
                 Block::BlockQuote(inner) => {

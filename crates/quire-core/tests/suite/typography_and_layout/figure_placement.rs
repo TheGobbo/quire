@@ -4,6 +4,7 @@ use quire_core::model::{
     Asset, AssetId, Block, ImagePlacement, ImageSpec, ImageSpecPatch, Inline, LayoutSpec,
     LiteraryNode, NodeId, NodeKind, Work, WorkMetadata,
 };
+use quire_core::typeset::PreviewFormat;
 
 fn repeated_figure(id: &AssetId, caption_first: bool, nested: bool) -> Work {
     let figure = |captioned: bool| Block::Image {
@@ -68,9 +69,13 @@ fn worst_printed_resolution_selects_its_own_page_even_inside_quotes() {
                 "previous layout's page leaked into the draft"
             );
             let compiled = session.compile_and_inspect(1).unwrap();
+            let preview = session
+                .preview_chapter(1, Some(NodeId(1)), 1, PreviewFormat::Svg)
+                .unwrap();
             let after = session.inspect_images(1).unwrap().remove(0);
             assert_eq!(before.occurrences, after.occurrences);
             if placement == ImagePlacement::Hidden {
+                assert!(preview.image_pages.is_empty());
                 assert!(compiled.image_pages.is_empty() && compiled.image_warnings.is_empty());
                 assert!(after.page.is_none() && after.effective_dpi.is_none());
                 continue;
@@ -85,6 +90,14 @@ fn worst_printed_resolution_selects_its_own_page_even_inside_quotes() {
             };
             assert!(worst.effective_dpi.unwrap() < better.effective_dpi.unwrap());
             assert_eq!(compiled.image_pages.len(), 2);
+            assert_eq!(
+                compiled.image_pages.keys().collect::<Vec<_>>(),
+                preview.image_pages.keys().collect::<Vec<_>>()
+            );
+            assert!(
+                preview.image_pages[&first.occurrence_key]
+                    < preview.image_pages[&second.occurrence_key]
+            );
             assert!(
                 compiled.image_pages[&first.occurrence_key]
                     < compiled.image_pages[&second.occurrence_key]
@@ -107,6 +120,7 @@ fn worst_printed_resolution_selects_its_own_page_even_inside_quotes() {
             if placement == ImagePlacement::Inline {
                 assert_eq!(better.severity, Some(DpiSeverity::Ok));
                 assert_eq!(worst.severity, Some(DpiSeverity::Low));
+                assert!(worst.limits.is_none() && better.limits.is_some());
             }
 
             let staged = session

@@ -534,6 +534,10 @@ pub struct ChapterPreview {
     pub truncated: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub svgs: Vec<String>,
+    /// Figure occurrences in the typeset slice, in one-based chapter preview coordinates.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
+    pub image_pages: BTreeMap<String, usize>,
     #[serde(skip)]
     pub pdf_bytes: Option<Vec<u8>>,
     pub warnings: Vec<String>,
@@ -894,6 +898,8 @@ pub(crate) fn preview_chapter_window_with_cache(
     };
 
     let slice_pages = document.pages().len();
+    let image_pages =
+        crate::diagnostics::preview_image_pages(&document, slice_start_idx, approx_page_base);
     let total_chapter_pages = stable_total_est
         .map(|est| est.max(approx_page_base.saturating_add(slice_pages)))
         .unwrap_or(slice_pages);
@@ -988,6 +994,7 @@ pub(crate) fn preview_chapter_window_with_cache(
         rendered_pages,
         truncated: was_truncated
             || effective_offset.saturating_add(rendered_pages) < total_chapter_pages,
+        image_pages,
         svgs,
         pdf_bytes,
         warnings,
@@ -1490,6 +1497,7 @@ fn render_named_preview(
         total_pages_estimated: false,
         rendered_pages,
         truncated: rendered_pages < total_chapter_pages,
+        image_pages: BTreeMap::new(),
         svgs,
         pdf_bytes,
         warnings,

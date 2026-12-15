@@ -139,6 +139,7 @@ pub(crate) fn inspect_image_with_occurrences_for_volume(
             };
             let size = measure(occ.effective_caption.as_deref());
             occ.effective_dpi = size.as_ref().map(|s| s.dpi);
+            occ.effective_width_percent = size.as_ref().and_then(|s| s.effective_width_percent);
             occ.severity = Some(occ.effective_dpi.map(classify_dpi).unwrap_or(diag.severity));
             Some((index, rank, size))
         })
@@ -170,6 +171,15 @@ pub(crate) fn inspect_image_with_occurrences_for_volume(
         layout,
         caption.as_deref(),
     ));
+    for occ in &mut diag.occurrences {
+        if occ.effective_dpi.is_some() && occ.effective_caption != caption {
+            let limits =
+                compute_image_limits(pixels, spec, layout, occ.effective_caption.as_deref());
+            if Some(&limits) != diag.limits.as_ref() {
+                occ.limits = Some(Box::new(limits));
+            }
+        }
+    }
     if let Some(size) = size {
         diag.effective_dpi = Some(size.dpi);
         diag.effective_width_percent = size.effective_width_percent;

@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
-use typst::foundations::{Label, Selector, Value};
+use typst::foundations::{Dict, Label, Selector, Value};
 use typst::introspection::{MetadataElem, PagedPosition};
 use typst::layout::{Frame, FrameItem, Transform};
 use typst_layout::PagedDocument;
@@ -264,37 +264,16 @@ fn collect_imposition_structured_warnings(
     out
 }
 
-/// Programmatically inspects Typst's laid-out `PagedDocument` frames to compute
-/// exact page counts, blank verso pages, chapter page ranges, trailing-page line counts,
-/// genuine widows/orphans, image DPI warnings, spine thickness, signature fit, and warnings.
-#[allow(clippy::too_many_arguments)]
-pub fn analyze_document(
+fn visit_markers(
     document: &PagedDocument,
-    book: &PhysicalBook,
-    nodes: &[&LiteraryNode],
-    titles_by_id: &HashMap<NodeId, String>,
-    work: &Work,
-    extra_assets: &AssetStore,
-    continued_containers: &BTreeSet<NodeId>,
-    image_overrides: &BTreeMap<AssetId, ImageSpec>,
-    imposition: &ImpositionSpec,
-    initial_warnings: Vec<StructuredWarning>,
-) -> BookDiagnostics {
-    let total_pages = document.pages().len();
+    mut visit: impl FnMut(Option<&str>, &Dict, PagedPosition),
+) {
     let label =
         Label::new(typst::utils::PicoStr::constant("quire-marker")).expect("valid static label");
     let markers = document
         .introspector()
         .elements()
         .query(&Selector::Label(label));
-
-    let mut starts: HashMap<NodeId, PagedPosition> = HashMap::new();
-    let mut ends: HashMap<NodeId, PagedPosition> = HashMap::new();
-    let mut order: Vec<NodeId> = Vec::new();
-    let mut chapter_start_pages = std::collections::HashSet::new();
-    let mut special_pages: Vec<SpecialPageMarker> = Vec::new();
-    let mut image_first_page: HashMap<AssetId, usize> = HashMap::new();
-    let mut image_pages = BTreeMap::new();
 
     for content in &markers {
         let Some(meta) = content.to_packed::<MetadataElem>() else {
@@ -313,6 +292,68 @@ pub fn analyze_document(
             Value::Str(s) => Some(s.as_str()),
             _ => None,
         });
+        visit(kind, dict, pos);
+    }
+}
+
+/// A window can begin in the middle of a chapter. Restore manuscript block indices
+/// before returning its markers to the caller.
+pub(crate) fn preview_image_pages(
+    document: &PagedDocument,
+    block_base: usize,
+    page_base: usize,
+) -> BTreeMap<String, usize> {
+    let mut pages = BTreeMap::new();
+    visit_markers(document, |kind, dict, pos| {
+        if kind != Some("image") {
+            return;
+        }
+        let Ok(Value::Str(key)) = dict.get("occurrence") else {
+            return;
+        };
+        let key = if block_base == 0 {
+            key.as_str().to_owned()
+        } else {
+            let Some((node, mut path)) = ImageSpec::parse_occurrence_key(key.as_str()) else {
+                return;
+            };
+            let Some(first) = path.first_mut() else {
+                return;
+            };
+            *first += block_base;
+            ImageSpec::occurrence_key_path(node, &path)
+        };
+        pages.entry(key).or_insert(page_base + pos.page.get());
+    });
+    pages
+}
+
+/// Programmatically inspects Typst's laid-out `PagedDocument` frames to compute
+/// exact page counts, blank verso pages, chapter page ranges, trailing-page line counts,
+/// genuine widows/orphans, image DPI warnings, spine thickness, signature fit, and warnings.
+#[allow(clippy::too_many_arguments)]
+pub fn analyze_document(
+    document: &PagedDocument,
+    book: &PhysicalBook,
+    nodes: &[&LiteraryNode],
+    titles_by_id: &HashMap<NodeId, String>,
+    work: &Work,
+    extra_assets: &AssetStore,
+    continued_containers: &BTreeSet<NodeId>,
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
+    imposition: &ImpositionSpec,
+    initial_warnings: Vec<StructuredWarning>,
+) -> BookDiagnostics {
+    let total_pages = document.pages().len();
+    let mut starts: HashMap<NodeId, PagedPosition> = HashMap::new();
+    let mut ends: HashMap<NodeId, PagedPosition> = HashMap::new();
+    let mut order: Vec<NodeId> = Vec::new();
+    let mut chapter_start_pages = std::collections::HashSet::new();
+    let mut special_pages: Vec<SpecialPageMarker> = Vec::new();
+    let mut image_first_page: HashMap<AssetId, usize> = HashMap::new();
+    let mut image_pages = BTreeMap::new();
+
+    visit_markers(document, |kind, dict, pos| {
         let id = dict.get("id").ok().and_then(|v| match v {
             Value::Int(n) => u32::try_from(*n).ok().map(NodeId),
             _ => None,
@@ -400,7 +441,7 @@ pub fn analyze_document(
             }
             _ => {}
         }
-    }
+    });
     special_pages.sort_by_key(|m| m.page);
 
     let body_min_y = book.layout.margin_top_mm * MM_TO_PT - 1.5;
