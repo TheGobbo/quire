@@ -54,6 +54,39 @@ test.describe('Cross-engine Studio smoke', () => {
     await checkReadingOrder(id('ribbon-impose-download'), id('export-preflight-dialog'), id('preflight-inspect'));
   });
 
+  test('native undo stays in the active dialog and resumes in the manuscript after cancel', async ({ page }) => {
+    const id = (name: string) => page.getByTestId(name);
+    await openStudio(page);
+    await id('input-import-file').setInputFiles({
+      name: 'proof.md', mimeType: 'text/markdown', buffer: Buffer.from('# Proof\n\nOriginal\n'),
+    });
+    await id('tree-node-1').click();
+    await id('view-mode-edit').click();
+    await id('block-prose-1-0').click();
+    const editor = id('block-editor-1-0');
+    await editor.fill('Revised');
+
+    await id('btn-settings').click();
+    await expect(id('settings-dialog').locator(':focus')).toHaveCount(1);
+    await page.keyboard.press('ControlOrMeta+z');
+    await expect(editor).toHaveValue('Revised');
+    await page.keyboard.press('Escape');
+    await expect(id('settings-dialog')).toHaveCount(0);
+    await editor.press('ControlOrMeta+z');
+    await expect(editor).toHaveValue('Original');
+    await editor.press('ControlOrMeta+Shift+z');
+    await expect(editor).toHaveValue('Revised');
+
+    await page.keyboard.press('ControlOrMeta+k');
+    const query = id('command-palette-input');
+    await query.fill('settings');
+    await query.press('ControlOrMeta+z');
+    await expect(query).toHaveValue('');
+    await query.press('ControlOrMeta+z');
+    await expect(editor).toHaveValue('Revised');
+    await expect(query).toBeFocused();
+  });
+
   test('narrowing with a pinned pane keeps one Back press per visible layer', async ({ page }) => {
     const desktop = { width: 1366, height: 768 };
     const phone = { width: 390, height: 844 };
