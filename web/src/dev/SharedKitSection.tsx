@@ -9,6 +9,7 @@ import {
   QCheckbox,
   QCollapsibleSection,
   QInput,
+  QFilename,
   QOptionsDialog,
   QOptionsSheet,
   QBusyCard,
@@ -444,6 +445,8 @@ export function SharedKitSection() {
           <span className="q-mono" data-testid="ks-drag-status">
             {dragStatus}
           </span>
+
+          <QFilename name="Garamond-Old-Style-Optical-Print-Italic-Original-Cut-Edition-2026-v4.3.2.ttf" />
 
           <QCollapsibleSection
             id="ks-demo"

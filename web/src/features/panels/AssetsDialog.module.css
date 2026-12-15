@@ -22,3 +22,22 @@
   white-space: nowrap;
   border: 0;
 }
+
+.assetLabel,
+.ornament {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--q-space-1);
+  flex: 1 1 14rem;
+  max-width: max-content;
+}
+
+.ornament {
+  flex-wrap: wrap;
+}
+
+.assetLabel > code,
+.initial {
+  min-width: 0;
+}

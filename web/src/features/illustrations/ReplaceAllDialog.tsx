@@ -9,7 +9,7 @@ import type {
 import { shortAssetName } from '@/features/panels/assetNames';
 import { useAssetObjectUrl } from '@/features/useAssetObjectUrl';
 import { useI18n } from '@/i18n';
-import { QBadge, QButton, QCheckbox, QDialog, QWindowedList, useDelayedPending, useMediaQuery } from '@/ui';
+import { QBadge, QButton, QCheckbox, QDialog, QFilename, filenameEdges, QWindowedList, useDelayedPending, useMediaQuery } from '@/ui';
 import { Download } from '@/ui/icons';
 import type { ReplaceAllBatch } from './useReplaceAllBatch';
 import { useReplacementSelection } from './useReplacementSelection';
@@ -46,6 +46,7 @@ export function ReplaceAllDialog({ batch, bounds, onDownloadAll }: ReplaceAllDia
   const showChecking = useDelayedPending(selection.checking);
   const { selectedIds, overLimitBytes } = selection;
 
+  const labels = useMemo(() => filenameEdges(report?.rows.map((row) => row.filename) ?? []), [report]);
   const rowsWithOverflow = useMemo(() => {
     if (!report) return [];
     const list: Array<AssetBatchRow | { kind: 'more'; count: number }> = [...report.rows];
@@ -172,10 +173,9 @@ export function ReplaceAllDialog({ batch, bounds, onDownloadAll }: ReplaceAllDia
           <p
             className={styles.raZipDesc}
             data-testid="replace-all-source-zip"
-            data-q-tip={report.source_zip_name || undefined}
             style={{ visibility: report.source_zip_name ? 'visible' : 'hidden' }}
           >
-            {report.source_zip_name || '\u00a0'}
+            {report.source_zip_name ? <QFilename name={report.source_zip_name} fixed focusable /> : '\u00a0'}
           </p>
 
           {/* Summary badges + over-limit / no-match note */}
@@ -300,6 +300,7 @@ export function ReplaceAllDialog({ batch, bounds, onDownloadAll }: ReplaceAllDia
                     <span role="gridcell" className={styles.raPick}>
                       <QCheckbox
                         label={entry.filename}
+                        title={entry.matched_asset_id ? `${entry.filename} → ${entry.matched_asset_id}` : entry.filename}
                         hideLabel
                         checked={checked}
                         disabled={!isMatched || busy}
@@ -314,14 +315,13 @@ export function ReplaceAllDialog({ batch, bounds, onDownloadAll }: ReplaceAllDia
                     <span
                       role="gridcell"
                       className={`${styles.raFileCell} q-mono`}
-                      data-q-tip={entry.filename}
                     >
-                      {entry.filename}
+                      <QFilename name={entry.filename} fixed edges={labels} focusable={!isMatched} />
                     </span>
                     <span role="gridcell" className={styles.raArrowCell} aria-hidden="true">
                       {entry.matched_asset_id ? '→' : ''}
                     </span>
-                    <span role="gridcell" className={styles.raIllusCell} data-q-tip={targetName || undefined}>
+                    <span role="gridcell" className={styles.raIllusCell} data-q-tip={entry.matched_asset_id || undefined}>
                       {targetName}
                     </span>
                     <span role="gridcell" className={styles.raStatus}>

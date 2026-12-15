@@ -192,7 +192,14 @@ test.describe('Dual-Runtime Parity (Browser WASM vs Local Native)', () => {
     await page.getByTestId('btn-quarantined-font-manage').click();
     for (const { name } of entries) {
       const row = page.getByTestId(`assets-quarantined-font-${name}`);
-      await expect(row).toContainText(name);
+      const label = row.locator('[data-q-slot="filename"]');
+      await expect(label).toHaveText(name);
+      await expect(label).toHaveAttribute('data-q-tip', name);
+      const shown = await label.locator('[data-display]').getAttribute('data-display');
+      expect(shown?.split('…')).toHaveLength(2);
+      expect(shown?.startsWith(name[0]) && shown.endsWith(name.slice(-5))).toBe(true);
+      await label.hover();
+      await expect(page.getByTestId('hover-tooltip')).toHaveText(name);
       expect(await row.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
       await page.getByTestId(`reenable-quarantined-font-${name}`).click({ trial: true });
       await page.getByTestId(`remove-quarantined-font-${name}`).click();
