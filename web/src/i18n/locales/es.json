@@ -1185,6 +1185,7 @@
   "errors.pdfEmpty": "Este PDF no contiene páginas.",
   "errors.noIllustrations": "Este libro no tiene ilustraciones para exportar.",
   "errors.bookshelfChanged": "El libro cambió en el disco. Guarda los cambios en un archivo .quire antes de actualizar la biblioteca.",
+  "errors.fontLibraryChanged": "La biblioteca de fuentes cambió en otra pestaña. Guarda tu trabajo, recarga esta pestaña e inténtalo de nuevo.",
   "errors.assetNotFound": "No se encontró esa ilustración en este libro.",
   "errors.invalidImage": "No se pudo leer esta imagen. Elige un archivo PNG, JPEG, WebP, GIF o SVG válido.",
   "errors.imageTooLarge": "Esta imagen supera el tamaño máximo de {size}.",

@@ -40,6 +40,12 @@ function parseValidBrowserAsset(raw: unknown): StoredBrowserAsset | null {
 
 export type BrowserAssetCategory = 'fonts' | 'initials' | 'ornaments' | 'pages';
 
+/** The IDB row a session-only font replaced, retained for a retry after worker restart. */
+export interface StoredFontIdentity {
+  id: string;
+  digest: string;
+}
+
 export interface StoredBrowserAsset {
   /** Composite key `${category}:${id}` */
   key: string;
@@ -175,13 +181,21 @@ export async function loadBrowserAssets(): Promise<StoredBrowserAsset[]> {
   }
 }
 
-/** All faces from an upload and the names they replace commit together. */
+interface AssetGuard {
+  matches(id: string, bytes: Uint8Array | undefined): boolean;
+  conflictsWithName(id: string): boolean;
+}
+
+export class BrowserAssetConflict extends Error {}
+
+/** Check and replace all affected names in the same IndexedDB write transaction. */
 export async function replaceBrowserAssets(
   category: BrowserAssetCategory,
   assets: readonly Pick<StoredBrowserAsset, 'id' | 'mime' | 'bytes'>[],
   replacedIds: readonly string[] = [],
+  guard?: AssetGuard,
 ): Promise<boolean> {
-  if (!assets.length) return false;
+  if (!assets.length && !replacedIds.length) return false;
   try {
     await withAssetDb((db) =>
       new Promise<void>((resolve, reject) => {
@@ -191,6 +205,35 @@ export async function replaceBrowserAssets(
         tx.onabort = () => reject(tx.error ?? new Error('Asset save aborted'));
         const store = tx.objectStore(STORE_NAME);
         try {
+          if (guard) {
+            // Requests run in order. Aborting a read callback cancels every queued write.
+            const conflict = () => {
+              reject(new BrowserAssetConflict());
+              tx.abort();
+            };
+            const ids = new Set([...replacedIds, ...assets.map((asset) => asset.id)]);
+            for (const id of ids) {
+              const req = store.get(assetKey(category, id));
+              req.onsuccess = () => {
+                const row = parseValidBrowserAsset(req.result);
+                if (req.result !== undefined && (!row || row.id !== id || row.category !== category)) {
+                  return conflict();
+                }
+                if (!guard.matches(id, row?.bytes)) conflict();
+              };
+            }
+            if (assets.length) {
+              const keys = store.getAllKeys();
+              const prefix = assetKey(category, '');
+              keys.onsuccess = () => {
+                for (const key of keys.result) {
+                  if (typeof key !== 'string' || !key.startsWith(prefix)) continue;
+                  const id = key.slice(prefix.length);
+                  if (!ids.has(id) && guard.conflictsWithName(id)) return conflict();
+                }
+              };
+            }
+          }
           for (const id of replacedIds) store.delete(assetKey(category, id));
           for (const { id, mime, bytes } of assets) {
             store.put({
@@ -209,7 +252,8 @@ export async function replaceBrowserAssets(
       }),
     );
     return true;
-  } catch {
+  } catch (err) {
+    if (err instanceof BrowserAssetConflict) throw err;
     // The worker can still use the upload for this session without storage.
     return false;
   }

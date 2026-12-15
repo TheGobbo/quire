@@ -43,6 +43,7 @@ import { TEST_CONTRACT_BOUNDS } from '@/state/store/testFixtures';
 import {
   WasmQuireSession,
   find_colliding_asset_name,
+  font_mime_for_name,
   font_upload_name,
   initSync,
   normalized_asset_key,
@@ -567,6 +568,16 @@ describe('quire-core mirror parity', () => {
       return 'ok';
     };
     expect(codeOf(() => validate_font_upload(new Uint8Array([1, 2, 3])))).toBe('invalid_input');
+
+    for (const [ext, mime] of [
+      ['otc', 'font/collection'],
+      ['ttc', 'font/collection'],
+      ['otf', 'font/otf'],
+      ['ttf', 'font/ttf'],
+    ] as const) {
+      expect(font_mime_for_name(`Book.${ext}`)).toBe(mime);
+      expect(font_mime_for_name(`Book.${ext.toUpperCase()}`)).toBe(mime);
+    }
 
     const signatures: Record<string, number[]> = {
       ttf: [0, 1, 0, 0],

@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, expect, it, vi } from 'vitest';
+import { VirtualIndexedDb } from './testBrowserStorage';
 import { buildMonochromePng, buildSampleFontZip, buildSamplePng } from '../../e2e/fixtures';
 
 afterEach(() => {
@@ -106,4 +107,65 @@ it('checks stored aliases before registering a single font or any member of a ZI
     replacedNames: [],
     overwroteExisting: true,
   });
+});
+
+it('keeps the registry, archive and peer bytes intact on a stale single, ZIP or alias removal', async () => {
+  const db = new VirtualIndexedDb();
+  vi.stubGlobal('indexedDB', db.factory);
+  const call = await startWorker();
+  const { loadBrowserAssets, replaceBrowserAssets } = await import('./browserAssetStore');
+  const original = new Uint8Array(readFileSync('public/fonts/LiberationSerif-Regular.ttf'));
+  const newer = new Uint8Array(readFileSync('public/fonts/LiberationSerif-Italic.ttf'));
+  const raw = 'Book-Regular.bin';
+  const font = (id: string, bytes: Uint8Array) => ({ id, bytes, mime: 'font/ttf' });
+  await replaceBrowserAssets('fonts', [font(raw, original)]);
+  await call('hydrateBrowserAssets', await loadBrowserAssets());
+  await call('importManuscript', 'book.md', new TextEncoder().encode('# Book\n\nBody.'));
+  const before = await call('listLocalAssets');
+  const book = await call('archiveFontKey');
+  const digest = before.font_digests[raw];
+  const peer = [font(raw, newer), font('CAFÉ.ttf', original)];
+  await replaceBrowserAssets('fonts', peer);
+  const conflict = { errorCode: 'font_library_changed' };
+  const zip = new Uint8Array(buildSampleFontZip('Book'));
+  await expect(call('registerUserFont', 'Book-Regular.ttf', original, true)).rejects.toMatchObject(conflict);
+  await expect(call('registerUserFont', 'Book.zip', zip, true)).rejects.toMatchObject(conflict);
+  await expect(call('registerUserFont', 'Cafe\u0301.ttf', newer, true)).rejects.toMatchObject(conflict);
+  await expect(call('removeLocalAsset', 'fonts', digest, [digest], [raw])).rejects.toMatchObject(conflict);
+  expect(await call('listLocalAssets')).toEqual(before);
+  expect(await call('archiveFontKey')).toBe(book);
+  expect(await loadBrowserAssets()).toMatchObject(peer);
+});
+
+it.each(['Book.ttf', 'BOOK.ttf'])('keeps the last committed identity across quota failures and retries (%s)', async (id) => {
+  const db = new VirtualIndexedDb();
+  vi.stubGlobal('indexedDB', db.factory);
+  let call = await startWorker();
+  const { loadBrowserAssets } = await import('./browserAssetStore');
+  const regular = new Uint8Array(readFileSync('public/fonts/LiberationSerif-Regular.ttf'));
+  const italic = new Uint8Array(readFileSync('public/fonts/LiberationSerif-Italic.ttf'));
+  const original = 'Book.ttf';
+  expect(await call('registerUserFont', original, regular, false)).toMatchObject({ stored: true });
+  const oldDigest = (await call('listLocalAssets')).font_digests[original];
+  db.failNext('put', 'error');
+  const failed = await call('registerUserFont', id, italic, true);
+  expect(failed.stored).toBe(false);
+  expect(failed.extracted[0].prior).toEqual({ id: original, digest: oldDigest });
+  expect((await loadBrowserAssets())[0].bytes).toEqual(regular);
+  if (id !== original) {
+    vi.resetModules();
+    call = await startWorker();
+    await call('hydrateBrowserAssets', [{
+      category: 'fonts', id, mime: '', bytes: italic, sessionOnly: true, prior: failed.extracted[0].prior,
+    }]);
+  }
+  expect(await call('registerUserFont', id, italic, true)).toMatchObject({
+    stored: true, supersededDigests: [oldDigest],
+  });
+  expect((await loadBrowserAssets()).map((entry) => entry.id)).toEqual([id]);
+  // A stale quarantine record sharing the filename cannot delete the replacement.
+  expect(await call('removeLocalAsset', 'fonts', oldDigest, [oldDigest], [id])).toMatchObject({
+    removedNames: [],
+  });
+  expect((await loadBrowserAssets())[0].bytes).toEqual(italic);
 });

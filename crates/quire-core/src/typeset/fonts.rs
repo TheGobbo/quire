@@ -562,7 +562,8 @@ pub fn font_face_embedding_permitted(font: &Font) -> bool {
     font_face_embed_policy(font) <= Os2EmbedPolicy::PreviewAndPrint
 }
 
-pub(crate) fn font_mime_for_name(name: &str) -> &'static str {
+/// MIME type stored with an admitted font in the library or project archive.
+pub fn font_mime_for_name(name: &str) -> &'static str {
     let low = name.to_ascii_lowercase();
     if low.ends_with(".otf") {
         "font/otf"
