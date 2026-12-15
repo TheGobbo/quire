@@ -126,18 +126,18 @@ describe('WasmWorkerQuireClient', () => {
       browserAssetMocks.deleteBrowserAsset.mockRejectedValue(new Error('IDB blocked'));
       browserAssetMocks.loadBrowserAssets.mockRejectedValue(new Error('IDB evicted'));
 
-      expect(await client.removeLocalAsset('fonts', 'FontA.ttf')).toBe(true);
+      expect(await client.removeLocalAsset('fonts', 'FontA.ttf')).toMatchObject({ changed: true });
       expect(rebuildCalls).toEqual([[{ id: 'FontB.ttf', bytes: [4, 5, 6] }]]);
 
       // Removing the second font afterwards clears the worker cleanly without detached-buffer errors.
-      expect(await client.removeLocalAsset('fonts', 'FontB.ttf')).toBe(true);
+      expect(await client.removeLocalAsset('fonts', 'FontB.ttf')).toMatchObject({ changed: true });
       expect(rebuildCalls[1]).toEqual([]);
 
       // A font that is no longer loaded reports that nothing was removed.
-      expect(await client.removeLocalAsset('fonts', 'FontA.ttf')).toBe(false);
+      expect(await client.removeLocalAsset('fonts', 'FontA.ttf')).toMatchObject({ changed: false });
 
       // Craft-asset removal also treats IndexedDB cleanup as best-effort once worker state updates.
-      expect(await client.removeLocalAsset('ornaments', 'fleuron')).toBe(true);
+      expect(await client.removeLocalAsset('ornaments', 'fleuron')).toMatchObject({ changed: true });
 
       await client.dispose();
     } finally {
@@ -165,11 +165,14 @@ describe('WasmWorkerQuireClient', () => {
             skippedVariableCount: 0,
             replacedNames: [],
             overwroteExisting: regCount > 1,
+            previousFontKey: 'regular',
           });
         } else if (data.method === 'rebuildUserFonts') {
           const [remaining] = data.args as [Array<{ id: string; bytes: Uint8Array }>];
           rebuildCalls.push(remaining.map((f) => ({ id: f.id, bytes: Array.from(f.bytes) })));
           this.reply(data.id, ['Family B', 'Liberation Serif']);
+        } else if (data.method === 'archiveFontKey') {
+          this.reply(data.id, rebuildCalls.length ? 'replacement' : 'regular');
         }
       }
       reply(id: number, result: unknown) {
@@ -185,11 +188,13 @@ describe('WasmWorkerQuireClient', () => {
 
       const first = await client.registerUserFont('mystery.ttf', new Uint8Array([1, 2]), true);
       expect(first.families).toEqual(['Family A']);
+      expect(first.project_changed).toBe(false);
       expect(rebuildCalls).toHaveLength(0);
 
       const second = await client.registerUserFont('mystery.ttf', new Uint8Array([9, 8]), true);
       expect(rebuildCalls).toEqual([[{ id: 'mystery.ttf', bytes: [9, 8] }]]);
       expect(second.families).toEqual(['Family B', 'Liberation Serif']);
+      expect(second.project_changed).toBe(true);
 
       await client.dispose();
     } finally {
@@ -1107,7 +1112,7 @@ describe('WasmWorkerQuireClient font quarantine', () => {
       expect(storedState(storage)).toEqual({ quarantined: [CRASHY] });
 
       // A panic quarantines at once.
-      expect(await client.reenableQuarantinedFont(D1)).toBe(true);
+      expect(await client.reenableQuarantinedFont(D1)).toMatchObject({ changed: true });
       outcome = 'panic';
       await expect(client.compileBook(1)).rejects.toMatchObject({ code: 'wasm_panic' });
       expect((await client.listLocalAssets()).quarantined_fonts).toEqual([CRASHY]);
@@ -1275,15 +1280,15 @@ describe('WasmWorkerQuireClient font quarantine', () => {
       const client = new WasmWorkerQuireClient();
       await client.init();
 
-      expect(await client.reenableQuarantinedFont('nothing.ttf')).toBe(false);
-      expect(await client.reenableQuarantinedFont('crashy.TTF')).toBe(true);
+      expect(await client.reenableQuarantinedFont('nothing.ttf')).toMatchObject({ changed: false });
+      expect(await client.reenableQuarantinedFont('crashy.TTF')).toMatchObject({ changed: true });
       const reenable = sent.filter((m) => m.method === 'reenableQuarantinedFont').at(-1);
       expect(reenable?.args[1]).toBe('crashy.TTF');
       const sync = sent.filter((m) => m.method === 'setQuarantinedFontDigests').at(-1);
       expect(sync?.args[0]).toEqual([D2]);
       expect((sync?.args[1] as Array<{ id: string }>).map((f) => f.id)).toEqual(['Crashy.ttf']);
 
-      expect(await client.removeLocalAsset('fonts', D2)).toBe(true);
+      expect(await client.removeLocalAsset('fonts', D2)).toMatchObject({ changed: true });
       expect(sent.some((m) => m.method === 'removeQuarantinedFontRecord' && m.args[1] === D2)).toBe(true);
       const remove = sent.find((m) => m.method === 'removeLocalAsset');
       expect(remove?.args).toEqual(['fonts', D2, [D2], ['fonts/Embedded.otf'], ['Crashy.ttf']]);
@@ -1292,7 +1297,7 @@ describe('WasmWorkerQuireClient font quarantine', () => {
 
       // With nothing stored, Re-enable and Remove never ask the core.
       const before = sent.length;
-      expect(await client.reenableQuarantinedFont(D1)).toBe(false);
+      expect(await client.reenableQuarantinedFont(D1)).toMatchObject({ changed: false });
       expect(sent.length).toBe(before);
       await client.dispose();
     } finally {

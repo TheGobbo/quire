@@ -506,7 +506,7 @@ export function createMockClient(
       loaded_font_families: ['EB Garamond'],
       quarantined_fonts: [],
     }),
-    reenableQuarantinedFont: async () => true,
+    reenableQuarantinedFont: async () => ({ changed: true }),
     registerUserFont: async (filename: string) => ({
       families: ['EB Garamond'],
       filenames: [filename],

@@ -16,6 +16,7 @@ describe('createStudioStore (assets, fonts & images)', () => {
       ['single', 'ornaments'], ['batch', 'ornaments'],
       ['single', 'initials'], ['batch', 'initials'],
       ['single', 'pages'], ['batch', 'pages'],
+      ['single', 'fonts'],
     ] as const)(
       `Home waits for a %s replacement of embedded %s outside the active volume in ${mode}`,
       async (delivery, category) => {
@@ -36,6 +37,10 @@ describe('createStudioStore (assets, fonts & images)', () => {
         // have no active print diagnostics. Only the engine knows what the archive embeds.
         const client = createMockClient({
           importManuscript: async () => report,
+          registerUserFont: async (name, bytes) => {
+            if (projectChanged) embedded = bytes;
+            return { project_changed: projectChanged, families: ['Rose'], filenames: [name], skippedVariableCount: 0 };
+          },
           registerCraftAsset: async (_, id, _name, bytes) => {
             if (id === 'bad') throw new Error('Unreadable image');
             if (projectChanged) embedded = bytes;
@@ -49,6 +54,7 @@ describe('createStudioStore (assets, fonts & images)', () => {
         const handle = createStudioStore({ createClient: async () => client, browserDraftStore });
         const state = handle.store.getState;
         const upload = (assetId: string, bytes: number[]) => {
+          if (category === 'fonts') return state().registerUserFont(makeFile(assetId + '.ttf', bytes));
           const file = makeFile('rose.png', bytes);
           return delivery === 'single'
             ? state().registerCraftAsset(category, assetId, file, true)
@@ -122,7 +128,7 @@ describe('createStudioStore (assets, fonts & images)', () => {
     let settings: VolumeSettingsView = makeTestVolumeSettings();
     const mockClient = createMockClient({
       getVolumeSettings: vi.fn(async () => settings),
-      removeLocalAsset: vi.fn(async () => true),
+      removeLocalAsset: vi.fn(async () => ({ changed: true })),
     });
     const handle = createStudioStore({
       createClient: async () => mockClient,
@@ -202,7 +208,7 @@ describe('createStudioStore (assets, fonts & images)', () => {
     expect(store.getState().toasts.at(-1)?.message).toBe('Removed "page-lowres"');
 
     // A host that removed nothing reports false and warns instead of confirming.
-    vi.mocked(mockClient.removeLocalAsset!).mockResolvedValueOnce(false);
+    vi.mocked(mockClient.removeLocalAsset!).mockResolvedValueOnce({ changed: false });
     expect(await store.getState().removeLocalAssets('pages', ['page-gone'], 'page-gone')).toBe(
       false,
     );
@@ -213,7 +219,7 @@ describe('createStudioStore (assets, fonts & images)', () => {
 
     // A removal that throws partway still refreshes the list and reports the underlying error.
     vi.mocked(mockClient.removeLocalAsset!)
-      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce({ changed: true })
       .mockRejectedValueOnce(new Error('EBUSY'));
     const listCalls = vi.mocked(mockClient.listLocalAssets).mock.calls.length;
     expect(
@@ -895,7 +901,7 @@ describe('createStudioStore (assets, fonts & images)', () => {
       }),
       removeLocalAsset: vi.fn(async (category: string) => {
         if (category === 'fonts') hasCjkFont = false;
-        return true;
+        return { changed: true };
       }),
     });
     const handle = createStudioStore({
@@ -984,7 +990,7 @@ describe('createStudioStore (assets, fonts & images)', () => {
         loaded_font_families: ['EB Garamond'],
         quarantined_fonts: quarantined,
       })),
-      removeLocalAsset: vi.fn(async () => true),
+      removeLocalAsset: vi.fn(async () => ({ changed: true })),
     });
     const handle = createStudioStore({
       createClient: async () => mockClient,
@@ -1020,7 +1026,7 @@ describe('createStudioStore (assets, fonts & images)', () => {
     });
 
     // A host that matched nothing: false and a warning, never a success toast.
-    vi.mocked(mockClient.reenableQuarantinedFont).mockResolvedValueOnce(false);
+    vi.mocked(mockClient.reenableQuarantinedFont).mockResolvedValueOnce({ changed: false });
     expect(await store.getState().reenableQuarantinedFont('gone.ttf', 'gone.ttf')).toBe(false);
     expect(store.getState().toasts.at(-1)).toMatchObject({
       tone: 'warn',
@@ -1040,7 +1046,7 @@ describe('createStudioStore (assets, fonts & images)', () => {
       tone: 'neutral',
       message: 'Removed "Crashy.ttf"',
     });
-    vi.mocked(mockClient.removeLocalAsset!).mockResolvedValueOnce(false);
+    vi.mocked(mockClient.removeLocalAsset!).mockResolvedValueOnce({ changed: false });
     expect(await store.getState().removeQuarantinedFont(digest, 'Crashy.ttf')).toBe(false);
     expect(store.getState().toasts.at(-1)?.tone).toBe('warn');
 

@@ -30,6 +30,7 @@ import {
   type ImpositionPreviewQuery,
   type ImpositionPreviewResult,
   type ImpositionSpec,
+  type LibraryChange,
   type LiteraryMergeResult,
   type LiterarySplitResult,
   type LocalAssetListing,
@@ -1701,6 +1702,7 @@ export class LocalHttpQuireClient implements QuireClient {
     const uploadId = await this.uploadFile(filename, bytes);
     const res = await this.callTool<{
       filenames?: string[];
+      project_changed?: boolean;
       faces_added?: number;
       skipped_variable_count?: number;
       skipped_corrupt_count?: number;
@@ -1712,6 +1714,7 @@ export class LocalHttpQuireClient implements QuireClient {
     return {
       families: res.loaded_font_families ?? [],
       filenames,
+      project_changed: res.project_changed,
       skippedVariableCount: res.skipped_variable_count ?? 0,
       skippedCorruptCount: res.skipped_corrupt_count ?? 0,
       skippedCorruptNames: Array.isArray(res.skipped_corrupt_names)
@@ -1815,22 +1818,22 @@ export class LocalHttpQuireClient implements QuireClient {
     };
   }
 
-  async reenableQuarantinedFont(idOrDigest: string): Promise<boolean> {
-    const res = await this.callTool<{ reenabled?: boolean }>('reenable_font', {
+  async reenableQuarantinedFont(idOrDigest: string): Promise<LibraryChange> {
+    const res = await this.callTool<{ reenabled?: boolean; project_changed?: boolean }>('reenable_font', {
       asset_id: idOrDigest,
     });
-    return Boolean(res.reenabled);
+    return { changed: Boolean(res.reenabled), project_changed: res.project_changed };
   }
 
   async removeLocalAsset(
     category: 'fonts' | 'initials' | 'ornaments' | 'pages',
     assetId: string,
-  ): Promise<boolean> {
-    const res = await this.callTool<{ removed: boolean }>('remove_local_asset', {
+  ): Promise<LibraryChange> {
+    const res = await this.callTool<{ removed: boolean; project_changed?: boolean }>('remove_local_asset', {
       category,
       asset_id: assetId,
     });
-    return res.removed;
+    return { changed: res.removed, project_changed: res.project_changed };
   }
 
   async saveCustomThemeCss(

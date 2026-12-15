@@ -26,6 +26,15 @@ export type AssetsSliceActions = Pick<
   | 'removeQuarantinedFont'
 >;
 
+/** Embedded bytes can change without adding an undo step. */
+export function markAssetChange(get: StoreGet, rt: StudioRuntime, h: RuntimeHelpers): void {
+  const { structure } = get();
+  if (!structure?.capabilities.can_typeset) return;
+  rt.savedUndoDepth = null;
+  h.markUnsaved();
+  h.scheduleDraftSnapshot(structure.title, structure.asset_bytes);
+}
+
 /** Local asset library: fonts, craft assets, and quarantined fonts, with the refreshes they cause. */
 export function createAssetsSlice(
   set: SliceSet,
@@ -56,6 +65,16 @@ export function createAssetsSlice(
       }
       throw error;
     }
+  };
+
+  const writeFont = async <T extends { project_changed?: boolean }>(
+    client: QuireClient,
+    gen: number,
+    write: () => Promise<T>,
+  ) => {
+    const result = await writeAsset(client, gen, write);
+    if (current(gen) && result.project_changed) markAssetChange(get, rt, h);
+    return result;
   };
 
   const refreshAfterAssetChange = async (
@@ -123,11 +142,9 @@ export function createAssetsSlice(
     if (gen !== get().projectGen || rt.disposed) return false;
     const { structure } = get();
     // Older hosts cannot distinguish a library overwrite from an embedded artwork change.
-    // Save conservatively there. Embedded bytes change without adding an undo step.
+    // Save conservatively there.
     if ((result.project_changed ?? overwrite) && structure?.capabilities.can_typeset) {
-      rt.savedUndoDepth = null;
-      h.markUnsaved();
-      h.scheduleDraftSnapshot(structure.title, structure.asset_bytes);
+      markAssetChange(get, rt, h);
       await internals.invalidateCompiled(false);
     }
     return true;
@@ -156,12 +173,13 @@ export function createAssetsSlice(
     ): Promise<RegisterFontOutcome | null> => {
       const prevFamilies = new Set(get().localAssets?.loaded_font_families ?? []);
       const prevFonts = new Set((get().localAssets?.fonts ?? []).map((f) => f.toLowerCase()));
-      return h.runAction(async (client): Promise<RegisterFontOutcome> => {
+      return h.runAction(async (client): Promise<RegisterFontOutcome | null> => {
         const gen = get().projectGen;
         const bytes = new Uint8Array(await file.arrayBuffer());
+        if (!current(gen)) return null;
         let result: FontRegisterResult;
         try {
-          result = await writeAsset(client, gen, () => client.registerUserFont(file.name, bytes, overwrite));
+          result = await writeFont(client, gen, () => client.registerUserFont(file.name, bytes, overwrite));
         } catch (err) {
           if (!overwrite && err instanceof QuireError && err.code === 'asset_exists') {
             return { status: 'conflict', message: err.message };
@@ -169,6 +187,7 @@ export function createAssetsSlice(
           throw err;
         }
         await refreshAfterAssetChange(client, gen, 'fonts');
+        if (!current(gen)) return null;
         const replaced =
           result.filenames.length > 0
             ? result.filenames.some((name) => prevFonts.has(name.toLowerCase()))
@@ -331,8 +350,10 @@ export function createAssetsSlice(
           // A throw counts as a failed removal: the refresh below must still run, or the list
           // keeps the files an earlier iteration already deleted.
           try {
-            const removed = await client.removeLocalAsset(category, assetId);
-            if (!removed) removedAll = false;
+            if (!current(gen)) return false;
+            const remove = () => client.removeLocalAsset!(category, assetId);
+            const result = category === 'fonts' ? await writeFont(client, gen, remove) : await remove();
+            if (!result.changed) removedAll = false;
           } catch (err) {
             removedAll = false;
             if (firstErr === null) firstErr = err;
@@ -355,7 +376,7 @@ export function createAssetsSlice(
     reenableQuarantinedFont: async (idOrDigest: string, displayName: string): Promise<boolean> => {
       const gen = get().projectGen;
       const ok = await h.runAction(async (client) => {
-        const reenabled = await writeAsset(client, gen, () => client.reenableQuarantinedFont(idOrDigest));
+        const { changed: reenabled } = await writeFont(client, gen, () => client.reenableQuarantinedFont(idOrDigest));
         await refreshAfterAssetChange(client, gen, 'fonts');
         h.pushToast(
           reenabled ? 'ok' : 'warn',
@@ -372,7 +393,7 @@ export function createAssetsSlice(
       const gen = get().projectGen;
       const ok = await h.runAction(async (client) => {
         if (!client.removeLocalAsset) return false;
-        const removed = await writeAsset(client, gen, () => client.removeLocalAsset!('fonts', idOrDigest));
+        const { changed: removed } = await writeFont(client, gen, () => client.removeLocalAsset!('fonts', idOrDigest));
         await refreshAfterAssetChange(client, gen, 'fonts');
         h.pushToast(
           removed ? 'neutral' : 'warn',

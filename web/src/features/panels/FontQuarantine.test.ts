@@ -61,7 +61,7 @@ describe('quarantined font listing', () => {
 describe('QuarantinedFontBanner', () => {
   async function renderBanner(quarantined: QuarantinedFontEntry[], withRemove: boolean) {
     const client = createMockClient(
-      withRemove ? { removeLocalAsset: vi.fn(async () => true) } : undefined,
+      withRemove ? { removeLocalAsset: vi.fn(async () => ({ changed: true })) } : undefined,
     );
     const handle = createStudioStore({
       createClient: async () => client,

@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::{Cursor, Write};
 use std::sync::Arc;
 
@@ -164,8 +164,8 @@ fn with_supplemental_rank(name: &str, rank: u32) -> String {
     }
 }
 
-fn unique_archive_font_name(base: &str, existing: &AssetStore) -> String {
-    if existing.get(&AssetId(base.to_string())).is_none() {
+fn unique_archive_font_name<T>(base: &str, existing: &BTreeMap<AssetId, T>) -> String {
+    if !existing.contains_key(&AssetId(base.to_string())) {
         return base.to_string();
     }
     let (stem, ext) = match base.rsplit_once('.') {
@@ -179,7 +179,7 @@ fn unique_archive_font_name(base: &str, existing: &AssetStore) -> String {
             Some(e) => format!("{stem}_{suffix}.{e}"),
             None => format!("{stem}_{suffix}"),
         };
-        if existing.get(&AssetId(candidate.clone())).is_none() {
+        if !existing.contains_key(&AssetId(candidate.clone())) {
             return candidate;
         }
     }
@@ -231,11 +231,54 @@ struct ExportFontOptions {
     for_typst_bundle: bool,
 }
 
-struct SelectedExportFonts {
-    fonts: AssetStore,
+impl ExportFontOptions {
+    fn archive(embed_system_fonts: bool, initial_projected_bytes: usize) -> Self {
+        Self {
+            embed_system_fonts,
+            system_max_policy: Os2EmbedPolicy::PreviewAndPrint,
+            check_user_and_archive_policy: false,
+            include_bundled_fonts: false,
+            skip_bundled_default_in_system: true,
+            initial_projected_bytes,
+            max_total_bytes: MAX_ARCHIVE_TOTAL_BYTES,
+            for_typst_bundle: false,
+        }
+    }
+}
+
+// Selection borrows the existing files. Checking whether a library edit changed
+// the saved book must not copy all of its fonts into a temporary archive.
+struct SelectedFont<'a> {
+    mime: &'a str,
+    bytes: &'a [u8],
+    digest: Option<&'a str>,
+}
+
+impl<'a> From<&'a super::UserFontEntry> for SelectedFont<'a> {
+    fn from(entry: &'a super::UserFontEntry) -> Self {
+        Self {
+            mime: &entry.mime,
+            bytes: &entry.bytes,
+            digest: Some(&entry.digest),
+        }
+    }
+}
+
+struct SelectedExportFonts<'a> {
+    fonts: BTreeMap<AssetId, SelectedFont<'a>>,
     warnings: Vec<StructuredWarning>,
     bundled_liberation_serif: bool,
     skipped_families: Vec<(String, &'static str)>,
+}
+
+impl SelectedExportFonts<'_> {
+    fn assets(&self) -> AssetStore {
+        let mut files = AssetStore::default();
+        for (id, font) in &self.fonts {
+            files.insert(id.0.clone(), font.mime, font.bytes.to_vec());
+        }
+        files
+    }
 }
 
 fn push_font_skip_warning(
@@ -673,6 +716,27 @@ impl QuireSession {
         self.export_project_archive_with_options(true)
     }
 
+    /// Stable names and digests of the fonts selected for a local save. Replacing
+    /// a family can shadow an embedded face without changing any layout setting.
+    pub fn archive_font_key(&self) -> Vec<(String, String)> {
+        let Some(project) = self.project.as_ref().filter(|p| !p.is_pdf()) else {
+            return Vec::new();
+        };
+        if self.user_fonts.is_empty() && self.archive_fonts.is_empty() {
+            return Vec::new();
+        }
+        let families = self.archive_font_families(project);
+        self.select_export_fonts(
+            &families,
+            &HashSet::new(),
+            &ExportFontOptions::archive(false, 0),
+        )
+        .fonts
+        .into_iter()
+        .filter_map(|(id, font)| Some((id.0, font.digest?.to_owned())))
+        .collect()
+    }
+
     /// Shared tier-shadowing and face-selection engine (`user_fonts > archive_fonts > system_fonts
     /// > bundled`) used by BOTH `.quire` archive export (`PreviewAndPrint`, user/archive unchecked)
     /// and Typst source `.zip` export (`Editable`, checking all tiers).
@@ -681,8 +745,8 @@ impl QuireSession {
         ref_families: &HashSet<String>,
         system_families: &HashSet<String>,
         opts: &ExportFontOptions,
-    ) -> SelectedExportFonts {
-        let mut embedded_fonts = AssetStore::default();
+    ) -> SelectedExportFonts<'_> {
+        let mut embedded_fonts = BTreeMap::new();
         let mut committed = FontShadowState::default();
         let mut structured_warnings: Vec<StructuredWarning> = Vec::new();
         let mut skipped_families: Vec<(String, &'static str)> = Vec::new();
@@ -732,7 +796,6 @@ impl QuireSession {
                 });
                 if !has_active_ref
                     || embedded_fonts
-                        .items
                         .values()
                         .any(|existing| existing.bytes == entry.bytes)
                 {
@@ -802,7 +865,7 @@ impl QuireSession {
                     escape_rank_zero_font_name(fname)
                 };
                 let stored_name = unique_archive_font_name(&base_name, &embedded_fonts);
-                embedded_fonts.insert(stored_name, entry.mime.clone(), entry.bytes.clone());
+                embedded_fonts.insert(AssetId(stored_name), SelectedFont::from(entry));
             }
         }
         committed.merge(user_stage);
@@ -834,7 +897,6 @@ impl QuireSession {
                             && !opts.for_typst_bundle
                             && self.is_font_quarantined(&entry.digest)
                             && !embedded_fonts
-                                .items
                                 .values()
                                 .any(|existing| existing.bytes == entry.bytes)
                             && !rank_entries
@@ -855,7 +917,6 @@ impl QuireSession {
                     });
                     if !has_active_ref
                         || embedded_fonts
-                            .items
                             .values()
                             .any(|existing| existing.bytes == entry.bytes)
                         || rank_entries
@@ -943,7 +1004,7 @@ impl QuireSession {
                         fname.to_string()
                     };
                     let stored_name = unique_archive_font_name(&base_name, &embedded_fonts);
-                    embedded_fonts.insert(stored_name, entry.mime.clone(), entry.bytes.clone());
+                    embedded_fonts.insert(AssetId(stored_name), SelectedFont::from(entry));
                 }
             }
             committed.merge(rank_stage);
@@ -998,7 +1059,6 @@ impl QuireSession {
                     continue;
                 }
                 if embedded_fonts
-                    .items
                     .values()
                     .any(|existing| existing.bytes == entry.bytes.as_slice())
                     || selected_system_entries.iter().any(
@@ -1098,7 +1158,14 @@ impl QuireSession {
                     escape_rank_zero_font_name(&entry.name)
                 };
                 let fname = unique_archive_font_name(&base_name, &embedded_fonts);
-                embedded_fonts.insert(fname, entry.mime.to_string(), entry.bytes.to_vec());
+                embedded_fonts.insert(
+                    AssetId(fname),
+                    SelectedFont {
+                        mime: entry.mime,
+                        bytes: entry.bytes.as_slice(),
+                        digest: Some(&entry.digest),
+                    },
+                );
             }
         }
         committed.merge(system_stage);
@@ -1129,9 +1196,8 @@ impl QuireSession {
                 }
                 if handled_bundled_buffers.contains(&raw)
                     || embedded_fonts
-                        .items
                         .values()
-                        .any(|existing| existing.bytes.as_slice() == raw)
+                        .any(|existing| existing.bytes == raw)
                 {
                     continue;
                 }
@@ -1169,9 +1235,16 @@ impl QuireSession {
                 }
                 let base_name = bundled_font_filename(font);
                 let fname = unique_archive_font_name(&base_name, &embedded_fonts);
-                let mime = font_mime_for_name(&fname).to_string();
+                let mime = font_mime_for_name(&fname);
                 projected_total = projected_total.saturating_add(raw.len());
-                embedded_fonts.insert(fname, mime, raw.to_vec());
+                embedded_fonts.insert(
+                    AssetId(fname),
+                    SelectedFont {
+                        mime,
+                        bytes: raw,
+                        digest: None,
+                    },
+                );
             }
         }
 
@@ -1197,7 +1270,7 @@ impl QuireSession {
         let configured = project.referenced_font_families();
         let mut families = self.archive_font_families(project);
         let selected = self.select_export_fonts(&families, &configured, options);
-        match pack(&selected.fonts) {
+        match pack(&selected.assets()) {
             Ok(bytes) => return Ok((bytes, selected.warnings)),
             Err(ArchiveError::SizeLimitExceeded(MAX_ARCHIVE_TOTAL_BYTES)) => {}
             Err(err) => return Err(err),
@@ -1213,7 +1286,7 @@ impl QuireSession {
             return Err(ArchiveError::SizeLimitExceeded(MAX_ARCHIVE_TOTAL_BYTES));
         }
         let mut selected = self.select_export_fonts(&families, &configured, options);
-        let bytes = pack(&selected.fonts)?;
+        let bytes = pack(&selected.assets())?;
         selected.warnings.push(StructuredWarning::new(
             WarningCode::General,
             "Automatic fallback fonts were omitted to fit the archive size limit. Check font coverage on other devices.".into(),
@@ -1267,16 +1340,7 @@ impl QuireSession {
                 initial_projected_bytes = initial_projected_bytes.saturating_add(asset.bytes.len());
             }
 
-            let options = ExportFontOptions {
-                embed_system_fonts,
-                system_max_policy: Os2EmbedPolicy::PreviewAndPrint,
-                check_user_and_archive_policy: false,
-                include_bundled_fonts: false,
-                skip_bundled_default_in_system: true,
-                initial_projected_bytes,
-                max_total_bytes: MAX_ARCHIVE_TOTAL_BYTES,
-                for_typst_bundle: false,
-            };
+            let options = ExportFontOptions::archive(embed_system_fonts, initial_projected_bytes);
             let merged_kinds: Vec<(NodeId, usize, NodeKind)> = self
                 .merged_heading_kinds
                 .iter()
@@ -1366,7 +1430,7 @@ impl QuireSession {
                     pack_typst_bundle(
                         prepared,
                         TypstBundleFonts {
-                            fonts: selected.fonts,
+                            fonts: selected.assets(),
                             warnings: selected.warnings,
                             bundled_liberation_serif: selected.bundled_liberation_serif,
                             skipped_families: selected.skipped_families,
@@ -2124,6 +2188,55 @@ mod tests {
     use super::*;
 
     #[test]
+    fn library_changes_track_exactly_the_files_selected_for_the_shelf() {
+        use crate::archive::import_project_archive;
+        use crate::importer::MarkdownImporter;
+        use crate::typeset::font_bytes_digest;
+
+        fn check(session: &mut QuireSession) -> Vec<(String, String)> {
+            let encoded = session.export_project_archive().unwrap();
+            let project = import_project_archive(&encoded).unwrap();
+            let stored: Vec<_> = project
+                .custom_fonts
+                .items
+                .into_iter()
+                .map(|(id, entry)| (id.0, font_bytes_digest(&entry.bytes)))
+                .collect();
+            assert_eq!(session.archive_font_key(), stored);
+            stored
+        }
+
+        let read = |face: &str| {
+            std::fs::read(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join(format!("../../web/public/fonts/LiberationSerif-{face}.ttf")),
+            )
+            .unwrap()
+        };
+        let mut source = QuireSession::new();
+        assert!(source.archive_font_key().is_empty());
+        source
+            .import_source(&MarkdownImporter, b"# Chapter\n\nA sentence.")
+            .unwrap();
+        let regular = read("Regular");
+        assert!(source.add_user_font_bytes("proof.ttf", regular.clone()) > 0);
+        let initial = check(&mut source);
+        assert_eq!(initial.len(), 1);
+        let archive = source.export_project_archive().unwrap();
+        let mut reopened = QuireSession::new();
+        reopened.load_project_archive(&archive).unwrap();
+        for mut session in [source, reopened] {
+            assert_eq!(check(&mut session), initial);
+            assert!(session.add_user_font_bytes("proof.ttf", regular.clone()) > 0);
+            assert_eq!(check(&mut session), initial);
+            for face in ["Bold", "Italic", "BoldItalic"] {
+                assert!(session.add_user_font_bytes("proof.ttf", read(face)) > 0);
+                assert_ne!(check(&mut session), initial);
+            }
+        }
+    }
+
+    #[test]
     fn an_archive_at_capacity_can_omit_only_automatic_library_fonts() {
         use crate::diagnostics::WarningDetail;
         use crate::importer::MarkdownImporter;
@@ -2151,16 +2264,7 @@ mod tests {
             .import_source(&MarkdownImporter, b"# Chapter\n\nOnly one face is loaded.")
             .unwrap();
         let mut project = session.project().unwrap().clone();
-        let options = ExportFontOptions {
-            embed_system_fonts: true,
-            system_max_policy: Os2EmbedPolicy::PreviewAndPrint,
-            check_user_and_archive_policy: false,
-            include_bundled_fonts: false,
-            skip_bundled_default_in_system: true,
-            initial_projected_bytes: 0,
-            max_total_bytes: MAX_ARCHIVE_TOTAL_BYTES,
-            for_typst_bundle: false,
-        };
+        let options = ExportFontOptions::archive(true, 0);
         let pack = |fonts: &AssetStore| {
             if fonts.is_empty() {
                 Ok(Vec::new())
@@ -2239,10 +2343,10 @@ mod tests {
         // priority in `BTreeMap` order for both rank-0 and ranked supplemental names.
         let mut store = AssetStore::default();
         for base in ["Font.ttf", "~sys-X.ttc", "~sys2-X.ttc"] {
-            let first = unique_archive_font_name(base, &store);
+            let first = unique_archive_font_name(base, &store.items);
             assert_eq!(first, base);
             store.insert(first.clone(), "font/ttf", vec![1]);
-            let second = unique_archive_font_name(base, &store);
+            let second = unique_archive_font_name(base, &store.items);
             assert!(
                 first < second,
                 "collision rename must sort after original: {first:?} vs {second:?}"
