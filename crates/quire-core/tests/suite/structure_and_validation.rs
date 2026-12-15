@@ -1448,6 +1448,167 @@ mod exclusion_restoration {
     }
 
     #[test]
+    fn physical_words_follow_assigned_blocks_across_nested_splits() {
+        use quire_core::diagnostics::WarningDetail;
+        use quire_core::model::NodeKind;
+
+        let mut work = make_flat_work(4, 5);
+        let mut inner = work.tree.remove(1);
+        inner.kind = NodeKind::Part;
+        inner.children = work.tree.split_off(1);
+        inner.children[1].blocks =
+            vec![Block::paragraph(vec![Inline::Text("long ".repeat(30_000))])];
+        work.tree[0].kind = NodeKind::Volume;
+        work.tree[0].children.push(inner);
+
+        let mut session = common::make_session(work, false).unwrap();
+        session.set_max_compile_pages_override(Some(32));
+        let (limit, _) = session.effective_compile_limits_info();
+        for specs in [
+            books(&[&[1, 2, 3, 4]]),
+            books(&[&[1], &[2, 3, 4]]),
+            books(&[&[1, 2], &[3, 4]]),
+            books(&[&[1, 2, 3]]),
+        ] {
+            let preview = session
+                .preview_physical_splits(specs.clone(), None)
+                .unwrap();
+            let applied = session.set_physical_splits(specs).unwrap();
+            reopen(&mut session);
+            let report = session.inspect_structure(0, 1).unwrap();
+            assert_eq!(report.total_words, 30_015);
+            assert_eq!(report.tree[0].word_count, report.total_words);
+            assert_eq!(report.tree[0].children[0].word_count, 30_010);
+
+            let nodes = session.project().unwrap().work().unwrap().node_map();
+            for (i, volume) in report.volumes.iter().enumerate() {
+                let words: usize = volume
+                    .node_ids
+                    .iter()
+                    .flat_map(|id| &nodes[id].blocks)
+                    .map(Block::word_count)
+                    .sum();
+                for estimate in [&preview.volumes[i], &applied[i], volume] {
+                    assert_eq!(estimate.word_count, words, "{:?}", volume.node_ids);
+                }
+                let warning =
+                    preview.volumes[i]
+                        .structured_warnings
+                        .iter()
+                        .find_map(|w| match w.detail {
+                            Some(WarningDetail::SplitCompileLimitExceeded { words, .. }) => {
+                                Some(words)
+                            }
+                            _ => None,
+                        });
+                assert_eq!(warning, (words > limit).then_some(words));
+            }
+        }
+        for node in session
+            .project()
+            .unwrap()
+            .work()
+            .unwrap()
+            .reading_order_nodes()
+        {
+            let view = session.read_chapter(node.id, 0, 1).unwrap();
+            assert_eq!(
+                view.word_count,
+                node.blocks.iter().map(Block::word_count).sum::<usize>()
+            );
+        }
+    }
+
+    #[test]
+    fn physical_words_of_descendants_do_not_force_a_sliced_parent_preview() {
+        use quire_core::model::NodeKind;
+        use quire_core::typeset::PreviewFormat;
+
+        let mut work = make_flat_work(2, 30_000);
+        let child = work.tree.pop().unwrap();
+        work.tree[0].kind = NodeKind::Book;
+        work.tree[0].blocks = vec![Block::paragraph(vec![Inline::Text("Opening.".into())])];
+        work.tree[0].children.push(child);
+        let mut session = common::make_session(work, true).unwrap();
+        let preview = session
+            .preview_chapter(1, Some(NodeId(1)), 2, PreviewFormat::Svg)
+            .unwrap();
+        assert!(!preview.total_pages_estimated);
+        assert!(!preview.truncated);
+    }
+
+    #[test]
+    fn split_previews_count_dividers_from_the_first_included_leaf() {
+        use quire_core::diagnostics::WarningDetail;
+        use quire_core::model::NodeKind;
+
+        let mut work = make_flat_work(6, 5);
+        let mut second = work.tree.remove(3);
+        second.children = work.tree.split_off(3);
+        let mut first = work.tree.remove(1);
+        first.children = work.tree.split_off(1);
+        for part in [&mut first, &mut second] {
+            part.kind = NodeKind::Part;
+            part.title = "Interlude".into();
+        }
+        work.tree[0].kind = NodeKind::Volume;
+        work.tree[0].children = vec![first, second];
+
+        let mut session = common::make_session(work, false).unwrap();
+        for specs in [
+            books(&[&[1], &[2], &[3], &[4], &[5, 6]]),
+            books(&[&[2], &[3], &[5], &[6]]),
+            books(&[&[1, 2], &[3, 5], &[6]]),
+            books(&[&[3], &[4, 5], &[6]]),
+        ] {
+            let applied = session.set_physical_splits(specs.clone()).unwrap();
+            session.undo().unwrap();
+            let limit = applied.iter().map(|v| v.estimated_pages).min().unwrap();
+            for cap in [limit, limit - 1] {
+                session.set_max_compile_pages_override(Some(cap));
+                let preview = session
+                    .preview_physical_splits(specs.clone(), None)
+                    .unwrap();
+                assert_eq!(preview.volumes.len(), applied.len());
+                for (draft, book) in preview.volumes.iter().zip(&applied) {
+                    assert_eq!(draft.node_ids, book.node_ids);
+                    assert_eq!(
+                        draft.estimated_pages, book.estimated_pages,
+                        "{:?}",
+                        book.node_ids
+                    );
+                    assert_eq!(
+                        draft.estimated_signature_plan,
+                        book.estimated_signature_plan
+                    );
+                    let warned = draft.structured_warnings.iter().any(|w| {
+                        matches!(
+                            w.detail,
+                            Some(WarningDetail::SplitCompileLimitExceeded { .. })
+                        )
+                    });
+                    assert_eq!(warned, book.estimated_pages > cap);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn flat_work_has_an_empty_continuation_set_for_each_book_id() {
+        let mut session = common::make_session(make_flat_work(4, 5), false).unwrap();
+        session
+            .set_physical_splits(books(&[&[1, 2], &[3, 4]]))
+            .unwrap();
+        let mut project = session.project().unwrap().clone();
+        project.volumes[0].id = 7;
+        let continued = project.containers_continued_all();
+        assert_eq!(continued.len(), project.volumes.len());
+        for book in &project.volumes {
+            assert!(continued[&book.id].is_empty());
+        }
+    }
+
+    #[test]
     fn restored_openers_follow_book_order_independent_of_archive_ids() {
         let mut session = common::make_session(make_flat_work(6, 8), false).unwrap();
         session

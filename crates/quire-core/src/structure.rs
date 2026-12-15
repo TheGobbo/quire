@@ -158,7 +158,7 @@ impl LeafEstimateTable {
             rows.push(LeafEstimateRow {
                 node_id: node.id,
                 kind: node.kind,
-                word_count: node.word_count(),
+                word_count: node.own_word_count(),
                 raw_pages_with_sink: raw_with,
                 raw_pages_no_sink: raw_no,
                 weight_pages,
@@ -2474,7 +2474,7 @@ fn estimate_volume_pagination_indexed<'a>(
     let mut seen_containers: HashSet<&str> = HashSet::new();
     let mut leaves = Vec::with_capacity(nodes.len());
     for (node, trail) in &nodes {
-        words = words.saturating_add(node.word_count());
+        words = words.saturating_add(node.own_word_count());
         for (_, title) in *trail {
             if seen_containers.insert(*title) {
                 containers.push((*title).to_string());
@@ -3246,30 +3246,24 @@ pub(crate) fn preview_explicit_splits_from_table_with_exclusions(
         &reading_pos,
     )?;
 
-    let mut seen_containers_before: BTreeSet<NodeId> = BTreeSet::new();
+    let continued = Project::containers_continued_for(work, &built.volumes, &node_map);
+    let empty_continued = BTreeSet::new();
     let mut estimates = Vec::with_capacity(built.volumes.len());
     let mut leaf_page_map: HashMap<NodeId, usize> = HashMap::new();
 
     for vol in &built.volumes {
-        let mut continued = BTreeSet::new();
-        let mut vol_containers = BTreeSet::new();
-        for nid in &vol.node_ids {
-            if let Some(row) = table.get(*nid) {
-                for (cid, _) in &row.ancestor_trail {
-                    vol_containers.insert(*cid);
-                    if seen_containers_before.contains(cid) {
-                        continued.insert(*cid);
-                    }
-                }
-            }
-        }
-        let (est, per_leaf) =
-            estimate_volume_from_table(vol, table, &node_map, scale, &continued, compile_limits);
+        let (est, per_leaf) = estimate_volume_from_table(
+            vol,
+            table,
+            &node_map,
+            scale,
+            continued.get(&vol.id).unwrap_or(&empty_continued),
+            compile_limits,
+        );
         for (nid, pages) in per_leaf {
             leaf_page_map.insert(nid, pages);
         }
         estimates.push(est);
-        seen_containers_before.extend(vol_containers);
     }
 
     append_skipped_span_warnings(
