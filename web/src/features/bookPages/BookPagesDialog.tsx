@@ -303,7 +303,7 @@ export function BookPagesDialog() {
       ) ?? null
     );
   }, [currentAssetId, volumeSettings, activeTarget]);
-  const artworkImage = usePageArtworkImage(currentAssetId, currentArtworkDiagnostic, images);
+  const artworkImage = usePageArtworkImage(currentAssetId, currentArtworkDiagnostic, images, volumeSettings);
 
   // Added-page edits replace the whole list. Read it after any prior text or artwork save.
   const currentLayout = useCallback(() => {
@@ -730,8 +730,8 @@ export function BookPagesDialog() {
     currentFraming,
     artworkDiagnostic: currentArtworkDiagnostic,
     frameBoundHit,
-    canPanX: samplePlacement.canPanX,
-    canPanY: samplePlacement.canPanY,
+    canPanX: samplePlacement?.canPanX,
+    canPanY: samplePlacement?.canPanY,
     uploading,
     t,
     onTextChange: (field, value) => {

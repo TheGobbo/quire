@@ -276,15 +276,20 @@ test('page artwork uses the printed SVG ratio for fields, frame and drag at ever
     await expect(paper.locator('img')).toBeVisible();
   };
 
+  const include = id('page-design-include-switch');
   await upload('fullbleed', 'viewBox="0 0 148 210"');
-  for (const viewport of [{ width: 1366, height: 768 }, { width: 390, height: 844 }]) {
-    await page.setViewportSize(viewport);
-    await expect(x).toBeDisabled();
-    await expect(y).toBeDisabled();
-    await frame.press('Shift+ArrowDown');
-    await expect(y).toHaveValue('0');
-    const edge = (await paper.boundingBox())!;
-    await expect.poll(() => paper.locator('img').boundingBox()).toEqual(edge);
+  for (const included of [true, false]) {
+    if (!included) await include.click();
+    await expect(include).toHaveAttribute('aria-checked', String(included));
+    for (const viewport of [{ width: 1366, height: 768 }, { width: 390, height: 844 }]) {
+      await page.setViewportSize(viewport);
+      await expect(x).toBeDisabled();
+      await expect(y).toBeDisabled();
+      await frame.press('Shift+ArrowDown');
+      await expect(y).toHaveValue('0');
+      const edge = (await paper.boundingBox())!;
+      await expect.poll(() => paper.locator('img').boundingBox()).toEqual(edge);
+    }
   }
 
   await upload('proportional', 'width="14.8" height="21"');
@@ -295,6 +300,9 @@ test('page artwork uses the printed SVG ratio for fields, frame and drag at ever
   await expect(x).toBeDisabled();
   await expect(y).toBeEnabled();
   await frame.press('Shift+ArrowDown');
+  await expect(y).toHaveValue('20');
+  await include.click();
+  await expect(include).toHaveAttribute('aria-checked', 'true');
   await expect(y).toHaveValue('20');
   await dragArtworkDown(page, frame);
   await expect(y).toHaveValue('100');

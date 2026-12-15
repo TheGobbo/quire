@@ -82,6 +82,7 @@ describe('useAssetObjectUrl lifecycle', () => {
       assetId: 'init-a',
       category: 'initials',
       url: 'blob:test-asset-1',
+      mime: 'image/png',
     });
 
     ctrl.dispose();
@@ -122,11 +123,12 @@ describe('useAssetObjectUrl lifecycle', () => {
       assetId: 'init-a',
       category: 'initials',
       url: 'blob:test-asset-1',
+      mime: 'image/png',
     });
     expect(revokedUrls).toEqual([]);
 
     // Once the refreshed bytes resolve, the new URL replaces it and the old URL is revoked later.
-    fetch2.resolve(makeBinary(2));
+    fetch2.resolve({ ...makeBinary(2), mime: 'image/svg+xml' });
     await flushMicrotasks();
 
     expect(ctrl.getUrl('init-a', 'initials')).toBe('blob:test-asset-2');
@@ -134,6 +136,7 @@ describe('useAssetObjectUrl lifecycle', () => {
       assetId: 'init-a',
       category: 'initials',
       url: 'blob:test-asset-2',
+      mime: 'image/svg+xml',
     });
     expect(revokedUrls).toEqual([]);
 

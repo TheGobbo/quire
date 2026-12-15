@@ -186,6 +186,10 @@ pub struct VolumeSettingsView {
     /// ornament, drop-cap initials), available before a compile. Empty for PDF projects.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub artwork_diagnostics: Vec<ImageDiagnostic>,
+    /// Viewport units for assigned SVG pages without a printed occurrence in this volume.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
+    pub unprinted_page_svg_viewports: BTreeMap<AssetId, (f64, f64)>,
     /// Entries the volume's TOC lists at its depth, with each divider's and chapter's start page:
     /// exact once the volume is compiled, estimated before. Listed whether or not the TOC is
     /// enabled. Empty for PDF projects.

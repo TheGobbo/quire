@@ -1,22 +1,34 @@
 import { useMemo, useState } from 'react';
-import type { ImageDiagnostic, LayoutSpec, PageArtworkFraming } from '@/client/types';
+import type { ImageDiagnostic, LayoutSpec, PageArtworkFraming, VolumeSettingsView } from '@/client/types';
 import { computePreviewPlacement, svgAspectError } from '@/features/panels/artworkFraming';
-import { useAssetObjectUrl } from '@/features/useAssetObjectUrl';
+import { useAssetPreviewUrl } from '@/features/useAssetObjectUrl';
 
 export function usePageArtworkImage(
   assetId: string | null,
   diagnostic: ImageDiagnostic | null,
   images: readonly ImageDiagnostic[],
+  settings: VolumeSettingsView | null,
 ) {
   const inBook = useMemo(() => images.find((i) => i.asset_id === assetId), [images, assetId]);
-  const url = useAssetObjectUrl(assetId, assetId && !inBook ? 'pages' : undefined);
+  const preview = useAssetPreviewUrl(assetId, assetId && !inBook ? 'pages' : undefined);
   const [loaded, setLoaded] = useState<{ url: string; w: number; h: number } | null>(null);
-  // A page excluded from print may have no diagnostic. Use its own loaded image until measured.
+  const url = preview?.url;
+  const vector = preview?.mime === 'image/svg+xml';
+  // An excluded page can share the viewport of a printed page, never its framing or DPI.
+  const svg = useMemo(() => {
+    if (!vector || !assetId) return null;
+    return diagnostic?.limits?.svg_viewport ?? inBook?.limits?.svg_viewport ??
+      settings?.unprinted_page_svg_viewports?.[assetId] ??
+      settings?.artwork_diagnostics?.find((d) =>
+        d.asset_id === assetId && d.limits?.svg_viewport)?.limits?.svg_viewport;
+  }, [vector, assetId, diagnostic, inBook, settings]);
   const natural = loaded?.url === url ? loaded : null;
-  const svg = diagnostic?.limits?.svg_viewport ?? inBook?.limits?.svg_viewport;
+  const srcW = vector ? svg?.[0] : diagnostic?.width_px ?? inBook?.width_px ?? natural?.w;
+  const srcH = vector ? svg?.[1] : diagnostic?.height_px ?? inBook?.height_px ?? natural?.h;
   return {
     url,
     place(layout: LayoutSpec, framing: PageArtworkFraming, minZoom: number, scale = 1) {
+      if (!url || !srcW || !srcH) return null;
       const inset = framing.fit === 'margins';
       const frame = diagnostic?.plate_fit === framing.fit ? diagnostic.limits?.plate_frame_mm : null;
       const width = frame?.[0] ??
@@ -24,8 +36,8 @@ export function usePageArtworkImage(
       const height = frame?.[1] ??
         layout.trim_height_mm - (inset ? layout.margin_top_mm + layout.margin_bottom_mm : 0);
       return computePreviewPlacement({
-        srcW: diagnostic?.width_px ?? inBook?.width_px ?? svg?.[0] ?? natural?.w ?? 4,
-        srcH: diagnostic?.height_px ?? inBook?.height_px ?? svg?.[1] ?? natural?.h ?? 3,
+        srcW,
+        srcH,
         aspectError: svgAspectError(svg),
         frameW: width * scale,
         frameH: height * scale,
@@ -38,7 +50,7 @@ export function usePageArtworkImage(
       });
     },
     onLoad: (image: HTMLImageElement) => {
-      if (url && image.naturalWidth > 0 && image.naturalHeight > 0) {
+      if (!vector && url && image.naturalWidth > 0 && image.naturalHeight > 0) {
         setLoaded({ url, w: image.naturalWidth, h: image.naturalHeight });
       }
     },

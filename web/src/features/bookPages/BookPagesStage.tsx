@@ -270,7 +270,7 @@ export function BookPagesStage({
 
   const placement = artworkImage.place(layout, framing, minZoom, pxPerMm);
 
-  const framingActive = Boolean(assetId && activeTab === 'artwork' && view === 'page');
+  const framingActive = placement && activeTab === 'artwork' && view === 'page';
 
   // Artwork body pan + keyboard via shared useDragFrame (DA-10)
   const panStartRef = useRef<{ ox: number; oy: number } | null>(null);
@@ -285,7 +285,7 @@ export function BookPagesStage({
     },
     onDragMove: (ctx) => {
       const start = panStartRef.current;
-      if (!start) return;
+      if (!start || !placement) return;
       const next = applyDragDeltaToOffsets({
         startOffsetX: start.ox,
         startOffsetY: start.oy,
@@ -310,6 +310,7 @@ export function BookPagesStage({
       onCancelFraming();
     },
     onStep: (dx, dy, { coarse }) => {
+      if (!placement) return;
       const step = (offsetMax - offsetMin) * (coarse ? 0.1 : 0.01);
       const clamp = (v: number) =>
         Math.round(Math.max(offsetMin, Math.min(offsetMax, v)) * 100) / 100;
@@ -341,7 +342,7 @@ export function BookPagesStage({
 
   const handleCornerStart = (clientX: number, clientY: number) => {
     const paperRect = paperElRef.current?.getBoundingClientRect();
-    if (!paperRect) return;
+    if (!paperRect || !placement) return;
     const cx = paperRect.left + frameRect.left + placement.dx + placement.visW * 0.5;
     const cy = paperRect.top + frameRect.top + placement.dy + placement.visH * 0.5;
     const d0 = Math.max(12, Math.hypot(clientX - cx, clientY - cy));
@@ -376,12 +377,12 @@ export function BookPagesStage({
   };
 
   // Artwork box relative to paper top-left
-  const artBox = {
+  const artBox = placement ? {
     left: frameRect.left + placement.dx,
     top: frameRect.top + placement.dy,
     width: placement.visW,
     height: placement.visH,
-  };
+  } : frameRect;
 
   const pinX = (val: number) => Math.max(-24, Math.min(paperW + 24, val));
   const pinY = (val: number) => Math.max(-24, Math.min(paperH + 24, val));
@@ -415,13 +416,13 @@ export function BookPagesStage({
               alt=""
               draggable={false}
               className={styles.paperArtImg}
-              style={{
+              style={placement ? {
                 width: placement.preW,
                 height: placement.preH,
                 left: placement.left,
                 top: placement.top,
                 transform: placement.deg ? `rotate(${placement.deg}deg)` : undefined,
-              }}
+              } : { display: 'none' }}
               onLoad={(e) => artworkImage.onLoad(e.currentTarget)}
             />
           </div>
@@ -446,7 +447,7 @@ export function BookPagesStage({
       />
 
       {/* Interactive artwork frame + 4 corner handles (only on Artwork tab in Page view) */}
-      {framingActive && artworkUrl && (
+      {framingActive && (
         <>
           <div
             role="group"

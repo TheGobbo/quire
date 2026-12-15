@@ -86,8 +86,8 @@ export interface BookPagesOptionsContext {
   currentFraming: PageArtworkFraming;
   artworkDiagnostic: ImageDiagnostic | null;
   frameBoundHit: 'min' | 'max' | null;
-  canPanX: boolean;
-  canPanY: boolean;
+  canPanX: boolean | undefined;
+  canPanY: boolean | undefined;
   uploading: boolean;
   t: Translate;
   onTextChange: (field: BookPagesFocusField, value: string) => void;
@@ -217,7 +217,7 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
         currentFraming.fit === 'cover'
           ? t('pageDesign.reasonScaleMin', { pct: minZoomPct })
           : t('pageDesign.reasonScaleFloor', { pct: minZoomPct });
-    } else if (!canPanX && !canPanY) {
+    } else if (canPanX === false && canPanY === false) {
       frameReason = t('pageDesign.reasonNoRoom');
     }
   }
