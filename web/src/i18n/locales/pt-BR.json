@@ -1782,6 +1782,7 @@
   "edit.recoverTextHint": "Só nesta aba. Copie os rascunhos antes de fechar ou recarregar.",
   "edit.unconfirmedSave": "Salvamento não confirmado",
   "edit.discardDraftConfirm": "Descartar este rascunho?",
+  "edit.copyAllDrafts": "Copiar tudo",
   "edit.copyDraft": "Copiar rascunho",
   "edit.discardBlock": "Descartar",
   "edit.discardBlockTip": "Descartar alterações não salvas deste bloco",

@@ -1782,6 +1782,7 @@
   "edit.recoverTextHint": "Only in this tab. Copy your drafts before closing or reloading.",
   "edit.unconfirmedSave": "Unconfirmed save",
   "edit.discardDraftConfirm": "Discard this draft?",
+  "edit.copyAllDrafts": "Copy all",
   "edit.copyDraft": "Copy draft",
   "edit.discardBlock": "Discard",
   "edit.discardBlockTip": "Discard unsaved edits to this block",

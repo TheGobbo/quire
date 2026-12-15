@@ -502,6 +502,7 @@ describe('text writes and chapter refreshes', () => {
           const detached = state().detachedTextDrafts;
           expect(detached).toHaveLength(3);
           expect(detached).toContainEqual(expect.objectContaining(raw));
+          expect(detached.map((draft) => draft.value)).toEqual([latest, submitted, raw.value]);
           expect(new Set(detached.map((draft) => draft.id)).size).toBe(3);
           expect(state().savingText).toEqual({});
           expect(state().textDrafts).toEqual({});
@@ -529,6 +530,31 @@ describe('text writes and chapter refreshes', () => {
         }
       });
   }
+
+  it('keeps repeated book and chapter names separate when ordering recovered paragraphs', async () => {
+    const book = makeEpubReport();
+    for (const chapter of book.tree) chapter.title = 'Interlude';
+    let reset!: (reason: string) => void;
+    const client = createMockClient({
+      importManuscript: async () => book,
+      onFatalReset: (fn) => { reset = fn; return () => {}; },
+    });
+    const { state, dispose } = await open(client);
+    try {
+      const expected: string[] = [];
+      for (const edition of ['first', 'next']) {
+        if (edition === 'next') await state().importManuscript(makeFile('book.md', '# Interlude'));
+        for (const key of ['2:1', '1:2', '2:2', '1:0', 'unknown', '2:0']) {
+          state().setTextDraft(key, edition + key);
+        }
+        reset('Interrupted');
+        for (const key of ['2:0', '2:1', '2:2', '1:0', '1:2', 'unknown']) expected.push(edition + key);
+        expect(state().detachedTextDrafts.map((draft) => draft.value)).toEqual(expected);
+      }
+    } finally {
+      dispose();
+    }
+  });
 
   it.each([false, true])('only detaches drafts on an unconfirmed replacement (lost reply: %s)', async (lost) => {
     const client = createShelfClient();

@@ -1782,6 +1782,7 @@
   "edit.recoverTextHint": "Solo en esta pestaña. Copia los borradores antes de cerrarla o recargarla.",
   "edit.unconfirmedSave": "Guardado sin confirmar",
   "edit.discardDraftConfirm": "¿Descartar este borrador?",
+  "edit.copyAllDrafts": "Copiar todo",
   "edit.copyDraft": "Copiar borrador",
   "edit.discardBlock": "Descartar",
   "edit.discardBlockTip": "Descartar los cambios sin guardar de este bloque",

@@ -80,9 +80,13 @@ export type ProjectLifecycleSliceActions = Pick<
 // the user continued typing after Save, even when a later book reuses the key.
 function detachTextDrafts(state: StudioStore): DetachedTextDraft[] {
   const drafts = [...state.detachedTextDrafts];
+  const chapters = new Map<number | string, DetachedTextDraft[]>();
   const keep = (key: string, draft: TextDraft, submitted: boolean) => {
     const block = parseDraftKey(key);
-    drafts.push({
+    const chapter = block?.nodeId ?? key;
+    const entries = chapters.get(chapter) ?? [];
+    chapters.set(chapter, entries);
+    entries.push({
       id: `${state.projectGen}:${key}:${submitted ? 'save' : 'draft'}`,
       bookTitle: state.structure?.title ?? '',
       chapterTitle: findNodeDisplayTitle(state.structure?.tree ?? [], block?.nodeId ?? null) ?? '',
@@ -96,6 +100,12 @@ function detachTextDrafts(state: StudioStore): DetachedTextDraft[] {
   for (const [key, save] of Object.entries(state.savingText)) {
     const draft = state.textDrafts[key];
     if (draft?.value !== save.value || draft.format !== save.format) keep(key, save, true);
+  }
+  // Only this session has chapter identities. Stable sorting keeps each current
+  // draft ahead of its unconfirmed save, even when paragraphs were edited out of order.
+  for (const entries of chapters.values()) {
+    entries.sort((a, b) => (a.blockIndex ?? 0) - (b.blockIndex ?? 0));
+    for (const entry of entries) drafts.push(entry);
   }
   return drafts;
 }

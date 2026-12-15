@@ -428,6 +428,59 @@ test.describe('Dual-Runtime Parity (Browser WASM vs Local Native)', () => {
     await expect(page.getByTestId('settings-dialog')).toContainText('corrupt.epub');
   });
 
+  test('copies recovered drafts in visible paragraph order without discarding them', async ({
+    page, runtimeErrors,
+  }, testInfo) => {
+    test.skip(testInfo.project.name !== 'local-native', 'Expires the session while editing');
+    runtimeErrors.allow(/status of 404 \(Not Found\) \(\S+\/mcp\)$/);
+    const copied: string[] = [];
+    await page.exposeFunction('recordCopy', (text: string) => { copied.push(text); });
+    await page.addInitScript(() => {
+      const writeText = (window as Window & { recordCopy: (text: string) => Promise<void> }).recordCopy;
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText } });
+    });
+    const session = page.waitForResponse((res) => res.url().endsWith('/mcp') &&
+      res.request().method() === 'POST' && res.request().postDataJSON().method === 'initialize');
+    await openStudio(page, { width: 390, height: 740 });
+    const sid = (await session).headers()['mcp-session-id']!;
+    const id = (name: string) => page.getByTestId(name);
+    await id('input-import-file').setInputFiles({
+      name: 'drafts.md', mimeType: 'text/markdown', buffer: Buffer.from('# Drafts\n\nOne.\n\nTwo.'),
+    });
+    await id('view-mode-edit').click();
+    const values = ['  <em>水\nمسودة  ', '  Second  '];
+    for (const index of [1, 0]) {
+      await id(`block-prose-1-${index}`).click();
+      await id(`block-editor-1-${index}`).fill(values[index]!);
+    }
+    expect((await page.request.delete('/mcp', { headers: { 'Mcp-Session-Id': sid } })).ok()).toBe(true);
+    await id('block-editor-1-0').press('Control+s');
+    await id('recover-text').click();
+    const dialog = id('recover-text-dialog');
+    const fields = dialog.locator('textarea');
+    await expect(fields).toHaveCount(2);
+    const labels = await fields.evaluateAll((els) => els.map((el) => el.getAttribute('aria-label')));
+    expect(labels.every(Boolean)).toBe(true);
+    const all = id('copy-all-drafts');
+    await expect(all).toBeEnabled();
+    await all.press('Enter');
+    await expect.poll(() => copied).toEqual([values.map((text, i) => `${labels[i]}\n${text}`).join('\n\n')]);
+    await expect(all).toBeFocused();
+    const results = dialog.getByRole('status').filter({ hasText: 'Copied' });
+    await expect(results).toHaveCount(1);
+    await dialog.getByTestId(/^copy-draft-/).last().click();
+    await expect.poll(() => copied.at(-1)).toBe(values[1]);
+    await expect(results).toHaveCount(1);
+    await dialog.getByTestId(/^cancel-block-/).last().click();
+    await id('discard-text').click();
+    await expect(all).toBeHidden();
+    await expect(results).toHaveCount(0);
+    await expect(fields).toHaveCount(1);
+    await expect(fields.first()).toHaveValue(values[0]!);
+    await dialog.getByTestId(/^copy-draft-/).click();
+    await expect.poll(() => copied.at(-1)).toBe(values[0]);
+  });
+
   test('recovers automatically with a fresh MCP initialize after Native session expiry', async ({
     page,
     runtimeErrors,
