@@ -99,3 +99,61 @@ pub(super) const fn selected_page(
         Some(slot - start)
     }
 }
+
+/// Total pages and the portions reserved at the two ends of a book.
+pub(super) struct PageCounts {
+    pub(super) total: usize,
+    pub(super) front: usize,
+    pub(super) back: usize,
+}
+
+/// Count both sides of each flyleaf before choosing the minimum sheet count.
+#[cfg_attr(verus_keep_ghost, verus_spec(pages =>
+    requires logical + 4 * limit <= usize::MAX,
+    ensures occupied(logical, front_leaves, back_leaves, limit, pages),
+))]
+pub(super) fn pages_with_flyleaves(
+    logical: usize,
+    front_leaves: usize,
+    back_leaves: usize,
+    limit: usize,
+) -> PageCounts {
+    let front = front_leaves.min(limit) * 2;
+    let back = back_leaves.min(limit) * 2;
+    PageCounts {
+        total: front + logical + back,
+        front,
+        back,
+    }
+}
+
+/// Round the smaller share down to whole leaves. On a tie the extra
+/// leaf goes to the back, along with any unpaired blank verso.
+#[cfg_attr(verus_keep_ghost, verifier::nonlinear)]
+#[cfg_attr(verus_keep_ghost, verus_spec(pages =>
+    requires placed <= padded, front_weight <= 2, back_weight <= 2, front_weight + back_weight > 0,
+    ensures
+        pages.total + placed == padded,
+        distribution(pages.total, front_weight, back_weight, pages),
+))]
+pub(super) const fn split_blank_pages(
+    padded: usize,
+    placed: usize,
+    front_weight: usize,
+    back_weight: usize,
+) -> PageCounts {
+    let total = padded.saturating_sub(placed);
+    let leaves = total / 2;
+    let parts = front_weight + back_weight;
+    let leading_leaves = if front_weight <= back_weight {
+        leaves * front_weight / parts
+    } else {
+        leaves - leaves * back_weight / parts
+    };
+    let front = leading_leaves * 2;
+    PageCounts {
+        total,
+        front,
+        back: total - front,
+    }
+}

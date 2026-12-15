@@ -211,5 +211,66 @@ mod signatures {
                 ordered_offsets(sizes, pps, i + 1, j);
             }
         }
+
+        pub(super) open spec fn occupied(
+            logical: usize, front: usize, back: usize, limit: usize, pages: PageCounts,
+        ) -> bool {
+            &&& pages.front == 2 * if front < limit { front } else { limit }
+            &&& pages.back == 2 * if back < limit { back } else { limit }
+            &&& pages.total == pages.front + logical + pages.back
+            &&& pages.front % 2 == 0 && pages.back % 2 == 0
+        }
+
+        pub(super) open spec fn distribution(
+            blanks: usize, front: usize, back: usize, pages: PageCounts,
+        ) -> bool {
+            let leaves = blanks as int / 2;
+            &&& pages.front + pages.back == blanks == pages.total
+            &&& pages.front % 2 == 0
+            &&& pages.back % 2 == blanks % 2
+            &&& front <= back ==> pages.front / 2 == leaves * front / (front + back)
+            &&& front > back ==> pages.back / 2 == leaves * back / (front + back)
+        }
+
+        // Page one stays on a recto. On an odd-length book the unmatched
+        // blank verso must follow the reading pages.
+        proof fn recto_and_conservation(
+            logical: usize, front: usize, back: usize, limit: usize, content: PageCounts,
+            pps: usize, sheets: usize, padded: usize,
+            front_weight: usize, back_weight: usize, padding: PageCounts,
+        )
+            requires
+                occupied(logical, front, back, limit, content),
+                pps % 2 == 0, padded == sheets * pps, padding.total + content.total == padded,
+                distribution(padding.total, front_weight, back_weight, padding),
+            ensures
+                (content.front + padding.front) % 2 == 0,
+                padding.back % 2 == logical % 2,
+                content.front + padding.front + logical + padding.back + content.back == padded,
+                content.front + padding.front + logical <= padded,
+        {
+            assert(padded == 2 * (sheets * (pps as int / 2))) by (nonlinear_arith)
+                requires padded == sheets * pps, pps == 2 * (pps as int / 2);
+        }
+
+        proof fn placements(
+            blanks: usize, at_back: PageCounts, more_back: PageCounts, split: PageCounts,
+            more_front: PageCounts, at_front: PageCounts,
+        )
+            requires
+                distribution(blanks, 0, 1, at_back),
+                distribution(blanks, 1, 2, more_back),
+                distribution(blanks, 1, 1, split),
+                distribution(blanks, 2, 1, more_front),
+                distribution(blanks, 1, 0, at_front),
+            ensures
+                at_back.front == 0, at_front.back == blanks % 2,
+                more_back.front == 2 * ((blanks as int / 2) / 3),
+                split.front == 2 * ((blanks as int / 2) / 2),
+                more_front.front == 2 * ((2 * (blanks as int / 2) + 2) / 3),
+                more_front.back == more_back.front + blanks % 2,
+                more_back.back == more_front.front + blanks % 2,
+                at_back.front <= more_back.front <= split.front <= more_front.front <= at_front.front,
+        {}
     }
 }
