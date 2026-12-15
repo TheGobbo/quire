@@ -1912,6 +1912,8 @@ name: string,
  */
 is_system_font: boolean, };
 
+export type FontDecision = "Removed" | "Purged" | "Reenabled";
+
 export type FontQuarantineState = { 
 /**
  * Legacy unowned in-flight list (promoted unconditionally on startup for backwards compatibility).
@@ -1932,7 +1934,19 @@ quarantined?: Array<QuarantinedFontEntry>,
  * the exact same active non-bundled fonts is attributed and quarantined, while a one-off
  * giant-book OOM does not turn off healthy fonts.
  */
-last_oom_key?: string | null, };
+last_oom_key?: string | null, 
+/**
+ * Hosts without a separate asset history keep the latest decision per digest here.
+ */
+decisions?: { [key in string]: [number, FontDecision] }, 
+/**
+ * Changes only on a decision or a new quarantine, never on ordinary compile activity.
+ */
+policy_revision?: number | null, 
+/**
+ * Readers older than this revision may have missed a purge.
+ */
+purge_floor?: number | null, };
 
 export type InspectStructureArgs = { tree_offset: number, tree_limit: number, };
 

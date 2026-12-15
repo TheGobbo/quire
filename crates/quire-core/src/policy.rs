@@ -101,6 +101,11 @@ pub(crate) const MAX_PAGE_CONTENT_DECOMPRESS_BYTES: usize = 16 * 1024 * 1024;
 /// wrappers while bounding the recursive SVG parser stack on WASM.
 pub const MAX_EMBEDDED_SVG_DEPTH: usize = 8;
 
+/// Entries retained for stale library approvals and per-digest crash decisions.
+/// Calibration: the existing native budget of 4,096 covers eight full
+/// font ZIPs (MAX_FONT_ZIP_ENTRIES). A digest, a revision and a decision fit in about 100 JSON bytes.
+pub const MAX_ASSET_HISTORY_ENTRIES: usize = 4096;
+
 /// Maximum length of a sanitized file name or stem written to disk or into an archive.
 ///
 /// Calibration: real book and font file names stay under 60 characters. 80 leaves room for a

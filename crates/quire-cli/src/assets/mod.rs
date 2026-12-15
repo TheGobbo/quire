@@ -23,12 +23,14 @@ use quire_core::library_rules::{
     validate_craft_upload,
 };
 use quire_core::model::AssetId;
+use quire_core::policy::MAX_ASSET_HISTORY_ENTRIES;
 use quire_core::session::{FontRemoval, QuireSession};
 use quire_core::typeset::{
-    FontAdmissionRecord, FontRegistry, QuarantinedFontEntry, font_bytes_digest, font_family_names,
+    FontAdmissionRecord, FontDecision, FontRegistry, QuarantinedFontEntry, font_bytes_digest,
+    font_family_names,
 };
 
-use self::history::{AssetLibraryState, FontDecision};
+use self::history::AssetLibraryState;
 use self::quarantine::FontQuarantineStore;
 
 use crate::files::sanitize_filename;
@@ -68,8 +70,6 @@ pub struct LocalAssetListing {
 
 /// Maximum size for an optional Local Native user-supplied `theme.css` override (256 KiB).
 pub const MAX_CUSTOM_THEME_CSS_BYTES: usize = 256 * 1024;
-/// Bounded name histories cover a large batch without enumerating a whole library.
-const MAX_ASSET_HISTORY_ENTRIES: usize = 4096;
 
 /// Failure from [`ThemeCssStore`] distinguishing oversized files (HTTP 413), caller validation
 /// errors (HTTP 400), and host filesystem I/O failures (HTTP 500).
@@ -498,15 +498,7 @@ impl AssetLibrary {
 
     pub fn list_for_session(&self, session: &QuireSession) -> LocalAssetListing {
         let mut listing = self.list();
-        for entry in session.quarantined_book_fonts() {
-            if !listing
-                .quarantined_fonts
-                .iter()
-                .any(|e| e.digest == entry.digest)
-            {
-                listing.quarantined_fonts.push(entry);
-            }
-        }
+        session.include_quarantined_book_fonts(&mut listing.quarantined_fonts);
         listing
     }
 
@@ -620,12 +612,7 @@ impl AssetLibrary {
         }
         let (mut st, _lock) = self.locked_state()?;
         let mut candidate = st.quarantine();
-        let entry = candidate.reenable(trimmed).or_else(|| {
-            session
-                .quarantined_book_fonts()
-                .into_iter()
-                .find(|entry| entry.digest.eq_ignore_ascii_case(trimmed))
-        });
+        let entry = session.reenable_font_entry(&mut candidate, trimmed);
         st.check_fonts(
             expected_revision,
             std::iter::once(trimmed).chain(
