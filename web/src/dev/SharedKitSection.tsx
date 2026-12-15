@@ -387,6 +387,7 @@ export function SharedKitSection() {
             title="Hover, Tab focus, or long-press to inspect this segmented control tip."
             value={labelSeg}
             onChange={setLabelSeg}
+            held={stagePending || dryRun.pending}
             testId="ks-labelled-segmented"
             options={[
               { value: 'a', label: 'Balanced' },
