@@ -1084,9 +1084,22 @@ fn assert_stale_asset(server: &mut McpServer, name: &str, args: Value) {
 
 #[test]
 fn guarded_art_writes_compare_the_listed_name_even_after_session_sync() {
+    for shared_host in [true, false] {
+        guarded_art(shared_host);
+    }
+}
+
+fn guarded_art(shared_host: bool) {
     let (tmp, host) = temp_mcp_host("guarded-art");
     let mut a = McpServer::with_host(Arc::clone(&host), false);
-    let mut b = McpServer::with_host(Arc::clone(&host), false);
+    let mut b = McpServer::with_host(
+        if shared_host {
+            Arc::clone(&host)
+        } else {
+            Arc::new(HostServices::with_data_root(tmp.clone()))
+        },
+        false,
+    );
     let svg = |mark| {
         format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><text>{mark}</text></svg>"#
@@ -1164,9 +1177,22 @@ fn guarded_art_writes_compare_the_listed_name_even_after_session_sync() {
 
 #[test]
 fn guarded_font_zip_checks_every_member_before_publishing_any_and_allows_disjoint_changes() {
+    for shared_host in [true, false] {
+        guarded_fonts(shared_host);
+    }
+}
+
+fn guarded_fonts(shared_host: bool) {
     let (tmp, host) = temp_mcp_host("guarded-fonts");
     let mut a = McpServer::with_host(Arc::clone(&host), false);
-    let mut b = McpServer::with_host(host, false);
+    let mut b = McpServer::with_host(
+        if shared_host {
+            Arc::clone(&host)
+        } else {
+            Arc::new(HostServices::with_data_root(tmp.clone()))
+        },
+        false,
+    );
     let regular = include_bytes!("../../../../../web/public/fonts/LiberationSerif-Regular.ttf");
     let bold = include_bytes!("../../../../../web/public/fonts/LiberationSerif-Bold.ttf");
     let path = tmp.join("assets/fonts");

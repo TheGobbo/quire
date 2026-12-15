@@ -101,27 +101,8 @@ impl BookshelfStore {
         Self { root }
     }
 
-    // Use a fresh handle per operation. A stable file outside the project directories
-    // coordinates sessions and sibling serve/stdio processes even across delete and rename.
     fn lock(&self, acquire: fn(&File) -> std::io::Result<()>) -> Result<File, HostOpError> {
-        let path = self.root.join(".bookshelf.lock");
-        let lock_error = |e| HostOpError::io(format!("lock bookshelf: {e}"));
-        fs::create_dir_all(&self.root).map_err(lock_error)?;
-        if let Ok(meta) = fs::symlink_metadata(&path)
-            && !meta.file_type().is_file()
-        {
-            return Err(HostOpError::io("invalid bookshelf lock file"));
-        }
-        let file = File::options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&path)
-            .or_else(|_| File::open(&path))
-            .map_err(lock_error)?;
-        acquire(&file).map_err(lock_error)?;
-        Ok(file)
+        crate::host::lock_store(&self.root, "bookshelf", acquire)
     }
 
     pub fn list(&self) -> Result<Vec<BookshelfEntry>, HostOpError> {

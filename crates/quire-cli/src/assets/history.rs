@@ -1,12 +1,34 @@
 use std::collections::{BTreeMap, HashSet};
+use std::fs::{self, File};
 use std::hash::{BuildHasher, RandomState};
+use std::io::{ErrorKind, Read};
+use std::path::Path;
 
 use quire_core::library_rules::normalized_asset_key;
+use quire_core::policy::MAX_SAFE_FILENAME_LEN;
+use quire_core::sha256::sha256_bytes;
+use quire_core::typeset::{FontQuarantineState, QuarantinedFontEntry};
+use serde::{Deserialize, Serialize};
 
-use crate::host::HostOpError;
+use crate::host::{HostOpError, atomic_write, is_regular_non_symlink_file};
 
+// The two maps count aliases and 64-hex digest IDs as individual names.
+// Allow six JSON bytes per filename byte, 20 digits plus punctuation per
+// revision, a full quarantine snapshot and 1 KiB for the envelope.
+const HISTORY_BYTES: usize =
+    2 * super::MAX_ASSET_HISTORY_ENTRIES * (6 * MAX_SAFE_FILENAME_LEN + 24)
+        + super::quarantine::MAX_QUARANTINE_FILE_BYTES
+        + 1024;
+const HISTORY_FILE: &str = ".quire-history-v1";
+
+#[derive(Clone, Serialize, Deserialize)]
 pub(super) struct AssetLibraryState {
+    #[serde(skip)]
     instance: u64,
+    #[serde(skip)]
+    checksum: Option<[u8; 32]>,
+    epoch: u64,
+    pub(super) quarantined: Vec<QuarantinedFontEntry>,
     pub(super) fonts: ChangeHistory,
     pub(super) craft: ChangeHistory,
 }
@@ -18,19 +40,144 @@ impl AssetLibraryState {
         Self {
             // Scope version numbers to this server lifetime, not an authorization secret.
             instance: RandomState::new().hash_one(()),
+            checksum: None,
+            epoch: RandomState::new().hash_one(()),
+            quarantined: Vec::new(),
             // A synced font revision of zero triggers a retry after a failed read.
             fonts: ChangeHistory::new(1, limit),
             craft: ChangeHistory::new(0, limit),
         }
     }
 
+    /// On ordinary commands read just the checksum, independent of timestamp
+    /// resolution. A listing or write always checks the complete file under lock.
+    pub(super) fn changed(&self, root: &Path) -> bool {
+        let path = root.join(HISTORY_FILE);
+        let mut header = [0; 32];
+        let on_disk = (is_regular_non_symlink_file(&path)
+            && File::open(path)
+                .and_then(|mut f| f.read_exact(&mut header))
+                .is_ok())
+        .then_some(header);
+        on_disk != self.checksum
+    }
+
+    fn load(root: &Path) -> Result<Option<Self>, HostOpError> {
+        let path = root.join(HISTORY_FILE);
+        let io = |e| HostOpError::io(format!("read asset history: {e}"));
+        let meta = match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(io(e)),
+            Ok(m) if m.is_file() && m.len() > HISTORY_BYTES as u64 => return Ok(None),
+            Ok(m) if m.is_file() => m,
+            _ => return Err(HostOpError::io("invalid asset history file")),
+        };
+        let mut bytes = Vec::with_capacity(meta.len() as usize);
+        File::open(path)
+            .and_then(|f| f.take(HISTORY_BYTES as u64).read_to_end(&mut bytes))
+            .map_err(io)?;
+        if let Some((checksum, payload)) = bytes.split_first_chunk::<32>()
+            && sha256_bytes(payload) == *checksum
+            && let Ok(mut state) = serde_json::from_slice::<Self>(payload)
+            && state.fonts.valid()
+            && state.craft.valid()
+        {
+            state.checksum = Some(*checksum);
+            return Ok(Some(state));
+        }
+        Ok(None)
+    }
+
+    pub(super) fn save(&mut self, root: &Path) -> Result<(), HostOpError> {
+        let mut bytes = vec![0; 32];
+        let encode = |out: &mut Vec<u8>, state: &Self| {
+            serde_json::to_writer(out, state)
+                .map_err(|e| HostOpError::io(format!("encode asset history: {e}")))
+        };
+        encode(&mut bytes, self)?;
+        if bytes.len() > HISTORY_BYTES {
+            // Legacy and system font names need not obey upload bounds.
+            // Expire older listings instead of blocking subsequent edits.
+            self.fonts.expire();
+            self.craft.expire();
+            bytes.truncate(32);
+            encode(&mut bytes, self)?;
+        }
+        if bytes.len() > HISTORY_BYTES {
+            return Err(HostOpError::io("asset history exceeds its size limit"));
+        }
+        let checksum = sha256_bytes(&bytes[32..]);
+        bytes[..32].copy_from_slice(&checksum);
+        atomic_write(&root.join(HISTORY_FILE), &bytes)?;
+        self.checksum = Some(checksum);
+        Ok(())
+    }
+
+    /// A missing, damaged or rewound journal starts a new epoch. A token
+    /// from the previous epoch must fail even if its counters happen to match.
+    pub(super) fn refresh(
+        &self,
+        root: &Path,
+        quarantined: Vec<QuarantinedFontEntry>,
+    ) -> Result<Self, HostOpError> {
+        let mut next = Self::load(root)?
+            .filter(|disk| {
+                disk.epoch != self.epoch
+                    || (disk.fonts.rev >= self.fonts.rev && disk.craft.rev >= self.craft.rev)
+            })
+            .unwrap_or_else(|| {
+                let mut state = Self::new(self.fonts.limit);
+                if self.checksum.is_some() {
+                    state.fonts.reset_after(self.fonts.rev);
+                    state.craft.reset_after(self.craft.rev);
+                }
+                state
+            });
+        next.instance = self.instance;
+        next.fonts.limit = self.fonts.limit;
+        next.craft.limit = self.craft.limit;
+        // Boot and panic promotion can commit even after an interrupted edit.
+        // Compare only quarantined entries, never active compile sentinels.
+        if next.quarantined != quarantined {
+            let keys = |entries: &[QuarantinedFontEntry]| {
+                entries
+                    .iter()
+                    .map(|e| (e.digest.clone(), e.name.clone(), e.is_system_font))
+                    .collect::<HashSet<_>>()
+            };
+            let old = keys(&next.quarantined);
+            let new = keys(&quarantined);
+            next.fonts.record(
+                old.symmetric_difference(&new)
+                    .flat_map(|(digest, name, _)| [digest.as_str(), name.as_str()]),
+            );
+            next.quarantined = quarantined;
+            next.checksum = None;
+        }
+        if next.checksum.is_none() {
+            next.save(root)?;
+        }
+        Ok(next)
+    }
+
+    pub(super) fn quarantine(&self) -> FontQuarantineState {
+        FontQuarantineState {
+            quarantined: self.quarantined.clone(),
+            ..Default::default()
+        }
+    }
+
     pub(super) fn revision(&self) -> String {
-        format!("{:x}.{}.{}", self.instance, self.craft.rev, self.fonts.rev)
+        format!(
+            "{:x}.{:x}.{}.{}",
+            self.instance, self.epoch, self.craft.rev, self.fonts.rev
+        )
     }
 
     fn parse_revision(&self, token: &str) -> Result<(u64, u64), HostOpError> {
         let mut parts = token.split('.');
         if parts.next().and_then(|s| u64::from_str_radix(s, 16).ok()) == Some(self.instance)
+            && parts.next().and_then(|s| u64::from_str_radix(s, 16).ok()) == Some(self.epoch)
             && let Some(craft) = parts.next().and_then(|s| s.parse().ok())
             && let Some(fonts) = parts.next().and_then(|s| s.parse().ok())
             && parts.next().is_none()
@@ -61,10 +208,12 @@ impl AssetLibraryState {
     }
 }
 
+#[derive(Clone, Serialize, Deserialize)]
 pub(super) struct ChangeHistory {
     pub(super) rev: u64,
     pub(super) floor: u64,
     pub(super) touched: BTreeMap<String, u64>,
+    #[serde(skip)]
     limit: usize,
 }
 
@@ -76,6 +225,22 @@ impl ChangeHistory {
             touched: BTreeMap::new(),
             limit,
         }
+    }
+
+    fn valid(&self) -> bool {
+        self.floor <= self.rev
+            && self.touched.len() <= super::MAX_ASSET_HISTORY_ENTRIES
+            && self.touched.values().all(|r| *r <= self.rev)
+    }
+
+    fn reset_after(&mut self, previous: u64) {
+        self.rev = previous.wrapping_add(1).max(1);
+        self.expire();
+    }
+
+    fn expire(&mut self) {
+        self.floor = self.rev;
+        self.touched.clear();
     }
 
     pub(super) fn record<'a>(&mut self, names: impl IntoIterator<Item = &'a str>) -> u64 {
@@ -122,6 +287,48 @@ impl ChangeHistory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn damaged_and_oversized_histories_expire_stale_tokens_without_blocking_fresh_edits() {
+        let root = std::env::temp_dir().join(format!("quire-journal-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join(HISTORY_FILE);
+        let mut state = AssetLibraryState::new(super::super::MAX_ASSET_HISTORY_ENTRIES)
+            .refresh(&root, Vec::new())
+            .unwrap();
+        for damage in ["missing", "truncated", "rewound"] {
+            let snapshot = fs::read(&path).unwrap();
+            state.craft.record(["Petal"]);
+            state.save(&root).unwrap();
+            let observed = state.revision();
+            match damage {
+                "missing" => fs::remove_file(&path).unwrap(),
+                "truncated" => fs::write(&path, &snapshot[..32]).unwrap(),
+                _ => fs::write(&path, snapshot).unwrap(),
+            }
+            state = state.refresh(&root, Vec::new()).unwrap();
+            assert_eq!(
+                state.check_craft(Some(&observed), "Petal"),
+                Err(HostOpError::AssetLibraryChanged)
+            );
+            state.check_craft(Some(&state.revision()), "Petal").unwrap();
+        }
+        let observed = state.revision();
+        let escaped = "\0".repeat(HISTORY_BYTES / 5);
+        state.fonts.record([escaped.as_str()]);
+        state.save(&root).unwrap();
+        assert!(fs::metadata(&path).unwrap().len() < HISTORY_BYTES as u64);
+        assert_eq!(
+            state.check_fonts(Some(&observed), ["Old.ttf"]),
+            Err(HostOpError::AssetLibraryChanged)
+        );
+        let current = state.refresh(&root, Vec::new()).unwrap();
+        current
+            .check_fonts(Some(&state.revision()), ["New.ttf"])
+            .unwrap();
+        let _ = fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn a_foreign_or_evicted_listing_cannot_authorize_writes() {
