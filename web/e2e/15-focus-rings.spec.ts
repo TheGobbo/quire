@@ -204,6 +204,54 @@ async function expectUnclippedFocusRing(page: Page, locator: Locator, label: str
   return report;
 }
 
+test('search focuses immediately and leaves the next Tab alone on a phone', async ({ page }) => {
+  await openStudio(page, { width: 390, height: 844 });
+  const input = page.getByTestId('command-palette-input');
+  const clear = page.getByTestId('command-palette-clear');
+  await page.keyboard.press('Control+k');
+  await expect(input).toBeFocused();
+  await page.keyboard.press('Control+k');
+  await expectBackLayerReleased(page);
+  await expect(page.getByTestId('btn-settings')).toBeFocused();
+
+  await page.clock.install();
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 60_000);
+  await page.keyboard.press('Control+k');
+  await expect(input).toBeFocused();
+  await page.keyboard.type('a');
+  await page.keyboard.press('Tab');
+  await expect(clear).toBeFocused();
+  await page.clock.runFor(32);
+  await page.clock.resume();
+  await expect(clear).toBeFocused();
+});
+
+test('a command returns to the control that launched search through immediate and lazy dialogs', async ({ page }) => {
+  await openStudio(page);
+  const id = (name: string) => page.getByTestId(name);
+  for (const [command, opener] of [
+    ['settings', 'btn-theme-toggle'],
+    ['assets', 'btn-settings'],
+    ['assets', 'welcome-import-file'],
+    ['bookshelf', 'btn-theme-toggle'],
+    ['bookshelf', 'btn-settings'],
+  ]) {
+    await id(opener).focus();
+    await page.keyboard.press('Control+k');
+    const search = id('command-palette-input');
+    await expect(search).toBeFocused();
+    await search.fill(command);
+    await expect(id(`palette-item-${command}`)).toHaveAttribute('aria-selected', 'true');
+    await page.keyboard.press('Enter');
+    const dialog = id(`${command}-dialog`);
+    await expect(dialog.locator(':focus')).toHaveCount(1);
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await expect(id(opener)).toBeFocused();
+  }
+});
+
 test('Inspector restores its opener or the Inspector toggle when the opening control is gone', async ({ page }) => {
   await openStudio(page);
   await importEpubFromWelcome(page, 'focus.epub', buildSampleEpub(), 'The Bindery Chronicles');
