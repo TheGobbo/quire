@@ -288,6 +288,7 @@ export interface EditBlockOptions {
   newText?: string;
   format?: TextFormat;
   align?: BlockAlignPatch;
+  expectedStateVersion?: number;
 }
 
 export interface ReplaceTextOptions {
@@ -640,8 +641,8 @@ export interface QuireClient {
     blockIndex: number,
     patch: string | EditBlockOptions,
   ): Promise<EditBlockResult>;
-  deleteBlock(nodeId: number, blockIndex: number): Promise<void>;
-  deleteBlocks(nodeId: number, blockIndices: number[]): Promise<number>;
+  deleteBlock(nodeId: number, blockIndex: number, expectedStateVersion?: number): Promise<void>;
+  deleteBlocks(nodeId: number, blockIndices: number[], expectedStateVersion?: number): Promise<number>;
   replaceText(opts: ReplaceTextOptions): Promise<ReplaceReport>;
   applySmartTypography(opts: SmartTypographyOptions): Promise<TypographyCleanReport>;
 

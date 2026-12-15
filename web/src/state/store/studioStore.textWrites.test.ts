@@ -1,0 +1,187 @@
+import { describe, expect, it, vi } from 'vitest';
+import { QuireError, type QuireClient } from '@/client/types';
+import { createStudioStore } from './createStudioStore';
+import { readChapterBlocks } from './helpers';
+import { createMockClient, createReplyQueue, makeChapter, makeFile } from './testHarness';
+import { draftLostTarget } from './textWrites';
+import type { StudioStore } from './types';
+
+async function open(client: QuireClient) {
+  const handle = createStudioStore({
+    createClient: async () => client, localStorage: null, sessionStorage: null,
+  });
+  const state = handle.store.getState;
+  await state().connectClient();
+  await state().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+  return { state, ...handle };
+}
+
+describe('text writes and chapter refreshes', () => {
+  it('restarts a paged read once instead of mixing blocks from different revisions', async () => {
+    const first = makeChapter(1);
+    const current = makeChapter(1);
+    current.blocks[0].text = 'New opening';
+    const client = createMockClient({
+      readChapter: async (_, offset = 0) => ({
+        ...current, state_version: 3, blocks: current.blocks.slice(offset),
+      }),
+    });
+    const loaded = { ...first, state_version: 2, blocks: first.blocks.slice(0, 1) };
+    const result = await readChapterBlocks(client, 1, 2, loaded);
+    expect(result.blocks).toEqual(current.blocks);
+    expect(result.state_version).toBe(3);
+  });
+
+  it('keeps a recoverable draft when a peer deletes another block during a deletion', async () => {
+    const chapter = makeChapter(1);
+    chapter.blocks.push({ index: 2, kind: 'paragraph', text: 'Last' });
+    chapter.total_blocks++;
+    const client = createMockClient({
+      readChapter: async () => ({ ...structuredClone(chapter), state_version: 3 }),
+      deleteBlock: async () => {
+        chapter.blocks = [{ ...chapter.blocks[2], index: 0 }];
+        chapter.total_blocks = 1;
+      },
+    });
+    const { state, dispose } = await open(client);
+    try {
+      await state().jumpToBlock(1, 0);
+      state().setTextDraft('1:2', 'Preserve this');
+      expect(await state().deleteBlock(1, 0)).toBe(true);
+      expect(state().focusedBlock).toBeNull();
+      const draft = state().textDrafts['1:1'];
+      expect(draft?.value).toBe('Preserve this');
+      expect(draftLostTarget(draft, state().activeChapter!, 1)).toBe(true);
+      expect(await state().editBlock(1, 1, draft.value)).toBeNull();
+      expect(client.editBlock).not.toHaveBeenCalled();
+      state().setTextDraft('1:1', null);
+      expect(state().textDrafts).toEqual({});
+    } finally {
+      dispose();
+    }
+  });
+
+  it('never adopts an intervening edit as the baseline for a queued Save', async () => {
+    const chapter = makeChapter(1);
+    let version = 1;
+    const client = createMockClient({
+      readChapter: async () => ({ ...structuredClone(chapter), state_version: version }),
+      editBlock: vi.fn(async () => {
+        // Studio's write succeeds at version 2 but the next read already sees a peer's text.
+        chapter.blocks[0].text = 'Changed elsewhere';
+        version = 3;
+        return { changed: true, state_version: 2 };
+      }),
+    });
+    const { state, dispose } = await open(client);
+    try {
+      state().setTextDraft('1:0', 'Submitted');
+      const first = state().editBlock(1, 0, 'Submitted');
+      state().setTextDraft('1:0', 'Queued');
+      const next = state().editBlock(1, 0, 'Queued');
+      expect(await Promise.all([first, next])).toEqual([null, null]);
+      expect(client.editBlock).toHaveBeenCalledTimes(1);
+      expect(state().textDrafts['1:0']?.value).toBe('Queued');
+      expect(state().textBlockErrors['1:0']).toBeTruthy();
+    } finally {
+      dispose();
+    }
+  });
+
+  it.each([0, 1])('preserves submission order when the next edit targets block %i', async (index) => {
+    const chapter = makeChapter(1);
+    let version = 5;
+    const client = createMockClient({
+      readChapter: async () => ({ ...structuredClone(chapter), state_version: version }),
+      editBlock: async (_, i, opts) => {
+        if (typeof opts === 'string' || opts.expectedStateVersion !== version) {
+          throw new QuireError('Unexpected version', 'stale_preview');
+        }
+        chapter.blocks[i].text = opts.newText!;
+        version++;
+        return { changed: true };
+      },
+    });
+    const { state, dispose } = await open(client);
+    try {
+      const queue = createReplyQueue(client);
+      const submit = (i: number, value: string) => {
+        state().setTextDraft(`1:${i}`, value);
+        return state().editBlock(1, i, value);
+      };
+      const first = submit(0, 'First save');
+      expect(queue.nextDue()?.name).toBe('readChapter');
+      queue.hold(queue.nextDue()!.index);
+      const second = submit(index, 'Second save');
+      await queue.drain();
+      for (const edit of [first, second]) expect(await edit).toEqual({ changed: true });
+      expect(chapter.blocks[index].text).toBe('Second save');
+      expect(state().activeChapter?.blocks).toEqual(chapter.blocks);
+      expect(state().savingText).toEqual({});
+      expect(state().textRewrite).toBeNull();
+    } finally {
+      dispose();
+    }
+  });
+
+  it('requires a fresh decision after a conflict, even with another Save already waiting', async () => {
+    const latest = makeChapter(1);
+    const editBlock = vi.fn(async () => ({ changed: true }));
+    const client = createMockClient({
+      readChapter: async () => structuredClone(latest), editBlock,
+    });
+    const { state, dispose } = await open(client);
+    try {
+      const queue = createReplyQueue(client);
+      latest.blocks[0].text = 'Outside change';
+      state().setTextDraft('1:0', 'First attempt');
+      const first = state().editBlock(1, 0, 'First attempt');
+      state().setTextDraft('1:0', 'Second attempt');
+      const next = state().editBlock(1, 0, 'Second attempt');
+      await queue.drain();
+      expect(await Promise.all([first, next])).toEqual([null, null]);
+      expect(editBlock).not.toHaveBeenCalled();
+      expect(state().textDrafts['1:0']?.value).toBe('Second attempt');
+      expect(state().textBlockErrors['1:0']).toBeTruthy();
+      const reviewed = state().editBlock(1, 0, 'Second attempt');
+      await queue.drain();
+      expect(await reviewed).toEqual({ changed: true });
+      expect(editBlock).toHaveBeenCalledTimes(1);
+    } finally {
+      dispose();
+    }
+  });
+
+  const changes: [string, (state: StudioStore) => Promise<unknown>][] = [
+    ['undo', (s) => s.undo()],
+    ['redo', (s) => s.redo()],
+    ['split', (s) => s.splitChapterAtHeading(1, 1)],
+    ['merge', (s) => s.mergeNodeWithPrevious(2)],
+    ['cleanup', (s) => s.applySmartTypography({ dryRun: false })],
+    ['replace', (s) => s.replaceText({
+      find: 'First', replace: 'Last', caseSensitive: false, dryRun: false, includeTitles: false,
+    })],
+  ];
+
+  it.each(changes)('holds the editor across %s until block identities are stable', async (_, run) => {
+    const client = createMockClient();
+    const { state, dispose } = await open(client);
+    try {
+      const queue = createReplyQueue(client);
+      const change = run(state());
+      await queue.settle();
+      expect(queue.nextDue()).toBeDefined();
+      expect(state().textRewrite).toBe('all');
+      state().setTextDraft('1:0', 'Wrong block');
+      expect(state().textDrafts).toEqual({});
+      expect(await state().editBlock(1, 0, 'Wrong block')).toBeNull();
+      await queue.drain();
+      await change;
+      expect(state().textRewrite).toBeNull();
+      state().setTextDraft('1:0', 'Current block');
+      expect(state().textDrafts['1:0']?.value).toBe('Current block');
+    } finally {
+      dispose();
+    }
+  });
+});

@@ -95,10 +95,9 @@ export function QInput({
   );
 }
 
-export interface QTextareaProps {
+export type QTextareaProps = {
   label?: string;
   value: string;
-  onChange: (value: string) => void;
   onBlur?: () => void;
   onKeyDown?: React.KeyboardEventHandler<HTMLTextAreaElement>;
   placeholder?: string;
@@ -111,11 +110,15 @@ export interface QTextareaProps {
   testId?: string;
   className?: string;
   dir?: 'ltr' | 'rtl' | 'auto';
-}
+} & (
+  | { readOnly: true; onChange?: never }
+  | { readOnly?: false; onChange: (value: string) => void }
+);
 
 export function QTextarea({
   label,
   value,
+  readOnly,
   onChange,
   onBlur,
   onKeyDown,
@@ -146,6 +149,7 @@ export function QTextarea({
       <Textarea
         id={id}
         value={value}
+        readOnly={readOnly}
         disabled={disabled}
         aria-invalid={invalid ? true : undefined}
         aria-describedby={ariaDescribedBy}
@@ -155,7 +159,7 @@ export function QTextarea({
         aria-label={ariaLabel ?? label}
         data-testid={testId}
         className={styles.textarea}
-        onValueChange={(next) => onChange(next)}
+        onValueChange={onChange}
         onBlur={onBlur ? () => onBlur() : undefined}
         onKeyDown={onKeyDown}
       />

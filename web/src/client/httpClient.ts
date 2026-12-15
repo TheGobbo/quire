@@ -991,17 +991,19 @@ export class LocalHttpQuireClient implements QuireClient {
     if (opts.newText !== undefined) args.new_text = opts.newText;
     if (opts.format !== undefined) args.format = opts.format;
     if (opts.align !== undefined) args.align = opts.align;
+    if (opts.expectedStateVersion !== undefined) args.expected_state_version = opts.expectedStateVersion;
     return this.callTool<EditBlockResult>('edit_block', args);
   }
 
-  async deleteBlock(nodeId: number, blockIndex: number): Promise<void> {
-    await this.deleteBlocks(nodeId, [blockIndex]);
+  async deleteBlock(nodeId: number, blockIndex: number, expectedStateVersion?: number): Promise<void> {
+    await this.deleteBlocks(nodeId, [blockIndex], expectedStateVersion);
   }
 
-  async deleteBlocks(nodeId: number, blockIndices: number[]): Promise<number> {
+  async deleteBlocks(nodeId: number, blockIndices: number[], expectedStateVersion?: number): Promise<number> {
     const res = await this.callTool<{ deleted: number }>('delete_blocks', {
       node_id: nodeId,
       block_indices: blockIndices,
+      expected_state_version: expectedStateVersion,
     });
     return res.deleted;
   }

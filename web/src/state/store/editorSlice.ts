@@ -58,6 +58,7 @@ import {
 } from './helpers';
 import type { RuntimeHelpers } from './runtimeHelpers';
 import type { SelectionController } from './selection';
+import { displayedVersion, draftLostTarget } from './textWrites';
 import type {
   ApplyBookAssetBatchResult,
   CanvasViewMode,
@@ -297,6 +298,44 @@ export function createEditorSlice(
     return current();
   };
 
+  // Only an explicit Save after seeing the newer text may replace it.
+  const reportConflict = (nodeId: number, draftIndex?: number) => {
+    const { activeChapter, textDrafts, textSelection, focusedBlock } = get();
+    if (textSelection?.nodeId === nodeId) set({ textSelection: null });
+    if (focusedBlock?.nodeId === nodeId) set({ focusedBlock: null });
+    const key = `${nodeId}:${draftIndex}`;
+    if (draftIndex === undefined || !textDrafts[key]) {
+      h.pushToast('warn', deps.i18n.t('toast.chapterChanged'));
+      return;
+    }
+    if (activeChapter?.node_id === nodeId) {
+      if (draftLostTarget(textDrafts[key], activeChapter, draftIndex)) {
+        h.pushToast('warn', deps.i18n.t('edit.draftMoved'));
+        return;
+      }
+      const block = activeChapter.blocks.find((b) => b.index === draftIndex);
+      if (block) rt.textDraftBases.set(key, { text: block.text, markup: block.markup ?? null });
+    }
+    set((s) => ({
+      textBlockErrors: { ...s.textBlockErrors, [key]: deps.i18n.t('errors.draftConflict') },
+    }));
+    h.pushToast('warn', deps.i18n.t('toast.draftSaveConflict'));
+  };
+
+  const refreshConflict = async (
+    client: QuireClient,
+    gen: number,
+    nodeId: number,
+    draftIndex?: number,
+  ) => {
+    if (gen !== get().projectGen) return;
+    if (get().activeChapter?.node_id === nodeId) await refreshLoadedChapter(client);
+    if (gen !== get().projectGen) return;
+    reportConflict(nodeId, draftIndex);
+    void internals.invalidateCompiled(false);
+    await readAfterWrite(gen, () => internals.refreshStructureAndSettings());
+  };
+
   const refreshAfterDeletion = async (
     client: QuireClient,
     gen: number,
@@ -339,8 +378,8 @@ export function createEditorSlice(
   };
 
   const removeBlocks = async (nodeId: number, indices: number[], batch: boolean) => {
-    const { projectGen, selectedNodeId, deletingBlocksIn } = get();
-    if (!indices.length || deletingBlocksIn !== null || rt.bookChanges) return false;
+    const { projectGen, selectedNodeId, textRewrite } = get();
+    if (!indices.length || textRewrite !== null || rt.bookChanges) return false;
     const current = () => projectGen === get().projectGen && !rt.disposed;
     const hasDraft = () => {
       const { textDrafts } = get();
@@ -350,27 +389,36 @@ export function createEditorSlice(
     };
     if (hasDraft()) return false;
 
-    // A previous save can still be checking its original paragraph. It must reach the
-    // engine before we renumber the chapter. Waiting for later edits would include us.
-    const earlier = [...rt.editorWrites];
-    set({ deletingBlocksIn: nodeId });
-    try {
-      const ok = await h.withStructuralLock(() => h.runAction(async (client) => {
-        if (earlier.length) await Promise.allSettled(earlier);
+    const ok = await h.textWrites.rewrite(nodeId, () =>
+      h.withStructuralLock(() => h.runAction(async (client) => {
         if (!current() || hasDraft()) return false;
-        const count = batch
-          ? await client.deleteBlocks(nodeId, indices)
-          : await client.deleteBlock(nodeId, indices[0]).then(() => 1);
+        const loaded = get().activeChapter;
+        const version = loaded?.node_id === nodeId && loaded.state_version !== undefined
+          ? await displayedVersion(client, loaded, indices)
+          : get().structure?.state_version;
+        if (!current()) return false;
+        if (version === null) {
+          await refreshConflict(client, projectGen, nodeId);
+          return false;
+        }
+        let count;
+        try {
+          count = batch
+            ? await client.deleteBlocks(nodeId, indices, version)
+            : await client.deleteBlock(nodeId, indices[0], version).then(() => 1);
+        } catch (error) {
+          if (!(error instanceof QuireError && error.code === 'stale_preview')) throw error;
+          await refreshConflict(client, projectGen, nodeId);
+          return false;
+        }
         if (!count || !current()) return false;
         await refreshAfterDeletion(client, projectGen, selectedNodeId, nodeId, indices);
         if (!current()) return false;
         if (batch) h.pushToast('ok', deps.i18n.tp('toast.deletedBlocks', count));
         return true;
-      }));
-      return ok === true;
-    } finally {
-      if (current()) set({ deletingBlocksIn: null });
-    }
+      })),
+    );
+    return ok === true;
   };
 
   const hasConflictingTextDrafts = (direction: 'undo' | 'redo'): boolean => {
@@ -431,9 +479,7 @@ export function createEditorSlice(
     // Serialize Ctrl+Z / Ctrl+Y: a press made while a step is in flight runs once that step
     // settles, so a quick Undo-then-Redo is never dropped. Presses from an earlier book are skipped.
     const queuedGen = get().projectGen;
-    const earlier = [...rt.editorWrites];
     const step = async () => {
-      if (earlier.length) await Promise.allSettled(earlier);
       if (!get().structure || queuedGen !== get().projectGen) return;
       // Let every queued settings patch reach the engine first, so each one owns its undo step
       // and this press reverts the latest edit. Then drop the timers those patches scheduled
@@ -614,9 +660,9 @@ export function createEditorSlice(
         }
       });
     };
-    const next = h.whileBooksChange(() => rt.historyChain.then(step, step));
-    rt.historyChain = next.catch(() => undefined);
-    return next;
+    return h.whileBooksChange(async () => {
+      await h.textWrites.rewrite('all', step);
+    });
   };
 
   const openChapterForPage = async (
@@ -832,8 +878,8 @@ export function createEditorSlice(
   const actions: EditorSliceActions = {
     setTextDraft: (key: string, draft: TextDraft | string | null) => {
       if (get().openingProject) return;
-      if (draft !== null && get().deletingBlocksIn === parseDraftKey(key)?.nodeId) return;
-      const normalized: TextDraft | null =
+      if (draft !== null && h.textWrites.blocked(parseDraftKey(key)?.nodeId)) return;
+      let normalized: TextDraft | null =
         draft === null
           ? null
           : typeof draft === 'string'
@@ -847,11 +893,16 @@ export function createEditorSlice(
           rt.textReadingBlockByNode.set(parsed.nodeId, parsed.blockIndex);
           rt.textNavSeq += 1;
           rt.lastNavSource = 'text';
+          const original = get().textDrafts[key]?.target;
+          if (original) normalized = { ...normalized, target: original };
           if (!rt.textDraftBases.has(key)) {
             const active = get().activeChapter;
             if (active && active.node_id === parsed.nodeId) {
               const block = active.blocks.find((b) => b.index === parsed.blockIndex);
               if (block) {
+                if (active.state_version !== undefined && !original) {
+                  normalized = { ...normalized, target: { count: active.total_blocks, kind: block.kind } };
+                }
                 rt.textDraftBases.set(key, {
                   text: block.text,
                   markup: block.markup ?? null,
@@ -1171,14 +1222,14 @@ export function createEditorSlice(
       rt.loadingMoreBlocks.add(inFlightKey);
       try {
         await h.runAction(async (client) => {
-          const next = await client.readChapter(nodeId, offset, 80, STUDIO_READ_CHAPTER_OPTS);
+          const next = await readChapterBlocks(client, nodeId, offset + 80, ch);
           selection.showForPick(snap, {
             expectedSelectedNodeId: initialSelectedNodeId,
             chapter: (cur) => {
               if (!cur || cur.node_id !== nodeId || cur.blocks.length !== offset) {
                 return undefined;
               }
-              return { ...next, blocks: [...cur.blocks, ...next.blocks] };
+              return next;
             },
           });
         });
@@ -1192,7 +1243,6 @@ export function createEditorSlice(
       blockIndex: number,
       patch: string | EditBlockOptions,
     ) => {
-      if (get().deletingBlocksIn === nodeId) return null;
       const opts: EditBlockOptions = typeof patch === 'string' ? { newText: patch } : patch;
       const draftKey = `${nodeId}:${blockIndex}`;
       return h.runAction(async (client) => {
@@ -1202,52 +1252,40 @@ export function createEditorSlice(
           get().selectedNodeId === nodeId ||
           (get().activeChapter?.node_id === nodeId &&
             get().selectedNodeId === initialSelectedNodeId);
-        // Defensively guard against overwriting a block that changed in the engine underneath an
-        // open draft (e.g. via external MCP edit or another session write).
-        if (opts.newText !== undefined) {
-          const base = rt.textDraftBases.get(draftKey);
-          if (base) {
-            const liveCh = await client.readChapter(nodeId, blockIndex, 1, STUDIO_READ_CHAPTER_OPTS);
-            if (gen !== get().projectGen) return null;
-            const liveBlock = liveCh.blocks.find((b) => b.index === blockIndex);
-            const changedUnderneath =
-              liveBlock !== undefined &&
-              (liveBlock.text !== base.text ||
-                (base.markup !== null &&
-                  liveBlock.markup !== undefined &&
-                  liveBlock.markup !== base.markup));
-            if (changedUnderneath && liveBlock) {
-              rt.textDraftBases.set(draftKey, {
-                text: liveBlock.text,
-                markup: liveBlock.markup ?? null,
-              });
-              if (isStillViewingNode()) {
-                const loadedCount =
-                  get().activeChapter?.node_id === nodeId
-                    ? get().activeChapter!.blocks.length
-                    : 80;
-                const ch = await readChapterBlocks(client, nodeId, Math.max(80, loadedCount));
-                if (gen === get().projectGen && isStillViewingNode()) {
-                  selection.refreshInPlace({ expectedGen: gen, chapter: ch });
-                }
-              }
-              if (gen === get().projectGen) {
-                set((s) => ({
-                  textBlockErrors: {
-                    ...s.textBlockErrors,
-                    [draftKey]: deps.i18n.t('errors.draftConflict'),
-                  },
-                }));
-                h.pushToast('warn', deps.i18n.t('toast.draftSaveConflict'));
-              }
-              return null;
-            }
+        const hasText = opts.newText !== undefined;
+        const base = hasText ? rt.textDraftBases.get(draftKey) : undefined;
+        const displayed = get().activeChapter;
+        let version = opts.expectedStateVersion ?? get().structure?.state_version;
+        if (base) {
+          const live = await client.readChapter(nodeId, blockIndex, 1, STUDIO_READ_CHAPTER_OPTS);
+          if (gen !== get().projectGen) return null;
+          const block = live.blocks.find((b) => b.index === blockIndex);
+          if (
+            !block || draftLostTarget(get().textDrafts[draftKey], live, blockIndex) ||
+            block.text !== base.text ||
+            (base.markup !== null && block.markup !== undefined && block.markup !== base.markup)
+          ) {
+            await refreshConflict(client, gen, nodeId, blockIndex);
+            return null;
           }
+          version = live.state_version ?? version;
+        } else if (displayed?.node_id === nodeId && displayed.state_version !== undefined) {
+          const checked = await displayedVersion(client, displayed, [blockIndex]);
+          if (gen !== get().projectGen) return null;
+          if (checked === null) {
+            await refreshConflict(client, gen, nodeId);
+            return null;
+          }
+          version = checked;
         }
         let res;
         try {
-          res = await client.editBlock(nodeId, blockIndex, opts);
+          res = await client.editBlock(nodeId, blockIndex, { ...opts, expectedStateVersion: version });
         } catch (err) {
+          if (err instanceof QuireError && err.code === 'stale_preview') {
+            await refreshConflict(client, gen, nodeId, hasText ? blockIndex : undefined);
+            return null;
+          }
           const raw = err instanceof Error ? err.message : String(err);
           const isTransportErr =
             (err instanceof QuireError &&
@@ -1296,45 +1334,30 @@ export function createEditorSlice(
           });
         }
         if (!res.changed) return res;
-        if (isStillViewingNode()) {
-          const loadedCount =
-            get().activeChapter?.node_id === nodeId ? get().activeChapter!.blocks.length : 80;
-          const ch = await readAfterWrite(gen, () =>
-            readChapterBlocks(client, nodeId, Math.max(80, loadedCount)),
-          );
-          if (gen !== get().projectGen) return res;
-          if (isStillViewingNode()) {
-            selection.refreshInPlace({ expectedGen: gen, chapter: ch ?? null });
-          }
-          if (ch && opts.newText !== undefined) {
-            const refreshed = ch.blocks.find((b) => b.index === blockIndex);
-            if (refreshed && draftKey in get().textDrafts) {
-              rt.textDraftBases.set(draftKey, {
-                text: refreshed.text,
-                markup: refreshed.markup ?? null,
-              });
-            } else {
-              rt.textDraftBases.delete(draftKey);
-            }
-          }
-        } else if (opts.newText !== undefined) {
-          if (draftKey in get().textDrafts) {
-            const single = await readAfterWrite(gen, () =>
-              client.readChapter(nodeId, blockIndex, 1, STUDIO_READ_CHAPTER_OPTS),
-            );
-            if (gen !== get().projectGen) return res;
-            const refreshed = single?.blocks.find((b) => b.index === blockIndex);
-            if (refreshed && draftKey in get().textDrafts) {
-              rt.textDraftBases.set(draftKey, {
-                text: refreshed.text,
-                markup: refreshed.markup ?? null,
-              });
-            } else {
-              rt.textDraftBases.delete(draftKey);
-            }
-          } else {
-            rt.textDraftBases.delete(draftKey);
-          }
+        const full = isStillViewingNode();
+        const loaded = get().activeChapter;
+        const count = loaded?.node_id === nodeId ? Math.max(80, loaded.blocks.length) : 80;
+        const refreshed = full
+          ? await readAfterWrite(gen, () => readChapterBlocks(client, nodeId, count))
+          : hasText && draftKey in get().textDrafts
+            ? await readAfterWrite(gen, () =>
+                client.readChapter(nodeId, blockIndex, 1, STUDIO_READ_CHAPTER_OPTS))
+            : undefined;
+        if (gen !== get().projectGen) return res;
+        if (full && isStillViewingNode()) {
+          selection.refreshInPlace({ expectedGen: gen, chapter: refreshed ?? null });
+        }
+        let conflict = false;
+        if (hasText && refreshed && draftKey in get().textDrafts) {
+          const block = refreshed.blocks.find((b) => b.index === blockIndex);
+          // A peer can edit the same paragraph after this save commits but before this read.
+          // Do not adopt its text as the baseline for the user's next queued Save.
+          const newer = res.state_version !== undefined && refreshed.state_version !== res.state_version;
+          const saved = opts.format === 'markup' ? block?.markup : block?.text;
+          conflict = !block || (newer && (saved !== opts.newText ||
+            draftLostTarget(get().textDrafts[draftKey], refreshed, blockIndex)));
+          if (conflict) reportConflict(nodeId, blockIndex);
+          else if (block) rt.textDraftBases.set(draftKey, { text: block.text, markup: block.markup ?? null });
         }
         await readAfterWrite(gen, () => internals.refreshStructureAndSettings());
         if (gen !== get().projectGen) return res;
@@ -1368,7 +1391,7 @@ export function createEditorSlice(
             h.pushToast('warn', formatStructuredWarning(w, deps.i18n));
           }
         }
-        return res;
+        return conflict ? null : res;
       });
     },
 
@@ -1456,7 +1479,7 @@ export function createEditorSlice(
     },
 
     toggleKeepWithNext: async (nodeId: number, blockIndex: number) => {
-      if (get().deletingBlocksIn === nodeId) return;
+      if (h.textWrites.blocked(nodeId)) return;
       const existing =
         get().volumeSettings?.layout.keep_with_next_blocks?.[String(nodeId)] ?? [];
       const has = existing.includes(blockIndex);

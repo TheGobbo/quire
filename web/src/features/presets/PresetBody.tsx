@@ -6,7 +6,7 @@ import type {
   PresetApplied,
   VolumeEstimate,
 } from '@/client/types';
-import { copyTextToClipboard } from '@/features/exportManuscript/exportManuscriptModel';
+import { copyTextToClipboard } from '@/ui/clipboard';
 import { useI18n, type I18nContextValue } from '@/i18n';
 import { printMode } from '@/features/printSummary';
 import {

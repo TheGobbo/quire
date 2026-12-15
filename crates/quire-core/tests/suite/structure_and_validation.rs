@@ -1162,6 +1162,79 @@ fn physical_splits_carry_settings_by_shared_chapters_not_position() {
 }
 
 #[test]
+fn block_writes_reject_shifted_indices_without_changing_the_manuscript_or_history() {
+    use quire_core::command::{CoreOutput, EditTextCommand};
+    use quire_core::edit::BlockAlignPatch;
+
+    let mut work = make_flat_work(1, 1);
+    work.tree[0].blocks = ["first", "second", "third", "fourth"]
+        .map(|s| Block::paragraph(vec![Inline::Text(s.into())]))
+        .into();
+    let mut session = common::make_session(work, false).unwrap();
+    let node_id = NodeId(1);
+    let read = |s: &QuireSession| s.read_chapter(node_id, 0, 4).unwrap();
+    let version = read(&session).state_version.unwrap();
+    assert_eq!(version, session.state_version());
+    session.delete_blocks(node_id, &[0]).unwrap();
+    let shifted = read(&session);
+    let current = shifted.state_version.unwrap();
+    assert_ne!(version, current);
+    let history = (session.undo_depth(), session.redo_depth());
+    let edit = |new_text, align, expected_state_version| EditTextCommand::EditBlock {
+        node_id,
+        block_index: 1,
+        new_text,
+        format: None,
+        align,
+        expected_state_version,
+    };
+    for cmd in [
+        edit(Some("wrong target".into()), None, Some(version)),
+        edit(None, Some(BlockAlignPatch::Right), Some(version)),
+        EditTextCommand::DeleteBlocks {
+            node_id,
+            block_indices: vec![0, 1],
+            expected_state_version: Some(version),
+        },
+    ] {
+        assert!(matches!(
+            session.execute(CoreCommand::EditText(cmd)),
+            Err(SessionError::StalePreview { expected, actual }) if expected == version && actual == current
+        ));
+        assert_eq!(
+            serde_json::to_value(read(&session)).unwrap(),
+            serde_json::to_value(&shifted).unwrap()
+        );
+        assert_eq!((session.undo_depth(), session.redo_depth()), history);
+    }
+
+    let corrected = edit(
+        Some("new third".into()),
+        Some(BlockAlignPatch::Center),
+        Some(current),
+    );
+    assert!(matches!(
+        session.execute(CoreCommand::EditText(corrected)),
+        Ok(CoreOutput::BlockEdited(result))
+            if result.changed && result.state_version == Some(session.state_version())
+    ));
+    let reread = session.read_chapter(node_id, 1, 1).unwrap();
+    assert_eq!(reread.blocks[0].text, "new third");
+    assert_ne!(reread.state_version, Some(current));
+    assert!(matches!(
+        session.execute(CoreCommand::EditText(EditTextCommand::DeleteBlocks {
+            node_id,
+            block_indices: vec![0, 2],
+            expected_state_version: reread.state_version,
+        })),
+        Ok(CoreOutput::BlocksDeleted { deleted: 2 })
+    ));
+    let remaining = read(&session);
+    assert_eq!(remaining.total_blocks, 1);
+    assert_eq!(remaining.blocks[0].text, "new third");
+}
+
+#[test]
 fn edit_block_command_rejects_format_without_text_and_an_empty_edit() {
     let mut session = common::make_session(make_flat_work(1, 50), false).unwrap();
     let depth = session.undo_depth();
@@ -7290,6 +7363,8 @@ fn every_json_core_command_parses_from_its_wire_form_and_byte_commands_do_not() 
         r#"{"read_chapter":{"node_id":1,"offset":0,"limit":40,"format":"markup","include_inlines":true}}"#,
         r#"{"edit_text":{"edit_block":{"node_id":1,"block_index":0,"new_text":"x","format":"plain","align":"center"}}}"#,
         r#"{"edit_text":{"delete_blocks":{"node_id":1,"block_indices":[0,2]}}}"#,
+        r#"{"edit_text":{"edit_block":{"node_id":1,"block_index":0,"align":"right","expected_state_version":3}}}"#,
+        r#"{"edit_text":{"delete_blocks":{"node_id":1,"block_indices":[1],"expected_state_version":4}}}"#,
         r#"{"edit_text":{"replace":{"scope_node_ids":[1],"find":"a","replace":"b","options":{"case_sensitive":true,"include_titles":false,"whole_word":true},"dry_run":true,"expected_state_version":2}}}"#,
         r#"{"edit_text":{"smart_typography":{"options":{"rules":["dashes"]},"dry_run":true}}}"#,
         r#""undo""#,

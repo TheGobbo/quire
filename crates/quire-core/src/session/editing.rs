@@ -1493,7 +1493,7 @@ impl QuireSession {
         let work = project
             .work()
             .ok_or(SessionError::UnsupportedForPdf("read_chapter"))?;
-        read_chapter_with(
+        let mut view = read_chapter_with(
             work,
             &project.image_overrides,
             node_id,
@@ -1501,7 +1501,9 @@ impl QuireSession {
             limit,
             options,
         )
-        .ok_or(SessionError::NodeNotFound(node_id.0))
+        .ok_or(SessionError::NodeNotFound(node_id.0))?;
+        view.state_version = Some(self.state_version);
+        Ok(view)
     }
 
     pub fn edit_block(
@@ -1527,17 +1529,30 @@ impl QuireSession {
         format: TextFormat,
         align: Option<BlockAlignPatch>,
     ) -> Result<EditBlockResult, SessionError> {
+        self.edit_block_with_version(node_id, block_index, new_text, format, align, None)
+    }
+
+    pub fn edit_block_with_version(
+        &mut self,
+        node_id: NodeId,
+        block_index: usize,
+        new_text: Option<String>,
+        format: TextFormat,
+        align: Option<BlockAlignPatch>,
+        expected_state_version: Option<u64>,
+    ) -> Result<EditBlockResult, SessionError> {
         let sw = Stopwatch::start();
         let mut snap = None;
         let mut text_changed = false;
         let res = (|| {
             self.require_editable_work("edit_block")?;
+            self.check_expected_state_version(expected_state_version)?;
             snap = self.capture_node_snapshot("edit_block", node_id);
             let project = self.project_mut()?;
             let ProjectSource::Literary(work) = &mut project.source else {
                 return Err(SessionError::UnsupportedForPdf("edit_block"));
             };
-            let (edit_res, did_text_change) = edit_block_text_with_detail(
+            let (mut edit_res, did_text_change) = edit_block_text_with_detail(
                 work,
                 &project.image_overrides,
                 node_id,
@@ -1556,6 +1571,7 @@ impl QuireSession {
             if edit_res.changed {
                 self.invalidate_compiled_all();
             }
+            edit_res.state_version = Some(self.state_version);
             Ok(edit_res)
         })();
         if let Ok(ref edit_res) = res
@@ -1584,12 +1600,22 @@ impl QuireSession {
         node_id: NodeId,
         block_indices: &[usize],
     ) -> Result<usize, SessionError> {
+        self.delete_blocks_with_version(node_id, block_indices, None)
+    }
+
+    pub fn delete_blocks_with_version(
+        &mut self,
+        node_id: NodeId,
+        block_indices: &[usize],
+        expected_state_version: Option<u64>,
+    ) -> Result<usize, SessionError> {
         let sw = Stopwatch::start();
         let mut snap = None;
         let prev_excluded = self.exclusions.clone();
         let prev_merged_kinds = self.merged_heading_kinds.clone();
         let res = (|| {
             self.require_editable_work("delete_blocks")?;
+            self.check_expected_state_version(expected_state_version)?;
             if block_indices.is_empty() {
                 return Err(SessionError::InvalidInput(
                     "block_indices must not be empty".into(),

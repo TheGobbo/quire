@@ -1,5 +1,6 @@
 import type { ProblemEntry } from '@/client/diagnosticReport';
 import { matchedSheetPresetId } from '@/client/sheetPresets';
+import { QuireError } from '@/client/types';
 import type {
   ChapterOverride,
   ChapterView,
@@ -388,8 +389,11 @@ export async function readChapterBlocks(
   client: QuireClient,
   nodeId: number,
   count: number,
+  loaded?: ChapterView,
 ): Promise<ChapterView> {
-  let merged = await client.readChapter(nodeId, 0, Math.min(200, count), STUDIO_READ_CHAPTER_OPTS);
+  const first = () => client.readChapter(nodeId, 0, Math.min(200, count), STUDIO_READ_CHAPTER_OPTS);
+  let merged = loaded ?? await first();
+  let restarted = false;
   while (merged.blocks.length < count && merged.blocks.length < merged.total_blocks) {
     const chunk = await client.readChapter(
       nodeId,
@@ -397,6 +401,13 @@ export async function readChapterBlocks(
       Math.min(200, count - merged.blocks.length),
       STUDIO_READ_CHAPTER_OPTS,
     );
+    if (chunk.state_version !== merged.state_version) {
+      // A deletion before the next window can skip a paragraph. Never join two revisions.
+      if (restarted) throw new QuireError('Chapter changed while reading', 'stale_preview');
+      merged = await first();
+      restarted = true;
+      continue;
+    }
     if (chunk.blocks.length === 0) break;
     merged = { ...chunk, blocks: [...merged.blocks, ...chunk.blocks] };
   }

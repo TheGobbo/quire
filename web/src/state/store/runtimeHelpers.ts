@@ -10,6 +10,7 @@ import {
   writeStoredProblems,
 } from './helpers';
 import type { SelectionController } from './selection';
+import { createTextWrites } from './textWrites';
 import type {
   BusyKind,
   SliceSet,
@@ -45,6 +46,7 @@ export function remapDeletedBlockKey(
 }
 
 export interface RuntimeHelpers {
+  textWrites: ReturnType<typeof createTextWrites>;
   withBusy: <T>(label: string, fn: () => Promise<T>, kind?: BusyKind) => Promise<T>;
   withStructuralLock: <T>(fn: () => Promise<T>) => Promise<T>;
   whileBooksChange: <T>(fn: () => Promise<T>) => Promise<T>;
@@ -423,7 +425,12 @@ export function createRuntimeHelpers(
       const nextDrafts: typeof s.textDrafts = {};
       for (const [k, v] of Object.entries(s.textDrafts)) {
         const mapped = remapDeletedBlockKey(k, nodeId, sortedDeleted, deletedSet);
-        if (mapped !== null) nextDrafts[mapped] = v;
+        if (mapped === null) continue;
+        // Only our acknowledged deletions have a known mapping. A further deletion by another
+        // writer must leave a detectable count mismatch, even if the paragraph text repeats.
+        nextDrafts[mapped] = v.target && k.startsWith(`${nodeId}:`)
+          ? { ...v, target: { ...v.target, count: v.target.count - deletedSet.size } }
+          : v;
       }
       const nextErrors: typeof s.textBlockErrors = {};
       for (const [k, v] of Object.entries(s.textBlockErrors)) {
@@ -436,6 +443,8 @@ export function createRuntimeHelpers(
         textDrafts: nextDrafts,
         textBlockErrors: nextErrors,
         textSelection: nextSel,
+        focusedBlock: s.focusedBlock?.nodeId === nodeId ? null : s.focusedBlock,
+        pendingTextScrollBlock: s.pendingTextScrollBlock?.nodeId === nodeId ? null : s.pendingTextScrollBlock,
         hasUnsavedChanges: dirty,
       };
     };
@@ -655,6 +664,7 @@ export function createRuntimeHelpers(
   };
 
   return {
+    textWrites: createTextWrites(set, get, rt),
     withBusy,
     withStructuralLock,
     whileBooksChange,

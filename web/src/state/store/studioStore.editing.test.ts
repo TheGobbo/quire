@@ -416,7 +416,9 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     // 3. Valid alignment-only patch succeeds and localizes structured formatting-loss warnings.
     const alignRes = await store.getState().editBlock(1, 0, { align: 'center' });
     expect(alignRes?.changed).toBe(true);
-    expect(editBlock).toHaveBeenLastCalledWith(1, 0, { align: 'center' });
+    expect(editBlock).toHaveBeenLastCalledWith(1, 0, {
+      align: 'center', expectedStateVersion: store.getState().structure?.state_version,
+    });
     expect(store.getState().toasts.some((t) => t.tone === 'warn' && t.message.includes('Markup'))).toBe(
       true,
     );

@@ -195,10 +195,12 @@ pub enum EditTextCommand {
         new_text: Option<String>,
         format: Option<TextFormat>,
         align: Option<BlockAlignPatch>,
+        expected_state_version: Option<u64>,
     },
     DeleteBlocks {
         node_id: NodeId,
         block_indices: Vec<usize>,
+        expected_state_version: Option<u64>,
     },
     Replace {
         scope_node_ids: Option<Vec<NodeId>>,
@@ -838,25 +840,32 @@ impl QuireSession {
                     new_text,
                     format,
                     align,
+                    expected_state_version,
                 } => {
                     if format.is_some() && new_text.is_none() {
                         return Err(SessionError::InvalidInput(
                             "field 'format' requires 'new_text'".into(),
                         ));
                     }
-                    Ok(CoreOutput::BlockEdited(self.edit_block_with(
+                    Ok(CoreOutput::BlockEdited(self.edit_block_with_version(
                         node_id,
                         block_index,
                         new_text,
                         format.unwrap_or_default(),
                         align,
+                        expected_state_version,
                     )?))
                 }
                 EditTextCommand::DeleteBlocks {
                     node_id,
                     block_indices,
+                    expected_state_version,
                 } => {
-                    let deleted = self.delete_blocks(node_id, &block_indices)?;
+                    let deleted = self.delete_blocks_with_version(
+                        node_id,
+                        &block_indices,
+                        expected_state_version,
+                    )?;
                     Ok(CoreOutput::BlocksDeleted { deleted })
                 }
                 EditTextCommand::Replace {

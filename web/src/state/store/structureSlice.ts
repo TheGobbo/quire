@@ -67,7 +67,7 @@ export function createStructureSlice(
     },
   ): Promise<boolean> => {
     const state = get();
-    if (!state.structure || !state.capabilities.can_typeset) return false;
+    if (!state.structure || !state.capabilities.can_typeset || state.textRewrite !== null) return false;
     if (Object.keys(state.textDrafts).length > 0) {
       h.pushToast('warn', deps.i18n.t('structure.saveDraftsFirst'));
       return false;
@@ -76,7 +76,7 @@ export function createStructureSlice(
     const editingSource = startPick.nodeId !== null &&
       chapterLocation(state.structure, startPick.nodeId).leafId === sourceId;
     const ok = await h.whileBooksChange(() =>
-      h.withStructuralLock(() =>
+      h.textWrites.rewrite('all', () => h.withStructuralLock(() =>
         h.runAction(async (client) => {
           await h.waitForPendingPatches();
           if (startPick.gen !== get().projectGen) return false;
@@ -115,7 +115,7 @@ export function createStructureSlice(
           h.pushToast('ok', outcome.toast);
           return true;
         }),
-      ),
+      )),
     );
     return ok === true;
   };

@@ -64,6 +64,8 @@ Previews: parameter-only changes take `dry_run: true` (plus `expected_state_vers
 
 Printing: `compile_book` and full-volume `impose_pdf` accept `proof: true` for previews with image placeholders. Replace or hide oversized images before final export. Use a full imposed proof to inspect pages hidden by creep or back offsets. Signature PDFs and ZIPs are always final.
 
+For `edit_block` and `delete_blocks`, pass `state_version` from `read_chapter` as `expected_state_version`. Any project change can advance this version. On `stale_preview`, read the chapter again and verify the target blocks before retrying.
+
 Text markup (`format: 'markup'` on `read_chapter` and `edit_block`): `<b>`, `<i>`, `<sup>`, `<sub>`, `<br/>`, `<fn>`, `<ruby>BASE<rt>RT</rt></ruby>`.
 
 Tool inputs reject unknown fields and wrong types.";

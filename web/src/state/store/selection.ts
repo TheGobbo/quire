@@ -118,6 +118,12 @@ export interface RefreshInPlaceResult {
   readonly needsChapter?: boolean;
 }
 
+/** A delayed navigation or paging response cannot roll back a committed edit. */
+function olderChapter(next: ChapterView | null, current: ChapterView | null) {
+  return next?.state_version !== undefined && current?.state_version !== undefined &&
+    next.node_id === current.node_id && next.state_version < current.state_version;
+}
+
 export interface SelectionController {
   /** Record an explicit user/navigation pick or project load/reset. */
   pick: (opts: PickOptions) => SelectionPick;
@@ -382,7 +388,7 @@ export function createSelectionController(
       if (update.chapter !== undefined) {
         const nextChapter =
           typeof update.chapter === 'function' ? update.chapter(s.activeChapter) : update.chapter;
-        if (nextChapter === undefined) {
+        if (nextChapter === undefined || olderChapter(nextChapter, s.activeChapter)) {
           return s;
         }
         next.activeChapter = nextChapter;
@@ -494,7 +500,8 @@ export function createSelectionController(
     set((s) => {
       const next: Partial<StudioStore> = { ...resolveExtra(opts.extra, s) };
       if (opts.chapter !== undefined) {
-        if (opts.onlyIfLoadedNode === undefined || s.activeChapter?.node_id === opts.onlyIfLoadedNode) {
+        if ((opts.onlyIfLoadedNode === undefined || s.activeChapter?.node_id === opts.onlyIfLoadedNode)
+          && !olderChapter(opts.chapter, s.activeChapter)) {
           next.activeChapter = opts.chapter;
         } else if (Object.keys(next).length === 0) {
           return s;

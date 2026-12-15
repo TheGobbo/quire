@@ -923,9 +923,9 @@ export type ChapterView = { node_id: NodeId, kind: NodeKind, title: string,
 /**
  * Derived display/typeset title when `title` is empty (`DA-12`).
  */
-display_title?: string | null, word_count: number, total_blocks: number, blocks: Array<ReadableBlock>, };
+display_title?: string | null, word_count: number, total_blocks: number, blocks: Array<ReadableBlock>, state_version?: number, };
 
-export type EditBlockResult = { changed: boolean, warnings?: Array<StructuredWarning>, };
+export type EditBlockResult = { changed: boolean, state_version?: number, warnings?: Array<StructuredWarning>, };
 
 export type SmartRule = "ellipsis" | "dashes" | "double_quotes" | "single_quotes" | "primes" | "hebrew" | "spaces";
 
@@ -1943,7 +1943,7 @@ skip?: Array<ChangeOccurrence>,
  */
 only?: Array<ChangeOccurrence>, };
 
-export type EditTextCommand = { "edit_block": { node_id: NodeId, block_index: number, new_text?: string, format?: TextFormat, align?: BlockAlignPatch, } } | { "delete_blocks": { node_id: NodeId, block_indices: Array<number>, } } | { "replace": { scope_node_ids?: Array<NodeId>, find: string, replace: string, options: ReplaceOptions, dry_run: boolean, expected_state_version?: number, } } | { "smart_typography": { scope_node_ids?: Array<NodeId>, options: SmartTypographyOptions, dry_run: boolean, expected_state_version?: number, } };
+export type EditTextCommand = { "edit_block": { node_id: NodeId, block_index: number, new_text?: string, format?: TextFormat, align?: BlockAlignPatch, expected_state_version?: number, } } | { "delete_blocks": { node_id: NodeId, block_indices: Array<number>, expected_state_version?: number, } } | { "replace": { scope_node_ids?: Array<NodeId>, find: string, replace: string, options: ReplaceOptions, dry_run: boolean, expected_state_version?: number, } } | { "smart_typography": { scope_node_ids?: Array<NodeId>, options: SmartTypographyOptions, dry_run: boolean, expected_state_version?: number, } };
 
 export type InspectImagesArgs = { volume_id: number, };
 

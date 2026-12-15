@@ -1,10 +1,10 @@
+import { copyTextToClipboard } from '@/ui/clipboard';
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import type { ExportManuscriptFormat, ManuscriptExportReport } from '@/client/types';
 import { useI18n } from '@/i18n';
 import { QBadge, QButton } from '@/ui';
 import { BookOpen, Check, Code2, Copy, FileEdit, FileText, TriangleAlert } from '@/ui/icons';
 import {
-  copyTextToClipboard,
   EXPORT_FORMATS,
   formatExportReportText,
   localizeExportReportLines,
