@@ -175,7 +175,7 @@ function openDraftDb(idb: IDBFactory): Promise<IDBDatabase> {
     };
     req.onblocked = () => {
       if (draftDbCache.get(idb) === promise) draftDbCache.delete(idb);
-      reject(new Error('IndexedDB upgrade blocked by another tab'));
+      reject(new Error('IndexedDB upgrade blocked by an open connection'));
     };
     req.onerror = () => {
       if (draftDbCache.get(idb) === promise) draftDbCache.delete(idb);
