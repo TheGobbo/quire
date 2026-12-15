@@ -31,6 +31,7 @@ export function InspectorImagesSection({
   const { t, formatNumber } = useI18n();
   const store = useStudioStoreApi();
   const pages = useStudioSelector((s) => s.volumeSettings?.book_pages);
+  const widthMin = useStudioSelector((s) => (s.volumeSettings?.bounds ?? s.structure?.bounds)?.image.width_percent.min);
   const placedTitles = useMemo(() => {
     const titles = new Map<string, string>();
     for (const { key, title } of pages ?? []) {
@@ -137,7 +138,7 @@ export function InspectorImagesSection({
               <QBadge
                 tone={image.severity === 'critical' ? 'danger' : 'warn'}
                 focusable
-                title={imageWarningHint(image, t) ?? undefined}
+                title={imageWarningHint(image, t, { widthMin, formatNumber }) ?? undefined}
               >
                 {dpi}
               </QBadge>

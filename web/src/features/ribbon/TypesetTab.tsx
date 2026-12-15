@@ -95,7 +95,7 @@ export function TypesetTab({ fontFamilies }: { fontFamilies: string[] }) {
               // mirrors crates/quire-core/src/model/layout.rs (LayoutSpec::validate)
               <div className={styles.ribbonRow}>
                 <QNumberInput
-                  ariaLabel={t('typeset.trimWidth')}
+                  ariaLabel={t('common.width')}
                   title={t('tip.trimWidth')}
                   value={layout?.trim_width_mm ?? 148}
                   min={50}

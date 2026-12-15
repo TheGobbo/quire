@@ -441,15 +441,31 @@ describe('inspectorWarnings', () => {
     expect(distinctIndexes).toHaveLength(2);
   });
 
-  it('imageWarningHint and dpiSeverityLabel use consistent 200+ DPI thresholds across all locales', () => {
-    const translators = [
-      { locale: 'en', tr: t },
-      { locale: 'pt-BR', tr: pt },
-      { locale: 'es', tr: es },
-      { locale: 'fr', tr: fr },
-      { locale: 'de', tr: de },
-    ] as const;
+  const translators = [
+    { locale: 'en', tr: t },
+    { locale: 'pt-BR', tr: pt },
+    { locale: 'es', tr: es },
+    { locale: 'fr', tr: fr },
+    { locale: 'de', tr: de },
+  ] as const;
+  it('offers feasible resolution advice when the paper holds a strip below the width slider minimum', () => {
+    for (const { tr } of translators) {
+      for (const severity of ['low', 'critical'] as const) {
+        for (const effective_width_percent of [2.9, 5]) {
+          const img = makeTestImageDiagnostic({
+            role: 'illustration', placement: 'inline', severity, effective_width_percent,
+            width_percent: 70, effective_dpi: severity === 'low' ? 155 : 139,
+          });
+          expect(imageWarningHint(img, tr, { widthMin: 5 }))
+            .toBe(tr(severity === 'low' ? 'images.dpiHintLowFixed' : 'images.dpiHintCriticalFixed'));
+          expect(imageWarningHint({ ...img, zoom: 1.2 }, tr, { widthMin: 5 }))
+            .toBe(tr(severity === 'low' ? 'images.dpiHintLowZoom' : 'images.dpiHintCriticalZoom'));
+        }
+      }
+    }
+  });
 
+  it('imageWarningHint and dpiSeverityLabel use consistent 200+ DPI thresholds across all locales', () => {
     const cases: Array<{
       name: string;
       diag: ImageDiagnostic;
@@ -484,7 +500,7 @@ describe('inspectorWarnings', () => {
           cap_to_natural_size: true,
         }),
         expect200: true,
-        expectKey: (tr) => tr('images.dpiHintBorderlineCapped', { pct: 58, dpi: 150 }),
+        expectKey: (tr) => tr('images.dpiHintBorderlineCapped', { pct: 58.2, dpi: 150 }),
       },
       {
         name: '150 DPI inline borderline with cap on (not binding)',

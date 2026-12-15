@@ -128,6 +128,66 @@ test('Book Pages shows only the requested preview and keeps newer artwork steps 
 test.describe('Illustrations on a short touch screen', () => {
   test.use({ hasTouch: true });
 
+  test('both grips and the pan target stay reachable at either end of a narrow crop', async ({ page }) => {
+    const id = (name: string) => page.getByTestId(name);
+    await openStudio(page, { width: 320, height: 700 });
+    await importEpubFromWelcome(page, 'strip.epub', buildSampleEpub({
+      illustration: buildSamplePng(640, 151), chapters: 1, paragraphsPerChapter: 2,
+    }));
+    await expect(id('preview-svg-page-1')).toBeVisible({ timeout: 30_000 });
+    await id('ribbon-tab-edit').click();
+    await id('ribbon-open-images').click();
+    await id('image-tab-image').click();
+
+    const crop = id('image-crop-frame');
+    const pixels = id('image-crop-px');
+    const grip = (edge: string) => id(`image-crop-handle-${edge}`);
+    for (const width of [320, 390]) {
+      await page.setViewportSize({ width, height: width === 320 ? 700 : 844 });
+      for (const vertical of [false, true]) {
+        if (vertical) await id('image-rotate-cw').click();
+        await expect(id('image-rotation-value')).toHaveText(vertical ? '90°' : '0°');
+        const edges = vertical ? ['n', 's'] : ['w', 'e'];
+        for (const [index, edge] of edges.entries()) {
+          await expect(grip(edge)).toBeVisible();
+          const initial = await pixels.innerText();
+          const frame = (await crop.boundingBox())!;
+          const box = (await grip(edge).boundingBox())!;
+          const x = box.x + box.width / 2;
+          const y = box.y + box.height / 2;
+          const distance = (index === 0 ? 1 : -1) * 0.6;
+          await page.mouse.move(x, y);
+          await page.mouse.down();
+          await page.mouse.move(x + (vertical ? 0 : distance * frame.width),
+            y + (vertical ? distance * frame.height : 0), { steps: 6 });
+          await page.mouse.up();
+          await expect(pixels).not.toHaveText(initial);
+          // A target can have its full CSS width while a sibling steals part of the hit area.
+          for (const side of edges) {
+            await expect.poll(() => grip(side).evaluate((el, vertical) => {
+              const b = el.getBoundingClientRect();
+              const span = vertical ? b.height : b.width;
+              for (let i = 0.5; i < span; i++) {
+                const hit = document.elementFromPoint(b.x + (vertical ? b.width / 2 : i),
+                  b.y + (vertical ? i : b.height / 2));
+                if (!el.contains(hit)) return false;
+              }
+              return true;
+            }, vertical)).toBe(true);
+          }
+          expect(await crop.evaluate((el) => {
+            const b = el.getBoundingClientRect();
+            return document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2) === el;
+          })).toBe(true);
+          await id('image-crop-reset').click();
+          await expect(pixels).toHaveText(initial);
+        }
+        if (vertical) await id('image-rotate-ccw').click();
+      }
+    }
+    await id('images-close').click();
+  });
+
   test('the collapsed toolbar and wrapped footer leave the last field reachable', async ({ page }) => {
     const id = (name: string) => page.getByTestId(name);
     await page.addInitScript(() => localStorage.setItem('quire.locale', 'fr'));
@@ -190,6 +250,121 @@ test('illustration drafts guard browser reload until their edits reach the shelf
 });
 
 test.describe('Image framing, rotation, alignment, and full-page artwork fit', () => {
+  test('a vector reports the height-limited width through caption edits without a raster DPI', async ({ page }) => {
+    const id = (name: string) => page.getByTestId(name);
+    await openStudio(page);
+    await importEpubFromWelcome(page, 'vector.epub', buildSampleEpub({
+      imageFilename: 'strip.svg', chapters: 1, paragraphsPerChapter: 2,
+      illustration: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 50 600"><rect width="50" height="600"/></svg>'),
+    }));
+    await id('ribbon-tab-edit').click();
+    await id('ribbon-open-images').click();
+    await expect(id('image-dpi-badge')).toHaveText('Vector');
+    await expect(id('image-cap-natural-switch')).toHaveCount(0);
+    await expect(id('image-width-note')).toContainText('page height');
+    const width = id('image-width-readout');
+    const captioned = await width.innerText();
+    const limit = captioned.split('→')[1].trim();
+    await expect(id('image-width-note')).toHaveAttribute('data-q-tip', `Page height limit (${limit})`);
+    const paper = id('image-page-preview');
+    const guide = id('image-requested-width');
+    const box = (await guide.boundingBox())!;
+    const art = (await paper.locator('img').boundingBox())!;
+    const pageBox = (await paper.boundingBox())!;
+    expect(box.width).toBeGreaterThan(art.width);
+    expect(box.height).toBeCloseTo(art.height, 1);
+    expect(box.y + box.height).toBeLessThanOrEqual(pageBox.y + pageBox.height);
+    await page.mouse.click(box.x + 2, box.y + box.height / 2);
+    await expect(id('image-slider-width').locator('input')).toBeFocused();
+    await id('image-caption-input').fill('');
+    await expect(width).not.toHaveText(captioned);
+    const without = await width.innerText();
+    expect(Number.parseFloat(without.split('→')[1])).toBeGreaterThan(Number.parseFloat(captioned.split('→')[1]));
+    await expect(id('image-slider-width').locator('input')).toHaveAttribute('aria-valuetext', without);
+    await id('images-close').click();
+    await id('ribbon-open-images').click();
+    await expect(width).toHaveText(without);
+    await id('image-caption-reset').click();
+    await expect(width).toHaveText(captioned);
+  });
+
+  test('each quarter turn keeps the complete hairline inside its frame and discloses the scale', async ({ page }) => {
+    const id = (name: string) => page.getByTestId(name);
+    await openStudio(page, { width: 390, height: 844 });
+    await importEpubFromWelcome(page, 'line.epub', buildSampleEpub({
+      illustration: buildSamplePng(1, 4000), chapters: 1, paragraphsPerChapter: 2,
+    }));
+    await id('ribbon-tab-edit').click();
+    await id('ribbon-open-images').click();
+    for (const degrees of [0, 90, 180, 270]) {
+      const vertical = degrees % 180 === 0;
+      const readout = id('image-width-readout');
+      if (vertical) await expect(readout).toContainText('<0.1%');
+      else await expect(readout).not.toContainText('<0.1%');
+      for (const surface of ['image-page-preview', 'image-page-inset']) {
+        if (surface === 'image-page-inset') await id('image-tab-image').click();
+        const image = id(surface).locator('img');
+        await expect(id('image-preview-fidelity')).toBeVisible();
+        await expect(image).toBeVisible();
+        const { ink, frame } = await image.evaluate((el) => ({
+          ink: el.getBoundingClientRect().toJSON(),
+          frame: el.parentElement!.getBoundingClientRect().toJSON(),
+        }));
+        expect(vertical ? ink.width : ink.height).toBe(1);
+        // A half-pixel drift can remove all the ink when the frame clips the rotated source.
+        for (const edge of ['left', 'right', 'top', 'bottom']) {
+          expect(ink[edge]).toBeCloseTo(frame[edge], 1);
+        }
+      }
+      await id('image-rotate-cw').click();
+      await expect(id('image-rotation-value')).toHaveText(`${(degrees + 90) % 360}°`);
+      await id('image-tab-page').click();
+    }
+  });
+
+  test('plate drafts and saved frames agree across caption wraps, leading and trim sizes', async ({ page }) => {
+    const id = (name: string) => page.getByTestId(name);
+    const studio = await openStudio(page);
+    await importEpubFromWelcome(page, 'caption.epub', buildSampleEpub({ chapters: 1, paragraphsPerChapter: 2 }));
+    const height = () => id('image-page-preview').locator('img').evaluate(
+      (image) => image.parentElement!.getBoundingClientRect().height,
+    );
+    // Exercise the first character past a wrap on two differently sized text blocks.
+    for (const [width, leading, lineLength, fit] of [[148, 11, 70, 'margins'], [112, 18, 48, 'cover']] as const) {
+      await id('ribbon-tab-typeset').click();
+      if (fit === 'cover') {
+        await id('select-trim-preset').click();
+        await page.getByRole('option', { name: 'Custom (mm)' }).click();
+        await id('input-trim-width').fill(String(width));
+        await id('input-trim-width').press('Enter');
+        await expect(id('input-trim-width')).toHaveValue(String(width));
+      }
+      await id('input-leading').fill(String(leading));
+      await id('input-leading').press('Enter');
+      await expect(id('input-leading')).toHaveValue(String(leading));
+      await expect(studio).toHaveAttribute('data-quire-busy', '');
+      await id('ribbon-tab-edit').click();
+      await id('ribbon-open-images').click();
+      await id('image-placement-control').getByRole('radio', { name: 'Plate' }).click();
+      if (fit === 'cover') await id('image-plate-fit-control').getByRole('radio', { name: 'Fill page' }).click();
+      await expect(id('image-page-preview')).toHaveAttribute('data-plate-fit', fit);
+      await expect(studio).toHaveAttribute('data-quire-busy', '');
+      let previous = Infinity;
+      for (const length of [lineLength, lineLength + 1]) {
+        const caption = ('a'.repeat(lineLength) + ' ').repeat(5) + 'é'.repeat(length);
+        await id('image-caption-input').fill(caption);
+        const draft = await height();
+        expect(draft).toBeLessThan(previous);
+        previous = draft;
+        await id('images-close').click();
+        await id('ribbon-open-images').click();
+        await expect(id('image-caption-input')).toHaveValue(caption);
+        await expect.poll(height).toBeCloseTo(draft, 1);
+      }
+      await id('images-close').click();
+    }
+  });
+
   test('one Undo restores mixed DPI limits and the phone picker edits the same images', async ({ page }) => {
     const id = (name: string) => page.getByTestId(name);
     const files = extractZipEntries(buildSampleEpub({
