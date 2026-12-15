@@ -477,7 +477,7 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
         title: t('pageDesign.assignedArtworkTip'),
         wide: true,
         control: 'custom',
-        subOff: (v) => (!v.hasArtwork ? t('pageDesign.reasonNoArtwork') : false),
+        subOff: (v) => (!v.hasArtwork ? t('pageDesign.reasonNoArtwork') : canPanX === undefined),
         render: () =>
           createElement(
             'div',
