@@ -1207,7 +1207,12 @@ export type AssetBatchRow = { index: number,
 /**
  * Sanitized display filename (control and bidi-control chars stripped, capped at 128 chars).
  */
-filename: string, status: AssetBatchRowStatus, matched_asset_id?: AssetId | null, matched_export_name?: string | null, size_bytes: number, 
+filename: string, status: AssetBatchRowStatus, matched_asset_id?: AssetId | null, matched_export_name?: string | null, 
+/**
+ * The export stem can move to another asset after reordering or a format change.
+ * Ask for explicit selection before replacing this match.
+ */
+review_target?: boolean, size_bytes: number, 
 /**
  * Signed byte delta (`new_bytes - existing_bytes`) for `matched` rows, else `0`.
  */

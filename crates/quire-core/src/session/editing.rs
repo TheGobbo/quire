@@ -17,10 +17,11 @@ use crate::edit::{
 use crate::error::{ErrorReason, RangeUnit, SessionError, SpecError};
 use crate::images::{
     AssetBatchPayload, AssetBatchRow, AssetBatchRowStatus, AssetBatchStageReport, ImageDiagnostic,
-    ImageIntrinsicDims, MAX_IMAGE_ASSET_BYTES, collect_image_occurrences_with_title,
-    collect_image_usages, collect_source_captions, compute_book_asset_export_names,
-    inspect_image_with_occurrences, inspect_image_with_occurrences_for_volume,
-    inspect_layout_artwork, resolve_asset, validate_and_decode_image_asset,
+    ImageIntrinsicDims, MAX_IMAGE_ASSET_BYTES, batch_export_names,
+    collect_image_occurrences_with_title, collect_image_usages, collect_source_captions,
+    compute_book_asset_export_names, inspect_image_with_occurrences,
+    inspect_image_with_occurrences_for_volume, inspect_layout_artwork, resolve_asset,
+    validate_and_decode_image_asset,
 };
 use crate::impose::{PageSource, book_print_preflight, plan_signatures_for_document};
 use crate::model::{
@@ -2095,7 +2096,7 @@ impl QuireSession {
                 .volume(resolved_vol_id)
                 .ok_or(SessionError::VolumeNotFound(resolved_vol_id))?;
 
-            let export_list = compute_book_asset_export_names(work);
+            let (export_list, review_targets) = batch_export_names(work);
             let mut rank_by_id: HashMap<AssetId, usize> = HashMap::with_capacity(export_list.len());
             let mut export_by_id: HashMap<AssetId, String> =
                 HashMap::with_capacity(export_list.len());
@@ -2203,6 +2204,7 @@ impl QuireSession {
                         status,
                         matched_asset_id,
                         matched_export_name,
+                        review_target: false,
                         size_bytes,
                         size_delta_bytes,
                         width_px: None,
@@ -2386,6 +2388,7 @@ impl QuireSession {
                     new_len,
                     size_delta,
                 );
+                row.review_target = review_targets.contains(&aid);
                 let px = dims.raster_px();
                 row.width_px = px.map(|(w, _)| w);
                 row.height_px = px.map(|(_, h)| h);

@@ -2036,6 +2036,8 @@
   "images.replaceAllOverCapTip": "Desmarca algunas imágenes o comprímelas antes de aplicar",
   "images.replaceAllRefreshed": "Vista previa actualizada. Revisa la selección.",
   "images.replaceAllTip": "Elige un ZIP o imágenes exportadas para reemplazar las ilustraciones coincidentes en todos los libros",
+  "images.reviewTarget": "Revisar destino",
+  "images.reviewTargetTip": "Los nombres similares pueden corresponder a distintas ilustraciones. Revisa el destino antes de seleccionar.",
   "images.selectMatches": "Todas las imágenes coincidentes",
   "images.resolution": "Resolución",
   "images.statusAmbiguous": "Ambiguo",

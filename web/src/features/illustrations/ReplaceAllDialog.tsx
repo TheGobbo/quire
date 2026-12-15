@@ -28,6 +28,7 @@ function severityTone(sev: DpiSeverity | null | undefined): 'ok' | 'warn' | 'dan
 }
 
 function targetName(row: AssetBatchRow) {
+  if (row.review_target && row.matched_asset_id) return row.matched_asset_id;
   return row.matched_export_name || row.matched_asset_id || '';
 }
 
@@ -226,7 +227,9 @@ export function ReplaceAllDialog({ batch, bounds, onDownloadAll }: ReplaceAllDia
                 >
                   {t('images.replaceAllNone')}
                 </span>
-              ) : batch.refreshed ? t('images.replaceAllRefreshed') : null}
+              ) : batch.refreshed ? t('images.replaceAllRefreshed')
+                : report.rows.some((row) => row.review_target && !selectedIds.has(row.matched_asset_id!))
+                  ? t('images.reviewTargetTip') : null}
             </div>
           </div>
 
@@ -285,11 +288,14 @@ export function ReplaceAllDialog({ batch, bounds, onDownloadAll }: ReplaceAllDia
                     </div>
                   );
                 }
-                const meta = statusMeta(entry.status, entry.raster_overflow?.max_pixels);
                 const isMatched = entry.status === 'matched' && Boolean(entry.matched_asset_id);
                 const checked = isMatched && selectedIds.has(entry.matched_asset_id!);
                 const hasDecoded = entry.status === 'matched' || entry.status === 'unchanged';
                 const target = targetName(entry);
+                const pair = entry.matched_asset_id ? `${entry.filename} → ${entry.matched_asset_id}` : entry.filename;
+                const meta = entry.review_target && !checked
+                  ? { label: t('images.reviewTarget'), tone: 'warn' as const, tip: t('images.reviewTargetTip') }
+                  : statusMeta(entry.status, entry.raster_overflow?.max_pixels);
 
                 return (
                   <div
@@ -300,8 +306,8 @@ export function ReplaceAllDialog({ batch, bounds, onDownloadAll }: ReplaceAllDia
                   >
                     <span role="gridcell" className={styles.raPick}>
                       <QCheckbox
-                        label={entry.filename}
-                        title={entry.matched_asset_id ? `${entry.filename} → ${entry.matched_asset_id}` : entry.filename}
+                        label={entry.review_target ? pair : entry.filename}
+                        title={pair}
                         hideLabel
                         checked={checked}
                         disabled={!isMatched || busy}

@@ -170,6 +170,36 @@ describe('IllustrationsDialog edit ownership and recovery', () => {
       );
     }
 
+    it('asks before checking a shared filename and never carries approval to a different file', async () => {
+      const first = stage(1);
+      first.rows[0].review_target = true;
+      const second = stage(2);
+      [second.rows[0].filename, second.rows[1].filename] = ['b.png', 'a.png'];
+      second.rows[2].review_target = true;
+      const { pick, drain, calls, click, dispose } = await openReview({
+        stageBookAssetBatchFiles: vi.fn<QuireClient['stageBookAssetBatchFiles']>()
+          .mockResolvedValueOnce(first).mockResolvedValueOnce(second),
+        applyBookAssetBatch: async () => { throw new QuireError('', 'stale_preview'); },
+      });
+      try {
+        await pick(loose());
+        await drain();
+        expect(calls('previewBookAssetBatch').at(-1)).toEqual(['batch-1', {
+          selectedAssetIds: ['b', 'c', 'd'], expectedStateVersion: 1,
+        }]);
+        await click('replace-all-select-matches');
+        await click('replace-all-apply');
+        await drain();
+        await drain();
+        expect(calls('applyBookAssetBatch')).toEqual([['batch-1', {
+          selectedAssetIds: ['a', 'b', 'c', 'd'], expectedStateVersion: 1,
+        }]]);
+        expect(calls('previewBookAssetBatch').at(-1)).toEqual(['batch-2', {
+          selectedAssetIds: ['d'], expectedStateVersion: 2,
+        }]);
+      } finally { dispose(); }
+    });
+
     it('coalesces subset checks and never applies a superseded archive projection', async () => {
       const { pick, drain, toggle, calls, input, click, disabled, dispose } = await openReview({
         previewBookAssetBatch: async (batch_id, { expectedStateVersion, selectedAssetIds }) => ({

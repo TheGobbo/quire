@@ -2036,6 +2036,8 @@
   "images.replaceAllOverCapTip": "Einige Bilder abwählen oder vor dem Anwenden komprimieren",
   "images.replaceAllRefreshed": "Vorschau aktualisiert. Prüfen Sie Ihre Auswahl.",
   "images.replaceAllTip": "ZIP-Datei oder exportierte Bilder wählen, um passende Abbildungen in allen Büchern zu ersetzen",
+  "images.reviewTarget": "Ziel prüfen",
+  "images.reviewTargetTip": "Ähnliche Dateinamen können zu verschiedenen Bildern gehören. Prüfen Sie vor der Auswahl das Ziel.",
   "images.selectMatches": "Alle passenden Bilder",
   "images.resolution": "Auflösung",
   "images.statusAmbiguous": "Mehrdeutig",

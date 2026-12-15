@@ -321,6 +321,11 @@ pub struct AssetBatchRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub matched_export_name: Option<String>,
+    /// The export stem can move to another asset after reordering or a format change.
+    /// Ask for explicit selection before replacing this match.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
+    pub review_target: bool,
     pub size_bytes: usize,
     /// Signed byte delta (`new_bytes - existing_bytes`) for `matched` rows, else `0`.
     pub size_delta_bytes: i64,
@@ -1862,6 +1867,48 @@ fn collect_referenced_book_asset_ids<'a>(
 /// Computes the deterministic, collision-free ZIP export filename for every asset in `work.assets`
 /// in reading-order-first sequence. Shared by `export_book_assets_zip` and `inspect_images`.
 pub fn compute_book_asset_export_names(work: &Work) -> Vec<(AssetId, String)> {
+    book_asset_names(work, |_, _| {})
+}
+
+/// Reading order and MIME decide who currently owns a name. A returning file can come
+/// from an earlier order or format, so review every owner of a shared stem.
+pub(crate) fn batch_export_names(work: &Work) -> (Vec<(AssetId, String)>, HashSet<AssetId>) {
+    let mut groups: BTreeMap<String, (Vec<&AssetId>, bool)> = BTreeMap::new();
+    let exports = book_asset_names(work, |id, stem| {
+        groups
+            .entry(stem.to_ascii_lowercase())
+            .or_default()
+            .0
+            .push(id);
+    });
+    let mut review = HashSet::new();
+    // A generated suffix can also be a real stem. Prefixes sort before their
+    // suffixed forms, so even a chain of displaced names needs only one pass.
+    while let Some((stem, (ids, displaced))) = groups.pop_first() {
+        let mut remaining = ids.len() - usize::from(!displaced);
+        if remaining == 0 {
+            continue;
+        }
+        review.extend(ids.into_iter().cloned());
+        for n in 2.. {
+            let candidate = numbered_stem(&stem, n);
+            if let Some((_, shadowed)) = groups.get_mut(&candidate) {
+                *shadowed = true;
+            } else {
+                remaining -= 1;
+                if remaining == 0 {
+                    break;
+                }
+            }
+        }
+    }
+    (exports, review)
+}
+
+fn book_asset_names<'a>(
+    work: &'a Work,
+    mut record_stem: impl FnMut(&'a AssetId, &str),
+) -> Vec<(AssetId, String)> {
     let mut ordered_ids: Vec<&AssetId> = Vec::with_capacity(work.assets.len());
     let mut seen: BTreeSet<&AssetId> = BTreeSet::new();
     for node in work.reading_order_nodes() {
@@ -1880,6 +1927,7 @@ pub fn compute_book_asset_export_names(work: &Work) -> Vec<(AssetId, String)> {
             continue;
         };
         let (stem, ext) = zip_asset_parts(&id.0, &asset.mime);
+        record_stem(id, &stem);
         let fname = unique_zip_name(&stem, &ext, &mut used_names_lower, &mut next_suffix);
         out.push((id.clone(), fname));
     }
