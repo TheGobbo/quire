@@ -184,59 +184,99 @@ impl MarkupParseError {
 /// `<b>`, `<i>`, `<sup>`, `<sub>`, `<br/>`, `<fn>`, and `<ruby>BASE<rt>RT</rt></ruby>`.
 pub fn format_inlines_markup(inlines: &[Inline]) -> String {
     let mut out = String::new();
-    write_inlines_markup(inlines, &mut out);
+    write_inlines_markup(inlines, &mut |s| out.push_str(s));
     out
 }
 
-fn write_inlines_markup(inlines: &[Inline], out: &mut String) {
+pub(super) fn markup_bytes(inlines: &[Inline]) -> i64 {
+    let mut bytes = 0;
+    write_inlines_markup(inlines, &mut |s| bytes += s.len() as i64);
+    bytes
+}
+
+pub(super) fn escaped_text_bytes(text: &str) -> i64 {
+    let mut bytes = 0;
+    push_escaped_text(&mut |s| bytes += s.len() as i64, text);
+    bytes
+}
+
+/// Imports may already exceed the editor's payload limit. Keep an edit that shrinks
+/// one such block available even when several steps are needed to reach the limit.
+pub(super) fn check_markup_growth<'a>(
+    runs: impl Iterator<Item = &'a Vec<Inline>>,
+    delta: i64,
+) -> Result<(), MarkupParseError> {
+    if delta > 0 {
+        let before: i64 = runs.map(|run| markup_bytes(run)).sum();
+        check_markup_size(before + delta)?;
+    }
+    Ok(())
+}
+
+pub(super) fn check_markup_size(bytes: i64) -> Result<(), MarkupParseError> {
+    if bytes > MAX_MARKUP_BYTES as i64 {
+        return Err(MarkupParseError::TooLarge {
+            bytes: usize::try_from(bytes).unwrap_or(usize::MAX),
+            max_bytes: MAX_MARKUP_BYTES,
+        });
+    }
+    Ok(())
+}
+
+fn write_inlines_markup(inlines: &[Inline], out: &mut dyn FnMut(&str)) {
     for inline in inlines {
         match inline {
             Inline::Text(s) => push_escaped_text(out, s),
             Inline::Strong(children) => {
-                out.push_str("<b>");
+                out("<b>");
                 write_inlines_markup(children, out);
-                out.push_str("</b>");
+                out("</b>");
             }
             Inline::Emphasis(children) => {
-                out.push_str("<i>");
+                out("<i>");
                 write_inlines_markup(children, out);
-                out.push_str("</i>");
+                out("</i>");
             }
             Inline::Superscript(s) => {
-                out.push_str("<sup>");
+                out("<sup>");
                 push_escaped_text(out, s);
-                out.push_str("</sup>");
+                out("</sup>");
             }
             Inline::Subscript(s) => {
-                out.push_str("<sub>");
+                out("<sub>");
                 push_escaped_text(out, s);
-                out.push_str("</sub>");
+                out("</sub>");
             }
-            Inline::LineBreak => out.push_str("<br/>"),
+            Inline::LineBreak => out("<br/>"),
             Inline::Footnote(children) => {
-                out.push_str("<fn>");
+                out("<fn>");
                 write_inlines_markup(children, out);
-                out.push_str("</fn>");
+                out("</fn>");
             }
             Inline::Ruby { base, annotation } => {
-                out.push_str("<ruby>");
+                out("<ruby>");
                 push_escaped_text(out, base);
-                out.push_str("<rt>");
+                out("<rt>");
                 push_escaped_text(out, annotation);
-                out.push_str("</rt></ruby>");
+                out("</rt></ruby>");
             }
         }
     }
 }
 
-fn push_escaped_text(out: &mut String, s: &str) {
-    for ch in s.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            _ => out.push(ch),
-        }
+fn push_escaped_text(out: &mut dyn FnMut(&str), s: &str) {
+    let mut start = 0;
+    for (index, byte) in s.bytes().enumerate() {
+        let entity = match byte {
+            b'&' => "&amp;",
+            b'<' => "&lt;",
+            _ => continue,
+        };
+        out(&s[start..index]);
+        out(entity);
+        start = index + 1;
     }
+    out(&s[start..]);
 }
 
 /// Parses Quire's canonical inline markup into a normalized `Vec<Inline>`.
@@ -246,12 +286,7 @@ fn push_escaped_text(out: &mut String, s: &str) {
 /// Unknown tags, tag attributes, unclosed/mismatched tags, nested `<fn>`, and nested tags
 /// inside `<sup>`, `<sub>`, `<ruby>`, or `<rt>` are rejected with actionable errors.
 pub fn parse_inlines_markup(input: &str) -> Result<Vec<Inline>, MarkupParseError> {
-    if input.len() > MAX_MARKUP_BYTES {
-        return Err(MarkupParseError::TooLarge {
-            bytes: input.len(),
-            max_bytes: MAX_MARKUP_BYTES,
-        });
-    }
+    check_markup_size(input.len() as i64)?;
     if input.contains('\0') {
         return Err(MarkupParseError::NulByte);
     }

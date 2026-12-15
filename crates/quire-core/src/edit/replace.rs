@@ -10,7 +10,7 @@ use crate::model::{
 
 use super::EditError;
 use super::capacity::{EditBudget, EditGrowth};
-use super::markup::MAX_MARKUP_BYTES;
+use super::markup::{MAX_MARKUP_BYTES, check_markup_growth, escaped_text_bytes, markup_bytes};
 use super::scoped_captions::CaptionScope;
 use super::smarten::SmartRule;
 use super::{
@@ -886,7 +886,7 @@ fn validate_replace_limits(
     opts: &ReplaceOptions,
     filter: &SelectionFilter,
     growth: &mut EditGrowth,
-) -> Result<(), String> {
+) -> Result<(), EditError> {
     #[allow(clippy::too_many_arguments)]
     fn check_single_block(
         node_id: NodeId,
@@ -901,7 +901,7 @@ fn validate_replace_limits(
         filter: &SelectionFilter,
         ord: &mut usize,
         growth: &mut EditGrowth,
-    ) -> Result<(), String> {
+    ) -> Result<(), EditError> {
         match block {
             Block::Image {
                 asset_id, caption, ..
@@ -1049,7 +1049,8 @@ fn validate_replace_limits(
                         return Err(format!(
                             "replacement would leave title on node {} empty",
                             node.id.0
-                        ));
+                        )
+                        .into());
                     }
                     let orig_chars = node.title.chars().count();
                     let cand_chars = cand.chars().count();
@@ -1116,48 +1117,38 @@ fn check_inlines<'a>(
     filter: &SelectionFilter,
     ord: &mut usize,
     growth: &mut EditGrowth,
-) -> Result<(), String> {
-    let too_large = || {
-        format!(
-            "replacement in node {} block {bidx} would exceed the {} KiB block limit",
-            node_id.0,
-            MAX_MARKUP_BYTES / 1024
-        )
-    };
+) -> Result<(), EditError> {
     let mut delta = 0i64;
     for run in runs.clone() {
         let Some(plan) = selected_inline_edits(run, find, opts, node_id, bidx, filter, ord) else {
             continue;
         };
-        let inserted = plan.matches as i64 * replace.len() as i64;
-        let added = inserted - plan.removed_bytes;
-        if added > MAX_MARKUP_BYTES as i64 {
-            return Err(too_large());
-        }
-        delta += added;
         if !preformatted
             && opts.case_sensitive
             && !replace.is_empty()
             && matches!(run.as_slice(), [Inline::Text(_)])
         {
+            delta += plan.matches as i64 * (escaped_text_bytes(replace) - escaped_text_bytes(find));
             growth.bytes += plan.matches as i64 * (json_bytes(replace) - json_bytes(find));
         } else {
+            // Bound the scratch allocation before expanding repeated matches.
+            let inserted = plan.matches as i64 * replace.len() as i64;
+            if inserted - plan.removed_bytes > MAX_MARKUP_BYTES as i64 {
+                let before: i64 = runs.clone().map(|r| markup_bytes(r)).sum();
+                if inserted > before {
+                    super::markup::check_markup_size(inserted)?;
+                }
+            }
             let mut candidate = run.clone();
             apply_inline_edits(&mut candidate, replace, plan);
             if preformatted {
                 candidate = crate::model::normalize_preformatted(candidate);
             }
+            delta += markup_bytes(&candidate) - markup_bytes(run);
             growth.bytes += json_bytes(&candidate) - json_bytes(run);
         }
     }
-    if delta > 0 {
-        let base: i64 = runs
-            .map(|run| super::markup::format_inlines_markup(run).len() as i64)
-            .sum();
-        if base + delta > MAX_MARKUP_BYTES as i64 {
-            return Err(too_large());
-        }
-    }
+    check_markup_growth(runs, delta)?;
     Ok(())
 }
 

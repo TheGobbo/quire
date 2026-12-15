@@ -353,8 +353,8 @@ fn smart_pass(
         &mut cursor,
         &mut report,
     );
-    if let Some(error) = pass.caption_error {
-        return Err(error.into());
+    if let Some(error) = pass.validation_error {
+        return Err(error);
     }
     if dry_run {
         budget.check(work, pass.growth)?;
@@ -408,7 +408,8 @@ pub(super) struct SmartPass {
     /// The current block's text as unchanged runs and changes, when it may become a sample.
     trace: Option<Vec<DiffSegment>>,
     filter: SelectionFilter,
-    caption_error: Option<String>,
+    validation_error: Option<EditError>,
+    markup_delta: i64,
     growth: EditGrowth,
     current_node_id: NodeId,
     current_block_index: Option<usize>,
@@ -439,7 +440,8 @@ impl SmartPass {
             block_rules: 0,
             trace: None,
             filter,
-            caption_error: None,
+            validation_error: None,
+            markup_delta: 0,
             growth: EditGrowth::default(),
             current_node_id: NodeId(0),
             current_block_index: None,
@@ -505,6 +507,12 @@ impl SmartPass {
         }
     }
 
+    fn check_block_size<'a>(&mut self, runs: impl Iterator<Item = &'a Vec<Inline>>, before: i64) {
+        if let Err(error) = super::markup::check_markup_growth(runs, self.markup_delta - before) {
+            self.validation_error = Some(error.into());
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn record(
         &mut self,
@@ -519,6 +527,8 @@ impl SmartPass {
     ) {
         if !self.write {
             self.growth.text(src, emitted);
+            // No typography rule consumes or emits an escaped markup character.
+            self.markup_delta += emitted.len() as i64 - src.len() as i64;
         }
         self.by_rule[rule as usize] += 1;
         self.block_rules |= rule.bit();
@@ -933,13 +943,18 @@ fn smarten_block(
     captions: &mut CaptionScope,
     pass: &mut SmartPass,
 ) -> usize {
+    let before = pass.markup_delta;
     match block {
         Block::Paragraph {
             content: inlines, ..
         }
         | Block::Heading {
             content: inlines, ..
-        } => smarten_inlines(inlines, pass),
+        } => {
+            let n = smarten_inlines(inlines, pass);
+            pass.check_block_size(std::iter::once(&*inlines), before);
+            n
+        }
         // Code keeps its straight quotes and literal dashes: advance the sample cursor only.
         Block::Preformatted { content, .. } => {
             let mut text = String::new();
@@ -989,6 +1004,7 @@ fn smarten_block(
                 pass.literal(&Block::list_item_prefix(*ordered, *start, *list_style, idx));
                 n += smarten_inlines(item, pass);
             }
+            pass.check_block_size(items.iter(), before);
             n
         }
         Block::Table { headers, rows } => {
@@ -1015,6 +1031,7 @@ fn smarten_block(
                 }
                 n += row_n(row, pass);
             }
+            pass.check_block_size(headers.iter().chain(rows.iter().flatten()), before);
             n
         }
         Block::Image {
@@ -1048,7 +1065,7 @@ fn smarten_block(
                                 &preview,
                             ) {
                                 Ok(bytes) => pass.growth.bytes = before + bytes,
-                                Err(error) => pass.caption_error = Some(error),
+                                Err(error) => pass.validation_error = Some(error.into()),
                             }
                         }
                         changed
