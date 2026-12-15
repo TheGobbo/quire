@@ -259,6 +259,7 @@ function ReplaceBookConfirmDialog() {
       title={closing ? t('close.confirmTitle') : t('replace.confirmTitle')}
       size="sm"
       testId="replace-book-confirm"
+      dismissDisabled={saving}
       confirm
       footer={
         <>
