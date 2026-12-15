@@ -180,6 +180,8 @@ export interface ToastNotice {
   id: number;
   tone: 'ok' | 'warn' | 'danger' | 'neutral';
   message: string;
+  /** A short, complete outcome and its subject when the full message cannot fit beside the actions. */
+  summary?: { label: string; subject: string };
   /** Optional follow-up, e.g. "Details" on an error that opens Diagnostics. */
   action?: { label: string; onClick: () => void };
 }
@@ -277,7 +279,7 @@ function activeModalLayer(): HTMLElement | null {
     .at(-1) ?? null;
 }
 
-/** Narrowest free stretch of a footer row that holds a notice. */
+/** Preferred minimum for the regular footer row before trying compact notices. */
 export const TOAST_LANE_MIN_PX = 200;
 /** Space a notice in a footer row keeps from the row's content on either side. */
 const TOAST_LANE_GAP_PX = 12;
@@ -285,11 +287,12 @@ const TOAST_LANE_GAP_PX = 12;
 /**
  * The widest stretch between `inner.left` and `inner.right` (a footer row's content box) that the
  * row's content leaves free, keeping `TOAST_LANE_GAP_PX` from each span in `taken`, or null when
- * it is narrower than `TOAST_LANE_MIN_PX`.
+ * it is narrower than the requested minimum.
  */
 export function toastFooterLane(
   inner: { left: number; right: number },
   taken: readonly (readonly [number, number])[],
+  minimum = TOAST_LANE_MIN_PX,
 ): { left: number; right: number } | null {
   const spans = taken
     .map(([l, r]) => [l - TOAST_LANE_GAP_PX, r + TOAST_LANE_GAP_PX] as const)
@@ -304,7 +307,7 @@ export function toastFooterLane(
     cursor = Math.max(cursor, r);
   }
   consider(cursor, inner.right);
-  return best.right - best.left >= TOAST_LANE_MIN_PX ? best : null;
+  return best.right > best.left && best.right - best.left >= minimum ? best : null;
 }
 
 /** The complete compact row must fit, including wrapped messages and the buttons beside them. */
@@ -312,7 +315,7 @@ export function toastFitsFooterRow(height: number, rowHeight: number, overflow: 
   return height > 0 && height <= rowHeight - 4 && overflow <= 0;
 }
 
-type ToastSlot = Box & { position: 'footer' | 'below' | 'beside' };
+type ToastSlot = Box & { position: 'footer' | 'below' | 'beside'; compact?: boolean };
 
 function toastViewport(el: HTMLElement): Box {
   const css = getComputedStyle(el);
@@ -357,7 +360,7 @@ export function toastOutsideSlots(dialog: Box, viewport: Box): ToastSlot[] {
 }
 
 /** The free stretch of a footer row (see `toastFooterLane`): its controls, text and icons take room. */
-function footerLane(footer: HTMLElement): { left: number; right: number } | null {
+function footerLane(footer: HTMLElement, minimum: number): { left: number; right: number } | null {
   const f = footer.getBoundingClientRect();
   const cs = getComputedStyle(footer);
   const taken: [number, number][] = [];
@@ -375,6 +378,7 @@ function footerLane(footer: HTMLElement): { left: number; right: number } | null
       right: f.right - Number.parseFloat(cs.paddingRight || '0'),
     },
     taken,
+    minimum,
   );
 }
 
@@ -447,6 +451,9 @@ function useToastPlacement(
       for (const node of next) boundsObserver.observe(node);
     };
     const resetStack = () => {
+      if (el.getAttribute(TOAST_LANE_ATTR) === 'compact') {
+        for (const card of el.children) card.removeAttribute('data-q-tip');
+      }
       el.removeAttribute(TOAST_LANE_ATTR);
       el.removeAttribute('data-q-toast-docked');
       el.removeAttribute('data-q-toast-edge');
@@ -591,15 +598,20 @@ function useToastPlacement(
         const slots = loading || visibleAutoSheets.length
           ? []
           : toastOutsideSlots(rect, viewport);
-        const lane = footer && footerLane(footer);
+        const fresh = currentNotices().some((notice) => !workspaceNotices.includes(notice));
+        const lane = footer && footerLane(footer, fresh ? 0 : TOAST_LANE_MIN_PX);
         if (lane && footer) {
-          const row = footer.getBoundingClientRect();
-          slots.unshift({ ...lane, position: 'footer', top: row.top, bottom: row.bottom });
+          const { top, bottom } = footer.getBoundingClientRect();
+          const slot: ToastSlot = { ...lane, position: 'footer', top, bottom };
+          if (lane.right - lane.left >= TOAST_LANE_MIN_PX) slots.unshift(slot);
+          // Try every full-size slot first. New notices can also share a compact row
+          // if the complete outcomes and all the buttons fit at their natural widths.
+          if (fresh) slots.push({ ...slot, compact: true });
         }
         for (const slot of slots) {
           const width = slot.right - slot.left;
           const beside = slot.position === 'beside';
-          el.setAttribute(TOAST_LANE_ATTR, beside ? 'beside' : '');
+          el.setAttribute(TOAST_LANE_ATTR, slot.compact ? 'compact' : beside ? 'beside' : '');
           if (beside) capStackWidth(width);
           else el.style.setProperty('--q-toast-max-w', `${Math.floor(width)}px`);
           const { width: measured, height } = el.getBoundingClientRect();
@@ -610,6 +622,11 @@ function useToastPlacement(
             : height > 0 && height <= room && overflow <= 0;
           if (!fits) continue;
 
+          if (slot.compact) {
+            currentNotices().forEach((notice, i) => {
+              if (notice.summary) el.children[i]?.setAttribute('data-q-tip', notice.message);
+            });
+          }
           el.setAttribute('data-q-toast-docked', slot.position === 'footer' ? '' : slot.position);
           el.style.setProperty('--q-toast-left', `${Math.round(slot.left)}px`);
           el.style.setProperty('--q-toast-right', `${Math.round(window.innerWidth - slot.right)}px`);
@@ -840,7 +857,13 @@ export function QToastStack({
           data-q-persistent-overlay=""
           className={`${overlayStyles.toastItem} ${toast.tone !== 'neutral' ? overlayStyles[`toast-${toast.tone}`] : ''}`}
         >
-          <span>{toast.message}</span>
+          <span className={overlayStyles.toastMessage}>{toast.message}</span>
+          {toast.summary && (
+            <span aria-hidden="true" className={overlayStyles.toastSummary}>
+              <strong>{toast.summary.label}</strong>
+              <span>{toast.summary.subject}</span>
+            </span>
+          )}
           {toast.action && (
             <button
               type="button"

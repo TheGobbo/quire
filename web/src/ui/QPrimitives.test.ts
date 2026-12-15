@@ -152,6 +152,15 @@ describe('a notice in a dialog footer row', () => {
     expect(toastFooterLane({ left: 20, right: 520 }, [])).toEqual({ left: 20, right: 520 });
   });
 
+  it('offers a narrow gap for measurement without reducing clearance around actions', () => {
+    for (const width of [0, 1, 50, TOAST_LANE_MIN_PX - 1]) {
+      const row = { left: 0, right: 224 + width };
+      const actions = [[0, 100], [124 + width, row.right]] as const;
+      expect(toastFooterLane(row, actions)).toBeNull();
+      expect(toastFooterLane(row, actions, 0)).toEqual(width ? { left: 112, right: 112 + width } : null);
+    }
+  });
+
   it('holds no notice when the row leaves less than the narrowest notice free', () => {
     // A phone footer full of buttons.
     expect(toastFooterLane({ left: 16, right: 374 }, [[16, 120], [128, 250], [258, 374]])).toBeNull();

@@ -1,5 +1,5 @@
-import { buildSamplePdf, buildSamplePng } from './fixtures';
-import { dismissVisibleNotices, importPdfFromWelcome, openAssetsFromPalette, openStudio, readDownloadBuffer } from './helpers';
+import { buildSampleEpub, buildSamplePdf, buildSamplePng, buildZip } from './fixtures';
+import { dismissVisibleNotices, importEpubFromWelcome, importPdfFromWelcome, openAssetsFromPalette, openStudio, readDownloadBuffer } from './helpers';
 import { expect, type Page, test } from './test';
 
 async function failFontUpload(page: Page) {
@@ -67,6 +67,112 @@ for (const viewport of [{ width: 1366, height: 768 }, { width: 390, height: 844 
 
 test.describe('compact notifications', () => {
   test.use({ hasTouch: true, reducedMotion: 'reduce' });
+
+  async function resize(page: Page, viewport: { width: number; height: number }) {
+    // Let the real resize event schedule placement before advancing its animation frame.
+    const resized = page.evaluate(() => new Promise<void>((resolve) => {
+      window.addEventListener('resize', () => resolve(), { once: true });
+    }));
+    await page.setViewportSize(viewport);
+    await resized;
+  }
+
+  async function expectFreeFooter(page: Page) {
+    await page.clock.runFor(64);
+    const stack = page.getByTestId('toast-stack');
+    const footer = page.locator('[data-q-dialog-footer]:visible');
+    const row = (await footer.boundingBox())!;
+    const first = (await footer.getByRole('button').first().boundingBox())!;
+    const box = (await stack.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(row.x);
+    expect(box.x + box.width).toBeLessThan(first.x);
+    expect(box.y).toBeGreaterThanOrEqual(row.y);
+    expect(box.y + box.height).toBeLessThanOrEqual(row.y + row.height);
+    for (const button of await stack.getByRole('button').all()) await button.tap({ trial: true });
+  }
+
+  test('fresh upload errors leave the next chooser reachable and the full remedy available', async ({ page }) => {
+    const id = (name: string) => page.getByTestId(name);
+    await page.addInitScript(() => localStorage.setItem('quire.locale', 'de'));
+    await openStudio(page, { width: 390, height: 844 });
+    await page.keyboard.press('Control+k');
+    await id('palette-item-assets').tap();
+    await expect(id('assets-upload-font')).toBeEnabled();
+    await page.clock.install();
+    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 60_000);
+    const errors = id('toast-stack').getByRole('alert');
+    const names = ['empty.zip', 'A collection of fonts for the second illustrated edition.zip'];
+    for (const name of names) {
+      await id('assets-font-file').setInputFiles({ name, mimeType: 'application/zip', buffer: buildZip([]) });
+      await expect(errors).toContainText(name);
+      await expectFreeFooter(page);
+      const [pick] = await Promise.all([page.waitForEvent('filechooser'), id('assets-bulk-upload-initials').tap()]);
+      await pick.setFiles([]);
+      await expect(errors).toBeVisible();
+    }
+    // Wider dialogs expose both reports. Each keeps its own filename, remedy and timer.
+    await resize(page, { width: 760, height: 700 });
+    await expect(errors).toHaveCount(2);
+    for (const [index, name] of names.entries()) {
+      if (index) await resize(page, { width: 390, height: 844 });
+      await expectFreeFooter(page);
+      await page.locator('[data-q-dialog-footer] button').last().press('Tab');
+      const first = errors.first();
+      await expect(first).toBeFocused();
+      expect((await first.ariaSnapshot()).split(name)).toHaveLength(2);
+      const full = id('hover-tooltip');
+      await expect(full).toContainText(name);
+      const remedy = await full.innerText();
+      await page.keyboard.press('Tab');
+      await expect(first.getByTestId('toast-action-danger')).toBeFocused();
+      await page.clock.fastForward(8_000);
+      await page.keyboard.press('Enter');
+      await expect(id('settings-diagnostics')).toContainText(remedy);
+      await page.keyboard.press('Escape');
+      await page.clock.runFor(64);
+      await expect(id('settings-dialog')).toBeHidden();
+      await expect(errors).toHaveCount(names.length - index - 1);
+    }
+    await page.clock.resume();
+  });
+
+  test('fresh shelf saves leave the book list reachable at narrow phone widths', async ({ page }) => {
+    const id = (name: string) => page.getByTestId(name);
+    await page.addInitScript(() => localStorage.setItem('quire.locale', 'fr'));
+    await openStudio(page, { width: 390, height: 844 });
+    const title = 'Volume two of the collected letters and sketches from the binding workshop';
+    for (const book of ['Volume one', title]) {
+      await importEpubFromWelcome(page, book + '.epub', buildSampleEpub({ title: book }), book);
+      await dismissVisibleNotices(page);
+      await id('ribbon-tab-file').tap();
+      await id('ribbon-open-bookshelf').tap();
+      await expect(id('bookshelf-save-btn')).toBeEnabled();
+      if (book === title) {
+        await page.clock.install();
+        await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 60_000);
+      }
+      await id('bookshelf-save-btn').tap();
+      await expect(id('toast-ok')).toContainText(book);
+      if (book !== title) {
+        await page.keyboard.press('Escape');
+        await expect(id('bookshelf-dialog')).toBeHidden();
+        await id('btn-close-book-home').tap();
+        await expect(id('welcome-dropzone')).toBeVisible();
+      }
+    }
+    await expectFreeFooter(page);
+    await resize(page, { width: 320, height: 640 });
+    await expectFreeFooter(page);
+    await page.locator('[data-q-dialog-footer] button').last().press('Tab');
+    await expect(id('hover-tooltip')).toContainText(title);
+    const sibling = page.locator('[data-testid^="bookshelf-entry-"]').filter({ hasText: 'Volume one' });
+    const [copy] = await Promise.all([
+      page.waitForEvent('download'),
+      sibling.locator('[data-testid^="bookshelf-download-"]').tap(),
+    ]);
+    expect(copy.suggestedFilename()).toContain('volume-one');
+    await page.clock.resume();
+  });
 
   test('an earlier error leaves the next dialog usable and returns where it fits', async ({ page }) => {
     const id = (name: string) => page.getByTestId(name);

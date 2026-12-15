@@ -1166,6 +1166,8 @@
   "toast.assetRemoveFailed": "Could not remove \"{id}\"",
   "toast.themeApplied": "Applied custom theme.css",
   "toast.themeReset": "Reset custom theme.css to defaults",
+  "toast.uploadFailed": "Upload failed",
+  "toast.shelfSavedShort": "Saved",
   "toast.shelfSaved": "Saved \"{title}\" to Local Bookshelf",
   "toast.browserShelfSaved": "Saved \"{title}\" to Browser Storage",
   "toast.shelfOpened": "Opened \"{title}\" from Bookshelf",

@@ -225,13 +225,13 @@ export function createBookshelfSlice(
         }
         await h.refreshShelfState();
         if (!current()) return false;
-        h.pushToast(
-          'ok',
-          deps.i18n.t(
+        h.pushToast('ok', {
+          message: deps.i18n.t(
             shelf.kind === 'browser_storage' ? 'toast.browserShelfSaved' : 'toast.shelfSaved',
             { title: res.entry.title },
           ),
-        );
+          summary: { label: deps.i18n.t('toast.shelfSavedShort'), subject: res.entry.title },
+        });
         return true;
       });
       return saved === true;

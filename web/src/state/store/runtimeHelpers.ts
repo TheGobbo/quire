@@ -55,6 +55,8 @@ export function remapDeletedBlockKey(
   return `${nodeId}:${idx - shift}`;
 }
 
+type NoticeContent = string | Pick<ToastNotice, 'message' | 'summary'>;
+
 export interface RuntimeHelpers extends ReturnType<typeof createWriteRecovery> {
   textWrites: ReturnType<typeof createTextWrites>;
   withBusy: <T>(label: string, fn: () => Promise<T>, kind?: BusyKind) => Promise<T>;
@@ -73,12 +75,12 @@ export interface RuntimeHelpers extends ReturnType<typeof createWriteRecovery> {
   ) => Promise<T | null>;
   pushToast: (
     tone: ToastNotice['tone'],
-    message: string,
+    content: NoticeContent,
     action?: ToastNotice['action'],
   ) => void;
   dismissToast: (id: number) => void;
   setToastsPaused: (paused: boolean) => void;
-  reportProblem: (errOrRaw: unknown, context: string | null, shown?: string, tone?: 'warn' | 'danger') => void;
+  reportProblem: (errOrRaw: unknown, context: string | null, shown?: NoticeContent, tone?: 'warn' | 'danger') => void;
   syncDirtyFlag: (committedDirty?: boolean) => void;
   markUnsaved: () => void;
   markSaved: (revAtSave: number, undoDepthAtSave: number) => void;
@@ -239,11 +241,8 @@ export function createRuntimeHelpers(
     }
   };
 
-  const pushToast = (
-    tone: ToastNotice['tone'],
-    message: string,
-    action?: ToastNotice['action'],
-  ) => {
+  const pushToast: RuntimeHelpers['pushToast'] = (tone, content, action) => {
+    const { message, summary } = typeof content === 'string' ? { message: content } : content;
     const id = rt.toastSeq++;
     const removedIds: number[] = [];
     // Stack up to 3 distinct concurrent notices, collapsing identical active toasts.
@@ -262,7 +261,7 @@ export function createRuntimeHelpers(
       }
       return {
         lastToast: message,
-        toasts: [...deduped.slice(-2), { id, tone, message, action }],
+        toasts: [...deduped.slice(-2), { id, tone, message, summary, action }],
       };
     });
     for (const oldId of removedIds) {
@@ -280,7 +279,8 @@ export function createRuntimeHelpers(
     const raw = errOrRaw instanceof Error ? errOrRaw.message : String(errOrRaw);
     const now = Date.now();
     const human = humanizeError(errOrRaw, deps.i18n.t);
-    const message = shown ?? human.message;
+    const content = shown ?? human.message;
+    const message = typeof content === 'string' ? content : content.message;
     const tone = requestedTone ?? (human.kind === 'oversize' ? 'warn' : 'danger');
     const status = { lastError: raw, lastOversizeError: human.oversize ?? null };
     // A retry clears the last error. It may reuse the same advice only while it is visible.
@@ -302,7 +302,7 @@ export function createRuntimeHelpers(
       writeStoredProblems(deps.sessionStorage, next);
       return { ...status, problemLog: next };
     });
-    pushToast(tone, message, {
+    pushToast(tone, content, {
       label: deps.i18n.t('diagnostics.toastDetails'),
       onClick: () => get().openDiagnostics(),
     });

@@ -390,7 +390,7 @@
 }
 
 /* Measure every visible notice together, with its actions at their natural width. */
-.toastStack[data-q-toast-lane=""] {
+.toastStack:is([data-q-toast-lane=""], [data-q-toast-lane="compact"]) {
   flex-direction: row;
 }
 
@@ -404,6 +404,39 @@
   padding-inline: 12px 4px;
   font-size: var(--q-text-sm);
   box-shadow: var(--q-shadow-md);
+}
+
+.toastSummary {
+  display: none;
+}
+
+.toastStack[data-q-toast-lane="compact"] > .toastItem {
+  gap: var(--q-space-05);
+  padding-inline: var(--q-space-2) var(--q-space-05);
+  line-height: var(--q-leading-sm);
+}
+
+.toastStack[data-q-toast-lane="compact"] .toastMessage:has(+ .toastSummary) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.toastStack[data-q-toast-lane="compact"] .toastSummary {
+  display: grid;
+  flex: auto;
+  white-space: nowrap;
+}
+
+.toastSummary > strong {
+  font-weight: var(--q-weight-strong);
+}
+
+.toastSummary > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Let long actions use a second line in a narrow side margin. */

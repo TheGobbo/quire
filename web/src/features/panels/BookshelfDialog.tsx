@@ -238,10 +238,11 @@ export function BookshelfDialog() {
               variant="secondary"
               size="sm"
               ariaLabel={t('bookshelf.refreshAria')}
+              title={phone ? t('bookshelf.refreshAria') : undefined}
               icon={<RefreshCw size={14} />}
               onClick={() => void refreshBookshelf()}
             >
-              {t('common.refresh')}
+              {!phone && t('common.refresh')}
             </QButton>
             <QButton variant="secondary" size="sm" dialogDismiss onClick={requestClose}>
               {t('common.close')}
