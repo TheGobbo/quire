@@ -30,8 +30,14 @@ and the warning returned for each failure.
 
 ## Sheets and signatures
 
-[packing.rs](packing.rs) checks the [planner arithmetic](../src/impose/packing.rs)
-for any positive capacity.
+[packing.rs](packing.rs) checks the Rust [planner](../src/impose/packing.rs)
+with the production [ImpositionSpec](../src/model/imposition.rs). `plan_pages`
+counts every occurrence in the supplied selection, or uses the source page
+count when there is no selection. The plan retains that exact mapping.
+The proof checks the format, flyleaves, minimum sheet count, signature
+schedule and blank placement against the settings.
+
+The group and schedule proofs cover any positive group size.
 
 - `groups_needed` computes the smallest positive number of groups that can hold
   the items. The planner uses it for pages per sheet and sheets per signature.
@@ -58,10 +64,13 @@ for any positive capacity.
   shows that the page offset after the last signature equals the padded
   page count and covers all occupied pages.
 
-The schedule proof assumes a positive minimum sheet count and room in `usize`
-for the largest possible uniform padding, each running custom total and the
-final padded page count. `custom_totals_fit` proves that the custom sums fit
-whenever the number of entries times the per-signature limit fits.
+`plan_pages` requires room in `usize` for the logical pages, maximum
+flyleaves and one full signature of padding. The largest possible custom
+schedule must also fit. `document_fits` proves both bounds for every
+successful range expansion at Quire's selection limit and every full book
+within the preview limit, given at most `MAX_CUSTOM_SIGNATURES` entries.
+A selection can come from a larger book. `schedule_fits` and
+`ready_after_schedule` check all intermediate counts and the padded total.
 
 ## Flyleaves and blank placement
 
@@ -153,6 +162,12 @@ Rust `preview_source_page` and the zero-based source index used for print
 both name the requested page, including repeated selections. This describes
 the complete book before a reprint or duplex pass filters its sides.
 
+`document_ready` takes a successful expansion or a full book, the resulting
+plan and the layout for the chosen format. It proves the source bounds and
+agreement on pages per sheet. `ordered_copies` applies `selected_occurrence`
+to two segments. The earlier selection precedes the later one in the folded
+book, even when they request the same page in different signatures.
+
 ## From table entries to sheet cells
 
 [assembly.rs](assembly.rs) checks the [Rust cell builder](../src/impose/fold/assembly.rs)
@@ -200,9 +215,10 @@ assumption that the input already has matched pairs.
 
 ## Proof boundaries
 
-The proofs assume representable sizes and consistent inputs. The Rust suite
-checks page-range string parsing, [the planner](../src/impose/plan.rs) passing
-the selected length and settings to the packing functions, and the outer
+Outside the bounds established above, callers must supply representable
+sizes and consistent inputs. The Rust suite checks page-range string parsing,
+the [callers](../src/impose/plan.rs) passing the expanded indices to
+`plan_pages`, and the outer
 [`planned_sides`](../src/impose/fold.rs) iterator joining signatures in order.
 It also checks the source forms painted into exported PDFs. Those calls,
 allocation failures, physical dimensions, rendered ink, PDF serialization

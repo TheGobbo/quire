@@ -4,10 +4,34 @@
 //! and k counts new signatures. For page selection, pps counts pages per sheet.
 //! Only the executable functions in the included Rust source run in Quire.
 
+use crate::fold::layout::binding;
 use crate::signature::{BlankPlacement, SignaturePlan};
+use model::{ImpositionSpec, MAX_FLYLEAVES, MAX_SHEETS_PER_SIGNATURE};
+
+#[vstd::prelude::verus_verify]
+pub(crate) mod model {
+    use crate::duplex::model as duplex;
+    use crate::signature;
+    use vstd::prelude::*;
+    include!("../src/model/imposition.rs");
+    verus! {
+        // The largest fold has 32 pages. Check the actual admission limits
+        // against usize on both supported word sizes.
+        pub(super) proof fn limits()
+            ensures
+                1 <= MAX_SHEETS_PER_SIGNATURE,
+                MAX_PREVIEW_LOGICAL_PAGES + 4 * MAX_FLYLEAVES + MAX_SHEETS_PER_SIGNATURE * 32 <= usize::MAX,
+                MAX_PAGE_RANGE_PAGES <= MAX_PREVIEW_LOGICAL_PAGES,
+                MAX_CUSTOM_SIGNATURES * MAX_SHEETS_PER_SIGNATURE * 32 <= usize::MAX,
+        {}
+    }
+}
 
 #[vstd::prelude::verus_verify]
 pub(crate) mod signatures {
+    use super::model::{MAX_CUSTOM_SIGNATURES, MAX_PAGE_RANGE_PAGES, MAX_PREVIEW_LOGICAL_PAGES};
+    use crate::fold::layout::binding::capacity;
+    use crate::page_range::selection;
     use crate::signature::{first_page, indexed, resolves};
     use vstd::arithmetic::div_mod::{lemma_fundamental_div_mod, lemma_mod_bound};
     use vstd::arithmetic::mul::lemma_mul_inequality;
@@ -16,6 +40,95 @@ pub(crate) mod signatures {
     include!("../src/impose/packing.rs");
 
     verus! {
+        // Selections count occurrences. Without one, all source pages are used.
+        pub(crate) open spec fn count(total: usize, sources: Option<Vec<usize>>) -> int {
+            match sources { Some(pages) => pages.len() as int, None => total as int }
+        }
+
+        pub(crate) open spec fn room(total: usize, sources: Option<Vec<usize>>, spec: ImpositionSpec) -> bool {
+            let pps = capacity(spec.format);
+            &&& count(total, sources) + 4 * MAX_FLYLEAVES + MAX_SHEETS_PER_SIGNATURE * pps <= usize::MAX
+            &&& spec.custom_signatures.is_some() ==>
+                spec.custom_signatures.unwrap().len() * MAX_SHEETS_PER_SIGNATURE * pps <= usize::MAX
+        }
+
+        // A bounded selection can come from a much longer document. With no
+        // selection, the preview limit bounds the full logical page count.
+        proof fn document_fits(
+            segments: Seq<selection::PageRangeSegment>, total: usize,
+            sources: Option<Vec<usize>>, spec: ImpositionSpec,
+        )
+            requires
+                match sources {
+                    Some(pages) => selection::exact(segments, total, MAX_PAGE_RANGE_PAGES, Ok(pages)),
+                    None => total <= MAX_PREVIEW_LOGICAL_PAGES,
+                },
+                spec.custom_signatures.is_some() ==> spec.custom_signatures.unwrap().len() <= MAX_CUSTOM_SIGNATURES,
+            ensures room(total, sources, spec),
+        {
+            super::model::limits();
+            let pps = capacity(spec.format);
+            let limit = MAX_SHEETS_PER_SIGNATURE as int;
+            assert(0 < pps <= 32);
+            lemma_mul_inequality(pps, 32, limit);
+            if let Some(entries) = spec.custom_signatures {
+                lemma_mul_inequality(entries.len() as int, MAX_CUSTOM_SIGNATURES as int, limit);
+                lemma_mul_inequality(pps, 32, entries.len() * limit);
+            }
+        }
+
+        pub(crate) open spec fn planned(
+            total: usize, sources: Option<Vec<usize>>, spec: ImpositionSpec, plan: SignaturePlan,
+        ) -> bool {
+            &&& packed(plan, spec.blank_placement)
+            &&& plan.source_page_indices == sources
+            &&& plan.logical_pages == count(total, sources)
+            &&& plan.pages_per_sheet == capacity(spec.format)
+            &&& honors_settings(spec, plan)
+        }
+
+        pub(crate) closed spec fn honors_settings(spec: ImpositionSpec, plan: SignaturePlan) -> bool {
+            let placed = plan.logical_pages + plan.front_flyleaf_pages + plan.back_flyleaf_pages;
+            &&& placed <= usize::MAX
+            &&& occupied(plan.logical_pages, spec.front_flyleaves, spec.back_flyleaves, MAX_FLYLEAVES,
+                PageCounts { total: placed as usize, front: plan.front_flyleaf_pages, back: plan.back_flyleaf_pages })
+            &&& minimal_groups(placed as usize, plan.pages_per_sheet, plan.minimum_sheets)
+            &&& dispatched(plan.minimum_sheets, spec.sheets_per_signature, MAX_SHEETS_PER_SIGNATURE,
+                spec.custom_signatures, spec.uniform_signatures, spec.balance_signatures,
+                (plan.sheets_per_sig, plan.total_sheets))
+        }
+
+        // The sheet count may round up once for a partial sheet, then once
+        // for a uniform signature. A custom schedule can exceed either count.
+        proof fn schedule_fits(
+            total: usize, sources: Option<Vec<usize>>, spec: ImpositionSpec, logical: usize,
+            pps: usize, content: PageCounts, minimum: usize,
+        )
+            requires
+                room(total, sources, spec), logical == count(total, sources),
+                pps == capacity(spec.format),
+                occupied(logical, spec.front_flyleaves, spec.back_flyleaves, MAX_FLYLEAVES, content),
+                minimal_groups(content.total, pps, minimum),
+            ensures
+                MAX_SHEETS_PER_SIGNATURE > 0,
+                minimum + MAX_SHEETS_PER_SIGNATURE - 1 <= usize::MAX,
+                (minimum + MAX_SHEETS_PER_SIGNATURE - 1) * pps <= usize::MAX,
+                spec.custom_signatures.is_some() ==> prefixes_fit(spec.custom_signatures.unwrap()@, MAX_SHEETS_PER_SIGNATURE),
+        {
+            super::model::limits();
+            assert(pps >= 1);
+            assert(minimum * pps <= content.total + pps);
+            assert((minimum + MAX_SHEETS_PER_SIGNATURE - 1) * pps <= usize::MAX) by (nonlinear_arith)
+                requires
+                    minimum * pps <= content.total + pps,
+                    content.total + MAX_SHEETS_PER_SIGNATURE * pps <= usize::MAX;
+            lemma_mul_inequality(1, pps as int, minimum + MAX_SHEETS_PER_SIGNATURE - 1);
+            if let Some(entries) = spec.custom_signatures {
+                lemma_mul_inequality(1, pps as int, entries.len() * MAX_SHEETS_PER_SIGNATURE);
+                custom_totals_fit(entries@, MAX_SHEETS_PER_SIGNATURE);
+            }
+        }
+
         // Applies both to slots packed onto sheets and sheets packed into signatures.
         pub open spec fn minimal_groups(n: usize, cap: usize, k: usize) -> bool {
             &&& 1 <= k
@@ -133,14 +246,14 @@ pub(crate) mod signatures {
             &&& covered == allocated(wanted, i)
         }
 
-        pub(super) open spec fn explicit(custom: Option<&[usize]>, limit: usize) -> Seq<usize> {
+        pub(super) open spec fn explicit(custom: Option<Vec<usize>>, limit: usize) -> Seq<usize> {
             match custom { Some(s) => adjusted(s@, limit), None => Seq::empty() }
         }
 
         // Compare the actual schedule with the clamped custom plan first,
         // then uniform padding, then the fixed or balanced automatic spans.
         pub(super) open spec fn dispatched(
-            sheets: usize, target: usize, limit: usize, custom: Option<&[usize]>,
+            sheets: usize, target: usize, limit: usize, custom: Option<Vec<usize>>,
             uniform: bool, balanced: bool, plan: (Vec<usize>, usize),
         ) -> bool {
             let cap = capped(target, limit);
@@ -208,7 +321,7 @@ pub(crate) mod signatures {
         }
 
         proof fn schedule_total(
-            sheets: usize, target: usize, limit: usize, custom: Option<&[usize]>,
+            sheets: usize, target: usize, limit: usize, custom: Option<Vec<usize>>,
             uniform: bool, balanced: bool, plan: (Vec<usize>, usize),
         )
             requires
@@ -239,7 +352,7 @@ pub(crate) mod signatures {
         // past the last signature, even for an oversized custom schedule.
         proof fn planned_capacity(
             occupied: usize, pps: usize, sheets: usize, target: usize, limit: usize,
-            custom: Option<&[usize]>, uniform: bool, balanced: bool, plan: (Vec<usize>, usize),
+            custom: Option<Vec<usize>>, uniform: bool, balanced: bool, plan: (Vec<usize>, usize),
         )
             requires
                 pps > 0, limit > 0, minimal_groups(occupied, pps, sheets),
@@ -363,7 +476,7 @@ pub(crate) mod signatures {
         }
 
         // Strict order also rules out collisions across signatures.
-        proof fn page_order(
+        pub(crate) proof fn page_order(
             sizes: Seq<usize>, pps: usize, start: usize, count: usize,
             i: int, a: usize, p: usize, j: int, b: usize, q: usize,
         )
@@ -414,22 +527,35 @@ pub(crate) mod signatures {
                 == schedule.1 * pps <= usize::MAX
         }
 
-        // Any successful selection and any schedule returned by signature_schedule
-        // satisfy the constructor's input contract when the padded length fits.
+        // Custom padding and uniform padding are alternatives. Only the
+        // larger bound needs to fit, even for an oversized custom schedule.
         proof fn ready_after_schedule(
-            logical: usize, sources: Option<Vec<usize>>, front: usize, back: usize, cap: usize,
-            content: PageCounts, pps: usize, minimum: usize, target: usize, limit: usize,
-            custom: Option<&[usize]>, uniform: bool, balanced: bool, schedule: (Vec<usize>, usize),
+            logical: usize, sources: Option<Vec<usize>>, spec: ImpositionSpec,
+            content: PageCounts, pps: usize, minimum: usize, schedule: (Vec<usize>, usize),
         )
             requires
                 sources.is_some() ==> sources.unwrap().len() == logical,
-                occupied(logical, front, back, cap, content),
-                pps > 0, pps % 2 == 0, limit > 0, minimal_groups(content.total, pps, minimum),
-                dispatched(minimum, target, limit, custom, uniform, balanced, schedule),
-                schedule.1 * pps <= usize::MAX,
+                occupied(logical, spec.front_flyleaves, spec.back_flyleaves, MAX_FLYLEAVES, content),
+                pps > 0, pps % 2 == 0, minimal_groups(content.total, pps, minimum),
+                dispatched(minimum, spec.sheets_per_signature, MAX_SHEETS_PER_SIGNATURE, spec.custom_signatures,
+                    spec.uniform_signatures, spec.balance_signatures, schedule),
+                (minimum + MAX_SHEETS_PER_SIGNATURE - 1) * pps <= usize::MAX,
+                spec.custom_signatures.is_some() ==>
+                    spec.custom_signatures.unwrap().len() * MAX_SHEETS_PER_SIGNATURE * pps <= usize::MAX,
             ensures ready_to_pack(logical, sources, pps, content, minimum, schedule),
         {
-            planned_capacity(content.total, pps, minimum, target, limit, custom, uniform, balanced, schedule);
+            super::model::limits();
+            let limit = MAX_SHEETS_PER_SIGNATURE;
+            let original = explicit(spec.custom_signatures, limit);
+            if schedule.1 > minimum + limit - 1 {
+                assert(original.len() > 0);
+                sum_bounds(original, original.len() as int, 1, limit);
+                lemma_mul_inequality(schedule.1 as int, original.len() * limit, pps as int);
+            } else {
+                lemma_mul_inequality(schedule.1 as int, minimum + limit - 1, pps as int);
+            }
+            planned_capacity(content.total, pps, minimum, spec.sheets_per_signature, limit,
+                spec.custom_signatures, spec.uniform_signatures, spec.balance_signatures, schedule);
         }
 
         // Specify the number of leading leaves, independently of the weight pairs.

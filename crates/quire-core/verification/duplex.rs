@@ -1,7 +1,7 @@
 //! The print order of complete sides, including the cells they carry.
 
 #[vstd::prelude::verus_verify]
-mod model {
+pub(crate) mod model {
     include!("../src/model/imposition/duplex.rs");
 }
 

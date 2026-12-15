@@ -115,7 +115,7 @@ pub(crate) mod selection {
         }
 
         // A later segment always selects a later position, even when p == q.
-        proof fn ordered_occurrences(
+        pub(crate) proof fn ordered_occurrences(
             segments: Seq<PageRangeSegment>, total: usize, i: int, p: int, j: int, q: int,
         )
             requires
