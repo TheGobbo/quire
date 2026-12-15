@@ -465,6 +465,89 @@ describe('text writes and chapter refreshes', () => {
     }
   });
 
+  for (const mode of ['native', 'worker'] as const) {
+    it.each([
+      ['conflict check', 0, 'readChapter'],
+      ['write', 1, 'editBlock'],
+      ['refresh', 2, 'readChapter'],
+    ] as const)('isolates pending drafts across a %s reply after a ' + mode + ' reset',
+      async (_, steps, held) => {
+        let reset!: (reason: string) => void;
+        const listen = (fn: typeof reset) => { reset = fn; return () => {}; };
+        const client = mode === 'native'
+          ? createShelfClient({ onSessionLost: listen })
+          : createMockClient({ onFatalReset: listen });
+        const { state, dispose } = await open(client);
+        try {
+          const queue = createReplyQueue(client);
+          const submitted = 'Submitted';
+          const latest = 'Latest edit';
+          const raw = { value: '<em>مسودة\n', format: 'markup' } as const;
+          state().setTextDraft('1:0', submitted);
+          const first = state().editBlock(1, 0, submitted);
+          for (let step = 0; step < steps; step++) await queue.step();
+          expect(queue.nextDue()?.name).toBe(held);
+          queue.hold(queue.nextDue()!.index);
+          state().setTextDraft('1:0', latest);
+          state().setTextDraft('2:1', raw);
+          const queued = state().editBlock(2, 1, { newText: raw.value, format: raw.format });
+          const check = (event: string) => {
+            const s = state();
+            const drafts = [...Object.values(s.textDrafts), ...Object.values(s.savingText), ...s.detachedTextDrafts];
+            expect(new Set(drafts.map((draft) => draft.value)), event).toEqual(new Set([submitted, latest, raw.value]));
+          };
+          check('queued');
+          reset('Interrupted');
+          check('reset');
+          const detached = state().detachedTextDrafts;
+          expect(detached).toHaveLength(3);
+          expect(detached).toContainEqual(expect.objectContaining(raw));
+          expect(new Set(detached.map((draft) => draft.id)).size).toBe(3);
+          expect(state().savingText).toEqual({});
+          expect(state().textDrafts).toEqual({});
+          reset('Repeated failure');
+          check('second reset');
+
+          const opening = state().importManuscript(makeFile('other.md', '# Other'));
+          await queue.settle();
+          for (let n = 0; queue.nextDue() && n < 32; n++) await queue.step();
+          expect(queue.nextDue()).toBeUndefined();
+          expect(await opening).toBe(true);
+          expect(state().textDrafts).toEqual({});
+          check('new book with identical block keys');
+          state().setTextDraft('1:0', 'Unrelated');
+          await queue.drain();
+          await Promise.all([first, queued]);
+          expect(queue.calls.filter((call) => call.name === 'editBlock')).toHaveLength(steps ? 1 : 0);
+          expect(state().textDrafts['1:0']?.value).toBe('Unrelated');
+          expect(state().detachedTextDrafts).toEqual(detached);
+          state().discardDetachedTextDraft(detached[0].id);
+          expect(state().detachedTextDrafts).toEqual(detached.slice(1));
+          expect(state().textDrafts['1:0']?.value).toBe('Unrelated');
+        } finally {
+          dispose();
+        }
+      });
+  }
+
+  it.each([false, true])('only detaches drafts on an unconfirmed replacement (lost reply: %s)', async (lost) => {
+    const client = createShelfClient();
+    const { state, dispose } = await open(client);
+    try {
+      state().setTextDraft('1:0', 'Outgoing');
+      if (lost) vi.mocked(client.importManuscript).mockRejectedValueOnce(new SyntaxError('Lost reply'));
+      await state().importManuscript(makeFile('incoming.md', '# Incoming'));
+      expect(state().pendingReplace).not.toBeNull();
+      await state().confirmPendingReplace();
+      expect(state().structure === null).toBe(lost);
+      expect(state().textDrafts).toEqual({});
+      expect(state().detachedTextDrafts.map((draft) => draft.value)).toEqual(lost ? ['Outgoing'] : []);
+      expect(client.editBlock).not.toHaveBeenCalled();
+    } finally {
+      dispose();
+    }
+  });
+
   const changes: [string, (state: StudioStore) => Promise<unknown>][] = [
     ['undo', (s) => s.undo()],
     ['redo', (s) => s.redo()],

@@ -80,6 +80,45 @@ describe('Studio page lifecycle', () => {
     }
   });
 
+  it('keeps detached drafts guarded without an open project, even after Quit', async () => {
+    let expire!: (reason: string) => void;
+    const client = createShelfClient({
+      onSessionLost: (fn) => { expire = fn; return () => {}; },
+      shutdownServer: async () => {},
+    });
+    client.info.capabilities.canShutdown = true;
+    const handle = factory.createStudioStore({ createClient: async () => client });
+    vi.spyOn(factory, 'createStudioStore').mockReturnValue(handle);
+    const state = handle.store.getState;
+    const root = createRoot(document.createElement('div'));
+    const guarded = () => !window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+    try {
+      await act(async () => root.render(
+        <ThemeProvider>
+          <I18nProvider initialLocale="en"><StudioProvider>{null}</StudioProvider></I18nProvider>
+        </ThemeProvider>,
+      ));
+      for (const book of ['First', 'Second']) {
+        await act(async () => {
+          await state().importManuscript(makeFile('book.md', [65]));
+          state().setTextDraft('1:0', book);
+          expire('Expired');
+        });
+        expect(guarded()).toBe(true);
+      }
+      await act(async () => { expect(await state().shutdownLocalServer()).toBe(true); });
+      expect(guarded()).toBe(true);
+      const drafts = state().detachedTextDrafts;
+      expect(drafts.map((draft) => draft.value)).toEqual(['First', 'Second']);
+      act(() => state().discardDetachedTextDraft(drafts[0].id));
+      expect(guarded()).toBe(true);
+      act(() => state().discardDetachedTextDraft(drafts[1].id));
+      expect(guarded()).toBe(false);
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
   it.each(['background', 'back-forward cache', 'exit before visibilitychange', 'exit after visibilitychange'] as const)(
     'only flushes pending edits with a live client on %s',
     async (event) => {

@@ -286,6 +286,15 @@ export interface TextDraft {
   target?: { count: number; kind: string };
 }
 
+/** Read-only, tab-local copies from retired sessions. No write target. */
+export interface DetachedTextDraft extends Pick<TextDraft, 'format' | 'value'> {
+  id: string;
+  bookTitle: string;
+  chapterTitle: string;
+  blockIndex: number | null;
+  submitted: boolean;
+}
+
 export interface InspectorNudgeMeta {
   projectGen: number;
   volumeId: number;
@@ -491,6 +500,7 @@ export interface StudioState {
   hasUnsavedChanges: boolean;
   /** Uncommitted block-editor drafts keyed by `${nodeId}:${blockIndex}` so view switches never lose work. */
   textDrafts: Record<string, TextDraft>;
+  detachedTextDrafts: DetachedTextDraft[];
   /** Chapter-wide default editing format for newly opened blocks in Text view (`plain` or `markup`). */
   textEditFormat: TextFormat;
   /** Inline validation errors keyed by `${nodeId}:${blockIndex}` (e.g. invalid canonical markup). */
@@ -501,6 +511,7 @@ export interface StudioActions {
   setMemoryProfile: (profile: MemoryProfile) => void;
   setMaxCompilePagesOverride: (maxPages: number | null) => Promise<void>;
   setShowPrintGuides: (show: boolean) => void;
+  discardDetachedTextDraft: (id: string) => boolean;
   setTextDraft: (key: string, draft: TextDraft | string | null) => void;
   setTextEditFormat: (format: TextFormat) => void;
   clearTextBlockError: (key: string) => void;
