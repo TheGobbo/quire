@@ -263,7 +263,7 @@ pub(crate) fn group_literary_nodes_with_detail(
     title: String,
     member_ids: &[NodeId],
 ) -> Result<NodeId, EditError> {
-    if !matches!(kind, NodeKind::Part | NodeKind::Volume | NodeKind::Book) {
+    if !kind.is_container() {
         return Err(EditError::InvalidInput(
             "container kind must be part, volume, or book".into(),
         ));
@@ -399,10 +399,7 @@ pub fn ungroup_literary_node(work: &mut Work, container_id: NodeId) -> Result<us
         target: NodeId,
     ) -> Result<Option<usize>, String> {
         if let Some(pos) = siblings.iter().position(|n| n.id == target) {
-            if !matches!(
-                siblings[pos].kind,
-                NodeKind::Part | NodeKind::Volume | NodeKind::Book
-            ) {
+            if !siblings[pos].kind.is_container() {
                 return Err(format!(
                     "node {} is not a container (part, volume, or book)",
                     target.0
@@ -476,7 +473,7 @@ pub(crate) fn update_node_metadata_with_detail(
         .ok_or_else(|| format!("node {} not found", node_id.0))?;
     if let Some(k) = kind
         && !node.children.is_empty()
-        && !matches!(k, NodeKind::Part | NodeKind::Volume | NodeKind::Book)
+        && !k.is_container()
     {
         return Err(format!(
             "cannot change node {} to non-container kind while it has {} child node(s); ungroup it first",
