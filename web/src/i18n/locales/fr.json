@@ -1223,6 +1223,7 @@
   "errors.imposeFailed": "L'imposition s'est arrêtée. {cause}",
   "errors.serverBusy": "Quire a atteint le nombre maximal de livres ouverts simultanément. Fermez une fenêtre ou un onglet inutilisé puis réessayez.",
   "errors.tooManyConnections": "Quire traite trop de requêtes en ce moment. Patientez un instant puis réessayez.",
+  "errors.writeUnconfirmed": "Modification non confirmée. Vérifiez le livre avant de réessayer.",
   "errors.serverUnreachable": "Quire local ne répond pas. Redémarrez l'application et réessayez.",
   "errors.sessionExpired": "Session expirée. Rouvrez depuis la Bibliothèque ou restaurez votre brouillon.",
   "errors.requestBlocked": "Requête bloquée par la politique de sécurité locale. Ouvrez Studio directement via http://127.0.0.1 ou http://localhost sur le port du serveur.",

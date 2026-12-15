@@ -1,15 +1,17 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { LiteraryMergeResult, QuireClient } from '@/client/types';
+import { QuireError, type LiteraryMergeResult, type QuireClient } from '@/client/types';
 import { createStudioStore } from './createStudioStore';
-import { createMockClient, makeFile } from './testHarness';
+import { createMockClient, createReplyQueue, makeFile } from './testHarness';
+import type { StudioStore } from './types';
 
 async function openStore(overrides?: Partial<QuireClient>, filename = 'book.epub') {
   const client = createMockClient(overrides);
+  const triggerDownload = vi.fn();
   const handle = createStudioStore({
     createClient: async () => client,
     localStorage: null,
     sessionStorage: null,
-    triggerDownload: vi.fn(),
+    triggerDownload,
   });
   await handle.store.getState().connectClient();
   const bytes = filename.endsWith('.pdf') ? [0x25, 0x50, 0x44, 0x46] : [0x50, 0x4b, 0x03, 0x04];
@@ -18,8 +20,175 @@ async function openStore(overrides?: Partial<QuireClient>, filename = 'book.epub
   } else {
     await handle.store.getState().importManuscript(makeFile(filename, bytes));
   }
-  return { client, handle, store: handle.store };
+  return { client, handle, store: handle.store, triggerDownload };
 }
+
+describe('structural writes', () => {
+  const changes = [
+    ['setNodeExcluded', (s) => s.setNodeExcluded(2, true)],
+    ['updateNode', (s) => s.updateNode(1, 'Renamed')],
+    ['organizeLiteraryGroup', (s) => s.organizeGroup('part', 'Part', [1, 2])],
+    ['ungroupLiterary', (s) => s.ungroupLiterary(3)],
+    ['mergeLiteraryWithPrevious', (s) => s.mergeNodeWithPrevious(2)],
+    ['splitLiteraryAtHeading', (s) => s.splitChapterAtHeading(1, 1)],
+    ['setPhysicalSplits', (s) => s.setPhysicalSplits([{ title: 'Book', node_ids: [1] }])],
+  ] as const satisfies ReadonlyArray<[keyof QuireClient, (s: StudioStore) => Promise<unknown>]>;
+
+  it.each(changes)('retires the old proof without replaying %s after a lost reply', async (method, change) => {
+    const { client, handle, store } = await openStore();
+    const state = store.getState;
+    try {
+      await state().compileActiveVolume();
+      expect(state().compiledPdfBytes).not.toBeNull();
+      const before = state().structure!;
+      vi.mocked(client.inspectStructure).mockResolvedValue({
+        ...before, state_version: before.state_version + 1, undo_depth: 1,
+      });
+      vi.mocked(client[method]).mockRejectedValueOnce(new QuireError('lost reply', 'network_error'));
+      expect(await change(state())).not.toBe(true);
+      expect(client[method]).toHaveBeenCalledTimes(1);
+      expect(state().structure?.undo_depth).toBe(1);
+      expect(state().hasUnsavedChanges).toBe(true);
+      expect(state().compiledPdfBytes).toBeNull();
+      expect(state().lastError).toBe('lost reply');
+      await state().downloadReadingPdf();
+      expect(client.compileBook).toHaveBeenCalledTimes(2);
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it.each(['split here', 'exclude boilerplate'] as const)(
+    'guards %s with the version that supplied its chapter list',
+    async (path) => {
+      const { client, handle, store } = await openStore();
+      try {
+        const before = store.getState().structure!;
+        store.setState({ structure: {
+          ...before, state_version: 1,
+          boilerplate_candidates: [{ node_id: 1, title: 'Front', reason: 'copyright', kind: 'front_matter', word_count: 10 }],
+        } });
+        vi.mocked(client.inspectStructure).mockResolvedValue({
+          ...before, state_version: 2, undo_depth: 1, volumes: [{ ...before.volumes[0], node_ids: [1] }],
+        });
+        vi.mocked(client.setPhysicalSplits).mockRejectedValueOnce(new QuireError('stale partition', 'stale_preview'));
+        if (path === 'split here') await store.getState().splitVolumeAtNode(2);
+        else await store.getState().excludeBoilerplate();
+        expect(client.setPhysicalSplits).toHaveBeenCalledExactlyOnceWith(
+          expect.any(Array), expect.objectContaining({ expectedStateVersion: 1 }),
+        );
+        expect(store.getState().structure?.volumes[0].node_ids).toEqual([1]);
+      } finally {
+        handle.dispose();
+      }
+    },
+  );
+
+  it.each([[1, 2], [2, 1]])('rejects a partition based on tree %i and preview %i', async (tree, preview) => {
+    const { client, handle, store } = await openStore();
+    try {
+      const before = store.getState().structure!;
+      const live = { ...before, state_version: 2, undo_depth: 1, volumes: [{ ...before.volumes[0], node_ids: [1] }] };
+      store.setState({ structure: tree === 2 ? live : { ...before, state_version: tree } });
+      vi.mocked(client.inspectStructure).mockResolvedValue(live);
+      expect(await store.getState().setPhysicalSplits(
+        [{ title: 'Book', node_ids: [1, 2] }], { expectedStateVersion: preview },
+      )).toBe(false);
+      expect(client.setPhysicalSplits).not.toHaveBeenCalled();
+      expect(store.getState().structure?.volumes[0].node_ids).toEqual([1]);
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it.each(['reading', 'imposed'] as const)(
+    'requires the new book of the selected chapter before exporting the %s PDF',
+    async (kind) => {
+      const { client, handle, store, triggerDownload } = await openStore();
+      const state = store.getState;
+      try {
+        await state().selectNode(2);
+        const before = state().structure!;
+        const settings = state().volumeSettings!;
+        const volumes = [1, 2].map((id) => ({
+          ...before.volumes[0], volume_id: id, node_ids: [id], first_node: id, last_node: id,
+          chapter_count: 1, node_count: 1,
+        }));
+        vi.mocked(client.setPhysicalSplits).mockResolvedValue(volumes);
+        vi.mocked(client.getVolumeSettings).mockImplementation(async (volume_id) => ({
+          ...settings, volume_id, state_version: 1,
+        }));
+        const inspect = vi.mocked(client.inspectStructure).mockRejectedValue(
+          new QuireError('No chapter list', 'network_error'),
+        );
+        await state().splitVolumeAtNode(2);
+        await state().requestExportPdf(kind);
+        expect(client.compileBook).not.toHaveBeenCalled();
+        expect(triggerDownload).not.toHaveBeenCalled();
+
+        inspect.mockResolvedValue({ ...before, volumes, state_version: 1, undo_depth: 1 });
+        await state().requestExportPdf(kind);
+        expect(state().activeVolumeId).toBe(2);
+        expect(triggerDownload).not.toHaveBeenCalled();
+        await state().requestExportPdf(kind);
+        expect(triggerDownload).toHaveBeenCalledTimes(1);
+        expect(vi.mocked(client.compileBook).mock.calls.map(([id]) => id)).toEqual([2]);
+        expect(client.setPhysicalSplits).toHaveBeenCalledTimes(1);
+      } finally {
+        handle.dispose();
+      }
+    },
+  );
+
+  it.each(['loadAllTreeNodes', 'loadMoreTreeNodes'] as const)(
+    'keeps newer edits and already loaded chapters when %s returns late',
+    async (load) => {
+      const { client, handle, store } = await openStore();
+      try {
+        const full = store.getState().structure!;
+        const partial = { ...full, tree: full.tree.slice(0, 1), tree_truncated: true };
+        for (const newer of [false, true]) {
+          store.setState({ structure: partial });
+          vi.mocked(client.inspectStructure).mockResolvedValueOnce(partial);
+          const request = store.getState()[load]();
+          const live = newer ? { ...full, state_version: full.state_version + 1, undo_depth: 1 } : full;
+          store.setState({ structure: live });
+          await request;
+          expect(store.getState().structure).toEqual(live);
+        }
+      } finally {
+        handle.dispose();
+      }
+    },
+  );
+
+  it('keeps both exclusions when the first chapter list arrives last', async () => {
+    const { client, handle, store } = await openStore();
+    try {
+      const before = store.getState().structure!;
+      const report = (version: number, ids: number[]) => ({
+        ...before, state_version: version, undo_depth: version,
+        volumes: [{ ...before.volumes[0], node_ids: ids }],
+      });
+      store.setState({ structure: report(0, [1, 2, 3]) });
+      vi.mocked(client.inspectStructure)
+        .mockResolvedValueOnce(report(1, [1, 3]))
+        .mockResolvedValue(report(2, [1]));
+      const queue = createReplyQueue(client);
+      const first = store.getState().setNodeExcluded(2, true);
+      await queue.step();
+      expect(queue.nextDue()?.name).toBe('inspectStructure');
+      queue.hold(queue.nextDue()!.index);
+      const second = store.getState().setNodeExcluded(3, true);
+      await queue.drain();
+      await Promise.all([first, second]);
+      expect(store.getState().structure?.volumes[0].node_ids).toEqual([1]);
+      expect(store.getState().structure?.undo_depth).toBe(2);
+    } finally {
+      handle.dispose();
+    }
+  });
+});
 
 describe('createStudioStore (chapter boundaries)', () => {
   it('sends the saved pattern through Split Here and boilerplate exclusion without freezing a generated line', async () => {

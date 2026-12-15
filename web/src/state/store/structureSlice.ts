@@ -1,5 +1,11 @@
 import { formatBookChanges } from '@/client/humanizeError';
-import type { NodeKind, PhysicalSplitSpec, QuireClient, VolumeEstimate } from '@/client/types';
+import {
+  QuireError,
+  type NodeKind,
+  type PhysicalSplitSpec,
+  type QuireClient,
+  type VolumeEstimate,
+} from '@/client/types';
 import { pruneSkippedKeysForNodes } from '@/features/editReview/editReviewModel';
 import { currentBookSpecs, splitImpact } from '@/features/splits/splitsModel';
 import {
@@ -51,6 +57,20 @@ export function createStructureSlice(
     }
   };
 
+  // A fresh dry run can still describe a partition built from an older tree.
+  // Both the tree and its preview must match the book when the engine applies it.
+  const writePartition = (
+    client: QuireClient,
+    specs: PhysicalSplitSpec[],
+    treeVersion: number,
+    opts?: Parameters<QuireClient['setPhysicalSplits']>[1],
+  ) => h.writeBook(client, () => {
+    if (opts?.expectedStateVersion !== undefined && opts.expectedStateVersion !== treeVersion) {
+      throw new QuireError('Book changed while previewing splits', 'stale_preview');
+    }
+    return client.setPhysicalSplits(specs, { ...opts, expectedStateVersion: treeVersion });
+  });
+
   /**
    * Runs a merge or split that moves blocks between chapters, then selects the resulting chapter
    * (unless the user picked another chapter meanwhile) and re-reads its text. Text drafts are
@@ -80,7 +100,7 @@ export function createStructureSlice(
         h.runAction(async (client) => {
           await h.waitForPendingPatches();
           if (startPick.gen !== get().projectGen) return false;
-          const outcome = describe(await run(client));
+          const outcome = describe(await h.writeBook(client, () => run(client)));
           if (startPick.gen !== get().projectGen) return false;
           const refreshed = await internals.refreshStructureAndSettings(undefined, undefined, {
             selectResult: editingSource ? { started: startPick, nodeId: outcome.selectId } : undefined,
@@ -123,12 +143,13 @@ export function createStructureSlice(
   return {
     setPhysicalSplits: async (
       specs: PhysicalSplitSpec[],
-      opts?: { subtitlePattern?: string; expectedStateVersion?: number },
+      opts?: Parameters<QuireClient['setPhysicalSplits']>[1],
     ): Promise<boolean> => {
       const ok = await h.whileBooksChange(() => h.runAction(
         async (client) => {
-          const gen = get().projectGen;
-          const vols = await client.setPhysicalSplits(specs, opts);
+          const { projectGen: gen, structure } = get();
+          if (!structure?.capabilities.can_split_volumes) return false;
+          const vols = await writePartition(client, specs, structure.state_version, opts);
           if (gen !== get().projectGen) return false;
           const refreshed = await internals.refreshStructureAndSettings(vols[0]?.volume_id ?? 1);
           if (!refreshed) return false;
@@ -175,7 +196,7 @@ export function createStructureSlice(
           );
           specs[volIdx].node_ids = ids.slice(0, at);
           specs.splice(volIdx + 1, 0, { ...specs[volIdx], subtitle: undefined, node_ids: ids.slice(at) });
-          const vols = await client.setPhysicalSplits(specs, { subtitlePattern });
+          const vols = await writePartition(client, specs, cur.state_version, { subtitlePattern });
           if (gen !== get().projectGen) return false;
           // Keep the reader on the same book: volumes after the split shift up by one.
           const activeIdx = cur.volumes.findIndex((v) => v.volume_id === get().activeVolumeId);
@@ -218,7 +239,7 @@ export function createStructureSlice(
       await h.whileBooksChange(() => h.runAction(
         async (client) => {
           const gen = get().projectGen;
-          const vols = await client.setPhysicalSplits(specs, { subtitlePattern });
+          const vols = await writePartition(client, specs, cur.state_version, { subtitlePattern });
           if (gen !== get().projectGen) return;
           const refreshed = await internals.refreshStructureAndSettings();
           if (!refreshed) return;
@@ -244,7 +265,7 @@ export function createStructureSlice(
         const ok = await h.whileBooksChange(() => h.runAction(
           async (client) => {
             const gen = get().projectGen;
-            const excluded = await client.setNodeExcluded(nodeId, exclude);
+            const excluded = await h.writeBook(client, () => client.setNodeExcluded(nodeId, exclude));
             if (gen !== get().projectGen) return false;
             const refreshed = await internals.refreshStructureAndSettings();
             if (!refreshed) return false;
@@ -274,7 +295,9 @@ export function createStructureSlice(
       const started = selection.snapshot();
       const ok = await h.whileBooksChange(() => h.withStructuralLock(() =>
         h.runAction(async (client) => {
-          const createdId = await client.organizeLiteraryGroup(kind, title, memberIds);
+          const createdId = await h.writeBook(client, () =>
+            client.organizeLiteraryGroup(kind, title, memberIds),
+          );
           if (started.gen !== get().projectGen) return false;
           const refreshed = await internals.refreshStructureAndSettings(undefined, undefined, {
             selectResult: { started, nodeId: createdId },
@@ -298,7 +321,7 @@ export function createStructureSlice(
           const fallbackId = summary?.children.find((child) =>
             collectLeafIds([child]).includes(leafId),
           )?.id;
-          await client.ungroupLiterary(containerId);
+          await h.writeBook(client, () => client.ungroupLiterary(containerId));
           if (gen !== get().projectGen) return;
           const refreshed = await internals.refreshStructureAndSettings(undefined, undefined, {
             fallbackNodeId: fallbackId,
@@ -326,7 +349,7 @@ export function createStructureSlice(
       const ok = await h.whileBooksChange(() => h.withStructuralLock(() =>
         h.runAction(async (client) => {
           const gen = get().projectGen;
-          await client.updateNode(nodeId, title, kind, excluded);
+          await h.writeBook(client, () => client.updateNode(nodeId, title, kind, excluded));
           if (gen !== get().projectGen) return false;
           const refreshed = await internals.refreshStructureAndSettings(undefined, undefined, {
             changedChapters: [nodeId],

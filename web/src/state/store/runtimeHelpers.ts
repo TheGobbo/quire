@@ -11,6 +11,7 @@ import {
 } from './helpers';
 import type { SelectionController } from './selection';
 import { createTextWrites } from './textWrites';
+import { createWriteRecovery } from './writeRecovery';
 import type {
   BusyKind,
   SliceSet,
@@ -45,7 +46,7 @@ export function remapDeletedBlockKey(
   return `${nodeId}:${idx - shift}`;
 }
 
-export interface RuntimeHelpers {
+export interface RuntimeHelpers extends ReturnType<typeof createWriteRecovery> {
   textWrites: ReturnType<typeof createTextWrites>;
   withBusy: <T>(label: string, fn: () => Promise<T>, kind?: BusyKind) => Promise<T>;
   withStructuralLock: <T>(fn: () => Promise<T>) => Promise<T>;
@@ -635,6 +636,7 @@ export function createRuntimeHelpers(
   };
 
   return {
+    ...createWriteRecovery(set, get, rt, internals, reportProblem),
     textWrites: createTextWrites(set, get, rt),
     withBusy,
     withStructuralLock,

@@ -18,6 +18,7 @@ import {
   STUDIO_READ_CHAPTER_OPTS,
   closeModalPatch,
   commitTutorialProgress,
+  currentReport,
   forgetTutorialBook,
   findFirstLeafNodeId,
   initialEditToolState,
@@ -28,6 +29,7 @@ import {
 import type { RuntimeHelpers } from './runtimeHelpers';
 import { createBookNavigation } from './bookNavigation';
 import { rereadChapter } from './chapterWindow';
+import { retryRead } from './writeRecovery';
 import type { SelectionController } from './selection';
 import type {
   ApplyReplaceManuscriptResult,
@@ -85,6 +87,7 @@ export function createProjectLifecycleSlice(
   resetWorkspaceState: StoreInternals['resetWorkspaceState'];
   syncAfterProjectLoad: StoreInternals['syncAfterProjectLoad'];
   refreshStructureAndSettings: StoreInternals['refreshStructureAndSettings'];
+  ensureBookSelection: StoreInternals['ensureBookSelection'];
   switchBookForNode: StoreInternals['switchBookForNode'];
   enqueueImport: StoreInternals['enqueueImport'];
   guardReplaceOrRun: StoreInternals['guardReplaceOrRun'];
@@ -409,6 +412,9 @@ export function createProjectLifecycleSlice(
     }
   };
 
+  // A split can move the selected chapter even if both volume IDs still exist.
+  // Reading settings for the old ID alone cannot establish what to print.
+  let missingStructureGen: number | null = null;
   const refreshStructureAndSettings: StoreInternals['refreshStructureAndSettings'] = async (
     volId,
     limit = get().treeLimit,
@@ -421,20 +427,30 @@ export function createProjectLifecycleSlice(
     // follow-up read can fail. PDF history still needs its previous sheet view.
     if (!get().isPdfProject) void internals.invalidateCompiled(false);
     const previous = selection.snapshot();
+    const startedAt = get().structure?.state_version;
+    const current = () => !rt.disposed && get().projectGen === gen;
     let report: StructureReport;
     try {
-      report = deps.browserDraftStore.withShelfTitle(await client.inspectStructure(0, limit));
+      report = deps.browserDraftStore.withShelfTitle(await retryRead(
+        () => client.inspectStructure(0, limit), current,
+      ));
     } catch (error) {
-      if (get().projectGen !== gen) return null;
-      h.markUnsaved();
-      const book = get().structure;
-      if (book) h.scheduleDraftSnapshot(book.title, book.asset_bytes);
-      internals.requireLayoutRead();
+      if (!current()) return null;
+      missingStructureGen = gen;
+      if (!opts?.recovery) {
+        h.markUnsaved();
+        const book = get().structure;
+        if (book) h.scheduleDraftSnapshot(book.title, book.asset_bytes);
+      }
+      if (get().structure?.state_version !== startedAt) throw error;
       if (get().isPdfProject) await internals.invalidateCompiled(false);
       else selection.showForPick(previous, { chapter: null, preview: null });
       throw error;
     }
-    if (get().projectGen !== gen) return null;
+    const latest = currentReport(get().structure, report);
+    if (!current() || !latest) return null;
+    report = latest;
+    const stillLatest = () => current() && (get().structure?.state_version ?? 0) <= report.state_version;
 
     // Reconcile the active book and selected node only once the report arrives, so picks made
     // while the structure was read stay intact.
@@ -447,18 +463,21 @@ export function createProjectLifecycleSlice(
       removedNodeId: opts?.removedNodeId,
       extra: structureSlicePatch(report),
     });
-    if (opts?.fromHistory) {
-      h.syncHistoryDirty(report.undo_depth, opts.historyEvicted);
-    } else {
-      h.markUnsaved();
+    missingStructureGen = null;
+    if (!opts?.recovery) {
+      if (opts?.fromHistory) {
+        h.syncHistoryDirty(report.undo_depth, opts.historyEvicted);
+      } else {
+        h.markUnsaved();
+      }
+      h.scheduleDraftSnapshot(report.title, report.asset_bytes);
     }
-    h.scheduleDraftSnapshot(report.title, report.asset_bytes);
 
     const { pick, leafId, needsChapter } = refreshed;
     const nextVolId = pick.volumeId;
     const loaded = get().activeChapter;
     const readText = leafId !== undefined &&
-      (needsChapter || opts?.fromHistory || opts?.changedChapters?.includes(leafId));
+      (needsChapter || opts?.recovery || opts?.fromHistory || opts?.changedChapters?.includes(leafId));
     try {
       const [settings, imgs, chapter] = await Promise.all([
         client.getVolumeSettings(nextVolId),
@@ -467,13 +486,13 @@ export function createProjectLifecycleSlice(
           ? h.runAction((c) => rereadChapter(c, leafId, loaded))
           : undefined,
       ]);
-      if (get().projectGen !== gen) return null;
-      if (selection.isVolumePickCurrent(pick)) {
+      if (!stillLatest()) return null;
+      if (selection.isVolumePickCurrent(pick) && (get().volumeSettings?.state_version ?? 0) <= settings.state_version) {
         set({ volumeSettings: h.withQueuedOptimistic(nextVolId, settings), images: imgs });
       }
       if (chapter !== undefined) selection.showForPick(pick, { chapter });
     } catch (error) {
-      if (get().projectGen !== gen) return null;
+      if (!stillLatest() || !selection.isVolumePickCurrent(pick)) return null;
       internals.requireLayoutRead();
       if (get().isPdfProject) await internals.invalidateCompiled(false);
       else selection.showForPick(pick, { chapter: null, preview: null });
@@ -485,6 +504,13 @@ export function createProjectLifecycleSlice(
     return report;
   };
 
+  const ensureBookSelection = () => {
+    const { projectGen, activeVolumeId } = get();
+    if (missingStructureGen !== projectGen) return true;
+    return h.runAction(() => refreshStructureAndSettings(
+      undefined, get().treeLimit, { recovery: true },
+    )).then((report) => !!report && h.isStillActive(projectGen, activeVolumeId));
+  };
 
   const enqueueImport = (fn: (isLatest: () => boolean) => Promise<boolean>): Promise<boolean> => {
     const mySeq = ++rt.importSeq;
@@ -825,7 +851,7 @@ export function createProjectLifecycleSlice(
         async (client) => {
           const bytes = new Uint8Array(await file.arrayBuffer());
           if (gen !== get().projectGen) return false;
-          const report = await client.appendManuscript(file.name, bytes, options);
+          const report = await h.writeBook(client, () => client.appendManuscript(file.name, bytes, options));
           if (gen !== get().projectGen) return false;
           if (report.undo_depth !== prevUndoDepth + 1) {
             rt.savedUndoDepth = null;
@@ -928,7 +954,7 @@ export function createProjectLifecycleSlice(
           async (client) => {
             let report: StructureReport;
             try {
-              report = await client.applyReplaceManuscript(args);
+              report = await h.writeBook(client, () => client.applyReplaceManuscript(args));
             } catch (err) {
               if (err instanceof QuireError) {
                 errorCode = err.code;
@@ -1011,8 +1037,8 @@ export function createProjectLifecycleSlice(
       set({ treeLimit: nextLimit });
       await h.runAction(async (client) => {
         const report = deps.browserDraftStore.withShelfTitle(await client.inspectStructure(0, nextLimit));
-        if (get().projectGen !== gen) return;
-        set(structureSlicePatch(report));
+        const latest = currentReport(get().structure, report);
+        if (!rt.disposed && get().projectGen === gen && latest) set(structureSlicePatch(latest));
       });
     },
 
@@ -1025,9 +1051,10 @@ export function createProjectLifecycleSlice(
       const targetLimit = Math.max(get().treeLimit, cur.total_nodes + 1);
       return h.runAction(async (client) => {
         const report = deps.browserDraftStore.withShelfTitle(await client.inspectStructure(0, targetLimit));
-        if (get().projectGen !== gen) return null;
-        set({ treeLimit: targetLimit, ...structureSlicePatch(report) });
-        return report;
+        const latest = currentReport(get().structure, report);
+        if (rt.disposed || get().projectGen !== gen || !latest) return null;
+        set({ treeLimit: Math.max(targetLimit, get().treeLimit), ...structureSlicePatch(latest) });
+        return latest;
       });
     },
 
@@ -1094,6 +1121,7 @@ export function createProjectLifecycleSlice(
     resetWorkspaceState,
     syncAfterProjectLoad,
     refreshStructureAndSettings,
+    ensureBookSelection,
     switchBookForNode,
     enqueueImport,
     guardReplaceOrRun,

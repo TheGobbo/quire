@@ -12,6 +12,7 @@ import {
   applyOptimisticImposition,
   applyOptimisticTypography,
   cacheCompiledVolume,
+  currentReport,
   impositionStateDiffers,
   isCaliperOnlyPatch,
   maxUndoDepthOf,
@@ -22,7 +23,7 @@ import {
   typographyStateDiffers,
 } from './helpers';
 import type { RuntimeHelpers } from './runtimeHelpers';
-import { outcomeUnknown } from './textWrites';
+import { outcomeUnknown, unconfirmedWrite } from './writeRecovery';
 import type {
   PendingTypography,
   SliceSet,
@@ -82,7 +83,6 @@ export function createLayoutSlice(
   flushImposition: StoreInternals['flushImposition'];
   requireLayoutRead: StoreInternals['requireLayoutRead'];
   ensureLayoutSettings: StoreInternals['ensureLayoutSettings'];
-  writeLayoutReport: StoreInternals['writeLayoutReport'];
 } {
   // Both queues receive a complete volume. The other queue may already have
   // published a later edit by the time this reply reaches Studio.
@@ -108,9 +108,8 @@ export function createLayoutSlice(
     try {
       const report = await client.inspectStructure(0, get().treeLimit);
       if (get().projectGen !== gen) return false;
-      if ((get().structure?.state_version ?? 0) <= report.state_version) {
-        set(structureSlicePatch(deps.browserDraftStore.withShelfTitle(report)));
-      }
+      const latest = currentReport(get().structure, report);
+      if (latest) set(structureSlicePatch(deps.browserDraftStore.withShelfTitle(latest)));
       return true;
     } catch (error) {
       if (get().projectGen === gen) h.reportProblem(error, null);
@@ -176,7 +175,7 @@ export function createLayoutSlice(
     } catch (error) {
       if (!outcomeUnknown(error)) throw error;
       if (get().projectGen !== gen || rt.disposed) return null;
-      h.reportProblem(error, null);
+      h.reportProblem(unconfirmedWrite(error), null);
       const settings = await client.getVolumeSettings(volId).catch(() => null);
       if (get().projectGen !== gen || rt.disposed) return null;
       if (settings) return { settings, acknowledged: false };
@@ -189,34 +188,6 @@ export function createLayoutSlice(
       markLayoutUnsaved();
       return null;
     }
-  };
-
-  // Presets and nudges return reports, not settings. A lost report cannot tell
-  // which volumes changed. Refresh the entire book unless its version is intact.
-  const writeLayoutReport: StoreInternals['writeLayoutReport'] = async (client, write, preferredVolumeId) => {
-    const { projectGen: gen, volumeSettings, structure } = get();
-    const version = volumeSettings?.state_version ?? structure?.state_version;
-    const current = () => !rt.disposed && get().projectGen === gen;
-    const refresh = async (volumeId?: number) => {
-      const refreshed = await internals.refreshStructureAndSettings(volumeId);
-      if (!refreshed || !current()) return false;
-      if (get().capabilities.can_typeset) await internals.invalidateCompiled(true);
-      return current();
-    };
-    const result = await write().catch(async (error: unknown) => {
-      if (!current()) return null;
-      if (outcomeUnknown(error)) {
-        const live = await client.inspectStructure(0, 0).catch(() => null);
-        if (!current()) return null;
-        if (!live || live.state_version !== version) await refresh();
-      }
-      throw error;
-    });
-    if (!result || !current()) return null;
-    if ('volumes_updated' in result && result.volumes_updated.length > 0) {
-      if (!(await refresh(preferredVolumeId))) return null;
-    }
-    return result;
   };
 
   // Typography and imposition advance history without rewriting literary text.
@@ -707,7 +678,7 @@ export function createLayoutSlice(
       return h.runAction(
         async (client) => {
           const run = () => client.nudgeTrailingPages({ volumeId: volId, ...opts });
-          const report = opts.dryRun ? await run() : await writeLayoutReport(client, run);
+          const report = opts.dryRun ? await run() : await h.writeBook(client, run);
           if (!report || gen !== get().projectGen || (opts.dryRun && !checked())) return null;
           if (opts.dryRun) {
             set({
@@ -779,5 +750,5 @@ export function createLayoutSlice(
     },
   };
 
-  return { actions, requireLayoutRead, ensureLayoutSettings, writeLayoutReport, flushImposition };
+  return { actions, requireLayoutRead, ensureLayoutSettings, flushImposition };
 }

@@ -51,6 +51,7 @@ import {
   STUDIO_READ_CHAPTER_OPTS,
   selectCurrentSheets,
   slugFile,
+  currentReport,
   structureSlicePatch,
 } from './helpers';
 import {
@@ -65,7 +66,8 @@ import {
 } from './chapterWindow';
 import type { RuntimeHelpers } from './runtimeHelpers';
 import type { SelectionController, SelectionPick } from './selection';
-import { displayedVersion, draftLostTarget, outcomeUnknown } from './textWrites';
+import { displayedVersion, draftLostTarget } from './textWrites';
+import { outcomeUnknown, retryRead, unconfirmedWrite } from './writeRecovery';
 import type {
   ApplyBookAssetBatchResult,
   CanvasViewMode,
@@ -277,15 +279,10 @@ export function createEditorSlice(
     const pick = selection.snapshot();
     const volId = pick.volumeId;
     const [images, report, settings] = await Promise.all([
-      readAfterWrite(gen, async () => {
-        try {
-          return await client.inspectImages(volId);
-        } catch (error) {
-          // Retry the read once, never the accepted write.
-          if (!current() || seq !== imageReadSeq || !selection.isVolumePickCurrent(pick)) throw error;
-          return client.inspectImages(volId);
-        }
-      }),
+      readAfterWrite(gen, () => retryRead(
+        () => client.inspectImages(volId),
+        () => current() && seq === imageReadSeq && selection.isVolumePickCurrent(pick),
+      )),
       readAfterWrite(gen, () => client.inspectStructure(0, get().treeLimit)),
       change.kind === 'configure'
         ? undefined
@@ -296,7 +293,8 @@ export function createEditorSlice(
       rt.savedUndoDepth = null;
     }
     // A later edit may have published a newer history while this inventory was loading.
-    const latest = seq === imageReadSeq;
+    const applicable = report && currentReport(get().structure, report);
+    const latest = seq === imageReadSeq && applicable !== null;
     const sameVol = latest && selection.isVolumePickCurrent(pick);
     const recoverInventory = (previous: ImageDiagnostic[]) => {
       const replacements = new Map(change.kind === 'configure' ? [] :
@@ -313,9 +311,10 @@ export function createEditorSlice(
       });
     };
     set((s) => ({
-      ...(latest && report ? structureSlicePatch(deps.browserDraftStore.withShelfTitle(report)) : {}),
+      ...(latest && applicable ? structureSlicePatch(deps.browserDraftStore.withShelfTitle(applicable)) : {}),
       ...(sameVol ? { images: images ?? recoverInventory(s.images) } : {}),
-      ...(sameVol && settings ? { volumeSettings: h.withQueuedOptimistic(volId, settings) } : {}),
+      ...(sameVol && settings && settings.state_version >= (s.volumeSettings?.state_version ?? 0)
+        ? { volumeSettings: h.withQueuedOptimistic(volId, settings) } : {}),
       ...(change.kind === 'configure' ? {} : { assetVersion: s.assetVersion + 1 }),
       ...(change.kind === 'batch' ? { dryRunSummary: null } : {}),
     }));
@@ -375,32 +374,6 @@ export function createEditorSlice(
     await readAfterWrite(gen, () => internals.refreshStructureAndSettings());
   };
 
-  // A lost reply leaves the result unknown. A changed version can also come from
-  // another writer, so refresh the book without acknowledging a draft or shifting indices.
-  const reconcileUnconfirmedWrite = async (
-    client: QuireClient,
-    gen: number,
-    expectedVersion: number | undefined,
-    nodeId?: number,
-  ) => {
-    if (gen !== get().projectGen || rt.disposed) return;
-    const live = await client.inspectStructure(0, 0).catch(() => null);
-    if (gen !== get().projectGen || rt.disposed) return;
-    if (expectedVersion !== undefined && live?.state_version === expectedVersion &&
-        get().structure?.state_version === expectedVersion) return;
-    if (nodeId === undefined) {
-      set((s) => ({ assetVersion: s.assetVersion + 1, textSelection: null, focusedBlock: null }));
-    } else {
-      if (get().textSelection?.nodeId === nodeId) set({ textSelection: null });
-      if (get().focusedBlock?.nodeId === nodeId) set({ focusedBlock: null });
-    }
-    await readAfterWrite(gen, () => internals.refreshStructureAndSettings(
-      undefined, get().treeLimit, nodeId === undefined
-        ? { fromHistory: true, historyEvicted: true }
-        : { changedChapters: [nodeId] },
-    ));
-  };
-
   const writeImage = async <T>(client: QuireClient, gen: number, write: () => Promise<T>) => {
     const version = get().structure?.state_version;
     try {
@@ -411,7 +384,7 @@ export function createEditorSlice(
         // A late gallery read must not restore measurements from before the write.
         const pending = get().images.map(withoutImageMeasurements);
         set({ images: pending });
-        await reconcileUnconfirmedWrite(client, gen, version);
+        await h.reconcileUnconfirmedWrite(client, gen, version);
         const current = () => gen === get().projectGen && seq === imageReadSeq && !rt.disposed;
         if (current() && get().images === pending) {
           const pick = selection.snapshot();
@@ -421,6 +394,7 @@ export function createEditorSlice(
           }
         }
         if (current() && get().activeModal?.kind === 'images') rt.pendingPreviewRefresh = true;
+        throw unconfirmedWrite(error);
       }
       throw error;
     }
@@ -498,8 +472,8 @@ export function createEditorSlice(
             : await client.deleteBlock(nodeId, indices[0], version).then(() => 1);
         } catch (error) {
           if (outcomeUnknown(error)) {
-            await reconcileUnconfirmedWrite(client, projectGen, version, nodeId);
-            throw error;
+            await h.reconcileUnconfirmedWrite(client, projectGen, version, nodeId);
+            throw unconfirmedWrite(error);
           }
           if (!(error instanceof QuireError && error.code === 'stale_preview')) throw error;
           await refreshConflict(client, projectGen, nodeId);
@@ -611,8 +585,8 @@ export function createEditorSlice(
         const previousVersion = expectedVersion ?? get().structure?.state_version;
         const result = await client[direction](expectedVersion).catch(async (error: unknown) => {
           if (outcomeUnknown(error)) {
-            await reconcileUnconfirmedWrite(client, gen, previousVersion);
-            throw error;
+            await h.reconcileUnconfirmedWrite(client, gen, previousVersion);
+            throw unconfirmedWrite(error);
           }
           if (!(error instanceof QuireError && error.code === 'stale_preview')) throw error;
           if (gen === get().projectGen && !rt.disposed) {
@@ -1367,8 +1341,8 @@ export function createEditorSlice(
             return null;
           }
           if (outcomeUnknown(err)) {
-            await reconcileUnconfirmedWrite(client, gen, version, nodeId);
-            throw err;
+            await h.reconcileUnconfirmedWrite(client, gen, version, nodeId);
+            throw unconfirmedWrite(err);
           }
           const raw = err instanceof Error ? err.message : String(err);
           const isTransportErr =
@@ -1488,7 +1462,8 @@ export function createEditorSlice(
             h.pushToast('warn', deps.i18n.t('toast.replaceBlockedByDrafts'));
             return null;
           }
-          const report = await client.replaceText(opts);
+          const apply = () => client.replaceText(opts);
+          const report = opts.dryRun ? await apply() : await h.writeBook(client, apply);
           if (gen !== get().projectGen) return report;
           if (opts.dryRun) {
             set({
@@ -1522,7 +1497,8 @@ export function createEditorSlice(
             h.pushToast('warn', deps.i18n.t('toast.smartTypographyBlockedByDrafts'));
             return null;
           }
-          const report = await client.applySmartTypography(opts);
+          const apply = () => client.applySmartTypography(opts);
+          const report = opts.dryRun ? await apply() : await h.writeBook(client, apply);
           if (gen !== get().projectGen) return report;
           if (opts.dryRun) {
             set({

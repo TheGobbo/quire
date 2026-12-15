@@ -4,6 +4,7 @@ import { makeTestVolumeSettings } from '@/state/store/testFixtures';
 import { buildStoredZip, isSessionExpiredError, LocalHttpQuireClient } from './httpClient';
 import {
   type AssetBatchStageReport,
+  BeforeCommandError,
   type ImpositionPreviewResult,
   QuireError,
   type StagedBatchFilePayload,
@@ -44,6 +45,28 @@ describe('LocalHttpQuireClient', () => {
     expect(isSessionExpiredError(404, '{"error":"session expired"}')).toBe(false);
     expect(isSessionExpiredError(404, 'Asset not found')).toBe(false);
     expect(isSessionExpiredError(500, 'session expired')).toBe(false);
+  });
+
+  it.each(['upload', 'command'])('distinguishes a lost %s reply during an import', async (stage) => {
+    const client = makeClient();
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'DELETE') return new Response(null, { status: 204 });
+      if (String(input).includes('/api/upload')) {
+        if (stage === 'command') return jsonResponse({ upload_id: 'up' });
+      } else if (JSON.parse(String(init?.body)).method === 'initialize') {
+        return jsonResponse({ result: {} }, 200, { 'Mcp-Session-Id': 'sid' });
+      }
+      throw new TypeError('Failed to fetch');
+    });
+    try {
+      await client.init();
+      const result = await client.importManuscript('book.md', new Uint8Array([1])).catch((e) => e);
+      expect(result).toMatchObject({ code: 'network_error' });
+      expect(result instanceof BeforeCommandError).toBe(stage === 'upload');
+    } finally {
+      await client.dispose();
+      vi.unstubAllGlobals();
+    }
   });
 
   it('avoids copying full ArrayBuffer uploads while still copying subarray slices', async () => {

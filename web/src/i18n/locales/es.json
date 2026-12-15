@@ -1223,6 +1223,7 @@
   "errors.imposeFailed": "La imposición se detuvo. {cause}",
   "errors.serverBusy": "Quire ya tiene el máximo de libros abiertos a la vez. Cierra una ventana o pestaña sin uso e inténtalo de nuevo.",
   "errors.tooManyConnections": "Quire está atendiendo demasiadas solicitudes en este momento. Espera un instante e inténtalo de nuevo.",
+  "errors.writeUnconfirmed": "No se pudo confirmar el cambio. Revisa el libro antes de volver a intentarlo.",
   "errors.serverUnreachable": "Quire local no responde. Reinicia la app e inténtalo de nuevo.",
   "errors.sessionExpired": "La sesión expiró. Reabre desde la Estantería o restaura tu borrador.",
   "errors.requestBlocked": "Solicitud bloqueada por la política de seguridad local. Abre Studio directamente en http://127.0.0.1 o http://localhost en el puerto del servidor.",

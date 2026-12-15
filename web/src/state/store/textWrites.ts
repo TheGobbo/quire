@@ -1,19 +1,9 @@
-import { QuireError, type ChapterView, type EditBlockResult, type QuireClient } from '@/client/types';
+import type { ChapterView, EditBlockResult, QuireClient } from '@/client/types';
 import { firstBlock, rereadChapter } from './chapterWindow';
 import { STUDIO_READ_CHAPTER_OPTS } from './helpers';
 import type { SliceSet, StoreGet, StudioActions, StudioRuntime, TextDraft } from './types';
 
 type Write = Promise<EditBlockResult | null>;
-
-/** A request can reach the engine even when its reply is lost or truncated. */
-export function outcomeUnknown(error: unknown): boolean {
-  if (error instanceof QuireError) {
-    return error.code === 'network_error' || error.code === 'request_timeout' || error.code === 'internal';
-  }
-  const raw = error instanceof Error ? error.message : String(error);
-  return error instanceof SyntaxError || error instanceof TypeError ||
-    /^(?:Failed to fetch|NetworkError|Load failed)\b|^Failed to reach Local Native server|^HTTP 5\d\d\b/i.test(raw);
-}
 
 export function draftLostTarget(draft: TextDraft | undefined, chapter: ChapterView, index: number) {
   if (!draft?.target) return false;

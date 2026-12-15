@@ -198,6 +198,16 @@ export function closeModalPatch(
   return s.activeModal?.kind === kind ? { activeModal: null } : {};
 }
 
+/** Late reads may neither undo a newer edit nor collapse an expanded chapter list. */
+export function currentReport(current: StructureReport | null, next: StructureReport): StructureReport | null {
+  if (!current || next.state_version > current.state_version) return next;
+  if (next.state_version < current.state_version) return null;
+  if (next.tree_truncated && current.tree.length > next.tree.length) {
+    return { ...next, tree: current.tree, tree_truncated: current.tree_truncated };
+  }
+  return next;
+}
+
 /** Keeps `structure`, `isPdfProject`, and `capabilities` strictly in lockstep on every write. */
 export function structureSlicePatch(report: StructureReport | null) {
   return {
