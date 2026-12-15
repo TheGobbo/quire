@@ -14,7 +14,7 @@ index b3300439a5c0e7ef36c13d19794d172326169e24..0224d9cd3680db558ef1b6ea9e1d057f
        loadingTask._capability.reject(wrapReason(ex));
      });
 diff --git a/build/pdf.worker.mjs b/build/pdf.worker.mjs
-index e33f30991d4e81617c2fec43e4eec96de095a39d..11d444556b10752f46a63ef0bf6d248714fcfc0f 100644
+index e33f30991d4e81617c2fec43e4eec96de095a39d..1dd655ee4423bc13cfac8b25fdb4fa2115ef737f 100644
 --- a/build/pdf.worker.mjs
 +++ b/build/pdf.worker.mjs
 @@ -1376,6 +1376,7 @@ function getInheritableProperty({
@@ -74,7 +74,7 @@ index e33f30991d4e81617c2fec43e4eec96de095a39d..11d444556b10752f46a63ef0bf6d2487
        operatorList: opList,
        fallbackFontDict: this._fallbackFontDict
      });
-@@ -59337,18 +59351,16 @@ class Page {
+@@ -59337,22 +59351,54 @@ class Page {
      });
    }
    #getInheritableProperty(key, getArray = false) {
@@ -100,7 +100,46 @@ index e33f30991d4e81617c2fec43e4eec96de095a39d..11d444556b10752f46a63ef0bf6d2487
      });
    }
    get content() {
-@@ -59654,7 +59666,7 @@ class Page {
+-    return this.pageDict.getArray("Contents");
++    const { xref, suppressEncryption } = this.pageDict;
++    if (!xref) {
++      return this.pageDict.getArray("Contents");
++    }
++    // Quire: resolve only the Contents root and its immediate members. Mark
++    // active links as circular, then cache final refs, never consumed streams.
++    let aliases;
++    const resolve = value => {
++      let ref, path;
++      while (value instanceof Ref) {
++        ref = aliases?.get(value) ?? value;
++        try {
++          value = xref.fetchIfRef(ref, suppressEncryption);
++        } catch (reason) {
++          if (reason instanceof MissingDataException) {
++            throw reason;
++          }
++          this.#onSubStreamError(reason, ref);
++          value = null;
++        }
++        if (value instanceof Ref) {
++          aliases ??= new RefMap();
++          aliases.put(ref, CIRCULAR_REF);
++          (path ??= []).push(ref);
++        }
++      }
++      if (path) {
++        for (const alias of path) {
++          aliases.put(alias, ref);
++        }
++      }
++      return value;
++    };
++    const content = resolve(this.pageDict.get("Contents"));
++    return Array.isArray(content) ? content.map(resolve) : content;
+   }
+   get resources() {
+     const resources = this.#getInheritableProperty("Resources");
+@@ -59654,7 +59700,7 @@ class Page {
      const opListPromises = [];
      for (const annotation of annotations) {
        if (intentAny || intentDisplay && annotation.mustBeViewed(annotationStorage, renderForms) && annotation.mustBeViewedWhenEditing(isEditing, modifiedIds) || intentPrint && annotation.mustBePrinted(annotationStorage)) {
