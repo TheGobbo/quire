@@ -6,7 +6,6 @@ import type {
   ContractBounds,
   DpiSeverity,
 } from '@/client/types';
-import { shortAssetName } from '@/features/panels/assetNames';
 import { useAssetObjectUrl } from '@/features/useAssetObjectUrl';
 import { useI18n } from '@/i18n';
 import { QBadge, QButton, QCheckbox, QDialog, QFilename, filenameEdges, QWindowedList, useDelayedPending, useMediaQuery } from '@/ui';
@@ -28,6 +27,10 @@ function severityTone(sev: DpiSeverity | null | undefined): 'ok' | 'warn' | 'dan
   return 'neutral';
 }
 
+function targetName(row: AssetBatchRow) {
+  return row.matched_export_name || row.matched_asset_id || '';
+}
+
 function RowThumb({ assetId }: { assetId?: string | null }) {
   const url = useAssetObjectUrl(assetId ?? null);
   return (
@@ -47,6 +50,7 @@ export function ReplaceAllDialog({ batch, bounds, onDownloadAll }: ReplaceAllDia
   const { selectedIds, overLimitBytes } = selection;
 
   const labels = useMemo(() => filenameEdges(report?.rows.map((row) => row.filename) ?? []), [report]);
+  const targets = useMemo(() => filenameEdges(report?.rows.map(targetName) ?? []), [report]);
   const rowsWithOverflow = useMemo(() => {
     if (!report) return [];
     const list: Array<AssetBatchRow | { kind: 'more'; count: number }> = [...report.rows];
@@ -285,11 +289,7 @@ export function ReplaceAllDialog({ batch, bounds, onDownloadAll }: ReplaceAllDia
                 const isMatched = entry.status === 'matched' && Boolean(entry.matched_asset_id);
                 const checked = isMatched && selectedIds.has(entry.matched_asset_id!);
                 const hasDecoded = entry.status === 'matched' || entry.status === 'unchanged';
-                const targetName = entry.matched_export_name
-                  ? shortAssetName(entry.matched_export_name)
-                  : entry.matched_asset_id
-                    ? shortAssetName(entry.matched_asset_id)
-                    : '';
+                const target = targetName(entry);
 
                 return (
                   <div
@@ -323,7 +323,7 @@ export function ReplaceAllDialog({ batch, bounds, onDownloadAll }: ReplaceAllDia
                       {entry.matched_asset_id ? '→' : ''}
                     </span>
                     <span role="gridcell" className={styles.raIllusCell} data-q-tip={entry.matched_asset_id || undefined}>
-                      {targetName}
+                      {target && <QFilename name={target} fixed edges={targets} />}
                     </span>
                     <span role="gridcell" className={styles.raStatus}>
                       <span

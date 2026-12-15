@@ -14,7 +14,6 @@ import {
   svgAspectError,
   trimSizePt,
 } from '@/features/panels/artworkFraming';
-import { shortAssetName } from '@/features/panels/assetNames';
 import { useI18n } from '@/i18n';
 import {
   DRAG_HIT_TARGET_PX,
@@ -127,6 +126,7 @@ export function IllustrationsStageTools({
 
 export interface IllustrationsStageProps {
   item: ImageDiagnostic;
+  name: string;
   previewUrl: string | null;
   values: ImageSpecValues;
   metrics: LiveImageMetrics;
@@ -203,6 +203,7 @@ function CropHandle({
  */
 export function IllustrationsStage({
   item,
+  name,
   previewUrl,
   values,
   metrics,
@@ -624,7 +625,7 @@ export function IllustrationsStage({
                 {/* Rotated raster/vector image */}
                 <img
                   src={shownUrl}
-                  alt={shortAssetName(item.asset_id)}
+                  alt={name}
                   draggable={false}
                   className={styles.cropSourceImg}
                   style={{
@@ -930,7 +931,7 @@ export function IllustrationsStage({
                     ) : (
                       <img
                         src={shownUrl}
-                        alt={shortAssetName(item.asset_id)}
+                        alt={name}
                         draggable={false}
                         className={styles.framedImg}
                         style={framedStyle()}
@@ -1039,7 +1040,7 @@ export function IllustrationsStage({
                         ) : (
                           <img
                             src={shownUrl}
-                            alt={shortAssetName(item.asset_id)}
+                            alt={name}
                             draggable={false}
                             className={styles.framedImg}
                             style={framedStyle()}
@@ -1209,14 +1210,14 @@ export function IllustrationsStage({
         <QLightbox
           open={inspectOpen}
           onOpenChange={onInspectOpenChange}
-          title={shortAssetName(item.asset_id)}
+          title={name}
           closeLabel={t('common.close')}
           testId="image-inspect-lightbox"
         >
           <div className={styles.lightboxBody}>
             <img
               src={shownUrl}
-              alt={shortAssetName(item.asset_id)}
+              alt={name}
               className={styles.lightboxImg}
               style={{
                 filter: showOriginal ? 'none' : filterCss,

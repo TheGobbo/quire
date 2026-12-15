@@ -34,10 +34,7 @@ import {
   sheetLocationForPage,
   spreadStart,
 } from '@/features/canvas/spreadMath';
-import {
-  pickIllustrationTargetNodeId,
-  shortAssetName,
-} from '@/features/panels/assetNames';
+import { pickIllustrationTargetNodeId } from '@/features/panels/assetNames';
 import type { MessageKey, Translate } from '@/i18n';
 import {
   chapterLocation,
@@ -1605,7 +1602,7 @@ export function createEditorSlice(
             kind: 'replace', prevUndoDepth, volumeId: volId, diagnostics: [updated],
           });
           if (!current) return null;
-          h.pushToast('ok', deps.i18n.t('toast.imageReplaced', { name: shortAssetName(assetId) }));
+          h.pushToast('ok', deps.i18n.t('toast.imageReplaced', { name: updated.export_name ?? assetId }));
           for (const warn of updated.structured_warnings ?? []) {
             if (warn.detail?.kind === 'undo_budget_exceeded') {
               h.pushToast('warn', formatStructuredWarning(warn, deps.i18n));

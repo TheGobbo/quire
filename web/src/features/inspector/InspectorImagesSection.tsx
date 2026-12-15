@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import type { ImageDiagnostic } from '@/client/types';
-import { pickIllustrationTargetNodeId, shortAssetName } from '@/features/panels/assetNames';
+import { assetLabels, pickIllustrationTargetNodeId } from '@/features/panels/assetNames';
 import { imageRoleLabel, imageWarningHint } from '@/features/panels/inspectorWarnings';
 import { useI18n } from '@/i18n';
 import {
@@ -9,7 +9,7 @@ import {
   useStudioSelector,
   useStudioStoreApi,
 } from '@/state/studioStore';
-import { QBadge, QButton } from '@/ui';
+import { filenameEdges, QBadge, QButton } from '@/ui';
 import { Fleuron, Image as ImageIcon, PageFrame, SlidersHorizontal } from '@/ui/icons';
 import { CappedSectionList, InspectorRow } from './InspectorRow';
 import styles from './Inspector.module.css';
@@ -32,6 +32,8 @@ export function InspectorImagesSection({
   const store = useStudioStoreApi();
   const pages = useStudioSelector((s) => s.volumeSettings?.book_pages);
   const widthMin = useStudioSelector((s) => (s.volumeSettings?.bounds ?? s.structure?.bounds)?.image.width_percent.min);
+  const labels = useMemo(() => assetLabels(warnings), [warnings]);
+  const edges = useMemo(() => filenameEdges([...labels.values()]), [labels]);
   const placedTitles = useMemo(() => {
     const titles = new Map<string, string>();
     for (const { key, title } of pages ?? []) {
@@ -122,7 +124,7 @@ export function InspectorImagesSection({
           (node != null ? chapterTitles.get(node) : placedTitles.get(addedId ?? `divider:${image.node_id}`)) ||
           imageRoleLabel(role, t) || '';
         const action = actionFor(image, location);
-        const displayName = shortAssetName(image.export_name ?? assetId);
+        const displayName = labels.get(assetId)!;
         const reference = [page && t('canvas.pageNum', { page: formatNumber(page, 0) }), location]
           .filter(Boolean).join(' · ');
         const dpi = image.effective_dpi != null
@@ -132,7 +134,8 @@ export function InspectorImagesSection({
           <InspectorRow
             key={JSON.stringify([role, image.node_id, addedId, assetId])}
             title={displayName}
-            capitalizeTitle
+            capitalizeTitle={displayName !== (image.export_name ?? assetId)}
+            filenameEdges={edges}
             current={page != null && page === activePage}
             outcomeSlot={
               <QBadge
