@@ -1374,6 +1374,68 @@ fn mcp_set_imposition_auto_creep_and_embedded_asset_conflict_code() {
 }
 
 #[test]
+fn node_kind_choices_match_core_grouping_and_leaf_updates_on_both_transports() {
+    use crate::mcp::McpTransport;
+    use crate::mcp::schema::{schema_for_validation, tool_definitions};
+    use quire_core::structure::group_literary_nodes;
+
+    let (tmp, host) = temp_mcp_host("node-kinds");
+    let files = Arc::new(FileStore::new().unwrap());
+    let http = http_ctx(&files);
+    let archive = sample_archive("Node kinds");
+    let schema = schema_for_validation::<NodeKind>();
+    let kinds = schema["enum"].as_array().unwrap();
+    for ctx in [None, Some(&http)] {
+        let mut srv = McpServer::with_host(Arc::clone(&host), false);
+        let tools = tool_definitions(McpTransport::from_http_ctx(ctx))
+            .as_array()
+            .unwrap();
+        let choices = |name: &str| {
+            let tool = tools.iter().find(|tool| tool["name"] == name).unwrap();
+            tool["inputSchema"]["properties"]["kind"]["enum"]
+                .as_array()
+                .unwrap()
+        };
+        let group = choices("group_nodes");
+        let update = choices("update_node");
+        assert!(group.iter().all(|value| kinds.contains(value)));
+        assert!(update.contains(&Value::Null));
+        for value in kinds {
+            srv.session.load_project_archive(&archive).unwrap();
+            let kind = serde_json::from_value(value.clone()).unwrap();
+            let mut work = srv.session.project().unwrap().work().unwrap().clone();
+            let allowed =
+                group_literary_nodes(&mut work, kind, "Section".into(), &[NodeId(1)]).is_ok();
+            assert_eq!(group.contains(value), allowed, "group_nodes.kind={value}");
+            let version = srv.session.state_version();
+            let result = srv.dispatch_tool(
+                "group_nodes",
+                &json!({"kind": value, "title": "Section", "member_ids": [1]}),
+                ctx,
+            );
+            if allowed {
+                let id = result.unwrap()["created_node_id"].clone();
+                srv.dispatch_tool("ungroup_node", &json!({"node_id": id}), ctx)
+                    .unwrap();
+            } else {
+                assert_eq!(result.unwrap_err().structured.code, "invalid_input");
+                assert_eq!(srv.session.state_version(), version);
+            }
+
+            assert!(update.contains(value), "update_node.kind={value}");
+            srv.dispatch_tool("update_node", &json!({"node_id": 1, "kind": value}), ctx)
+                .unwrap();
+            assert_eq!(
+                srv.session.project().unwrap().work().unwrap().tree[0].kind,
+                kind
+            );
+        }
+    }
+    files.cleanup();
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
 fn mcp_block_writes_validate_the_version_returned_by_read_chapter_on_both_transports() {
     use crate::mcp::McpTransport;
     use crate::mcp::schema::tool_definitions;

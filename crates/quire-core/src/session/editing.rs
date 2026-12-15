@@ -682,7 +682,7 @@ impl QuireSession {
                 self.project_mut()?.refresh_book_subtitles()?;
                 if metadata_changed
                     && let Some(k) = kind
-                    && !matches!(k, NodeKind::Part | NodeKind::Volume | NodeKind::Book)
+                    && !k.is_container()
                 {
                     for vol in &mut self.project_mut()?.volumes {
                         vol.layout.divider_page_assets.remove(&node_id);

@@ -135,6 +135,7 @@ pub(super) struct DiscardStagedMcpArgs {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct GroupNodesMcpArgs {
+    #[schemars(schema_with = "NodeKind::container_schema")]
     pub(super) kind: NodeKind,
     pub(super) title: String,
     pub(super) member_ids: Vec<NodeId>,

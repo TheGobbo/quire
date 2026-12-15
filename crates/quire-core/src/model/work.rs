@@ -195,6 +195,19 @@ pub enum NodeKind {
     BackMatter,
 }
 
+impl NodeKind {
+    const CONTAINERS: &[Self] = &[Self::Part, Self::Volume, Self::Book];
+
+    pub(crate) fn is_container(self) -> bool {
+        Self::CONTAINERS.contains(&self)
+    }
+
+    #[cfg(feature = "schemars")]
+    pub fn container_schema(_gen: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({ "type": "string", "enum": Self::CONTAINERS })
+    }
+}
+
 /// Returns `true` when a BCP-47 language tag's primary subtag is a right-to-left script language.
 pub fn is_rtl_language(lang: &str) -> bool {
     let primary = primary_lang_subtag(lang);
