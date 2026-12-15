@@ -721,6 +721,7 @@ describe('quire-core mirror parity', () => {
       authorLine: 'Oscar Wilde',
       versoHead: 'Oscar Wilde',
       chapterTitle: 'The Ghost',
+      inlineTitle: 'The Garden',
       partTitle: null,
       labelWord: { before: 'Chapter ', after: '' },
       sampleDropLetter: 'T',

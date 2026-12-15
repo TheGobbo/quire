@@ -120,6 +120,10 @@ export const BOOK_OPTIONS_ENUM_DEFAULTS = {
 } as const satisfies TypographyPatch & { toc: TocConfig };
 
 /** Combined form values bound by Book Options (`LayoutSpec` + `TocConfig`). */
+export function hasInlineChapterGap(layout: Pick<LayoutSpec, 'chapter_start'>): boolean {
+  return layout.chapter_start === 'same_page';
+}
+
 export type BookOptionsFormValues = LayoutSpec & { toc: TocConfig };
 
 const NUM_EPS = 1e-6;

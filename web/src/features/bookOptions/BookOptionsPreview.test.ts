@@ -38,6 +38,7 @@ function fakeT(key: string): string {
     'bookOpt.previewSchematicTip': 'Schematic diagram.',
     'bookOpt.previewEstimatedTip': 'Estimated.',
     'bookOpt.previewNoteOpenerFull': 'Opener fills page',
+    'bookOpt.previewNoteInlineFull': 'Inline heading may move',
     'bookOpt.previewNoteTitleWide': 'Title wraps or clips',
     'bookOpt.previewNoteHeadWide': 'Head overflows',
     'bookOpt.previewNoteTip': 'Based on real trim size.',
@@ -98,6 +99,25 @@ describe('BookOptionsPreview schematic diagram', () => {
     );
   });
 
+  it('checks both fresh and inline opener heights independently of the schematic page size', () => {
+    const v = {
+      ...baseValues(), trim_height_mm: 140, margin_top_mm: 20, margin_bottom_mm: 20,
+      chapter_top_space_mm: 8, chapter_break_space_mm: 6,
+    };
+    const texts = resolveBookPreviewTexts(v, [], null, { before: 'Chapter ', after: '' }, fakeT);
+    for (const chapter_start of ['same_page', 'next_page', 'recto'] as const) {
+      for (const singlePage of [false, true]) {
+        const notes = (top: number, gap: number) => computeBookPreviewNotes(
+          'chapter', { ...v, chapter_start, chapter_top_space_mm: top, chapter_break_space_mm: gap },
+          bounds, gap, texts, singlePage,
+        );
+        expect(notes(8, 6)).toEqual([]);
+        expect(notes(90, 6)).toEqual(['openerFull']);
+        expect(notes(8, 90)).toEqual(chapter_start === 'same_page' ? ['inlineFull'] : []);
+      }
+    }
+  });
+
   it('resolves off-view tab outlines when hovering parts belonging to another view', () => {
     const v = baseValues();
     expect(resolveBookOffView('accentRunningHead', 'chapter', v)).toBe('body');
@@ -114,14 +134,21 @@ describe('BookOptionsPreview schematic diagram', () => {
       chapter_top_space_mm: 24,
       chapter_heading_ornament_asset: 'flourish',
     };
-    const renderView = (view: BookPreviewTab, activePart: BookPreviewLink | null, headingArtUrl?: string) =>
+    const renderView = (
+      view: BookPreviewTab,
+      activePart: BookPreviewLink | null,
+      headingArtUrl?: string,
+      values: BookOptionsFormValues = v,
+      phone = false,
+      effectiveChapterBreakSpaceMm = values.chapter_break_space_mm,
+    ) =>
       renderBookOptionsPreview({
         ctx: {
           view,
           sectionId: 'openings',
-          values: v,
-          box: { w: 520, h: 380 },
-          phone: false,
+          values,
+          box: phone ? { w: 320, h: 300 } : { w: 520, h: 380 },
+          phone,
           activePart,
           isLinked: (part) =>
             activePart !== null &&
@@ -135,7 +162,7 @@ describe('BookOptionsPreview schematic diagram', () => {
           }),
         },
         bounds,
-        effectiveChapterBreakSpaceMm: 12,
+        effectiveChapterBreakSpaceMm,
         defaultChapterLabel: { before: 'Chapter ', after: '' },
         titlePageLines: null,
         tocPreview: [],
@@ -160,6 +187,19 @@ describe('BookOptionsPreview schematic diagram', () => {
     const linkedSink = renderView('chapter', 'chapterSink');
     const linkedHtml = renderHtml(linkedSink.figure);
     expect(linkedHtml).toMatch(/data-link="chapterSink"[^>]*data-linked=""/);
+
+    for (const phone of [false, true]) {
+      for (const [chapter_break_space_mm, printed] of [[0, 2], [1, 2], [7.5, 7.5]]) {
+        const same = { ...v, chapter_start: 'same_page' as const, chapter_break_space_mm };
+        for (const part of ['chapterSink', 'inlineGap'] as const) {
+          const html = renderHtml(renderView('chapter', part, undefined, same, phone, printed).figure);
+          expect(html).toMatch(/data-dim="chapterSink"[^>]*><b>24 mm<\/b>/);
+          expect(html).toContain(`data-dim="inlineGap" aria-hidden="true"><b>${printed} mm</b>`);
+          expect(html).toMatch(new RegExp(`data-link="${part}"[^>]*data-linked=""`));
+          expect(html.match(/data-linked=""/g)).toHaveLength(1);
+        }
+      }
+    }
 
     const bodyRes = renderView('body', 'runningHeaders');
     const bodyHtml = renderHtml(bodyRes.figure);

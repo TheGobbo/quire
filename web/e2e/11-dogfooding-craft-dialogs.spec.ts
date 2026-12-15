@@ -1014,18 +1014,22 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
     expect(await dispatchWheel(topSpace, { deltaY: 120, ctrlKey: true })).toBe(true);
     await expect(topSpace).toHaveValue('0');
 
-    // Sink and inline gap share one slot: Same page swaps the sink for the inline gap, linked.
+    // A chapter can open a fresh page or follow text in the same book.
     await page.getByTestId('select-chapter-start').click();
     await page.getByRole('option', { name: /Same page/i }).click();
-    await expect(page.getByTestId('input-chapter-top-space')).toHaveCount(0);
-    await expect(page.getByTestId('input-chapter-break-space')).toBeEnabled();
-    await page.getByTestId('input-chapter-break-space').hover();
-    await expect(previewStage).toHaveAttribute('data-active-link', 'inlineGap');
-    await page
-      .locator('[data-testid="book-options-preview"] [data-link="inlineGap"]')
-      .first()
-      .click();
-    await expect(page.getByTestId('input-chapter-break-space')).toBeFocused();
+    const gap = page.getByTestId('input-chapter-break-space');
+    await expect(topSpace).toHaveValue('0');
+    await expect(gap).toBeEnabled();
+    await topSpace.fill('23');
+    await topSpace.press('Enter');
+    for (const [field, link] of [[gap, 'inlineGap'], [topSpace, 'chapterSink']] as const) {
+      await field.hover();
+      await expect(previewStage).toHaveAttribute('data-active-link', link);
+      const part = previewStage.locator(`[data-link="${link}"]`);
+      await expect(part).toHaveAttribute('data-linked', '');
+      await part.click();
+      await expect(field).toBeFocused();
+    }
 
     await bookDialog.getByRole('button', { name: 'Close Book Options' }).click();
     await expect(bookDialog).toBeHidden();
