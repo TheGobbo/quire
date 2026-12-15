@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import type { TypographyPatch } from '@/client/types';
 import { useAssetObjectUrl } from '@/features/useAssetObjectUrl';
 import { useOptionDrafts } from '@/features/useOptionDrafts';
 import { useI18n } from '@/i18n';
@@ -8,7 +7,7 @@ import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import { QOptionsDialog, scrollElementIntoContainer, useBlurCommitField } from '@/ui';
 import { BookOpen, FileText, RotateCcw, StackedPages } from '@/ui/icons';
 import { woodcutAlphabet } from '@/features/panels/assetNames';
-import { buildBookOptionsSections } from './bookOptions.options';
+import { buildBookOptionsSections, toTypographyPatch } from './bookOptions.options';
 import {
   type BookOptionsFormValues,
   type BookPreviewLink,
@@ -40,11 +39,6 @@ function useImageAspect(url: string | null): number | null {
     };
   }, [url]);
   return meta && meta.url === url ? meta.ratio : null;
-}
-
-/** Converts a partial `BookOptionsFormValues` change from `QOptionsDialog` into a core patch. */
-function toTypographyPatch(patch: Partial<BookOptionsFormValues>): TypographyPatch {
-  return patch as TypographyPatch;
 }
 
 /**
@@ -211,14 +205,6 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
     [setBookOptionsOpen],
   );
 
-  const handleChange = useCallback(
-    (patch: Partial<BookOptionsFormValues>) => {
-      invalidate();
-      void updateTypography(toTypographyPatch(patch));
-    },
-    [invalidate, updateTypography],
-  );
-
   if (!layout || !toc || !bounds || !volumeSettings) return null;
 
   const ornaments = localAssets?.ornaments ?? [];
@@ -255,6 +241,12 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
   const tocDraft = draftOf(tocTitleField);
 
   const formValues: BookOptionsFormValues = { ...layout, toc };
+  const handleChange = (change: Partial<BookOptionsFormValues>) => {
+    const patch = toTypographyPatch(formValues, change);
+    if (!patch) return;
+    invalidate();
+    void updateTypography(patch);
+  };
   const previewValues: BookOptionsFormValues = {
     ...layout,
     ...(sceneDraft !== null ? { scene_break_glyph: sceneDraft } : {}),

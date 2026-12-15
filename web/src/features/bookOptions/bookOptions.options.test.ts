@@ -5,6 +5,7 @@ import { warningActionsFor } from '@/features/panels/inspectorWarnings';
 import { defaultTranslator } from '@/i18n';
 import { walkShownFields } from '@/ui/options/useOptionsState';
 import { makeTestVolumeSettings, TEST_CONTRACT_BOUNDS } from '@/state/store/testFixtures';
+import { type BookOptionsField, toTypographyPatch } from './bookOptions.options';
 import {
   extractCoreStructKeys,
   verifyOptionsBounds,
@@ -28,7 +29,7 @@ const noopText = {
   cancel: () => {},
 };
 
-function makeBookSections() {
+function makeBookSections(bookHasGroups = false) {
   const settings = makeTestVolumeSettings();
   const values: BookOptionsFormValues = { ...settings.layout, toc: settings.toc };
   const sections = buildBookOptionsSections({
@@ -38,7 +39,7 @@ function makeBookSections() {
     initialsByLetter: { A: 'initial-A' },
     artworkDiagnostics: [],
     defaultChapterLabel: { before: 'Chapter ', after: '' },
-    bookHasGroups: false,
+    bookHasGroups,
     maxTocLevel: 2,
     customPageCount: 1,
     labelTextField: noopText,
@@ -50,10 +51,54 @@ function makeBookSections() {
     onOpenAssets: () => {},
     onOpenBookPages: () => {},
   });
-  return { sections, values };
+  const fields = new Map<string, BookOptionsField>();
+  walkShownFields(sections, values, ({ field }) => fields.set(field.id, field));
+  return { sections, values, fields };
 }
 
 describe('Book Options definition contract', () => {
+  it.each([false, true])('keeps a pending heading out of independent Contents choices (groups %s)', (grouped) => {
+    const { values, fields } = makeBookSections(grouped);
+    const before = {
+      ...values,
+      toc: { ...values.toc, enabled: false, depth: 1, title: 'Pending heading' },
+    };
+    const enable = fields.get('toc.enabled')!.set!(true, before);
+    const enabled = { ...before, ...enable };
+    expect(enabled.toc.title).toBe(before.toc.title);
+    expect(toTypographyPatch(before, enable)).toEqual({
+      toc: grouped ? { enabled: true, depth: 2 } : { enabled: true },
+    });
+    expect(toTypographyPatch(enabled, fields.get('toc.enabled')!.set!(false, enabled)))
+      .toEqual({ toc: { enabled: false } });
+
+    const style = fields.get('toc.style')!.set!;
+    const depth = fields.get('toc.depth')!.set!;
+    const selection = style('clean', enabled);
+    const pending = { ...enabled, ...selection };
+    expect(toTypographyPatch(enabled, selection)).toEqual({ toc: { style: 'clean' } });
+    expect(toTypographyPatch(pending, depth('3', pending))).toEqual({ toc: { depth: 3 } });
+    expect(toTypographyPatch(pending, style(enabled.toc.style, pending)))
+      .toEqual({ toc: { style: enabled.toc.style } });
+    expect(toTypographyPatch(pending, style('clean', pending))).toBeNull();
+  });
+
+  it('sends only the toggled ink target, including a reversal before confirmation', () => {
+    const { values, fields } = makeBookSections();
+    const targets = fields.get('accent_targets')!.chips!;
+    const chips = typeof targets === 'function' ? targets(values) : targets;
+    expect(chips).toHaveLength(Object.keys(values.accent_targets).length);
+    for (const chip of chips) {
+      const on = chip.pressed(values);
+      const change = chip.onToggle(!on, values)!;
+      const pending = { ...values, ...change };
+      expect(toTypographyPatch(values, change)).toEqual({ accent_targets: { [chip.id]: !on } });
+      expect(toTypographyPatch(pending, chip.onToggle(on, pending)!))
+        .toEqual({ accent_targets: { [chip.id]: on } });
+      expect(toTypographyPatch(pending, change)).toBeNull();
+    }
+  });
+
   it('binds every numeric field against ContractBounds with zero orphan bounds', () => {
     const { sections, values } = makeBookSections();
     expect(verifyOptionsStructure(sections, values)).toEqual([]);
