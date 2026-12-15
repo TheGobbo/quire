@@ -190,6 +190,31 @@ test.describe('Exit Doors manuscript export (EPUB, DOCX, Markdown, Typst)', () =
     expect(readme).toContain('0.15.1');
   });
 
+  test('each new export report scrolls into the phone sheet without taking keyboard focus', async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('quire.locale', 'de'));
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await openStudio(page, { width: 390, height: 740 });
+    const title = 'Folio';
+    await importEpubFromWelcome(page, 'folio.epub', buildSampleEpub({ title, chapters: 2 }), title);
+    const id = (name: string) => page.getByTestId(name);
+    await id('ribbon-tab-file').click();
+    await id('ribbon-export-manuscript').click();
+    await id('export-format-markdown').click();
+    await id('export-opt-bundle-images').click();
+    const submit = id('export-manuscript-submit');
+    const report = id('export-manuscript-report');
+    const exportAndCheck = async () => {
+      await Promise.all([page.waitForEvent('download'), submit.press('Enter')]);
+      await expect(report).toBeInViewport({ ratio: 0.99 });
+      await expect(submit).toBeFocused();
+    };
+    await exportAndCheck();
+    await id('export-format-epub').click();
+    await expect(report).toBeHidden();
+    await id('export-format-markdown').click();
+    await exportAndCheck();
+  });
+
   test('the excluded count matches the chapters restored to EPUB beyond the loaded outline', async ({ page }) => {
     await openStudio(page);
     const title = 'Long manuscript';
