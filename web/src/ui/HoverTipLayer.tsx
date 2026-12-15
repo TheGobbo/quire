@@ -145,30 +145,30 @@ export function HoverTipLayer() {
     let autoDismissTimer: number | null = null;
     let activeTarget: Element | null = null;
     let suppressedTarget: Element | null = null;
-    let suppressClickUntil = 0;
+    // A held touch can outlast the tooltip. Suppress its click, never the next tap.
+    let heldTouch: number | null = null;
     let lastModality: 'keyboard' | 'pointer' = 'pointer';
     // Where the mouse last moved. A pointerover at this same spot comes from layout moving an
     // element under a still pointer (a tab that widens on click), not from the user.
     let lastX = Number.NaN;
     let lastY = Number.NaN;
     let stillTarget: Element | null = null;
-    let touchPending: {
+    let touchPress: {
       id: number;
-      el: Element;
       startX: number;
       startY: number;
       timer: number;
     } | null = null;
 
-    const cancelTouchPending = () => {
-      if (touchPending !== null) {
-        window.clearTimeout(touchPending.timer);
-        touchPending = null;
+    const cancelTouchPress = () => {
+      if (touchPress !== null) {
+        window.clearTimeout(touchPress.timer);
+        touchPress = null;
       }
     };
 
     const clear = () => {
-      cancelTouchPending();
+      cancelTouchPress();
       if (timer !== null) {
         window.clearTimeout(timer);
         timer = null;
@@ -211,7 +211,6 @@ export function HoverTipLayer() {
       activeTarget = el;
       setAnchor({ text, ...tipSpace(el, rect), preferAbove: fromTouch || shouldPreferAbove(el), fromTouch });
       if (fromTouch) {
-        suppressClickUntil = performance.now() + 800;
         if (autoDismissTimer !== null) window.clearTimeout(autoDismissTimer);
         autoDismissTimer = window.setTimeout(() => clear(), TOUCH_AUTO_DISMISS_MS);
       }
@@ -223,7 +222,8 @@ export function HoverTipLayer() {
     };
 
     const onOver = (e: PointerEvent) => {
-      if (e.pointerType === 'touch') return;
+      // Showing a top-layer tip can send mouse crossings under a stationary pointer.
+      if (e.pointerType === 'touch' || touchPress) return;
       if (suppressedTarget && !suppressedTarget.isConnected) {
         suppressedTarget = null;
       }
@@ -244,7 +244,7 @@ export function HoverTipLayer() {
     };
 
     const onOut = (e: PointerEvent) => {
-      if (e.pointerType === 'touch') return;
+      if (e.pointerType === 'touch' || touchPress) return;
       const related = e.relatedTarget instanceof Node ? e.relatedTarget : null;
       if (suppressedTarget && (!related || !suppressedTarget.contains(related))) {
         const leftTarget = e.target instanceof Node ? e.target : null;
@@ -258,16 +258,16 @@ export function HoverTipLayer() {
     };
 
     const onMove = (e: PointerEvent) => {
-      if (e.pointerType === 'touch' && touchPending && touchPending.id === e.pointerId) {
+      if (e.pointerType === 'touch' && touchPress && touchPress.id === e.pointerId) {
         if (
-          Math.hypot(e.clientX - touchPending.startX, e.clientY - touchPending.startY) >
+          Math.hypot(e.clientX - touchPress.startX, e.clientY - touchPress.startY) >
           TOUCH_MOVE_SLOP_PX
         ) {
-          cancelTouchPending();
+          cancelTouchPress();
         }
         return;
       }
-      if (e.pointerType === 'touch') return;
+      if (e.pointerType === 'touch' || touchPress) return;
       const moved = e.clientX !== lastX || e.clientY !== lastY;
       lastX = e.clientX;
       lastY = e.clientY;
@@ -289,6 +289,11 @@ export function HoverTipLayer() {
 
     const onPointerDown = (e: PointerEvent) => {
       lastModality = 'pointer';
+      if (e.pointerType === 'touch' && !e.isPrimary) {
+        cancelTouchPress();
+        return;
+      }
+      heldTouch = null;
       if (e.pointerType === 'touch') {
         clear();
         const el = findTipTarget(e.target);
@@ -297,13 +302,12 @@ export function HoverTipLayer() {
         if (el.matches('input, textarea, [contenteditable]')) return;
         const pressId = e.pointerId;
         const pressTimer = window.setTimeout(() => {
-          if (touchPending?.id !== pressId) return;
-          touchPending = null;
+          if (touchPress?.id !== pressId) return;
           showFor(el, true, { x: e.clientX, y: e.clientY });
+          if (activeTarget === el) heldTouch = pressId;
         }, LONG_PRESS_MS);
-        touchPending = {
+        touchPress = {
           id: pressId,
-          el,
           startX: e.clientX,
           startY: e.clientY,
           timer: pressTimer,
@@ -315,21 +319,24 @@ export function HoverTipLayer() {
     };
 
     const onPointerUpOrCancel = (e: PointerEvent) => {
-      if (e.pointerType === 'touch' && touchPending && touchPending.id === e.pointerId) {
-        cancelTouchPending();
+      if (e.pointerType !== 'touch') return;
+      if (touchPress?.id === e.pointerId) cancelTouchPress();
+      if (e.type === 'pointercancel' && heldTouch === e.pointerId) {
+        heldTouch = null;
+        clear();
       }
     };
 
     const onClick = (e: MouseEvent) => {
-      if (performance.now() < suppressClickUntil) {
-        e.preventDefault();
-        e.stopPropagation();
-        suppressClickUntil = 0;
-      }
+      if (heldTouch === null || !e.isTrusted || e.detail === 0) return;
+      if (e instanceof PointerEvent && e.pointerId > 0 && e.pointerId !== heldTouch) return;
+      heldTouch = null;
+      e.preventDefault();
+      e.stopPropagation();
     };
 
     const onContextMenu = (e: MouseEvent) => {
-      if (performance.now() < suppressClickUntil || touchPending !== null) {
+      if (heldTouch !== null || touchPress !== null) {
         const el = findTipTarget(e.target);
         if (el) e.preventDefault();
       }
@@ -359,6 +366,7 @@ export function HoverTipLayer() {
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
+      heldTouch = null;
       if (
         e.key === 'Tab' ||
         e.key.startsWith('Arrow') ||
