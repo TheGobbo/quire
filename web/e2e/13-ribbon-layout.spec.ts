@@ -391,6 +391,7 @@ interface BarAudit {
   overlappingControls: unknown[];
   occludedControls: unknown[];
   clippedControls: unknown[];
+  offCentreControls: unknown[];
 }
 const auditLayout = (page: Page) =>
   page.evaluate(() =>
@@ -748,6 +749,48 @@ for (const locale of ['de', 'fr']) {
     });
   });
 }
+
+test('phone ribbon footers centre paired commands and keep a single command inline', async ({ page }) => {
+  await openTutorial(page, { width: 320, height: 680 });
+  const sheet = page.getByTestId('phone-ribbon-sheet');
+  const actions = sheet.locator('[data-q-sheet-footer-actions] > button');
+  for (const [tab, count] of [['typeset', 1], ['impose', 2]] as const) {
+    await page.getByTestId(`ribbon-tab-${tab}`).click();
+    await expect(actions).toHaveCount(count);
+    for (const width of [320, 390]) {
+      await page.setViewportSize({ width, height: 680 });
+      expect((await auditLayout(page)).offCentreControls).toEqual([]);
+      const commands = await actions.evaluateAll((buttons) => buttons.map((button) => {
+        const box = button.getBoundingClientRect();
+        const icon = button.firstElementChild!.getBoundingClientRect();
+        const label = button.lastElementChild!.getBoundingClientRect();
+        return {
+          height: box.height,
+          inline: icon.right <= label.left,
+          iconOffset: Math.abs(icon.left + icon.width / 2 - box.left - box.width / 2),
+        };
+      }));
+      for (const command of commands) {
+        expect(command.height).toBeGreaterThanOrEqual(44);
+        expect(command.height).toBe(commands[0].height);
+        if (count === 1) expect(command.inline).toBe(true);
+        else expect(command.iconOffset).toBeLessThanOrEqual(1);
+      }
+    }
+    if (count === 2) {
+      // Keep the wrap exercise independent of future translations.
+      await actions.first().evaluate((button) => {
+        const label = button.lastElementChild!;
+        label.textContent = [label.textContent, label.textContent, label.textContent].join(' ');
+      });
+      const audit = await auditLayout(page);
+      expect(audit.offCentreControls).toEqual([]);
+      expect(audit.clippedControls).toEqual([]);
+    }
+    await page.keyboard.press('Escape');
+    await expect(sheet).toBeHidden();
+  }
+});
 
 test('view labels fit without adding a header row when crossing the phone breakpoint', async ({ page }) => {
   await openTutorial(page, { width: 760, height: 768 });

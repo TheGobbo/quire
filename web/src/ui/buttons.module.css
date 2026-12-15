@@ -551,6 +551,14 @@
   line-height: 1.2;
 }
 
+/* A split row gives each label the full column even when only one would wrap beside its icon. */
+.sheetFooterBtn:not(:only-child) {
+  flex-direction: column;
+  align-self: stretch;
+  gap: var(--q-space-05);
+  padding-block: var(--q-ribbon-btn-pad);
+}
+
 .sheetFooterBtn .sheetCmdLabel {
   flex: 0 1 auto;
 }
