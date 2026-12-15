@@ -52,14 +52,11 @@ export function createAssetsSlice(
 ): AssetsSliceActions & Pick<StoreInternals, 'handleLibraryChange'> {
   const current = (gen: number) => !rt.disposed && get().projectGen === gen;
   let listingSeq = 0;
-  const refreshLibrary = async (client: QuireClient, gen: number, refreshArtwork = false) => {
+  const refreshLibrary = async (client: QuireClient, gen: number) => {
     const seq = ++listingSeq;
     const latest = () => current(gen) && seq === listingSeq;
     const assets = await retryRead(() => client.listLocalAssets(), latest);
-    if (latest()) set((s) => ({
-      localAssets: assets,
-      assetVersion: s.assetVersion + Number(refreshArtwork),
-    }));
+    if (latest()) set({ localAssets: assets });
   };
 
   // A library operation can also replace embedded bytes or change the fonts used in print.
@@ -167,14 +164,30 @@ export function createAssetsSlice(
     client: QuireClient,
     gen: number,
     change: 'fonts' | 'upload' | 'remove' | 'peer',
+    pageIds?: readonly string[],
   ) => {
     if (!current(gen)) return;
     const fonts = change === 'fonts' || change === 'peer';
+    // Retire a replaced image's measurements before the new preview bytes can arrive.
+    if (change === 'upload' || pageIds?.length) set(({ assetVersion, volumeSettings }) => {
+      const next = { assetVersion: assetVersion + Number(change === 'upload') };
+      if (!volumeSettings || !pageIds?.length) return next;
+      const changed = new Set(pageIds);
+      const viewports = { ...volumeSettings.unprinted_page_svg_viewports };
+      for (const id of changed) delete viewports[id];
+      return {
+        ...next,
+        volumeSettings: {
+          ...volumeSettings,
+          artwork_diagnostics: volumeSettings.artwork_diagnostics?.filter((d) => !changed.has(d.asset_id)),
+          unprinted_page_svg_viewports: viewports,
+        },
+      };
+    });
     if (fonts) {
       if (get().capabilities.can_typeset) await internals.invalidateCompiled(false);
     } else {
       h.invalidateOutput();
-      if (change === 'upload') set((s) => ({ assetVersion: s.assetVersion + 1 }));
     }
 
     // Even a failed read of the library or settings must leave the spread due for refresh.
@@ -182,8 +195,10 @@ export function createAssetsSlice(
     try {
       // Retire removed rows before refreshing thumbnails. Otherwise a mounted
       // row requests its deleted file while the listing is still in flight.
-      await refreshLibrary(client, gen, change === 'remove' || change === 'peer');
-      if (!current(gen) || !get().structure) return;
+      await refreshLibrary(client, gen);
+      if (!current(gen)) return;
+      if (change === 'remove' || change === 'peer') set((s) => ({ assetVersion: s.assetVersion + 1 }));
+      if (!get().structure) return;
       if (fonts) {
         const updated = await retryRead(
           () => client.inspectStructure(0, get().treeLimit), () => current(gen),
@@ -195,15 +210,18 @@ export function createAssetsSlice(
       if (get().isPdfProject) return;
       const volumeId = get().activeVolumeId;
       const active = () => current(gen) && get().activeVolumeId === volumeId;
-      const previous = get().diagnostics;
+      const { diagnostics: previous, assetVersion } = get();
       const updated = await retryRead(() => client.getVolumeSettings(volumeId), active);
       if (!active() || (get().volumeSettings?.state_version ?? 0) > updated.state_version) return;
-      if (previous !== get().diagnostics) return;
+      if (previous !== get().diagnostics || assetVersion !== get().assetVersion) return;
       if (updated.compiled_signature_plan == null && previous != null) {
         void internals.invalidateCompiled(false);
         preview = true;
       }
       set({ volumeSettings: h.withQueuedOptimistic(volumeId, updated) });
+    } catch (error) {
+      if (pageIds?.length && current(gen)) internals.requireLayoutRead();
+      throw error;
     } finally {
       const st = get();
       if (preview && current(gen) && st.capabilities.can_typeset) {
@@ -277,7 +295,8 @@ export function createAssetsSlice(
       }
       // Either a font or a piece of artwork changed. Retire both caches before
       // the response which revealed the update can finish an export.
-      void refreshAfterAssetChange(client, projectGen, 'peer').catch((error) => {
+      const pages = bookChanged ? get().localAssets?.pages : undefined;
+      void refreshAfterAssetChange(client, projectGen, 'peer', pages).catch((error) => {
         if (current(projectGen)) {
           internals.requireLayoutRead();
           h.reportProblem(error, null);
@@ -414,7 +433,7 @@ export function createAssetsSlice(
           reportUploadProblem(err, file);
           return false;
         }
-        await refreshAfterAssetChange(client, gen, 'upload');
+        await refreshAfterAssetChange(client, gen, 'upload', category === 'pages' ? [assetId] : undefined);
         h.pushToast(
           'ok',
           deps.i18n.t(existed ? 'toast.assetReplaced' : 'toast.assetRegistered', {
@@ -454,8 +473,9 @@ export function createAssetsSlice(
             }
           }
         }
-        if (uploaded.length > 0) await refreshAfterAssetChange(client, gen, 'upload');
-        else if (!report.hasWriteError) await refreshLibrary(client, gen);
+        if (uploaded.length > 0) {
+          await refreshAfterAssetChange(client, gen, 'upload', category === 'pages' ? uploaded : undefined);
+        } else if (!report.hasWriteError) await refreshLibrary(client, gen);
         if (!current(gen)) return;
         report.finish(uploaded.length, () => deps.i18n.t(
           (typeof overwrite === 'boolean' ? overwrite : overwrite.size) ? 'toast.assetsBatchUpdated' : 'toast.assetsBatchRegistered',
@@ -472,6 +492,7 @@ export function createAssetsSlice(
       const gen = get().projectGen;
       const ok = await runLibraryWrite(category, opts, async (client, revision) => {
         if (!current(gen) || !assetIds.length) return false;
+        const removedPages: string[] = [];
         let removedAll = true;
         let firstErr: unknown = null;
         if (category === 'fonts') {
@@ -493,6 +514,7 @@ export function createAssetsSlice(
             if (!current(gen)) return false;
             try {
               if (!(await client.removeLocalAsset(category, id, revision)).changed) removedAll = false;
+              else if (category === 'pages') removedPages.push(id);
             } catch (error) {
               removedAll = false;
               firstErr ??= error;
@@ -501,7 +523,7 @@ export function createAssetsSlice(
         }
         if (!current(gen)) return false;
         try {
-          await refreshAfterAssetChange(client, gen, category === 'fonts' ? 'fonts' : 'remove');
+          await refreshAfterAssetChange(client, gen, category === 'fonts' ? 'fonts' : 'remove', removedPages);
         } catch (error) {
           // A failed follow-up read cannot undo a confirmed removal. Never ask
           // the dialog to repeat the delete when only the unlink remains.

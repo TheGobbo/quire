@@ -122,6 +122,90 @@ describe('createStudioStore (assets, fonts & images)', () => {
     },
   );
 
+  it.each(['single', 'batch', 'remove'])('retires only changed page measurements with their bytes (%s)', async (kind) => {
+    const page = (asset_id: string) => makeTestImageDiagnostic({ asset_id, role: 'title_page' });
+    const kept = page('kept');
+    const before: VolumeSettingsView = {
+      ...makeTestVolumeSettings(),
+      artwork_diagnostics: [page('cover'), kept],
+      unprinted_page_svg_viewports: { end: [146, 210], insert: [210, 148] },
+    };
+    const client = createMockClient({
+      getVolumeSettings: vi.fn(async () => before),
+      removeLocalAsset: async () => ({ changed: true }),
+    });
+    const handle = createStudioStore({ createClient: async () => client });
+    const state = handle.store.getState;
+    try {
+      await state().connectClient();
+      await state().importManuscript(makeFile('book.epub', [1]));
+      let resume!: (value: VolumeSettingsView) => void;
+      const change = (assetId: string) => {
+        if (kind === 'remove') return state().removeLocalAssets('pages', [assetId], assetId);
+        const file = makeFile(assetId + '.svg', [1]);
+        return kind === 'single' ? state().registerCraftAsset('pages', assetId, file)
+          : state().registerCraftAssetsBatch('pages', [{ assetId, file }]);
+      };
+      for (const id of ['cover', 'end']) {
+        const version = state().assetVersion;
+        vi.mocked(client.getVolumeSettings).mockImplementationOnce(() => new Promise(resolve => { resume = resolve; }));
+        const pending = change(id);
+        await vi.waitFor(() => expect(state().assetVersion).toBeGreaterThan(version));
+        const current = state().volumeSettings!;
+        expect(current.artwork_diagnostics).toEqual(id === 'cover' ? [kept] : before.artwork_diagnostics);
+        expect(current.unprinted_page_svg_viewports).toEqual(id === 'end' ? { insert: [210, 148] } : before.unprinted_page_svg_viewports);
+        resume(before);
+        await pending;
+        expect(state().volumeSettings).toEqual(before);
+      }
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it('keeps the latest shared artwork through out-of-order library and measurement replies', async () => {
+    const view = (width: number): VolumeSettingsView => ({
+      ...makeTestVolumeSettings(), unprinted_page_svg_viewports: { plate: [width, 210] },
+    });
+    const client = createMockClient({
+      getVolumeSettings: vi.fn(async () => view(100)),
+      listLocalAssets: async () => ({
+        fonts: [], initials: [], ornaments: [], pages: ['plate'], loaded_font_families: [],
+      }),
+    });
+    let notify!: (changed: boolean) => void;
+    client.onLibraryChange = (listener) => { notify = listener; return () => {}; };
+    const handle = createStudioStore({ createClient: async () => client });
+    const state = handle.store.getState;
+    try {
+      await state().connectClient();
+      await state().importManuscript(makeFile('book.epub', [1]));
+      const version = state().assetVersion;
+      vi.mocked(client.getVolumeSettings).mockResolvedValueOnce(view(120)).mockResolvedValue(view(148));
+      const queue = createReplyQueue(client);
+      notify(true);
+      await queue.settle();
+      expect(state().volumeSettings?.unprinted_page_svg_viewports?.plate).toBeUndefined();
+      for (const delayed of ['listLocalAssets', 'getVolumeSettings']) {
+        while (queue.nextDue()?.name !== delayed) {
+          if (!(await queue.step())) throw new Error('Missing ' + delayed);
+        }
+        if (delayed === 'listLocalAssets') {
+          queue.hold(queue.nextDue()!.index);
+          void state().refreshAssets();
+        }
+      }
+      expect(state().assetVersion).toBeGreaterThan(version);
+      queue.hold(queue.nextDue()!.index);
+      const next = state().registerCraftAsset('pages', 'plate', makeFile('plate.svg', [2]));
+      await queue.drain();
+      expect(await next).toBe(true);
+      expect(state().volumeSettings?.unprinted_page_svg_viewports?.plate).toEqual([148, 210]);
+    } finally {
+      handle.dispose();
+    }
+  });
+
   it('refreshes artwork DPI after a craft asset changes and drops a compile the core invalidated', async () => {
     const lowTitle = makeTestImageDiagnostic({
       role: 'title_page',

@@ -26,7 +26,7 @@ async function raiseImageTooLargeNotice(page: Page): Promise<void> {
 // Intercept one real browser-engine request, leaving all other worker traffic untouched.
 type HeldPageWrite = Window & { releasePageWrite?: () => Promise<void> };
 
-async function interceptBookPageRequest(page: Page, kind: 'page' | 'impact' | 'frame') {
+async function interceptBookPageRequest(page: Page, kind: 'page' | 'impact' | 'frame' | 'preview') {
   await page.evaluate((kind) => {
     const post = Worker.prototype.postMessage;
     Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
@@ -41,11 +41,12 @@ async function interceptBookPageRequest(page: Page, kind: 'page' | 'impact' | 'f
       const cmd = msg.method === 'command' ? msg.args[0] : null;
       const match = kind === 'page' ? cmd?.preview_chapter?.page_kind === 'end_page'
         : kind === 'impact' ? cmd?.set_typography?.dry_run
+        : kind === 'preview' ? msg.method === 'getAssetPreview'
         : cmd?.set_typography?.patch?.title_page_framing;
       const send = () => post.apply(this, args as Parameters<Worker['postMessage']>);
       if (!match) return send();
       Worker.prototype.postMessage = post;
-      if (kind === 'frame') {
+      if (kind === 'frame' || kind === 'preview') {
         (window as HeldPageWrite).releasePageWrite = () => new Promise<void>((resolve) => {
           const onReply = (event: MessageEvent) => {
             if (event.data.id !== msg.id) return;
@@ -152,6 +153,36 @@ async function holdPageArtwork(page: Page, name: string, overwrite = false) {
     await expect(upload).toBeEnabled();
   };
 }
+
+test('a same-name page replacement preserves the old image without offering stale pan controls', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'browser-wasm', 'Controls worker delivery in the browser runtime');
+  const id = (testId: string) => page.getByTestId(testId);
+  await openStudio(page);
+  await importEpubFromWelcome(page, 'pages.epub', buildSampleEpub(), 'The Bindery Chronicles');
+  await id('ribbon-tab-edit').click();
+  await id('ribbon-book-pages').click();
+  await id('book-pages-tab-artwork').click();
+  const image = id('book-pages-stage-paper').locator('img');
+  const frame = id('book-pages-artwork-frame');
+  const y = id('page-design-offset-y-input');
+  const upload = await holdPageArtwork(page, 'first.png');
+  await upload();
+  await expect(frame).toBeVisible();
+  await expect(y).toBeEnabled();
+  const previous = await image.boundingBox();
+  const replace = await holdPageArtwork(page, 'first.png', true);
+  await interceptBookPageRequest(page, 'preview');
+  await replace();
+  await page.waitForFunction(() => (window as HeldPageWrite).releasePageWrite !== undefined);
+  await expect(frame).toBeHidden();
+  await expect(y).toBeDisabled();
+  await expect(image).toBeVisible();
+  expect(await image.boundingBox()).toEqual(previous);
+  await page.evaluate(() => (window as HeldPageWrite).releasePageWrite!());
+  await expect(frame).toBeVisible();
+  await expect(y).toBeEnabled();
+  await expect.poll(() => image.boundingBox()).not.toEqual(previous);
+});
 
 test('a late page upload respects a newer selection, clear and reopened editor', async ({ page }) => {
   const id = (testId: string) => page.getByTestId(testId);

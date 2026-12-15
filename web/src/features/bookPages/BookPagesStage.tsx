@@ -214,9 +214,10 @@ export function BookPagesStage({
     run(activeTarget);
   }, [page, renderSignature, activeTarget, wantsSvg, current, waiting, run, reset]);
 
+  const stagePending = pending || waiting || artworkImage.refreshing;
   useEffect(() => {
-    onPendingChange?.(pending || waiting);
-  }, [onPendingChange, pending, waiting]);
+    onPendingChange?.(stagePending);
+  }, [onPendingChange, stagePending]);
 
   const previewError = wantsSvg && !current && !pending && !waiting && error != null
     ? humanizeError(error, t).message
@@ -270,7 +271,7 @@ export function BookPagesStage({
 
   const placement = artworkImage.place(layout, framing, minZoom, pxPerMm);
 
-  const framingActive = placement && activeTab === 'artwork' && view === 'page';
+  const framingActive = placement && !artworkImage.refreshing && activeTab === 'artwork' && view === 'page';
 
   // Artwork body pan + keyboard via shared useDragFrame (DA-10)
   const panStartRef = useRef<{ ox: number; oy: number } | null>(null);
