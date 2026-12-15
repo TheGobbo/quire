@@ -373,6 +373,8 @@ export function buildSamplePdf(opts?: {
   scan?: PdfScan;
   /** One printable stamp without an appearance stream on each listed source page. */
   missingStampPages?: number[];
+  /** A null array member alongside the original content stream. */
+  damagedContentPages?: number[];
   /** A text field whose saved appearance predates the current value. */
   staleFieldPage?: number;
 }): Buffer {
@@ -414,6 +416,8 @@ export function buildSamplePdf(opts?: {
 
   for (let i = 0; i < pageCount; i++) {
     const contentId = 5 + pageCount + i;
+    const contents = opts?.damagedContentPages?.includes(i + 1)
+      ? `[${contentId} 0 R null]` : `${contentId} 0 R`;
     const size = opts?.pageSizesMm?.[i + 1];
     const box = size ? ` /MediaBox [0 0 ${size.map((mm) => (mm * 72 / 25.4).toFixed(2)).join(' ')}]` : '';
     const annotations = [];
@@ -423,7 +427,7 @@ export function buildSamplePdf(opts?: {
     if (opts?.staleFieldPage === i + 1) annotations.push(`${fieldId} 0 R`);
     const annots = annotations.length ? ` /Annots [${annotations.join(' ')}]` : '';
     objects.push(
-      `<< /Type /Page /Parent 2 0 R${box} /Resources << /Font << /F1 3 0 R >>${i === 0 ? scanResource : ''} >> /Contents ${contentId} 0 R${annots} >>`,
+      `<< /Type /Page /Parent 2 0 R${box} /Resources << /Font << /F1 3 0 R >>${i === 0 ? scanResource : ''} >> /Contents ${contents}${annots} >>`,
     );
   }
   for (let i = 0; i < pageCount; i++) {

@@ -447,11 +447,20 @@ export function collectEngineWarnings(
     sources.structure?.warnings,
   );
   const { printReport } = sources;
-  const keepPrediction = (warning: InspectorWarning) => sources.prepared
-    ? !isSheetImpositionOnlyWarning(warning)
-    : !(imposedScaleWarn && warning.code === 'pages_scaled_down');
+  const reviewed = printReport?.warnings.map((w) => ({ ...w, printTarget: printReport.target })) ?? [];
+  const keepPrediction = (warning: InspectorWarning) => {
+    // Import and compile describe the complete PDF. The rendered file knows
+    // which source pages reached this range, signature or duplex pass.
+    if (sources.output === 'imposed' && (sources.prepared || sources.imposedOutput)
+      && warning.code === 'source_pdf_damaged') return false;
+    return sources.prepared
+      ? !isSheetImpositionOnlyWarning(warning)
+      : !(imposedScaleWarn && warning.code === 'pages_scaled_down');
+  };
   const rawWarnings: InspectorWarning[] = [
     ...(sources.extra ?? []),
+    // Keep the selected source links above the first page of a long import report.
+    ...reviewed.filter((w) => w.code === 'source_pdf_damaged'),
     // Once available, print diagnostics describe the selected PDF pages, even for a uniform subset.
     ...structureImportWarnings.filter((w) => !sources.diagnostics || w.code !== 'mixed_page_sizes'),
     ...structureWarnings,
@@ -460,7 +469,7 @@ export function collectEngineWarnings(
     ...imposedWarnings,
     // A reprint can name a different page than the book's worst case. Retain
     // its source link, but let duplicate findings keep their book-wide label.
-    ...(printReport?.warnings.map((w) => ({ ...w, printTarget: printReport.target })) ?? []),
+    ...reviewed.filter((w) => w.code !== 'source_pdf_damaged'),
   ];
   const seen = new Set<string>();
   return rawWarnings.filter((w) => {
@@ -508,6 +517,7 @@ export function countedWarnings(warnings: InspectorWarning[]): InspectorWarning[
     if (blocksPrint(warning)) blocked.push(warning);
     else if (
       warning.code === 'missing_glyphs' || warning.code === 'dropped_content' ||
+      warning.code === 'source_pdf_damaged' ||
       warning.code === 'back_page_clipped' || warning.code === 'creep_clips_page'
     ) missing.push(warning);
     else others.push(warning);

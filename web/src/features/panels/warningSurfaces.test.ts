@@ -158,13 +158,13 @@ describe('warning surfaces', () => {
     const diagnostics = { warnings: [], structured_warnings: CASES };
     const listed = collectEngineWarnings({ diagnostics }, defaultTranslator);
     const active = countedWarnings(listed);
-    const risks = ['text_outside_trim', 'creep_clips_page', 'back_page_clipped', 'missing_glyphs', 'dropped_content'];
+    const risks = ['text_outside_trim', 'creep_clips_page', 'back_page_clipped', 'missing_glyphs', 'source_pdf_damaged', 'dropped_content'];
     const codes = (warnings: typeof active) => warnings.map((w) => w.code);
     const advice = listed.filter((w) => !isInformationalWarning(w) && !risks.includes(w.code));
     expect(codes(active)).toEqual([...risks, ...codes(advice)]);
     for (const kind of ['reading', 'imposed'] as const) {
       const shown = exportPreflightEngineWarnings(kind, { diagnostics }, defaultTranslator);
-      const expected = kind === 'imposed' ? risks : ['text_outside_trim', 'missing_glyphs', 'dropped_content'];
+      const expected = kind === 'imposed' ? risks : ['text_outside_trim', 'missing_glyphs', 'source_pdf_damaged', 'dropped_content'];
       expect(codes(shown.slice(0, expected.length))).toEqual(expected);
     }
   });
@@ -220,6 +220,48 @@ describe('warning surfaces', () => {
         })).toEqual(printed);
       }
     }
+  });
+
+  it('keeps all damaged source pages in the Inspector but checks only the rendered pages before download', () => {
+    const pageWarning = (page: number): StructuredWarning => ({
+      code: 'source_pdf_damaged', page, message: 'Source damage', informational: false,
+      detail: { kind: 'source_pdf_damaged', page },
+    });
+    const all = [pageWarning(3), pageWarning(7)];
+    const diagnostics = { warnings: [], structured_warnings: all };
+    for (const selected of [[], [all[1]], all]) {
+      const imposedOutput = { warnings: [], structured_warnings: selected };
+      const sources = { diagnostics, volumeSettings: diagnostics, imposedOutput };
+      expect(collectEngineWarnings(sources, defaultTranslator)).toEqual(all);
+      expect(exportPreflightEngineWarnings('reading', sources, defaultTranslator)).toEqual(all);
+      expect(exportPreflightEngineWarnings('imposed', sources, defaultTranslator)).toEqual(selected);
+      for (const printed of [[], [all[0]], [all[1]]]) {
+        const file = { bytes: new Uint8Array(), structured_warnings: printed };
+        for (const delivery of [
+          { type: 'signature', signatureIndex: 1, file },
+          { type: 'all_signatures_zip', file },
+        ] as const) {
+          expect(exportPreflightEngineWarnings('imposed', sources, defaultTranslator, delivery)).toEqual(printed);
+        }
+      }
+    }
+  });
+
+  it('puts the reviewed source pages first while inspecting a reprint without hiding other pages', () => {
+    const warnings: StructuredWarning[] = Array.from({ length: 300 }, (_, i) => ({
+      code: 'source_pdf_damaged', page: i + 1, message: 'Damaged page', informational: false,
+      detail: { kind: 'source_pdf_damaged', page: i + 1 },
+    }));
+    const diagnostics = { warnings: [], structured_warnings: warnings };
+    const pages = [warnings[296], warnings[284]];
+    for (const target of [19, 'zip'] as const) {
+      const printReport = { target, warnings: pages };
+      const inspected = collectEngineWarnings({ diagnostics, printReport }, defaultTranslator);
+      expect(inspected).toHaveLength(warnings.length);
+      expect(inspected.slice(0, pages.length)).toEqual(pages.map((w) => ({ ...w, printTarget: target })));
+      expect(inspected.slice(pages.length)).toEqual(warnings.filter((w) => !pages.includes(w)));
+    }
+    expect(collectEngineWarnings({ diagnostics }, defaultTranslator)).toEqual(warnings);
   });
 
   it('shows an empty pass only in exports containing the affected signature', () => {
