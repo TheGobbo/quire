@@ -647,13 +647,20 @@ export interface StudioActions {
   /** Combines multiple literary manuscripts in order into a fresh active project. */
   importManuscripts: (files: File[], options?: CombineInput) => Promise<boolean>;
   /** Appends one literary manuscript onto the open project without renumbering existing nodes. */
-  appendManuscript: (file: File, options?: AppendInput) => Promise<boolean>;
+  appendManuscript: (
+    file: File,
+    options?: AppendInput,
+    canReceive?: (state: StudioState) => boolean,
+  ) => Promise<boolean>;
   /** Resolves `true` when the pre-typeset PDF was imported. */
   importPdf: (file: File) => Promise<boolean>;
   /** Sniffs magic bytes/extension for dropped manuscripts, PDFs, `.quire` archives, or extensionless files. */
   importDroppedFile: (file: File) => Promise<void>;
   /** Handles 1 dropped/picked file normally or opens CombineImportBody for 2+ files. */
-  importDroppedFiles: (files: FileList | readonly File[]) => Promise<void>;
+  importDroppedFiles: (
+    files: FileList | readonly File[],
+    canReceive?: (state: StudioState) => boolean,
+  ) => Promise<void>;
   loadArchive: (file: File) => Promise<void>;
   exportArchive: () => Promise<boolean>;
   /** Exports the active literary manuscript (EPUB 3, DOCX, Markdown, or Typst bundle); returns report or null on error/abort. */

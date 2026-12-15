@@ -31,7 +31,7 @@ import {
   usePhoneLayout,
 } from '@/ui';
 import { EditTab } from './EditTab';
-import { AppendManuscriptInput, FileTab } from './FileTab';
+import { FileTab } from './FileTab';
 import { ImpositionTab } from './ImpositionTab';
 import {
   type GroupKind,
@@ -291,7 +291,7 @@ export function Ribbon() {
   return (
     <>
       <BookFileInput ref={bookInputRef} />
-      <AppendManuscriptInput />
+      <BookFileInput append testId="ribbon-input-append" />
       {(groupOpen || renameOpen) && (
         <StructureDialogs
           groupOpen={groupOpen}

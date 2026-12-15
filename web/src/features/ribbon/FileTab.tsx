@@ -11,30 +11,9 @@ import {
   X,
 } from '@/ui/icons';
 import { useI18n } from '@/i18n';
-import { MANUSCRIPT_ACCEPT } from '@/state/store/helpers';
-import { useStudioSelector, useStudioShallow } from '@/state/studioStore';
+import { useStudioShallow } from '@/state/studioStore';
 import { QButton, QToolbar, QToolbarGroup, QToolbarSeparator } from '@/ui';
 import { ribbonCmdProps } from './ribbonLabels';
-
-export function AppendManuscriptInput() {
-  const { t } = useI18n();
-  const appendManuscript = useStudioSelector((s) => s.appendManuscript);
-  return (
-    <input
-      type="file"
-      accept={MANUSCRIPT_ACCEPT}
-      tabIndex={-1}
-      aria-label={t('file.appendManuscript')}
-      className="q-sr-only"
-      data-testid="ribbon-input-append"
-      onChange={(e) => {
-        const f = e.target.files?.[0];
-        if (f) void appendManuscript(f);
-        e.target.value = '';
-      }}
-    />
-  );
-}
 
 export function FileTab({ onOpen }: { onOpen: () => void }) {
   const { locale, t, tp } = useI18n();

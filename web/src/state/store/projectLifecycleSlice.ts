@@ -1,7 +1,6 @@
 import { formatBookChanges } from '@/client/humanizeError';
 import {
   type AppendInput,
-  BeforeCommandError,
   type ApplyReplaceManuscriptArgs,
   type CombineInput,
   type QuireClient,
@@ -45,6 +44,7 @@ import type {
   StudioActions,
   StudioDeps,
   StudioRuntime,
+  StudioState,
   StudioStore,
   TextDraft,
 } from './types';
@@ -98,14 +98,6 @@ function detachTextDrafts(state: StudioStore): DetachedTextDraft[] {
     if (draft?.value !== save.value || draft.format !== save.format) keep(key, save, true);
   }
   return drafts;
-}
-
-async function readFileBytes(file: File) {
-  try {
-    return new Uint8Array(await file.arrayBuffer());
-  } catch (error) {
-    throw new BeforeCommandError(error);
-  }
 }
 
 /**
@@ -561,6 +553,25 @@ export function createProjectLifecycleSlice(
     )).then((report) => !!report && h.isStillActive(projectGen, activeVolumeId));
   };
 
+  // Superseding an unread file must never invalidate an import already running in the engine.
+  let fileSelection = 0;
+  const beginFileSelection = (canReceive: (state: StudioState) => boolean) => {
+    const intent = ++fileSelection;
+    const { projectGen } = get();
+    return () => !rt.disposed && intent === fileSelection && projectGen === get().projectGen && canReceive(get());
+  };
+
+  const readFileBytes = async (file: Blob, current: () => boolean) => {
+    let buffer: ArrayBuffer;
+    try {
+      buffer = await file.arrayBuffer();
+    } catch (error) {
+      if (current()) h.reportProblem(error, null, deps.i18n.t('errors.fileReadFailed'));
+      return null;
+    }
+    return new Uint8Array(buffer);
+  };
+
   const enqueueImport = (fn: (isLatest: () => boolean) => Promise<boolean>): Promise<boolean> => {
     const mySeq = ++rt.importSeq;
     const run = async (): Promise<boolean> => {
@@ -594,6 +605,7 @@ export function createProjectLifecycleSlice(
   const guardReplaceOrRun = async (
     incomingName: string | undefined,
     changeBook: () => Promise<boolean>,
+    stillRequested: () => boolean = () => true,
   ): Promise<boolean> => {
     // Once the engine has accepted a replacement, it must publish the matching
     // shelf id before another drop can run, even if that next file is invalid.
@@ -631,7 +643,7 @@ export function createProjectLifecycleSlice(
     // Let its caller clear the submitted draft before deciding what would be lost.
     const pending = h.pendingBookWrites();
     if (pending) await pending;
-    if (!current() || rt.opening || get().pendingReplace) return false;
+    if (!current() || rt.opening || get().pendingReplace || !stillRequested()) return false;
     if (!h.browserAutosaves()) return hasUnsavedWork() ? ask() : action();
 
     if (get().browserSave === 'deleted' && !h.hasPendingPatches()) return ask('deleted');
@@ -640,7 +652,7 @@ export function createProjectLifecycleSlice(
       const { browserSave, textDrafts } = get();
       if (browserSave !== 'saved' || h.hasPendingPatches() || rt.editRevision !== rt.savedRevision) {
         const saved = await h.withBusy(deps.i18n.t('busy.browserSave'), h.flushBrowserSave, 'structural');
-        if (!current() || textDrafts !== get().textDrafts) return false;
+        if (!current() || textDrafts !== get().textDrafts || !stillRequested()) return false;
         if (!saved) return get().browserSave === 'failed' ? ask('storage') : false;
       }
       return action();
@@ -668,8 +680,8 @@ export function createProjectLifecycleSlice(
     enqueueImport(async (isLatest) => {
       const ok = await h.runAction(
         async (client) => {
-          const bytes = await readFileBytes(file);
-          if (!isLatest()) return false;
+          const bytes = await readFileBytes(file, isLatest);
+          if (!bytes || !isLatest()) return false;
           const report = await load(client, bytes);
           if (!isLatest()) return false;
           set({ recoveredDraft: null, treeLimit: 200, tutorialStep: null });
@@ -699,8 +711,8 @@ export function createProjectLifecycleSlice(
         async (client) => {
           const payload: Array<{ filename: string; bytes: Uint8Array }> = [];
           for (const file of files) {
-            const bytes = await readFileBytes(file);
-            if (!isLatest()) return false;
+            const bytes = await readFileBytes(file, isLatest);
+            if (!bytes || !isLatest()) return false;
             payload.push({ filename: file.name, bytes });
           }
           const report = await client.importManuscripts(payload, options);
@@ -895,19 +907,18 @@ export function createProjectLifecycleSlice(
       return guardReplaceOrRun(label, () => importManuscriptsDirect(files, options));
     },
 
-    appendManuscript: async (file: File, options?: AppendInput): Promise<boolean> => {
+    appendManuscript: async (file: File, options?: AppendInput, canReceive = () => true) => {
+      const current = beginFileSelection(canReceive);
       await h.waitForPendingPatches();
       const startState = get();
-      if (!startState.structure || !startState.capabilities.can_typeset) {
-        return false;
-      }
+      if (!startState.structure || !startState.capabilities.can_typeset || !current()) return false;
       const gen = startState.projectGen;
       const prevChapters = startState.structure.chapter_count;
       const prevUndoDepth = startState.structure.undo_depth;
       const ok = await h.runAction(
         async (client) => {
-          const bytes = await readFileBytes(file);
-          if (gen !== get().projectGen) return false;
+          const bytes = await readFileBytes(file, current);
+          if (!bytes || !current()) return false;
           const report = await h.writeBook(client, () => client.appendManuscript(file.name, bytes, options));
           if (gen !== get().projectGen) return false;
           if (report.undo_depth !== prevUndoDepth + 1) {
@@ -944,26 +955,24 @@ export function createProjectLifecycleSlice(
       await guardReplaceOrRun(file.name, () => loadArchiveDirect(file));
     },
 
-    importDroppedFile: async (file: File) => {
-      const head = new Uint8Array(await file.slice(0, 1024).arrayBuffer());
-      const kind = sniffDroppedFileKind(file.name, head);
-      if (kind === 'archive') {
-        await get().loadArchive(file);
-      } else if (kind === 'pdf') {
-        await get().importPdf(file);
-      } else {
-        await get().importManuscript(file);
-      }
-    },
+    importDroppedFile: (file) => get().importDroppedFiles([file]),
 
-    importDroppedFiles: async (files: FileList | readonly File[]) => {
-      const list = Array.from(files);
-      if (list.length === 0) return;
-      if (list.length === 1) {
-        await get().importDroppedFile(list[0]!);
+    importDroppedFiles: async (files, canReceive = () => true) => {
+      if (!files.length || rt.disposed || !canReceive(get())) return;
+      const current = beginFileSelection(canReceive);
+      if (files.length > 1) {
+        get().openCombineImport(Array.from(files));
         return;
       }
-      get().openCombineImport(list);
+      const file = files[0]!;
+      const head = await readFileBytes(file.slice(0, 1024), current);
+      if (!head || !current()) return;
+      const kind = sniffDroppedFileKind(file.name, head);
+      await guardReplaceOrRun(file.name, () => {
+        if (kind === 'archive') return loadArchiveDirect(file);
+        if (kind === 'pdf') return importPdfDirect(file);
+        return importManuscriptDirect(file, 'file');
+      }, current);
     },
 
     stageReplaceManuscript: async (
