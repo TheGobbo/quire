@@ -40,6 +40,7 @@ export function makeEpubReport(overrides?: Partial<StructureReport>): StructureR
     undo_depth: 0,
     redo_depth: 0,
     state_version: 0,
+    review_version: overrides?.state_version ?? 0,
     bounds: TEST_CONTRACT_BOUNDS,
     volumes: [
       {

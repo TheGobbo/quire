@@ -254,6 +254,8 @@ pub struct QuireSession {
     /// imposition tweaks and multi-signature exports avoid re-parsing multi-megabyte PDFs.
     loaded_pdf_cache: Option<((u32, bool), Arc<LoadedPdf>)>,
     state_version: u64,
+    /// Last revision that may have changed manuscript matches or their ownership.
+    review_version: u64,
     next_batch_seq: u64,
     staged_asset_batch: Option<StagedAssetBatch>,
     staged_replace: Option<crate::replace_plan::StagedReplacePlan>,
@@ -320,6 +322,7 @@ impl QuireSession {
             ),
             loaded_pdf_cache: None,
             state_version: 0,
+            review_version: 0,
             next_batch_seq: 0,
             staged_asset_batch: None,
             staged_replace: None,
@@ -401,6 +404,13 @@ impl QuireSession {
     }
 
     pub(super) fn invalidate_compiled_all(&mut self) {
+        self.invalidate_rendering();
+        self.review_version = self.state_version;
+    }
+
+    // Fonts and library artwork change rendered pages without moving any
+    // text occurrences. Keep the write fence and retire all output caches.
+    fn invalidate_rendering(&mut self) {
         self.compiled_cache.clear();
         self.compiled_limits_rev.clear();
         self.loaded_pdf_cache = None;
@@ -663,7 +673,7 @@ impl QuireSession {
         project
             .custom_assets
             .insert_with_dims(key.0, canonical_mime, bytes, Ok(dims));
-        self.invalidate_compiled_all();
+        self.invalidate_rendering();
         true
     }
 
@@ -699,7 +709,7 @@ impl QuireSession {
         };
         let removed = project.custom_assets.items.remove(id).is_some();
         if removed {
-            self.invalidate_compiled_all();
+            self.invalidate_rendering();
         }
         removed
     }
@@ -726,7 +736,7 @@ impl QuireSession {
         let mut parsed = FontRegistry::new();
         let added = parsed.add_font_bytes(bytes);
         if added > 0 {
-            self.invalidate_compiled_all();
+            self.invalidate_rendering();
             self.system_fonts.extend_from(&parsed);
             self.rebuild_fonts();
             self.traces.record_ok(
@@ -744,7 +754,7 @@ impl QuireSession {
     pub fn add_shared_fonts(&mut self, shared: &FontRegistry) -> usize {
         let added = self.system_fonts.extend_from(shared);
         if added > 0 {
-            self.invalidate_compiled_all();
+            self.invalidate_rendering();
             self.rebuild_fonts();
             self.traces.record_ok(
                 "add_shared_fonts",
@@ -761,7 +771,7 @@ impl QuireSession {
         let mut parsed = FontRegistry::new();
         let added = parsed.add_system_font_bytes(name, bytes);
         if added > 0 {
-            self.invalidate_compiled_all();
+            self.invalidate_rendering();
             self.system_fonts.extend_from(&parsed);
             self.rebuild_fonts();
         }
@@ -805,7 +815,7 @@ impl QuireSession {
         for id in drop_unparseable {
             self.archive_fonts.remove(&id);
         }
-        self.invalidate_compiled_all();
+        self.invalidate_rendering();
         self.rebuild_fonts();
         true
     }
@@ -978,7 +988,7 @@ impl QuireSession {
         if self.archive_fonts.len() == before {
             return false;
         }
-        self.invalidate_compiled_all();
+        self.invalidate_rendering();
         self.rebuild_fonts();
         true
     }
@@ -987,7 +997,7 @@ impl QuireSession {
     /// allowing the host to reload the current font library cleanly after removing a user font.
     /// Fonts embedded in the active project's archive stay registered.
     pub fn clear_fonts(&mut self) {
-        self.invalidate_compiled_all();
+        self.invalidate_rendering();
         self.user_fonts.clear();
         self.system_fonts = FontRegistry::new();
         self.rebuild_fonts();
@@ -1203,7 +1213,7 @@ impl QuireSession {
         let mut parsed = FontRegistry::new();
         let (added, families_lower) = parsed.add_font_bytes_with_families(bytes.clone());
         if added > 0 {
-            self.invalidate_compiled_all();
+            self.invalidate_rendering();
             let mime = font_mime_for_name(&name).to_string();
             let digest = font_bytes_digest(&bytes);
             self.user_fonts.insert(
@@ -1887,7 +1897,7 @@ impl QuireSession {
                 project
                     .custom_assets
                     .insert_with_dims(key_str, canonical_mime, bytes, Ok(dims));
-            self.invalidate_compiled_all();
+            self.invalidate_rendering();
             Ok(aid)
         })();
         self.record_result("add_custom_asset", &sw, res, |_| {
@@ -2179,6 +2189,54 @@ mod tests {
         let mut session = QuireSession::new();
         session.load_project_archive(&archive).unwrap();
         session
+    }
+
+    #[test]
+    fn review_targets_survive_rendering_changes_but_never_hide_a_manuscript_edit() {
+        let mut book = make_session_with_asset("A... B...", "fig", make_svg(12));
+        let initial = book.state_version();
+        for justify in [false, true, false] {
+            book.set_typography(
+                1,
+                TypographyPatch {
+                    justify: Some(justify),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        }
+        assert!(book.ensure_custom_asset("leaf", "image/svg+xml", make_svg(20)));
+        let report = book.inspect_structure(0, 0).unwrap();
+        assert!(report.state_version > initial);
+        assert_eq!(report.review_version, initial);
+        assert!(book.check_expected_state_version(Some(initial)).is_err());
+
+        for action in ["edit", "undo", "redo", "title"] {
+            match action {
+                "edit" => {
+                    book.replace_text(None, "A...", "A!", true, false, false)
+                        .unwrap();
+                }
+                "undo" => {
+                    book.undo().unwrap();
+                }
+                "redo" => {
+                    book.redo().unwrap();
+                }
+                _ => book
+                    .update_node(NodeId(1), Some("New title".into()), None, None)
+                    .unwrap(),
+            }
+            let changed = book.state_version();
+            assert_eq!(
+                book.inspect_structure(0, 0).unwrap().review_version,
+                changed
+            );
+            book.clear_fonts();
+            let viewed = book.inspect_structure(0, 0).unwrap();
+            assert!(viewed.state_version > changed);
+            assert_eq!(viewed.review_version, changed);
+        }
     }
 
     #[test]

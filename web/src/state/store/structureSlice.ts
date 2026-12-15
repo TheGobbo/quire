@@ -171,7 +171,7 @@ export function createStructureSlice(
     checkSplitSource: async (sourceVersion) => {
       const { client, projectGen, structure } = get();
       if (!client || !structure || structure.state_version > sourceVersion) return;
-      await h.reconcileUnconfirmedWrite(client, projectGen, sourceVersion, undefined, { requireConfirmedChange: true });
+      await h.reconcileUnconfirmedWrite(client, projectGen, sourceVersion, undefined, 'split');
     },
 
     setPhysicalSplits: async (

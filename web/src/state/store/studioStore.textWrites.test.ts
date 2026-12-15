@@ -80,6 +80,40 @@ describe('text writes and chapter refreshes', () => {
   });
 
   for (const method of ['replaceText', 'applySmartTypography'] as const) {
+    it.each(['layout', 'text then layout', 'text during refresh'] as const)(
+      `${method} keeps only valid review targets after a peer changes %s`,
+      async (change) => {
+        const layoutOnly = change === 'layout';
+        const client = createShelfClient({
+          inspectStructure: async (_offset, limit) => {
+            const concurrent = change === 'text during refresh' && limit !== 0;
+            return makeEpubReport({
+              state_version: concurrent ? 4 : 3,
+              review_version: concurrent ? 4 : change === 'text then layout' ? 1 : 0,
+              undo_depth: 3,
+            });
+          },
+        });
+        const { state, dispose } = await open(client);
+        try {
+          const skipped = ['1:0:1', '2:0:0'];
+          state().patchEditTool({ skippedKeys: skipped, currentOccurrenceKey: '1:0:0' });
+          vi.mocked(client[method]).mockResolvedValueOnce({
+            dry_run: true, state_version: 3, samples: [], samples_total: 1, by_node: [],
+            affected_nodes: [1], replacements: 1, substitutions: 1, by_rule: {},
+            blocks_modified: 1, titles_modified: 0,
+          });
+          await state()[method]({ dryRun: true, find: '...', replace: '!', caseSensitive: true, includeTitles: false });
+          expect(client[method]).toHaveBeenCalledOnce();
+          expect(state().editTool.skippedKeys).toEqual(layoutOnly ? skipped : []);
+          expect(state().editTool.currentOccurrenceKey).toBe(layoutOnly ? '1:0:0' : null);
+          expect(state().hasUnsavedChanges).toBe(true);
+        } finally {
+          dispose();
+        }
+      },
+    );
+
     it(`retries a lost ${method} preview once without issuing a write`, async () => {
       const client = createShelfClient();
       const { state, dispose } = await open(client);
