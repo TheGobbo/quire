@@ -535,21 +535,9 @@ function useToastPlacement(
           fits = toastFitsOverBody(el.getBoundingClientRect().height, room);
         }
       }
-      if (!fits) {
-        // The stack misses the dialog, or the body is too short even for one notice: every notice
-        // shows, and a stack that touches the dialog lifts clear of its footer, or of the whole
-        // modal sheet when it has no footer, so the dialog's actions stay reachable.
-        el.removeAttribute(TOAST_DOCK_ONE_ATTR);
-        el.style.removeProperty('--q-toast-max-w');
-        const clearOf =
-          !touchesDialog ? [] : footer ? [footer] : dialog.matches('[data-q-sheet="auto"]') ? [dialog] : [];
-        liftAboveSheets([...visibleAutoSheets, ...clearOf]);
-        return;
-      }
-
       // A footer row with a free stretch holds a lone notice, compact and centred in that stretch,
       // so nothing in the body is covered (see `toastFitsFooterRow` for when it does not).
-      const lane = footer && el.childElementCount === 1 ? footerLane(footer) : null;
+      const lane = fits && footer && el.childElementCount === 1 ? footerLane(footer) : null;
       if (lane && footer) {
         el.setAttribute(TOAST_LANE_ATTR, '');
         el.style.setProperty('--q-toast-max-w', `${Math.floor(lane.right - lane.left)}px`);
@@ -571,12 +559,24 @@ function useToastPlacement(
 
       // A workspace confirmation can stay in a free footer lane until it would cover
       // the next task. Preserve notices the user is reading or that arose in the dialog.
-      if (!el.matches(':hover, :focus-within')) {
+      if (touchesDialog && !el.matches(':hover, :focus-within')) {
         for (const notice of canvasConfirmations) {
           if (currentNotices().includes(notice)) dismiss(notice.id);
         }
       }
-      canvasConfirmations = [];
+      if (touchesDialog) canvasConfirmations = [];
+
+      if (!fits) {
+        // The stack misses the dialog, or the body is too short even for one notice: every notice
+        // shows, and a stack that touches the dialog lifts clear of its footer, or of the whole
+        // modal sheet when it has no footer, so the dialog's actions stay reachable.
+        el.removeAttribute(TOAST_DOCK_ONE_ATTR);
+        el.style.removeProperty('--q-toast-max-w');
+        const clearOf =
+          !touchesDialog ? [] : footer ? [footer] : dialog.matches('[data-q-sheet="auto"]') ? [dialog] : [];
+        liftAboveSheets([...visibleAutoSheets, ...clearOf]);
+        return;
+      }
 
       // Over the body's lower edge, just above the footer; the dialog itself is never written to.
       const place = toastDockPlacement(rect, edge, { width: window.innerWidth, height: window.innerHeight });

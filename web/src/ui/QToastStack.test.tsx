@@ -157,7 +157,7 @@ describe('QToastStack DOM placement', () => {
     await vi.waitFor(() => expect(lift()).toBeGreaterThanOrEqual(100));
   });
 
-  it('clears only carried, non-actionable successes when a new dialog has no spare footer room', () => {
+  it.each([128, 740])('clears only carried, non-actionable successes when a new dialog has no spare footer room (%ipx body)', (height) => {
     const onDismiss = vi.fn();
     const imported = notice(1, 'Imported');
     const actionable = { ...notice(2, 'Saved'), action: { label: 'Details', onClick: vi.fn() } };
@@ -173,7 +173,7 @@ describe('QToastStack DOM placement', () => {
     setBox(dialog, 0, 0, 1280, 800);
     const body = document.createElement('div');
     body.setAttribute('data-q-dialog-body', '');
-    setBox(body, 0, 60, 1280, 740);
+    setBox(body, 0, 800 - height, 1280, height);
     dialog.append(body);
     document.body.append(dialog);
     render([imported, actionable, warning]);
