@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::batch_zip::{
     MAX_BATCH_FILES, MAX_BATCH_INPUT_BYTES, MAX_BATCH_UNMATCHED_ROWS, basename_from_raw,
@@ -14,10 +14,9 @@ use crate::edit::{
 };
 use crate::error::{ErrorReason, RangeUnit, SessionError};
 use crate::images::{
-    AssetBatchApplyReport, AssetBatchPayload, AssetBatchRow, AssetBatchRowStatus,
-    AssetBatchStageReport, ImageDiagnostic, MAX_IMAGE_ASSET_BYTES,
-    collect_image_occurrences_with_title, collect_image_usages, collect_source_captions,
-    compute_book_asset_export_names, inspect_image_with_occurrences,
+    AssetBatchPayload, AssetBatchRow, AssetBatchRowStatus, AssetBatchStageReport, ImageDiagnostic,
+    MAX_IMAGE_ASSET_BYTES, collect_image_occurrences_with_title, collect_image_usages,
+    collect_source_captions, compute_book_asset_export_names, inspect_image_with_occurrences,
     inspect_image_with_occurrences_for_volume, inspect_layout_artwork,
     validate_and_decode_image_asset,
 };
@@ -1874,7 +1873,7 @@ impl QuireSession {
         Ok(out)
     }
 
-    fn inspect_single_book_asset(
+    pub(super) fn inspect_single_book_asset(
         &self,
         asset_id: &AssetId,
         volume_id: Option<u32>,
@@ -1962,123 +1961,6 @@ impl QuireSession {
             .into_iter()
             .find_map(|(id, name)| (id == *asset_id).then_some(name));
         Ok(diag)
-    }
-
-    /// Replaces an existing book illustration's raw bytes and canonical MIME type in `work.assets`.
-    /// Enforces the `.quire` archive total byte cap (`MAX_ARCHIVE_TOTAL_BYTES`) so replacing images
-    /// can never create a project that fails to reopen, and records only the single swapped
-    /// `(AssetId, Asset)` in the undo stack.
-    pub fn replace_book_asset(
-        &mut self,
-        asset_id: &AssetId,
-        mime: &str,
-        bytes: Vec<u8>,
-    ) -> Result<ImageDiagnostic, SessionError> {
-        self.replace_book_asset_for_volume(asset_id, mime, bytes, None)
-    }
-
-    /// Volume-scoped variant of [`Self::replace_book_asset`] returning print DPI computed against
-    /// `volume_id`'s layout (matching `inspect_images(volume_id)`).
-    pub fn replace_book_asset_for_volume(
-        &mut self,
-        asset_id: &AssetId,
-        mime: &str,
-        bytes: Vec<u8>,
-        volume_id: Option<u32>,
-    ) -> Result<ImageDiagnostic, SessionError> {
-        let sw = Stopwatch::start();
-        let byte_len = bytes.len();
-        let mut snap = None;
-        let mut changed = false;
-        let mut res = (|| {
-            self.require_editable_work("replace_book_asset")?;
-            {
-                let project = self.project()?;
-                if let Some(vid) = volume_id
-                    && project.volume(vid).is_none()
-                {
-                    return Err(SessionError::VolumeNotFound(vid));
-                }
-                let work = project
-                    .work()
-                    .ok_or(SessionError::UnsupportedForPdf("replace_book_asset"))?;
-                let existing = work
-                    .assets
-                    .get(asset_id)
-                    .ok_or_else(|| SessionError::AssetNotFound(asset_id.0.clone()))?;
-                let delta = bytes.len() as i64 - existing.bytes.len() as i64;
-                self.check_project_archive_headroom(delta)?;
-            }
-            let (canonical_mime, decoded_dims) = validate_and_decode_image_asset(mime, &bytes)?;
-            let project = self.project_mut()?;
-            let prev_asset = {
-                let work = project
-                    .work_mut()
-                    .ok_or(SessionError::UnsupportedForPdf("replace_book_asset"))?;
-                let slot = work
-                    .assets
-                    .items
-                    .get_mut(asset_id)
-                    .ok_or_else(|| SessionError::AssetNotFound(asset_id.0.clone()))?;
-                if slot.mime != canonical_mime || slot.bytes != bytes {
-                    let prev = std::mem::replace(
-                        slot,
-                        Asset::with_intrinsic_dims(
-                            canonical_mime.to_string(),
-                            bytes,
-                            Ok(decoded_dims),
-                        ),
-                    );
-                    let was_replaced = work.replaced_asset_ids.contains(asset_id);
-                    let prev_source_hash = work.replaced_asset_source_hashes.get(asset_id).cloned();
-                    work.replaced_asset_ids.insert(asset_id.clone());
-                    if !was_replaced && prev_source_hash.is_none() {
-                        work.replaced_asset_source_hashes
-                            .insert(asset_id.clone(), crate::sha256::sha256_hex(&prev.bytes));
-                    }
-                    Some((prev, was_replaced, prev_source_hash))
-                } else {
-                    None
-                }
-            };
-            if let Some((prev, was_replaced, prev_source_hash)) = prev_asset {
-                snap = Some(super::ProjectSnapshot {
-                    action: "replace_book_asset".into(),
-                    scope: HistoryScope::default(),
-                    tree: super::TreeSnapshot::Unchanged,
-                    volumes: project.volumes.clone(),
-                    image_overrides: project.image_overrides.clone(),
-                    work_meta: None,
-                    asset_delta: super::AssetDeltaSnapshot::from_replaced_book_assets(vec![(
-                        asset_id.clone(),
-                        prev,
-                    )]),
-                    replaced_asset_ids_delta: vec![super::ReplacedAssetMetaDelta {
-                        asset_id: asset_id.clone(),
-                        was_replaced,
-                        prev_source_hash,
-                    }],
-                });
-                self.invalidate_compiled_all();
-                changed = true;
-            }
-            self.inspect_single_book_asset(asset_id, volume_id)
-        })();
-        if let Ok(ref mut diag) = res
-            && changed
-            && let Some(s) = snap
-            && self.push_snapshot(s)
-        {
-            let warn = crate::diagnostics::StructuredWarning::undo_budget_exceeded();
-            diag.warnings.push(warn.message.clone());
-            diag.structured_warnings.push(warn);
-        }
-        self.record_result("replace_book_asset", &sw, res, |d| {
-            format!(
-                "replaced book asset ({byte_len} bytes, mime={}, dpi={:?})",
-                d.mime, d.effective_dpi
-            )
-        })
     }
 
     /// Stages a bulk illustration replacement batch from either one unopened ZIP archive or loose
@@ -2215,7 +2097,6 @@ impl QuireSession {
                 }
             }
 
-            let headroom_bytes = self.project_archive_headroom_bytes()?;
             let project = self.project()?;
             let work = project
                 .work()
@@ -2316,7 +2197,6 @@ impl QuireSession {
             let mut unreadable_count = 0usize;
             let mut ambiguous_count = 0usize;
             let mut unmatched_count = 0usize;
-            let mut projected_delta_bytes: i64 = 0;
 
             for (orig_idx, (cand, name_match)) in
                 candidates.into_iter().zip(name_matches).enumerate()
@@ -2508,7 +2388,6 @@ impl QuireSession {
                     before_diag.occurrences,
                 );
                 matched_count += 1;
-                projected_delta_bytes = projected_delta_bytes.saturating_add(size_delta);
 
                 let mut row = make_row(
                     AssetBatchRowStatus::Matched,
@@ -2528,12 +2407,7 @@ impl QuireSession {
 
                 staged_replacements.push((
                     rank,
-                    super::StagedBatchReplacement {
-                        asset_id: aid,
-                        canonical_mime: candidate_asset.mime,
-                        bytes: candidate_asset.bytes,
-                        dims,
-                    },
+                    super::StagedBatchReplacement::new(work, aid, candidate_asset, existing),
                 ));
                 pending_rows.push(PendingRow {
                     sort_key: (0, rank, orig_idx),
@@ -2559,18 +2433,15 @@ impl QuireSession {
                 rows.push(row);
             }
             let unmatched_omitted = unmatched_count.saturating_sub(unmatched_kept);
-            let over_limit_bytes = if projected_delta_bytes > headroom_bytes {
-                (projected_delta_bytes - headroom_bytes) as usize
-            } else {
-                0
-            };
-
             let state_version = self.state_version;
             self.next_batch_seq = self.next_batch_seq.wrapping_add(1).max(1);
             let batch_id = format!("batch-{}", self.next_batch_seq);
 
             // Enforce staged batch memory cap (MAX_BATCH_INPUT_BYTES) before storing.
-            let staged_bytes: usize = staged_replacements.iter().map(|(_, r)| r.bytes.len()).sum();
+            let staged_bytes: usize = staged_replacements
+                .iter()
+                .map(|(_, r)| r.asset.bytes.len())
+                .sum();
             if staged_bytes > MAX_BATCH_INPUT_BYTES {
                 return Err(SessionError::InvalidInput(format!(
                     "staged illustration batch exceeds maximum size limit of {} MiB",
@@ -2578,6 +2449,8 @@ impl QuireSession {
                 )));
             }
 
+            let impact = self.replacement_impact(staged_replacements.iter().map(|(_, r)| r))?;
+            let selection = impact.report(&batch_id, state_version);
             // Replace any prior staged batch so at most one lives in session memory (L8).
             self.staged_asset_batch = Some(super::StagedAssetBatch {
                 batch_id: batch_id.clone(),
@@ -2599,9 +2472,9 @@ impl QuireSession {
                 ambiguous_count,
                 unmatched_count,
                 unmatched_omitted,
-                project_headroom_bytes: headroom_bytes,
-                projected_delta_bytes,
-                over_limit_bytes,
+                project_headroom_bytes: impact.before.archive_left,
+                projected_delta_bytes: selection.projected_delta_bytes,
+                over_limit_bytes: selection.over_limit_bytes,
                 rows,
             })
         })();
@@ -2610,185 +2483,6 @@ impl QuireSession {
                 "batch={} total={} matched={} unchanged={} unmatched={}",
                 r.batch_id, r.total_files, r.matched_count, r.unchanged_count, r.unmatched_count
             )
-        })
-    }
-
-    /// Applies the staged bulk illustration replacement batch (or a selected subset of its matched
-    /// `AssetId`s) as ONE single undo step, invalidating caches and dropping the staged batch.
-    pub fn apply_book_asset_batch(
-        &mut self,
-        batch_id: &str,
-        selected_asset_ids: Option<&[AssetId]>,
-        expected_state_version: Option<u64>,
-    ) -> Result<AssetBatchApplyReport, SessionError> {
-        let sw = Stopwatch::start();
-        let mut snap = None;
-        let mut changed = false;
-        let mut res = (|| {
-            self.require_editable_work("replace_book_asset")?;
-            self.check_expected_state_version(expected_state_version)?;
-
-            let (batch_vol_id, batch_state_version, selected_indices) = {
-                let batch = self.staged_asset_batch.as_ref().ok_or_else(|| {
-                    SessionError::InvalidInput(
-                        "no staged illustration batch is active; preview the batch first".into(),
-                    )
-                })?;
-                if batch.batch_id != batch_id {
-                    return Err(SessionError::InvalidInput(format!(
-                        "staged illustration batch '{batch_id}' not found or superseded; preview the batch again"
-                    )));
-                }
-                if batch.state_version != self.state_version {
-                    return Err(SessionError::StalePreview {
-                        expected: batch.state_version,
-                        actual: self.state_version,
-                    });
-                }
-                let indices: Vec<usize> = match selected_asset_ids {
-                    None => (0..batch.replacements.len()).collect(),
-                    Some(req_ids) => {
-                        let by_id: HashMap<&AssetId, usize> = batch
-                            .replacements
-                            .iter()
-                            .enumerate()
-                            .map(|(i, r)| (&r.asset_id, i))
-                            .collect();
-                        let mut seen = HashSet::with_capacity(req_ids.len());
-                        let mut out = Vec::with_capacity(req_ids.len());
-                        for aid in req_ids {
-                            let Some(&idx) = by_id.get(aid) else {
-                                return Err(SessionError::InvalidInput(format!(
-                                    "asset '{}' is not a replaceable entry in batch '{batch_id}'",
-                                    aid.0
-                                )));
-                            };
-                            if seen.insert(idx) {
-                                out.push(idx);
-                            }
-                        }
-                        out.sort_unstable();
-                        out
-                    }
-                };
-                if indices.is_empty() {
-                    return Err(SessionError::InvalidInput(
-                        "batch apply requires at least one matched illustration".into(),
-                    ));
-                }
-                // Re-verify aggregate archive headroom atomically before mutating anything.
-                let project = self.project()?;
-                let work = project
-                    .work()
-                    .ok_or(SessionError::UnsupportedForPdf("replace_book_asset"))?;
-                let mut total_delta: i64 = 0;
-                for &idx in &indices {
-                    let rep = &batch.replacements[idx];
-                    let existing = work
-                        .assets
-                        .get(&rep.asset_id)
-                        .ok_or_else(|| SessionError::AssetNotFound(rep.asset_id.0.clone()))?;
-                    total_delta = total_delta
-                        .saturating_add(rep.bytes.len() as i64 - existing.bytes.len() as i64);
-                }
-                self.check_project_archive_headroom(total_delta)?;
-                (batch.volume_id, batch.state_version, indices)
-            };
-
-            let _ = batch_state_version;
-            let batch = self
-                .staged_asset_batch
-                .take()
-                .expect("validated staged_asset_batch");
-            let selected_set: HashSet<usize> = selected_indices.into_iter().collect();
-
-            let mut replaced_prevs: Vec<(AssetId, Asset)> = Vec::with_capacity(selected_set.len());
-            let mut replaced_ids: Vec<AssetId> = Vec::with_capacity(selected_set.len());
-            let mut replaced_flag_delta: Vec<super::ReplacedAssetMetaDelta> =
-                Vec::with_capacity(selected_set.len());
-            {
-                let project = self.project_mut()?;
-                let volumes_snap = project.volumes.clone();
-                let overrides_snap = project.image_overrides.clone();
-                let work = project
-                    .work_mut()
-                    .ok_or(SessionError::UnsupportedForPdf("replace_book_asset"))?;
-                for (idx, rep) in batch.replacements.into_iter().enumerate() {
-                    if !selected_set.contains(&idx) {
-                        continue;
-                    }
-                    if let Some(slot) = work.assets.items.get_mut(&rep.asset_id) {
-                        let prev = std::mem::replace(
-                            slot,
-                            Asset::with_intrinsic_dims(rep.canonical_mime, rep.bytes, Ok(rep.dims)),
-                        );
-                        let was_replaced = work.replaced_asset_ids.contains(&rep.asset_id);
-                        let prev_source_hash = work
-                            .replaced_asset_source_hashes
-                            .get(&rep.asset_id)
-                            .cloned();
-                        work.replaced_asset_ids.insert(rep.asset_id.clone());
-                        if !was_replaced && prev_source_hash.is_none() {
-                            work.replaced_asset_source_hashes.insert(
-                                rep.asset_id.clone(),
-                                crate::sha256::sha256_hex(&prev.bytes),
-                            );
-                        }
-                        replaced_flag_delta.push(super::ReplacedAssetMetaDelta {
-                            asset_id: rep.asset_id.clone(),
-                            was_replaced,
-                            prev_source_hash,
-                        });
-                        replaced_ids.push(rep.asset_id.clone());
-                        replaced_prevs.push((rep.asset_id, prev));
-                    }
-                }
-                if !replaced_prevs.is_empty() {
-                    snap = Some(super::ProjectSnapshot {
-                        action: "replace_book_asset_batch".into(),
-                        scope: HistoryScope::default(),
-                        tree: super::TreeSnapshot::Unchanged,
-                        volumes: volumes_snap,
-                        image_overrides: overrides_snap,
-                        work_meta: None,
-                        asset_delta: super::AssetDeltaSnapshot::from_replaced_book_assets(
-                            replaced_prevs,
-                        ),
-                        replaced_asset_ids_delta: replaced_flag_delta,
-                    });
-                    changed = true;
-                }
-            }
-
-            if changed {
-                self.invalidate_compiled_all();
-            }
-
-            let mut diagnostics = Vec::with_capacity(replaced_ids.len());
-            for aid in &replaced_ids {
-                diagnostics.push(self.inspect_single_book_asset(aid, Some(batch_vol_id))?);
-            }
-
-            Ok(AssetBatchApplyReport {
-                replaced_count: replaced_ids.len(),
-                replaced_asset_ids: replaced_ids,
-                diagnostics,
-                state_version: self.state_version,
-                warnings: Vec::new(),
-                structured_warnings: Vec::new(),
-            })
-        })();
-        if let Ok(ref mut report) = res
-            && changed
-            && let Some(s) = snap
-            && self.push_snapshot(s)
-        {
-            let warn = crate::diagnostics::StructuredWarning::undo_budget_exceeded();
-            report.warnings.push(warn.message.clone());
-            report.structured_warnings.push(warn);
-        }
-        self.record_result("apply_book_asset_batch", &sw, res, |r| {
-            format!("replaced {} illustrations", r.replaced_count)
         })
     }
 

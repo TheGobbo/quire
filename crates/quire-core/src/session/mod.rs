@@ -1,3 +1,4 @@
+mod asset_replacements;
 mod changes;
 #[cfg(test)]
 mod edit_capacity;
@@ -16,7 +17,7 @@ use crate::command::SessionLimitsReport;
 use crate::diagnostics::StructuredWarning;
 use crate::edit::ChangeOccurrence;
 use crate::error::SessionError;
-use crate::images::{ImageIntrinsicDims, validate_and_decode_image_asset};
+use crate::images::validate_and_decode_image_asset;
 use crate::impose::{ImpositionSpec, LoadedPdf, SourceRotation};
 use crate::model::{
     Asset, AssetId, AssetStore, Block, ChapterExclusions, ImageSpec, Inline, LiteraryNode, NodeId,
@@ -177,9 +178,8 @@ struct HistoryEntry {
 /// One staged replacement candidate held inside the active `StagedAssetBatch`.
 pub(super) struct StagedBatchReplacement {
     pub(super) asset_id: AssetId,
-    pub(super) canonical_mime: String,
-    pub(super) bytes: Vec<u8>,
-    pub(super) dims: ImageIntrinsicDims,
+    pub(super) asset: Asset,
+    pub(super) source_hash: Option<String>,
 }
 
 /// At most one staged bulk illustration replacement batch held in session memory (`L8`).
