@@ -756,11 +756,11 @@ fn chapter_heading_font_ornament_tracking_and_glyph_coverage_contracts() {
         !&markup[subheading_start..].contains("DisplayFace"),
         "h2..h6 subheadings and Added Pages must stay in body font"
     );
-    // Left alignment uses explicit aspect-aware width (32.000mm x 8.000mm) inside #align(start), never width: 100%.
+    // Left alignment uses explicit aspect-aware width (32mm x 8mm) inside #align(start), never width: 100%.
     assert!(
         heading_rules_slice.contains("#align(start)[")
             && heading_rules_slice
-                .contains("#block(image(\"/assets/orn.png\", width: 32.000mm, height: 8.000mm")
+                .contains("#block(image(\"/assets/orn.png\", width: 32mm, height: 8mm")
             && !heading_rules_slice.contains("width: 100%, height: 8"),
         "Left heading ornament must use explicit mm width inside #align(start):\n{heading_rules_slice}"
     );
@@ -830,8 +830,8 @@ fn chapter_heading_font_ornament_tracking_and_glyph_coverage_contracts() {
         &BTreeMap::new(),
     );
     assert!(
-        pocket_markup.contains("width: 84.000mm, height: 4.200mm"),
-        "wide ornament on 110mm trim must clamp cleanly to 84.000mm body width"
+        pocket_markup.contains("width: 84mm, height: 4.2mm"),
+        "wide ornament on 110mm trim must clamp cleanly to 84mm body width"
     );
 
     // 4. Synthetic asset without intrinsic dims falls back to square 1:1 fit_contain (no #context box).
@@ -854,7 +854,7 @@ fn chapter_heading_font_ornament_tracking_and_glyph_coverage_contracts() {
     );
     assert!(
         novb_markup.contains(
-            "#block(image(\"/assets/novb.svg\", width: 8.000mm, height: 8.000mm, fit: \"contain\"))"
+            "#block(image(\"/assets/novb.svg\", width: 8mm, height: 8mm, fit: \"contain\"))"
         ) && !novb_markup.contains("box(width: auto")
             && !novb_markup.contains("#context { let img = image(\"/assets/novb.svg\""),
         "dim-less ornament must fall back to a uniform square fit_contain block image without #context:\n{novb_markup}"
