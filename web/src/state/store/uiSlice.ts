@@ -102,8 +102,7 @@ export type UiSliceActions = Pick<
   | 'openSettingsAt'
   | 'setSettingsFocus'
   | 'clearProblemLog'
-  | 'saveCustomThemeCss'
-  | 'deleteCustomThemeCss'
+  | 'setCustomThemeCss'
 >;
 
 /** Wait after a Typeset dialog closes before its deferred preview refresh shows as busy. */
@@ -862,38 +861,50 @@ export function createUiSlice(
       set({ problemLog: [] });
     },
 
-    saveCustomThemeCss: async (cssText: string): Promise<boolean> => {
-      const res = await h.runAction(async (client) => {
-        if (!client.saveCustomThemeCss) return false;
-        const info = await client.saveCustomThemeCss(cssText);
-        set((s) => ({
-          runtime: s.runtime
-            ? {
-                ...s.runtime,
-                customThemeCssPresent: info.custom_theme_css_present,
-                customThemeCssPath: info.custom_theme_css_path ?? s.runtime.customThemeCssPath,
-              }
-            : s.runtime,
-        }));
-        deps.theme.reloadNativeThemeCss();
-        h.pushToast('ok', deps.i18n.t('toast.themeApplied'));
-        return true;
+    setCustomThemeCss: async (file) => {
+      if (rt.disposed || get().serverStopped || get().themeWrite) return false;
+      const result = await h.runAction(async (client) => {
+        const { projectGen } = get();
+        const connected = () => !rt.disposed && get().client === client && !get().serverStopped;
+        const current = () => connected() && get().projectGen === projectGen && !get().openingProject;
+        // Closing Settings must not free the writer while it reads the file or waits for the server.
+        set({ themeWrite: file ? 'upload' : 'reset' });
+        try {
+          let info;
+          if (file) {
+            if (!client.saveCustomThemeCss) return false;
+            let text: string;
+            try {
+              text = await file.text();
+            } catch (error) {
+              if (current()) h.reportProblem(error, null, deps.i18n.t('errors.fileReadFailed'));
+              return false;
+            }
+            if (!current()) return false;
+            info = await client.saveCustomThemeCss(text);
+          } else {
+            if (!client.deleteCustomThemeCss) return false;
+            await client.deleteCustomThemeCss();
+          }
+          // The installed theme belongs to the connection, even if a different book is open now.
+          if (!connected()) return false;
+          const present = info?.custom_theme_css_present ?? false;
+          const path = info?.custom_theme_css_path;
+          set((s) => ({
+            runtime: s.runtime ? {
+              ...s.runtime,
+              customThemeCssPresent: present,
+              customThemeCssPath: path ?? s.runtime.customThemeCssPath,
+            } : null,
+          }));
+          deps.theme.reloadNativeThemeCss();
+          h.pushToast(present ? 'ok' : 'neutral', deps.i18n.t(present ? 'toast.themeApplied' : 'toast.themeReset'));
+          return true;
+        } finally {
+          set({ themeWrite: null });
+        }
       });
-      return res === true;
-    },
-
-    deleteCustomThemeCss: async (): Promise<boolean> => {
-      const res = await h.runAction(async (client) => {
-        if (!client.deleteCustomThemeCss) return false;
-        await client.deleteCustomThemeCss();
-        set((s) => ({
-          runtime: s.runtime ? { ...s.runtime, customThemeCssPresent: false } : s.runtime,
-        }));
-        deps.theme.reloadNativeThemeCss();
-        h.pushToast('neutral', deps.i18n.t('toast.themeReset'));
-        return true;
-      });
-      return res === true;
+      return result === true;
     },
   };
 }

@@ -384,6 +384,7 @@ export interface StudioState {
   activeModal: StudioModal | null;
   /** App-level; may stack over `activeModal` when an error toast's "Details" opens it. */
   settingsOpen: boolean;
+  themeWrite: 'upload' | 'reset' | null;
   /** May stack over `activeModal` when the draft-storage-full toast's "Manage" opens it. */
   bookshelfOpen: boolean;
   rightToolPanel: RightToolPanel;
@@ -832,8 +833,7 @@ export interface StudioActions {
   reenableQuarantinedFont: (idOrDigest: string, displayName: string) => Promise<boolean>;
   /** Deletes a quarantined font from the library, the open book, and the quarantine list. */
   removeQuarantinedFont: (idOrDigest: string, displayName: string, libraryRevision?: string) => Promise<boolean>;
-  saveCustomThemeCss: (cssText: string) => Promise<boolean>;
-  deleteCustomThemeCss: () => Promise<boolean>;
+  setCustomThemeCss: (file: File | null) => Promise<boolean>;
 
   refreshBookshelf: () => Promise<void>;
   saveToBookshelf: (projectId?: string, label?: string) => Promise<boolean>;
