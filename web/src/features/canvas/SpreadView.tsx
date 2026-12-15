@@ -52,7 +52,7 @@ import {
   usePillMoreSheet,
   ZoomControls,
 } from './CanvasPill';
-import { PdfPageCanvas, usePdfDocument, usePdfPageSize } from './PdfPageCanvas';
+import { PdfDocumentError, PdfPageCanvas, usePdfDocument, usePdfPageSize } from './PdfPageCanvas';
 import { PdfPreviewNotice } from './PdfPreviewNotice';
 import {
   nextSinglePage,
@@ -494,7 +494,6 @@ function SpreadLayoutToggle({
 }
 
 export function SpreadView() {
-  const { t } = useI18n();
   const {
     compiledPdfBytes,
     isPdfProject,
@@ -508,7 +507,7 @@ export function SpreadView() {
     selectedNodeId: s.selectedNodeId,
     chapterPreview: s.chapterPreview,
   }));
-  const { doc, numPages, error, skippedImagePages, missingResource } = usePdfDocument(compiledPdfBytes);
+  const { doc, numPages, error, skippedImagePages, missingResource, reload } = usePdfDocument(compiledPdfBytes);
   const location = useMemo(
     () => isPdfProject || !structure || selectedNodeId === null
       ? null
@@ -519,14 +518,7 @@ export function SpreadView() {
     Boolean(structure?.volumes.some((v) => v.node_ids?.length));
 
   if (error) {
-    return (
-      <div className={studioStyles.canvasStage} data-testid="spread-pdf-error">
-        <div className={studioStyles.emptyCard}>
-          <h2 className={studioStyles.emptyCardTitle}>{t('canvas.pdfViewerFailed')}</h2>
-          <p className={studioStyles.emptyCardBody}>{error}</p>
-        </div>
-      </div>
-    );
+    return <PdfDocumentError error={error} reload={reload} testId="spread-pdf-error" />;
   }
   if (selectedExcluded && chapterPreview?.node_id === selectedNodeId) {
     return <PreviewSpread location={location} isExcluded />;
@@ -535,6 +527,7 @@ export function SpreadView() {
     return (
       <CompiledSpread
         doc={doc}
+        reload={reload}
         numPages={numPages}
         skippedImagePages={skippedImagePages}
         missingResource={missingResource}
@@ -559,9 +552,10 @@ function specialPageDesignTarget(
 }
 
 function CompiledSpread({
-  doc, numPages, skippedImagePages, missingResource,
+  doc, numPages, skippedImagePages, missingResource, reload,
 }: {
   doc: PDFDocumentProxy;
+  reload: () => void;
   numPages: number;
   skippedImagePages?: ReadonlySet<number>;
   missingResource?: boolean;
@@ -649,13 +643,14 @@ function CompiledSpread({
     (p: number, s: number) => (
       <PdfPageCanvas
         doc={doc}
+        reload={reload}
         pageNumber={p}
         scale={s}
         maxWidth={Math.round(pageSize.width * s)}
         maxHeight={Math.round(pageSize.height * s)}
       />
     ),
-    [doc, pageSize],
+    [doc, pageSize, reload],
   );
 
   return (

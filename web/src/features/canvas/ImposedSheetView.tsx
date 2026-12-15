@@ -27,7 +27,7 @@ import {
 } from './CanvasPill';
 import { useCanvasGestures } from './useCanvasGestures';
 import { useOversizeInfo, useSourceTurnSuggestion } from './OversizeGuidance';
-import { PdfPageCanvas, usePdfDocument, usePdfPageSize } from './PdfPageCanvas';
+import { PdfDocumentError, PdfPageCanvas, usePdfDocument, usePdfPageSize } from './PdfPageCanvas';
 import { PdfPreviewNotice } from './PdfPreviewNotice';
 import { sheetSidePages, sheetSidesLayout, SHEET_SIDE_GAP, stepSheet } from './sheetSides';
 import { decodeOutputSide, encodeOutputSide } from './spreadMath';
@@ -132,7 +132,7 @@ export function ImposedSheetView() {
   const [dismissedScaleKey, setDismissedScaleKey] = useState<string | null>(null);
   const zoomState = useFitZoom();
   const scrollStageRef = useRef<HTMLDivElement | null>(null);
-  const { doc, numPages, error: pdfError, skippedImagePages, missingResource } =
+  const { doc, numPages, error: pdfError, skippedImagePages, missingResource, reload } =
     usePdfDocument(imposedOutput?.pdfBytes ?? null);
   const sheetSize = usePdfPageSize(doc) ?? A4_LANDSCAPE_PT;
   const clampedIdx = Math.max(0, Math.min(numPages - 1, activeSheetIndex));
@@ -223,14 +223,7 @@ export function ImposedSheetView() {
   });
 
   if (pdfError) {
-    return (
-      <div className={styles.canvasStage} data-testid="imposed-pdf-error">
-        <div className={styles.emptyCard} data-q-empty-card="">
-          <h2 className={styles.emptyCardTitle}>{t('canvas.pdfViewerFailed')}</h2>
-          <p className={styles.emptyCardBody}>{pdfError}</p>
-        </div>
-      </div>
-    );
+    return <PdfDocumentError error={pdfError} reload={reload} testId="imposed-pdf-error" />;
   }
 
   if (imposedOutput && !doc) {
@@ -390,7 +383,7 @@ export function ImposedSheetView() {
                 <div
                   key={pair ? shownSide : 'single'}
                   className={styles.sheetFrame}
-                  role="img"
+                  role="group"
                   aria-label={t('canvas.imposedSheetAria', {
                     sheet: sheetNum,
                     total: totalSheets,
@@ -409,7 +402,14 @@ export function ImposedSheetView() {
                       {shownSide === 'front' ? t('canvas.sheetFront') : t('canvas.sheetBack')}
                     </span>
                   )}
-                  <PdfPageCanvas doc={doc} pageNumber={idx + 1} scale={scale} intent="print" fill />
+                  <PdfPageCanvas
+                    doc={doc}
+                    reload={reload}
+                    pageNumber={idx + 1}
+                    scale={scale}
+                    intent="print"
+                    fill
+                  />
                   {showPrintGuides && (
                     <FoldGuides
                       testId="sheet-fold-guides"

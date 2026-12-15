@@ -767,6 +767,35 @@
   border-radius: var(--q-radius-paper);
 }
 
+.pdfPaintStatus {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  z-index: 1;
+}
+
+.pdfPaintStatus:not([aria-busy]) {
+  background: var(--q-bg-surface);
+  border-radius: var(--q-radius-paper);
+  container: pdf-error / size;
+}
+
+.pdfRetryCompact {
+  display: none;
+}
+
+/* Leave a reachable retry even on the smallest zoomed-out facing page. */
+@container pdf-error (width < 160px) or (height < 132px) {
+  .pdfRetryDetail {
+    display: none;
+  }
+
+  .pdfRetryCompact {
+    display: flex;
+  }
+}
+
 .blockCard {
   display: flex;
   flex-direction: column;
