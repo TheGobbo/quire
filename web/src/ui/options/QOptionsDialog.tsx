@@ -529,13 +529,11 @@ export function QOptionsDialog<
             tabIndex={tabbable ? 0 : -1}
             data-subject-option={item.id}
             data-testid={item.testId}
-            title={item.userText ? item.label : undefined}
+            data-q-tip={item.tip}
             className={optionCls}
             onClick={() => item.id && subjects.onSelect(item.id)}
           >
-            <span className={styles.optRailText} data-q-user-text={item.userText ? '' : undefined}>
-              {item.label}
-            </span>
+            <span className={styles.optRailText}>{item.label}</span>
             {item.meta && <span className={styles.optRailMeta}>{item.meta}</span>}
           </button>
         );

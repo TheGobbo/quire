@@ -1,12 +1,14 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { formatByteLimit } from '@/client/humanizeError';
 import { imagePreviewLayout, imageTonePreview } from '@/features/panels/artworkFraming';
-import { pickIllustrationTargetNodeId, shortAssetName } from '@/features/panels/assetNames';
+import { assetLabels, pickIllustrationTargetNodeId } from '@/features/panels/assetNames';
 import { filterImagesForVolume, isIllustrationWarning } from '@/features/panels/inspectorWarnings';
 import { useAssetObjectUrl } from '@/features/useAssetObjectUrl';
 import { useI18n } from '@/i18n';
 import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import {
+  filenameEdges,
+  QFilename,
   QBadge,
   QButton,
   QDialog,
@@ -125,6 +127,10 @@ export function IllustrationsDialog() {
     () => filterImagesForVolume(images, activeNodeIds, target?.assetId),
     [images, activeNodeIds, target],
   );
+  const labels = useMemo(() => {
+    const names = assetLabels(images);
+    return { names, edges: filenameEdges([...names.values()]) };
+  }, [images]);
   const selected = useMemo(
     () =>
       scopedImages.find((img) => img.asset_id === selectedImageAssetId) ??
@@ -379,6 +385,7 @@ export function IllustrationsDialog() {
     brightness: values.brightness,
   });
   const assetId = selected.asset_id;
+  const name = labels.names.get(assetId)!;
 
   const widthTrack = (
     <div {...previewLinkAttrs<ImagePreviewLink>('width')}>
@@ -465,7 +472,7 @@ export function IllustrationsDialog() {
         ref={singleFileInputRef}
         type="file"
         accept={ACCEPTED_IMAGE_TYPES}
-        aria-label={t('images.replaceFileAria', { name: shortAssetName(assetId) })}
+        aria-label={t('images.replaceFileAria', { name })}
         className="q-sr-only"
         data-testid="image-replace-file-input"
         onChange={(e) => {
@@ -496,7 +503,7 @@ export function IllustrationsDialog() {
       />
       <div className={styles.identityText}>
         <h3 className={styles.identityName} data-q-tip={assetId} data-testid="image-selected-name">
-          {shortAssetName(selected.export_name || assetId)}
+          <QFilename name={name} fixed edges={labels.edges} />
         </h3>
         <span className={`${styles.identityMeta} q-mono`}>
           {dimensions.width_px != null && dimensions.height_px != null
@@ -560,7 +567,7 @@ export function IllustrationsDialog() {
           tabsLabel: t('images.tabsLabel'),
           listTestId: 'images-rail-list',
           activeId: assetId,
-          items: () => illustrationsRailItems(scopedImages, t, assetId, dpiBadge),
+          items: () => illustrationsRailItems(scopedImages, labels, t, assetId, dpiBadge),
           onSelect: (id) => void selectImage(id),
           top: (
             <IllustrationsRailActions
@@ -580,6 +587,7 @@ export function IllustrationsDialog() {
           phoneRail: (
             <IllustrationsPhoneRail
               images={scopedImages}
+              labels={labels}
               selected={selected}
               previewUrl={previewUrl}
               dpiBadge={dpiBadge}
@@ -627,6 +635,7 @@ export function IllustrationsDialog() {
                 {!isPhone && !flags.oversized && <StageDpiNotice hint={dpiHint} dpiBadge={dpiBadge} />}
                 <IllustrationsStage
                   item={selected}
+                  name={name}
                   previewUrl={previewUrl}
                   values={values}
                   metrics={metrics}

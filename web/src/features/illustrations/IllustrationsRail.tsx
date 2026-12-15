@@ -1,10 +1,11 @@
 import { useState } from 'react';
 import type { ImageDiagnostic } from '@/client/types';
-import { shortAssetName } from '@/features/panels/assetNames';
 import { useAssetObjectUrl } from '@/features/useAssetObjectUrl';
 import { type Translate, useI18n } from '@/i18n';
 import {
   type OptionsSubjectItem,
+  filenameEdges,
+  QFilename,
   QBadge,
   QButton,
   QSheet,
@@ -31,9 +32,15 @@ function railBadge(item: ImageDiagnostic, t: Translate) {
   );
 }
 
+export interface IllustrationLabels {
+  names: ReadonlyMap<string, string>;
+  edges: ReturnType<typeof filenameEdges>;
+}
+
 /** Subject rows for the `QOptionsDialog` rail: one per image, its name and resolution badge. */
 export function illustrationsRailItems(
   images: readonly ImageDiagnostic[],
+  labels: IllustrationLabels,
   t: Translate,
   selectedId: string,
   selectedBadge: ImageDpiBadge,
@@ -42,8 +49,8 @@ export function illustrationsRailItems(
     const badge = item.asset_id === selectedId ? selectedBadge : railBadge(item, t);
     return {
       id: item.asset_id,
-      label: shortAssetName(item.export_name || item.asset_id),
-      userText: true,
+      label: <QFilename name={labels.names.get(item.asset_id)!} fixed edges={labels.edges} />,
+      tip: item.export_name || item.asset_id,
       meta: <QBadge tone={badge.tone}>{badge.text}</QBadge>,
       testId: `image-rail-card-${item.asset_id}`,
     };
@@ -115,11 +122,13 @@ export function IllustrationsRailActions({
 
 function RailCard({
   item,
+  labels,
   selected,
   badge,
   onSelect,
 }: {
   item: ImageDiagnostic;
+  labels: IllustrationLabels;
   selected: boolean;
   badge: ImageDpiBadge;
   onSelect: (assetId: string) => void;
@@ -135,6 +144,7 @@ function RailCard({
         className={`${styles.railCard} ${selected ? styles.railCardSelected : ''}`}
         aria-current={selected ? 'true' : undefined}
         data-testid={`image-rail-card-${item.asset_id}`}
+        data-q-tip={item.export_name || item.asset_id}
         onClick={() => onSelect(item.asset_id)}
       >
         <span className={styles.railThumb}>
@@ -142,7 +152,7 @@ function RailCard({
         </span>
         <span className={styles.railCardBody}>
           <span className={styles.railCardName} data-q-user-text="">
-            {shortAssetName(item.export_name || item.asset_id)}
+            <QFilename name={labels.names.get(item.asset_id)!} fixed edges={labels.edges} />
           </span>
           <span className={styles.railCardMeta}>
             <QBadge tone={badge.tone}>{badge.text}</QBadge>
@@ -159,6 +169,7 @@ function RailCard({
 export interface IllustrationsPhoneRailProps
   extends Omit<IllustrationsRailActionsProps, 'placement' | 'onReplaceAll'> {
   images: ImageDiagnostic[];
+  labels: IllustrationLabels;
   selected: ImageDiagnostic;
   /** Selected image's object URL for the picker trigger thumbnail. */
   previewUrl: string | null;
@@ -175,6 +186,7 @@ export interface IllustrationsPhoneRailProps
  */
 export function IllustrationsPhoneRail({
   images,
+  labels,
   selected,
   previewUrl,
   dpiBadge,
@@ -193,6 +205,7 @@ export function IllustrationsPhoneRail({
         type="button"
         className={styles.phonePickerTrigger}
         data-testid="images-phone-picker-trigger"
+        data-q-tip={selected.export_name || selected.asset_id}
         onClick={() => setPickerOpen(true)}
       >
         <span className={styles.phonePickerThumb}>
@@ -200,7 +213,7 @@ export function IllustrationsPhoneRail({
         </span>
         <span className={styles.phonePickerText}>
           <span className={styles.phonePickerName} data-q-user-text="">
-            {shortAssetName(selected.export_name || selected.asset_id)}
+            <QFilename name={labels.names.get(selected.asset_id)!} fixed edges={labels.edges} />
           </span>
           <span className={`${styles.phonePickerPos} q-mono`}>
             {formatNumber(position, 0)}/{formatNumber(images.length, 0)}
@@ -245,6 +258,7 @@ export function IllustrationsPhoneRail({
           renderItem={(img) => (
             <RailCard
               item={img}
+              labels={labels}
               selected={img.asset_id === selected.asset_id}
               badge={img.asset_id === selected.asset_id ? dpiBadge : railBadge(img, t)}
               onSelect={(id) => {

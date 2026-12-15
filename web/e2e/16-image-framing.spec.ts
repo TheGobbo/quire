@@ -1345,7 +1345,7 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     await expect(all).toHaveAttribute('aria-checked', 'mixed');
     await page.setViewportSize({ width: 390, height: 844 });
     await expect(row(matches[0])).not.toBeChecked();
-    const labels = dialog.locator('[data-q-slot="filename"][data-q-tip]');
+    const labels = dialog.locator('[role="gridcell"]:nth-child(3) [data-q-slot="filename"][data-q-tip]');
     const visible = new Set<string>();
     for (const name of editions) {
       const label = labels.filter({ hasText: name });

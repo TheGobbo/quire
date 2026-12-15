@@ -15,7 +15,7 @@ import {
   rotationDegrees,
   stepRotation,
 } from '@/features/panels/artworkFraming';
-import { shortAssetName } from '@/features/panels/assetNames';
+import { assetLabels } from '@/features/panels/assetNames';
 import { imageWarningHint } from '@/features/panels/inspectorWarnings';
 import type { Translate } from '@/i18n';
 import type { PageDesignTarget } from '@/state/store/types';
@@ -148,23 +148,28 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
   const offsetMinPct = Math.round(paBounds.offset_x.min * 100);
   const offsetMaxPct = Math.round(paBounds.offset_x.max * 100);
 
+  const labels = assetLabels([
+    ...images,
+    ...savedPageAssets.map((asset_id) => ({ asset_id })),
+    ...(currentAssetId ? [{ asset_id: currentAssetId }] : []),
+  ]);
   const artworkOptions: QSelectOption<string>[] = [
     { value: '', label: t('pageDesign.noArtwork') },
     ...images.map((img) => ({
       value: img.asset_id,
-      label: shortAssetName(img.export_name || img.asset_id),
+      label: labels.get(img.asset_id)!,
       group: t('pageDesign.bookImages'),
     })),
     ...savedPageAssets.map((asset) => ({
       value: asset,
-      label: shortAssetName(asset),
+      label: labels.get(asset)!,
       group: t('pageDesign.savedArtwork'),
     })),
   ];
   if (currentAssetId && !artworkOptions.some((o) => o.value === currentAssetId)) {
     artworkOptions.push({
       value: currentAssetId,
-      label: shortAssetName(currentAssetId),
+      label: labels.get(currentAssetId)!,
       group: t('pageDesign.savedArtwork'),
     });
   }
@@ -482,6 +487,7 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
               title: t('pageDesign.assignedArtworkTip'),
               value: currentAssetId ?? '',
               options: artworkOptions,
+              userText: true,
               testId: 'page-design-artwork-select',
               onChange: (val: string) => onAssignArtwork(val || null),
             }),

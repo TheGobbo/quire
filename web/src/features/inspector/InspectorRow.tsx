@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { type I18nContextValue, useI18n } from '@/i18n';
+import { type filenameEdges, QFilename } from '@/ui';
 import styles from './Inspector.module.css';
 
 export const INSPECTOR_PAGE_STEP = 50;
@@ -18,6 +19,7 @@ export function formatSignedDelta(
 export interface InspectorRowProps {
   title?: string;
   capitalizeTitle?: boolean;
+  filenameEdges?: ReturnType<typeof filenameEdges>;
   /** Reserve a line for the result while an unchecked short page has no outcome yet. */
   outcomeSlot?: React.ReactNode;
   meta?: React.ReactNode;
@@ -31,6 +33,7 @@ export interface InspectorRowProps {
 export function InspectorRow({
   title,
   capitalizeTitle = false,
+  filenameEdges: edges,
   outcomeSlot,
   meta,
   quote,
@@ -51,7 +54,7 @@ export function InspectorRow({
               data-q-tip={title}
               className={`${styles.rowTitle} ${capitalizeTitle ? styles.rowTitleCap : ''}`}
             >
-              {title}
+              {edges ? <QFilename name={title} fixed edges={edges} /> : title}
             </strong>
             {outcomeSlot !== undefined && (
               <span className={styles.rowOutcomeSlot}>{outcomeSlot}</span>
