@@ -423,6 +423,7 @@ export function useOptionsState<V, TPart extends string = string, TView extends 
       viewOverride?: OptionsViewResolver<V, TView>,
     ) => {
       const parts = normalizeLinkParts(field.part);
+      setHoveredPart(null);
       setFocusedPart((prev) => {
         if (partOverride !== undefined) return partOverride;
         if (prev && parts.includes(prev)) return prev;

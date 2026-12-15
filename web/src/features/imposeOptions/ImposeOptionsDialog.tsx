@@ -578,7 +578,7 @@ export function ImposeOptionsDialog() {
       initialSectionId={tutorialWantsMarks ? 'marks' : 'signatures'}
       revealSelector={spotlight?.selector ?? null}
       onFlushDrafts={flushAllTextDrafts}
-      sideTop={
+      sideNotice={
         planWarnings.length > 0 ? (
           <div role="status" className={styles.warningsBanner} data-testid="impose-options-warnings">
             {planWarnings.map((w, idx) => (

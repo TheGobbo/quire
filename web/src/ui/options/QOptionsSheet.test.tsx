@@ -513,7 +513,7 @@ describe('QOptionsSheet', () => {
         sections={sections}
         values={BASE_VALUES}
         onChange={() => {}}
-        sideTop={<div data-testid="demo-side-top">Custom side banner</div>}
+        sideNotice={<div data-testid="demo-side-notice">Custom side banner</div>}
         subjects={{
           label: 'Book pages',
           tabsLabel: 'Page settings',
@@ -560,7 +560,9 @@ describe('QOptionsSheet', () => {
     }
 
     expect(html).toContain('data-testid="demo-add-page"');
-    expect(html).toContain('data-testid="demo-side-top"');
+    expect(html.indexOf('data-testid="demo-side-notice"')).toBeGreaterThan(
+      html.indexOf('data-q-slot="options-scroll"'),
+    );
     expect(html).toMatch(/tabindex="0"[^>]*data-subject-option="title"/);
     expect(html).toMatch(/tabindex="-1"[^>]*data-subject-option="end"/);
     expect(html).toMatch(/role="tablist"[^>]*aria-orientation="horizontal"/);
