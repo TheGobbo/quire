@@ -42,10 +42,13 @@ export function createWriteRecovery(
   // remap paragraph indices just because the book changed.
   const reconcileUnconfirmedWrite = async (
     client: QuireClient, gen: number, expectedVersion: number | undefined, nodeId?: number,
+    options?: { requireConfirmedChange?: boolean },
   ) => {
     if (!current(gen)) return;
     const live = await client.inspectStructure(0, 0).catch(() => null);
     if (!current(gen)) return;
+    // A failed preview cannot have changed the book. Only a newer version proves another edit.
+    if (options?.requireConfirmedChange && (!live || live.state_version <= (get().structure?.state_version ?? 0))) return;
     if (expectedVersion !== undefined && live?.state_version === expectedVersion &&
         get().structure?.state_version === expectedVersion) return;
     set((state) => ({

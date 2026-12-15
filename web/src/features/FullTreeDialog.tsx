@@ -8,6 +8,8 @@ import { TriangleAlert } from '@/ui/icons';
 import styles from './FullTreeDialog.module.css';
 
 interface FullTreeDialogProps {
+  /** Pin the chapter order for a draft whose split points are positions in this tree. */
+  source?: StructureReport;
   title: string;
   testId: string;
   size?: QDialogProps['size'];
@@ -16,10 +18,10 @@ interface FullTreeDialogProps {
 }
 
 /** Read the whole tree for this dialog only. Cancel keeps the sidebar's loaded window intact. */
-export function FullTreeDialog({ title, testId, size, onClose, children }: FullTreeDialogProps) {
+export function FullTreeDialog({ source, title, testId, size, onClose, children }: FullTreeDialogProps) {
   const { t } = useI18n();
   const { structure, projectGen, client } = useStudioShallow((s) => ({
-    structure: s.structure,
+    structure: source ?? s.structure,
     projectGen: s.projectGen,
     client: s.client,
   }));

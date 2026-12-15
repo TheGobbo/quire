@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { StructureReport } from '@/client/types';
 import { formatBookChanges, humanizeError } from '@/client/humanizeError';
 import { FullTreeDialog } from '@/features/FullTreeDialog';
@@ -25,6 +25,7 @@ const DIALOG_SIZE = 'xl';
 interface SplitBooksEditorProps {
   structure: StructureReport;
   initialTargetPages?: number;
+  onRefresh?: () => void;
   onClose: () => void;
 }
 
@@ -32,7 +33,7 @@ interface SplitBooksEditorProps {
  * Split into Books on the options shell without a rail: the settings beside the to-scale volume
  * bar, the chapter list under the bar (after the settings on a phone), and Cancel / Apply.
  */
-function SplitBooksEditor({ structure, initialTargetPages, onClose }: SplitBooksEditorProps) {
+function SplitBooksEditor({ structure, initialTargetPages, onRefresh, onClose }: SplitBooksEditorProps) {
   const i18n = useI18n();
   const { t } = i18n;
   const phone = usePhoneLayout();
@@ -99,10 +100,11 @@ function SplitBooksEditor({ structure, initialTargetPages, onClose }: SplitBooks
     after: phone ? <SplitsList editor={editor} /> : undefined,
   });
 
-  const statusNote = editor.previewError ? (
+  const refresh = applying ? undefined : onRefresh;
+  const statusNote = refresh || editor.previewError ? (
     <span className={treeStyles.statusError} role="alert" data-testid="splits-preview-error">
       <TriangleAlert size={13} aria-hidden="true" />
-      <span>{humanizeError(editor.previewError, t).message}</span>
+      <span>{refresh ? t('errors.stalePreview') : humanizeError(editor.previewError, t).message}</span>
     </span>
   ) : editor.unassignedNonBoilerplate.length > 0 ? (
     <span className={styles.statusWarn} data-testid="splits-unassigned-note">
@@ -204,13 +206,13 @@ function SplitBooksEditor({ structure, initialTargetPages, onClose }: SplitBooks
         }),
       }}
       footer={{
-        start: editor.draftCurrent && editor.impact.length > 0 ? (
+        start: !refresh && editor.draftCurrent && editor.impact.length > 0 ? (
           <span className={styles.statusWarn} role="status" data-testid="splits-impact">
             <TriangleAlert size={13} aria-hidden="true" />
             <span>{formatBookChanges(editor.impact, i18n)}</span>
           </span>
         ) : undefined,
-        end: ({ requestClose }) => (
+        end: ({ requestClose, requestGuard }) => (
           <>
             <QButton
               variant="secondary"
@@ -223,18 +225,29 @@ function SplitBooksEditor({ structure, initialTargetPages, onClose }: SplitBooks
             >
               {t('common.cancel')}
             </QButton>
-            <QButton
-              variant="primary"
-              size="sm"
-              disabled={!editor.isDirty || (!editor.draftCurrent && !editor.hasDraftError) || editor.draftPending}
-              busy={applying}
-              reserveBusyWidth
-              title={!editor.isDirty ? t('tip.nothingToSave') : undefined}
-              testId="confirm-split-books"
-              onClick={() => void editor.apply()}
-            >
-              {t(editor.hasDraftError ? 'pane.retryLoadChapters' : 'common.apply')}
-            </QButton>
+            {refresh ? (
+              <QButton
+                variant="primary"
+                size="sm"
+                testId="refresh-split-books"
+                onClick={() => requestGuard(refresh)}
+              >
+                {t('common.refresh')}
+              </QButton>
+            ) : (
+              <QButton
+                variant="primary"
+                size="sm"
+                disabled={!editor.isDirty || (!editor.draftCurrent && !editor.hasDraftError) || editor.draftPending}
+                busy={applying}
+                reserveBusyWidth
+                title={!editor.isDirty ? t('tip.nothingToSave') : undefined}
+                testId="confirm-split-books"
+                onClick={() => void editor.apply()}
+              >
+                {t(editor.hasDraftError ? 'pane.retryLoadChapters' : 'common.apply')}
+              </QButton>
+            )}
           </>
         ),
       }}
@@ -253,6 +266,7 @@ export function SplitBooksDialog() {
     }),
   );
 
+  const [source, setSource] = useState(structure);
   const openerRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
@@ -274,9 +288,11 @@ export function SplitBooksDialog() {
     });
   };
 
-  if (!splitEditorRequest || !structure || !structure.capabilities.can_split_volumes) return null;
+  if (!splitEditorRequest || !source || !structure || !structure.capabilities.can_split_volumes) return null;
   return (
     <FullTreeDialog
+      key={source.state_version}
+      source={source}
       title={t('structure.explicitTitle')}
       testId="split-books"
       size={DIALOG_SIZE}
@@ -286,6 +302,7 @@ export function SplitBooksDialog() {
         <SplitBooksEditor
           structure={full}
           initialTargetPages={splitEditorRequest.targetPages}
+          onRefresh={structure.state_version > full.state_version ? () => setSource(structure) : undefined}
           onClose={closeAndReturnFocus}
         />
       )}

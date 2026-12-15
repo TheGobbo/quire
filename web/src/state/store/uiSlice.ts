@@ -766,8 +766,12 @@ export function createUiSlice(
       rt.lastNavSource = 'spread';
       set({ previewSpreadPage: page });
     },
-    openSplitEditor: (targetPages?: number) => {
-      if (!get().capabilities.can_split_volumes) return;
+    openSplitEditor: async (targetPages?: number) => {
+      const { capabilities, activeModal, projectGen } = get();
+      if (!capabilities.can_split_volumes) return;
+      const ready = internals.ensureBookSelection();
+      if (ready !== true && !(await ready)) return;
+      if (rt.disposed || get().projectGen !== projectGen || get().activeModal !== activeModal) return;
       set({ activeModal: { kind: 'splitBooks', targetPages } });
     },
     closeSplitEditor: () => set((s) => closeModalPatch(s, 'splitBooks')),
