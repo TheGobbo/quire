@@ -14,6 +14,7 @@ import {
   readDownloadBuffer,
   startTutorialFromWelcome,
 } from './helpers';
+import { withImpositionReplies } from './impositionReplies';
 
 const GRAND_CHRONICLE = loadGrandChronicleEpub();
 const BIG_PDF_160 = buildSamplePdf({
@@ -827,8 +828,7 @@ test('blank-only signatures have a Sheets target but no source spread', async ({
   await expect(blanks).toHaveAttribute('aria-current', 'true');
 });
 
-test('changing the print pass during a download requires a fresh click', async ({ page }, testInfo) => {
-  test.skip(testInfo.project.name === 'browser-wasm', 'Holds a successful native setting reply');
+test('changing the print pass during a download requires a fresh click', async ({ page }) => {
   const id = (name: string) => page.getByTestId(name);
   await openStudio(page);
   await importPdfFromWelcome(page, 'passes.pdf', buildSamplePdf({ pages: 16, title: 'Passes' }), 'Passes');
@@ -840,36 +840,27 @@ test('changing the print pass during a download requires a fresh click', async (
     await id('impose-options-dialog').getByRole('button', { name: 'Close' }).click();
     await expect(id('ribbon-impose-download')).toHaveAccessibleName(`Print Sheets PDF · ${name}`);
   };
-  let release!: () => void;
-  const held = new Promise<void>((resolve) => { release = resolve; });
-  let written = false;
-  await page.route('**/mcp', async (route) => {
-    const { params } = route.request().postDataJSON();
-    if (params?.name !== 'set_imposition' || written) return route.continue();
-    const response = await route.fetch();
-    written = true;
-    await held;
-    await route.fulfill({ response });
-  });
   const downloads: string[] = [];
   page.on('download', (file) => downloads.push(file.suggestedFilename()));
-  try {
-    await choosePass('Fronts only');
-    await expect.poll(() => written).toBe(true);
-    await id('ribbon-impose-download').click();
-    await choosePass('Backs only');
-  } finally {
-    release();
-  }
-  await expect(id('toast-warn').filter({ hasText: 'Export stopped' })).toBeVisible();
-  expect(downloads).toEqual([]);
-  await page.keyboard.press('Control+k');
-  await id('command-palette-input').fill('download print');
-  const retry = id('palette-item-download-sheets');
-  await expect(retry).toContainText('Backs only');
-  const [file] = await Promise.all([page.waitForEvent('download'), retry.click()]);
-  expectValidPdfBuffer(await readDownloadBuffer(file));
-  expect(downloads).toEqual([expect.stringContaining('-backs-')]);
+  const replies = await withImpositionReplies(page, async (hold) => {
+    await hold(() => choosePass('Fronts only'), async ({ patch, ok }) => {
+      expect(ok).toBe(true);
+      expect(patch.duplex_mode).toBe('fronts_only');
+      await id('ribbon-impose-download').click();
+      await choosePass('Backs only');
+    });
+    await expect(id('toast-warn').filter({ hasText: 'Export stopped' })).toBeVisible();
+    expect(downloads).toEqual([]);
+    await page.keyboard.press('Control+k');
+    await id('command-palette-input').fill('download print');
+    const retry = id('palette-item-download-sheets');
+    await expect(retry).toContainText('Backs only');
+    const [file] = await Promise.all([page.waitForEvent('download'), retry.click()]);
+    expectValidPdfBuffer(await readDownloadBuffer(file));
+    expect(downloads).toEqual([expect.stringContaining('-backs-')]);
+  });
+  expect(replies.map(({ patch }) => patch.duplex_mode)).toEqual(['fronts_only', 'backs_only']);
+  expect(replies.map(({ ok }) => ok)).toEqual([true, true]);
 });
 
 test('the active print pass is visible before the first sheet or one-click export', async ({ page }) => {
