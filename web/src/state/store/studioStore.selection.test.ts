@@ -762,6 +762,28 @@ describe('a pick made while earlier work is pending keeps what the screen shows'
     expect(broken).toEqual([]);
   });
 
+  it.each(['preview', 'compiled'])('keeps override drafts only within the selected book (%s)', async (view) => {
+    const { handle, store, queue } = await openFixtureBook();
+    const state = store.getState;
+    const finish = async (action: Promise<unknown>) => {
+      await queue.drain();
+      await action;
+    };
+    try {
+      if (view === 'compiled') await finish(state().compileActiveVolume());
+      expect(Boolean(state().compiledPdfBytes)).toBe(view === 'compiled');
+      state().setInspectorOverrideDraft(1, { leading_delta_pt: 0.5 });
+      state().setInspectorOverrideDraft(2, { tracking_em: 0.01 });
+      const drafts = state().inspectorOverrideDrafts;
+      await finish(state().selectVolume(1));
+      expect(state().inspectorOverrideDrafts).toEqual(drafts);
+      await finish(state().selectVolume(2));
+      expect(state().inspectorOverrideDrafts).toEqual({});
+    } finally {
+      handle.dispose();
+    }
+  });
+
   async function openForGrouping() {
     const { handle, store, queue } = await openFixtureBook();
     const s = () => store.getState();

@@ -169,8 +169,7 @@ export function createBookNavigation(
           extra: (s) => ({
             pendingVolumeId: null,
             pendingTextScrollBlock: null,
-            ...(!sameBook && { volumeSettings: null, images: [] }),
-            inspectorOverrideDrafts: {},
+            ...(!sameBook && { volumeSettings: null, images: [], inspectorOverrideDrafts: {} }),
             inspectorPeek: null,
             inspectorScrollTop: 0,
             editTool:
