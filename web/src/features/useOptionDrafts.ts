@@ -5,7 +5,7 @@ import { useStudioStoreApi } from '@/state/studioStore';
  * Field writes may finish after the user moves on. Only the latest flush in the
  * same opening may dismiss the dialog, hand off to another one or reveal an error.
  */
-export function useOptionDrafts(kind: 'bookOptions' | 'imposeOptions') {
+export function useOptionDrafts(kind: 'bookOptions' | 'imposeOptions' | 'pageDesign') {
   const store = useStudioStoreApi();
   const revision = useRef(0);
   const invalidate = useCallback(() => { revision.current++; }, []);
@@ -19,15 +19,20 @@ export function useOptionDrafts(kind: 'bookOptions' | 'imposeOptions') {
       state.projectGen === scope.projectGen && state.activeVolumeId === scope.activeVolumeId;
   }, [kind, store]);
 
-  const flush = useCallback(async (commits: readonly (() => Promise<boolean>)[]) => {
+  const begin = useCallback(() => {
     const scope = captureScope();
     const request = ++revision.current;
-    const current = () => revision.current === request && isScopeCurrent(scope);
-    const results = await Promise.all(commits.map((commit) => commit()));
-    return { current, failed: results.indexOf(false) };
+    return () => revision.current === request && isScopeCurrent(scope);
   }, [captureScope, isScopeCurrent]);
 
+  const flush = useCallback(async (commits: readonly (() => Promise<boolean>)[]) => {
+    const current = begin();
+    const results = await Promise.all(commits.map((commit) => commit()));
+    return { current, failed: results.indexOf(false) };
+  }, [begin]);
+
   return {
+    begin,
     flush,
     invalidate,
     fieldOptions: {

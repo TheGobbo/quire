@@ -99,6 +99,7 @@ export function QInput({
 }
 
 export type QTextareaProps = {
+  inputRef?: React.Ref<HTMLTextAreaElement>;
   label?: string;
   value: string;
   onBlur?: () => void;
@@ -119,6 +120,7 @@ export type QTextareaProps = {
 );
 
 export function QTextarea({
+  inputRef,
   label,
   value,
   readOnly,
@@ -150,6 +152,7 @@ export function QTextarea({
         </label>
       )}
       <Textarea
+        ref={inputRef}
         id={id}
         value={value}
         readOnly={readOnly}
