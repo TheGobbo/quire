@@ -36,3 +36,17 @@
   justify-content: flex-end;
   font-size: var(--q-text-sm);
 }
+
+/* Reserve the longer result even when it wraps above the footer buttons. */
+.copyFeedback {
+  display: grid;
+  text-align: end;
+}
+
+.copyFeedback > span {
+  grid-area: 1 / 1;
+}
+
+.copyFeedback > [aria-hidden] {
+  visibility: hidden;
+}

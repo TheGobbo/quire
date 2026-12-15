@@ -1782,6 +1782,7 @@
   "edit.recoverTextHint": "Dans cet onglet uniquement. Copiez vos brouillons avant de le fermer ou de le recharger.",
   "edit.unconfirmedSave": "Enregistrement non confirmé",
   "edit.discardDraftConfirm": "Supprimer ce brouillon ?",
+  "edit.copyAllDrafts": "Tout copier",
   "edit.copyDraft": "Copier le brouillon",
   "edit.discardBlock": "Ignorer",
   "edit.discardBlockTip": "Ignorer les modifications non enregistrées de ce bloc",

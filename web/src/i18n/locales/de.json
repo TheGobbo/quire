@@ -1782,6 +1782,7 @@
   "edit.recoverTextHint": "Nur in diesem Tab. Kopiere die Entwürfe vor dem Schließen oder Neuladen.",
   "edit.unconfirmedSave": "Speichern nicht bestätigt",
   "edit.discardDraftConfirm": "Diesen Entwurf verwerfen?",
+  "edit.copyAllDrafts": "Alle kopieren",
   "edit.copyDraft": "Entwurf kopieren",
   "edit.discardBlock": "Verwerfen",
   "edit.discardBlockTip": "Ungespeicherte Änderungen dieses Blocks verwerfen",
