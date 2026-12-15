@@ -1201,6 +1201,7 @@
   "errors.assetLibraryChanged": "La bibliothèque de ressources a changé. Enregistrez votre travail, rechargez cet onglet et réessayez.",
   "errors.assetNotFound": "Cette illustration est introuvable dans ce livre.",
   "errors.storageAccess": "Accès au fichier impossible. Vérifiez les autorisations et l’espace disponible.",
+  "errors.fontFilename": "Renommez le fichier de police et réessayez.",
   "errors.fontRejected": "Police inutilisable. Choisissez un autre fichier TTF, OTF ou TTC.",
   "errors.fontZipRejected": "Impossible d’ajouter les polices de ce ZIP. Ajoutez les fichiers TTF, OTF ou TTC séparément.",
   "errors.replaceUnsupportedPdfOrQuire": "Les fichiers PDF et .quire ne peuvent pas remplacer la source. Choisissez un manuscrit.",

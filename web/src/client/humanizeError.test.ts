@@ -398,11 +398,16 @@ describe('humanizeError', () => {
   });
 
   it('localizes the font admission code even when filenames and engine messages change', () => {
-    for (const font_admission_code of ['invalid_container', 'open_type_parse_failed', 'zip_rejected', 'future_code']) {
+    for (const [font_admission_code, key] of [
+      ['invalid_filename', 'errors.fontFilename'],
+      ['zip_rejected', 'errors.fontZipRejected'],
+      ['invalid_container', 'errors.fontRejected'],
+      ['open_type_parse_failed', 'errors.fontRejected'],
+      ['future_code', 'errors.fontRejected'],
+    ] as const) {
       const detail = parseErrorDetail({ font_admission_code });
       const error = new QuireError('unrecognized rust detail', 'invalid_input', detail);
-      expectLocalized(error, (t) => t(font_admission_code === 'zip_rejected'
-        ? 'errors.fontZipRejected' : 'errors.fontRejected'));
+      expectLocalized(error, (t) => t(key));
     }
     for (const invalid of [undefined, null, true, [], '', 42]) {
       expect(parseErrorDetail({ font_admission_code: invalid })).toEqual({});

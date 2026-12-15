@@ -614,7 +614,11 @@ describe('quire-core mirror parity', () => {
       if (stored !== undefined) {
         expect(font_upload_name(name, bytes), JSON.stringify(name)).toBe(stored);
       } else {
-        expect(codeOf(() => font_upload_name(name, bytes)), JSON.stringify(name)).toBe(code);
+        expect(() => font_upload_name(name, bytes), JSON.stringify(name)).toThrow(expect.objectContaining({
+          structured: expect.objectContaining({
+            code, font_admission_code: magic === 'none' ? 'invalid_container' : 'invalid_filename',
+          }),
+        }));
       }
     }
 

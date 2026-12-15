@@ -1201,6 +1201,7 @@
   "errors.assetLibraryChanged": "The asset library changed. Save your work, reload this tab and try again.",
   "errors.assetNotFound": "That illustration could not be found in this book.",
   "errors.storageAccess": "Couldn’t access the file. Check permissions and available space.",
+  "errors.fontFilename": "Rename the font file and try again.",
   "errors.fontRejected": "Couldn’t use this font. Choose another TTF, OTF or TTC file.",
   "errors.fontZipRejected": "Couldn’t add fonts from this ZIP. Add the TTF, OTF or TTC files separately.",
   "errors.replaceUnsupportedPdfOrQuire": "PDF and .quire files can’t replace the source. Choose a manuscript.",

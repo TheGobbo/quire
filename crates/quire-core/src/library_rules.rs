@@ -431,7 +431,8 @@ fn sniff_font_ext(bytes: &[u8]) -> Option<&'static str> {
 }
 
 fn invalid_font_filename() -> LibraryRuleError {
-    LibraryRuleError::invalid(
+    LibraryRuleError::invalid_font(
+        FontAdmissionErrorCode::InvalidFilename,
         "invalid font filename: must include a non-empty name before the file extension",
     )
 }
@@ -470,7 +471,9 @@ pub fn font_upload_name(raw_filename: &str, bytes: &[u8]) -> Result<String, Libr
         return Err(invalid_font_filename());
     }
     let safe_name = format!("{stem}.{final_ext}");
-    validate_asset_id(&safe_name)?;
+    validate_asset_id(&safe_name).map_err(|err| {
+        LibraryRuleError::invalid_font(FontAdmissionErrorCode::InvalidFilename, err.message)
+    })?;
     Ok(safe_name)
 }
 
@@ -609,7 +612,15 @@ mod tests {
         assert!(cases.len() >= 20);
         for case in cases {
             let bytes = signature(&case.magic);
-            let got = font_upload_name(&case.name, bytes).map_err(|e| e.code.as_str());
+            let got = font_upload_name(&case.name, bytes).map_err(|e| {
+                let expected = if case.magic == "none" {
+                    FontAdmissionErrorCode::InvalidContainer
+                } else {
+                    FontAdmissionErrorCode::InvalidFilename
+                };
+                assert_eq!(e.font_admission_code, Some(expected), "{:?}", case.name);
+                e.code.as_str()
+            });
             match (&case.stored, &case.code) {
                 (Some(stored), None) => {
                     assert_eq!(got.as_deref(), Ok(stored.as_str()), "{:?}", case.name);

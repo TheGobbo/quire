@@ -1201,6 +1201,7 @@
   "errors.assetLibraryChanged": "La biblioteca de recursos cambió. Guarda tu trabajo, recarga esta pestaña e inténtalo de nuevo.",
   "errors.assetNotFound": "No se encontró esa ilustración en este libro.",
   "errors.storageAccess": "No se pudo acceder al archivo. Comprueba los permisos y el espacio disponible.",
+  "errors.fontFilename": "Cambia el nombre del archivo de la fuente y vuelve a intentarlo.",
   "errors.fontRejected": "No se pudo usar esta fuente. Elige otro archivo TTF, OTF o TTC.",
   "errors.fontZipRejected": "No se pudieron añadir las fuentes del ZIP. Añade los archivos TTF, OTF o TTC por separado.",
   "errors.replaceUnsupportedPdfOrQuire": "Los archivos PDF y .quire no pueden sustituir el original. Elige un manuscrito.",
