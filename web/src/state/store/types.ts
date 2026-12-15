@@ -62,6 +62,7 @@ export type LeftPaneTab = 'literary' | 'physical';
 export type RightToolPanel = 'smart' | 'find' | null;
 export type AppRoute = 'studio' | 'download';
 export type BusyKind = 'structural' | 'preview';
+export type ManuscriptDownload = ManuscriptExportReport & { filename: string };
 
 /** A Settings section another surface can open directly. */
 export type SettingsFocus = 'diagnostics' | 'memory';
@@ -666,7 +667,7 @@ export interface StudioActions {
   loadArchive: (file: File) => Promise<void>;
   exportArchive: () => Promise<boolean>;
   /** Exports the active literary manuscript (EPUB 3, DOCX, Markdown, or Typst bundle); returns report or null on error/abort. */
-  exportManuscript: (args: ExportManuscriptInput) => Promise<ManuscriptExportReport | null>;
+  exportManuscript: (args: ExportManuscriptInput) => Promise<ManuscriptDownload | null>;
   /** Exports a portable `.quire-preset.json` craft recipe and triggers a file download. */
   exportPreset: (args?: Partial<ExportPresetArgs>) => Promise<PresetExported | null>;
   /** Validates and applies a `.quire-preset.json` onto one or all physical volumes in one undo step. */

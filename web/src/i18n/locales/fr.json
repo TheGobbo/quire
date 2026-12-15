@@ -2488,8 +2488,6 @@
   "exportManuscript.note.docx": "LibreOffice conserve aussi les niveaux de titre. Conversion de WebP en PNG sans perte.",
   "exportManuscript.note.markdown": "Seul le ZIP contient les images. Les titres des parties imbriquées sont regroupés.",
   "exportManuscript.note.typst": "Compile hors ligne avec Typst 0.15.1 via : typst compile --font-path ./fonts main.typ book.pdf",
-  "exportManuscript.reportTitle.one": "Rapport d'export ({count} note)",
-  "exportManuscript.reportTitle.other": "Rapport d'export ({count} notes)",
   "exportManuscript.copyReport": "Copier le rapport",
   "exportManuscript.reportCopied": "Copié",
   "exportManuscript.reportCopyHeader": "Rapport d'export Quire : {title} ({format}, .{ext})",

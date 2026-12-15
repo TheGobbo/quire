@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { countReportWarnings } from '@/client/humanizeError';
-import type { ManuscriptExportReport } from '@/client/types';
 import { useI18n } from '@/i18n';
+import type { ManuscriptDownload } from '@/state/store/types';
 import { useStudioShallow } from '@/state/studioStore';
 import { QButton, QOptionsDialog, usePhoneLayout } from '@/ui';
 import { Download } from '@/ui/icons';
@@ -58,7 +58,7 @@ export function ExportManuscriptDialog() {
   const [submitting, setSubmitting] = useState(false);
   const [reportEntry, setReportEntry] = useState<{
     gen: number;
-    report: ManuscriptExportReport;
+    report: ManuscriptDownload;
   } | null>(null);
 
   if (!open || !structure || !canTypeset) return null;
