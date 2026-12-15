@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { TypographyPatch } from '@/client/types';
 import { useAssetObjectUrl } from '@/features/useAssetObjectUrl';
+import { useOptionDrafts } from '@/features/useOptionDrafts';
 import { useI18n } from '@/i18n';
 import { suspendedModalOf } from '@/state/store/helpers';
 import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
@@ -92,34 +93,20 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
   }
 
   const storeApi = useStudioStoreApi();
-  const studioCommitOpts = {
-    captureScope: () => {
-      const { projectGen, activeVolumeId } = storeApi.getState();
-      return { projectGen, activeVolumeId };
-    },
-    isScopeCurrent: (cap: { projectGen: number; activeVolumeId: number }) => {
-      const cur = storeApi.getState();
-      return cur.projectGen === cap.projectGen && cur.activeVolumeId === cap.activeVolumeId;
-    },
-    readError: () => {
-      const cur = storeApi.getState();
-      return (cur.lastError && cur.problemLog[0]?.message) || null;
-    },
-  };
-
+  const { flush, fieldOptions, invalidate } = useOptionDrafts('bookOptions');
   const fallbackFieldError = t('errors.invalidSettings');
   const sceneBreakField = useBlurCommitField(
     layout?.scene_break_glyph ?? '',
     (scene_break_glyph, scope) =>
       updateTypography({ scene_break_glyph }, true, { volumeId: scope.activeVolumeId }),
     fallbackFieldError,
-    studioCommitOpts,
+    fieldOptions,
   );
   const tocTitleField = useBlurCommitField(
     toc?.title ?? '',
     (title, scope) => updateTypography({ toc: { title } }, true, { volumeId: scope.activeVolumeId }),
     fallbackFieldError,
-    studioCommitOpts,
+    fieldOptions,
   );
   const labelTextField = useBlurCommitField(
     layout?.chapter_label_text ?? '',
@@ -130,7 +117,7 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
         { volumeId: scope.activeVolumeId },
       ),
     fallbackFieldError,
-    studioCommitOpts,
+    fieldOptions,
   );
   const inkField = useBlurCommitField(
     layout?.accent_color ?? '',
@@ -141,24 +128,28 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
         : Promise.resolve(true);
     },
     t('errors.invalidColor'),
-    studioCommitOpts,
+    fieldOptions,
   );
 
-  const [refused, setRefused] = useState<{ selector: string; parent: string } | null>(null);
-  const flushAllTextDrafts = useCallback(async (): Promise<boolean> => {
+  const [refused, setRefused] = useState<{ selector: string; parent: string; current: () => boolean } | null>(null);
+  const flushAllTextDrafts = useCallback(async (leave?: () => void): Promise<boolean> => {
     const fields = [
       [sceneBreakField, 'input-scene-break-glyph', 'select-scene-break-ornament'],
       [tocTitleField, 'input-toc-title', 'switch-toc-enabled'],
       [labelTextField, 'input-chapter-label-text', 'select-chapter-label-mode'],
       [inkField, 'accent-custom-picker', 'accent-swatch-none'],
     ] as const;
-    const results = await Promise.all(fields.map(([field]) => field.commit()));
-    const failed = fields.find((_, i) => !results[i]);
-    if (!failed) return true;
+    const { current, failed } = await flush(fields.map(([field]) => field.commit));
+    if (!current()) return false;
+    if (failed < 0) {
+      leave?.();
+      return true;
+    }
+    const [, selector, parent] = fields[failed];
     if (storeApi.getState().spotlight) storeApi.getState().clearSpotlight();
-    setRefused({ selector: `[data-testid="${failed[1]}"]`, parent: failed[2] });
+    setRefused({ selector: `[data-testid="${selector}"]`, parent, current });
     return false;
-  }, [sceneBreakField, tocTitleField, labelTextField, inkField, storeApi]);
+  }, [sceneBreakField, tocTitleField, labelTextField, inkField, flush, storeApi]);
 
   // A reply can arrive after a section switch or after its parent turned the field off.
   useEffect(() => {
@@ -168,7 +159,7 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
       const target =
         dialog?.querySelector<HTMLElement>(`${refused.selector}:not(:disabled)`) ??
         dialog?.querySelector<HTMLElement>(`[data-testid="${refused.parent}"]`);
-      if (target) {
+      if (target && refused.current()) {
         scrollElementIntoContainer(target.closest('[data-field]') ?? target, { block: 'center' });
         target.focus({ preventScroll: true });
       }
@@ -191,8 +182,7 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
 
   const leaveFor = useCallback(
     (open: () => void) => () => {
-      void flushAllTextDrafts().then((ok) => {
-        if (!ok) return;
+      void flushAllTextDrafts(() => {
         setBookOptionsOpen(false);
         open();
       });
@@ -222,9 +212,10 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
 
   const handleChange = useCallback(
     (patch: Partial<BookOptionsFormValues>) => {
+      invalidate();
       void updateTypography(toTypographyPatch(patch));
     },
-    [updateTypography],
+    [invalidate, updateTypography],
   );
 
   if (!layout || !toc || !bounds || !volumeSettings) return null;
@@ -302,6 +293,7 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
         testId: 'book-options-preview',
         stageTestId: 'book-options-preview-stage',
         pending: typographyPending,
+        onViewChange: (_, reason) => { if (reason === 'manual') invalidate(); },
         pendingLabel: t('status.updating'),
         offViewForPart: resolveBookOffView,
         views: [

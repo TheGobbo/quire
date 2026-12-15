@@ -267,21 +267,14 @@ export function QOptionsDialog<
     }
   }, [footer?.reset?.atDefaults]);
 
-  const flushingCloseRef = useRef(false);
   const handleOpenChange = useCallback(
     (next: boolean) => {
       if (!next && onFlushDrafts) {
-        if (flushingCloseRef.current) return;
         const result = onFlushDrafts();
         if (result instanceof Promise) {
-          flushingCloseRef.current = true;
-          void result
-            .then((ok) => {
-              if (ok !== false) onOpenChange(false);
-            })
-            .finally(() => {
-              flushingCloseRef.current = false;
-            });
+          void result.then((ok) => {
+            if (ok !== false) onOpenChange(false);
+          });
           return;
         }
         if (result === false) return;

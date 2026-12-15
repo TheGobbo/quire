@@ -21,6 +21,8 @@ export interface BlurCommitOptions<TScope = void> {
   isScopeCurrent?: (scope: TScope) => boolean;
   /** Reads a localized error message when `save` returns `false`. */
   readError?: () => string | null;
+  /** A user edit or cancellation supersedes a pending group of commits. */
+  onDraftChange?: () => void;
   /** Keeps a dialog's synchronous dirty guard in step with field errors. */
   onInvalidChange?: (invalid: boolean) => void;
 }
@@ -60,12 +62,14 @@ export function useBlurCommitField<TScope = void>(
   }, []);
 
   const setDraft = useCallback((value: string) => {
+    optsRef.current.onDraftChange?.();
     draftRef.current = value;
     setDraftState(value);
     setError(null);
   }, [setError]);
 
   const cancel = useCallback(() => {
+    optsRef.current.onDraftChange?.();
     saveSeq.current++;
     inFlightRef.current = null;
     draftRef.current = null;
