@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useI18n } from '@/i18n';
 import tokensCss from '@/styles/tokens.css?raw';
 import {
@@ -9,7 +9,17 @@ import {
   makeCustomAccent,
 } from '@/theme/accents';
 import { useTheme } from '@/theme/ThemeProvider';
-import { BrandMark, QBadge, QBadgedIcon, QButton, QSectionHeading, useHorizontalScrollEdges } from '@/ui';
+import {
+  BrandMark,
+  QBadge,
+  QBadgedIcon,
+  QButton,
+  QInput,
+  QSectionHeading,
+  QToolbar,
+  QToolbarGroup,
+  useHorizontalScrollEdges,
+} from '@/ui';
 import { Layers, Palette, TriangleAlert } from '@/ui/icons';
 import styles from './KitchenSink.module.css';
 
@@ -370,15 +380,33 @@ export function TokenMatrixSection() {
         ))}
       </div>
 
-      {/* Live QButton & QBadge variants rendered under the active preset */}
+      <ButtonSpecimens />
+    </section>
+  );
+}
+
+function ButtonSpecimens() {
+  const { t, tp } = useI18n();
+  const [saving, setSaving] = useState(false);
+  const [caption, setCaption] = useState('');
+  const [active, setActive] = useState<'signatures' | 'warnings' | null>(null);
+
+  return (
+    <>
       <div className={styles.liveRow}>
-        <QButton variant="primary" size="sm">
+        <QButton
+          variant="primary"
+          testId="ks-save"
+          busy={saving}
+          reserveBusyWidth
+          onClick={() => setSaving(true)}
+        >
           {t('common.save')}
         </QButton>
-        <QButton variant="secondary" size="sm">
+        <QButton variant="secondary" testId="ks-cancel" onClick={() => setSaving(false)}>
           {t('common.cancel')}
         </QButton>
-        <QButton variant="ghost" size="sm">
+        <QButton variant="ghost" onClick={() => setCaption('')}>
           {t('common.reset')}
         </QButton>
         <QButton variant="danger" size="sm">
@@ -395,23 +423,46 @@ export function TokenMatrixSection() {
         <QBadge tone="ok">OK</QBadge>
         <QBadge tone="warn">Warn</QBadge>
         <QBadge tone="danger">Danger</QBadge>
-        <div className={styles.ribbonSpecimen}>
-          <QButton
-            variant="ribbon"
-            icon={<QBadgedIcon icon={<TriangleAlert size={20} />} count={3} tone="warn" />}
-            title="Ribbon command with warn count badge"
+      </div>
+      <div className={styles.ribbonSpecimen}>
+        <QInput
+          label={t('edit.captionItem')}
+          placeholder={t('impose.signaturesMap')}
+          value={caption}
+          onChange={setCaption}
+          testId="ks-command-label"
+        />
+        <div className={styles.ribbonWrap}>
+          <QToolbar
+            ariaLabel={t('impose.group.marks')}
+            testId="ks-commands"
+            scrollLeftLabel={t('ribbon.scrollLeft')}
+            scrollRightLabel={t('ribbon.scrollRight')}
           >
-            Issues
-          </QButton>
-          <QButton
-            variant="ribbon"
-            icon={<QBadgedIcon icon={<Layers size={20} />} count={120} tone="accent" />}
-            title="Ribbon command with 99+ accent count badge"
-          >
-            {t('impose.section.signatures')}
-          </QButton>
+            <QToolbarGroup label={t('impose.group.marks')}>
+              <QButton
+                variant="ribbon"
+                icon={<QBadgedIcon icon={<Layers size={20} />} count={120} tone="accent" />}
+                testId="ks-signatures"
+                pressed={active === 'signatures'}
+                onClick={() => setActive(active === 'signatures' ? null : 'signatures')}
+              >
+                {caption.trim() || t('impose.signaturesMap')}
+              </QButton>
+              <QButton
+                variant="ribbon"
+                icon={<QBadgedIcon icon={<TriangleAlert size={20} />} count={3} tone="warn" />}
+                title={tp('status.warnings', 3)}
+                testId="ks-warnings"
+                pressed={active === 'warnings'}
+                onClick={() => setActive(active === 'warnings' ? null : 'warnings')}
+              >
+                {t('inspector.tab.warnings')}
+              </QButton>
+            </QToolbarGroup>
+          </QToolbar>
         </div>
       </div>
-    </section>
+    </>
   );
 }
