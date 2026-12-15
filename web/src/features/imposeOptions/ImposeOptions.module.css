@@ -104,7 +104,8 @@
 }
 
 /* Imposed sheet page cell: subtle bars + centered serif page number + turned orientation. */
-.dgCell {
+.dgCell,
+.dgCellIn {
   position: absolute;
   left: calc(var(--x-l) * var(--pz));
   top: calc(var(--x-t) * var(--pz));
@@ -115,21 +116,8 @@
   pointer-events: none;
 }
 
-.dgCellIn {
-  position: absolute;
-  inset: 0;
-}
-
-.dgCellTurned > .dgCellIn {
-  transform: rotate(180deg);
-}
-
-.dgCellCw > .dgCellIn {
-  transform: rotate(90deg);
-}
-
-.dgCellCcw > .dgCellIn {
-  transform: rotate(-90deg);
+.dgCell[data-compact] {
+  box-shadow: inset 0 0 0 var(--q-border-w) var(--q-paper-ink-muted);
 }
 
 .dgCellNo {
@@ -241,11 +229,10 @@
   line-height: var(--q-leading-xs);
 }
 
-.dgBlockLabelTurned > span {
+.dgBlockNumber {
   display: inline-flex;
   flex-direction: column;
   align-items: center;
-  transform: rotate(180deg);
 }
 
 /* Printed marks (collation block, turn-edge accent bar, fold/trim/spine ticks, sewing stations). */

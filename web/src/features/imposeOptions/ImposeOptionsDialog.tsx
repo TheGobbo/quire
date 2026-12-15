@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useEffectEvent, useMemo, useState } from 'react';
 import {
-  formatStructuredWarning,
+  formatStructuredWarningAtPage,
   isInformationalWarning,
   toStructuredList,
 } from '@/client/humanizeError';
@@ -53,7 +53,7 @@ const previewWarningCodes = new Set<WarningCode>([
   'creep_limited',
   'creep_clips_page',
   'back_page_clipped',
-
+  'pages_scaled_down',
   'sheet_orientation_mismatch',
   'trim_marks_suppressed',
   'spine_bounds_suppressed',
@@ -195,11 +195,7 @@ export function ImposeOptionsDialog() {
 
   const pdf = structure?.source_kind === 'pdf' ? structure.pdf_source : null;
   const layout = volumeSettings?.layout;
-  const sourcePage = pdf
-    ? { w: pdf.page_width_mm, h: pdf.page_height_mm }
-    : layout
-      ? { w: layout.trim_width_mm, h: layout.trim_height_mm }
-      : null;
+  const sourcePage = pdf ? null : layout;
   const uprightSource = !pdf;
   const marginInnerMm = capabilities.can_typeset && layout ? layout.margin_inner_mm : null;
   const compiledTotalPages = diagnostics?.total_pages ?? structure?.pdf_source?.page_count ?? null;
@@ -215,9 +211,8 @@ export function ImposeOptionsDialog() {
   const fallbackSheetsPerSig = activePlan?.sheets_per_sig.length
     ? activePlan.sheets_per_sig
     : [Math.max(1, imp?.sheets_per_signature ?? 4)];
-  // Pass the unfiltered document page count so `preview_imposition` never applies `page_range` twice.
-  const logicalPages =
-    diagnostics?.total_pages ?? pdf?.page_count ?? vol?.estimated_pages ?? null;
+  // PDF counts and page boxes come from the session. For manuscripts send the count before filtering.
+  const logicalPages = pdf ? null : diagnostics?.total_pages ?? vol?.estimated_pages ?? null;
 
   const studioCommitOpts = {
     captureScope: () => {
@@ -317,8 +312,8 @@ export function ImposeOptionsDialog() {
     imposeOptionsOpen ? imp ?? null : null,
     {
       logical_pages: logicalPages,
-      source_page_w_mm: sourcePage?.w ?? null,
-      source_page_h_mm: sourcePage?.h ?? null,
+      source_page_w_mm: sourcePage?.trim_width_mm ?? null,
+      source_page_h_mm: sourcePage?.trim_height_mm ?? null,
       upright_source: uprightSource,
       caliper_mm: caliperMm,
       margin_inner_mm: marginInnerMm,
@@ -328,6 +323,7 @@ export function ImposeOptionsDialog() {
       include_light_table: renderedView === 'duplex',
     },
     isCreep,
+    pdf ? activeVolumeId : undefined,
   );
 
   const sheetsPerSig = livePreview.preview?.plan.sheets_per_sig.length
@@ -487,19 +483,11 @@ export function ImposeOptionsDialog() {
   const liveWarnings = livePreview.preview?.structured_warnings;
   const planWarnings = useMemo(() => {
     const saved = toStructuredList(volumeSettings?.structured_warnings, volumeSettings?.warnings);
-    // The schematic knows a single trim size. For mixed PDFs keep the
-    // engine's checks against every selected source page.
-    const fromPreview = (code: WarningCode) => {
-      if (code === 'back_page_clipped' || code === 'creep_clips_page' || code === 'pages_scaled_down') {
-        return Boolean(pdf && !pdf.mixed_page_sizes);
-      }
-      return previewWarningCodes.has(code);
-    };
     const warnings = liveWarnings
-      ? [...saved.filter((w) => !fromPreview(w.code)), ...liveWarnings.filter((w) => fromPreview(w.code))]
+      ? [...saved.filter((w) => !previewWarningCodes.has(w.code)), ...liveWarnings.filter((w) => previewWarningCodes.has(w.code))]
       : saved;
     return warnings.filter((w) => !isInformationalWarning(w));
-  }, [volumeSettings?.structured_warnings, volumeSettings?.warnings, liveWarnings, pdf]);
+  }, [volumeSettings?.structured_warnings, volumeSettings?.warnings, liveWarnings]);
 
   if (!imp || !bounds || !volumeSettings) return null;
 
@@ -595,7 +583,7 @@ export function ImposeOptionsDialog() {
         planWarnings.length > 0 ? (
           <div role="status" className={styles.warningsBanner} data-testid="impose-options-warnings">
             {planWarnings.map((w, idx) => (
-              <span key={idx}>{formatStructuredWarning(w, i18n)}</span>
+              <span key={idx}>{formatStructuredWarningAtPage(w, i18n)}</span>
             ))}
           </div>
         ) : undefined

@@ -21,6 +21,7 @@ interface Request {
   imp: ImpositionSpec;
   query: ImpositionPreviewQuery;
   creep: boolean;
+  sourceVolumeId?: number;
 }
 
 /** The Creep sheet traces the innermost leaf of the largest actual signature. */
@@ -39,23 +40,25 @@ export function useImpositionPreview(
   imp: ImpositionSpec | null,
   query: ImpositionPreviewQuery,
   creep: boolean,
+  sourceVolumeId?: number,
 ): ImpositionPreviewState {
   const { t } = useI18n();
   const client = useStudioSelector((s) => s.client);
   const generation = useStudioSelector((s) => s.projectGen);
   const largest = useRef(0);
-  const request = imp && client ? JSON.stringify({ imp, query, creep }) : null;
+  const request = imp && client ? JSON.stringify({ imp, query, creep, sourceVolumeId }) : null;
   const { data, error, pending, run, reset } = useSingleFlightDryRun({
     generation,
     execute: async (key: string) => {
       if (!client) return null;
-      const { imp: spec, query: q, creep: useLargest } = JSON.parse(key) as Request;
+      const { imp: spec, query: q, creep: useLargest, sourceVolumeId: pdf } = JSON.parse(key) as Request;
+      const fetchSignature = (sig_index: number) => client.previewImposition(spec, { ...q, sig_index }, pdf);
       const index = useLargest ? largest.current : 0;
-      let preview = await client.previewImposition(spec, { ...q, sig_index: index });
+      let preview = await fetchSignature(index);
       // The previous plan is only a hint. Correct it if this edit moved the largest signature.
       const actual = largestSignature(preview);
       if (useLargest && actual !== index) {
-        preview = await client.previewImposition(spec, { ...q, sig_index: actual });
+        preview = await fetchSignature(actual);
       }
       return { key, preview };
     },

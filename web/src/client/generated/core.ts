@@ -631,7 +631,7 @@ creep_dx_mm: number,
  * Nesting index of this page's bifolium in its signature (`0` = outermost). It indexes
  * `ImpositionPreviewResult::bifolium_creep_mm`.
  */
-bifolium: number, };
+bifolium: number, source_page: number | null, };
 
 export type SheetGeometry = { sheet_w: number, sheet_h: number, cols: number, rows: number, margin: number, cells: Array<PlacedCellGeometry>, 
 /**
@@ -693,7 +693,7 @@ quarter_turn: -1 | 0 | 1,
 /**
  * Placed page rectangle, already clipped to its cell and mirrored left to right.
  */
-x: number, y: number, w: number, h: number, };
+x: number, y: number, w: number, h: number, source_page: number | null, };
 
 export type LightTableGeometry = { 
 /**
@@ -1917,7 +1917,7 @@ expected_state_version?: number, };
 
 export type SetImpositionArgs = { volume_id: number, patch: ImpositionPatch, };
 
-export type PreviewImpositionArgs = { spec: ImpositionSpec, query: ImpositionPreviewQuery, };
+export type PreviewImpositionArgs = { spec: ImpositionSpec, query: ImpositionPreviewQuery, source_volume_id?: number, };
 
 export type NudgeTrailingPagesArgs = { volume_id: number, max_leading_delta_pt: number, max_tracking_em: number, dry_run: boolean, expected_state_version?: number, };
 

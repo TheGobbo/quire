@@ -21,9 +21,7 @@ use crate::images::{
     inspect_image_with_occurrences_for_volume, inspect_layout_artwork,
     validate_and_decode_image_asset,
 };
-use crate::impose::{
-    PageSource, book_print_warnings, compute_imposition_summary, plan_signatures_for_document,
-};
+use crate::impose::{PageSource, book_print_preflight, plan_signatures_for_document};
 use crate::model::{
     AddedPagePosition, Asset, AssetId, ContractBounds, ImageSpec, ImageSpecPatch, LayoutSpec,
     MAX_OCCURRENCE_CAPTION_OVERRIDES, NodeId, NodeKind, PageDirection, ProjectSource,
@@ -329,21 +327,7 @@ impl QuireSession {
         let active_plan = compiled_signature_plan
             .clone()
             .unwrap_or_else(|| plan_signatures_for_document(page_basis, &vol.imposition));
-        let max_sheets_in_sig = active_plan
-            .sheets_per_sig
-            .iter()
-            .copied()
-            .max()
-            .unwrap_or(1)
-            .max(1);
-        let imposition_summary = compute_imposition_summary(
-            &vol.imposition,
-            print_source.nominal,
-            print_source.upright,
-            vol.paper_caliper_mm,
-            max_sheets_in_sig,
-        );
-        let structured_warnings = book_print_warnings(
+        let (imposition_summary, structured_warnings) = book_print_preflight(
             page_basis,
             &vol.imposition,
             vol.paper_caliper_mm,

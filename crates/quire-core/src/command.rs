@@ -316,6 +316,11 @@ pub struct PreviewImpositionArgs {
     pub spec: ImpositionSpec,
     #[serde(default)]
     pub query: ImpositionPreviewQuery,
+    // Use the current project's inspected page boxes without sending a copy to the client.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional))]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 1)))]
+    pub source_volume_id: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -655,14 +660,35 @@ pub enum CoreOutput {
     Closed,
 }
 
-/// Executes a stateless imposition geometry preview with full validation.
+/// A standalone preview accepts only explicit geometry. A source-bound request
+/// must resolve the inspected PDF inside its own session.
 pub fn execute_preview_imposition(
     args: &PreviewImpositionArgs,
 ) -> Result<ImpositionPreviewResult, SessionError> {
+    if args.source_volume_id.is_some() {
+        return Err(SessionError::NoProject);
+    }
     preview_imposition(&args.spec, &args.query).map_err(SessionError::InvalidInput)
 }
 
 impl QuireSession {
+    fn preview_imposition(
+        &self,
+        args: &PreviewImpositionArgs,
+    ) -> Result<ImpositionPreviewResult, SessionError> {
+        let Some(volume_id) = args.source_volume_id else {
+            return execute_preview_imposition(args);
+        };
+        let id = require_positive_volume_id(volume_id)?;
+        let project = self.project()?;
+        project.volume(id).ok_or(SessionError::VolumeNotFound(id))?;
+        let source = project.pdf_source().ok_or_else(|| {
+            SessionError::InvalidInput("source_volume_id requires an imported PDF".into())
+        })?;
+        crate::impose::preview_imposition_for_pdf(&args.spec, &args.query, source)
+            .map_err(SessionError::InvalidInput)
+    }
+
     /// Executes a typed Layer 2 command against this session, validating arguments and returning
     /// a strongly typed `CoreOutput`.
     pub fn execute(&mut self, cmd: CoreCommand) -> Result<CoreOutput, SessionError> {
@@ -935,7 +961,7 @@ impl QuireSession {
                 )))
             }
             CoreCommand::PreviewImposition(args) => Ok(CoreOutput::ImpositionPreview(Box::new(
-                execute_preview_imposition(&args)?,
+                self.preview_imposition(&args)?,
             ))),
             CoreCommand::NudgeTrailingPages(args) => {
                 let vid = require_positive_volume_id(args.volume_id)?;

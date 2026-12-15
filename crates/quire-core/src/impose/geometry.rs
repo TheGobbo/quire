@@ -12,7 +12,7 @@ use super::fold::{
     bifolium_creeps, bifolium_index, build_side_cells_from_layout, creep_step, primary_spine_fold_x,
 };
 use super::plan::{parse_page_range, plan_signatures_for_document};
-use super::{MM_TO_PT, SewingLayout};
+use super::{MM_TO_PT, PageSource, SewingLayout};
 
 pub(super) fn compute_placement_scale(
     src_w: f64,
@@ -183,6 +183,8 @@ pub struct PlacedCellGeometry {
     /// Nesting index of this page's bifolium in its signature (`0` = outermost). It indexes
     /// `ImpositionPreviewResult::bifolium_creep_mm`.
     pub bifolium: usize,
+    // One-based after range selection. Blank and schematic slots have no source.
+    pub source_page: Option<usize>,
 }
 
 /// Full sheet-side geometry returned to the Studio preview (exact mirror of what `impose_pdf` draws).
@@ -222,6 +224,8 @@ pub struct ThroughCellGeometry {
     pub y: f64,
     pub w: f64,
     pub h: f64,
+    // One-based, unchanged by the through-paper mirror.
+    pub source_page: Option<usize>,
 }
 
 /// A sheet held to the light: its front face and the other side's pages seen through the paper.
@@ -267,6 +271,7 @@ fn light_table_geometry(front: SheetGeometry, back: &SheetGeometry) -> LightTabl
             y: c.y,
             w: c.w,
             h: c.h,
+            source_page: c.source_page,
         })
         .collect();
     LightTableGeometry {
@@ -425,45 +430,22 @@ pub fn effective_creep_mm(spec: &ImpositionSpec, caliper_mm: f64, max_sheets_in_
     }
 }
 
-/// Returns structured sheet-orientation guidance when Quarto (2×2) or Sextodecimo (4×4) runs on a
-/// landscape sheet with portrait placed pages that must shrink to fit, where switching the sheet
-/// to portrait yields a meaningfully larger placed page scale.
-pub(crate) fn sheet_orientation_mismatch_structured_warning(
+/// Quarto and Sextodecimo have square grids. Swapping the sheet axes
+/// changes the fit exactly as a quarter turn of every placed page would.
+pub(super) fn orientation_warning(
     spec: &ImpositionSpec,
-    source_page_mm: Option<(f64, f64)>,
-    upright_source: bool,
+    fit: SourceFit,
+    turned_scale: f64,
 ) -> Option<StructuredWarning> {
+    let (page_w, page_h) = fit.source_mm;
     if !matches!(
         spec.format,
         ImpositionFormat::Quarto | ImpositionFormat::Sextodecimo
-    ) {
-        return None;
-    }
-    if spec.sheet_width_mm <= spec.sheet_height_mm + 0.5 {
-        return None;
-    }
-    let (raw_w, raw_h) = source_page_mm?;
-    let (page_w, page_h) = if upright_source {
-        (raw_w, raw_h)
-    } else {
-        spec.placed_source_dims(raw_w, raw_h)
-    };
-    if page_h <= page_w + 0.5 {
-        return None;
-    }
-    let (land_avail_w, land_avail_h) = spec.cell_available_mm();
-    let landscape_scale = (land_avail_w / page_w).min(land_avail_h / page_h).min(1.0);
-    if landscape_scale >= 0.999 {
-        return None;
-    }
-    let mut portrait_spec = spec.clone();
-    std::mem::swap(
-        &mut portrait_spec.sheet_width_mm,
-        &mut portrait_spec.sheet_height_mm,
-    );
-    let (port_avail_w, port_avail_h) = portrait_spec.cell_available_mm();
-    let portrait_scale = (port_avail_w / page_w).min(port_avail_h / page_h).min(1.0);
-    if portrait_scale <= landscape_scale + 0.01 {
+    ) || spec.sheet_width_mm <= spec.sheet_height_mm + 0.5
+        || page_h <= page_w + 0.5
+        || fit.scale >= 0.999
+        || turned_scale.min(1.0) <= fit.scale + 0.01
+    {
         return None;
     }
     Some(StructuredWarning::sheet_orientation_mismatch(
@@ -475,27 +457,71 @@ pub(crate) fn sheet_orientation_mismatch_structured_warning(
     ))
 }
 
-/// Width, height and scale after the source turn. The scale calculation uses points
-/// because its tolerance for a nominally 1:1 placement is specified in PDF points.
-pub(crate) fn placed_source_mm(
+pub(crate) fn sheet_orientation_mismatch_structured_warning(
     spec: &ImpositionSpec,
     source_page_mm: Option<(f64, f64)>,
     upright_source: bool,
-) -> (f64, f64, f64) {
-    let (avail_w, avail_h) = spec.cell_available_mm();
-    let (src_w, src_h) = match source_page_mm {
-        Some((w, h)) if !upright_source => spec.placed_source_dims(w, h),
-        Some(size) => size,
-        None => (avail_w, avail_h),
-    };
-    let scale = compute_placement_scale(
-        src_w * MM_TO_PT,
-        src_h * MM_TO_PT,
-        avail_w * MM_TO_PT,
-        avail_h * MM_TO_PT,
-        spec.scaling_mode,
-    );
-    (src_w * scale, src_h * scale, scale)
+) -> Option<StructuredWarning> {
+    let fit = SourceFit::new(spec, Some(source_page_mm?), upright_source);
+    orientation_warning(spec, fit, fit.turned_scale(spec))
+}
+
+/// Keep the measured size after the source turn. Recovering it by dividing
+/// scaled lengths can make a square page appear to shrink when turned.
+#[derive(Clone, Copy)]
+pub(super) struct SourceFit {
+    pub source_mm: (f64, f64),
+    pub scale: f64,
+}
+
+impl SourceFit {
+    pub fn new(spec: &ImpositionSpec, source: Option<(f64, f64)>, upright: bool) -> Self {
+        let (w, h) = match source {
+            Some((w, h)) if !upright => spec.placed_source_dims(w, h),
+            Some(size) => size,
+            None => spec.cell_available_mm(),
+        };
+        Self {
+            source_mm: (w, h),
+            scale: Self::scale_mm(spec, w, h),
+        }
+    }
+
+    fn scale_mm(spec: &ImpositionSpec, w: f64, h: f64) -> f64 {
+        let (avail_w, avail_h) = spec.cell_available_mm();
+        compute_placement_scale(
+            w * MM_TO_PT,
+            h * MM_TO_PT,
+            avail_w * MM_TO_PT,
+            avail_h * MM_TO_PT,
+            spec.scaling_mode,
+        )
+    }
+
+    pub fn placed_mm(self) -> (f64, f64) {
+        (self.source_mm.0 * self.scale, self.source_mm.1 * self.scale)
+    }
+
+    pub fn turned_scale(self, spec: &ImpositionSpec) -> f64 {
+        Self::scale_mm(spec, self.source_mm.1, self.source_mm.0)
+    }
+
+    pub fn turn_suggestion(
+        self,
+        spec: &ImpositionSpec,
+        turned_scale: f64,
+    ) -> Option<SourceTurnSuggestion> {
+        let (avail_w, avail_h) = spec.cell_available_mm();
+        let (w, h) = self.source_mm;
+        (spec.source_rotation == SourceRotation::None
+            && (w > h) != (avail_w > avail_h)
+            && self.scale < 0.999
+            && turned_scale > self.scale + 0.005)
+            .then_some(SourceTurnSuggestion {
+                scale: self.scale,
+                turned_scale,
+            })
+    }
 }
 
 /// Computes `ImpositionSummary` for a volume or preview without generating a full PDF.
@@ -507,32 +533,11 @@ pub fn compute_imposition_summary(
     max_sheets_in_sig: usize,
 ) -> ImpositionSummary {
     let layout = spec.format.layout();
-    let (placed_w, placed_h, scale) = placed_source_mm(spec, source_page_mm, upright_source);
+    let fit = SourceFit::new(spec, source_page_mm, upright_source);
+    let (placed_w, placed_h) = fit.placed_mm();
     let marks = PrintMarkVisibility::for_placed_page(spec, placed_w, placed_h);
-
-    // Suggest a 90° source rotation for imported PDFs whose pages lie cross-grain against the cell.
-    let source_turn_suggestion = if !upright_source && spec.source_rotation == SourceRotation::None
-    {
-        source_page_mm.and_then(|(pw, ph)| {
-            let (avail_w, avail_h) = spec.cell_available_mm();
-            let turned_scale = compute_placement_scale(
-                ph * MM_TO_PT,
-                pw * MM_TO_PT,
-                avail_w * MM_TO_PT,
-                avail_h * MM_TO_PT,
-                spec.scaling_mode,
-            );
-            let page_landscape = pw > ph;
-            let cell_landscape = avail_w > avail_h;
-            if page_landscape != cell_landscape && scale < 0.999 && turned_scale > scale + 0.005 {
-                Some(SourceTurnSuggestion {
-                    scale,
-                    turned_scale,
-                })
-            } else {
-                None
-            }
-        })
+    let source_turn_suggestion = if !upright_source && source_page_mm.is_some() {
+        fit.turn_suggestion(spec, fit.turned_scale(spec))
     } else {
         None
     };
@@ -885,18 +890,50 @@ pub fn compute_sheet_geometry(
     upright_source: bool,
     source_page_of: Option<&dyn Fn(usize) -> Option<usize>>,
 ) -> SheetGeometry {
+    sheet_geometry(
+        spec,
+        is_back,
+        sheet_in_sig,
+        sheets_in_sig,
+        max_sheets_in_sig,
+        caliper_mm,
+        sig_index,
+        num_sigs,
+        PageSource {
+            nominal: source_page_mm,
+            upright: upright_source,
+            margins: None,
+            sizes: &[],
+        },
+        source_page_of,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sheet_geometry(
+    spec: &ImpositionSpec,
+    is_back: bool,
+    sheet_in_sig: usize,
+    sheets_in_sig: usize,
+    max_sheets_in_sig: usize,
+    caliper_mm: f64,
+    sig_index: usize,
+    num_sigs: usize,
+    source: PageSource<'_>,
+    source_page_of: Option<&dyn Fn(usize) -> Option<usize>>,
+) -> SheetGeometry {
     let layout = spec.format.layout();
     let sheet_w = spec.sheet_width_mm;
     let sheet_h = spec.sheet_height_mm;
     let cols = layout.cols;
     let rows = layout.rows;
     let margin = spec.sheet_margin_mm.max(0.0);
-    let effective_rotation = if upright_source {
+    let effective_rotation = if source.upright {
         SourceRotation::None
     } else {
         spec.source_rotation
     };
-    let (placed_w, placed_h, _) = placed_source_mm(spec, source_page_mm, upright_source);
+    let (placed_w, placed_h) = SourceFit::new(spec, source.nominal, source.upright).placed_mm();
 
     let sheets_in_sig = sheets_in_sig.max(1);
     let sheet_in_sig = sheet_in_sig.min(sheets_in_sig - 1);
@@ -917,15 +954,19 @@ pub fn compute_sheet_geometry(
         .into_iter()
         .map(|c| {
             let sig_page_1based = c.page.unwrap_or(0) + 1;
-            let placed = grid.place(&c, sheet_in_sig, source_page_mm, upright_source);
-            let src_page = source_page_of
-                .and_then(|f| f(sig_page_1based))
-                .unwrap_or(sig_page_1based);
+            let src_page = source_page_of.and_then(|resolve| resolve(sig_page_1based));
+            // Blank slots and print marks retain the book's reference trim.
+            let size = src_page
+                .and_then(|page| page.checked_sub(1))
+                .and_then(|index| source.sizes.get(index).copied())
+                .or(source.nominal);
+            let placed = grid.place(&c, sheet_in_sig, size, source.upright);
             PlacedCellGeometry {
                 col: c.col,
                 row: c.row,
                 rotate_180: c.rotate_180,
-                quarter_turn: effective_rotation.quarter_turns_for_page(src_page),
+                quarter_turn: effective_rotation
+                    .quarter_turns_for_page(src_page.unwrap_or(sig_page_1based)),
                 label: sig_page_1based,
                 x: placed.x,
                 y: placed.y,
@@ -935,6 +976,7 @@ pub fn compute_sheet_geometry(
                 page_w: placed.page_w,
                 creep_dx_mm: placed.creep_dx,
                 bifolium: bifolium_index(sheet_in_sig, c.leaf_depth, spec.format),
+                source_page: src_page,
             }
         })
         .collect();
@@ -984,6 +1026,38 @@ pub fn preview_imposition(
     spec: &ImpositionSpec,
     query: &ImpositionPreviewQuery,
 ) -> Result<ImpositionPreviewResult, String> {
+    let source = PageSource {
+        nominal: query.source_page_w_mm.zip(query.source_page_h_mm),
+        upright: query.upright_source,
+        margins: query
+            .margin_inner_mm
+            .map(|inner| (inner, query.margin_outer_mm.unwrap_or(inner))),
+        sizes: &[],
+    };
+    preview_with_source(spec, query, source)
+}
+
+/// A PDF's measured page boxes are authoritative, including sizes outside
+/// the range offered for a manually entered schematic trim.
+pub(crate) fn preview_imposition_for_pdf(
+    spec: &ImpositionSpec,
+    query: &ImpositionPreviewQuery,
+    pdf: &crate::model::PdfSourceInfo,
+) -> Result<ImpositionPreviewResult, String> {
+    let measured = ImpositionPreviewQuery {
+        logical_pages: Some(pdf.page_count),
+        source_page_w_mm: None,
+        source_page_h_mm: None,
+        ..query.clone()
+    };
+    preview_with_source(spec, &measured, PageSource::for_pdf(pdf))
+}
+
+fn preview_with_source(
+    spec: &ImpositionSpec,
+    query: &ImpositionPreviewQuery,
+    source: PageSource<'_>,
+) -> Result<ImpositionPreviewResult, String> {
     spec.validate()?;
 
     if let Some(total) = query.logical_pages
@@ -1032,11 +1106,6 @@ pub fn preview_imposition(
         }
     }
     let caliper = query.caliper_mm.unwrap_or(DEFAULT_PAPER_CALIPER_MM);
-
-    let source_page_mm = match (query.source_page_w_mm, query.source_page_h_mm) {
-        (Some(w), Some(h)) => Some((w, h)),
-        _ => None,
-    };
 
     let raw_pages = query.logical_pages;
     let selected_pages = match (spec.page_range.as_deref(), raw_pages) {
@@ -1089,14 +1158,13 @@ pub fn preview_imposition(
         .map(|&k| k * plan.pages_per_sheet)
         .sum();
     let content_start = plan.front_flyleaf_pages + plan.leading_blank_pages;
-    let content_end = content_start + plan.logical_pages;
-
     let resolve_source_page = |sig_page_1based: usize| -> Option<usize> {
-        let global = sig_page_offset + sig_page_1based.saturating_sub(1);
-        if global < content_start || global >= content_end {
-            return None;
-        }
-        let logical_idx = global - content_start;
+        let logical_idx = super::packing::selected_page(
+            sig_page_offset,
+            sig_page_1based.checked_sub(1)?,
+            content_start,
+            plan.logical_pages,
+        )?;
         if let Some(ref sel) = selected_pages {
             sel.get(logical_idx).map(|&idx| idx + 1)
         } else {
@@ -1108,34 +1176,24 @@ pub fn preview_imposition(
         .filter(|&p| p > 0)
         .map(|_| &resolve_source_page as _);
 
-    let sheet = compute_sheet_geometry(
-        spec,
-        query.is_back,
-        sheet_in_sig,
-        sheets_in_sig,
-        max_sheets_in_sig,
-        caliper,
-        sig_index,
-        num_sigs,
-        source_page_mm,
-        query.upright_source,
-        source_fn,
-    );
-
-    let light_table = query.include_light_table.then(|| {
-        let other = compute_sheet_geometry(
+    let side = |is_back| {
+        sheet_geometry(
             spec,
-            !query.is_back,
+            is_back,
             sheet_in_sig,
             sheets_in_sig,
             max_sheets_in_sig,
             caliper,
             sig_index,
             num_sigs,
-            source_page_mm,
-            query.upright_source,
+            source,
             source_fn,
-        );
+        )
+    };
+    let sheet = side(query.is_back);
+
+    let light_table = query.include_light_table.then(|| {
+        let other = side(!query.is_back);
         if query.is_back {
             light_table_geometry(other, &sheet)
         } else {
@@ -1143,41 +1201,13 @@ pub fn preview_imposition(
         }
     });
 
-    let summary = compute_imposition_summary(
-        spec,
-        source_page_mm,
-        query.upright_source,
-        caliper,
-        max_sheets_in_sig,
-    );
+    let (summary, structured_warnings) =
+        super::preflight::print_preflight(spec, caliper, &plan, source, selected_pages.as_deref());
     let bifolium_creep_mm = bifolium_creeps(
         effective_creep_mm(spec, caliper, max_sheets_in_sig),
         max_sheets_in_sig,
         spec.format,
     );
-    let source = super::PageSource {
-        nominal: source_page_mm,
-        upright: query.upright_source,
-        margins: query
-            .margin_inner_mm
-            .map(|inner| (inner, query.margin_outer_mm.unwrap_or(inner))),
-        sizes: &[],
-    };
-    let mut structured_warnings =
-        super::placement_warnings(spec, caliper, &plan, source, selected_pages.as_deref());
-    if let Some(w) =
-        sheet_orientation_mismatch_structured_warning(spec, source_page_mm, query.upright_source)
-    {
-        structured_warnings.push(w);
-    }
-
-    structured_warnings.extend(super::mark_warnings(
-        spec,
-        source_page_mm,
-        query.upright_source,
-        num_sigs,
-    ));
-
     Ok(ImpositionPreviewResult {
         sheet,
         light_table,

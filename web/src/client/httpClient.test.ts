@@ -437,6 +437,11 @@ describe('LocalHttpQuireClient', () => {
         return new Response(null, { status: 204 });
       }
       if (url.includes('/api/impose/preview')) {
+        const { source_volume_id } = JSON.parse(String(init?.body));
+        if (source_volume_id != null) {
+          callOrder.push('pdf:' + source_volume_id);
+          return sessionExpiredResponse();
+        }
         callOrder.push('preview');
         return jsonResponse(previewRes);
       }
@@ -484,6 +489,13 @@ describe('LocalHttpQuireClient', () => {
         code: 'session_expired',
       });
       expect(onSessionLost).toHaveBeenCalledTimes(1);
+
+      // A new session has no measured PDF pages. Never retry it as a schematic.
+      await expect(client.previewImposition(makeTestVolumeSettings().imposition, {}, 3))
+        .rejects.toMatchObject({ code: 'session_expired' });
+      expect(callOrder.filter((call) => call.startsWith('pdf:') || call === 'preview'))
+        .toEqual(['preview', 'pdf:3']);
+      expect(onSessionLost).toHaveBeenCalledTimes(2);
 
       await client.dispose();
     } finally {

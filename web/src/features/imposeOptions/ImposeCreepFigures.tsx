@@ -28,7 +28,7 @@ import {
   sampleBifoliumLadder,
   type SheetRect,
 } from './imposeDiagramGeometry';
-import { ImposeFigure, ImposeSheetFigure, SheetGuides } from './ImposeFigure';
+import { ImposeFigure, ImposeSheetFigure, SheetGuides, SheetNumber } from './ImposeFigure';
 import {
   type ImposeOptionsFormValues,
   type ImposePreviewLink,
@@ -338,8 +338,8 @@ export function renderCreepDiagram({
     const innerPair = validCells
       .filter((c) => c.bifolium === innerBifolium)
       .sort((a, b) => a.page_x - b.page_x);
-    const leftLabel = innerPair[0]?.label ?? null;
-    const rightLabel = innerPair.length > 1 ? innerPair[innerPair.length - 1].label : null;
+    const leftLabel = innerPair[0]?.source_page ?? null;
+    const rightLabel = innerPair.length > 1 ? innerPair[innerPair.length - 1].source_page : null;
 
     const frontOx = (n - 1) * off;
     const frontOy = (n - 1) * off;
@@ -527,7 +527,6 @@ export function renderCreepDiagram({
           maxCellCreep > 0 ? Math.abs(c.creepDxMm) / maxCellCreep : 1;
         const shiftPx = hasCreep ? dir * drawnMax * share * scale.pz : 0;
         const small = Math.min(block.w, block.h) * scale.pz < 36;
-        const turned = c.angle === 180;
         return (
           <div
             key={c.key}
@@ -557,18 +556,12 @@ export function renderCreepDiagram({
                 className={[
                   styles.dgBlockLabel,
                   small ? styles.dgBlockLabelSmall : '',
-                  turned ? styles.dgBlockLabelTurned : '',
                 ]
                   .filter(Boolean)
                   .join(' ')}
                 style={boxVars(block)}
               >
-                <span data-page-label={c.label}>
-                  {c.label}
-                  {turned && (
-                    <i className={styles.dgCellBaseline} data-testid="impose-preview-turned-baseline" />
-                  )}
-                </span>
+                <SheetNumber label={c.label} angle={c.angle} />
               </div>
             </div>
           </div>

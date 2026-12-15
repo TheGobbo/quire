@@ -364,6 +364,8 @@ export function buildSamplePdf(opts?: {
   pages?: number;
   widthMm?: number;
   heightMm?: number;
+  /** Per-page media boxes, keyed by one-based page number. */
+  pageSizesMm?: Record<number, [number, number]>;
   title?: string;
   author?: string;
   rtl?: boolean;
@@ -406,15 +408,18 @@ export function buildSamplePdf(opts?: {
 
   for (let i = 0; i < pageCount; i++) {
     const contentId = 5 + pageCount + i;
+    const size = opts?.pageSizesMm?.[i + 1];
+    const box = size ? ` /MediaBox [0 0 ${size.map((mm) => (mm * 72 / 25.4).toFixed(2)).join(' ')}]` : '';
     const stamp = opts?.missingStampPages?.includes(i + 1)
       ? ' /Annots [<< /Type /Annot /Subtype /Stamp /F 4 /Rect [48 72 100 120] >>]'
       : '';
     objects.push(
-      `<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 3 0 R >>${i === 0 ? scanResource : ''} >> /Contents ${contentId} 0 R${stamp} >>`,
+      `<< /Type /Page /Parent 2 0 R${box} /Resources << /Font << /F1 3 0 R >>${i === 0 ? scanResource : ''} >> /Contents ${contentId} 0 R${stamp} >>`,
     );
   }
   for (let i = 0; i < pageCount; i++) {
-    const labelY = Math.max(48, heightPt - 96).toFixed(1);
+    const pageHeight = opts?.pageSizesMm?.[i + 1]?.[1];
+    const labelY = Math.max(48, (pageHeight ? pageHeight * 72 / 25.4 : heightPt) - 96).toFixed(1);
     const paint = scan && i === 0 ? `q 200 0 0 200 48 80 cm ${scanOp} Q\n` : '';
     const stream = `${paint}BT /F1 20 Tf 48 ${labelY} Td (${escapePdfLiteral(title)} - Page ${i + 1}) Tj ET\n`;
     const byteLen = Buffer.byteLength(stream, 'latin1');

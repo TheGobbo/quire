@@ -16,9 +16,7 @@ use crate::pdf::{
 };
 
 use super::fold::{SheetSide, order_sides_for_output, planned_sides};
-use super::geometry::{
-    MarkLine, compute_sheet_marks_mm, sheet_orientation_mismatch_structured_warning,
-};
+use super::geometry::{MarkLine, SourceFit, compute_sheet_marks_mm};
 use super::placement::PlacementGrid;
 use super::plan::{
     imposition_plan_structured_warnings, parse_page_range, plan_signatures_for_spec,
@@ -572,8 +570,7 @@ fn impose_pdf_impl(
     let reference_mm = loaded
         .dominant_page_size_pt
         .map(|(w, h)| (w / MM_TO_PT, h / MM_TO_PT));
-    let (ref_placed_w, ref_placed_h, _) =
-        super::geometry::placed_source_mm(spec, reference_mm, false);
+    let (ref_placed_w, ref_placed_h) = SourceFit::new(spec, reference_mm, false).placed_mm();
 
     for side in &sides {
         let mut xobjects = Dictionary::new();
@@ -637,7 +634,7 @@ fn impose_pdf_impl(
                 loaded.facing_margins_mm,
             );
 
-            let scale = placed.scale;
+            let scale = placed.fit.scale;
             let w = placed.page_w * MM_TO_PT;
             let h = placed.page_h * MM_TO_PT;
             let px0 = placed.page_x * MM_TO_PT;
@@ -733,11 +730,7 @@ fn impose_pdf_impl(
     let final_scale = checks.scale();
     let mut structured_warnings =
         imposition_plan_structured_warnings(all_source_page_ids.len(), spec, &plan);
-    structured_warnings.extend(sheet_orientation_mismatch_structured_warning(
-        spec,
-        reference_mm,
-        false,
-    ));
+    structured_warnings.extend(checks.orientation_warning(spec));
     structured_warnings.extend(mark_warnings(spec, reference_mm, false, num_sigs));
     structured_warnings.extend(checks.warnings());
     structured_warnings.extend(creep_limit_warning(

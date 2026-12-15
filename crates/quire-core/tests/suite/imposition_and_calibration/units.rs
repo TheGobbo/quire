@@ -5,7 +5,12 @@ use super::{
 use quire_core::diagnostics::WarningDetail;
 use quire_core::impose::inspect_pdf;
 
-fn page_boxes(media: [Object; 4], trim: Option<[Object; 4]>, unit: i64, turn: i64) -> Vec<u8> {
+pub(super) fn page_boxes(
+    media: [Object; 4],
+    trim: Option<[Object; 4]>,
+    unit: i64,
+    turn: i64,
+) -> Vec<u8> {
     let mut doc = Document::load_mem(&synthetic_pdf(8, 148., 210.)).unwrap();
     for pid in doc.get_pages().into_values() {
         let page = doc.get_dictionary_mut(pid).unwrap();

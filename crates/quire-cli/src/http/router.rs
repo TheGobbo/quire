@@ -9,7 +9,9 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use serde_json::json;
 
-use quire_core::command::{PreviewImpositionArgs, execute_preview_imposition};
+use quire_core::command::{
+    CoreCommand, CoreOutput, PreviewImpositionArgs, execute_preview_imposition,
+};
 use quire_core::error::{ErrorCode, ErrorReason, SessionError};
 use quire_core::library_rules::font_upload_name;
 use quire_core::model::{AssetId, QUIRE_VERSION};
@@ -500,7 +502,9 @@ fn handle_single_request(
             )
         }
         ("POST", "/api/font-name") => handle_font_name(stream, &body, reply),
-        ("POST", "/api/impose/preview") => handle_impose_preview(stream, &body, reply),
+        ("POST", "/api/impose/preview") => {
+            handle_impose_preview(stream, &body, req_session_id, state, reply)
+        }
         ("POST", "/api/close") => handle_close(stream, req_session_id, state, reply),
         ("POST", "/api/shutdown") => handle_shutdown(stream, state, cors_origin),
         ("POST", "/api/upload") => {
@@ -1234,6 +1238,8 @@ fn handle_font_name(
 fn handle_impose_preview(
     stream: &mut TcpStream,
     body: &[u8],
+    req_session_id: Option<&str>,
+    state: &HttpAppState,
     reply: ReplyContext<'_>,
 ) -> Result<ConnAction, String> {
     let value = match serde_json::from_slice::<serde_json::Value>(body) {
@@ -1255,7 +1261,29 @@ fn handle_impose_preview(
             return Ok(ConnAction::Close);
         }
     };
-    let result = match execute_preview_imposition(&req) {
+    let result = if req.source_volume_id.is_some() {
+        let Some((sid, srv, _slot_guard)) =
+            require_session_slot(stream, req_session_id, state, reply.cors_origin)?
+        else {
+            return Ok(ConnAction::Close);
+        };
+        let Some(result) = with_session(stream, state, sid, &srv, reply.cors_origin, |server| {
+            server
+                .session
+                .execute(CoreCommand::PreviewImposition(Box::new(req)))
+                .map(|out| match out {
+                    CoreOutput::ImpositionPreview(preview) => *preview,
+                    _ => unreachable!(),
+                })
+        })?
+        else {
+            return Ok(ConnAction::Close);
+        };
+        result
+    } else {
+        execute_preview_imposition(&req)
+    };
+    let result = match result {
         Ok(v) => v,
         Err(err) => {
             write_session_error(stream, &err, None, reply.cors_origin)?;

@@ -1284,18 +1284,23 @@ export class LocalHttpQuireClient implements QuireClient {
   async previewImposition(
     spec: ImpositionSpec,
     query: ImpositionPreviewQuery,
+    sourceVolumeId?: number,
   ): Promise<ImpositionPreviewResult> {
-    await this.waitForSessionReady();
-    const resp = await request(`${this.baseUrl}/api/impose/preview`, {
-      method: 'POST',
-      headers: this.headers({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({ spec, query }),
+    const outcome = await this.sessionRequest<ImpositionPreviewResult>(this.previews, async () => {
+      const resp = await request(`${this.baseUrl}/api/impose/preview`, {
+        method: 'POST',
+        headers: this.headers({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ spec, query, source_volume_id: sourceVolumeId }),
+      });
+      if (!resp.ok) {
+        const raw = await resp.text().catch(() => resp.statusText);
+        if (isSessionExpiredError(resp.status, raw)) return SESSION_EXPIRED;
+        throw buildHttpQuireError(raw, `Imposition preview failed (${resp.status})`, undefined, resp.status);
+      }
+      return (await resp.json()) as ImpositionPreviewResult;
     });
-    if (!resp.ok) {
-      const raw = await resp.text().catch(() => resp.statusText);
-      throw buildHttpQuireError(raw, `Imposition preview failed (${resp.status})`);
-    }
-    return (await resp.json()) as ImpositionPreviewResult;
+    if (outcome.sessionExpired) throw this.sessionLost(outcome.expiredSessionId);
+    return outcome.response;
   }
 
   async nudgeTrailingPages(opts: {

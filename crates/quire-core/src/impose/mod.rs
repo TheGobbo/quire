@@ -26,12 +26,14 @@ pub use fold::{
     FoldCellTemplate, FoldLayout, SheetCell, SheetHalf, SheetSide, build_sheet_sides,
     order_sides_for_output,
 };
-pub(crate) use geometry::sheet_orientation_mismatch_structured_warning;
 pub use geometry::{
     ImpositionPreviewQuery, ImpositionPreviewResult, ImpositionSummary, LightTableGeometry,
     MarkBox, MarkLine, PlacedCellGeometry, SheetGeometry, SheetMarksGeometry, SourceTurnSuggestion,
     ThroughCellGeometry, compute_imposition_summary, compute_sheet_geometry, effective_creep_mm,
     preview_imposition, suggested_creep_mm,
+};
+pub(crate) use geometry::{
+    preview_imposition_for_pdf, sheet_orientation_mismatch_structured_warning,
 };
 pub use plan::{
     effective_logical_pages, parse_page_range, plan_signatures, plan_signatures_for_document,
@@ -39,7 +41,7 @@ pub use plan::{
 };
 pub(crate) use plan::{imposition_plan_structured_warnings, parse_page_range_structured};
 pub(crate) use preflight::{
-    PageSource, book_print_warnings, locate_text_warnings, mark_warnings, placement_warnings,
+    PageSource, book_print_preflight, book_print_warnings, locate_text_warnings, mark_warnings,
 };
 pub use render::{
     ImposedResult, impose_folio_pdf, impose_loaded_pdf_with_options, impose_pdf_with_options,
