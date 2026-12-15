@@ -717,6 +717,11 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
         });
       }
       return t('warn.sourcePdfDamaged');
+    case 'source_pdf_form_appearance':
+      return tp('warn.sourcePdfFormAppearance', detail.count, {
+        page: String(detail.page),
+        count: fi(detail.count),
+      });
     case 'source_pdf_unflattened_annotations':
       return tp('warn.sourcePdfUnflattenedAnnotations', detail.count, {
         page: String(detail.page),

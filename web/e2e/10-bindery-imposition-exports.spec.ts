@@ -120,7 +120,7 @@ test.describe('Bindery Marks, Test Print, Signatures Map Dialog & Batch ZIP', ()
   test('Test Print keeps proofs available and reports only the pages in each download', async ({ page }) => {
     // An unbroken filename must wrap without pushing warnings past the dialog edge.
     const title = 'M'.repeat(60);
-    const pdf = buildSamplePdf({ pages: 8, title, missingStampPages: [2, 4, 6] });
+    const pdf = buildSamplePdf({ pages: 8, title, missingStampPages: [2, 4, 6], staleFieldPage: 2 });
     const id = (name: string) => page.getByTestId(name);
     await openStudio(page);
     await importPdfFromWelcome(page, 'stamps.pdf', pdf, title);
@@ -146,7 +146,9 @@ test.describe('Bindery Marks, Test Print, Signatures Map Dialog & Batch ZIP', ()
       await expect(report).toContainText(name);
       await expect(report).toBeInViewport({ ratio: 1 });
       await expect(report).toContainText('Page 2 is missing 1 printable annotation');
-      await expect(report.getByRole('listitem')).toHaveCount(kind === 'single' ? 1 : 2);
+      await expect(report).toContainText('Page 2 has 1 field that may print blank');
+      await expect(report).not.toContainText(/(?:DRAFT|FINAL) VALUE/);
+      await expect(report.getByRole('listitem')).toHaveCount(kind === 'single' ? 2 : 3);
       if (kind === 'sheet') await expect(report).toContainText('Page 4 is missing 1 printable annotation');
       await dismissVisibleNotices(page);
     }
@@ -661,7 +663,8 @@ test('signature downloads review only the printable annotations in that file whi
   const id = (name: string) => page.getByTestId(name);
   await openStudio(page);
   const pdf = buildSamplePdf({
-    title: 'Stamp collection', pages: 32, widthMm: 128, heightMm: 190, missingStampPages: [18],
+    title: 'Stamp collection', pages: 32, widthMm: 128, heightMm: 190,
+    missingStampPages: [18], staleFieldPage: 20,
   });
   await importPdfFromWelcome(page, 'stamps.pdf', pdf, 'Stamp collection');
   await expect(id('imposed-sheet-stage')).toBeVisible();
@@ -676,6 +679,8 @@ test('signature downloads review only the printable annotations in that file whi
     const previous = downloads.length;
     await id(target).click();
     await expect(id('export-preflight-dialog')).toContainText('Page 18 is missing 1 printable annotation');
+    await expect(id('export-preflight-dialog')).toContainText('Page 20 has 1 field that may print blank');
+    await expect(id('export-preflight-dialog')).not.toContainText(/(?:DRAFT|FINAL) VALUE/);
     expect(downloads).toHaveLength(previous);
     const [file] = await Promise.all([
       page.waitForEvent('download'), id('preflight-download-anyway').click(),
@@ -687,6 +692,12 @@ test('signature downloads review only the printable annotations in that file whi
   const [clean] = await Promise.all([page.waitForEvent('download'), id('sig-dialog-download-1').click()]);
   expectValidPdfBuffer(await readDownloadBuffer(clean));
   await expect(id('export-preflight-dialog')).toHaveCount(0);
+  expect(downloads).toHaveLength(3);
+  await id('signatures-dialog').getByRole('button', { name: 'Close' }).click();
+  await id('ribbon-impose-download').click();
+  await expect(id('export-preflight-dialog')).toContainText('Page 20 has 1 field that may print blank');
+  await id('preflight-inspect').click();
+  await expect(id('craft-inspector-body')).toContainText('Page 20 has 1 field that may print blank');
   expect(downloads).toHaveLength(3);
 });
 

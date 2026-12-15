@@ -373,6 +373,8 @@ export function buildSamplePdf(opts?: {
   scan?: PdfScan;
   /** One printable stamp without an appearance stream on each listed source page. */
   missingStampPages?: number[];
+  /** A text field whose saved appearance predates the current value. */
+  staleFieldPage?: number;
 }): Buffer {
   const pageCount = Math.max(1, opts?.pages ?? 16);
   const widthPt = ((opts?.widthMm ?? 148) * 72) / 25.4;
@@ -397,7 +399,11 @@ export function buildSamplePdf(opts?: {
   const objects: string[] = [];
   const kidsRefs = Array.from({ length: pageCount }, (_, i) => `${5 + i} 0 R`).join(' ');
   const viewerPrefs = rtl ? ' /ViewerPreferences << /Direction /R2L >>' : '';
-  objects.push(`<< /Type /Catalog /Pages 2 0 R${viewerPrefs} >>`);
+  const fieldId = 5 + 2 * pageCount + (scan && !scan.inline ? (scan.mask ? 2 : 1) : 0);
+  const form = opts?.staleFieldPage
+    ? ` /AcroForm << /Fields [${fieldId} 0 R] /NeedAppearances true /DR << /Font << /F1 3 0 R >> >> /DA (/F1 12 Tf 0 g) >>`
+    : '';
+  objects.push(`<< /Type /Catalog /Pages 2 0 R${viewerPrefs}${form} >>`);
   objects.push(
     `<< /Type /Pages /Kids [${kidsRefs}] /Count ${pageCount} /MediaBox [0 0 ${widthPt.toFixed(2)} ${heightPt.toFixed(2)}] >>`,
   );
@@ -410,11 +416,14 @@ export function buildSamplePdf(opts?: {
     const contentId = 5 + pageCount + i;
     const size = opts?.pageSizesMm?.[i + 1];
     const box = size ? ` /MediaBox [0 0 ${size.map((mm) => (mm * 72 / 25.4).toFixed(2)).join(' ')}]` : '';
-    const stamp = opts?.missingStampPages?.includes(i + 1)
-      ? ' /Annots [<< /Type /Annot /Subtype /Stamp /F 4 /Rect [48 72 100 120] >>]'
-      : '';
+    const annotations = [];
+    if (opts?.missingStampPages?.includes(i + 1)) {
+      annotations.push('<< /Type /Annot /Subtype /Stamp /F 4 /Rect [48 72 100 120] >>');
+    }
+    if (opts?.staleFieldPage === i + 1) annotations.push(`${fieldId} 0 R`);
+    const annots = annotations.length ? ` /Annots [${annotations.join(' ')}]` : '';
     objects.push(
-      `<< /Type /Page /Parent 2 0 R${box} /Resources << /Font << /F1 3 0 R >>${i === 0 ? scanResource : ''} >> /Contents ${contentId} 0 R${stamp} >>`,
+      `<< /Type /Page /Parent 2 0 R${box} /Resources << /Font << /F1 3 0 R >>${i === 0 ? scanResource : ''} >> /Contents ${contentId} 0 R${annots} >>`,
     );
   }
   for (let i = 0; i < pageCount; i++) {
@@ -446,6 +455,13 @@ export function buildSamplePdf(opts?: {
     }
   }
 
+  if (opts?.staleFieldPage) {
+    const text = 'BT /F1 12 Tf 0 5 Td (DRAFT VALUE) Tj ET\n';
+    objects.push(
+      `<< /Type /Annot /Subtype /Widget /FT /Tx /T (Version) /V (FINAL VALUE) /Rect [48 140 180 160] /F 4 /AP << /N ${fieldId + 1} 0 R >> >>`,
+      `<< /Type /XObject /Subtype /Form /BBox [0 0 132 20] /Resources << /Font << /F1 3 0 R >> >> /Length ${text.length} >>\nstream\n${text}endstream`,
+    );
+  }
   return assemblePdf(objects);
 }
 

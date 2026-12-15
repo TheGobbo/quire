@@ -5,7 +5,9 @@
 use std::collections::HashSet;
 use std::fmt::Write as _;
 
-use super::{ImposeError, parse_pdf_rect, pdf_number, resolve_int_obj, resolve_name_obj};
+use super::{
+    ImposeError, SourceObjects, parse_pdf_rect, pdf_number, resolve_int_obj, resolve_name_obj,
+};
 use crate::diagnostics::StructuredWarning;
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
 
@@ -199,48 +201,24 @@ fn normal_appearance(
     }
 }
 
-fn annotation_flags(
-    doc: &Document,
-    annot_dict: &Dictionary,
-    original_object_ids: &HashSet<ObjectId>,
-) -> i64 {
-    // Resolve direct or indirect annotation flags (/F), falling back along the /Parent chain
-    // for split AcroForm widgets.
-    annot_dict
-        .get(b"F")
-        .ok()
-        .and_then(|o| resolve_int_obj(doc, o, original_object_ids))
-        .or_else(|| {
-            let mut parent_cursor = annot_dict
-                .get(b"Parent")
-                .ok()
-                .and_then(|o| o.as_reference().ok());
-            let mut visited = HashSet::new();
-            while let Some(pid) = parent_cursor {
-                if visited.len() >= 64
-                    || !visited.insert(pid)
-                    || !original_object_ids.contains(&pid)
-                {
-                    break;
-                }
-                let Ok(pdict) = doc.get_dictionary(pid) else {
-                    break;
-                };
-                if let Some(f) = pdict
-                    .get(b"F")
-                    .ok()
-                    .and_then(|o| resolve_int_obj(doc, o, original_object_ids))
-                {
-                    return Some(f);
-                }
-                parent_cursor = pdict
-                    .get(b"Parent")
-                    .ok()
-                    .and_then(|o| o.as_reference().ok());
-            }
-            None
-        })
-        .unwrap_or(0)
+// A split widget's flags and field type can live at different levels.
+fn field_attribute<'a, T>(
+    doc: &'a Document,
+    mut field: &'a Dictionary,
+    ids: &HashSet<ObjectId>,
+    read: impl Fn(&Dictionary) -> Option<T>,
+) -> Option<T> {
+    let mut visited = HashSet::new();
+    loop {
+        if let Some(value) = read(field) {
+            return Some(value);
+        }
+        let parent = field.get(b"Parent").ok()?.as_reference().ok()?;
+        if visited.len() >= 64 || !visited.insert(parent) || !ids.contains(&parent) {
+            return None;
+        }
+        field = doc.get_dictionary(parent).ok()?;
+    }
 }
 
 pub(crate) fn collect_printable_annots(
@@ -248,9 +226,10 @@ pub(crate) fn collect_printable_annots(
     page_id: ObjectId,
     page_num_1based: usize,
     page_resources: &Object,
-    original_object_ids: &HashSet<ObjectId>,
+    objects: &SourceObjects,
     warnings: &mut Vec<StructuredWarning>,
 ) -> Appearances {
+    let original_object_ids = &objects.ids;
     let annots_obj = doc
         .get_dictionary(page_id)
         .ok()
@@ -269,6 +248,7 @@ pub(crate) fn collect_printable_annots(
 
     let mut out = Vec::new();
     let mut missing_ap_count = 0usize;
+    let mut variable_text_count = 0usize;
 
     for item in annot_items {
         let annot_dict = match item {
@@ -282,7 +262,10 @@ pub(crate) fn collect_printable_annots(
             _ => continue,
         };
 
-        let flags = annotation_flags(doc, &annot_dict, original_object_ids);
+        let flags = field_attribute(doc, &annot_dict, original_object_ids, |field| {
+            resolve_int_obj(doc, field.get(b"F").ok()?, original_object_ids)
+        })
+        .unwrap_or(0);
         // ISO 32000-1 §12.5.3: bit 2 (2) = Hidden, bit 3 (4) = Print.
         if (flags & 4) == 0 || (flags & 2) != 0 {
             continue;
@@ -295,6 +278,12 @@ pub(crate) fn collect_printable_annots(
             .unwrap_or(b"");
 
         let optional = matches!(subtype, b"Link" | b"Popup" | b"TrapNet" | b"PrinterMark");
+        let variable_text = objects.needs_appearances
+            && subtype == b"Widget"
+            && field_attribute(doc, &annot_dict, original_object_ids, |field| {
+                let kind = resolve_name_obj(doc, field.get(b"FT").ok()?, original_object_ids)?;
+                Some(matches!(kind, b"Tx" | b"Ch"))
+            }) == Some(true);
         let rect = match annot_dict
             .get(b"Rect")
             .ok()
@@ -316,6 +305,11 @@ pub(crate) fn collect_printable_annots(
                     annot_dict.get(b"OC").ok(),
                     original_object_ids,
                 ) {
+                    // A saved appearance can predate the filled value. Keep the vector
+                    // artwork, but never guess how a reader would rebuild variable text.
+                    if variable_text {
+                        variable_text_count += 1;
+                    }
                     out.push(appearance);
                     continue;
                 }
@@ -331,6 +325,12 @@ pub(crate) fn collect_printable_annots(
         warnings.push(StructuredWarning::source_pdf_unflattened_annotations(
             page_num_1based,
             missing_ap_count,
+        ));
+    }
+    if variable_text_count > 0 {
+        warnings.push(StructuredWarning::source_pdf_form_appearance(
+            page_num_1based,
+            variable_text_count,
         ));
     }
     Appearances(out)
@@ -361,12 +361,12 @@ pub(super) fn flatten_sample(
     page: ObjectId,
     number: usize,
     resources: Option<&Object>,
-    ids: &HashSet<ObjectId>,
+    objects: &SourceObjects,
     warnings: &mut Vec<StructuredWarning>,
 ) -> Result<(), ImposeError> {
     let empty = Object::Dictionary(Dictionary::new());
     let resources = resources.unwrap_or(&empty);
-    let annots = collect_printable_annots(doc, page, number, resources, ids, warnings);
+    let annots = collect_printable_annots(doc, page, number, resources, objects, warnings);
     if annots.is_empty() {
         return Ok(());
     }

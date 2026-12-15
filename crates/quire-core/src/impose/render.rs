@@ -10,7 +10,7 @@ use crate::model::{
     SewingMarkStyle, SewingMarksMode, SignaturePlan,
 };
 use crate::pdf::{
-    ImposeError, LoadedPdf, VisiblePage, annotations::collect_printable_annots,
+    ImposeError, LoadedPdf, SourceObjects, VisiblePage, annotations::collect_printable_annots,
     clone_passthrough_stream, load_pdf_for_imposition, reparent_and_prune_catalog,
     resolve_inherited_obj,
 };
@@ -672,7 +672,7 @@ fn render_sheets(
                 &mut doc,
                 page_id,
                 src_idx + 1,
-                &loaded.sanitized_object_ids,
+                &loaded.source_objects,
                 &mut page_warnings,
             )?);
         }
@@ -1043,9 +1043,10 @@ fn page_to_form_xobject(
     doc: &mut Document,
     page_id: ObjectId,
     page_num_1based: usize,
-    original_object_ids: &HashSet<ObjectId>,
+    objects: &SourceObjects,
     warnings: &mut Vec<StructuredWarning>,
 ) -> Result<FormPage, ImposeError> {
+    let original_object_ids = &objects.ids;
     let source = VisiblePage::resolve(doc, page_id)?;
     let resources = resolve_inherited_obj(doc, page_id, b"Resources")
         .unwrap_or_else(|| Object::Dictionary(Dictionary::new()));
@@ -1140,14 +1141,8 @@ fn page_to_form_xobject(
     let bbox_arr = pdf_coordinates(source.bounds);
     let is_identity = matrix == [1., 0., 0., 1., 0., 0.];
 
-    let printable_annots = collect_printable_annots(
-        doc,
-        page_id,
-        page_num_1based,
-        &resources,
-        original_object_ids,
-        warnings,
-    );
+    let printable_annots =
+        collect_printable_annots(doc, page_id, page_num_1based, &resources, objects, warnings);
 
     form_stream
         .dict

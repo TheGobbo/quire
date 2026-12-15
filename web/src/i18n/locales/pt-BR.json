@@ -1805,6 +1805,8 @@
   "warn.sourcePdfDamagedMissingPages.one": "O PDF de origem parece danificado: {count} página referencia objetos ausentes e sairá em branco.",
   "warn.sourcePdfDamagedMissingPages.other": "O PDF de origem parece danificado: {count} páginas referenciam objetos ausentes e sairão em branco.",
   "warn.sourcePdfMissingPageContent": "A página {page} do PDF de origem referenciou um objeto ausente e saiu em branco.",
+  "warn.sourcePdfFormAppearance.one": "Na página {page}, {count} campo pode sair em branco ou com um valor antigo. Confira e achate o formulário no PDF original e abra o arquivo de novo.",
+  "warn.sourcePdfFormAppearance.other": "Na página {page}, {count} campos podem sair em branco ou com valores antigos. Confira e achate o formulário no PDF original e abra o arquivo de novo.",
   "warn.sourcePdfUnflattenedAnnotations.one": "Falta {count} anotação imprimível na página {page}. Achate as anotações no PDF original e tente de novo.",
   "warn.sourcePdfUnflattenedAnnotations.other": "Faltam {count} anotações imprimíveis na página {page}. Achate as anotações no PDF original e tente de novo.",
   "warn.sourcePdfUndecodableStreams.one": "A página {page} do PDF de origem continha {count} fluxo de conteúdo ilegível que foi ignorado.",
