@@ -108,6 +108,8 @@ export function createConnectionSlice(
         rt.fatalUnsub = client.onFatalReset?.(handleFatalWorkerReset) ?? null;
         rt.sessionLostUnsub?.();
         rt.sessionLostUnsub = client.onSessionLost?.(handleSessionLost) ?? null;
+        rt.libraryUnsub?.();
+        rt.libraryUnsub = client.onLibraryChange?.(internals.handleLibraryChange) ?? null;
         set({
           initError: null,
           client,

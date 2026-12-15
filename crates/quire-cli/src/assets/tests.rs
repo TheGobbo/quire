@@ -167,7 +167,8 @@ fn craft_assets_keyed_by_asset_id_reusable_across_sessions_and_removable() {
             .0
     );
 
-    let synced_rev = lib.sync_craft_assets_into(&mut s2, &mut s2_ids, rev_s2);
+    let (synced_rev, changed) = lib.sync_craft_assets_into(&mut s2, &mut s2_ids, rev_s2);
+    assert!(!changed);
     assert_eq!(synced_rev, lib.craft_revision());
     let p2 = s2.project().unwrap();
     assert!(p2.custom_assets.get(&AssetId("init-a".into())).is_none());
@@ -257,7 +258,8 @@ fn craft_history_floor_rescan_applies_removals_and_preserves_archive_assets() {
     )
     .unwrap();
 
-    let synced = lib.sync_craft_assets_into(&mut s2, &mut s2_ids, rev_s2);
+    let (synced, changed) = lib.sync_craft_assets_into(&mut s2, &mut s2_ids, rev_s2);
+    assert!(!changed);
     assert_eq!(synced, lib.craft_revision());
     // Removed library asset is gone, new library assets appeared, archive asset survived!
     assert!(s2.get_asset(&AssetId("to-delete".into())).is_none());
@@ -806,7 +808,7 @@ fn craft_asset_and_font_collisions_fold_case_and_unicode_normalization() {
     // deleting the newly written file, AND sibling sessions drop the superseded case ID.
     let mut sibling = session_with_project();
     let mut sibling_ids = HashSet::new();
-    let rev1 = lib.sync_craft_assets_into(&mut sibling, &mut sibling_ids, 0);
+    let (rev1, _) = lib.sync_craft_assets_into(&mut sibling, &mut sibling_ids, 0);
     assert!(
         sibling
             .get_asset(&AssetId("caf\u{00E9}".to_string()))
@@ -824,7 +826,7 @@ fn craft_asset_and_font_collisions_fold_case_and_unicode_normalization() {
     )
     .expect("overwrite case variant cleanly");
     assert_eq!(lib.list().ornaments, vec!["Caf\u{00E9}"]);
-    let rev2 = lib.sync_craft_assets_into(&mut sibling, &mut sibling_ids, rev1);
+    let (rev2, _) = lib.sync_craft_assets_into(&mut sibling, &mut sibling_ids, rev1);
     assert!(
         sibling
             .get_asset(&AssetId("caf\u{00E9}".to_string()))

@@ -1068,6 +1068,7 @@
   "toast.draftUnavailable": "Stored book \"{title}\" is no longer available and was removed.",
   "toast.draftCorrupt": "Could not read \"{title}\" from browser storage. You can remove it and reopen the original file.",
   "toast.draftOpenInAnotherTab": "That stored book is currently open in another tab.",
+  "toast.sharedAssetChanged": "A font or artwork in this book changed in the local library. Check the layout before printing.",
   "toast.assetStorageFailed": "Available this session only. Couldn’t save the asset in this browser.",
   "toast.browserSaveConflict": "Another tab changed the saved book. Back up this version as a .quire file.",
   "toast.browserSaveFailed": "Couldn’t save in this browser. Back up with .quire.",

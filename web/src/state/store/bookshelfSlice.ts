@@ -139,7 +139,11 @@ export function createBookshelfSlice(
       const genAtStart = get().projectGen;
       await h.waitForOutput();
       if (get().projectGen !== genAtStart) return false;
-      const saved = await h.runAction(async () => {
+      const saved = await h.runAction(async (client) => {
+        if (get().capabilities.can_typeset && client.checkLibrary) {
+          await client.checkLibrary();
+          if (rt.disposed || get().projectGen !== genAtStart) return false;
+        }
         const shelf = rt.shelf;
         const st = get().structure;
         if (!shelf || !st) return false;

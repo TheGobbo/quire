@@ -5,6 +5,28 @@ import { createMockClient, makeFile } from './testHarness';
 import type { StudioStore } from './types';
 
 describe('library writes and the open book', () => {
+  it.each(['initials', 'ornaments', 'pages'] as const)(
+    'never re-requests a deleted %s thumbnail while waiting for the library list',
+    async (category) => {
+      const client = createMockClient({ removeLocalAsset: async () => ({ changed: true }) });
+      const handle = createStudioStore({ createClient: async () => client });
+      const state = handle.store.getState;
+      try {
+        await state().connectClient();
+        handle.store.setState({ localAssets: { ...state().localAssets!, [category]: ['old'] } });
+        const invalidations: string[][] = [];
+        const unsubscribe = handle.store.subscribe((next, prev) => {
+          if (next.assetVersion !== prev.assetVersion) invalidations.push(next.localAssets![category]);
+        });
+        await state().removeLocalAssets(category, ['old'], 'old');
+        unsubscribe();
+        expect(invalidations).toEqual([[]]);
+      } finally {
+        handle.dispose();
+      }
+    },
+  );
+
   const art = () => makeFile('rose.png', [2]);
   const font = () => makeFile('rose.ttf', [3]);
   const changes = [

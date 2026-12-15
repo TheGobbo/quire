@@ -248,6 +248,14 @@ pub struct HttpContext {
     pub skip_file_output: bool,
 }
 
+/// Last session revisions changed by shared library sync. Keep both so a later
+/// unrelated install cannot hide an earlier book edit in overlapping responses.
+#[derive(Default, Clone, Copy)]
+pub(crate) struct LibraryUpdates {
+    pub revision: u64,
+    pub book_revision: u64,
+}
+
 /// Headless MCP Server wrapping a single `QuireSession` command bus.
 /// Shared identically by stdio (`quire mcp`) and Streamable HTTP (`quire serve`, isolated per session).
 pub struct McpServer {
@@ -256,6 +264,7 @@ pub struct McpServer {
     verbose: bool,
     synced_font_rev: u64,
     synced_craft_rev: u64,
+    pub(crate) library_updates: LibraryUpdates,
     /// Craft asset IDs injected into `self.session` from the shared local library (as opposed to
     /// archive-embedded custom assets belonging to the open book). Only these IDs may be updated
     /// or removed when syncing sibling sessions' library mutations.
@@ -291,6 +300,7 @@ impl McpServer {
             verbose,
             synced_font_rev,
             synced_craft_rev,
+            library_updates: LibraryUpdates::default(),
             library_craft_ids: HashSet::new(),
             active_bookshelf: None,
             cached_source_pdf_token: None,
@@ -382,21 +392,35 @@ impl McpServer {
     /// Fast path is two lock-free atomic loads when nothing changed.
     pub fn sync_library(&mut self) {
         let assets = self.host.assets();
+        let before = self.session.state_version();
+        let mut book_changed = false;
         let latest_font_rev = assets.sync_quarantine_from_disk();
-        if self.synced_font_rev != latest_font_rev
-            && let Ok(rev) =
+        if self.synced_font_rev != latest_font_rev {
+            let fonts = self.session.archive_font_key();
+            if let Ok(rev) =
                 assets.reload_fonts_into_with_cjk(&mut self.session, self.cjk_fonts_loaded)
-        {
-            self.synced_font_rev = rev;
-            self.cjk_checked_state_version = None;
+            {
+                self.synced_font_rev = rev;
+                self.cjk_checked_state_version = None;
+            }
+            book_changed = fonts != self.session.archive_font_key();
         }
         let latest_craft_rev = assets.craft_revision();
         if self.synced_craft_rev != latest_craft_rev {
-            self.synced_craft_rev = assets.sync_craft_assets_into(
+            let (rev, changed) = assets.sync_craft_assets_into(
                 &mut self.session,
                 &mut self.library_craft_ids,
                 self.synced_craft_rev,
             );
+            self.synced_craft_rev = rev;
+            book_changed |= changed;
+        }
+        let revision = self.session.state_version();
+        if revision != before {
+            self.library_updates.revision = revision;
+            if book_changed {
+                self.library_updates.book_revision = revision;
+            }
         }
     }
 

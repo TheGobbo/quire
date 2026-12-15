@@ -534,6 +534,7 @@ async function handleCall(
                 registeredCustomAssets.ornaments.get(assetId) ??
                 registeredCustomAssets.pages.get(assetId));
       if (!entry) {
+        if (method === 'getAssetPreview') return { value: null };
         throw new QuireError(`Asset '${assetId}' not found`, 'asset_not_found');
       }
       if (method === 'getAssetPreview' && entry.blocked) return { value: null };

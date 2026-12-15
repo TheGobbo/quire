@@ -939,11 +939,13 @@ export interface StudioRuntime {
   assetFailureUnsub: (() => void) | null;
   fatalUnsub: (() => void) | null;
   sessionLostUnsub: (() => void) | null;
+  libraryUnsub: (() => void) | null;
   disposed: boolean;
 }
 
 /** Internal cross-slice methods wired during store construction (never exported to UI). */
 export interface StoreInternals {
+  handleLibraryChange: (bookChanged: boolean) => void;
   /** No promise for a local chapter. A switch returns null if another pick wins. */
   switchBookForNode: (nodeId: number) => Promise<SelectionPick | null> | null;
   flushImposition: () => void;

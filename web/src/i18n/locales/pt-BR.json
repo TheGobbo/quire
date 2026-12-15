@@ -1068,6 +1068,7 @@
   "toast.draftUnavailable": "O livro salvo \"{title}\" não está mais disponível e foi removido.",
   "toast.draftCorrupt": "Não foi possível ler \"{title}\" do armazenamento do navegador. Você pode removê-lo e reabrir o arquivo original.",
   "toast.draftOpenInAnotherTab": "Esse livro salvo está aberto em outra aba.",
+  "toast.sharedAssetChanged": "Uma fonte ou imagem deste livro mudou na biblioteca local. Confira a diagramação antes de imprimir.",
   "toast.assetStorageFailed": "Disponível apenas nesta sessão. Não foi possível salvar o arquivo neste navegador.",
   "toast.browserSaveConflict": "Outra aba alterou o livro salvo. Baixe esta versão como arquivo .quire.",
   "toast.browserSaveFailed": "Não foi possível salvar neste navegador. Salve uma cópia .quire.",

@@ -592,23 +592,25 @@ impl AssetLibrary {
     /// an existing session's active EPUB project. Only IDs sourced from the local library (tracked
     /// in `library_craft_ids`) are overwritten or removed; same-ID archive-embedded assets belonging
     /// to this session's open book are never clobbered or deleted.
+    /// Returns the synchronized revision and whether a saved book asset changed.
     pub fn sync_craft_assets_into(
         &self,
         session: &mut QuireSession,
         library_craft_ids: &mut HashSet<String>,
         since_rev: u64,
-    ) -> u64 {
+    ) -> (u64, bool) {
         if self.craft_revision() == since_rev {
-            return since_rev;
+            return (since_rev, false);
         }
         let st = self.read_state();
         if st.craft_rev == since_rev {
-            return since_rev;
+            return (since_rev, false);
         }
         if !session.has_project() || session.project().is_ok_and(|p| p.is_pdf()) {
             library_craft_ids.clear();
-            return st.craft_rev;
+            return (st.craft_rev, false);
         }
+        let mut project_changed = false;
         if since_rev < st.craft_history_floor {
             let disk_assets = scan_local_craft_assets(&self.root);
             let removed_ids: Vec<String> = library_craft_ids
@@ -621,9 +623,10 @@ impl AssetLibrary {
                 let _ = session.remove_custom_asset(&AssetId(id));
             }
             for (id, (mime, bytes)) in disk_assets {
-                apply_library_craft_upsert(session, library_craft_ids, &id, mime, bytes);
+                project_changed |=
+                    apply_library_craft_upsert(session, library_craft_ids, &id, mime, bytes);
             }
-            return st.craft_rev;
+            return (st.craft_rev, project_changed);
         }
 
         for (asset_id, &rev) in &st.touched_craft_ids {
@@ -631,12 +634,13 @@ impl AssetLibrary {
                 continue;
             }
             if let Some((mime, bytes)) = read_local_craft_asset_exact(&self.root, asset_id) {
-                apply_library_craft_upsert(session, library_craft_ids, asset_id, mime, bytes);
+                project_changed |=
+                    apply_library_craft_upsert(session, library_craft_ids, asset_id, mime, bytes);
             } else if library_craft_ids.remove(asset_id) {
                 let _ = session.remove_custom_asset(&AssetId(asset_id.clone()));
             }
         }
-        st.craft_rev
+        (st.craft_rev, project_changed)
     }
 
     /// Registers an uploaded single font (`.ttf`/`.otf`/`.ttc`) or font `.zip` archive
@@ -1039,17 +1043,19 @@ fn apply_library_craft_upsert(
     asset_id: &str,
     mime: String,
     bytes: Vec<u8>,
-) {
+) -> bool {
     if library_craft_ids.contains(asset_id) {
         let unchanged = session
             .get_asset(&AssetId(asset_id.to_string()))
             .is_some_and(|(cur_mime, cur_bytes)| cur_mime == mime && cur_bytes == bytes.as_slice());
         if !unchanged {
-            let _ = session.add_custom_asset(asset_id, mime, bytes);
+            let changes_book = session.craft_upload_changes_project(asset_id, &bytes);
+            return session.add_custom_asset(asset_id, mime, bytes).is_ok() && changes_book;
         }
     } else if session.ensure_custom_asset(asset_id, mime, bytes) {
         library_craft_ids.insert(asset_id.to_string());
     }
+    false
 }
 
 fn is_dotfile(path: &Path) -> bool {

@@ -693,7 +693,7 @@ export interface QuireClient {
   discardBookAssetBatch(batchId?: string): Promise<boolean>;
   exportBookAssetsZip(): Promise<Uint8Array>;
   getAssetBytes(assetId: string, category?: 'initials' | 'ornaments' | 'pages'): Promise<AssetBinary>;
-  /** A blocked preview leaves the original available through getAssetBytes. */
+  /** A blocked preview or an asset removed during thumbnail loading returns null. */
   getAssetPreview(
     assetId: string,
     category?: 'initials' | 'ornaments' | 'pages',
@@ -705,6 +705,9 @@ export interface QuireClient {
   onAssetStorageFailure?(listener: () => void): () => void;
   onFatalReset?(listener: (rawError: string, code?: string) => void): () => void;
   onSessionLost?(listener: (rawError: string) => void): () => void;
+  /** Native sessions share a library. A peer can change this book without a local edit. */
+  onLibraryChange?(listener: (bookChanged: boolean) => void): () => void;
+  checkLibrary?(): Promise<void>;
 
   setTypography(
     volumeId: number,

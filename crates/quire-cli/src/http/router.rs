@@ -989,13 +989,14 @@ fn handle_asset(
         }
     };
     let category = query_param(query, "category");
-    let Some(session_asset) =
+    let Some((session_asset, library_updates)) =
         with_session(stream, state, sid, &srv, reply.cors_origin, |server| {
             server.sync_library();
-            server
+            let asset = server
                 .session
                 .get_asset(&AssetId(asset_id.clone()))
-                .map(|(mime, bytes)| (mime.to_string(), bytes.to_vec()))
+                .map(|(mime, bytes)| (mime.to_string(), bytes.to_vec()));
+            (asset, server.library_updates)
         })?
     else {
         return Ok(ConnAction::Close);
@@ -1006,7 +1007,24 @@ fn handle_asset(
             .assets()
             .read_craft_asset(category.as_deref(), &asset_id)
     });
+    let preview = query_param(query, "preview").as_deref() == Some("1");
     let Some((mime, bytes)) = asset_data else {
+        // A thumbnail can outlive its row during a removal or project switch.
+        // Explicit downloads still report the missing asset.
+        if preview {
+            write_response(
+                stream,
+                "204 No Content",
+                &[],
+                ResponseOptions {
+                    session_id: Some(sid),
+                    library_updates,
+                    cache_control: Some("no-store"),
+                    ..reply.ok_opts()
+                },
+            )?;
+            return Ok(reply.ok_action());
+        }
         write_json_error_for_method(
             stream,
             method,
@@ -1022,13 +1040,12 @@ fn handle_asset(
     let opts = ResponseOptions {
         content_type: Some(&safe_mime),
         session_id: Some(sid),
+        library_updates,
         cache_control: Some("no-store"),
         content_security_policy: Some(SANDBOXED_ASSET_CSP),
         ..reply.ok_opts()
     };
-    if query_param(query, "preview").as_deref() == Some("1")
-        && quire_core::images::check_image_preview(&safe_mime, &bytes).is_err()
-    {
+    if preview && quire_core::images::check_image_preview(&safe_mime, &bytes).is_err() {
         write_response(stream, "204 No Content", &[], opts)?;
     } else if method == "HEAD" {
         write_head_response(stream, "200 OK", bytes.len() as u64, opts)?;
@@ -1815,8 +1832,9 @@ fn handle_mcp_post(
         files: Arc::clone(&state.files),
         skip_file_output,
     };
-    let reply = match lock_session_isolated(state, &active_sid, &srv, |server| {
-        server.handle_parsed_value(req_value, Some(&http_ctx))
+    let (reply, library_updates) = match lock_session_isolated(state, &active_sid, &srv, |server| {
+        let reply = server.handle_parsed_value(req_value, Some(&http_ctx));
+        (reply, server.library_updates)
     }) {
         Ok(reply) => reply,
         Err(detail) => {
@@ -1853,6 +1871,7 @@ fn handle_mcp_post(
     let keep_alive = reply_ctx.keep_alive && !state.shutdown.load(Ordering::Relaxed);
     let opts = ResponseOptions {
         session_id: Some(&active_sid),
+        library_updates,
         cors_origin,
         keep_alive,
         ..Default::default()
