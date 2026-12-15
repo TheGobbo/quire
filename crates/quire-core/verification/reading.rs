@@ -2,7 +2,9 @@
 //! `p` is the one-based source page in segment `i`. Both `k` in the
 //! expanded selection and `local` in the padded signature are zero-based.
 use crate::fold::assembly::{self, CellPages};
-use crate::fold::cells::{self, FoldCellTemplate};
+use crate::fold::cells;
+use crate::fold::layout::{self, FoldLayout, binding::PageDirection};
+use crate::fold::pairing;
 use crate::packing::signatures as packing;
 use crate::page_range::selection;
 use crate::physical;
@@ -12,19 +14,22 @@ verus! {
     // The planner counts occurrences, including deliberate copies of a page.
     proof fn selected_occurrence(
         segments: Seq<selection::PageRangeSegment>, total: usize, limit: usize, pages: Vec<usize>,
-        i: int, p: usize, sizes: Seq<usize>, pps: usize, start: usize,
-        front: Seq<FoldCellTemplate>, back: Seq<FoldCellTemplate>, cols: usize, rows: usize, rtl: bool,
+        i: int, p: usize, sizes: Seq<usize>, start: usize, grid: FoldLayout, direction: PageDirection,
     )
         requires
             selection::exact(segments, total, limit, Ok(pages)),
             0 <= i < segments.len(),
             segments[i].start <= p <= selection::last(segments[i], total),
-            start + pages.len() <= packing::offset(sizes, pps, sizes.len() as int) <= usize::MAX,
-            pps == 2 * (cols * rows), pps >= 2,
-            cells::grid(front, cols as int, rows as int), cells::grid(back, cols as int, rows as int),
-            cells::entries(front + back, cols * rows),
-            physical::folds_upright(front + back, cols as int, rows as int),
+            layout::layout_for(grid, grid.format),
+            start + pages.len() <= packing::offset(sizes, grid.pages_per_sheet, sizes.len() as int)
+                <= usize::MAX,
         ensures ({
+            let pps = grid.pages_per_sheet;
+            let cols = grid.cols;
+            let rows = grid.rows;
+            let front = grid.front_cells_ltr@;
+            let back = grid.back_cells_ltr@;
+            let rtl = direction is Rtl;
             let cs = front + back;
             let k = selection::position(segments, total, i, p as int);
             &&& 0 <= k < pages.len()
@@ -52,9 +57,20 @@ verus! {
                     },
                     cs[cell], Some(k as usize),
                 )
+                &&& pairing::carries(
+                    grid, direction, sizes, sig, start, pages.len() as usize, sheet,
+                    cell >= front.len(), cs[cell], k as usize,
+                )
             }
         }),
     {
+        layout::checked_format(grid, grid.format);
+        let pps = grid.pages_per_sheet;
+        let cols = grid.cols;
+        let rows = grid.rows;
+        let front = grid.front_cells_ltr@;
+        let back = grid.back_cells_ltr@;
+        let rtl = direction is Rtl;
         selection::occurrence(segments, total, segments.len() as int, i, p as int);
         let k = selection::position(segments, total, i, p as int);
         let count = pages.len() as usize;

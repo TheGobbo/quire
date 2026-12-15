@@ -428,11 +428,18 @@ pub(crate) mod signatures {
             ordered_offsets(sizes, pps, index + 1, sizes.len() as int);
         }
 
+        // The same cursor starts a reprint and advances after each emitted signature.
+        pub(crate) open spec fn at_boundary(sizes: Seq<usize>, pps: usize, index: int, base: usize) -> bool {
+            &&& 0 <= index <= sizes.len()
+            &&& base == offset(sizes, pps, index)
+            &&& offset(sizes, pps, sizes.len() as int) <= usize::MAX
+        }
+
         pub(super) open spec fn signature_range(
             sizes: Seq<usize>, pps: usize, chosen: Option<usize>, start: usize, end: usize, base: usize,
         ) -> bool {
             &&& start <= end <= sizes.len()
-            &&& base == offset(sizes, pps, start as int)
+            &&& at_boundary(sizes, pps, start as int, base)
             &&& match chosen {
                 Some(n) if 1 <= n <= sizes.len() => start + 1 == n && end == n,
                 Some(_) => start == end,
@@ -448,7 +455,6 @@ pub(crate) mod signatures {
         )
             requires
                 signature_range(sizes, pps, Some(chosen), first, end, base), first < end,
-                offset(sizes, pps, sizes.len() as int) <= usize::MAX,
                 local < sizes[first as int] * pps,
                 matches_selection(base + local, start, count, result),
             ensures

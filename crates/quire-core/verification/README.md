@@ -79,6 +79,12 @@ remaining space using front and back weights.
 
 ## Fold tables and page addresses
 
+[layout.rs](layout.rs) checks that each [format](../src/model/binding.rs)
+selects its own [Rust layout](../src/impose/fold/layout.rs). The front and
+back arrays, grid dimensions, page count and number of spine fold layers
+must agree with the format. `side_templates` selects the requested face and
+`side_cells` passes the binding direction to the cell builder.
+
 [fold.rs](fold.rs) checks the [cell definitions](../src/impose/fold/cells.rs).
 For one complete signature with padding already counted, each side has
 `pages_per_sheet / 2` cells. The two halves of the **page sequence** count inward
@@ -109,11 +115,10 @@ its assigned half and offset. It also checks that the text reads upright.
 signature depths. Nesting places the first halves of the folded sheets in
 outer-to-inner order, followed by the second halves in inner-to-outer order.
 
-The model assumes [the planner](../src/impose/fold.rs) selects the matching
-arrays, dimensions and binding direction. It views the back through the front
-after a turn about the vertical axis. This assumes [the renderer](../src/impose/render.rs)
-and printer together produce that turn, including any whole-side correction
-from `back_needs_180_rotation`.
+The model views the back through the front after a turn about the vertical
+axis. It assumes [the renderer](../src/impose/render.rs) and printer together
+produce that turn, including any whole-side correction from
+`back_needs_180_rotation`.
 
 ## Reading pages and reprints
 
@@ -152,6 +157,19 @@ zero-based signature position and the print cell holds the index into the
 expanded selection. Flyleaves and padding keep their preview positions and
 print blank.
 
+## Paired sides of a signature
+
+[pairing.rs](pairing.rs) checks the [lazy Rust iterator](../src/impose/fold/pairing.rs)
+for one signature. `signature_window` establishes the starting page offset
+for the job or reprint. `signature_sides` advances it to the next boundary
+once, then uses the original offset for both faces of every sheet.
+
+The iterator has two positions per sheet, front then back. The proof checks
+the signature and sheet indices, sheet count, dimensions and placed cells
+of every side the caller requests. This includes preflight callers that stop
+early. `selected_occurrence` identifies the position in this iterator that
+carries each requested copy of a page.
+
 ## Duplex output
 
 [duplex.rs](duplex.rs) checks the [print pass ordering](../src/impose/duplex.rs)
@@ -162,18 +180,18 @@ Separate passes keep just their own side. Only the manual and backs-only passes
 can reverse the back stack. The proof preserves repeated inputs and makes no
 assumption that the input already has matched pairs.
 
-The proofs assume consistent sheet counts, offsets and sizes representable by
-`usize`. The Rust suite checks how the planner maps each `BlankPlacement` choice
-to weights. The proofs do not cover that dispatch, the choice of format,
-page-range string parsing, the iterator that pairs sides and supplies their
-offsets, source-index lookup, allocation failures, physical dimensions,
+The proofs assume consistent sheet counts and sizes representable by `usize`.
+The Rust suite checks the `BlankPlacement` weight dispatch and the outer
+[`planned_sides`](../src/impose/fold.rs) loop that calls `signature_sides` in
+order and joins the results. The proofs do not cover those calls, page-range
+string parsing, source-index lookup, allocation failures, physical dimensions,
 rendered ink, PDF serialization or a printer's duplex settings.
 
 ## How to change a format
 
-Change the production tables and update both grid and fold checks in
-`all_formats`. Confirm that the fold sequence matches the intended paper
-folds, then run both the proof and the public planner simulation.
+Change the production tables and update `dimensions`, `tables` and the
+fold checks in `all_formats`. Confirm that the fold sequence matches the
+intended paper folds, then run both the proof and the public planner simulation.
 
 ```sh
 make verify-imposition

@@ -946,8 +946,8 @@ fn folded_sheet_3d_physical_folding_invariants_all_formats_ltr_and_rtl() {
         let pps = format.pages_per_sheet();
         let half = pps / 2;
         for &dir in &[PageDirection::Ltr, PageDirection::Rtl] {
-            // The proofs cover local page addresses. Simulate the actual folded
-            // stacks through the public planner, including every supported depth.
+            // The public planner joins the verified sequences for each signature.
+            // Check the resulting stack and sheet addresses at every supported depth.
             let full = (1..=quire_core::model::MAX_SHEETS_PER_SIGNATURE).map(|k| (k * pps, k, 0));
             let padded = [1usize, 7, 8, 15, 16, 17, 29, 32, 41, 64, 73]
                 .into_iter()
@@ -973,7 +973,7 @@ fn folded_sheet_3d_physical_folding_invariants_all_formats_ltr_and_rtl() {
 
                 let mut assembled: Vec<Option<usize>> = Vec::with_capacity(plan.padded_pages);
                 let mut cursor = 0usize;
-                for &k in &plan.sheets_per_sig {
+                for (sig_index, &k) in plan.sheets_per_sig.iter().enumerate() {
                     let sig_sides = &sides[cursor..cursor + k * 2];
                     cursor += k * 2;
                     let mut folded_sheets: Vec<Vec<Option<usize>>> = Vec::with_capacity(k);
@@ -981,6 +981,12 @@ fn folded_sheet_3d_physical_folding_invariants_all_formats_ltr_and_rtl() {
                         let front = &sig_sides[s * 2];
                         let back = &sig_sides[s * 2 + 1];
                         assert!(!front.is_back && back.is_back);
+                        for side in [front, back] {
+                            assert_eq!(
+                                (side.sig_index, side.sheet_in_sig, side.sheets_in_sig),
+                                (sig_index, s, k)
+                            );
+                        }
                         let folds: &[FoldAxis] = match format {
                             ImpositionFormat::Folio => &[FoldAxis::Vertical],
                             ImpositionFormat::Quarto => &[FoldAxis::Horizontal, FoldAxis::Vertical],
