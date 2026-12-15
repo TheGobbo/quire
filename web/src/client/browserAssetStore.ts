@@ -116,7 +116,7 @@ function openAssetDb(idb: IDBFactory): Promise<IDBDatabase> {
     };
     req.onblocked = () => {
       if (assetDbCache.get(idb) === promise) assetDbCache.delete(idb);
-      reject(new Error('IndexedDB upgrade blocked by another tab'));
+      reject(new Error('IndexedDB upgrade blocked by an open connection'));
     };
     req.onerror = () => {
       if (assetDbCache.get(idb) === promise) assetDbCache.delete(idb);

@@ -208,7 +208,7 @@ const fontProtectionChanged = new Map<string, number>();
 function checkFontReview(reviewed: number | undefined, names: Array<string | null | undefined>) {
   if (reviewed !== undefined && (!names.some(Boolean) ||
       names.some((name) => name && (fontProtectionChanged.get(name) ?? 0) > reviewed))) {
-    throw new QuireError('Font library changed in another tab', 'font_library_changed');
+    throw new QuireError('Font library state changed', 'font_library_changed');
   }
 }
 // A session-only replacement may have changed both the name and the bytes. Retain the
@@ -329,7 +329,7 @@ async function persistLibraryChange(
   } catch (err) {
     if (err instanceof BrowserAssetConflict) {
       const code = category === 'fonts' ? 'font_library_changed' : 'asset_library_changed';
-      throw new QuireError('Asset library changed in another tab', code);
+      throw new QuireError('Saved assets do not match the reviewed library', code);
     }
     throw err;
   }
@@ -835,7 +835,7 @@ async function handleCall(
         ? batch.fonts.map((file) => font_bytes_digest(file.bytes)).filter((d) => retries.includes(d))
         : [];
       if (reviewed !== undefined && reinstalling.length) {
-        throw new QuireError('Font library changed in another tab', 'font_library_changed');
+        throw new QuireError('Font library state changed', 'font_library_changed');
       }
       if (overwrite) checkFontReview(reviewed, batch.fonts.map((file) => file.replaced));
       const added: Array<{ filename: string; bytes: Uint8Array; prior?: StoredAssetIdentity }> = [];

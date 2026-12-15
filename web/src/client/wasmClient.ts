@@ -273,7 +273,7 @@ export class WasmWorkerQuireClient implements QuireClient {
   }
 
   private staleLibrary() {
-    return new QuireError('Font library changed in another tab', 'font_library_changed');
+    return new QuireError('Font library state changed', 'font_library_changed');
   }
 
   private updateOwner(method: string, ownerId: string, value: ActiveFontRef[] | boolean) {

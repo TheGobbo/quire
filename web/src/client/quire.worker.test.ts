@@ -215,7 +215,10 @@ it.each(['Book.ttf', 'BOOK.ttf'])('keeps the last committed identity across quot
   const pending = (await call('listLocalAssets')).font_digests[id];
   for (const digest of [oldDigest, pending]) {
     await expect(call('removeLocalAsset', 'fonts', digest, [digest], [id]))
-      .rejects.toMatchObject({ errorCode: 'font_library_changed' });
+      .rejects.toMatchObject({
+        errorCode: 'font_library_changed',
+        error: expect.not.stringMatching(/another (tab|window)/i),
+      });
     expect((await loadBrowserAssets())[0].bytes).toEqual(regular);
     expect((await call('listLocalAssets')).font_digests[id]).toBe(pending);
   }
