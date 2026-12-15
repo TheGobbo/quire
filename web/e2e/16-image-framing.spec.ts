@@ -147,7 +147,92 @@ test.describe('Illustrations on a short touch screen', () => {
   });
 });
 
+test('illustration drafts guard browser reload until their edits reach the shelf', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'browser-wasm', 'Browser shelf autosave');
+  const id = (name: string) => page.getByTestId(name);
+  const guarded = () => page.evaluate(() => {
+    const event = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(event);
+    return event.defaultPrevented;
+  });
+  const openImages = async () => {
+    await id('ribbon-tab-edit').click();
+    await id('ribbon-open-images').click();
+    await expect(id('image-caption-input')).toBeVisible();
+  };
+  await openStudio(page);
+  const title = 'Illustration drafts';
+  await importEpubFromWelcome(page, 'drafts.epub', buildSampleEpub({ title }), title);
+  await openImages();
+  await expect.poll(guarded).toBe(false);
+
+  const caption = id('image-caption-input');
+  await caption.fill('A revised caption');
+  expect(await guarded()).toBe(true);
+  await caption.press('Enter');
+  await expect(id('image-caption-reset')).toBeEnabled();
+  await expect.poll(guarded).toBe(false);
+
+  const width = id('image-slider-width').locator('input');
+  await page.clock.install();
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 60_000);
+  await width.press('ArrowLeft');
+  const stepped = await width.inputValue();
+  expect(await guarded()).toBe(true);
+  await page.clock.resume();
+  await expect.poll(guarded).toBe(false);
+
+  await page.reload();
+  await page.locator('[data-testid^="welcome-shelf-open-"]').filter({ hasText: title }).click();
+  await openImages();
+  await expect(caption).toHaveValue('A revised caption');
+  await expect(width).toHaveValue(stepped);
+});
+
 test.describe('Image framing, rotation, alignment, and full-page artwork fit', () => {
+  test('one Undo restores mixed DPI limits and the phone picker edits the same images', async ({ page }) => {
+    const id = (name: string) => page.getByTestId(name);
+    const files = extractZipEntries(buildSampleEpub({
+      illustration: buildSamplePng(500, 700), chapters: 2, paragraphsPerChapter: 2,
+    }));
+    const chapter = files.find((f) => f.name.endsWith('/chap1.xhtml'))!;
+    const manifest = files.find((f) => f.name.endsWith('.opf'))!;
+    for (const [name, width] of [['raven', 440], ['valley', 800]] as const) {
+      files.push({ name: `OEBPS/${name}.png`, data: buildSamplePng(width, 540) });
+      manifest.data = Buffer.from(manifest.data.toString().replace('</manifest>',
+        `<item id="${name}" href="${name}.png" media-type="image/png"/></manifest>`));
+      chapter.data = Buffer.from(chapter.data.toString().replace('</body>',
+        `<figure><img src="${name}.png" alt="${name}"/></figure></body>`));
+    }
+    await openStudio(page, { width: 1366, height: 768 });
+    await importEpubFromWelcome(page, 'gallery.epub', buildZip(files), 'The Bindery Chronicles');
+    await id('ribbon-tab-edit').click();
+    await id('ribbon-open-images').click();
+    const limits = id('image-dpi-limits');
+    const single = id('image-cap-natural-switch');
+    await expect(limits).toContainText('3/3');
+    await single.click();
+    await expect(limits).toContainText('2/3');
+    await id('image-toggle-original').click();
+    await id('image-dpi-all-off').click();
+    await expect(limits).toContainText('0/3');
+    await expect(id('image-toggle-original')).toHaveAttribute('aria-pressed', 'true');
+    await id('images-close').click();
+    await id('btn-undo').click();
+    await id('ribbon-open-images').click();
+    await expect(limits).toContainText('2/3');
+    await expect(single).not.toBeChecked();
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await id('images-phone-picker-trigger').click();
+    await expect(limits).toContainText('2/3');
+    await id('image-dpi-all-on').click();
+    await expect(limits).toContainText('3/3');
+    await page.keyboard.press('Escape');
+    await expect(id('images-picker-sheet')).toBeHidden();
+    await expect(single).toBeChecked();
+  });
+
   test('a repeated illustration follows the focused figure in quick preview, print and text', async ({ page }) => {
     const id = (name: string) => page.getByTestId(name);
     const book = extractZipEntries(buildSampleEpub({ illustration: buildSamplePng(400, 1100) }));

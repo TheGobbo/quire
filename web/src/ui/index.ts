@@ -256,3 +256,4 @@ export {
   type QWindowedListHandle,
   type QWindowedListProps,
 } from './QWindowedList';
+export { useBeforeUnloadGuard } from './useBeforeUnloadGuard';

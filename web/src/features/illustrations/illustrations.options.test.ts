@@ -55,9 +55,9 @@ const NO_CAPTIONS: IllustrationCaptions = {
   registerInput: () => {},
   stageCaption: '',
   editDraft: () => {},
+  hasDrafts: () => false,
   commitCaption: async () => true,
   resetCaption: async () => {},
-  clearAll: () => {},
 };
 
 function makeSections(

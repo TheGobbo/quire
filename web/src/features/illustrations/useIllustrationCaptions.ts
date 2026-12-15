@@ -18,16 +18,17 @@ export interface IllustrationCaptions {
   /** Caption the stage previews: the focused occurrence's draft, falling back to the saved text on error. */
   stageCaption: string;
   editDraft: (key: string, next: string) => void;
+  hasDrafts: () => boolean;
   /** Commits one draft (or every draft). Resolves false and focuses the field when refused. */
   commitCaption: (onlyKey?: string) => Promise<boolean>;
   /** Drops the draft and restores the source caption for one key. */
   resetCaption: (key: string) => Promise<void>;
-  clearAll: () => void;
 }
 
 interface UseIllustrationCaptionsParams {
   selected: ImageDiagnostic | null;
   maxCaptionChars: number | undefined;
+  currentWrite: () => Promise<boolean> | undefined;
   configureImage: (assetId: string, patch: ImageSpecPatch) => Promise<boolean>;
 }
 
@@ -60,6 +61,7 @@ function stageCaptionFor(
 export function useIllustrationCaptions({
   selected,
   maxCaptionChars,
+  currentWrite,
   configureImage,
 }: UseIllustrationCaptionsParams): IllustrationCaptions {
   const { t } = useI18n();
@@ -84,6 +86,8 @@ export function useIllustrationCaptions({
     setActiveOccurrenceKey(null);
   }
 
+  const hasDrafts = useCallback(() => Object.keys(draftsRef.current).length > 0, []);
+
   const dropDraft = useCallback((key: string) => {
     const copy = { ...draftsRef.current };
     delete copy[key];
@@ -102,15 +106,23 @@ export function useIllustrationCaptions({
 
   // Caption commit (spec 2.7: commits on blur, Enter, selection change, close; refused keeps draft & focuses field)
   const commitCaption = useCallback(
-    async (onlyKey?: string): Promise<boolean> => {
-      if (commitInFlightRef.current) {
-        const prevOk = await commitInFlightRef.current;
-        if (!prevOk) return false;
-      }
+    async (onlyKey?: string, reset = false): Promise<boolean> => {
       if (!selected) return true;
+      const { projectGen, activeVolumeId, selectedImageAssetId, activeModal } = storeApi.getState();
+      const current = () => {
+        const state = storeApi.getState();
+        return state.projectGen === projectGen && state.activeVolumeId === activeVolumeId &&
+          state.selectedImageAssetId === selectedImageAssetId && state.activeModal === activeModal;
+      };
+      const resetDraft = onlyKey === undefined ? undefined : draftsRef.current[onlyKey];
+      // Blur, Enter and an exit can all wake up on the same reply. Only one may write next.
+      while (commitInFlightRef.current) {
+        const prevOk = await commitInFlightRef.current;
+        if (!current() || (!prevOk && !reset)) return false;
+      }
       const keys =
         onlyKey !== undefined
-          ? onlyKey in draftsRef.current
+          ? reset || onlyKey in draftsRef.current
             ? [onlyKey]
             : []
           : Object.keys(draftsRef.current);
@@ -119,13 +131,16 @@ export function useIllustrationCaptions({
       const targetAssetId = selected.asset_id;
       const promise = (async (): Promise<boolean> => {
         for (const key of keys) {
-          const draftSnapshot = draftsRef.current[key];
-          if (draftSnapshot === undefined) continue;
+          const draftSnapshot = reset ? resetDraft : draftsRef.current[key];
+          if (draftSnapshot === undefined && !reset) continue;
+          // A pending image reset changes both the saved caption and its sibling overrides.
+          const pending = currentWrite();
+          if (pending && (!(await pending) || !current())) return false;
           const latest =
             storeApi.getState().images.find((img) => img.asset_id === targetAssetId) ?? selected;
           const occs = latest.occurrences ?? [];
           const isMulti = occs.length > 1;
-          const nextTrimmed = draftSnapshot.trim();
+          const nextTrimmed = draftSnapshot?.trim() ?? '';
 
           let sourceCaption: string;
           let savedCaption: string;
@@ -139,7 +154,7 @@ export function useIllustrationCaptions({
             }
             sourceCaption = occ.source_caption ?? '';
             savedCaption = occ.caption_override ?? sourceCaption;
-            const nextOverride = nextTrimmed === sourceCaption.trim() ? null : nextTrimmed;
+            const nextOverride = reset || nextTrimmed === sourceCaption.trim() ? null : nextTrimmed;
             patch = occurrenceCaptionPatch(latest, key, nextOverride);
           } else {
             const singleOcc = occs[0] ?? null;
@@ -147,12 +162,12 @@ export function useIllustrationCaptions({
             savedCaption =
               singleOcc?.caption_override ?? latest.caption_override ?? sourceCaption;
             patch = {
-              caption_override: nextTrimmed === sourceCaption.trim() ? null : nextTrimmed,
+              caption_override: reset || nextTrimmed === sourceCaption.trim() ? null : nextTrimmed,
               occurrence_caption_overrides: null,
             };
           }
 
-          if (nextTrimmed === savedCaption.trim()) {
+          if (!reset && nextTrimmed === savedCaption.trim()) {
             if (draftsRef.current[key] === draftSnapshot) {
               dropDraft(key);
               dropError(key);
@@ -160,7 +175,7 @@ export function useIllustrationCaptions({
             continue;
           }
 
-          if (typeof maxCaptionChars === 'number' && [...nextTrimmed].length > maxCaptionChars) {
+          if (!reset && typeof maxCaptionChars === 'number' && [...nextTrimmed].length > maxCaptionChars) {
             setErrors((prev) => ({
               ...prev,
               [key]: t('err.captionTooLong', {
@@ -173,7 +188,9 @@ export function useIllustrationCaptions({
           }
 
           const ok = await configureImage(targetAssetId, patch);
+          if (!current()) return false;
           if (!ok) {
+            if (draftsRef.current[key] !== draftSnapshot) return false;
             const lastErr = storeApi.getState().lastError;
             setErrors((prev) => ({
               ...prev,
@@ -187,7 +204,8 @@ export function useIllustrationCaptions({
             dropError(key);
           }
         }
-        return true;
+        // Typing during an exit supersedes that exit, including edits in a different row.
+        return onlyKey !== undefined || !hasDrafts();
       })();
       commitInFlightRef.current = promise;
       try {
@@ -198,7 +216,7 @@ export function useIllustrationCaptions({
         }
       }
     },
-    [selected, maxCaptionChars, configureImage, storeApi, t, dropDraft, dropError],
+    [selected, maxCaptionChars, currentWrite, configureImage, storeApi, t, dropDraft, dropError, hasDrafts],
   );
 
   const editDraft = useCallback(
@@ -212,27 +230,13 @@ export function useIllustrationCaptions({
 
   const resetCaption = useCallback(
     async (key: string) => {
-      if (!selected) return;
-      dropDraft(key);
-      dropError(key);
-      await configureImage(
-        selected.asset_id,
-        key === SINGLE_CAPTION_KEY
-          ? { caption_override: null, occurrence_caption_overrides: null }
-          : occurrenceCaptionPatch(selected, key, null),
-      );
+      await commitCaption(key, true);
     },
-    [selected, configureImage, dropDraft, dropError],
+    [commitCaption],
   );
 
   const registerInput = useCallback((key: string, el: HTMLInputElement | null) => {
     inputRefs.current[key] = el;
-  }, []);
-
-  const clearAll = useCallback(() => {
-    draftsRef.current = {};
-    setDrafts({});
-    setErrors({});
   }, []);
 
   const occurrenceKey = activeOccurrenceKey ?? selected?.occurrence_key ?? null;
@@ -244,8 +248,8 @@ export function useIllustrationCaptions({
     registerInput,
     stageCaption: selected ? stageCaptionFor(selected, drafts, errors, occurrenceKey) : '',
     editDraft,
+    hasDrafts,
     commitCaption,
     resetCaption,
-    clearAll,
   };
 }

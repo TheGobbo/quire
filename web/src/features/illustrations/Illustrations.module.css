@@ -2,11 +2,64 @@
 
 .emptyState {
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
   height: 240px;
   color: var(--q-ink-muted);
   font-size: var(--q-text-sm);
+}
+
+.allBooks {
+  flex: none;
+  font-size: var(--q-text-xs);
+  font-weight: var(--q-weight-medium);
+  color: var(--q-ink-secondary);
+}
+
+.dpiLimits {
+  margin-block-start: var(--q-space-1);
+  min-width: 0;
+}
+
+.dpiLimits [data-q-slot='segmented-field'],
+.dpiLimits [data-q-slot='segmented-control'] {
+  display: flex;
+}
+
+.dpiLimits [data-q-slot='segmented-item'] {
+  flex: 1 0 auto;
+  justify-content: center;
+  padding-inline: var(--q-space-2);
+}
+
+.phonePickerFooter :is(.allBooks, .dpiLimits) {
+  flex: 1 0 100%;
+}
+
+@media (max-width: 1024px) {
+  .allBooks {
+    align-self: center;
+    margin-inline-end: var(--q-space-1);
+  }
+
+  .dpiLimits {
+    margin-block-start: 0;
+  }
+
+  .railActionBtn + .dpiLimits {
+    margin-inline: var(--q-space-2);
+  }
+
+  .dpiLimits [data-q-slot='segmented-field'] {
+    flex-direction: row;
+    align-items: center;
+    gap: var(--q-space-2);
+  }
+
+  .dpiLimits [data-q-slot='segmented-control'] {
+    flex: 1 0 auto;
+  }
 }
 
 .railActionBtn {

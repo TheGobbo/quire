@@ -19,6 +19,7 @@ import type {
   ImpositionSpec,
   ImageDiagnostic,
   ImageDpiCapsReport,
+  ImageSpec,
   ImageSpecPatch,
   LiteraryMergeReport,
   LiterarySplitReport,
@@ -648,7 +649,7 @@ export interface QuireClient {
   redo(): Promise<RedoReport>;
 
   inspectImages(volumeId: number): Promise<ImageDiagnostic[]>;
-  configureImage(assetId: string, patch: ImageSpecPatch): Promise<void>;
+  configureImage(assetId: string, patch: ImageSpecPatch): Promise<ImageSpec>;
   setImageDpiCaps(enabled: boolean): Promise<ImageDpiCapsReport>;
   replaceBookAsset(
     assetId: string,

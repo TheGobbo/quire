@@ -9,6 +9,7 @@ import {
 import { Button } from '@ui-sdk/react/button';
 import { ArrowLeft, ChevronDown, X } from './icons';
 import { useUiLabels } from './labels';
+import { useBeforeUnloadGuard } from './useBeforeUnloadGuard';
 import { QButton } from './QButton';
 import { useBackDismiss } from './useBackDismiss';
 import { useCoarsePointer, usePhoneLayout } from './useMediaQuery';
@@ -342,6 +343,7 @@ export function QDialog({
     afterConfirm?: () => void;
   } | null>(null);
   const isDirtyNow = () => open && Boolean(dirtyGuard?.dirty || dirtyGuard?.isDirty?.());
+  useBeforeUnloadGuard(open && Boolean(dirtyGuard), isDirtyNow);
   const dirty = isDirtyNow();
   if (confirmingDiscard && !dirty) setConfirmingDiscard(null);
   const showGuard = confirmingDiscard !== null && dirty;

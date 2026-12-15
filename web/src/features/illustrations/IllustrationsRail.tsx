@@ -56,6 +56,8 @@ export interface IllustrationsRailActionsProps {
   /** True while a Replace All batch is staging or applying. */
   batchBusy: boolean;
   busyLabel: string | null;
+  allBooks: boolean;
+  dpiLimits: React.ReactNode;
   onDownloadAll: () => void;
   /** Commits pending caption drafts and opens the Replace All file picker. */
   onReplaceAll: () => void;
@@ -67,6 +69,8 @@ export function IllustrationsRailActions({
   structuralBusy,
   batchBusy,
   busyLabel,
+  allBooks,
+  dpiLimits,
   onDownloadAll,
   onReplaceAll,
 }: IllustrationsRailActionsProps) {
@@ -77,6 +81,7 @@ export function IllustrationsRailActions({
   const btnClass = placement === 'rail' ? styles.railActionBtn : undefined;
   return (
     <>
+      {allBooks && <span className={styles.allBooks}>{t('images.allBooks')}</span>}
       <QButton
         variant="secondary"
         size={size}
@@ -102,6 +107,7 @@ export function IllustrationsRailActions({
       >
         {t('images.replaceAll')}
       </QButton>
+      {dpiLimits}
     </>
   );
 }

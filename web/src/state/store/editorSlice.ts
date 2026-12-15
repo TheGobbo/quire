@@ -6,6 +6,8 @@ import {
   type ChapterPreview,
   type EditBlockOptions,
   type HistoryScope,
+  type ImageDiagnostic,
+  type ImageSpec,
   type ImageSpecPatch,
   type NodeSummary,
   type QuireClient,
@@ -92,6 +94,7 @@ const HISTORY_ACTION_MAP = {
   replace_manuscript_source: 'toast.action.replace_manuscript_source',
   apply_preset: 'toast.action.apply_preset',
   configure_image: 'toast.action.configure_image',
+  set_image_dpi_caps: 'toast.action.configure_image',
 } as const satisfies Record<string, MessageKey>;
 
 export const HISTORY_ACTION_KEYS: Readonly<Record<string, MessageKey>> = HISTORY_ACTION_MAP;
@@ -108,6 +111,22 @@ function scopeCoversDraft(scope: HistoryScope, key: string): boolean {
 export function formatHistoryAction(actionName: string, t: Translate): string {
   const key = HISTORY_ACTION_KEYS[actionName];
   return key ? t(key) : actionName.replace(/_/g, ' ');
+}
+
+// If the refresh fails, a later per-occurrence edit must still see the accepted overrides.
+// Otherwise migrating an old shared caption again can overwrite the first correction.
+function acceptedImageSettings(image: ImageDiagnostic, spec: ImageSpec): ImageDiagnostic {
+  const { occurrence_caption_overrides: overrides, ...settings } = spec;
+  return {
+    ...image,
+    ...settings,
+    page: null,
+    occurrences: image.occurrences?.map((occ) => ({
+      ...occ,
+      caption_override: overrides?.[occ.occurrence_key] ?? spec.caption_override,
+      effective_caption: undefined,
+    })),
+  };
 }
 
 export type EditorSliceActions = Pick<
@@ -134,6 +153,7 @@ export type EditorSliceActions = Pick<
   | 'undo'
   | 'redo'
   | 'configureImage'
+  | 'setImageDpiCaps'
   | 'replaceBookAsset'
   | 'stageBookAssetBatchZip'
   | 'stageBookAssetBatchFiles'
@@ -215,15 +235,21 @@ export function createEditorSlice(
     }
   };
 
+  let imageReadSeq = 0;
   const refreshAfterImageEdit = async (
     client: QuireClient,
     gen: number,
     change:
-      | { kind: 'configure'; patch: ImageSpecPatch }
+      | {
+          kind: 'configure';
+          patch: ImageSpecPatch;
+          recover: (image: ImageDiagnostic) => ImageDiagnostic;
+        }
       | { kind: 'replace' | 'batch'; prevUndoDepth: number },
   ) => {
     const current = () => gen === get().projectGen && !rt.disposed;
     if (!current()) return false;
+    const seq = ++imageReadSeq;
     // Image bytes and overrides are shared across books. Retire all compiled
     // pages on acknowledgement, even if another book is already on screen.
     void internals.invalidateCompiled(false);
@@ -240,10 +266,15 @@ export function createEditorSlice(
     if (!report || (change.kind !== 'configure' && report.undo_depth !== change.prevUndoDepth + 1)) {
       rt.savedUndoDepth = null;
     }
-    const sameVol = selection.isVolumePickCurrent(pick);
+    // A later edit may have published a newer history while this inventory was loading.
+    const latest = seq === imageReadSeq;
+    const sameVol = latest && selection.isVolumePickCurrent(pick);
     set((s) => ({
-      ...(report ? structureSlicePatch(deps.browserDraftStore.withShelfTitle(report)) : {}),
+      ...(latest && report ? structureSlicePatch(deps.browserDraftStore.withShelfTitle(report)) : {}),
       ...(sameVol && images ? { images } : {}),
+      ...(sameVol && !images && change.kind === 'configure'
+        ? { images: s.images.map(change.recover) }
+        : {}),
       ...(sameVol && settings ? { volumeSettings: h.withQueuedOptimistic(volId, settings) } : {}),
       ...(change.kind === 'configure' ? {} : { assetVersion: s.assetVersion + 1 }),
       ...(change.kind === 'batch' ? { dryRunSummary: null } : {}),
@@ -1428,9 +1459,30 @@ export function createEditorSlice(
     configureImage: async (assetId: string, patch: ImageSpecPatch): Promise<boolean> => {
       const ok = await h.runAction(async (client) => {
         const gen = get().projectGen;
-        await client.configureImage(assetId, patch);
-        return refreshAfterImageEdit(client, gen, { kind: 'configure', patch });
+        const spec = await client.configureImage(assetId, patch);
+        return refreshAfterImageEdit(client, gen, {
+          kind: 'configure',
+          patch,
+          recover: (image) => image.asset_id === assetId ? acceptedImageSettings(image, spec) : image,
+        });
       });
+      return ok === true;
+    },
+
+    setImageDpiCaps: async (enabled) => {
+      const ok = await h.runAction(async (client) => {
+        const gen = get().projectGen;
+        const { changed } = await client.setImageDpiCaps(enabled);
+        if (gen !== get().projectGen || rt.disposed) return false;
+        if (!changed) return true;
+        return refreshAfterImageEdit(client, gen, {
+          kind: 'configure',
+          patch: { cap_to_natural_size: enabled },
+          recover: (image) => image.dpi_cap_eligible
+            ? { ...image, cap_to_natural_size: enabled, page: null }
+            : image,
+        });
+      }, deps.i18n.t('images.dpiLimits'));
       return ok === true;
     },
 

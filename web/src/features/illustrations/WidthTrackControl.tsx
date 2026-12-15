@@ -15,6 +15,7 @@ export interface WidthTrackControlProps {
   disabled: boolean;
   linkedCap?: boolean;
   onDraft: (pct: number) => void;
+  onCancel: () => void;
   onCommit: (pct: number) => void;
   onStepCommit: (pct: number) => void;
 }
@@ -42,6 +43,7 @@ export function WidthTrackControl({
   disabled,
   linkedCap = false,
   onDraft,
+  onCancel,
   onCommit,
   onStepCommit,
 }: WidthTrackControlProps) {
@@ -55,6 +57,11 @@ export function WidthTrackControl({
   useEffect(() => {
     latestValRef.current = askedPct;
   }, [askedPct]);
+  const cancelDrag = () => {
+    if (!draggingRef.current) return;
+    draggingRef.current = false;
+    onCancel();
+  };
 
   const clampStep = useCallback(
     (raw: number) => {
@@ -330,9 +337,8 @@ export function WidthTrackControl({
               onCommit(latestValRef.current);
             }
           }}
-          onPointerCancel={() => {
-            draggingRef.current = false;
-          }}
+          onPointerCancel={cancelDrag}
+          onLostPointerCapture={cancelDrag}
           onChange={(e) => {
             const next = clampStep(Number(e.currentTarget.value));
             latestValRef.current = next;

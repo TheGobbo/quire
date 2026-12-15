@@ -5,7 +5,7 @@ import type { StoreApi } from 'zustand/vanilla';
 import { TUTORIAL_STEP_COUNT } from '@/features/tutorial/progress';
 import { useI18n } from '@/i18n';
 import { useTheme } from '@/theme/ThemeProvider';
-import { isBackDismissPopState } from '@/ui';
+import { isBackDismissPopState, useBeforeUnloadGuard } from '@/ui';
 import { createStudioStore, type StudioStoreHandle } from './store/createStudioStore';
 import {
   activeModalOf,
@@ -111,24 +111,15 @@ function StudioLifecycle({ handle }: { handle: StudioStoreHandle }) {
     };
   }, [handle, store]);
 
-  // Warn before leaving the page when there are unsaved changes, uncommitted text drafts, or
-  // queued/in-flight setting patches.
+  useBeforeUnloadGuard(hasStructure, () => {
+    const state = store.getState();
+    return state.hasUnsavedChanges ||
+      state.browserSave === 'pending' || state.browserSave === 'failed' ||
+      Object.keys(state.textDrafts).length > 0 || handle.hasPendingPatches();
+  });
+
   useEffect(() => {
     if (!hasStructure) return;
-    const onBeforeUnload = (e: BeforeUnloadEvent) => {
-      const s = store.getState();
-      if (
-        !s.hasUnsavedChanges &&
-        s.browserSave !== 'pending' &&
-        s.browserSave !== 'failed' &&
-        Object.keys(s.textDrafts).length === 0 &&
-        !handle.hasPendingPatches()
-      ) {
-        return;
-      }
-      e.preventDefault();
-      e.returnValue = '';
-    };
     // Mobile browsers may suspend a background tab without sending beforeunload.
     const onVisibility = () => {
       const state = store.getState();
@@ -138,11 +129,7 @@ function StudioLifecycle({ handle }: { handle: StudioStoreHandle }) {
       }
     };
     document.addEventListener('visibilitychange', onVisibility);
-    window.addEventListener('beforeunload', onBeforeUnload);
-    return () => {
-      document.removeEventListener('visibilitychange', onVisibility);
-      window.removeEventListener('beforeunload', onBeforeUnload);
-    };
+    return () => document.removeEventListener('visibilitychange', onVisibility);
   }, [hasStructure, handle, store]);
 
   // ?tutorial=1 opens the tutorial: an active one resumes at its step, otherwise it starts, asking

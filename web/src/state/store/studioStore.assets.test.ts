@@ -8,7 +8,7 @@ import {
   makeTestImageDiagnostic,
   makeTestVolumeSettings,
 } from './testFixtures';
-import { createMockClient, makeEpubReport, makeFile } from './testHarness';
+import { createMockClient, createReplyQueue, makeEpubReport, makeFile } from './testHarness';
 
 describe('createStudioStore (assets, fonts & images)', () => {
   for (const mode of ['browser_wasm', 'local_native'] as const) {
@@ -346,10 +346,12 @@ describe('createStudioStore (assets, fonts & images)', () => {
       await state().connectClient();
       await state().importManuscript(makeFile('book.epub', [0x50, 0x4b]));
       const configure = state().configureImage('art', { placement: 'inline' });
+      const limits = state().setImageDpiCaps(false);
       const replace = state().replaceBookAsset('art', makeFile('art.png', [137, 80, 78, 71]));
       const batch = state().applyBookAssetBatch('batch');
       await state().closeProject();
       expect(await configure).toBe(false);
+      expect(await limits).toBe(false);
       expect(await replace).toBeNull();
       expect(await batch).toMatchObject({ ok: false });
       expect(client.replaceBookAsset).not.toHaveBeenCalled();
@@ -431,6 +433,87 @@ describe('createStudioStore (assets, fonts & images)', () => {
         }
       } finally {
         release();
+        handle.dispose();
+      }
+    },
+  );
+
+  it.each([true, false])('a late gallery opening cannot undo a bulk DPI edit (refresh succeeds: %s)', async (refresh) => {
+    const original = makeTestImageDiagnostic({ dpi_cap_eligible: true, cap_to_natural_size: true });
+    const hidden = makeTestImageDiagnostic({ asset_id: 'hidden', dpi_cap_eligible: false, placement: 'hidden' });
+    const client = createMockClient({ setImageDpiCaps: async () => ({ eligible: 1, changed: 1 }) });
+    const handle = createStudioStore({ createClient: async () => client });
+    const state = handle.store.getState;
+    try {
+      await state().connectClient();
+      await state().importManuscript(makeFile('book.epub', [0x50, 0x4b]));
+      handle.store.setState({ images: [original, hidden] });
+      const inspect = vi.mocked(client.inspectImages).mockResolvedValueOnce([original, hidden]);
+      if (refresh) inspect.mockResolvedValueOnce([{ ...original, cap_to_natural_size: false }, hidden]);
+      else inspect.mockRejectedValueOnce(new Error('Inventory unavailable'));
+      const queue = createReplyQueue(client);
+      state().setImagesModalOpen(true);
+      const initial = queue.nextDue()!;
+      expect(initial.name).toBe('inspectImages');
+      queue.hold(initial.index);
+      const applied = state().setImageDpiCaps(false);
+      await queue.drain();
+      expect(await applied).toBe(true);
+      expect(state().images).toMatchObject([{ cap_to_natural_size: false }, hidden]);
+      expect(state().hasUnsavedChanges).toBe(true);
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it('leaves a clean project and its inventory intact after redundant or refused bulk settings', async () => {
+    const client = createMockClient();
+    const handle = createStudioStore({ createClient: async () => client });
+    const state = handle.store.getState;
+    try {
+      await state().connectClient();
+      await state().importManuscript(makeFile('book.epub', [0x50, 0x4b]));
+      const before = state();
+      vi.mocked(client.setImageDpiCaps)
+        .mockResolvedValueOnce({ eligible: 2, changed: 0 })
+        .mockRejectedValueOnce(new Error('Session closed'));
+      expect(await state().setImageDpiCaps(true)).toBe(true);
+      expect(await state().setImageDpiCaps(false)).toBe(false);
+      expect(state().images).toBe(before.images);
+      expect(state().structure).toBe(before.structure);
+      expect(state().hasUnsavedChanges).toBe(before.hasUnsavedChanges);
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it.each(['inspectImages', 'inspectStructure'])(
+    'retains the newest illustration and history after a late %s reply',
+    async (delayed) => {
+      const client = createMockClient();
+      const handle = createStudioStore({ createClient: async () => client });
+      const state = handle.store.getState;
+      try {
+        await state().connectClient();
+        await state().importManuscript(makeFile('book.epub', [0x50, 0x4b]));
+        const first = makeTestImageDiagnostic({ width_percent: 80 });
+        const latest = { ...first, width_percent: 75 };
+        vi.mocked(client.inspectImages).mockResolvedValueOnce([first]).mockResolvedValue([latest]);
+        vi.mocked(client.inspectStructure)
+          .mockResolvedValueOnce(makeEpubReport({ state_version: 1, undo_depth: 1 }))
+          .mockResolvedValue(makeEpubReport({ state_version: 2, undo_depth: 2 }));
+        const queue = createReplyQueue(client);
+        const initial = state().configureImage(first.asset_id, { width_percent: first.width_percent });
+        while (queue.nextDue()?.name !== delayed) {
+          if (!(await queue.step())) throw new Error(`Missing ${delayed}`);
+        }
+        queue.hold(queue.nextDue()!.index);
+        const revised = state().configureImage(latest.asset_id, { width_percent: latest.width_percent });
+        await queue.drain();
+        await Promise.all([initial, revised]);
+        expect(state().images).toEqual([latest]);
+        expect(state().structure).toMatchObject({ state_version: 2, undo_depth: 2 });
+      } finally {
         handle.dispose();
       }
     },

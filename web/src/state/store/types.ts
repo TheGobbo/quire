@@ -733,6 +733,7 @@ export interface StudioActions {
   splitChapterAtHeading: (nodeId: number, blockIndex: number) => Promise<boolean>;
 
   configureImage: (assetId: string, patch: ImageSpecPatch) => Promise<boolean>;
+  setImageDpiCaps: (enabled: boolean) => Promise<boolean>;
   replaceBookAsset: (assetId: string, file: File) => Promise<ImageDiagnostic | null>;
   stageBookAssetBatchZip: (file: File) => Promise<AssetBatchStageReport | null>;
   stageBookAssetBatchFiles: (

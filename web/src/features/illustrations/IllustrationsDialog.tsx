@@ -1,6 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { formatByteLimit } from '@/client/humanizeError';
-import type { ImageSpecPatch } from '@/client/types';
 import { imagePreviewLayout, imageTonePreview } from '@/features/panels/artworkFraming';
 import { pickIllustrationTargetNodeId, shortAssetName } from '@/features/panels/assetNames';
 import { filterImagesForVolume } from '@/features/panels/inspectorWarnings';
@@ -14,6 +13,7 @@ import {
   previewLinkAttrs,
   QOptionsDialog,
   type QOptionsDialogProps,
+  useBeforeUnloadGuard,
   usePhoneLayout,
   usePreviewLinks,
 } from '@/ui';
@@ -22,12 +22,12 @@ import {
   buildIllustrationsSections,
   type IllustrationsOptionsContext,
 } from './illustrations.options';
+import { ImageDpiLimits } from './ImageDpiLimits';
 import { IllustrationsFooterEnd, IllustrationsFooterStart } from './IllustrationsFooter';
 import {
   computeLiveImageMetrics,
   focusedFigure,
   IMAGE_PREVIEW_LINKS,
-  type ImageDrafts,
   type ImagePreviewLink,
   imageReadoutFlags,
   imageResetDefaults,
@@ -51,11 +51,11 @@ import {
 import { IllustrationsStage, IllustrationsStageTools } from './IllustrationsStage';
 import { ReplaceAllDialog } from './ReplaceAllDialog';
 import { useIllustrationCaptions } from './useIllustrationCaptions';
+import { useIllustrationEdits } from './useIllustrationEdits';
 import { useReplaceAllBatch } from './useReplaceAllBatch';
 import { WidthTrackControl } from './WidthTrackControl';
 import styles from './Illustrations.module.css';
 
-const KEY_DEBOUNCE_MS = 250;
 const ACCEPTED_IMAGE_TYPES =
   'image/png,image/jpeg,image/webp,image/gif,image/svg+xml,.png,.jpg,.jpeg,.webp,.gif,.svg';
 const ACCEPTED_REPLACE_ALL_TYPES = `.zip,application/zip,${ACCEPTED_IMAGE_TYPES}`;
@@ -84,7 +84,7 @@ export function IllustrationsDialog() {
     busyLabel,
     setImagesModalOpen,
     setSelectedImageAssetId,
-    configureImage,
+    setImageDpiCaps,
     replaceBookAsset,
     downloadBookAsset,
     downloadAllBookAssetsZip,
@@ -102,7 +102,7 @@ export function IllustrationsDialog() {
     busyLabel: s.busyLabel,
     setImagesModalOpen: s.setImagesModalOpen,
     setSelectedImageAssetId: s.setSelectedImageAssetId,
-    configureImage: s.configureImage,
+    setImageDpiCaps: s.setImageDpiCaps,
     replaceBookAsset: s.replaceBookAsset,
     downloadBookAsset: s.downloadBookAsset,
     downloadAllBookAssetsZip: s.downloadAllBookAssetsZip,
@@ -134,7 +134,8 @@ export function IllustrationsDialog() {
   const [pinnedView, setPinnedView] = useState(false);
   const [showOriginal, setShowOriginal] = useState(false);
   const [inspectOpen, setInspectOpen] = useState(false);
-  const [drafts, setDrafts] = useState<ImageDrafts>({});
+  const currentAssetId = selected?.asset_id ?? null;
+  const { edits, drafts } = useIllustrationEdits(currentAssetId, projectGen, activeVolumeId);
   const [cropHitMax, setCropHitMax] = useState(false);
   const widthBlockRef = useRef<HTMLDivElement | null>(null);
   const singleFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -143,9 +144,11 @@ export function IllustrationsDialog() {
   const captions = useIllustrationCaptions({
     selected,
     maxCaptionChars: bounds?.image.max_caption_chars,
-    configureImage,
+    currentWrite: edits.currentWrite,
+    configureImage: edits.saveCaption,
   });
-  const { commitCaption, clearAll: clearCaptions, activeOccurrenceKey } = captions;
+  const { commitCaption, hasDrafts, activeOccurrenceKey } = captions;
+  useBeforeUnloadGuard(open, () => hasDrafts() || edits.pending());
   const figure = useMemo(
     () => selected && focusedFigure(selected, activeOccurrenceKey),
     [selected, activeOccurrenceKey],
@@ -157,136 +160,49 @@ export function IllustrationsDialog() {
     null,
   );
 
-  // Debounced commit timer for keyboard slider and crop steps (250ms shared constant).
-  const commitTimerRef = useRef<number | null>(null);
-  const pendingPatchRef = useRef<ImageSpecPatch>({});
-  const editSeqRef = useRef(0);
-  const selectedAssetIdRef = useRef<string | null>(selected?.asset_id ?? null);
-  useEffect(() => {
-    selectedAssetIdRef.current = selected?.asset_id ?? null;
-  }, [selected?.asset_id]);
-
-  // Reset per-image transient drafts when the selection changes (caption drafts reset in their hook).
-  const currentAssetId = selected?.asset_id ?? null;
   const [prevAssetId, setPrevAssetId] = useState<string | null>(currentAssetId);
   if (prevAssetId !== currentAssetId) {
     setPrevAssetId(currentAssetId);
-    setDrafts({});
     setCropHitMax(false);
     setShowOriginal(false);
     setInspectOpen(false);
   }
 
-  // Flush any pending debounced patch on unmount (declared before the batch hook so the patch
-  // flush still runs before a lingering staged batch is discarded).
-  useEffect(() => {
-    return () => {
-      if (commitTimerRef.current !== null) {
-        window.clearTimeout(commitTimerRef.current);
-        commitTimerRef.current = null;
-      }
-      const pending = pendingPatchRef.current;
-      pendingPatchRef.current = {};
-      const state = storeApi.getState();
-      if (state.projectGen !== projectGen || state.activeVolumeId !== activeVolumeId) return;
-      if (selectedAssetIdRef.current && Object.keys(pending).length > 0) {
-        void state.configureImage(selectedAssetIdRef.current, pending);
-      }
-    };
-  }, [storeApi, projectGen, activeVolumeId]);
-
   const batch = useReplaceAllBatch(bounds);
   const { report: batchReport, close: closeBatch } = batch;
   const batchBusy = batch.staging || batch.applying;
 
-  const flags = selected && imageReadoutFlags(selected);
+  const flags = selected && imageReadoutFlags({
+    ...selected,
+    placement: drafts.placement ?? selected.placement,
+  });
   const previewUrl = useAssetObjectUrl(open && !flags?.isUnreadable ? currentAssetId : null);
 
-  const cancelPendingTimer = useCallback(() => {
-    if (commitTimerRef.current !== null) {
-      window.clearTimeout(commitTimerRef.current);
-      commitTimerRef.current = null;
-    }
-    pendingPatchRef.current = {};
-    editSeqRef.current += 1;
-  }, []);
+  // A later navigation request supersedes an earlier waiter on the same save.
+  const exitSeq = useRef(0);
+  const flushSelection = useCallback(async () => {
+    const seq = ++exitSeq.current;
+    const { activeModal, selectedImageAssetId } = storeApi.getState();
+    if (!(await commitCaption()) || !(await edits.flush())) return false;
+    const state = storeApi.getState();
+    return seq === exitSeq.current && !hasDrafts() && !edits.pending() &&
+      state.projectGen === projectGen && state.activeVolumeId === activeVolumeId &&
+      state.activeModal === activeModal && state.selectedImageAssetId === selectedImageAssetId;
+  }, [storeApi, projectGen, activeVolumeId, commitCaption, hasDrafts, edits]);
 
-  const commitPatchNow = useCallback(
-    async (assetId: string, patch: ImageSpecPatch): Promise<boolean> => {
-      if (commitTimerRef.current !== null) {
-        window.clearTimeout(commitTimerRef.current);
-        commitTimerRef.current = null;
-      }
-      const merged: ImageSpecPatch = { ...pendingPatchRef.current, ...patch };
-      pendingPatchRef.current = {};
-      editSeqRef.current += 1;
-      const seq = editSeqRef.current;
-      const ok = await configureImage(assetId, merged);
-      if (ok) {
-        if (editSeqRef.current === seq) {
-          setDrafts({});
-        }
-      } else if (editSeqRef.current === seq) {
-        pendingPatchRef.current = { ...merged, ...pendingPatchRef.current };
-      }
-      return ok;
-    },
-    [configureImage],
-  );
-
-  const scheduleStepPatch = useCallback(
-    (assetId: string, patch: ImageSpecPatch) => {
-      pendingPatchRef.current = { ...pendingPatchRef.current, ...patch };
-      editSeqRef.current += 1;
-      if (commitTimerRef.current !== null) window.clearTimeout(commitTimerRef.current);
-      commitTimerRef.current = window.setTimeout(() => {
-        commitTimerRef.current = null;
-        const toSend = pendingPatchRef.current;
-        pendingPatchRef.current = {};
-        const seq = editSeqRef.current;
-        const state = storeApi.getState();
-        if (state.projectGen !== projectGen || state.activeVolumeId !== activeVolumeId) return;
-        void configureImage(assetId, toSend).then((ok) => {
-          if (ok) {
-            if (editSeqRef.current === seq) setDrafts({});
-          } else if (editSeqRef.current === seq) {
-            pendingPatchRef.current = { ...toSend, ...pendingPatchRef.current };
-          }
-        });
-      }, KEY_DEBOUNCE_MS);
-    },
-    [activeVolumeId, configureImage, projectGen, storeApi],
-  );
-
-  const flushBeforeClose = useCallback(async (): Promise<boolean> => {
-    const captionOk = await commitCaption();
-    if (!captionOk) return false;
-    if (
-      (commitTimerRef.current !== null || Object.keys(pendingPatchRef.current).length > 0) &&
-      selected
-    ) {
-      const patchOk = await commitPatchNow(selected.asset_id, {});
-      if (!patchOk) return false;
-    }
+  const flushBeforeClose = useCallback(async () => {
+    if (!(await flushSelection())) return false;
     if (batchReport) closeBatch();
     return true;
-  }, [commitCaption, commitPatchNow, selected, batchReport, closeBatch]);
+  }, [flushSelection, batchReport, closeBatch]);
 
   const selectImage = useCallback(
     async (nextAssetId: string) => {
-      if (nextAssetId === selected?.asset_id) return;
-      const ok = await commitCaption();
-      if (!ok) return;
-      if (
-        (commitTimerRef.current !== null || Object.keys(pendingPatchRef.current).length > 0) &&
-        selected
-      ) {
-        const patchOk = await commitPatchNow(selected.asset_id, {});
-        if (!patchOk) return;
+      if (nextAssetId !== currentAssetId && await flushSelection()) {
+        setSelectedImageAssetId(nextAssetId);
       }
-      setSelectedImageAssetId(nextAssetId);
     },
-    [selected, commitCaption, commitPatchNow, setSelectedImageAssetId],
+    [currentAssetId, flushSelection, setSelectedImageAssetId],
   );
 
   // The caption belongs to Page. A refused draft must stay visible and editable.
@@ -313,15 +229,15 @@ export function IllustrationsDialog() {
     () =>
       selected
         ? {
-            placement: selected.placement,
+            placement: drafts.placement ?? selected.placement,
             widthPercent: drafts.width_percent ?? selected.width_percent,
-            capToNaturalSize: selected.cap_to_natural_size,
-            grayscale: selected.grayscale,
+            capToNaturalSize: drafts.cap_to_natural_size ?? selected.cap_to_natural_size,
+            grayscale: drafts.grayscale ?? selected.grayscale,
             contrast: drafts.contrast ?? selected.contrast,
             brightness: drafts.brightness ?? selected.brightness,
-            rotation: selected.rotation ?? 'deg0',
-            alignment: selected.alignment ?? 'center',
-            plateFit: selected.plate_fit ?? 'margins',
+            rotation: drafts.rotation ?? selected.rotation ?? 'deg0',
+            alignment: drafts.alignment ?? selected.alignment ?? 'center',
+            plateFit: drafts.plate_fit ?? selected.plate_fit ?? 'margins',
             zoom: drafts.zoom ?? selected.zoom ?? 1,
             offsetX: drafts.offset_x ?? selected.offset_x ?? 0,
             offsetY: drafts.offset_y ?? selected.offset_y ?? 0,
@@ -363,17 +279,10 @@ export function IllustrationsDialog() {
   }, [lowDpiItems.length, scopedImages, selected, selectImage]);
 
   const resetSelected = useCallback(async () => {
-    if (!selected || !bounds) return;
-    const captionOk = await commitCaption();
-    if (!captionOk) return;
-    cancelPendingTimer();
-    const ok = await configureImage(selected.asset_id, imageResetDefaults(bounds));
-    if (ok) {
-      setDrafts({});
-      clearCaptions();
-      setCropHitMax(false);
-    }
-  }, [selected, commitCaption, cancelPendingTimer, configureImage, bounds, clearCaptions]);
+    if (!selected || !bounds || !(await flushSelection())) return;
+    const ok = await edits.write(imageResetDefaults(bounds));
+    if (ok && !edits.pending()) setCropHitMax(false);
+  }, [selected, flushSelection, bounds, edits]);
 
   const dismiss = useCallback(() => setImagesModalOpen(false), [setImagesModalOpen]);
 
@@ -401,6 +310,17 @@ export function IllustrationsDialog() {
       ? `${t('images.openGallery')} (${tp('images.countSummary', scopedImages.length)})`
       : t('images.openGallery');
 
+  const allBooks = (structure?.volumes.length ?? 0) > 1;
+  const dpiLimits = (
+    <ImageDpiLimits
+      images={images}
+      disabled={busy}
+      onChange={async (enabled) =>
+        (await flushSelection()) && edits.run(() => setImageDpiCaps(enabled))
+      }
+    />
+  );
+
   if (scopedImages.length === 0) {
     return (
       <QDialog
@@ -425,6 +345,7 @@ export function IllustrationsDialog() {
       >
         <div className={styles.emptyState} data-testid="images-empty">
           <p>{t('images.empty')}</p>
+          {allBooks && dpiLimits}
         </div>
       </QDialog>
     );
@@ -459,9 +380,10 @@ export function IllustrationsDialog() {
         widthBounds={bounds.image.width_percent}
         disabled={isPlate || isHidden || isUnreadable}
         linkedCap={linked === 'cap'}
-        onDraft={(pct) => setDrafts((prev) => ({ ...prev, width_percent: pct }))}
-        onCommit={(pct) => void commitPatchNow(assetId, { width_percent: pct })}
-        onStepCommit={(pct) => scheduleStepPatch(assetId, { width_percent: pct })}
+        onDraft={(pct) => edits.draft({ width_percent: pct })}
+        onCancel={edits.cancelWidth}
+        onCommit={(pct) => void edits.commit({ width_percent: pct })}
+        onStepCommit={(pct) => edits.step({ width_percent: pct })}
       />
     </div>
   );
@@ -473,7 +395,7 @@ export function IllustrationsDialog() {
       flags={flags}
       isPlate={isPlate}
       dpiBadge={dpiBadge}
-      onCommit={(patch) => void commitPatchNow(assetId, patch)}
+      onCommit={(patch) => void edits.commit(patch)}
     />
   );
 
@@ -491,10 +413,10 @@ export function IllustrationsDialog() {
     onFollowView: followView,
     onCommit: async (patch) => {
       if (patch.placement === 'hidden' && !(await commitCaption())) return;
-      await commitPatchNow(assetId, patch);
+      await edits.commit(patch);
     },
-    onStepCommit: (patch) => scheduleStepPatch(assetId, patch),
-    onDraft: (next) => setDrafts((prev) => ({ ...prev, ...next })),
+    onStepCommit: (patch) => edits.step(patch),
+    onDraft: edits.draft,
     onCropHitMaxChange: setCropHitMax,
     widthTrack: (
       <div ref={widthBlockRef} className={styles.sheetSlot} {...controlsHandlers}>
@@ -525,6 +447,7 @@ export function IllustrationsDialog() {
     <div className={styles.identityRow}>
       {/* Hidden file inputs for single Replace and bulk Replace All (every layout mounts the head). */}
       <input
+        key={assetId}
         ref={singleFileInputRef}
         type="file"
         accept={ACCEPTED_IMAGE_TYPES}
@@ -590,7 +513,7 @@ export function IllustrationsDialog() {
           held={busy}
           testId="image-replace-one"
           onClick={async () => {
-            const ok = await commitCaption();
+            const ok = await flushSelection();
             if (!ok) return;
             singleFileInputRef.current?.click();
           }}
@@ -627,12 +550,14 @@ export function IllustrationsDialog() {
           top: (
             <IllustrationsRailActions
               placement="rail"
+              allBooks={allBooks}
+              dpiLimits={dpiLimits}
               structuralBusy={structuralBusy}
               batchBusy={batchBusy}
               busyLabel={busyLabel}
               onDownloadAll={() => void downloadAllBookAssetsZip()}
               onReplaceAll={async () => {
-                const ok = await commitCaption();
+                const ok = await flushSelection();
                 if (ok) openReplaceAllPicker();
               }}
             />
@@ -644,12 +569,14 @@ export function IllustrationsDialog() {
               previewUrl={previewUrl}
               dpiBadgeTone={dpiBadge.tone}
               dpiBadgeText={dpiBadge.text}
+              allBooks={allBooks}
+              dpiLimits={dpiLimits}
               structuralBusy={structuralBusy}
               batchBusy={batchBusy}
               busyLabel={busyLabel}
               onSelect={(id) => void selectImage(id)}
               onDownloadAll={() => void downloadAllBookAssetsZip()}
-              commitCaption={commitCaption}
+              commitCaption={flushSelection}
               onOpenReplaceAllPicker={openReplaceAllPicker}
             />
           ),
@@ -706,15 +633,14 @@ export function IllustrationsDialog() {
                   stageHandlers={stageHandlers}
                   onDraftCrop={(next) => {
                     if (next.hitMax !== undefined) setCropHitMax(next.hitMax);
-                    setDrafts((prev) => ({
-                      ...prev,
+                    edits.draft({
                       ...(next.zoom !== undefined ? { zoom: next.zoom } : {}),
                       ...(next.offsetX !== undefined ? { offset_x: next.offsetX } : {}),
                       ...(next.offsetY !== undefined ? { offset_y: next.offsetY } : {}),
-                    }));
+                    });
                   }}
                   onCommitCrop={(next) => {
-                    void commitPatchNow(assetId, {
+                    void edits.commit({
                       ...(next.zoom !== undefined ? { zoom: next.zoom } : {}),
                       ...(next.offsetX !== undefined ? { offset_x: next.offsetX } : {}),
                       ...(next.offsetY !== undefined ? { offset_y: next.offsetY } : {}),
@@ -722,23 +648,11 @@ export function IllustrationsDialog() {
                   }}
                   onCancelCrop={() => {
                     setCropHitMax(false);
-                    setDrafts((prev) => {
-                      const copy = { ...prev };
-                      delete copy.zoom;
-                      delete copy.offset_x;
-                      delete copy.offset_y;
-                      return copy;
-                    });
+                    edits.cancelCrop();
                   }}
                   onStepCrop={(next) => {
                     setCropHitMax(next.hitMax);
-                    setDrafts((prev) => ({
-                      ...prev,
-                      zoom: next.zoom,
-                      offset_x: next.offsetX,
-                      offset_y: next.offsetY,
-                    }));
-                    scheduleStepPatch(assetId, {
+                    edits.step({
                       zoom: next.zoom,
                       offset_x: next.offsetX,
                       offset_y: next.offsetY,
