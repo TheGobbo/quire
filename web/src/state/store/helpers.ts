@@ -366,13 +366,13 @@ export function triggerBrowserDownload(bytes: Uint8Array, filename: string, mime
 const UNSAFE_FILENAME_FORMAT_RE = /[\u061C\u200E\u200F\u2028-\u202E\u2066-\u2069]+/g;
 
 export function slugFile(title: string, suffix: string): string {
-  const slug = title
+  const normalized = title
     .normalize('NFKC')
     .toLowerCase()
     .replace(UNSAFE_FILENAME_FORMAT_RE, '')
     .replace(/[^\p{L}\p{N}]+/gu, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 48);
+    .replace(/^-+|-+$/g, '');
+  const slug = [...normalized].slice(0, 48).join('');
   const cleanSuffix = suffix.replace(UNSAFE_FILENAME_FORMAT_RE, '');
   return `${slug || 'quire'}-${cleanSuffix}`;
 }
