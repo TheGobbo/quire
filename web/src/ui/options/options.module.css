@@ -1407,6 +1407,10 @@
     --x-label: var(--q-opt-label-w);
   }
 
+  .optPlain .optSubs > .optRow:not(.optRowWide):has(> .optControl > [data-q-slot='switch']:only-child) {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
   .optPhoneTools {
     display: flex;
   }
