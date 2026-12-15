@@ -44,10 +44,10 @@ use crate::model::{
 };
 use crate::structure::estimate_volume_pagination;
 use crate::trace::Stopwatch;
-use crate::typeset::PreviewFormat;
 use crate::typeset::fonts::{
     FontShadowState, Os2EmbedPolicy, font_file_embed_policy, font_mime_for_name,
 };
+use crate::typeset::{PreviewFormat, SceneArtwork};
 
 use super::{QuireSession, StructureReport, ascii_slug, engine_imposition};
 
@@ -1346,7 +1346,9 @@ impl QuireSession {
             .items
             .insert(id.clone(), Asset::new(canonical_mime, Vec::new()));
         let before = self.edit_archive_capacity()?;
-        before
+        let repaired = std::iter::once(id)
+            .filter(|id| !project.work().is_some_and(|w| w.assets.get(id).is_some()));
+        self.after_image_repairs(project, before, repaired)
             .changed(crate::archive::json_bytes(&assets) - old_size, delta)
             .check_change(before)
             .map_err(|limit| crate::edit::EditError::ArchiveFull(limit).into())
@@ -1370,10 +1372,62 @@ impl QuireSession {
         volumes: &[PhysicalBook],
         exclusions: &ChapterExclusions,
     ) -> EditCapacity {
+        self.archive_capacity(
+            project,
+            volumes,
+            exclusions,
+            SceneArtwork::Project(&project.custom_assets),
+        )
+    }
+
+    /// A broken scene divider prints a glyph instead. Repairing it can remove
+    /// the last use of an embedded face. Recheck that case without swapping bytes.
+    pub(super) fn after_image_repairs<'a>(
+        &self,
+        project: &Project,
+        before: EditCapacity,
+        changed: impl Iterator<Item = &'a AssetId>,
+    ) -> EditCapacity {
+        if self.archive_fonts.is_empty() {
+            return before;
+        }
+        let scenes: HashSet<_> = project
+            .volumes
+            .iter()
+            .filter_map(|book| book.layout.scene_break_asset.as_ref())
+            .collect();
+        let repaired: HashSet<_> = changed
+            .filter(|id| {
+                scenes.contains(id)
+                    && project
+                        .work()
+                        .and_then(|w| w.assets.get(id))
+                        .or_else(|| project.custom_assets.get(id))
+                        .is_some_and(|asset| asset.cached_intrinsic_dims().is_err())
+            })
+            .collect();
+        if repaired.is_empty() {
+            return before;
+        }
+        self.archive_capacity(
+            project,
+            &project.volumes,
+            &self.exclusions,
+            SceneArtwork::Repaired(&project.custom_assets, &repaired),
+        )
+    }
+
+    fn archive_capacity(
+        &self,
+        project: &Project,
+        volumes: &[PhysicalBook],
+        exclusions: &ChapterExclusions,
+        artwork: SceneArtwork<'_>,
+    ) -> EditCapacity {
         let configured = project.referenced_font_families_for(volumes);
         let mut families = configured.clone();
         if !self.archive_fonts.is_empty() {
-            families = self.archive_font_families_for(project, volumes);
+            families = self.archive_font_families_for(project, volumes, artwork);
             self.required_archive_families(&configured, &mut families);
         }
         let selected = self.select_export_fonts(
