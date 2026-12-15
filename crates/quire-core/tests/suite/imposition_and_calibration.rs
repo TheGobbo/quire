@@ -1871,8 +1871,9 @@ fn preview_imposition_matches_imposed_pdf_cell_geometry_across_formats() {
                         &spec,
                         &ImpositionPreviewQuery {
                             is_back,
-                            sheet_in_sig: 1,
-                            sig_index: 0,
+                            sheet_in_sig: Some(1),
+                            sig_index: Some(0),
+                            sheet_target: None,
                             logical_pages: Some(64),
                             source_page_w_mm: Some(page_w_mm),
                             source_page_h_mm: Some(page_h_mm),
@@ -1951,8 +1952,8 @@ fn bifolium_creep_ladder_gives_every_cell_its_creep() {
                     &spec,
                     &ImpositionPreviewQuery {
                         is_back,
-                        sheet_in_sig,
-                        sig_index,
+                        sheet_in_sig: Some(sheet_in_sig),
+                        sig_index: Some(sig_index),
                         logical_pages: Some(logical_pages),
                         ..Default::default()
                     },
@@ -2036,7 +2037,7 @@ fn light_table_back_registers_with_the_front_at_zero_offset() {
                                 &spec,
                                 &ImpositionPreviewQuery {
                                     is_back,
-                                    sheet_in_sig,
+                                    sheet_in_sig: Some(sheet_in_sig),
                                     logical_pages: Some(2 * format.pages_per_sheet()),
                                     include_light_table: true,
                                     ..Default::default()
@@ -2443,7 +2444,7 @@ fn per_cell_creep_follows_bifolium_nesting_in_multi_sheet_octavo_and_sextodecimo
                     &spec,
                     &ImpositionPreviewQuery {
                         is_back,
-                        sheet_in_sig,
+                        sheet_in_sig: Some(sheet_in_sig),
                         logical_pages: Some(sig_pages),
                         source_page_w_mm: Some(page_w_mm),
                         source_page_h_mm: Some(page_h_mm),
@@ -2548,7 +2549,7 @@ fn auto_creep_follows_caliper_format_and_sheets_per_signature() {
         assert!((effective_creep_mm(&auto, caliper, sheets) - total).abs() < 1e-9);
 
         let query = ImpositionPreviewQuery {
-            sheet_in_sig: sheets - 1,
+            sheet_in_sig: Some(sheets - 1),
             logical_pages: Some(128),
             source_page_w_mm: Some(60.0),
             source_page_h_mm: Some(90.0),

@@ -2433,8 +2433,24 @@ fn mcp_parity_tools_output_path_guards_http_omissions_and_corrupt_zip_surfacing(
         assert!(preview["summary"]["pages_per_sheet"].as_u64().unwrap_or(0) >= 2);
         assert!(preview["plan"]["total_sheets"].as_u64().unwrap_or(0) >= 1);
         assert!(preview["sheet"].is_object());
+        assert_eq!(preview["sig_index"], 0);
+        assert_eq!(preview["sheet_index"], 0);
         if view == "light_table" {
             assert!(preview["light_table"].is_object());
+        }
+    }
+
+    for transport in [None, Some(&http_ctx)] {
+        for invalid in [
+            json!({"sig_index": 100_001}),
+            json!({"sheet_index": 100_001}),
+            json!({"sheet_target": "innermost", "sheet_index": 0}),
+            json!({"sheet_target": "innermost_of_largest", "sig_index": 0}),
+        ] {
+            let err = srv
+                .dispatch_tool("preview_imposition", &invalid, transport)
+                .expect_err("invalid or conflicting selection must not return a substitute");
+            assert_eq!(err.structured.code, "invalid_input");
         }
     }
 

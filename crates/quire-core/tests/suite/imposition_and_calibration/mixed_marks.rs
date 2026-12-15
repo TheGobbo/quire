@@ -73,7 +73,7 @@ fn a_cut_through_the_stack_must_be_safe_on_every_sheet_and_reprint() {
     for sig_index in 0..2 {
         for is_back in [false, true] {
             let query = ImpositionPreviewQuery {
-                sig_index,
+                sig_index: Some(sig_index),
                 is_back,
                 include_light_table: true,
                 ..Default::default()

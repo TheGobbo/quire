@@ -431,6 +431,8 @@ export function createMockClient(
       plan: BASE_SIGNATURE_PLAN,
     }),
     previewImposition: async () => ({
+      sig_index: 0,
+      sheet_index: 0,
       sheet: {
         sheet_w: 297,
         sheet_h: 210,

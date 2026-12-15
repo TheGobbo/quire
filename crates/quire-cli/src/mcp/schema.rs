@@ -586,7 +586,7 @@ fn build_tool_definitions(transport: McpTransport) -> Value {
         tool_def::<PreviewImpositionMcpArgs>(
             transport,
             "preview_imposition",
-            "Preview sheets, signatures, and creep.",
+            "Preview a sheet. Indices start at 0. Omit sheet_index for sheet_target.",
             false,
         ),
         tool_def::<NudgeTrailingPagesArgs>(
