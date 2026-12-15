@@ -804,6 +804,39 @@ test('blank-only signatures have a Sheets target but no source spread', async ({
   await expect(blanks).toHaveAttribute('aria-current', 'true');
 });
 
+test('the active print pass is visible before the first sheet or one-click export', async ({ page }) => {
+  const id = (name: string) => page.getByTestId(name);
+  await openStudio(page);
+  const epub = buildSampleEpub({ title: 'Printer passes', chapters: 2, paragraphsPerChapter: 2 });
+  await importEpubFromWelcome(page, 'passes.epub', epub, 'Printer passes');
+  await id('ribbon-tab-impose').click();
+  for (const mode of ['Fronts only', 'Backs only', 'Manual duplex (fronts → backs)', 'Auto duplex (interleaved)']) {
+    await id('ribbon-impose-options').click();
+    await openOptionsSection(page, 'duplex', 'impose-options-dialog');
+    await pickOption(page, 'select-duplex-mode', mode);
+    await id('impose-options-dialog').getByRole('button', { name: 'Close' }).click();
+    const auto = mode.startsWith('Auto');
+    await expect(id('imposed-empty-stage')).toContainText(auto ? 'print-ready duplex sheets' : mode);
+    await expect(id('ribbon-impose-download')).toHaveAccessibleName(
+      auto ? 'Print Sheets PDF' : `Print Sheets PDF · ${mode}`,
+    );
+    await page.keyboard.press('Control+k');
+    await id('command-palette-input').fill('download print');
+    await expect(id('palette-item-download-sheets')).toContainText(auto ? 'printing and folding' : mode);
+    await page.keyboard.press('Escape');
+    await expect(id('command-palette')).toBeHidden();
+    if (!auto) {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await expect(id('view-mode-imposed')).toHaveAttribute('data-q-tip', `Sheets · ${mode}`);
+      await id('ribbon-tab-impose').click();
+      await expect(id('phone-ribbon-sheet').getByRole('heading', { name: `Sheet · ${mode}` })).toBeInViewport();
+      await id('phone-ribbon-close').click();
+      await expectBackLayerReleased(page);
+      await page.setViewportSize({ width: 1366, height: 768 });
+    }
+  }
+});
+
 test('the last signature opens on the right sheet when the printer mode changes the output length', async ({ page }) => {
   await openStudio(page, { width: 1280, height: 800 });
   await importPdfFromWelcome(page, 'ten-signatures.pdf', BIG_PDF_160, 'Ten Signature Compendium');

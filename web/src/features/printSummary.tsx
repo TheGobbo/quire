@@ -16,13 +16,17 @@ export function flipInstruction(t: Translate, imp: Pick<ImpositionSpec, 'flip_ed
   return t(imp.flip_edge === 'short_edge' ? 'print.flipShort' : 'print.flipLong');
 }
 
-export function printMode(t: Translate, imp: Pick<ImpositionSpec, 'duplex_mode' | 'flip_edge'>) {
-  switch (imp.duplex_mode) {
-    case 'duplex': return flipInstruction(t, imp);
+export function printPass(t: Translate, mode?: ImpositionSpec['duplex_mode']) {
+  switch (mode) {
     case 'manual_duplex': return t('impose.duplexManual');
     case 'fronts_only': return t('impose.duplexFronts');
     case 'backs_only': return t('impose.duplexBacks');
+    default: return null;
   }
+}
+
+export function printMode(t: Translate, imp: Pick<ImpositionSpec, 'duplex_mode' | 'flip_edge'>) {
+  return printPass(t, imp.duplex_mode) ?? flipInstruction(t, imp);
 }
 
 /** A single signature is a subset of the plan. Its warnings still cover the book. */

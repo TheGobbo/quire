@@ -16,6 +16,7 @@ import {
   Undo2,
 } from '@/ui/icons';
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { printPass } from '@/features/printSummary';
 import { landingHrefFor, useI18n } from '@/i18n';
 import { type CanvasViewMode, useStudioShallow } from '@/state/studioStore';
 import { useTheme } from '@/theme/ThemeProvider';
@@ -215,10 +216,11 @@ export function TopBarStart({ bare = false }: { bare?: boolean }) {
  */
 export function CanvasViewSwitch() {
   const { locale, t } = useI18n();
-  const { hasStructure, canEditText, canvasView, switchCanvasView } = useStudioShallow((s) => ({
+  const { hasStructure, canEditText, canvasView, duplexMode, switchCanvasView } = useStudioShallow((s) => ({
     hasStructure: s.structure !== null,
     canEditText: s.capabilities.can_edit_text,
     canvasView: s.canvasView,
+    duplexMode: s.volumeSettings?.imposition.duplex_mode,
     switchCanvasView: s.switchCanvasView,
   }));
   const switchWrapRef = useRef<HTMLDivElement | null>(null);
@@ -311,6 +313,7 @@ export function CanvasViewSwitch() {
   if (!hasStructure) return null;
 
   // Workflow order, matching the ribbon tabs they pair with (Edit, Typeset, Impose).
+  const pass = printPass(t, duplexMode);
   const viewOptions = [
     ...(canEditText
       ? [
@@ -334,7 +337,7 @@ export function CanvasViewSwitch() {
       value: 'imposed' as const,
       label: t('topbar.viewImposed'),
       icon: <Layers size={13} />,
-      title: t('tip.viewImposed'),
+      title: pass ? `${t('topbar.viewImposed')} · ${pass}` : t('tip.viewImposed'),
       testId: 'view-mode-imposed',
     },
   ];
