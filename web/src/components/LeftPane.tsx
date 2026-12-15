@@ -1,6 +1,6 @@
 import { selectCurrentSheets } from '@/state/store/helpers';
 import { Book, Check, ChevronRight, EyeOff, FileText, FolderTree, Layers, X } from '@/ui/icons';
-import { lazy, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { NodeSummary, StructureReport, VolumeEstimate } from '@/client/types';
 import { buildSignatureRuns } from '@/features/canvas/signatureRuns';
 import { revealCurrentSignature, useActiveSignature } from '@/features/canvas/useActiveSignature';
@@ -277,7 +277,9 @@ function useBookFolders(structure: StructureReport | null) {
     overrides[volId] ??
     ((volumes?.length ?? 0) <= BOOK_FOLDERS_OPEN_LIMIT || volId === activeVolumeId);
 
-  const revealKey = `${selectedNodeId ?? ''}:${structure?.total_nodes ?? 0}:${layoutKey}:${structure?.tree_truncated ?? false}`;
+  // The selected chapter can move without changing its id. Reveal the new group only on a move.
+  const selectedVolId = selectedNodeId === null ? undefined : shelves?.locate.get(selectedNodeId)?.volId;
+  const revealKey = `${selectedNodeId ?? ''}:${selectedVolId}:${structure?.total_nodes ?? 0}:${layoutKey}:${structure?.tree_truncated ?? false}`;
   const groupedToken = lastGroupedNode?.token ?? 0;
   if (structure && projectGen === prevGen && (revealKey !== prevRevealKey || groupedToken !== prevGroupedToken)) {
     const isFreshGroup = groupedToken !== prevGroupedToken && lastGroupedNode !== null;
@@ -316,7 +318,7 @@ function useBookFolders(structure: StructureReport | null) {
     [],
   );
 
-  return { shelves, expandedIds, setExpandedIds, isBookOpen, toggleBook, excludedOpen, setExcludedOpen };
+  return { shelves, selectedVolId, expandedIds, setExpandedIds, isBookOpen, toggleBook, excludedOpen, setExcludedOpen };
 }
 
 export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {}) {
@@ -588,6 +590,56 @@ export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {
   );
 }
 
+/** A move between trees replaces the row. Capture focus only as its old control detaches. */
+function useMovedChapterFocus(shelves: Shelves | null) {
+  const previous = useRef(shelves);
+  const departed = useRef<{
+    pane: HTMLElement;
+    id: number;
+    checkbox: boolean;
+    preventScroll: boolean;
+  } | null>(null);
+  const observe = useCallback((button: HTMLButtonElement | null) => {
+    if (!button) return;
+    return () => {
+      const active = document.activeElement;
+      if (active !== button && !(active?.matches('[role="treeitem"]') && active.contains(button))) return;
+      const pane = button.closest<HTMLElement>(`.${styles.leftPaneScroll}`);
+      if (!pane) return;
+      const view = pane.getBoundingClientRect();
+      const box = button.getBoundingClientRect();
+      departed.current = {
+        pane,
+        id: Number(button.value),
+        checkbox: active === button,
+        // Scrolling away during the write takes precedence over revealing the moved row.
+        preventScroll: box.bottom <= view.top || box.top >= view.bottom,
+      };
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    const old = previous.current;
+    previous.current = shelves;
+    const lost = departed.current;
+    departed.current = null;
+    if (!lost || document.activeElement !== document.body) return;
+    const { pane, id, checkbox, preventScroll } = lost;
+    const volume = shelves?.locate.get(id)?.volId;
+    if (volume === old?.locate.get(id)?.volId) return;
+
+    const button = pane.querySelector<HTMLButtonElement>(`[role="checkbox"][value="${id}"]`);
+    const target = checkbox ? button : button?.closest<HTMLElement>('[role="treeitem"]');
+    // An unselected row can move into a collapsed or virtualized group.
+    if (target) target.focus({ preventScroll });
+    else if (volume !== undefined) {
+      const panel = volume === null ? 'excluded-section-panel' : `book-folder-panel-${volume}`;
+      pane.querySelector<HTMLButtonElement>(`[aria-controls="${panel}"]`)?.focus({ preventScroll });
+    }
+  });
+  return observe;
+}
+
 /**
  * Chapters tab. A single physical book shows the literary tree as is; several books show one
  * collapsible folder per book, derived from `structure.volumes`, plus an Excluded section.
@@ -630,7 +682,7 @@ function ChaptersView({
   }));
   const showMatchBadges = editFindBarOpen || rightToolPanel !== null;
   const hasAnyMatchCounts = showMatchBadges && Object.keys(nodeMatchCounts).length > 0;
-  const { shelves, expandedIds, setExpandedIds, isBookOpen, toggleBook, excludedOpen, setExcludedOpen } =
+  const { shelves, selectedVolId, expandedIds, setExpandedIds, isBookOpen, toggleBook, excludedOpen, setExcludedOpen } =
     folders;
 
   // Folders need every printed chapter's metadata, or books past the tree window render empty.
@@ -648,6 +700,7 @@ function ChaptersView({
     if (needsFullTree) loadFullTree();
   }, [needsFullTree, loadFullTree]);
 
+  const toggleRef = useMovedChapterFocus(shelves);
   const [pendingExclude, setPendingExclude] = useState<ReadonlySet<number>>(() => new Set());
   const pendingExcludeRef = useRef(new Set<number>());
 
@@ -703,6 +756,7 @@ function ChaptersView({
         pending={pendingExclude.has(node.id)}
         matchCount={showMatchBadges ? (nodeMatchCounts[node.id] ?? 0) : null}
         muteZeroMatch={hasAnyMatchCounts && (nodeMatchCounts[node.id] ?? 0) === 0}
+        toggleRef={toggleRef}
         onToggleExclude={toggleExcluded}
       />
     ),
@@ -713,6 +767,7 @@ function ChaptersView({
       showMatchBadges,
       nodeMatchCounts,
       hasAnyMatchCounts,
+      toggleRef,
       toggleExcluded,
     ],
   );
@@ -756,11 +811,8 @@ function ChaptersView({
     [renderRow],
   );
 
+  // Only the folder that shows the selection gets it. Other trees can reuse their rows.
   const selectedValue = selectedNodeId !== null ? String(selectedNodeId) : null;
-  // Only the folder that shows the selection gets it: a tree whose value does not change does
-  // not re-render its rows, so a click re-renders one or two folders instead of all of them.
-  const selectedVolId =
-    selectedNodeId !== null ? shelves?.locate.get(selectedNodeId)?.volId : undefined;
   const activateRow = useCallback(
     (val: string) => {
       // A "(cont.)" row ("<id>~<volId>") opens the container's first chapter in the book it sits in.
@@ -974,6 +1026,7 @@ interface ChapterRowProps {
   pending: boolean;
   matchCount: number | null;
   muteZeroMatch: boolean;
+  toggleRef: ReturnType<typeof useMovedChapterFocus>;
   onToggleExclude: (nodeId: number, exclude: boolean) => Promise<void>;
 }
 
@@ -993,6 +1046,7 @@ const ChapterRow = memo(function ChapterRow({
   pending,
   matchCount,
   muteZeroMatch,
+  toggleRef,
   onToggleExclude,
 }: ChapterRowProps) {
   const { t, formatNumber } = useI18n();
@@ -1044,13 +1098,15 @@ const ChapterRow = memo(function ChapterRow({
           )}
           {!isContainer && (
             <button
+              ref={toggleRef}
               type="button"
+              value={node.id}
               role="checkbox"
               aria-checked={!excluded}
               className={`${styles.treeExcludeBtn} ${!excluded ? styles.treeExcludeBtnChecked : ''}`}
               aria-label={t('pane.includeChapterAria', { title: nodeDisplayTitle(node) })}
               aria-busy={pending ? true : undefined}
-              disabled={pending}
+              aria-disabled={pending || undefined}
               data-q-tip={excluded ? t('pane.includeChapterTip') : t('pane.excludeChapterTip')}
               data-testid={`toggle-exclude-${node.id}`}
               onPointerDown={(e) => e.stopPropagation()}

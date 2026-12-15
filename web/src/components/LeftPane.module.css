@@ -392,13 +392,13 @@ button.volumeCard:disabled {
   transition-timing-function: var(--q-ease);
 }
 
-.treeExcludeBtn:hover:not(:disabled) .treeExcludeBox {
+.treeExcludeBtn:hover:not([aria-disabled="true"]) .treeExcludeBox {
   border-color: var(--q-ink-muted);
   background-color: var(--q-bg-hover);
   transition-duration: var(--q-dur-in);
 }
 
-.treeExcludeBtn:active:not(:disabled) .treeExcludeBox {
+.treeExcludeBtn:active:not([aria-disabled="true"]) .treeExcludeBox {
   background-color: var(--q-bg-active);
   transform: translateY(var(--q-press-shift));
   transition-duration: var(--q-dur-press);
@@ -410,7 +410,7 @@ button.volumeCard:disabled {
   box-shadow: var(--q-focus-shadow);
 }
 
-.treeExcludeBtn:disabled {
+.treeExcludeBtn[aria-disabled="true"] {
   opacity: var(--q-disabled-opacity);
   cursor: not-allowed;
 }
