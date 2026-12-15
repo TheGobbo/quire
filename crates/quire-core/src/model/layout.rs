@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+pub use super::binding::PageDirection;
 use super::bounds::{
     BOUNDS, CHAPTER_AFTER_SPACE_DEFAULT_MM, CHAPTER_BREAK_SPACE_DEFAULT_MM,
     CHAPTER_HEADING_ORNAMENT_HEIGHT_DEFAULT_MM, CHAPTER_ORNAMENT_GAP_DEFAULT_MM,
@@ -44,20 +45,6 @@ pub fn default_toc_title_for_language(lang: Option<&str>) -> &'static str {
         "ko" | "kor" => "목차",
         _ => DEFAULT_TOC_TITLE,
     }
-}
-
-/// Reading / binding progression of physical pages across spreads and signatures.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "schemars", schemars(description = ""))]
-#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
-#[serde(rename_all = "snake_case")]
-pub enum PageDirection {
-    /// Left-bound book (spine on the left; odd pages on the right; pages turn right-to-left).
-    #[default]
-    Ltr,
-    /// Right-bound book (spine on the right; odd pages on the left; pages turn left-to-right).
-    Rtl,
 }
 
 /// Base horizontal writing direction for inline text shaping and paragraph layout.

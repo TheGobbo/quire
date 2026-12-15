@@ -238,7 +238,7 @@ pub(super) fn signature_window(
         span.0 == *old(offset), span.1 == sheets * pps,
         *final(offset) == span.0 + span.1,
 ))]
-pub(super) fn advance_signature(offset: &mut usize, sheets: usize, pps: usize) -> (usize, usize) {
+pub(crate) fn advance_signature(offset: &mut usize, sheets: usize, pps: usize) -> (usize, usize) {
     let start = *offset;
     let pages = sheets * pps;
     *offset += pages;

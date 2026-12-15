@@ -1,3 +1,4 @@
+mod binding;
 pub mod bounds;
 pub mod imposition;
 pub mod layout;
