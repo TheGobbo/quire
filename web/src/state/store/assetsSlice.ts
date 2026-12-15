@@ -408,7 +408,14 @@ export function createAssetsSlice(
             if (firstErr === null) firstErr = err;
           }
         }
-        await refreshAfterAssetChange(client, gen, category === 'fonts' ? 'fonts' : 'remove');
+        try {
+          await refreshAfterAssetChange(client, gen, category === 'fonts' ? 'fonts' : 'remove');
+        } catch (error) {
+          // A failed follow-up read cannot undo a confirmed removal. Never ask
+          // the dialog to repeat the delete when only the unlink remains.
+          h.reportProblem(firstErr ?? error, null);
+          return removedAll;
+        }
         if (firstErr !== null) {
           h.reportProblem(firstErr, null);
         } else {

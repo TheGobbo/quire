@@ -5,7 +5,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { QuireClient } from '@/client/types';
 import { I18nProvider } from '@/i18n';
 import { createStudioStore } from '@/state/store/createStudioStore';
-import { createMockClient, makeFile, setInputValue } from '@/state/store/testHarness';
+import { makeTestVolumeSettings } from '@/state/store/testFixtures';
+import { createMockClient, makeEpubReport, makeFile, setInputValue } from '@/state/store/testHarness';
 import { StudioStoreContext } from '@/state/studioStore';
 import { AssetsDialog } from './AssetsDialog';
 
@@ -146,4 +147,65 @@ describe('AssetsDialog uploads', () => {
       close();
     }
   });
+
+  it.each(['stale removal', 'project switch', 'volume switch', 'edited before retry', 'unlink retry'])(
+    'unlinks only the confirmed books after a guarded removal (%s)',
+    async (scenario) => {
+      const report = makeEpubReport();
+      const settings = makeTestVolumeSettings();
+      const volume = (volume_id: number) => ({
+        ...settings, volume_id, layout: { ...settings.layout, scene_break_asset: 'rose' },
+      });
+      const client = createMockClient({
+        getVolumeSettings: async (id) => volume(id),
+        removeLocalAsset: async () => ({ changed: true }),
+      });
+      let resolve!: (removed: boolean) => void;
+      const removal = new Promise<boolean>((done) => { resolve = done; });
+      const removeLocalAssets = vi.fn(() => removal);
+      const updateTypography = vi.fn(async () => true).mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+      const { store, close } = mount(client);
+      try {
+        act(() => store.setState({
+          client, removeLocalAssets, updateTypography, localAssets: library('reviewed'),
+          structure: {
+            ...report, volumes: [1, 2].map((volume_id) => ({ ...report.volumes[0], volume_id })),
+          },
+          volumeSettings: volume(1),
+        }));
+        const confirm = () => byTestId('confirm-remove-inuse-asset')!;
+        await act(async () => { byTestId('remove-ornament-rose')!.click(); });
+        act(() => store.setState({ localAssets: library('peer') }));
+        await act(async () => { confirm().click(); });
+        expect(removeLocalAssets).toHaveBeenCalledWith('ornaments', ['rose'], 'rose', 'reviewed');
+        expect(updateTypography).not.toHaveBeenCalled();
+        if (scenario === 'project switch') {
+          act(() => store.setState((s) => ({ projectGen: s.projectGen + 1 })));
+        }
+        if (scenario === 'volume switch') {
+          act(() => store.setState({ activeVolumeId: 2 }));
+        }
+        await act(async () => { resolve(scenario !== 'stale removal'); });
+        if (scenario === 'edited before retry') {
+          act(() => store.setState({ structure: { ...report, state_version: report.state_version + 1 } }));
+          await act(async () => { confirm().click(); });
+          expect(updateTypography).toHaveBeenCalledTimes(2);
+          expect(confirm()).toBeNull();
+        } else if (scenario === 'unlink retry') {
+          expect(confirm().textContent).toContain('Retry unlinking');
+          act(() => store.setState({ localAssets: library('reused') }));
+          await act(async () => { confirm().click(); });
+          expect(updateTypography.mock.calls).toEqual([1, 2, 2].map((volumeId) => [
+            { scene_break_asset: null }, true, { volumeId },
+          ]));
+          expect(confirm()).toBeNull();
+        } else {
+          expect(updateTypography).not.toHaveBeenCalled();
+        }
+        expect(removeLocalAssets).toHaveBeenCalledTimes(1);
+      } finally {
+        close();
+      }
+    },
+  );
 });

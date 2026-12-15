@@ -164,6 +164,8 @@
   "assets.skipExisting": "Ignorer existantes ({count} nouvelles)",
   "assets.removeInUseTitle": "Retirer une ressource utilisée par ce livre ?",
   "assets.removeInUseBody": "« {id} » est utilisée par {usages}. La retirer la dissociera des livres concernés afin que la compilation reste propre.",
+  "assets.retryUnlink": "Réessayer de dissocier",
+  "assets.unlinkIncomplete": "« {id} » a été retiré de la bibliothèque. Certains livres peuvent encore l’utiliser. Réessayez de le dissocier ou annulez pour conserver les liens restants.",
   "assets.unlinkAndRemove": "Dissocier et retirer",
   "assets.removeFontFamilyTitle": "Retirer la famille de polices ?",
   "assets.removeFontFamilyBody": "Retirer les {count} fichiers de « {id} » ({files}) de votre bibliothèque ?",

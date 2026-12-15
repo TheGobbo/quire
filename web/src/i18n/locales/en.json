@@ -164,6 +164,8 @@
   "assets.skipExisting": "Skip existing ({count} new)",
   "assets.removeInUseTitle": "Remove asset used by this book?",
   "assets.removeInUseBody": "\"{id}\" is currently used by {usages}. Removing it will unlink it from the affected books so they still compile cleanly.",
+  "assets.retryUnlink": "Retry unlinking",
+  "assets.unlinkIncomplete": "“{id}” was removed from the library. Some books may still use it. Retry unlinking or cancel to keep the remaining links.",
   "assets.unlinkAndRemove": "Unlink & Remove",
   "assets.removeFontFamilyTitle": "Remove font family?",
   "assets.removeFontFamilyBody": "Remove all {count} files of \"{id}\" ({files}) from your library?",

@@ -164,6 +164,8 @@
   "assets.skipExisting": "Vorhandene überspringen ({count} neu)",
   "assets.removeInUseTitle": "Verwendete Ressource entfernen?",
   "assets.removeInUseBody": "„{id}“ wird verwendet von {usages}. Beim Entfernen wird die Verknüpfung in den betroffenen Büchern gelöst, damit sie sauber weiter gesetzt werden.",
+  "assets.retryUnlink": "Erneut lösen",
+  "assets.unlinkIncomplete": "„{id}“ wurde aus der Bibliothek entfernt. Einige Bücher verwenden die Datei möglicherweise noch. Versuche es erneut oder brich ab, um die übrigen Verknüpfungen zu behalten.",
   "assets.unlinkAndRemove": "Lösen & entfernen",
   "assets.removeFontFamilyTitle": "Schriftfamilie entfernen?",
   "assets.removeFontFamilyBody": "Alle {count} Dateien von „{id}“ ({files}) aus deiner Bibliothek entfernen?",

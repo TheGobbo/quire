@@ -17,7 +17,7 @@ import styles from '@/components/studio.module.css';
 import { useI18n } from '@/i18n';
 import { useAssetObjectUrl } from '@/features/useAssetObjectUrl';
 import { useDirtyGuard, useDirtyState } from '@/features/useDirtyGuard';
-import { useStudioShallow } from '@/state/studioStore';
+import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import { QBadge, QButton, QDialog, QInput, QNumberInput, QSectionHeading, QSelect } from '@/ui';
 import localStyles from './AssetsDialog.module.css';
 import {
@@ -261,7 +261,11 @@ type PendingOverwrite =
 type GuardedAssetCategory = 'fonts' | 'initials' | 'ornaments';
 
 interface PendingRemoveConfirm {
+  projectGen: number;
+  activeVolumeId: number;
+  stateVersion?: number;
   libraryRevision?: string;
+  removed?: boolean;
   category: GuardedAssetCategory;
   assetIds: string[];
   name: string;
@@ -360,6 +364,7 @@ function AssetThumb({
 }
 
 export function AssetsDialog() {
+  const studio = useStudioStoreApi();
   const { t, tp } = useI18n();
   const {
     runtime,
@@ -589,7 +594,7 @@ export function AssetsDialog() {
   ) => {
     if (removeRequestRef.current) return;
     removeRequestRef.current = true;
-    const gen = projectGenRef.current;
+    const { projectGen: gen, activeVolumeId } = studio.getState();
     try {
       const result = await findAssetUsages(category, assetIds);
       if (!assetsOpenRef.current || projectGenRef.current !== gen) return;
@@ -599,6 +604,9 @@ export function AssetsDialog() {
       }
       if (result.usages.length > 0 || (category === 'fonts' && assetIds.length > 1)) {
         setPendingRemoveInUse({
+          projectGen: gen,
+          activeVolumeId,
+          stateVersion: structure?.state_version,
           libraryRevision,
           category,
           assetIds,
@@ -614,11 +622,31 @@ export function AssetsDialog() {
     }
   };
 
-  /** Unlinks the asset from every affected book, then removes it. True when all succeed. */
   const unlinkAndRemove = async (target: PendingRemoveConfirm): Promise<boolean> => {
-    const gen = projectGenRef.current;
-    for (const vol of target.affectedVolumes) {
-      if (projectGenRef.current !== gen) return false;
+    let stateVersion = target.stateVersion;
+    const current = () => {
+      const state = studio.getState();
+      if (state.activeModal?.kind !== 'assets' || state.openingProject || state.projectGen !== target.projectGen) {
+        setPendingRemoveInUse(null);
+        return false;
+      }
+      if (state.activeVolumeId !== target.activeVolumeId || state.typographyPending ||
+          state.structure?.state_version !== stateVersion) {
+        setPendingRemoveInUse(null);
+        pushToast('warn', t('toast.historyChanged'));
+        return false;
+      }
+      return true;
+    };
+    if (!current()) return false;
+    const remove = () =>
+      removeLocalAssets(target.category, target.assetIds, target.name, target.libraryRevision);
+    // The core pins referenced artwork in the book and history. Check and remove the
+    // library copy first so a stale confirmation cannot unlink the author's copy.
+    const artwork = target.category !== 'fonts';
+    if (artwork && !target.removed && !(await remove())) return false;
+    for (const [index, vol] of target.affectedVolumes.entries()) {
+      if (!current()) return false;
       const patch = buildUnlinkPatch(
         target.category,
         target.assetIds,
@@ -631,11 +659,19 @@ export function AssetsDialog() {
           true,
           { volumeId: vol.volume_id },
         );
-        if (!updated) return false;
+        if (!updated) {
+          if (artwork && current()) {
+            // A retry can only finish the unlink. A peer may have reused the library name.
+            setPendingRemoveInUse({
+              ...target, stateVersion, removed: true, affectedVolumes: target.affectedVolumes.slice(index),
+            });
+          }
+          return false;
+        }
+        stateVersion = studio.getState().structure?.state_version;
       }
     }
-    if (projectGenRef.current !== gen) return false;
-    return removeLocalAssets(target.category, target.assetIds, target.name, target.libraryRevision);
+    return current() && (artwork || remove());
   };
 
   const confirmRemoveInUseAsset = async () => {
@@ -1385,9 +1421,11 @@ export function AssetsDialog() {
           if (!open && !removingInUseRef.current) setPendingRemoveInUse(null);
         }}
         title={
-          pendingRemoveInUse && pendingRemoveInUse.usages.length === 0
-            ? t('assets.removeFontFamilyTitle')
-            : t('assets.removeInUseTitle')
+          pendingRemoveInUse?.removed
+            ? t('assets.retryUnlink')
+            : pendingRemoveInUse && pendingRemoveInUse.usages.length === 0
+              ? t('assets.removeFontFamilyTitle')
+              : t('assets.removeInUseTitle')
         }
         size="sm"
         testId="assets-remove-inuse-confirm"
@@ -1411,9 +1449,11 @@ export function AssetsDialog() {
                 busy={removingInUse}
                 onClick={() => void confirmRemoveInUseAsset()}
               >
-                {pendingRemoveInUse.usages.length > 0
-                  ? t('assets.unlinkAndRemove')
-                  : t('common.remove')}
+                {pendingRemoveInUse.removed
+                  ? t('assets.retryUnlink')
+                  : pendingRemoveInUse.usages.length > 0
+                    ? t('assets.unlinkAndRemove')
+                    : t('common.remove')}
               </QButton>
             </>
           )
@@ -1421,16 +1461,18 @@ export function AssetsDialog() {
       >
         {pendingRemoveInUse && (
           <p className={styles.preflightLead}>
-            {pendingRemoveInUse.usages.length > 0
-              ? t('assets.removeInUseBody', {
-                  id: pendingRemoveInUse.name,
-                  usages: pendingRemoveInUse.usages.join(', '),
-                })
-              : t('assets.removeFontFamilyBody', {
-                  id: pendingRemoveInUse.name,
-                  count: pendingRemoveInUse.assetIds.length,
-                  files: pendingRemoveInUse.assetIds.join(', '),
-                })}
+            {pendingRemoveInUse.removed
+              ? t('assets.unlinkIncomplete', { id: pendingRemoveInUse.name })
+              : pendingRemoveInUse.usages.length > 0
+                ? t('assets.removeInUseBody', {
+                    id: pendingRemoveInUse.name,
+                    usages: pendingRemoveInUse.usages.join(', '),
+                  })
+                : t('assets.removeFontFamilyBody', {
+                    id: pendingRemoveInUse.name,
+                    count: pendingRemoveInUse.assetIds.length,
+                    files: pendingRemoveInUse.assetIds.join(', '),
+                  })}
           </p>
         )}
       </QDialog>
