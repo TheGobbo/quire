@@ -399,6 +399,9 @@ test('reopened fractional values fit each ribbon and survive leaving the fields'
     await id('impose-options-close').click();
     await expect(id('impose-options-dialog')).toBeHidden();
   }
+  await id('ribbon-tab-typeset').click();
+  await id('input-trim-width').fill(String(volume.layout.trim_width_mm));
+  await id('input-trim-width').press('Enter');
   const saved = JSON.parse((await exportBook()).manifest.data.toString()).volumes[0];
   expect(saved.layout).toEqual(volume.layout);
   expect(saved.imposition).toEqual(volume.imposition);
