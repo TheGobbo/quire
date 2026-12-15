@@ -625,6 +625,7 @@ export interface StudioActions {
   /** Jump to a page of the compiled book, leaving any excluded chapter preview. */
   jumpToSpreadPage: (page: number, nodeId?: number, blockIndex?: number) => void;
   setActiveSheetIndex: (idx: number) => void;
+  jumpToSignature: (signature: number) => Promise<void>;
   setPreviewSpreadPage: (page: number) => void;
   openSplitEditor: (targetPages?: number) => void;
   closeSplitEditor: () => void;

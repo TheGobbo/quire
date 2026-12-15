@@ -2,6 +2,7 @@ import type { BookDiagnostics } from '@/client/generated/core';
 import { formatStructuredWarningAtPage, toStructuredList } from '@/client/humanizeError';
 import type { ImposedOutput, QuireClient } from '@/client/types';
 import { chapterOnPage } from '@/features/canvas/readingSync';
+import { encodeOutputSide } from '@/features/canvas/spreadMath';
 import { countedWarnings } from '@/features/panels/inspectorWarnings';
 import { preflightSources, printPreflight } from '@/features/panels/printPreflight';
 import { DEFAULT_PAPER_CALIPER_MM } from '@/features/imposeOptions/caliperStack';
@@ -48,6 +49,8 @@ export type RenderSliceActions = Pick<
   | 'loadPreviewWindow'
   | 'compileActiveVolume'
   | 'imposeActiveVolume'
+  | 'setActiveSheetIndex'
+  | 'jumpToSignature'
   | 'downloadSignaturePdf'
   | 'downloadAllSignaturesZip'
   | 'downloadTestPrint'
@@ -537,6 +540,8 @@ export function createRenderSlice(
     }
   };
 
+  let sheetNavigation = 0;
+
   // Rendering belongs to the current book revision. Each consumer keeps its own
   // approval or navigation intent, even when it joins a render already under way.
   let rendering: {
@@ -732,6 +737,35 @@ export function createRenderSlice(
       const sheets = selectCurrentSheets(get());
       if (start !== rt.imposeSeq && sheets && get().compileState === 'ready') return sheets;
       return imposePrepared();
+    },
+
+    setActiveSheetIndex: (idx) => {
+      sheetNavigation += 1;
+      set({ activeSheetIndex: idx });
+    },
+
+    jumpToSignature: async (signature) => {
+      const request = ++sheetNavigation;
+      const pick = selection.snapshot();
+      const sheets = selectCurrentSheets(get()) ?? await get().imposeActiveVolume();
+      if (!sheets || request !== sheetNavigation || !selection.isVolumePickCurrent(pick)) return;
+      const state = get();
+      if (sheets !== selectCurrentSheets(state) || state.canvasView !== 'imposed') return;
+      const plan = sheets.plan ?? state.diagnostics?.signature_plan;
+      const spec = state.volumeSettings?.imposition;
+      if (!plan || !spec) return;
+      // The first sheet and its PDF position both belong to the rendered plan and print pass.
+      const lengths = plan.sheets_per_sig;
+      const preceding = Math.max(0, Math.min(signature, lengths.length) - 1);
+      const first = lengths.slice(0, preceding).reduce((sum, n) => sum + n, 1);
+      const side = encodeOutputSide(
+        first,
+        spec.duplex_mode === 'backs_only' ? 'back' : 'front',
+        plan.total_sheets,
+        spec.duplex_mode,
+        spec.reverse_manual_backs,
+      );
+      set({ activeSheetIndex: sheetIndex(side, sheets) });
     },
 
     downloadSignaturePdf: (signatureIndex: number) =>

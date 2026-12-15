@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { BookDiagnostics, StructuredWarning } from '@/client/generated/core';
+import { decodeOutputSide } from '@/features/canvas/spreadMath';
 import { defaultTranslator } from '@/i18n';
 import { createStudioStore } from './createStudioStore';
 import { applyOptimisticImposition, isCompileCurrent, isImposedViewCurrent } from './helpers';
@@ -263,6 +264,79 @@ describe('export preflight decides from a compile of the current state', () => {
         expect(triggerDownload.mock.calls[0][0]).toBe(state().imposedOutput?.pdfBytes);
       } finally {
         held.release();
+        handle.dispose();
+      }
+    },
+  );
+
+  it.each(['row', 'canvas', 'book round trip', 'reverse backs', 'forward backs'])(
+    'resolves a delayed signature jump against the current selection and print pass (%s)',
+    async (later) => {
+      const client = createMockClient();
+      const report = twoBooks();
+      vi.mocked(client.importManuscript).mockResolvedValue(report);
+      vi.mocked(client.inspectStructure).mockResolvedValue(report);
+      const checking = holdReply();
+      const started = holdReply();
+      const triggerDownload = vi.fn();
+      const handle = createStudioStore({ createClient: async () => client, triggerDownload });
+      const state = handle.store.getState;
+      const lengths = [3, 1, 2];
+      const total = lengths.reduce((sum, n) => sum + n, 0);
+      const plan = {
+        ...BASE_SIGNATURE_PLAN, sheets_per_sig: lengths, total_sheets: total, minimum_sheets: total,
+        logical_pages: total * 4, padded_pages: total * 4,
+      };
+      let settings = makeTestVolumeSettings();
+      client.getVolumeSettings = async () => settings;
+      client.setImposition = async (_, patch) => {
+        settings = applyOptimisticImposition(settings, patch);
+        return settings;
+      };
+      vi.mocked(client.imposePdf).mockImplementation(async () => ({
+        plan, pdfBytes: new Uint8Array([1]), warnings: [],
+        outputPdfPages: settings.imposition.duplex_mode === 'backs_only' ? total : total * 2,
+      }));
+      try {
+        await state().connectClient();
+        await state().importManuscript(makeFile('book.epub', [0x50, 0x4b]));
+        await state().compileActiveVolume();
+        state().switchCanvasView('imposed');
+        client.checkLibrary = vi.fn(async () => {}).mockImplementationOnce(() => {
+          started.release();
+          return checking.reply;
+        });
+        const jump = state().jumpToSignature(lengths.length);
+        await started.reply;
+        if (later === 'row') {
+          await state().jumpToSignature(2);
+        } else if (later === 'canvas') {
+          await state().requestExportPdf('imposed');
+          expect(triggerDownload).toHaveBeenCalledOnce();
+          state().setActiveSheetIndex(2);
+        } else if (later === 'book round trip') {
+          await state().selectVolume(2);
+          expect(state().activeVolumeId).toBe(2);
+          await state().selectVolume(1);
+        } else {
+          expect(await state().updateImposition({
+            duplex_mode: 'backs_only', reverse_manual_backs: later === 'reverse backs',
+          })).toBe(true);
+        }
+        checking.release();
+        await jump;
+        if (later === 'book round trip') {
+          expect(state().activeSheetIndex).toBe(0);
+          expect(client.imposePdf).not.toHaveBeenCalled();
+          return;
+        }
+        const pass = settings.imposition;
+        const actual = decodeOutputSide(state().activeSheetIndex, total, pass.duplex_mode, pass.reverse_manual_backs);
+        const sheetNum = later === 'row' ? 1 + lengths[0] : later === 'canvas' ? 2 : total - lengths.at(-1)! + 1;
+        expect(actual).toEqual({ sheetNum, side: pass.duplex_mode === 'backs_only' ? 'back' : 'front' });
+        expect(client.imposePdf).toHaveBeenCalledOnce();
+      } finally {
+        checking.release();
         handle.dispose();
       }
     },

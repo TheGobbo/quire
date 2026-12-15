@@ -87,7 +87,6 @@ export type UiSliceActions = Pick<
   | 'clearSpotlight'
   | 'setSelectedImageAssetId'
   | 'setActiveSpreadPage'
-  | 'setActiveSheetIndex'
   | 'setPreviewSpreadPage'
   | 'openSplitEditor'
   | 'closeSplitEditor'
@@ -785,7 +784,6 @@ export function createUiSlice(
       rt.lastNavSource = 'spread';
       set({ activeSpreadPage: page });
     },
-    setActiveSheetIndex: (idx: number) => set({ activeSheetIndex: idx }),
     setPreviewSpreadPage: (page: number) => {
       rt.spreadNavSeq += 1;
       rt.lastNavSource = 'spread';
