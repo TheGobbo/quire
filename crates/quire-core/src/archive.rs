@@ -524,6 +524,7 @@ pub(crate) fn import_project_archive_with_metadata(
             .into());
         }
     }
+    project.refresh_book_subtitles()?;
     project.prune_orphaned_occurrence_caption_overrides();
     let (exclusions, merged_heading_kinds) = if let Some(work) = project.work() {
         let node_map = work.node_map();

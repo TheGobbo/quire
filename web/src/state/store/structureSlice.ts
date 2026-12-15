@@ -1,16 +1,14 @@
 import { formatBookChanges } from '@/client/humanizeError';
 import type { NodeKind, PhysicalSplitSpec, QuireClient, VolumeEstimate } from '@/client/types';
 import { pruneSkippedKeysForNodes } from '@/features/editReview/editReviewModel';
-import { splitImpact } from '@/features/splits/splitsModel';
+import { currentBookSpecs, splitImpact } from '@/features/splits/splitsModel';
 import {
   chapterLocation,
   collectLeafIds,
   findNodeDisplayTitle,
   findNodeSummary,
-  isBareBookNumber,
   nodeDisplayTitle,
 } from '@/state/structureTree';
-import { volumeSpec } from './helpers';
 import type { RuntimeHelpers } from './runtimeHelpers';
 import type { SelectionController } from './selection';
 import type {
@@ -171,28 +169,13 @@ export function createStructureSlice(
           const ids = target.node_ids ?? [];
           const at = ids.indexOf(leafId);
           if (at <= 0) return false;
-          // The new second half is numbered by position, as is any book whose subtitle is only its
-          // old sequence number, so a printed "Book N" always matches the book's place after the split.
-          const parts: { v: VolumeEstimate; ids: number[]; numbered: boolean }[] = [];
-          cur.volumes.forEach((v, idx) => {
-            const bare = !v.subtitle?.trim() ? cur.volumes.length === 1 : isBareBookNumber(v.subtitle);
-            if (idx !== volIdx) {
-              parts.push({ v, ids: v.node_ids ?? [], numbered: bare });
-              return;
-            }
-            parts.push({ v, ids: ids.slice(0, at), numbered: bare });
-            parts.push({ v, ids: ids.slice(at), numbered: true });
-          });
-          // Renumbering keeps the user's wording ("Volume 2" stays a "Volume"); only a book with no
-          // numbered subtitle to follow gets the default "Book N".
-          const numberedSubtitle = (v: VolumeEstimate, n: number) =>
-            isBareBookNumber(v.subtitle)
-              ? v.subtitle!.trim().replace(/\d+$/, String(n))
-              : deps.i18n.t('structure.splitBookSubtitle', { n });
-          const specs: PhysicalSplitSpec[] = parts.map((p, pos) =>
-            volumeSpec(p.v, p.ids, p.numbered ? numberedSubtitle(p.v, pos + 1) : undefined),
+          const { specs, subtitlePattern } = currentBookSpecs(
+            cur.volumes,
+            deps.i18n.t('structure.subtitlePatternDefault'),
           );
-          const vols = await client.setPhysicalSplits(specs);
+          specs[volIdx].node_ids = ids.slice(0, at);
+          specs.splice(volIdx + 1, 0, { ...specs[volIdx], subtitle: undefined, node_ids: ids.slice(at) });
+          const vols = await client.setPhysicalSplits(specs, { subtitlePattern });
           if (gen !== get().projectGen) return false;
           // Keep the reader on the same book: volumes after the split shift up by one.
           const activeIdx = cur.volumes.findIndex((v) => v.volume_id === get().activeVolumeId);
@@ -219,12 +202,12 @@ export function createStructureSlice(
       // Work from each volume's complete node_ids, never the (possibly truncated) tree, so chapters
       // beyond the tree window, manual exclusions and volume titles all survive.
       let removed = 0;
-      const specs = cur.volumes.map((v) => {
-        const ids = v.node_ids ?? [];
-        const keep = ids.filter((id) => !bp.has(id));
-        removed += ids.length - keep.length;
-        return volumeSpec(v, keep);
-      });
+      const { specs, subtitlePattern } = currentBookSpecs(cur.volumes);
+      for (const spec of specs) {
+        const ids = spec.node_ids;
+        spec.node_ids = ids.filter((id) => !bp.has(id));
+        removed += ids.length - spec.node_ids.length;
+      }
       if (removed === 0) return;
       // Omitting an emptied book from the split request would discard
       // that book's own pages and print settings without asking.
@@ -235,7 +218,7 @@ export function createStructureSlice(
       await h.whileBooksChange(() => h.runAction(
         async (client) => {
           const gen = get().projectGen;
-          const vols = await client.setPhysicalSplits(specs);
+          const vols = await client.setPhysicalSplits(specs, { subtitlePattern });
           if (gen !== get().projectGen) return;
           const refreshed = await internals.refreshStructureAndSettings();
           if (!refreshed) return;

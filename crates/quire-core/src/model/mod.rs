@@ -73,6 +73,10 @@ pub struct PhysicalBook {
     pub id: u32,
     pub title: String,
     pub subtitle: Option<String>,
+    /// Only generated lines carry their source. A subtitle without a pattern is literal,
+    /// including in older archives that only stored the printed line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtitle_pattern: Option<String>,
     pub author_line: Option<String>,
     pub node_ids: Vec<NodeId>,
     #[serde(default)]
@@ -380,6 +384,7 @@ impl Project {
             id: 1,
             title: work.metadata.title.clone(),
             subtitle: None,
+            subtitle_pattern: None,
             author_line: work.metadata.authors.first().cloned(),
             node_ids,
             toc: TocConfig::default(),
@@ -419,6 +424,7 @@ impl Project {
             id: 1,
             title: title.clone(),
             subtitle: None,
+            subtitle_pattern: None,
             author_line: authors.first().cloned(),
             node_ids: Vec::new(),
             toc: TocConfig::default(),

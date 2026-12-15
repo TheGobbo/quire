@@ -1,3 +1,5 @@
+mod subtitles;
+
 use quire_core::archive::export_project_archive;
 use quire_core::error::ErrorCode;
 use quire_core::importer::{Importer, MarkdownImporter};

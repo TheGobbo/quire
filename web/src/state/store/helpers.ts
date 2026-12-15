@@ -8,12 +8,10 @@ import type {
   MemoryProfile,
   PageArtworkFraming,
   PageArtworkFramingPatch,
-  PhysicalSplitSpec,
   ProjectCapabilities,
   QuireClient,
   StructureReport,
   TypographyPatch,
-  VolumeEstimate,
   VolumeSettingsView,
 } from '@/client/types';
 import {
@@ -433,20 +431,6 @@ export function imposedFilenameSuffix(
   }
   const format = imp?.format && imp.format !== 'folio' ? `-${imp.format}` : '';
   return `vol${volumeId}-imposed${format}${pass}-${sheetSizeSlug(imp)}.pdf`;
-}
-
-/** A physical-book spec that keeps a volume's own title, subtitle and author line. */
-export function volumeSpec(
-  v: VolumeEstimate,
-  nodeIds: number[],
-  subtitleOverride?: string,
-): PhysicalSplitSpec {
-  return {
-    title: v.title,
-    subtitle: subtitleOverride ?? v.subtitle ?? undefined,
-    author_line: v.author_line ?? undefined,
-    node_ids: nodeIds,
-  };
 }
 
 /** File input `accept` list for manuscript front-door imports (EPUB, Word .docx, Markdown, Plain Text, clean HTML). */

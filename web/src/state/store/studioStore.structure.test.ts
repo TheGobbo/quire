@@ -22,6 +22,35 @@ async function openStore(overrides?: Partial<QuireClient>, filename = 'book.epub
 }
 
 describe('createStudioStore (chapter boundaries)', () => {
+  it('sends the saved pattern through Split Here and boilerplate exclusion without freezing a generated line', async () => {
+    const { client, handle, store } = await openStore();
+    const structure = store.getState().structure!;
+    const [book] = structure.volumes;
+    const pattern = 'Band {n}/{total}';
+    const volumes = [
+      { ...book, subtitle: 'Book 2' },
+      { ...book, volume_id: 2, node_ids: [3, 4], subtitle: 'Band 2/2', subtitle_pattern: pattern },
+    ];
+    store.setState({ structure: { ...structure, volumes } });
+    expect(await store.getState().splitVolumeAtNode(2)).toBe(true);
+    const [specs, options] = vi.mocked(client.setPhysicalSplits).mock.calls[0];
+    expect(options?.subtitlePattern).toBe(pattern);
+    expect(specs.map((s) => s.node_ids)).toEqual([[1], [2], [3, 4]]);
+    expect(specs.map((s) => s.subtitle)).toEqual(['Book 2', undefined, undefined]);
+
+    store.setState({ structure: {
+      ...structure,
+      volumes,
+      boilerplate_candidates: [{ node_id: 3, title: 'Front', reason: 'copyright', kind: 'front_matter', word_count: 10 }],
+    } });
+    await store.getState().excludeBoilerplate();
+    const [cleaned, exclusion] = vi.mocked(client.setPhysicalSplits).mock.calls[1];
+    expect(exclusion?.subtitlePattern).toBe(pattern);
+    expect(cleaned.map((s) => s.node_ids)).toEqual([[1, 2], [4]]);
+    expect(cleaned.map((s) => s.subtitle)).toEqual(['Book 2', undefined]);
+    handle.dispose();
+  });
+
   it('merges into the previous chapter and selects the merge target with its text reloaded', async () => {
     const { client, handle, store } = await openStore();
     store.getState().setCanvasView('edit');

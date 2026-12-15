@@ -62,6 +62,7 @@ fn exact_baseline_leading_and_chapter_top_space_measured_on_frames() {
             id: 1,
             title: work.metadata.title.clone(),
             subtitle: None,
+            subtitle_pattern: None,
             author_line: None,
             node_ids: vec![NodeId(1)],
             toc: TocConfig {
@@ -209,6 +210,7 @@ fn literary_dividers_multilevel_toc_blank_versos_and_rich_blocks() {
         id: 1,
         title: work.metadata.title.clone(),
         subtitle: Some("Book I".into()),
+        subtitle_pattern: None,
         author_line: Some("Quire".into()),
         node_ids: vec![NodeId(1), NodeId(2)],
         toc: TocConfig {
@@ -1081,6 +1083,7 @@ fn toc_pdf_text_layer_omits_invisible_joiners_and_bidi_controls_across_styles_an
                 id: 1,
                 title: work.metadata.title.clone(),
                 subtitle: None,
+                subtitle_pattern: None,
                 author_line: None,
                 node_ids: vec![NodeId(1), NodeId(2)],
                 toc: TocConfig {

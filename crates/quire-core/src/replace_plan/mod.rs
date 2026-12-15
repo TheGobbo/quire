@@ -324,7 +324,13 @@ pub(crate) fn build_replace_plan(
                 .filter_map(StructuredWarning::book_print_selection_reset),
         );
         // Selection notices identify the previous owners, before renumbering.
-        planned_volumes[0].id = 1;
+        let first = &mut planned_volumes[0];
+        first.id = 1;
+        if first.subtitle_pattern.take().is_some() {
+            first.subtitle = None;
+        }
+    } else {
+        crate::structure::subtitles::refresh(&incoming, &mut planned_volumes)?;
     }
     for warning in &selection_warnings {
         report.import_warnings.push(warning.message.clone());

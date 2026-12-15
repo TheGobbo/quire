@@ -11,7 +11,6 @@ import {
   findNodeDisplayTitle,
   findNodeSummary,
   findParentId,
-  isBareBookNumber,
   nodeDisplayTitle,
 } from './structureTree';
 
@@ -114,16 +113,6 @@ describe('structureTree', () => {
     expect(prev(book2, 4)).toBeNull();
     expect(next(book1, 42)).toBeNull();
     expect(next([], 1)).toBeNull();
-  });
-
-  it('detects bare numbered book/volume subtitles', () => {
-    expect(isBareBookNumber('Book 2')).toBe(true);
-    expect(isBareBookNumber('Vol. 3')).toBe(true);
-    expect(isBareBookNumber('Volume 10')).toBe(true);
-    expect(isBareBookNumber('Part 1')).toBe(true);
-    expect(isBareBookNumber('Book 2: The Return')).toBe(false);
-    expect(isBareBookNumber('')).toBe(false);
-    expect(isBareBookNumber(null)).toBe(false);
   });
 
   it('labels an untitled node with its numbered display title everywhere a title is shown', () => {

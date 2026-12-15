@@ -767,6 +767,7 @@ fn volume_pagination_adds_no_blank_after_last_chapter_or_end_page() {
             id: 1,
             title: "Book".into(),
             subtitle: None,
+            subtitle_pattern: None,
             author_line: None,
             node_ids: vec![NodeId(1), NodeId(2), NodeId(3)],
             toc: TocConfig {
