@@ -11,6 +11,7 @@ import {
 } from './helpers';
 import type { SelectionController } from './selection';
 import { createTextWrites } from './textWrites';
+import { settleTypography } from './typographyQueue';
 import { createWriteRecovery, outcomeUnknown } from './writeRecovery';
 import type {
   BusyKind,
@@ -575,9 +576,7 @@ export function createRuntimeHelpers(
 
   const clearPendingPatches = () => {
     for (const queue of rt.typoPendingByVol.values()) {
-      for (const entry of queue) {
-        for (const resolve of entry.resolvers) resolve(false);
-      }
+      for (const entry of queue) settleTypography(entry, false);
     }
     rt.typoPendingByVol.clear();
     for (const queue of rt.impPendingByVol.values()) {

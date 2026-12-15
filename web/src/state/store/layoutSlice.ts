@@ -1,5 +1,5 @@
 import { humanizeError, toStructuredList } from '@/client/humanizeError';
-import { QuireError } from '@/client/types';
+import { BeforeCommandError, QuireError } from '@/client/types';
 import { isPrintedBindingWarning } from '@/features/panels/inspectorWarnings';
 import type {
   ImpositionPatch,
@@ -23,6 +23,7 @@ import {
   typographyStateDiffers,
 } from './helpers';
 import type { RuntimeHelpers } from './runtimeHelpers';
+import { settleTypography, splitRefusedTypography } from './typographyQueue';
 import { outcomeUnknown, unconfirmedWrite } from './writeRecovery';
 import type {
   PendingTypography,
@@ -431,22 +432,19 @@ export function createLayoutSlice(
       const queue: PendingTypography[] = [];
       for (const item of rawQueue) {
         if (item.gen !== callGen) {
-          for (const resolve of item.resolvers) resolve(false);
+          settleTypography(item, false);
         } else {
           queue.push(item);
         }
       }
       const tail = queue[queue.length - 1];
+      const intent = { patch, resolvers: [resolveResult] };
       // A conditional edit must not accept or roll back unrelated queued changes.
       if (tail && !tail.guard && !opts?.guard && canCoalesceTypographyPatch(tail.patch, patch)) {
-        queue[queue.length - 1] = {
-          gen: callGen,
-          patch: mergeTypographyPatch(tail.patch, patch),
-          preview: preview === 'off' ? tail.preview : preview,
-          recompile: (tail.recompile ?? false) || wantsRecompile,
-          snapshot: tail.snapshot,
-          resolvers: [...tail.resolvers, resolveResult],
-        };
+        tail.patch = mergeTypographyPatch(tail.patch, patch);
+        if (preview !== 'off') tail.preview = preview;
+        tail.recompile ||= wantsRecompile;
+        tail.intents.push(intent);
       } else {
         queue.push({
           gen: callGen,
@@ -455,7 +453,7 @@ export function createLayoutSlice(
           preview,
           recompile: wantsRecompile,
           snapshot: shownBefore?.volume_id === targetVolId ? shownBefore : null,
-          resolvers: [resolveResult],
+          intents: [intent],
         });
       }
       rt.typoPendingByVol.set(targetVolId, queue);
@@ -520,7 +518,7 @@ export function createLayoutSlice(
           const entryGen = entry.gen;
           if (get().projectGen !== entryGen) {
             // Discard stale entries without clearing pending patches queued for the new generation.
-            for (const resolve of entry.resolvers) resolve(false);
+            settleTypography(entry, false);
             continue;
           }
           rt.typoInFlightGen = entryGen;
@@ -530,6 +528,7 @@ export function createLayoutSlice(
             lastConfirmedGen = entryGen;
           }
 
+          let partitioned = false;
           let typographyCommitted = false;
           let acknowledged = false;
           let succeeded = false;
@@ -543,7 +542,18 @@ export function createLayoutSlice(
                   throw new QuireError('Incomplete typography reply', 'invalid_response');
                 }
                 return settings;
-              }, entry.guard);
+              }, entry.guard).catch((error: unknown) => {
+                // An invalid input rejects the whole candidate before mutation. A missing
+                // acknowledgment can mean the engine already saved it and must not be replayed.
+                if (!(error instanceof QuireError) || error instanceof BeforeCommandError ||
+                    error.code !== 'invalid_input' || rt.disposed || get().projectGen !== entryGen ||
+                    get().client !== client || get().openingProject) throw error;
+                const parts = splitRefusedTypography(entry);
+                if (!parts.length) throw error;
+                rt.typoPendingByVol.set(volId, [...parts, ...(rt.typoPendingByVol.get(volId) ?? [])]);
+                partitioned = true;
+                return null;
+              });
               if (!result || get().projectGen !== entryGen) return false;
               const updated = result.settings;
               acknowledged = result.acknowledged;
@@ -659,8 +669,10 @@ export function createLayoutSlice(
             if (spreadRefreshes.has(volId)) await refreshSpreadAndReport(volId, entryGen);
             succeeded = ok === true && acknowledged && get().projectGen === entryGen;
           } finally {
-            if (!succeeded && entryGen === get().projectGen) h.invalidatePrintRequests();
-            for (const resolve of entry.resolvers) resolve(succeeded);
+            if (!partitioned) {
+              if (!succeeded && entryGen === get().projectGen) h.invalidatePrintRequests();
+              settleTypography(entry, succeeded);
+            }
           }
         }
       } finally {

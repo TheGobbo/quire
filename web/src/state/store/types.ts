@@ -275,8 +275,8 @@ export interface PendingTypography {
   recompile?: boolean;
   /** Settings shown before this queue entry's first optimistic apply (rollback fallback). */
   snapshot: VolumeSettingsView | null;
-  /** Resolvers for callers whose patches were merged into this pending entry. */
-  resolvers: Array<(ok: boolean) => void>;
+  /** Only independent calls can be separated after an atomic validation refusal. */
+  intents: Array<{ patch: TypographyPatch; resolvers: Array<(ok: boolean) => void> }>;
 }
 
 export interface PendingImposition {
