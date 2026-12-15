@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ChapterOverride, ChapterOverrideBounds, ChapterOverridePatch } from '@/client/types';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
-import { QBadge, QButton, QNumberInput, QSelect } from '@/ui';
+import { collectLeafIds } from '@/state/structureTree';
+import { QBadge, QButton, QNumberInput, QPendingSpinner, QSelect } from '@/ui';
 import { Eraser, SlidersHorizontal, Trash2 } from '@/ui/icons';
 import { CappedSectionList, formatSignedDelta, InspectorRow } from './InspectorRow';
 import type { overrideScope } from './overrideScope';
@@ -38,6 +39,8 @@ export function InspectorOverridesSection({
   const { t, formatNumber } = useI18n();
   const {
     selectedNodeId,
+    structure,
+    loadAllTreeNodes,
     activeVolumeId,
     volumeSettings,
     localAssets,
@@ -49,6 +52,8 @@ export function InspectorOverridesSection({
     updateTypography,
   } = useStudioShallow((s) => ({
     selectedNodeId: s.selectedNodeId,
+    structure: s.structure,
+    loadAllTreeNodes: s.loadAllTreeNodes,
     activeVolumeId: s.activeVolumeId,
     volumeSettings: s.volumeSettings,
     localAssets: s.localAssets,
@@ -60,7 +65,28 @@ export function InspectorOverridesSection({
     updateTypography: s.updateTypography,
   }));
 
-  const { owner, entries: overrideEntries, multipleBooks } = scope;
+  const { owner, entries, multipleBooks } = scope;
+  // Excluded chapters have no printed position. Resolve them in manuscript order
+  // only when an open section has retained settings outside the outline window.
+  const hasExcluded = entries.some((entry) => entry.printedBy === undefined);
+  const [failedOutline, setFailedOutline] = useState<string | null>(null);
+  const loading = hasExcluded && structure?.tree_truncated && failedOutline !== resetKey;
+  useEffect(() => {
+    if (!loading) return;
+    let current = true;
+    void loadAllTreeNodes().then((report) => {
+      if (current && (!report || report.tree_truncated)) setFailedOutline(resetKey);
+    });
+    return () => { current = false; };
+  }, [loading, loadAllTreeNodes, resetKey]);
+  const sourcePositions = useMemo(() => {
+    if (!hasExcluded || !structure || structure.tree_truncated) return null;
+    return new Map(collectLeafIds(structure.tree).map((id, index) => [id, index + 1]));
+  }, [hasExcluded, structure]);
+  const overrideEntries = hasExcluded
+    ? entries.filter(({ nodeId, printedBy }) => printedBy !== undefined || sourcePositions?.has(nodeId))
+    : entries;
+
   const bookName = (id: number) => t('pane.volBadge', { id });
   const book = bookName(activeVolumeId);
   const titleCounts = useMemo(() => {
@@ -70,7 +96,7 @@ export function InspectorOverridesSection({
   }, [chapterTitleById]);
   const titleOf = (id: number) => {
     const title = chapterTitleById.get(id);
-    const position = owner.get(id)?.position;
+    const position = owner.get(id)?.position ?? sourcePositions?.get(id);
     if (!position) return title || t('pane.excludedTag');
     if (!title) return t('inspector.overrideFallbackTitle', { id: position });
     return titleCounts.get(title) === 1 ? title : `${formatNumber(position, 0)} · ${title}`;
@@ -409,12 +435,25 @@ export function InspectorOverridesSection({
         }}
       />
 
-      {overrideEntries.length > 0 && (
+      {overrideEntries.length < entries.length && (
+        loading ? <QPendingSpinner pending variant="inline" label={t('pane.loadingChapters')} /> : (
+          <p className={styles.emptyHint} role="status">
+            {t('pane.loadChaptersFailed')}{' '}
+            {structure?.tree_truncated && (
+              <QButton variant="secondary" size="xs" onClick={() => setFailedOutline(null)}>
+                {t('pane.retryLoadChapters')}
+              </QButton>
+            )}
+          </p>
+        )
+      )}
+      {entries.length > 0 && (
         <div className={styles.clearAllRow}>
           <QButton
             variant="ghost"
             size="xs"
             icon={<Eraser size={12} />}
+            disabled={loading}
             busy={busyAction === 'clear'}
             held={busyAction !== 'clear' && (isBusy || held)}
             title={isBusy || held ? holdTip : undefined}
