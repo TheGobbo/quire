@@ -39,6 +39,7 @@ import {
   type ExportManuscriptInput,
   type ExportPresetArgs,
   type FontRegisterResult,
+  type FontUploadName,
   type FontRemoval,
   type ImageDiagnostic,
   type ImageDpiCapsReport,
@@ -1375,17 +1376,22 @@ export class WasmWorkerQuireClient implements QuireClient {
       filenames: res.filenames,
       project_changed: await this.projectFontsChanged(res.previousFontKey),
       skippedVariableCount: res.skippedVariableCount,
+      replacedCount: res.replacedCount,
       skippedCorruptCount: res.skippedCorruptCount ?? 0,
       skippedCorruptNames: Array.isArray(res.skippedCorruptNames) ? res.skippedCorruptNames : [],
     };
   }
 
-  normalizeFontFilename(filename: string, headerBytes?: Uint8Array): Promise<string> {
-    if (headerBytes && headerBytes.byteLength > 0) {
+  normalizeFontFilename(filename: string, headerBytes?: Uint8Array): Promise<FontUploadName> {
+    if (headerBytes) {
       const copy = new Uint8Array(headerBytes.subarray(0, Math.min(headerBytes.byteLength, 16)));
       return this.call('normalizeFontFilename', [filename, copy], [copy.buffer]);
     }
     return this.call('normalizeFontFilename', [filename]);
+  }
+
+  ornamentUploadId(filename: string, typed: string, existing: string[]): Promise<string | null> {
+    return this.call('ornamentUploadId', [filename, typed, existing]);
   }
 
   /** Rebuild exactly the preflighted snapshot, without activating other tabs' uploads. */

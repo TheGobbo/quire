@@ -2519,6 +2519,10 @@ describe('LocalHttpQuireClient', () => {
           headers: { 'Content-Type': 'application/octet-stream' },
         });
       }
+      if (url.endsWith('/api/ornament-name')) {
+        const body = JSON.parse(String(init?.body)) as { typed: string };
+        return jsonResponse(body.typed === 'missing' ? {} : { id: body.typed || null });
+      }
       if (url.endsWith('/api/font-name')) {
         const body = JSON.parse(String(init?.body ?? '{}')) as { filename: string; header_base64?: string };
         if (body.filename.endsWith('.txt')) {
@@ -2530,6 +2534,7 @@ describe('LocalHttpQuireClient', () => {
         }
         return jsonResponse({
           stored_name: body.header_base64 ? `${body.filename}.otf` : body.filename,
+          key: 'from-engine',
         });
       }
       const req = JSON.parse(String(init?.body ?? '{}')) as {
@@ -2631,9 +2636,17 @@ describe('LocalHttpQuireClient', () => {
         code: 'asset_not_found',
       });
 
+      await expect(client.ornamentUploadId('leaf.svg', 'Étoile', [])).resolves.toBe('Étoile');
+      await expect(client.ornamentUploadId('leaf.svg', '', [])).resolves.toBeNull();
+      await expect(client.ornamentUploadId('leaf.svg', 'missing', [])).rejects.toMatchObject({
+        code: 'invalid_response',
+      });
+
       // 6. normalizeFontFilename routes to /api/font-name (throwing QuireError on HTTP 200 rejection),
       //    and registerUserFont forwards skipped corrupt ZIP entries.
-      expect(await client.normalizeFontFilename('源ノ明朝.otf')).toBe('源ノ明朝.otf');
+      expect(await client.normalizeFontFilename('源ノ明朝.otf')).toEqual({
+        zip: false, stored_name: '源ノ明朝.otf', key: 'from-engine',
+      });
       await expect(client.normalizeFontFilename('notes.txt')).rejects.toMatchObject({
         name: 'QuireError',
         code: 'invalid_input',

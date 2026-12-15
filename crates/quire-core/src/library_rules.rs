@@ -106,6 +106,26 @@ pub fn find_colliding_name<'a>(
     folded
 }
 
+/// A reviewed library can authorize a folded name only if its actual file
+/// is unambiguous. An exact stored spelling can still be reviewed directly.
+/// Browser libraries may contain legacy filenames with a different upload name.
+pub fn font_upload_targets<'a>(
+    stored: &'a [String],
+    aliases: &[String],
+) -> BTreeMap<String, Option<&'a str>> {
+    let mut targets = BTreeMap::new();
+    for (name, spelling) in stored.iter().zip(stored).chain(stored.iter().zip(aliases)) {
+        let file = Some(name.as_str());
+        let target = targets
+            .entry(normalized_asset_key(spelling))
+            .or_insert(file);
+        if *target != file {
+            *target = None;
+        }
+    }
+    targets
+}
+
 /// Returns `true` when the base stem of `segment` (before the first `.`, trailing spaces
 /// ignored) is a Windows device name: `CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`,
 /// `COM0`..`COM9`, `LPT0`..`LPT9`, or `COM`/`LPT` with a superscript digit, in any case.
@@ -327,6 +347,70 @@ pub fn validate_asset_id(asset_id: &str) -> Result<(), LibraryRuleError> {
     ))
 }
 
+fn validate_craft_id(id: &str) -> Result<(), LibraryRuleError> {
+    validate_asset_id(id)?;
+    if id.contains('.') {
+        return Err(LibraryRuleError::invalid(
+            "asset_id for initials/ornaments/pages should be an identifier without a file extension (e.g. 'fleuron', not 'fleuron.png')",
+        ));
+    }
+    Ok(())
+}
+
+/// A typed name keeps its spelling unless it matches a stored ornament. For an
+/// automatic name, preserve recognizable Latin stems and give unnamed art a free ID.
+pub fn ornament_upload_id(
+    filename: &str,
+    typed: &str,
+    existing: &[String],
+) -> Result<String, LibraryRuleError> {
+    let typed = typed.trim();
+    let id = if typed.is_empty() {
+        let base = filename.rsplit(['/', '\\']).next().unwrap_or_default();
+        let stem = base.rsplit_once('.').map_or(base, |(stem, _)| stem);
+        let mut slug = String::new();
+        let mut separator = false;
+        for ch in stem
+            .nfd()
+            .filter(|&c| !unicode_normalization::char::is_combining_mark(c))
+        {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-') {
+                if slug.is_empty() && !ch.is_ascii_alphanumeric() {
+                    continue;
+                }
+                if separator && !slug.is_empty() {
+                    slug.push('-');
+                }
+                separator = false;
+                slug.push(ch);
+                if slug.len() >= MAX_ASSET_ID_BYTES {
+                    break;
+                }
+            } else {
+                separator = true;
+            }
+        }
+        slug.truncate(MAX_ASSET_ID_BYTES);
+        let stem = slug.trim_end_matches(['_', '-']);
+        if validate_craft_id(stem).is_err() {
+            let taken: HashSet<_> = existing.iter().map(|id| normalized_asset_key(id)).collect();
+            let mut name = String::from("ornament");
+            for n in 2.. {
+                if !taken.contains(&name) {
+                    break;
+                }
+                name = format!("ornament-{n}");
+            }
+            return Ok(name);
+        }
+        stem.to_string()
+    } else {
+        validate_craft_id(typed)?;
+        typed.to_string()
+    };
+    Ok(find_colliding_name(existing.iter().map(String::as_str), &id).map_or(id, str::to_owned))
+}
+
 /// Only an explicit quarantine digest can authorize purging an embedded
 /// face. Its former filename might already refer to a different library file.
 pub fn font_quarantine_removal(
@@ -360,12 +444,7 @@ pub fn validate_craft_upload<'a>(
             "category must be 'initials', 'ornaments', or 'pages'",
         ));
     }
-    validate_asset_id(asset_id)?;
-    if asset_id.contains('.') {
-        return Err(LibraryRuleError::invalid(
-            "asset_id for initials/ornaments/pages should be an identifier without a file extension (e.g. 'fleuron', not 'fleuron.png')",
-        ));
-    }
+    validate_craft_id(asset_id)?;
     let (mime, _) =
         validate_and_decode_image_asset(mime_hint, bytes).map_err(|err| LibraryRuleError {
             reason: Some(err.reason()),
@@ -428,6 +507,12 @@ fn sniff_font_ext(bytes: &[u8]) -> Option<&'static str> {
         b"\x00\x01\x00\x00" | b"true" | b"typ1" => Some("ttf"),
         _ => None,
     }
+}
+
+/// The file picker and the installer must agree on whether one approval
+/// covers a collection of entries or a single face file.
+pub fn is_font_zip_upload(filename: &str, bytes: &[u8]) -> bool {
+    crate::typeset::is_zip_bytes(bytes) || filename.to_ascii_lowercase().ends_with(".zip")
 }
 
 fn invalid_font_filename() -> LibraryRuleError {
@@ -565,6 +650,79 @@ mod tests {
                 .map(|(_, n)| *n);
             find_colliding_name(names, "fleuron").map(String::from)
         }
+    }
+
+    #[test]
+    fn proposed_ornament_names_follow_craft_admission_and_stored_spelling() {
+        let taken = ["Ornament", "ornament-2", "Écume", "ΟΣ1"].map(String::from);
+        for (file, typed, expected) in [
+            ("Étoile.png", "", "Etoile"),
+            ("E\u{301}toile de nuit.webp", "", "Etoile-de-nuit"),
+            ("---fleuron_01---.png", "", "fleuron_01"),
+            ("花.png", "", "ornament-3"),
+            ("CON.png", "", "ornament-3"),
+            ("_.svg", "e\u{301}cume", "Écume"),
+            ("_.svg", "Ος1", "Ος1"),
+            ("_.svg", "Οσ1", "ΟΣ1"),
+        ] {
+            let id = ornament_upload_id(file, typed, &taken).unwrap();
+            assert_eq!(id, expected);
+            validate_craft_upload("ornaments", &id, "image/svg+xml", SVG).unwrap();
+        }
+        for invalid in [
+            "a.png",
+            "-edge",
+            "a/b",
+            "COM¹",
+            "a\u{85}b",
+            &"名".repeat(27),
+        ] {
+            assert!(ornament_upload_id("x.svg", invalid, &taken).is_err());
+            assert!(validate_craft_upload("ornaments", invalid, "image/svg+xml", SVG).is_err());
+        }
+        let long = "á".repeat(MAX_ASSET_ID_BYTES + 4);
+        assert_eq!(
+            ornament_upload_id(&long, "", &[]).unwrap(),
+            "a".repeat(MAX_ASSET_ID_BYTES)
+        );
+    }
+
+    #[test]
+    fn zip_selection_uses_the_installers_filename_or_signature_rule() {
+        for name in ["faces.ttf", "faces.zip", "FACES.ZIP", "book"] {
+            assert!(is_font_zip_upload(name, b"PK\x03\x04"));
+        }
+        for bytes in [b"OTTO".as_slice(), b"ttcf", b"\0\x01\0\0", b""] {
+            assert!(is_font_zip_upload("bundle.ZIP", bytes));
+            assert!(!is_font_zip_upload("broken.otf", bytes));
+        }
+    }
+
+    #[test]
+    fn ambiguous_replacements_never_depend_on_library_enumeration_order() {
+        for [a, b] in [
+            ["Name.ttf", "NAME.ttf"],
+            ["Résumé.ttf", "Re\u{301}sume\u{301}.ttf"],
+            ["ΟΣ2.ttf", "Οσ2.ttf"],
+        ] {
+            for order in [[a, b], [b, a]] {
+                let stored = order.map(String::from);
+                let actual = font_upload_targets(&stored, &[]);
+                assert_eq!(actual[&normalized_asset_key(a)], None);
+                for name in &stored {
+                    assert_eq!(
+                        find_colliding_name(stored.iter().map(String::as_str), name),
+                        Some(name.as_str())
+                    );
+                }
+            }
+        }
+        let names = ["Palm Leaf.ttf", "Palm_Leaf.ttf", "Stem Cap.ttf"].map(String::from);
+        let aliases = ["Palm_Leaf.ttf", "Palm_Leaf.ttf", "Stem_Cap.ttf"].map(String::from);
+        let map = font_upload_targets(&names, &aliases);
+        assert_eq!(map["palm_leaf.ttf"], None);
+        assert_eq!(map["palm leaf.ttf"], Some("Palm Leaf.ttf"));
+        assert_eq!(map["stem_cap.ttf"], Some("Stem Cap.ttf"));
     }
 
     #[test]

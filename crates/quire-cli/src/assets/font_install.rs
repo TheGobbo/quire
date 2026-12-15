@@ -1,8 +1,9 @@
 use super::*;
 use quire_core::library_rules::{
-    check_font_conflicts, extract_font_upload_zip, font_upload_name, validate_font_upload,
+    check_font_conflicts, extract_font_upload_zip, font_upload_name, is_font_zip_upload,
+    validate_font_upload,
 };
-use quire_core::typeset::{ExtractedFontFile, FontZipExtraction, is_zip_bytes};
+use quire_core::typeset::{ExtractedFontFile, FontZipExtraction};
 
 impl AssetLibrary {
     /// Individual files and ZIPs follow the same admission and publication rules.
@@ -14,18 +15,17 @@ impl AssetLibrary {
         overwrite: bool,
         expected_revision: Option<&str>,
     ) -> Result<InstalledFontsReport, HostOpError> {
-        let extracted =
-            if raw_filename.to_ascii_lowercase().ends_with(".zip") || is_zip_bytes(&bytes) {
-                extract_font_upload_zip(&bytes)?
-            } else {
-                let filename = font_upload_name(raw_filename, &bytes)?;
-                FontZipExtraction {
-                    fonts: vec![ExtractedFontFile { filename, bytes }],
-                    skipped_variable_count: 0,
-                    skipped_corrupt_count: 0,
-                    skipped_corrupt_names: Vec::new(),
-                }
-            };
+        let extracted = if is_font_zip_upload(raw_filename, &bytes) {
+            extract_font_upload_zip(&bytes)?
+        } else {
+            let filename = font_upload_name(raw_filename, &bytes)?;
+            FontZipExtraction {
+                fonts: vec![ExtractedFontFile { filename, bytes }],
+                skipped_variable_count: 0,
+                skipped_corrupt_count: 0,
+                skipped_corrupt_names: Vec::new(),
+            }
+        };
         self.install_fonts(
             session,
             extracted,
@@ -109,6 +109,7 @@ impl AssetLibrary {
                 .chain(stored_names.iter().chain(&reinstalled).map(String::as_str)),
         )?;
         check_font_conflicts(&stored_names, overwrite)?;
+        let replaced_count = stored_names.len();
 
         // Overwriting reloads the whole library. Read it before any write so
         // deferred sibling changes are included and a failed read changes nothing.
@@ -212,6 +213,7 @@ impl AssetLibrary {
             }
         }
         Ok(InstalledFontsReport {
+            replaced_count,
             filenames,
             saved_paths,
             faces_added,

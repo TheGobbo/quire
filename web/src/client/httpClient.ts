@@ -24,6 +24,7 @@ import {
   type ExportManuscriptInput,
   type ExportPresetArgs,
   type FontRegisterResult,
+  type FontUploadName,
   type FontRemoval,
   type ImageDiagnostic,
   type ImageDpiCapsReport,
@@ -1650,6 +1651,7 @@ export class LocalHttpQuireClient implements QuireClient {
       project_changed?: boolean;
       faces_added?: number;
       skipped_variable_count?: number;
+      replaced_count?: number;
       skipped_corrupt_count?: number;
       skipped_corrupt_names?: string[];
       loaded_font_families: string[];
@@ -1663,6 +1665,7 @@ export class LocalHttpQuireClient implements QuireClient {
       filenames,
       project_changed: res.project_changed,
       skippedVariableCount: res.skipped_variable_count ?? 0,
+      replacedCount: res.replaced_count,
       skippedCorruptCount: res.skipped_corrupt_count ?? 0,
       skippedCorruptNames: Array.isArray(res.skipped_corrupt_names)
         ? res.skipped_corrupt_names.filter((n): n is string => typeof n === 'string')
@@ -1670,9 +1673,9 @@ export class LocalHttpQuireClient implements QuireClient {
     };
   }
 
-  async normalizeFontFilename(filename: string, headerBytes?: Uint8Array): Promise<string> {
+  async normalizeFontFilename(filename: string, headerBytes?: Uint8Array): Promise<FontUploadName> {
     const payload: { filename: string; header_base64?: string } = { filename };
-    if (headerBytes && headerBytes.byteLength > 0) {
+    if (headerBytes) {
       const slice = headerBytes.subarray(0, Math.min(headerBytes.byteLength, 16));
       let bin = '';
       for (let i = 0; i < slice.length; i += 1) {
@@ -1697,16 +1700,19 @@ export class LocalHttpQuireClient implements QuireClient {
     }
     const data = await readReply<{
       stored_name?: string | null;
+      key?: string;
+      zip?: boolean;
       error?: string;
       code?: string;
     }>(resp);
-    if (typeof data.stored_name !== 'string') {
+    if (data.zip) return { zip: true };
+    if (typeof data.stored_name !== 'string' || typeof data.key !== 'string') {
       throw new QuireError(
         data.error || 'Font filename check failed',
         data.code || 'invalid_input',
       );
     }
-    return data.stored_name;
+    return { zip: false, stored_name: data.stored_name, key: data.key };
   }
 
   async registerCraftAsset(
@@ -1727,17 +1733,29 @@ export class LocalHttpQuireClient implements QuireClient {
     });
   }
 
-  async identifyInitials(names: string[]): Promise<Record<string, string>> {
-    const resp = await request(`${this.baseUrl}/api/initial-letters`, {
+  async ornamentUploadId(filename: string, typed: string, existing: string[]): Promise<string | null> {
+    const { id } = await this.assetName<{ id: string | null }>('ornament-name', { filename, typed, existing });
+    if (id !== null && typeof id !== 'string') {
+      throw new QuireError('Missing or invalid ornament name', 'invalid_response');
+    }
+    return id;
+  }
+
+  identifyInitials(names: string[]): Promise<Record<string, string>> {
+    return this.assetName('initial-letters', names);
+  }
+
+  private async assetName<T>(path: string, input: unknown): Promise<T> {
+    const resp = await request(`${this.baseUrl}/api/${path}`, {
       method: 'POST',
       headers: this.headers({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify(names),
+      body: JSON.stringify(input),
     });
     if (!resp.ok) {
       const raw = await resp.text().catch(() => resp.statusText);
       throw buildHttpQuireError(raw, resp.statusText, undefined, resp.status);
     }
-    return readReply<Record<string, string>>(resp);
+    return readReply<T>(resp);
   }
 
   async listLocalAssets(): Promise<LocalAssetListing> {
@@ -1747,6 +1765,7 @@ export class LocalHttpQuireClient implements QuireClient {
         fonts: string[];
         font_families?: Record<string, string[]>;
         font_digests?: Record<string, string>;
+        font_upload_targets?: Record<string, string | null>;
         initials: string[];
         initial_letters?: Record<string, string>;
         ornaments: string[];
@@ -1765,6 +1784,7 @@ export class LocalHttpQuireClient implements QuireClient {
       loaded_font_families: res.loaded_font_families ?? [],
       font_families: res.library.font_families ?? {},
       font_digests: res.library.font_digests ?? {},
+      font_upload_targets: res.library.font_upload_targets,
       quarantined_fonts: res.library.quarantined_fonts ?? [],
     };
   }

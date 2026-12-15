@@ -40,6 +40,7 @@ use self::system_fonts::{shared_base_system_fonts, shared_cjk_system_fonts};
 
 #[derive(Debug, Clone)]
 pub struct InstalledFontsReport {
+    pub replaced_count: usize,
     pub filenames: Vec<String>,
     pub saved_paths: Vec<String>,
     pub faces_added: usize,

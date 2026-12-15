@@ -3751,6 +3751,43 @@ fn http_structured_errors_skip_file_output_bookshelf_download_and_font_name() {
     let font_name_json: serde_json::Value =
         serde_json::from_str(font_name_resp.split("\r\n\r\n").nth(1).unwrap()).unwrap();
     assert_eq!(font_name_json["stored_name"], "源ノ明朝.otf");
+    assert_eq!(font_name_json["key"], "源ノ明朝.otf");
+
+    for (path, body, expected) in [
+        (
+            "ornament-name",
+            serde_json::json!({"filename":"f.svg","typed":"Οσ1","existing":["ΟΣ1"]}),
+            serde_json::json!("ΟΣ1"),
+        ),
+        (
+            "ornament-name",
+            serde_json::json!({"filename":"f.svg","typed":"COM¹","existing":[]}),
+            serde_json::json!(null),
+        ),
+        (
+            "ornament-name",
+            serde_json::json!({"filename":"花.png","typed":"","existing":["Ornament"]}),
+            serde_json::json!("ornament-2"),
+        ),
+        (
+            "font-name",
+            serde_json::json!({"filename":"Book.ttf","header_base64":"UEsDBA=="}),
+            serde_json::json!(true),
+        ),
+    ] {
+        let size = body.to_string().len();
+        let response = send_raw_http(
+            &state,
+            &format!(
+                "POST /api/{path} HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Type: application/json\r\nContent-Length: {size}\r\n\r\n{body}",
+            ),
+        );
+        assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
+        let result: serde_json::Value =
+            serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap();
+        let field = if path == "font-name" { "zip" } else { "id" };
+        assert_eq!(result.get(field), Some(&expected));
+    }
 
     // Non-font pre-checks return HTTP 200 with stored_name: null + structured error code
     // so browsers do not log console errors on expected upload rejections.

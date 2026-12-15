@@ -27,6 +27,7 @@ impl McpServer {
         let library = if http_ctx.is_some() {
             json!({
                 "library_revision": listing.library_revision,
+                "font_upload_targets": quire_core::library_rules::font_upload_targets(&listing.fonts, &[]),
                 "fonts": listing.fonts,
                 "font_families": listing.font_families,
                 "font_digests": listing.font_digests,
@@ -78,6 +79,7 @@ impl McpServer {
         }
         let mut out = json!({
             "filenames": report.filenames,
+            "replaced_count": report.replaced_count,
             "project_changed": self.session.archive_font_key() != fonts,
             "faces_added": report.faces_added,
             "skipped_variable_count": report.skipped_variable_count,

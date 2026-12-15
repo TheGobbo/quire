@@ -5,6 +5,7 @@ import { currentReport, MAX_PROBLEMS, structureSlicePatch } from './helpers';
 import { readLocalFile, type RuntimeHelpers } from './runtimeHelpers';
 import type {
   RegisterFontOutcome,
+  FontUploadItem,
   SliceSet,
   StoreGet,
   StoreInternals,
@@ -101,7 +102,8 @@ export function createAssetsSlice(
     const details: string[] = [];
     let failed = 0;
     let writeError: { error: QuireError; file: string } | undefined;
-    const reject = (file: File, error: unknown) => {
+    // A stale or unconfirmed write consumes the reviewed destination.
+    const reject = (file: File, error: unknown): boolean => {
       const err = outcomeUnknown(error) ? unconfirmedWrite(error) : error;
       if (err instanceof QuireError && (
         err.code === 'write_unconfirmed' || err.code === 'recovery_required' ||
@@ -112,10 +114,10 @@ export function createAssetsSlice(
             (err.code === 'write_unconfirmed' && writeError.error.code !== 'recovery_required')) {
           writeError = { error: err, file: file.name };
         }
-        return;
+        return true;
       }
       failed++;
-      if (details.length >= MAX_PROBLEMS) return;
+      if (details.length >= MAX_PROBLEMS) return false;
       const reason = humanizeError(err, t);
       const line = t('warn.withSourceFile', {
         file: file.name,
@@ -123,6 +125,7 @@ export function createAssetsSlice(
       });
       details.push(line.length <= MAX_UPLOAD_DETAIL_CHARS ? line
         : line.slice(0, MAX_UPLOAD_DETAIL_CHARS).replace(/[\uD800-\uDBFF]$/, '') + '…');
+      return false;
     };
     const finish = (saved: number, summary: () => string) => {
       if (failed > details.length) details.push(t('replaceSource.moreOmitted', { count: failed - details.length }));
@@ -143,8 +146,10 @@ export function createAssetsSlice(
   };
 
   const fontSummary = (
-    previous: Set<string>, families: string[], names: string[], fallback: string, replaced: boolean,
-  ) => names.length <= 1
+    previous: Set<string>, families: string[], names: string[], fallback: string, replaced: number,
+  ) => replaced > 0 && replaced < names.length
+    ? deps.i18n.t('toast.fontsMixed', { added: names.length - replaced, replaced })
+    : names.length <= 1
     ? deps.i18n.t(replaced ? 'toast.fontReplaced' : 'toast.fontAdded', { name: names[0] ?? fallback })
     : deps.i18n.tp(replaced ? 'toast.fontsReplaced' : 'toast.fontsAdded', names.length, {
         count: names.length,
@@ -284,7 +289,7 @@ export function createAssetsSlice(
       await h.runAction((client) => refreshLibrary(client, get().projectGen));
     },
 
-    normalizeFontFilename: async (file: File): Promise<string | null> => {
+    normalizeFontFilename: async (file) => {
       const client = get().client;
       if (!client?.normalizeFontFilename) return null;
       try {
@@ -301,7 +306,7 @@ export function createAssetsSlice(
       opts?: { silent?: boolean; libraryRevision?: string },
     ): Promise<RegisterFontOutcome | null> => {
       const prevFamilies = new Set(get().localAssets?.loaded_font_families ?? []);
-      const prevFonts = new Set((get().localAssets?.fonts ?? []).map((f) => f.toLowerCase()));
+      const prevFonts = new Set(get().localAssets?.fonts ?? []);
       return runLibraryWrite('fonts', opts, async (client, libraryRevision): Promise<RegisterFontOutcome | null> => {
         const gen = get().projectGen;
         let result: FontRegisterResult;
@@ -324,7 +329,7 @@ export function createAssetsSlice(
         if (!current(gen)) return null;
         if (!opts?.silent) {
           const names = result.filenames;
-          const replaced = (names.length > 0 ? names : [file.name]).some((name) => prevFonts.has(name.toLowerCase()));
+          const replaced = result.replacedCount ?? names.filter((name) => prevFonts.has(name)).length;
           h.pushToast('ok', fontSummary(prevFamilies, result.families, names, file.name, replaced));
         }
         const skippedCorrupt = result.skippedCorruptCount ?? 0;
@@ -342,24 +347,39 @@ export function createAssetsSlice(
       });
     },
 
-    registerUserFontsBatch: async (files, overwrite, opts) => {
+    registerUserFontsBatch: async (items, opts) => {
       const gen = get().projectGen;
       const previous = new Set(get().localAssets?.loaded_font_families ?? []);
       const names: string[] = [];
-      const conflicts: File[] = [];
+      const conflicts: FontUploadItem[] = [];
+      const reserved = new Set<string>();
       const report = batchReport();
+      let replaced = 0;
       let families: string[] = [];
-      for (const file of files) {
-        const outcome = await get().registerUserFont(file, overwrite, { ...opts, silent: true });
+      for (const item of items) {
+        if (opts?.current && !opts.current()) break;
+        const { file, key, existing } = item;
+        // Either the reviewed file or its upload name can have another spelling.
+        if (existing === null || (key && reserved.has(key)) || (existing && reserved.has(existing))) {
+          report.reject(file, deps.i18n.t('assets.duplicateFont'));
+          continue;
+        }
+        const outcome = await get().registerUserFont(file, !!existing, { ...opts, silent: true });
         if (!current(gen) || !outcome) return null;
-        if (outcome.status === 'conflict') conflicts.push(file);
-        else if (outcome.status === 'rejected') report.reject(file, outcome.error);
-        else {
+        if (outcome.status === 'conflict') conflicts.push(item);
+        else if (outcome.status === 'rejected') {
+          // Only a definite rejection leaves this name available. A lost
+          // reply can hide a committed write under the old approval.
+          if (!report.reject(file, outcome.error)) continue;
+        } else {
+          replaced += outcome.result.replacedCount ?? Number(!!existing);
           names.push(...outcome.result.filenames);
           families = outcome.result.families;
         }
+        if (key) reserved.add(key);
+        if (existing) reserved.add(existing);
       }
-      report.finish(names.length, () => fontSummary(previous, families, names, names.slice(0, 2).join(', '), overwrite));
+      report.finish(names.length, () => fontSummary(previous, families, names, names.slice(0, 2).join(', '), replaced));
       return conflicts;
     },
 
@@ -407,26 +427,23 @@ export function createAssetsSlice(
       return ok === true;
     },
 
-    registerCraftAssetsBatch: async (
-      category: 'initials' | 'ornaments' | 'pages',
-      items: Array<{ assetId: string; file: File }>,
-      overwrite = true,
-      opts?: { onConflicts?: (conflictIds: string[]) => void; libraryRevision?: string },
-    ): Promise<string[]> => {
+    registerCraftAssetsBatch: async (category, items, overwrite = true, opts) => {
       const uploaded: string[] = [];
       const report = batchReport();
       const conflicts: string[] = [];
       const gen = get().projectGen;
       await runLibraryWrite(category, opts, async (client, revision) => {
         for (const item of items) {
+          if (opts?.current && !opts.current()) break;
+          const replace = typeof overwrite === 'boolean' ? overwrite : overwrite.has(item.assetId);
           try {
-            const ok = await uploadCraftAsset(client, gen, category, item.assetId, item.file, overwrite, revision);
+            const ok = await uploadCraftAsset(client, gen, category, item.assetId, item.file, replace, revision);
             if (!ok) return;
             uploaded.push(item.assetId);
           } catch (err) {
             if (!current(gen)) return;
             if (
-              !overwrite &&
+              !replace &&
               err instanceof QuireError &&
               err.code === 'asset_exists' &&
               opts?.onConflicts
@@ -441,7 +458,7 @@ export function createAssetsSlice(
         else if (!report.hasWriteError) await refreshLibrary(client, gen);
         if (!current(gen)) return;
         report.finish(uploaded.length, () => deps.i18n.t(
-          overwrite ? 'toast.assetsBatchUpdated' : 'toast.assetsBatchRegistered',
+          (typeof overwrite === 'boolean' ? overwrite : overwrite.size) ? 'toast.assetsBatchUpdated' : 'toast.assetsBatchRegistered',
           { count: uploaded.length, category: deps.i18n.t(`assets.category.${category}`) },
         ));
         if (conflicts.length > 0) {

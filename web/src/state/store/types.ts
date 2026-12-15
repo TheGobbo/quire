@@ -20,6 +20,7 @@ import type {
   ExportManuscriptInput,
   ExportPresetArgs,
   FontRegisterResult,
+  FontUploadName,
   ImageDiagnostic,
   ImageOccurrenceCaption,
   ImageSpecPatch,
@@ -243,6 +244,13 @@ export type CompileState = 'idle' | 'compiling' | 'imposing' | 'ready' | 'error'
 export interface TestPrintReport {
   filename: string;
   warnings: string[];
+}
+
+export interface FontUploadItem {
+  file: File;
+  key?: string;
+  /** A reviewed filename, null for an ambiguous target, or absent for an unapproved upload. */
+  existing?: string | null;
 }
 
 export type RegisterFontOutcome =
@@ -799,17 +807,16 @@ export interface StudioActions {
   }) => Promise<NudgeReport | null>;
 
   refreshAssets: () => Promise<void>;
-  normalizeFontFilename: (file: File) => Promise<string | null>;
+  normalizeFontFilename: (file: File) => Promise<FontUploadName | null>;
   registerUserFont: (
     file: File,
     overwrite?: boolean,
     opts?: { silent?: boolean; libraryRevision?: string },
   ) => Promise<RegisterFontOutcome | null>;
   registerUserFontsBatch: (
-    files: File[],
-    overwrite: boolean,
-    opts?: { libraryRevision?: string },
-  ) => Promise<File[] | null>;
+    items: FontUploadItem[],
+    opts?: { libraryRevision?: string; current?: () => boolean },
+  ) => Promise<FontUploadItem[] | null>;
   registerCraftAsset: (
     category: 'initials' | 'ornaments' | 'pages',
     assetId: string,
@@ -820,8 +827,8 @@ export interface StudioActions {
   registerCraftAssetsBatch: (
     category: 'initials' | 'ornaments' | 'pages',
     items: Array<{ assetId: string; file: File }>,
-    overwrite?: boolean,
-    opts?: { onConflicts?: (conflictIds: string[]) => void; libraryRevision?: string },
+    overwrite?: boolean | ReadonlySet<string>,
+    opts?: { onConflicts?: (conflictIds: string[]) => void; libraryRevision?: string; current?: () => boolean },
   ) => Promise<string[]>;
   /**
    * Removes `assetIds` from the library as one change; `name` labels the toast. True only when
