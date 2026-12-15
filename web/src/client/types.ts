@@ -292,6 +292,7 @@ export interface EditBlockOptions {
 }
 
 export interface ReplaceTextOptions {
+  captionPlacements?: boolean;
   scopeNodeIds?: number[];
   find: string;
   replace: string;
@@ -306,6 +307,7 @@ export interface ReplaceTextOptions {
 }
 
 export interface SmartTypographyOptions {
+  captionPlacements?: boolean;
   scopeNodeIds?: number[];
   dryRun: boolean;
   /** Rules to run; omitted runs every rule. */

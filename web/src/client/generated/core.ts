@@ -1928,6 +1928,10 @@ export type ReplaceOptions = { case_sensitive: boolean, include_titles: boolean,
  */
 whole_word?: boolean, samples?: SampleWindow, 
 /**
+ * Match each placement of a shared image caption independently.
+ */
+caption_placements?: boolean, 
+/**
  * Specific change occurrences to exclude from this run.
  */
 skip?: Array<ChangeOccurrence>, 
@@ -1941,6 +1945,10 @@ export type SmartTypographyOptions = {
  * Rules to run; `None` runs every rule.
  */
 rules?: Array<SmartRule>, samples?: SampleWindow, 
+/**
+ * Match each placement of a shared image caption independently.
+ */
+caption_placements?: boolean, 
 /**
  * Specific change occurrences to exclude from this run.
  */

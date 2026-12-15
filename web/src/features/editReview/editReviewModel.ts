@@ -395,8 +395,8 @@ export function collectOccurrenceKeys(samples: readonly TypographyDiffSample[]):
   return keys;
 }
 
-/** A shared caption belongs to its first placement in the scan. Narrowing the
- * scan to another chapter can introduce matches absent from its review group. */
+/** A uniform update of a shared caption can fit even when a narrower edit
+ * would need too many overrides. Read every page against the same budget. */
 export function sharedCaptionNodes(
   images: readonly Pick<ImageDiagnostic, 'caption_override' | 'used_in_node_ids'>[],
 ): Set<number> {
@@ -409,34 +409,20 @@ export function sharedCaptionNodes(
   return ids;
 }
 
-/** A scoped caption edit can move the shared match to a different chapter.
- * Inside a quote this shifts the ordinals of the prose following that image. */
+/** Only an edited block can shift ordinals within it, including nested captions. */
 export function affectedReviewTargets(
-  images: readonly Pick<ImageDiagnostic, 'caption_override' | 'occurrences'>[],
   scope?: Pick<HistoryScope, 'node_ids' | 'blocks'>,
   only?: readonly ChangeOccurrence[],
 ) {
   const nodes = scope?.node_ids && new Set(scope.node_ids);
   const blocks = scope?.blocks && nodes?.size === 1 ? new Set(scope.blocks) : null;
-  const changed = (node: number, block?: number | null) =>
-    !nodes || (nodes.has(node) && (!blocks || (block != null && blocks.has(block))));
-
-  const selected = only && new Set(only.map((o) => `${o.node_id}:${o.block_index}`));
-  const linked = new Set<string>();
-  if (nodes) {
-    for (const { caption_override, occurrences } of images) {
-      if (!caption_override || !occurrences || occurrences.length < 2) continue;
-      if (!occurrences.some(({ node_id, block_index }) =>
-        changed(node_id, block_index) && (!selected || selected.has(`${node_id}:${block_index}`)),
-      )) continue;
-      for (const o of occurrences) linked.add(`${o.node_id}:${o.block_index}`);
-    }
-  }
-
+  const selected = only && new Set(only.map((o) => `${o.node_id}:${o.block_index ?? 'title'}`));
   return (key: string): number | null => {
     const occ = parseOccurrenceKey(key);
-    return occ && (changed(occ.node_id, occ.block_index) || linked.has(`${occ.node_id}:${occ.block_index}`))
-      ? occ.node_id : null;
+    if (!occ || (nodes && !nodes.has(occ.node_id))) return null;
+    if (blocks && (occ.block_index == null || !blocks.has(occ.block_index))) return null;
+    if (selected && !selected.has(`${occ.node_id}:${occ.block_index ?? 'title'}`)) return null;
+    return occ.node_id;
   };
 }
 
@@ -469,8 +455,8 @@ export async function fetchAllSamplePages<T>(
 
 /**
  * Quick Find's report with every match of the open chapter. The first read keeps the query's
- * scope for counts. Later pages can narrow to the chapter unless that would change the
- * ownership of a shared caption. Stepping back into a chapter needs its last
+ * scope for counts. Keep the scope for shared captions on later pages too.
+ * Stepping back into a chapter needs its last
  * match, so a failed page cannot turn the first page into the whole chapter.
  */
 export async function readChapterMatches(

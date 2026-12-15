@@ -1570,11 +1570,13 @@ describe('LocalHttpQuireClient', () => {
         caseSensitive: true,
         dryRun: false,
         includeTitles: false,
+        captionPlacements: true,
         only: [{ node_id: 2, block_index: 0, ordinal: 1 }],
         expectedStateVersion: 14,
       });
       await client.applySmartTypography({
         dryRun: false,
+        captionPlacements: true,
         skip: [{ node_id: 2, block_index: 3, ordinal: 0 }],
         expectedStateVersion: 15,
       });
@@ -1647,6 +1649,7 @@ describe('LocalHttpQuireClient', () => {
             case_sensitive: true,
             dry_run: false,
             include_titles: false,
+            caption_placements: true,
             only: [{ node_id: 2, block_index: 0, ordinal: 1 }],
             expected_state_version: 14,
           },
@@ -1655,6 +1658,7 @@ describe('LocalHttpQuireClient', () => {
           name: 'smart_typography',
           args: {
             dry_run: false,
+            caption_placements: true,
             skip: [{ node_id: 2, block_index: 3, ordinal: 0 }],
             expected_state_version: 15,
           },

@@ -8,6 +8,7 @@ use crate::testkit::run_seeded;
 
 fn exact() -> ReplaceOptions {
     ReplaceOptions {
+        caption_placements: false,
         case_sensitive: true,
         include_titles: false,
         whole_word: false,
@@ -1879,6 +1880,7 @@ fn replace_handles_nested_footnotes_and_aligns_blockquote_and_caption_offsets() 
         "foo",
         "bar",
         &ReplaceOptions {
+            caption_placements: false,
             case_sensitive: true,
             include_titles: false,
             whole_word: false,
@@ -1917,6 +1919,7 @@ fn replace_handles_nested_footnotes_and_aligns_blockquote_and_caption_offsets() 
         "foo",
         "bar",
         &ReplaceOptions {
+            caption_placements: false,
             case_sensitive: true,
             include_titles: false,
             whole_word: false,
@@ -2388,6 +2391,7 @@ fn replace_text_rejects_empty_or_whitespace_only_chapter_titles_on_dry_run_and_a
     };
 
     let opts = ReplaceOptions {
+        caption_placements: false,
         case_sensitive: true,
         include_titles: true,
         whole_word: false,
@@ -2441,6 +2445,7 @@ fn replace_text_rejects_empty_or_whitespace_only_chapter_titles_on_dry_run_and_a
     // With include_titles: false, deleting the same word from body text is allowed.
     let mut body_only = make_work();
     let body_opts = ReplaceOptions {
+        caption_placements: false,
         case_sensitive: true,
         include_titles: false,
         whole_word: false,
@@ -2580,6 +2585,7 @@ fn replace_text_enforces_whole_project_archive_growth_budget() {
     };
     let replacement = "y".repeat(500); // 1,000 * 500 = 500 KiB (< 512 KiB per-block cap)
     let opts = ReplaceOptions {
+        caption_placements: false,
         case_sensitive: true,
         include_titles: false,
         whole_word: false,
@@ -2991,6 +2997,162 @@ fn shared_caption_copies_check_capacity_and_archive_growth_before_any_edits() {
                 );
                 assert_eq!(overrides[&id], spec);
                 assert!(work.tree[1].blocks[0].plain_text().contains("Prose..."));
+            }
+        }
+    }
+}
+
+#[test]
+fn caption_placements_select_only_the_reviewed_ordinals_and_round_trip_history() {
+    use crate::archive::export_project_archive;
+    use crate::model::Project;
+    use crate::session::QuireSession;
+
+    let (work, id, mut spec) = shared_plate();
+    spec.caption_override = Some("First... Last...".into());
+    let mut project = Project::from_work(work);
+    project.image_overrides.insert(id.clone(), spec.clone());
+    let archive = export_project_archive(&project).unwrap();
+    let at = |node, block, ordinal| ChangeOccurrence {
+        node_id: NodeId(node),
+        block_index: Some(block),
+        ordinal,
+    };
+    // A repeated image in one chapter, a nested copy and an untouched later copy.
+    let included = vec![at(1, 0, 1), at(1, 1, 0), at(2, 0, 1)];
+    let excluded = vec![
+        at(1, 0, 0),
+        at(1, 1, 1),
+        at(2, 0, 0),
+        at(2, 0, 2),
+        at(3, 0, 0),
+        at(3, 0, 1),
+    ];
+    let mut expected = spec.clone();
+    for (key, value) in [
+        ("1:0", "First... Last…"),
+        ("1:1", "First… Last..."),
+        ("2:0.0", "First... Last…"),
+    ] {
+        expected
+            .occurrence_caption_overrides
+            .insert(key.into(), value.into());
+    }
+    for smart in [false, true] {
+        for only_mode in [false, true] {
+            let mut session = QuireSession::new();
+            session.load_project_archive(&archive).unwrap();
+            for dry in [true, false] {
+                let only = only_mode.then(|| included.clone());
+                let skip = (!only_mode).then(|| excluded.clone());
+                let (count, samples) = if smart {
+                    let options = SmartTypographyOptions {
+                        caption_placements: true,
+                        only,
+                        skip,
+                        ..Default::default()
+                    };
+                    let r = session
+                        .apply_smart_typography_with(None, dry, &options)
+                        .unwrap();
+                    (r.substitutions, r.samples)
+                } else {
+                    let options = ReplaceOptions {
+                        caption_placements: true,
+                        only,
+                        skip,
+                        ..exact()
+                    };
+                    let r = session
+                        .replace_text_with(None, "...", "…", &options, dry)
+                        .unwrap();
+                    (r.replacements, r.samples)
+                };
+                assert_eq!(count, included.len());
+                let mut selected = Vec::new();
+                for sample in samples {
+                    for seg in sample.segments {
+                        if let Some(ordinal) = seg.ordinal {
+                            selected.push(at(
+                                sample.node_id.0,
+                                sample.block_index.unwrap(),
+                                ordinal,
+                            ));
+                        }
+                    }
+                }
+                assert_eq!(selected, included);
+                assert_eq!(
+                    &session.project().unwrap().image_overrides[&id],
+                    if dry { &spec } else { &expected }
+                );
+                assert!(
+                    session.read_chapter(NodeId(2), 0, 1).unwrap().blocks[0]
+                        .text
+                        .contains("Prose...")
+                );
+            }
+            session.undo().unwrap();
+            assert_eq!(session.project().unwrap().image_overrides[&id], spec);
+            session.redo().unwrap();
+            assert_eq!(session.project().unwrap().image_overrides[&id], expected);
+        }
+    }
+}
+
+#[test]
+fn caption_placements_keep_uniform_edits_compact_and_protect_a_skipped_copy() {
+    use crate::model::MAX_OCCURRENCE_CAPTION_OVERRIDES;
+
+    for smart in [true, false] {
+        for protect in [false, true] {
+            let (mut work, id, mut spec) = shared_plate();
+            let count = MAX_OCCURRENCE_CAPTION_OVERRIDES + 2;
+            work.tree.truncate(1);
+            let blocks = &mut work.tree[0].blocks;
+            blocks.resize(count, blocks[0].clone());
+            spec.occurrence_caption_overrides.clear();
+            let mut overrides = BTreeMap::from([(id.clone(), spec.clone())]);
+            for dry in [true, false] {
+                let skip = protect.then(|| {
+                    vec![ChangeOccurrence {
+                        node_id: NodeId(1),
+                        block_index: Some(1),
+                        ordinal: 0,
+                    }]
+                });
+                let changed = if smart {
+                    let options = SmartTypographyOptions {
+                        caption_placements: true,
+                        skip,
+                        ..Default::default()
+                    };
+                    apply_smart_typography(&mut work, &mut overrides, None, dry, &options)
+                        .unwrap()
+                        .substitutions
+                } else {
+                    let options = ReplaceOptions {
+                        caption_placements: true,
+                        skip,
+                        ..exact()
+                    };
+                    replace_text(&mut work, &mut overrides, None, "...", "…", &options, dry)
+                        .unwrap()
+                        .replacements
+                };
+                assert_eq!(changed, count - usize::from(protect));
+                if dry {
+                    assert_eq!(overrides[&id], spec);
+                }
+            }
+            let result = &overrides[&id];
+            assert_eq!(result.caption_override.as_deref(), Some("Shared…"));
+            assert_eq!(
+                result.occurrence_caption_overrides.len(),
+                usize::from(protect)
+            );
+            if protect {
+                assert_eq!(result.occurrence_caption_overrides["1:1"], "Shared...");
             }
         }
     }

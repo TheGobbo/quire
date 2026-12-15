@@ -1608,6 +1608,7 @@ impl QuireSession {
         include_titles: bool,
     ) -> Result<ReplaceReport, SessionError> {
         let opts = ReplaceOptions {
+            caption_placements: false,
             case_sensitive,
             include_titles,
             whole_word: false,

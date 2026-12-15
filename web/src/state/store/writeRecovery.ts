@@ -48,9 +48,9 @@ export function createWriteRecovery(
     scope?: Pick<HistoryScope, 'node_ids' | 'blocks'>,
     only?: readonly ChangeOccurrence[],
   ) => {
-    const { editTool, structure, images, patchEditTool } = get();
+    const { editTool, structure, patchEditTool } = get();
     if (!editTool.skippedKeys.length && !editTool.currentOccurrenceKey) return;
-    const affected = affectedReviewTargets(images, scope, only);
+    const affected = affectedReviewTargets(scope, only);
     const removed = new Set<number>();
     const skippedKeys = editTool.skippedKeys.filter((key) => {
       const nodeId = affected(key);

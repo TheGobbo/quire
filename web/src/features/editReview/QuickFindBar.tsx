@@ -253,6 +253,7 @@ export function QuickFindBar() {
     () => scopeNodeIds === null ? null : ({
       query: {
         scopeNodeIds,
+        captionPlacements: true,
         find: findQuery,
         replace: replaceVal,
         caseSensitive,

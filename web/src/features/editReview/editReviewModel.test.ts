@@ -197,19 +197,17 @@ describe('fetchAllSamplePages', () => {
 });
 
 describe('affectedReviewTargets', () => {
-  it('invalidates shifted quote ordinals only in blocks sharing the changed caption', () => {
-    const occurrences = [1, 2, 3].map((node_id) => ({
-      node_id, block_index: 1, occurrence_key: `${node_id}:1.0`, node_title: 'Chapter',
-    }));
-    const images = [{ caption_override: 'Plate...', occurrences }];
+  it('preserves other placements and invalidates only the edited title or block', () => {
     for (const node_id of [1, 2, 3]) {
       const scope = { node_ids: [node_id] };
-      for (const block_index of [0, 1]) {
-        const affected = affectedReviewTargets(images, scope, [{ node_id, block_index, ordinal: 0 }]);
-        for (const sibling of [1, 2, 3].filter((n) => n !== node_id)) {
-          expect(affected(`${sibling}:1:0`)).toBe(block_index === 1 ? sibling : null);
-          expect(affected(`${sibling}:0:0`)).toBeNull();
-          expect(affectedReviewTargets(images, scope)(`${sibling}:1:0`)).toBe(sibling);
+      for (const block_index of [null, 0, 1]) {
+        const affected = affectedReviewTargets(scope, [{ node_id, block_index, ordinal: 0 }]);
+        for (const node of [1, 2, 3]) {
+          for (const block of [null, 0, 1]) {
+            const key = occurrenceKey(node, block, 1);
+            expect(affected(key)).toBe(node === node_id && block === block_index ? node : null);
+            expect(affectedReviewTargets(scope)(key)).toBe(node === node_id ? node : null);
+          }
         }
       }
     }
@@ -258,7 +256,7 @@ describe('readChapterMatches', () => {
     }
   });
 
-  it('keeps shared captions assigned to the same chapter on every page', async () => {
+  it('keeps the original caption capacity on every page', async () => {
     const shared = sharedCaptionNodes([
       { caption_override: 'Plate', used_in_node_ids: [4, 7] },
       { caption_override: 'Detail', used_in_node_ids: [12] },
