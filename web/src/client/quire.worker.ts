@@ -213,8 +213,6 @@ const registeredUserFontUploadNames = new Map<string, string>();
  */
 let quarantinedDigests = new Set<string>();
 
-const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
-
 function applyQuarantinedDigests(s: WasmQuireSession, digests: unknown): void {
   const next = new Set<string>();
   if (Array.isArray(digests)) {
@@ -276,6 +274,9 @@ async function persistLibraryChange(
     ? storedFonts.get(id)
     : registeredCustomAssets[category].get(id)?.stored;
   const keys = new Set(uploads.map(({ id }) => normalized_asset_key(id)));
+  if (category === 'fonts') {
+    for (const name of removed) keys.add(normalized_asset_key(name));
+  }
   const expected = new Map<string, string>();
   const deletes = new Set(removed);
   for (const name of [...removed, ...uploads.map(({ id }) => id)]) {
@@ -298,6 +299,17 @@ async function persistLibraryChange(
       throw new QuireError('Asset library changed in another tab', code);
     }
     throw err;
+  }
+}
+
+async function deleteStoredFonts(names: readonly string[]): Promise<void> {
+  const persisted = await persistLibraryChange('fonts', [], names);
+  if (!persisted && names.some((name) => storedFonts.has(name))) {
+    throw new QuireError('Could not remove fonts from browser storage', 'io_error');
+  }
+  for (const name of names) {
+    storedFonts.delete(name);
+    forgetRegisteredFont(name);
   }
 }
 
@@ -928,28 +940,37 @@ async function handleCall(
     case 'removeLocalAsset': {
       if (args[0] === 'fonts') {
         const previousFontKey = s.archive_font_key();
-        // Resolve aliases against the same tab snapshot used by the capacity check. Commit
-        // their removal before dropping any registry records or archive-embedded bytes.
-        const [, fontId, extraDigests, storedNames] = args as ['fonts', string, string[], string[]];
+        const [, fontId, extraDigests, storedNames, expectedVersion] = args as [
+          'fonts', string | string[], string[], string[], number?,
+        ];
+        if (Array.isArray(fontId)) {
+          const removal = s.prepare_font_removal(
+            fontId, expectedVersion === undefined ? undefined : BigInt(expectedVersion),
+          );
+          try {
+            await deleteStoredFonts(fontId);
+          } catch (error) {
+            removal.free();
+            throw error;
+          }
+          s.apply_font_removal(removal);
+          return {
+            value: {
+              previousFontKey, removedNames: fontId, removedDigests: [], removedArchive: false,
+              state_version: Number(s.state_version()),
+            },
+          };
+        }
+        const digests = s.font_quarantine_removal(fontId, extraDigests);
+        // A quarantine record may outlive its file. A new upload under the same
+        // name does not belong to the old digest.
         const key = normalized_asset_key(fontId);
-        const digests = new Set(extraDigests.map((digest) => digest.toLowerCase()));
-        if (SHA256_HEX_RE.test(fontId)) digests.add(fontId.toLowerCase());
-        // A quarantine record can outlive its file. A later upload under the same name
-        // is not an alias of the quarantined digest.
         const removedNames = storedNames.filter((name) => {
           const digest = registeredUserFontDigests.get(name) ?? storedFonts.get(name)?.digest;
-          return normalized_asset_key(name) === key || (digest !== undefined && digests.has(digest));
+          return normalized_asset_key(name) === key || (digest !== undefined && digests.includes(digest));
         });
-        for (const name of removedNames) {
-          const digest = registeredUserFontDigests.get(name);
-          if (digest) digests.add(digest);
-        }
-        s.check_font_removal_capacity(removedNames, Array.from(digests));
-        const stored = await persistLibraryChange('fonts', [], removedNames);
-        for (const name of removedNames) {
-          if (stored) storedFonts.delete(name);
-          forgetRegisteredFont(name);
-        }
+        s.check_font_removal_capacity(removedNames, digests);
+        await deleteStoredFonts(removedNames);
         let removedArchive = false;
         for (const digest of digests) {
           if (s.remove_archive_font_by_digest(digest)) removedArchive = true;
@@ -958,7 +979,7 @@ async function handleCall(
           value: {
             previousFontKey,
             removedNames,
-            removedDigests: Array.from(digests),
+            removedDigests: digests,
             removedArchive,
           },
         };

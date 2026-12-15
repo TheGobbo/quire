@@ -47,7 +47,7 @@ impl FileInputArg {
 pub(super) struct ImportSourceMcpArgs {
     #[serde(flatten)]
     pub(super) input: FileInputArg,
-    /// Heading policy (default: `auto`).
+    /// Headings default to auto.
     #[serde(default)]
     pub(super) structure_policy: Option<StructurePolicy>,
 }
@@ -69,7 +69,7 @@ pub(super) struct ImportManuscriptsMcpArgs {
     pub(super) combine_mode: Option<CombineMode>,
     #[serde(default)]
     pub(super) title: Option<String>,
-    /// Heading policy (default: `auto`).
+    /// Headings default to auto.
     #[serde(default)]
     pub(super) structure_policy: Option<StructurePolicy>,
 }
@@ -89,7 +89,7 @@ pub(super) struct AppendManuscriptMcpArgs {
     /// Title of a new volume receiving the chapters.
     #[serde(default)]
     pub(super) new_volume_title: Option<String>,
-    /// Heading policy (default: `auto`).
+    /// Headings default to auto.
     #[serde(default)]
     pub(super) structure_policy: Option<StructurePolicy>,
 }
@@ -108,7 +108,7 @@ pub(super) struct StageReplaceManuscriptMcpArgs {
     /// Policy for unmatched layout chrome assets.
     #[serde(default)]
     pub(super) chrome_asset_policy: Option<ChromeAssetPolicy>,
-    /// Heading policy (default: `auto`).
+    /// Headings default to auto.
     #[serde(default)]
     pub(super) structure_policy: Option<StructurePolicy>,
     /// `row_id` -> `drop`/`keep` review decisions.
@@ -204,10 +204,8 @@ pub(super) struct SetExplicitSplitsMcpArgs {
     /// Subtitle pattern with `{n}`/`{total}`/`{volume}`.
     #[serde(default)]
     pub(super) subtitle_pattern: Option<String>,
-    /// Preview without mutating.
     #[serde(default)]
     pub(super) dry_run: bool,
-    /// `state_version` guard.
     #[serde(default)]
     pub(super) expected_state_version: Option<u64>,
 }
@@ -233,7 +231,6 @@ pub(super) struct AutoSplitBooksMcpArgs {
     /// Node or container IDs to split (default: printed chapters).
     #[serde(default)]
     pub(super) node_ids: Option<Vec<NodeId>>,
-    /// Target pages per book.
     #[serde(default = "default_target_pages")]
     #[schemars(range(min = 24, max = 1200))]
     pub(super) target_pages: usize,
@@ -246,10 +243,8 @@ pub(super) struct AutoSplitBooksMcpArgs {
     /// Keep top-level Part/Volume containers whole.
     #[serde(default)]
     pub(super) respect_containers: bool,
-    /// Preview without mutating.
     #[serde(default)]
     pub(super) dry_run: bool,
-    /// `state_version` guard.
     #[serde(default)]
     pub(super) expected_state_version: Option<u64>,
 }
@@ -352,10 +347,8 @@ pub(super) struct ReplaceTextMcpArgs {
     /// Only these hits.
     #[serde(default)]
     pub(super) only: Option<Vec<ChangeOccurrence>>,
-    /// Preview only.
     #[serde(default)]
     pub(super) dry_run: bool,
-    /// `state_version` guard.
     #[serde(default)]
     pub(super) expected_state_version: Option<u64>,
 }
@@ -401,10 +394,8 @@ pub(super) struct SmartTypographyMcpArgs {
     /// Only these hits.
     #[serde(default)]
     pub(super) only: Option<Vec<ChangeOccurrence>>,
-    /// Preview only.
     #[serde(default)]
     pub(super) dry_run: bool,
-    /// `state_version` guard.
     #[serde(default)]
     pub(super) expected_state_version: Option<u64>,
 }
@@ -491,7 +482,6 @@ pub(super) struct ApplyAssetBatchMcpArgs {
     /// All matches if omitted.
     #[serde(default)]
     pub(super) selected_asset_ids: Option<Vec<AssetId>>,
-    /// `state_version` guard.
     #[serde(default)]
     pub(super) expected_state_version: Option<u64>,
 }
@@ -547,7 +537,6 @@ pub(super) struct SetTypographyMcpArgs {
     /// Preview page/blank impact without mutating.
     #[serde(default)]
     pub(super) dry_run: Option<bool>,
-    /// `state_version` guard.
     #[serde(default)]
     pub(super) expected_state_version: Option<u64>,
 }
@@ -834,6 +823,16 @@ impl LocalAssetCategory {
             Self::Pages => "pages",
         }
     }
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RemoveFontsMcpArgs {
+    #[schemars(length(min = 1), extend("uniqueItems" = true))]
+    pub(super) filenames: Vec<String>,
+    pub(super) expected_library_revision: String,
+    #[serde(default)]
+    pub(super) expected_state_version: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]

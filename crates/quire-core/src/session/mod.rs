@@ -38,6 +38,8 @@ pub use crate::replace_plan::{
     ReplaceManuscriptStageReport, ReplaceMatchDecision, ReplaceMatchEvidence,
     ReplaceMatchReviewKind, ReplaceMatchReviewRow, SplitsMigrationStatus,
 };
+pub use font_library::FontRemoval;
+use font_library::{BookFontKey, BookFontTier};
 pub use image_specs::ImageDpiCapsReport;
 pub use import_export::ArchiveExportResult;
 pub use patches::{
@@ -234,9 +236,9 @@ pub struct QuireSession {
     system_fonts: FontRegistry,
     /// User-library fonts (host font folder or uploads). Embedded on export when referenced.
     user_fonts: BTreeMap<String, UserFontEntry>,
-    /// Fonts embedded in the active `.quire` archive. Take priority over OS system fonts for
+    /// Fonts embedded in or retained for the active book. Take priority over OS system fonts for
     /// cross-system reproducibility and are evicted when another project replaces the active one.
-    archive_fonts: BTreeMap<String, UserFontEntry>,
+    archive_fonts: BTreeMap<BookFontKey, UserFontEntry>,
     /// Lowercase SHA-256 digests of non-bundled fonts quarantined after an earlier compile crash.
     quarantined_font_digests: HashSet<String>,
     /// Monotonic revision bumped whenever `rebuild_fonts()` updates `self.fonts`.
@@ -801,7 +803,7 @@ impl QuireSession {
         self.quarantined_font_digests = normalized;
         // Hydrate any archive-embedded fonts that were stored unparsed while quarantined and are
         // now re-enabled, dropping entries that fail validation/parsing.
-        let mut drop_unparseable: Vec<String> = Vec::new();
+        let mut drop_unparseable = Vec::new();
         for (id, entry) in &mut self.archive_fonts {
             if entry.face_count == 0 && !self.quarantined_font_digests.contains(&entry.digest) {
                 let mut parsed = FontRegistry::new();
@@ -960,7 +962,7 @@ impl QuireSession {
                 });
         };
 
-        for (name, entry) in self.user_fonts.iter().chain(self.archive_fonts.iter()) {
+        for (name, entry) in self.named_custom_fonts() {
             if self.is_font_quarantined(&entry.digest) {
                 continue;
             }
@@ -1022,7 +1024,7 @@ impl QuireSession {
 
     /// Rebuilds `self.fonts` in deterministic priority order:
     /// 1. `user_fonts` (single-face before collections, committed as one tier),
-    /// 2. `archive_fonts` grouped by ascending supplemental tier rank (`0` explicit, `1` `~sys-`,
+    /// 2. retained library tiers, then embedded tiers (`0` explicit, `1` `~sys-`,
     ///    `2` `~sys2-`, ...; single-face before collections within each rank, committed at each
     ///    rank boundary),
     /// 3. `system_fonts` (bundled + OS system faces).
@@ -1054,20 +1056,12 @@ impl QuireSession {
         }
         committed.merge(user_stage);
 
-        // Tier 2: archive_fonts grouped by ascending supplemental rank (0 explicit, 1 ~sys-,
-        // 2 ~sys2-, ...). Each rank commits as one tier so single-face static + collection VF in
-        // the same rank coexist while higher ranks strictly shadow lower ranks.
-        let ranks: BTreeSet<u32> = self
-            .archive_fonts
-            .keys()
-            .map(|name| import_export::supplemental_font_rank(name))
-            .collect();
-        for rank in ranks {
+        // A whole tier commits together, including mixed collections.
+        for entries in self.book_font_tiers().into_values() {
             let mut rank_stage = FontShadowState::default();
             for single_face_pass in [true, false] {
-                for (name, entry) in &self.archive_fonts {
+                for &(_, entry) in &entries {
                     if self.is_font_quarantined(&entry.digest)
-                        || import_export::supplemental_font_rank(name) != rank
                         || (entry.face_count == 1) != single_face_pass
                     {
                         continue;
@@ -1163,7 +1157,7 @@ impl QuireSession {
             // bytes so `.quire` saves stay lossless and Re-enable can hydrate them later.
             if self.is_font_quarantined(&digest) {
                 self.archive_fonts.insert(
-                    id.0,
+                    BookFontKey::embedded(id.0),
                     UserFontEntry {
                         mime: font_asset.mime,
                         digest,
@@ -1180,7 +1174,7 @@ impl QuireSession {
                 parsed.add_font_bytes_with_families(font_asset.bytes.clone());
             if face_count > 0 {
                 self.archive_fonts.insert(
-                    id.0,
+                    BookFontKey::embedded(id.0),
                     UserFontEntry {
                         mime: font_asset.mime,
                         digest,

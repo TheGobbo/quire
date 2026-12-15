@@ -20,7 +20,7 @@ use super::args::{
     HistoryMcpArgs, ImportManuscriptsMcpArgs, ImportSourceMcpArgs, ImposePdfMcpArgs,
     NodeRefMcpArgs, OpenFromBookshelfMcpArgs, OutputPathMcpArgs, PreviewChapterMcpArgs,
     PreviewImpositionMcpArgs, ProjectIdMcpArgs, RegisterFontMcpArgs, RegisterLocalAssetMcpArgs,
-    RemoveLocalAssetMcpArgs, ReplaceBookAssetMcpArgs, ReplaceTextMcpArgs,
+    RemoveFontsMcpArgs, RemoveLocalAssetMcpArgs, ReplaceBookAssetMcpArgs, ReplaceTextMcpArgs,
     SaveProjectArchiveMcpArgs, SaveToBookshelfMcpArgs, SetExplicitSplitsMcpArgs,
     SetImpositionMcpArgs, SetTypographyMcpArgs, SmartTypographyMcpArgs, SplitAtHeadingMcpArgs,
     StageAssetBatchMcpArgs, StageReplaceManuscriptMcpArgs, UpdateNodeMcpArgs,
@@ -717,6 +717,12 @@ fn build_tool_definitions(transport: McpTransport) -> Value {
             transport,
             "register_local_asset",
             "Install local artwork.",
+            false,
+        ),
+        tool_def::<RemoveFontsMcpArgs>(
+            transport,
+            "remove_fonts",
+            "Remove listed font files together, preserving book copies.",
             false,
         ),
         tool_def::<RemoveLocalAssetMcpArgs>(

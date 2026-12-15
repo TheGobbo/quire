@@ -1689,6 +1689,81 @@ fn portable_system_fonts_fail_closed_on_malformed_os2_and_ttc_tables() {
 }
 
 #[test]
+fn deleting_library_overrides_preserves_exact_face_precedence_through_undo_and_reopen() {
+    use quire_core::session::TypographyPatch;
+
+    let Some(fx) = portable_font_fixtures() else {
+        return;
+    };
+    assert_ne!(fx.sender_pages, fx.wide_only_pages);
+    let shared = build_two_face_ttc(
+        &fx.wide_metrics_ttf,
+        &synthesize_test_system_font(&fx.base_ttf, "OtherFam   Serif", Some(0)),
+    );
+    for (name, bytes) in [
+        ("PortSystem-Regular.ttf", &fx.wide_metrics_ttf),
+        ("Zeta.ttf", &fx.wide_metrics_ttf),
+        ("~sys2-Mixed.ttc", &shared),
+        ("Ärger.ttc", &fx.wide_plus_bold_ttc),
+    ] {
+        let mut s = QuireSession::new();
+        s.add_font_bytes(fx.base_ttf.clone());
+        s.load_project_archive(&fx.portable_quire).unwrap();
+        assert_eq!(
+            s.compile_and_inspect(1).unwrap().total_pages,
+            fx.sender_pages
+        );
+        assert!(s.add_user_font_bytes(name, bytes.clone()) > 0);
+        let version = s.state_version();
+        let before = s.archive_font_key();
+        assert_eq!(before.len(), 1);
+        assert_eq!(
+            s.compile_and_inspect(1).unwrap().total_pages,
+            fx.wide_only_pages
+        );
+        let filenames = [name.to_owned()];
+        drop(
+            s.prepare_font_removal(&filenames, Some(version), None)
+                .unwrap(),
+        );
+        assert_eq!(s.state_version(), version);
+        assert_eq!(s.archive_font_key(), before);
+        let removal = s
+            .prepare_font_removal(&filenames, Some(version), None)
+            .unwrap();
+        s.apply_font_removal(removal);
+        assert_eq!(s.archive_font_key(), before, "{name}");
+        assert_eq!(
+            s.compile_and_inspect(1).unwrap().total_pages,
+            fx.wide_only_pages
+        );
+        s.set_typography(
+            1,
+            TypographyPatch {
+                font_family: Some("Liberation Serif".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            s.archive_font_key().is_empty(),
+            "{name}: {:?}",
+            s.archive_font_key()
+        );
+        s.undo().unwrap();
+        assert_eq!(s.archive_font_key(), before);
+        let archive = s.export_project_archive().unwrap();
+        let mut reopened = QuireSession::new();
+        reopened.load_project_archive(&archive).unwrap();
+        assert_eq!(reopened.archive_font_key(), before);
+        assert_eq!(
+            reopened.compile_and_inspect(1).unwrap().total_pages,
+            fx.wide_only_pages
+        );
+    }
+}
+
+#[test]
 fn portable_system_fonts_preserve_ttc_precedence_and_single_face_ordering() {
     use quire_core::session::TypographyPatch;
 

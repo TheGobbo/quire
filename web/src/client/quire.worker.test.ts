@@ -342,3 +342,134 @@ it('checks artwork in the same worker turn as the project receiving it', async (
   expect(second).toMatchObject({ status: 'rejected', reason: { errorCode: 'asset_exists' } });
   expect(await loadBrowserAssets()).toMatchObject([entry]);
 });
+
+it.each([false, true])(
+  'commits only a complete reviewed set of font files and retains undoable book faces (archive %s)',
+  async (reopen) => {
+    const db = new VirtualIndexedDb();
+    vi.stubGlobal('indexedDB', db.factory);
+    const call = await startWorker();
+    const { loadBrowserAssets, replaceBrowserAssets } = await import('./browserAssetStore');
+    await call('registerUserFont', 'Book.zip', new Uint8Array(buildSampleFontZip('Book')), false);
+    await call('importManuscript', 'book.md', new TextEncoder().encode('# Book\n\nBody.'));
+    if (reopen) await call('loadProjectArchive', await call('exportProjectArchive'));
+    const before = await call('listLocalAssets');
+    const names = before.fonts as string[];
+    const key = await call('archiveFontKey');
+    expect(JSON.parse(key)).toHaveLength(2);
+    const inspect = () => call('command', { inspect_structure: { tree_offset: 0, tree_limit: 1 } });
+    const state = await inspect();
+    const remove = (targets: string[], version = state.state_version) =>
+      call('removeLocalAsset', 'fonts', targets, [], names, version);
+    const stored = await loadBrowserAssets();
+    const unchanged = async () => {
+      expect(await call('listLocalAssets')).toEqual(before);
+      expect(await call('archiveFontKey')).toBe(key);
+      expect(await inspect()).toEqual(state);
+    };
+    await expect(remove(names, state.state_version + 1)).rejects.toMatchObject({ errorCode: 'stale_preview' });
+    for (const invalid of [[], [names[0], names[0]], [names[0], '../unsafe.ttf'], [...names, 'Absent.ttf']]) {
+      await expect(remove(invalid)).rejects.toMatchObject({ errorCode: expect.any(String) });
+    }
+    await unchanged();
+    for (const targets of [names, [...names].reverse()]) {
+      const peer = { id: targets[1], mime: 'font/ttf', bytes: stored.find((f) => f.id === targets[0])!.bytes };
+      await replaceBrowserAssets('fonts', [peer]);
+      await expect(remove(targets)).rejects.toMatchObject({ errorCode: 'font_library_changed' });
+      await unchanged();
+      expect((await loadBrowserAssets()).map((f) => f.id).sort()).toEqual(names);
+      expect((await loadBrowserAssets()).find((f) => f.id === peer.id)).toMatchObject(peer);
+      await replaceBrowserAssets('fonts', stored);
+    }
+    for (const mode of ['throw', 'error'] as const) {
+      db.failNext('delete', mode);
+      await expect(remove(names)).rejects.toMatchObject({ errorCode: 'io_error' });
+      await unchanged();
+      expect(await loadBrowserAssets()).toEqual(stored);
+    }
+    const result = await remove(names);
+    expect(result.removedNames).toEqual(names);
+    expect(result.state_version).toEqual((await inspect()).state_version);
+    expect(await loadBrowserAssets()).toEqual([]);
+    expect((await call('listLocalAssets')).fonts).toEqual([]);
+    // The typography write may fail after storage commits. The project is still portable.
+    expect(await call('archiveFontKey')).toBe(key);
+    const pending = await call('exportProjectArchive');
+    await call('command', { set_typography: { volume_id: 1, patch: { font_family: 'Other' }, dry_run: false } });
+    expect(await call('archiveFontKey')).toBe('[]');
+    await call('command', 'undo');
+    expect(await call('archiveFontKey')).toBe(key);
+    await call('command', 'redo');
+    expect(await call('archiveFontKey')).toBe('[]');
+    await call('loadProjectArchive', pending);
+    expect(await call('archiveFontKey')).toBe(key);
+    await call('closeProject');
+    expect((await call('listLocalAssets')).loaded_font_families).toEqual([]);
+  },
+);
+
+it('does not forget a persistent font when a deletion fails, including quarantine requests', async () => {
+  const db = new VirtualIndexedDb();
+  vi.stubGlobal('indexedDB', db.factory);
+  const call = await startWorker();
+  const { loadBrowserAssets } = await import('./browserAssetStore');
+  const name = 'Book.ttf';
+  const bytes = new Uint8Array(readFileSync('public/fonts/LiberationSerif-Regular.ttf'));
+  await call('registerUserFont', name, bytes, false);
+  const before = await call('listLocalAssets');
+  const digest = before.font_digests[name];
+  for (const target of [name, digest]) {
+    db.failNext('delete', 'error');
+    await expect(
+      call('removeLocalAsset', 'fonts', target, target === digest ? [digest] : [], [name]),
+    ).rejects.toMatchObject({ errorCode: 'io_error' });
+    expect(await call('listLocalAssets')).toEqual(before);
+    expect((await loadBrowserAssets()).map((f) => f.id)).toEqual([name]);
+  }
+});
+
+it('guards normalized aliases on deletion and never purges an ordinary archived copy', async () => {
+  const db = new VirtualIndexedDb();
+  vi.stubGlobal('indexedDB', db.factory);
+  const call = await startWorker();
+  const { loadBrowserAssets, replaceBrowserAssets } = await import('./browserAssetStore');
+  const bytes = new Uint8Array(readFileSync('public/fonts/LiberationSerif-Regular.ttf'));
+  const name = 'Café.ttf';
+  const alias = 'CAFE\u0301.ttf';
+  await call('registerUserFont', name, bytes, false);
+  await call('importManuscript', 'book.md', new TextEncoder().encode('# Book\n\nBody.'));
+  await call('loadProjectArchive', await call('exportProjectArchive'));
+  const key = await call('archiveFontKey');
+  const digest = (await call('listLocalAssets')).font_digests[name];
+  await replaceBrowserAssets('fonts', [{ id: alias, bytes, mime: 'font/ttf' }]);
+  await expect(call('removeLocalAsset', 'fonts', [name], [], [name])).rejects.toMatchObject({
+    errorCode: 'font_library_changed',
+  });
+  expect(await call('archiveFontKey')).toBe(key);
+  expect((await loadBrowserAssets()).map((f) => f.id).sort()).toEqual([alias, name]);
+  await replaceBrowserAssets('fonts', [], [alias]);
+  const removed = await call('removeLocalAsset', 'fonts', name, [], [name]);
+  expect(removed).toMatchObject({ removedNames: [name], removedDigests: [], removedArchive: false });
+  await call('rebuildUserFonts', []);
+  expect(await call('archiveFontKey')).toBe(key);
+  // A bare digest is insufficient without the matching quarantine record.
+  expect(await call('removeLocalAsset', 'fonts', digest, [], [])).toMatchObject({ removedArchive: false });
+  expect(await call('archiveFontKey')).toBe(key);
+  await call('setQuarantinedFontDigests', [digest]);
+  expect(await call('removeLocalAsset', 'fonts', digest, [digest], [])).toMatchObject({
+    removedArchive: true, removedDigests: [digest],
+  });
+  expect(await call('archiveFontKey')).toBe('[]');
+});
+
+it('keeps session-only fonts removable when persistent storage is unavailable', async () => {
+  const db = new VirtualIndexedDb();
+  db.outage = 'error';
+  vi.stubGlobal('indexedDB', db.factory);
+  const call = await startWorker();
+  const result = await call('registerUserFont', 'Book.zip', new Uint8Array(buildSampleFontZip()), false);
+  expect(result.stored).toBe(false);
+  const names = result.filenames;
+  expect(await call('removeLocalAsset', 'fonts', names, [], names)).toMatchObject({ removedNames: names });
+  expect((await call('listLocalAssets')).fonts).toEqual([]);
+});

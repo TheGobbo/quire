@@ -9,7 +9,7 @@ use crate::mcp::{HttpContext, McpServer, McpTransport};
 
 use super::temp_mcp_host;
 
-const EXPECTED_TOOL_COUNT: usize = 57;
+const EXPECTED_TOOL_COUNT: usize = 58;
 
 fn assert_clean_mcp_schema(val: &Value, path: &str) {
     match val {
@@ -70,7 +70,11 @@ fn minimal_valid_value(schema: &Value) -> Value {
         "string" => json!("x"),
         "integer" | "number" => schema.get("minimum").cloned().unwrap_or(json!(1)),
         "boolean" => json!(false),
-        "array" => json!([]),
+        "array" => Value::Array(
+            (0..schema["minItems"].as_u64().unwrap_or_default())
+                .map(|_| minimal_valid_value(&schema["items"]))
+                .collect(),
+        ),
         _ => json!({}),
     }
 }

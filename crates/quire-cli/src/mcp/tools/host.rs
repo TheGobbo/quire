@@ -5,7 +5,8 @@ use serde_json::{Value, json};
 use quire_core::command::{CoreCommand, EmptyArgs, GetTracesArgs, SetSessionLimitsArgs};
 
 use crate::mcp::args::{
-    AssetIdMcpArgs, RegisterFontMcpArgs, RegisterLocalAssetMcpArgs, RemoveLocalAssetMcpArgs,
+    AssetIdMcpArgs, RegisterFontMcpArgs, RegisterLocalAssetMcpArgs, RemoveFontsMcpArgs,
+    RemoveLocalAssetMcpArgs,
 };
 use crate::mcp::validate::parse_args;
 use crate::mcp::{HttpContext, McpServer, McpToolError, to_json};
@@ -136,6 +137,25 @@ impl McpServer {
             obj.insert("saved_paths".into(), json!([saved_path]));
         }
         Ok(out)
+    }
+
+    pub(super) fn tool_remove_fonts(&mut self, args: &Value) -> Result<Value, McpToolError> {
+        let parsed: RemoveFontsMcpArgs = parse_args(args)?;
+        let fonts = self.session.archive_font_key();
+        let revision = self.host.assets().remove_fonts(
+            &mut self.session,
+            &parsed.filenames,
+            &parsed.expected_library_revision,
+            parsed.expected_state_version,
+        )?;
+        self.finish_local_font_reload();
+        self.synced_font_rev = revision;
+        Ok(json!({
+            "removed": true,
+            "project_changed": self.session.archive_font_key() != fonts,
+            "loaded_font_families": self.session.font_families(),
+            "state_version": self.session.state_version(),
+        }))
     }
 
     pub(super) fn tool_remove_local_asset(&mut self, args: &Value) -> Result<Value, McpToolError> {

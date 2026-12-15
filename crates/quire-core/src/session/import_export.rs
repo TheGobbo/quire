@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::io::{Cursor, Write};
 use std::sync::Arc;
 
@@ -140,7 +140,7 @@ pub(crate) fn supplemental_font_rank(name: &str) -> u32 {
 
 /// Escapes any literal `~sys*` filename so it stays at supplemental rank `0` without changing its
 /// UTF-8 lexicographic order relative to every other string (`"~sys" + tail` -> `"~sys~" + tail`).
-fn escape_rank_zero_font_name(name: &str) -> String {
+pub(super) fn escape_rank_zero_font_name(name: &str) -> String {
     if let Some(tail) = name.strip_prefix("~sys") {
         format!("~sys~{tail}")
     } else {
@@ -891,20 +891,12 @@ impl QuireSession {
         // same-rank single-face static + collection variable faces stay together, and
         // stacked supplemental tiers (`~sys-`, `~sys2-`, ...) preserve exact sender order.
         let mut next_supp_rank: u32 = 1;
-        let archive_ranks: BTreeSet<u32> = self
-            .archive_fonts
-            .keys()
-            .map(|name| supplemental_font_rank(name))
-            .collect();
-        for rank in archive_ranks {
+        for (tier, entries) in self.book_font_tiers() {
             let mut rank_entries: Vec<(&str, &super::UserFontEntry)> = Vec::new();
             let mut rank_stage = FontShadowState::default();
             let mut rank_overlaps_higher = false;
             for single_face_pass in [true, false] {
-                for (fname, entry) in &self.archive_fonts {
-                    if supplemental_font_rank(fname) != rank {
-                        continue;
-                    }
+                for &(fname, entry) in &entries {
                     // Quarantined archive fonts loaded without parsing (`face_count == 0`) stay
                     // preserved byte-for-byte in `.quire` archives so saving never strips them
                     // before the user chooses Re-enable or Remove.
@@ -920,7 +912,7 @@ impl QuireSession {
                                 .any(|(_, pending)| pending.bytes == entry.bytes)
                         {
                             projected_total = projected_total.saturating_add(entry.bytes.len());
-                            rank_entries.push((fname.as_str(), entry));
+                            rank_entries.push((fname, entry));
                         }
                         continue;
                     }
@@ -1002,11 +994,13 @@ impl QuireSession {
                         }
                     }
                     projected_total = projected_total.saturating_add(entry.bytes.len());
-                    rank_entries.push((fname.as_str(), entry));
+                    rank_entries.push((fname, entry));
                 }
             }
             if !rank_entries.is_empty() {
-                let target_rank = if !opts.for_typst_bundle && (rank > 0 || rank_overlaps_higher) {
+                let target_rank = if !opts.for_typst_bundle
+                    && (tier > super::BookFontTier::Embedded(0) || rank_overlaps_higher)
+                {
                     let assigned = next_supp_rank;
                     next_supp_rank = next_supp_rank.saturating_add(1);
                     assigned
@@ -1315,12 +1309,7 @@ impl QuireSession {
         // the longest supplemental rank and collision suffix for each name.
         let mut possible = AssetStore::default();
         let mut bytes = 0_i64;
-        for (i, (name, font)) in self
-            .user_fonts
-            .iter()
-            .chain(&self.archive_fonts)
-            .enumerate()
-        {
+        for (i, (name, font)) in self.named_custom_fonts().enumerate() {
             if font.face_count != 0 && !font.families_lower.iter().any(|f| families.contains(f)) {
                 continue;
             }
