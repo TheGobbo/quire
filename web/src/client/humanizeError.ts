@@ -548,12 +548,16 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
       return t('warn.dropCapCursiveSkipped');
     case 'preformatted_without_monospace_font':
       return t('warn.preformattedWithoutMonospaceFont');
-    case 'preformatted_lines_exceed_measure':
-      return tp('warn.preformattedLinesExceedMeasure', detail.count, {
+    case 'preformatted_lines_exceed_measure': {
+      const message = tp('warn.preformattedLinesExceedMeasure', detail.count, {
         count: fi(detail.count),
         widest: f1(detail.widest_mm),
         measure: f1(detail.measure_mm),
       });
+      return detail.sample
+        ? `${message} ${t('warn.widestCodeLine', { sample: detail.sample })}`
+        : message;
+    }
     case 'running_head_truncated':
       return tp('warn.runningHeadTruncated', detail.count, {
         count: fi(detail.count),

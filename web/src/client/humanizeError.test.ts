@@ -1091,6 +1091,22 @@ describe('formatSmartTypographyToast', () => {
     );
   });
 
+  it('shows the measured code sample when present and accepts older reports without it', () => {
+    const detail = {
+      kind: 'preformatted_lines_exceed_measure', count: 3, widest_mm: 142.5, measure_mm: 120,
+    } as const;
+    const warn = { code: 'general', message: 'Wide code', detail } as const;
+    const sample = 'const color = "{value}";';
+    for (const { code, tr } of ALL) {
+      const before = formatStructuredWarning(warn, tr);
+      const current = formatStructuredWarning({ ...warn, detail: { ...detail, sample } }, tr);
+      expect(current, code).toContain(before);
+      expect(current, code).toContain(sample);
+      expect(before, code).not.toMatch(/undefined|null|\{sample\}/);
+      expect(current, code).not.toContain('will wrap');
+    }
+  });
+
   it('names the image of a masked or hidden caption edit warning', () => {
     for (const kind of ['edit_caption_masked', 'edit_caption_hidden'] as const) {
       const warn: StructuredWarning = {

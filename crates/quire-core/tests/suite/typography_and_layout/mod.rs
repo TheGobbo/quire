@@ -9,6 +9,7 @@ mod images;
 mod nudge;
 mod override_scope;
 mod preview_pagination;
+mod printed_code;
 mod scripts_bidi;
 mod structure;
 mod text_bounds;

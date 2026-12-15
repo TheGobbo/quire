@@ -2115,6 +2115,9 @@ fn emit_paragraph(
     }
 }
 
+/// Each fragment of a split code block retains its label.
+pub(super) const CODE_BLOCK_LABEL: &str = "quire-code";
+
 /// Typst binding the preamble defines for the monospace font stack when `monospace_font` is set.
 const MONOSPACE_FONT_BINDING: &str = "quire-monospace-font";
 
@@ -2272,6 +2275,14 @@ fn emit_line_block(
         out,
         "#block(above: {above:.3}pt, below: {separation:.3}pt, breakable: true{sticky})[{text_rule}\n#set par(first-line-indent: 0pt, justify: false, hanging-indent: {hanging})\n"
     );
+    if kind == LineSet::Preformatted {
+        // A paragraph is one source line. Measure it before wrapping can remove
+        // the advances of break spaces and expanded tabs.
+        let _ = writeln!(
+            out,
+            "#show par: it => {{ let col = {column_pt}pt; let w = measure(it.body).width; if w > col {{ metadata((width: w, measure: col)) }}; it }}\n"
+        );
+    }
     if checks_fit {
         let _ = writeln!(
             out,
@@ -2292,7 +2303,11 @@ fn emit_line_block(
         );
     }
     out.push_str(&lines);
-    out.push_str("]\n\n");
+    if kind == LineSet::Preformatted {
+        let _ = writeln!(out, "] <{CODE_BLOCK_LABEL}>\n");
+    } else {
+        out.push_str("]\n\n");
+    }
 }
 
 /// Size of preformatted text set in the monospace font, relative to the body text.
@@ -2311,7 +2326,7 @@ const QUOTE_PAD_START_MM: f64 = 8.0;
 const QUOTE_PAD_END_MM: f64 = 4.0;
 
 /// Width of the text column `quote_depth` blockquotes deep.
-pub(super) fn line_column_pt(layout: &LayoutSpec, quote_depth: usize) -> f64 {
+fn line_column_pt(layout: &LayoutSpec, quote_depth: usize) -> f64 {
     let column_mm =
         body_width_mm(layout) - (QUOTE_PAD_START_MM + QUOTE_PAD_END_MM) * quote_depth as f64;
     column_mm.max(10.0) * MM_TO_PT
