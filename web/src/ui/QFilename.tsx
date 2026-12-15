@@ -22,6 +22,27 @@ function measureIn(element: HTMLElement) {
   return (text: string) => context.measureText(text).width;
 }
 
+// A mounted row can resize at either end of a font swap. Deliver both entries together
+// so a virtual list shares one observer and fits each changed name only once per batch.
+const labels = new WeakMap<Element, () => void>();
+let resize: ResizeObserver | undefined;
+function observeLabel(box: Element, source: Element, fit: () => void) {
+  resize ??= new ResizeObserver((entries) => {
+    const pending = new Set(entries.map((entry) => labels.get(entry.target)));
+    for (const update of pending) update?.();
+  });
+  for (const element of [box, source]) {
+    labels.set(element, fit);
+    resize.observe(element);
+  }
+  return () => {
+    for (const element of [box, source]) {
+      labels.delete(element);
+      resize?.unobserve(element);
+    }
+  };
+}
+
 /** Keep the original text available for copying and assistive tech, including archive paths. */
 export function QFilename({ name, edges, fixed = false, focusable = false }: FilenameProps) {
   const label = useRef<HTMLSpanElement>(null);
@@ -33,21 +54,21 @@ export function QFilename({ name, edges, fixed = false, focusable = false }: Fil
     const box = label.current;
     const full = source.current;
     if (!box || !full || typeof ResizeObserver === 'undefined') return;
-    // A font swap can change the text width while the space available stays the same.
-    const resize = new ResizeObserver(() => {
-      const width = box.getBoundingClientRect().width;
-      const natural = full.getBoundingClientRect().width;
-      if (!width || natural <= width) {
+    return observeLabel(box, full, () => {
+      const available = box.getBoundingClientRect();
+      const natural = full.getBoundingClientRect();
+      if (!available.width || (natural.width <= available.width && natural.height <= available.height)) {
         setFit(null);
         return;
       }
       const measure = measureIn(full);
-      const short = measure && fitFilename(name, { start, end }, width * measure(name) / natural, measure, fixed);
-      setFit({ name, label: short ?? name });
+      // The natural width calibrates the canvas except when the source already wraps.
+      const width = measure && natural.width > available.width
+        ? available.width * measure(name) / natural.width
+        : available.width;
+      const label = measure && fitFilename(name, { start, end }, width, measure, fixed);
+      setFit({ name, label: label ?? name });
     });
-    resize.observe(box);
-    resize.observe(full);
-    return () => resize.disconnect();
   }, [name, start, end, fixed]);
 
   // A virtualized row can receive a new name before the next resize delivery.

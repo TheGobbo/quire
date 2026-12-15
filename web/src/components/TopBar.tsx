@@ -20,7 +20,7 @@ import { printPass } from '@/features/printSummary';
 import { landingHrefFor, useI18n } from '@/i18n';
 import { type CanvasViewMode, useStudioShallow } from '@/state/studioStore';
 import { useTheme } from '@/theme/ThemeProvider';
-import { BrandMark, modalDialogOpen, QButton, QDialog, QSegmentedControl } from '@/ui';
+import { BrandMark, modalDialogOpen, QButton, QDialog, QFilename, QSegmentedControl } from '@/ui';
 import styles from './studio.module.css';
 
 const SAVE_STATES = {
@@ -166,7 +166,7 @@ export function TopBarStart({ bare = false }: { bare?: boolean }) {
         ))}
       {!bare && (
         <span className={styles.projectTitle} data-testid="project-title">
-          <span className={styles.titleText} title={title}>{title ?? t('app.name')}</span>
+          <QFilename name={title ?? t('app.name')} fixed focusable />
           {browserSave && (
             <span
               role="img"

@@ -452,6 +452,97 @@ test.describe('Studio landing bookshelf', () => {
     }
   });
 
+  test('similar editions retain both ends and reveal their full names on the shelf and in the header', async ({ page }) => {
+    await openStudio(page, DESKTOP);
+    const editions = ['East', 'West'];
+    const titles = editions.map((edition) =>
+      `Records of the island survey, lighthouse and harbour observations, winter edition ${edition}`,
+    );
+    for (const [i, title] of titles.entries()) await saveBook(page, title, i + 1, true);
+    const cards = page.locator('[data-testid^="welcome-shelf-open-"]');
+    for (const viewport of [DESKTOP, PHONE]) {
+      await page.setViewportSize(viewport);
+      for (const [i, title] of titles.entries()) {
+        const card = cards.filter({ hasText: title });
+        await expect(card).toHaveAccessibleName(title);
+        await expect(card.locator('[data-display]')).toHaveAttribute('data-display', new RegExp(`^R.*….*${editions[i]}$`));
+      }
+    }
+    await cards.first().press('Tab');
+    const card = cards.nth(1);
+    await expect(card).toBeFocused();
+    const title = (await card.textContent())!;
+    const tip = page.getByTestId('hover-tooltip');
+    await expect(tip).toHaveText(title);
+    await page.keyboard.press('Enter');
+    const header = page.getByTestId('project-title');
+    await expect(header).toHaveText(title);
+    await page.getByTestId('toggle-left-pane').press('Tab');
+    await expect(header.locator(':focus')).toHaveText(title);
+    await expect(tip).toHaveText(title);
+  });
+
+  test('a focused shelf label reveals its title only when it starts overflowing', async ({ page }) => {
+    await openStudio(page, DESKTOP);
+    const title = 'Observations at sunrise';
+    await saveBook(page, title, 1);
+    const card = page.getByRole('button', { name: title, exact: true });
+    const shortened = card.locator('[data-display]');
+    const tip = page.getByTestId('hover-tooltip');
+    for (const dismiss of [true, false]) {
+      await page.setViewportSize(DESKTOP);
+      await card.press('Shift+Tab');
+      await page.keyboard.press('Tab');
+      await expect(card).toBeFocused();
+      await expect(shortened).toHaveCount(0);
+      await expect(tip).toBeHidden();
+      if (dismiss) await page.keyboard.press('Escape');
+
+      await page.setViewportSize(SMALL_PHONE);
+      await expect(card).toBeFocused();
+      await expect(shortened).toBeVisible();
+      if (dismiss) await expect(tip).toBeHidden();
+      else await expect(tip).toHaveText(title);
+    }
+  });
+
+  test('chapter rows reveal the original title without adding a tab stop or hiding a distinguishing word', async ({ page }) => {
+    await openStudio(page, DESKTOP);
+    const sides = ['East', 'West'];
+    const chapters = sides.map((side) =>
+      `Longitudinal readings from the ${side} breakwater during the winter tidal survey`,
+    );
+    const last = 'Supplementary observations from the Atlantic coast, appendix B';
+    const headings = [...chapters, ...Array.from({ length: 30 }, (_, i) => `Note ${i + 1}`), last];
+    await page.getByTestId('input-import-file').setInputFiles({
+      name: 'Coast.md',
+      mimeType: 'text/markdown',
+      buffer: Buffer.from(headings.map((title) => `# ${title}\n\nObservation.\n`).join('\n')),
+    });
+    const rows = page.getByRole('treeitem');
+    await expect(rows.first()).toHaveAttribute('aria-setsize', String(headings.length));
+    for (const [i, title] of chapters.entries()) {
+      const row = rows.nth(i);
+      await expect(row).toHaveAccessibleName(title);
+      const label = row.locator('[data-q-slot="filename"]');
+      await expect(label).toHaveText(title);
+      await expect(label).not.toHaveAttribute('tabindex');
+      await expect(label.locator('[data-display]')).toHaveAttribute('data-display', new RegExp(sides[i]));
+    }
+    await rows.first().press('ArrowDown');
+    await expect(rows.nth(1)).toBeFocused();
+    await expect(page.getByTestId('hover-tooltip')).toHaveText(chapters[1]);
+    await page.keyboard.press('ArrowDown');
+    await expect(rows.nth(2)).toBeFocused();
+    await expect(rows.nth(2).locator('[data-display]')).toHaveCount(0);
+    await expect(page.getByTestId('hover-tooltip')).toBeHidden();
+    await page.keyboard.press('End');
+    await expect(page.getByRole('treeitem', { name: last })).toBeFocused();
+    await expect(page.getByTestId('hover-tooltip')).toHaveText(last);
+    await page.getByTestId('left-pane-scroll').evaluate((pane) => { pane.scrollTop = 0; });
+    await expect(page.getByTestId('hover-tooltip')).toBeHidden();
+  });
+
   test('shelf cells and covers share one geometry in every shelf state and width', async ({ page }, testInfo) => {
     await openStudio(page, DESKTOP);
     const native = isNative(testInfo.project.name);

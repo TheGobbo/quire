@@ -79,6 +79,10 @@ function findTipTarget(target: EventTarget | null): Element | null {
       : target instanceof Node
         ? target.parentElement
         : null;
+  // A card or tree row owns the focus stop and may cover its label with a stretched hit area.
+  if (el?.hasAttribute('data-q-tip-from-label')) {
+    return el.querySelector('[data-q-slot="filename"][data-q-tip]');
+  }
   return el?.closest('[data-q-tip]') ?? null;
 }
 
@@ -143,6 +147,7 @@ export function HoverTipLayer() {
   useEffect(() => {
     let timer: number | null = null;
     let autoDismissTimer: number | null = null;
+    let labelWatch: MutationObserver | undefined;
     let activeTarget: Element | null = null;
     let suppressedTarget: Element | null = null;
     // A held touch can outlast the tooltip. Suppress its click, never the next tap.
@@ -169,6 +174,8 @@ export function HoverTipLayer() {
 
     const clear = () => {
       cancelTouchPress();
+      labelWatch?.disconnect();
+      labelWatch = undefined;
       if (timer !== null) {
         window.clearTimeout(timer);
         timer = null;
@@ -342,6 +349,7 @@ export function HoverTipLayer() {
       }
     };
 
+    let focusFrame = 0;
     const onFocusIn = (e: FocusEvent) => {
       const target = e.target instanceof Element ? e.target : null;
       if (hasActiveFloatingControl() || target?.closest(FLOATING_MENU_ANCESTOR_SELECTORS)) {
@@ -349,23 +357,39 @@ export function HoverTipLayer() {
         return;
       }
       if (lastModality !== 'keyboard') return;
-      const el = findTipTarget(target);
-      if (!el || !el.getAttribute('data-q-tip')?.trim()) {
-        clear();
+      clear();
+      if (!target?.hasAttribute('data-q-tip-from-label')) {
+        const el = findTipTarget(target);
+        if (el) showFor(el);
         return;
       }
-      clear();
-      showFor(el, false);
+      // Let the keyboard scroll dispatch first. A newly mounted row can receive its
+      // measured hint later, so watch only the focused label until it arrives or is dismissed.
+      const stillFocused = () => document.activeElement === target && lastModality === 'keyboard';
+      focusFrame = requestAnimationFrame(() => {
+        if (!stillFocused()) return;
+        const label = target.querySelector('[data-q-slot="filename"]');
+        if (!label) return;
+        if (label.hasAttribute('data-q-tip')) return showFor(label);
+        labelWatch = new MutationObserver(() => {
+          labelWatch?.disconnect();
+          labelWatch = undefined;
+          if (stillFocused()) showFor(label);
+        });
+        labelWatch.observe(label, { attributes: true, attributeFilter: ['data-q-tip'] });
+      });
     };
 
     const onFocusOut = (e: FocusEvent) => {
-      if (!activeTarget) return;
+      cancelAnimationFrame(focusFrame);
+      if (!activeTarget && !labelWatch) return;
       const related = e.relatedTarget instanceof Node ? e.relatedTarget : null;
-      if (related && activeTarget.contains(related)) return;
+      if (related && activeTarget?.contains(related)) return;
       clear();
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
+      cancelAnimationFrame(focusFrame);
       heldTouch = null;
       if (
         e.key === 'Tab' ||
@@ -412,6 +436,7 @@ export function HoverTipLayer() {
     window.addEventListener('keydown', onKeyDown, true);
     window.addEventListener('blur', clear);
     return () => {
+      cancelAnimationFrame(focusFrame);
       clear();
       suppressedTarget = null;
       observer?.disconnect();

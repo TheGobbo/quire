@@ -3,7 +3,7 @@ import { scheduleRevokeObjectUrl } from '@/features/useAssetObjectUrl';
 import { useI18n } from '@/i18n';
 import { TUTORIAL_BOOK_COVER_URL, useStudioSelector, useStudioShallow } from '@/state/studioStore';
 import type { TutorialProgress } from '@/features/tutorial/progress';
-import { QButton } from '@/ui';
+import { QButton, QFilename, type filenameEdges } from '@/ui';
 import { ArrowRight, BookMarked, RotateCcw } from '@/ui/icons';
 import { entryFact, joinMeta } from './entryMeta';
 import type { GridBook } from './landingModel';
@@ -38,7 +38,7 @@ function SavedCover({ entry }: { entry: GridBook['entry'] }) {
 }
 
 /** One book on the shelf: cover frame, then a two-line foot whose title button covers the card. */
-export function BookCard({ book }: { book: GridBook }) {
+export function BookCard({ book, labels }: { book: GridBook; labels: ReturnType<typeof filenameEdges> }) {
   const { t, formatNumber, formatAge } = useI18n();
   const openFromBookshelf = useStudioShallow((s) => s.openFromBookshelf);
   const { entry } = book;
@@ -60,12 +60,12 @@ export function BookCard({ book }: { book: GridBook }) {
           <button
             type="button"
             className={`${styles.stretch} ${styles.bookTitle}`}
-            title={entry.title}
+            data-q-tip-from-label=""
             data-q-user-text=""
             data-testid={`welcome-shelf-open-${entry.id}`}
             onClick={() => void openFromBookshelf(entry.id, { asCopy: elsewhere, bookKey: entry.bookKey })}
           >
-            {entry.title}
+            <QFilename name={entry.title} fixed edges={labels} />
           </button>
         </div>
         <p className={`${styles.meta} ${elsewhere ? styles.metaWarn : ''}`}>{meta}</p>
