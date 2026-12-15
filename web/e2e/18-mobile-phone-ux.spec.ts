@@ -1497,6 +1497,20 @@ test.describe('French on a narrow touch screen', () => {
     await id('impose-preview-side').tap();
     await expect(id(sheet)).toHaveAttribute('data-side', 'back');
     await readNumbers(sheet);
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openOptionsSection(page, 'creep', 'impose-options-dialog');
+    await id('impose-preview-creep-view-sheet').tap();
+    const creep = 'impose-preview-creep-sheet';
+    await expect(id(creep)).toHaveAttribute('data-rotated', 'true');
+    await rotate.tap();
+    const inner = await readNumbers(creep);
+    await rotate.tap();
+    await expect(id(creep).locator('[data-page-label]')).toHaveCount(0);
+    await rotate.press('Tab');
+    await expect(id(creep).getByRole('img')).toBeFocused();
+    await expect(tip).toBeVisible();
+    expect((await tip.innerText()).match(/\d+/g)).toEqual(inner);
   });
 
   test('the chapter preview keeps page turns, zoom and fit visible above the tutorial', async ({ page }) => {

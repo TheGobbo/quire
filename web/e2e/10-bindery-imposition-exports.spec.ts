@@ -1394,6 +1394,49 @@ test.describe('Impose & Sewing Options figures', () => {
     }
   });
 
+  test('linked dimensions fit beside the page numbers without moving the paper', async ({ page }) => {
+    await openTutorialImpose(page, { width: 390, height: 844 }, /Folio/);
+    const id = (name: string) => page.getByTestId(name);
+    const paper = id('impose-preview-paper');
+    const check = async (part: string, input: string) => {
+      const field = id(input);
+      const label = stage(page).locator(`[data-dim="${part}"] b`);
+      await page.mouse.move(0, 0);
+      await field.blur();
+      await expect(label).toBeHidden();
+      const before = await paper.boundingBox();
+      await field.hover();
+      await expect(label).toBeVisible();
+      await field.focus();
+      await page.mouse.move(0, 0);
+      await expect(label).toBeVisible();
+      expect(await paper.boundingBox(), part).toEqual(before);
+      const box = (await label.boundingBox())!;
+      const frame = (await stage(page).boundingBox())!;
+      expect(box.x, part).toBeGreaterThanOrEqual(frame.x);
+      expect(box.x + box.width, part).toBeLessThanOrEqual(frame.x + frame.width);
+      expect(box.y, part).toBeGreaterThanOrEqual(frame.y);
+      expect(box.y + box.height, part).toBeLessThanOrEqual(frame.y + frame.height);
+      const pages = pageLabels(figure(page));
+      await expect(pages).toHaveCount(2);
+      for (const pageNumber of await pages.all()) {
+        const p = (await pageNumber.boundingBox())!;
+        expect(p.x + p.width <= box.x || box.x + box.width <= p.x ||
+          p.y + p.height <= box.y || box.y + box.height <= p.y, part).toBe(true);
+      }
+      await field.blur();
+    };
+
+    await openOptionsSection(page, 'layout', 'impose-options-dialog');
+    await setField(page, 'input-sheet-margin', '2');
+    await check('sheet', 'select-sheet-preset-dialog');
+    await check('sheetMargin', 'input-sheet-margin');
+    await openOptionsSection(page, 'creep', 'impose-options-dialog');
+    await id('impose-preview-creep-view-sheet').click();
+    await setField(page, 'input-creep-mm', '0.004');
+    await check('creep', 'input-creep-mm');
+  });
+
   test('every sheet figure draws one flat paper that no setting changes', async ({ page }) => {
     await openTutorialImpose(page, { width: 1366, height: 800 }, /Octavo/);
     const paper = page.getByTestId('impose-preview-paper');

@@ -14,6 +14,7 @@ import { makeTestVolumeSettings, TEST_CONTRACT_BOUNDS } from '@/state/store/test
 import { createDiagramScale } from '@/ui/diagram';
 import { initSync, WasmQuireSession } from '@/wasm-pkg/quire_wasm.js';
 import {
+  blockNumberFits,
   buildImposeScaleSpecs,
   computeCreepEdge,
   computeSchematicDuplexShift,
@@ -85,6 +86,28 @@ function rowSpans(g: SheetDiagramGeo): Array<[number, number]> {
 }
 
 describe('Impose schematic diagram geometry invariants', () => {
+  it('keeps room for every digit and turns the label with its block at any zoom', () => {
+    for (const box of [PHONE_BOX, DESKTOP_BOX]) {
+      const scale = createDiagramScale(box, IMPOSE_SHEET_LONG, 210);
+      for (const framed of [false, true]) {
+        let previous = 0;
+        for (const label of [1, 10, 100, 1000, 10000]) {
+          const fits = (angle: number, w: number, h: number) =>
+            blockNumberFits({ label, angle }, scale, scale.u(w), scale.u(h), framed);
+          const widths = Array.from({ length: 64 }, (_, i) => i + 1);
+          const first = widths.find((w) => fits(0, w, 24))!;
+          expect(first).toBeGreaterThan(previous);
+          previous = first;
+          for (const angle of [0, 90, 180, 270]) {
+            const turned = angle === 90 || angle === 270;
+            expect(widths.map((w) => turned ? fits(angle, 24, w) : fits(angle, w, 24)))
+              .toEqual(widths.map((w) => w >= first));
+          }
+        }
+      }
+    }
+  });
+
   it('binds every scale spec max directly to ContractBounds and keeps scaling strictly monotonic', () => {
     expect(specs.sheetMargin.max).toBe(bounds.sheet_margin_mm.max);
     expect(specs.creep.max).toBe(bounds.creep_mm.max);

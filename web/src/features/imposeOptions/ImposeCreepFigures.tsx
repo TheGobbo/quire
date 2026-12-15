@@ -19,12 +19,17 @@ import {
   type DiagramScale,
 } from '@/ui/diagram';
 import {
+  blockNumberFits,
+  BLOCK_INSET,
   computeCreepEdge,
   computeSheetDiagramGeo,
   formatScaleNote,
   IMPOSE_SHEET_LONG,
   type ImposeScaleSpecs,
+  pageNumbers,
+  pageTextBlock,
   sampleBifoliumLadder,
+  sheetDimension,
   type SheetRect,
 } from './imposeDiagramGeometry';
 import { ImposeFigure, ImposeSheetFigure, SheetGuides, SheetNumber } from './ImposeFigure';
@@ -64,17 +69,6 @@ export function creepSummaryLine(
   return suggestedCreepMm !== null
     ? t('impose.preview.creepNone', { drift: creepMmText(formatNumber, suggestedCreepMm) })
     : null;
-}
-
-const BLOCK_INSET = 0.14;
-
-function pageTextBlock(r: SheetRect): SheetRect {
-  return {
-    l: r.l + r.w * BLOCK_INSET,
-    t: r.t + r.h * 0.12,
-    w: r.w * (1 - 2 * BLOCK_INSET),
-    h: r.h * 0.76,
-  };
 }
 
 /** Leave a fifth of the gutter clear even at maximum creep. Shrink the whole curve so
@@ -510,6 +504,10 @@ export function renderCreepDiagram({
   const partT = partBlock ? partBlock.t : g.mg + scale.u(12);
   const partH = partBlock ? partBlock.h : Math.max(scale.u(24), g.H - 2 * g.mg - scale.u(24));
 
+  const showNumbers = g.cells.every((cell) => {
+    const { w, h } = pageTextBlock(cell.flatRect);
+    return blockNumberFits(cell, scale, w, h);
+  });
   const sheetContent = (
     <>
       <DiagramPaper l={0} t={0} w={g.W} h={g.H} testId="impose-preview-paper">
@@ -552,17 +550,14 @@ export function renderCreepDiagram({
                 h={block.h}
                 testId="impose-preview-creep-block"
               />
-              <div
-                className={[
-                  styles.dgBlockLabel,
-                  small ? styles.dgBlockLabelSmall : '',
-                ]
-                  .filter(Boolean)
-                  .join(' ')}
-                style={boxVars(block)}
-              >
-                <SheetNumber label={c.label} angle={c.angle} />
-              </div>
+              {showNumbers && (
+                <div
+                  className={small ? `${styles.dgBlockLabel} ${styles.dgBlockLabelSmall}` : styles.dgBlockLabel}
+                  style={boxVars(block)}
+                >
+                  <SheetNumber label={c.label} angle={c.angle} />
+                </div>
+              )}
             </div>
           </div>
         );
@@ -575,8 +570,7 @@ export function renderCreepDiagram({
         h={partH}
         linked={creepLinked}
         dim={hasCreep ? 'h' : undefined}
-        dimPlacement="in"
-        dimValue={hasCreep ? creepDimValue : undefined}
+        {...sheetDimension(g, creepDimValue, { top: partT, center: partL + partW / 2 })}
         onClick={() => ctx.onPartClick('creep')}
       />
     </>
@@ -586,6 +580,7 @@ export function renderCreepDiagram({
     <ImposeSheetFigure
       tab="creep"
       view="sheet"
+      tip={showNumbers ? undefined : pageNumbers(g.cells)}
       testId="impose-preview-creep-sheet"
       g={g}
       rotated={rotated}
