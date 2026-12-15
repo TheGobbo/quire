@@ -4,9 +4,14 @@ import type { PendingTypography } from './types';
 type Intent = PendingTypography['intents'][number];
 
 export function settleTypography(entry: PendingTypography, ok: boolean, message?: string, field?: string) {
+  // Overlapping edits share the verdict. Every caller must receive it even if one declines.
+  let accepted = true;
   for (const intent of entry.intents) {
-    for (const resolve of intent.resolvers) resolve(ok, message, field);
+    for (const resolve of intent.resolvers) {
+      if (!resolve(ok, message, field)) accepted = false;
+    }
   }
+  return accepted;
 }
 
 /**

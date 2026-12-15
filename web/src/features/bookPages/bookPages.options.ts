@@ -189,9 +189,7 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
       : undefined;
 
   let textReason: string | null = null;
-  if (textError) {
-    textReason = textError.message;
-  } else if (activeTarget.kind === 'title_page' && hasArtwork) {
+  if (activeTarget.kind === 'title_page' && hasArtwork) {
     textReason = t('pageDesign.reasonTitleHidden');
   } else if (activeTarget.kind === 'divider_page' && hasArtwork) {
     textReason = t('pageDesign.reasonDividerHidden');
@@ -247,7 +245,10 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
   const textField = (field: BookPagesFocusField) => ({
     inputRef: (el: HTMLInputElement | HTMLTextAreaElement | null) => onRegisterInput(field, el),
     value: textDrafts[field],
-    invalid: textError?.field === field,
+    error: {
+      text: textError?.field === field ? textError.message : null,
+      testId: 'page-design-text-reason',
+    },
     onChange: (value: string) => onTextChange(field, value),
     // Leaving a refused draft to correct another field must not resubmit it.
     onBlur: textError ? undefined : () => void onCommitText(),
@@ -448,11 +449,11 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
       },
     ],
     after: () =>
-      createElement(
+      textError ? null : createElement(
         'div',
         {
-          className: `${styles.reasonSlot} ${textError ? styles.reasonSlotError : ''}`,
-          role: textError ? 'alert' : 'note',
+          className: styles.reasonSlot,
+          role: 'note',
           'data-testid': 'page-design-text-reason',
         },
         textReason ?? '\u00a0',

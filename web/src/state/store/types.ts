@@ -267,7 +267,9 @@ export interface BookEditGuard {
   onInterrupted?: () => string;
 }
 
-export type FieldRefusal = (message: string, field?: string) => void;
+/* Only an active field that can show the reason can acknowledge delivery. */
+export type FieldRefusal = (message: string, field?: string) => boolean | void;
+export type TypographyResolver = (ok: boolean, message?: string, field?: string) => boolean;
 
 export interface PendingTypography {
   guard?: BookEditGuard;
@@ -279,7 +281,7 @@ export interface PendingTypography {
   /** Settings shown before this queue entry's first optimistic apply (rollback fallback). */
   snapshot: VolumeSettingsView | null;
   /** Only independent calls can be separated after an atomic validation refusal. */
-  intents: Array<{ patch: TypographyPatch; resolvers: Array<(ok: boolean, message?: string, field?: string) => void> }>;
+  intents: Array<{ patch: TypographyPatch; resolvers: TypographyResolver[] }>;
 }
 
 export interface PendingImposition {

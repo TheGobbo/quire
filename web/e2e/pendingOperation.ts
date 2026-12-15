@@ -1,10 +1,11 @@
 import { expect, type Page } from '@playwright/test';
-import type { CoreCommand } from '../src/client/generated/core';
+import type { CoreCommand, TypographyPatch } from '../src/client/generated/core';
 
 /** Pause delivery to the engine. Check UI state only once the intended request is queued. */
 export async function whilePending(
   page: Page,
-  request: { chapters: number } | 'scan' | 'split' | 'organize' | 'partition' | 'preset' | 'combine' | 'manuscript' | 'archive' | 'undo',
+  request: { chapters: number } | 'scan' | 'split' | 'organize' | 'partition' | 'preset'
+    | 'combine' | 'manuscript' | 'archive' | 'undo' | 'bookTitle',
   start: () => Promise<void>,
   check: () => Promise<void>,
 ) {
@@ -19,13 +20,17 @@ export async function whilePending(
         const [url, init] = args;
         if (typeof url === 'string' && url.endsWith('/mcp') && typeof init?.body === 'string') {
           const { params } = JSON.parse(init.body) as {
-            params?: { name: string; arguments: { tree_limit?: number; dry_run?: boolean; include_system_fonts?: boolean } };
+            params?: {
+              name: string;
+              arguments: { tree_limit?: number; dry_run?: boolean; include_system_fonts?: boolean; patch?: TypographyPatch };
+            };
           };
           const name = params?.name;
           const fields = params?.arguments;
           const hold = {
             chapters: name === 'inspect_structure' && (fields?.tree_limit ?? 0) >= chapterCount,
             undo: name === 'undo',
+            bookTitle: name === 'set_typography' && !fields?.dry_run && typeof fields?.patch?.title === 'string',
             organize: name === 'update_node' || name === 'group_nodes',
             partition: name === 'set_explicit_splits' && !fields?.dry_run,
             preset: name === 'export_preset',
@@ -50,6 +55,8 @@ export async function whilePending(
         const hold = {
           chapters: action && 'inspect_structure' in action && action.inspect_structure.tree_limit >= chapterCount,
           undo: cmd === 'undo' || (action && 'undo_at' in action),
+          bookTitle: action && 'set_typography' in action && !action.set_typography.dry_run &&
+            typeof action.set_typography.patch.title === 'string',
           organize: action && 'organize_literary' in action,
           partition: explicit?.dry_run === false,
           preset: action && 'export_preset' in action,

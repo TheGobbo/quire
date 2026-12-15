@@ -8,6 +8,12 @@
   min-width: 0;
 }
 
+.fieldError {
+  font-size: var(--q-text-xs);
+  line-height: var(--q-leading-xs);
+  color: var(--q-danger);
+}
+
 .fieldLabel {
   font-family: var(--q-font-ui);
   font-size: var(--q-text-sm);

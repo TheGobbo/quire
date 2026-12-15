@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { canShowFieldError } from './QOptionsFieldNote';
 
 export interface TextCommitField {
+  inputRef?: React.RefObject<HTMLInputElement | null>;
   draft: string | null;
   error: string | null;
   setDraft: (value: string) => void;
@@ -35,15 +37,16 @@ export interface BlurCommitOptions<TScope = void> {
  */
 export function useBlurCommitField<TScope = void>(
   committedValue: string,
-  save: (value: string, scope: TScope, onInvalid: (message: string) => void) => Promise<boolean>,
+  save: (value: string, scope: TScope, onInvalid: (message: string) => boolean) => Promise<boolean>,
   fallbackError: string,
   options: BlurCommitOptions<TScope> = {},
 ): BlurCommitField {
   const opts = options;
   const [draft, setDraftState] = useState<string | null>(null);
   const [error, setErrorState] = useState<string | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
   const draftRef = useRef<string | null>(null);
-  const inFlightRef = useRef<{ val: string; promise: Promise<boolean> } | null>(null);
+  const inFlightRef = useRef<{ seq: number; promise: Promise<boolean> } | null>(null);
   const saveSeq = useRef(0);
   const committedRef = useRef(committedValue);
   const saveRef = useRef(save);
@@ -63,6 +66,7 @@ export function useBlurCommitField<TScope = void>(
 
   const setDraft = useCallback((value: string) => {
     optsRef.current.onDraftChange?.();
+    saveSeq.current++;
     draftRef.current = value;
     setDraftState(value);
     setError(null);
@@ -80,7 +84,7 @@ export function useBlurCommitField<TScope = void>(
   const commit = useCallback(async (): Promise<boolean> => {
     const val = draftRef.current;
     if (val === null) return true;
-    if (inFlightRef.current?.val === val) return inFlightRef.current.promise;
+    if (inFlightRef.current?.seq === saveSeq.current) return inFlightRef.current.promise;
     // Returning to the saved text during a different write still needs a write
     // of its own, or the first reply would replace the user's correction.
     if (val === committedRef.current && !inFlightRef.current) {
@@ -102,14 +106,18 @@ export function useBlurCommitField<TScope = void>(
       let reason: string | null = null;
       let ok: boolean;
       try {
-        ok = await saveRef.current(val, scope, (message) => { reason = message; });
+        ok = await saveRef.current(val, scope, (message) => {
+          reason = message;
+          return seq === saveSeq.current &&
+            (optsRef.current.isScopeCurrent?.(scope) ?? true) && canShowFieldError(inputRef.current);
+        });
       } finally {
-        if (saveSeq.current === seq) inFlightRef.current = null;
+        if (inFlightRef.current?.seq === seq) inFlightRef.current = null;
       }
       if (optsRef.current.isScopeCurrent && !optsRef.current.isScopeCurrent(scope)) return true;
       // Unchanged submissions share this reply. A newer save, a reset or a
       // still-edited draft must never inherit its error or be closed by it.
-      if (seq !== saveSeq.current || draftRef.current !== val) return draftRef.current === null;
+      if (seq !== saveSeq.current) return draftRef.current === null;
       if (ok) {
         draftRef.current = null;
         setDraftState(null);
@@ -119,9 +127,9 @@ export function useBlurCommitField<TScope = void>(
       setError(reason || optsRef.current.readError?.() || fallbackErrorRef.current);
       return false;
     })();
-    inFlightRef.current = { val, promise: run };
+    inFlightRef.current = { seq, promise: run };
     return run;
   }, [setError]);
 
-  return { draft, error, setDraft, commit, cancel };
+  return { inputRef, draft, error, setDraft, commit, cancel };
 }

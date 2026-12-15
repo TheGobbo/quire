@@ -1,5 +1,6 @@
-import { formatBookChanges, humanizeError } from '@/client/humanizeError';
+import { formatBookChanges } from '@/client/humanizeError';
 import {
+  BeforeCommandError,
   QuireError,
   type NodeKind,
   type PhysicalSplitSpec,
@@ -378,8 +379,10 @@ export function createStructureSlice(
           try {
             await h.writeBook(client, () => client.updateNode(nodeId, title, kind, excluded));
           } catch (error) {
-            if (gen === get().projectGen && error instanceof QuireError && error.code === 'invalid_input') {
-              onInvalid?.(humanizeError(error, deps.i18n.t).message, error.detail.range?.field);
+            if (onInvalid && gen === get().projectGen && error instanceof QuireError &&
+                !(error instanceof BeforeCommandError) && error.code === 'invalid_input') {
+              h.reportFieldRefusal(error, onInvalid);
+              return false;
             }
             throw error;
           }

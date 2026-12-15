@@ -2,7 +2,7 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
-import type { BookPageEntry } from '@/client/types';
+import { type BookPageEntry, QuireError } from '@/client/types';
 import { I18nProvider } from '@/i18n';
 import { createStudioStore } from '@/state/store/createStudioStore';
 import { applyOptimisticTypography } from '@/state/store/helpers';
@@ -41,7 +41,7 @@ const leaf = (key: BookPageEntry['key'], name: string): BookPageEntry => ({
   exact: true, page: 1, facing: 'none',
 });
 
-async function open(target: PageDesignTarget, refuse = false, compiled = false) {
+async function open(target: PageDesignTarget, refuse: boolean | QuireError = false, compiled = false) {
   let settings = makeTestVolumeSettings();
   settings.layout.added_pages = [
     makeNewAddedPage({ id: insert.id, kind: 'epigraph', name: 'Epigraph', position: { slot: 'after_title' } }),
@@ -65,7 +65,7 @@ async function open(target: PageDesignTarget, refuse = false, compiled = false) 
       return settings;
     },
   });
-  if (refuse) vi.spyOn(client, 'setTypography').mockRejectedValueOnce(new Error('session lost'));
+  if (refuse) vi.spyOn(client, 'setTypography').mockRejectedValueOnce(refuse === true ? new Error('session lost') : refuse);
   const { store, dispose } = createStudioStore({
     createClient: async () => client, localStorage: null, sessionStorage: null, triggerDownload: vi.fn(),
   });
@@ -213,6 +213,35 @@ describe('Book Pages saves and navigation', () => {
     expect(writes()).toHaveLength(2);
     expect(modal()).toBeNull();
   });
+
+  it.each(['sibling', 'retyped', 'reopened'] as const)(
+    'associates a delayed reason only with the submitted edit (%s)',
+    async (change) => {
+      const { store, release } = await open(title, new QuireError('Rejected title', 'invalid_input', {
+        range: { field: 'volume title', unit: 'characters', min: 1, max: 3, got: 5 },
+      }));
+      const input = 'page-design-title-input';
+      const next = 'page-design-subtitle-input';
+      await act(async () => control(input).focus());
+      await edit(input, 'Alder');
+      await act(async () => control(next).focus());
+      if (change === 'sibling') {
+        await edit(next, 'Birch');
+      } else if (change === 'retyped') {
+        await edit(input, 'Elm');
+        await edit(input, 'Alder');
+      } else {
+        await act(async () => store.getState().setPageDesignTarget(null));
+        await act(async () => store.getState().setPageDesignTarget(title));
+      }
+      await release();
+      expect(control(input).getAttribute('aria-invalid')).toBe(change === 'sibling' ? 'true' : null);
+      if (change === 'sibling') {
+        expect(document.activeElement).toBe(control(next));
+        expect(control(next).value).toBe('Birch');
+      }
+    },
+  );
 
   it('keeps focus on the next field after blur refuses and only retries on request', async () => {
     const { modal, release, writes } = await open(insert, true);

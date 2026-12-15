@@ -190,7 +190,7 @@ test.describe('compact notifications', () => {
     await page.clock.resume();
   });
 
-  test('a parent error leaves both actions of a nested sheet tappable and returns with its details', async ({ page }) => {
+  test('a covered field keeps its alert actionable across visits to a nested sheet', async ({ page }) => {
     const id = (name: string) => page.getByTestId(name);
     await openStudio(page, { width: 390, height: 844 });
     await importEpubFromWelcome(page, 'chapters.epub', buildSampleEpub());
@@ -203,10 +203,21 @@ test.describe('compact notifications', () => {
     await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 60_000);
     await id('book-pages-close').tap();
     await expect(title).toHaveAttribute('aria-invalid', 'true');
+    await expect(error).toHaveCount(0);
+
+    // A fresh refusal while the field is inert needs its own actionable notice.
+    const sheet = id('book-pages-add-popover');
+    await id('book-pages-add-btn').tap();
+    await id('book-pages-add-kind-dedication').tap();
+    await id('book-pages-add-confirm').tap();
+    await expect(error).toBeVisible();
     const message = await error.locator('span').first().innerText();
+    await sheet.getByRole('button', { name: 'Cancel' }).tap();
+    await expect(sheet).toBeHidden();
+    await page.clock.runFor(64);
+    await expect(error).toBeHidden();
     await title.fill('Chapters');
     await title.press('Tab');
-    const sheet = id('book-pages-add-popover');
     for (const add of [false, true]) {
       await id('book-pages-add-btn').tap();
       await id('book-pages-add-kind-dedication').tap();
@@ -218,9 +229,13 @@ test.describe('compact notifications', () => {
       await action.tap();
       await expect(sheet).toBeHidden();
       await page.clock.runFor(64);
-      await expect(error).toBeVisible();
+      await expect(error).toHaveCount(1);
+      await expect(error).toBeHidden();
       await expect(id('page-design-added-name')).toBeVisible({ visible: add });
     }
+    await id('book-pages-add-btn').tap();
+    await page.clock.runFor(64);
+    await expect(error).toBeVisible();
     await id('toast-action-danger').tap();
     await expect(id('settings-diagnostics')).toContainText(message);
     await page.clock.resume();

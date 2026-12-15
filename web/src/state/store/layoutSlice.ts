@@ -34,6 +34,7 @@ import type {
   StudioDeps,
   StudioModalKind,
   StudioRuntime,
+  TypographyResolver,
 } from './types';
 
 /**
@@ -420,11 +421,11 @@ export function createLayoutSlice(
           targetVolId === get().activeVolumeId &&
           (get().diagnostics !== null || get().compileState === 'compiling'),
       );
-      let resolveResult!: (ok: boolean, message?: string, field?: string) => void;
+      let resolveResult!: TypographyResolver;
       const resultPromise = new Promise<boolean>((resolve) => {
         resolveResult = (ok, message, field) => {
-          if (message) opts?.onInvalid?.(message, field);
           resolve(ok);
+          return !!message && opts?.onInvalid?.(message, field) === true;
         };
       });
       const hasQueuedTypoForGen = (volId: number, gen: number): boolean =>
@@ -535,7 +536,7 @@ export function createLayoutSlice(
           }
 
           let partitioned = false;
-          let refusal: QuireError | undefined;
+          let refusal: { error: QuireError; client: QuireClient } | undefined;
           let typographyCommitted = false;
           let acknowledged = false;
           let succeeded = false;
@@ -557,8 +558,8 @@ export function createLayoutSlice(
                     get().client !== client || get().openingProject) throw error;
                 const parts = splitRefusedTypography(entry);
                 if (!parts.length) {
-                  refusal = error;
-                  throw error;
+                  refusal = { error, client };
+                  return null;
                 }
                 rt.typoPendingByVol.set(volId, [...parts, ...(rt.typoPendingByVol.get(volId) ?? [])]);
                 partitioned = true;
@@ -658,7 +659,7 @@ export function createLayoutSlice(
               }
               return true;
             });
-            if (ok === null) {
+            if (ok === null || refusal) {
               await rollbackVolumeSettings(
                 volId,
                 confirmed.get(volId) ?? entry.snapshot,
@@ -682,8 +683,12 @@ export function createLayoutSlice(
             if (!partitioned) {
               if (!succeeded && entryGen === get().projectGen) h.invalidatePrintRequests();
               // The next queued write clears global error state before this caller resumes.
-              const message = refusal && humanizeError(refusal, deps.i18n.t).message;
-              settleTypography(entry, succeeded, message, refusal?.detail.range?.field);
+              if (refusal && !rt.disposed && get().projectGen === entryGen &&
+                  get().client === refusal.client && !get().openingProject) {
+                h.reportFieldRefusal(refusal.error, (message, field) => settleTypography(entry, false, message, field));
+              } else {
+                settleTypography(entry, succeeded);
+              }
             }
           }
         }

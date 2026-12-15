@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { isUsableFocusTarget } from '../dialogFocus';
 import { ChevronDown, ChevronUp } from '../icons';
 import { useUiLabels } from '../labels';
 import { QButton } from '../QButton';
@@ -193,17 +194,20 @@ export function QOptionsDialog<
   const sideTabsScroll = useHorizontalScrollEdges(sideTabsRef, tabsKey, '[aria-selected="true"]');
   const sideScroll = useVerticalScrollEdges(scrollEl, open);
 
-  // A new warning or a taller preview can shrink the settings viewport while
-  // the keyboard is still editing the last row. Leave manual scrolling alone.
+  // A taller preview or the keyboard can shrink the settings viewport. On short
+  // phones the whole body scrolls and a field note only resizes its contents.
   useLayoutEffect(() => {
     if (!open || !scrollEl || typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(() => {
+    const body = scrollEl.closest('[data-q-slot="options-dialog-body"]');
+    const observer = new ResizeObserver((entries) => {
       const field = document.activeElement;
-      if (field && field !== scrollEl && scrollEl.contains(field)) {
-        scrollElementIntoContainer(field);
-      }
+      if (!(field instanceof HTMLElement) || field === scrollEl || !scrollEl.contains(field)) return;
+      if (!isUsableFocusTarget(field)) return;
+      const viewport = getComputedStyle(scrollEl).overflowY === 'visible' ? body : scrollEl;
+      if (entries.some(({ target }) => target === viewport)) scrollElementIntoContainer(field);
     });
     observer.observe(scrollEl);
+    if (body) observer.observe(body);
     return () => observer.disconnect();
   }, [open, scrollEl]);
 

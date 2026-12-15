@@ -15,6 +15,7 @@ import { settleTypography } from './typographyQueue';
 import { createWriteRecovery, outcomeUnknown } from './writeRecovery';
 import type {
   BusyKind,
+  FieldRefusal,
   SliceSet,
   StoreGet,
   StoreInternals,
@@ -84,6 +85,7 @@ export interface RuntimeHelpers extends ReturnType<typeof createWriteRecovery> {
   dismissToast: (id: number) => void;
   setToastsPaused: (paused: boolean) => void;
   reportProblem: (errOrRaw: unknown, context: string | null, shown?: NoticeContent, tone?: 'warn' | 'danger') => void;
+  reportFieldRefusal: (error: QuireError, onInvalid: FieldRefusal) => void;
   syncDirtyFlag: (committedDirty?: boolean) => void;
   markUnsaved: () => void;
   markSaved: (revAtSave: number, undoDepthAtSave: number) => void;
@@ -279,7 +281,13 @@ export function createRuntimeHelpers(
     scheduleToastTimer(id, tone === 'danger' || tone === 'warn' ? 7000 : 4500);
   };
 
-  const reportProblem: RuntimeHelpers['reportProblem'] = (errOrRaw, context, shown, requestedTone) => {
+  const reportProblem = (
+    errOrRaw: unknown,
+    context: string | null,
+    shown?: NoticeContent,
+    requestedTone?: 'warn' | 'danger',
+    onInvalid?: FieldRefusal,
+  ) => {
     const raw = errOrRaw instanceof Error ? errOrRaw.message : String(errOrRaw);
     const now = Date.now();
     const human = humanizeError(errOrRaw, deps.i18n.t);
@@ -287,8 +295,17 @@ export function createRuntimeHelpers(
     const message = typeof content === 'string' ? content : content.message;
     const tone = requestedTone ?? (human.kind === 'oversize' ? 'warn' : 'danger');
     const status = { lastError: raw, lastOversizeError: human.oversize ?? null };
+    // The caller owns the draft. Only a confirmed text refusal can be delivered inline.
+    let inline = false;
+    if (onInvalid) {
+      const range = errOrRaw instanceof QuireError ? errOrRaw.detail.range : undefined;
+      const count = range?.unit === 'characters' ? range.got : undefined;
+      const reason = count === undefined ? message : deps.i18n.t('errors.charactersEntered', { message, count });
+      inline = onInvalid(reason, range?.field) === true && count !== undefined;
+    }
     // A retry clears the last error. It may reuse the same advice only while it is visible.
     if (
+      !onInvalid &&
       rt.lastProblem?.raw === raw && rt.lastProblem.message === message &&
       now - rt.lastProblem.at < 2000 &&
       get().toasts.some((toast) => toast.tone === tone && toast.message === message)
@@ -306,6 +323,7 @@ export function createRuntimeHelpers(
       writeStoredProblems(deps.sessionStorage, next);
       return { ...status, problemLog: next };
     });
+    if (inline) return;
     pushToast(tone, content, {
       label: deps.i18n.t('diagnostics.toastDetails'),
       onClick: () => get().openDiagnostics(),
@@ -691,6 +709,7 @@ export function createRuntimeHelpers(
     dismissToast,
     setToastsPaused,
     reportProblem,
+    reportFieldRefusal: (error, onInvalid) => reportProblem(error, null, undefined, undefined, onInvalid),
     syncDirtyFlag,
     markUnsaved,
     markSaved,

@@ -1237,6 +1237,7 @@
   "errors.invalidStructure": "Die Buchstruktur enthält doppelte oder ungültige Kapitel- oder Buchverweise.",
   "errors.invalidSettings": "Eine oder mehrere Layout- oder Ausschieß-Einstellungen liegen außerhalb des gültigen Bereichs.",
   "errors.invalidColor": "Sechsstellige Hexfarbe wie #8B2626 verwenden",
+  "errors.charactersEntered": "{message} Eingegeben wurden {count}.",
   "errors.maxCharacters": "{field} erlaubt bis zu {max} Zeichen.",
   "errors.requiredField": "„{field}“ ist erforderlich.",
   "errors.valueBetween": "{field}: Wert muss zwischen {min} und {max} liegen.",

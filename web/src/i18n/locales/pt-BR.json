@@ -1237,6 +1237,7 @@
   "errors.invalidStructure": "A estrutura do livro contém referências duplicadas ou inválidas de capítulos ou livros.",
   "errors.invalidSettings": "Uma ou mais configurações de página ou imposição estão fora dos limites válidos.",
   "errors.invalidColor": "Use uma cor hexadecimal de 6 dígitos como #8B2626",
+  "errors.charactersEntered": "{message} Você digitou {count}.",
   "errors.maxCharacters": "{field} aceita até {max} caracteres.",
   "errors.requiredField": "Preencha o campo “{field}”.",
   "errors.valueBetween": "{field} deve ficar entre {min} e {max}.",

@@ -1,4 +1,14 @@
-import { useState, useSyncExternalStore } from 'react';
+import { useLayoutEffect, useState, useSyncExternalStore } from 'react';
+import { isUsableFocusTarget } from '../dialogFocus';
+import { clipRectToScrollAncestors, scrollElementIntoContainer } from '../scroll';
+
+/** A field behind another sheet or scrolled out of reach needs a notification. */
+export function canShowFieldError(input: HTMLElement | null | undefined): boolean {
+  if (!isUsableFocusTarget(input)) return false;
+  const box = clipRectToScrollAncestors(input, input.getBoundingClientRect());
+  if (!box) return false;
+  return input.contains(document.elementFromPoint?.(box.left + box.width / 2, box.top + box.height / 2) ?? null);
+}
 
 /**
  * Whether a pointer press is under way, from its press until the click it ends has been
@@ -138,6 +148,19 @@ export interface QFieldNoteProps {
  */
 export function QFieldNote({ text, className, id, testId }: QFieldNoteProps) {
   const shown = useHeldDuringPress(text || null, text || '');
+  // Reveal the reason on Enter or Tab without disturbing a later edit.
+  useLayoutEffect(() => {
+    if (!shown || !id) return;
+    const note = document.getElementById(id);
+    const field = note?.parentElement;
+    const input = field?.querySelector<HTMLElement>('input,textarea');
+    if (!note || !field || !canShowFieldError(input)) return;
+    const active = document.activeElement;
+    scrollElementIntoContainer(active === input ? field : note);
+    if (active && active !== input && note.closest('[role="dialog"]')?.contains(active)) {
+      scrollElementIntoContainer(active);
+    }
+  }, [id, shown]);
   if (!shown) return null;
   return (
     <span id={id} className={className} role="alert" data-testid={testId}>
