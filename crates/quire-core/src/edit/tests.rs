@@ -2463,6 +2463,97 @@ fn replace_text_rejects_empty_or_whitespace_only_chapter_titles_on_dry_run_and_a
 }
 
 #[test]
+fn bulk_edits_bound_the_resulting_markup_and_allow_oversize_imports_to_shrink() {
+    // Keep an earlier match in scope to check that a failure leaves all blocks intact.
+    // Include an escaped character whose replacement grows plain text but shrinks markup.
+    for (seed, replacement, change) in [
+        ("a'b", Some(("'", "&", true)), 4isize),
+        ("a'b", Some(("'", "<", false)), 3),
+        ("a<b", Some(("<", "xyz", true)), -1),
+        ("a\"b", None, 2),
+        ("a  b", None, -1),
+    ] {
+        for after in [MAX_MARKUP_BYTES, MAX_MARKUP_BYTES + 1] {
+            let before = after.checked_add_signed(-change).unwrap();
+            let fill = before - format_inlines_markup(&[Inline::Text(seed.into())]).len();
+            let text = format!("{seed}{}{}", "&".repeat(fill / 5), "x".repeat(fill % 5));
+            let mut work = Work {
+                tree: vec![LiteraryNode {
+                    id: NodeId(1),
+                    kind: NodeKind::Chapter,
+                    title: "Chapter".into(),
+                    blocks: vec![
+                        Block::paragraph(vec![Inline::Text(seed.into())]),
+                        Block::paragraph(vec![Inline::Text(text)]),
+                    ],
+                    children: Vec::new(),
+                }],
+                ..Work::default()
+            };
+            let mut overrides = BTreeMap::new();
+            for dry in [true, false] {
+                let budget = EditBudget::manuscript(&work, &overrides);
+                let samples = SampleWindow {
+                    limit: 0,
+                    ..Default::default()
+                };
+                let result = if let Some((find, replace, case_sensitive)) = replacement {
+                    replace_text_with_budget(
+                        &mut work,
+                        &mut overrides,
+                        None,
+                        find,
+                        replace,
+                        &ReplaceOptions {
+                            samples,
+                            case_sensitive,
+                            ..exact()
+                        },
+                        dry,
+                        budget,
+                    )
+                    .map(|_| ())
+                } else {
+                    smarten::apply_smart_typography_with_budget(
+                        &mut work,
+                        &mut overrides,
+                        None,
+                        dry,
+                        &SmartTypographyOptions {
+                            samples,
+                            ..Default::default()
+                        },
+                        budget,
+                    )
+                    .map(|_| ())
+                };
+                let rejected = after > MAX_MARKUP_BYTES && change > 0;
+                if rejected {
+                    assert_eq!(
+                        result,
+                        Err(EditError::Markup(MarkupParseError::TooLarge {
+                            bytes: after,
+                            max_bytes: MAX_MARKUP_BYTES,
+                        }))
+                    );
+                } else {
+                    result.unwrap();
+                }
+                let blocks = &work.tree[0].blocks;
+                assert_eq!(blocks[0].plain_text() == seed, dry || rejected);
+                let Block::Paragraph { content, .. } = &blocks[1] else {
+                    unreachable!()
+                };
+                assert_eq!(
+                    format_inlines_markup(content).len(),
+                    if dry || rejected { before } else { after }
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn replace_text_enforces_whole_project_archive_growth_budget() {
     use super::replace::replace_text_with_budget;
     use crate::archive::export_project_archive;
