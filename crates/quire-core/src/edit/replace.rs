@@ -9,6 +9,7 @@ use crate::model::{
 };
 
 use super::markup::MAX_MARKUP_BYTES;
+use super::scoped_captions::CaptionScope;
 use super::smarten::SmartRule;
 use super::{
     ActiveImageCaption, EditableImageCaption, ImageCaptionState, active_image_caption,
@@ -133,6 +134,10 @@ impl SelectionFilter {
         Ok(Self {
             mode: SelectionMode::All,
         })
+    }
+
+    pub(super) fn is_only(&self) -> bool {
+        matches!(self.mode, SelectionMode::Only { .. })
     }
 
     pub(super) fn allows_node(&self, node_id: NodeId) -> bool {
@@ -619,11 +624,13 @@ pub(crate) fn replace_text_with_archive_overhead(
         None => None,
     };
 
+    let mut captions = CaptionScope::new(work, image_overrides, expanded_scope.as_ref(), &filter);
+    let mut handled_overrides = captions.seen.clone();
+
     // Validate caption, title, per-block byte limits, and whole-project archive growth up front
     // on BOTH dry-run and apply so preview and apply agree and reject atomically without partial
     // edits.
     {
-        let mut checked: HashSet<AssetId> = HashSet::new();
         let min_match_bytes = if opts.case_sensitive || find.is_ascii() {
             find.len()
         } else {
@@ -631,21 +638,13 @@ pub(crate) fn replace_text_with_archive_overhead(
         };
         let manifest_delta_per_match =
             json_escaped_str_len(replace).saturating_sub(min_match_bytes);
-        let mut growth_budget = if manifest_delta_per_match > 0 {
-            let binary_bytes = work
-                .assets
-                .total_bytes()
-                .saturating_add(extra_archive_bytes);
-            let remaining_total =
-                crate::policy::MAX_ARCHIVE_TOTAL_BYTES.saturating_sub(binary_bytes);
-            let limit = crate::policy::MAX_ARCHIVE_ENTRY_BYTES.min(remaining_total);
-            let limit_is_total = remaining_total < crate::policy::MAX_ARCHIVE_ENTRY_BYTES;
-            Some(ArchiveGrowthGuard {
-                projected_manifest_bytes: estimate_manifest_bytes(&work.tree, image_overrides),
-                limit,
-                limit_is_total,
-                delta_per_match: manifest_delta_per_match,
-            })
+        let mut growth_budget = if manifest_delta_per_match > 0 || captions.has_splits() {
+            Some(ArchiveGrowthGuard::new(
+                work,
+                image_overrides,
+                extra_archive_bytes,
+                manifest_delta_per_match,
+            ))
         } else {
             None
         };
@@ -653,7 +652,7 @@ pub(crate) fn replace_text_with_archive_overhead(
             &work.tree,
             expanded_scope.as_ref(),
             image_overrides,
-            &mut checked,
+            &mut captions,
             find,
             replace,
             opts,
@@ -672,7 +671,6 @@ pub(crate) fn replace_text_with_archive_overhead(
         state_version: 0,
     };
     let mut cursor = SampleCursor::new(opts.samples);
-    let mut handled_overrides: HashSet<AssetId> = HashSet::new();
 
     #[allow(clippy::too_many_arguments)]
     fn walk(
@@ -882,13 +880,16 @@ pub(crate) fn replace_text_with_archive_overhead(
         &mut cursor,
         &mut report,
     );
+    if !dry_run {
+        captions.commit(image_overrides);
+    }
     report.by_node.retain(|n| n.count > 0);
     report.samples_total = cursor.seen;
 
     Ok(report)
 }
 
-struct ArchiveGrowthGuard {
+pub(super) struct ArchiveGrowthGuard {
     projected_manifest_bytes: usize,
     limit: usize,
     limit_is_total: bool,
@@ -896,13 +897,42 @@ struct ArchiveGrowthGuard {
 }
 
 impl ArchiveGrowthGuard {
+    pub(super) fn new(
+        work: &Work,
+        image_overrides: &BTreeMap<AssetId, ImageSpec>,
+        extra_archive_bytes: usize,
+        delta_per_match: usize,
+    ) -> Self {
+        let binary_bytes = work
+            .assets
+            .total_bytes()
+            .saturating_add(extra_archive_bytes);
+        let remaining_total = crate::policy::MAX_ARCHIVE_TOTAL_BYTES.saturating_sub(binary_bytes);
+        Self {
+            projected_manifest_bytes: estimate_manifest_bytes(&work.tree, image_overrides),
+            limit: crate::policy::MAX_ARCHIVE_ENTRY_BYTES.min(remaining_total),
+            limit_is_total: remaining_total < crate::policy::MAX_ARCHIVE_ENTRY_BYTES,
+            delta_per_match,
+        }
+    }
+
+    pub(super) fn charge_copies(&mut self, keys: &[String], text: &str) -> Result<(), String> {
+        let bytes = json_escaped_str_len(text);
+        for key in keys {
+            self.charge_bytes(16 + json_escaped_str_len(key) + bytes)?;
+        }
+        Ok(())
+    }
+
     fn charge_matches(&mut self, matches: usize) -> Result<(), String> {
         if matches == 0 || self.delta_per_match == 0 {
             return Ok(());
         }
-        self.projected_manifest_bytes = self
-            .projected_manifest_bytes
-            .saturating_add(matches.saturating_mul(self.delta_per_match));
+        self.charge_bytes(matches.saturating_mul(self.delta_per_match))
+    }
+
+    fn charge_bytes(&mut self, bytes: usize) -> Result<(), String> {
+        self.projected_manifest_bytes = self.projected_manifest_bytes.saturating_add(bytes);
         if self.projected_manifest_bytes > self.limit {
             let cap_mib = if self.limit_is_total {
                 crate::policy::MAX_ARCHIVE_TOTAL_BYTES / (1024 * 1024)
@@ -1027,7 +1057,7 @@ fn validate_replace_limits(
     nodes: &[LiteraryNode],
     scope: Option<&HashSet<NodeId>>,
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
-    checked: &mut HashSet<AssetId>,
+    checked: &mut CaptionScope,
     find: &str,
     replace: &str,
     opts: &ReplaceOptions,
@@ -1043,7 +1073,7 @@ fn validate_replace_limits(
         node_id: NodeId,
         blocks: &[Block],
         image_overrides: &BTreeMap<AssetId, ImageSpec>,
-        checked: &mut HashSet<AssetId>,
+        checked: &mut CaptionScope,
         find: &str,
         replace: &str,
         opts: &ReplaceOptions,
@@ -1083,7 +1113,7 @@ fn validate_replace_limits(
         path: &[usize],
         block: &Block,
         image_overrides: &BTreeMap<AssetId, ImageSpec>,
-        checked: &mut HashSet<AssetId>,
+        checked: &mut CaptionScope,
         find: &str,
         replace: &str,
         opts: &ReplaceOptions,
@@ -1104,7 +1134,7 @@ fn validate_replace_limits(
                     &occ_key,
                     caption.as_deref(),
                     image_overrides,
-                    checked,
+                    &checked.seen,
                 ) {
                     ActiveImageCaption::OccurrenceOverride(ov) => {
                         let mut cand = ov.to_string();
@@ -1127,7 +1157,7 @@ fn validate_replace_limits(
                         }
                     }
                     ActiveImageCaption::Override(ov) => {
-                        checked.insert(asset_id.clone());
+                        checked.seen.insert(asset_id.clone());
                         let mut cand = ov.to_string();
                         let matches = replace_selected_in_string(
                             &mut cand,
@@ -1142,8 +1172,13 @@ fn validate_replace_limits(
                         if matches > 0 {
                             let field = format!("caption_override on image '{}'", asset_id.0);
                             validate_text_field(&cand, &field, MAX_IMAGE_CAPTION_CHARS)?;
+                            let keys = checked.check(asset_id)?;
                             if let Some(guard) = growth_guard.as_deref_mut() {
-                                guard.charge_matches(matches)?;
+                                if keys.is_empty() {
+                                    guard.charge_matches(matches)?;
+                                } else {
+                                    guard.charge_copies(keys, &cand)?;
+                                }
                             }
                         }
                     }

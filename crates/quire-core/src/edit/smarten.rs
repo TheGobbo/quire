@@ -7,10 +7,11 @@ use crate::model::{
 };
 
 use super::replace::{
-    ChangeOccurrence, DiffMark, DiffSegment, SampleCursor, SampleLocationKind, SampleWindow,
-    SelectionFilter, TypographyDiffSample, same_segment, sample_from_segments,
+    ArchiveGrowthGuard, ChangeOccurrence, DiffMark, DiffSegment, SampleCursor, SampleLocationKind,
+    SampleWindow, SelectionFilter, TypographyDiffSample, same_segment, sample_from_segments,
     sample_location_kind_for_block,
 };
+use super::scoped_captions::CaptionScope;
 use super::{
     EditableImageCaption, ImageCaptionState, image_caption_state, masked_paired_image_at,
     resolve_editable_image_caption,
@@ -135,11 +136,36 @@ pub fn apply_smart_typography(
     dry_run: bool,
     opts: &SmartTypographyOptions,
 ) -> Result<TypographyCleanReport, String> {
+    apply_smart_typography_with_archive_overhead(work, image_overrides, scope, dry_run, opts, 0)
+}
+
+pub(crate) fn apply_smart_typography_with_archive_overhead(
+    work: &mut Work,
+    image_overrides: &mut BTreeMap<AssetId, ImageSpec>,
+    scope: Option<&[NodeId]>,
+    dry_run: bool,
+    opts: &SmartTypographyOptions,
+    extra_archive_bytes: usize,
+) -> Result<TypographyCleanReport, String> {
     let filter = SelectionFilter::new(opts.skip.as_deref(), opts.only.as_deref())?;
     let expanded_scope: Option<HashSet<NodeId>> = match scope {
         Some(ids) => Some(work.expand_node_ids(ids)?.into_iter().collect()),
         None => None,
     };
+
+    let mut captions = CaptionScope::new(work, image_overrides, expanded_scope.as_ref(), &filter);
+    // A shared caption split can grow the archive or hit the per-image limit.
+    // Check the actual selected changes before writing any prose.
+    if !dry_run && captions.has_splits() {
+        apply_smart_typography_with_archive_overhead(
+            work,
+            image_overrides,
+            scope,
+            true,
+            opts,
+            extra_archive_bytes,
+        )?;
+    }
 
     let mut report = TypographyCleanReport {
         dry_run,
@@ -161,15 +187,22 @@ pub fn apply_smart_typography(
         filter,
     );
     pass.write = !dry_run;
+    if dry_run && captions.has_splits() {
+        pass.caption_growth = Some(ArchiveGrowthGuard::new(
+            work,
+            image_overrides,
+            extra_archive_bytes,
+            0,
+        ));
+    }
     let mut cursor = SampleCursor::new(opts.samples);
-    let mut handled_overrides: HashSet<AssetId> = HashSet::new();
 
     #[allow(clippy::too_many_arguments)]
     fn walk(
         nodes: &mut [LiteraryNode],
         scope: Option<&HashSet<NodeId>>,
         image_overrides: &mut BTreeMap<AssetId, ImageSpec>,
-        handled_overrides: &mut HashSet<AssetId>,
+        captions: &mut CaptionScope,
         pass: &mut SmartPass,
         cursor: &mut SampleCursor,
         report: &mut TypographyCleanReport,
@@ -221,7 +254,7 @@ pub fn apply_smart_typography(
                         &[bidx],
                         &mut node.blocks[bidx],
                         image_overrides,
-                        handled_overrides,
+                        captions,
                         pass,
                     );
                     if n == 0 {
@@ -263,7 +296,7 @@ pub fn apply_smart_typography(
                 &mut node.children,
                 scope,
                 image_overrides,
-                handled_overrides,
+                captions,
                 pass,
                 cursor,
                 report,
@@ -282,11 +315,17 @@ pub fn apply_smart_typography(
         &mut work.tree,
         expanded_scope.as_ref(),
         image_overrides,
-        &mut handled_overrides,
+        &mut captions,
         &mut pass,
         &mut cursor,
         &mut report,
     );
+    if let Some(error) = pass.caption_error {
+        return Err(error);
+    }
+    if !dry_run {
+        captions.commit(image_overrides);
+    }
     report.by_node.retain(|n| n.substitutions > 0);
     report.samples_total = cursor.seen;
     for rule in SmartRule::ALL {
@@ -334,6 +373,8 @@ pub(super) struct SmartPass {
     /// The current block's text as unchanged runs and changes, when it may become a sample.
     trace: Option<Vec<DiffSegment>>,
     filter: SelectionFilter,
+    caption_error: Option<String>,
+    caption_growth: Option<ArchiveGrowthGuard>,
     current_node_id: NodeId,
     current_block_index: Option<usize>,
     item_ordinal: usize,
@@ -363,6 +404,8 @@ impl SmartPass {
             block_rules: 0,
             trace: None,
             filter,
+            caption_error: None,
+            caption_growth: None,
             current_node_id: NodeId(0),
             current_block_index: None,
             item_ordinal: 0,
@@ -849,7 +892,7 @@ fn smarten_block(
     path: &[usize],
     block: &mut Block,
     image_overrides: &mut BTreeMap<AssetId, ImageSpec>,
-    handled_overrides: &mut HashSet<AssetId>,
+    captions: &mut CaptionScope,
     pass: &mut SmartPass,
 ) -> usize {
     match block {
@@ -887,7 +930,7 @@ fn smarten_block(
                     &child_path,
                     &mut blocks[idx],
                     image_overrides,
-                    handled_overrides,
+                    captions,
                     pass,
                 );
                 emitted_any = true;
@@ -943,20 +986,33 @@ fn smarten_block(
         } => {
             pass.literal(&format!("[Image: {}]", asset_id.0));
             let occ_key = ImageSpec::occurrence_key_path(node_id, path);
-            let is_source = matches!(
-                image_caption_state(image_overrides, asset_id, &occ_key),
-                ImageCaptionState::Source
-            );
+            let state = image_caption_state(image_overrides, asset_id, &occ_key);
+            let is_source = matches!(state, ImageCaptionState::Source);
+            let shared = matches!(state, ImageCaptionState::Override(_));
             match resolve_editable_image_caption(
                 asset_id,
                 &occ_key,
                 caption,
                 image_overrides,
-                handled_overrides,
+                &mut captions.seen,
             ) {
                 EditableImageCaption::Override(target) | EditableImageCaption::Source(target) => {
                     pass.literal(": ");
-                    pass.leaf(target)
+                    if shared && pass.caption_growth.is_some() {
+                        let mut preview = String::new();
+                        let changed = pass.smarten(target, &mut preview);
+                        if changed > 0
+                            && let Some(guard) = &mut pass.caption_growth
+                            && let Err(error) = captions
+                                .check(asset_id)
+                                .and_then(|keys| guard.charge_copies(keys, &preview))
+                        {
+                            pass.caption_error = Some(error);
+                        }
+                        changed
+                    } else {
+                        pass.leaf(target)
+                    }
                 }
                 EditableImageCaption::Skip => {
                     if is_source && caption.is_none() && !alt.is_empty() {

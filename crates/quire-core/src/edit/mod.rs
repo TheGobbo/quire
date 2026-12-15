@@ -1,5 +1,6 @@
 pub mod markup;
 pub mod replace;
+mod scoped_captions;
 pub mod smarten;
 mod splice;
 

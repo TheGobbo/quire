@@ -2707,3 +2707,186 @@ fn markup_parse_errors_produce_typed_details_across_all_variants() {
         MarkupErrorDetail::NestingTooDeep { max: 16 }
     );
 }
+
+fn shared_plate() -> (Work, AssetId, ImageSpec) {
+    let mut work = Work::default();
+    work.metadata.title = "Illustrated book".into();
+    let id = work.assets.insert("plate.png", "image/png", vec![1, 2, 3]);
+    let image = || Block::Image {
+        asset_id: id.clone(),
+        alt: String::new(),
+        caption: Some("Source...".into()),
+    };
+    let chapter = |i, blocks| LiteraryNode {
+        id: NodeId(i),
+        kind: NodeKind::Chapter,
+        title: format!("Chapter {i}"),
+        blocks,
+        children: Vec::new(),
+    };
+    work.tree = vec![
+        chapter(1, vec![image(), image()]),
+        chapter(
+            2,
+            vec![Block::BlockQuote(vec![
+                image(),
+                Block::paragraph(vec![Inline::Text("Prose...".into())]),
+            ])],
+        ),
+        chapter(3, vec![image()]),
+        chapter(4, vec![image()]),
+    ];
+    let spec = ImageSpec {
+        caption_override: Some("Shared...".into()),
+        occurrence_caption_overrides: BTreeMap::from([("4:0".into(), "Custom".into())]),
+        ..ImageSpec::default()
+    };
+    (work, id, spec)
+}
+
+#[test]
+fn shared_caption_scopes_preserve_unselected_placements_and_round_trip_history() {
+    use crate::archive::export_project_archive;
+    use crate::model::Project;
+    use crate::session::QuireSession;
+
+    let (work, id, spec) = shared_plate();
+    let mut project = Project::from_work(work);
+    project.image_overrides.insert(id.clone(), spec.clone());
+    let archive = export_project_archive(&project).unwrap();
+    let occurrence = |i| ChangeOccurrence {
+        node_id: NodeId(i),
+        block_index: Some(0),
+        ordinal: 0,
+    };
+
+    for smart in [false, true] {
+        for (ids, only, skip, expected, count) in [
+            (vec![1], None, None, vec!["1:0", "1:1"], 1),
+            (vec![2, 3], None, None, vec!["2:0.0", "3:0"], 2),
+            (vec![2, 3], None, Some(vec![occurrence(2)]), vec![], 1),
+            (vec![], Some(vec![occurrence(1)]), None, vec!["1:0"], 1),
+            // The shared caption belongs to chapter one. In chapter two
+            // ordinal zero therefore names the prose after the nested image.
+            (vec![], Some(vec![occurrence(2)]), None, vec![], 1),
+        ] {
+            let mut session = QuireSession::new();
+            session.load_project_archive(&archive).unwrap();
+            let ids = ids.into_iter().map(NodeId).collect::<Vec<_>>();
+            let scope = (!ids.is_empty()).then_some(ids.as_slice());
+            for dry in [true, false] {
+                let (changes, samples) = if smart {
+                    let options = SmartTypographyOptions {
+                        only: only.clone(),
+                        skip: skip.clone(),
+                        ..Default::default()
+                    };
+                    let report = session
+                        .apply_smart_typography_with(scope, dry, &options)
+                        .unwrap();
+                    (report.substitutions, report.samples)
+                } else {
+                    let options = ReplaceOptions {
+                        only: only.clone(),
+                        skip: skip.clone(),
+                        ..exact()
+                    };
+                    let report = session
+                        .replace_text_with(scope, "...", "…", &options, dry)
+                        .unwrap();
+                    (report.replacements, report.samples)
+                };
+                assert_eq!(changes, count);
+                assert_eq!(samples.iter().map(|s| s.count).sum::<usize>(), count);
+                if dry {
+                    assert_eq!(session.project().unwrap().image_overrides[&id], spec);
+                }
+            }
+            let mut after = spec.clone();
+            for key in expected {
+                after
+                    .occurrence_caption_overrides
+                    .insert(key.into(), "Shared…".into());
+            }
+            assert_eq!(session.project().unwrap().image_overrides[&id], after);
+            let prose = session.read_chapter(NodeId(2), 0, 1).unwrap().blocks[0]
+                .text
+                .clone();
+            assert!(prose.contains(
+                if ids.contains(&NodeId(2)) || only == Some(vec![occurrence(2)]) {
+                    "Prose…"
+                } else {
+                    "Prose..."
+                }
+            ));
+            session.undo().unwrap();
+            assert_eq!(session.project().unwrap().image_overrides[&id], spec);
+            session.redo().unwrap();
+            assert_eq!(session.project().unwrap().image_overrides[&id], after);
+        }
+    }
+}
+
+#[test]
+fn shared_caption_copies_check_capacity_and_archive_growth_before_any_edits() {
+    use super::smarten::apply_smart_typography_with_archive_overhead;
+    use crate::model::MAX_OCCURRENCE_CAPTION_OVERRIDES;
+
+    for smart in [true, false] {
+        for dry in [true, false] {
+            for overflow in [false, true] {
+                let (mut work, id, mut spec) = shared_plate();
+                if overflow {
+                    let image = work.tree[3].blocks[0].clone();
+                    work.tree[3]
+                        .blocks
+                        .resize(MAX_OCCURRENCE_CAPTION_OVERRIDES, image);
+                    for index in 1..MAX_OCCURRENCE_CAPTION_OVERRIDES {
+                        spec.occurrence_caption_overrides
+                            .insert(format!("4:{index}"), "Custom".into());
+                    }
+                }
+                let mut overrides = BTreeMap::from([(id.clone(), spec.clone())]);
+                let extra = if overflow {
+                    0
+                } else {
+                    crate::policy::MAX_ARCHIVE_TOTAL_BYTES - 1
+                };
+                let scope = Some(&[NodeId(2)][..]);
+                let err = if smart {
+                    apply_smart_typography_with_archive_overhead(
+                        &mut work,
+                        &mut overrides,
+                        scope,
+                        dry,
+                        &Default::default(),
+                        extra,
+                    )
+                    .unwrap_err()
+                } else {
+                    replace_text_with_archive_overhead(
+                        &mut work,
+                        &mut overrides,
+                        scope,
+                        "...",
+                        "!",
+                        &exact(),
+                        dry,
+                        extra,
+                    )
+                    .unwrap_err()
+                };
+                assert!(
+                    err.contains(if overflow {
+                        "per-occurrence"
+                    } else {
+                        "archive"
+                    }),
+                    "{err}"
+                );
+                assert_eq!(overrides[&id], spec);
+                assert!(work.tree[1].blocks[0].plain_text().contains("Prose..."));
+            }
+        }
+    }
+}
