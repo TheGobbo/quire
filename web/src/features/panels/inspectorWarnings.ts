@@ -441,7 +441,8 @@ export function collectEngineWarnings(
     : !(imposedScaleWarn && warning.code === 'pages_scaled_down');
   const rawWarnings: InspectorWarning[] = [
     ...(sources.extra ?? []),
-    ...structureImportWarnings,
+    // Once available, print diagnostics describe the selected PDF pages, even for a uniform subset.
+    ...structureImportWarnings.filter((w) => !sources.diagnostics || w.code !== 'mixed_page_sizes'),
     ...structureWarnings,
     ...volumeWarnings.filter(keepPrediction),
     ...diagWarnings.filter(keepPrediction),
@@ -552,7 +553,7 @@ const SHEET_IMPOSITION_ONLY_WARNING_CODES: Record<WarningCode, boolean> = {
   text_outside_trim: false,
   chapter_folio_overlap: false,
   source_pdf_damaged: false,
-  mixed_page_sizes: false,
+  mixed_page_sizes: true,
   dropped_content: false,
   general: false,
 };

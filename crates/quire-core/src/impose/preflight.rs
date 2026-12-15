@@ -295,13 +295,11 @@ pub(super) fn print_guides<'a>(
                 let placed = grid.place(cell, side.sheet_in_sig, size, source.upright);
                 if printed && let Some(checks) = checks.as_deref_mut() {
                     checks.observe(spec, &side, index, src, &placed, &source);
-                    // A narrow fold needs the other affected signatures. When a
-                    // scale warning names a page, ties go to the first source page.
+                    // A narrow fold needs the other affected signatures. Scale
+                    // and orientation ties go to the first printed source page.
                     if uniform
                         && checks.narrow.is_empty()
-                        && (src == 0
-                            || source.upright
-                            || spec.scaling_mode != ScalingMode::Original)
+                        && src == 0
                         && source.blank_pages.binary_search(&(src + 1)).is_err()
                     {
                         break 'sides;
@@ -395,6 +393,7 @@ pub(super) struct PlacementChecks {
     narrow: BTreeMap<usize, SignatureMargin>,
     back: Option<BackClip>,
     gutter: Option<GutterClip>,
+    sizes: crate::pdf::PageSizeRange,
     scale: Option<Reduction>,
     turned_scale: Option<f64>,
     turn_shrinks_page: bool,
@@ -451,6 +450,9 @@ impl PlacementChecks {
         source: &PageSource<'_>,
     ) {
         let page = src + 1;
+        if let (Some(&size), Some(reference)) = (source.sizes.get(src), source.nominal) {
+            self.sizes.observe(page, size, reference);
+        }
         let fit = placed.fit;
         let turned = fit.turned_scale(spec);
         self.turned_scale = Some(self.turned_scale.map_or(turned, |old| old.min(turned)));
@@ -599,7 +601,7 @@ impl PlacementChecks {
 
     pub fn orientation_warning(&self, spec: &ImpositionSpec) -> Option<StructuredWarning> {
         let (page, turned) = self.turn_fit()?;
-        orientation_warning(spec, page.fit, turned)
+        orientation_warning(spec, page.fit, turned).map(|w| w.on_page(Some(page.page)))
     }
 
     pub fn scale(&self) -> f64 {
@@ -612,6 +614,7 @@ impl PlacementChecks {
 
     pub fn warnings(&self) -> Vec<StructuredWarning> {
         let mut warnings = Vec::new();
+        warnings.extend(self.sizes.warning());
         if let Some(b) = &self.back {
             warnings.push(
                 StructuredWarning::back_page_clipped(

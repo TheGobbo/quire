@@ -199,8 +199,11 @@ fn turn_advice_and_registration_warnings_follow_only_the_printed_faces() {
             &diag.structured_warnings,
             &out.structured_warnings,
         ] {
+            let orientation = warnings
+                .iter()
+                .find(|w| w.code == WarningCode::SheetOrientationMismatch);
+            assert_eq!(orientation.map(|w| w.page.unwrap()), turn.then_some(9));
             for (code, expected) in [
-                (WarningCode::SheetOrientationMismatch, turn),
                 (WarningCode::PagesScaledDown, scaled),
                 (WarningCode::BackPageClipped, clipped),
             ] {
@@ -285,4 +288,105 @@ fn a_turn_uses_the_new_limiting_page_and_never_promises_a_gain_on_a_tie() {
             }
         }
     }
+}
+
+fn mixed_page(warnings: &[StructuredWarning]) -> Option<usize> {
+    let mut mixed = warnings
+        .iter()
+        .filter(|w| w.code == WarningCode::MixedPageSizes);
+    let page = mixed.next()?.page.unwrap();
+    assert!(mixed.next().is_none());
+    Some(page)
+}
+
+#[test]
+fn mixed_size_tolerance_is_independent_of_which_page_comes_first() {
+    for delta in [1., 2.] {
+        for vertical in [false, true] {
+            for first in 0..3 {
+                let pdf = synthetic_pdf_with_sizes(3, |i| {
+                    let v = [300., 300. - delta, 300. + delta][(i + first) % 3] / MM_TO_PT;
+                    if vertical { (120., v) } else { (v, 120.) }
+                });
+                let source = quire_core::impose::inspect_pdf(&pdf, None).unwrap();
+                let mixed = 2. * delta > MM_TO_PT;
+                assert_eq!(source.info.mixed_page_sizes, mixed);
+                assert_eq!(mixed_page(&source.warnings).is_some(), mixed);
+            }
+        }
+    }
+}
+
+#[test]
+fn mixed_size_examples_follow_the_printed_pages_across_passes_and_reprints() {
+    use quire_core::command::ImposePdfArgs;
+
+    let pdf = synthetic_pdf_with_sizes(8, |i| match i + 1 {
+        5 | 7 => (110., 194.),
+        6 => (132., 145.),
+        _ => (100., 150.),
+    });
+    let mut session = QuireSession::new();
+    let report = session.import_pdf(Some("mixed.pdf"), pdf).unwrap();
+    assert_eq!(mixed_page(&report.structured_import_warnings), Some(5));
+
+    for (range, pass, expected) in [
+        ("1-4", DuplexMode::Duplex, None),
+        ("7,1,2,5", DuplexMode::FrontsOnly, None),
+        ("7,1,2,5", DuplexMode::BacksOnly, None),
+        ("7,1,2,5", DuplexMode::ManualDuplex, Some(5)),
+        ("7,6,2,3", DuplexMode::FrontsOnly, Some(7)),
+        ("7,6,2,3", DuplexMode::BacksOnly, Some(6)),
+        ("7,6,2,3", DuplexMode::Duplex, Some(7)),
+        ("1-4,7,5,7,5", DuplexMode::Duplex, Some(5)),
+    ] {
+        let settings = session
+            .set_imposition(
+                1,
+                ImpositionPatch {
+                    page_range: Some(Some(range.into())),
+                    duplex_mode: Some(pass),
+                    sheets_per_signature: Some(1),
+                    source_rotation: Some(SourceRotation::OddCwEvenCcw),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let view = preview(
+            &mut session,
+            &settings.imposition,
+            ImpositionPreviewQuery::default(),
+        );
+        let diag = session.compile_and_inspect(1).unwrap();
+        let out = session.impose_volume(1).unwrap();
+        for warnings in [
+            &settings.structured_warnings,
+            settings.compiled_structured_warnings.as_ref().unwrap(),
+            &view.structured_warnings,
+            &diag.structured_warnings,
+            &out.structured_warnings,
+        ] {
+            assert_eq!(mixed_page(warnings), expected, "{range} {pass:?}");
+        }
+    }
+
+    // Neither gathering alone mixes sizes, but the combined print run does.
+    for index in [1, 2] {
+        let sig = session.impose_volume_signature(1, Some(index)).unwrap();
+        assert_eq!(mixed_page(&sig.structured_warnings), None);
+    }
+    let CoreOutput::ImposedSignaturesZip {
+        structured_warnings,
+        ..
+    } = session
+        .execute(CoreCommand::ImposePdf(ImposePdfArgs {
+            volume_id: 1,
+            signature_index: None,
+            all_signatures_zip: true,
+        }))
+        .unwrap()
+    else {
+        panic!("missing ZIP")
+    };
+    assert_eq!(mixed_page(&structured_warnings), Some(5));
 }

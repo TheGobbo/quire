@@ -202,6 +202,26 @@ describe('warning surfaces', () => {
     expect(exportPreflightEngineWarnings('reading', sources, defaultTranslator)).toEqual([]);
   });
 
+  it('uses the sizes in the selected pages and then the prepared signature over the full source', () => {
+    const mixed = (page: number): StructuredWarning => ({
+      code: 'mixed_page_sizes', page, message: 'Mixed sizes', informational: false,
+    });
+    const structure = {
+      warnings: [], structured_warnings: [], import_warnings: [], structured_import_warnings: [mixed(1)],
+    };
+    expect(collectEngineWarnings({ structure }, defaultTranslator)).toEqual([mixed(1)]);
+    for (const selected of [[], [mixed(6)]]) {
+      const diagnostics = { warnings: [], structured_warnings: selected };
+      expect(collectEngineWarnings({ structure, diagnostics }, defaultTranslator)).toEqual(selected);
+      for (const printed of [[], [mixed(9)]]) {
+        const file = { bytes: new Uint8Array(), structured_warnings: printed };
+        expect(exportPreflightEngineWarnings('imposed', { diagnostics }, defaultTranslator, {
+          type: 'signature', signatureIndex: 2, file,
+        })).toEqual(printed);
+      }
+    }
+  });
+
   it('shows an empty pass only in exports containing the affected signature', () => {
     const warning: StructuredWarning = {
       code: 'empty_signature_pass', page: 9, message: 'Blank pass', informational: false,
