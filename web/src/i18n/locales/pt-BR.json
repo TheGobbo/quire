@@ -466,7 +466,7 @@
   "images.dpiHintBorderline": "Resolução de impressão no limite (150–199 DPI; recomenda-se 200+ DPI). Reduza a Largura % para ganhar nitidez.",
   "images.dpiHintBorderlineCapped": "Limitada a {pct}% de largura ({dpi} DPI; recomenda-se 200+ DPI). Reduza a Largura % abaixo de {pct}% para ganhar nitidez.",
   "images.dpiHintCritical": "Abaixo de 150 DPI (recomenda-se 200+ DPI). Reduza a Largura % ou use um formato menor.",
-  "images.dpiHintCriticalTiny": "Abaixo de 150 DPI (200+ DPI recomendados). Esta imagem pequena atinge o mínimo de 10 mm no texto; use um arquivo mais nítido, desative Parar em 150 DPI ou oculte-a.",
+  "images.dpiHintCriticalTiny": "Abaixo de 150 DPI (200+ DPI recomendados). O limite mantém a imagem em {min} mm. Use um arquivo mais nítido ou reduza a largura.",
   "images.dpiHintCriticalFixed": "Abaixo de 150 DPI (recomenda-se 200+ DPI). Use uma imagem de resolução maior ou um formato menor.",
   "images.dpiHintLowFixed": "Resolução de impressão no limite (150–199 DPI; recomenda-se 200+ DPI). Use uma imagem de resolução maior ou um formato menor.",
   "images.dpiHintCriticalFramed": "Abaixo de 150 DPI (200+ DPI recomendados). Corte menos, mude o ajuste para Ajustar página ou Margens, ou use uma imagem mais nítida.",

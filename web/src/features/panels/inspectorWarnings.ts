@@ -11,6 +11,7 @@ import type {
   ChapterPreview,
   DpiSeverity,
   ImageDiagnostic,
+  ImageHeldBy,
   ImageRole,
   ImposedOutput,
   PrintExport,
@@ -861,6 +862,15 @@ export function filterImagesForVolume(
   );
 }
 
+/** The library can retain files with no placement that prints in this book. */
+export function isIllustrationWarning(
+  image: ImageDiagnostic,
+  volumeNodeIds?: ReadonlySet<number> | null,
+): boolean {
+  return image.severity !== 'ok' && image.placement !== 'hidden' &&
+    Boolean(image.used_in_node_ids?.some((id) => !volumeNodeIds?.size || volumeNodeIds.has(id)));
+}
+
 /**
  * The image DPI warnings to show. A compiled book's `image_warnings` already covers chapter
  * illustrations and layout artwork. Before a compile, the same two sources come from
@@ -876,9 +886,8 @@ export function activeImageWarnings(
 ): ImageDiagnostic[] {
   if (isPdfProject) return [];
   if (diagnostics) return diagnostics.image_warnings;
-  const scopedImages = filterImagesForVolume(images, volumeNodeIds);
   return [
-    ...scopedImages.filter((i) => i.severity !== 'ok' && i.placement !== 'hidden'),
+    ...images.filter((i) => isIllustrationWarning(i, volumeNodeIds)),
     ...(artworkDiagnostics ?? []).filter((i) => i.severity !== 'ok'),
   ];
 }
@@ -921,7 +930,7 @@ export function dpiSeverityLabel(severity: DpiSeverity, t: I18nContextValue['t']
 export function imageWarningHint(
   img: ImageDiagnostic,
   t: I18nContextValue['t'],
-  opts?: { widthPercent?: number },
+  opts?: { widthPercent?: number; heldBy?: ImageHeldBy },
 ): string | null {
   if (img.placement === 'hidden') return null;
   if (img.raster_overflow) {
@@ -967,8 +976,8 @@ export function imageWarningHint(
     return framedHint();
   }
   if (img.severity === 'critical') {
-    if (img.cap_to_natural_size && !isZoomed && img.width_px != null && img.width_px < 60) {
-      return t('images.dpiHintCriticalTiny');
+    if (!isZoomed && (opts?.heldBy ?? img.limits?.held_by) === 'minimum_size' && img.limits) {
+      return t('images.dpiHintCriticalTiny', { min: img.limits.min_width_mm });
     }
     if (isZoomed) {
       return t('images.dpiHintCriticalInlineZoom');

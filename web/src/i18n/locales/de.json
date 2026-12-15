@@ -466,7 +466,7 @@
   "images.dpiHintBorderline": "Grenzwertige Druckauflösung (150–199 DPI; 200+ DPI empfohlen). Verringere Breite % für mehr Schärfe.",
   "images.dpiHintBorderlineCapped": "Begrenzt auf {pct}% Breite ({dpi} DPI; 200+ DPI empfohlen). Senke Breite % unter {pct}% für mehr Schärfe.",
   "images.dpiHintCritical": "Unter 150 DPI (200+ DPI empfohlen). Verringere Breite % oder wähle ein kleineres Endformat.",
-  "images.dpiHintCriticalTiny": "Unter 150 DPI (200+ DPI empfohlen). Dieses kleine Bild erreicht das 10-mm-Minimum im Fließtext; höhere Auflösung nutzen, Bei 150 DPI stoppen ausschalten oder ausblenden.",
+  "images.dpiHintCriticalTiny": "Unter 150 DPI (200+ DPI empfohlen). Die Größenbegrenzung hält das Bild bei {min} mm. Ein schärferes Bild verwenden oder die Breite verringern.",
   "images.dpiHintCriticalFixed": "Unter 150 DPI (200+ DPI empfohlen). Nutze ein höher aufgelöstes Bild oder ein kleineres Endformat.",
   "images.dpiHintLowFixed": "Grenzwertige Druckauflösung (150–199 DPI; 200+ DPI empfohlen). Nutze ein höher aufgelöstes Bild oder ein kleineres Endformat.",
   "images.dpiHintCriticalFramed": "Unter 150 DPI (200+ DPI empfohlen). Weniger zuschneiden, Einpassung auf Seite oder Ränder stellen oder eine höhere Auflösung verwenden.",

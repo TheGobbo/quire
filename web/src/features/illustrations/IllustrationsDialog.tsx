@@ -2,7 +2,7 @@ import { useCallback, useMemo, useRef, useState } from 'react';
 import { formatByteLimit } from '@/client/humanizeError';
 import { imagePreviewLayout, imageTonePreview } from '@/features/panels/artworkFraming';
 import { pickIllustrationTargetNodeId, shortAssetName } from '@/features/panels/assetNames';
-import { filterImagesForVolume } from '@/features/panels/inspectorWarnings';
+import { filterImagesForVolume, isIllustrationWarning } from '@/features/panels/inspectorWarnings';
 import { useAssetObjectUrl } from '@/features/useAssetObjectUrl';
 import { useI18n } from '@/i18n';
 import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
@@ -263,8 +263,8 @@ export function IllustrationsDialog() {
   );
 
   const lowDpiItems = useMemo(
-    () => scopedImages.filter((i) => i.severity !== 'ok' && i.placement !== 'hidden'),
-    [scopedImages],
+    () => scopedImages.filter((i) => isIllustrationWarning(i, activeNodeIds)),
+    [scopedImages, activeNodeIds],
   );
   const canShowInBook = useMemo(() => {
     if (!selected) return false;
@@ -278,12 +278,12 @@ export function IllustrationsDialog() {
     const curIdx = selected ? scopedImages.findIndex((i) => i.asset_id === selected.asset_id) : -1;
     for (let offset = 1; offset <= scopedImages.length; offset += 1) {
       const candidate = scopedImages[(curIdx + offset) % scopedImages.length];
-      if (candidate.severity !== 'ok' && candidate.placement !== 'hidden') {
+      if (isIllustrationWarning(candidate, activeNodeIds)) {
         void selectImage(candidate.asset_id);
         return;
       }
     }
-  }, [lowDpiItems.length, scopedImages, selected, selectImage]);
+  }, [lowDpiItems.length, scopedImages, selected, selectImage, activeNodeIds]);
 
   const resetSelected = useCallback(async () => {
     if (!selected || !bounds || !(await flushSelection())) return;

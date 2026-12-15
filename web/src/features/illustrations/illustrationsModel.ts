@@ -330,19 +330,11 @@ export function computeLiveImageMetrics(
 
   const printedPct = Math.min(askedPct, holdPoint);
   if (askedPct > holdPoint + 0.05) {
-    if (pH != null && (natHold == null || pH <= natHold + 0.05)) {
+    if (pH != null && (natHold == null || pH < natHold)) {
       heldBy = 'page_height';
     } else if (natHold != null) {
       heldBy = pMin != null && pCap != null && pCap < pMin - 0.05 ? 'minimum_size' : 'natural_dpi';
     }
-  } else if (
-    values.capToNaturalSize &&
-    pMin != null &&
-    pCap != null &&
-    pCap < pMin - 0.05 &&
-    printedPct <= pMin + 0.05
-  ) {
-    heldBy = 'minimum_size';
   }
 
   const effectiveDpi =

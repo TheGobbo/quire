@@ -257,7 +257,8 @@ describe('inspectorWarnings', () => {
   });
 
   it('activeImageWarnings uses compiled warnings, else illustrations plus layout artwork', () => {
-    const lowFigure = makeTestImageDiagnostic({ severity: 'low', effective_dpi: 180 });
+    const lowFigure = makeTestImageDiagnostic({ severity: 'low', effective_dpi: 180, used_in_node_ids: [1] });
+    const unused = makeTestImageDiagnostic({ asset_id: 'unused.png', severity: 'critical' });
     const hiddenFigure = makeTestImageDiagnostic({
       asset_id: 'hidden.png',
       placement: 'hidden',
@@ -276,7 +277,7 @@ describe('inspectorWarnings', () => {
       asset_id: 'cap.svg',
       effective_dpi: null,
     });
-    const images = [lowFigure, hiddenFigure, okFigure];
+    const images = [lowFigure, hiddenFigure, okFigure, unused, { ...unused, used_in_node_ids: [] }];
     const artwork = [titleArt, vectorCap];
 
     expect(activeImageWarnings(null, images, artwork, false)).toEqual([lowFigure, titleArt]);
@@ -531,12 +532,23 @@ describe('inspectorWarnings', () => {
           placement: 'inline',
           severity: 'critical',
           effective_dpi: 48,
-          width_px: 24,
+          width_px: 95,
           height_px: 24,
+          rotation: 'deg90',
           cap_to_natural_size: true,
+          limits: { column_width_mm: 116, held_by: 'minimum_size', min_width_mm: 10, dpi_marks: [] },
         }),
         expect200: true,
-        expectKey: (tr) => tr('images.dpiHintCriticalTiny'),
+        expectKey: (tr) => tr('images.dpiHintCriticalTiny', { min: 10 }),
+      },
+      {
+        name: 'small inline image requested below the cap is not held by a minimum',
+        diag: makeTestImageDiagnostic({
+          severity: 'critical', width_px: 26, height_px: 44, effective_dpi: 113, width_percent: 5,
+          limits: { column_width_mm: 116, held_by: 'none', min_width_mm: 10, dpi_marks: [] },
+        }),
+        expect200: true,
+        expectKey: (tr) => tr('images.dpiHintCritical'),
       },
       {
         name: '< 150 DPI critical full-page plate',

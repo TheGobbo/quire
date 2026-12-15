@@ -148,7 +148,7 @@ export function imageDpiHint(
       cap_to_natural_size: values.capToNaturalSize,
     },
     t,
-    { widthPercent: values.widthPercent },
+    { widthPercent: values.widthPercent, heldBy: metrics.heldBy },
   );
 }
 

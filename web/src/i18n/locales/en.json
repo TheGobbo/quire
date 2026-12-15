@@ -466,7 +466,7 @@
   "images.dpiHintBorderline": "Borderline print resolution (150–199 DPI; 200+ DPI recommended). Lower Width % to sharpen.",
   "images.dpiHintBorderlineCapped": "Capped at {pct}% width ({dpi} DPI; 200+ DPI recommended). Lower Width % below {pct}% to sharpen.",
   "images.dpiHintCritical": "Below 150 DPI (200+ DPI recommended). Lower Width % or switch to a smaller trim.",
-  "images.dpiHintCriticalTiny": "Below 150 DPI (200+ DPI recommended). This small image hits the 10 mm minimum inline size; use a higher-resolution file, turn off Stop at 150 DPI, or hide it.",
+  "images.dpiHintCriticalTiny": "Below 150 DPI (200+ DPI recommended). The size limit holds this image at {min} mm. Use a sharper file or reduce the width.",
   "images.dpiHintCriticalFixed": "Below 150 DPI (200+ DPI recommended). Use a higher-resolution image or a smaller trim.",
   "images.dpiHintLowFixed": "Borderline print resolution (150–199 DPI; 200+ DPI recommended). Use a higher-resolution image or a smaller trim.",
   "images.dpiHintCriticalFramed": "Below 150 DPI (200+ DPI recommended). Crop less, switch Page fit to Fit page or Margins, or use a higher-resolution image.",
