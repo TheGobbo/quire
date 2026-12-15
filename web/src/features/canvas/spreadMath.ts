@@ -151,7 +151,7 @@ export function sheetIndexForPage(
  * Decodes a 0-based output PDF page index into its physical 1-based sheet number and side ('front' | 'back')
  * under the active `duplexMode` and `reverseManualBacks`.
  */
-// mirrors crates/quire-core/src/impose/fold.rs (order_sides_for_output)
+// mirrors crates/quire-core/src/impose/duplex.rs (order_sides_for_output)
 export function decodeOutputSide(
   pdfSideIdx: number,
   totalSheets: number,
@@ -180,7 +180,7 @@ export function decodeOutputSide(
 }
 
 /** Returns the 0-based output PDF index for `(sheetNum 1-based, side)` under `duplexMode`. */
-// mirrors crates/quire-core/src/impose/fold.rs (order_sides_for_output)
+// mirrors crates/quire-core/src/impose/duplex.rs (order_sides_for_output)
 export function encodeOutputSide(
   sheetNum: number,
   side: 'front' | 'back',
