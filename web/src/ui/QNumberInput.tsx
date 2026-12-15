@@ -224,7 +224,6 @@ export function QNumberInput({
   const visibleLabel = label ?? (inSheet ? ariaLabel : undefined);
   const visibleUnit = inSheet && !label ? undefined : unit;
   const fieldName = ariaLabel ?? label ?? labels.fallbackValueLabel;
-  const tipText = title ?? undefined;
   const disallowNegative = min !== undefined && min >= 0;
 
   // Track raw typed text so blur/Enter commits exact in-range values (rounded only to display
@@ -242,6 +241,10 @@ export function QNumberInput({
   const numberFormat = formatForFractionDigits(maxFractionDigits);
   const currentLocale = () =>
     typeof document !== 'undefined' ? document.documentElement.lang || undefined : undefined;
+  // Opening a project can bring back more precision than this editor displays.
+  const tipText = title && !integer && Number(value.toFixed(maxFractionDigits)) !== value
+    ? `${title} · ${value.toLocaleString(currentLocale(), { maximumSignificantDigits: 17, useGrouping: false })}`
+    : title;
   const parseDraft = (raw: string) =>
     parseTypedNumber(raw, { min, max, integer, maxFractionDigits, locale: currentLocale() });
 
