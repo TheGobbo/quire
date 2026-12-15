@@ -360,6 +360,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
       const owner = nodeId === undefined ? '' : `[data-inspector-node="${nodeId}"]`;
       const selector = section === 'widows' ? `[data-testid="widow-${action}-${row}"]`
         : section === 'trailing' ? `[data-testid="trailing-${action}-${nodeId}"]`
+        : section === 'images' ? `[data-inspector-row="${row}"]`
         : `[data-inspector-page="${page}"]${owner}`;
       const link = item && head?.parentElement?.querySelector<HTMLElement>(selector);
       const target = link || head;
@@ -703,6 +704,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
               <InspectorImagesSection
                 warnings={imageWarnings}
                 activePage={spreadPageForCurrent}
+                revealedRow={inspectorReveal?.section === 'images' ? inspectorReveal.item?.row : undefined}
                 chapterTitles={chapterTitleById}
                 activeNodes={activeVolNodeSet}
                 resetKey={resetKey}
