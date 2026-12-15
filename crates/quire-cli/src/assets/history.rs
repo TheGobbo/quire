@@ -63,6 +63,10 @@ impl AssetLibraryState {
         on_disk != self.checksum
     }
 
+    fn valid(&self) -> bool {
+        self.fonts.valid() && self.craft.valid()
+    }
+
     fn load(root: &Path) -> Result<Option<Self>, HostOpError> {
         let path = root.join(HISTORY_FILE);
         let io = |e| HostOpError::io(format!("read asset history: {e}"));
@@ -80,8 +84,7 @@ impl AssetLibraryState {
         if let Some((checksum, payload)) = bytes.split_first_chunk::<32>()
             && sha256_bytes(payload) == *checksum
             && let Ok(mut state) = serde_json::from_slice::<Self>(payload)
-            && state.fonts.valid()
-            && state.craft.valid()
+            && state.valid()
         {
             state.checksum = Some(*checksum);
             return Ok(Some(state));
@@ -90,6 +93,11 @@ impl AssetLibraryState {
     }
 
     pub(super) fn save(&mut self, root: &Path) -> Result<(), HostOpError> {
+        // Publishing an unreadable decision would erase unrelated purge
+        // evidence when the next reader replaces the damaged history.
+        if !self.valid() {
+            return Err(HostOpError::io("invalid asset history"));
+        }
         let mut bytes = vec![0; 32];
         let encode = |out: &mut Vec<u8>, state: &Self| {
             serde_json::to_writer(out, state)
@@ -421,6 +429,32 @@ mod tests {
             .fonts
             .record_fonts(["A.ttf"], [(digest.clone(), FontDecision::Reenabled)]);
         assert!(state.blocked_digests(disabled).is_empty());
+    }
+
+    #[test]
+    fn an_unreadable_new_decision_cannot_replace_an_earlier_purge() {
+        let nonce = RandomState::new().hash_one(());
+        let root = std::env::temp_dir().join(format!("quire-purge-{nonce}"));
+        fs::create_dir(&root).unwrap();
+        let digest = "a".repeat(64);
+        let mut current = AssetLibraryState::new(8);
+        current
+            .fonts
+            .record_fonts(["Book.ttf"], [(digest.clone(), FontDecision::Purged)]);
+        current.save(&root).unwrap();
+        let bytes = fs::read(root.join(HISTORY_FILE)).unwrap();
+        for malformed in ["aa".to_owned(), "g".repeat(64)] {
+            for decision in [FontDecision::Purged, FontDecision::Reenabled] {
+                let mut next = current.clone();
+                next.fonts
+                    .record_fonts(["Other.ttf"], [(malformed.clone(), decision)]);
+                assert!(next.save(&root).is_err());
+                assert_eq!(fs::read(root.join(HISTORY_FILE)).unwrap(), bytes);
+                let retained = AssetLibraryState::load(&root).unwrap().unwrap();
+                assert!(retained.fonts.was_purged(&digest));
+            }
+        }
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
