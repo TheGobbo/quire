@@ -354,7 +354,7 @@
     );
   }
 
-  .toastStack[data-q-dialog-open] {
+  .toastStack:is([data-q-dialog-open], [data-q-toast-edge]) {
     inset-block-end: max(calc(8px + var(--q-toast-safe-bottom)), var(--q-toast-lift, 0px));
   }
 }
@@ -415,6 +415,10 @@
 
 .toastStack[data-q-toast-lane="beside"] > .toastItem > span {
   margin-inline-end: auto;
+}
+
+.toastStack[data-q-toast-deferred] {
+  visibility: hidden;
 }
 
 .toastStack:empty {

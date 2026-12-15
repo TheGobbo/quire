@@ -6,7 +6,7 @@ async function failFontUpload(page: Page) {
   const pick = page.waitForEvent('filechooser');
   await page.getByTestId('assets-upload-font').click();
   await (await pick).setFiles({ name: 'broken.ttf', mimeType: 'font/ttf', buffer: Buffer.from('broken') });
-  await expect(page.getByTestId('toast-danger')).toBeVisible();
+  await expect(page.getByTestId('toast-stack').getByRole('alert')).toBeVisible();
 }
 
 for (const viewport of [{ width: 1366, height: 768 }, { width: 390, height: 844 }]) {
@@ -64,6 +64,61 @@ for (const viewport of [{ width: 1366, height: 768 }, { width: 390, height: 844 
     await expect(first).toBeFocused();
   });
 }
+
+test.describe('compact notifications', () => {
+  test.use({ hasTouch: true, reducedMotion: 'reduce' });
+
+  test('an earlier error leaves the next dialog usable and returns where it fits', async ({ page }) => {
+    const id = (name: string) => page.getByTestId(name);
+    const small = { width: 390, height: 700 };
+    await page.addInitScript(() => localStorage.setItem('quire.locale', 'de'));
+    await openStudio(page, small);
+    await page.clock.install();
+    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 60_000);
+    await id('input-import-file').setInputFiles({
+      name: 'broken.epub', mimeType: 'application/epub+zip', buffer: Buffer.from('invalid'),
+    });
+    const error = id('toast-danger');
+    await expect(error).toBeVisible();
+    const message = await error.locator('span').first().innerText();
+    await openAssetsFromPalette(page);
+    const bulk = id('assets-bulk-upload-initials');
+    await expect(bulk).toBeEnabled();
+    await page.clock.runFor(64);
+    await expect(error).toBeHidden();
+    const [pick] = await Promise.all([page.waitForEvent('filechooser'), bulk.tap()]);
+    await pick.setFiles([]);
+    await expect(error).toBeHidden();
+    // A fresh alert still belongs to this dialog. Tapping its dismissal must not revive
+    // the covered card under the stationary pointer.
+    await failFontUpload(page);
+    await expect(error).toHaveCount(2);
+    const fresh = id('toast-stack').getByRole('alert');
+    await expect(fresh).not.toContainText(message);
+    await fresh.getByRole('button').last().tap();
+    await expect(error).toHaveCount(1);
+    await expect(error).toBeHidden();
+    await expect(id('assets-upload-font')).toBeFocused();
+    const visibility = () => expect.poll(async () => {
+      await page.clock.runFor(32);
+      return error.isVisible();
+    });
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await visibility().toBe(true);
+    await expect(error).toContainText(message);
+    await page.setViewportSize(small);
+    await visibility().toBe(false);
+    await page.keyboard.press('Escape');
+    await page.clock.runFor(64);
+    await expect(id('assets-dialog')).toBeHidden();
+    await expect(error).toBeVisible();
+    await expect(error).toContainText(message);
+    await id('toast-action-danger').tap();
+    await expect(id('settings-diagnostics')).toBeVisible();
+    await expect(error).toBeHidden();
+    await page.clock.resume();
+  });
+});
 
 test('concurrent notices share free footer space and follow a nested confirmation', async ({ page }) => {
   await openStudio(page, { width: 1366, height: 768 });
