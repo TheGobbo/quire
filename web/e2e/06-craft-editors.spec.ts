@@ -1110,6 +1110,42 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
   }
 });
 
+test('Quick Find sends keys to the latest field even before the next frame', async ({ page }) => {
+  await openStudio(page);
+  const id = (key: string) => page.getByTestId(key);
+  const editor = id('block-editor-1-0');
+  const find = id('input-find-text');
+  const replace = id('input-replace-text');
+  await id('input-import-file').setInputFiles({
+    name: 'focus.md', mimeType: 'text/markdown', buffer: Buffer.from('# One\n\nFirst\n'),
+  });
+  await id('tree-node-1').click();
+  await id('view-mode-edit').click();
+  await id('edit-block-1-0').waitFor();
+  await page.clock.install();
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 60_000);
+  await id('edit-block-1-0').press('Enter');
+  await expect(editor).toBeFocused();
+  await page.keyboard.press('Control+f');
+  await page.keyboard.type('needle');
+  await expect(find).toHaveValue('needle');
+  await expect(editor).toHaveValue('First');
+  await replace.focus();
+  await page.clock.runFor(32);
+  await page.keyboard.type('pin');
+  await expect(replace).toHaveValue('pin');
+  await expect(find).toHaveValue('needle');
+
+  await id('btn-quick-find-close').press('Enter');
+  await editor.press('Control+a');
+  await id('block-fmt-b-1-0').press('Enter');
+  await page.keyboard.press('Control+f');
+  await page.clock.runFor(32);
+  await expect(find).toBeFocused();
+  await expect(editor).toHaveValue('<b>First</b>');
+  await page.clock.resume();
+});
+
 test('Quick Find walks the displayed count in both directions and respects chapter scope', async ({
   page,
 }) => {
