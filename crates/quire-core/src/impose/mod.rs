@@ -155,6 +155,63 @@ mod tests {
     }
 
     #[test]
+    fn duplex_passes_select_whole_sides_and_reverse_only_the_back_stack() {
+        use DuplexMode::{BacksOnly, Duplex, FrontsOnly, ManualDuplex};
+
+        fn check(input: &[SheetSide]) {
+            for mode in [Duplex, ManualDuplex, FrontsOnly, BacksOnly] {
+                for reverse in [false, true] {
+                    for chosen in [None, Some(0), Some(1), Some(2), Some(3)] {
+                        let mut expected: Vec<_> = input
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, side)| {
+                                chosen.is_none_or(|n| n == side.sig_index + 1)
+                                    && match mode {
+                                        FrontsOnly => !side.is_back,
+                                        BacksOnly => side.is_back,
+                                        _ => true,
+                                    }
+                            })
+                            .collect();
+                        expected.sort_by_key(|&(i, side)| {
+                            let second = mode != Duplex && side.is_back;
+                            let position = if second && reverse {
+                                input.len() - i
+                            } else {
+                                i
+                            };
+                            (second, position)
+                        });
+                        let actual = order_sides_for_output(input.to_vec(), mode, reverse, chosen);
+                        assert!(
+                            actual.iter().eq(expected.into_iter().map(|(_, side)| side)),
+                            "{mode:?}, reverse {reverse}, signature {chosen:?}, input {input:?}"
+                        );
+                    }
+                }
+            }
+        }
+
+        // Two sheets in the first signature, one in the second. Try every sequence
+        // of up to four sides, including missing, repeated and out-of-order sides.
+        fn visit(sides: &[SheetSide], input: &mut Vec<SheetSide>) {
+            check(input);
+            if input.len() < 4 {
+                for side in sides {
+                    input.push(side.clone());
+                    visit(sides, input);
+                    input.pop();
+                }
+            }
+        }
+        let plan = plan_signatures(12, 2, false);
+        let sides = build_sheet_sides(&plan, ImpositionFormat::Folio, PageDirection::Ltr);
+        assert_eq!(sides.len(), 6);
+        visit(&sides, &mut Vec::new());
+    }
+
+    #[test]
     fn preview_imposition_matches_fold_layout_and_suggests_source_rotation() {
         // Landscape PDF on portrait A4 Folio cells -> suggests 90° turn.
         let spec = ImpositionSpec {
