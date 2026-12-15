@@ -1,6 +1,14 @@
 import { readFileSync } from 'node:fs';
-import { expect, type Page, test } from './test';
-import { closeTutorialGuide, openOptionsSection, openStudio, startTutorialFromWelcome } from './helpers';
+import { expect, type Locator, type Page, test } from './test';
+import { buildSampleEpub, buildZip, extractZipEntries } from './fixtures';
+import {
+  closeTutorialGuide,
+  importEpubFromWelcome,
+  openOptionsSection,
+  openStudio,
+  readDownloadBuffer,
+  startTutorialFromWelcome,
+} from './helpers';
 
 /**
  * The ribbon grammar (web/src/ui/QToolbar.tsx), measured on every tab with a book open:
@@ -324,6 +332,75 @@ for (const viewport of [
     expect(Math.abs(trimWidths[0] - trimWidths[1]), 'trim select keeps one width').toBeLessThanOrEqual(0.5);
   });
 }
+
+test('reopened fractional values fit each ribbon and survive leaving the fields', async ({ page }) => {
+  const id = (name: string) => page.getByTestId(name);
+  const expectNumbersFit = async (surface: Locator, fieldId: string, where: string) => {
+    const widths = await surface.locator('[data-q-slot="number-input"] input').evaluateAll(
+      (fields) => fields.map((el) => ({
+        id: el.dataset.testid,
+        overflow: el.scrollWidth - el.clientWidth,
+      })),
+    );
+    expect(widths.map((field) => field.id), where).toContain(fieldId);
+    expect(widths.filter((field) => field.overflow > 0), where).toEqual([]);
+  };
+  const exportBook = async () => {
+    await id('ribbon-tab-file').click();
+    const [download] = await Promise.all([
+      page.waitForEvent('download'), id('ribbon-export-archive').click(),
+    ]);
+    const entries = extractZipEntries(await readDownloadBuffer(download));
+    return { entries, manifest: entries.find((entry) => entry.name === 'project.json')! };
+  };
+  await openStudio(page);
+  const title = 'Fractional sizes';
+  await importEpubFromWelcome(page, 'book.epub', buildSampleEpub({ title, chapters: 1 }), title);
+  const { entries, manifest } = await exportBook();
+  const project = JSON.parse(manifest.data.toString());
+  const volume = project.volumes[0];
+  Object.assign(volume.layout, {
+    trim_width_mm: 130.37525, trim_height_mm: 202.375, margin_inner_mm: 18.375,
+    font_size_pt: 11.25, leading_pt: 13.75, indent_em: 1.125,
+  });
+  Object.assign(volume.imposition, { sheet_width_mm: 297.625, sheet_height_mm: 210.125 });
+  manifest.data = Buffer.from(JSON.stringify(project));
+  await id('ribbon-close-book').click();
+  await expect(id('welcome-dropzone')).toBeVisible();
+  await id('input-import-file').setInputFiles({
+    name: 'fractions.quire', mimeType: 'application/zip', buffer: buildZip(entries),
+  });
+  await expect(id('project-title')).toHaveText(title);
+  for (const width of [1366, 1241, 1200, 1024]) {
+    await page.setViewportSize({ width, height: 768 });
+    for (const tab of ['typeset', 'impose'] as const) {
+      await id(`ribbon-tab-${tab}`).click();
+      const panel = id(`ribbon-panel-${tab}`);
+      const typeset = tab === 'typeset';
+      const fieldId = typeset ? 'input-trim-width' : 'input-sheet-width';
+      const field = id(fieldId);
+      await expect(field).toHaveValue(typeset ? '130.375' : '297.625');
+      await page.evaluate(() => document.fonts.ready);
+      await expectNumbersFit(panel, fieldId, `${width}px ${tab} fractional values`);
+      expect((await measureTab(page, tab)).overflow, `${width}px ${tab} track`).toBe(0);
+      await field.focus();
+      if (typeset) {
+        await field.hover();
+        await expect(id('hover-tooltip')).toContainText('130.37525');
+      }
+      await field.press('Tab');
+    }
+    await id('ribbon-impose-options').click();
+    await openOptionsSection(page, 'layout', 'impose-options-dialog');
+    await expect(id('input-sheet-width-dialog')).toHaveValue('297.625');
+    await expectNumbersFit(id('impose-options-dialog'), 'input-sheet-width-dialog', `${width}px sheet dialog`);
+    await id('impose-options-close').click();
+    await expect(id('impose-options-dialog')).toBeHidden();
+  }
+  const saved = JSON.parse((await exportBook()).manifest.data.toString()).volumes[0];
+  expect(saved.layout).toEqual(volume.layout);
+  expect(saved.imposition).toEqual(volume.imposition);
+});
 
 /**
  * Custom sheet: the size select over the fold select, W over H beside them, the orientation pair

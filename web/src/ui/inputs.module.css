@@ -859,14 +859,15 @@
   box-shadow: var(--q-focus-shadow);
 }
 
-/* One field grid inside the ribbon toolbar: every ribbon number field has one width whatever its
-   unit (a fixed unit slot that fits the widest unit). */
+/* One ribbon field grid. Reserve six tabular digits and the decimal separator, independent
+   of padding, plus a fixed slot for the widest unit. */
 [data-q-slot='ribbon-toolbar'] .numGroup {
   height: var(--q-control-h);
 }
 [data-q-slot='ribbon-toolbar'] .numControl {
   flex: none;
-  width: 40px;
+  box-sizing: content-box;
+  width: 7ch;
 }
 [data-q-slot='ribbon-toolbar'] .numUnit {
   flex: none;
@@ -877,9 +878,7 @@
 /* Compact ribbon (e.g. 1024px): tighter field widths and switches inside the ribbon toolbar. */
 @media (max-width: 1180px) {
   [data-q-slot='ribbon-toolbar'] .numControl {
-    min-width: 24px;
-    width: 33px;
-    padding-inline: 3px 2px;
+    padding-inline: 3px;
     font-size: var(--q-text-xs);
   }
   [data-q-slot='ribbon-toolbar'] .numUnit {
@@ -972,7 +971,6 @@
   }
 
   [data-q-slot='ribbon-toolbar'] .numControl {
-    width: 46px;
     font-size: max(16px, var(--q-text-sm));
   }
 

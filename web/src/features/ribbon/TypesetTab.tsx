@@ -162,7 +162,7 @@ export function TypesetTab({ fontFamilies }: { fontFamilies: string[] }) {
               }}
             />
             {currentTrimPreset === 'custom' && (
-              <div className={styles.ribbonRow}>
+              <div className={`${styles.ribbonRow} ${styles.ribbonTrimPair}`}>
                 <QNumberInput
                   ariaLabel={t('common.width')}
                   title={t('tip.trimWidth')}
@@ -250,7 +250,7 @@ export function TypesetTab({ fontFamilies }: { fontFamilies: string[] }) {
         <QToolbarSeparator />
 
         <QToolbarGroup label={t('typeset.group.type')} disabled={disabled}>
-          <div className={styles.ribbonCol}>
+          <div className={`${styles.ribbonCol} ${styles.ribbonTypeFields}`}>
             <QSelect
               compact
               userText
@@ -259,7 +259,6 @@ export function TypesetTab({ fontFamilies }: { fontFamilies: string[] }) {
               value={layout?.font_family ?? DEFAULT_FONT_FAMILY}
               disabled={disabled}
               testId="select-font-family"
-              minWidth={134}
               options={fontFamilies.map((f) => ({ value: f, label: f }))}
               onChange={(font_family) => void updateTypography({ font_family })}
             />
