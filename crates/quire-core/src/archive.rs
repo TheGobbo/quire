@@ -54,8 +54,8 @@ pub enum ArchiveError {
     SizeLimitExceeded(usize),
     #[error("invalid project data: {0}")]
     InvalidProject(#[from] SpecError),
-    #[error("invalid embedded PDF: {0}")]
-    InvalidPdf(String),
+    #[error("could not read embedded PDF")]
+    InvalidPdf(#[source] crate::pdf::ImposeError),
     #[error("invalid embedded font '{0}': {1}")]
     InvalidFont(String, String),
 }
@@ -73,7 +73,7 @@ impl ArchiveError {
             Self::InvalidEntryPath(_) => ErrorReason::UnsafePath,
             Self::SizeLimitExceeded(_) => ErrorReason::ArchiveSizeLimit,
             Self::InvalidProject(err) => err.reason(),
-            Self::InvalidPdf(_) => ErrorReason::PdfInvalid,
+            Self::InvalidPdf(err) => return err.reason(),
             Self::Io(_) | Self::InvalidFont(..) => return None,
         })
     }

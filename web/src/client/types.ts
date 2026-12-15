@@ -513,6 +513,7 @@ export function parseErrorDetail(value: unknown): QuireErrorDetail {
   if (typeof v.reason === 'string') out.reason = v.reason as ErrorReason;
   if (isNum(v.limit)) out.limit = v.limit;
   if (isNum(v.volume_id)) out.volume_id = v.volume_id;
+  if (isNum(v.page) && Number.isSafeInteger(v.page) && v.page > 0) out.page = v.page;
   if (Array.isArray(v.causes)) out.causes = v.causes.filter((c) => typeof c === 'string');
   const r = v.range as Record<string, unknown> | undefined;
   if (r && typeof r.field === 'string' && isNum(r.min) && isNum(r.max)) {

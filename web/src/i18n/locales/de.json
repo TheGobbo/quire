@@ -1237,6 +1237,8 @@
   "errors.importCauseMalformedXml": "Eine interne XML- oder HTML-Datei ist fehlerhaft.",
   "errors.importCauseUnreadable": "Der Inhalt ist beschädigt oder überschreitet ein Importlimit.",
   "errors.pdfCauseTooLarge": "Das PDF überschreitet das Größen- oder Seitenlimit.",
+  "errors.pdfPageTreeLimit": "Vereinfache den PDF-Seitenbaum auf höchstens {limit} Ebenen.",
+  "errors.pdfPageContentLimit": "Seite {page} ist entpackt größer als {mib} MiB. Vereinfache sie oder lasse sie aus.",
   "errors.typesetCauseNoFonts": "Keine Schriften geladen.",
   "errors.imposeCauseInvalidOption": "Eine Ausschieß-Einstellung liegt außerhalb des gültigen Bereichs.",
   "errors.causeInEngineMessage": "Die Engine-Meldung nennt die Ursache.",

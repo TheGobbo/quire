@@ -1237,6 +1237,8 @@
   "errors.importCauseMalformedXml": "Un fichier interne XML ou HTML est mal formé.",
   "errors.importCauseUnreadable": "Son contenu est endommagé ou dépasse une limite d'importation.",
   "errors.pdfCauseTooLarge": "Le PDF dépasse la taille ou le nombre de pages pris en charge.",
+  "errors.pdfPageTreeLimit": "Réduisez l'arborescence des pages du PDF à {limit} niveaux maximum.",
+  "errors.pdfPageContentLimit": "La page {page} décompressée dépasse {mib} Mio. Simplifiez-la ou excluez-la.",
   "errors.typesetCauseNoFonts": "Aucune police n'est chargée.",
   "errors.imposeCauseInvalidOption": "Un réglage d'imposition est hors limites.",
   "errors.causeInEngineMessage": "Le message du moteur en indique la cause.",

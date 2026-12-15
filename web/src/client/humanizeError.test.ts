@@ -19,6 +19,7 @@ import {
   toStructuredList,
 } from './humanizeError';
 import {
+  parseErrorDetail,
   QuireError,
   type ErrorReason,
   type MarkupErrorDetail,
@@ -130,6 +131,9 @@ describe('humanizeError', () => {
       ['missing_asset', 'errors.archiveCauseMissingAsset'],
       ['unsafe_path', 'errors.archiveCauseUnsafePath'],
       ['pdf_invalid', 'errors.archiveCauseCorruptPdf'],
+      ['pdf_encrypted', 'errors.pdfEncrypted'],
+      ['pdf_empty', 'errors.pdfEmpty'],
+      ['pdf_too_large', 'errors.pdfCauseTooLarge'],
     ];
     for (const [reason, cause] of causes) {
       expectLocalized(new QuireError('project archive failed: x', 'archive_failed', { reason }), (t) =>
@@ -389,6 +393,30 @@ describe('humanizeError', () => {
       new QuireError('reworded', 'invalid_input', { reason: 'combine_too_large', limit: 256 * MIB }),
       (t) => t('errors.combineTooLarge', { size: formatByteLimit(256 * MIB, t) }),
     );
+  });
+
+  it('keeps the PDF operation, source page and policy limit from the wire in every locale', () => {
+    const stages = {
+      pdf_import_failed: 'errors.pdfImportFailed',
+      archive_failed: 'errors.archiveFailedWithCause',
+      impose_failed: 'errors.imposeFailed',
+    } as const;
+    for (const [code, stage] of Object.entries(stages)) {
+      const detail = parseErrorDetail({ reason: 'pdf_page_tree_limit', limit: 83 });
+      expectLocalized(new QuireError('unrecognized rust detail', code, detail), (t) =>
+        t(stage, { cause: t('errors.pdfPageTreeLimit', { limit: 83 }) }),
+      );
+    }
+    for (const [page, mib] of [[1, 7], [123, 32]]) {
+      const detail = parseErrorDetail({ reason: 'pdf_page_content_limit', page, limit: mib * MIB });
+      const err = new QuireError('unrecognized rust detail', 'impose_failed', detail);
+      expectLocalized(err, (t) =>
+        t('errors.imposeFailed', { cause: t('errors.pdfPageContentLimit', { page, mib }) }),
+      );
+    }
+    for (const page of [0, -1, 1.5, '5', NaN]) {
+      expect(parseErrorDetail({ page }).page).toBeUndefined();
+    }
   });
 
   it('localizes PDF, typesetting, and imposition stage failures by reason', () => {
