@@ -68,7 +68,7 @@ describe('useAssetObjectUrl lifecycle', () => {
     const client: AssetBytesFetcher = {
       getAssetPreview: vi.fn(() => fetch1.promise),
     };
-    let latest: LoadedAssetUrl | null = null;
+    let latest: LoadedAssetUrl | null | undefined;
     const ctrl = createAssetObjectUrlController((entry) => {
       latest = entry;
     });
@@ -106,7 +106,7 @@ describe('useAssetObjectUrl lifecycle', () => {
       .mockReturnValueOnce(fetch2.promise);
     const client: AssetBytesFetcher = { getAssetPreview };
 
-    let latest: LoadedAssetUrl | null = null;
+    let latest: LoadedAssetUrl | null | undefined;
     const ctrl = createAssetObjectUrlController((entry) => {
       latest = entry;
     });
@@ -152,6 +152,31 @@ describe('useAssetObjectUrl lifecycle', () => {
     expect(revokedUrls).toEqual(['blob:test-asset-1', 'blob:test-asset-2']);
   });
 
+  it.each(['blocked', 'failed'])('settles a %s initial preview and ignores a late failure after switching', async (outcome) => {
+    const first = deferred<AssetBinary | null>();
+    const next = deferred<AssetBinary>();
+    const getAssetPreview = vi.fn<AssetBytesFetcher['getAssetPreview']>()
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(next.promise)
+      .mockResolvedValueOnce(makeBinary(3));
+    const onChange = vi.fn();
+    const ctrl = createAssetObjectUrlController(onChange);
+    ctrl.sync({ getAssetPreview }, 'a', 'pages', 0);
+    expect(onChange).toHaveBeenLastCalledWith(undefined);
+    if (outcome === 'blocked') first.resolve(null);
+    else first.reject(new Error('Unavailable'));
+    await flushMicrotasks();
+    expect(onChange).toHaveBeenLastCalledWith(null);
+    ctrl.sync({ getAssetPreview }, 'b', 'pages', 0);
+    expect(onChange).toHaveBeenLastCalledWith(undefined);
+    ctrl.sync({ getAssetPreview }, 'c', 'pages', 0);
+    await flushMicrotasks();
+    next.reject(new Error('Unavailable'));
+    await flushMicrotasks();
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ assetId: 'c' }));
+    ctrl.dispose();
+  });
+
   it('clears a superseded thumbnail without creating a URL for a blocked preview', async () => {
     const getAssetPreview = vi
       .fn<AssetBytesFetcher['getAssetPreview']>()
@@ -180,7 +205,7 @@ describe('useAssetObjectUrl lifecycle', () => {
       .mockReturnValueOnce(fetchB.promise);
     const client: AssetBytesFetcher = { getAssetPreview };
 
-    const seen: Array<LoadedAssetUrl | null> = [];
+    const seen: Array<LoadedAssetUrl | null | undefined> = [];
     const ctrl = createAssetObjectUrlController((entry) => {
       seen.push(entry);
     });
@@ -195,7 +220,7 @@ describe('useAssetObjectUrl lifecycle', () => {
     ctrl.sync(client, 'img-b', undefined, 0);
     expect(ctrl.getUrl('img-b', undefined)).toBeNull();
     expect(ctrl.getUrl('img-a', undefined)).toBeNull();
-    expect(seen.at(-1)).toBeNull();
+    expect(seen.at(-1)).toBeUndefined();
     expect(revokedUrls).toEqual([]);
 
     fetchB.resolve(makeBinary(2));
