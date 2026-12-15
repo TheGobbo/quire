@@ -662,3 +662,79 @@ fn a_repaired_scene_asset_changes_the_required_archive_fonts() {
         s.measure_archive_capacity().unwrap().archive_left
     );
 }
+
+#[test]
+fn replacement_diagnostics_keep_staged_order_and_measure_fresh_bytes_in_the_printing_book() {
+    use crate::images::{AssetBatchPayload, StagedBatchFileInput};
+    let mut project = batch_project();
+    let work = project.work_mut().unwrap();
+    let cover = work
+        .assets
+        .insert("cover.svg", "image/svg+xml", image_data(64));
+    work.assets.cover = Some(cover.clone());
+    work.tree[0].blocks.reverse();
+    work.tree.insert(
+        0,
+        LiteraryNode {
+            id: NodeId(2),
+            kind: NodeKind::Chapter,
+            title: "First".into(),
+            blocks: vec![Block::paragraph(vec![Inline::Text("A".into())])],
+            children: Vec::new(),
+        },
+    );
+    let mut second = project.volumes[0].clone();
+    second.id = 2;
+    second.layout.trim_width_mm += 20.0;
+    project.volumes[0].node_ids = vec![NodeId(2)];
+    project.volumes.push(second);
+    let mut s = session(&project);
+    let mut png = Vec::new();
+    image::RgbaImage::new(32, 48)
+        .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    let ids = [
+        AssetId("plate-b.svg".into()),
+        AssetId("plate-a.svg".into()),
+        cover,
+    ];
+    let files = ids
+        .iter()
+        .rev()
+        .map(|id| StagedBatchFileInput {
+            filename: id.0.clone(),
+            bytes: png.clone(),
+            mime: None,
+            declared_size_bytes: None,
+        })
+        .collect();
+    let stage = s
+        .stage_book_asset_batch(AssetBatchPayload::Files(files), Some(2))
+        .unwrap();
+    let result = s
+        .apply_book_asset_batch(&stage.batch_id, None, None)
+        .unwrap();
+    assert_eq!(result.replaced_asset_ids, ids);
+    let gallery = s.inspect_images(2).unwrap();
+    assert_eq!(gallery.len(), 2);
+    for (diag, id) in result.diagnostics.iter().zip(&ids) {
+        assert_eq!(diag.asset_id, *id);
+        assert_eq!((diag.width_px, diag.height_px), (Some(32), Some(48)));
+        assert!(diag.export_name.as_ref().unwrap().ends_with(".png"));
+        if id == &ids[2] {
+            assert!(diag.used_in_node_ids.is_empty());
+            assert!(!gallery.iter().any(|item| item.asset_id == *id));
+        } else {
+            let fresh = gallery.iter().find(|d| d.asset_id == *id).unwrap();
+            let direct = s.replace_book_asset(id, "image/png", png.clone()).unwrap();
+            assert_eq!(
+                serde_json::to_vec(diag).unwrap(),
+                serde_json::to_vec(fresh).unwrap()
+            );
+            assert_eq!(
+                serde_json::to_vec(diag).unwrap(),
+                serde_json::to_vec(&direct).unwrap()
+            );
+        }
+    }
+}
