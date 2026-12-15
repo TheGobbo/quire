@@ -646,7 +646,7 @@ export function BookPagesDialog() {
   };
 
   const minZoom = pageArtworkMinZoom(currentFraming.fit, bounds.page_artwork);
-  const samplePlacement = artworkImage.place(layout, currentFraming, minZoom);
+  const samplePlacement = artworkImage.refreshing ? null : artworkImage.place(layout, currentFraming, minZoom);
 
   const renderSignature = [
     volumeSettings.state_version,

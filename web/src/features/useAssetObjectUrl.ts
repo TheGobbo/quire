@@ -27,6 +27,7 @@ export function scheduleRevokeObjectUrl(url: string, delayMs = REVOKE_DELAY_MS):
 }
 
 export interface LoadedAssetUrl {
+  revision: number;
   mime: string;
   assetId: string;
   category: AssetObjectUrlCategory | undefined;
@@ -68,7 +69,6 @@ export function createAssetObjectUrlController(
 
   return {
     sync(client, assetId, category, rev) {
-      void rev;
       pending?.abort();
 
       if (!client || !assetId) {
@@ -95,7 +95,7 @@ export function createAssetObjectUrlController(
             new Blob([bin.bytes as BlobPart], { type: bin.mime }),
           );
           const supersededUrl = current?.url ?? null;
-          current = { assetId, category, url: nextUrl, mime: bin.mime };
+          current = { assetId, category, url: nextUrl, mime: bin.mime, revision: rev };
           if (supersededUrl && supersededUrl !== nextUrl) {
             scheduleRevokeObjectUrl(supersededUrl, revokeDelayMs);
           }
@@ -132,7 +132,7 @@ export function useAssetPreviewUrl(
   assetId: string | null | undefined,
   category?: AssetObjectUrlCategory,
   rev = 0,
-): LoadedAssetUrl | null {
+): (LoadedAssetUrl & { current: boolean }) | null {
   const client = useStudioSelector((s) => s.client);
   const assetVersion = useStudioSelector((s) => s.assetVersion);
   const [entry, setEntry] = useState<LoadedAssetUrl | null>(null);
@@ -140,10 +140,9 @@ export function useAssetPreviewUrl(
 
   useEffect(() => {
     void rev;
-    void assetVersion;
     const controller = controllerRef.current ?? createAssetObjectUrlController(setEntry);
     controllerRef.current = controller;
-    controller.sync(client, assetId, category, rev);
+    controller.sync(client, assetId, category, assetVersion);
   }, [client, assetId, category, rev, assetVersion]);
 
   useEffect(() => {
@@ -153,7 +152,7 @@ export function useAssetPreviewUrl(
   }, []);
 
   return assetId && entry && entry.assetId === assetId && entry.category === category
-    ? entry
+    ? { ...entry, current: entry.revision === assetVersion }
     : null;
 }
 

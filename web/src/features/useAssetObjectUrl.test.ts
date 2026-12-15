@@ -83,6 +83,7 @@ describe('useAssetObjectUrl lifecycle', () => {
       category: 'initials',
       url: 'blob:test-asset-1',
       mime: 'image/png',
+      revision: 0,
     });
 
     ctrl.dispose();
@@ -124,6 +125,7 @@ describe('useAssetObjectUrl lifecycle', () => {
       category: 'initials',
       url: 'blob:test-asset-1',
       mime: 'image/png',
+      revision: 0,
     });
     expect(revokedUrls).toEqual([]);
 
@@ -137,6 +139,7 @@ describe('useAssetObjectUrl lifecycle', () => {
       category: 'initials',
       url: 'blob:test-asset-2',
       mime: 'image/svg+xml',
+      revision: 1,
     });
     expect(revokedUrls).toEqual([]);
 
