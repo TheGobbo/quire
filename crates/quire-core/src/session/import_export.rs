@@ -1717,8 +1717,8 @@ impl QuireSession {
             let caliper_mm = vol.paper_caliper_mm;
             imp_spec.validate().map_err(SessionError::from)?;
             let loaded = self.ensure_loaded_pdf(volume_id, is_pdf)?;
-            let plan = plan_signatures_for_document(loaded.page_count(), &imp_spec);
-            let num_sigs = plan.sheets_per_sig.len().max(1);
+            let job = crate::impose::render::ImpositionJob::new(&loaded, &imp_spec, caliper_mm)?;
+            let num_sigs = job.signature_count();
             let pad_w = num_sigs.to_string().len().max(2);
             let pass = imp_spec.duplex_mode.filename_suffix();
             let sheet_tag = sheet_size_slug(&imp_spec);
@@ -1732,8 +1732,7 @@ impl QuireSession {
                 let opts =
                     SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
                 for sig in 1..=num_sigs {
-                    let imposed =
-                        impose_loaded_pdf_with_options(&loaded, &imp_spec, caliper_mm, Some(sig))?;
+                    let imposed = job.reprint(sig)?;
                     imposed.ensure_pages_visible()?;
                     // Each signature repeats plan-wide notices. Keep the worst actual reduction
                     // across the set and bound page-specific source PDF warnings separately.
@@ -1743,7 +1742,9 @@ impl QuireSession {
                                 min_scale = imposed.scale_factor;
                                 scale_warning = Some(warning);
                             }
-                        } else if warning.page.is_some() {
+                        } else if warning.page.is_some()
+                            && warning.code != WarningCode::MixedSizeMarksSuppressed
+                        {
                             warnings.push_structured_with(|| warning);
                         } else {
                             warnings.push_structured_summary(warning);

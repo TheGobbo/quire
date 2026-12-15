@@ -14,6 +14,10 @@ use super::fold::{
 use super::plan::{parse_page_range, plan_signatures_for_document};
 use super::{MM_TO_PT, PageSource, SewingLayout};
 
+// PDF generators round nominally equal boxes differently. Use the same
+// half-point tolerance for 1:1 placement and for the common cut lines.
+pub(super) const PAGE_SIZE_TOLERANCE_PT: f64 = 0.5;
+
 pub(super) fn compute_placement_scale(
     src_w: f64,
     src_h: f64,
@@ -23,7 +27,9 @@ pub(super) fn compute_placement_scale(
 ) -> f64 {
     match mode {
         ScalingMode::Original => {
-            if src_w <= avail_w + 0.5 && src_h <= avail_h + 0.5 {
+            if src_w <= avail_w + PAGE_SIZE_TOLERANCE_PT
+                && src_h <= avail_h + PAGE_SIZE_TOLERANCE_PT
+            {
                 1.0
             } else {
                 (avail_w / src_w).min(avail_h / src_h)
@@ -574,7 +580,7 @@ pub(crate) struct PrintMarkVisibility {
     pub spine_head_suppressed: bool,
     pub spine_tail_suppressed: bool,
     pub collation_capacity: usize,
-    left_x: f64,
+    pub(super) left_x: f64,
     right_x: f64,
     bot_y: f64,
     top_y: f64,
@@ -1176,9 +1182,11 @@ fn preview_with_source(
         .filter(|&p| p > 0)
         .map(|_| &resolve_source_page as _);
 
+    let (summary, structured_warnings, mark_spec) =
+        super::preflight::print_preflight(spec, caliper, &plan, source, selected_pages.as_deref());
     let side = |is_back| {
         sheet_geometry(
-            spec,
+            &mark_spec,
             is_back,
             sheet_in_sig,
             sheets_in_sig,
@@ -1201,8 +1209,6 @@ fn preview_with_source(
         }
     });
 
-    let (summary, structured_warnings) =
-        super::preflight::print_preflight(spec, caliper, &plan, source, selected_pages.as_deref());
     let bifolium_creep_mm = bifolium_creeps(
         effective_creep_mm(spec, caliper, max_sheets_in_sig),
         max_sheets_in_sig,

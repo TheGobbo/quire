@@ -6,7 +6,7 @@ use super::fold::{SheetCell, cell_creep};
 use super::geometry::{SourceFit, cell_origin, effective_creep_mm};
 
 pub(super) struct PlacementGrid<'a> {
-    spec: &'a ImpositionSpec,
+    pub(super) spec: &'a ImpositionSpec,
     max_sheets: usize,
     total_creep: f64,
     pub cell_w: f64,

@@ -61,6 +61,13 @@ export function warningActionsFor(
     return { label, tab: 'impose', selector: `[data-testid="${testId}"]`, beaconLabel, openImposeOptions: true };
   }
   switch (warn.code) {
+    case 'mixed_size_marks_suppressed': {
+      const marks = warn.detail?.kind === 'mixed_size_marks_suppressed' ? warn.detail : null;
+      const actions: GuidedWarningAction[] = [];
+      if (!marks || marks.trim) actions.push(imposeOption(t('inspector.actTrimMarks'), 'switch-trim-marks-dialog'));
+      if (!marks || marks.spine) actions.push(imposeOption(t('impose.spineBoundsLabel'), 'switch-spine-bounds'));
+      return { text: formatStructuredWarning(warn, i18n), actions };
+    }
     case 'trim_marks_suppressed':
       return {
         text: formatStructuredWarning(warn, i18n),
@@ -367,6 +374,7 @@ export function collectCountedEngineWarnings(
  */
 const SHEET_IMPOSITION_ONLY_WARNING_CODES: Record<WarningCode, boolean> = {
   trim_marks_suppressed: true,
+  mixed_size_marks_suppressed: true,
   spine_bounds_suppressed: true,
   sewing_tape_ignored: true,
   page_sides_swapped: true,

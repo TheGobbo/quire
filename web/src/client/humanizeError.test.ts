@@ -524,6 +524,9 @@ describe('humanizeError', () => {
     const details: WarningDetail[] = [
       { kind: 'fallback_fonts_not_embedded' },
       { kind: 'trim_marks_suppressed' },
+      { kind: 'mixed_size_marks_suppressed', trim: true, spine: true },
+      { kind: 'mixed_size_marks_suppressed', trim: true, spine: false },
+      { kind: 'mixed_size_marks_suppressed', trim: false, spine: true },
       { kind: 'sewing_marks_suppressed' },
       { kind: 'sewing_tape_ignored' },
       { kind: 'page_sides_swapped' },

@@ -8,7 +8,7 @@ use quire_core::diagnostics::{StructuredWarning, WarningCode};
 use quire_core::impose::ImpositionPreviewResult;
 use quire_core::session::{ImpositionPatch, QuireSession};
 
-fn preview(
+pub(super) fn preview(
     session: &mut QuireSession,
     spec: &ImpositionSpec,
     query: ImpositionPreviewQuery,

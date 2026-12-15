@@ -117,6 +117,7 @@ fn is_imposition_dependent_warning(code: WarningCode) -> bool {
             | WarningCode::InnerGutterNarrow
             | WarningCode::CreepExcessive
             | WarningCode::TrimMarksSuppressed
+            | WarningCode::MixedSizeMarksSuppressed
             | WarningCode::SpineBoundsSuppressed
             | WarningCode::BackPageClipped
             | WarningCode::CreepClipsPage

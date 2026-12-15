@@ -21,7 +21,9 @@ use super::placement::PlacementGrid;
 use super::plan::{
     imposition_plan_structured_warnings, parse_page_range, plan_signatures_for_spec,
 };
-use super::preflight::{PlacementChecks, creep_limit_warning};
+use super::preflight::{
+    PageSource, PlacementChecks, PrintGuides, creep_limit_warning, print_guides,
+};
 use super::{MM_TO_PT, mark_warnings};
 
 const MAX_PAGE_CONTENT_DECOMPRESS_BYTES: usize = 16 * 1024 * 1024;
@@ -105,7 +107,7 @@ pub fn impose_loaded_pdf_with_options(
     paper_caliper_mm: f64,
     signature_index: Option<usize>,
 ) -> Result<ImposedResult, ImposeError> {
-    impose_pdf_impl(loaded, None, spec, paper_caliper_mm, signature_index)
+    ImpositionJob::new(loaded, spec, paper_caliper_mm)?.render(None, signature_index)
 }
 
 /// Imposes an owned pre-loaded PDF without cloning `loaded.doc` when all pages are needed.
@@ -115,27 +117,9 @@ pub(crate) fn impose_owned_pdf_with_options(
     paper_caliper_mm: f64,
     signature_index: Option<usize>,
 ) -> Result<ImposedResult, ImposeError> {
-    let LoadedPdf {
-        doc,
-        all_source_page_ids,
-        raw_len,
-        tail_damage,
-        dangling_content_pages,
-        sanitized_object_ids,
-        dominant_page_size_pt,
-        facing_margins_mm,
-    } = loaded;
-    let meta = LoadedPdf {
-        doc: Document::new(),
-        all_source_page_ids,
-        raw_len,
-        tail_damage,
-        dangling_content_pages,
-        sanitized_object_ids,
-        dominant_page_size_pt,
-        facing_margins_mm,
-    };
-    impose_pdf_impl(&meta, Some(doc), spec, paper_caliper_mm, signature_index)
+    let mut loaded = loaded;
+    let doc = std::mem::take(&mut loaded.doc);
+    ImpositionJob::new(&loaded, spec, paper_caliper_mm)?.render(Some(doc), signature_index)
 }
 
 fn push_object_refs(
@@ -441,32 +425,94 @@ pub(crate) fn check_impose_signature_index(
     validate_signature_index_range(num_sigs, signature_index).map_err(SessionError::OutOfRange)
 }
 
-fn impose_pdf_impl(
-    loaded: &LoadedPdf,
-    owned_doc: Option<Document>,
-    spec: &ImpositionSpec,
+/// Selection, signature plan and cut safety stay fixed across a batch of reprints.
+pub(crate) struct ImpositionJob<'a> {
+    loaded: &'a LoadedPdf,
+    spec: &'a ImpositionSpec,
     paper_caliper_mm: f64,
-    signature_index: Option<usize>,
-) -> Result<ImposedResult, ImposeError> {
-    spec.validate()
-        .map_err(|e| ImposeError::InvalidOption(e.to_string()))?;
+    selected_indices: Vec<usize>,
+    plan: SignaturePlan,
+    guides: PrintGuides<'a>,
+}
 
-    let all_source_page_ids = &loaded.all_source_page_ids;
-    let selected_indices: Vec<usize> = match spec.page_range.as_deref().map(str::trim) {
-        Some(raw) if !raw.is_empty() => {
-            parse_page_range(raw, all_source_page_ids.len()).map_err(ImposeError::InvalidOption)?
+impl<'a> ImpositionJob<'a> {
+    pub(crate) fn new(
+        loaded: &'a LoadedPdf,
+        spec: &'a ImpositionSpec,
+        paper_caliper_mm: f64,
+    ) -> Result<Self, ImposeError> {
+        spec.validate()
+            .map_err(|e| ImposeError::InvalidOption(e.to_string()))?;
+
+        let all_source_page_ids = &loaded.all_source_page_ids;
+        let selected_indices: Vec<usize> = match spec.page_range.as_deref().map(str::trim) {
+            Some(raw) if !raw.is_empty() => parse_page_range(raw, all_source_page_ids.len())
+                .map_err(ImposeError::InvalidOption)?,
+            _ => (0..all_source_page_ids.len()).collect(),
+        };
+        if selected_indices.is_empty() {
+            return Err(ImposeError::InvalidOption(
+                "page_range selected 0 pages".into(),
+            ));
         }
-        _ => (0..all_source_page_ids.len()).collect(),
-    };
-    if selected_indices.is_empty() {
-        return Err(ImposeError::InvalidOption(
-            "page_range selected 0 pages".into(),
-        ));
+
+        let logical_pages = selected_indices.len();
+        let plan = plan_signatures_for_spec(logical_pages, spec);
+        let source = PageSource {
+            nominal: loaded
+                .dominant_page_size_pt
+                .map(|(w, h)| (w / MM_TO_PT, h / MM_TO_PT)),
+            upright: false,
+            margins: loaded.facing_margins_mm,
+            sizes: &loaded.page_sizes_mm,
+        };
+        let guides = print_guides(
+            spec,
+            paper_caliper_mm,
+            &plan,
+            source,
+            Some(&selected_indices),
+            None,
+        );
+        Ok(Self {
+            loaded,
+            spec,
+            paper_caliper_mm,
+            selected_indices,
+            plan,
+            guides,
+        })
     }
 
-    let logical_pages = selected_indices.len();
-    let plan = plan_signatures_for_spec(logical_pages, spec);
-    let num_sigs = plan.sheets_per_sig.len().max(1);
+    pub(crate) fn signature_count(&self) -> usize {
+        self.plan.sheets_per_sig.len().max(1)
+    }
+
+    pub(crate) fn reprint(&self, signature: usize) -> Result<ImposedResult, ImposeError> {
+        self.render(None, Some(signature))
+    }
+
+    fn render(
+        &self,
+        owned_doc: Option<Document>,
+        signature_index: Option<usize>,
+    ) -> Result<ImposedResult, ImposeError> {
+        impose_pdf_impl(self, owned_doc, signature_index)
+    }
+}
+
+fn impose_pdf_impl(
+    job: &ImpositionJob<'_>,
+    owned_doc: Option<Document>,
+    signature_index: Option<usize>,
+) -> Result<ImposedResult, ImposeError> {
+    let loaded = job.loaded;
+    let spec = job.spec;
+    let paper_caliper_mm = job.paper_caliper_mm;
+    let all_source_page_ids = &loaded.all_source_page_ids;
+    let selected_indices = &job.selected_indices;
+    let plan = &job.plan;
+    let num_sigs = job.signature_count();
     validate_signature_index_range(num_sigs, signature_index)
         .map_err(|violation| ImposeError::InvalidOption(violation.to_string()))?;
 
@@ -474,7 +520,7 @@ fn impose_pdf_impl(
         signature_index.map_or(plan.total_sheets, |index| plan.sheets_per_sig[index - 1]);
     let mut raw_sides = Vec::with_capacity(sheet_count * 2);
     raw_sides.extend(planned_sides(
-        &plan,
+        plan,
         spec.format,
         spec.page_direction,
         signature_index,
@@ -655,7 +701,14 @@ fn impose_pdf_impl(
 
         // Vector print marks (fold ticks, trim corner ticks, spine bounds, stepped collation, sewing stations).
         // Use reference placed dimensions (`ref_placed_w/h`) so mixed-page-size PDFs keep consistent marks.
-        draw_print_marks(&mut ops, spec, side, num_sigs, ref_placed_w, ref_placed_h);
+        draw_print_marks(
+            &mut ops,
+            &job.guides.spec,
+            side,
+            num_sigs,
+            ref_placed_w,
+            ref_placed_h,
+        );
 
         ops.push_str("Q\n");
 
@@ -729,9 +782,15 @@ fn impose_pdf_impl(
 
     let final_scale = checks.scale();
     let mut structured_warnings =
-        imposition_plan_structured_warnings(all_source_page_ids.len(), spec, &plan);
+        imposition_plan_structured_warnings(all_source_page_ids.len(), spec, plan);
     structured_warnings.extend(checks.orientation_warning(spec));
-    structured_warnings.extend(mark_warnings(spec, reference_mm, false, num_sigs));
+    structured_warnings.extend(job.guides.warning.clone());
+    structured_warnings.extend(mark_warnings(
+        &job.guides.spec,
+        reference_mm,
+        false,
+        num_sigs,
+    ));
     structured_warnings.extend(checks.warnings());
     structured_warnings.extend(creep_limit_warning(
         spec,
@@ -747,7 +806,7 @@ fn impose_pdf_impl(
 
     Ok(ImposedResult {
         pdf_bytes: out,
-        plan,
+        plan: plan.clone(),
         output_pdf_pages: new_page_ids.len(),
         scale_factor: final_scale,
         warnings,
