@@ -160,6 +160,31 @@ test.describe('Bindery Marks, Test Print, Signatures Map Dialog & Batch ZIP', ()
     await expect(id('toast-ok').filter({ hasText: clean })).toBeVisible();
   });
 
+  test('short phones keep each signature label with its reprint action when tabbing and reopening', async ({ page }) => {
+    const id = (name: string) => page.getByTestId(name);
+    await openStudio(page, { width: 320, height: 568 });
+    await importPdfFromWelcome(page, 'map.pdf', buildSamplePdf({ pages: 49, title: 'Map' }), 'Map');
+    await expect(id('imposed-sheet-stage')).toBeVisible();
+    await dismissVisibleNotices(page);
+    const openMap = async () => {
+      await page.keyboard.press('Control+k');
+      await id('command-palette-input').fill('reprint');
+      await id('palette-item-signatures-map').click();
+      await expect(id('signatures-dialog')).toBeVisible();
+    };
+    await openMap();
+    await expect(id('sig-dialog-row-1')).toBeInViewport({ ratio: 1 });
+    await id('sig-dialog-jump-1').press('Tab');
+    await expect(id('sig-dialog-download-1')).toBeFocused();
+    await expect(id('sig-dialog-row-1')).toBeInViewport({ ratio: 1 });
+    await id('sig-dialog-jump-4').click();
+    await expect(id('signatures-dialog')).toBeHidden();
+    await expectBackLayerReleased(page);
+    await openMap();
+    await expect(id('sig-dialog-row-4')).toHaveAttribute('aria-current', 'true');
+    await expect(id('sig-dialog-row-4')).toBeInViewport({ ratio: 1 });
+  });
+
   test('the Test Print shortcut and reprint searches preserve the signature plan and its PDFs', async ({ page }) => {
     const id = (name: string) => page.getByTestId(name);
     await openStudio(page);
