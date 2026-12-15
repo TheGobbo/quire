@@ -1238,6 +1238,7 @@
   "errors.imposeFailed": "L'imposition s'est arrêtée. {cause}",
   "errors.serverBusy": "Quire a atteint le nombre maximal de livres ouverts simultanément. Fermez une fenêtre ou un onglet inutilisé puis réessayez.",
   "errors.tooManyConnections": "Quire traite trop de requêtes en ce moment. Patientez un instant puis réessayez.",
+  "errors.recoveryRequired": "Impossible de restaurer un fichier. Enregistrez votre travail séparément. Consultez le nom de la sauvegarde masquée dans Diagnostic.",
   "errors.writeUnconfirmed": "Modification non confirmée. Vérifiez le livre avant de réessayer.",
   "errors.invalidResponse": "Impossible de lire la réponse de Quire local.",
   "errors.serverUnreachable": "Quire local ne répond pas. Redémarrez l'application et réessayez.",

@@ -39,8 +39,17 @@ describe('library writes and the open book', () => {
     ['removeFonts', (s) => s.removeLocalAssets('fonts', ['rose.ttf'], 'Rose')],
   ] as const satisfies ReadonlyArray<[string, (s: StudioStore) => Promise<unknown>]>;
 
-  it.each(changes)('retires old pages when %s advances the book without a reply or undo step', async (method, change) => {
-    const write = vi.fn(async () => { throw new QuireError('lost reply', 'network_error'); });
+  const failures = changes.flatMap(([method, change]) => {
+    const codes = ['network_error'];
+    if (method === 'registerUserFont' || method === 'removeLocalAsset' || method === 'removeFonts') {
+      codes.push('recovery_required');
+    }
+    return codes.map((code) => ({ method, change, code }));
+  });
+
+  it.each(failures)('retires old pages after $method advances the book despite $code', async ({ method, change, code }) => {
+    const raw = code === 'recovery_required' ? 'hidden .Face.ttf.backup-1-2' : 'lost reply';
+    const write = vi.fn(async () => { throw new QuireError(raw, code); });
     const client = createMockClient({ [method]: write });
     const handle = createStudioStore({ createClient: async () => client, triggerDownload: vi.fn() });
     const state = handle.store.getState;
@@ -56,7 +65,8 @@ describe('library writes and the open book', () => {
       const result = await change(state());
       expect(Array.isArray(result) ? result.length : result).toBeFalsy();
       expect(write).toHaveBeenCalledTimes(1);
-      expect(state().lastError).toBe('lost reply');
+      expect(state().lastError).toBe(raw);
+      if (code === 'recovery_required') expect(state().lastToast).toContain('Diagnostics');
       expect(state().hasUnsavedChanges).toBe(true);
       expect(state().assetVersion).toBeGreaterThan(assets);
       expect(state().localAssets?.ornaments).toEqual(['new']);

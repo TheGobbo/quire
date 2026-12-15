@@ -119,7 +119,8 @@ export function createWriteRecovery(
       return await write();
     } catch (error) {
       const uncertain = outcomeUnknown(error);
-      if (uncertain || (error instanceof QuireError && error.code === 'stale_preview')) {
+      const code = error instanceof QuireError ? error.code : undefined;
+      if (uncertain || code === 'stale_preview' || code === 'recovery_required') {
         await reconcileUnconfirmedWrite(client, projectGen, structure?.state_version);
       }
       throw uncertain ? unconfirmedWrite(error) : error;

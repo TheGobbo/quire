@@ -63,8 +63,8 @@ export function createAssetsSlice(
     try {
       return get().capabilities.can_typeset ? await h.writeBook(client, write) : await write();
     } catch (error) {
-      if (current(gen) && (outcomeUnknown(error) ||
-          (error instanceof QuireError && error.code === 'write_unconfirmed'))) {
+      const code = error instanceof QuireError ? error.code : undefined;
+      if (current(gen) && (outcomeUnknown(error) || code === 'write_unconfirmed' || code === 'recovery_required')) {
         await refreshLibrary(client, gen).catch(() => undefined);
       }
       throw error;

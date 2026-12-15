@@ -3505,6 +3505,7 @@ describe('createStudioStore (edits, navigation and selection while a book opens 
   it.each([
     ['save', 'network_error'],
     ['save', 'io_error'],
+    ['save', 'recovery_required'],
     ['save as', 'request_timeout'],
     ['delete', 'network_error'],
     ['delete other', 'network_error'],

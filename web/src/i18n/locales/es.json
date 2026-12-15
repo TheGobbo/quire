@@ -1238,6 +1238,7 @@
   "errors.imposeFailed": "La imposición se detuvo. {cause}",
   "errors.serverBusy": "Quire ya tiene el máximo de libros abiertos a la vez. Cierra una ventana o pestaña sin uso e inténtalo de nuevo.",
   "errors.tooManyConnections": "Quire está atendiendo demasiadas solicitudes en este momento. Espera un instante e inténtalo de nuevo.",
+  "errors.recoveryRequired": "No se pudo restaurar un archivo. Guarda tu trabajo por separado. Consulta el nombre de la copia de seguridad oculta en Diagnóstico.",
   "errors.writeUnconfirmed": "No se pudo confirmar el cambio. Revisa el libro antes de volver a intentarlo.",
   "errors.invalidResponse": "No se pudo leer la respuesta de Quire local.",
   "errors.serverUnreachable": "Quire local no responde. Reinicia la app e inténtalo de nuevo.",

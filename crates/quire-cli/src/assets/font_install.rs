@@ -2,6 +2,7 @@ use super::*;
 use quire_core::library_rules::{
     check_font_conflicts, extract_font_upload_zip, font_upload_name, validate_font_upload,
 };
+use quire_core::session::FontRemoval;
 use quire_core::typeset::{ExtractedFontFile, FontZipExtraction, is_zip_bytes};
 
 impl AssetLibrary {
@@ -188,14 +189,19 @@ impl AssetLibrary {
         let mut deletes = Vec::with_capacity(names.len());
         for name in names {
             let path = dir.join(name);
-            let backup = PendingFile::copy(&path, &path)?;
+            let backup = BackupFile::prepare(&path)?;
             deletes.push((path, backup));
         }
         let mut next = st.clone();
         next.fonts.record(names.iter().map(String::as_str));
-        self.publish(&mut st, next, |_| {
+        if let Err(error) = self.publish(&mut st, next, |_| {
             publish_font_files(Vec::new(), deletes, || Ok(()))
-        })?;
+        }) {
+            if matches!(error, HostOpError::RecoveryRequired(_)) {
+                retain_missing_faces(session, &dir, &files, removal);
+            }
+            return Err(error);
+        }
         files.retain(|(name, _)| !removal.contains(name));
         session.apply_font_removal(removal);
         self.replace_session_fonts(session, files, st.quarantine().quarantined_digests());
@@ -219,6 +225,29 @@ impl AssetLibrary {
     }
 }
 
+/// Retain only the faces missing after a failed restore, before the next
+/// library sync replaces this session's registry with the surviving files.
+fn retain_missing_faces(
+    session: &mut QuireSession,
+    dir: &Path,
+    files: &[(String, Vec<u8>)],
+    checked: FontRemoval,
+) {
+    let missing: Vec<_> = files
+        .iter()
+        .filter(|(name, _)| checked.contains(name) && !is_regular_non_symlink_file(&dir.join(name)))
+        .map(|(name, _)| name.clone())
+        .collect();
+    if !missing.is_empty() {
+        // A surviving alias can make the partial change exceed archive capacity.
+        // Keep the validated book snapshot until that reload fits.
+        let recovery = session
+            .prepare_font_removal(&missing, None, Some(files))
+            .unwrap_or(checked);
+        session.apply_font_removal(recovery);
+    }
+}
+
 /// The library write lock covers staging, publication and any rollback. A
 /// failed rename must not leave a mixture of old and new faces on disk.
 fn publish_fonts(
@@ -235,7 +264,7 @@ fn publish_fonts(
         let dst = dir.join(name);
         let pending = stage(&dst, bytes)?;
         let undo = if let Some(old) = existing {
-            let backup = PendingFile::copy(&old, &old)?;
+            let backup = BackupFile::prepare(&old)?;
             // On case-insensitive filesystems both spellings can name the
             // same entry. Delete an old spelling only for a distinct new file.
             if dst
@@ -257,12 +286,12 @@ fn publish_fonts(
 
 enum Undo {
     Remove(PathBuf),
-    Restore(PendingFile),
+    Restore(BackupFile),
 }
 
 fn publish_font_files(
     writes: Vec<(PendingFile, Undo)>,
-    deletes: Vec<(PathBuf, PendingFile)>,
+    deletes: Vec<(PathBuf, BackupFile)>,
     finish: impl FnOnce() -> Result<(), HostOpError>,
 ) -> Result<(), PublishFailure> {
     let mut applied = Vec::with_capacity(writes.len() + deletes.len());
@@ -279,15 +308,21 @@ fn publish_font_files(
     })();
     result.map_err(|error| {
         let mut failure = None;
+        let mut recoveries = Vec::new();
         for undo in applied.into_iter().rev() {
             let restored = match undo {
                 Undo::Remove(path) => fs::remove_file(path)
                     .map_err(|e| HostOpError::io(format!("remove new font: {e}"))),
-                Undo::Restore(file) => file.commit(),
+                Undo::Restore(file) => file.restore(),
             };
-            if let Err(err) = restored {
-                failure = Some(err);
+            match restored {
+                Ok(()) => {}
+                Err(HostOpError::RecoveryRequired(message)) => recoveries.push(message),
+                Err(err) => failure = Some(err),
             }
+        }
+        if !recoveries.is_empty() {
+            return PublishFailure::Rollback(HostOpError::RecoveryRequired(recoveries.join("\n")));
         }
         match failure {
             Some(err) => PublishFailure::Rollback(HostOpError::io(format!(
@@ -303,6 +338,81 @@ mod tests {
     use super::*;
 
     #[test]
+    fn recovery_preserves_the_book_and_leaves_surviving_library_faces_live() {
+        let root = std::env::temp_dir().join(format!("quire-missing-faces-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let files = system_fonts::BUNDLED_LIBERATION_SERIF
+            .iter()
+            .enumerate()
+            .map(|(i, bytes)| (format!("Face{i}.ttf"), bytes.to_vec()))
+            .collect::<Vec<_>>();
+        let names: Vec<_> = files.iter().map(|(name, _)| name.clone()).collect();
+        let mut session = crate::assets::tests::session_with_project();
+        for (name, bytes) in &files {
+            fs::write(root.join(name), bytes).unwrap();
+            session.add_user_font_bytes(name, bytes.clone());
+        }
+        let key = session.archive_font_key();
+        assert_eq!(key.len(), files.len());
+        let plan = session
+            .prepare_font_removal(&names, None, Some(&files))
+            .unwrap();
+        fs::remove_file(root.join(&names[1])).unwrap();
+        retain_missing_faces(&mut session, &root, &files, plan);
+        assert_eq!(session.archive_font_key(), key);
+        session.clear_fonts();
+        assert_eq!(session.archive_font_key(), vec![key[1].clone()]);
+        let mut replacement = files[1].1.clone();
+        replacement.extend([0; 4]);
+        session.add_user_font_bytes(&names[1], replacement.clone());
+        assert_eq!(
+            session.archive_font_key(),
+            vec![(names[1].clone(), font_bytes_digest(&replacement))]
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_failed_rollback_names_every_recoverable_file_and_hides_it_from_the_library() {
+        let root = std::env::temp_dir().join(format!("quire-font-recovery-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let dir = root.join("fonts");
+        fs::create_dir_all(&dir).unwrap();
+        let mut deletes = Vec::new();
+        for name in ["A.ttf", "B.ttf"] {
+            let path = dir.join(name);
+            fs::write(&path, name.as_bytes()).unwrap();
+            deletes.push((path.clone(), BackupFile::prepare(&path).unwrap()));
+        }
+        let result = publish_font_files(Vec::new(), deletes, || {
+            for name in ["A.ttf", "B.ttf"] {
+                fs::create_dir(dir.join(name)).unwrap();
+            }
+            Err(HostOpError::io("quarantine write failed"))
+        });
+        let Err(PublishFailure::Rollback(HostOpError::RecoveryRequired(report))) = result else {
+            panic!("expected recovery instructions");
+        };
+        let lib = AssetLibrary::with_system_fonts(root.clone(), Arc::new(FontRegistry::new()));
+        assert!(lib.list().fonts.is_empty());
+        assert!(read_user_font_files(&root).unwrap().is_empty());
+        let mut originals = Vec::new();
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_file() {
+                let name = path.file_name().unwrap().to_str().unwrap();
+                assert!(name.starts_with('.') && name.contains(".backup-"));
+                assert!(report.contains(name));
+                originals.push(fs::read_to_string(path).unwrap());
+            }
+        }
+        originals.sort();
+        assert_eq!(originals, ["A.ttf", "B.ttf"]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn failed_font_deletions_restore_every_prior_member_and_leave_no_backups() {
         let root = std::env::temp_dir().join(format!("quire-removed-fonts-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
@@ -313,7 +423,7 @@ mod tests {
             for (index, name) in names.iter().enumerate() {
                 let path = root.join(name);
                 fs::write(&path, name.as_bytes()).unwrap();
-                let backup = PendingFile::copy(&path, &path).unwrap();
+                let backup = BackupFile::prepare(&path).unwrap();
                 // Removing a directory with remove_file fails even for privileged callers.
                 let target = if index == fault { root.clone() } else { path };
                 deletes.push((target, backup));

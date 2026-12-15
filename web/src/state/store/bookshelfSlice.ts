@@ -112,8 +112,8 @@ export function createBookshelfSlice(
 
   const shelfWriteFailed = async (error: unknown, affectsOpenBook: boolean): Promise<never> => {
     const uncertain = outcomeUnknown(error);
-    if (rt.shelf?.kind === 'local_bookshelf' &&
-        (uncertain || (error instanceof QuireError && error.code === 'io_error'))) {
+    const code = error instanceof QuireError ? error.code : undefined;
+    if (rt.shelf?.kind === 'local_bookshelf' && (uncertain || code === 'io_error' || code === 'recovery_required')) {
       // The archive may have changed before the failure. Undo must not mark
       // the old depth clean until the library confirms another save.
       const book = get().structure;

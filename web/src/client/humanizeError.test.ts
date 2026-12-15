@@ -84,6 +84,13 @@ function expectLocalized(err: QuireError, expected: (t: typeof en.t) => string) 
 const MIB = 1024 * 1024;
 
 describe('humanizeError', () => {
+  it('keeps the recovery filename in diagnostics and localizes the warning in every locale', () => {
+    const raw = 'Restore failed. Preserve the hidden backup .Face.ttf.backup-1-2 in the same folder.';
+    const error = new QuireError(raw, 'recovery_required');
+    expectLocalized(error, (t) => t('errors.recoveryRequired'));
+    expect(humanizeError(error, en.t).rawIsCause).toBe(true);
+  });
+
   it('names one affected book and keeps a many-book notice short without losing either print setting', () => {
     const reset = (id: number, range: boolean, schedule: boolean): StructuredWarning => ({
       code: 'general', informational: false, message: '',

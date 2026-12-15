@@ -214,6 +214,7 @@ impl From<HostOpError> for McpToolError {
             HostOpError::BookshelfChanged => Self::plain("bookshelf_changed", err.message().into()),
             HostOpError::Conflict(message) => Self::conflict(message),
             HostOpError::Io(message) => Self::io_error(message),
+            HostOpError::RecoveryRequired(message) => Self::plain("recovery_required", message),
         }
     }
 }
