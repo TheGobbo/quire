@@ -113,22 +113,6 @@ fn empty_passes_follow_the_printed_cells_across_folds_ranges_and_blank_positions
                             },
                         )
                         .unwrap();
-                        let actual: Vec<_> = preview
-                            .structured_warnings
-                            .iter()
-                            .filter_map(|w| {
-                                let Some(WarningDetail::EmptySignaturePass {
-                                    signature,
-                                    backs_only,
-                                }) = w.detail
-                                else {
-                                    return None;
-                                };
-                                assert_eq!(backs_only, mode == BacksOnly);
-                                assert!(!w.is_informational());
-                                Some((signature, w.page.unwrap()))
-                            })
-                            .collect();
                         let sides = build_sheet_sides(&preview.plan, format, spec.page_direction);
                         let mut expected = Vec::new();
                         for index in 0..preview.plan.sheets_per_sig.len() {
@@ -149,11 +133,213 @@ fn empty_passes_follow_the_printed_cells_across_folds_ranges_and_blank_positions
                                 expected.push((index + 1, first));
                             }
                         }
-                        assert_eq!(actual, expected, "{spec:?}");
+                        let signatures: Vec<_> = expected.iter().map(|&(sig, _)| sig).collect();
+                        expect_blank_output(
+                            &preview.structured_warnings,
+                            &signatures,
+                            &[],
+                            mode == BacksOnly,
+                        );
+                        if let [(_, first)] = expected.as_slice() {
+                            let notice = preview
+                                .structured_warnings
+                                .iter()
+                                .find(|w| w.code == WarningCode::EmptySignaturePass)
+                                .unwrap();
+                            assert_eq!(notice.page, Some(*first), "{spec:?}");
+                        }
                     }
                 }
             }
         }
+    }
+}
+
+fn expect_blank_output(
+    warnings: &[StructuredWarning],
+    empty: &[usize],
+    blank: &[usize],
+    backs_only: bool,
+) {
+    let mut seen_pass = false;
+    let mut seen_signature = false;
+    for warning in warnings
+        .iter()
+        .filter(|w| w.code == WarningCode::EmptySignaturePass)
+    {
+        assert!(!warning.is_informational());
+        match &warning.detail {
+            Some(WarningDetail::EmptySignaturePass {
+                signature,
+                additional_signatures,
+                backs_only: backs,
+            }) => {
+                assert!(!seen_pass);
+                seen_pass = true;
+                assert_eq!(backs, &backs_only);
+                assert_eq!(
+                    Some((signature, additional_signatures.as_slice())),
+                    empty.split_first()
+                );
+                if !additional_signatures.is_empty() {
+                    assert!(warning.page.is_none());
+                }
+            }
+            Some(WarningDetail::BlankSignatureSelection { signatures }) => {
+                assert!(!seen_signature);
+                seen_signature = true;
+                assert_eq!(signatures, blank);
+            }
+            _ => panic!("unexpected empty print report {warning:?}"),
+        }
+    }
+    assert_eq!(seen_pass, !empty.is_empty(), "{warnings:?}");
+    assert_eq!(seen_signature, !blank.is_empty(), "{warnings:?}");
+}
+
+#[test]
+fn compiled_blanks_group_by_pass_and_signature_and_follow_the_requested_reprint() {
+    use quire_core::impose::DuplexMode::*;
+    use quire_core::model::ChapterStart;
+    use quire_core::session::{TocPatch, TypographyPatch};
+    let mut session = QuireSession::new();
+    session.add_font_bytes(crate::common::load_test_font_bytes().unwrap());
+    session
+        .import_source(
+            &quire_core::importer::MarkdownImporter,
+            b"# One\n\nA\n\n# Two\n\nB\n\n# Three\n\nC\n\n# Four\n\nD\n\n# Five\n\nE",
+        )
+        .unwrap();
+    session
+        .set_typography(
+            1,
+            TypographyPatch {
+                chapter_start: Some(ChapterStart::Recto),
+                include_title_page: Some(false),
+                include_end_page: Some(false),
+                toc: Some(TocPatch {
+                    enabled: Some(false),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        session.compile_and_inspect(1).unwrap().blank_verso_pages,
+        [2, 4, 6, 8]
+    );
+
+    for mode in [FrontsOnly, BacksOnly, Duplex, ManualDuplex] {
+        let backs = mode == BacksOnly;
+        // Single folio sheets carry slots 1 and 4 on the front, 2 and 3 on the back.
+        let mixed = if backs { "1,2,4,3" } else { "2,1,3,4" };
+        let range = format!("{mixed},2,4,6,8,{mixed},2,4,6,8,1,3,5,7");
+        let passes: &[usize] = if matches!(mode, FrontsOnly | BacksOnly) {
+            &[1, 3]
+        } else {
+            &[]
+        };
+        let settings = session
+            .set_imposition(
+                1,
+                ImpositionPatch {
+                    format: Some(ImpositionFormat::Folio),
+                    sheets_per_signature: Some(1),
+                    duplex_mode: Some(mode),
+                    page_range: Some(Some(range)),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let preview = super::selected_geometry::preview(
+            &mut session,
+            &settings.imposition,
+            Default::default(),
+        );
+        let mut reports = print_reports(&mut session);
+        reports.remove(2); // reprints are checked individually below
+        reports.push(settings.structured_warnings);
+        reports.push(preview.structured_warnings);
+        for report in &reports {
+            expect_blank_output(report, passes, &[2, 4], backs);
+        }
+        for signature in 1..=5 {
+            let single = session.impose_volume_signature(1, Some(signature)).unwrap();
+            let pass = passes.contains(&signature).then_some(signature);
+            let blank = [2, 4].contains(&signature).then_some(signature);
+            expect_blank_output(
+                &single.structured_warnings,
+                pass.as_slice(),
+                blank.as_slice(),
+                backs,
+            );
+            assert!(
+                single
+                    .structured_warnings
+                    .iter()
+                    .filter(|w| w.code == WarningCode::EmptySignaturePass)
+                    .all(|w| w.page.is_none())
+            );
+        }
+    }
+}
+
+#[test]
+fn blank_book_leaves_are_reported_without_a_range_and_padding_alone_is_quiet() {
+    use quire_core::session::{TocPatch, TypographyPatch};
+    let mut session = QuireSession::new();
+    session.add_font_bytes(crate::common::load_test_font_bytes().unwrap());
+    session
+        .import_source(
+            &quire_core::importer::MarkdownImporter,
+            b"# Opening\n\nSome text.",
+        )
+        .unwrap();
+    let inserts = (1..=2)
+        .map(|i| {
+            serde_json::from_value(serde_json::json!({
+                "id": format!("insert{i}"), "kind":"blank_leaf", "position":{"slot":"before_title"}
+            }))
+            .unwrap()
+        })
+        .collect();
+    session
+        .set_typography(
+            1,
+            TypographyPatch {
+                added_pages: Some(inserts),
+                include_title_page: Some(false),
+                include_end_page: Some(false),
+                toc: Some(TocPatch {
+                    enabled: Some(false),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    session
+        .set_imposition(
+            1,
+            ImpositionPatch {
+                custom_signatures: Some(Some(vec![1, 1, 1])),
+                blank_placement: Some(quire_core::impose::BlankPlacement::AllAtBack),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    for report in print_reports(&mut session) {
+        expect_blank_output(&report, &[], &[1], false);
+        assert!(
+            report
+                .iter()
+                .all(|w| w.code != WarningCode::PageRangeApplied)
+        );
+    }
+    for signature in [2, 3] {
+        let single = session.impose_volume_signature(1, Some(signature)).unwrap();
+        expect_blank_output(&single.structured_warnings, &[], &[], false);
     }
 }
 
@@ -211,6 +397,7 @@ fn a_blank_pass_keeps_its_sheet_but_warns_only_on_affected_exports() {
                     Some(WarningDetail::EmptySignaturePass {
                         signature: 2,
                         backs_only: true,
+                        additional_signatures: Vec::new(),
                     })
                 );
             } else {

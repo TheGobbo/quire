@@ -281,6 +281,12 @@ pub enum WarningDetail {
     EmptySignaturePass {
         signature: usize,
         backs_only: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
+        additional_signatures: Vec<usize>,
+    },
+    BlankSignatureSelection {
+        signatures: Vec<usize>,
     },
     SheetOrientationMismatch {
         format: ImpositionFormat,
@@ -706,6 +712,7 @@ impl WarningDetail {
             | Self::CustomSignaturesExtra { .. }
             | Self::UniformSignaturePadding { .. }
             | Self::EmptySignaturePass { .. }
+            | Self::BlankSignatureSelection { .. }
             | Self::SheetOrientationMismatch { .. }
             | Self::SpineThick { .. }
             | Self::CollationMarksDense { .. }
@@ -2266,23 +2273,45 @@ impl StructuredWarning {
         )
     }
 
-    pub(crate) fn empty_signature_pass(signature: usize, backs_only: bool, page: usize) -> Self {
+    pub(crate) fn empty_signature_pass(
+        signature: usize,
+        backs_only: bool,
+        additional_signatures: Vec<usize>,
+    ) -> Self {
         let pass = if backs_only {
             "Backs only"
         } else {
             "Fronts only"
         };
+        let target = if additional_signatures.is_empty() {
+            format!("signature {signature}")
+        } else {
+            format!(
+                "{} signatures, starting with {signature}",
+                additional_signatures.len() + 1
+            )
+        };
         Self::new(
             WarningCode::EmptySignaturePass,
-            format!(
-                "{pass} prints no source pages for signature {signature}. Keep blank sides for alignment."
-            ),
+            format!("{pass} prints no book content for {target}. Keep blank sides for alignment."),
             Some(WarningDetail::EmptySignaturePass {
                 signature,
                 backs_only,
+                additional_signatures,
             }),
         )
-        .on_page(Some(page))
+    }
+
+    pub(crate) fn blank_signature_selection(signatures: Vec<usize>) -> Self {
+        let subject = match signatures.as_slice() {
+            [signature] => format!("Signature {signature} contains"),
+            _ => format!("{} signatures contain", signatures.len()),
+        };
+        Self::new(
+            WarningCode::EmptySignaturePass,
+            format!("{subject} only blank book pages. Check the selected pages before printing."),
+            Some(WarningDetail::BlankSignatureSelection { signatures }),
+        )
     }
 
     pub(crate) fn sheet_orientation_mismatch(
@@ -2966,6 +2995,7 @@ mod tests {
             ("custom_signatures_extra", false),
             ("custom_signatures_short", false),
             ("empty_signature_pass", false),
+            ("blank_signature_selection", false),
             ("uniform_signature_padding", false),
             ("docx_bidi_overrides_flattened", false),
             ("docx_comments_omitted", false),
@@ -3485,6 +3515,7 @@ mod tests {
             "custom_signatures_extra",
             "custom_signatures_short",
             "empty_signature_pass",
+            "blank_signature_selection",
             "uniform_signature_padding",
             "drawn_small_caps",
             "drop_cap_cursive_skipped",

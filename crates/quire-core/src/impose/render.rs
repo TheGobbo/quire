@@ -504,8 +504,14 @@ impl<'a> ImpositionJob<'a> {
         self.plan.sheets_per_sig.len().max(1)
     }
 
-    pub(crate) fn reprint(&self, signature: usize) -> Result<ImposedResult, ImposeError> {
-        self.render(None, Some(signature))
+    pub(crate) fn plan_warnings(&self) -> &[StructuredWarning] {
+        &self.plan_warnings
+    }
+
+    /// The ZIP collects the whole job's plan warnings once, separately
+    /// from each signature's individual placement and scale checks.
+    pub(crate) fn render_zip_member(&self, signature: usize) -> Result<ImposedResult, ImposeError> {
+        impose_pdf_impl(self, None, Some(signature), Vec::new())
     }
 
     fn render(
@@ -513,7 +519,33 @@ impl<'a> ImpositionJob<'a> {
         owned_doc: Option<Document>,
         signature_index: Option<usize>,
     ) -> Result<ImposedResult, ImposeError> {
-        impose_pdf_impl(self, owned_doc, signature_index)
+        let warnings = self
+            .plan_warnings
+            .iter()
+            .filter_map(|warning| {
+                let Some(requested) = signature_index else {
+                    return Some(warning.clone());
+                };
+                match &warning.detail {
+                    Some(WarningDetail::EmptySignaturePass {
+                        signature,
+                        backs_only,
+                        additional_signatures,
+                    }) => (*signature == requested
+                        || additional_signatures.binary_search(&requested).is_ok())
+                    .then(|| {
+                        StructuredWarning::empty_signature_pass(requested, *backs_only, Vec::new())
+                            .on_page(warning.page)
+                    }),
+                    Some(WarningDetail::BlankSignatureSelection { signatures }) => signatures
+                        .binary_search(&requested)
+                        .is_ok()
+                        .then(|| StructuredWarning::blank_signature_selection(vec![requested])),
+                    _ => Some(warning.clone()),
+                }
+            })
+            .collect();
+        impose_pdf_impl(self, owned_doc, signature_index, warnings)
     }
 }
 
@@ -521,6 +553,7 @@ fn impose_pdf_impl(
     job: &ImpositionJob<'_>,
     owned_doc: Option<Document>,
     signature_index: Option<usize>,
+    mut structured_warnings: Vec<StructuredWarning>,
 ) -> Result<ImposedResult, ImposeError> {
     let loaded = job.loaded;
     let spec = job.spec;
@@ -788,17 +821,6 @@ fn impose_pdf_impl(
     doc.save_to(&mut out)?;
 
     let final_scale = checks.scale();
-    let mut structured_warnings: Vec<_> = job
-        .plan_warnings
-        .iter()
-        .filter(|warning| match &warning.detail {
-            Some(WarningDetail::EmptySignaturePass { signature, .. }) => {
-                signature_index.is_none_or(|index| index == *signature)
-            }
-            _ => true,
-        })
-        .cloned()
-        .collect();
     structured_warnings.extend(checks.orientation_warning(spec));
     structured_warnings.extend(job.guides.warning.clone());
     structured_warnings.extend(mark_warnings(

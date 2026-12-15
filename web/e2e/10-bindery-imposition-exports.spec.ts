@@ -649,7 +649,7 @@ test('a blank print pass warns only on the affected reprint and locates its sour
   await setField(page, 'input-custom-signatures', '2, 1');
   await openOptionsSection(page, 'duplex', 'impose-options-dialog');
   await pickOption(page, 'select-duplex-mode', 'Backs only');
-  const message = 'Backs only prints no source pages for signature 2';
+  const message = 'Backs only prints no book content for signature 2';
   await expect(id('impose-options-warnings')).toContainText(message);
   await openOptionsSection(page, 'signatures', 'impose-options-dialog');
   await id('impose-options-open-signatures-map').click();

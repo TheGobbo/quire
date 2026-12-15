@@ -167,6 +167,32 @@ describe('warning surfaces', () => {
     }
   });
 
+  it('narrows grouped blank pages and empty passes to the signature being printed', () => {
+    const pass: StructuredWarning = {
+      code: 'empty_signature_pass', message: 'Blank pass', informational: false,
+      detail: { kind: 'empty_signature_pass', signature: 1, additional_signatures: [3, 5], backs_only: true },
+    };
+    const blank: StructuredWarning = {
+      code: 'empty_signature_pass', message: 'Blank book pages', informational: false,
+      detail: { kind: 'blank_signature_selection', signatures: [2, 4] },
+    };
+    const diagnostics = { warnings: [], structured_warnings: [pass, blank] };
+    const sources = { diagnostics, imposedOutput: diagnostics };
+    const signature = (signatureIndex: number) =>
+      exportPreflightEngineWarnings('imposed', sources, defaultTranslator, { type: 'signature', signatureIndex });
+    for (const index of [1, 3, 5]) {
+      expect(signature(index)).toEqual([{ ...pass, detail: {
+        kind: 'empty_signature_pass', signature: index, backs_only: true,
+      } }]);
+    }
+    for (const index of [2, 4]) {
+      expect(signature(index)).toEqual([{ ...blank, detail: { kind: 'blank_signature_selection', signatures: [index] } }]);
+    }
+    expect(signature(6)).toEqual([]);
+    expect(exportPreflightEngineWarnings('imposed', sources, defaultTranslator)).toEqual([pass, blank]);
+    expect(exportPreflightEngineWarnings('reading', sources, defaultTranslator)).toEqual([]);
+  });
+
   it('shows an empty pass only in exports containing the affected signature', () => {
     const warning: StructuredWarning = {
       code: 'empty_signature_pass', page: 9, message: 'Blank pass', informational: false,

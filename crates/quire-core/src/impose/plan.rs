@@ -127,6 +127,8 @@ pub(crate) fn imposition_plan_structured_warnings(
     if total_pages == 0 {
         return warnings;
     }
+    let blank_pages: std::collections::HashSet<_> = blank_pages.iter().copied().collect();
+    let mut only_blank = false;
     if let Some(selected_indices) = selection {
         let mut seen = std::collections::HashSet::with_capacity(selected_indices.len());
         let mut duplicates = Vec::new();
@@ -150,11 +152,9 @@ pub(crate) fn imposition_plan_structured_warnings(
         // every new page. Count distinct pages, not printed copies.
         // Only the typesetter can certify empty source pages. Estimates
         // and imported PDFs have no such evidence.
-        let only_blank = !seen.is_empty()
+        only_blank = !seen.is_empty()
             && seen.len() <= blank_pages.len()
-            && seen
-                .iter()
-                .all(|&idx| blank_pages.binary_search(&(idx + 1)).is_ok());
+            && seen.iter().all(|idx| blank_pages.contains(&(idx + 1)));
         if seen.len() < total_pages || reordered || only_blank {
             warnings.push(StructuredWarning::page_range_selection(
                 seen.len(),
@@ -187,24 +187,34 @@ pub(crate) fn imposition_plan_structured_warnings(
             extra * plan.pages_per_sheet,
         ));
     }
-    warn_empty_passes(spec, plan, selection, &mut warnings);
+    if !only_blank {
+        warn_empty_signatures(spec, plan, selection, &blank_pages, &mut warnings);
+    }
     warnings
 }
 
-/// A partial pass still needs all its sides for duplex registration. Only
-/// signatures at the two edges of the reading pages can put all their content
-/// on the other pass. Leave deliberately empty gatherings alone.
-fn warn_empty_passes(
+/// Count actual book content on each pass. A blank leaf or a recto spacer
+/// can occupy a cell without carrying any content. Pure padding is deliberate.
+fn warn_empty_signatures(
     spec: &ImpositionSpec,
     plan: &SignaturePlan,
     selection: Option<&[usize]>,
+    blank_pages: &std::collections::HashSet<usize>,
     warnings: &mut Vec<StructuredWarning>,
 ) {
-    let backs_only = match spec.duplex_mode {
-        DuplexMode::FrontsOnly => false,
-        DuplexMode::BacksOnly => true,
-        DuplexMode::Duplex | DuplexMode::ManualDuplex => return,
+    let single_pass = match spec.duplex_mode {
+        DuplexMode::FrontsOnly => Some(false),
+        DuplexMode::BacksOnly => Some(true),
+        DuplexMode::Duplex | DuplexMode::ManualDuplex if blank_pages.is_empty() => return,
+        DuplexMode::Duplex | DuplexMode::ManualDuplex => None,
     };
+    let ink_page = |logical: usize| {
+        let source = selection.map_or(logical, |pages| pages[logical]) + 1;
+        (!blank_pages.contains(&source)).then_some(source)
+    };
+    let mut blank = Vec::new();
+    let mut empty_passes = Vec::new();
+    let mut anchor = None;
     let content_start = plan.front_flyleaf_pages + plan.leading_blank_pages;
     let content_end = content_start + plan.logical_pages;
     let mut offset = 0;
@@ -213,24 +223,45 @@ fn warn_empty_passes(
             super::packing::advance_signature(&mut offset, sheets, plan.pages_per_sheet);
         let first = content_start.max(start);
         let end = content_end.min(offset);
-        if first >= end || end - first == pages {
+        if first >= end || (end - first == pages && blank_pages.is_empty()) {
             continue;
         }
-        let signature = index + 1;
-        let has_content =
-            super::fold::planned_sides(plan, spec.format, spec.page_direction, Some(signature))
-                .any(|side| {
-                    side.is_back == backs_only && side.cells.iter().any(|c| c.page.is_some())
-                });
-        if !has_content {
-            let logical = first - content_start;
-            let source = selection.map_or(logical, |pages| pages[logical]);
-            warnings.push(StructuredWarning::empty_signature_pass(
-                signature,
-                backs_only,
-                source + 1,
-            ));
+        let Some(page) = (first..end).find_map(|slot| ink_page(slot - content_start)) else {
+            blank.push(index + 1);
+            continue;
+        };
+        let Some(backs_only) = single_pass else {
+            continue;
+        };
+        // The fold templates put each slot on the same side in both
+        // reading directions. Reuse the running offset for each signature.
+        let templates = spec.format.layout().side_templates(backs_only);
+        let has_ink = (0..sheets).any(|sheet| {
+            templates.iter().any(|cell| {
+                let local = cell.sig_page(pages, plan.pages_per_sheet, sheet);
+                super::packing::selected_page(start, local, content_start, plan.logical_pages)
+                    .and_then(ink_page)
+                    .is_some()
+            })
+        });
+        if !has_ink {
+            empty_passes.push(index + 1);
+            anchor = Some(page);
         }
+    }
+    if !blank.is_empty() {
+        warnings.push(StructuredWarning::blank_signature_selection(blank));
+    }
+    if let (Some(backs_only), Some((&first, additional))) =
+        (single_pass, empty_passes.split_first())
+    {
+        let notice =
+            StructuredWarning::empty_signature_pass(first, backs_only, additional.to_vec());
+        warnings.push(if additional.is_empty() {
+            notice.on_page(anchor)
+        } else {
+            notice
+        });
     }
 }
 
