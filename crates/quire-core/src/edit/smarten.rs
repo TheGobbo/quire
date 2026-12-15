@@ -9,8 +9,8 @@ use crate::model::{
 use super::EditError;
 use super::capacity::{EditBudget, EditGrowth};
 use super::replace::{
-    ChangeOccurrence, DiffMark, DiffSegment, SampleCursor, SampleLocationKind, SampleWindow,
-    SelectionFilter, TypographyDiffSample, same_segment, sample_from_segments,
+    CaptionTrim, ChangeOccurrence, DiffMark, DiffSegment, SampleCursor, SampleLocationKind,
+    SampleWindow, SelectionFilter, TypographyDiffSample, same_segment, sample_from_segments,
     sample_location_kind_for_block,
 };
 use super::scoped_captions::CaptionScope;
@@ -418,6 +418,7 @@ pub(super) struct SmartPass {
     block_rules: u8,
     /// The current block's text as unchanged runs and changes, when it may become a sample.
     trace: Option<Vec<DiffSegment>>,
+    caption_trim: Option<CaptionTrim>,
     filter: SelectionFilter,
     validation_error: Option<EditError>,
     markup_delta: i64,
@@ -450,6 +451,7 @@ impl SmartPass {
             first_by_rule: std::array::from_fn(|_| None),
             block_rules: 0,
             trace: None,
+            caption_trim: None,
             filter,
             validation_error: None,
             markup_delta: 0,
@@ -473,6 +475,7 @@ impl SmartPass {
         self.leaf_utf16_pos = 0;
         self.block_rules = 0;
         self.trace = trace.then(Vec::new);
+        self.caption_trim = None;
     }
 
     /// The rules and traced segments of the block started by the last `begin`.
@@ -481,6 +484,9 @@ impl SmartPass {
             .into_iter()
             .filter(|r| self.block_rules & r.bit() != 0)
             .collect();
+        if let (Some(trim), Some(segments)) = (&self.caption_trim, &mut self.trace) {
+            trim.align(segments);
+        }
         (rules, self.trace.take())
     }
 
@@ -489,6 +495,13 @@ impl SmartPass {
         self.plain_utf16_pos += text.encode_utf16().count();
         if let Some(trace) = self.trace.as_mut() {
             push_same(trace, text);
+        }
+    }
+
+    fn caption_header(&mut self, id: &AssetId, path: &[usize], text: &str) {
+        self.literal(&format!("[Image: {}]: ", id.0));
+        if path.len() == 1 && self.trace.is_some() {
+            self.caption_trim = CaptionTrim::for_text(text, self.plain_utf16_pos);
         }
     }
 
@@ -1060,7 +1073,7 @@ fn smarten_block(
             if let ImageCaptionState::Override(text) = state
                 && captions.by_placement(asset_id)
             {
-                pass.literal(&format!("[Image: {}]: ", asset_id.0));
+                pass.caption_header(asset_id, path, text);
                 let before = pass.growth.bytes;
                 let mut edited = String::new();
                 let count = pass.smarten(text, &mut edited);
@@ -1078,7 +1091,7 @@ fn smarten_block(
                 &mut captions.seen,
             ) {
                 EditableImageCaption::Override(target) | EditableImageCaption::Source(target) => {
-                    pass.literal(&format!("[Image: {}]: ", asset_id.0));
+                    pass.caption_header(asset_id, path, target);
                     if !pass.write && shared && captions.split(asset_id) {
                         let before = pass.growth.bytes;
                         let mut preview = String::new();
