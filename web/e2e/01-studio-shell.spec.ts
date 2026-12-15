@@ -192,6 +192,10 @@ test.describe('Studio Shell, Theme & Explicit Updates', () => {
     const releaseUrl = 'https://example.invalid/releases';
     const filename = 'quire-windows-x86_64.zip';
     const sha256 = '1234abcd'.repeat(8);
+    const engines: string[] = [];
+    page.on('worker', (worker) => {
+      if (worker.url().includes('quire.worker')) engines.push(worker.url());
+    });
     let ready = false;
     await page.route('**/release.json', (route) => route.fulfill({
       json: ready ? {
@@ -232,6 +236,11 @@ test.describe('Studio Shell, Theme & Explicit Updates', () => {
     // With one platform build and a fallback there is no second card to share its row.
     await page.setViewportSize({ width: 1366, height: 768 });
     expect((await build.boundingBox())!.width).toBe((await section.boundingBox())!.width);
+
+    expect(engines).toHaveLength(0);
+    await page.getByTestId('download-back-studio').click();
+    await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
+    expect(engines).toHaveLength(1);
   });
 
   test('a warmed Studio keeps its language and appearance and starts the tutorial offline', async ({ page, context }, testInfo) => {
@@ -258,7 +267,8 @@ test.describe('Studio Shell, Theme & Explicit Updates', () => {
         const assets = await Promise.all(keys.map(async (key) => (await caches.open(key)).keys()));
         const urls = assets.flat().map((request) => request.url);
         return urls.some((url) => url.includes('/assets/de-')) &&
-          urls.filter((url) => url.includes('/assets/pdfCMaps-')).length === 1 &&
+          urls.some((url) => url.includes('/assets/pdfCMaps-')) &&
+          urls.some((url) => url.includes('/assets/pdf-cmap-')) &&
           ['FoxitSymbol', 'FoxitDingbats'].every((name) =>
             urls.some((url) => url.includes(`/assets/${name}-`) && url.endsWith('.pfb')),
           ) &&

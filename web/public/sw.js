@@ -38,6 +38,8 @@ function isCacheableAssetResponse(pathname, resp) {
   if (pathname.endsWith('.wasm')) {
     return ct.includes('application/wasm');
   }
+  if (/\.m?js$/.test(pathname)) return /(?:java|ecma)script/.test(ct);
+  if (pathname.endsWith('.css')) return ct.includes('text/css');
   return !ct.includes('text/html');
 }
 
@@ -48,75 +50,116 @@ function putInCache(key, resp) {
     .catch(() => {});
 }
 
-async function warmStudioAssets() {
+async function warmStudioAssets(urls, previous) {
   const cache = await caches.open(CACHE_NAME);
   let cursor = 0;
+  let complete = true;
   const worker = async () => {
-    while (cursor < STUDIO_WARM_URLS.length) {
-      const url = STUDIO_WARM_URLS[cursor++];
+    while (cursor < urls.length) {
+      const url = urls[cursor++];
       try {
         const existing = await cache.match(url);
         if (existing && isCacheableAssetResponse(url, existing)) continue;
-        const resp = await fetch(url, { cache: 'default' });
+        // Only the content-hashed assets are immutable across releases.
+        const prior = url.startsWith('/assets/') && await previous?.match(url);
+        const resp = prior && isCacheableAssetResponse(url, prior)
+          ? prior
+          : await fetch(url, { cache: 'default' });
         if (isCacheableAssetResponse(url, resp)) {
           await cache.put(url, resp);
-        }
+        } else complete = false;
       } catch {
-        // Best-effort offline warming; continue with remaining assets.
+        complete = false;
       }
     }
   };
   const workers = Array.from(
-    { length: Math.min(WARM_CONCURRENCY, STUDIO_WARM_URLS.length) },
+    { length: Math.min(WARM_CONCURRENCY, urls.length) },
     () => worker(),
   );
   await Promise.all(workers);
+  return complete;
+}
+
+function isPreviousBuild(key) {
+  return key.startsWith('quire-pwa-') && key !== CACHE_NAME;
+}
+
+// The first visit after a deploy can be a landing or download page. Neither requests a full
+// warm-up. Carry an existing offline Studio and its used languages forward before activation.
+async function upgradeOfflineStudio(previous) {
+  const files = (await previous.keys()).map((request) => new URL(request.url).pathname);
+  const full = files.some((file) => file.startsWith('/assets/quire_wasm_bg-'));
+  const urls = full ? [...STUDIO_WARM_URLS] : downloadAssets();
+  for (const [locale, url] of Object.entries(STUDIO_LOCALES)) {
+    if (files.some((file) => file.startsWith('/assets/' + locale + '-'))) urls.push(url);
+  }
+  if (!await warmStudioAssets(urls, previous)) throw new Error('Incomplete offline update');
+}
+
+function downloadAssets() {
+  return STUDIO_WARM_URLS.filter((url) => url.startsWith('/assets/DownloadView-'));
+}
+
+async function installBuild() {
+  const old = (await caches.keys()).find(isPreviousBuild);
+  const cache = await caches.open(CACHE_NAME);
+  // Let all writes settle before deleting an incomplete replacement. The active worker
+  // keeps serving its own cache until the replacement is ready, even on quota failure.
+  const entries = await Promise.allSettled(PRECACHE_URLS.map(async (url) => {
+    const hashed = url.startsWith('/assets/');
+    const font = url.startsWith('/fonts/');
+    const reusable = hashed || (font && !self.registration.active);
+    const resp = await fetch(url, { cache: reusable ? 'default' : 'reload' });
+    const usable = hashed || font || url.endsWith('.js')
+      ? isCacheableAssetResponse(url, resp)
+      : resp.ok && !resp.redirected;
+    if (!usable) throw new Error('Missing offline entry');
+    await cache.put(url, resp);
+  }));
+  if (old) {
+    try {
+      const failure = entries.find((item) => item.status === 'rejected');
+      if (failure) throw failure.reason;
+      await upgradeOfflineStudio(await caches.open(old));
+    } catch (error) {
+      await caches.delete(CACHE_NAME);
+      throw error;
+    }
+  }
+  // Let the browser activate updates after the last controlled tab closes. An open book
+  // can request an older, content-hashed preview module at any point in its lifetime.
 }
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) =>
-      Promise.allSettled(
-        PRECACHE_URLS.map(async (url) => {
-          // Content-hashed Vite entry assets are immutable, so reuse the browser HTTP cache
-          // instead of downloading them a second time on first visit.
-          const isStaticAsset = url.startsWith('/assets/') || url.startsWith('/fonts/');
-          const resp = await fetch(url, {
-            cache: url.startsWith('/assets/') ? 'default' : 'reload',
-          });
-          const cacheable = isStaticAsset
-            ? isCacheableAssetResponse(url, resp)
-            : resp.ok && !resp.redirected;
-          if (cacheable) {
-            await cache.put(url, resp);
-          }
-        }),
-      ),
-    ),
-  );
-  self.skipWaiting();
+  event.waitUntil(installBuild());
 });
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))),
-    ),
+      Promise.all(keys.filter(isPreviousBuild).map((k) => caches.delete(k))),
+    ).then(() => self.clients.claim()),
   );
-  self.clients.claim();
 });
 
 self.addEventListener('message', (event) => {
-  if (event.data && event.data.type === 'QUIRE_WARM_STUDIO') {
+  const downloadOnly = event.data?.type === 'QUIRE_WARM_DOWNLOAD';
+  if (downloadOnly || event.data?.type === 'QUIRE_WARM_STUDIO') {
+    const urls = downloadOnly ? downloadAssets() : [...STUDIO_WARM_URLS];
     // The first catalog can load before the worker controls the page. Only cache
     // languages used by Studio, and only URLs from this build.
     const { locale } = event.data;
     if (typeof locale === 'string' && Object.hasOwn(STUDIO_LOCALES, locale)) {
       const url = STUDIO_LOCALES[locale];
-      if (!STUDIO_WARM_URLS.includes(url)) STUDIO_WARM_URLS.push(url);
+      if (!urls.includes(url)) urls.push(url);
+    }
+    if (downloadOnly) {
+      event.waitUntil(warmStudioAssets(urls).catch(() => {}));
+      return;
     }
     if (!studioWarmPromise) {
-      studioWarmPromise = warmStudioAssets()
+      studioWarmPromise = warmStudioAssets(urls)
         .catch(() => {})
         .finally(() => {
           studioWarmPromise = null;
@@ -151,7 +194,10 @@ self.addEventListener('fetch', (event) => {
     let pendingWrite;
     // Use the same URL key as install and warm-up. Module and font requests can carry
     // Origin, which otherwise misses a precached response served with Vary: Origin.
-    const responsePromise = caches.match(request.url).then((cached) => {
+    // A new HTML page may already reference modules staged by the waiting worker. Only
+    // content-addressed files can be shared between the installed and waiting releases.
+    const scope = url.pathname.startsWith('/assets/') ? undefined : { cacheName: CACHE_NAME };
+    const responsePromise = caches.match(request.url, scope).then((cached) => {
       if (cached && isCacheableAssetResponse(url.pathname, cached)) {
         return cached;
       }
@@ -173,7 +219,11 @@ self.addEventListener('fetch', (event) => {
     const responsePromise = fetch(request)
       .then((resp) => {
         if (resp.ok && !resp.redirected) {
-          pendingWrite = putInCache(url.pathname, resp.clone());
+          // The network can already be serving the next release. Never replace the installed
+          // HTML with one referencing modules that may not be available offline yet.
+          const copy = resp.clone();
+          pendingWrite = caches.match(url.pathname, { cacheName: CACHE_NAME })
+            .then((installed) => installed ? undefined : putInCache(url.pathname, copy));
         }
         return resp;
       })
@@ -184,9 +234,9 @@ self.addEventListener('fetch', (event) => {
           url.pathname === '/download' ||
           url.pathname.startsWith('/download/');
         const fallback = isAppRoute ? '/studio' : '/';
-        const exact = await caches.match(url.pathname);
+        const exact = await caches.match(url.pathname, { cacheName: CACHE_NAME });
         if (exact && !exact.redirected) return exact;
-        const fb = await caches.match(fallback);
+        const fb = await caches.match(fallback, { cacheName: CACHE_NAME });
         if (fb && !fb.redirected) return fb;
         return self.Response.error();
       });
@@ -204,7 +254,7 @@ self.addEventListener('fetch', (event) => {
       }
       return resp;
     })
-    .catch(async () => (await caches.match(request)) ?? self.Response.error());
+    .catch(async () => (await caches.match(request, { cacheName: CACHE_NAME })) ?? self.Response.error());
   event.respondWith(responsePromise);
   event.waitUntil(responsePromise.then(() => pendingWrite).catch(() => {}));
 });
