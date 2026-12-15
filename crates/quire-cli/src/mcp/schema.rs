@@ -17,13 +17,13 @@ use super::args::{
     AutoSplitBooksMcpArgs, CompileBookMcpArgs, DeleteBlocksMcpArgs, DiscardStagedMcpArgs,
     EditBlockMcpArgs, ExportBookAssetMcpArgs, ExportManuscriptMcpArgs, ExportPresetMcpArgs,
     ExportTestPrintMcpArgs, FileOnlyMcpArgs, GenerateCalibrationSheetMcpArgs, GroupNodesMcpArgs,
-    ImportManuscriptsMcpArgs, ImportSourceMcpArgs, ImposePdfMcpArgs, NodeRefMcpArgs,
-    OpenFromBookshelfMcpArgs, OutputPathMcpArgs, PreviewChapterMcpArgs, PreviewImpositionMcpArgs,
-    ProjectIdMcpArgs, RegisterFontMcpArgs, RegisterLocalAssetMcpArgs, RemoveLocalAssetMcpArgs,
-    ReplaceBookAssetMcpArgs, ReplaceTextMcpArgs, SaveProjectArchiveMcpArgs, SaveToBookshelfMcpArgs,
-    SetExplicitSplitsMcpArgs, SetImpositionMcpArgs, SetTypographyMcpArgs, SmartTypographyMcpArgs,
-    SplitAtHeadingMcpArgs, StageAssetBatchMcpArgs, StageReplaceManuscriptMcpArgs,
-    UpdateNodeMcpArgs,
+    HistoryMcpArgs, ImportManuscriptsMcpArgs, ImportSourceMcpArgs, ImposePdfMcpArgs,
+    NodeRefMcpArgs, OpenFromBookshelfMcpArgs, OutputPathMcpArgs, PreviewChapterMcpArgs,
+    PreviewImpositionMcpArgs, ProjectIdMcpArgs, RegisterFontMcpArgs, RegisterLocalAssetMcpArgs,
+    RemoveLocalAssetMcpArgs, ReplaceBookAssetMcpArgs, ReplaceTextMcpArgs,
+    SaveProjectArchiveMcpArgs, SaveToBookshelfMcpArgs, SetExplicitSplitsMcpArgs,
+    SetImpositionMcpArgs, SetTypographyMcpArgs, SmartTypographyMcpArgs, SplitAtHeadingMcpArgs,
+    StageAssetBatchMcpArgs, StageReplaceManuscriptMcpArgs, UpdateNodeMcpArgs,
 };
 
 const HTTP_FORBIDDEN_PROPS: &[&str] = &["path", "output_path", "bundle_path"];
@@ -524,13 +524,13 @@ fn build_tool_definitions(transport: McpTransport) -> Value {
             "Clean quotes, dashes, ellipses and spacing.",
             false,
         ),
-        tool_def::<EmptyArgs>(
+        tool_def::<HistoryMcpArgs>(
             transport,
             "undo",
             "Revert the last change (up to 30).",
             false,
         ),
-        tool_def::<EmptyArgs>(transport, "redo", "Reapply the last undone change.", false),
+        tool_def::<HistoryMcpArgs>(transport, "redo", "Reapply the last undone change.", false),
         tool_def::<InspectImagesArgs>(
             transport,
             "inspect_images",

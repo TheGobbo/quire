@@ -1,14 +1,14 @@
 use serde_json::Value;
 
 use quire_core::command::{
-    CoreCommand, CoreOutput, EditTextCommand, EmptyArgs, GetVolumeSettingsArgs,
-    InspectStructureArgs, OrganizeLiteraryCommand, PhysicalSplitsCommand, ReadChapterArgs,
+    CoreCommand, CoreOutput, EditTextCommand, GetVolumeSettingsArgs, InspectStructureArgs,
+    OrganizeLiteraryCommand, PhysicalSplitsCommand, ReadChapterArgs,
 };
 
 use crate::mcp::args::{
     AutoSplitBooksMcpArgs, DeleteBlocksMcpArgs, EditBlockMcpArgs, GroupNodesMcpArgs,
-    NodeRefMcpArgs, ReplaceTextMcpArgs, SetExplicitSplitsMcpArgs, SmartTypographyMcpArgs,
-    SplitAtHeadingMcpArgs, UpdateNodeMcpArgs,
+    HistoryMcpArgs, NodeRefMcpArgs, ReplaceTextMcpArgs, SetExplicitSplitsMcpArgs,
+    SmartTypographyMcpArgs, SplitAtHeadingMcpArgs, UpdateNodeMcpArgs,
 };
 use crate::mcp::validate::parse_args;
 use crate::mcp::{McpServer, McpToolError, to_json};
@@ -100,13 +100,21 @@ impl McpServer {
     }
 
     pub(super) fn tool_undo(&mut self, args: &Value) -> Result<Value, McpToolError> {
-        let _: EmptyArgs = parse_args(args)?;
-        self.run_json_command(CoreCommand::Undo)
+        let parsed: HistoryMcpArgs = parse_args(args)?;
+        self.run_json_command(
+            parsed
+                .expected_state_version
+                .map_or(CoreCommand::Undo, CoreCommand::UndoAt),
+        )
     }
 
     pub(super) fn tool_redo(&mut self, args: &Value) -> Result<Value, McpToolError> {
-        let _: EmptyArgs = parse_args(args)?;
-        self.run_json_command(CoreCommand::Redo)
+        let parsed: HistoryMcpArgs = parse_args(args)?;
+        self.run_json_command(
+            parsed
+                .expected_state_version
+                .map_or(CoreCommand::Redo, CoreCommand::RedoAt),
+        )
     }
 
     /// Runs a command whose `CoreOutput` serializes to the tool's JSON result unchanged.

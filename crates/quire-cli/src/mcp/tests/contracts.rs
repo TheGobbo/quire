@@ -1411,6 +1411,65 @@ fn mcp_block_writes_validate_the_version_returned_by_read_chapter_on_both_transp
 }
 
 #[test]
+fn history_checks_the_inspected_version_before_popping_either_stack_on_both_transports() {
+    use crate::mcp::McpTransport;
+    use crate::mcp::schema::tool_definitions;
+
+    let (tmp, host) = temp_mcp_host("history-version");
+    let files = Arc::new(FileStore::new().unwrap());
+    let http = http_ctx(&files);
+    let archive = sample_archive("Versioned history");
+    for ctx in [None, Some(&http)] {
+        let mut srv = McpServer::with_host(Arc::clone(&host), false);
+        srv.session.load_project_archive(&archive).unwrap();
+        let tools = tool_definitions(McpTransport::from_http_ctx(ctx))
+            .as_array()
+            .unwrap();
+        let inspect = |srv: &mut McpServer| {
+            srv.dispatch_tool("inspect_structure", &json!({"tree_limit": 0}), ctx)
+                .unwrap()
+        };
+        let mut stale = inspect(&mut srv)["state_version"].clone();
+        srv.dispatch_tool(
+            "edit_block",
+            &json!({
+                "node_id": 1, "block_index": 0, "new_text": "Revised"
+            }),
+            ctx,
+        )
+        .unwrap();
+        for name in ["undo", "redo"] {
+            let tool = tools.iter().find(|tool| tool["name"] == name).unwrap();
+            let schema = &tool["inputSchema"];
+            assert!(schema["properties"]["expected_state_version"].is_object());
+            assert!(schema["required"].as_array().is_none_or(Vec::is_empty));
+            let before = inspect(&mut srv);
+            for (value, code) in [
+                (json!("1"), "invalid_input"),
+                (json!(-1), "invalid_input"),
+                (stale, "stale_preview"),
+            ] {
+                let result = call(
+                    &mut srv,
+                    name,
+                    json!({"expected_state_version": value}),
+                    ctx,
+                );
+                assert_eq!(assert_structured_error(&result, name)["code"], code);
+                assert_eq!(inspect(&mut srv), before);
+            }
+            stale = before["state_version"].clone();
+            let result = srv
+                .dispatch_tool(name, &json!({"expected_state_version": stale}), ctx)
+                .unwrap();
+            assert_eq!(result["scope"], before[format!("{name}_scope")]);
+        }
+    }
+    files.cleanup();
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
 fn mcp_contracts_stale_preview_splits_nudge_and_special_pages() {
     let (tmp, host) = temp_mcp_host("wave1a-contracts");
     fs::create_dir_all(&tmp).unwrap();

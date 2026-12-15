@@ -496,8 +496,10 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     expect(store.getState().lastError).toBeNull();
     expect(store.getState().textBlockErrors['1:1']).toContain('<session expired>');
 
-    // 7. Undoing edit_block_align preserves open text drafts and emits the block alignment toast,
-    //    while undoing edit_block or apply_smart_typography clears open drafts.
+    // Alignment changes preserve the draft. A whole-book cleanup would rewrite it.
+    vi.mocked(mockClient.inspectStructure).mockResolvedValueOnce(makeEpubReport({
+      undo_scope: { affects_text: true, node_ids: [1], blocks: [] },
+    }));
     vi.mocked(mockClient.undo).mockResolvedValueOnce({
       reverted_action: 'edit_block_align',
       scope: { affects_text: true, node_ids: [1], blocks: [] },
@@ -511,58 +513,71 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     });
     expect(store.getState().lastToast).toBe('Undid block alignment');
 
-    vi.mocked(mockClient.undo).mockResolvedValueOnce({
-      reverted_action: 'apply_smart_typography',
-      scope: { affects_text: true },
-      remaining_undo_depth: 1,
-      redo_depth: 2,
-    });
+    vi.mocked(mockClient.inspectStructure).mockResolvedValueOnce(makeEpubReport({
+      undo_scope: { affects_text: true },
+    }));
     await store.getState().undo();
-    expect(store.getState().textDrafts).toEqual({});
-
+    expect(store.getState().textDrafts['1:1']?.value).toBe('<session expired>');
+    expect(mockClient.undo).toHaveBeenCalledTimes(1);
     handle.dispose();
   });
 
-  it('drops and announces every draft the reported undo step rewrote even when the cached scope was stale', async () => {
-    const client = createMockClient({
-      // The cached scope claims the next undo touches no text (for example after an MCP edit).
-      inspectStructure: vi.fn(async () =>
-        makeEpubReport({ undo_depth: 2, undo_scope: { affects_text: false } }),
-      ),
-      undo: vi.fn(async () => ({
-        reverted_action: 'edit_block',
-        scope: { affects_text: true, node_ids: [1], blocks: [3] },
-        remaining_undo_depth: 1,
-        redo_depth: 1,
-      })),
-    });
+  it.each(['undo', 'redo'] as const)('protects drafts if the history scope changes before or during %s', async (direction) => {
+    const client = createMockClient();
     const handle = createStudioStore({
       createClient: async () => client,
       localStorage: null,
       sessionStorage: null,
-      triggerDownload: vi.fn(),
     });
-    const { store } = handle;
-    await store.getState().connectClient();
-    await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
-    store.getState().setTextDraft('1:3', { value: 'draft on rewritten block', format: 'plain' });
-    store.getState().setTextDraft('1:4', { value: 'draft on untouched block', format: 'plain' });
+    const state = handle.store.getState;
+    const inspect = vi.mocked(client.inspectStructure);
+    const scopeKey = direction === 'undo' ? 'undo_scope' : 'redo_scope';
+    const step = client[direction];
+    try {
+      await state().connectClient();
+      await state().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+      state().setTextDraft('1:0', 'Further changes');
+      state().setTextDraft('2:1', 'Other chapter');
+      const drafts = state().textDrafts;
 
-    await store.getState().undo();
+      for (const scope of [
+        { affects_text: true, node_ids: [1], blocks: [0] },
+        { affects_text: true, node_ids: [2] },
+        { affects_text: true },
+        null,
+      ]) {
+        inspect.mockResolvedValueOnce(makeEpubReport({ [scopeKey]: scope, state_version: 4 }));
+        await state()[direction]();
+        expect(step).not.toHaveBeenCalled();
+        expect(state().textDrafts).toBe(drafts);
+      }
 
-    expect(client.undo).toHaveBeenCalledTimes(1);
-    expect(store.getState().textDrafts['1:3']).toBeUndefined();
-    expect(store.getState().textDrafts['1:4']).toEqual({
-      value: 'draft on untouched block',
-      format: 'plain',
-    });
-    expect(store.getState().toasts).toContainEqual(
-      expect.objectContaining({
-        tone: 'warn',
-        message: 'Discarded 1 unsaved draft on rewritten text',
-      }),
-    );
-    handle.dispose();
+      inspect.mockRejectedValueOnce(new Error('History unavailable'));
+      await state()[direction]();
+      expect(step).not.toHaveBeenCalled();
+      expect(state().textDrafts).toBe(drafts);
+
+      // A peer changed the history again between the successful check and the write.
+      inspect.mockResolvedValueOnce(makeEpubReport({
+        [scopeKey]: { affects_text: true, node_ids: [1], blocks: [1] }, state_version: 7,
+      }));
+      vi.mocked(step).mockRejectedValueOnce(new QuireError('History changed', 'stale_preview'));
+      await state()[direction]();
+      expect(step).toHaveBeenCalledExactlyOnceWith(7);
+      expect(state().textDrafts).toBe(drafts);
+      expect(state().textRewrite).toBeNull();
+      expect(state().toasts.at(-1)?.tone).toBe('warn');
+
+      inspect.mockResolvedValueOnce(makeEpubReport({
+        [scopeKey]: { affects_text: false }, state_version: 9,
+      }));
+      await state()[direction]();
+      expect(step).toHaveBeenLastCalledWith(9);
+      expect(state().textDrafts).toBe(drafts);
+      expect(state().hasUnsavedChanges).toBe(true);
+    } finally {
+      handle.dispose();
+    }
   });
 
   it('preserves paginated block window (>80 blocks) across Undo and Rename Chapter', async () => {
@@ -1361,7 +1376,9 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
   it('keeps drafts across append undo, keeps combine files across a cancelled replace prompt, and invalidates savedUndoDepth on budget eviction', async () => {
     let undoDepth = 0;
     const mockClient = createShelfClient({
-      inspectStructure: vi.fn(async () => makeEpubReport({ undo_depth: undoDepth })),
+      inspectStructure: vi.fn(async () => makeEpubReport({
+        undo_depth: undoDepth, undo_scope: { affects_text: true, node_ids: [3] },
+      })),
       appendManuscript: vi.fn(async () => {
         undoDepth += 1;
         return makeEpubReport({ undo_depth: undoDepth, chapter_count: 3 });
@@ -1526,7 +1543,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     handle.dispose();
   });
 
-  it('keeps combine files when combine fails after replace confirmation, awaits pending patches before append, and prunes orphan drafts after undo', async () => {
+  it('keeps combine files when combine fails after replace confirmation, awaits pending patches before append, and protects drafts on appended chapters', async () => {
     let undoDepth = 0;
     let hasAppendedNode = false;
     const events: string[] = [];
@@ -1541,6 +1558,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
       return {
         ...base,
         chapter_count: base.chapter_count + 1,
+        undo_scope: { affects_text: true, node_ids: [99] },
         total_nodes: base.total_nodes + 1,
         tree: [
           ...base.tree,
@@ -1614,12 +1632,15 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     expect(appendOk).toBe(true);
     expect(events).toEqual(['typo:start', 'typo:done', 'append:start']);
 
-    // Undo of append_manuscript must prune textDrafts on removed node 99 while
-    // keeping drafts on surviving node 1.
+    // Undo can remove an appended chapter only after the user releases its draft.
     store.getState().setTextDraft('1:0', 'Keep me');
-    store.getState().setTextDraft('99:0', 'Orphan draft on appended chapter');
+    store.getState().setTextDraft('99:0', 'Appended draft');
     await store.getState().undo();
-    expect(store.getState().textDrafts['99:0']).toBeUndefined();
+    expect(mockClient.undo).not.toHaveBeenCalled();
+    expect(store.getState().textDrafts['99:0']?.value).toBe('Appended draft');
+    store.getState().setTextDraft('99:0', null);
+    await store.getState().undo();
+    expect(mockClient.undo).toHaveBeenCalledTimes(1);
     expect(store.getState().textDrafts['1:0']?.value).toBe('Keep me');
 
     // Confirming replace for a failing combine import must keep pendingCombineFiles open.

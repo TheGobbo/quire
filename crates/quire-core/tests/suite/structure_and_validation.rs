@@ -7303,6 +7303,43 @@ mod replace_source_properties {
     }
 }
 
+#[test]
+fn history_stamps_protect_both_stacks_across_intervening_edits_and_book_changes() {
+    let mut session = common::make_session(make_flat_work(2, 10), false).unwrap();
+    let archive = session.export_project_archive().unwrap();
+    let stamp = |s: &QuireSession| s.inspect_structure(0, 0).unwrap().state_version;
+    let first = stamp(&session);
+    session
+        .edit_block(NodeId(1), 0, "New opening".into())
+        .unwrap();
+    let edited = stamp(&session);
+    session.execute(CoreCommand::UndoAt(edited)).unwrap();
+    let undone = stamp(&session);
+    session.load_project_archive(&archive).unwrap();
+    session
+        .edit_block(NodeId(2), 0, "New ending".into())
+        .unwrap();
+    session
+        .edit_block(NodeId(1), 0, "Second opening".into())
+        .unwrap();
+    session.undo().unwrap();
+    let current = stamp(&session);
+    for stale in [first, edited, undone] {
+        for command in [CoreCommand::UndoAt(stale), CoreCommand::RedoAt(stale)] {
+            assert!(matches!(
+                session.execute(command),
+                Err(SessionError::StalePreview { expected, actual }) if expected == stale && actual == current
+            ));
+            assert_eq!(
+                (stamp(&session), session.undo_depth(), session.redo_depth()),
+                (current, 1, 1)
+            );
+        }
+    }
+    session.execute(CoreCommand::RedoAt(current)).unwrap();
+    assert_eq!((session.undo_depth(), session.redo_depth()), (2, 0));
+}
+
 /// Wire name of a JSON-reachable command; the exhaustive match makes a new variant fail here
 /// until its wire form is listed below.
 fn core_command_wire_name(cmd: &CoreCommand) -> &'static str {
@@ -7315,6 +7352,8 @@ fn core_command_wire_name(cmd: &CoreCommand) -> &'static str {
         CoreCommand::EditText(_) => "edit_text",
         CoreCommand::Undo => "undo",
         CoreCommand::Redo => "redo",
+        CoreCommand::UndoAt(_) => "undo_at",
+        CoreCommand::RedoAt(_) => "redo_at",
         CoreCommand::InspectImages(_) => "inspect_images",
         CoreCommand::ConfigureImage(_) => "configure_image",
         CoreCommand::SetImageDpiCaps(_) => "set_image_dpi_caps",
@@ -7369,6 +7408,8 @@ fn every_json_core_command_parses_from_its_wire_form_and_byte_commands_do_not() 
         r#"{"edit_text":{"smart_typography":{"options":{"rules":["dashes"]},"dry_run":true}}}"#,
         r#""undo""#,
         r#""redo""#,
+        r#"{"undo_at":4}"#,
+        r#"{"redo_at":5}"#,
         r#"{"inspect_images":{"volume_id":1}}"#,
         r#"{"configure_image":{"asset_id":"img","spec":{}}}"#,
         r#"{"set_image_dpi_caps":{"enabled":false}}"#,
@@ -7411,7 +7452,7 @@ fn every_json_core_command_parses_from_its_wire_form_and_byte_commands_do_not() 
     );
     assert_eq!(
         seen.len(),
-        28,
+        30,
         "every JSON command variant has a wire sample"
     );
 
@@ -7424,6 +7465,8 @@ fn every_json_core_command_parses_from_its_wire_form_and_byte_commands_do_not() 
         r#"{"generate_calibration_sheet":{}}"#,
         r#"{"inspect_structure":{"tree_offset":"0"}}"#,
         r#"{"toggle_node_excluded":{"node_id":1}}"#,
+        r#"{"undo_at":null}"#,
+        r#"{"redo_at":-1}"#,
         r#"{"edit_text":{"delete_block":{"node_id":1,"block_index":0}}}"#,
         r#"{"organize_literary":{"update":{"node_id":1,"extra":true}}}"#,
     ] {

@@ -532,6 +532,8 @@ pub enum CoreCommand {
     EditText(EditTextCommand),
     Undo,
     Redo,
+    UndoAt(u64),
+    RedoAt(u64),
     InspectImages(InspectImagesArgs),
     ConfigureImage(ConfigureImageArgs),
     SetImageDpiCaps(SetImageDpiCapsArgs),
@@ -897,8 +899,18 @@ impl QuireSession {
                     )?,
                 )),
             },
-            CoreCommand::Undo => Ok(CoreOutput::Undone(self.undo()?)),
-            CoreCommand::Redo => Ok(CoreOutput::Redone(self.redo()?)),
+            CoreCommand::Undo | CoreCommand::UndoAt(_) => {
+                if let CoreCommand::UndoAt(version) = cmd {
+                    self.check_expected_state_version(Some(version))?;
+                }
+                Ok(CoreOutput::Undone(self.undo()?))
+            }
+            CoreCommand::Redo | CoreCommand::RedoAt(_) => {
+                if let CoreCommand::RedoAt(version) = cmd {
+                    self.check_expected_state_version(Some(version))?;
+                }
+                Ok(CoreOutput::Redone(self.redo()?))
+            }
             CoreCommand::InspectImages(args) => {
                 let vid = require_positive_volume_id(args.volume_id)?;
                 Ok(CoreOutput::Images(self.inspect_images(vid)?))

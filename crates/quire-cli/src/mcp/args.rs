@@ -270,6 +270,13 @@ impl From<AutoSplitBooksMcpArgs> for PhysicalSplitsCommand {
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub(super) struct HistoryMcpArgs {
+    #[serde(default)]
+    pub(super) expected_state_version: Option<u64>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(super) struct EditBlockMcpArgs {
     pub(super) node_id: NodeId,
     pub(super) block_index: usize,
@@ -280,7 +287,6 @@ pub(super) struct EditBlockMcpArgs {
     pub(super) format: Option<TextFormat>,
     #[serde(default)]
     pub(super) align: Option<BlockAlignPatch>,
-    /// `read_chapter.state_version`
     #[serde(default)]
     pub(super) expected_state_version: Option<u64>,
 }
@@ -303,7 +309,6 @@ impl From<EditBlockMcpArgs> for EditTextCommand {
 pub(super) struct DeleteBlocksMcpArgs {
     pub(super) node_id: NodeId,
     pub(super) block_indices: Vec<usize>,
-    /// `read_chapter.state_version`
     #[serde(default)]
     pub(super) expected_state_version: Option<u64>,
 }

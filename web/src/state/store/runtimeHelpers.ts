@@ -73,7 +73,7 @@ export interface RuntimeHelpers {
   markUnsaved: () => void;
   markSaved: (revAtSave: number, undoDepthAtSave: number) => void;
   syncHistoryDirty: (currentUndoDepth: number, historyEvicted?: boolean) => void;
-  clearTextDrafts: (nodeIds?: readonly number[]) => void;
+  clearTextDrafts: () => void;
   remapChapterTextDrafts: (
     nodeId: number,
     deletedIndices: number[],
@@ -364,44 +364,10 @@ export function createRuntimeHelpers(
     }
   };
 
-  // Drop drafts and selection globally, or scoped to specific chapter node IDs.
-  const clearTextDrafts = (nodeIds?: readonly number[]) => {
-    if (!nodeIds) {
-      rt.textDraftBases.clear();
-      const dirty = rt.editRevision !== rt.savedRevision;
-      set({ textDrafts: {}, textBlockErrors: {}, textSelection: null, hasUnsavedChanges: dirty });
-      return;
-    }
-    if (nodeIds.length === 0) return;
-    const targetSet = new Set(nodeIds);
-    const matchesTarget = (key: string): boolean => {
-      const sep = key.indexOf(':');
-      if (sep <= 0) return false;
-      const parsed = Number(key.slice(0, sep));
-      return Number.isInteger(parsed) && targetSet.has(parsed);
-    };
-    for (const k of Array.from(rt.textDraftBases.keys())) {
-      if (matchesTarget(k)) rt.textDraftBases.delete(k);
-    }
-    set((s) => {
-      const nextDrafts: typeof s.textDrafts = {};
-      for (const [k, v] of Object.entries(s.textDrafts)) {
-        if (!matchesTarget(k)) nextDrafts[k] = v;
-      }
-      const nextErrors: typeof s.textBlockErrors = {};
-      for (const [k, v] of Object.entries(s.textBlockErrors)) {
-        if (!matchesTarget(k)) nextErrors[k] = v;
-      }
-      const nextSel =
-        s.textSelection && targetSet.has(s.textSelection.nodeId) ? null : s.textSelection;
-      const dirty = rt.editRevision !== rt.savedRevision || Object.keys(nextDrafts).length > 0;
-      return {
-        textDrafts: nextDrafts,
-        textBlockErrors: nextErrors,
-        textSelection: nextSel,
-        hasUnsavedChanges: dirty,
-      };
-    });
+  const clearTextDrafts = () => {
+    rt.textDraftBases.clear();
+    const dirty = rt.editRevision !== rt.savedRevision;
+    set({ textDrafts: {}, textBlockErrors: {}, textSelection: null, hasUnsavedChanges: dirty });
   };
 
   // Drop drafts/errors on deleted indices and shift surviving same-chapter drafts down so
