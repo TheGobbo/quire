@@ -467,21 +467,6 @@ impl QuireSession {
         })
     }
 
-    /// A group edit can make a generated line too long. Restore the same snapshot
-    /// as Undo before exposing a failed edit to history or the compiled cache.
-    fn refresh_group_subtitles(
-        &mut self,
-        snapshot: &mut Option<super::ProjectSnapshot>,
-    ) -> Result<(), SessionError> {
-        if let Err(error) = self.project_mut()?.refresh_book_subtitles() {
-            if let Some(previous) = snapshot.take() {
-                self.apply_snapshot_to_project(previous)?;
-            }
-            return Err(error.into());
-        }
-        Ok(())
-    }
-
     pub fn group_literary(
         &mut self,
         kind: NodeKind,
@@ -1524,21 +1509,36 @@ impl QuireSession {
         let res = (|| {
             self.require_editable_work("edit_block")?;
             self.check_expected_state_version(expected_state_version)?;
-            let mut capacity = self.edit_archive_capacity()?;
-            snap = self.capture_node_snapshot("edit_block", node_id);
-            let project = self.project_mut()?;
-            let ProjectSource::Literary(work) = &mut project.source else {
-                return Err(SessionError::UnsupportedForPdf("edit_block"));
-            };
-            let (mut edit_res, did_text_change) = edit_block_text_with_detail(
-                work,
-                &project.image_overrides,
-                node_id,
-                block_index,
-                new_text,
-                format,
-                align,
-                &mut capacity,
+            let mut new_text = new_text;
+            let mut retry_possible = !self.archive_fonts.is_empty()
+                && new_text
+                    .as_ref()
+                    .is_some_and(|s| s.len() <= crate::edit::MAX_MARKUP_BYTES);
+            let (mut edit_res, did_text_change, capacity) = self.checked_text_edit(
+                false,
+                &mut snap,
+                |s| s.capture_node_snapshot("edit_block", node_id),
+                |project, _, mut capacity| {
+                    let ProjectSource::Literary(work) = &mut project.source else {
+                        unreachable!("editable work checked")
+                    };
+                    let value = if std::mem::take(&mut retry_possible) {
+                        new_text.clone()
+                    } else {
+                        new_text.take()
+                    };
+                    let (report, changed) = edit_block_text_with_detail(
+                        work,
+                        &project.image_overrides,
+                        node_id,
+                        block_index,
+                        value,
+                        format,
+                        align,
+                        &mut capacity,
+                    )?;
+                    Ok(((report, changed, capacity), false))
+                },
             )?;
             text_changed = did_text_change;
             if edit_res.changed {
@@ -1684,32 +1684,33 @@ impl QuireSession {
                     state_version: self.state_version,
                 });
             }
-            if !dry_run {
-                snap =
-                    self.capture_scoped_text_snapshot("replace_text", scope, opts.only.as_deref());
-            }
-            let capacity = self.edit_archive_capacity()?;
-            let project = self.project_mut()?;
-            let ProjectSource::Literary(work) = &mut project.source else {
-                return Err(SessionError::UnsupportedForPdf("replace_text"));
-            };
-            let mut report = replace_text_with_budget(
-                work,
-                &mut project.image_overrides,
-                scope,
-                find,
-                replace,
-                opts,
+            let mut report = self.checked_text_edit(
                 dry_run,
-                EditBudget {
-                    capacity,
-                    books: &project.volumes,
+                &mut snap,
+                |s| s.capture_scoped_text_snapshot("replace_text", scope, opts.only.as_deref()),
+                |project, preview, capacity| {
+                    let ProjectSource::Literary(work) = &mut project.source else {
+                        unreachable!("editable work checked")
+                    };
+                    let report = replace_text_with_budget(
+                        work,
+                        &mut project.image_overrides,
+                        scope,
+                        find,
+                        replace,
+                        opts,
+                        preview,
+                        EditBudget {
+                            capacity,
+                            books: &project.volumes,
+                        },
+                    )?;
+                    let refresh = opts.include_titles && report.replacements > 0;
+                    Ok((report, refresh))
                 },
             )?;
+            report.dry_run = dry_run;
             if !dry_run && report.replacements > 0 {
-                if opts.include_titles {
-                    self.refresh_group_subtitles(&mut snap)?;
-                }
                 self.invalidate_compiled_all();
             }
             report.state_version = self.state_version;
@@ -1763,33 +1764,37 @@ impl QuireSession {
         let res = (|| {
             self.require_editable_work("apply_smart_typography")?;
             self.check_expected_state_version(expected_state_version)?;
-            if !dry_run {
-                snap = self.capture_scoped_text_snapshot(
-                    "apply_smart_typography",
-                    scope,
-                    opts.only.as_deref(),
-                );
-            }
-            let capacity = self.edit_archive_capacity()?;
-            let project = self.project_mut()?;
-            let ProjectSource::Literary(work) = &mut project.source else {
-                return Err(SessionError::UnsupportedForPdf("apply_smart_typography"));
-            };
-            let mut report = apply_smart_typography_with_budget(
-                work,
-                &mut project.image_overrides,
-                scope,
+            let mut report = self.checked_text_edit(
                 dry_run,
-                opts,
-                EditBudget {
-                    capacity,
-                    books: &project.volumes,
+                &mut snap,
+                |s| {
+                    s.capture_scoped_text_snapshot(
+                        "apply_smart_typography",
+                        scope,
+                        opts.only.as_deref(),
+                    )
+                },
+                |project, preview, capacity| {
+                    let ProjectSource::Literary(work) = &mut project.source else {
+                        unreachable!("editable work checked")
+                    };
+                    let report = apply_smart_typography_with_budget(
+                        work,
+                        &mut project.image_overrides,
+                        scope,
+                        preview,
+                        opts,
+                        EditBudget {
+                            capacity,
+                            books: &project.volumes,
+                        },
+                    )?;
+                    let refresh = report.titles_modified > 0;
+                    Ok((report, refresh))
                 },
             )?;
+            report.dry_run = dry_run;
             if !dry_run && (report.blocks_modified > 0 || report.titles_modified > 0) {
-                if report.titles_modified > 0 {
-                    self.refresh_group_subtitles(&mut snap)?;
-                }
                 self.invalidate_compiled_all();
             }
             report.state_version = self.state_version;

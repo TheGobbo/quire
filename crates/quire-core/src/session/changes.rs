@@ -16,6 +16,60 @@ pub(super) struct PendingEdit {
 }
 
 impl QuireSession {
+    /// Most edits can be validated from their exact text and metadata growth.
+    /// Only if changing embedded fallbacks can affect the result do we need to
+    /// materialize the edit for a preview and roll it back before returning.
+    pub(super) fn checked_text_edit<T>(
+        &mut self,
+        dry_run: bool,
+        snapshot: &mut Option<ProjectSnapshot>,
+        capture: impl Fn(&Self) -> Option<ProjectSnapshot>,
+        mut apply: impl FnMut(&mut super::Project, bool, EditCapacity) -> Result<(T, bool), EditError>,
+    ) -> Result<T, SessionError> {
+        let before = self.edit_archive_capacity()?;
+        let reserve = self.reserve_fallbacks(self.project()?);
+        if !dry_run {
+            *snapshot = capture(self);
+        }
+        let first = before.after(reserve.unwrap_or(0));
+        let attempt = match first {
+            Ok(budget) => apply(self.project_mut()?, dry_run, budget),
+            Err(limit) => Err(EditError::ArchiveFull(limit)),
+        };
+        let (output, refresh, verify) = match attempt {
+            Ok((output, refresh)) => (output, refresh, false),
+            Err(EditError::ArchiveFull(_)) if reserve.is_some() => {
+                if dry_run {
+                    *snapshot = capture(self);
+                }
+                let project = self.project_mut()?;
+                let work = project.work().expect("editable project");
+                let budget = crate::edit::EditBudget::manuscript(work, &project.image_overrides);
+                let (output, refresh) = apply(project, false, budget.capacity)?;
+                (output, refresh, true)
+            }
+            Err(error) => return Err(error.into()),
+        };
+        if !dry_run || verify {
+            let result = (|| {
+                if refresh {
+                    self.project_mut()?.refresh_book_subtitles()?;
+                }
+                if verify {
+                    self.check_archive_change(before)?;
+                }
+                Ok::<_, SessionError>(())
+            })();
+            if (dry_run || result.is_err())
+                && let Some(previous) = snapshot.take()
+            {
+                self.apply_snapshot_to_project(previous)?;
+            }
+            result?;
+        }
+        Ok(output)
+    }
+
     pub(super) fn begin_edit(
         &mut self,
         snapshot: Option<ProjectSnapshot>,
