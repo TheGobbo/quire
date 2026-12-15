@@ -429,7 +429,7 @@ export const STEPS: readonly TutorialStep[] = [
       closeInspector(get);
       await ensureCompiled(get);
       if (!isCurrent()) return;
-      const imposed = get().imposedOutput ?? (await get().imposeActiveVolume(false));
+      const imposed = get().imposedOutput ?? (await get().imposeActiveVolume());
       if (!isCurrent()) return;
       const plan = imposed?.plan;
       const spec = get().volumeSettings?.imposition;

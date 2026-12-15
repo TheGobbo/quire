@@ -24,7 +24,7 @@ import {
   QuireError,
   type ActiveFontRef,
   type CraftRegisterResult,
-  type ExportedTestPrint,
+  type PrintExport,
   type QuireErrorDetail,
 } from './types';
 import type { CoreCommand } from './generated/core';
@@ -592,8 +592,8 @@ async function handleCall(
     }
     case 'exportAllSignaturesZip': {
       const [volumeId] = args as [number];
-      const zipBytes = s.export_all_signatures_zip(volumeId);
-      return { value: zipBytes, transfer: [zipBytes.buffer] };
+      const result: PrintExport = s.export_all_signatures_zip(volumeId);
+      return { value: result, transfer: [result.bytes.buffer] };
     }
     case 'exportTestPrintPdf': {
       const [volumeId, nodeId, page, imposedSheet] = args as [
@@ -602,7 +602,7 @@ async function handleCall(
         number,
         boolean,
       ];
-      const result: ExportedTestPrint = s.export_test_print_pdf(volumeId, nodeId, page, imposedSheet);
+      const result: PrintExport = s.export_test_print_pdf(volumeId, nodeId, page, imposedSheet);
       return { value: result, transfer: [result.bytes.buffer] };
     }
     case 'getBookshelfCover': {

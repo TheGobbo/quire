@@ -32,7 +32,7 @@ import {
   type EditBlockResult,
   type ExportedArchive,
   type ExportedManuscript,
-  type ExportedTestPrint,
+  type PrintExport,
   type ExportManuscriptInput,
   type ExportPresetArgs,
   type FontRegisterResult,
@@ -1219,7 +1219,7 @@ export class WasmWorkerQuireClient implements QuireClient {
     return this.call('calibrationSheetPdf', [volumeId]);
   }
 
-  exportAllSignaturesZip(volumeId: number): Promise<Uint8Array> {
+  exportAllSignaturesZip(volumeId: number): Promise<PrintExport> {
     return this.withCompileFontSentinel(volumeId, [], (ownerId) =>
       this.call('exportAllSignaturesZip', [volumeId], [], ownerId),
     );
@@ -1228,7 +1228,7 @@ export class WasmWorkerQuireClient implements QuireClient {
   exportTestPrintPdf(
     volumeId: number,
     opts: { nodeId?: number; page: number; imposedSheet: boolean },
-  ): Promise<ExportedTestPrint> {
+  ): Promise<PrintExport> {
     return this.withCompileFontSentinel(volumeId, [], (ownerId) =>
       this.call(
         'exportTestPrintPdf',

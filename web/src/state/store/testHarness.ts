@@ -474,7 +474,7 @@ export function createMockClient(
       },
       structured_warnings: [],
     }),
-    exportAllSignaturesZip: async () => new Uint8Array([0x50, 0x4b]),
+    exportAllSignaturesZip: async () => ({ bytes: new Uint8Array([0x50, 0x4b]), structured_warnings: [] }),
     exportTestPrintPdf: async () => ({
       bytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
       structured_warnings: [],

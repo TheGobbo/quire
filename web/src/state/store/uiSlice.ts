@@ -373,7 +373,7 @@ export function createUiSlice(
         get().openInspector();
         return;
       }
-      set({ inspectorOpen: false, inspectorPeek: null, inspectorScrollTop: 0 });
+      set({ inspectorOpen: false, inspectorPeek: null, inspectorPrintReport: null, inspectorScrollTop: 0 });
     },
     setInspectorTab: (tab: InspectorTabId) => {
       set((s) => {
@@ -430,6 +430,9 @@ export function createUiSlice(
           inspectorHasOpened: true,
           inspectorOpenSections: nextSections,
           inspectorReveal: nextReveal,
+          inspectorPrintReport: opts?.printReport && s.structure ? {
+            ...opts.printReport, volumeId: s.activeVolumeId, version: s.structure.state_version,
+          } : null,
         };
       });
     },

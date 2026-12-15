@@ -96,6 +96,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     selectedNodeId,
     inspectorOpenSections,
     inspectorReveal,
+    printReport,
     inspectorScrollTop,
     toggleInspectorSection,
     clearInspectorReveal,
@@ -141,6 +142,8 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     selectedNodeId: s.selectedNodeId,
     inspectorOpenSections: s.inspectorOpenSections,
     inspectorReveal: s.inspectorReveal,
+    printReport: s.inspectorPrintReport?.volumeId === s.activeVolumeId &&
+      s.inspectorPrintReport.version === s.structure?.state_version ? s.inspectorPrintReport : null,
     inspectorScrollTop: s.inspectorScrollTop,
     toggleInspectorSection: s.toggleInspectorSection,
     clearInspectorReveal: s.clearInspectorReveal,
@@ -321,10 +324,10 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
   const allWarnings = useMemo(
     () =>
       collectEngineWarnings(
-        { structure, volumeSettings, diagnostics, chapterPreview, imposedOutput, imageWarnings, extra: extraWarnings },
+        { structure, volumeSettings, diagnostics, chapterPreview, imposedOutput, imageWarnings, extra: extraWarnings, printReport },
         i18n,
       ),
-    [structure, volumeSettings, diagnostics, chapterPreview, imposedOutput, imageWarnings, extraWarnings, i18n],
+    [structure, volumeSettings, diagnostics, chapterPreview, imposedOutput, imageWarnings, extraWarnings, printReport, i18n],
   );
   // Separate actionable warnings (which drive the badge and clean state) from calm informational
   // import notes so notes are never visually confused with warning rows.
@@ -959,6 +962,11 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
                     {warn.uiKind === 'preview' && (
                       <span className={styles.rowWarningContext} data-q-tip={chapterPreview?.title}>
                         {t('canvas.quickPreviewBadge')} · {chapterPreview?.title}
+                      </span>
+                    )}
+                    {warn.printTarget != null && (
+                      <span className={styles.rowWarningContext}>
+                        {warn.printTarget === 'zip' ? t('preflight.zip') : t('preflight.signature', { sig: warn.printTarget })}
                       </span>
                     )}
                     <span className={styles.rowWarningText}>{text}</span>

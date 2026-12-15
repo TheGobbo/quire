@@ -616,7 +616,7 @@ export function CommandPalette() {
         requiresBook: true,
         run: () => {
           setRibbonTab('impose');
-          void imposeActiveVolume(false);
+          void imposeActiveVolume();
         },
       },
       {

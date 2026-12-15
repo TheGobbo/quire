@@ -1,15 +1,12 @@
 import { formatStructuredWarningAtPage } from '@/client/humanizeError';
 import { exportDetails, PrintDetails } from '@/features/printSummary';
 import { useI18n } from '@/i18n';
-import { selectCurrentSheets, selectTextDraftCount } from '@/state/store/helpers';
+import { preflightSources, printPreflight } from './printPreflight';
 import { type InspectorTabId, useStudioShallow } from '@/state/studioStore';
 import { QBadge, QButton, QDialog } from '@/ui';
 import styles from '@/components/studio.module.css';
 import {
-  activeImageWarnings,
   dpiSeverityLabel,
-  exportPreflightEngineWarnings,
-  blocksPrint,
   imageRoleLabel,
   imageWarningHint,
   isOversizedImage,
@@ -23,68 +20,29 @@ import {
 export function ExportPreflightDialog() {
   const i18n = useI18n();
   const { t, tp } = i18n;
-  const {
-    exportPreflight,
-    structure,
-    activeVolumeId,
-    selectedNodeId,
-    volumeSettings,
-    diagnostics,
-    imposedOutput,
-    images,
-    isPdfProject,
-    textDraftCount,
-    confirmExportPreflight,
-    cancelExportPreflight,
-    setSignaturesDialogOpen,
-    openInspector,
-  } = useStudioShallow((s) => ({
+  const sources = useStudioShallow((s) => ({
+    ...preflightSources(s),
     exportPreflight: s.exportPreflight,
-    structure: s.structure,
-    activeVolumeId: s.activeVolumeId,
-    selectedNodeId: s.selectedNodeId,
-    volumeSettings: s.volumeSettings,
-    diagnostics: s.diagnostics,
-    imposedOutput: selectCurrentSheets(s),
-    images: s.images,
-    isPdfProject: s.isPdfProject,
-    textDraftCount: selectTextDraftCount(s),
     confirmExportPreflight: s.confirmExportPreflight,
     cancelExportPreflight: s.cancelExportPreflight,
     setSignaturesDialogOpen: s.setSignaturesDialogOpen,
     openInspector: s.openInspector,
   }));
-
+  const {
+    exportPreflight, diagnostics, structure, volumeSettings, textDraftCount,
+    confirmExportPreflight, cancelExportPreflight, setSignaturesDialogOpen, openInspector,
+  } = sources;
   if (!exportPreflight) return null;
-
-  const shortItems = diagnostics?.short_trailing_pages ?? [];
-  const widowItems = diagnostics?.widows_and_orphans ?? [];
-  const activeVol = structure?.volumes.find((v) => v.volume_id === activeVolumeId);
-  const volumeNodeIds = activeVol?.node_ids?.length ? new Set(activeVol.node_ids) : null;
-  const imageItems = activeImageWarnings(
-    diagnostics,
-    images,
-    volumeSettings?.artwork_diagnostics,
-    isPdfProject,
-    volumeNodeIds,
-  );
-  const engineWarnings = exportPreflightEngineWarnings(
-    exportPreflight.kind,
-    { diagnostics, volumeSettings, imposedOutput, selection: { structure, selectedNodeId } },
-    i18n,
-    exportPreflight.delivery,
-  );
+  const {
+    shortItems, widowItems, imageItems, engineWarnings, oversized, blocker, blocked, count,
+  } = printPreflight(exportPreflight, sources, i18n);
 
   const shortCount = shortItems.length;
   const widowCount = widowItems.length;
   const imageCount = imageItems.length;
   const warnCount = engineWarnings.length;
 
-  const count = warnCount + imageCount + shortCount + widowCount;
   const limit = 5;
-  const oversized = imageItems.filter(isOversizedImage);
-  const blocker = engineWarnings.find((w) => blocksPrint(w, exportPreflight.delivery));
-  const blocked = oversized.length > 0 || !!blocker;
   const shownItems = oversized.slice(0, limit).map((img) => t('common.colonPair', {
     a: img.export_name || img.asset_id.split('/').pop() || img.asset_id,
     b: imageWarningHint(img, t) ?? t('images.statusTooLarge'),
@@ -157,6 +115,11 @@ export function ExportPreflightDialog() {
                 openInspector({
                   sections: listedSections,
                   reveal: firstTab,
+                  printReport: exportPreflight.delivery?.file && {
+                    target: exportPreflight.delivery.type === 'signature'
+                      ? exportPreflight.delivery.signatureIndex : 'zip',
+                    warnings: exportPreflight.delivery.file.structured_warnings,
+                  },
                 });
               }}
             >

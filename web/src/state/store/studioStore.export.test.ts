@@ -323,6 +323,30 @@ const PREFLIGHT_EXITS: Record<string, (s: StudioStore) => Promise<unknown>> = {
 };
 
 describe('an Imposed PDF preflight holds the sheets it decided from only while it is open', () => {
+  it('never renders a new, unreviewed file on confirmation if the sheets have gone away', async () => {
+    const { client } = versionedEngine();
+    const impose = vi.spyOn(client, 'imposePdf');
+    const triggerDownload = vi.fn();
+    const handle = createStudioStore({
+      createClient: async () => client,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload,
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+    await store.getState().requestExportPdf('imposed');
+    expect(store.getState().exportPreflight?.imposed).toBeDefined();
+    store.setState({ imposedOutput: null });
+    await store.getState().confirmExportPreflight();
+    expect(impose).toHaveBeenCalledTimes(1);
+    expect(triggerDownload).not.toHaveBeenCalled();
+    expect(store.getState().exportPreflight).toBeNull();
+    expect(store.getState().toasts.at(-1)?.message).toBe(defaultTranslator.t('toast.exportInterrupted'));
+    handle.dispose();
+  });
+
   it.each(Object.keys(PREFLIGHT_EXITS))('releases them on %s', async (exit) => {
     const { client } = versionedEngine();
     const handle = createStudioStore({
@@ -448,7 +472,7 @@ describe('Typeset Full Book and Impose Sheets read as up to date only while runn
     await store.getState().compileActiveVolume();
     expect(isImposedViewCurrent(store.getState())).toBe(false);
 
-    await store.getState().imposeActiveVolume(false);
+    await store.getState().imposeActiveVolume();
     store.getState().setCanvasView('imposed');
     expect(isImposedViewCurrent(store.getState())).toBe(true);
 
@@ -458,7 +482,7 @@ describe('Typeset Full Book and Impose Sheets read as up to date only while runn
     store.getState().setCanvasView('imposed');
 
     vi.mocked(client.imposePdf).mockRejectedValueOnce(new Error('impose failed'));
-    await store.getState().imposeActiveVolume(false);
+    await store.getState().imposeActiveVolume();
     expect(store.getState().compileState).toBe('error');
     expect(isImposedViewCurrent(store.getState())).toBe(false);
 
@@ -508,7 +532,7 @@ describe('Typeset Full Book and Impose Sheets read as up to date only while runn
       await store.getState().connectClient();
       await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
       await store.getState().compileActiveVolume();
-      await store.getState().imposeActiveVolume(false);
+      await store.getState().imposeActiveVolume();
       store.getState().setCanvasView('imposed');
       expect(isImposedViewCurrent(store.getState())).toBe(true);
       vi.mocked(client.imposePdf).mockClear();
@@ -684,7 +708,7 @@ describe('export retries, signature preflight, and no-op preset application', ()
     store.getState().setSignaturesDialogOpen(true);
     await store.getState().downloadSignaturePdf(1);
     expect(triggerDownload).not.toHaveBeenCalled();
-    expect(store.getState().exportPreflight).toEqual({
+    expect(store.getState().exportPreflight).toMatchObject({
       kind: 'imposed',
       delivery: { type: 'signature', signatureIndex: 1 },
     });
@@ -696,7 +720,7 @@ describe('export retries, signature preflight, and no-op preset application', ()
     // Craft warning present: all-signatures ZIP pauses on preflight; cancel aborts, confirm downloads.
     await store.getState().downloadAllSignaturesZip();
     expect(triggerDownload).toHaveBeenCalledTimes(1);
-    expect(store.getState().exportPreflight).toEqual({
+    expect(store.getState().exportPreflight).toMatchObject({
       kind: 'imposed',
       delivery: { type: 'all_signatures_zip' },
     });
@@ -710,6 +734,52 @@ describe('export retries, signature preflight, and no-op preset application', ()
     expect(client.exportAllSignaturesZip).toHaveBeenCalledWith(1);
     handle.dispose();
   });
+
+  it.each(['signature', 'zip'] as const)(
+    'keeps %s conversion warnings with the inspected bytes and releases them on exit',
+    async (kind) => {
+      const warning: StructuredWarning = {
+        code: 'dropped_content', message: 'Missing printable annotation', page: 6, informational: false,
+      };
+      const render = vi.fn(() => ({ bytes: new Uint8Array([6]), structured_warnings: [warning] }));
+      const client = createMockClient({
+        imposePdf: async () => {
+          const { bytes, structured_warnings } = render();
+          return { pdfBytes: bytes, warnings: [], structured_warnings };
+        },
+        exportAllSignaturesZip: async () => render(),
+      });
+      const triggerDownload = vi.fn();
+      const handle = createStudioStore({
+        createClient: async () => client, localStorage: null, sessionStorage: null, triggerDownload,
+      });
+      const { getState, setState } = handle.store;
+      const request = () => kind === 'signature'
+        ? getState().downloadSignaturePdf(2) : getState().downloadAllSignaturesZip();
+      try {
+        await getState().connectClient();
+        await getState().importManuscript(makeFile('stamps.epub', [0x50, 0x4b, 0x03, 0x04]));
+        getState().setSignaturesDialogOpen(true);
+        setState({ reimposeOwed: true });
+        await request();
+        const first = getState().exportPreflight?.delivery?.file;
+        expect(first?.structured_warnings).toEqual([warning]);
+        getState().cancelExportPreflight();
+        expect(getState().exportPreflight).toBeNull();
+        await request();
+        const second = getState().exportPreflight?.delivery?.file;
+        expect(second?.bytes).not.toBe(first?.bytes);
+        expect(triggerDownload).not.toHaveBeenCalled();
+        await getState().confirmExportPreflight();
+        expect(render).toHaveBeenCalledTimes(2);
+        expect(triggerDownload).toHaveBeenCalledTimes(1);
+        expect(triggerDownload.mock.calls[0][0]).toBe(second?.bytes);
+        expect(getState().exportPreflight).toBeNull();
+      } finally {
+        handle.dispose();
+      }
+    },
+  );
 
   it.each(['back_page_clipped', 'creep_clips_page', 'text_outside_trim'] as const)(
     '%s stops only the affected files, even on direct confirmation',
@@ -781,7 +851,7 @@ describe('export retries, signature preflight, and no-op preset application', ()
 
     await store.getState().downloadSignaturePdf(1);
     expect(triggerDownload).not.toHaveBeenCalled();
-    expect(store.getState().exportPreflight).toEqual({
+    expect(store.getState().exportPreflight).toMatchObject({
       kind: 'imposed',
       delivery: { type: 'signature', signatureIndex: 1 },
     });
