@@ -275,6 +275,8 @@
 }
 
 .rowDelta {
+  /* Keep the page number intact. The outcome badge gives both deltas in full. */
+  flex: 1;
   font-size: var(--q-text-xs);
   color: var(--q-ink-muted);
   font-variant-numeric: tabular-nums;
