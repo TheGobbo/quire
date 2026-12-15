@@ -1,4 +1,5 @@
 pub(crate) mod annotations;
+pub(crate) mod preferences;
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -248,7 +249,7 @@ pub fn inspect_pdf(bytes: &[u8], filename: Option<&str>) -> Result<InspectedPdf,
         .or_else(|| filename.and_then(title_from_pdf_filename))
         .unwrap_or_else(|| "Untitled PDF".to_string());
     let authors = meta_author.into_iter().collect();
-    let page_direction = read_pdf_viewer_direction(&doc);
+    let page_direction = preferences::page_direction(&doc);
     // Repair is best-effort: if re-serialization fails or grows beyond `MAX_SOURCE_PDF_BYTES`,
     // keep the original bytes so damaged PDFs remain importable with their warning.
     let repaired_bytes = if is_damaged {
@@ -649,27 +650,6 @@ fn sanitize_pdf_text(raw: &str, max_chars: usize) -> String {
     out.trim().to_string()
 }
 
-fn read_pdf_viewer_direction(doc: &Document) -> Option<PageDirection> {
-    let catalog_id = doc
-        .trailer
-        .get(b"Root")
-        .and_then(Object::as_reference)
-        .ok()?;
-    let catalog = doc.get_dictionary(catalog_id).ok()?;
-    let vp_obj = catalog.get(b"ViewerPreferences").ok()?;
-    let vp_dict = match vp_obj {
-        Object::Dictionary(d) => d,
-        Object::Reference(r) => doc.get_dictionary(*r).ok()?,
-        _ => return None,
-    };
-    let dir_name = vp_dict.get(b"Direction").ok()?.as_name().ok()?;
-    match dir_name {
-        b"R2L" => Some(PageDirection::Rtl),
-        b"L2R" => Some(PageDirection::Ltr),
-        _ => None,
-    }
-}
-
 /// Pre-parsed and sanitized source PDF ready for repeated single-signature or full-book
 /// imposition without re-parsing compressed streams and cross-reference tables on every call.
 pub struct LoadedPdf {
@@ -762,7 +742,7 @@ pub fn load_pdf_for_imposition(source_pdf: &[u8]) -> Result<LoadedPdf, ImposeErr
 pub(crate) fn reparent_and_prune_catalog(
     doc: &mut Document,
     pages_root_id: ObjectId,
-    viewer_prefs: Option<Dictionary>,
+    viewer_prefs: Dictionary,
 ) -> Result<(), ImposeError> {
     let catalog_id = doc
         .trailer
@@ -772,9 +752,7 @@ pub(crate) fn reparent_and_prune_catalog(
     let mut names_ref_to_strip: Option<ObjectId> = None;
     if let Ok(catalog) = doc.get_dictionary_mut(catalog_id) {
         catalog.set("Pages", Object::Reference(pages_root_id));
-        if let Some(vp) = viewer_prefs {
-            catalog.set("ViewerPreferences", Object::Dictionary(vp));
-        }
+        catalog.set("ViewerPreferences", viewer_prefs);
         catalog.remove(b"Outlines");
         catalog.remove(b"StructTreeRoot");
         catalog.remove(b"PageLabels");
@@ -899,7 +877,8 @@ pub(crate) fn extract_pdf_pages_with_warnings(
     doc.objects
         .insert(pages_root_id, Object::Dictionary(pages_dict));
 
-    reparent_and_prune_catalog(&mut doc, pages_root_id, None)?;
+    let print = preferences::for_print(None, preferences::page_direction(&doc));
+    reparent_and_prune_catalog(&mut doc, pages_root_id, print)?;
 
     doc.prune_objects();
     doc.renumber_objects();

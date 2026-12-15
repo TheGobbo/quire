@@ -452,6 +452,21 @@ fn test_print_page_does_not_depend_on_compile_cache_state() {
     assert_eq!(page_count(chapter_page), 1);
     assert_eq!(page_count(volume_sheet), 2);
     assert_eq!(page_count(chapter_sheet), 2);
+    for proof in [volume_page, chapter_page] {
+        let doc = lopdf::Document::load_mem(proof).unwrap();
+        let print = doc
+            .catalog()
+            .unwrap()
+            .get(b"ViewerPreferences")
+            .unwrap()
+            .as_dict()
+            .unwrap();
+        assert_eq!(
+            print.get(b"PrintScaling").unwrap().as_name().unwrap(),
+            b"None"
+        );
+        assert_eq!(print.get(b"Duplex").unwrap().as_name().unwrap(), b"Simplex");
+    }
     assert_ne!(
         volume_page, chapter_page,
         "volume page 1 is the title page, not Chapter 1 page 1"

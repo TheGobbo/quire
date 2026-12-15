@@ -2,11 +2,10 @@ use std::fmt::Write as _;
 
 use lopdf::{Dictionary, Document, Object, Stream};
 
-use crate::model::{DuplexMode, FlipEdge, ImpositionSpec, QUIRE_VERSION};
+use crate::model::{FlipEdge, ImpositionSpec, QUIRE_VERSION};
 use crate::pdf::ImposeError;
 
 use super::MM_TO_PT;
-use super::render::build_viewer_preferences;
 
 /// Generates a 1-sheet (2-page: Front + Back) duplex alignment calibration PDF.
 ///
@@ -74,11 +73,7 @@ pub fn generate_calibration_sheet_pdf(spec: &ImpositionSpec) -> Result<Vec<u8>, 
     catalog.set(
         "ViewerPreferences",
         // The targets register against each other on one sheet, even during a fronts-only run.
-        Object::Dictionary(build_viewer_preferences(
-            DuplexMode::Duplex,
-            spec.flip_edge,
-            spec.page_direction,
-        )),
+        crate::pdf::preferences::for_print(Some(spec.flip_edge), Some(spec.page_direction)),
     );
     let catalog_id = doc.add_object(Object::Dictionary(catalog));
     doc.trailer.set("Root", Object::Reference(catalog_id));

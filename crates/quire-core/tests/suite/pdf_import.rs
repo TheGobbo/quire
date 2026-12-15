@@ -168,6 +168,57 @@ fn a5_pages(count: usize) -> Vec<SyntheticPage> {
 }
 
 #[test]
+fn print_samples_replace_source_job_settings_but_keep_reading_direction() -> lopdf::Result<()> {
+    let raw = build_synthetic_pdf(&SyntheticPdfOpts {
+        pages: a5_pages(12),
+        title: None,
+        title_utf16be: false,
+        author: None,
+        rtl_viewer: false,
+        indirect_contents_array: true,
+    });
+    for (indirect, direction) in [(false, "L2R"), (true, "R2L")] {
+        let mut source = Document::load_mem(&raw)?;
+        let mut prefs = Object::Dictionary(dictionary! {
+            "Direction" => direction,
+            "PrintScaling" => "AppDefault",
+            "NumCopies" => 4,
+            "PrintPageRange" => vec![3.into(), 8.into()],
+            "Duplex" => "DuplexFlipLongEdge",
+            "PickTrayByPDFSize" => true,
+        });
+        if indirect {
+            prefs = Object::Reference(source.add_object(prefs));
+        }
+        source.catalog_mut()?.set("ViewerPreferences", prefs);
+        let mut bytes = vec![];
+        source.save_to(&mut bytes)?;
+        let mut session = QuireSession::new();
+        session
+            .import_pdf(Some("press.pdf"), bytes.clone())
+            .unwrap();
+        for page in [1, 7, 12] {
+            let proof = session.export_test_print_pdf(1, None, page, false).unwrap();
+            let out = Document::load_mem(&proof)?;
+            let print = out.catalog()?.get(b"ViewerPreferences")?.as_dict()?;
+            for key in [
+                b"NumCopies".as_slice(),
+                b"PrintPageRange",
+                b"PickTrayByPDFSize",
+            ] {
+                assert!(!print.has(key));
+            }
+            assert_eq!(print.get(b"PrintScaling")?.as_name()?, b"None");
+            assert_eq!(print.get(b"Duplex")?.as_name()?, b"Simplex");
+            assert_eq!(print.get(b"Direction")?.as_name()?, direction.as_bytes());
+            assert_eq!(out.get_pages().len(), 1);
+        }
+        assert_eq!(session.compiled_pdf(1), Some(bytes.as_slice()));
+    }
+    Ok(())
+}
+
+#[test]
 fn import_pdf_imposes_roundtrips_archive_and_supports_undo_redo() {
     let pdf_bytes = build_synthetic_pdf(&SyntheticPdfOpts {
         pages: a5_pages(16),

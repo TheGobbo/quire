@@ -6,8 +6,8 @@ use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
 use crate::diagnostics::{StructuredWarning, WarningDetail};
 use crate::error::{RangeViolation, SessionError};
 use crate::model::{
-    DEFAULT_PAPER_CALIPER_MM, DuplexMode, FlipEdge, ImpositionFormat, ImpositionSpec, MarkTone,
-    PageDirection, SewingMarkStyle, SewingMarksMode, SignaturePlan,
+    DEFAULT_PAPER_CALIPER_MM, DuplexMode, ImpositionFormat, ImpositionSpec, MarkTone,
+    SewingMarkStyle, SewingMarksMode, SignaturePlan,
 };
 use crate::pdf::{
     ImposeError, LoadedPdf, VisiblePage, annotations::collect_printable_annots,
@@ -801,11 +801,10 @@ fn impose_pdf_impl(
     reparent_and_prune_catalog(
         &mut doc,
         pages_root_id,
-        Some(build_viewer_preferences(
-            spec.duplex_mode,
-            spec.flip_edge,
-            spec.page_direction,
-        )),
+        crate::pdf::preferences::for_print(
+            (spec.duplex_mode == DuplexMode::Duplex).then_some(spec.flip_edge),
+            Some(spec.page_direction),
+        ),
     )?;
 
     // Prune orphaned source /Page dictionaries and compact sparse object IDs so downstream
@@ -850,31 +849,6 @@ fn impose_pdf_impl(
         warnings,
         structured_warnings,
     })
-}
-
-pub(super) fn build_viewer_preferences(
-    mode: DuplexMode,
-    flip_edge: FlipEdge,
-    direction: PageDirection,
-) -> Dictionary {
-    let mut vp = Dictionary::new();
-    vp.set("PrintScaling", Object::Name(b"None".to_vec()));
-    let duplex_name = match mode {
-        DuplexMode::Duplex => match flip_edge {
-            FlipEdge::ShortEdge => b"DuplexFlipShortEdge".to_vec(),
-            FlipEdge::LongEdge => b"DuplexFlipLongEdge".to_vec(),
-        },
-        DuplexMode::ManualDuplex | DuplexMode::FrontsOnly | DuplexMode::BacksOnly => {
-            b"Simplex".to_vec()
-        }
-    };
-    vp.set("Duplex", Object::Name(duplex_name));
-    let dir_name = match direction {
-        PageDirection::Ltr => b"L2R".to_vec(),
-        PageDirection::Rtl => b"R2L".to_vec(),
-    };
-    vp.set("Direction", Object::Name(dir_name));
-    vp
 }
 
 /// Turn the source into its placed rectangle, then turn the head-to-head

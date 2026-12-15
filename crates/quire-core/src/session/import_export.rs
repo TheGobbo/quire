@@ -1966,8 +1966,14 @@ impl QuireSession {
                 })?;
                 warnings.extend(page_content_warnings(&preview.structured_warnings).cloned());
                 if !imposed_sheet {
+                    // This one-page window begins at the requested chapter page.
+                    // Use the same actual-size settings as a compiled trim proof.
                     return Ok(PrintExport {
-                        bytes: sample,
+                        bytes: crate::pdf::extract_pdf_pages_with_warnings(
+                            &sample,
+                            &[1],
+                            &mut warnings,
+                        )?,
                         structured_warnings: warnings,
                     });
                 }
