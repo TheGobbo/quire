@@ -30,6 +30,36 @@ async function openImposeOptions() {
 }
 
 describe('Output tracks the accepted book revision', () => {
+  it.each([1, undefined])('only retires submitted override fields when clearing %s', async (nodeId) => {
+    const { handle, state } = await openImposeOptions();
+    try {
+      const edit = state().setInspectorOverrideDraft;
+      edit(1, { leading_delta_pt: 1.5, drop_cap_asset: null });
+      edit(2, { tracking_em: 0.03 });
+      const submitted = state().inspectorOverrideDrafts;
+      expect(submitted[1].drop_cap_asset).toEqual({ drop_cap_asset: null });
+      // Tracking was edited while leading was saving. After Undo, only tracking may be reapplied.
+      edit(1, { tracking_em: 0.02 });
+      edit(2, { leading_delta_pt: 0 });
+      edit(3, { leading_delta_pt: 0.5 });
+      state().clearInspectorOverrideDrafts(submitted, nodeId);
+      expect(state().inspectorOverrideDrafts).toEqual({
+        1: { tracking_em: { tracking_em: 0.02 } },
+        2: { ...(nodeId !== undefined && submitted[2]), leading_delta_pt: { leading_delta_pt: 0 } },
+        3: { leading_delta_pt: { leading_delta_pt: 0.5 } },
+      });
+      // The same value can be a new edit, even when a new book reuses a node ID.
+      const before = state().inspectorOverrideDrafts;
+      edit(1, { tracking_em: 0.02 });
+      state().clearInspectorOverrideDrafts(before, nodeId);
+      expect(state().inspectorOverrideDrafts[1]).toEqual(before[1]);
+      state().clearInspectorOverrideDrafts(state().inspectorOverrideDrafts, 1);
+      expect(state().inspectorOverrideDrafts[1]).toBeUndefined();
+    } finally {
+      handle.dispose();
+    }
+  });
+
   it.each(['typography', 'imposition'] as const)(
     'keeps newer settings when the %s reply arrives after the other control changed',
     async (late) => {

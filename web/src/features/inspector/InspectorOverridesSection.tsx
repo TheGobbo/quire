@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { ChapterOverride, ChapterOverrideBounds } from '@/client/types';
+import type { ChapterOverride, ChapterOverrideBounds, ChapterOverridePatch } from '@/client/types';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
 import { QBadge, QButton, QNumberInput, QSelect } from '@/ui';
@@ -93,38 +93,35 @@ export function InspectorOverridesSection({
       : null;
 
   const savedDraft = activeNodeId !== null ? inspectorOverrideDrafts[activeNodeId] : undefined;
-  const activeForm = seedMatch
+  // An untouched field follows the saved chapter through Undo, Redo and automatic nudges.
+  const draft: ChapterOverridePatch | undefined = savedDraft || seedMatch
     ? {
-        leading: seedMatch.leadingDeltaPt,
-        tracking: seedMatch.trackingEm,
-        dropCapAsset: savedOverride?.drop_cap_asset ?? '__default__',
+        ...savedDraft?.leading_delta_pt,
+        ...savedDraft?.tracking_em,
+        ...savedDraft?.drop_cap_asset,
+        ...(seedMatch && { leading_delta_pt: seedMatch.leadingDeltaPt, tracking_em: seedMatch.trackingEm }),
       }
-    : savedDraft ?? {
-        leading: savedOverride?.leading_delta_pt ?? 0,
-        tracking: savedOverride?.tracking_em ?? 0,
-        dropCapAsset: savedOverride?.drop_cap_asset ?? '__default__',
-      };
-  const { leading, tracking, dropCapAsset } = activeForm;
-  const updateDraft = (patch: Partial<typeof activeForm>) => {
-    if (activeNodeId === null) return;
-    setInspectorOverrideDraft(activeNodeId, { ...activeForm, ...patch });
+    : undefined;
+  const leading = draft?.leading_delta_pt ?? savedOverride?.leading_delta_pt ?? 0;
+  const tracking = draft?.tracking_em ?? savedOverride?.tracking_em ?? 0;
+  const selectedAssetId = draft?.drop_cap_asset === undefined
+    ? savedOverride?.drop_cap_asset ?? null
+    : draft.drop_cap_asset;
+  const updateDraft = (patch: ChapterOverridePatch) => {
+    if (activeNodeId !== null) setInspectorOverrideDraft(activeNodeId, patch);
   };
-  const setLeading = (v: number) => updateDraft({ leading: v });
-  const setTracking = (v: number) => updateDraft({ tracking: v });
-  const setDropCapAsset = (v: string) => updateDraft({ dropCapAsset: v });
 
   const [busyAction, setBusyAction] = useState<'apply' | 'reset' | 'clear' | number | null>(null);
+  const [typing, setTyping] = useState(false);
   const leadingWrapRef = useRef<HTMLDivElement | null>(null);
 
   // Commit the seeded Tune values into the per-chapter draft store, focus Leading, and clear the transient seed.
   useEffect(() => {
     if (!seedMatch || activeNodeId === null) return;
-    const seededDropCap = savedOverride?.drop_cap_asset ?? '__default__';
     const frame = window.requestAnimationFrame(() => {
       setInspectorOverrideDraft(activeNodeId, {
-        leading: seedMatch.leadingDeltaPt,
-        tracking: seedMatch.trackingEm,
-        dropCapAsset: seededDropCap,
+        leading_delta_pt: seedMatch.leadingDeltaPt,
+        tracking_em: seedMatch.trackingEm,
       });
       leadingWrapRef.current?.querySelector<HTMLInputElement>('input')?.focus();
       seedInspectorOverride(null);
@@ -133,13 +130,11 @@ export function InspectorOverridesSection({
   }, [
     seedMatch,
     activeNodeId,
-    savedOverride?.drop_cap_asset,
     setInspectorOverrideDraft,
     seedInspectorOverride,
   ]);
 
   const openingLetter = activeNodeId === null ? null : openingLetterById.get(activeNodeId);
-  const selectedAssetId = dropCapAsset === '__default__' ? null : dropCapAsset;
   const initialLetters = useMemo(() => {
     const letters = new Map(Object.entries(localAssets?.initial_letters ?? {}));
     if (savedOverride?.drop_cap_asset && savedOverride.drop_cap_letter) {
@@ -167,28 +162,16 @@ export function InspectorOverridesSection({
   });
 
   const handleApply = async () => {
-    if (activeNodeId === null) return;
+    if (activeNodeId === null || !draft) return;
     const nodeId = activeNodeId;
     setBusyAction('apply');
     try {
-      const isDefault =
-        Math.abs(leading) < 1e-6 && Math.abs(tracking) < 1e-6 && selectedAssetId === null;
       const ok = await updateTypography(
-        {
-          chapter_overrides: {
-            [String(nodeId)]: isDefault
-              ? null
-              : {
-                  leading_delta_pt: leading,
-                  tracking_em: tracking,
-                  drop_cap_asset: selectedAssetId,
-                },
-          },
-        },
+        { chapter_overrides: { [String(nodeId)]: draft } },
         true,
         { recompileIfCompiled: true },
       );
-      if (ok) setInspectorOverrideDraft(nodeId, null);
+      if (ok) clearInspectorOverrideDrafts(inspectorOverrideDrafts, nodeId);
     } finally {
       setBusyAction(null);
     }
@@ -202,7 +185,7 @@ export function InspectorOverridesSection({
         true,
         { recompileIfCompiled: true },
       );
-      if (ok) setInspectorOverrideDraft(nodeId, null);
+      if (ok) clearInspectorOverrideDrafts(inspectorOverrideDrafts, nodeId);
     } finally {
       setBusyAction(null);
     }
@@ -214,7 +197,7 @@ export function InspectorOverridesSection({
       const ok = await updateTypography({ clear_chapter_overrides: true }, true, {
         recompileIfCompiled: true,
       });
-      if (ok) clearInspectorOverrideDrafts();
+      if (ok) clearInspectorOverrideDrafts(inspectorOverrideDrafts);
     } finally {
       setBusyAction(null);
     }
@@ -272,8 +255,9 @@ export function InspectorOverridesSection({
                 step={0.05}
                 unit={t('unit.pt')}
                 disabled={fieldsDisabled}
+                onPendingChange={setTyping}
                 testId="override-leading-input"
-                onChange={setLeading}
+                onChange={(leading_delta_pt) => updateDraft({ leading_delta_pt })}
               />
             </div>
             <QNumberInput
@@ -286,8 +270,9 @@ export function InspectorOverridesSection({
               precision={4}
               unit={t('unit.em')}
               disabled={fieldsDisabled}
+              onPendingChange={setTyping}
               testId="override-tracking-input"
-              onChange={setTracking}
+              onChange={(tracking_em) => updateDraft({ tracking_em })}
             />
           </div>
 
@@ -298,12 +283,12 @@ export function InspectorOverridesSection({
                 ? t('inspector.overrideStartsWith', { letter: openingLetter })
                 : undefined
             }
-            value={dropCapAsset}
+            value={selectedAssetId ?? '__default__'}
             disabled={fieldsDisabled}
             userText
             testId="override-dropcap-select"
             options={dropCapOptions}
-            onChange={setDropCapAsset}
+            onChange={(id) => updateDraft({ drop_cap_asset: id === '__default__' ? null : id })}
           />
 
           <div className={styles.overrideNoteSlot}>
@@ -338,6 +323,7 @@ export function InspectorOverridesSection({
             <QButton
               variant="primary"
               size="xs"
+              disabled={!draft && !typing}
               busy={busyAction === 'apply'}
               held={busyAction !== 'apply' && (isBusy || held)}
               reserveBusyWidth
