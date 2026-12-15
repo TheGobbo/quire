@@ -26,7 +26,6 @@ use crate::model::{
     AddedPagePosition, Asset, AssetId, ContractBounds, ImageSpec, LayoutSpec, LiteraryNode, NodeId,
     NodeKind, PageDirection, PhysicalBook, ProjectSource, QUIRE_VERSION, SourceKind,
     SourceWritingMode, TextDirection, Work, bounds::BOUNDS, is_cjk_traditionally_vertical_language,
-    is_rtl_language,
 };
 use crate::structure::{
     PhysicalSplitSpec, SplitPreviewReport, VolumeEstimate,
@@ -187,22 +186,9 @@ impl QuireSession {
                 }
 
                 let eff_lang = work.effective_language().unwrap_or("");
-                if is_rtl_language(eff_lang) {
-                    for vol in &project.volumes {
-                        if vol.layout.text_direction == TextDirection::Ltr
-                            || vol.layout.page_direction == PageDirection::Ltr
-                        {
-                            structured_warnings.push(
-                                StructuredWarning::book_rtl_direction_mismatch(
-                                    eff_lang.to_string(),
-                                    vol.id,
-                                    vol.layout.text_direction == TextDirection::Rtl,
-                                    vol.layout.page_direction == PageDirection::Rtl,
-                                ),
-                            );
-                        }
-                    }
-                }
+                structured_warnings.extend(project.volumes.iter().filter_map(|vol| {
+                    StructuredWarning::book_rtl_direction_mismatch(eff_lang, vol)
+                }));
                 if is_cjk_traditionally_vertical_language(eff_lang)
                     && work.source_writing_mode != Some(SourceWritingMode::VerticalRl)
                     && work.source_page_direction.is_none()

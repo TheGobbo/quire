@@ -676,11 +676,8 @@ pub(super) fn collect_content_warnings(
     }
 
     let eff_lang = work.effective_language().unwrap_or("");
-    if is_rtl_language(eff_lang) && layout.text_direction == TextDirection::Ltr {
-        out.push(StructuredWarning::book_rtl_text_direction_mismatch(
-            eff_lang.to_string(),
-        ));
-    } else if layout.text_direction == TextDirection::Ltr
+    if !is_rtl_language(eff_lang)
+        && layout.text_direction == TextDirection::Ltr
         && scan.rtl_letters >= 50
         && scan.rtl_letters > scan.ltr_letters.saturating_mul(4)
     {
@@ -700,7 +697,12 @@ pub(super) fn collect_content_warnings(
         ));
     }
 
-    if layout.text_direction == TextDirection::Rtl && layout.page_direction == PageDirection::Ltr {
+    // Structure, preview and print should describe a single direction conflict identically.
+    if let Some(warning) = StructuredWarning::book_rtl_direction_mismatch(eff_lang, book) {
+        out.push(warning);
+    } else if layout.text_direction == TextDirection::Rtl
+        && layout.page_direction == PageDirection::Ltr
+    {
         out.push(StructuredWarning::text_page_direction_mismatch(true));
     } else if layout.text_direction == TextDirection::Ltr
         && layout.page_direction == PageDirection::Rtl

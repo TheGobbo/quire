@@ -487,13 +487,20 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
         spine: f1(detail.spine_mm),
         recommended: f1(detail.recommended_mm),
       });
-    case 'outer_margins_narrow':
+    case 'outer_margins_narrow': {
+      const edge = (value: number) => {
+        const shown = fmt(value, 3, 1);
+        return value < detail.min_mm && shown === fmt(detail.min_mm, 3, 1)
+          ? '<' + shown
+          : shown;
+      };
       return t('warn.outerMarginsNarrow', {
-        outer: f1(detail.outer_mm),
-        top: f1(detail.top_mm),
-        bottom: f1(detail.bottom_mm),
-        min: f1(detail.min_mm),
+        outer: edge(detail.outer_mm),
+        top: edge(detail.top_mm),
+        bottom: edge(detail.bottom_mm),
+        min: fmt(detail.min_mm, 3, 1),
       });
+    }
     case 'missing_glyphs':
       return detail.samples
         ? tp('warn.missingGlyphs', detail.distinct_count, {
@@ -957,8 +964,12 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
       return t('warn.epubCssRuleLimitReached', { path: detail.path });
     case 'epub_warnings_omitted':
       return tp('warn.epubWarningsOmitted', detail.count, { count: fi(detail.count) });
-    case 'book_rtl_direction_mismatch':
-      return t('warn.bookRtlDirectionMismatch', { lang: detail.lang, id: String(detail.volume_id) });
+    case 'book_rtl_direction_mismatch': {
+      const key = detail.text_rtl ? 'warn.bookRtlPageOnly'
+        : detail.page_rtl ? 'warn.bookRtlTextOnly'
+        : 'warn.bookRtlDirectionMismatch';
+      return t(key, { lang: detail.lang, id: String(detail.volume_id) });
+    }
     case 'book_rtl_text_direction_mismatch':
       return t('warn.bookRtlTextDirectionMismatch', { lang: detail.lang });
     case 'body_script_direction_mismatch':

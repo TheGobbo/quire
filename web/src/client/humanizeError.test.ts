@@ -550,6 +550,17 @@ describe('humanizeError', () => {
     }
   });
 
+  it('keeps just-under-limit margins visibly distinct from the warning threshold', () => {
+    for (const { tr } of ALL) {
+      const warn = (outer_mm: number) => formatStructuredWarning({
+        code: 'outer_margins_narrow', message: '',
+        detail: { kind: 'outer_margins_narrow', outer_mm, top_mm: 5, bottom_mm: 8, min_mm: 5 },
+      }, tr);
+      expect(warn(4.96)).toContain(tr.formatNumber(4.96, 2));
+      expect(warn(4.99999)).toContain('<' + tr.formatNumber(5, 1, 1));
+    }
+  });
+
   it('localizes every WarningDetail kind via formatStructuredWarning across all 5 locales', () => {
     const details: WarningDetail[] = [
       { kind: 'fallback_fonts_not_embedded' },
@@ -766,6 +777,8 @@ describe('humanizeError', () => {
       { kind: 'epub_warnings_omitted', count: 1 },
       { kind: 'epub_warnings_omitted', count: 12 },
       { kind: 'book_rtl_direction_mismatch', lang: 'ar', volume_id: 1 },
+      { kind: 'book_rtl_direction_mismatch', lang: 'ar', volume_id: 1, text_rtl: true, page_rtl: false },
+      { kind: 'book_rtl_direction_mismatch', lang: 'ar', volume_id: 1, text_rtl: false, page_rtl: true },
       { kind: 'book_rtl_text_direction_mismatch', lang: 'ar' },
       { kind: 'body_script_direction_mismatch', rtl_text: true, rtl_letters: 400, ltr_letters: 12 },
       { kind: 'body_script_direction_mismatch', rtl_text: false, rtl_letters: 10, ltr_letters: 500 },

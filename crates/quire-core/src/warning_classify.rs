@@ -1,7 +1,9 @@
 use serde::{Deserialize, Serialize};
 
 use crate::images::ImageRole;
-use crate::model::{ImpositionFormat, SourceFormat};
+use crate::model::{
+    ImpositionFormat, PageDirection, PhysicalBook, SourceFormat, TextDirection, is_rtl_language,
+};
 
 /// Machine-readable warning classification emitted alongside human-readable warning strings
 /// so the Studio UI and MCP agents can route fixes and i18n without fragile English regexes.
@@ -630,7 +632,14 @@ pub enum WarningDetail {
     BookRtlDirectionMismatch {
         lang: String,
         volume_id: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+        text_rtl: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+        page_rtl: Option<bool>,
     },
+    /// Older compile reports warned separately about text flow.
     BookRtlTextDirectionMismatch {
         lang: String,
     },
@@ -1918,16 +1927,12 @@ impl StructuredWarning {
         bottom_mm: f64,
         min_mm: f64,
     ) -> Self {
-        let (outer_mm, top_mm, bottom_mm, min_mm) = (
-            round1(outer_mm),
-            round1(top_mm),
-            round1(bottom_mm),
-            round1(min_mm),
-        );
+        // Keep the configured values. Callers identify the affected edges by comparing
+        // them with the minimum, including an edge less than half a tenth below it.
         Self::new(
             WarningCode::OuterMarginsNarrow,
             format!(
-                "outer/top/bottom margins ({outer_mm:.1}/{top_mm:.1}/{bottom_mm:.1} mm) are below {min_mm:.1} mm; text may reach the trim edge or unprintable printer dead zone"
+                "Margins below {min_mm} mm risk clipping. Outer {outer_mm} mm, top {top_mm} mm, bottom {bottom_mm} mm."
             ),
             Some(WarningDetail::OuterMarginsNarrow {
                 outer_mm,
@@ -2651,31 +2656,32 @@ impl StructuredWarning {
         )
     }
 
-    pub(crate) fn book_rtl_direction_mismatch(
-        lang: String,
-        volume_id: u32,
-        text_rtl: bool,
-        page_rtl: bool,
-    ) -> Self {
-        Self::new(
+    pub(crate) fn book_rtl_direction_mismatch(lang: &str, book: &PhysicalBook) -> Option<Self> {
+        let text_rtl = book.layout.text_direction == TextDirection::Rtl;
+        let page_rtl = book.layout.page_direction == PageDirection::Rtl;
+        if (text_rtl && page_rtl) || !is_rtl_language(lang) {
+            return None;
+        }
+        let directions = if text_rtl {
+            "text_direction is 'rtl' while page_direction is 'ltr'"
+        } else if page_rtl {
+            "text_direction is 'ltr' while page_direction is 'rtl'"
+        } else {
+            "both text_direction and page_direction are 'ltr'"
+        };
+        Some(Self::new(
             WarningCode::General,
             format!(
-                "book language '{lang}' is right-to-left, but volume {volume_id} is set to text_direction='{}', page_direction='{}'; update typography settings if loaded from an older archive",
-                if text_rtl { "rtl" } else { "ltr" },
-                if page_rtl { "rtl" } else { "ltr" },
+                "The book language '{lang}' is right-to-left. In volume {}, {directions}. Check these settings if loading an older archive.",
+                book.id,
             ),
-            Some(WarningDetail::BookRtlDirectionMismatch { lang, volume_id }),
-        )
-    }
-
-    pub(crate) fn book_rtl_text_direction_mismatch(lang: String) -> Self {
-        Self::new(
-            WarningCode::General,
-            format!(
-                "book language '{lang}' is right-to-left, but text_direction is set to 'ltr'; set text_direction: 'rtl' and page_direction: 'rtl' for proper shaping and right-bound binding"
-            ),
-            Some(WarningDetail::BookRtlTextDirectionMismatch { lang }),
-        )
+            Some(WarningDetail::BookRtlDirectionMismatch {
+                lang: lang.into(),
+                volume_id: book.id,
+                text_rtl: Some(text_rtl),
+                page_rtl: Some(page_rtl),
+            }),
+        ))
     }
 
     pub(crate) fn body_script_direction_mismatch(
@@ -3430,6 +3436,28 @@ mod tests {
             "negative zero leaked into message: {}",
             neg_zero.message
         );
+    }
+
+    #[test]
+    fn narrow_margin_details_identify_exactly_the_edges_below_the_minimum() {
+        for n in [4.94, 4.96, 4.999_99] {
+            for mask in 1..8 {
+                let edges = [1, 2, 4].map(|bit| if mask & bit != 0 { n } else { 5.0 });
+                let [outer, top, bottom] = edges;
+                let warning = StructuredWarning::outer_margins_narrow(outer, top, bottom, 5.0);
+                let Some(WarningDetail::OuterMarginsNarrow {
+                    outer_mm,
+                    top_mm,
+                    bottom_mm,
+                    min_mm,
+                }) = warning.detail
+                else {
+                    panic!("missing margin measurements");
+                };
+                assert_eq!([outer_mm, top_mm, bottom_mm], edges);
+                assert_eq!(min_mm, 5.0);
+            }
+        }
     }
 
     #[test]
