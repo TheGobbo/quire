@@ -24,6 +24,7 @@ import {
   type ExportManuscriptInput,
   type ExportPresetArgs,
   type FontRegisterResult,
+  type FontRemoval,
   type ImageDiagnostic,
   type ImageDpiCapsReport,
   type ImageSpec,
@@ -644,6 +645,7 @@ export class LocalHttpQuireClient implements QuireClient {
       case 'register_font':
       case 'register_local_asset':
       case 'remove_local_asset':
+      case 'remove_fonts':
       case 'reenable_font':
         this.invalidateCompiledUrls();
         break;
@@ -1769,6 +1771,26 @@ export class LocalHttpQuireClient implements QuireClient {
       expected_library_revision: expectedLibraryRevision,
     });
     return { changed: Boolean(res.reenabled), project_changed: res.project_changed };
+  }
+
+  async removeFonts(
+    filenames: readonly string[],
+    expectedLibraryRevision?: string,
+    expectedStateVersion?: number,
+  ): Promise<FontRemoval> {
+    const res = await this.callTool<{ removed: boolean; project_changed: boolean; state_version: number }>(
+      'remove_fonts',
+      {
+        filenames,
+        expected_library_revision: expectedLibraryRevision,
+        expected_state_version: expectedStateVersion,
+      },
+    );
+    if (typeof res.removed !== 'boolean' || typeof res.project_changed !== 'boolean' ||
+        !Number.isSafeInteger(res.state_version)) {
+      throw new QuireError('Incomplete font removal reply', 'invalid_response');
+    }
+    return { changed: res.removed, project_changed: res.project_changed, state_version: res.state_version };
   }
 
   async removeLocalAsset(

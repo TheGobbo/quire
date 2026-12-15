@@ -1062,6 +1062,38 @@ describe('WasmWorkerQuireClient font quarantine', () => {
     }
   });
 
+  it.each(['font_library_changed', 'io_error'])(
+    'removes a whole family once, keeping every loaded face after %s',
+    async (errorCode) => {
+      let refused = true;
+      const sent = installFakeWorker({
+        registerUserFont: registerHandler,
+        removeLocalAsset: (m) => refused ? { error: 'refused', errorCode } : {
+          result: { removedNames: m.args[1], previousFontKey: 'pinned', state_version: 9 },
+        },
+        archiveFontKey: () => ({ result: 'pinned' }),
+      });
+      const client = new WasmWorkerQuireClient();
+      try {
+        const family = ['A.ttf', 'B.ttf'];
+        const loaded = [...family, 'Other.ttf'];
+        for (const id of loaded) await client.registerUserFont(id, new Uint8Array([1]));
+        const remove = () => client.removeFonts(family, undefined, 7);
+        await expect(remove()).rejects.toMatchObject({ code: errorCode });
+        refused = false;
+        expect(await remove()).toEqual({ changed: true, project_changed: false, state_version: 9 });
+        await client.removeFonts(['Other.ttf']);
+        const requests = sent.filter((m) => m.method === 'removeLocalAsset').map((m) => m.args);
+        const reviewed = ['fonts', family, [], loaded, 7];
+        expect(requests).toEqual([reviewed, reviewed, ['fonts', ['Other.ttf'], [], ['Other.ttf'], undefined]]);
+        expect(sent.some((m) => ['removeQuarantinedFontRecord', 'rebuildUserFonts'].includes(m.method))).toBe(false);
+      } finally {
+        await client.dispose();
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
   it('notifies subscribers when craft uploads only reached the worker', async () => {
     const prior = { id: 'Rose', digest: D1 };
     const unsaved = {

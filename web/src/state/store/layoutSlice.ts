@@ -169,13 +169,16 @@ export function createLayoutSlice(
     volId: number,
     gen: number,
     write: () => Promise<VolumeSettingsView>,
+    guard?: PendingTypography['guard'],
   ) => {
     try {
       return { settings: await write(), acknowledged: true };
     } catch (error) {
-      if (!outcomeUnknown(error)) throw error;
+      const stale = guard && error instanceof QuireError && error.code === 'stale_preview';
+      if (!stale && !outcomeUnknown(error)) throw error;
+      if (stale) await h.reconcileUnconfirmedWrite(client, gen, guard.expectedStateVersion);
       if (get().projectGen !== gen || rt.disposed) return null;
-      h.reportProblem(unconfirmedWrite(error), null);
+      h.reportProblem(stale ? error : unconfirmedWrite(error), null, guard?.onInterrupted?.());
       const settings = await client.getVolumeSettings(volId).catch(() => null);
       if (get().projectGen !== gen || rt.disposed) return null;
       if (settings) return { settings, acknowledged: false };
@@ -399,7 +402,7 @@ export function createLayoutSlice(
     updateTypography: async (
       patch: TypographyPatch,
       autoPreview = true,
-      opts?: { recompileIfCompiled?: boolean; volumeId?: number },
+      opts?: Parameters<StudioActions['updateTypography']>[2],
     ): Promise<boolean> => {
       if (get().openingProject) return false;
       const callGen = get().projectGen;
@@ -431,7 +434,8 @@ export function createLayoutSlice(
         }
       }
       const tail = queue[queue.length - 1];
-      if (tail && canCoalesceTypographyPatch(tail.patch, patch)) {
+      // A conditional edit must not accept or roll back unrelated queued changes.
+      if (tail && !tail.guard && !opts?.guard && canCoalesceTypographyPatch(tail.patch, patch)) {
         queue[queue.length - 1] = {
           gen: callGen,
           patch: mergeTypographyPatch(tail.patch, patch),
@@ -443,6 +447,7 @@ export function createLayoutSlice(
       } else {
         queue.push({
           gen: callGen,
+          guard: opts?.guard,
           patch,
           preview,
           recompile: wantsRecompile,
@@ -527,11 +532,19 @@ export function createLayoutSlice(
           let succeeded = false;
           try {
             const ok = await h.runAction(async (client) => {
-              const result = await writeSettings(client, volId, entryGen, () =>
-                client.setTypography(volId, entry.patch));
+              const result = await writeSettings(client, volId, entryGen, async () => {
+                if (!entry.guard) return client.setTypography(volId, entry.patch);
+                const { expectedStateVersion } = entry.guard;
+                const settings = await client.setTypography(volId, entry.patch, { expectedStateVersion });
+                if (settings.volume_id !== volId || !Number.isSafeInteger(settings.state_version)) {
+                  throw new QuireError('Incomplete typography reply', 'invalid_response');
+                }
+                return settings;
+              }, entry.guard);
               if (!result || get().projectGen !== entryGen) return false;
               const updated = result.settings;
               acknowledged = result.acknowledged;
+              if (acknowledged) entry.guard?.onApplied(updated.state_version);
               const prior = confirmed.get(volId) ?? entry.snapshot;
               confirmed.set(volId, updated);
 

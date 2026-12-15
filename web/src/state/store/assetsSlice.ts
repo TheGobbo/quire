@@ -11,6 +11,7 @@ import type {
   StudioActions,
   StudioDeps,
   StudioRuntime,
+  StudioState,
 } from './types';
 import { outcomeUnknown, retryRead } from './writeRecovery';
 
@@ -80,6 +81,13 @@ export function createAssetsSlice(
     return result;
   };
 
+  const reportRemovalProblem = (error: unknown, id: string) => {
+    const code = error instanceof QuireError ? error.code : undefined;
+    const message = code === 'stale_preview' ? deps.i18n.t('toast.historyChanged')
+      : code === 'io_error' ? deps.i18n.t('toast.assetRemoveFailed', { id }) : undefined;
+    h.reportProblem(error, null, message);
+  };
+
   const refreshAfterAssetChange = async (
     client: QuireClient,
     gen: number,
@@ -137,6 +145,7 @@ export function createAssetsSlice(
   // The initial listing can fail or finish after the dialog opens. A missing snapshot
   // must never turn an overwrite into an unconditional write, even on a later retry.
   const runLibraryWrite = <T>(
+    category: keyof StudioState['pendingAssetWrites'],
     opts: { libraryRevision?: string } | undefined,
     write: (client: QuireClient, revision?: string) => Promise<T>,
   ) => h.runAction(async (client) => {
@@ -146,7 +155,16 @@ export function createAssetsSlice(
     if (client.info.mode === 'local_native' && !revision) {
       throw new QuireError('The local asset library has not been reviewed', 'local_asset_library_changed');
     }
-    return write(client, revision);
+    // The old rows survive an overwrite until its listing arrives, even if the dialog reopens.
+    const count = (delta: number) => set(({ pendingAssetWrites }) => ({
+      pendingAssetWrites: { ...pendingAssetWrites, [category]: pendingAssetWrites[category] + delta },
+    }));
+    count(1);
+    try {
+      return await write(client, revision);
+    } finally {
+      count(-1);
+    }
   });
 
   const uploadCraftAsset = async (
@@ -214,7 +232,7 @@ export function createAssetsSlice(
     ): Promise<RegisterFontOutcome | null> => {
       const prevFamilies = new Set(get().localAssets?.loaded_font_families ?? []);
       const prevFonts = new Set((get().localAssets?.fonts ?? []).map((f) => f.toLowerCase()));
-      return runLibraryWrite(opts, async (client, libraryRevision): Promise<RegisterFontOutcome | null> => {
+      return runLibraryWrite('fonts', opts, async (client, libraryRevision): Promise<RegisterFontOutcome | null> => {
         const gen = get().projectGen;
         const bytes = new Uint8Array(await file.arrayBuffer());
         if (!current(gen)) return null;
@@ -283,7 +301,7 @@ export function createAssetsSlice(
       opts?: { onConflict?: () => void; libraryRevision?: string },
     ): Promise<boolean> => {
       const gen = get().projectGen;
-      const ok = await runLibraryWrite(opts, async (client, revision) => {
+      const ok = await runLibraryWrite(category, opts, async (client, revision) => {
         const existed = Boolean(get().localAssets?.[category]?.includes(assetId));
         const maxAssetBytes = get().structure?.bounds?.image?.max_asset_bytes;
         if (typeof maxAssetBytes === 'number' && file.size > maxAssetBytes) {
@@ -328,7 +346,7 @@ export function createAssetsSlice(
       let writeError: QuireError | undefined;
       const conflicts: string[] = [];
       const gen = get().projectGen;
-      await runLibraryWrite(opts, async (client, revision) => {
+      await runLibraryWrite(category, opts, async (client, revision) => {
         for (const item of items) {
           try {
             const ok = await uploadCraftAsset(client, gen, category, item.assetId, item.file, overwrite, revision);
@@ -384,41 +402,52 @@ export function createAssetsSlice(
       return uploaded;
     },
 
-    removeLocalAssets: async (
-      category: 'fonts' | 'initials' | 'ornaments' | 'pages',
-      assetIds: readonly string[],
-      name: string,
-      libraryRevision = get().localAssets?.library_revision,
-    ): Promise<boolean> => {
+    removeLocalAssets: async (category, assetIds, name, opts): Promise<boolean> => {
       const gen = get().projectGen;
-      const ok = await runLibraryWrite({ libraryRevision }, async (client, revision) => {
-        if (!client.removeLocalAsset) return false;
+      const ok = await runLibraryWrite(category, opts, async (client, revision) => {
+        if (!current(gen) || !assetIds.length) return false;
         let removedAll = true;
         let firstErr: unknown = null;
-        for (const assetId of assetIds) {
-          // A throw counts as a failed removal: the refresh below must still run, or the list
-          // keeps the files an earlier iteration already deleted.
+        if (category === 'fonts') {
+          if (!client.removeFonts) return false;
+          // A family is one reviewed deletion. Never fall back to per-face writes.
           try {
-            if (!current(gen)) return false;
-            const remove = () => client.removeLocalAsset!(category, assetId, revision);
-            const result = category === 'fonts' ? await writeFont(client, gen, remove) : await remove();
-            if (!result.changed) removedAll = false;
-          } catch (err) {
+            const result = await writeFont(client, gen, () =>
+              client.removeFonts!(assetIds, revision, opts?.guard?.expectedStateVersion),
+            );
+            removedAll = result.changed;
+            if (removedAll && current(gen)) opts?.guard?.onApplied(result.state_version);
+          } catch (error) {
+            firstErr = error;
             removedAll = false;
-            if (firstErr === null) firstErr = err;
+          }
+        } else {
+          if (!client.removeLocalAsset) return false;
+          for (const id of assetIds) {
+            if (!current(gen)) return false;
+            try {
+              if (!(await client.removeLocalAsset(category, id, revision)).changed) removedAll = false;
+            } catch (error) {
+              removedAll = false;
+              firstErr ??= error;
+            }
           }
         }
+        if (!current(gen)) return false;
         try {
           await refreshAfterAssetChange(client, gen, category === 'fonts' ? 'fonts' : 'remove');
         } catch (error) {
           // A failed follow-up read cannot undo a confirmed removal. Never ask
           // the dialog to repeat the delete when only the unlink remains.
-          h.reportProblem(firstErr ?? error, null);
+          if (!current(gen)) return false;
+          if (firstErr === null) h.reportProblem(error, null);
+          else reportRemovalProblem(firstErr, name);
           return removedAll;
         }
+        if (!current(gen)) return false;
         if (firstErr !== null) {
-          h.reportProblem(firstErr, null);
-        } else {
+          reportRemovalProblem(firstErr, name);
+        } else if (!removedAll || !opts?.deferSuccess) {
           h.pushToast(
             removedAll ? 'neutral' : 'warn',
             deps.i18n.t(removedAll ? 'toast.assetRemoved' : 'toast.assetRemoveFailed', { id: name }),
@@ -431,7 +460,7 @@ export function createAssetsSlice(
 
     reenableQuarantinedFont: async (idOrDigest: string, displayName: string): Promise<boolean> => {
       const gen = get().projectGen;
-      const ok = await runLibraryWrite(undefined, async (client, revision) => {
+      const ok = await runLibraryWrite('fonts', undefined, async (client, revision) => {
         const { changed: reenabled } = await writeFont(client, gen, () =>
           client.reenableQuarantinedFont(idOrDigest, revision),
         );
@@ -451,12 +480,18 @@ export function createAssetsSlice(
       idOrDigest: string, displayName: string, libraryRevision = get().localAssets?.library_revision,
     ): Promise<boolean> => {
       const gen = get().projectGen;
-      const ok = await runLibraryWrite({ libraryRevision }, async (client, revision) => {
+      const ok = await runLibraryWrite('fonts', { libraryRevision }, async (client, revision) => {
         if (!client.removeLocalAsset) return false;
-        const { changed: removed } = await writeFont(client, gen, () =>
+        const result = await writeFont(client, gen, () =>
           client.removeLocalAsset!('fonts', idOrDigest, revision),
-        );
+        ).catch((error) => {
+          if (current(gen)) reportRemovalProblem(error, displayName);
+          return null;
+        });
+        if (!result || !current(gen)) return false;
+        const { changed: removed } = result;
         await refreshAfterAssetChange(client, gen, 'fonts');
+        if (!current(gen)) return false;
         h.pushToast(
           removed ? 'neutral' : 'warn',
           deps.i18n.t(removed ? 'toast.assetRemoved' : 'toast.assetRemoveFailed', {

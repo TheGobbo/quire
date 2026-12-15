@@ -424,6 +424,11 @@ export interface LibraryChange {
   project_changed?: boolean;
 }
 
+export interface FontRemoval extends LibraryChange {
+  /** The book version immediately after removing the reviewed files. */
+  state_version: number;
+}
+
 export interface FontRegisterResult {
   project_changed?: boolean;
   families: string[];
@@ -808,6 +813,12 @@ export interface QuireClient {
   listLocalAssets(): Promise<LocalAssetListing>;
   /** Lifts the crash quarantine of one font, matched by filename or SHA-256 digest. */
   reenableQuarantinedFont(idOrDigest: string, expectedLibraryRevision?: string): Promise<LibraryChange>;
+  /** Removes a reviewed group of library files without deleting fonts embedded in books. */
+  removeFonts?(
+    filenames: readonly string[],
+    expectedLibraryRevision?: string,
+    expectedStateVersion?: number,
+  ): Promise<FontRemoval>;
   removeLocalAsset?(
     category: 'fonts' | 'initials' | 'ornaments' | 'pages',
     assetId: string,

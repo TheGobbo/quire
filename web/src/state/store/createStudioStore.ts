@@ -295,6 +295,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       volumeSettings: null,
       images: [],
       localAssets: null,
+      pendingAssetWrites: { fonts: 0, initials: 0, ornaments: 0, pages: 0 },
       bookshelf: [],
       shelfUsage: null,
       activeShelfDocId: null,

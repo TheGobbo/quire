@@ -39,6 +39,7 @@ import {
   type ExportManuscriptInput,
   type ExportPresetArgs,
   type FontRegisterResult,
+  type FontRemoval,
   type ImageDiagnostic,
   type ImageDpiCapsReport,
   type ImageSpec,
@@ -1347,10 +1348,7 @@ export class WasmWorkerQuireClient implements QuireClient {
     >('registerUserFont', [filename, bytes, overwrite], [bytes.buffer]);
     const { extracted: fonts, stored } = res;
     if (fonts.length && !stored) this.reportStorageFailure();
-    for (const oldName of res.replacedNames ?? []) {
-      this.loadedUserFonts.delete(oldName);
-      this.unsavedFonts.delete(oldName);
-    }
+    this.forgetFonts(res.replacedNames ?? []);
     for (const font of fonts) {
       this.loadedUserFonts.set(font.filename, font.bytes);
       if (stored) this.unsavedFonts.delete(font.filename);
@@ -1461,9 +1459,45 @@ export class WasmWorkerQuireClient implements QuireClient {
     return this.quarantineTransition('removeQuarantinedFontRecord', [query], true);
   }
 
+  removeFonts(
+    filenames: readonly string[],
+    _expectedLibraryRevision?: string,
+    expectedStateVersion?: number,
+  ): Promise<FontRemoval> {
+    return this.changeFonts(async () => {
+      // The worker commits the whole group and updates the active registry together.
+      // Rebuilding here could discard a face the book or its undo history still needs.
+      const report = await this.rawCall<{
+        previousFontKey: string;
+        removedNames: string[];
+        state_version: number;
+      }>('removeLocalAsset', [
+        'fonts', filenames, [], Array.from(this.loadedUserFonts.keys()), expectedStateVersion,
+      ]);
+      if (!Number.isSafeInteger(report.state_version) ||
+          report.removedNames.length !== filenames.length ||
+          report.removedNames.some((name, index) => name !== filenames[index])) {
+        throw new QuireError('Incomplete font removal reply', 'invalid_response');
+      }
+      this.forgetFonts(report.removedNames);
+      return {
+        changed: report.removedNames.length > 0,
+        project_changed: await this.projectFontsChanged(report.previousFontKey),
+        state_version: report.state_version,
+      };
+    });
+  }
+
+  private forgetFonts(names: readonly string[]) {
+    for (const name of names) {
+      this.loadedUserFonts.delete(name);
+      this.unsavedFonts.delete(name);
+    }
+  }
+
   /**
-   * Removes a font by filename or digest: the library file, any archive-embedded copy, and its
-   * quarantine entry. Reports whether any of the three was removed.
+   * Only confirmed quarantine digests can purge matching archive copies and records.
+   * Removing an ordinary library filename leaves embedded fonts intact.
    */
   private async removeFont(assetId: string): Promise<LibraryChange> {
     // Resolve quarantined digests without changing their records until the worker commits.
@@ -1483,10 +1517,7 @@ export class WasmWorkerQuireClient implements QuireClient {
       preview?.removed.map((e) => e.digest) ?? [],
       Array.from(this.loadedUserFonts.keys()),
     ]);
-    for (const name of report.removedNames) {
-      this.loadedUserFonts.delete(name);
-      this.unsavedFonts.delete(name);
-    }
+    this.forgetFonts(report.removedNames);
     let quarantinedAfter: QuarantinedFontEntry[] | null = null;
     for (const digest of report.removedDigests) {
       const removal = await this.removeQuarantineRecord(digest);
