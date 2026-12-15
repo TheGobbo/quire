@@ -122,6 +122,8 @@ export function InspectorTrailingSection({
   const isPreviewBusy = busyMode === 'preview';
   const isApplyBusy = busyMode === 'apply';
   const inputsReadOnly = busyMode !== null || held;
+  const applyLabel = t('inspector.nudgeApply');
+  const previewed = isPreviewResult && resolvedCount > 0;
 
   return (
     <>
@@ -169,6 +171,7 @@ export function InspectorTrailingSection({
             variant={noneResolved ? 'secondary' : 'primary'}
             size="xs"
             busy={isApplyBusy}
+            reserveBusyWidth
             held={!isApplyBusy && (isPreviewBusy || held)}
             disabled={noneResolved}
             title={
@@ -178,16 +181,14 @@ export function InspectorTrailingSection({
                   ? holdTip
                   : t('inspector.nudgeApplyTip')
             }
-            testId={
-              isPreviewResult && resolvedCount > 0
-                ? 'inspector-nudge-apply-previewed'
-                : 'inspector-nudge-apply'
-            }
+            testId={previewed ? 'inspector-nudge-apply-previewed' : 'inspector-nudge-apply'}
             onClick={() => void onRunNudge(false)}
           >
-            {isPreviewResult && resolvedCount > 0
-              ? tp('inspector.nudgeApplyPreviewed', resolvedCount)
-              : t('inspector.nudgeApply')}
+            <span className={styles.nudgeCaption}>
+              <span>{previewed ? tp('inspector.nudgeApplyPreviewed', resolvedCount) : applyLabel}</span>
+              <span aria-hidden="true" data-caption={applyLabel} />
+              <span aria-hidden="true" data-caption={tp('inspector.nudgeApplyPreviewed', items.length)} />
+            </span>
           </QButton>
         </div>
 

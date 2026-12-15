@@ -377,6 +377,26 @@
   overflow-wrap: anywhere;
 }
 
+.nudgeBtns > button:has(.nudgeCaption) {
+  padding-inline: var(--q-space-1);
+  gap: var(--q-space-05);
+}
+
+/* Size the row for both captions before Check, even when only some chapters resolve. */
+.nudgeCaption {
+  display: grid;
+  place-items: center;
+}
+
+.nudgeCaption > span {
+  grid-area: 1 / 1;
+}
+
+.nudgeCaption > [data-caption]::before {
+  content: attr(data-caption);
+  visibility: hidden;
+}
+
 @container ci-dock (max-width: 320px) {
   .nudgeBtns {
     grid-template-columns: 1fr;
