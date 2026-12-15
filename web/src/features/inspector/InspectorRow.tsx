@@ -88,15 +88,14 @@ export function CappedSectionList<T>({
   showMoreTestId,
 }: CappedSectionListProps<T>) {
   const { t, formatNumber } = useI18n();
-  const [pageState, setPageState] = useState({ resetKey, limit: INSPECTOR_PAGE_STEP });
+  // Returning from a phone peek remounts this list. Keep the row mounted after its one-shot reveal.
+  const activeLimit = Math.max(1, Math.ceil((activeIndex + 1) / INSPECTOR_PAGE_STEP)) * INSPECTOR_PAGE_STEP;
+  const [pageState, setPageState] = useState({ resetKey, limit: activeLimit });
   const pendingFocusIdxRef = useRef<number | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
 
   const limit = pageState.resetKey === resetKey ? pageState.limit : INSPECTOR_PAGE_STEP;
-  const effectiveLimit =
-    activeIndex >= limit
-      ? Math.ceil((activeIndex + 1) / INSPECTOR_PAGE_STEP) * INSPECTOR_PAGE_STEP
-      : limit;
+  const effectiveLimit = Math.max(limit, activeLimit);
 
   useEffect(() => {
     const idx = pendingFocusIdxRef.current;

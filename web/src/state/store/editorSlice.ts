@@ -737,7 +737,7 @@ export function createEditorSlice(
     if (fromView === 'spread' && toView === 'edit') {
       const spreadMoved = rt.spreadNavSeq > rt.lastSyncedSpreadSeq;
       if (s.compiledPdfBytes && s.diagnostics) {
-        const hit = chapterForSpreadPage(s.diagnostics, s.activeSpreadPage);
+        const hit = chapterForSpreadPage(s.diagnostics, s.activeSpreadPage, s.selectedNodeId);
         if (!hit) {
           rt.lastSyncedSpreadSeq = rt.spreadNavSeq;
           return;
@@ -993,15 +993,15 @@ export function createEditorSlice(
       );
     },
 
-    jumpToSpreadPage: (page) => {
+    jumpToSpreadPage: (page, nodeId) => {
       const state = get();
       const { diagnostics, structure, selectedNodeId } = state;
       if (!diagnostics || page < 1 || page > diagnostics.total_pages) return;
-      // An excluded chapter has its own preview even after the book is compiled.
-      // Supersede its selection and any pending chapter read before showing the book.
-      if (selectedNodeId !== null && chapterLocation(structure, selectedNodeId).volumeId === null) {
+      // Leave excluded previews and retain the finding's chapter on shared pages.
+      const excluded = selectedNodeId !== null && chapterLocation(structure, selectedNodeId).volumeId === null;
+      if (excluded || (nodeId !== undefined && nodeId !== selectedNodeId)) {
         selection.pick({
-          nodeId: chapterForSpreadPage(diagnostics, page)?.chapter.node_id ?? null,
+          nodeId: chapterForSpreadPage(diagnostics, page, nodeId)?.chapter.node_id ?? null,
           chapter: null,
           preview: null,
           extra: { pendingTextScrollBlock: null },

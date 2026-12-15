@@ -1,6 +1,7 @@
 import type { BookDiagnostics } from '@/client/generated/core';
 import { formatStructuredWarningAtPage, toStructuredList } from '@/client/humanizeError';
 import type { ImposedOutput, QuireClient } from '@/client/types';
+import { chapterOnPage } from '@/features/canvas/readingSync';
 import { countedWarnings } from '@/features/panels/inspectorWarnings';
 import { preflightSources, printPreflight } from '@/features/panels/printPreflight';
 import { DEFAULT_PAPER_CALIPER_MM } from '@/features/imposeOptions/caliperStack';
@@ -773,9 +774,7 @@ export function createRenderSlice(
           return;
         }
       }
-      const match = diagnostics?.chapters.find(
-        (c) => pageNumber >= c.start_page && pageNumber <= c.end_page,
-      );
+      const match = chapterOnPage(diagnostics?.chapters ?? [], pageNumber, get().selectedNodeId);
       if (match) {
         await internals.openChapterForPage(
           match.node_id,

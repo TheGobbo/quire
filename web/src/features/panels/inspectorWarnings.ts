@@ -60,6 +60,10 @@ export function overrideWarningNode({ detail }: InspectorWarning): number | null
     : null;
 }
 
+export function warningChapter(w: InspectorWarning): number | null {
+  return w.detail?.kind === 'static_index_pages' ? w.detail.node_id : overrideWarningNode(w);
+}
+
 export function warningActionsFor(
   warn: InspectorWarning,
   i18n: WarningI18n,
@@ -460,7 +464,7 @@ export function collectEngineWarnings(
     }
     if (w.detail?.kind === 'unreadable_image' && oversized.has(w.detail.asset_id)) return false;
     const formatted = formatStructuredWarning(w, i18n);
-    const chapter = w.detail?.kind === 'static_index_pages' ? w.detail.node_id : overrideWarningNode(w);
+    const chapter = warningChapter(w);
     const key = chapter != null
       ? `${w.code}:${chapter}:${formatted}`
       : w.page ? `${w.page}:${formatted}` : formatted;

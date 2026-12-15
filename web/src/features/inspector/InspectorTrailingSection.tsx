@@ -244,9 +244,9 @@ export function InspectorTrailingSection({
                     data-testid={`trailing-page-${item.node_id}`}
                     data-q-tip={t('images.showInSpread')}
                     onClick={() => {
-                      jumpToSpreadPage(item.page);
+                      jumpToSpreadPage(item.page, item.node_id);
                       onPeek?.(
-                        items.map((s) => ({ kind: 'spread', page: s.page })),
+                        items.map((s) => ({ kind: 'spread', page: s.page, nodeId: s.node_id })),
                         idx,
                       );
                     }}
@@ -299,7 +299,7 @@ export function InspectorTrailingSection({
                     onClick={() => {
                       void selectNode(item.node_id, true);
                       onPeek?.(
-                        items.map((s) => ({ kind: 'text', nodeId: s.node_id })),
+                        items.map((s) => ({ kind: 'text', nodeId: s.node_id, page: s.page })),
                         idx,
                       );
                     }}
