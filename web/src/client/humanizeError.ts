@@ -536,8 +536,13 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
         : tp('warn.missingGlyphsGeneric', detail.distinct_count, {
             count: fi(detail.distinct_count),
           });
-    case 'fallback_font_used':
-      return t('warn.fallbackFontUsed', { font: detail.family, sample: detail.sample });
+    case 'fallback_font_used': {
+      // Private-use glyphs have no shared meaning between the printed font and the UI font.
+      const sample = detail.sample.replace(/\p{Co}+/gu, (run) =>
+        Array.from(run, (char) => `U+${char.codePointAt(0)!.toString(16).toUpperCase()}`).join(' '),
+      );
+      return t('warn.fallbackFontUsed', { font: detail.family, sample });
+    }
     case 'font_fallback':
       return t('warn.fontFallback', {
         font: detail.requested_font,
