@@ -1,3 +1,4 @@
+import type { PreviewChapterArgs, SetTypographyArgs } from '../src/client/generated/core';
 import { buildSampleEpub, buildSamplePng, buildZip, extractZipEntries } from './fixtures';
 import {
   closeTutorialGuide,
@@ -23,26 +24,53 @@ async function raiseImageTooLargeNotice(page: Page): Promise<void> {
   });
 }
 
-// Intercept one real browser-engine request, leaving all other worker traffic untouched.
+// Intercept one matching preview or artwork change, then restore the transport.
 type HeldPageWrite = Window & { releasePageWrite?: () => Promise<void> };
 
 async function interceptBookPageRequest(page: Page, kind: 'page' | 'impact' | 'frame' | 'preview') {
   await page.evaluate((kind) => {
+    type Command = {
+      preview_chapter?: Pick<PreviewChapterArgs, 'page_kind'>;
+      set_typography?: Partial<Pick<SetTypographyArgs, 'dry_run' | 'patch'>>;
+    };
+    const matches = (cmd: Command | undefined, preview: boolean) =>
+      kind === 'page' ? cmd?.preview_chapter?.page_kind === 'end_page'
+        : kind === 'impact' ? cmd?.set_typography?.dry_run
+        : kind === 'preview' ? preview
+        : !cmd?.set_typography?.dry_run && cmd?.set_typography?.patch?.title_page_framing;
+    if (document.querySelector('[data-quire-runtime="local_native"]')) {
+      const send = window.fetch;
+      window.fetch = async (...args) => {
+        const [input, init] = args;
+        if (typeof input !== 'string') return send(...args);
+        const url = new URL(input, location.href);
+        const params = url.pathname === '/mcp' && typeof init?.body === 'string'
+          ? JSON.parse(init.body).params : undefined;
+        const preview = url.pathname === '/api/asset' && url.searchParams.get('preview') === '1';
+        if (!matches(params && { [params.name]: params.arguments }, preview)) return send(...args);
+        window.fetch = send;
+        if (kind === 'page' || kind === 'impact') throw new Error('Preview refused');
+        return new Promise<Response>((deliver) => {
+          (window as HeldPageWrite).releasePageWrite = async () => {
+            const response = await send(...args);
+            if (!response.ok) throw new Error(`Unexpected preview response: ${response.status}`);
+            // Wait for the client to consume the real payload before stepping the debounce clock.
+            const read = kind === 'frame' ? 'json' : 'arrayBuffer';
+            const consume = response[read].bind(response);
+            await new Promise<void>((consumed) => {
+              response[read] = () => consume().finally(consumed);
+              deliver(response);
+            });
+          };
+        });
+      };
+      return;
+    }
     const post = Worker.prototype.postMessage;
     Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
-      const msg = args[0] as {
-        id: number;
-        method: string;
-        args: Array<{
-          preview_chapter?: { page_kind?: string };
-          set_typography?: { dry_run?: boolean; patch?: { title_page_framing?: unknown } };
-        }>;
-      };
-      const cmd = msg.method === 'command' ? msg.args[0] : null;
-      const match = kind === 'page' ? cmd?.preview_chapter?.page_kind === 'end_page'
-        : kind === 'impact' ? cmd?.set_typography?.dry_run
-        : kind === 'preview' ? msg.method === 'getAssetPreview'
-        : cmd?.set_typography?.patch?.title_page_framing;
+      const msg = args[0] as { id: number; method: string; args: Command[] };
+      const cmd = msg.method === 'command' ? msg.args[0] : undefined;
+      const match = matches(cmd, msg.method === 'getAssetPreview');
       const send = () => post.apply(this, args as Parameters<Worker['postMessage']>);
       if (!match) return send();
       Worker.prototype.postMessage = post;
@@ -65,8 +93,7 @@ async function interceptBookPageRequest(page: Page, kind: 'page' | 'impact' | 'f
   }, kind);
 }
 
-test('Book Pages shows only the requested preview and keeps newer artwork steps through late replies', async ({ page }, testInfo) => {
-  test.skip(testInfo.project.name !== 'browser-wasm', 'Controls worker delivery in the browser runtime');
+test('Book Pages shows only the requested preview and keeps newer artwork steps through late replies', async ({ page }) => {
   await openStudio(page);
   const title = 'Page revisions';
   await importEpubFromWelcome(page, 'pages.epub', buildSampleEpub({ title }), title);
@@ -154,8 +181,7 @@ async function holdPageArtwork(page: Page, name: string, overwrite = false) {
   };
 }
 
-test('a same-name page replacement preserves the old image without offering stale pan controls', async ({ page }, testInfo) => {
-  test.skip(testInfo.project.name !== 'browser-wasm', 'Controls worker delivery in the browser runtime');
+test('a same-name page replacement preserves the old image without offering stale pan controls', async ({ page }) => {
   const id = (testId: string) => page.getByTestId(testId);
   await openStudio(page);
   await importEpubFromWelcome(page, 'pages.epub', buildSampleEpub(), 'The Bindery Chronicles');

@@ -948,8 +948,7 @@ test('Creep follows the innermost sheet when the largest signature moves or ties
   }
 });
 
-test('Creep draws from one live geometry request per step and saves the last setting on close', async ({ page }, testInfo) => {
-  test.skip(testInfo.project.name !== 'browser-wasm', 'Counts browser worker commands');
+test('Creep draws from one live geometry request per step and saves the last setting on close', async ({ page }) => {
   await openTutorialImpose(page, { width: 1366, height: 800 });
   await openOptionsSection(page, 'creep', 'impose-options-dialog');
   await page.getByTestId('impose-preview-creep-view-edge').click();
@@ -960,21 +959,35 @@ test('Creep draws from one live geometry request per step and saves the last set
   await page.evaluate(() => {
     const events: string[] = [];
     (window as Traced).creepCommands = events;
+    const refuse = (command?: string) => {
+      if (command === 'preview_imposition' || command === 'set_imposition' || command === 'inspect_structure') {
+        events.push(command);
+      }
+      if (command !== 'preview_imposition' || !(window as Traced).failNextPreview) return false;
+      (window as Traced).failNextPreview = false;
+      return true;
+    };
+    if (document.querySelector('[data-quire-runtime="local_native"]')) {
+      const send = window.fetch;
+      window.fetch = async (...args) => {
+        const [url, init] = args;
+        if (typeof url === 'string' && typeof init?.body === 'string') {
+          const command = url.endsWith('/api/impose/preview') ? 'preview_imposition'
+            : url.endsWith('/mcp') ? JSON.parse(init.body).params?.name : undefined;
+          if (refuse(command)) throw new Error('Preview unavailable');
+        }
+        return send(...args);
+      };
+      return;
+    }
     const post = Worker.prototype.postMessage;
     Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
       const msg = args[0] as { id: number; method: string; args: Record<string, unknown>[] };
-      if (msg.method === 'command') {
-        const command = Object.keys(msg.args[0])[0];
-        if (['preview_imposition', 'set_imposition', 'inspect_structure'].includes(command)) {
-          events.push(command);
-        }
-        if (command === 'preview_imposition' && (window as Traced).failNextPreview) {
-          (window as Traced).failNextPreview = false;
-          queueMicrotask(() => this.dispatchEvent(new MessageEvent('message', {
-            data: { id: msg.id, ok: false, error: 'Preview unavailable', errorCode: 'internal' },
-          })));
-          return;
-        }
+      if (msg.method === 'command' && refuse(Object.keys(msg.args[0])[0])) {
+        queueMicrotask(() => this.dispatchEvent(new MessageEvent('message', {
+          data: { id: msg.id, ok: false, error: 'Preview unavailable', errorCode: 'internal' },
+        })));
+        return;
       }
       return post.apply(this, args as Parameters<Worker['postMessage']>);
     };
