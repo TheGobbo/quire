@@ -1240,20 +1240,67 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     expect(compiled.compileState).toBe('ready');
   });
 
-  test('matching images keep one selection across windowed rows, phone review and Undo', async ({ page }) => {
-    const id = (name: string) => page.getByTestId(name);
+  function illustratedFiles(names: string[]) {
     const files = extractZipEntries(buildSampleEpub({ chapters: 1, paragraphsPerChapter: 1 }));
     const chapter = files.find((entry) => entry.name.endsWith('/chap1.xhtml'))!;
     const manifest = files.find((entry) => entry.name.endsWith('.opf'))!;
-    const editions = ['North', 'South'].map((side) => `PineForest-Gatefold-${side}-Chapter-Proof-2026-v3`);
-    const matches = [...editions, ...Array.from({ length: 34 }, (_, i) => `art-${String(i).padStart(2, '0')}`)];
-    for (const [i, name] of [...matches, 'broken'].entries()) {
+    for (const [i, name] of names.entries()) {
       files.push({ name: `OEBPS/${name}.png`, data: buildSamplePng(100 + i, 90) });
       manifest.data = Buffer.from(manifest.data.toString().replace('</manifest>',
-        `<item id="${name}" href="${name}.png" media-type="image/png"/></manifest>`));
+        `<item id="figure-${i}" href="${name}.png" media-type="image/png"/></manifest>`));
       chapter.data = Buffer.from(chapter.data.toString().replace('</body>',
         `<figure><img src="${name}.png" alt="${name}"/></figure></body>`));
     }
+    return files;
+  }
+
+  test('single illustrations round-trip under the same names and bytes as Download all', async ({ page }) => {
+    const id = (name: string) => page.getByTestId(name);
+    const names = ['atlas/plate', 'PLATE', 'sea-wall', 'sea+wall', 'île.3', 'leaves'.repeat(14), 'reed'];
+    const files = illustratedFiles(names);
+    const download = async (button: string) => {
+      const [file] = await Promise.all([page.waitForEvent('download'), id(button).click()]);
+      return { name: file.suggestedFilename(), data: await readDownloadBuffer(file) };
+    };
+    const zip = async () => extractZipEntries((await download('images-download-all')).data);
+    await openStudio(page, { width: 1366, height: 768 });
+    await importEpubFromWelcome(page, 'plates.epub', buildZip(files), 'The Bindery Chronicles');
+    await id('ribbon-tab-edit').click();
+    await id('ribbon-open-images').click();
+    const original = await zip();
+    const picked = [];
+    for (const stem of names) {
+      const path = `OEBPS/${stem}.png`;
+      const row = id(`image-rail-card-${path}`);
+      await row.click();
+      await expect(row).toHaveAttribute('aria-selected', 'true');
+      const single = await download('image-download-one');
+      expect(single.data).toEqual(files.find((file) => file.name === path)!.data);
+      expect(original).toContainEqual(single);
+      picked.push({ name: single.name, mimeType: 'image/png', buffer: single.data });
+    }
+    const input = id('images-replace-all-input');
+    const apply = id('replace-all-apply');
+    await input.setInputFiles(picked);
+    await expect(id('replace-all-summary')).toContainText(`Unchanged: ${picked.length}`);
+    await expect(apply).toBeDisabled();
+    await id('replace-all-cancel').click();
+
+    const edited = { ...picked[0], buffer: buildSamplePng(319, 143) };
+    await input.setInputFiles([edited, ...picked.slice(1)]);
+    await expect(id('replace-all-summary')).toContainText('Replace: 1');
+    await id('replace-all-select-matches').check();
+    await apply.click();
+    await expect(id('images-replace-all-dialog')).toBeHidden();
+    expect(await zip()).toEqual(original.map((item) =>
+      item.name === edited.name ? { ...item, data: edited.buffer } : item));
+  });
+
+  test('matching images keep one selection across windowed rows, phone review and Undo', async ({ page }) => {
+    const id = (name: string) => page.getByTestId(name);
+    const editions = ['North', 'South'].map((side) => `PineForest-Gatefold-${side}-Chapter-Proof-2026-v3`);
+    const matches = [...editions, ...Array.from({ length: 34 }, (_, i) => `art-${String(i).padStart(2, '0')}`)];
+    const files = illustratedFiles([...matches, 'broken']);
     const replacements = matches.map((name, i) => ({ name: `${name}.png`, data: buildSamplePng(200 + i, 150) }));
     const loose = (entry: { name: string; data: Buffer }) => ({
       name: entry.name, mimeType: 'image/png', buffer: entry.data,

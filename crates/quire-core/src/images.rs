@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{self, Cursor, Read};
 use std::sync::OnceLock;
 
@@ -1873,12 +1873,14 @@ pub fn compute_book_asset_export_names(work: &Work) -> Vec<(AssetId, String)> {
         }
     }
     let mut used_names_lower: HashSet<String> = HashSet::with_capacity(ordered_ids.len());
+    let mut next_suffix = HashMap::new();
     let mut out = Vec::with_capacity(ordered_ids.len());
     for id in ordered_ids {
         let Some(asset) = work.assets.get(id) else {
             continue;
         };
-        let fname = safe_zip_asset_filename(&id.0, &asset.mime, &mut used_names_lower);
+        let (stem, ext) = zip_asset_parts(&id.0, &asset.mime);
+        let fname = unique_zip_name(&stem, &ext, &mut used_names_lower, &mut next_suffix);
         out.push((id.clone(), fname));
     }
     out
@@ -1891,6 +1893,11 @@ pub fn safe_zip_asset_filename(
     mime: &str,
     used_lower: &mut HashSet<String>,
 ) -> String {
+    let (stem, ext) = zip_asset_parts(asset_id, mime);
+    unique_zip_name(&stem, &ext, used_lower, &mut HashMap::new())
+}
+
+fn zip_asset_parts(asset_id: &str, mime: &str) -> (String, String) {
     let base = asset_id.rsplit(['/', '\\']).next().unwrap_or("").trim();
     let (raw_stem, raw_ext) = match base.rsplit_once('.') {
         Some((s, e)) if !s.is_empty() && !e.is_empty() && e.len() <= 10 => (s, Some(e)),
@@ -1940,17 +1947,32 @@ pub fn safe_zip_asset_filename(
         stem.to_string()
     };
 
+    (stem, ext)
+}
+
+fn numbered_stem(stem: &str, n: usize) -> String {
+    format!("{stem}_{n}")
+}
+
+fn unique_zip_name(
+    stem: &str,
+    ext: &str,
+    used_lower: &mut HashSet<String>,
+    next_suffix: &mut HashMap<String, usize>,
+) -> String {
     let first = format!("{stem}.{ext}");
     if used_lower.insert(first.to_ascii_lowercase()) {
         return first;
     }
-    let mut n = 2usize;
+    // No name is removed during an export. Rechecking earlier suffixes would
+    // make a book with the same basename in every chapter quadratic.
+    let n = next_suffix.entry(first.to_ascii_lowercase()).or_insert(2);
     loop {
-        let candidate = format!("{stem}_{n}.{ext}");
+        let candidate = format!("{}.{ext}", numbered_stem(stem, *n));
+        *n += 1;
         if used_lower.insert(candidate.to_ascii_lowercase()) {
             return candidate;
         }
-        n += 1;
     }
 }
 

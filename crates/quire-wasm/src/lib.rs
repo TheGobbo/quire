@@ -828,6 +828,11 @@ impl WasmQuireSession {
         self.inner.has_custom_asset(id)
     }
 
+    pub fn book_asset_export_name(&self, asset_id: &str) -> Option<String> {
+        self.inner
+            .book_asset_export_name(&AssetId(asset_id.to_string()))
+    }
+
     pub fn get_asset_mime(&self, asset_id: &str) -> Result<String, JsValue> {
         self.inner
             .get_asset(&AssetId(asset_id.to_string()))

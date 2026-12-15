@@ -1605,6 +1605,16 @@ impl QuireSession {
         })
     }
 
+    /// Pair an explicit download with its ZIP entry in the same session read as `get_asset`.
+    /// A custom asset may have bytes but never owns a book illustration's filename.
+    pub fn book_asset_export_name(&self, id: &AssetId) -> Option<String> {
+        let work = self.project.as_ref()?.work()?;
+        work.assets.get(id)?;
+        crate::images::compute_book_asset_export_names(work)
+            .into_iter()
+            .find_map(|(key, name)| (&key == id).then_some(name))
+    }
+
     /// Exports every book illustration in `work.assets` into a Stored (uncompressed) ZIP archive
     /// with sanitized, basename-safe, collision-free filenames. Referenced illustrations appear
     /// first in reading order, followed by any unreferenced book assets in deterministic key order.

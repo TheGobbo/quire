@@ -971,6 +971,38 @@ describe('createStudioStore (assets, fonts & images)', () => {
     },
   );
 
+  it('never downloads unnamed, remapped or superseded illustration replies', async () => {
+    const item = makeTestImageDiagnostic({ asset_id: 'art/plate.png', export_name: 'plate_2.png' });
+    const triggerDownload = vi.fn();
+    const client = createMockClient({
+      inspectImages: async () => [item],
+      getAssetBytes: vi.fn(),
+    });
+    const handle = createStudioStore({ createClient: async () => client, triggerDownload });
+    const state = handle.store.getState;
+    try {
+      await state().connectClient();
+      await state().importManuscript(makeFile('book.epub', [0x50, 0x4b]));
+      const original = { mime: item.mime, bytes: new Uint8Array([1, 2]) };
+      for (const export_name of [undefined, 'plate.png']) {
+        vi.mocked(client.getAssetBytes).mockResolvedValueOnce({ ...original, export_name });
+        await state().downloadBookAsset(item.asset_id);
+        expect(state().lastError).toBeTruthy();
+      }
+      vi.mocked(client.getAssetBytes).mockResolvedValue({ ...original, export_name: item.export_name! });
+      const download = () => state().downloadBookAsset(item.asset_id);
+      const oldPick = download();
+      state().setSelectedImageAssetId('other.png');
+      await oldPick;
+      const oldBook = download();
+      handle.store.setState({ projectGen: state().projectGen + 1 });
+      await oldBook;
+      expect(triggerDownload).not.toHaveBeenCalled();
+    } finally {
+      handle.dispose();
+    }
+  });
+
   it('replaceBookAsset updates images, bumps assetVersion across replace/undo/redo, and downloads single or ZIP', async () => {
     const lowImg = makeTestImageDiagnostic({
       asset_id: 'OEBPS/images/fig-1.jpeg',
@@ -984,6 +1016,7 @@ describe('createStudioStore (assets, fonts & images)', () => {
     const highImg = makeTestImageDiagnostic({
       asset_id: 'OEBPS/images/fig-1.jpeg',
       mime: 'image/png',
+      export_name: 'fig-1_3.png',
       width_px: 1200,
       height_px: 900,
       effective_dpi: 300,
@@ -1000,6 +1033,7 @@ describe('createStudioStore (assets, fonts & images)', () => {
       }),
       getAssetBytes: vi.fn(async () => ({
         mime: currentImg.mime,
+        export_name: currentImg.export_name ?? undefined,
         bytes: new Uint8Array([137, 80, 78, 71]),
       })),
       exportBookAssetsZip: vi.fn(async () => new Uint8Array([0x50, 0x4b, 0x03, 0x04, 1])),
@@ -1056,7 +1090,7 @@ describe('createStudioStore (assets, fonts & images)', () => {
     await store.getState().downloadBookAsset('OEBPS/images/fig-1.jpeg');
     expect(triggerDownload).toHaveBeenLastCalledWith(
       new Uint8Array([137, 80, 78, 71]),
-      'fig-1.png',
+      highImg.export_name,
       'image/png',
     );
 

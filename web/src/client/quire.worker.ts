@@ -682,7 +682,9 @@ async function handleCall(
           const mime = s.get_asset_mime(assetId);
           const bytes = s.get_asset_bytes(assetId, method === 'getAssetPreview');
           if (!bytes) return { value: null };
-          return { value: { mime, bytes }, transfer: [bytes.buffer] };
+          const export_name = method === 'getAssetBytes' && !category
+            ? s.book_asset_export_name(assetId) : undefined;
+          return { value: { mime, bytes, export_name }, transfer: [bytes.buffer] };
         } catch (err) {
           if (!(err instanceof Error && 'code' in err && err.code === 'asset_not_found')) throw err;
         }

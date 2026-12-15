@@ -992,14 +992,23 @@ fn handle_asset(
         }
     };
     let category = query_param(query, "category");
-    let Some((session_asset, library_updates)) =
+    let preview = query_param(query, "preview").as_deref() == Some("1");
+    let download =
+        !preview && category.is_none() && query_param(query, "download").as_deref() == Some("1");
+    let Some((session_asset, export_name, library_updates)) =
         with_session(stream, state, sid, &srv, reply.cors_origin, |server| {
             server.sync_library();
+            let id = AssetId(asset_id.clone());
             let asset = server
                 .session
-                .get_asset(&AssetId(asset_id.clone()))
+                .get_asset(&id)
                 .map(|(mime, bytes)| (mime.to_string(), bytes.to_vec()));
-            (asset, server.library_updates)
+            let export_name = if download {
+                server.session.book_asset_export_name(&id)
+            } else {
+                None
+            };
+            (asset, export_name, server.library_updates)
         })?
     else {
         return Ok(ConnAction::Close);
@@ -1010,7 +1019,6 @@ fn handle_asset(
             .assets()
             .read_craft_asset(category.as_deref(), &asset_id)
     });
-    let preview = query_param(query, "preview").as_deref() == Some("1");
     let Some((mime, bytes)) = asset_data else {
         // A thumbnail can outlive its row during a removal or project switch.
         // Explicit downloads still report the missing asset.
@@ -1040,8 +1048,10 @@ fn handle_asset(
         return Ok(ConnAction::Close);
     };
     let safe_mime = quire_core::sanitize_mime_type(&mime, &bytes);
+    let disposition = export_name.map(|name| format_content_disposition("attachment", &name));
     let opts = ResponseOptions {
         content_type: Some(&safe_mime),
+        content_disposition: disposition.as_deref(),
         session_id: Some(sid),
         library_updates,
         cache_control: Some("no-store"),

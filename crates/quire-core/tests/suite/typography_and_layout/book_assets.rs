@@ -375,6 +375,20 @@ fn export_book_assets_zip_sanitizes_resolves_collisions_and_rejects_empty_books(
             .any(|(n, b)| n == "con_img.png" && *b == png_a)
     );
 
+    for (id, asset) in &session.project().unwrap().work().unwrap().assets.items {
+        let name = session.book_asset_export_name(id).unwrap();
+        assert!(
+            payloads
+                .iter()
+                .any(|(n, b)| *n == name && *b == asset.bytes)
+        );
+    }
+    assert!(
+        session
+            .book_asset_export_name(&AssetId("missing".into()))
+            .is_none()
+    );
+
     // Book with zero illustrations rejects export cleanly.
     let empty_work = Work {
         metadata: WorkMetadata {
@@ -405,4 +419,31 @@ fn export_book_assets_zip_sanitizes_resolves_collisions_and_rejects_empty_books(
         ),
         "expected empty-illustrations rejection, got: {err:?}"
     );
+}
+
+#[test]
+fn bulk_zip_names_match_sequential_allocation_even_when_real_stems_claim_suffixes() {
+    use quire_core::images::{compute_book_asset_export_names, safe_zip_asset_filename};
+    use std::collections::HashSet;
+    let png = common::make_png(2, 2);
+    let mut work = Work::default();
+    for i in 0..240 {
+        let stem = match i % 5 {
+            0 => format!("Plate_{}", i / 5 + 2),
+            1 => "PLATE".into(),
+            2 => "plate".into(),
+            3 => "Plate_3".into(),
+            _ => "Plate_3_2".into(),
+        };
+        work.assets.insert(
+            format!("chapters/{i:03}/{stem}.png"),
+            "image/png",
+            png.clone(),
+        );
+    }
+    let mut used = HashSet::new();
+    for (id, name) in compute_book_asset_export_names(&work) {
+        let mime = &work.assets.get(&id).unwrap().mime;
+        assert_eq!(name, safe_zip_asset_filename(&id.0, mime, &mut used));
+    }
 }

@@ -302,7 +302,7 @@ pub(super) fn build_response_headers(
              Vary: Origin\r\n\
              Access-Control-Allow-Methods: GET, HEAD, POST, DELETE, OPTIONS\r\n\
              Access-Control-Allow-Headers: Content-Type, Accept, Mcp-Session-Id, X-Filename, X-Quire-Skip-File-Output\r\n\
-             Access-Control-Expose-Headers: Mcp-Session-Id, X-Quire-Library-Revision, X-Quire-Book-Asset-Revision\r\n"
+             Access-Control-Expose-Headers: Content-Disposition, Mcp-Session-Id, X-Quire-Library-Revision, X-Quire-Book-Asset-Revision\r\n"
         );
     }
     if let Some(ct) = opts.content_type {

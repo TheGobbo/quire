@@ -619,6 +619,8 @@ export interface RuntimeInfo {
 }
 
 export interface AssetBinary {
+  /** Only explicit book illustration downloads carry a name from the current ZIP inventory. */
+  export_name?: string;
   mime: string;
   bytes: Uint8Array;
 }
