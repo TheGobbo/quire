@@ -1482,11 +1482,10 @@
   }
 }
 
-/* On short phones a pinned figure and warnings can leave less than one field
-   above the scroll cue. Give the expanded layout one scroller, including the
-   space for focus rings at the edges of the rail and settings. */
+/* Even collapsed, the preview toolbar, rail and footer can leave no room for a
+   field on short phones. Let them share one scroller with space for focus rings. */
 @media (max-width: 900px) and (max-height: 500px), (max-width: 640px) and (max-height: 640px) {
-  .optBody:has(> .optStage:not([data-collapsed='true'])) {
+  .optBody:has(> .optStage) {
     display: flex;
     flex-direction: column;
     overflow-y: auto;
@@ -1495,18 +1494,18 @@
     gap: var(--q-space-2);
   }
 
-  .optBody:has(> .optStage:not([data-collapsed='true'])) > .optStage {
+  .optBody:has(> .optStage) > .optStage {
     order: -1;
     flex: none;
   }
 
-  .optBody:has(> .optStage:not([data-collapsed='true'])) > .optRail {
+  .optBody:has(> .optStage) > .optRail {
     flex: none;
   }
 
-  .optBody:has(> .optStage:not([data-collapsed='true'])) > .optSide,
-  .optBody:has(> .optStage:not([data-collapsed='true'])) .optScrollWrap,
-  .optBody:has(> .optStage:not([data-collapsed='true'])) .optScroll {
+  .optBody:has(> .optStage) > .optSide,
+  .optBody:has(> .optStage) .optScrollWrap,
+  .optBody:has(> .optStage) .optScroll {
     flex: none;
     overflow: visible;
   }

@@ -125,6 +125,28 @@ test('Book Pages shows only the requested preview and keeps newer artwork steps 
   await expect(zoom).toHaveValue('102');
 });
 
+test.describe('Illustrations on a short touch screen', () => {
+  test.use({ hasTouch: true });
+
+  test('the collapsed toolbar and wrapped footer leave the last field reachable', async ({ page }) => {
+    const id = (name: string) => page.getByTestId(name);
+    await page.addInitScript(() => localStorage.setItem('quire.locale', 'fr'));
+    await openStudio(page, { width: 568, height: 320 });
+    await importEpubFromWelcome(page, 'short.epub', buildSampleEpub({ paragraphsPerChapter: 2 }));
+    await expect(id('preview-svg-page-1')).toBeVisible({ timeout: 30_000 });
+    await id('ribbon-tab-edit').click();
+    await id('ribbon-open-images').click();
+    const last = id('image-cap-natural-switch');
+    await expect(last).toBeVisible();
+    await expect(id('toast-ok')).toHaveCount(0);
+    await last.click();
+    await expect(last).not.toBeChecked();
+    await expect(last).toBeInViewport({ ratio: 1 });
+    await id('images-close').click();
+    await expect(id('images-dialog')).toBeHidden();
+  });
+});
+
 test.describe('Image framing, rotation, alignment, and full-page artwork fit', () => {
   test('a repeated illustration follows the focused figure in quick preview, print and text', async ({ page }) => {
     const id = (name: string) => page.getByTestId(name);
