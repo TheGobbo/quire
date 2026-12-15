@@ -508,7 +508,7 @@ function PhoneReturnBar() {
         if (!item) return;
         setInspectorPeek({ ...inspectorPeek, index: next });
         if (item.kind === 'spread' && item.page !== undefined) {
-          jumpToSpreadPage(item.page);
+          jumpToSpreadPage(item.page, item.nodeId);
         } else if (item.kind === 'text' && item.nodeId !== undefined) {
           if (item.blockIndex === undefined) void selectNode(item.nodeId, true);
           else void jumpToBlock(item.nodeId, item.blockIndex);

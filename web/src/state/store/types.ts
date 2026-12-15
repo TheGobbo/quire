@@ -213,13 +213,15 @@ export interface EditToolState {
 
 export interface InspectorPeekItem {
   kind: 'spread' | 'text';
+  /** Original finding index when several rows can refer to the same paragraph or page. */
+  row?: number;
   page?: number;
   nodeId?: number;
   blockIndex?: number;
 }
 
 export interface InspectorPeekState {
-  /** When stepping through page warnings, reveal the last page visited on return. */
+  /** Reveal the last finding visited on return. */
   section?: InspectorTabId;
   items: InspectorPeekItem[];
   index: number;
@@ -338,7 +340,7 @@ export interface StudioState {
   /** True once the inspector has been opened in this project (preserves user's open set). */
   inspectorHasOpened: boolean;
   /** One-shot reveal target scrolled and focused when an opener jumps to a section. */
-  inspectorReveal: { section: InspectorTabId; token: number; page?: number } | null;
+  inspectorReveal: { section: InspectorTabId; token: number; item?: InspectorPeekItem } | null;
   inspectorPrintReport: (InspectorPrintReport & { volumeId: number; version: number }) | null;
   /** Persisted nudge limits (null = use `ContractBounds` default). */
   inspectorNudgeMaxLeading: number | null;
@@ -584,7 +586,7 @@ export interface StudioActions {
   setSelectedImageAssetId: (assetId: string | null) => void;
   setActiveSpreadPage: (page: number) => void;
   /** Jump to a page of the compiled book, leaving any excluded chapter preview. */
-  jumpToSpreadPage: (page: number) => void;
+  jumpToSpreadPage: (page: number, nodeId?: number) => void;
   setActiveSheetIndex: (idx: number) => void;
   setPreviewSpreadPage: (page: number) => void;
   openSplitEditor: (targetPages?: number) => void;

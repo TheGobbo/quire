@@ -74,6 +74,17 @@ describe('readingSync', () => {
     expect(chapterForSpreadPage(diag, 12)).toBeNull();
   });
 
+  it('preserves any chapter sharing the target page without following it off the page', () => {
+    const diag = makeDiagnostics();
+    diag.chapters[1]!.start_page = 5;
+    for (const chapter of diag.chapters) {
+      expect(chapterForSpreadPage(diag, 5, chapter.node_id)?.chapter).toBe(chapter);
+    }
+    expect(chapterForSpreadPage(diag, 5, 99)?.chapter).toBe(diag.chapters[0]);
+    expect(chapterForSpreadPage(diag, 4, 20)?.chapter).toBe(diag.chapters[0]);
+    expect(chapterForSpreadPage(diag, 7, 10)?.chapter).toBe(diag.chapters[1]);
+  });
+
   it('round-trips every page in a multi-page chapter cleanly through block indices', () => {
     for (const [startPage, endPage, totalBlocks] of [
       [3, 6, 20],

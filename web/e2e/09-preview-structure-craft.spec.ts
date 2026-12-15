@@ -293,6 +293,56 @@ test('Inspector links leave an excluded preview and open the printed chapter wit
 });
 
 for (const width of [390, 1366]) {
+  test(`Inspector links keep the named chapter when several share a page at ${width}px`, async ({ page }) => {
+    const id = (name: string) => page.getByTestId(name);
+    const studio = await openStudio(page, { width, height: 844 });
+    await id('input-import-file').setInputFiles({
+      name: 'indices.md',
+      mimeType: 'text/markdown',
+      buffer: Buffer.from([
+        '# Opening', 'Front text.',
+        '# Index A', 'Apples, 3', 'Apricots, 5', 'Avocados, 8',
+        '# Index B', 'Birds, 19', 'Boats, 21', 'Buildings, 22',
+      ].join('\n\n')),
+    });
+    await id('preview-svg-page-1').waitFor();
+    await id('ribbon-tab-typeset').click();
+    await id('btn-more-typeset-options').click();
+    await openOptionsSection(page, 'opener');
+    await id('select-chapter-start').click();
+    await page.getByRole('option', { name: /Same page/i }).click();
+    await page.keyboard.press('Escape');
+    await expect(id('typeset-craft-dialog')).toBeHidden();
+    await expect(studio).toHaveAttribute('data-quire-busy', '');
+    if (!await id('ribbon-compile-book').isVisible()) await id('ribbon-tab-typeset').click();
+    await id('ribbon-compile-book').click();
+    await expect(id('spread-toolbar')).toBeVisible();
+    await id('status-inspector-toggle').click();
+    const links = id('inspector-warning-page');
+    await expect(links).toHaveCount(2);
+    const target = await links.last().getAttribute('data-inspector-page');
+    await expect(links.first()).toHaveAttribute('data-inspector-page', target!);
+    await links.last().click();
+    const printed = id(`spread-page-${target}`);
+    await expect(printed).toBeVisible();
+    if (width === 390) {
+      await expect(id('phone-return-pos')).toHaveText('2 of 2');
+      await id('phone-return-back').click();
+      await expect(links.last()).toBeFocused();
+      await links.last().click();
+      await id('phone-return-next').click();
+      await id('view-mode-edit').click();
+      await expect(id('block-prose-2-0')).toHaveText('Apples, 3');
+    } else {
+      await expect(id('tree-node-3')).toHaveAttribute('aria-selected', 'true');
+      await printed.dblclick();
+      await expect(id('block-prose-3-0')).toHaveText('Birds, 19');
+      await links.first().click();
+      await id('view-mode-edit').click();
+      await expect(id('block-prose-2-0')).toHaveText('Apples, 3');
+    }
+  });
+
   test(`Inspector actions focus the affected book option or ribbon field at ${width}px`, async ({ page }) => {
     const id = (name: string) => page.getByTestId(name);
     await openStudio(page, { width, height: 844 });

@@ -35,6 +35,9 @@ test('Inspector text navigation follows the chosen finding until an edit invalid
   await expect(actions.nth(1)).toBeVisible();
   const total = await actions.count();
   await actions.last().click();
+  await id('phone-return-back').click();
+  await expect(actions.last()).toBeFocused();
+  await actions.last().click();
   await expect(id('phone-return-pos')).toHaveText(`${total} of ${total}`);
   await id('phone-return-next').click();
   await expect(id('phone-return-pos')).toHaveText(`1 of ${total}`);
@@ -44,6 +47,34 @@ test('Inspector text navigation follows the chosen finding until an edit invalid
   await expect(id('phone-return-next')).toHaveCount(0);
   await id('phone-return-back').click();
   await expect(id('inspector-compile-btn')).toBeVisible();
+});
+
+test('Inspector returns to the last visited page or text action beyond the first list page', async ({ page }) => {
+  const id = (name: string) => page.getByTestId(name);
+  await openStudio(page, { width: 390, height: 844 });
+  await id('input-import-file').setInputFiles({
+    name: 'short-ends.epub', mimeType: 'application/epub+zip',
+    buffer: buildSampleEpub({ chapters: 58, paragraphsPerChapter: 8 }),
+  });
+  await id('preview-svg-page-1').waitFor();
+  await id('ribbon-tab-typeset').click();
+  await id('ribbon-compile-book').click();
+  await expect(id('spread-toolbar')).toBeVisible();
+  await id('status-inspector-toggle').click();
+  await id('inspector-trailing-show-more').click();
+  for (const action of ['edit', 'page']) {
+    const rows = page.locator(`[data-testid^="trailing-${action}-"]`);
+    const total = await rows.count();
+    expect(total).toBeGreaterThan(50);
+    await rows.first().click();
+    await id('phone-return-prev').click();
+    await expect(id('phone-return-pos')).toHaveText(`${total} of ${total}`);
+    await id('phone-return-back').click();
+    const target = rows.nth(total - 1);
+    await expect(target).toBeFocused();
+    await expect(target).toBeInViewport({ ratio: 1 });
+    await target.click({ trial: true });
+  }
 });
 
 interface AuditReport {

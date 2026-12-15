@@ -280,13 +280,13 @@ export function createUiSlice(
     setInspectorScrollTop: (top) => set({ inspectorScrollTop: top }),
     returnToInspectorFromPeek: () =>
       set(({ inspectorPeek, inspectorReveal }) => {
-        const page = inspectorPeek?.items[inspectorPeek.index]?.page;
+        const item = inspectorPeek?.items[inspectorPeek.index];
         const section = inspectorPeek?.section;
         return {
           inspectorPeek: null,
           inspectorOpen: true,
-          inspectorReveal: section && page
-            ? { section, page, token: (inspectorReveal?.token ?? 0) + 1 }
+          inspectorReveal: section && item
+            ? { section, item, token: (inspectorReveal?.token ?? 0) + 1 }
             : null,
         };
       }),
