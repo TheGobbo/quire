@@ -162,6 +162,17 @@ test.describe('Exit Doors manuscript export (EPUB, DOCX, Markdown, Typst)', () =
       expect(clipText).toContain('Exit Doors Proof');
     }
 
+    // Plain HTTP may only have the temporary-textarea copy path.
+    await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { value: undefined }));
+    await copyBtn.press('Enter');
+    await expect(copyBtn).toBeFocused();
+    const submit = page.getByTestId('export-manuscript-submit');
+    await submit.evaluate((button) => {
+      document.addEventListener('copy', () => button.focus(), { once: true });
+    });
+    await copyBtn.press('Enter');
+    await expect(submit).toBeFocused();
+
     // 4. Switch to Self-Contained Typst Source (.zip): scope locks to single physical volume.
     await page.getByTestId('export-format-typst_bundle').click();
     await expect(page.getByTestId('export-scope-typst-note')).toBeVisible();
