@@ -51,11 +51,16 @@ export function nextOriginal(items: SampleOccurrenceItem[], cursor?: FindCursor)
   return first && before(first, cursor.stop) ? 0 : -1;
 }
 
-function visible(mark: Element) {
-  // An inline hit can wrap. Its bounding box may include blank space or sit behind a toast.
-  return Array.from(mark.getClientRects()).some((rect) =>
-    mark.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)),
-  );
+function visible(mark: Element, wholeLine = false, lines = mark.getClientRects()) {
+  // Test each wrapped line separately. A mark's bounding box can include blank space.
+  for (const rect of lines) {
+    const x = rect.left + rect.width / 2;
+    const hit = (y: number) => mark.contains(document.elementFromPoint(x, y));
+    if (hit(rect.top + rect.height / 2) && (!wholeLine || (hit(rect.top + 1) && hit(rect.bottom - 1)))) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /** Reveal the exact inline hit once. Replacement typing changes the scan, not the target. */
@@ -88,13 +93,22 @@ export function useQuickFindTarget(
   ) ?? null;
   // Watch only until the mark is visible. A busy overlay or inline editor can outlive the scan.
   useTrackedRect(pending && !missing && key ? key : null, mark, {
+    measure: () => null,
     onResolve(el) {
-      if (!visible(el)) {
+      const lines = el.getClientRects();
+      if (!visible(el, true, lines)) {
+        const heading = el.closest('h2');
+        if (heading) {
+          scrollElementIntoContainer(heading, { container: stageRef.current?.parentElement, behavior: 'instant' });
+        }
         scrollElementIntoContainer(el, {
-          container: el.closest('h2') ?? stageRef.current, block: 'center', inline: 'nearest', behavior: 'instant',
+          container: heading ?? stageRef.current, block: 'center', inline: 'nearest', behavior: 'instant',
+          fallbackRect: lines[0],
         });
+        // A line taller than the available space can still be reached.
+        if (!visible(el)) return;
       }
-      if (visible(el)) setShown(target);
+      setShown(target);
     },
   });
 

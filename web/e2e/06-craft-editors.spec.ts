@@ -1532,6 +1532,55 @@ test('Quick Find reveals each match through sparse windows and keeps manual scro
   await expect(draft).toHaveValue('Unsaved folio');
 });
 
+test.describe('Quick Find in a short touch editor', () => {
+  test.use({ hasTouch: true });
+
+  test('reveals a whole line even when the center of a hit is already visible', async ({ page }) => {
+    await openStudio(page, { width: 680, height: 415 });
+    const id = (name: string) => page.getByTestId(name);
+    const title = 'Crossing '.repeat(25) + 'Azores';
+    const wrapped = 'Winds and waves '.repeat(10) + 'at the lighthouse';
+    const text = 'Along the quay. '.repeat(80) + 'São **Tomé**.' + ' Waves and sails.'.repeat(80) + wrapped;
+    await id('input-import-file').setInputFiles({
+      name: 'quay.md', mimeType: 'text/markdown', buffer: Buffer.from(`# ${title}\n\n> ${text}`),
+    });
+    await id('view-mode-edit').tap();
+    const stage = id('text-edit-scroll');
+    await stage.waitFor();
+    await dismissVisibleNotices(page);
+    await page.keyboard.press('Control+f');
+    const find = id('input-find-text');
+    const mark = stage.locator('mark[aria-current=true]').first();
+    await find.fill('São Tomé');
+    await expect(id('btn-quick-find-replace-one')).toBeEnabled();
+    await expect(mark).toBeInViewport({ ratio: 1 });
+
+    // Leave the line's center in view but move its lower edge past the clipping ancestor.
+    await mark.evaluate((el) => {
+      const pane = el.closest('[data-testid="text-edit-scroll"]')!;
+      const shell = el.closest('[data-testid="text-edit-view"]')!;
+      const bottom = Math.min(pane.getBoundingClientRect().bottom, shell.getBoundingClientRect().bottom);
+      const line = el.getBoundingClientRect();
+      pane.scrollBy({ top: line.bottom - bottom - line.height / 4, behavior: 'instant' });
+    });
+    await expect(mark).toBeInViewport({ ratio: 0.5 });
+    await expect(mark).not.toBeInViewport({ ratio: 1 });
+    await find.press('Enter');
+    await expect(mark).toBeInViewport({ ratio: 1 });
+    await expect(find).toBeFocused();
+
+    // A single mark can be taller than the entire editor. Its opening line must still be readable.
+    await find.fill(wrapped);
+    await expect(mark).toHaveText(wrapped);
+    await expect(id('btn-quick-find-replace-one')).toBeEnabled();
+    expect(await mark.evaluate((el) => {
+      const [line] = el.getClientRects();
+      const x = line.left + line.width / 2;
+      return [line.top + 1, line.bottom - 1].every((y) => el.contains(document.elementFromPoint(x, y)));
+    })).toBe(true);
+  });
+});
+
 test('Quick Find skips newly inserted matches when continuing single replacements', async ({ page }) => {
   await openStudio(page);
   const id = (name: string) => page.getByTestId(name);
