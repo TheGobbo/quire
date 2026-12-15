@@ -65,7 +65,7 @@ import {
   rereadChapter,
   sameWindow,
 } from './chapterWindow';
-import type { RuntimeHelpers } from './runtimeHelpers';
+import { readLocalFile, type RuntimeHelpers } from './runtimeHelpers';
 import type { SelectionController, SelectionPick } from './selection';
 import { displayedVersion, draftLostTarget } from './textWrites';
 import { outcomeUnknown, retryRead, unconfirmedWrite } from './writeRecovery';
@@ -1585,7 +1585,13 @@ export function createEditorSlice(
           const gen = get().projectGen;
           const volId = get().activeVolumeId;
           const prevUndoDepth = get().structure?.undo_depth ?? 0;
-          const bytes = new Uint8Array(await file.arrayBuffer());
+          let bytes: Uint8Array;
+          try {
+            bytes = await readLocalFile(file);
+          } catch (error) {
+            if (gen !== get().projectGen || rt.disposed) return null;
+            throw error;
+          }
           if (gen !== get().projectGen || rt.disposed) return null;
           const updated = await writeImage(client, gen, () => client.replaceBookAsset(
             assetId,
@@ -1643,7 +1649,7 @@ export function createEditorSlice(
           // Oversize images are still reviewable rows. Never read their bytes.
           if (singleZip || file.size <= limits.max_asset_bytes) {
             try {
-              bytes = new Uint8Array(await file.arrayBuffer());
+              bytes = await readLocalFile(file);
             } catch (err) {
               if (current()) h.reportProblem(err, label, deps.i18n.t('errors.replaceAllRefused', { detail: file.name }));
               return null;

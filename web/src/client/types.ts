@@ -462,6 +462,7 @@ export type AdapterErrorCode =
   | 'local_asset_library_changed'
   | 'font_library_changed'
   | 'io_error'
+  | 'file_read_failed'
   | 'recovery_required'
   | 'internal'
   | 'payload_too_large'

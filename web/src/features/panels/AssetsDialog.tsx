@@ -4,7 +4,6 @@ import {
   DEFAULT_FONT_FAMILY,
   fontFileFamily,
   removesLastFontFace,
-  summarizeRegisteredFamilies,
 } from '@/client/fontSummary';
 import { humanizeError } from '@/client/humanizeError';
 import type {
@@ -384,6 +383,7 @@ export function AssetsDialog() {
     pendingAssetWrites,
     refreshAssets,
     registerUserFont,
+    registerUserFontsBatch,
     normalizeFontFilename,
     registerCraftAsset,
     registerCraftAssetsBatch,
@@ -407,6 +407,7 @@ export function AssetsDialog() {
     pendingAssetWrites: s.pendingAssetWrites,
     refreshAssets: s.refreshAssets,
     registerUserFont: s.registerUserFont,
+    registerUserFontsBatch: s.registerUserFontsBatch,
     normalizeFontFilename: s.normalizeFontFilename,
     registerCraftAsset: s.registerCraftAsset,
     registerCraftAssetsBatch: s.registerCraftAssetsBatch,
@@ -803,39 +804,8 @@ export function AssetsDialog() {
         return;
       }
     } else if (files.length > 1) {
-      const prevFamilies = new Set(localAssets?.loaded_font_families ?? []);
-      const uploadedNames: string[] = [];
-      const conflicted: File[] = [];
-      let lastFamilies: string[] = [];
-      for (const file of files) {
-        const outcome = await registerUserFont(file, overwrite, { silent: true, libraryRevision });
-        if (outcome?.status === 'ok') {
-          uploadedNames.push(...outcome.result.filenames);
-          lastFamilies = outcome.result.families;
-        } else if (outcome?.status === 'conflict') {
-          conflicted.push(file);
-        }
-      }
-      if (uploadedNames.length === 1) {
-        pushToast(
-          'ok',
-          t(overwrite ? 'toast.fontReplaced' : 'toast.fontAdded', { name: uploadedNames[0] }),
-        );
-      } else if (uploadedNames.length > 1) {
-        const families = summarizeRegisteredFamilies(
-          prevFamilies,
-          lastFamilies,
-          uploadedNames,
-          uploadedNames.slice(0, 2).join(', '),
-        );
-        pushToast(
-          'ok',
-          tp(overwrite ? 'toast.fontsReplaced' : 'toast.fontsAdded', uploadedNames.length, {
-            count: uploadedNames.length,
-            families,
-          }),
-        );
-      }
+      const conflicted = await registerUserFontsBatch(files, overwrite, { libraryRevision });
+      if (!conflicted) return;
       if (conflicted.length > 0) {
         setPendingOverwrite({
           kind: 'fontsBulk',

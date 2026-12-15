@@ -588,6 +588,7 @@ describe('humanizeError', () => {
       ['invalid_response', 'errors.invalidResponse'],
       ['network_error', 'errors.serverUnreachable'],
       ['io_error', 'errors.storageAccess'],
+      ['file_read_failed', 'errors.fileReadFailed'],
     ];
     for (const [code, key] of cases) {
       expectLocalized(new QuireError('reworded core prose', code), (t) => t(key));
