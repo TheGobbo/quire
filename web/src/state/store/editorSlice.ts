@@ -1446,9 +1446,6 @@ export function createEditorSlice(
           if (opts.dryRun) {
             await checkReviewVersion(client, gen, report.state_version);
             if (gen !== get().projectGen) return null;
-            set({
-              dryRunSummary: `replace_text dry-run: ${report.replacements} replacement(s) across ${report.affected_nodes.length} chapter(s)`,
-            });
           } else if (report.replacements > 0) {
             const node_ids = buildReviewGroups(report.by_node).map((group) => group.nodeId);
             h.invalidateReviewTargets({ node_ids }, opts.only);
@@ -1487,9 +1484,6 @@ export function createEditorSlice(
           if (opts.dryRun) {
             await checkReviewVersion(client, gen, report.state_version);
             if (gen !== get().projectGen) return null;
-            set({
-              dryRunSummary: `smart_typography dry-run: ${report.blocks_modified} block(s), ${report.titles_modified} title(s)`,
-            });
           } else if (report.blocks_modified > 0 || report.titles_modified > 0) {
             const node_ids = buildReviewGroups(report.by_node).map((group) => group.nodeId);
             h.invalidateReviewTargets({ node_ids }, opts.only);

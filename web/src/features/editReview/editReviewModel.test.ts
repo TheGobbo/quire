@@ -6,7 +6,6 @@ import {
   buildOccurrenceList,
   buildReviewGroups,
   chapterMarksAction,
-  createApplyEpoch,
   collectOccurrenceKeys,
   editScopeIds,
   extractSampleOccurrences,
@@ -314,17 +313,5 @@ describe('chapterMarksAction', () => {
     expect(chapterMarksAction({ key: '3:s1', nodeId: 3 }, '4:s1', 4)).toBe('clear');
     expect(chapterMarksAction(null, '4:s1', 4)).toBe('clear');
     expect(chapterMarksAction({ key: '3:s1', nodeId: 3 }, null, null)).toBe('clear');
-  });
-});
-
-describe('createApplyEpoch', () => {
-  it('marks a chapter read that started before an apply as stale, and a later one as current', () => {
-    const epoch = createApplyEpoch();
-    const before = epoch.guard();
-    expect(before()).toBe(false);
-    epoch.bump();
-    expect(before()).toBe(true);
-    const after = epoch.guard();
-    expect(after()).toBe(false);
   });
 });

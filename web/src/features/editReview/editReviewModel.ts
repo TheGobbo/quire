@@ -475,21 +475,16 @@ export async function readChapterMatches(
   return { ...first, samples: [...first.samples, ...rest] };
 }
 
-/**
- * Counts applies. A chapter read that started before the latest apply read the text the apply
- * changed, so `guard()` taken when the read starts says it is stale once another apply lands.
- */
-export function createApplyEpoch(): { bump: () => void; guard: () => () => boolean } {
-  let epoch = 0;
-  return {
-    bump: () => {
-      epoch += 1;
-    },
-    guard: () => {
-      const startedAt = epoch;
-      return () => startedAt !== epoch;
-    },
-  };
+// A completed manuscript Apply may dismiss only the review the reader submitted.
+export function sameReviewSelection(before: StudioState, after: StudioState): boolean {
+  const a = before.editTool;
+  const b = after.editTool;
+  return before.projectGen === after.projectGen && before.rightToolPanel === after.rightToolPanel &&
+    before.selectedNodeId === after.selectedNodeId && before.activeVolumeId === after.activeVolumeId &&
+    a.rescanToken === b.rescanToken && a.scope === b.scope && a.enabledRules === b.enabledRules &&
+    a.findQuery === b.findQuery && a.replaceText === b.replaceText &&
+    a.caseSensitive === b.caseSensitive && a.wholeWord === b.wholeWord &&
+    a.includeTitles === b.includeTitles;
 }
 
 /**
