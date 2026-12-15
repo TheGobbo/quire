@@ -1,6 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { warningActionsFor } from '@/features/panels/inspectorWarnings';
+import { defaultTranslator } from '@/i18n';
+import { walkShownFields } from '@/ui/options/useOptionsState';
 import { makeTestVolumeSettings, TEST_CONTRACT_BOUNDS } from '@/state/store/testFixtures';
 import {
   extractCoreStructKeys,
@@ -108,12 +111,41 @@ describe('Book Options definition contract', () => {
     ).toEqual([]);
   });
 
+  it('keeps each chapter warning target visible and unique for every chapter start', () => {
+    const { sections, values } = makeBookSections();
+    const warnings = [
+      { code: 'chapter_folio_overlap', message: '' },
+      {
+        code: 'general', message: '',
+        detail: {
+          kind: 'chapter_title_exceeds_sink', count: 1, sample_title: 'Title',
+          title_height_mm: 18, sink_mm: 10,
+        },
+      },
+    ] as const;
+    for (const chapter_start of ['same_page', 'next_page', 'recto'] as const) {
+      const controls: string[] = [];
+      walkShownFields(sections, { ...values, chapter_start }, ({ shown, field }) => {
+        if (shown && field.testId) controls.push(`[data-testid="${field.testId}"]`);
+      });
+      expect(controls.includes('[data-testid="input-chapter-break-space"]')).toBe(chapter_start === 'same_page');
+      for (const warning of warnings) {
+        const { actions } = warningActionsFor(warning, defaultTranslator);
+        expect(actions.map((action) => action.selector)).toContain('[data-testid="input-chapter-top-space"]');
+        for (const { selector } of actions) {
+          expect(controls.filter((id) => id === selector), `${chapter_start}: ${selector}`).toHaveLength(1);
+        }
+      }
+    }
+  });
+
   it('routes every Command Palette Book Options spotlight selector to its section and preview view', () => {
     const { sections, values } = makeBookSections();
     expect(
       verifyOptionsRevealSelectors(sections, values, ['chapter', 'body', 'pages'], 'pages', [
         ['[data-testid="select-chapter-start"]', 'opener', 'chapter'],
-        ['[data-testid="chapter-spacing"] [data-q-slot="number-input"]', 'opener', 'chapter'],
+        ['[data-testid="input-chapter-top-space"]', 'opener', 'chapter'],
+        ['[data-testid="input-chapter-break-space"]', 'opener', 'chapter'],
         ['[data-testid="select-page-number-position"]', 'heads', 'body'],
         ['[data-testid="switch-headers"]', 'heads', 'body'],
         ['[data-testid="select-drop-cap"]', 'openings', 'chapter'],

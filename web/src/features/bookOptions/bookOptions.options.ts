@@ -29,6 +29,7 @@ import {
   type BookOptionsFormValues,
   type BookPreviewLink,
   type BookPreviewTab,
+  hasInlineChapterGap,
   headingStackHasGap,
   ornamentPositionPatch,
 } from './bookOptionsModel';
@@ -110,6 +111,7 @@ const TARGET_CHIPS: ReadonlyArray<{
 
 export interface BookOptionsBuilderContext {
   bounds: ContractBounds['layout'];
+  effectiveChapterBreakSpaceMm?: number;
   fontFamilies: readonly string[];
   ornaments: readonly string[];
   initialsByLetter: Readonly<Record<string, string>>;
@@ -150,6 +152,7 @@ export function buildBookOptionsSections(
 ): readonly BookOptionsSection[] {
   const {
     bounds,
+    effectiveChapterBreakSpaceMm,
     fontFamilies,
     ornaments,
     initialsByLetter,
@@ -231,9 +234,7 @@ export function buildBookOptionsSections(
           unit: t('unit.mm'),
           part: 'chapterSink',
           partTarget: true,
-          rowTestId: 'chapter-spacing',
           testId: 'input-chapter-top-space',
-          show: (v) => v.chapter_start !== 'same_page',
         },
         {
           id: 'chapter_break_space_mm',
@@ -244,9 +245,19 @@ export function buildBookOptionsSections(
           unit: t('unit.mm'),
           part: 'inlineGap',
           partTarget: true,
-          rowTestId: 'chapter-spacing',
           testId: 'input-chapter-break-space',
-          show: (v) => v.chapter_start === 'same_page',
+          show: hasInlineChapterGap,
+          note: (v) =>
+            effectiveChapterBreakSpaceMm !== undefined &&
+            effectiveChapterBreakSpaceMm !== v.chapter_break_space_mm
+              ? {
+                  text: t('bookOpt.chapterBreakEffective', {
+                    value: effectiveChapterBreakSpaceMm,
+                    unit: t('unit.mm'),
+                  }),
+                  testId: 'book-opt-reason-chapter-break',
+                }
+              : null,
         },
         {
           id: 'chapter_heading_style',

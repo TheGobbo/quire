@@ -234,6 +234,9 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
 
   const sections = buildBookOptionsSections({
     bounds,
+    effectiveChapterBreakSpaceMm: typographyPending
+      ? undefined
+      : volumeSettings.effective_chapter_break_space_mm,
     fontFamilies,
     ornaments,
     initialsByLetter: woodcutAlphabet(localAssets?.initial_letters),

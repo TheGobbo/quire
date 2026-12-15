@@ -1,5 +1,6 @@
 import { Search, X } from '@/ui/icons';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { hasInlineChapterGap } from '@/features/bookOptions/bookOptionsModel';
 import { resolveDefaultBookPagesTarget } from '@/features/bookPages/bookPagesModel';
 import { useImposeOptionsSpotlight, useRibbonSpotlight } from '@/features/ribbon/useRibbonSpotlight';
 import { printPass } from '@/features/printSummary';
@@ -49,6 +50,7 @@ export function CommandPalette() {
     capabilities,
     isLocalBookshelf,
     customSignatures,
+    inlineChapterGap,
     duplexMode,
     sewingEnabled,
     setRibbonTab,
@@ -80,6 +82,7 @@ export function CommandPalette() {
     capabilities: s.capabilities,
     isLocalBookshelf: s.runtime?.capabilities.bookshelf ?? false,
     customSignatures: Boolean(s.volumeSettings?.imposition.custom_signatures?.length),
+    inlineChapterGap: s.volumeSettings && hasInlineChapterGap(s.volumeSettings.layout),
     duplexMode: s.volumeSettings?.imposition.duplex_mode,
     sewingEnabled: Boolean(
       s.volumeSettings?.imposition.sewing_marks?.mode &&
@@ -245,18 +248,25 @@ export function CommandPalette() {
         requiresCapability: 'can_typeset',
         run: () => goTab('typeset', '[data-testid="switch-widow-control"]', t('palette.cmd.widowControl.beacon')),
       },
+      ...(inlineChapterGap ? [{
+        id: 'chapter-break-spacing',
+        label: `${t('palette.cmd.chapterSpacing.label')} · ${t('typeset.chapterBreakSpace')}`,
+        group: gBookOptions,
+        hint: t('bookOpt.chapterBreakSpaceHint'),
+        keywords: 'chapter break space inline gap vertical spacing mm',
+        requiresBook: true,
+        requiresCapability: 'can_typeset' as const,
+        run: () => goBookOpt('[data-testid="input-chapter-break-space"]', t('typeset.chapterBreakSpace')),
+      }] : []),
       {
         id: 'chapter-spacing',
-        label: t('palette.cmd.chapterSpacing.label'),
+        label: `${t('palette.cmd.chapterSpacing.label')} · ${t('typeset.chapterTopSpace')}`,
         group: gBookOptions,
-        hint: t('palette.cmd.chapterSpacing.hint'),
-        keywords: 'chapter top space break space sink vertical spacing mm',
+        hint: t('bookOpt.chapterTopSpaceHint'),
+        keywords: 'chapter top space sink vertical spacing mm',
         requiresBook: true,
         requiresCapability: 'can_typeset',
-        run: () => goBookOpt(
-          '[data-testid="chapter-spacing"] [data-q-slot="number-input"]',
-          t('palette.cmd.chapterSpacing.beacon'),
-        ),
+        run: () => goBookOpt('[data-testid="input-chapter-top-space"]', t('palette.cmd.chapterSpacing.beacon')),
       },
       {
         id: 'drop-cap',
@@ -866,6 +876,7 @@ export function CommandPalette() {
     canTypeset,
     isLocalBookshelf,
     customSignatures,
+    inlineChapterGap,
     duplexMode,
     sewingEnabled,
     goTab,

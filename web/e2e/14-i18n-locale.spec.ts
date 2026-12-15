@@ -284,22 +284,33 @@ test.describe('Locale: Studio Settings and Command Palette', () => {
     await page.keyboard.press('Control+k');
     await page.getByTestId('palette-item-chapter-start').click();
     const start = page.getByTestId('select-chapter-start');
-    const spacing = page.getByTestId('chapter-spacing').getByRole('textbox');
+    const top = page.getByTestId('input-chapter-top-space');
+    const gap = page.getByTestId('input-chapter-break-space');
     const search = page.getByTestId('command-palette-input');
     for (const key of ['typeset.chapterStartSame', 'typeset.chapterStartNext', 'typeset.chapterStartRecto']) {
       await start.click();
       await page.getByRole('option', { name: en[key], exact: true }).click();
       await expect(start).toContainText(en[key]);
-      await page.keyboard.press('Escape');
-      await expect(page.getByTestId('typeset-craft-dialog')).toBeHidden();
-      await page.keyboard.press('Control+k');
-      await search.fill(en['palette.cmd.chapterSpacing.label']);
-      await expect(page.getByTestId('palette-item-chapter-spacing')).toHaveAttribute('aria-selected', 'true');
-      await search.press('Enter');
-      await expect(spacing).toBeFocused();
-      await expect(start).toContainText(en[key]);
-      await expect(spacing).toBeInViewport({ ratio: 1 });
-      await expect(page.getByTestId('spotlight-beacon')).toBeVisible();
+      const same = key === 'typeset.chapterStartSame';
+      const targets = [
+        [en['palette.cmd.chapterSpacing.label'], same ? gap : top],
+        [en['typeset.chapterTopSpace'], top],
+        ...(same ? [[en['typeset.chapterBreakSpace'], gap] as const] : []),
+      ] as const;
+      for (const [query, field] of targets) {
+        await page.keyboard.press('Escape');
+        await expect(page.getByTestId('typeset-craft-dialog')).toBeHidden();
+        await page.keyboard.press('Control+k');
+        await search.fill(query);
+        const command = field === gap ? 'chapter-break-spacing' : 'chapter-spacing';
+        await expect(page.getByTestId(`palette-item-${command}`)).toHaveAttribute('aria-selected', 'true');
+        if (!same) await expect(page.getByTestId('palette-item-chapter-break-spacing')).toHaveCount(0);
+        await search.press('Enter');
+        await expect(field).toBeFocused();
+        await expect(start).toContainText(en[key]);
+        await expect(field).toBeInViewport({ ratio: 1 });
+        await expect(page.getByTestId('spotlight-beacon')).toBeVisible();
+      }
     }
   });
 
