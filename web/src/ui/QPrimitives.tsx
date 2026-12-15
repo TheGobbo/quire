@@ -315,7 +315,7 @@ export function toastFitsFooterRow(height: number, rowHeight: number, overflow: 
   return height > 0 && height <= rowHeight - 4 && overflow <= 0;
 }
 
-type ToastSlot = Box & { position: 'footer' | 'below' | 'beside'; compact?: boolean };
+type ToastSlot = Box & { position: 'footer' | 'below' | 'beside' | 'above'; compact?: boolean };
 
 function toastViewport(el: HTMLElement): Box {
   const css = getComputedStyle(el);
@@ -339,10 +339,10 @@ export function toastOutsideSlots(dialog: Box, viewport: Box): ToastSlot[] {
   const gap = TOAST_DOCK_GAP_PX / 2;
   const top = dialog.bottom + gap;
   const bottom = viewport.bottom - gap;
+  const inset = Math.max(0, -margin);
+  const left = dialog.left + inset;
+  const right = dialog.right - inset;
   if (bottom > top) {
-    const inset = Math.max(0, -margin);
-    const left = dialog.left + inset;
-    const right = dialog.right - inset;
     if (right > left) slots.push({ position: 'below', top, bottom, left, right });
     const extra = margin - TOAST_DOCK_INSET_PX;
     if (extra > 0) slots.push({ position: 'below', top, bottom, left: left - extra, right: right + extra });
@@ -355,6 +355,11 @@ export function toastOutsideSlots(dialog: Box, viewport: Box): ToastSlot[] {
       top: Math.max(dialog.top, viewport.top + gap),
       bottom: Math.min(dialog.bottom, bottom),
     });
+  }
+  // A bottom-aligned dialog can have no footer or side margin but room above it.
+  const upper = { left, right, top: viewport.top + gap, bottom: dialog.top - gap };
+  if (right > left && upper.bottom - upper.top > Math.max(0, bottom - top)) {
+    slots.push({ ...upper, position: 'above' });
   }
   return slots;
 }
@@ -428,7 +433,9 @@ function useToastPlacement(
         });
       }
     };
-    let workspaceNotices: ToastNotice[] = [];
+    // The portal joins each new modal's Tab cycle. Its notices still belong to the layer
+    // where they appeared. An alert that outlives a closed modal must not retain its DOM.
+    const origins = new WeakMap<ToastNotice, WeakRef<HTMLElement>>();
     let lastDialog: HTMLElement | null = null;
     let lastKey = '';
     let observedBounds: Element[] = [];
@@ -496,7 +503,12 @@ function useToastPlacement(
       // Persistent overlays accept clicks, but the SDK Tab cycle only includes modal descendants.
       // Moving the portal keeps the same notice nodes. Reattach a popover closed by the move.
       const owner = modal ?? document.body;
-      if (host.parentElement !== owner) {
+      const notices = currentNotices();
+      for (const notice of notices) {
+        if (!origins.has(notice)) origins.set(notice, new WeakRef(owner));
+      }
+      const moved = host.parentElement !== owner;
+      if (moved) {
         // A retiring dialog can remove the focused node without firing blur or mouseleave.
         releaseInteraction();
         owner.append(host);
@@ -522,7 +534,6 @@ function useToastPlacement(
       lastBarsKey = barsKey;
 
       if (!dialog) {
-        if (!modal) workspaceNotices = currentNotices();
         lastDialog = null;
         lastKey = '';
         observeFooter(null);
@@ -594,11 +605,11 @@ function useToastPlacement(
       const touchesDialog = toastStackTouchesDialog(stackRect, rect);
       // The stack's lower edge: just above the action row, else the dialog's inner bottom edge.
       const edge = footerTop ?? rect.bottom - Number.parseFloat(getComputedStyle(dialog).borderBottomWidth || '0');
+      const fresh = notices.some((notice) => origins.get(notice)?.deref() === owner);
       if (touchesDialog) {
         const slots = loading || visibleAutoSheets.length
           ? []
           : toastOutsideSlots(rect, viewport);
-        const fresh = currentNotices().some((notice) => !workspaceNotices.includes(notice));
         const lane = footer && footerLane(footer, fresh ? 0 : TOAST_LANE_MIN_PX);
         if (lane && footer) {
           const { top, bottom } = footer.getBoundingClientRect();
@@ -623,7 +634,7 @@ function useToastPlacement(
           if (!fits) continue;
 
           if (slot.compact) {
-            currentNotices().forEach((notice, i) => {
+            notices.forEach((notice, i) => {
               if (notice.summary) el.children[i]?.setAttribute('data-q-tip', notice.message);
             });
           }
@@ -638,14 +649,15 @@ function useToastPlacement(
         capStackWidth(rect.width);
       }
 
-      // A workspace notice can use a free margin or footer. Leave the body to the new
-      // task, including controls that can scroll under the stack. Keep the original timer.
-      if (touchesDialog && !loading && !el.querySelector(':hover, :focus-within')) {
-        const notices = currentNotices();
-        for (const notice of workspaceNotices) {
-          if (notice.tone === 'ok' && !notice.action && notices.includes(notice)) dismiss(notice.id);
+      // Earlier notices may use a free margin or footer, never a new task's body.
+      // Keep their timers and actions. Only a plain workspace success can retire early.
+      if (touchesDialog && !loading && (moved || !el.querySelector(':hover, :focus-within'))) {
+        for (const notice of notices) {
+          if (notice.tone === 'ok' && !notice.action && origins.get(notice)?.deref() === document.body) {
+            dismiss(notice.id);
+          }
         }
-        if (body && notices.every((notice) => workspaceNotices.includes(notice))) {
+        if (body && !fresh) {
           el.setAttribute('data-q-toast-deferred', '');
           return;
         }

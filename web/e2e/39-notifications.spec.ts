@@ -190,6 +190,42 @@ test.describe('compact notifications', () => {
     await page.clock.resume();
   });
 
+  test('a parent error leaves both actions of a nested sheet tappable and returns with its details', async ({ page }) => {
+    const id = (name: string) => page.getByTestId(name);
+    await openStudio(page, { width: 390, height: 844 });
+    await importEpubFromWelcome(page, 'chapters.epub', buildSampleEpub());
+    await id('ribbon-tab-edit').tap();
+    await id('ribbon-book-pages').tap();
+    const title = id('page-design-title-input');
+    const error = id('toast-danger');
+    await title.fill('A'.repeat(512));
+    await page.clock.install();
+    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 60_000);
+    await id('book-pages-close').tap();
+    await expect(title).toHaveAttribute('aria-invalid', 'true');
+    const message = await error.locator('span').first().innerText();
+    await title.fill('Chapters');
+    await title.press('Tab');
+    const sheet = id('book-pages-add-popover');
+    for (const add of [false, true]) {
+      await id('book-pages-add-btn').tap();
+      await id('book-pages-add-kind-dedication').tap();
+      await page.clock.runFor(64);
+      const box = (await sheet.boundingBox())!;
+      const card = (await error.boundingBox())!;
+      expect(card.y + card.height).toBeLessThanOrEqual(box.y);
+      const action = add ? id('book-pages-add-confirm') : sheet.getByRole('button', { name: 'Cancel' });
+      await action.tap();
+      await expect(sheet).toBeHidden();
+      await page.clock.runFor(64);
+      await expect(error).toBeVisible();
+      await expect(id('page-design-added-name')).toBeVisible({ visible: add });
+    }
+    await id('toast-action-danger').tap();
+    await expect(id('settings-diagnostics')).toContainText(message);
+    await page.clock.resume();
+  });
+
   test('an earlier error leaves the next dialog usable and returns where it fits', async ({ page }) => {
     const id = (name: string) => page.getByTestId(name);
     const small = { width: 390, height: 700 };

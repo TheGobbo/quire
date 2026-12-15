@@ -99,7 +99,7 @@ describe('QToastStack DOM placement', () => {
     expect(stack!.style.getPropertyValue('--q-toast-lift')).toBeTruthy();
   });
 
-  it('keeps the active footer clear when an inert sheet follows its dialog in the DOM', async () => {
+  it.each(['ok', 'warn', 'danger'] as const)('keeps an actionable %s with its dialog as a sheet becomes active and inert', async (tone) => {
     const dialog = document.createElement('div');
     dialog.setAttribute('data-q-slot', 'dialog');
     setBox(dialog, 240, 80, 800, 680);
@@ -139,15 +139,13 @@ describe('QToastStack DOM placement', () => {
       return domRect(0, 0, 0, 0);
     });
 
-    act(() => {
-      root.render(
-        <QToastStack
-          toasts={[notice(1, 'First notice'), notice(2, 'Second notice')]}
-          onDismiss={() => {}}
-        />,
-      );
-    });
-
+    const onDismiss = vi.fn();
+    const parent = { ...notice(1, 'First'), tone, action: { label: 'Details', onClick: vi.fn() } };
+    const sibling = notice(2, 'Second');
+    const render = (...extra: ToastNotice[]) => {
+      act(() => root.render(<QToastStack toasts={[parent, sibling, ...extra]} onDismiss={onDismiss} />));
+    };
+    render();
     const stack = document.querySelector<HTMLElement>('[data-testid="toast-stack"]');
     expect(stack).not.toBeNull();
     expect(stack!.hasAttribute('data-q-toast-docked')).toBe(true);
@@ -156,9 +154,19 @@ describe('QToastStack DOM placement', () => {
     // The footer starts at 700 in an 800px viewport.
     expect(lift()).toBeGreaterThanOrEqual(100);
     workspace.removeAttribute('inert');
-    await vi.waitFor(() => expect(lift()).toBeLessThan(100));
+    const deferred = () => stack!.hasAttribute('data-q-toast-deferred');
+    await vi.waitFor(() => expect(deferred()).toBe(true));
+    expect(stack!.style.getPropertyValue('--q-toast-lift')).toBe('');
+    // A new notice can have the same wording. Its dismissal restores the earlier deferral.
+    render({ ...parent, id: 3 });
+    expect(deferred()).toBe(false);
+    expect(lift()).toBeLessThan(100);
+    render();
+    expect(deferred()).toBe(true);
     workspace.setAttribute('inert', '');
     await vi.waitFor(() => expect(lift()).toBeGreaterThanOrEqual(100));
+    expect(deferred()).toBe(false);
+    expect(onDismiss).not.toHaveBeenCalled();
   });
 
   it.each([128, 740])('clears only carried, non-actionable successes when a new dialog has no spare footer room (%ipx body)', (height) => {
