@@ -18,7 +18,7 @@ import styles from './Illustrations.module.css';
 
 const RAIL_PITCH_PX = 64;
 
-function thumbnail(unreadable: boolean, url: string | null) {
+export function illustrationThumbnail(unreadable: boolean, url: string | null) {
   if (unreadable) return <TriangleAlert size={14} aria-hidden="true" />;
   return url ? <img src={url} alt="" /> : null;
 }
@@ -148,7 +148,7 @@ function RailCard({
         onClick={() => onSelect(item.asset_id)}
       >
         <span className={styles.railThumb}>
-          {thumbnail(isUnreadable, thumbUrl)}
+          {illustrationThumbnail(isUnreadable, thumbUrl)}
         </span>
         <span className={styles.railCardBody}>
           <span className={styles.railCardName} data-q-user-text="">
@@ -209,7 +209,7 @@ export function IllustrationsPhoneRail({
         onClick={() => setPickerOpen(true)}
       >
         <span className={styles.phonePickerThumb}>
-          {thumbnail(imageReadoutFlags(selected).isUnreadable, previewUrl)}
+          {illustrationThumbnail(imageReadoutFlags(selected).isUnreadable, previewUrl)}
         </span>
         <span className={styles.phonePickerText}>
           <span className={styles.phonePickerName} data-q-user-text="">

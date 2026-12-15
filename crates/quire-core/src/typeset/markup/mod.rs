@@ -50,8 +50,8 @@ use craft::{
 };
 pub(super) use craft::{chapter_label, chapter_ordinals};
 pub use drop_cap::chapter_opening_letter;
-pub(crate) use drop_cap::opening_letter;
 use drop_cap::render_opening;
+pub(crate) use drop_cap::{opening_letter, printed_initial};
 
 /// Label of the metadata that records the innermost container a recto running head names.
 const PART_TITLE_LABEL: &str = "quire-part-title";

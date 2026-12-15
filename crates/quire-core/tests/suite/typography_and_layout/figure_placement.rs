@@ -313,4 +313,42 @@ fn decorations_point_to_their_printed_use_and_largest_initial() {
             .iter()
             .any(|d| d.role == ImageRole::DropCap && d.node_id.is_none())
     );
+
+    // With the body hidden, only a matching initial can give this file a printed DPI.
+    for letter in ['C', 'Y'] {
+        session
+            .set_typography(
+                1,
+                TypographyPatch {
+                    chapter_heading_ornament_asset: Some(None),
+                    scene_break_asset: Some(None),
+                    clear_chapter_overrides: Some(true),
+                    drop_cap: Some(global(letter)),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let printed = session.compile_and_inspect(1).unwrap();
+        let initial = printed
+            .image_warnings
+            .iter()
+            .find(|d| d.role == ImageRole::DropCap);
+        assert_eq!(initial.is_some(), letter == 'C');
+        let review = session
+            .stage_book_asset_batch(
+                AssetBatchPayload::Files(vec![StagedBatchFileInput {
+                    filename: asset.0.clone(),
+                    bytes: common::make_png(64, 64),
+                    mime: None,
+                    declared_size_bytes: None,
+                }]),
+                None,
+            )
+            .unwrap();
+        let row = &review.rows[0];
+        assert_eq!(row.dpi_before, initial.and_then(|d| d.effective_dpi));
+        assert_eq!(row.severity_before, initial.map(|d| d.severity));
+        assert_eq!(row.dpi_after.is_some(), initial.is_some());
+        assert_eq!(row.severity_after.is_some(), initial.is_some());
+    }
 }

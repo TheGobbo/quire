@@ -128,6 +128,32 @@ describe('IllustrationsDialog edit ownership and recovery', () => {
       return { ...surface, pick, toggle, calls, disabled };
     }
 
+    it('pairs the printed readings for raster, vector, and undecodable sources and omits absent uses', async () => {
+      const report = stage(1, ['raster', 'vector', 'damaged', 'absent', 'unchanged']);
+      const [raster, vector, damaged, absent, unchanged] = report.rows;
+      Object.assign(raster, { dpi_before: 98.8, severity_before: 'critical', severity_after: 'ok', mime: 'image/svg+xml' });
+      Object.assign(vector, { severity_before: 'ok', dpi_after: 205.3, severity_after: 'ok', mime: 'image/png' });
+      Object.assign(damaged, { severity_before: 'critical', dpi_after: 155, severity_after: 'low', mime: 'image/png' });
+      Object.assign(absent, { mime: 'image/svg+xml' });
+      Object.assign(unchanged, { status: 'unchanged', severity_before: 'ok', severity_after: 'ok', mime: 'image/svg+xml' });
+      report.matched_count--;
+      report.unchanged_count++;
+      const { pick, drain, calls, dispose } = await openReview({ stageBookAssetBatchZip: async () => report });
+      try {
+        await pick(zip());
+        await drain();
+        const rows = document.querySelectorAll('[data-testid^="images-replace-all-row-"]');
+        const columns = document.querySelector('[role="grid"] [role="row"]')!.children;
+        const dpi = [...columns].findIndex((cell) => cell.textContent === 'DPI');
+        const labels = [...rows].map((row) => row.children[dpi]?.textContent);
+        expect(labels).toEqual(['98 DPI→Vector', 'Vector→205 DPI', 'Unreadable→155 DPI', '', 'Vector']);
+        const previews = calls('getAssetPreview').map(([id]) => id);
+        expect(previews).not.toContain(damaged.matched_asset_id);
+        expect(previews).toContain(absent.matched_asset_id);
+        expect(rows[damaged.index].querySelector('svg')).not.toBeNull();
+      } finally { dispose(); }
+    });
+
     for (const make of [zip, loose]) {
       const filename = make().name;
       it(`shows a failed read of ${filename} without leaking a rejection or staging partial files`, async () => {

@@ -166,7 +166,12 @@ pub(crate) fn inspect_image_with_occurrences_for_volume(
                     .resolve_caption(diag.source_caption.as_deref().map(Caption::Text))
                     .map(|c| c.plain_text()),
             };
-            let size = measure(caption.as_deref());
+            // The gallery needs editing limits for the whole inventory. Only a standalone
+            // placement preview can estimate DPI without an occurrence in this book.
+            let size = volume_node_order
+                .is_none()
+                .then(|| measure(caption.as_deref()))
+                .flatten();
             (caption, size)
         }
     };
@@ -192,7 +197,7 @@ pub(crate) fn inspect_image_with_occurrences_for_volume(
             diag.severity = classify_dpi(dpi);
             diag.note = size.note(spec, diag.severity, diag.limits.as_ref().map(|l| l.held_by));
         }
-    } else if intrinsic.is_some() {
+    } else if intrinsic.is_some() && spec.placement == ImagePlacement::Hidden {
         diag.note = Some("hidden from print".into());
     }
     diag

@@ -1,7 +1,8 @@
 //! Print resolution of book pages, ornaments and illustrated initials. A layout slot may
 //! reuse an illustration, but it has its own size and its own position in the finished book.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::cell::LazyCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use super::{
     DPI_LOW_THRESHOLD, DPI_OK_THRESHOLD, DpiSeverity, ImageDiagnostic, ImageIntrinsicDims,
@@ -14,8 +15,9 @@ use crate::model::bounds::{
     DROP_CAP_LINES_DEFAULT, PAGE_ARTWORK_ZOOM_MIN,
 };
 use crate::model::{
-    AddedPagePosition, Asset, AssetId, AssetStore, DropCapStyle, ImageAlignment, ImagePlacement,
-    ImageRotation, LiteraryNode, NodeId, PageArtworkFit, PageArtworkFraming, PhysicalBook, Work,
+    AddedPagePosition, Asset, AssetId, AssetStore, Block, DropCapStyle, ImageAlignment,
+    ImagePlacement, ImageRotation, ImageSpec, LiteraryNode, NodeId, PageArtworkFit,
+    PageArtworkFraming, PhysicalBook, Work,
 };
 
 #[derive(Default)]
@@ -78,15 +80,62 @@ pub(crate) fn inspect_placed_artwork(
     continued_containers: &BTreeSet<NodeId>,
     placed: Option<&PrintedDecorations>,
 ) -> Vec<ImageDiagnostic> {
-    let layout = &book.layout;
+    let ancestors = LazyCell::new(|| work.ancestor_containers_map());
     let mut out = Vec::new();
-    let inspect_page = |out: &mut Vec<ImageDiagnostic>,
-                        role: ImageRole,
-                        node_id: Option<NodeId>,
-                        added_page_id: Option<String>,
-                        asset_id: &AssetId,
-                        framing: &PageArtworkFraming| {
-        if let Some(asset) = resolve_asset(asset_id, &work.assets, extra_assets) {
+    visit_artwork(
+        book,
+        nodes,
+        continued_containers,
+        placed.map_or(ArtworkUse::Settings, ArtworkUse::Printed),
+        &|| LazyCell::force(&ancestors),
+        &mut |id, inspect| {
+            if let Some(diag) = resolve_asset(id, &work.assets, extra_assets).and_then(inspect) {
+                out.push(diag);
+            }
+        },
+    );
+    out
+}
+
+pub(super) enum ArtworkUse<'a> {
+    Settings,
+    Printed(&'a PrintedDecorations),
+    Review(&'a BTreeMap<AssetId, ImageSpec>),
+}
+
+fn has_scene_break(blocks: &[Block]) -> bool {
+    blocks.iter().any(|block| match block {
+        Block::SceneBreak => true,
+        Block::BlockQuote(inner) => has_scene_break(inner),
+        _ => false,
+    })
+}
+
+type Ancestors<'a> = HashMap<NodeId, Vec<(NodeId, &'a str)>>;
+
+type InspectSlot<'a> = dyn Fn(&Asset) -> Option<ImageDiagnostic> + 'a;
+
+/// Visit each slot once so a batch can measure both files against the same placement.
+pub(super) fn visit_artwork<'a>(
+    book: &PhysicalBook,
+    nodes: &[&LiteraryNode],
+    continued_containers: &BTreeSet<NodeId>,
+    usage: ArtworkUse<'_>,
+    ancestors: &dyn Fn() -> &'a Ancestors<'a>,
+    visit: &mut dyn FnMut(&AssetId, &InspectSlot<'_>),
+) {
+    let placed = match usage {
+        ArtworkUse::Printed(d) => Some(d),
+        _ => None,
+    };
+    let reviewing = matches!(usage, ArtworkUse::Review(_));
+    let layout = &book.layout;
+    let mut inspect_page = |role: ImageRole,
+                            node_id: Option<NodeId>,
+                            added_page_id: Option<&str>,
+                            asset_id: &AssetId,
+                            framing: &PageArtworkFraming| {
+        visit(asset_id, &|asset| {
             let (frame_w, frame_h) = page_artwork_frame_mm(layout, framing.fit);
             let geometry = |w, h, zoom| {
                 compute_framed_geometry(
@@ -105,7 +154,7 @@ pub(crate) fn inspect_placed_artwork(
             let mut diagnostic = inspect_artwork(
                 role,
                 node_id,
-                added_page_id,
+                added_page_id.map(str::to_owned),
                 asset_id,
                 asset,
                 ImagePlacement::FullPagePlate,
@@ -124,15 +173,14 @@ pub(crate) fn inspect_placed_artwork(
                     ..ImageLimits::geometry(Some(dims), body_width_mm(layout), minimum.vis_w_mm)
                 }));
             }
-            out.push(diagnostic);
-        }
+            Some(diagnostic)
+        });
     };
 
     if layout.include_title_page
         && let Some(aid) = &layout.title_page_asset
     {
         inspect_page(
-            &mut out,
             ImageRole::TitlePage,
             None,
             None,
@@ -149,11 +197,16 @@ pub(crate) fn inspect_placed_artwork(
         });
     let mut seen_dividers: HashSet<NodeId> = HashSet::new();
     if need_dividers {
-        let ancestors_map = work.ancestor_containers_map();
+        let ancestors_map = ancestors();
         let mut dividers: Vec<NodeId> = Vec::new();
         for node in nodes {
             if let Some(ancestors) = ancestors_map.get(&node.id) {
-                for &(cid, _) in ancestors.iter().take(2) {
+                for cid in ancestors
+                    .iter()
+                    .map(|(id, _)| *id)
+                    .chain((!node.children.is_empty()).then_some(node.id))
+                    .take(2)
+                {
                     if !continued_containers.contains(&cid) && seen_dividers.insert(cid) {
                         dividers.push(cid);
                     }
@@ -167,14 +220,7 @@ pub(crate) fn inspect_placed_artwork(
                     .divider_page_framings
                     .get(&cid)
                     .unwrap_or(&default_framing);
-                inspect_page(
-                    &mut out,
-                    ImageRole::DividerPage,
-                    Some(cid),
-                    None,
-                    aid,
-                    framing,
-                );
+                inspect_page(ImageRole::DividerPage, Some(cid), None, aid, framing);
             }
         }
     }
@@ -183,7 +229,6 @@ pub(crate) fn inspect_placed_artwork(
         && let Some(aid) = &layout.end_page_asset
     {
         inspect_page(
-            &mut out,
             ImageRole::EndPage,
             None,
             None,
@@ -202,10 +247,9 @@ pub(crate) fn inspect_placed_artwork(
                 continue;
             }
             inspect_page(
-                &mut out,
                 ImageRole::AddedPage,
                 None,
-                Some(page.id.clone()),
+                Some(&page.id),
                 aid,
                 &page.framing,
             );
@@ -217,7 +261,7 @@ pub(crate) fn inspect_placed_artwork(
                        asset_id: &AssetId,
                        page: Option<usize>,
                        target: &dyn Fn(u32, u32) -> (f64, f64)| {
-        if let Some(asset) = resolve_asset(asset_id, &work.assets, extra_assets) {
+        visit(asset_id, &|asset| {
             let mut diag = inspect_artwork(
                 role,
                 node_id,
@@ -231,12 +275,20 @@ pub(crate) fn inspect_placed_artwork(
             // A failed decode also suppresses the marker. Keep the failure actionable.
             if placed.is_none() || page.is_some() || diag.unreadable {
                 diag.page = page;
-                out.push(diag);
+                Some(diag)
+            } else {
+                None
             }
-        }
+        });
     };
 
-    if let Some(aid) = &layout.chapter_heading_ornament_asset {
+    if let Some(aid) = &layout.chapter_heading_ornament_asset
+        && (!reviewing
+            || nodes.iter().any(|n| {
+                n.children.is_empty()
+                    || ancestors().get(&n.id).is_some_and(|trail| trail.len() >= 2)
+            }))
+    {
         let box_w = body_width_mm(layout);
         let box_h = layout.chapter_heading_ornament_height_mm.clamp(
             CHAPTER_HEADING_ORNAMENT_HEIGHT_MIN_MM,
@@ -251,7 +303,9 @@ pub(crate) fn inspect_placed_artwork(
         );
     }
 
-    if let Some(aid) = &layout.scene_break_asset {
+    if let Some(aid) = &layout.scene_break_asset
+        && (!reviewing || nodes.iter().any(|n| has_scene_break(&n.blocks)))
+    {
         let box_w = body_width_mm(layout);
         let box_h = layout.scene_break_height_mm.clamp(4.0, 35.0);
         inspect(
@@ -278,6 +332,21 @@ pub(crate) fn inspect_placed_artwork(
             &|w, h| (height * f64::from(w.max(1)) / f64::from(h.max(1)), height),
         );
     };
+    if let ArtworkUse::Review(overrides) = usage {
+        let mut largest = BTreeMap::new();
+        for node in nodes {
+            if let Some((aid, lines)) =
+                crate::typeset::markup::printed_initial(node, layout, overrides)
+            {
+                let entry = largest.entry(aid).or_insert(lines);
+                *entry = (*entry).max(lines);
+            }
+        }
+        for (aid, lines) in largest {
+            inspect_initial(None, aid, lines);
+        }
+        return;
+    }
     for node in nodes {
         if let Some(aid) = layout
             .chapter_overrides
@@ -300,8 +369,6 @@ pub(crate) fn inspect_placed_artwork(
             }
         }
     }
-
-    out
 }
 
 #[allow(clippy::too_many_arguments)]

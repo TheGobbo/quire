@@ -19,9 +19,8 @@ use crate::images::{
     AssetBatchPayload, AssetBatchRow, AssetBatchRowStatus, AssetBatchStageReport, ImageDiagnostic,
     ImageIntrinsicDims, MAX_IMAGE_ASSET_BYTES, batch_export_names,
     collect_image_occurrences_with_title, collect_image_usages, collect_source_captions,
-    compute_book_asset_export_names, inspect_image_with_occurrences,
-    inspect_image_with_occurrences_for_volume, inspect_layout_artwork, resolve_asset,
-    validate_and_decode_image_asset,
+    compute_book_asset_export_names, inspect_image_with_occurrences_for_volume,
+    inspect_layout_artwork, measure_batch_dpi, resolve_asset, validate_and_decode_image_asset,
 };
 use crate::impose::{PageSource, book_print_preflight, plan_signatures_for_document};
 use crate::model::{
@@ -1958,9 +1957,8 @@ impl QuireSession {
     }
 
     /// Stages a bulk illustration replacement batch from either one unopened ZIP archive or loose
-    /// named files. Validates content, decodes dimensions once, computes DPI
-    /// before -> after and project archive headroom, and stores at most one active staged batch in
-    /// session memory keyed by `batch_id` + `state_version`.
+    /// named files. Each row compares the lowest printed DPI across all books before and after
+    /// replacement. The requested volume selects the gallery diagnostics returned on apply.
     pub fn stage_book_asset_batch(
         &mut self,
         payload: AssetBatchPayload,
@@ -1969,18 +1967,13 @@ impl QuireSession {
         let sw = Stopwatch::start();
         let res = (|| {
             self.require_editable_work("replace_book_asset")?;
-            let resolved_vol_id = {
-                let project = self.project()?;
-                match volume_id {
-                    Some(vid) => {
-                        if project.volume(vid).is_none() {
-                            return Err(SessionError::VolumeNotFound(vid));
-                        }
-                        vid
-                    }
-                    None => project.volumes.first().map_or(1, |v| v.id),
-                }
-            };
+            let project = self.project()?;
+            let resolved_vol_id = volume_id
+                .or_else(|| project.volumes.first().map(|v| v.id))
+                .unwrap_or(1);
+            if project.volume(resolved_vol_id).is_none() {
+                return Err(SessionError::VolumeNotFound(resolved_vol_id));
+            }
 
             struct CandidateInput {
                 display_name: String,
@@ -2088,13 +2081,9 @@ impl QuireSession {
                 }
             }
 
-            let project = self.project()?;
             let work = project
                 .work()
                 .ok_or(SessionError::UnsupportedForPdf("replace_book_asset"))?;
-            let vol = project
-                .volume(resolved_vol_id)
-                .ok_or(SessionError::VolumeNotFound(resolved_vol_id))?;
 
             let (export_list, review_targets) = batch_export_names(work);
             let mut rank_by_id: HashMap<AssetId, usize> = HashMap::with_capacity(export_list.len());
@@ -2116,23 +2105,6 @@ impl QuireSession {
                 export_by_id.insert(aid.clone(), export_name);
                 exact_lookup.insert(lower, aid.clone());
                 stem_lookup.entry(stem).or_default().push(aid);
-            }
-
-            let node_map = work.node_map();
-            let source_captions = collect_volume_source_captions(work, Some(vol), &node_map);
-
-            let mut occurrences = BTreeMap::new();
-            for nid in Work::expand_node_ids_with_map(&vol.node_ids, &node_map)
-                .map_err(SessionError::InvalidInput)?
-            {
-                if let Some(&node) = node_map.get(&nid) {
-                    collect_image_occurrences_with_title(
-                        node,
-                        &node.title,
-                        &project.image_overrides,
-                        &mut occurrences,
-                    );
-                }
             }
 
             // Step 1: Resolve candidate matches by ASCII name / stem alone.
@@ -2328,21 +2300,6 @@ impl QuireSession {
                     continue;
                 };
 
-                let spec = project
-                    .image_overrides
-                    .get(&aid)
-                    .cloned()
-                    .unwrap_or_default();
-                let source_caption = source_captions.get(&aid).cloned().flatten();
-                let before_diag = inspect_image_with_occurrences(
-                    &aid,
-                    existing,
-                    &spec,
-                    &vol.layout,
-                    source_caption.clone(),
-                    occurrences.remove(&aid).unwrap_or_default(),
-                );
-
                 if existing.mime == canonical_mime && existing.bytes == cand.bytes {
                     unchanged_count += 1;
                     let mut row = make_row(
@@ -2355,10 +2312,6 @@ impl QuireSession {
                     let px = dims.raster_px();
                     row.width_px = px.map(|(w, _)| w);
                     row.height_px = px.map(|(_, h)| h);
-                    row.dpi_before = before_diag.effective_dpi;
-                    row.severity_before = Some(before_diag.severity);
-                    row.dpi_after = before_diag.effective_dpi;
-                    row.severity_after = Some(before_diag.severity);
                     row.mime = Some(canonical_mime.to_string());
                     pending_rows.push(PendingRow {
                         sort_key: (1, rank, orig_idx),
@@ -2371,14 +2324,6 @@ impl QuireSession {
                 let size_delta = new_len as i64 - existing.bytes.len() as i64;
                 let candidate_asset =
                     Asset::with_intrinsic_dims(canonical_mime.to_string(), cand.bytes, Ok(dims));
-                let after_diag = inspect_image_with_occurrences(
-                    &aid,
-                    &candidate_asset,
-                    &spec,
-                    &vol.layout,
-                    source_caption,
-                    before_diag.occurrences,
-                );
                 matched_count += 1;
 
                 let mut row = make_row(
@@ -2392,10 +2337,6 @@ impl QuireSession {
                 let px = dims.raster_px();
                 row.width_px = px.map(|(w, _)| w);
                 row.height_px = px.map(|(_, h)| h);
-                row.dpi_before = before_diag.effective_dpi;
-                row.severity_before = Some(before_diag.severity);
-                row.dpi_after = after_diag.effective_dpi;
-                row.severity_after = Some(after_diag.severity);
                 row.mime = Some(canonical_mime.to_string());
 
                 staged_replacements.push((
@@ -2425,6 +2366,14 @@ impl QuireSession {
                 row.index = rows.len();
                 rows.push(row);
             }
+            measure_batch_dpi(
+                project,
+                work,
+                &mut rows,
+                staged_replacements
+                    .iter()
+                    .map(|(_, r)| (&r.asset_id, &r.asset)),
+            )?;
             let unmatched_omitted = unmatched_count.saturating_sub(unmatched_kept);
             let state_version = self.state_version;
             self.next_batch_seq = self.next_batch_seq.wrapping_add(1).max(1);

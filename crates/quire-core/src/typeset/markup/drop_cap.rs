@@ -288,7 +288,37 @@ pub(super) fn render_opening(
     }
 
     let paragraph = opening_paragraph(node, images);
-    let image = if let Some(asset) = override_asset {
+    let image = image_cap(node, layout, paragraph);
+    let mut out = String::new();
+    if let Some((index, inlines)) = paragraph
+        && try_emit_drop_cap_paragraph(
+            &mut out,
+            inlines,
+            layout,
+            image.as_ref(),
+            prepared_assets,
+            opening,
+        )
+    {
+        return Some((index, out));
+    }
+    if let Some(ImageCap { asset, .. }) = image {
+        warnings.push(StructuredWarning::drop_cap_skipped(
+            node.id.0,
+            asset.0.clone(),
+        ));
+    }
+    let (index, inlines) = paragraph?;
+    try_emit_lead_in_paragraph(&mut out, inlines, layout, opening).then_some((index, out))
+}
+
+fn image_cap<'a>(
+    node: &LiteraryNode,
+    layout: &'a LayoutSpec,
+    paragraph: Option<(usize, &[Inline])>,
+) -> Option<ImageCap<'a>> {
+    let chapter = layout.chapter_overrides.get(&node.id);
+    if let Some(asset) = chapter.and_then(|c| c.drop_cap_asset.as_ref()) {
         let expected = chapter.and_then(|c| c.expected_initial());
         Some(ImageCap {
             asset,
@@ -315,28 +345,62 @@ pub(super) fn render_opening(
         })
     } else {
         None
+    }
+}
+
+fn initial_tokens(
+    inlines: &[Inline],
+    layout: &LayoutSpec,
+    image: Option<&ImageCap<'_>>,
+) -> Option<(char, Vec<DropCapToken>, u8)> {
+    let (Some(initial), tokens) = extract_tokens(inlines, true)? else {
+        return None;
     };
-    let mut out = String::new();
-    if let Some((index, inlines)) = paragraph
-        && try_emit_drop_cap_paragraph(
-            &mut out,
-            inlines,
-            layout,
-            image.as_ref(),
-            prepared_assets,
-            opening,
-        )
+    let word_count = tokens
+        .iter()
+        .filter(|t| matches!(t, DropCapToken::Word { .. }))
+        .count();
+    if !initial_can_split(initial, layout) || word_count < 5 {
+        return None;
+    }
+    let lines = if let Some(cap) = image {
+        if cap.expected != Some(initial)
+            || initial_asset_letter(&cap.asset.0).is_some_and(|named| named != initial)
+        {
+            return None;
+        }
+        cap.lines
+    } else if let DropCapStyle::Typographic { lines, .. } = &layout.drop_cap {
+        *lines
+    } else {
+        return None;
+    };
+    // Short openings use two lines even when the requested cap is taller.
+    let lines = if word_count < 12 {
+        2
+    } else {
+        lines.clamp(2, 5)
+    };
+    Some((initial, tokens, lines))
+}
+
+pub(crate) fn printed_initial<'a>(
+    node: &LiteraryNode,
+    layout: &'a LayoutSpec,
+    images: &BTreeMap<AssetId, ImageSpec>,
+) -> Option<(&'a AssetId, u8)> {
+    if !matches!(layout.drop_cap, DropCapStyle::WoodcutImages { .. })
+        && layout
+            .chapter_overrides
+            .get(&node.id)
+            .is_none_or(|c| c.drop_cap_asset.is_none())
     {
-        return Some((index, out));
+        return None;
     }
-    if let Some(ImageCap { asset, .. }) = image {
-        warnings.push(StructuredWarning::drop_cap_skipped(
-            node.id.0,
-            asset.0.clone(),
-        ));
-    }
-    let (index, inlines) = paragraph?;
-    try_emit_lead_in_paragraph(&mut out, inlines, layout, opening).then_some((index, out))
+    let paragraph = opening_paragraph(node, images)?;
+    let cap = image_cap(node, layout, Some(paragraph))?;
+    let (_, _, lines) = initial_tokens(paragraph.1, layout, Some(&cap))?;
+    Some((cap.asset, lines))
 }
 
 fn try_emit_drop_cap_paragraph(
@@ -351,23 +415,11 @@ fn try_emit_drop_cap_paragraph(
         return false;
     }
 
-    let Some((Some(initial_letter), tokens)) = extract_tokens(inlines, true) else {
+    let Some((initial_letter, tokens, eff_lines)) = initial_tokens(inlines, layout, image) else {
         return false;
     };
-    let word_count = tokens
-        .iter()
-        .filter(|t| matches!(t, DropCapToken::Word { .. }))
-        .count();
-    if !initial_can_split(initial_letter, layout) || word_count < 5 {
-        return false;
-    }
 
-    let (cap_expr, lines, gap_mm) = if let Some(cap) = image {
-        if cap.expected != Some(initial_letter)
-            || initial_asset_letter(&cap.asset.0).is_some_and(|named| named != initial_letter)
-        {
-            return false;
-        }
+    let (cap_expr, gap_mm) = if let Some(cap) = image {
         let Some(pa) = prepared_assets.get(cap.asset) else {
             return false;
         };
@@ -376,10 +428,9 @@ fn try_emit_drop_cap_paragraph(
                 "image(\"{}\", height: 100%)",
                 escape_typst_string(&pa.vpath)
             ),
-            cap.lines.clamp(2, 5),
             cap.gap_mm,
         )
-    } else if let DropCapStyle::Typographic { lines, gap_mm, .. } = &layout.drop_cap {
+    } else if let DropCapStyle::Typographic { gap_mm, .. } = &layout.drop_cap {
         let fill = opening
             .cap_fill
             .as_deref()
@@ -391,15 +442,11 @@ fn try_emit_drop_cap_paragraph(
                 escape_typst_markup(&initial_letter.to_string()),
                 opening.cap_font,
             ),
-            (*lines).clamp(2, 5),
             *gap_mm,
         )
     } else {
         return false;
     };
-
-    // Scale drop-cap lines down gently on very short opening paragraphs so they wrap cleanly.
-    let eff_lines = if word_count < 12 { lines.min(2) } else { lines };
 
     let lead = if lead_in_applies(inlines, Some(initial_letter), layout) {
         opening.lead_args()
