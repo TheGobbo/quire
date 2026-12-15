@@ -19,7 +19,7 @@ import { type RibbonTabId, useStudioShallow, useStudioStoreApi } from '@/state/s
 import { ChevronDown, ChevronUp, FolderOpen, FolderTree, Pencil, Printer, Type } from '@/ui/icons';
 import {
   flushFocusedNumberInput,
-  LazySlot,
+  LazyDialogSlot,
   QPendingSpinner,
   QSheet,
   QTabs,
@@ -303,26 +303,24 @@ export function Ribbon() {
         />
       )}
       {bookOptionsMounted && (
-        <LazySlot
+        <LazyDialogSlot
           resetKey={bookOptionsMounted}
-          onError={() => {
-            store.getState().setBookOptionsOpen(false);
-            notifyLoadError();
-          }}
+          title={t('typeset.bookOptionsTitle')}
+          onClose={() => store.getState().setBookOptionsOpen(false)}
+          onError={notifyLoadError}
         >
           <BookOptionsDialog fontFamilies={fontFamilies} />
-        </LazySlot>
+        </LazyDialogSlot>
       )}
       {imposeOptionsMounted && (
-        <LazySlot
+        <LazyDialogSlot
           resetKey={imposeOptionsMounted}
-          onError={() => {
-            store.getState().setImposeOptionsOpen(false);
-            notifyLoadError();
-          }}
+          title={t('impose.optionsTitle')}
+          onClose={() => store.getState().setImposeOptionsOpen(false)}
+          onError={notifyLoadError}
         >
           <ImposeOptionsDialog />
-        </LazySlot>
+        </LazyDialogSlot>
       )}
 
       <QTabs<RibbonTabId>

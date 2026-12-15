@@ -226,6 +226,111 @@ test('search focuses immediately and leaves the next Tab alone on a phone', asyn
   await expect(clear).toBeFocused();
 });
 
+test.describe('Pending dialog ownership', () => {
+  test.use({ serviceWorkers: 'block' });
+
+  async function holdDialog(page: Page, chunk: string) {
+    const pattern = new RegExp(`/${chunk}(?:-[^/]+\\.js|\\.tsx)(?:\\?.*)?$`);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    await page.route(pattern, async (route) => {
+      await gate;
+      await route.continue();
+    });
+    const finished = () => page.waitForEvent('requestfinished', (request) => pattern.test(request.url()));
+    return { release, finished };
+  }
+
+  test('a cold command can be dismissed and reopened without leaving a stale Back entry', async ({ page }) => {
+    await openStudio(page, { width: 390, height: 844 });
+    const { release } = await holdDialog(page, 'AssetsDialog');
+    const opener = page.getByTestId('btn-theme-toggle');
+    const loading = page.getByTestId('loading-dialog');
+    const open = async () => {
+      await page.keyboard.press('Control+k');
+      const search = page.getByTestId('command-palette-input');
+      await expect(search).toBeFocused();
+      await search.fill('assets');
+      await page.keyboard.press('Enter');
+      await expect(loading).toHaveAccessibleName(/Assets/);
+      await expect(loading).toBeFocused();
+    };
+
+    await opener.focus();
+    try {
+      await open();
+      await page.keyboard.press('Control+k');
+      await expect(loading.getByRole('status', { name: 'Loading…' })).toBeVisible();
+      await expect(page.getByTestId('command-palette')).toBeHidden();
+      await page.keyboard.press('Tab');
+      await expect(loading.locator('[data-q-dialog-dismiss]')).toBeFocused();
+      await page.keyboard.press('Escape');
+      await expectBackLayerReleased(page);
+      await expect(opener).toBeFocused();
+
+      await open();
+      await page.goBack();
+      await expectBackLayerReleased(page);
+      await expect(opener).toBeFocused();
+      await open();
+    } finally {
+      release();
+    }
+
+    const assets = page.getByTestId('assets-dialog');
+    await expect(assets.locator(':focus')).toHaveCount(1);
+    await expect(loading).toHaveCount(0);
+    await page.goBack();
+    await expect(assets).toBeHidden();
+    await expectBackLayerReleased(page);
+    await expect(opener).toBeFocused();
+  });
+
+  test('a cold ribbon dialog shields the book and cannot resurface over a later command', async ({ page }) => {
+    await openStudio(page);
+    const title = 'The Bindery Chronicles';
+    await importEpubFromWelcome(page, 'focus.epub', buildSampleEpub(), title);
+    const { release, finished } = await holdDialog(page, 'BookshelfDialog');
+    const input = page.getByTestId('command-palette-input');
+    let delivered: ReturnType<typeof finished>;
+    const shelf = page.getByTestId('ribbon-open-bookshelf');
+    await page.getByTestId('ribbon-tab-file').click();
+    await shelf.press('Enter');
+    const loading = page.getByTestId('loading-dialog');
+    try {
+      await expect(loading).toHaveAccessibleName(/Bookshelf/);
+      await expect(loading).toBeFocused();
+      await page.evaluate(() => {
+        const transfer = new DataTransfer();
+        transfer.items.add(new File(['# A new book'], 'new.md', { type: 'text/markdown' }));
+        window.dispatchEvent(new DragEvent('drop', { dataTransfer: transfer, cancelable: true }));
+      });
+      await expect(loading.getByRole('status', { name: 'Loading…' })).toBeVisible();
+      await expect(page.getByRole('dialog')).toHaveCount(1);
+      await loading.locator('[data-q-dialog-dismiss]').click();
+      await expect(shelf).toBeFocused();
+      await page.keyboard.press('Control+k');
+      await expect(input).toBeFocused();
+      await input.fill('settings');
+      delivered = finished();
+    } finally {
+      release();
+    }
+    await delivered;
+    await page.evaluate(() => new Promise<void>((resolve) => {
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+    }));
+    await expect(input).toBeFocused();
+    await expect(input).toHaveValue('settings');
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('settings-dialog').locator(':focus')).toHaveCount(1);
+    await page.keyboard.press('Escape');
+    await expect(shelf).toBeFocused();
+    await expect(page.getByTestId('project-title')).toHaveText(title);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+  });
+});
+
 test('a command returns to the control that launched search through immediate and lazy dialogs', async ({ page }) => {
   await openStudio(page);
   const id = (name: string) => page.getByTestId(name);

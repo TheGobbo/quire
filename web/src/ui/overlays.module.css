@@ -29,6 +29,13 @@
   overflow: clip;
 }
 
+.dialogContent[data-q-deferred] {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  pointer-events: none;
+}
+
 .dialogContent:focus-visible {
   outline: none;
 }

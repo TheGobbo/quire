@@ -162,6 +162,8 @@ export interface QDialogProps {
    * return it gets back its body scroll and the control that was focused when it left.
    */
   suspended?: boolean;
+  /** A cold import owns the modal before it needs a visible progress card. */
+  deferContent?: boolean;
   title: string;
   description?: React.ReactNode;
   wide?: boolean;
@@ -305,6 +307,7 @@ export function QDialog({
   open: openProp,
   onOpenChange,
   suspended = false,
+  deferContent = false,
   title,
   description,
   wide = false,
@@ -471,26 +474,29 @@ export function QDialog({
         finalFocus={resolveFinalFocus}
         data-testid={testId}
         data-q-slot="dialog"
+        data-q-deferred={deferContent || undefined}
         data-q-confirm={confirm ? 'true' : undefined}
         data-q-dirty={dirty ? 'true' : undefined}
         className={`${styles.dialogContent} ${sizeClass}`}
       >
-        <div className={styles.dialogHeader}>
+        <div className={deferContent ? 'q-sr-only' : styles.dialogHeader}>
           <div className={styles.dialogHeaderText}>
             <DialogTitle className={styles.dialogTitle}>{title}</DialogTitle>
             {description && (
               <DialogDescription className={styles.dialogDesc}>{description}</DialogDescription>
             )}
           </div>
-          <Button
-            type="button"
-            aria-label={labels.dismissDialog}
-            data-q-dialog-dismiss=""
-            className={`${btnStyles.btn} ${btnStyles['btn-ghost']} ${btnStyles['btn-xs']} ${btnStyles['btn-iconOnly']}`}
-            onClick={requestClose}
-          >
-            <X size={15} aria-hidden="true" />
-          </Button>
+          {!deferContent && (
+            <Button
+              type="button"
+              aria-label={labels.dismissDialog}
+              data-q-dialog-dismiss=""
+              className={`${btnStyles.btn} ${btnStyles['btn-ghost']} ${btnStyles['btn-xs']} ${btnStyles['btn-iconOnly']}`}
+              onClick={requestClose}
+            >
+              <X size={15} aria-hidden="true" />
+            </Button>
+          )}
         </div>
         <div className={styles.dialogBodyWrap}>
           <div
