@@ -17,26 +17,53 @@ impl Appearances {
         self.0.is_empty()
     }
 
-    pub fn paint(self, xobjects: &mut Dictionary, ops: &mut String) {
+    pub fn paint(
+        self,
+        doc: &Document,
+        resources: &mut Dictionary,
+        ops: &mut String,
+    ) -> Result<(), ImposeError> {
+        let mut xobjects = resource_group(doc, resources, b"XObject")?;
+        let mut properties = if self.0.iter().any(|ann| ann.layer.is_some()) {
+            resource_group(doc, resources, b"Properties")?
+        } else {
+            Dictionary::new()
+        };
         let mut next = 0;
         for ann in self.0 {
             let name = loop {
                 let key = format!("QAnn{next}");
                 next += 1;
-                if !xobjects.has(key.as_bytes()) {
+                if !xobjects.has(key.as_bytes()) && !properties.has(key.as_bytes()) {
                     break key;
                 }
             };
+            // ISO 32000-1 §8.11.3.3. The layer belongs to this use of the
+            // appearance. Another stamp can share the form under a different rule.
+            let layered = ann.layer.is_some();
+            if let Some(layer) = ann.layer {
+                properties.set(name.as_bytes(), layer);
+                let _ = writeln!(ops, "/OC /{name} BDC");
+            }
             xobjects.set(name.as_bytes(), Object::Reference(ann.ap_id));
             let [a, b, c, d, e, f] = ann.ctm;
             let _ = writeln!(ops, "q {a} {b} {c} {d} {e} {f} cm /{name} Do Q");
+            if layered {
+                ops.push_str("EMC\n");
+            }
         }
+        resources.set("XObject", xobjects);
+        if !properties.is_empty() {
+            resources.set("Properties", properties);
+        }
+        Ok(())
     }
 }
 
 struct FlattenedAnnot {
     ap_id: ObjectId,
     ctm: [f64; 6],
+    layer: Option<Object>,
 }
 
 fn appearance_transform(doc: &Document, form: &Dictionary) -> Option<[f64; 6]> {
@@ -59,7 +86,17 @@ fn placed_appearance(
     source: &Object,
     resources: &Object,
     rect: [f64; 4],
+    layer: Option<&Object>,
+    ids: &HashSet<ObjectId>,
 ) -> Option<FlattenedAnnot> {
+    // An unreadable condition must never turn hidden ink into unconditional ink.
+    if let Some(oc) = layer {
+        let (id, dict) = doc.dereference(oc).ok()?;
+        let kind = resolve_name_obj(doc, dict.as_dict().ok()?.get(b"Type").ok()?, ids)?;
+        if id.is_some_and(|id| !ids.contains(&id)) || !matches!(kind, b"OCG" | b"OCMD") {
+            return None;
+        }
+    }
     let (id, value) = doc.dereference(source).ok()?;
     let stream = value.as_stream().ok()?;
     let bbox = parse_pdf_rect(doc, stream.dict.get(b"BBox").ok()?.clone(), "Annot BBox").ok()?;
@@ -80,7 +117,11 @@ fn placed_appearance(
         }
         doc.add_object(form)
     };
-    Some(FlattenedAnnot { ap_id, ctm })
+    Some(FlattenedAnnot {
+        ap_id,
+        ctm,
+        layer: layer.cloned(),
+    })
 }
 
 fn appearance_matrix(rect: [f64; 4], bbox: [f64; 4], ap_matrix: [f64; 6]) -> Option<[f64; 6]> {
@@ -267,7 +308,14 @@ pub(crate) fn collect_printable_annots(
         match normal_appearance(doc, &annot_dict, original_object_ids) {
             Some(NormalAppearance::Off) => continue,
             Some(NormalAppearance::Form(form)) => {
-                if let Some(appearance) = placed_appearance(doc, &form, page_resources, rect) {
+                if let Some(appearance) = placed_appearance(
+                    doc,
+                    &form,
+                    page_resources,
+                    rect,
+                    annot_dict.get(b"OC").ok(),
+                    original_object_ids,
+                ) {
                     out.push(appearance);
                     continue;
                 }
@@ -297,6 +345,17 @@ fn dictionary(doc: &Document, obj: &Object) -> Result<Dictionary, ImposeError> {
     })
 }
 
+fn resource_group(
+    doc: &Document,
+    resources: &Dictionary,
+    name: &[u8],
+) -> Result<Dictionary, ImposeError> {
+    match resources.get(name) {
+        Ok(obj) => dictionary(doc, obj),
+        Err(_) => Ok(Dictionary::new()),
+    }
+}
+
 pub(super) fn flatten_sample(
     doc: &mut Document,
     page: ObjectId,
@@ -313,15 +372,10 @@ pub(super) fn flatten_sample(
     }
 
     let mut resources = dictionary(doc, resources)?;
-    let mut xobjects = match resources.get(b"XObject") {
-        Ok(obj) => dictionary(doc, obj)?,
-        Err(_) => Dictionary::new(),
-    };
     // Restore the initial transform and clip before drawing the annotations.
     // Stream boundaries do not reset the graphics state.
     let mut overlay = String::from("\nQ\n");
-    annots.paint(&mut xobjects, &mut overlay);
-    resources.set("XObject", xobjects);
+    annots.paint(doc, &mut resources, &mut overlay)?;
 
     let mut streams = vec![doc.add_object(Stream::new(Dictionary::new(), b"q\n".to_vec()))];
     streams.extend(doc.get_page_contents(page));

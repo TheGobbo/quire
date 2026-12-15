@@ -374,7 +374,7 @@ export function ImposedSheetView() {
                       {shownSide === 'front' ? t('canvas.sheetFront') : t('canvas.sheetBack')}
                     </span>
                   )}
-                  <PdfPageCanvas doc={doc} pageNumber={idx + 1} scale={scale} fill />
+                  <PdfPageCanvas doc={doc} pageNumber={idx + 1} scale={scale} intent="print" fill />
                   {showPrintGuides && (
                     <FoldGuides
                       testId="sheet-fold-guides"

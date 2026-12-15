@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { expect, type Locator, type Page, test } from './test';
-import { buildSampleEpub, buildSamplePdf, loadGrandChronicleEpub } from './fixtures';
+import { buildLayeredPdf, buildSampleEpub, buildSamplePdf, loadGrandChronicleEpub } from './fixtures';
 import {
   closeTutorialGuide,
   dismissVisibleNotices,
@@ -553,6 +553,25 @@ test('sheet and light table follow selected PDF page sizes, numbers and turns, l
   await expect.poll(() => turnsOf(front)).toEqual([90]);
   // Viewing the back through the sheet reverses the counter-clockwise turn.
   await expect.poll(() => turnsOf(back)).toEqual([90]);
+});
+
+test('Sheets follows PDF print layers while Spread keeps the on-screen notes', async ({ page }) => {
+  await openStudio(page);
+  await importPdfFromWelcome(page, 'layers.pdf', buildLayeredPdf(), 'Layer proof');
+  const patches = (stage: string) => page.getByTestId(stage).locator('canvas').first().evaluate((canvas) => {
+    const pixels = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height).data;
+    const colors = new Set<string>();
+    for (let i = 0; i < pixels.length; i += 4) {
+      const [r, g, b] = [pixels[i], pixels[i + 1], pixels[i + 2]];
+      if (r > 220 && g < 40 && b < 40) colors.add('notes');
+      if (g > 220 && r < 40 && b < 40) colors.add('artwork');
+      if (b > 220 && r < 40 && g < 40) colors.add('registration');
+    }
+    return [...colors].sort();
+  });
+  await expect.poll(() => patches('imposed-sheet-stage')).toEqual(['artwork', 'registration']);
+  await page.getByTestId('view-mode-spread').click();
+  await expect.poll(() => patches('spread-stage')).toEqual(['notes', 'registration']);
 });
 
 test('trim guides protect the reverse side of the stack and return after excluding the large page', async ({ page }) => {

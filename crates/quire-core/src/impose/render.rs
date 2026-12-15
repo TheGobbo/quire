@@ -1196,9 +1196,9 @@ fn page_to_form_xobject(
         let mut xobjs = Dictionary::new();
         xobjs.set("QBase", Object::Reference(base_id));
         let mut ops = String::from("q /QBase Do Q\n");
-        printable_annots.paint(&mut xobjs, &mut ops);
         let mut wrapper_res = Dictionary::new();
         wrapper_res.set("XObject", Object::Dictionary(xobjs));
+        printable_annots.paint(doc, &mut wrapper_res, &mut ops)?;
         let mut wrapper = Stream::new(Dictionary::new(), ops.into_bytes());
         let _ = wrapper.compress();
         wrapper.dict.set("Type", Object::Name(b"XObject".to_vec()));
