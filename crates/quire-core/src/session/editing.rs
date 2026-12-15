@@ -31,13 +31,13 @@ use crate::model::{
 use crate::structure::{
     PhysicalSplitSpec, SplitPreviewReport, VolumeEstimate,
     auto_split_physical_books_with_exclusions, build_book_pages_sequence,
-    build_compiled_toc_preview, estimate_volume_pagination, group_literary_nodes,
+    build_compiled_toc_preview, estimate_volume_pagination, group_literary_nodes_with_detail,
     merge_literary_with_previous, preceding_leaf_sibling_id,
     preview_auto_splits_from_table_with_exclusions,
     preview_explicit_splits_from_table_with_exclusions,
     set_physical_splits_with_pattern_and_exclusions, split_literary_at_heading_with_kind,
     summarize_volumes, unassigned_non_boilerplate_nodes_excluding, ungroup_literary_node,
-    update_node_metadata,
+    update_node_metadata_with_detail,
 };
 use crate::trace::Stopwatch;
 use crate::typeset::{
@@ -560,8 +560,7 @@ impl QuireSession {
                         .max(max_vol_ref.saturating_add(1)),
                 );
             }
-            let id = group_literary_nodes(work, kind, title, member_ids)
-                .map_err(SessionError::InvalidInput)?;
+            let id = group_literary_nodes_with_detail(work, kind, title, member_ids)?;
             self.project_mut()?.refresh_book_subtitles()?;
             Ok(id)
         })();
@@ -673,8 +672,7 @@ impl QuireSession {
                     .project_mut()?
                     .work_mut()
                     .ok_or(SessionError::UnsupportedForPdf("update_node"))?;
-                metadata_changed = update_node_metadata(work, node_id, title, kind)
-                    .map_err(SessionError::InvalidInput)?;
+                metadata_changed = update_node_metadata_with_detail(work, node_id, title, kind)?;
                 if let Some(excluded) = excluded {
                     exclusion_change = self.set_exclusion_in_place(node_id, excluded)?;
                 }

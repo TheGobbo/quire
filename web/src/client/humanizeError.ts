@@ -147,7 +147,23 @@ const STAGE_FALLBACKS: Partial<Record<QuireErrorCode, MessageKey>> = {
 /** UI labels of the core field names a `RangeViolation` reports. */
 const FIELD_LABELS: Record<string, MessageKey> = {
   'image width_percent': 'images.widthPercent',
-  'volume title': 'errors.field.volumeTitle',
+  'volume title': 'pageDesign.bookTitle',
+  'volume subtitle': 'pageDesign.subtitle',
+  'volume author_line': 'pageDesign.authorLine',
+  end_page_title: 'pageDesign.endTitle',
+  end_page_subtitle: 'pageDesign.endSubtitle',
+  'added_pages.name': 'pageDesign.name',
+  'added_pages.text': 'pageDesign.tabText',
+  'added_pages.source': 'pageDesign.source',
+  'toc.title': 'typeset.tocTitle',
+  'toc.depth': 'typeset.tocDepth',
+  scene_break_glyph: 'typeset.sceneBreak',
+  font_family: 'typeset.fontFamily',
+  'drop_cap.font_family': 'bookOpt.dropCapFont',
+  name: 'preset.exportNameLabel',
+  description: 'preset.exportDescLabel',
+  title: 'structure.nodeTitle',
+  new_volume_title: 'structure.volumeTitle',
   'split.title': 'structure.volumeTitle',
   'split.subtitle': 'structure.volumeSubtitle',
   'split.subtitle_pattern': 'structure.subtitlePattern',
@@ -168,7 +184,7 @@ const FIELD_LABELS: Record<string, MessageKey> = {
   chapter_heading_ornament_opacity: 'errors.field.ornamentOpacity',
   chapter_title_size_pt: 'errors.field.chapterTitleSize',
   chapter_title_tracking_em: 'errors.field.chapterTitleTracking',
-  chapter_label_text: 'errors.field.chapterLabelText',
+  chapter_label_text: 'bookOpt.labelText',
   chapter_ornament_gap_mm: 'errors.field.headingGap',
   chapter_after_space_mm: 'errors.field.chapterAfterSpace',
   opening_lead_in_words: 'errors.field.leadInWords',
@@ -203,9 +219,13 @@ const COUNTED_UNITS: Partial<Record<NonNullable<RangeViolation['unit']>, Message
   stations: 'errors.field.stations',
 };
 
+export function rangeFieldPath(field: string): string {
+  return field.replace(/\[\d+\]/g, '');
+}
+
 /** The label of a core field name, or of an MCP argument path that ends in one (`patch.creep_mm`). */
 function fieldLabel(field: string): MessageKey | undefined {
-  const segments = field.split('[')[0].split('.');
+  const segments = rangeFieldPath(field).split('.');
   for (let i = 0; i < segments.length; i++) {
     const key = FIELD_LABELS[segments.slice(i).join('.')];
     if (key) return key;
@@ -223,6 +243,9 @@ function formatRange(range: RangeViolation, t: Translate): string {
   }
   const key = fieldLabel(field);
   const label = key ? t(key) : field;
+  if (unit === 'characters' && min === 0) {
+    return t('errors.maxCharacters', { field: label, max });
+  }
   const unitKey = unit && COUNTED_UNITS[unit];
   let maxText = unit ? `${max} ${unitKey ? t(unitKey) : unit}` : String(max);
   if (unit === 'percent') maxText = `${max}%`;

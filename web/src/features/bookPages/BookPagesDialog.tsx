@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { humanizeError } from '@/client/humanizeError';
+import { rangeFieldPath } from '@/client/humanizeError';
 import type { AddedPage, BookPageEntry, PageArtworkFraming } from '@/client/types';
 import { DEFAULT_PAGE_FRAMING } from '@/features/panels/artworkFraming';
 import { useOptionDrafts } from '@/features/useOptionDrafts';
 import { useI18n } from '@/i18n';
 import { isCompileCurrent } from '@/state/store/helpers';
+import type { FieldRefusal } from '@/state/store/types';
 import { findNodeSummary } from '@/state/structureTree';
 import {
   type PageDesignTarget,
@@ -57,6 +58,17 @@ import styles from './BookPages.module.css';
 const FRAMING_DEBOUNCE_MS = 250;
 const ACCEPTED_ARTWORK_TYPES =
   'image/png,image/jpeg,image/webp,image/gif,image/svg+xml,.png,.jpg,.jpeg,.webp,.gif,.svg';
+
+const pageTextFields: Record<string, BookPagesFocusField> = {
+  'volume title': 'title',
+  'volume subtitle': 'subtitle',
+  'volume author_line': 'author',
+  end_page_title: 'endTitle',
+  end_page_subtitle: 'endSubtitle',
+  'added_pages.name': 'addedName',
+  'added_pages.text': 'addedText',
+  'added_pages.source': 'addedSource',
+};
 
 function textChanged(saved: BookPagesTextDrafts, draft: Partial<BookPagesTextDrafts>) {
   return (Object.keys(draft) as BookPagesFocusField[]).some((field) => {
@@ -135,7 +147,7 @@ export function BookPagesDialog() {
   const [textDraftOverride, setTextDraftOverride] = useState<Partial<BookPagesTextDrafts> | null>(
     null,
   );
-  const [textError, setTextError] = useState<string | null>(null);
+  const [textError, setTextError] = useState<BookPagesOptionsContext['textError']>(null);
   const [pendingRemove, setPendingRemove] = useState<{ id: string; name: string } | null>(null);
 
   const framingTimerRef = useRef<number | null>(null);
@@ -319,11 +331,11 @@ export function BookPagesDialog() {
     return latest;
   }, [activeTarget, activeVolumeId, projectGen, storeApi]);
 
-  const patchAddedPage = useCallback((patch: Partial<AddedPage>) => {
+  const patchAddedPage = useCallback((patch: Partial<AddedPage>, onInvalid?: FieldRefusal) => {
     const pages = currentLayout()?.added_pages;
     if (activeTarget.kind !== 'added_page' || !pages) return Promise.resolve(false);
     const next = pages.map((p) => p.id === activeTarget.id ? { ...p, ...patch } : p);
-    return updateTypography({ added_pages: next });
+    return updateTypography({ added_pages: next }, true, { onInvalid });
   }, [activeTarget, currentLayout, updateTypography]);
 
   // The stage can move again while a write is in flight. Only its own revision can
@@ -378,20 +390,27 @@ export function BookPagesDialog() {
       }
     };
 
-    const runCommit = async (save: () => Promise<boolean>): Promise<boolean> => {
+    const refuse = (field: BookPagesFocusField, message: string) => {
+      editedField.current = field;
+      setTextError({ field, message });
+      return false;
+    };
+
+    const runCommit = async (save: (onInvalid: FieldRefusal) => Promise<boolean>): Promise<boolean> => {
       if (!textChanged(savedText, overrideSnapshot)) {
         clearDraftIfUnchanged();
         return true;
       }
       const promise = (async (): Promise<boolean> => {
-        const ok = await save();
+        let message: string | undefined;
+        let field = editedField.current;
+        const ok = await save((reason, path) => {
+          message = reason;
+          if (path) field = pageTextFields[rangeFieldPath(path)] ?? field;
+        });
         if (!currentLayout()) return false;
         if (textDraftOverrideRef.current !== overrideSnapshot) return ok;
-        if (!ok) {
-          const raw = storeApi.getState().lastError;
-          setTextError(raw ? humanizeError(raw, t).message : t('errors.invalidSettings'));
-          return false;
-        }
+        if (!ok) return refuse(field, message ?? t('errors.invalidSettings'));
         clearDraftIfUnchanged();
         return true;
       })();
@@ -408,50 +427,46 @@ export function BookPagesDialog() {
     if (activeTarget.kind === 'title_page') {
       const nextTitle = d.title.trim();
       if (!nextTitle) {
-        setTextError(t('pageDesign.titleEmpty'));
-        editedField.current = 'title';
-        return false;
+        return refuse('title', t('errors.requiredField', { field: t('pageDesign.bookTitle') }));
       }
       const nextSub = d.subtitle.trim() || null;
       const subtitleChanged = (nextSub ?? '') !== savedText.subtitle.trim();
       const nextAuth = d.author.trim() || null;
-      return runCommit(() =>
+      return runCommit((onInvalid) =>
         updateTypography({
           title: nextTitle,
           ...(subtitleChanged && { subtitle: nextSub }),
           author_line: nextAuth,
-        }),
+        }, true, { onInvalid }),
       );
     }
 
     if (activeTarget.kind === 'divider_page') {
       const next = d.dividerTitle.trim();
       if (!next) {
-        setTextError(t('pageDesign.dividerEmpty'));
-        editedField.current = 'dividerTitle';
-        return false;
+        return refuse('dividerTitle', t('errors.requiredField', { field: t('structure.nodeTitle') }));
       }
-      return runCommit(() => updateNode(activeTarget.nodeId, next));
+      return runCommit((onInvalid) => updateNode(activeTarget.nodeId, next, undefined, undefined, onInvalid));
     }
 
     if (activeTarget.kind === 'end_page') {
       const nextTitle = d.endTitle.trim() || null;
       const nextSub = d.endSubtitle.trim() || null;
-      return runCommit(() =>
-        updateTypography({ end_page_title: nextTitle, end_page_subtitle: nextSub }),
+      return runCommit((onInvalid) =>
+        updateTypography({ end_page_title: nextTitle, end_page_subtitle: nextSub }, true, { onInvalid }),
       );
     }
 
     if (activeAddedPage) {
       const nextName = d.addedName.trim();
       if (!nextName) {
-        setTextError(t('pageDesign.titleEmpty'));
-        editedField.current = 'addedName';
-        return false;
+        return refuse('addedName', t('errors.requiredField', { field: t('pageDesign.name') }));
       }
       const nextText = d.addedText.trim() ? d.addedText : null;
       const nextSource = d.addedSource.trim() || null;
-      return runCommit(() => patchAddedPage({ name: nextName, text: nextText, source: nextSource }));
+      return runCommit((onInvalid) =>
+        patchAddedPage({ name: nextName, text: nextText, source: nextSource }, onInvalid),
+      );
     }
 
     return true;

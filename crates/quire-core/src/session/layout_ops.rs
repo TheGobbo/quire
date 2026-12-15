@@ -10,6 +10,7 @@ use crate::model::bounds::{BOUNDS, IntBound, MAX_PAGE_SUBTITLE_CHARS, MAX_PAGE_T
 use crate::model::{
     AddedPagePosition, AssetId, Block, CreepMode, DropCapStyle, NodeId, PageArtworkFraming,
     PhysicalBook, ProjectSource, Work, format_f64_compact, normalize_hex_color,
+    validate_text_field,
 };
 use crate::structure::{
     build_book_pages_sequence, estimate_volume_pagination,
@@ -26,6 +27,23 @@ use super::{
     ChapterOverridePatch, ImpositionPatch, Project, QuireSession, TypographyPatch,
     TypographyPreviewReport, VolumeSettingsView,
 };
+
+fn optional_title_line(
+    text: Option<String>,
+    field: &str,
+    max_chars: usize,
+) -> Result<Option<String>, SessionError> {
+    let cleaned = text.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    if let Some(line) = &cleaned {
+        validate_text_field(line, field, max_chars)?;
+        if line.chars().any(char::is_control) {
+            return Err(SessionError::InvalidInput(format!(
+                "{field} must not contain control characters"
+            )));
+        }
+    }
+    Ok(cleaned)
+}
 
 /// Applies `patch` to a cloned candidate of `vol` and validates every constraint before
 /// returning `(candidate, will_change)`. Shared by both `set_typography_with_version` and
@@ -61,27 +79,11 @@ fn apply_typography_patch(
         next.title = trimmed;
     }
     if let Some(v) = patch.subtitle {
-        let cleaned = v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-        if let Some(ref s) = cleaned
-            && (s.chars().count() > MAX_PAGE_SUBTITLE_CHARS || s.chars().any(|c| c.is_control()))
-        {
-            return Err(SessionError::InvalidInput(format!(
-                "volume subtitle must be <= {MAX_PAGE_SUBTITLE_CHARS} non-control characters"
-            )));
-        }
-        next.subtitle = cleaned;
+        next.subtitle = optional_title_line(v, "volume subtitle", MAX_PAGE_SUBTITLE_CHARS)?;
         next.subtitle_pattern = None;
     }
     if let Some(v) = patch.author_line {
-        let cleaned = v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-        if let Some(ref s) = cleaned
-            && (s.chars().count() > MAX_PAGE_TITLE_CHARS || s.chars().any(|c| c.is_control()))
-        {
-            return Err(SessionError::InvalidInput(format!(
-                "volume author_line must be <= {MAX_PAGE_TITLE_CHARS} non-control characters"
-            )));
-        }
-        next.author_line = cleaned;
+        next.author_line = optional_title_line(v, "volume author_line", MAX_PAGE_TITLE_CHARS)?;
     }
 
     if let Some(v) = patch.trim_width_mm {

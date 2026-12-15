@@ -417,9 +417,12 @@ export function createLayoutSlice(
           targetVolId === get().activeVolumeId &&
           (get().diagnostics !== null || get().compileState === 'compiling'),
       );
-      let resolveResult!: (ok: boolean) => void;
+      let resolveResult!: (ok: boolean, message?: string, field?: string) => void;
       const resultPromise = new Promise<boolean>((resolve) => {
-        resolveResult = resolve;
+        resolveResult = (ok, message, field) => {
+          if (message) opts?.onInvalid?.(message, field);
+          resolve(ok);
+        };
       });
       const hasQueuedTypoForGen = (volId: number, gen: number): boolean =>
         Boolean(rt.typoPendingByVol.get(volId)?.some((item) => item.gen === gen));
@@ -529,6 +532,7 @@ export function createLayoutSlice(
           }
 
           let partitioned = false;
+          let refusal: QuireError | undefined;
           let typographyCommitted = false;
           let acknowledged = false;
           let succeeded = false;
@@ -549,7 +553,10 @@ export function createLayoutSlice(
                     error.code !== 'invalid_input' || rt.disposed || get().projectGen !== entryGen ||
                     get().client !== client || get().openingProject) throw error;
                 const parts = splitRefusedTypography(entry);
-                if (!parts.length) throw error;
+                if (!parts.length) {
+                  refusal = error;
+                  throw error;
+                }
                 rt.typoPendingByVol.set(volId, [...parts, ...(rt.typoPendingByVol.get(volId) ?? [])]);
                 partitioned = true;
                 return null;
@@ -671,7 +678,9 @@ export function createLayoutSlice(
           } finally {
             if (!partitioned) {
               if (!succeeded && entryGen === get().projectGen) h.invalidatePrintRequests();
-              settleTypography(entry, succeeded);
+              // The next queued write clears global error state before this caller resumes.
+              const message = refusal && humanizeError(refusal, deps.i18n.t).message;
+              settleTypography(entry, succeeded, message, refusal?.detail.range?.field);
             }
           }
         }

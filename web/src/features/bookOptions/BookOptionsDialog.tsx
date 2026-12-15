@@ -97,34 +97,35 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
   const fallbackFieldError = t('errors.invalidSettings');
   const sceneBreakField = useBlurCommitField(
     layout?.scene_break_glyph ?? '',
-    (scene_break_glyph, scope) =>
-      updateTypography({ scene_break_glyph }, true, { volumeId: scope.activeVolumeId }),
+    (scene_break_glyph, scope, onInvalid) =>
+      updateTypography({ scene_break_glyph }, true, { volumeId: scope.activeVolumeId, onInvalid }),
     fallbackFieldError,
     fieldOptions,
   );
   const tocTitleField = useBlurCommitField(
     toc?.title ?? '',
-    (title, scope) => updateTypography({ toc: { title } }, true, { volumeId: scope.activeVolumeId }),
+    (title, scope, onInvalid) =>
+      updateTypography({ toc: { title } }, true, { volumeId: scope.activeVolumeId, onInvalid }),
     fallbackFieldError,
     fieldOptions,
   );
   const labelTextField = useBlurCommitField(
     layout?.chapter_label_text ?? '',
-    (text, scope) =>
+    (text, scope, onInvalid) =>
       updateTypography(
         { chapter_label_text: text.trim() ? text : null },
         true,
-        { volumeId: scope.activeVolumeId },
+        { volumeId: scope.activeVolumeId, onInvalid },
       ),
     fallbackFieldError,
     fieldOptions,
   );
   const inkField = useBlurCommitField(
     layout?.accent_color ?? '',
-    (raw, scope) => {
+    (raw, scope, onInvalid) => {
       const accent_color = customInkInput(raw);
       return accent_color
-        ? updateTypography({ accent_color }, true, { volumeId: scope.activeVolumeId })
+        ? updateTypography({ accent_color }, true, { volumeId: scope.activeVolumeId, onInvalid })
         : Promise.resolve(true);
     },
     t('errors.invalidColor'),
