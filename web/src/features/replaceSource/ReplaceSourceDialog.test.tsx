@@ -13,6 +13,8 @@ import { StudioStoreContext } from '@/state/studioStore';
 import { DEFAULT_REPLACE_STAGE_OPTIONS } from './ReplaceSourceBody';
 import { ReplaceSourceDialog } from './ReplaceSourceDialog';
 
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
 function makeStageReport(stageId: string): ReplaceManuscriptStageReport {
   return {
     stage_id: stageId,
@@ -55,10 +57,95 @@ function makeStageReport(stageId: string): ReplaceManuscriptStageReport {
   };
 }
 
+async function mountDialog(client: ReturnType<typeof createMockClient>) {
+  const handle = createStudioStore({
+    createClient: async () => client,
+    localStorage: null,
+    sessionStorage: null,
+    triggerDownload: vi.fn(),
+  });
+  const { store } = handle;
+  await store.getState().connectClient();
+  await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+
+  const renderDialog = (mounted: boolean) => {
+    act(() => {
+      store.getState().setReplaceSourceOpen(mounted);
+      root.render(
+        <I18nProvider initialLocale="en">
+          <StudioStoreContext.Provider value={store}>
+            {mounted ? <ReplaceSourceDialog /> : null}
+          </StudioStoreContext.Provider>
+        </I18nProvider>,
+      );
+    });
+  };
+
+  const pickFile = async (file = makeFile('updated.md', '# Ch')) => {
+    const input = document.querySelector<HTMLInputElement>('[data-testid="replace-source-input"]');
+    expect(input).not.toBeNull();
+    Object.defineProperty(input!, 'files', { value: [file], configurable: true });
+    await act(async () => {
+      input!.dispatchEvent(new Event('change', { bubbles: true }));
+      await Promise.resolve();
+    });
+  };
+
+  return {
+    renderDialog,
+    pickFile,
+    dispose() {
+      act(() => root.unmount());
+      handle.dispose();
+    },
+  };
+}
+
 describe('ReplaceSourceDialog stage-scoped discard', () => {
   afterEach(() => {
     document.body.innerHTML = '';
   });
+
+  it.each(['empty', 'pending', 'ready'])(
+    'keeps the %s selection and its stage intact when another read fails',
+    async (initial) => {
+      let finishStage!: (report: ReplaceManuscriptStageReport) => void;
+      const stage = new Promise<ReplaceManuscriptStageReport>((resolve) => { finishStage = resolve; });
+      const client = createMockClient({ stageReplaceManuscript: vi.fn(() => stage) });
+      const discard = vi.spyOn(client, 'discardReplaceManuscript');
+      const apply = vi.spyOn(client, 'applyReplaceManuscript');
+      const { renderDialog, pickFile, dispose } = await mountDialog(client);
+      const submit = () => document.querySelector<HTMLButtonElement>('[data-testid="replace-source-apply"]')!;
+      const alert = () => document.querySelector('[role="alert"]');
+      const current = makeFile('current.md', '# Current');
+      const unreadable = makeFile('missing.md', '# Missing');
+      vi.spyOn(unreadable, 'arrayBuffer').mockRejectedValue(new DOMException('Missing', 'NotReadableError'));
+      const report = makeStageReport('active');
+      try {
+        renderDialog(true);
+        if (initial === 'ready') finishStage(report);
+        if (initial !== 'empty') await pickFile(current);
+        await pickFile(unreadable);
+        expect(alert()?.textContent ?? '').toContain(unreadable.name);
+        expect(submit().matches(':disabled, [aria-disabled="true"]')).toBe(initial !== 'ready');
+        if (initial === 'empty') await pickFile(current);
+        await act(async () => { finishStage(report); });
+        expect(submit().matches(':disabled, [aria-disabled="true"]')).toBe(false);
+        expect(Boolean(alert())).toBe(initial !== 'empty');
+        expect(client.stageReplaceManuscript).toHaveBeenCalledOnce();
+        expect(discard).not.toHaveBeenCalled();
+        await act(async () => { submit().click(); });
+        expect(apply).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ stage_id: report.stage_id }));
+        expect(discard).not.toHaveBeenCalled();
+      } finally {
+        dispose();
+      }
+    },
+  );
 
   it('never sends an unscoped discard while a stage is in flight, and scopes late stale discards to their stage_id', async () => {
     let resolveStage1!: (report: ReplaceManuscriptStageReport) => void;
@@ -79,43 +166,7 @@ describe('ReplaceSourceDialog stage-scoped discard', () => {
       stageReplaceManuscript: stageSpy,
       discardReplaceManuscript: discardSpy,
     });
-    const handle = createStudioStore({
-      createClient: async () => client,
-      localStorage: null,
-      sessionStorage: null,
-      triggerDownload: vi.fn(),
-    });
-    const { store } = handle;
-    await store.getState().connectClient();
-    await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
-
-    const container = document.createElement('div');
-    document.body.appendChild(container);
-    const root = createRoot(container);
-
-    const renderDialog = (mounted: boolean) => {
-      act(() => {
-        store.getState().setReplaceSourceOpen(mounted);
-        root.render(
-          <I18nProvider initialLocale="en">
-            <StudioStoreContext.Provider value={store}>
-              {mounted ? <ReplaceSourceDialog /> : null}
-            </StudioStoreContext.Provider>
-          </I18nProvider>,
-        );
-      });
-    };
-
-    const pickFile = async () => {
-      const input = document.querySelector<HTMLInputElement>('[data-testid="replace-source-input"]');
-      expect(input).not.toBeNull();
-      const file = makeFile('updated.md', [0x23, 0x20, 0x43, 0x68]);
-      Object.defineProperty(input!, 'files', { value: [file], configurable: true });
-      await act(async () => {
-        input!.dispatchEvent(new Event('change', { bubbles: true }));
-        await Promise.resolve();
-      });
-    };
+    const { renderDialog, pickFile, dispose } = await mountDialog(client);
 
     // 1. Open dialog and start stage-1, then close/unmount BEFORE stage-1 resolves.
     renderDialog(true);
@@ -153,10 +204,7 @@ describe('ReplaceSourceDialog stage-scoped discard', () => {
     expect(discardSpy).toHaveBeenCalledTimes(2);
     expect(discardSpy).toHaveBeenLastCalledWith('replace-2');
 
-    act(() => {
-      root.unmount();
-    });
-    handle.dispose();
+    dispose();
   });
 });
 
@@ -191,41 +239,8 @@ describe('ReplaceSourceDialog review decisions', () => {
       },
     );
     const client = createMockClient({ stageReplaceManuscript: stageSpy });
-    const handle = createStudioStore({
-      createClient: async () => client,
-      localStorage: null,
-      sessionStorage: null,
-      triggerDownload: vi.fn(),
-    });
-    const { store } = handle;
-    await store.getState().connectClient();
-    await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
-
-    const container = document.createElement('div');
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    act(() => {
-      store.getState().setReplaceSourceOpen(true);
-      root.render(
-        <I18nProvider initialLocale="en">
-          <StudioStoreContext.Provider value={store}>
-            <ReplaceSourceDialog />
-          </StudioStoreContext.Provider>
-        </I18nProvider>,
-      );
-    });
-
-    const pickFile = async (name: string) => {
-      const input = document.querySelector<HTMLInputElement>('[data-testid="replace-source-input"]');
-      Object.defineProperty(input!, 'files', {
-        value: [makeFile(name, [0x23, 0x20, 0x43, 0x68])],
-        configurable: true,
-      });
-      await act(async () => {
-        input!.dispatchEvent(new Event('change', { bubbles: true }));
-        await Promise.resolve();
-      });
-    };
+    const { renderDialog, pickFile, dispose } = await mountDialog(client);
+    renderDialog(true);
     const lastOverrides = () => stageSpy.mock.calls.at(-1)?.[2]?.match_overrides;
     const clickDecision = async (decision: 'drop' | 'keep') => {
       const item = document.querySelector<HTMLElement>(
@@ -242,7 +257,7 @@ describe('ReplaceSourceDialog review decisions', () => {
         .querySelector('[data-testid="replace-review-keep-0"]')
         ?.getAttribute('aria-checked');
 
-    await pickFile('v2.md');
+    await pickFile(makeFile('v2.md', '# Ch'));
     await vi.waitFor(() => expect(rowDecision()).toBe('false'));
     expect(stageSpy).toHaveBeenCalledTimes(1);
     expect(lastOverrides()).toBeUndefined();
@@ -261,15 +276,12 @@ describe('ReplaceSourceDialog review decisions', () => {
     await vi.waitFor(() => expect(stageSpy).toHaveBeenCalledTimes(4));
     expect(lastOverrides()).toEqual({ [rowId]: 'keep' });
 
-    await pickFile('v3.md');
+    await pickFile(makeFile('v3.md', '# Ch'));
     await vi.waitFor(() => expect(stageSpy).toHaveBeenCalledTimes(5));
     expect(stageSpy.mock.calls[4]?.[0]).toBe('v3.md');
     expect(lastOverrides()).toBeUndefined();
 
-    act(() => {
-      root.unmount();
-    });
-    handle.dispose();
+    dispose();
   });
 
   it('coalesces rapid review toggles through single-flight staging with latest overrides', async () => {
@@ -312,39 +324,9 @@ describe('ReplaceSourceDialog review decisions', () => {
       stageReplaceManuscript: stageSpy,
       discardReplaceManuscript: discardSpy,
     });
-    const handle = createStudioStore({
-      createClient: async () => client,
-      localStorage: null,
-      sessionStorage: null,
-      triggerDownload: vi.fn(),
-    });
-    const { store } = handle;
-    await store.getState().connectClient();
-    await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
-
-    const container = document.createElement('div');
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    act(() => {
-      store.getState().setReplaceSourceOpen(true);
-      root.render(
-        <I18nProvider initialLocale="en">
-          <StudioStoreContext.Provider value={store}>
-            <ReplaceSourceDialog />
-          </StudioStoreContext.Provider>
-        </I18nProvider>,
-      );
-    });
-
-    const input = document.querySelector<HTMLInputElement>('[data-testid="replace-source-input"]');
-    Object.defineProperty(input!, 'files', {
-      value: [makeFile('v2.md', [0x23, 0x20, 0x43, 0x68])],
-      configurable: true,
-    });
-    await act(async () => {
-      input!.dispatchEvent(new Event('change', { bubbles: true }));
-      await Promise.resolve();
-    });
+    const { renderDialog, pickFile, dispose } = await mountDialog(client);
+    renderDialog(true);
+    await pickFile(makeFile('v2.md', '# Ch'));
     await vi.waitFor(() =>
       expect(document.querySelector('[data-testid="replace-review-keep-2"]')).not.toBeNull(),
     );
@@ -385,9 +367,6 @@ describe('ReplaceSourceDialog review decisions', () => {
       await Promise.resolve();
     });
 
-    act(() => {
-      root.unmount();
-    });
-    handle.dispose();
+    dispose();
   });
 });
