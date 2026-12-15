@@ -157,7 +157,7 @@ impl FontQuarantineStore {
 
     /// Checks whether a sibling process changed the on-disk quarantined digest set since this
     /// process last synchronized its `font_rev`. Fast path is a single `lstat` when unchanged.
-    pub(super) fn sync_if_disk_changed(&self) -> bool {
+    pub(super) fn sync_if_disk_changed(&self) -> Vec<String> {
         let current_stamp = read_file_stamp(&self.path);
         let mut rt = self.lock();
         if current_stamp != rt.last_file_stamp {
@@ -165,12 +165,12 @@ impl FontQuarantineStore {
             self.refresh_locked(&mut rt);
         }
         let live_digests = rt.state.quarantined_digests();
-        if live_digests != rt.applied_quarantined_digests {
-            rt.applied_quarantined_digests = live_digests;
-            true
-        } else {
-            false
-        }
+        let changes = live_digests
+            .symmetric_difference(&rt.applied_quarantined_digests)
+            .cloned()
+            .collect();
+        rt.applied_quarantined_digests = live_digests;
+        changes
     }
 
     fn ensure_owner_lock(&self, rt: &mut QuarantineRuntime) {
@@ -248,21 +248,20 @@ impl FontQuarantineStore {
         Some(token)
     }
 
-    /// Completes an in-flight compile token. Returns `true` when `panicking` caused at least one
-    /// font to be promoted into `quarantined` (signaling the caller to bump `font_rev`).
-    pub(super) fn end_compile(&self, token: u64, panicking: bool) -> bool {
+    /// Returns newly quarantined fonts so stale actions cannot clear the crash record.
+    pub(super) fn end_compile(&self, token: u64, panicking: bool) -> Vec<QuarantinedFontEntry> {
         let mut rt = self.lock();
         let Some(refs) = rt.active_compiles.remove(&token) else {
-            return false;
+            return Vec::new();
         };
         let remaining_refs = union_active_refs(&rt.active_compiles);
 
         let _file_lock = acquire_state_lock(&self.lock_path);
         self.refresh_locked(&mut rt);
         let promoted = if panicking {
-            !rt.state.promote_refs(&refs).is_empty()
+            rt.state.promote_refs(&refs)
         } else {
-            false
+            Vec::new()
         };
         if remaining_refs.is_empty() {
             rt.state.clear_owner_in_flight(&self.owner_id);
@@ -271,7 +270,7 @@ impl FontQuarantineStore {
         }
         let _ = save_state_to_disk(&self.path, &rt.state);
         rt.last_file_stamp = read_file_stamp(&self.path);
-        if promoted {
+        if !promoted.is_empty() {
             rt.applied_quarantined_digests = rt.state.quarantined_digests();
         }
         promoted

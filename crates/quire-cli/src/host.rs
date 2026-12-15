@@ -129,6 +129,7 @@ pub enum HostOpError {
     /// A core session failure, kept structured so adapters forward its typed details.
     Session(Box<StructuredError>),
     BookshelfChanged,
+    AssetLibraryChanged,
     Conflict(String),
     Io(String),
 }
@@ -151,6 +152,9 @@ impl HostOpError {
             Self::InvalidInput(m) | Self::Conflict(m) | Self::Io(m) => m,
             Self::FontAdmission { message, .. } => message,
             Self::Session(se) => &se.message,
+            Self::AssetLibraryChanged => {
+                "This asset changed. List local assets again before retrying."
+            }
             Self::BookshelfChanged => {
                 "This book changed or was deleted. Refresh the bookshelf. Save open edits to a .quire file before reopening."
             }

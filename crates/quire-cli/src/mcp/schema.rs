@@ -703,33 +703,28 @@ fn build_tool_definitions(transport: McpTransport) -> Value {
         tool_def::<EmptyArgs>(
             transport,
             "list_local_assets",
-            "List local fonts, initials, ornaments, and page art.",
+            "List assets and library_revision.",
             false,
         ),
         tool_def::<RegisterFontMcpArgs>(
             transport,
             "register_font",
-            "Install a local font (TTF, OTF, TTC or ZIP).",
+            "Install TTF, OTF, TTC or ZIP.",
             false,
         ),
         tool_def::<RegisterLocalAssetMcpArgs>(
             transport,
             "register_local_asset",
-            "Install a local initial, ornament or page image.",
+            "Install local artwork.",
             false,
         ),
         tool_def::<RemoveLocalAssetMcpArgs>(
             transport,
             "remove_local_asset",
-            "Remove a local library asset.",
+            "Remove a local asset.",
             false,
         ),
-        tool_def::<AssetIdMcpArgs>(
-            transport,
-            "reenable_font",
-            "Re-enable a quarantined font.",
-            false,
-        ),
+        tool_def::<AssetIdMcpArgs>(transport, "reenable_font", "Lift font quarantine.", false),
         tool_def::<GetTracesArgs>(
             transport,
             "get_traces",

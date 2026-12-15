@@ -25,6 +25,7 @@ impl McpServer {
         let listing = self.host.assets().list();
         let library = if http_ctx.is_some() {
             json!({
+                "library_revision": listing.library_revision,
                 "fonts": listing.fonts,
                 "font_families": listing.font_families,
                 "font_digests": listing.font_digests,
@@ -64,6 +65,7 @@ impl McpServer {
             &filename,
             bytes,
             parsed.overwrite,
+            parsed.expected_library_revision.as_deref(),
         )?;
         if report.reloaded_session_fonts {
             self.finish_local_font_reload();
@@ -110,6 +112,7 @@ impl McpServer {
             &filename,
             bytes,
             parsed.overwrite,
+            parsed.expected_library_revision.as_deref(),
         )?;
         if new_rev == self.synced_craft_rev.wrapping_add(1) {
             self.synced_craft_rev = new_rev;
@@ -144,6 +147,7 @@ impl McpServer {
             &mut self.library_craft_ids,
             category,
             &parsed.asset_id,
+            parsed.expected_library_revision.as_deref(),
         )?;
         if removed {
             if category == "fonts" {
@@ -176,8 +180,11 @@ impl McpServer {
         let parsed: AssetIdMcpArgs = parse_args(args)?;
         let assets = self.host.assets();
         let fonts = self.session.archive_font_key();
-        let (reenabled, rev) =
-            assets.reenable_quarantined_font(&mut self.session, &parsed.asset_id)?;
+        let (reenabled, rev) = assets.reenable_quarantined_font(
+            &mut self.session,
+            &parsed.asset_id,
+            parsed.expected_library_revision.as_deref(),
+        )?;
         if reenabled {
             self.finish_local_font_reload();
             self.synced_font_rev = rev;

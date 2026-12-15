@@ -759,6 +759,12 @@ pub(super) struct ProjectIdMcpArgs {
     pub(super) book_key: Option<String>,
 }
 
+// Omitting the comparison is allowed for direct installs. Sending null
+// instead of the listing token must never silently request an unconditional write.
+fn library_revision<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(d).map(Some)
+}
+
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct RegisterFontMcpArgs {
@@ -766,6 +772,9 @@ pub(super) struct RegisterFontMcpArgs {
     pub(super) input: FileInputArg,
     #[serde(default)]
     pub(super) overwrite: bool,
+    #[serde(default, deserialize_with = "library_revision")]
+    #[schemars(with = "String")]
+    pub(super) expected_library_revision: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
@@ -795,6 +804,9 @@ pub(super) struct RegisterLocalAssetMcpArgs {
     pub(super) input: FileInputArg,
     #[serde(default)]
     pub(super) overwrite: bool,
+    #[serde(default, deserialize_with = "library_revision")]
+    #[schemars(with = "String")]
+    pub(super) expected_library_revision: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
@@ -822,10 +834,16 @@ impl LocalAssetCategory {
 pub(super) struct RemoveLocalAssetMcpArgs {
     pub(super) category: LocalAssetCategory,
     pub(super) asset_id: String,
+    #[serde(default, deserialize_with = "library_revision")]
+    #[schemars(with = "String")]
+    pub(super) expected_library_revision: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct AssetIdMcpArgs {
     pub(super) asset_id: String,
+    #[serde(default, deserialize_with = "library_revision")]
+    #[schemars(with = "String")]
+    pub(super) expected_library_revision: Option<String>,
 }
