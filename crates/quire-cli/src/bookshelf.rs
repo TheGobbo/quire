@@ -6,7 +6,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use quire_core::error::format_error_chain;
 use quire_core::model::SourceKind;
 use quire_core::session::{QuireSession, StructureReport};
 use quire_core::sha256::{Sha256Hasher, sha256_bytes};
@@ -140,9 +139,7 @@ impl BookshelfStore {
         // Export archive bytes BEFORE taking the store write lock so compression never blocks
         // concurrent bookshelf reads or other sessions' listings.
         let (source_kind, page_count, title, authors, volume_count, total_words) = {
-            let p = session
-                .project()
-                .map_err(|e| HostOpError::invalid_input(format_error_chain(&e)))?;
+            let p = session.project().map_err(HostOpError::from_session)?;
             (
                 p.source_kind(),
                 p.pdf_source().map(|info| info.page_count),
@@ -157,7 +154,7 @@ impl BookshelfStore {
         }
         let archive_bytes = session
             .export_project_archive()
-            .map_err(|e| HostOpError::invalid_input(format_error_chain(&e)))?;
+            .map_err(HostOpError::from_session)?;
 
         let archive = ShelfArchive::new(&archive_bytes);
         let _guard = self.lock(File::lock)?;
@@ -233,7 +230,7 @@ impl BookshelfStore {
         };
         let report = session
             .load_project_archive(&bytes)
-            .map_err(|e| HostOpError::invalid_input(format_error_chain(&e)))?;
+            .map_err(HostOpError::from_session)?;
         Ok((report, active))
     }
 

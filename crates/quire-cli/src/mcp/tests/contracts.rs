@@ -94,6 +94,45 @@ fn assert_structured_error(result: &Value, context: &str) -> Value {
 }
 
 #[test]
+fn bookshelf_keeps_core_errors_for_both_save_and_open() {
+    let (tmp, host) = temp_mcp_host("bookshelf-errors");
+    let mut server = McpServer::with_host(host, false);
+    let missing = call(&mut server, "save_to_bookshelf", json!({}), None);
+    assert_eq!(
+        assert_structured_error(&missing, "empty save")["code"],
+        "no_project"
+    );
+
+    server
+        .session
+        .load_project_archive(&sample_archive("Book"))
+        .unwrap();
+    let book = server
+        .dispatch_tool("save_to_bookshelf", &json!({}), None)
+        .unwrap();
+    let id = book["project_id"].as_str().unwrap();
+    let bad = b"not an archive";
+    fs::write(tmp.join("bookshelf").join(id).join("current.quire"), bad).unwrap();
+    let direct = server
+        .session
+        .load_project_archive(bad)
+        .unwrap_err()
+        .to_structured();
+    let failed = call(
+        &mut server,
+        "open_from_bookshelf",
+        json!({
+            "project_id": id, "book_key": book["book_key"],
+        }),
+        None,
+    );
+    let error = assert_structured_error(&failed, "corrupt book");
+    assert_eq!(error["code"], json!(direct.code));
+    assert_eq!(error["reason"], json!(direct.reason));
+    fs::remove_dir_all(tmp).unwrap();
+}
+
+#[test]
 fn bookshelf_slug_reuse_cannot_redirect_an_open_book_or_a_listed_action() {
     let (tmp, host) = temp_mcp_host("bookshelf-identity");
     let mut writer = McpServer::with_host(host.clone(), false);
