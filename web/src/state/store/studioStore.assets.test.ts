@@ -250,6 +250,21 @@ describe('createStudioStore (assets, fonts & images)', () => {
     handle.dispose();
   });
 
+  it.each([true, false])('preserves the removal outcome through a failed refresh (removed=%s)', async (changed) => {
+    const client = createMockClient({ removeLocalAsset: async () => ({ changed }) });
+    const handle = createStudioStore({ createClient: async () => client });
+    try {
+      const state = handle.store.getState;
+      await state().connectClient();
+      vi.mocked(client.listLocalAssets).mockRejectedValue(new Error('Library unavailable'));
+      expect(await state().removeLocalAssets('ornaments', ['rose'], 'rose')).toBe(changed);
+      expect(state().lastError).toBe('Library unavailable');
+      expect(state().toasts.at(-1)?.tone).toBe('danger');
+    } finally {
+      handle.dispose();
+    }
+  });
+
   it.each([true, false])('reports stale artwork in a batch and returns only committed names (partial=%s)', async (partial) => {
     const client = createMockClient({
       registerCraftAsset: async (_, id) => {

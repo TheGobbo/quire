@@ -220,6 +220,46 @@ it.each(['initials', 'ornaments', 'pages'] as const)(
   },
 );
 
+it('keeps removed artwork pinned in every book and restores the same bytes from undo and archives', async () => {
+  const db = new VirtualIndexedDb();
+  vi.stubGlobal('indexedDB', db.factory);
+  const call = await startWorker();
+  const { loadBrowserAssets, replaceBrowserAssets } = await import('./browserAssetStore');
+  const original = artwork('Rose', 'red');
+  await replaceBrowserAssets('ornaments', [original]);
+  await call('hydrateBrowserAssets', await loadBrowserAssets());
+  const report = await call('importManuscript', 'book.md', new TextEncoder().encode(
+    '# First\n\nBody.\n\n# Second\n\nBody.',
+  ));
+  const splits = report.tree.map(({ title, id }: { title: string; id: number }) => ({ title, node_ids: [id] }));
+  expect(splits).toHaveLength(2);
+  await call('command', { set_physical_splits: { explicit: { splits, dry_run: false } } });
+  const use = (volume_id: number, scene_break_asset: string | null) =>
+    call('command', { set_typography: { volume_id, patch: { scene_break_asset }, dry_run: false } });
+  await use(1, original.id);
+  await use(2, original.id);
+  expect(await call('removeLocalAsset', 'ornaments', original.id)).toBe(original.id);
+  expect(await loadBrowserAssets()).toEqual([]);
+  await use(1, null);
+  const secondOnly = await call('exportProjectArchive');
+  await use(2, null);
+  await call('command', 'undo');
+  const restored = await call('exportProjectArchive');
+  await call('command', 'redo');
+  await call('command', 'undo');
+  expect(await call('getAssetBytes', original.id)).toMatchObject({ bytes: original.bytes });
+  const peer = artwork(original.id, 'green');
+  await replaceBrowserAssets('ornaments', [peer]);
+  for (const archive of [secondOnly, restored]) {
+    vi.resetModules();
+    const reopened = await startWorker();
+    await reopened('hydrateBrowserAssets', await loadBrowserAssets());
+    await reopened('loadProjectArchive', archive);
+    expect(await reopened('getAssetBytes', original.id)).toMatchObject({ bytes: original.bytes });
+    expect(await loadBrowserAssets()).toMatchObject([peer]);
+  }
+});
+
 it('guards new aliases across all artwork categories without claiming font names', async () => {
   const db = new VirtualIndexedDb();
   vi.stubGlobal('indexedDB', db.factory);

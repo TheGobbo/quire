@@ -164,6 +164,8 @@
   "assets.skipExisting": "Omitir existentes ({count} nuevas)",
   "assets.removeInUseTitle": "¿Quitar recurso en uso en este libro?",
   "assets.removeInUseBody": "«{id}» está en uso en {usages}. Al quitarlo, se desvinculará de los libros afectados para que sigan compilando sin errores.",
+  "assets.retryUnlink": "Reintentar desvinculación",
+  "assets.unlinkIncomplete": "Se quitó «{id}» de la biblioteca. Es posible que algunos libros aún lo usen. Vuelve a intentar desvincularlo o cancela para conservar los vínculos restantes.",
   "assets.unlinkAndRemove": "Desvincular y quitar",
   "assets.removeFontFamilyTitle": "¿Quitar familia tipográfica?",
   "assets.removeFontFamilyBody": "¿Quitar los {count} archivos de «{id}» ({files}) de tu biblioteca?",
