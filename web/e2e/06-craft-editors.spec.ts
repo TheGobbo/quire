@@ -1115,6 +1115,57 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await expect(id('nudge-preview-summary')).toContainText('Applied');
   });
 
+  for (const locale of ['fr', 'pt-BR']) {
+    test(`spacing actions keep their labels and padding at larger text sizes (${locale})`, async ({ page }) => {
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      await page.addInitScript((lang) => localStorage.setItem('quire.locale', lang), locale);
+      const id = (name: string) => page.getByTestId(name);
+      await openStudio(page, { width: 1366, height: 768 });
+      await importEpubFromWelcome(page, 'tails.epub', buildShortTrailingEpub(), 'Short Trailing Study');
+      await id('ribbon-compile-book').click();
+      await expect(id('spread-toolbar')).toBeVisible();
+      await id('status-inspector-toggle').click();
+      await id('inspector-max-leading').fill('1');
+      await id('inspector-max-leading').blur();
+      await page.evaluate(async () => {
+        const root = document.documentElement;
+        root.style.fontSize = `${parseFloat(getComputedStyle(root).fontSize) * 1.25}px`;
+        await document.fonts.ready;
+      });
+
+      const buttons = page.getByTestId(/^inspector-nudge-/);
+      for (const state of ['apply', 'apply-previewed']) {
+        if (state === 'apply-previewed') await id('inspector-nudge-preview').click();
+        await expect(id(`inspector-nudge-${state}`)).toBeEnabled();
+        for (const width of [1366, 390, 340, 320]) {
+          await page.setViewportSize({ width, height: 768 });
+          await expect(buttons).toHaveText([/\S/, /\S/]);
+          await expect(buttons.first()).toBeVisible();
+          await expect(buttons.last()).toBeVisible();
+          await expectStill(buttons.last());
+          const boxes = await buttons.evaluateAll((actions) => actions.map((button) => {
+            const box = button.getBoundingClientRect();
+            const style = getComputedStyle(button);
+            const range = document.createRange();
+            range.selectNodeContents(button);
+            const ink = range.getBoundingClientRect();
+            return {
+              height: box.height,
+              clearance: Math.min(
+                ink.left - box.left - parseFloat(style.paddingLeft),
+                box.right - ink.right - parseFloat(style.paddingRight),
+                ink.top - box.top,
+                box.bottom - ink.bottom,
+              ),
+            };
+          }));
+          expect(boxes[0]!.height).toBeCloseTo(boxes[1]!.height);
+          for (const box of boxes) expect(box.clearance, `${width}px ${state}`).toBeGreaterThanOrEqual(0);
+        }
+      }
+    });
+  }
+
   test('Short Trailing Pages preview breakdown, cached apply, and stale-summary invalidation', async ({
     page,
   }) => {

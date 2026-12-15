@@ -367,9 +367,12 @@
   max-width: none;
 }
 
-.nudgeBtns > * {
+.nudgeBtns > [data-q-slot='button'] {
   width: 100%;
   justify-content: center;
+  white-space: normal;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
 }
 
 @container ci-dock (max-width: 320px) {
