@@ -18,7 +18,7 @@ pub(super) struct PendingEdit {
 
 /// Only the inputs read by the archive fallback scan can change which
 /// embedded families travel with an otherwise unchanged manuscript.
-fn same_fallback_inputs(before: &PhysicalBook, after: &PhysicalBook) -> bool {
+pub(super) fn same_fallback_inputs(before: &PhysicalBook, after: &PhysicalBook) -> bool {
     let a = &before.layout;
     let b = &after.layout;
     before.node_ids == after.node_ids

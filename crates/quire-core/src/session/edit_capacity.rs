@@ -448,6 +448,90 @@ fn font_uploads_check_the_whole_candidate_without_changing_the_book_or_history()
 }
 
 #[test]
+fn retaining_a_library_fallback_checks_the_exact_live_manifest_before_publication() {
+    let project = illustrated_project();
+    let bytes = alternate_font_bytes();
+    let files = [("Extra.ttf".to_owned(), bytes.clone())];
+    let names = [files[0].0.clone()];
+    let mut s = session(&project);
+    let mut with_font = session(&project);
+    with_font.add_user_font_bytes(&names[0], bytes.clone());
+    let growth = manifest_size(&mut with_font) - manifest_size(&mut s);
+    assert!(growth > 0);
+    fill_manifest(&mut s);
+    s.add_user_font_bytes(&names[0], bytes);
+    let version = s.state_version();
+    let key = s.archive_font_key();
+    assert_eq!(key.len(), 1);
+    let packed = s.export_project_archive_with_report().unwrap();
+    assert!(packed.structured_warnings.iter().any(|warning| matches!(
+        warning.detail,
+        Some(crate::diagnostics::WarningDetail::FallbackFontsNotEmbedded)
+    )));
+    for disk in [None, Some(files.as_slice())] {
+        let err = s
+            .prepare_font_removal(&names, Some(version), disk)
+            .err()
+            .unwrap();
+        assert_eq!(err.reason(), Some(ErrorReason::ArchiveSizeLimit));
+        assert!(s.archive_fonts.is_empty());
+        assert_eq!(s.user_fonts.len(), 1);
+        assert_eq!(s.archive_font_key(), key);
+        assert_eq!(s.state_version(), version);
+    }
+    let padding = s
+        .project_mut()
+        .unwrap()
+        .work_mut()
+        .unwrap()
+        .import_warnings
+        .last_mut()
+        .unwrap();
+    padding.truncate(padding.len() - growth as usize);
+    s.edit_capacity.take();
+    let plan = s.prepare_font_removal(&names, Some(version), None).unwrap();
+    s.apply_font_removal(plan);
+    assert_eq!(s.archive_font_key(), key);
+    assert_eq!(manifest_size(&mut s), MAX_ARCHIVE_ENTRY_BYTES as i64);
+}
+
+#[test]
+fn an_overfull_history_fallback_preserves_both_branches_and_can_be_retried() {
+    let (project, _) = embedded_fallback_project();
+    let mut s = session(&project);
+    let name = "Extra.ttf";
+    s.add_user_font_bytes(name, alternate_font_bytes());
+    for text in ["A", "😀", "B"] {
+        s.edit_block(NodeId(1), 0, text.to_string()).unwrap();
+    }
+    s.undo().unwrap();
+    assert!(s.archive_font_key().is_empty());
+    fill_manifest(&mut s);
+    let plan = s.prepare_font_removal(&[name.into()], None, None).unwrap();
+    s.apply_font_removal(plan);
+    let version = s.state_version();
+    let id = s.project().unwrap().work().unwrap().next_node_id;
+    for undo in [true, false] {
+        let err = if undo {
+            s.undo().unwrap_err()
+        } else {
+            s.redo().unwrap_err()
+        };
+        assert_eq!(err.reason(), Some(ErrorReason::ArchiveSizeLimit));
+        assert_eq!(s.state_version(), version);
+        assert_eq!((s.undo_depth(), s.redo_depth()), (2, 1));
+        assert_eq!(s.project().unwrap().work().unwrap().next_node_id, id);
+        assert!(s.archive_font_key().is_empty());
+    }
+    // Loading the bundled face frees both revisions from needing the extra file.
+    s.add_font_bytes(bundled_font_bytes("Regular"));
+    s.undo().unwrap();
+    s.redo().unwrap();
+    s.redo().unwrap();
+    assert_eq!((s.undo_depth(), s.redo_depth()), (3, 0));
+}
+
+#[test]
 fn fallback_font_bytes_use_the_total_budget_without_forcing_a_preview_snapshot() {
     let (project, fonts) = embedded_fallback_project();
     let mut s = QuireSession::new();

@@ -65,8 +65,8 @@ use preflight::{collect_content_warnings, collect_divider_warnings};
 pub use quarantine::{ActiveFontRef, FontQuarantineState, QuarantinedFontEntry, font_bytes_digest};
 use script_fonts::is_cursive_joining_char;
 pub(crate) use script_fonts::{
-    FontScanText, SceneArtwork, is_ignorable_glyph_char, resolve_volume_font_stack,
-    volume_archive_fallbacks,
+    FontScanSummary, FontScanText, SceneArtwork, is_ignorable_glyph_char,
+    resolve_volume_font_stack, volume_archive_fallbacks,
 };
 pub use script_fonts::{
     font_family_hints_cjk, is_cjk_language, preset_json_cjk_requirements, project_needs_cjk_fonts,

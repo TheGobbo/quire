@@ -217,6 +217,26 @@ fn volume_font_nodes<'a>(
         .collect()
 }
 
+fn extend_archive_fallbacks(
+    work: &crate::model::Work,
+    volumes: &[PhysicalBook],
+    overrides: &BTreeMap<AssetId, ImageSpec>,
+    artwork: crate::typeset::SceneArtwork<'_>,
+    summary: Option<&crate::typeset::FontScanSummary<'_>>,
+    fonts: &FontRegistry,
+    families: &mut HashSet<String>,
+) {
+    let node_map = work.node_map();
+    let titles = work.resolved_titles();
+    let text = crate::typeset::FontScanText::new(work, &titles, overrides, true, artwork);
+    for book in volumes {
+        let nodes = volume_font_nodes(book, &node_map);
+        let fallbacks =
+            crate::typeset::volume_archive_fallbacks(&text, book, &nodes, fonts, summary);
+        families.extend(fallbacks.into_iter().map(|family| family.to_lowercase()));
+    }
+}
+
 struct CachedFontRefs {
     state_version: u64,
     font_rev: u64,
@@ -847,21 +867,15 @@ impl QuireSession {
         let Some(work) = project.work() else {
             return families;
         };
-        let node_map = work.node_map();
-        let titles = work.resolved_titles();
-        let text = crate::typeset::FontScanText::new(
+        extend_archive_fallbacks(
             work,
-            &titles,
+            volumes,
             &project.image_overrides,
-            true,
             artwork,
+            None,
+            &self.fonts.without_system_fonts(),
+            &mut families,
         );
-        let fonts = self.fonts.without_system_fonts();
-        for book in volumes {
-            let nodes = volume_font_nodes(book, &node_map);
-            let fallbacks = crate::typeset::volume_archive_fallbacks(&text, book, &nodes, &fonts);
-            families.extend(fallbacks.into_iter().map(|family| family.to_lowercase()));
-        }
         families
     }
 
