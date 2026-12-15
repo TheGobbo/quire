@@ -559,7 +559,7 @@ fn build_tool_definitions(transport: McpTransport) -> Value {
         tool_def::<StageAssetBatchMcpArgs>(
             transport,
             "stage_asset_batch",
-            "Stage images or a ZIP.",
+            "Stage images or a ZIP. Verify review_target rows.",
             false,
         ),
         tool_def::<ApplyAssetBatchMcpArgs>(

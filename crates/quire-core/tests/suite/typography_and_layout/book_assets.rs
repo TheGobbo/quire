@@ -447,3 +447,114 @@ fn bulk_zip_names_match_sequential_allocation_even_when_real_stems_claim_suffixe
         assert_eq!(name, safe_zip_asset_filename(&id.0, mime, &mut used));
     }
 }
+
+#[test]
+fn batch_review_tracks_possible_name_owners_across_format_changes_and_reading_order() {
+    use quire_core::images::{AssetBatchPayload, AssetBatchRowStatus, StagedBatchFileInput};
+    let shared = [
+        "north/Map.png",
+        "south/map.png",
+        "MAP_2.png",
+        "map_2_2.png",
+        "map_3.png",
+        "sea+wall.png",
+        "sea.wall.png",
+        "côte.jpg",
+        "c_te.png",
+    ];
+    let independent = ["map_5.png", "sea-wall.png", "lone.png", "lone_2.png"];
+    let old = common::make_png(40, 30);
+    let edited = common::make_png(90, 80);
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>"#;
+    for reverse in [false, true] {
+        let mut assets = AssetStore::default();
+        let mut blocks = Vec::new();
+        for name in shared.into_iter().chain(independent) {
+            assets.insert(name, "image/png", old.clone());
+            blocks.push(Block::Image {
+                asset_id: AssetId(name.into()),
+                alt: String::new(),
+                caption: None,
+            });
+        }
+        if reverse {
+            blocks.reverse();
+        }
+        let work = Work {
+            assets,
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Maps".into(),
+                blocks,
+                children: vec![],
+            }],
+            ..Default::default()
+        };
+        let Some(mut session) = common::make_session(work, false) else {
+            return;
+        };
+        let original = session.inspect_images(1).unwrap();
+        for convert in [false, true] {
+            if convert {
+                session
+                    .replace_book_asset(&AssetId(shared[0].into()), "image/svg+xml", svg.to_vec())
+                    .unwrap();
+            }
+            let current = session.inspect_images(1).unwrap();
+            for changed in [false, true] {
+                let input = current
+                    .iter()
+                    .map(|image| StagedBatchFileInput {
+                        filename: image.export_name.clone().unwrap(),
+                        mime: None,
+                        bytes: if changed {
+                            edited.clone()
+                        } else {
+                            session.get_asset(&image.asset_id).unwrap().1.to_vec()
+                        },
+                        declared_size_bytes: None,
+                    })
+                    .collect();
+                let report = session
+                    .stage_book_asset_batch(AssetBatchPayload::Files(input), Some(1))
+                    .unwrap();
+                assert_eq!(report.rows.len(), current.len());
+                for row in report.rows {
+                    let id = row.matched_asset_id.unwrap();
+                    assert_eq!(
+                        row.status,
+                        if changed {
+                            AssetBatchRowStatus::Matched
+                        } else {
+                            AssetBatchRowStatus::Unchanged
+                        }
+                    );
+                    assert_eq!(
+                        row.review_target,
+                        changed && shared.contains(&id.0.as_str()),
+                        "{}",
+                        id.0
+                    );
+                }
+            }
+        }
+        for image in original {
+            let returned = StagedBatchFileInput {
+                filename: image.export_name.unwrap(),
+                mime: None,
+                bytes: edited.clone(),
+                declared_size_bytes: None,
+            };
+            let report = session
+                .stage_book_asset_batch(AssetBatchPayload::Files(vec![returned]), Some(1))
+                .unwrap();
+            let row = &report.rows[0];
+            if row.status == AssetBatchRowStatus::Matched
+                && row.matched_asset_id.as_ref() != Some(&image.asset_id)
+            {
+                assert!(row.review_target, "{row:?}");
+            }
+        }
+    }
+}

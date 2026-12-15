@@ -2036,6 +2036,8 @@
   "images.replaceAllOverCapTip": "Desmarque algumas imagens ou comprima-as antes de aplicar",
   "images.replaceAllRefreshed": "Prévia atualizada. Confira sua seleção.",
   "images.replaceAllTip": "Escolha um ZIP ou imagens exportadas para substituir as ilustrações correspondentes em todos os livros",
+  "images.reviewTarget": "Conferir destino",
+  "images.reviewTargetTip": "Nomes parecidos podem indicar ilustrações diferentes. Confira o destino antes de selecionar.",
   "images.selectMatches": "Todas as imagens correspondentes",
   "images.resolution": "Resolução",
   "images.statusAmbiguous": "Ambíguo",

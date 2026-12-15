@@ -1,33 +1,46 @@
 import { useEffect, useMemo, useState } from 'react';
 import { humanizeError } from '@/client/humanizeError';
-import { QuireError } from '@/client/types';
+import { type AssetBatchRow, QuireError } from '@/client/types';
 import { useI18n } from '@/i18n';
 import { useStudioSelector } from '@/state/studioStore';
 import { useSingleFlightDryRun } from '@/ui';
 import type { ReplaceAllBatch } from './useReplaceAllBatch';
+
+interface Selection {
+  report: ReplaceAllBatch['report'];
+  matches: Map<string, AssetBatchRow>;
+  ids: Set<string>;
+}
+
+function initialSelection(report: Selection['report'], previous?: Selection): Selection {
+  const matches = new Map<string, AssetBatchRow>();
+  const ids = new Set<string>();
+  for (const row of report?.rows ?? []) {
+    const id = row.matched_asset_id;
+    if (row.status !== 'matched' || !id) continue;
+    matches.set(id, row);
+    if (!previous?.report) {
+      if (!row.review_target) ids.add(id);
+      continue;
+    }
+    // A re-stage can reassign a filename while both target IDs still exist.
+    const prior = previous.matches.get(id);
+    if (previous.ids.has(id) && prior?.filename === row.filename &&
+      prior.matched_export_name === row.matched_export_name && prior.review_target === row.review_target) {
+      ids.add(id);
+    }
+  }
+  return { report, matches, ids };
+}
 
 /** Staging prices all matches. Any subset needs its own archive projection, including metadata. */
 export function useReplacementSelection({ report, stale, invalidate }: ReplaceAllBatch) {
   const { t } = useI18n();
   const client = useStudioSelector((s) => s.client);
   const generation = useStudioSelector((s) => s.projectGen);
-  const matches = useMemo(() => {
-    const ids = new Set<string>();
-    for (const row of report?.rows ?? []) {
-      if (row.status === 'matched' && row.matched_asset_id) ids.add(row.matched_asset_id);
-    }
-    return ids;
-  }, [report]);
-  const [selection, setSelection] = useState(() => ({ report, ids: matches }));
-  if (selection.report !== report) {
-    // An outdated preview can be staged again while the dialog is open. Never
-    // re-check a row the user excluded, or add a newly matched file to their edit.
-    const ids = selection.report
-      ? new Set([...selection.ids].filter((id) => matches.has(id)))
-      : matches;
-    setSelection({ report, ids });
-  }
-  const selectedIds = selection.ids;
+  const [selection, setSelection] = useState(() => initialSelection(report));
+  if (selection.report !== report) setSelection(initialSelection(report, selection));
+  const { ids: selectedIds, matches } = selection;
   const all = matches.size > 0 && selectedIds.size === matches.size;
   const request = useMemo(() => {
     if (!client || !report || !selectedIds.size || all || stale) return null;
@@ -59,13 +72,13 @@ export function useReplacementSelection({ report, stale, invalidate }: ReplaceAl
   return {
     selectedIds,
     all,
-    setAll: (checked: boolean) => setSelection({ report, ids: checked ? matches : new Set() }),
+    setAll: (checked: boolean) => setSelection({ report, matches, ids: checked ? new Set(matches.keys()) : new Set() }),
     setChecked: (id: string, checked: boolean) => setSelection((current) => {
       if (current.report !== report || !matches.has(id)) return current;
       const ids = new Set(current.ids);
       if (checked) ids.add(id);
       else ids.delete(id);
-      return { report, ids };
+      return { report, matches, ids };
     }),
     checking: Boolean(request && over == null && !failure),
     failure: stale ? t('errors.stalePreview')

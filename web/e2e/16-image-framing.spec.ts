@@ -1289,7 +1289,9 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     const edited = { ...picked[0], buffer: buildSamplePng(319, 143) };
     await input.setInputFiles([edited, ...picked.slice(1)]);
     await expect(id('replace-all-summary')).toContainText('Replace: 1');
-    await id('replace-all-select-matches').check();
+    await expect(apply).toBeDisabled();
+    await expect(id('replace-all-select-matches')).not.toBeChecked();
+    await id('replace-all-select-matches').press('Space');
     await apply.click();
     await expect(id('images-replace-all-dialog')).toBeHidden();
     expect(await zip()).toEqual(original.map((item) =>
