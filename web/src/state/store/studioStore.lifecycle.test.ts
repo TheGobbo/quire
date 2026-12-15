@@ -192,6 +192,52 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     }
   });
 
+  it.each(['another file', 'batch', 'new project', 'modal', 'empty choice', 'error', 'stale error'])(
+    'checks the latest file selection when a header read settles after %s',
+    async (change) => {
+      const client = createShelfClient();
+      const handle = createStudioStore({ createClient: async () => client });
+      const state = handle.store.getState;
+      try {
+        await state().connectClient();
+        const first = makeFile('first.md', 'First');
+        const next = makeFile('next.md', 'Next');
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => { release = resolve; });
+        const header = first.slice();
+        vi.spyOn(first, 'slice').mockReturnValue(header);
+        vi.spyOn(header, 'arrayBuffer').mockImplementation(async () => {
+          await gate;
+          if (change.endsWith('error')) throw new Error('Cannot read file');
+          return first.arrayBuffer();
+        });
+        let allowed = true;
+        const reading = state().importDroppedFiles([first], () => allowed);
+        if (change === 'modal') allowed = false;
+        if (change === 'new project') await state().importManuscript(next);
+        if (change === 'another file' || change === 'stale error') await state().importDroppedFile(next);
+        if (change === 'batch') await state().importDroppedFiles([next, first]);
+        if (change === 'empty choice') await state().importDroppedFiles([]);
+        release();
+        await reading;
+
+        const imported = vi.mocked(client.importManuscript).mock.calls.map(([name]) => name);
+        if (change === 'empty choice') expect(imported).toEqual([first.name]);
+        else if (['another file', 'new project', 'stale error'].includes(change)) expect(imported).toEqual([next.name]);
+        else expect(imported).toEqual([]);
+        expect(state().pendingCombineFiles).toEqual(change === 'batch' ? [next, first] : null);
+        if (change === 'error') {
+          expect(state().lastToast).toBe(defaultTranslator.t('errors.fileReadFailed'));
+          await state().importDroppedFile(next);
+          expect(client.importManuscript).toHaveBeenCalledOnce();
+        }
+        expect(state().lastError).toBeNull();
+      } finally {
+        handle.dispose();
+      }
+    },
+  );
+
   it('routes dropped files by magic bytes and enforces engine capabilities on PDF projects', async () => {
     const mockClient = createMockClient();
     const handle = createStudioStore({
@@ -3391,6 +3437,53 @@ describe('createStudioStore (edits, navigation and selection while a book opens 
         expect(state().textDrafts['1:0']?.value).toBe(result === 'success' ? undefined : 'Before opening');
         state().setTextDraft('1:1', 'After opening');
         expect(state().textDrafts['1:1']?.value).toBe('After opening');
+      } finally {
+        hold.release();
+        handle.dispose();
+      }
+    });
+
+    it.each(['dialog', 'newer file'])(`rechecks a file after a pending write and a %s in ${mode}`, async (change) => {
+      const { client, handle, state } = transactionStore(mode);
+      const hold = holdFirstReply(client, 'editBlock', () => true);
+      try {
+        await state().connectClient();
+        await state().importManuscript(makeFile('open.md', 'Original'));
+        const editing = state().editBlock(1, 0, 'Saved text');
+        await hold.entered;
+        let allowed = true;
+        const opening = state().importDroppedFiles([makeFile('first.md', 'First')], () => allowed);
+        await settle();
+        if (change === 'dialog') allowed = false;
+        const later = allowed ? state().importDroppedFile(makeFile('next.md', 'Next')) : null;
+        await settle();
+        hold.release();
+        await Promise.all([editing, opening, later]);
+        const native = mode === 'local_native';
+        expect(state().pendingReplace?.incomingName).toBe(native && allowed ? 'next.md' : undefined);
+        const opened = vi.mocked(client.importManuscript).mock.calls.map(([name]) => name);
+        expect(opened).toEqual(!native && allowed ? ['open.md', 'next.md'] : ['open.md']);
+      } finally {
+        hold.release();
+        handle.dispose();
+      }
+    });
+
+    it(`lets a modal veto an append still reading local bytes in ${mode}`, async () => {
+      const { client, handle, state } = transactionStore(mode);
+      const file = makeFile('extra.md', 'Extra');
+      const hold = holdFirstReply(file, 'arrayBuffer', () => true);
+      try {
+        await state().connectClient();
+        await state().importManuscript(makeFile('open.md', 'Original'));
+        let allowed = true;
+        const appending = state().appendManuscript(file, undefined, () => allowed);
+        await hold.entered;
+        allowed = false;
+        hold.release();
+        expect(await appending).toBe(false);
+        expect(client.appendManuscript).not.toHaveBeenCalled();
+        expect(state().structuralBusy).toBe(false);
       } finally {
         hold.release();
         handle.dispose();

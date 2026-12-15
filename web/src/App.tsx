@@ -4,6 +4,7 @@ import { humanizeError } from '@/client/humanizeError';
 import { LeftPane } from '@/components/LeftPane';
 import { BareTopBar, EmptyShellTopBar } from '@/components/TopBar';
 import styles from '@/components/studio.module.css';
+import { canReceiveBookFiles } from '@/features/BookFileInput';
 import { BusyOverlay } from '@/features/canvas/BusyOverlay';
 import { DetachedTextDrafts } from '@/features/canvas/DraftRecovery';
 import { OversizeGuidance } from '@/features/canvas/OversizeGuidance';
@@ -1086,21 +1087,12 @@ function StudioShell({ onStudioOpen }: { onStudioOpen?: () => void }) {
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [isMobileDrawer, leftPaneOpen, hasStructure, setLeftPaneOpen]);
 
-  // Global drag-and-drop for .epub / .pdf / .quire anywhere on the Studio window.
-  // A clean Book Options dialog intentionally allows book drops (verified by 07-pdf-import.spec.ts),
-  // whereas dirty dialogs, confirmation alerts, and all other modals block background book replacement.
   useEffect(() => {
-    const windowDropBlocked = (): boolean =>
-      route !== 'studio' ||
-      store.getState().structuralBusy ||
-      document.querySelector(
-        '[role="alertdialog"], [data-q-confirm="true"], [data-q-dirty="true"], [role="dialog"]:not([data-testid="typeset-craft-dialog"])',
-      ) !== null;
     const onDragOver = (e: DragEvent) => {
       if (e.dataTransfer?.types?.includes('Files')) {
         // Always claim the drag so the browser never navigates to the file.
         e.preventDefault();
-        if (!windowDropBlocked()) setWindowDragOver(true);
+        if (canReceiveBookFiles(store.getState())) setWindowDragOver(true);
       }
     };
     const onDragLeave = (e: DragEvent) => {
@@ -1111,12 +1103,9 @@ function StudioShell({ onStudioOpen }: { onStudioOpen?: () => void }) {
     const onDrop = (e: DragEvent) => {
       e.preventDefault();
       setWindowDragOver(false);
-      // Do not replace the book behind non-studio routes, dirty dialogs, confirmation alerts,
-      // or modal dialogs that own their own workflow.
-      if (windowDropBlocked()) return;
       const dropped = e.dataTransfer?.files;
       if (!dropped || dropped.length === 0) return;
-      void importDroppedFiles(dropped);
+      void importDroppedFiles(dropped, canReceiveBookFiles);
     };
     window.addEventListener('dragover', onDragOver);
     window.addEventListener('dragleave', onDragLeave);
@@ -1126,7 +1115,7 @@ function StudioShell({ onStudioOpen }: { onStudioOpen?: () => void }) {
       window.removeEventListener('dragleave', onDragLeave);
       window.removeEventListener('drop', onDrop);
     };
-  }, [importDroppedFiles, route, store]);
+  }, [importDroppedFiles, store]);
 
   if (initError) {
     const human = humanizeError(initError, t);

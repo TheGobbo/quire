@@ -160,6 +160,30 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
     });
   }
 
+  test('a late file picker leaves the active dialog intact and can retry the same files', async ({ page }) => {
+    const id = (name: string) => page.getByTestId(name);
+    const choose = async () => {
+      const picker = page.waitForEvent('filechooser');
+      await id('welcome-import-file').click();
+      return picker;
+    };
+    const files = ['First', 'Second'].map((name) => ({
+      name: `${name}.md`, mimeType: 'text/markdown', buffer: Buffer.from(name),
+    }));
+    await page.goto('/studio');
+    const held = await choose();
+    await id('btn-settings').click();
+    await expect(id('settings-dialog')).toBeVisible();
+    await held.setFiles(files);
+    await expect(id('toast-warn')).toContainText('choose the file again');
+    await expect(id('combine-import-dialog')).toHaveCount(0);
+    await expect(id('input-import-file')).toHaveValue('');
+    await page.keyboard.press('Escape');
+    await expect(id('settings-dialog')).toHaveCount(0);
+    await (await choose()).setFiles(files);
+    await expect(id('combine-import-dialog')).toBeVisible();
+  });
+
   test('the same Open File picker handles a manuscript, PDF and saved book across layouts', async ({ page }) => {
     const id = (name: string) => page.getByTestId(name);
     await page.goto('/studio');
