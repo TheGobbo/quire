@@ -7,8 +7,9 @@ use typst::layout::{Frame, FrameItem, Transform};
 use typst_layout::PagedDocument;
 
 use crate::images::{
-    DpiSeverity, ImageDiagnostic, collect_image_occurrences_with_title, collect_image_usages,
-    collect_source_captions, inspect_image_with_occurrences, inspect_layout_artwork,
+    DpiSeverity, ImageDiagnostic, PrintedDecorations, collect_image_occurrences_with_title,
+    collect_image_usages, collect_source_captions, inspect_image_with_occurrences,
+    inspect_placed_artwork,
 };
 use crate::impose::{
     ImpositionSpec, PageSource, SignaturePlan, book_print_warnings, plan_signatures_for_document,
@@ -350,6 +351,7 @@ pub fn analyze_document(
     let mut order: Vec<NodeId> = Vec::new();
     let mut chapter_start_pages = std::collections::HashSet::new();
     let mut special_pages: Vec<SpecialPageMarker> = Vec::new();
+    let mut decorations = PrintedDecorations::default();
     let mut image_first_page: HashMap<AssetId, usize> = HashMap::new();
     let mut image_pages = BTreeMap::new();
 
@@ -425,6 +427,25 @@ pub fn analyze_document(
                     added_page_id: None,
                     title: title_opt.unwrap_or_else(|| "End of Volume".to_string()),
                 });
+            }
+            Some("heading-ornament") => {
+                decorations.heading.get_or_insert(pos.page.get());
+            }
+            Some("scene-ornament") => {
+                decorations.scene.get_or_insert(pos.page.get());
+            }
+            Some("illustrated-initial") => {
+                if let Ok(Value::Str(asset)) = dict.get("asset")
+                    && let Ok(Value::Int(lines)) = dict.get("lines")
+                    && let Ok(lines) = u8::try_from(*lines)
+                {
+                    decorations.record_initial(
+                        id,
+                        AssetId(asset.as_str().to_owned()),
+                        lines,
+                        pos.page.get(),
+                    );
+                }
             }
             Some("image") => {
                 if let Ok(Value::Str(key)) = dict.get("occurrence") {
@@ -610,13 +631,11 @@ pub fn analyze_document(
         .filter(|p| p.kind == SpecialPageKind::AddedPage)
         .filter_map(|p| p.added_page_id.as_deref().map(|id| (id, p.page)))
         .collect();
-    let chapter_start_map: HashMap<NodeId, usize> =
-        chapters.iter().map(|c| (c.node_id, c.start_page)).collect();
     let export_names: HashMap<AssetId, String> =
         crate::images::compute_book_asset_export_names(work)
             .into_iter()
             .collect();
-    let image_warnings = referenced_images
+    let mut image_warnings: Vec<_> = referenced_images
         .iter()
         .filter_map(|(id, source_caption)| {
             let asset = work.assets.get(id)?;
@@ -640,36 +659,37 @@ pub fn analyze_document(
             Some(diag)
         })
         .chain(
-            inspect_layout_artwork(work, extra_assets, book, nodes, continued_containers)
-                .into_iter()
-                .map(|mut diag| {
-                    diag.page = match diag.role {
-                        crate::images::ImageRole::TitlePage => title_page_num,
-                        crate::images::ImageRole::EndPage => end_page_num,
-                        crate::images::ImageRole::DividerPage => diag
-                            .node_id
-                            .and_then(|nid| divider_page_nums.get(&nid).copied()),
-                        crate::images::ImageRole::DropCap => diag
-                            .node_id
-                            .and_then(|nid| chapter_start_map.get(&nid).copied())
-                            .or_else(|| chapters.first().map(|c| c.start_page)),
-                        crate::images::ImageRole::AddedPage => diag
-                            .added_page_id
-                            .as_deref()
-                            .and_then(|id| added_page_nums.get(id).copied()),
-                        crate::images::ImageRole::ChapterHeadingOrnament => {
-                            chapters.first().map(|c| c.start_page)
-                        }
-                        crate::images::ImageRole::SceneBreak
-                        | crate::images::ImageRole::Illustration => {
-                            image_first_page.get(&diag.asset_id).copied()
-                        }
-                    };
-                    diag
-                }),
+            inspect_placed_artwork(
+                work,
+                extra_assets,
+                book,
+                nodes,
+                continued_containers,
+                Some(&decorations),
+            )
+            .into_iter()
+            .map(|mut diag| {
+                diag.page = match diag.role {
+                    crate::images::ImageRole::TitlePage => title_page_num,
+                    crate::images::ImageRole::EndPage => end_page_num,
+                    crate::images::ImageRole::DividerPage => diag
+                        .node_id
+                        .and_then(|nid| divider_page_nums.get(&nid).copied()),
+                    crate::images::ImageRole::AddedPage => diag
+                        .added_page_id
+                        .as_deref()
+                        .and_then(|id| added_page_nums.get(id).copied()),
+                    crate::images::ImageRole::ChapterHeadingOrnament
+                    | crate::images::ImageRole::SceneBreak
+                    | crate::images::ImageRole::DropCap
+                    | crate::images::ImageRole::Illustration => diag.page,
+                };
+                diag
+            }),
         )
         .filter(|d| d.severity != DpiSeverity::Ok)
         .collect();
+    image_warnings.sort_by_key(|d| d.page.unwrap_or(usize::MAX));
 
     let signature_plan = plan_signatures_for_document(total_pages, imposition);
     let signature_overflow_pages = compute_signature_overflow_pages(&signature_plan);

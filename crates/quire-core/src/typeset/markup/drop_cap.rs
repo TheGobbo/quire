@@ -14,8 +14,8 @@ use crate::importer::postprocess::is_collapsible_ws;
 use crate::model::bounds::{DROP_CAP_GAP_DEFAULT_MM, DROP_CAP_LINES_DEFAULT};
 use crate::model::layout::uppercase_initial;
 use crate::model::{
-    AssetId, Block, DropCapStyle, ImageSpec, Inline, LayoutSpec, LiteraryNode, TextDirection,
-    initial_asset_letter, is_verse_paragraph,
+    AssetId, Block, DropCapStyle, ImageSpec, Inline, LayoutSpec, LiteraryNode, NodeId,
+    TextDirection, initial_asset_letter, is_verse_paragraph,
 };
 use crate::typeset::script_fonts::{is_cursive_joining_char, is_rtl_script_char};
 
@@ -262,6 +262,7 @@ fn inlines_first_letter(inlines: &[Inline]) -> Option<char> {
 
 struct ImageCap<'a> {
     asset: &'a AssetId,
+    override_node: Option<NodeId>,
     expected: Option<char>,
     lines: u8,
     gap_mm: f64,
@@ -291,6 +292,7 @@ pub(super) fn render_opening(
         let expected = chapter.and_then(|c| c.expected_initial());
         Some(ImageCap {
             asset,
+            override_node: Some(node.id),
             expected,
             lines: DROP_CAP_LINES_DEFAULT as u8,
             gap_mm: DROP_CAP_GAP_DEFAULT_MM,
@@ -305,6 +307,7 @@ pub(super) fn render_opening(
             let letter = first_initial(inlines)?;
             Some(ImageCap {
                 asset: assets_by_letter.get(&letter)?,
+                override_node: None,
                 expected: Some(letter),
                 lines: *lines,
                 gap_mm: *gap_mm,
@@ -407,6 +410,16 @@ fn try_emit_drop_cap_paragraph(
         out,
         "#quire-dropcap({cap_expr}, lines: {eff_lines}, gap: {gap_mm:.2}mm{lead}, "
     );
+    if let Some(cap) = image {
+        let owner = cap
+            .override_node
+            .map_or_else(|| "none".into(), |node| node.0.to_string());
+        let _ = write!(
+            out,
+            "marker: [#metadata((kind: \"illustrated-initial\", asset: \"{}\", id: {owner}, lines: {eff_lines})) <quire-marker>], ",
+            escape_typst_string(&cap.asset.0),
+        );
+    }
     write_tokens(out, &tokens);
     out.push_str(")\n\n");
     true

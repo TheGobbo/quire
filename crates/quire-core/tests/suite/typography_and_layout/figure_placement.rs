@@ -181,3 +181,136 @@ fn threshold_notes_preserve_the_decimal_used_for_classification() {
     assert_eq!(diag.effective_dpi, Some(199.9));
     assert!(diag.note.unwrap().contains("199.9 DPI < 200"));
 }
+
+#[test]
+fn decorations_point_to_their_printed_use_and_largest_initial() {
+    use quire_core::images::ImageRole;
+    use quire_core::model::DropCapStyle;
+    use quire_core::session::{ChapterOverridePatch, TypographyPatch};
+    use std::collections::BTreeMap;
+
+    let asset = AssetId("stamp.png".to_owned());
+    let mut work = repeated_figure(&asset, false, false);
+    let paragraph = |text: &str| Block::paragraph(vec![Inline::Text(text.to_string())]);
+    work.tree[0].blocks.truncate(2);
+    for (id, text) in [
+        (2, "Cold water cut across the valley."),
+        (
+            3,
+            "Cold water cut across the valley until it reached the sea and broke over the bridge.",
+        ),
+    ] {
+        work.tree.push(LiteraryNode {
+            id: NodeId(id),
+            kind: NodeKind::Chapter,
+            title: format!("Valley {id}"),
+            blocks: vec![
+                paragraph(text),
+                Block::SceneBreak,
+                paragraph("One last word."),
+            ],
+            children: Vec::new(),
+        });
+    }
+    work.assets
+        .insert(asset.0.clone(), "image/png", common::make_png(32, 32));
+    let Some(mut session) = common::make_session(work, true) else {
+        return;
+    };
+
+    let global = |letter| DropCapStyle::WoodcutImages {
+        assets_by_letter: BTreeMap::from([(letter, asset.clone())]),
+        lines: 5,
+        gap_mm: 2.0,
+    };
+    session
+        .set_typography(
+            1,
+            TypographyPatch {
+                drop_cap: Some(global('C')),
+                scene_break_asset: Some(Some(asset.clone())),
+                scene_break_height_mm: Some(30.0),
+                chapter_heading_ornament_asset: Some(Some(asset.clone())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    for placement in [ImagePlacement::Inline, ImagePlacement::Hidden] {
+        session
+            .configure_image(
+                asset.clone(),
+                ImageSpecPatch {
+                    placement: Some(placement),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let diag = session.compile_and_inspect(1).unwrap();
+        let warnings = &diag.image_warnings;
+        assert!(warnings.windows(2).all(|rows| rows[0].page <= rows[1].page));
+        let page = |role| {
+            warnings
+                .iter()
+                .find(|warning| warning.role == role)
+                .and_then(|w| w.page)
+        };
+        assert_eq!(
+            page(ImageRole::Illustration),
+            (placement == ImagePlacement::Inline).then_some(diag.chapters[0].start_page)
+        );
+        assert_eq!(
+            page(ImageRole::ChapterHeadingOrnament),
+            Some(diag.chapters[0].start_page)
+        );
+        assert_eq!(
+            page(ImageRole::SceneBreak),
+            Some(diag.chapters[1].start_page)
+        );
+        assert_eq!(page(ImageRole::DropCap), Some(diag.chapters[2].start_page));
+    }
+
+    session
+        .set_typography(
+            1,
+            TypographyPatch {
+                chapter_overrides: BTreeMap::from([(
+                    NodeId(3),
+                    Some(ChapterOverridePatch {
+                        drop_cap_asset: Some(Some(asset.clone())),
+                        ..Default::default()
+                    }),
+                )]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let diag = session.compile_and_inspect(1).unwrap();
+    let initial = |owner| {
+        diag.image_warnings
+            .iter()
+            .find(|d| d.role == ImageRole::DropCap && d.node_id == owner)
+            .unwrap()
+    };
+    let (short, regular) = (initial(None), initial(Some(NodeId(3))));
+    assert_eq!(short.page, Some(diag.chapters[1].start_page));
+    assert_eq!(regular.page, Some(diag.chapters[2].start_page));
+    assert!(short.effective_dpi.unwrap() > regular.effective_dpi.unwrap());
+
+    session
+        .set_typography(
+            1,
+            TypographyPatch {
+                drop_cap: Some(global('Y')),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let diag = session.compile_and_inspect(1).unwrap();
+    assert!(
+        !diag
+            .image_warnings
+            .iter()
+            .any(|d| d.role == ImageRole::DropCap && d.node_id.is_none())
+    );
+}
