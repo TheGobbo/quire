@@ -177,6 +177,7 @@ export function IllustrationsDialog() {
   const batch = useReplaceAllBatch();
   const { report: batchReport, close: closeBatch } = batch;
   const batchBusy = batch.busy;
+  const busy = structuralBusy || batchBusy;
 
   const flags = selected && imageReadoutFlags({
     ...selected,
@@ -197,10 +198,10 @@ export function IllustrationsDialog() {
   }, [storeApi, projectGen, activeVolumeId, commitCaption, hasDrafts, edits]);
 
   const flushBeforeClose = useCallback(async () => {
-    if (!(await flushSelection())) return false;
+    if (busy || !(await flushSelection())) return false;
     if (batchReport) closeBatch();
     return true;
-  }, [flushSelection, batchReport, closeBatch]);
+  }, [busy, flushSelection, batchReport, closeBatch]);
 
   const selectImage = useCallback(
     async (nextAssetId: string) => {
@@ -273,7 +274,6 @@ export function IllustrationsDialog() {
     return pickIllustrationTargetNodeId(selected, activeNodeIds ?? new Set()) !== null;
   }, [selected, activeNodeIds]);
   const modified = Boolean(selected && values && bounds && isImageModified(selected, values, bounds));
-  const busy = structuralBusy || batchBusy;
 
   const selectNextLowDpi = useCallback(() => {
     if (lowDpiItems.length === 0) return;
@@ -296,11 +296,8 @@ export function IllustrationsDialog() {
   const dismiss = useCallback(() => setImagesModalOpen(false), [setImagesModalOpen]);
 
   const handleClose = useCallback(async () => {
-    if (busy) return;
-    const ok = await flushBeforeClose();
-    if (!ok) return;
-    dismiss();
-  }, [busy, flushBeforeClose, dismiss]);
+    if (await flushBeforeClose()) dismiss();
+  }, [flushBeforeClose, dismiss]);
 
   const handleShowInView = useCallback(
     async (targetView: 'edit' | 'spread') => {
@@ -552,6 +549,7 @@ export function IllustrationsDialog() {
         testId="images-dialog"
         workspaceTestId="image-preview-workspace"
         ariaBusy={batchBusy}
+        dismissDisabled={busy}
         values={values}
         bounds={bounds.image}
         onChange={() => {}}

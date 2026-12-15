@@ -117,6 +117,7 @@ export function ReplaceAllDialog({ batch, bounds, onDownloadAll }: ReplaceAllDia
     <QDialog
       confirm
       open={report !== null}
+      dismissDisabled={busy}
       onOpenChange={(next) => {
         if (!next && !busy) close();
       }}
