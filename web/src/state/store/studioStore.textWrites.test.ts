@@ -1,18 +1,28 @@
-import { describe, expect, it, vi } from 'vitest';
-import { QuireError, type QuireClient } from '@/client/types';
+import { readFileSync } from 'node:fs';
+import { beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
+import type { CoreCommand } from '@/client/generated/core';
+import { initSync, WasmQuireSession } from '@/wasm-pkg/quire_wasm.js';
+import {
+  parseErrorDetail,
+  QuireError,
+  type ChapterView,
+  type EditBlockResult,
+  type QuireClient,
+  type StructureReport,
+} from '@/client/types';
 import { createStudioStore } from './createStudioStore';
 import { extendChapter } from './chapterWindow';
 import { createMockClient, createReplyQueue, createShelfClient, makeChapter, makeEpubReport, makeFile } from './testHarness';
 import { draftLostTarget } from './textWrites';
 import type { StudioStore } from './types';
 
-async function open(client: QuireClient) {
+async function open(client: QuireClient, file = makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04])) {
   const handle = createStudioStore({
     createClient: async () => client, localStorage: null, sessionStorage: null,
   });
   const state = handle.store.getState;
   await state().connectClient();
-  await state().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+  await state().importManuscript(file);
   return { state, ...handle };
 }
 
@@ -267,6 +277,144 @@ describe('text writes and chapter refreshes', () => {
       expect(state().textDrafts).toEqual({});
     } finally {
       dispose();
+    }
+  });
+
+  describe('paragraph corrections across a Save', () => {
+    const outcomes = ['accepted', 'refused', 'timeout before commit', 'timeout after commit'] as const;
+    beforeAll(() => {
+      initSync({ module: readFileSync('src/wasm-pkg/quire_wasm_bg.wasm') });
+    });
+
+    // Only timeouts are injected. The engine decides whether to accept the text.
+    async function openParagraphs(outcome?: (typeof outcomes)[number]) {
+      const engine = new WasmQuireSession();
+      const restored = new WasmQuireSession();
+      onTestFinished(() => {
+        engine.free();
+        restored.free();
+      });
+      const run = <T>(cmd: CoreCommand, session = engine): T => {
+        try {
+          return JSON.parse(session.execute_command(JSON.stringify(cmd)));
+        } catch (error) {
+          const { structured } = error as { structured?: { code: string; message: string } };
+          if (!structured) throw error;
+          throw new QuireError(structured.message, structured.code, parseErrorDetail(structured));
+        }
+      };
+      const read = (session: WasmQuireSession, node_id = 1, offset = 0, limit = 80) =>
+        run<ChapterView>({ read_chapter: { node_id, offset, limit, format: 'markup' } }, session);
+      const versions: Array<number | undefined> = [];
+      const lost = new QuireError('Lost reply', 'request_timeout');
+      const client = createMockClient({
+        importManuscript: async (name, bytes) => JSON.parse(engine.import_source_named(name, bytes)),
+        readChapter: async (id, offset, limit) => read(engine, id, offset, limit),
+        inspectStructure: async (tree_offset = 0, tree_limit = 200) =>
+          run<StructureReport>({ inspect_structure: { tree_offset, tree_limit } }),
+        editBlock: async (node_id, block_index, patch) => {
+          if (typeof patch === 'string') throw new Error('Missing version');
+          versions.push(patch.expectedStateVersion);
+          if (versions.length === 1 && outcome === 'timeout before commit') throw lost;
+          const result = run<EditBlockResult>({ edit_text: { edit_block: {
+            node_id, block_index, new_text: patch.newText, format: patch.format,
+            expected_state_version: patch.expectedStateVersion,
+          } } });
+          if (versions.length === 1 && outcome === 'timeout after commit') throw lost;
+          return result;
+        },
+      });
+      const { state, dispose } = await open(client, makeFile('book.md', '# One\n\nSeed\n\nSibling'));
+      onTestFinished(dispose);
+      const expectText = (first: string) => {
+        restored.load_project_archive(engine.export_project_archive());
+        expect(read(restored).blocks.map((b) => b.text)).toEqual([first, 'Sibling']);
+        expect(state().activeChapter?.blocks.map((b) => b.text)).toEqual([first, 'Sibling']);
+      };
+      const save = () => {
+        const { value, format } = state().textDrafts['1:0'];
+        return state().editBlock(1, 0, { newText: value, format });
+      };
+      return { state, queue: createReplyQueue(client), save, expectText, versions, engine };
+    }
+
+    for (const [format, value] of [['markup', '<b>Open'], ['plain', 'Two\nlines']] as const) {
+      it.each([
+        ['same paragraph', 'kept'],
+        ['sibling', 'kept'], ['sibling', 'corrected'], ['sibling', 'discarded'], ['sibling', 'recreated'],
+      ])(`a queued ${format} refusal belongs only to the submitted draft (after %s, draft %s)`,
+        async (previous, change) => {
+          const { state, queue, save, expectText, versions } = await openParagraphs();
+          const same = previous === 'same paragraph';
+          if (same) state().setTextDraft('1:0', 'Submitted');
+          const earlier = same ? save() : state().editBlock(1, 1, 'Sibling');
+          state().setTextDraft('1:0', { value, format });
+          const refused = save();
+          if (change === 'discarded' || change === 'recreated') state().setTextDraft('1:0', null);
+          if (change === 'recreated') state().setTextDraft('1:0', { value, format });
+          if (change === 'corrected') state().setTextDraft('1:0', { value: 'Corrected', format });
+          const latest = state().textDrafts['1:0']?.value;
+          await queue.drain();
+          expect((await earlier)?.changed).toBe(same);
+          expect(await refused).toBeNull();
+          expect(versions).toHaveLength(2);
+          expect(Boolean(state().textBlockErrors['1:0'])).toBe(change === 'kept');
+          expect(state().textDrafts['1:0']?.value).toBe(latest);
+          expect(state().hasUnsavedChanges).toBe(change !== 'discarded');
+          expectText(same ? 'Submitted' : 'Seed');
+        },
+      );
+    }
+
+    for (const order of ['during', 'after']) {
+      it.each(outcomes)(`saves a correction typed ${order} the first Save (%s)`, async (outcome) => {
+        const { state, queue, save, expectText, versions, engine } = await openParagraphs(outcome);
+        const format = outcome === 'refused' ? 'markup' : 'plain';
+        const draft = (value: string) => state().setTextDraft('1:0', { value, format });
+        const initial = Number(engine.state_version());
+        draft(outcome === 'refused' ? '<b>Open' : 'Submitted');
+        const first = save();
+        while (queue.nextDue()?.name !== 'editBlock') expect(await queue.step()).toBe(true);
+        if (order === 'during') {
+          if (outcome === 'accepted') {
+            await queue.step();
+            expect(queue.nextDue()?.name).toBe('readChapter');
+            expect(state().savingText['1:0']?.value).toBe('Submitted');
+            expect(state().activeChapter?.blocks[0].text).toBe('Seed');
+          }
+          draft('Corrected');
+        }
+        await queue.drain();
+        const result = await first;
+        if (outcome === 'accepted') expect(result?.changed).toBe(true);
+        else expect(result).toBeNull();
+        expect(state().lastError).toBe(outcome.startsWith('timeout') ? 'Lost reply' : null);
+        expect(Boolean(state().textBlockErrors['1:0'])).toBe(outcome === 'refused' && order === 'after');
+        expect(state().savingText).toEqual({});
+        expect(state().structure?.state_version).toBe(Number(engine.state_version()));
+        expect(versions).toEqual([initial]);
+        expectText(outcome === 'accepted' || outcome === 'timeout after commit' ? 'Submitted' : 'Seed');
+
+        const latest = Number(engine.state_version());
+        if (order === 'after') {
+          // TextEditView clears an acknowledged draft before the next edit.
+          if (result) state().setTextDraft('1:0', null);
+          draft('Corrected');
+        }
+        if (outcome === 'timeout after commit') {
+          const conflict = save();
+          await queue.drain();
+          expect(await conflict).toBeNull();
+          expect(state().textBlockErrors['1:0']).toBeTruthy();
+          expect(versions).toEqual([initial]);
+        }
+        const retry = save();
+        await queue.drain();
+        expect((await retry)?.changed).toBe(true);
+        expect(versions).toEqual([initial, latest]);
+        expectText('Corrected');
+        expect(state().textBlockErrors).toEqual({});
+      });
     }
   });
 
