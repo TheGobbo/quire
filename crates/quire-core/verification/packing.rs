@@ -6,6 +6,7 @@
 
 #[vstd::prelude::verus_verify]
 mod signatures {
+    use crate::page_range::selection;
     use vstd::arithmetic::div_mod::{lemma_fundamental_div_mod, lemma_mod_bound};
     use vstd::arithmetic::mul::lemma_mul_inequality;
     use vstd::prelude::*;
@@ -193,6 +194,29 @@ mod signatures {
             offset_step(sizes, pps, i);
             let local = (slot - offset(sizes, pps, i)) as usize;
             assert(maps_to(sizes, pps, start, count, i, local, page));
+        }
+
+        // The planner counts occurrences, including deliberate copies of a page.
+        proof fn selected_occurrence(
+            segments: Seq<selection::PageRangeSegment>, total: usize, limit: usize, pages: Vec<usize>,
+            i: int, p: usize, sizes: Seq<usize>, pps: usize, start: usize,
+        )
+            requires
+                selection::exact(segments, total, limit, Ok(pages)),
+                0 <= i < segments.len(),
+                segments[i].start <= p <= selection::last(segments[i], total),
+                start + pages.len() <= offset(sizes, pps, sizes.len() as int) <= usize::MAX,
+            ensures ({
+                let k = selection::position(segments, total, i, p as int);
+                &&& 0 <= k < pages.len()
+                &&& pages@[k] + 1 == p
+                &&& exists|sig: int, local: usize|
+                    #[trigger] maps_to(sizes, pps, start, pages.len() as usize, sig, local, k as usize)
+            }),
+        {
+            selection::occurrence(segments, total, segments.len() as int, i, p as int);
+            let k = selection::position(segments, total, i, p as int);
+            every_page(sizes, pps, start, pages.len() as usize, k as usize);
         }
 
         // Strict order also rules out collisions across signatures.

@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use super::bounds::{BOUNDS, SHEET_HEIGHT_DEFAULT_MM, SHEET_WIDTH_DEFAULT_MM};
 use super::layout::PageDirection;
+use super::page_range::PageRangeSegment;
 use crate::error::{RangeUnit, SpecError};
 
 pub const MAX_SHEETS_PER_SIGNATURE: usize = 64;
@@ -606,13 +607,6 @@ pub struct SignaturePlan {
     pub minimum_sheets: usize,
     pub total_sheets: usize,
     pub sheets_per_sig: Vec<usize>,
-}
-
-/// One parsed 1-based page range entry (`start..=end`, where `end = None` extends to the last page).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct PageRangeSegment {
-    pub(crate) start: usize,
-    pub(crate) end: Option<usize>,
 }
 
 /// Parses and validates the syntax of a 1-based page range string such as `"1-16"` or `"1-8, 25-32, 40-"`.

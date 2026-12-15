@@ -1,4 +1,4 @@
-# Verifying signature packing and folding
+# Verifying page selection, signature packing and folding
 
 Run `make verify-imposition` at the repository root with
 [Verus 0.2026.12.13.c2ee748](https://github.com/verus-lang/verus/releases/tag/release/0.2026.12.13.c2ee748)
@@ -7,8 +7,26 @@ If the executable is outside `PATH`, pass `VERUS=/path/to/verus` to Make.
 
 The optional [driver](imposition.rs) uses `--no-cheating`. Each proof includes the
 production Rust source. Verus enables the specifications with `verus_keep_ghost`.
-Only the driver enables `proc_macro_hygiene` for the loop invariant. Cargo, Studio
+Only the driver enables `proc_macro_hygiene` for the loop invariants. Cargo, Studio
 and WASM builds require no verifier or proof dependencies.
+
+## Page selection
+
+[page_range.rs](page_range.rs) checks the [range expansion](../src/model/page_range.rs)
+that supplies source indices to the planner and renderer. The proof starts after
+syntax validation. It assumes a positive start for each segment and an inclusive
+end at or after that start, or an open end.
+
+- On success, the Rust vector equals the concatenation of the requested ranges
+  in order. Open ranges reach the last page. Every index is zero-based and
+  within the document. `occurrence` and `ordered_occurrences` show that a
+  later segment puts its copy of a page after all earlier selections.
+- The vector stays within the supplied selection limit. On failure, the result
+  identifies the first bound exceeded and its value. The document bound takes
+  precedence over the selection limit within a single segment.
+
+The Rust tests exercise the string parser, the selection limit used by Quire
+and the warning returned for each failure.
 
 ## Sheets and signatures
 
@@ -75,12 +93,17 @@ a position inside it, the function returns the zero-based reading index or
 `None` for a flyleaf or padding. For any schedule with a consistent, representable
 total large enough for the leading blanks and content, `every_page` and
 `page_order` prove that each reading index has a unique position in reading order.
-A page range can intentionally select the same source page more than once.
+
+`selected_occurrence` connects a successful range expansion to that mapping.
+Given a schedule with room for the leading blanks and the full selection,
+each requested occurrence has a signature and a local slot. Looking up that
+position in the selection yields the requested source page. This describes
+the complete book before a reprint or duplex pass filters its sides.
 
 The proofs assume consistent sheet counts, offsets and sizes representable by
 `usize`. The Rust suite checks how the planner maps each `BlankPlacement` choice
 to weights. The proofs do not cover that dispatch, the choice of schedule or
-format, page-range parsing, iteration over printed sheet sides, allocation
+format, page-range string parsing, iteration over printed sheet sides, allocation
 failures, paper geometry, rendered ink, PDF serialization or a printer's duplex
 settings.
 
