@@ -867,6 +867,56 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
     await expect(imgDialog).toBeHidden();
   });
 
+  test('phone spacing labels center in narrow bands and clear compressed bands', async ({
+    page,
+  }) => {
+    await openStudio(page, { width: 390, height: 844 });
+    await importEpubFromWelcome(page, 'spacing.epub', buildSampleEpub(), 'The Bindery Chronicles');
+    await page.keyboard.press('Control+k');
+    await page.getByTestId('palette-item-chapter-start').click();
+    await page.getByTestId('select-chapter-start').click();
+    await page.getByRole('option', { name: /Same page/i }).click();
+    await page.evaluate(() => document.fonts.ready);
+
+    for (const [field, part, value] of [
+      ['top', 'chapterSink', '120'],
+      ['top', 'chapterSink', '119.5'],
+      ['break', 'inlineGap', '99.5'],
+    ]) {
+      const input = page.getByTestId(`input-chapter-${field}-space`);
+      await input.fill(value);
+      await input.press('Enter');
+      const band = page.getByTestId('book-options-preview').locator(`[data-link="${part}"]`);
+      await band.click();
+      await expect(input).toBeFocused();
+      const label = band.locator('[data-dim] b');
+      await expect(label).toHaveText(`${value} mm`);
+      await expect(label).toBeVisible();
+      const box = (await band.boundingBox())!;
+      const text = (await label.boundingBox())!;
+      expect(text.x).toBeGreaterThan(box.x);
+      expect(text.x + text.width).toBeLessThan(box.x + box.width);
+      expect(Math.abs(text.x + text.width / 2 - (box.x + box.width / 2))).toBeLessThan(1);
+    }
+
+    // A tightly packed title can leave less vertical room than the label needs.
+    await page.getByTestId('select-chapter-label-mode').click();
+    await page.getByRole('option').nth(2).click();
+    const titleSize = page.getByTestId('input-chapter-title-size');
+    await titleSize.fill('30');
+    await titleSize.press('Enter');
+    const stage = page.getByTestId('book-options-preview');
+    const after = stage.locator('[data-link="chapterAfter"]');
+    await after.click();
+    const label = after.locator('[data-dim] b');
+    await expect(label).toBeVisible();
+    const band = (await after.boundingBox())!;
+    const text = (await label.boundingBox())!;
+    expect(band.height).toBeLessThan(text.height);
+    expect(text.x).toBeGreaterThan((await stage.boundingBox())!.x);
+    expect(text.x + text.width).toBeLessThan(band.x);
+  });
+
   test('Book Options & Images preview links and Ctrl+wheel on select and number fields', async ({
     page,
   }) => {
