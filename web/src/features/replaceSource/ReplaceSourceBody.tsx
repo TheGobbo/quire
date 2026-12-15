@@ -82,6 +82,7 @@ export function hasStructuralLosses(
 
 export interface ReplaceSourceBodyProps {
   selectedFileName: string | null;
+  failedFileName?: string | null;
   selectedFileBytes: number | null;
   textDraftCount: number;
   options: ReplaceManuscriptStageOptions;
@@ -96,6 +97,7 @@ export interface ReplaceSourceBodyProps {
 
 export function ReplaceSourceBody({
   selectedFileName,
+  failedFileName,
   selectedFileBytes,
   textDraftCount,
   options,
@@ -217,6 +219,7 @@ export function ReplaceSourceBody({
           ref={fileInputRef}
           type="file"
           accept={MANUSCRIPT_ACCEPT}
+          disabled={disabled}
           tabIndex={-1}
           aria-label={t('replaceSource.chooseFile')}
           className="q-sr-only"
@@ -253,6 +256,16 @@ export function ReplaceSourceBody({
             {selectedFileName ? t('replaceSource.chooseAnother') : t('replaceSource.chooseFile')}
           </QButton>
         </div>
+        {failedFileName && (
+          <div className={styles.warnBanner} role="alert">
+            <TriangleAlert size={15} className={styles.warnIcon} />
+            <span>
+              <bdi className={styles.dropzoneTitle}>{failedFileName}</bdi>
+              <br />
+              {t('errors.fileReadFailed')}
+            </span>
+          </div>
+        )}
       </div>
 
       <div className={styles.section}>

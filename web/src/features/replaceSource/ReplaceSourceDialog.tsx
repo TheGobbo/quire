@@ -67,6 +67,7 @@ export function ReplaceSourceDialog() {
     setOptions((prev) => ({ ...prev, structure_policy: bookStructurePolicy }));
   }
   const [readingFile, setReadingFile] = useState(false);
+  const [failedFileName, setFailedFileName] = useState<string | null>(null);
   const [applying, setApplying] = useState(false);
   const [staleNotice, setStaleNotice] = useState(false);
   // A picked manuscript not yet applied, with its review decisions, is the dialog's draft.
@@ -117,7 +118,7 @@ export function ReplaceSourceDialog() {
       return res;
     },
   });
-  const { run: runDryRun, cancel: cancelDryRun, reset: resetDryRun } = stageDryRun;
+  const { run: runDryRun, reset: resetDryRun } = stageDryRun;
 
   useEffect(() => {
     projectGenRef.current = projectGen;
@@ -178,36 +179,36 @@ export function ReplaceSourceDialog() {
     setReplaceSourceOpen(false);
   };
 
-  const handleSelectFile = (file: File) => {
+  const handleSelectFile = async (file: File) => {
     if (applying) return;
-    const fSeq = ++fileSeqRef.current;
-    stageSeqRef.current += 1;
-    cancelDryRun();
-    discardActiveStage();
+    const seq = ++fileSeqRef.current;
+    const current = () =>
+      mountedRef.current && openRef.current && seq === fileSeqRef.current &&
+      projectGen === projectGenRef.current;
     setStaleNotice(false);
+    setFailedFileName(null);
     setReadingFile(true);
-    void file
-      .arrayBuffer()
-      .then((buf) => {
-        if (!mountedRef.current || !openRef.current || fSeq !== fileSeqRef.current) return;
-        const held: HeldManuscript = {
-          filename: file.name,
-          bytes: new Uint8Array(buf),
-        };
-        // Review row IDs name nodes of the previous file's plan; never carry them to a new file.
-        const nextOptions = withoutMatchOverrides(optionsRef.current);
-        optionsRef.current = nextOptions;
-        setReadingFile(false);
-        setOptions(nextOptions);
-        setHeldFile(held);
-        setDirty(true);
-        queueStage(held, nextOptions);
-      })
-      .catch(() => {
-        if (mountedRef.current && fSeq === fileSeqRef.current) {
-          setReadingFile(false);
-        }
-      });
+    let bytes: Uint8Array;
+    try {
+      bytes = new Uint8Array(await file.arrayBuffer());
+    } catch {
+      if (!current()) return;
+      setReadingFile(false);
+      setFailedFileName(file.name);
+      return;
+    }
+    if (!current()) return;
+    // Until the new bytes are readable, the previous stage and its review decisions still belong
+    // to the displayed file. Once it changes, even a pending preview must use the new file.
+    resetDryRun();
+    const held = { filename: file.name, bytes };
+    const nextOptions = withoutMatchOverrides(optionsRef.current);
+    optionsRef.current = nextOptions;
+    setReadingFile(false);
+    setOptions(nextOptions);
+    setHeldFile(held);
+    setDirty(true);
+    queueStage(held, nextOptions);
   };
 
   const handleOptionsChange = (next: ReplaceManuscriptStageOptions) => {
@@ -289,7 +290,8 @@ export function ReplaceSourceDialog() {
       title={t('replaceSource.title')}
       size={isPhone ? 'xl' : 'md'}
       testId="replace-source-dialog"
-      dirtyGuard={applying ? undefined : dirtyGuard}
+      dismissDisabled={applying}
+      dirtyGuard={dirtyGuard}
       footer={({ requestClose }) => (
         <div className={styles.footerActions}>
           <QButton
@@ -320,6 +322,7 @@ export function ReplaceSourceDialog() {
     >
       <ReplaceSourceBody
         selectedFileName={heldFile?.filename ?? null}
+        failedFileName={failedFileName}
         selectedFileBytes={heldFile ? heldFile.bytes.byteLength : null}
         textDraftCount={textDraftCount}
         options={options}
