@@ -5,6 +5,7 @@ export interface TipAnchor {
   text: string;
   preferAbove: boolean;
   fromTouch: boolean;
+  bottomBar?: boolean;
   actions: Box[];
   previews: Box[];
 }
@@ -15,7 +16,7 @@ const TOUCH_GAP = 16;
 
 /** Prefer an adjacent vertical slot and keep the entire measured tip in view. */
 export function placeTip(
-  { rect, preferAbove, fromTouch, actions, previews }: TipAnchor,
+  { rect, preferAbove, fromTouch, bottomBar, actions, previews }: TipAnchor,
   width: number,
   height: number,
   viewportWidth: number,
@@ -45,8 +46,18 @@ export function placeTip(
     if (box.left < rect.left && box.left >= rect.left - width) left = Math.min(left, box.left);
     if (box.right > rect.right && box.right <= rect.right + width) right = Math.max(right, box.right);
   }
+  const clampLeft = (x: number) => Math.round(Math.max(padX, Math.min(maxLeft, x)));
+  if (bottomBar) {
+    // A pager can sit just above the status bar, with one or more notices above it.
+    // Lift only as far as needed in the hint's actual column.
+    const x = clampLeft(center);
+    for (const box of [...actions].sort((a, b) => b.top - a.top)) {
+      if (box.left >= x + width || box.right <= x || box.top >= above + height || box.bottom <= above) continue;
+      above = box.top - gap - height;
+    }
+  }
   const candidate = (x: number, y: number) => {
-    const left = Math.round(Math.max(padX, Math.min(maxLeft, x)));
+    const left = clampLeft(x);
     const top = Math.round(Math.max(padY, Math.min(maxTop, y)));
     const overlap = (box: Box) =>
       Math.max(0, Math.min(left + width, box.right) - Math.max(left, box.left)) *

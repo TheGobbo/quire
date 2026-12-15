@@ -82,6 +82,7 @@ function findTipTarget(target: EventTarget | null): Element | null {
   return el?.closest('[data-q-tip]') ?? null;
 }
 
+const BOTTOM_BAR = '[data-q-toast-float], footer[role="status"]';
 const TIP_SHELL = `${MODAL_LAYER_QUERY}, [data-q-sheet]`;
 
 /** Measure the active shell once when the tip opens, never while following the pointer. */
@@ -89,7 +90,10 @@ function tipSpace(el: Element, rect: DOMRect) {
   const shell = el.closest(TIP_SHELL);
   const actions: DOMRect[] = [];
   const previews: DOMRect[] = [];
-  const regions = shell?.querySelectorAll('[data-q-dialog-footer], [data-q-dialog-dismiss], [data-agent-watch]');
+  const bar = shell ? null : el.closest(BOTTOM_BAR);
+  const regions = bar
+    ? document.querySelectorAll(`${BOTTOM_BAR}, [data-q-persistent-overlay]`)
+    : shell?.querySelectorAll('[data-q-dialog-footer], [data-q-dialog-dismiss], [data-agent-watch]');
   for (const region of regions ?? []) {
     if (region.closest(TIP_SHELL) !== shell) continue;
     const box = region.getBoundingClientRect();
@@ -115,12 +119,12 @@ function tipSpace(el: Element, rect: DOMRect) {
     } else {
       actions.push(box);
       // A footer can stack status above its buttons. Keep the target’s horizontal center.
-      if (region.hasAttribute('data-q-dialog-footer') && region.contains(el)) {
+      if (region === bar || (region.hasAttribute('data-q-dialog-footer') && region.contains(el))) {
         rect = new DOMRect(rect.left, box.top, rect.width, box.height);
       }
     }
   }
-  return { rect, actions, previews };
+  return { rect, actions, previews, bottomBar: Boolean(bar) };
 }
 
 /**

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { expect, type Page, test } from './test';
+import { expect, type Locator, type Page, test } from './test';
 import { buildSampleEpub, buildSamplePdf, buildSamplePng, loadGrandChronicleEpub } from './fixtures';
 import {
   closeTutorialGuide,
@@ -63,6 +63,29 @@ async function expectNoTipWhile(page: Page, move: () => Promise<void>, ms = 1_00
   );
   expect(shown).toEqual([]);
   await expect(page.getByTestId('hover-tooltip')).toHaveCount(0);
+}
+
+async function expectClearTip(page: Page, control: Locator, protectedAreas: string) {
+  await control.hover();
+  const tip = page.getByTestId('hover-tooltip');
+  await expect(tip).toBeVisible();
+  await expect(tip).toHaveText((await control.getAttribute('data-q-tip'))!);
+  const collisions = await tip.evaluate((el, selectors) => {
+    const r = el.getBoundingClientRect();
+    const hits: string[] = [];
+    if (r.left < 0 || r.right > innerWidth || r.top < 0 || r.bottom > innerHeight) hits.push('viewport');
+    for (const node of document.querySelectorAll<HTMLElement>(selectors)) {
+      const box = node.getBoundingClientRect();
+      if (
+        Math.max(r.left, box.left) < Math.min(r.right, box.right) &&
+        Math.max(r.top, box.top) < Math.min(r.bottom, box.bottom)
+      ) {
+        hits.push(node.dataset.testid ?? node.tagName);
+      }
+    }
+    return hits;
+  }, protectedAreas);
+  expect(collisions, control.toString()).toEqual([]);
 }
 
 const BOILERPLATE_AND_SCENE_EPUB = buildSampleEpub({
@@ -1178,30 +1201,8 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
     const id = (name: string) => page.getByTestId(name);
     await expect(id('preview-svg-page-1')).toBeVisible();
 
-    const expectClear = async (control: string) => {
-      await id(control).hover();
-      const tip = id('hover-tooltip');
-      await expect(tip).toBeVisible();
-      await expect(tip).toHaveText((await id(control).getAttribute('data-q-tip'))!);
-      const collisions = await tip.evaluate((el) => {
-        const r = el.getBoundingClientRect();
-        const hits: string[] = [];
-        if (r.left < 0 || r.right > innerWidth || r.top < 0 || r.bottom > innerHeight) hits.push('viewport');
-        for (const marker of ['data-q-dialog-footer', 'data-q-dialog-dismiss', 'data-agent-watch']) {
-          for (const node of document.querySelectorAll(`[${marker}]`)) {
-            const box = node.getBoundingClientRect();
-            if (
-              Math.max(r.left, box.left) < Math.min(r.right, box.right) &&
-              Math.max(r.top, box.top) < Math.min(r.bottom, box.bottom)
-            ) {
-              hits.push(marker);
-            }
-          }
-        }
-        return hits;
-      });
-      expect(collisions, control).toEqual([]);
-    };
+    const expectClear = (name: string) =>
+      expectClearTip(page, id(name), '[data-q-dialog-footer], [data-q-dialog-dismiss], [data-agent-watch]');
 
     await id('ribbon-tab-edit').click();
     await id('ribbon-book-pages').click();
@@ -1221,6 +1222,23 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
     await id('ribbon-tab-typeset').click();
     await id('btn-more-typeset-options').click();
     await expectClear('book-options-preview-fidelity');
+  });
+
+  test('page and status hints keep each other and an open notice readable', async ({ page }) => {
+    await openStudio(page, { width: 390, height: 844 });
+    await importEpubFromWelcome(page, 'canterville-ghost.epub', TUTORIAL_EPUB);
+    const notice = page.getByTestId('toast-stack').locator('[data-q-persistent-overlay]').first();
+    // Hold the import notice open until both directions have been exercised.
+    await notice.focus();
+    const bars = '[data-q-toast-float], footer[role="status"], [data-q-persistent-overlay]';
+    for (const withNotice of [true, false]) {
+      await expectClearTip(page, page.getByTestId('spread-indicator'), bars);
+      await expectClearTip(page, page.getByTestId('status-telemetry').locator('[data-seg="pages"]'), bars);
+      if (withNotice) {
+        await expect(notice).toBeFocused();
+        await dismissVisibleNotices(page);
+      }
+    }
   });
 
   test('hover tips show beside lists that sit in the layout and stay off while a menu floats open', async ({

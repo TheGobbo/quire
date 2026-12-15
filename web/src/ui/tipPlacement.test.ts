@@ -73,6 +73,23 @@ describe('tip placement', () => {
     }
   });
 
+  it('lifts a bottom-bar hint past the pager and notices only where their columns intersect', () => {
+    const footer = box(0, 760, 1024, 40);
+    const pager = box(322, 704, 380, 48);
+    const notice = box(312, 636, 400, 60);
+    for (const height of [27, 42, 72]) {
+      for (const actions of [[pager, notice, footer], [footer, notice, pager], [footer, pager]]) {
+        const bar = anchor({ rect: box(498, 760, 28, 40), actions, bottomBar: true });
+        const center = placeTip(bar, 224, height, 1024, 800);
+        const first = actions.includes(notice) ? notice : pager;
+        expect(center.top + height).toBeLessThan(first.top);
+        const edge = placeTip({ ...bar, rect: box(16, 760, 40, 40) }, 224, height, 1024, 800);
+        expect(edge.top + height).toBeLessThan(footer.top);
+        expect(edge.top + height).toBeGreaterThan(pager.top);
+      }
+    }
+  });
+
   it('clears both rows of a compact tool group but stays next to a tool on a tall rail', () => {
     for (const group of [box(12, 210, 82, 104), box(12, 12, 82, 960)]) {
       for (const y of [236, 274]) {
