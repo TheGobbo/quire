@@ -14,6 +14,7 @@ import {
   openAssetsFromPalette,
   openOptionsSection,
   openStudio,
+  readDownloadBuffer,
 } from './helpers';
 
 const SAMPLE_EPUB = buildSampleEpub({ chapters: 4, paragraphsPerChapter: 4 });
@@ -313,6 +314,46 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await expect(section).toHaveAccessibleName('Chapter Overrides, 0');
     await id('btn-undo').click();
     await expect(row).toContainText('+0.020 em');
+  });
+
+  test('excluded chapters with the same title keep their own controls beyond the outline window', async ({ page }) => {
+    const studio = await openStudio(page);
+    const id = (name: string) => page.getByTestId(name);
+    const manuscript = Array.from({ length: 62 }, (_, i) => `# Shared\n\nParagraph ${i}.`).join('\n\n');
+    await id('input-import-file').setInputFiles({
+      name: 'outline.md', mimeType: 'text/markdown', buffer: Buffer.from(manuscript),
+    });
+    await id('btn-load-more-nodes').click();
+    await id('status-inspector-toggle').click();
+    await id('inspector-tab-overrides').click();
+    for (const [node, value] of [[61, '0.5'], [62, '1.25']] as const) {
+      await id('left-pane-scroll').evaluate((el) => { el.scrollTop = el.scrollHeight; });
+      await id(`tree-node-${node}`).click();
+      await expect(id(`override-editor-${node}`)).toBeVisible();
+      await id('override-leading-input').fill(value);
+      await id('override-apply-btn').click();
+      await expect(id(`override-row-${node}`)).toBeVisible();
+      await expect(studio).toHaveAttribute('data-quire-busy', '');
+      await id(`toggle-exclude-${node}`).click();
+      await expect(id(`override-row-${node}`)).toContainText('Excluded');
+    }
+    await id('ribbon-tab-file').click();
+    const download = page.waitForEvent('download');
+    await id('ribbon-export-archive').click();
+    const buffer = await readDownloadBuffer(await download);
+    await page.reload();
+    await id('welcome-dropzone').waitFor();
+    await id('input-import-file').setInputFiles({ name: 'outline.quire', mimeType: 'application/zip', buffer });
+    await expect(id('btn-load-more-nodes')).toBeVisible();
+    await id('status-inspector-toggle').click();
+    await id('inspector-tab-overrides').click();
+    await expect(id('inspector-tab-overrides')).toHaveAccessibleName('Chapter Overrides, 0');
+    await id('override-row-62').getByRole('button', { name: /Tune.*62 · Shared/ }).click();
+    await expect(id('override-leading-input')).toHaveValue('1.25');
+    await id('override-reset-btn').click();
+    await expect(id('override-row-62')).toHaveCount(0);
+    await expect(id('override-row-61')).toContainText('61 · Shared');
+    await expect(id('override-row-61')).toContainText('+0.50 pt');
   });
 
   test('an override draft keeps changed fields while the others follow Undo and Redo', async ({ page }) => {
