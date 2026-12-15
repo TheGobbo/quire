@@ -350,6 +350,156 @@ fn splitting_a_surviving_book_after_removing_another_inherits_only_from_the_surv
     }
 }
 
+fn with_print_selections(ends: &[u32]) -> QuireSession {
+    let mut session = bindings(ends);
+    for index in 0..ends.len() {
+        session
+            .set_imposition(
+                index as u32 + 1,
+                quire_core::session::ImpositionPatch {
+                    page_range: Some(Some(format!("{0}-{0}", index + 1))),
+                    custom_signatures: Some(Some(vec![index + 1, 2])),
+                    sheet_width_mm: Some(305.25),
+                    front_flyleaves: Some(1),
+                    back_offset_x_mm: Some(-0.75),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    }
+    session
+}
+
+fn reported_resets(warnings: &[quire_core::diagnostics::StructuredWarning]) -> Vec<u32> {
+    warnings
+        .iter()
+        .filter_map(|warning| {
+            if let Some(quire_core::diagnostics::WarningDetail::BookPrintSelectionReset {
+                volume_id,
+                page_range,
+                custom_signatures,
+            }) = warning.detail
+            {
+                assert!(page_range && custom_signatures && !warning.is_informational());
+                return Some(volume_id);
+            }
+            None
+        })
+        .collect()
+}
+
+fn check_selection_history(session: &mut QuireSession, before: &[PhysicalBook]) {
+    let after = session.project().unwrap().volumes.clone();
+    session.undo().unwrap();
+    assert_eq!(session.project().unwrap().volumes, before);
+    session.redo().unwrap();
+    assert_eq!(session.project().unwrap().volumes, after);
+    let bytes = session.export_project_archive().unwrap();
+    let mut reopened = QuireSession::new();
+    let report = reopened.load_project_archive(&bytes).unwrap();
+    assert_eq!(reopened.project().unwrap().volumes, after);
+    assert!(reported_resets(&report.structured_warnings).is_empty());
+}
+
+#[test]
+fn only_the_same_ordered_chapters_retain_page_ranges_and_explicit_schedules() {
+    for (ends, lost) in [
+        (vec![2, 4, 8], vec![]),
+        (vec![2, 3, 4, 8], vec![2]),
+        (vec![2, 6, 8], vec![2, 3]),
+        (vec![4, 8], vec![1, 2]),
+        (vec![8], vec![1, 2, 3]),
+    ] {
+        let mut session = with_print_selections(&[2, 4, 8]);
+        let before = session.project().unwrap().volumes.clone();
+        let mut draft = partition(&ends);
+        for spec in &mut draft {
+            spec.title = "A new title".into();
+        }
+        let preview = session
+            .preview_physical_splits(draft.clone(), None)
+            .unwrap();
+        assert_eq!(session.project().unwrap().volumes, before);
+        let applied = session
+            .set_physical_splits_with_options(draft, None, Some(preview.state_version))
+            .unwrap();
+        for result in [&preview.volumes, &applied] {
+            assert_eq!(reported_resets(&result[0].structured_warnings), lost);
+            for book in &result[1..] {
+                assert!(reported_resets(&book.structured_warnings).is_empty());
+            }
+        }
+        for book in &session.project().unwrap().volumes {
+            if let Some(old) = before.iter().find(|v| v.node_ids == book.node_ids) {
+                assert_eq!(book.imposition, old.imposition);
+            } else {
+                assert!(book.imposition.page_range.is_none());
+                assert!(book.imposition.custom_signatures.is_none());
+                assert_eq!(book.imposition.sheet_width_mm, 305.25);
+                assert_eq!(book.imposition.front_flyleaves, 1);
+                assert_eq!(book.imposition.back_offset_x_mm, -0.75);
+            }
+        }
+        check_selection_history(&mut session, &before);
+    }
+}
+
+#[test]
+fn an_automatic_split_does_not_repeat_the_first_books_print_selection() {
+    let mut session = with_print_selections(&[50]);
+    let before = session.project().unwrap().volumes.clone();
+    let preview = session
+        .preview_auto_splits(None, 24, None, None, false)
+        .unwrap();
+    let applied = session
+        .auto_split_volumes(None, 24, None, None, false)
+        .unwrap();
+    assert!(applied.len() > 1);
+    for result in [&preview.volumes, &applied] {
+        assert_eq!(reported_resets(&result[0].structured_warnings), [1]);
+    }
+    for book in &session.project().unwrap().volumes {
+        assert!(book.imposition.page_range.is_none());
+        assert!(book.imposition.custom_signatures.is_none());
+    }
+    check_selection_history(&mut session, &before);
+}
+
+#[test]
+fn append_resets_the_receiving_book_and_keeps_unrelated_books_printable() {
+    use quire_core::importer::{AppendOptions, ImporterRegistry};
+    let registry = ImporterRegistry::new().with_builtin_text_importers();
+    for (target, create, receiver) in [(Some(1), false, 1), (None, false, 2), (None, true, 3)] {
+        let mut session = with_print_selections(&[3, 6]);
+        let before = session.project().unwrap().volumes.clone();
+        let report = session
+            .append_manuscript_with_registry(
+                &registry,
+                Some("extra.md"),
+                b"# Extra\n\nNew chapter.".to_vec(),
+                AppendOptions {
+                    target_volume_id: target,
+                    new_volume_title: create.then(|| "New book".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(reported_resets(&report.structured_warnings), [receiver]);
+        let project = session.project().unwrap();
+        for book in &project.volumes {
+            let mut expected = before[(book.id as usize).min(before.len()) - 1]
+                .imposition
+                .clone();
+            if book.id == receiver {
+                expected.page_range = None;
+                expected.custom_signatures = None;
+            }
+            assert_eq!(book.imposition, expected);
+        }
+        check_selection_history(&mut session, &before);
+    }
+}
+
 fn insert_changes(volumes: &[quire_core::structure::VolumeEstimate]) -> Option<(usize, usize)> {
     use quire_core::diagnostics::WarningDetail;
     let mut result = None;

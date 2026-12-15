@@ -296,6 +296,10 @@ impl QuireSession {
                 .as_ref()
                 .expect("committed replace_manuscript_source project");
             let mut report = self.inspect_structure_for_project(project, 0, 40);
+            for warning in staged.selection_warnings {
+                report.warnings.push(warning.message.clone());
+                report.structured_warnings.push(warning);
+            }
             if history_dropped {
                 let warn = StructuredWarning::undo_budget_exceeded();
                 report.warnings.push(warn.message.clone());

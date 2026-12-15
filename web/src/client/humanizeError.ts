@@ -404,6 +404,17 @@ export function formatImportSplitRule(rule: ImportSplitRule, t: Translate): stri
   return String(_exhaustive);
 }
 
+function printSelectionNotice(
+  book: string,
+  range: boolean,
+  signatures: boolean,
+  { t }: WarningI18n,
+): string {
+  if (!range) return t('warn.resetSignatures', { book });
+  if (!signatures) return t('warn.resetRange', { book });
+  return t('warn.resetRangeAndSignatures', { book });
+}
+
 function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
   const { t, tp } = i18n;
   const fmt = i18n.formatNumber ?? defaultTranslator.formatNumber;
@@ -958,6 +969,10 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
         detail.removed ? tp('warn.splitInsertsRemoved', detail.removed) : '',
         detail.added ? tp('warn.splitInsertsAdded', detail.added) : '',
       ].filter(Boolean).join(' ');
+    case 'book_print_selection_reset': {
+      const book = t('structure.splitBookSubtitle', { n: fi(detail.volume_id) });
+      return printSelectionNotice(book, detail.page_range, detail.custom_signatures, i18n);
+    }
     case 'split_volume_overshoot':
       return t('warn.splitVolumeOvershoot', {
         id: fi(detail.volume_id),
@@ -1003,6 +1018,25 @@ export function formatStructuredWarning(
     return i18n.t('warn.withSourceFile', { file: warn.source_file, message: body });
   }
   return body;
+}
+
+/** Keep a split footer or toast short even when many books lose a selection. */
+export function formatBookChanges(warnings: readonly StructuredWarning[], i18n: WarningI18n): string {
+  const resets = warnings.map((w) => w.detail).filter((d) => d?.kind === 'book_print_selection_reset');
+  const notices = warnings
+    .filter((w) => w.detail?.kind === 'split_added_pages_changed' || w.detail?.kind === 'undo_budget_exceeded')
+    .map((w) => formatStructuredWarning(w, i18n));
+  if (resets.length > 1) {
+    notices.push(printSelectionNotice(
+      i18n.tp('structure.booksCount', resets.length),
+      resets.some((d) => d.page_range),
+      resets.some((d) => d.custom_signatures),
+      i18n,
+    ));
+  } else if (resets[0]) {
+    notices.push(formatWarningDetail(resets[0], i18n));
+  }
+  return notices.join(' ');
 }
 
 /** Print reports need a source-page locator when the message does not already give one. */

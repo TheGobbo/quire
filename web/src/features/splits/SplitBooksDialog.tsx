@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { StructureReport } from '@/client/types';
-import { formatStructuredWarning, humanizeError } from '@/client/humanizeError';
+import { formatBookChanges, humanizeError } from '@/client/humanizeError';
 import { useDirtyGuard, useDirtyState, useReportDirty } from '@/features/useDirtyGuard';
 import { useI18n } from '@/i18n';
 import { activeModalOf, useStudioShallow } from '@/state/studioStore';
@@ -243,7 +243,7 @@ function SplitBooksEditor({ structure, initialTargetPages, onClose }: SplitBooks
         start: editor.draftCurrent && editor.impact.length > 0 ? (
           <span className={styles.statusWarn} role="status" data-testid="splits-impact">
             <TriangleAlert size={13} aria-hidden="true" />
-            <span>{editor.impact.map((w) => formatStructuredWarning(w, i18n)).join(' ')}</span>
+            <span>{formatBookChanges(editor.impact, i18n)}</span>
           </span>
         ) : undefined,
         end: ({ requestClose }) => (

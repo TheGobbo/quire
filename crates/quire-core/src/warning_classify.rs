@@ -637,6 +637,11 @@ pub enum WarningDetail {
         removed: usize,
         added: usize,
     },
+    BookPrintSelectionReset {
+        volume_id: u32,
+        page_range: bool,
+        custom_signatures: bool,
+    },
     SplitCompileLimitExceeded {
         volume_id: u32,
         estimated_pages: usize,
@@ -802,6 +807,7 @@ impl WarningDetail {
             | Self::SplitContainerExceeded { .. }
             | Self::SplitVolumeOvershoot { .. }
             | Self::SplitAddedPagesChanged { .. }
+            | Self::BookPrintSelectionReset { .. }
             | Self::SplitCompileLimitExceeded { .. } => false,
         }
     }
@@ -2815,6 +2821,34 @@ impl StructuredWarning {
         )
     }
 
+    pub(crate) fn book_print_selection_reset(book: &crate::model::PhysicalBook) -> Option<Self> {
+        let volume_id = book.id;
+        let spec = &book.imposition;
+        let page_range = spec
+            .page_range
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+        let custom_signatures = spec
+            .custom_signatures
+            .as_deref()
+            .is_some_and(|s| !s.is_empty());
+        let fields = match (page_range, custom_signatures) {
+            (true, true) => "page range and custom signatures",
+            (true, false) => "page range",
+            (false, true) => "custom signatures",
+            (false, false) => return None,
+        };
+        Some(Self::new(
+            WarningCode::General,
+            format!("Book {volume_id} changed. Previous {fields} cleared."),
+            Some(WarningDetail::BookPrintSelectionReset {
+                volume_id,
+                page_range,
+                custom_signatures,
+            }),
+        ))
+    }
+
     pub(crate) fn split_added_pages_changed(removed: usize, added: usize) -> Self {
         Self::new(
             WarningCode::General,
@@ -3028,6 +3062,7 @@ mod tests {
             ("source_pdf_unflattened_annotations", false),
             ("spine_thick", false),
             ("split_added_pages_changed", false),
+            ("book_print_selection_reset", false),
             ("split_compile_limit_exceeded", false),
             ("split_container_exceeded", false),
             ("split_volume_overshoot", false),
@@ -3476,6 +3511,7 @@ mod tests {
             "source_pdf_unflattened_annotations",
             "spine_thick",
             "split_added_pages_changed",
+            "book_print_selection_reset",
             "split_compile_limit_exceeded",
             "split_container_exceeded",
             "split_volume_overshoot",

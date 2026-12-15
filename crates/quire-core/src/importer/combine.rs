@@ -1220,6 +1220,14 @@ pub fn append_into(
         return Err(err.into());
     }
 
+    // Clear source-bound choices only on the receiving book, after the
+    // fallible merge. This is an operation notice, not a source defect.
+    if !added_leaf_ids.is_empty()
+        && let Some(target) = project.volume_mut(target_volume_id)
+        && let Some(warning) = crate::impose::reset_book_selection(target)
+    {
+        delta_warnings.push(warning);
+    }
     Ok(AppendDelta {
         added_node_ids,
         added_leaf_ids,

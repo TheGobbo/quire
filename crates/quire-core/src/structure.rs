@@ -868,13 +868,11 @@ fn overlapping_volume_index(
 fn inherited_volume_indices(
     prev_volumes: &[PhysicalBook],
     specs: &[PhysicalSplitSpec],
-    node_map: &HashMap<NodeId, &LiteraryNode>,
+    previous_leaves: &[Vec<NodeId>],
 ) -> Vec<Option<usize>> {
     let mut owner = HashMap::new();
-    for (i, book) in prev_volumes.iter().enumerate() {
-        let leaves = Work::expand_node_ids_with_map(&book.node_ids, node_map)
-            .unwrap_or_else(|_| book.node_ids.clone());
-        owner.extend(leaves.into_iter().map(|id| (id, i)));
+    for (i, leaves) in previous_leaves.iter().enumerate() {
+        owner.extend(leaves.iter().map(|&id| (id, i)));
     }
 
     let mut shared = vec![BTreeMap::new(); specs.len()];
@@ -943,7 +941,7 @@ fn inherited_volume_indices(
 struct BuiltDraftVolumes {
     volumes: Vec<PhysicalBook>,
     seen_across_books: HashSet<NodeId>,
-    added_pages_warning: Option<StructuredWarning>,
+    partition_warnings: Vec<StructuredWarning>,
 }
 
 // IDs are local to a book. A split can copy one ID into several books whose
@@ -1134,7 +1132,15 @@ fn build_draft_volumes(
         }
     }
 
-    let donors = inherited_volume_indices(prev_volumes, &specs, node_map);
+    let previous_leaves: Vec<_> = prev_volumes
+        .iter()
+        .map(|book| {
+            Work::expand_node_ids_with_map(&book.node_ids, node_map)
+                .unwrap_or_else(|_| book.node_ids.clone())
+        })
+        .collect();
+    let donors = inherited_volume_indices(prev_volumes, &specs, &previous_leaves);
+    let mut retained = vec![false; prev_volumes.len()];
     let mut volumes = Vec::with_capacity(total_books);
     for (idx, (spec, donor)) in specs.into_iter().zip(donors).enumerate() {
         let prev = donor.map(|i| &prev_volumes[i]);
@@ -1142,6 +1148,16 @@ fn build_draft_volumes(
             .map(|v| v.toc.clone())
             .unwrap_or_default()
             .with_patch(spec.include_toc, spec.toc)?;
+        let mut imposition = prev
+            .map(|v| v.imposition.clone())
+            .unwrap_or_else(|| fallback_imposition.clone());
+        if let Some(i) = donor
+            && previous_leaves[i] == spec.node_ids
+        {
+            retained[i] = true;
+        } else {
+            imposition.clear_book_selection();
+        }
 
         volumes.push(PhysicalBook {
             id: (idx + 1) as u32,
@@ -1156,15 +1172,27 @@ fn build_draft_volumes(
             layout: prev
                 .map(|v| v.layout.clone())
                 .unwrap_or_else(|| fallback_layout.clone()),
-            imposition: prev
-                .map(|v| v.imposition.clone())
-                .unwrap_or_else(|| fallback_imposition.clone()),
+            imposition,
             paper_caliper_mm: prev.map(|v| v.paper_caliper_mm).unwrap_or(fallback_caliper),
         });
     }
 
+    // Name each affected source book once, even when it was split into
+    // many pieces or merged into a book with a different settings donor.
+    let mut partition_warnings = Vec::new();
+    partition_warnings.extend(split_added_pages_warning(
+        work,
+        node_map,
+        prev_volumes,
+        &volumes,
+    ));
+    for (book, kept) in prev_volumes.iter().zip(retained) {
+        if !kept {
+            partition_warnings.extend(StructuredWarning::book_print_selection_reset(book));
+        }
+    }
     Ok(BuiltDraftVolumes {
-        added_pages_warning: split_added_pages_warning(work, node_map, prev_volumes, &volumes),
+        partition_warnings,
         volumes,
         seen_across_books,
     })
@@ -1173,7 +1201,7 @@ fn build_draft_volumes(
 /// Partition-wide warnings belong on the first estimate in both preview and apply.
 fn append_partition_warnings(
     estimates: &mut [VolumeEstimate],
-    added_pages: Option<StructuredWarning>,
+    changes: Vec<StructuredWarning>,
     omitted: &[u32],
 ) {
     let Some(first) = estimates.first_mut() else {
@@ -1181,7 +1209,7 @@ fn append_partition_warnings(
     };
     let unassigned = (!omitted.is_empty())
         .then(|| StructuredWarning::unassigned_chapters(omitted.len(), omitted));
-    for sw in unassigned.into_iter().chain(added_pages) {
+    for sw in unassigned.into_iter().chain(changes) {
         first.warnings.push(sw.message.clone());
         first.structured_warnings.push(sw);
     }
@@ -1311,7 +1339,7 @@ pub(crate) fn set_physical_splits_with_pattern_and_exclusions(
     );
 
     let omitted_chapters = unassigned_non_boilerplate_nodes_excluding(project, excluded);
-    append_partition_warnings(&mut estimates, built.added_pages_warning, &omitted_chapters);
+    append_partition_warnings(&mut estimates, built.partition_warnings, &omitted_chapters);
 
     Ok(estimates)
 }
@@ -3258,7 +3286,7 @@ pub(crate) fn preview_explicit_splits_from_table_with_exclusions(
 
     append_partition_warnings(
         &mut estimates,
-        built.added_pages_warning,
+        built.partition_warnings,
         &unassigned_non_boilerplate,
     );
 
