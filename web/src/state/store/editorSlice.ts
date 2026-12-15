@@ -894,7 +894,7 @@ export function createEditorSlice(
     selectNode: async (
       nodeId: number,
       switchToEdit = false,
-      opts?: { atEnd?: boolean; stayOnCanvas?: boolean },
+      opts?: { atEnd?: boolean; stayOnCanvas?: boolean; occurrenceKey?: string },
     ) => {
       const switching = internals.switchBookForNode(nodeId);
       const pick = switching ? await switching : selection.pick({ nodeId, extra: { pendingTextScrollBlock: null } });
@@ -924,7 +924,10 @@ export function createEditorSlice(
           )
         : undefined;
       const chapterMetric = s.diagnostics?.chapters.find((c) => c.node_id === leafId);
-      const targetPage = dividerMarker?.page ?? chapterMetric?.start_page;
+      const figurePage = opts?.occurrenceKey && compiled
+        ? s.diagnostics?.image_pages?.[opts.occurrenceKey]
+        : undefined;
+      const targetPage = figurePage ?? dividerMarker?.page ?? chapterMetric?.start_page;
 
       if (targetView === 'spread' && compiled && targetPage !== undefined) {
         set({ activeSpreadPage: targetPage });
@@ -1034,24 +1037,30 @@ export function createEditorSlice(
               true,
             );
             const lastPage = Math.max(1, prev.total_chapter_pages);
-            if (opts?.atEnd && lastPage > windowEnd(prev) && selection.isPickCurrent(previewPick)) {
-              // Start the last window on a spread so the final facing pair renders whole.
-              const offset = spreadStart(Math.max(1, lastPage - previewPages + 1), lastPage) - 1;
+            const previewFigure = () => opts?.occurrenceKey ? prev.image_pages?.[opts.occurrenceKey] : undefined;
+            const requestedPage = opts?.atEnd ? lastPage : previewFigure();
+            if (requestedPage && requestedPage > windowEnd(prev) && selection.isPickCurrent(previewPick)) {
+              // Keep the facing pair together when the target is outside the opening window.
+              const start = Math.min(requestedPage, Math.max(1, lastPage - previewPages + 1));
+              const offset = spreadStart(start, lastPage) - 1;
               prev = await client.previewChapterSvg(
                 volId,
                 previewTargetId,
-                lastPage - offset,
+                Math.min(lastPage - offset, previewPages + 1),
                 offset,
                 true,
               );
             }
+            const previewPage = previewFigure();
+            const firstPage = (prev.page_offset ?? 0) + 1;
+            const hasFigure = previewPage != null && previewPage >= firstPage && previewPage <= windowEnd(prev);
             const applied = selection.showForPick(previewPick, {
               preview: prev,
               extra: {
-                previewSpreadPage: opts?.atEnd ? windowEnd(prev) : (prev.page_offset ?? 0) + 1,
+                previewSpreadPage: opts?.atEnd ? windowEnd(prev) : hasFigure ? previewPage : firstPage,
               },
             });
-            if (applied && opts?.atEnd) {
+            if (applied && (opts?.atEnd || hasFigure)) {
               rt.spreadNavSeq += 1;
               rt.lastNavSource = 'spread';
             }
@@ -1565,7 +1574,7 @@ export function createEditorSlice(
       assetId: string,
       view: 'edit' | 'spread',
       explicitTargetNodeId?: number | null,
-      page?: number | null,
+      occurrenceKey?: string | null,
     ) => {
       const initial = get();
       if (!initial.structure || initial.isPdfProject) return;
@@ -1573,14 +1582,14 @@ export function createEditorSlice(
         (v) => v.volume_id === initial.activeVolumeId,
       );
       const activeNodeIds = new Set(activeVol?.node_ids ?? []);
-      const resolvedNodeId =
-        explicitTargetNodeId !== undefined && explicitTargetNodeId !== null
-          ? explicitTargetNodeId
-          : (() => {
-              const item = initial.images.find((i) => i.asset_id === assetId);
-              return item ? pickIllustrationTargetNodeId(item, activeNodeIds) : null;
-            })();
+      const item = initial.images.find((i) => i.asset_id === assetId);
+      const requested = item?.occurrences?.find((occ) => occ.occurrence_key === occurrenceKey);
+      const resolvedNodeId = explicitTargetNodeId ?? requested?.node_id ??
+        (item ? pickIllustrationTargetNodeId(item, activeNodeIds) : null);
       if (resolvedNodeId === null) return;
+      const occurrence = requested ??
+        item?.occurrences?.find((occ) => occ.node_id === resolvedNodeId && occ.occurrence_key === item.occurrence_key) ??
+        item?.occurrences?.find((occ) => occ.node_id === resolvedNodeId);
 
       const gen = initial.projectGen;
       const hadPendingPreview = rt.pendingPreviewRefresh;
@@ -1589,24 +1598,26 @@ export function createEditorSlice(
         set({ activeModal: null });
       }
 
+      if (view === 'spread') {
+        get().switchCanvasView('spread', { syncPosition: false });
+        await get().selectNode(resolvedNodeId, false, { occurrenceKey: occurrence?.occurrence_key });
+        return;
+      }
+
+      if (occurrence) {
+        await get().jumpToBlock(resolvedNodeId, occurrence.block_index);
+        if (hadPendingPreview && gen === get().projectGen) {
+          void internals.refreshQuickPreview(get().activeVolumeId, get().selectedNodeId);
+        }
+        return;
+      }
+
+      // Compatibility with reports that only include chapter references.
       const switching = internals.switchBookForNode(resolvedNodeId);
       if (switching) {
         const switched = await switching;
         if (!switched || !selection.isPickCurrent(switched)) return;
       }
-
-      if (view === 'spread') {
-        get().switchCanvasView('spread', { syncPosition: false });
-        const compiled = Boolean(get().compiledPdfBytes && get().diagnostics);
-        if (compiled && typeof page === 'number' && page > 0) {
-          selection.pick({ nodeId: resolvedNodeId });
-          get().setActiveSpreadPage(page);
-          return;
-        }
-        await get().selectNode(resolvedNodeId, false);
-        return;
-      }
-
       rt.textNavSeq += 1;
       rt.lastNavSource = 'text';
       const pick = selection.pick({

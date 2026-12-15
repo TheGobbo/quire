@@ -25,6 +25,7 @@ import {
 import { IllustrationsFooterEnd, IllustrationsFooterStart } from './IllustrationsFooter';
 import {
   computeLiveImageMetrics,
+  focusedFigure,
   IMAGE_PREVIEW_LINKS,
   type ImageDrafts,
   type ImagePreviewLink,
@@ -144,7 +145,11 @@ export function IllustrationsDialog() {
     maxCaptionChars: bounds?.image.max_caption_chars,
     configureImage,
   });
-  const { commitCaption, clearAll: clearCaptions } = captions;
+  const { commitCaption, clearAll: clearCaptions, activeOccurrenceKey } = captions;
+  const figure = useMemo(
+    () => selected && focusedFigure(selected, activeOccurrenceKey),
+    [selected, activeOccurrenceKey],
+  );
 
   // Hover and focus on the Width and Resolution blocks and on stage parts mark the linked part.
   const { linked, controlsHandlers, stageHandlers } = usePreviewLinks<ImagePreviewLink>(
@@ -328,10 +333,10 @@ export function IllustrationsDialog() {
   const widthBounds = bounds?.image.width_percent;
   const metrics = useMemo(
     () =>
-      selected && values && widthBounds
-        ? computeLiveImageMetrics(selected, values, widthBounds.max)
+      figure && values && widthBounds
+        ? computeLiveImageMetrics(figure, values, widthBounds.max)
         : null,
-    [selected, values, widthBounds],
+    [figure, values, widthBounds],
   );
 
   const lowDpiItems = useMemo(
@@ -384,10 +389,11 @@ export function IllustrationsDialog() {
       if (!selected) return;
       const ok = await flushBeforeClose();
       if (!ok) return;
-      dismiss();
-      void showImageInView(selected.asset_id, targetView, undefined, selected.page);
+      const state = storeApi.getState();
+      if (state.projectGen !== projectGen || state.activeModal?.kind !== 'images') return;
+      await showImageInView(selected.asset_id, targetView, undefined, activeOccurrenceKey);
     },
-    [selected, flushBeforeClose, dismiss, showImageInView],
+    [selected, flushBeforeClose, storeApi, projectGen, showImageInView, activeOccurrenceKey],
   );
 
   const title =
@@ -423,13 +429,13 @@ export function IllustrationsDialog() {
       </QDialog>
     );
   }
-  if (!bounds || !selected || !values || !metrics || !flags) return null;
+  if (!bounds || !selected || !values || !metrics || !flags || !figure) return null;
 
   const { isSvg, isUnreadable, isHidden } = flags;
   const isPlate = values.placement === 'full_page_plate';
   const dimensions = selected.raster_overflow ?? selected;
   const dpiBadge = imageDpiBadge(metrics, flags, t);
-  const dpiHint = imageDpiHint(selected, values, metrics, t);
+  const dpiHint = imageDpiHint(figure, values, metrics, t);
   const layout = imagePreviewLayout(volumeSettings?.layout);
   const stageCaption = captions.stageCaption;
   const hasCaption = !isHidden && Boolean(stageCaption.trim());
@@ -461,7 +467,7 @@ export function IllustrationsDialog() {
   );
   const resolutionBlock = (
     <ResolutionBlock
-      item={selected}
+      item={figure}
       values={values}
       metrics={metrics}
       flags={flags}

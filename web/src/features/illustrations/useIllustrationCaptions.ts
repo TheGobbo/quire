@@ -235,13 +235,14 @@ export function useIllustrationCaptions({
     setErrors({});
   }, []);
 
+  const occurrenceKey = activeOccurrenceKey ?? selected?.occurrence_key ?? null;
   return {
     drafts,
     errors,
-    activeOccurrenceKey,
+    activeOccurrenceKey: occurrenceKey,
     setActiveOccurrenceKey,
     registerInput,
-    stageCaption: selected ? stageCaptionFor(selected, drafts, errors, activeOccurrenceKey) : '',
+    stageCaption: selected ? stageCaptionFor(selected, drafts, errors, occurrenceKey) : '',
     editDraft,
     commitCaption,
     resetCaption,

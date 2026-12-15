@@ -103,7 +103,7 @@ export function BookPagesDialog() {
 
   const open = pageDesignTarget !== null;
   const [view, setView] = useState<BookPagesView>('page');
-  const [activeTab, setActiveTab] = useState<BookPagesTab>('text');
+  const [activeTab, setActiveTab] = useState<BookPagesTab>(pageDesignTarget?.openArtwork ? 'artwork' : 'text');
   const [stagePending, setStagePending] = useState(false);
   const [addPopoverOpen, setAddPopoverOpen] = useState(false);
   const [framingDraft, setFramingDraft] = useState<Partial<PageArtworkFraming> | null>(null);

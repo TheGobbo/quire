@@ -50,13 +50,16 @@ export function bookAssetDownloadFilename(assetId: string, mime: string): string
 }
 
 /**
- * Picks the chapter node to navigate to for an illustration: prefers the first reference inside
- * the active volume, falling back to the first reference in reading order or `node_id`.
+ * Follow the placement measured in this book. Older reports have only chapter references.
  */
 export function pickIllustrationTargetNodeId(
-  item: Pick<ImageDiagnostic, 'used_in_node_ids' | 'node_id'>,
+  item: Pick<ImageDiagnostic, 'used_in_node_ids' | 'node_id' | 'occurrences' | 'occurrence_key'>,
   activeVolumeNodeIds: ReadonlySet<number>,
 ): number | null {
+  const measured = item.occurrences?.find((o) => o.occurrence_key === item.occurrence_key);
+  if (measured && (!activeVolumeNodeIds.size || activeVolumeNodeIds.has(measured.node_id))) {
+    return measured.node_id;
+  }
   const refs = item.used_in_node_ids ?? [];
   if (refs.length > 0) {
     return refs.find((id) => activeVolumeNodeIds.has(id)) ?? refs[0];

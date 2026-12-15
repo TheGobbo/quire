@@ -1,20 +1,17 @@
 import { selectCurrentSheets } from '@/state/store/helpers';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { ImageDiagnostic, NodeSummary } from '@/client/types';
+import type { NodeSummary } from '@/client/types';
 import { formatStructuredWarning, isInformationalWarning } from '@/client/humanizeError';
 import {
   computeOversizeSplitTarget,
   useOversizeInfo,
 } from '@/features/canvas/OversizeGuidance';
-import { pickIllustrationTargetNodeId, shortAssetName } from '@/features/panels/assetNames';
 import {
   activeImageWarnings,
   buildImportReport,
   collectEngineWarnings,
   overrideWarningNode,
   countedWarnings,
-  imageRoleLabel,
-  imageWarningHint,
   type InspectorWarning,
   selectedExclusionWarning,
   structureDecisionRows,
@@ -22,21 +19,19 @@ import {
 } from '@/features/panels/inspectorWarnings';
 import { useImposeOptionsSpotlight, useRibbonSpotlight } from '@/features/ribbon/useRibbonSpotlight';
 import { useI18n } from '@/i18n';
-import { findNodeSummary, nodeDisplayTitle } from '@/state/structureTree';
+import { nodeDisplayTitle } from '@/state/structureTree';
 import { type InspectorPeekItem, type InspectorTabId, useStudioShallow } from '@/state/studioStore';
 import { QBadge, QButton, QCollapsibleSection, QScrollCue, useVerticalScrollEdges } from '@/ui';
 import {
   Check,
   Checklist,
   Copy,
-  Fleuron,
-  Image as ImageIcon,
   Info,
-  PageFrame,
   Pencil,
   Play,
   SlidersHorizontal,
 } from '@/ui/icons';
+import { InspectorImagesSection } from './InspectorImagesSection';
 import { InspectorOverridesSection } from './InspectorOverridesSection';
 import { CappedSectionList, InspectorRow } from './InspectorRow';
 import { InspectorTrailingSection } from './InspectorTrailingSection';
@@ -111,12 +106,8 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     selectNode,
     jumpToBlock,
     jumpToSpreadPage,
-    setImagesModalOpen,
-    setPageDesignTarget,
     setAssetsOpen,
     setSignaturesDialogOpen,
-    setBookOptionsOpen,
-    showImageInView,
     setRibbonTab,
     pulseSpotlight,
     openSplitEditor,
@@ -157,12 +148,8 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     selectNode: s.selectNode,
     jumpToBlock: s.jumpToBlock,
     jumpToSpreadPage: s.jumpToSpreadPage,
-    setImagesModalOpen: s.setImagesModalOpen,
-    setPageDesignTarget: s.setPageDesignTarget,
     setAssetsOpen: s.setAssetsOpen,
     setSignaturesDialogOpen: s.setSignaturesDialogOpen,
-    setBookOptionsOpen: s.setBookOptionsOpen,
-    showImageInView: s.showImageInView,
     setRibbonTab: s.setRibbonTab,
     pulseSpotlight: s.pulseSpotlight,
     openSplitEditor: s.openSplitEditor,
@@ -407,48 +394,6 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     },
     [selectNode, seedInspectorOverride, openInspector],
   );
-
-  const openImageAction = (img: ImageDiagnostic) => {
-    switch (img.role) {
-      case 'title_page':
-      case 'end_page':
-        setPageDesignTarget({ kind: img.role });
-        return;
-      case 'divider_page':
-        if (img.node_id != null) {
-          setPageDesignTarget({
-            kind: 'divider_page',
-            nodeId: img.node_id,
-            title: nodeDisplayTitle(
-              findNodeSummary(structure?.tree ?? [], img.node_id) ?? { title: '' },
-            ),
-          });
-        }
-        return;
-      case 'added_page':
-        if (img.added_page_id) {
-          setPageDesignTarget({ kind: 'added_page', id: img.added_page_id });
-        } else {
-          setPageDesignTarget({ kind: 'title_page' });
-        }
-        return;
-      case 'chapter_heading_ornament':
-        setBookOptionsOpen(true);
-        return;
-      case 'scene_break':
-        setAssetsOpen(true);
-        return;
-      case 'drop_cap':
-        if (img.node_id != null) {
-          handleTuneChapter(img.node_id);
-        } else {
-          setAssetsOpen(true);
-        }
-        return;
-      default:
-        setImagesModalOpen(true, img.asset_id);
-    }
-  };
 
   // A quick preview is paginated independently. Only a compiled book (or a source
   // PDF) has stable page numbers that can be opened in the spread.
@@ -736,125 +681,14 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
             {imageWarnings.length === 0 ? (
               <p className={styles.emptyHint}>{t('inspector.noImageWarnings')}</p>
             ) : (
-              <CappedSectionList
-                items={imageWarnings}
-                activeIndex={
-                  spreadPageForCurrent !== null
-                    ? imageWarnings.findIndex((img) => img.page === spreadPageForCurrent)
-                    : -1
-                }
+              <InspectorImagesSection
+                warnings={imageWarnings}
+                activePage={spreadPageForCurrent}
+                chapterTitles={chapterTitleById}
+                activeNodes={activeVolNodeSet}
                 resetKey={resetKey}
-                showMoreTestId="inspector-images-show-more"
-                renderRow={(img) => {
-                  const displayName = shortAssetName(img.export_name ?? img.asset_id);
-                  const roleLabel = imageRoleLabel(img.role, t);
-                  const hint = imageWarningHint(img, t);
-                  const dpiLabel =
-                    img.effective_dpi != null
-                      ? t('images.dpiValue', { dpi: Math.floor(img.effective_dpi) })
-                      : t(img.raster_overflow ? 'images.statusTooLarge' : 'images.unreadable');
-                  const targetNodeId =
-                    img.role === 'illustration'
-                      ? pickIllustrationTargetNodeId(img, activeVolNodeSet)
-                      : null;
-                  const targetChapterTitle =
-                    targetNodeId !== null ? chapterTitleById.get(targetNodeId) : undefined;
-
-                  const actionIcon =
-                    img.role === 'title_page' ||
-                    img.role === 'divider_page' ||
-                    img.role === 'end_page' ? (
-                      <PageFrame size={13} />
-                    ) : img.role === 'scene_break' || img.role === 'chapter_heading_ornament' ? (
-                      <Fleuron size={13} />
-                    ) : img.role === 'drop_cap' ? (
-                      <SlidersHorizontal size={13} />
-                    ) : (
-                      <ImageIcon size={13} />
-                    );
-                  const actionAria =
-                    img.role === 'title_page' ||
-                    img.role === 'divider_page' ||
-                    img.role === 'end_page'
-                      ? t('pageDesign.dialogTitle')
-                      : img.role === 'chapter_heading_ornament'
-                        ? t('typeset.bookOptions')
-                        : img.role === 'scene_break'
-                          ? t('inspector.actFontsOrnaments')
-                          : img.role === 'drop_cap'
-                            ? t('inspector.overrideTune')
-                            : t('images.openGallery');
-                  const actionTip =
-                    img.role === 'title_page' ||
-                    img.role === 'divider_page' ||
-                    img.role === 'end_page'
-                      ? t('tip.bookPages')
-                      : img.role === 'chapter_heading_ornament'
-                        ? t('tip.bookOptions')
-                        : actionAria;
-
-                  return (
-                    <InspectorRow
-                      key={`${img.role}:${img.node_id ?? ''}:${img.asset_id}`}
-                      title={displayName}
-                      capitalizeTitle
-                      current={
-                        spreadPageForCurrent !== null &&
-                        img.page != null &&
-                        img.page === spreadPageForCurrent
-                      }
-                      meta={
-                        <>
-                          {img.role === 'illustration' && targetNodeId !== null && targetChapterTitle ? (
-                            <button
-                              type="button"
-                              className={styles.rowLink}
-                              aria-label={`${targetChapterTitle} (${img.asset_id})`}
-                              data-q-tip={t('images.showInSpread')}
-                              onClick={() => {
-                                void showImageInView(img.asset_id, 'spread', targetNodeId, img.page);
-                                if (img.page != null) {
-                                  const pagedImages = imageWarnings.filter((i) => i.page != null);
-                                  const peekIdx = Math.max(
-                                    0,
-                                    pagedImages.findIndex(
-                                      (i) => i.asset_id === img.asset_id && i.page === img.page,
-                                    ),
-                                  );
-                                  enterPhonePeek(
-                                    pagedImages.map((i) => ({ kind: 'spread', page: i.page! })),
-                                    peekIdx,
-                                  );
-                                }
-                              }}
-                            >
-                              {targetChapterTitle}
-                            </button>
-                          ) : roleLabel ? (
-                            <QBadge tone="neutral">{roleLabel}</QBadge>
-                          ) : null}
-                          <QBadge
-                            tone={img.severity === 'critical' ? 'danger' : 'warn'}
-                            focusable
-                            title={hint || undefined}
-                          >
-                            {dpiLabel}
-                          </QBadge>
-                        </>
-                      }
-                      actions={
-                        <QButton
-                          variant="ghost"
-                          size="xs"
-                          icon={actionIcon}
-                          ariaLabel={actionAria}
-                          title={actionTip}
-                          onClick={() => openImageAction(img)}
-                        />
-                      }
-                    />
-                  );
-                }}
+                onTuneChapter={handleTuneChapter}
+                onPeek={phoneMode ? (items, index) => enterPhonePeek(items, index, 'images') : undefined}
               />
             )}
           </QCollapsibleSection>
