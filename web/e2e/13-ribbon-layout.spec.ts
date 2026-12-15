@@ -555,6 +555,46 @@ for (const locale of ALL_LOCALES) {
 test.describe('focus in the touch ribbon', () => {
   test.use({ hasTouch: true });
 
+  test('Tab and Shift+Tab reveal whole command labels through both ends of a scrolling ribbon', async ({ page }) => {
+    await openTutorial(page, { width: 641, height: 768 });
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+      document.documentElement.style.fontSize = '17.5px';
+    });
+    const panel = page.getByTestId('ribbon-panel-impose');
+    await page.getByTestId('ribbon-tab-impose').tap();
+    await expect(panel).toBeVisible();
+    await settleRibbon(page);
+    const commands = await panel.locator('button').filter({
+      has: page.locator('[data-q-slot="ribbon-label"]'),
+    }).all();
+    await expect(panel.locator('[data-q-slot="ribbon-scroll-next"]')).toBeVisible();
+    await commands[0].focus();
+    for (const key of ['Tab', 'Shift+Tab']) {
+      for (const command of commands.slice(1)) {
+        await page.keyboard.press(key);
+        await expect(command).toBeFocused();
+        await expect(command.locator('[data-q-slot="ribbon-label"]')).toBeInViewport({ ratio: 1 });
+      }
+      commands.reverse();
+    }
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('impose-options-dialog')).toBeVisible();
+  });
+
+  test('tapping a number field at the track edge leaves its caret under the pointer', async ({ page }) => {
+    await openTutorial(page, { width: 880, height: 768 });
+    await page.getByTestId('ribbon-tab-typeset').tap();
+    const field = page.getByTestId('input-font-size');
+    await field.evaluate(el => el.scrollIntoView({ block: 'nearest', inline: 'end' }));
+    await settleRibbon(page);
+    const box = (await field.boundingBox())!;
+    await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+    await expect(field).toBeFocused();
+    await settleRibbon(page);
+    expect((await field.boundingBox())!.x).toBe(box.x);
+  });
+
   test('a switch at the edge of the track stays under the pointer for a second tap', async ({ page }) => {
     await openTutorial(page, { width: 880, height: 768 });
     await page.getByTestId('ribbon-tab-typeset').tap();
