@@ -624,6 +624,7 @@ pub(crate) fn is_ignorable_glyph_char(ch: char) -> bool {
 /// Archive selection and active font tracking run before artwork preparation.
 pub(crate) enum SceneArtwork<'a> {
     Project(&'a AssetStore),
+    Repaired(&'a AssetStore, &'a HashSet<&'a AssetId>),
     Prepared(&'a HashMap<AssetId, super::PreparedAsset>),
 }
 
@@ -661,7 +662,8 @@ impl<'a> FontScanText<'a> {
             .as_ref()
             .is_some_and(|id| match self.artwork {
                 SceneArtwork::Prepared(assets) => assets.contains_key(id),
-                SceneArtwork::Project(custom) => self
+                SceneArtwork::Repaired(_, ids) if ids.contains(id) => true,
+                SceneArtwork::Project(custom) | SceneArtwork::Repaired(custom, _) => self
                     .work
                     .assets
                     .get(id)

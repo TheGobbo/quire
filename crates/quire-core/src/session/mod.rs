@@ -824,13 +824,18 @@ impl QuireSession {
     }
 
     fn archive_font_families(&self, project: &Project) -> HashSet<String> {
-        self.archive_font_families_for(project, &project.volumes)
+        self.archive_font_families_for(
+            project,
+            &project.volumes,
+            crate::typeset::SceneArtwork::Project(&project.custom_assets),
+        )
     }
 
     fn archive_font_families_for(
         &self,
         project: &Project,
         volumes: &[PhysicalBook],
+        artwork: crate::typeset::SceneArtwork<'_>,
     ) -> HashSet<String> {
         let mut families = project.referenced_font_families_for(volumes);
         if self.user_fonts.is_empty() && self.archive_fonts.is_empty() {
@@ -846,7 +851,7 @@ impl QuireSession {
             &titles,
             &project.image_overrides,
             true,
-            crate::typeset::SceneArtwork::Project(&project.custom_assets),
+            artwork,
         );
         let fonts = self.fonts.without_system_fonts();
         for book in volumes {

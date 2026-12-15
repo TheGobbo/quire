@@ -326,8 +326,7 @@ pub(super) fn alternate_font_bytes() -> Vec<u8> {
     font
 }
 
-#[test]
-fn activating_an_embedded_fallback_counts_even_when_the_new_text_is_shorter() {
+fn embedded_fallback_project() -> (Project, AssetStore) {
     let mut work = Work::default();
     work.metadata.title = "😀".into();
     work.tree.push(LiteraryNode {
@@ -344,6 +343,12 @@ fn activating_an_embedded_fallback_counts_even_when_the_new_text_is_shorter() {
     book.layout.include_end_page = false;
     let mut fonts = AssetStore::default();
     fonts.insert("Dormant.ttf", "font/ttf", alternate_font_bytes());
+    (project, fonts)
+}
+
+#[test]
+fn activating_an_embedded_fallback_counts_even_when_the_new_text_is_shorter() {
+    let (project, fonts) = embedded_fallback_project();
     let mut s = QuireSession::new();
     s.replace_project(project, fonts);
     assert!(s.archive_font_key().is_empty());
@@ -458,7 +463,7 @@ fn batch_project() -> Project {
 
 fn stage_images(s: &mut QuireSession) -> crate::images::AssetBatchStageReport {
     use crate::images::{AssetBatchPayload, StagedBatchFileInput};
-    let files = s
+    let files: Vec<_> = s
         .inspect_images(1)
         .unwrap()
         .into_iter()
@@ -469,10 +474,11 @@ fn stage_images(s: &mut QuireSession) -> crate::images::AssetBatchStageReport {
             declared_size_bytes: None,
         })
         .collect();
+    let count = files.len();
     let stage = s
         .stage_book_asset_batch(AssetBatchPayload::Files(files), Some(1))
         .unwrap();
-    assert_eq!(stage.matched_count, 2);
+    assert_eq!(stage.matched_count, count);
     stage
 }
 
@@ -625,4 +631,34 @@ fn craft_upload_checks_canonical_format_and_new_references_before_installation()
     s.edit_capacity = EditCapacity::new(MAX_ARCHIVE_ENTRY_BYTES as i64, 0).into();
     assert!(s.ensure_custom_asset("unused", "image/svg+xml", svg));
     assert_eq!(manifest_size(&mut s), old + growth);
+}
+
+#[test]
+fn a_repaired_scene_asset_changes_the_required_archive_fonts() {
+    let (mut project, fonts) = embedded_fallback_project();
+    let work = project.work_mut().unwrap();
+    let id = work
+        .assets
+        .insert("scene.svg", "image/svg+xml", vec![1, 2, 3]);
+    work.tree[0].blocks.push(Block::SceneBreak);
+    project.volumes[0].layout.scene_break_asset = Some(id);
+    project.volumes[0].layout.scene_break_glyph = "A".into();
+    let mut s = QuireSession::new();
+    s.replace_project(project, fonts);
+    assert_eq!(s.archive_font_key().len(), 1);
+    let before = uncompressed_bytes(&mut s);
+    let stage = stage_images(&mut s);
+    let preview = s
+        .preview_book_asset_batch(&stage.batch_id, None, None)
+        .unwrap();
+    s.apply_book_asset_batch(&stage.batch_id, None, None)
+        .unwrap();
+    assert!(s.archive_font_key().is_empty());
+    let delta = uncompressed_bytes(&mut s) - before;
+    assert_eq!(stage.projected_delta_bytes, delta);
+    assert_eq!(preview.projected_delta_bytes, delta);
+    assert_eq!(
+        s.edit_archive_capacity().unwrap().archive_left,
+        s.measure_archive_capacity().unwrap().archive_left
+    );
 }

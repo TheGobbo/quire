@@ -55,13 +55,18 @@ impl QuireSession {
     /// lets the normal serializer handle both cases without reading the text.
     pub(super) fn replacement_impact<'a>(
         &self,
-        rows: impl IntoIterator<Item = &'a StagedBatchReplacement>,
+        rows: impl IntoIterator<Item = &'a StagedBatchReplacement> + Clone,
     ) -> Result<ReplacementImpact, SessionError> {
         let project = self.project()?;
         let work = project
             .work()
             .ok_or(SessionError::UnsupportedForPdf("replace_book_asset"))?;
         let before = self.edit_archive_capacity()?;
+        let after = self.after_image_repairs(
+            project,
+            before,
+            rows.clone().into_iter().map(|row| &row.asset_id),
+        );
         let mut markers = Work::default();
         if let Some(id) = work.replaced_asset_ids.first() {
             markers.replaced_asset_ids.insert(id.clone());
@@ -93,7 +98,7 @@ impl QuireSession {
         manifest_delta += json_bytes(&markers);
         Ok(ReplacementImpact {
             before,
-            after: before.changed(manifest_delta, binary_delta),
+            after: after.changed(manifest_delta, binary_delta),
         })
     }
 
