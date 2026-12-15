@@ -94,7 +94,7 @@ export interface GuideActions {
   toggleList: () => void;
   jump: (index: number) => void;
   done: () => void;
-  importFile: () => void;
+  importFile: (() => void) | undefined;
 }
 
 function stepAt(index: number): TutorialStep | null {
@@ -320,6 +320,7 @@ function FinishButtons({ actions }: { actions: GuideActions }) {
         icon={<FolderOpen size={16} />}
         className={styles.next}
         testId="tutorial-finish-import"
+        disabled={!actions.importFile}
         onClick={actions.importFile}
       >
         {t('file.openFile')}

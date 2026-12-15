@@ -3,6 +3,7 @@ import { expect, test, type Page } from './test';
 import { buildContentReferencesPdf, buildFontProofPdf, buildPageTreePdf, buildSampleEpub, buildSamplePdf, extractZipEntries } from './fixtures';
 import { importPdfFromWelcome, openOptionsSection, readDownloadBuffer } from './helpers';
 import { withImpositionReplies } from './impositionReplies';
+import { whilePending } from './pendingOperation';
 
 const SAMPLE_EPUB = buildSampleEpub({
   title: 'Crossmode Test Book',
@@ -160,6 +161,60 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
       await expect(zoom).toBeFocused();
     });
   }
+
+  test('Welcome holds Open File while importing the first choice', async ({ page }) => {
+    await page.goto('/studio');
+    const open = page.getByTestId('welcome-import-file');
+    const [picker] = await Promise.all([page.waitForEvent('filechooser'), open.click()]);
+    await whilePending(page, 'import', () => picker.setFiles({
+      name: 'book.md', mimeType: 'text/markdown', buffer: Buffer.from('# Arrival\n\nFirst leaf.'),
+    }), async () => {
+      await expect(open).toBeDisabled();
+    });
+    await expect(page.getByTestId('preview-svg-page-1')).toBeVisible();
+  });
+
+  test('Open and Append wait for the initial preview but stay available on a chapter change', async ({ page }) => {
+    const id = (name: string) => page.getByTestId(name);
+    const open = id('ribbon-open-file');
+    const input = id('command-palette-input');
+    const append = id('palette-item-append-manuscript');
+    const search = async () => {
+      await page.keyboard.press('Control+k');
+      await input.fill('manuscript');
+      await expect(append).toHaveAttribute('aria-selected', 'true');
+      await expect(id('palette-item-export-manuscript')).toBeEnabled();
+    };
+    await page.goto('/studio');
+    await expect(id('welcome-import-file')).toBeVisible();
+    await whilePending(page, 'preview', () => id('input-import-file').setInputFiles({
+      name: 'book.epub', mimeType: 'application/epub+zip', buffer: SAMPLE_EPUB,
+    }), async () => {
+      await id('ribbon-tab-file').click();
+      await expect(open).toBeDisabled();
+      await search();
+      await expect(append).toBeDisabled();
+      await page.keyboard.down('Enter');
+      await expect(input).toBeFocused();
+    });
+    await expect(append).toBeEnabled();
+    await page.keyboard.down('Enter');
+    await page.keyboard.up('Enter');
+    await expect(input).toBeFocused();
+    await expect(append).toHaveAttribute('aria-selected', 'true');
+    const [dismissed] = await Promise.all([page.waitForEvent('filechooser'), input.press('Enter')]);
+    await dismissed.setFiles([]);
+    await whilePending(page, 'preview', () => id('tree-node-2').click(), async () => {
+      await expect(open).toBeEnabled();
+      await search();
+      await expect(append).toBeEnabled();
+      const [picker] = await Promise.all([page.waitForEvent('filechooser'), append.click()]);
+      await picker.setFiles({
+        name: 'extra.md', mimeType: 'text/markdown', buffer: Buffer.from('# Addendum\n\nAnother leaf.'),
+      });
+    });
+    await expect(id('left-pane')).toContainText('Addendum');
+  });
 
   test('a late file picker leaves the active dialog intact and can retry the same files', async ({ page }) => {
     const id = (name: string) => page.getByTestId(name);

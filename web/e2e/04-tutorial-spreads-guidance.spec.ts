@@ -874,6 +874,34 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     expect(progress).toMatchObject({ status: 'done', step: TUTORIAL_STEP_COUNT, total: TUTORIAL_STEP_COUNT });
   });
 
+  test('the finish card offers Open File only when the workspace can accept it', async ({ page }) => {
+    const id = (name: string) => page.getByTestId(name);
+    await openTutorialBook(page, { width: 1366, height: 768 });
+    await jumpToStep(page, TUTORIAL_STEP_COUNT);
+    await id('tutorial-next').click();
+    const open = id('tutorial-finish-import');
+    await expect(open).toBeEnabled();
+    await id('ribbon-tab-typeset').click();
+    await whilePending(page, 'compile', () => id('ribbon-compile-book').click(), async () => {
+      await expect(open).toBeDisabled();
+      await expect(id('tutorial-finish-done')).toBeEnabled();
+    });
+    await expect(open).toBeEnabled();
+    await id('btn-settings').click();
+    await expect(id('settings-dialog')).toBeVisible();
+    await expect(open).toBeDisabled();
+    await page.keyboard.press('Escape');
+    await expect(open).toBeEnabled();
+    await id('btn-more-typeset-options').click();
+    await expect(id('typeset-craft-dialog').locator('[data-q-slot="options-dialog-body"]')).toBeVisible();
+    await expect(open).toBeEnabled();
+    const [picker] = await Promise.all([page.waitForEvent('filechooser'), open.click()]);
+    await picker.setFiles({
+      name: 'new.epub', mimeType: 'application/epub+zip', buffer: buildSampleEpub({ title: 'Next book' }),
+    });
+    await expect(id('project-title')).toHaveText('Next book', { timeout: 30_000 });
+  });
+
   test('Open File on the finish card ends the tutorial and uses the same picker as the ribbon', async ({
     page,
   }, testInfo) => {

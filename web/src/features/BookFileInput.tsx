@@ -2,21 +2,29 @@ import type { Ref } from 'react';
 import { useI18n } from '@/i18n';
 import { IMPORT_ACCEPT, MANUSCRIPT_ACCEPT } from '@/state/store/helpers';
 import { type StudioState, useStudioSelector, useStudioStoreApi } from '@/state/studioStore';
-import { modalDialogOpen } from '@/ui';
 
-export function canReceiveBookFiles(state: StudioState, reading = false): boolean {
+export type BookFileSurface = 'studio' | 'options' | null;
+
+export function bookFileSurface(): BookFileSurface {
+  const dialogs = document.querySelectorAll('[role="dialog"], [role="alertdialog"]');
+  if (!dialogs.length) return 'studio';
+  // A loading shell, a dirty form or a second layer still owns the interaction.
+  return dialogs.length === 1 &&
+    dialogs[0]!.querySelector('[data-q-slot="options-dialog-body"]') !== null &&
+    !document.querySelector('[role="alertdialog"], [data-q-confirm="true"], [data-q-dirty="true"]')
+    ? 'options' : null;
+}
+
+export function bookFilesAllowed(state: StudioState, surface: BookFileSurface, reading = false): boolean {
   if (state.route !== 'studio' || state.serverStopped || (state.structuralBusy && !reading)) return false;
   if (state.settingsOpen || state.bookshelfOpen || state.pendingReplace || state.pendingCombineFiles || state.exportPreflight) {
     return false;
   }
-  if (!state.activeModal) return !modalDialogOpen();
-  // Only a clean, mounted Book Options dialog accepts a book drop. Its loading
-  // shell and any confirmation or second dialog above it own the interaction.
-  if (state.activeModal.kind !== 'bookOptions') return false;
-  const dialogs = document.querySelectorAll('[role="dialog"], [role="alertdialog"]');
-  return dialogs.length === 1 &&
-    dialogs[0]!.querySelector('[data-q-slot="options-dialog-body"]') !== null &&
-    !document.querySelector('[role="alertdialog"], [data-q-confirm="true"], [data-q-dirty="true"]');
+  return state.activeModal ? state.activeModal.kind === 'bookOptions' && surface === 'options' : surface === 'studio';
+}
+
+export function canReceiveBookFiles(state: StudioState, reading = false): boolean {
+  return bookFilesAllowed(state, bookFileSurface(), reading);
 }
 
 export function BookFileInput({

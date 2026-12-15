@@ -17,6 +17,7 @@ interface CommandItem {
   hint: string;
   /** English search synonyms; they stay untranslated so bindery terms match in every locale. */
   keywords: string;
+  opensFilePicker?: boolean;
   requiresBook?: boolean;
   requiresPdf?: boolean;
   requiresCapability?: 'can_typeset' | 'can_edit_text' | 'can_edit_structure' | 'can_split_volumes';
@@ -45,6 +46,7 @@ export function CommandPalette() {
   const goImposeOpt = useImposeOptionsSpotlight();
   const {
     commandPaletteOpen,
+    structuralBusy,
     setCommandPaletteOpen,
     structure,
     capabilities,
@@ -77,6 +79,7 @@ export function CommandPalette() {
     pulseSpotlight,
   } = useStudioShallow((s) => ({
     commandPaletteOpen: s.activeModal?.kind === 'commandPalette',
+    structuralBusy: s.structuralBusy,
     setCommandPaletteOpen: s.setCommandPaletteOpen,
     structure: s.structure,
     capabilities: s.capabilities,
@@ -753,6 +756,7 @@ export function CommandPalette() {
       // File, Assets & Studio
       {
         id: 'append-manuscript',
+        opensFilePicker: true,
         label: t('palette.cmd.appendManuscript.label'),
         group: gFile,
         hint: t('palette.cmd.appendManuscript.hint'),
@@ -944,8 +948,10 @@ export function CommandPalette() {
     if (item) document.getElementById(optionId(item.id))?.scrollIntoView({ block: 'nearest' });
   };
 
+  // A temporary hold keeps the same command under the pointer and the Enter key.
+  const held = (item: CommandItem) => item.opensFilePicker && structuralBusy;
   const runItem = (item: CommandItem | undefined) => {
-    if (!item) return;
+    if (!item || held(item)) return;
     setCommandPaletteOpen(false);
     item.run(terms);
   };
@@ -985,7 +991,7 @@ export function CommandPalette() {
               moveActive(-1);
             } else if (e.key === 'Enter') {
               e.preventDefault();
-              runItem(activeItem);
+              if (!e.repeat) runItem(activeItem);
             }
           }}
         />
@@ -1024,6 +1030,7 @@ export function CommandPalette() {
               role="option"
               tabIndex={-1}
               aria-selected={idx === clampedIdx}
+              aria-disabled={held(item) || undefined}
               data-testid={`palette-item-${item.id}`}
               className={styles.paletteItem}
               onMouseDown={(event) => event.preventDefault()}

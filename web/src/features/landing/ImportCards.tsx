@@ -1,5 +1,6 @@
 import { Upload } from '@/ui/icons';
 import { useI18n } from '@/i18n';
+import { useStudioSelector } from '@/state/studioStore';
 import { useCoarsePointer } from '@/ui';
 import styles from './StudioLanding.module.css';
 
@@ -43,6 +44,7 @@ function DropMessage() {
 export function ImportHero({ onPick, dragActive }: ImportCardProps) {
   const { t } = useI18n();
   const touch = useCoarsePointer();
+  const structuralBusy = useStudioSelector((s) => s.structuralBusy);
   return (
     <button
       type="button"
@@ -52,6 +54,7 @@ export function ImportHero({ onPick, dragActive }: ImportCardProps) {
       data-drop-active={dragActive || undefined}
       aria-label={t('file.openFile')}
       title={t('tip.openFile')}
+      disabled={structuralBusy}
       onClick={onPick}
     >
       <ImportArt />
@@ -73,6 +76,7 @@ export function ImportHero({ onPick, dragActive }: ImportCardProps) {
 export function ImportCell({ onPick, dragActive }: ImportCardProps) {
   const { t } = useI18n();
   const touch = useCoarsePointer();
+  const structuralBusy = useStudioSelector((s) => s.structuralBusy);
   return (
     <button
       type="button"
@@ -82,6 +86,7 @@ export function ImportCell({ onPick, dragActive }: ImportCardProps) {
       data-drop-active={dragActive || undefined}
       aria-label={t('file.openFile')}
       title={t('tip.openFile')}
+      disabled={structuralBusy}
       onClick={onPick}
     >
       <ImportArt small />
