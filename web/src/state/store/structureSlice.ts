@@ -3,14 +3,14 @@ import type { NodeKind, PhysicalSplitSpec, QuireClient, VolumeEstimate } from '@
 import { pruneSkippedKeysForNodes } from '@/features/editReview/editReviewModel';
 import { splitImpact } from '@/features/splits/splitsModel';
 import {
+  chapterLocation,
   collectLeafIds,
   findNodeDisplayTitle,
   findNodeSummary,
-  firstLeafIdOf,
   isBareBookNumber,
   nodeDisplayTitle,
 } from '@/state/structureTree';
-import { readChapterBlocks, volumeSpec } from './helpers';
+import { volumeSpec } from './helpers';
 import type { RuntimeHelpers } from './runtimeHelpers';
 import type { SelectionController } from './selection';
 import type {
@@ -36,7 +36,7 @@ export type StructureSliceActions = Pick<
 >;
 
 export function createStructureSlice(
-  _set: SliceSet,
+  set: SliceSet,
   get: StoreGet,
   rt: StudioRuntime,
   deps: StudioDeps,
@@ -60,6 +60,7 @@ export function createStructureSlice(
    * leave drafts pointing at moved blocks.
    */
   const changeChapterBoundary = async <R>(
+    sourceId: number,
     run: (client: QuireClient) => Promise<R>,
     describe: (res: R) => {
       nodeIds: number[];
@@ -73,68 +74,51 @@ export function createStructureSlice(
       h.pushToast('warn', deps.i18n.t('structure.saveDraftsFirst'));
       return false;
     }
+    const startPick = selection.snapshot();
+    const editingSource = startPick.nodeId !== null &&
+      chapterLocation(state.structure, startPick.nodeId).leafId === sourceId;
     const ok = await h.whileBooksChange(() =>
       h.withStructuralLock(() =>
         h.runAction(async (client) => {
-          const startPick = selection.snapshot();
           await h.waitForPendingPatches();
           if (startPick.gen !== get().projectGen) return false;
           const outcome = describe(await run(client));
           if (startPick.gen !== get().projectGen) return false;
           const refreshed = await internals.refreshStructureAndSettings(undefined, undefined, {
+            selectResult: editingSource ? { started: startPick, nodeId: outcome.selectId } : undefined,
+            changedChapters: outcome.nodeIds,
             fallbackNodeId: outcome.selectId,
           });
           if (!refreshed || startPick.gen !== get().projectGen) return false;
-          const selectId = outcome.selectId;
-          const noPickSinceStart = selection.isUserPickCurrent(startPick);
-          const fellBackToResult = refreshed.nodeReplaced && get().selectedNodeId === selectId;
-          if (noPickSinceStart || fellBackToResult) {
-            const resultPick = noPickSinceStart
-              ? selection.refreshInPlace({
-                  expectedGen: startPick.gen,
-                  nodeId: selectId,
-                  bumpNode: true,
-                }).pick
-              : selection.snapshot();
-            if (get().canvasView === 'edit' || get().activeChapter !== null) {
-              const prevLoaded = get().activeChapter;
-              const needed =
-                prevLoaded && prevLoaded.node_id === selectId
-                  ? Math.max(80, prevLoaded.blocks.length)
-                  : 80;
-              const ch = await h.runAction((c) => readChapterBlocks(c, selectId, needed));
-              if (startPick.gen !== get().projectGen) return false;
-              selection.showForPick(resultPick, { chapter: ch });
+          await internals.invalidateCompiled(true);
+          const cur = get();
+          if (cur.editTool.skippedKeys.length > 0) {
+            const invalidByNode = new Map<number, ReadonlySet<string> | null>();
+            for (const nid of outcome.nodeIds) invalidByNode.set(nid, null);
+            const { nextSkipped, prunedCount, prunedNodeIds } = pruneSkippedKeysForNodes(
+              cur.editTool.skippedKeys,
+              invalidByNode,
+            );
+            if (prunedCount > 0) {
+              const firstPruned = prunedNodeIds[0];
+              const chapterTitle = cur.structure
+                ? (findNodeDisplayTitle(cur.structure.tree, firstPruned) ??
+                  findNodeDisplayTitle(cur.structure.tree, outcome.selectId))
+                : null;
+              cur.patchEditTool({
+                skippedKeys: nextSkipped,
+                skipsResetChapter: chapterTitle,
+              });
             }
           }
-          await internals.invalidateCompiled(true);
-        const cur = get();
-        if (cur.editTool.skippedKeys.length > 0) {
-          const invalidByNode = new Map<number, ReadonlySet<string> | null>();
-          for (const nid of outcome.nodeIds) invalidByNode.set(nid, null);
-          const { nextSkipped, prunedCount, prunedNodeIds } = pruneSkippedKeysForNodes(
-            cur.editTool.skippedKeys,
-            invalidByNode,
-          );
-          if (prunedCount > 0) {
-            const firstPruned = prunedNodeIds[0];
-            const chapterTitle = cur.structure
-              ? (findNodeDisplayTitle(cur.structure.tree, firstPruned) ??
-                findNodeDisplayTitle(cur.structure.tree, selectId))
-              : null;
-            cur.patchEditTool({
-              skippedKeys: nextSkipped,
-              skipsResetChapter: chapterTitle,
-            });
+          if (cur.rightToolPanel !== null || cur.editFindBarOpen) {
+            cur.triggerEditToolRescan(null);
           }
-        }
-        if (cur.rightToolPanel !== null || cur.editFindBarOpen) {
-          cur.triggerEditToolRescan(null);
-        }
-        h.pushToast('ok', outcome.toast);
-        return true;
-      }),
-    ));
+          h.pushToast('ok', outcome.toast);
+          return true;
+        }),
+      ),
+    );
     return ok === true;
   };
 
@@ -276,17 +260,12 @@ export function createStructureSlice(
       try {
         const ok = await h.whileBooksChange(() => h.runAction(
           async (client) => {
-            const startPick = selection.snapshot();
+            const gen = get().projectGen;
             const excluded = await client.setNodeExcluded(nodeId, exclude);
-            if (startPick.gen !== get().projectGen) return false;
+            if (gen !== get().projectGen) return false;
             const refreshed = await internals.refreshStructureAndSettings();
             if (!refreshed) return false;
-            // An included chapter shows its preview unless the user picked another one meanwhile.
-            await internals.invalidateCompiled(
-              true,
-              get().activeVolumeId,
-              excluded || !selection.isUserPickCurrent(startPick) ? get().selectedNodeId : nodeId,
-            );
+            await internals.invalidateCompiled(true);
             h.pushToast(
               excluded ? 'neutral' : 'ok',
               deps.i18n.t(excluded ? 'toast.excludedNode' : 'toast.includedNode', {
@@ -309,19 +288,17 @@ export function createStructureSlice(
       title: string,
       memberIds: number[],
     ): Promise<boolean> => {
+      const started = selection.snapshot();
       const ok = await h.whileBooksChange(() => h.withStructuralLock(() =>
         h.runAction(async (client) => {
-          const gen = get().projectGen;
           const createdId = await client.organizeLiteraryGroup(kind, title, memberIds);
-          if (gen !== get().projectGen) return false;
-          const refreshed = await internals.refreshStructureAndSettings();
-          if (!refreshed || gen !== get().projectGen) return false;
-          selection.refreshInPlace({
-            expectedGen: gen,
-            nodeId: createdId,
-            extra: { lastGroupedNode: { id: createdId, token: Date.now() } },
+          if (started.gen !== get().projectGen) return false;
+          const refreshed = await internals.refreshStructureAndSettings(undefined, undefined, {
+            selectResult: { started, nodeId: createdId },
           });
-          await internals.invalidateCompiled(false);
+          if (!refreshed || started.gen !== get().projectGen) return false;
+          set({ lastGroupedNode: { id: createdId, token: Date.now() } });
+          await internals.invalidateCompiled(true);
           h.pushToast('ok', deps.i18n.tp('toast.groupedNodes', memberIds.length, { title }));
           return true;
         }),
@@ -330,15 +307,14 @@ export function createStructureSlice(
     },
 
     ungroupLiterary: async (containerId: number) => {
-      await h.withStructuralLock(() =>
+      await h.whileBooksChange(() => h.withStructuralLock(() =>
         h.runAction(async (client) => {
           const gen = get().projectGen;
           // Resolve where the selection lands before the container disappears from the tree.
-          const before = get().structure;
-          const container = before ? findNodeSummary(before.tree, containerId) : null;
-          const fallbackId =
-            container?.children[0]?.id ??
-            (before ? firstLeafIdOf(before.tree, containerId) : null);
+          const { summary, leafId } = chapterLocation(get().structure, containerId);
+          const fallbackId = summary?.children.find((child) =>
+            collectLeafIds([child]).includes(leafId),
+          )?.id;
           await client.ungroupLiterary(containerId);
           if (gen !== get().projectGen) return;
           const refreshed = await internals.refreshStructureAndSettings(undefined, undefined, {
@@ -346,10 +322,10 @@ export function createStructureSlice(
             removedNodeId: containerId,
           });
           if (!refreshed) return;
-          await internals.invalidateCompiled(false);
+          await internals.invalidateCompiled(true);
           h.pushToast('ok', deps.i18n.t('toast.ungrouped'));
         }),
-      );
+      ));
     },
 
     updateNode: async (
@@ -366,35 +342,16 @@ export function createStructureSlice(
       }
       const ok = await h.whileBooksChange(() => h.withStructuralLock(() =>
         h.runAction(async (client) => {
-          const startPick = selection.snapshot();
-          const gen = startPick.gen;
+          const gen = get().projectGen;
           await client.updateNode(nodeId, title, kind, excluded);
           if (gen !== get().projectGen) return false;
-          const refreshed = await internals.refreshStructureAndSettings();
+          const refreshed = await internals.refreshStructureAndSettings(undefined, undefined, {
+            changedChapters: [nodeId],
+          });
           if (!refreshed || gen !== get().projectGen) return false;
-          // Text view shows a leaf chapter; re-read it only when that is what was renamed.
-          const node = findNodeSummary(refreshed.report.tree, nodeId);
-          const isLeaf = Boolean(node && (node.block_count > 0 || node.children.length === 0));
-          if (isLeaf && get().selectedNodeId === nodeId) {
-            const prevLoaded = get().activeChapter;
-            const needed =
-              prevLoaded && prevLoaded.node_id === nodeId
-                ? Math.max(80, prevLoaded.blocks.length)
-                : 80;
-            const ch = await h.runAction((c) => readChapterBlocks(c, nodeId, needed));
-            if (gen !== get().projectGen) return false;
-            selection.refreshInPlace({
-              expectedGen: gen,
-              chapter: ch,
-              onlyIfSelectedNode: nodeId,
-            });
-          }
-          await internals.invalidateCompiled(
-            true,
-            get().activeVolumeId,
-            excluded || !selection.isUserPickCurrent(startPick) ? get().selectedNodeId : nodeId,
-          );
+          await internals.invalidateCompiled(true);
           if (togglesExclusion) {
+            const node = findNodeSummary(refreshed.tree, nodeId);
             const nodeTitle =
               (node && nodeDisplayTitle(node)) ||
               deps.i18n.t('structure.sectionFallback', { id: nodeId });
@@ -417,6 +374,7 @@ export function createStructureSlice(
 
     mergeNodeWithPrevious: (nodeId: number) =>
       changeChapterBoundary(
+        nodeId,
         (client) => client.mergeLiteraryWithPrevious(nodeId),
         (res) => ({
           nodeIds: [res.target_node_id, res.merged_node_id],
@@ -432,6 +390,7 @@ export function createStructureSlice(
 
     splitChapterAtHeading: (nodeId: number, blockIndex: number) =>
       changeChapterBoundary(
+        nodeId,
         (client) => client.splitLiteraryAtHeading(nodeId, blockIndex),
         (res) => ({
           nodeIds: [res.original_node_id, res.created_node_id],

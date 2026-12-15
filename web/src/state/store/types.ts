@@ -933,8 +933,8 @@ export interface StoreInternals {
     },
   ) => Promise<boolean>;
   /**
-   * Re-reads the structure and the open book's settings. `volId` names the book to open after a
-   * change that renumbers books; without it the book open when the structure arrives stays open.
+   * Reconciles a structural edit with the latest user pick. A printed chapter determines
+   * its book, with `volId` as a fallback for an excluded chapter or a PDF.
    */
   refreshStructureAndSettings: (
     volId?: number,
@@ -942,10 +942,12 @@ export interface StoreInternals {
     opts?: {
       fromHistory?: boolean;
       historyEvicted?: boolean;
+      selectResult?: { started: SelectionPick; nodeId: number };
+      changedChapters?: readonly number[];
       fallbackNodeId?: number | null;
       removedNodeId?: number | null;
     },
-  ) => Promise<{ report: StructureReport; volumeId: number; nodeReplaced: boolean } | null>;
+  ) => Promise<StructureReport | null>;
   /** Serializes project loads; `isLatest` turns false once a newer load or a close starts. */
   enqueueImport: (fn: (isLatest: () => boolean) => Promise<boolean>) => Promise<boolean>;
   /** Asks before replacing a book with unsaved work (resolving false); otherwise runs `action`. */

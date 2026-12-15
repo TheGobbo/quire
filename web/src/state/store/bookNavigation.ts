@@ -70,19 +70,11 @@ export function createBookNavigation(
     if (settled) {
       // The work in flight may renumber the books: remember the picked book by its chapters and
       // open the book that holds them once the work is done, unless the user has picked since.
-      const snap = selection.snapshot();
       const waiting = selection.beginWaitingBookPick();
       const bookRef = selection.captureBookRef(volumeId);
       set({ pendingVolumeId: volumeId });
       await settled;
-      const stillWaiting =
-        selection.isUserPickCurrent(snap) && selection.isWaitingBookPickCurrent(waiting);
-      if (!stillWaiting) {
-        if (selection.isWaitingBookPickCurrent(waiting) && get().pendingVolumeId === volumeId) {
-          set({ pendingVolumeId: null });
-        }
-        return null;
-      }
+      if (!selection.isUserPickCurrent(waiting)) return null;
       const targetVolId = targetNode === undefined
         ? selection.resolveBookRef(bookRef)
         : chapterLocation(get().structure, targetNode).volumeId;

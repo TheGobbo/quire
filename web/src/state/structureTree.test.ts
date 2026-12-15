@@ -11,7 +11,6 @@ import {
   findNodeDisplayTitle,
   findNodeSummary,
   findParentId,
-  firstLeafIdOf,
   isBareBookNumber,
   nodeDisplayTitle,
 } from './structureTree';
@@ -67,10 +66,11 @@ describe('structureTree', () => {
 
   it('collects leaves, breadcrumbs, first leaf, and sibling groups in reading order', () => {
     expect(collectLeafIds(TREE)).toEqual([1, 3, 5, 6, 7]);
-    expect(firstLeafIdOf(TREE, 2)).toBe(3);
-    expect(firstLeafIdOf(TREE, 4)).toBe(5);
-    expect(firstLeafIdOf(TREE, 7)).toBe(7);
-    expect(firstLeafIdOf(TREE, 42)).toBeNull();
+    const structure = makeEpubReport({ tree: TREE, volumes: [] });
+    expect(chapterLocation(structure, 2).leafId).toBe(3);
+    expect(chapterLocation(structure, 4).leafId).toBe(5);
+    expect(chapterLocation(structure, 7).leafId).toBe(7);
+    expect(chapterLocation(structure, 42).summary).toBeNull();
 
     const leaves = collectLeafNodes(TREE);
     expect(leaves.map((l) => [l.node.id, l.ancestors])).toEqual([

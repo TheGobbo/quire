@@ -54,13 +54,6 @@ export function isBareBookNumber(subtitle: string | null | undefined): boolean {
   return /^(book|vol\.?|volume|part)\s*\d+$/i.test(subtitle?.trim() ?? '');
 }
 
-/** `id` itself when it is a leaf, else the first content-bearing leaf beneath it (`null` if unknown). */
-export function firstLeafIdOf(nodes: NodeSummary[], id: number): number | null {
-  const node = findNodeSummary(nodes, id);
-  if (!node) return null;
-  return collectLeafIds([node])[0] ?? null;
-}
-
 /** Resolve the text to open and the book that actually prints it together.
  * Printed membership extends beyond the loaded tree window. A divider
  * belongs to the first book containing one of its printed descendants. */
