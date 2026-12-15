@@ -498,7 +498,12 @@ function useToastPlacement(
       observeFooter(footer);
       const rect = dialog.getBoundingClientRect();
       const bodyTop = body?.getBoundingClientRect().top ?? 0;
+      // A loading placeholder has no controls yet. Wait for the real footer
+      // before deciding whether a previous success must be dismissed.
+      const loading = !footer && body?.childElementCount === 1 &&
+        body.firstElementChild?.getAttribute('aria-busy') === 'true';
       const key = [
+        loading,
         rect.left,
         rect.top,
         rect.width,
@@ -559,12 +564,14 @@ function useToastPlacement(
 
       // A workspace confirmation can stay in a free footer lane until it would cover
       // the next task. Preserve notices the user is reading or that arose in the dialog.
-      if (touchesDialog && !el.matches(':hover, :focus-within')) {
-        for (const notice of canvasConfirmations) {
-          if (currentNotices().includes(notice)) dismiss(notice.id);
+      if (touchesDialog && !loading) {
+        if (!el.matches(':hover, :focus-within')) {
+          for (const notice of canvasConfirmations) {
+            if (currentNotices().includes(notice)) dismiss(notice.id);
+          }
         }
+        canvasConfirmations = [];
       }
-      if (touchesDialog) canvasConfirmations = [];
 
       if (!fits) {
         // The stack misses the dialog, or the body is too short even for one notice: every notice

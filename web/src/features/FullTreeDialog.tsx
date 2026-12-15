@@ -82,7 +82,7 @@ export function FullTreeDialog({ source, title, testId, size, onClose, children 
           <span>{humanizeError(full.error, t).message}</span>
         </div>
       ) : (
-        <div className={styles.loadingStage} data-testid={`${testId}-loading`}>
+        <div className={styles.loadingStage} aria-busy="true" data-testid={`${testId}-loading`}>
           {visible && <QBusyCard label={t('pane.loadingChapters')} timed />}
         </div>
       )}
