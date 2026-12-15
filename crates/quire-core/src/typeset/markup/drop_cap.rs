@@ -6,8 +6,8 @@ use unicode_normalization::UnicodeNormalization;
 use super::assets::PreparedAsset;
 use super::craft::Opening;
 use super::inlines::{
-    emit_inlines, escape_typst_markup, escape_typst_markup_no_wrap, escape_typst_string,
-    next_grapheme_cluster,
+    continues_grapheme, emit_inlines, escape_typst_markup, escape_typst_markup_no_wrap,
+    escape_typst_string, next_grapheme_cluster,
 };
 use crate::diagnostics::StructuredWarning;
 use crate::importer::postprocess::is_collapsible_ws;
@@ -19,47 +19,55 @@ use crate::model::{
 };
 use crate::typeset::script_fonts::{is_cursive_joining_char, is_rtl_script_char};
 
-enum OpeningLetterScan {
-    Pending,
-    Found(char),
-    Aborted,
-}
+/// A styled run can end halfway through a grapheme. In that case leave the whole
+/// opening in the paragraph instead of detaching a mark in the following run.
+fn first_initial(inlines: &[Inline]) -> Option<char> {
+    use std::ops::ControlFlow::{self, Break, Continue};
 
-/// Consume a complete letter, including a decomposed accent. Leave clusters that cannot
-/// be represented by one initial in the body, where their marks stay attached.
-fn take_initial(text: &str) -> Option<(char, &str)> {
-    let (cluster, rest) = next_grapheme_cluster(text);
-    let mut chars = cluster.nfc();
-    let first = chars.next()?;
-    (first.is_alphabetic() && chars.next().is_none()).then(|| (uppercase_initial(first), rest))
-}
-
-fn scan_opening_letter(inlines: &[Inline]) -> OpeningLetterScan {
-    for inline in inlines {
-        match inline {
-            Inline::Text(s) => {
-                let text = s.trim_start();
-                if !text.is_empty() {
-                    return match take_initial(text) {
-                        Some((letter, _)) => OpeningLetterScan::Found(letter),
-                        None => OpeningLetterScan::Aborted,
+    fn visit(inlines: &[Inline], pending: &mut Option<char>) -> ControlFlow<Option<char>> {
+        for inline in inlines {
+            match inline {
+                Inline::Text(s) => {
+                    if let Some(letter) = *pending {
+                        if let Some(next) = s.chars().next() {
+                            return Break((!continues_grapheme(letter, next)).then_some(letter));
+                        }
+                        continue;
+                    }
+                    let text = s.trim_start();
+                    if text.is_empty() {
+                        continue;
+                    }
+                    let (cluster, rest) = next_grapheme_cluster(text);
+                    let mut chars = cluster.nfc();
+                    let Some(ch) = chars.next().filter(|c| c.is_alphabetic()) else {
+                        return Break(None);
                     };
+                    if chars.next().is_some() {
+                        return Break(None);
+                    }
+                    let letter = uppercase_initial(ch);
+                    if !rest.is_empty() {
+                        return Break(Some(letter));
+                    }
+                    *pending = Some(letter);
                 }
+                Inline::Emphasis(children) | Inline::Strong(children) => visit(children, pending)?,
+                Inline::Superscript(_)
+                | Inline::Subscript(_)
+                | Inline::Ruby { .. }
+                | Inline::Footnote(_)
+                | Inline::LineBreak => return Break(*pending),
             }
-            Inline::Emphasis(children) | Inline::Strong(children) => {
-                match scan_opening_letter(children) {
-                    OpeningLetterScan::Pending => {}
-                    done => return done,
-                }
-            }
-            Inline::Superscript(_)
-            | Inline::Subscript(_)
-            | Inline::Ruby { .. }
-            | Inline::Footnote(_)
-            | Inline::LineBreak => return OpeningLetterScan::Aborted,
         }
+        Continue(())
     }
-    OpeningLetterScan::Pending
+
+    let mut pending = None;
+    match visit(inlines, &mut pending) {
+        Break(result) => result,
+        Continue(()) => pending,
+    }
 }
 
 /// Only the first unaligned paragraph in the body can receive an initial. A visible
@@ -96,13 +104,6 @@ pub(crate) fn opening_letter(
 ) -> Option<char> {
     let (_, inlines) = opening_paragraph(node, images)?;
     first_initial(inlines)
-}
-
-fn first_initial(inlines: &[Inline]) -> Option<char> {
-    match scan_opening_letter(inlines) {
-        OpeningLetterScan::Found(ch) => Some(ch),
-        OpeningLetterScan::Pending | OpeningLetterScan::Aborted => None,
-    }
 }
 
 /// Returns the uppercase chapter initial with default illustration placement.
@@ -286,7 +287,6 @@ pub(super) fn render_opening(
     }
 
     let paragraph = opening_paragraph(node, images);
-    let initial = paragraph.and_then(|(_, inlines)| first_initial(inlines));
     let image = if let Some(asset) = override_asset {
         let expected = chapter.and_then(|c| c.expected_initial());
         Some(ImageCap {
@@ -301,14 +301,15 @@ pub(super) fn render_opening(
         gap_mm,
     } = &layout.drop_cap
     {
-        initial
-            .and_then(|ch| assets_by_letter.get(&ch))
-            .map(|asset| ImageCap {
-                asset,
-                expected: initial,
+        paragraph.and_then(|(_, inlines)| {
+            let letter = first_initial(inlines)?;
+            Some(ImageCap {
+                asset: assets_by_letter.get(&letter)?,
+                expected: Some(letter),
                 lines: *lines,
                 gap_mm: *gap_mm,
             })
+        })
     } else {
         None
     };
@@ -420,10 +421,13 @@ fn extract_tokens(
     inlines: &[Inline],
     split_initial: bool,
 ) -> Option<(Option<char>, Vec<DropCapToken>)> {
+    let initial = if split_initial {
+        Some(first_initial(inlines)?)
+    } else {
+        None
+    };
     struct TokState {
         split: bool,
-        initial: Option<char>,
-        aborted: bool,
         tokens: Vec<DropCapToken>,
         cur_plain: String,
         cur_markup: String,
@@ -485,22 +489,15 @@ fn extract_tokens(
 
     fn walk(inlines: &[Inline], em: bool, strong: bool, st: &mut TokState) {
         for inline in inlines {
-            if st.aborted {
-                return;
-            }
             match inline {
                 Inline::Text(s) => {
-                    let text = if st.split && st.initial.is_none() {
+                    let text = if st.split {
                         let text = s.trim_start();
                         if text.is_empty() {
                             continue;
                         }
-                        let Some((initial, rest)) = take_initial(text) else {
-                            st.aborted = true;
-                            return;
-                        };
-                        st.initial = Some(initial);
-                        rest.trim_start()
+                        st.split = false;
+                        next_grapheme_cluster(text).1.trim_start()
                     } else {
                         s
                     };
@@ -566,10 +563,6 @@ fn extract_tokens(
                     st.push_styled_seg(&seg, em, strong);
                 }
                 Inline::Superscript(s) => {
-                    if st.split && st.initial.is_none() {
-                        st.aborted = true;
-                        return;
-                    }
                     st.cur_plain.push_str(s);
                     st.cur_markup.push_str("#super[");
                     st.cur_markup.push_str(&escape_typst_markup(s));
@@ -578,10 +571,6 @@ fn extract_tokens(
                     st.last_was_cjk_open = false;
                 }
                 Inline::Subscript(s) => {
-                    if st.split && st.initial.is_none() {
-                        st.aborted = true;
-                        return;
-                    }
                     st.cur_plain.push_str(s);
                     st.cur_markup.push_str("#sub[");
                     st.cur_markup.push_str(&escape_typst_markup(s));
@@ -590,10 +579,6 @@ fn extract_tokens(
                     st.last_was_cjk_open = false;
                 }
                 Inline::Ruby { base, annotation } => {
-                    if st.split && st.initial.is_none() {
-                        st.aborted = true;
-                        return;
-                    }
                     if st.has_cur() && !st.last_was_cjk_open {
                         st.flush(false);
                     }
@@ -608,10 +593,6 @@ fn extract_tokens(
                     st.last_was_cjk_open = false;
                 }
                 Inline::Footnote(children) => {
-                    if st.split && st.initial.is_none() {
-                        st.aborted = true;
-                        return;
-                    }
                     let mut fn_buf = String::new();
                     emit_inlines(&mut fn_buf, children);
                     st.cur_footnote.push_str("#footnote[");
@@ -625,10 +606,6 @@ fn extract_tokens(
                     walk(children, em, true, st);
                 }
                 Inline::LineBreak => {
-                    if st.split && st.initial.is_none() {
-                        st.aborted = true;
-                        return;
-                    }
                     st.flush(false);
                     st.tokens.push(DropCapToken::LineBreak);
                     st.next_space_before = false;
@@ -639,8 +616,6 @@ fn extract_tokens(
 
     let mut st = TokState {
         split: split_initial,
-        initial: None,
-        aborted: false,
         tokens: Vec::new(),
         cur_plain: String::new(),
         cur_markup: String::new(),
@@ -650,15 +625,12 @@ fn extract_tokens(
         last_was_cjk: false,
     };
     walk(inlines, false, false, &mut st);
-    if st.aborted {
-        return None;
-    }
     st.flush(false);
     while matches!(st.tokens.last(), Some(DropCapToken::LineBreak)) {
         st.tokens.pop();
     }
     if split_initial {
-        return st.initial.map(|ch| (Some(ch), st.tokens));
+        return Some((initial, st.tokens));
     }
     let lead = st
         .tokens
@@ -769,47 +741,89 @@ mod tests {
     }
 
     #[test]
-    fn fast_opening_letter_scan_matches_extract_tokens_across_inline_shapes() {
-        let cases: Vec<Vec<Inline>> = vec![
-            vec![],
-            vec![Inline::Text("   \t\n".into())],
-            vec![Inline::Text("   hello world".into())],
-            vec![Inline::Text("   a\u{301}gua".into())],
-            vec![Inline::Text("   b\u{301}eta".into())],
-            vec![Inline::Text("  \"quoted\" start".into())],
-            vec![
-                Inline::Text("  ".into()),
-                Inline::Emphasis(vec![Inline::Text("éclair".into())]),
-            ],
-            vec![Inline::Strong(vec![
-                Inline::Text(" ".into()),
-                Inline::LineBreak,
-                Inline::Text("A".into()),
-            ])],
-            vec![
-                Inline::Emphasis(vec![]),
-                Inline::Strong(vec![Inline::Text("ßeta".into())]),
-            ],
-            vec![
-                Inline::Superscript("1".into()),
-                Inline::Text("After".into()),
-            ],
-            vec![
-                Inline::Footnote(vec![Inline::Text("Note".into())]),
-                Inline::Text("Text".into()),
-            ],
-            vec![Inline::Ruby {
-                base: "漢".into(),
-                annotation: "かん".into(),
-            }],
-        ];
-        for inlines in &cases {
-            let expected = extract_tokens(inlines, true).and_then(|(c, _)| c);
-            let actual = match scan_opening_letter(inlines) {
-                OpeningLetterScan::Found(c) => Some(c),
-                OpeningLetterScan::Pending | OpeningLetterScan::Aborted => None,
-            };
-            assert_eq!(actual, expected, "mismatch for {inlines:?}");
+    fn opening_letter_requires_a_leading_alphabetic_cluster() {
+        for (inlines, expected) in [
+            (vec![], None),
+            (vec![Inline::Text("   \t\n".into())], None),
+            (vec![Inline::Text("   hello world".into())], Some('H')),
+            (vec![Inline::Text("   a\u{301}gua".into())], Some('Á')),
+            (vec![Inline::Text("   b\u{301}eta".into())], None),
+            (vec![Inline::Text("  \"quoted\" start".into())], None),
+            (
+                vec![
+                    Inline::Text("  ".into()),
+                    Inline::Emphasis(vec![Inline::Text("éclair".into())]),
+                ],
+                Some('É'),
+            ),
+            (
+                vec![Inline::Strong(vec![
+                    Inline::Text(" ".into()),
+                    Inline::LineBreak,
+                    Inline::Text("A".into()),
+                ])],
+                None,
+            ),
+            (
+                vec![
+                    Inline::Emphasis(vec![]),
+                    Inline::Strong(vec![Inline::Text("ßeta".into())]),
+                ],
+                Some('ß'),
+            ),
+            (
+                vec![
+                    Inline::Superscript("1".into()),
+                    Inline::Text("After".into()),
+                ],
+                None,
+            ),
+            (
+                vec![
+                    Inline::Footnote(vec![Inline::Text("Note".into())]),
+                    Inline::Text("Text".into()),
+                ],
+                None,
+            ),
+            (
+                vec![Inline::Ruby {
+                    base: "漢".into(),
+                    annotation: "かん".into(),
+                }],
+                None,
+            ),
+        ] {
+            assert_eq!(first_initial(&inlines), expected, "{inlines:?}");
+        }
+    }
+
+    #[test]
+    fn styled_runs_can_split_words_but_never_the_initial_cluster() {
+        for (first, tail, expected) in [
+            ("a", "gua", Some('A')),
+            ("e\u{301}", "clair", Some('É')),
+            ("A", "\u{301}gua", None),
+            ("e\u{301}", "\u{323}clair", None),
+            ("\u{1100}", "\u{1161}나다", None),
+        ] {
+            let inlines = [
+                Inline::Strong(vec![Inline::Emphasis(vec![Inline::Text(first.into())])]),
+                Inline::Text(String::new()),
+                Inline::Emphasis(vec![Inline::Text(format!("{tail} across the hills"))]),
+            ];
+            assert_eq!(first_initial(&inlines), expected, "{inlines:?}");
+            let split = extract_tokens(&inlines, true);
+            if let Some(letter) = expected {
+                let (initial, tokens) = split.expect("complete initial");
+                assert_eq!(initial, Some(letter));
+                let DropCapToken::Word { plain, markup, .. } = &tokens[0] else {
+                    panic!("missing styled remainder")
+                };
+                assert_eq!(plain, tail);
+                assert!(markup.contains(tail) && markup != tail);
+            } else {
+                assert!(split.is_none(), "split cluster: {inlines:?}");
+            }
         }
     }
 }
