@@ -1304,17 +1304,20 @@ test.describe('Impose & Sewing Options figures', () => {
     for (const viewport of [{ width: 390, height: 844 }, { width: 320, height: 625 }, { width: 1366, height: 768 }]) {
       await page.setViewportSize(viewport);
       await nextFrames(page);
-      const centres = await ink.evaluate((layer) => {
+      const measure = () => ink.evaluate((layer) => {
         const block = layer.querySelector(':scope > div')!.getBoundingClientRect();
         const tick = [...layer.querySelectorAll('line')].map((l) => l.getBoundingClientRect())
           .sort((a, b) => a.top - b.top)[0];
-        return { x: block.x + block.width / 2, y: block.y + block.height / 2,
-          tickY: tick.y + tick.height / 2, gap: block.top - tick.bottom };
+        const centre = (r: DOMRect) => ({ x: r.x + r.width / 2, y: r.y + r.height / 2 });
+        return { block: centre(block), tick: centre(tick), gap: block.top - tick.bottom };
       });
-      expect(centres.gap).toBeGreaterThan(0);
-      await page.mouse.click(centres.x, centres.y);
+      const { block, gap } = await measure();
+      expect(gap).toBeGreaterThan(0);
+      await page.mouse.click(block.x, block.y);
       await expect(collation).toBeFocused();
-      await page.mouse.click(centres.x, centres.tickY);
+      // Focusing Collation can scroll the whole dialog body, including the printed marks.
+      const { tick } = await measure();
+      await page.mouse.click(tick.x, tick.y);
       await expect(fold).toBeFocused();
     }
   });
