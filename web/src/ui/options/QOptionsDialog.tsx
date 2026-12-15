@@ -235,7 +235,7 @@ export function QOptionsDialog<
         `[data-field="${CSS.escape(focusRequest.fieldId)}"]`,
       );
       if (row) {
-        scrollElementIntoContainer(row, { block: 'center', inline: 'nearest', container: scroller });
+        scrollElementIntoContainer(row, { block: 'center', inline: 'nearest' });
         const focusable = row.querySelector<HTMLElement>(
           'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
         );

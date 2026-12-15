@@ -612,7 +612,10 @@ export function renderImposeOptionsPreview({
     const edgeTop = backNeeds180;
     const edgeThick = scale.u(5);
 
-    const regCell = backCellsGeo[backCellsGeo.length - 1]?.rect ?? {
+    // The turn edge may be on the left or at the top. Use a registration block away from both.
+    const regCell = backCellsGeo.find(({ rect }) =>
+      (g.cols === 1 || rect.l >= g.midX) && (g.rows === 1 || rect.t >= g.H / 2),
+    )?.rect ?? backCellsGeo.at(-1)?.rect ?? {
       l: g.mg,
       t: g.mg,
       w: g.cw,

@@ -36,12 +36,16 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  scroll-padding-block-end: calc(var(--q-scroll-cue-h) + var(--q-space-2));
   display: flex;
   flex-direction: column;
   gap: 6px;
   padding-inline-end: 4px;
   padding-block-end: 28px;
+}
+
+[data-q-dialog-body]:has(> .sigDialogLayout),
+.sigDialogList {
+  scroll-padding-block-end: calc(var(--q-scroll-cue-h) + var(--q-space-2));
 }
 
 .sigDialogRow {
@@ -227,6 +231,20 @@
 
   .sigDialogSheet > div {
     --x-label: var(--q-opt-label-w);
+  }
+}
+
+/* When the settings stack or the screen is short, scroll the whole dialog body
+   so the signature number and its PDF button can stay in view together. */
+@media (max-width: 720px), (max-height: 500px) {
+  .sigDialogLayout {
+    flex: none;
+    height: auto;
+  }
+
+  .sigDialogList {
+    overflow: visible;
+    padding-block-end: 0;
   }
 }
 

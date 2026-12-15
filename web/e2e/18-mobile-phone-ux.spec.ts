@@ -1,11 +1,12 @@
 import { expect, type Page, test } from './test';
-import { buildSampleEpub } from './fixtures';
+import { buildSampleEpub, buildSamplePdf } from './fixtures';
 import {
   closeTutorialGuide,
   dismissVisibleNotices,
   expectRingOn,
   expectTutorialStepDone,
   importEpubFromWelcome,
+  importPdfFromWelcome,
   openOptionsSection,
   openStudio,
   startTutorialFromWelcome,
@@ -54,6 +55,10 @@ async function expectStripInstruction(page: Page, value: string) {
 /** A drawn ring can still be underneath an opaque scroll cue or an earlier success message. */
 async function expectGuidedField(page: Page, id: string) {
   await expectRingOn(page, id);
+  await expectReachableField(page, id);
+}
+
+async function expectReachableField(page: Page, id: string) {
   const field = page.getByTestId(id);
   const clear = await field.evaluate((el) => {
     const r = el.getBoundingClientRect();
@@ -1327,6 +1332,58 @@ test.describe('Mobile & phone UX invariants', () => {
 
 test.describe('French on a narrow touch screen', () => {
   test.use({ locale: 'fr', hasTouch: true });
+
+  test('preview links reveal the focused setting above the scroll cue with print warnings', async ({ page }) => {
+    const id = (name: string) => page.getByTestId(name);
+    const small = { width: 320, height: 568 };
+    await openStudio(page, small);
+    const pdf = buildSamplePdf({ widthMm: 220, heightMm: 310 });
+    await importPdfFromWelcome(page, 'large.pdf', pdf);
+    await expect(id('imposed-sheet-stage')).toBeVisible();
+    await dismissVisibleNotices(page);
+    await page.keyboard.press('Control+k');
+    await id('command-palette-input').fill('offset x');
+    await id('palette-item-back-offset-x').tap();
+    await expect(id('impose-options-warnings')).toBeVisible();
+    await expect(id('input-offset-x')).toBeFocused();
+    await expectReachableField(page, 'input-offset-x');
+
+    const table = id('impose-preview-light-table');
+    const registration = table.locator('[data-part="registration"]');
+    for (const size of [small, { width: 844, height: 390 }, { width: 390, height: 844 }]) {
+      await page.setViewportSize(size);
+      if (size.width > size.height) {
+        await expect(id('impose-options-preview')).toHaveAttribute('data-collapsed', 'true');
+        await id('btn-toggle-options-preview').tap();
+      }
+      await id('impose-preview-turn-edge').tap();
+      await expect(id('select-flip-edge').locator(':focus')).toHaveCount(1);
+      await expectReachableField(page, 'select-flip-edge');
+      await registration.tap();
+      await expect(id('input-offset-x')).toBeFocused();
+      await expectReachableField(page, 'input-offset-x');
+    }
+
+    // A highlighted page must leave the fold available, just as registration leaves the turn edge.
+    await page.setViewportSize(small);
+    await openOptionsSection(page, 'layout', 'impose-options-dialog');
+    const sheet = id('impose-preview-sheet-face');
+    await sheet.locator('[data-part="cells"]').tap();
+    await expect(id('select-scaling-mode')).toBeFocused();
+    await sheet.locator('[data-part="format"]').tap();
+    await expect(id('select-impose-format-dialog')).toBeFocused();
+
+    await id('select-impose-format-dialog').tap();
+    await page.getByRole('option', { name: /octavo/i }).tap();
+    await expect(id('impose-preview-page-block')).toHaveCount(8);
+    await openOptionsSection(page, 'duplex', 'impose-options-dialog');
+    await id('btn-rotate-preview').tap();
+    await expect(table).toHaveAttribute('data-rotated', 'true');
+    await registration.tap();
+    await expect(id('input-offset-x')).toBeFocused();
+    await id('impose-preview-turn-edge').tap();
+    await expect(id('select-flip-edge').locator(':focus')).toHaveCount(1);
+  });
 
   test('the chapter preview keeps page turns, zoom and fit visible above the tutorial', async ({ page }) => {
     await openStudio(page, { width: 390, height: 844 });

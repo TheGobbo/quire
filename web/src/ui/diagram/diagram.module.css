@@ -301,7 +301,7 @@
   border: var(--q-border-w) dotted var(--q-guide-nonprint);
 }
 
-/* Named interactive part: stacked by inverse area (--x-z) so smaller parts take clicks cleanly. */
+/* Keep inverse-area stacking (--x-z) even while linked so a page cannot cover its smaller targets. */
 .dgPart {
   border-radius: var(--q-radius-xs);
   z-index: var(--x-z, auto);
@@ -321,7 +321,6 @@
   outline: var(--q-border-w) solid var(--q-figure-accent);
   outline-offset: calc(-1 * var(--q-border-w));
   background-color: var(--q-accent-subtle);
-  z-index: 500;
 }
 
 /* Linked-part dimension line: calm at rest, revealed only while its owning part is linked. */

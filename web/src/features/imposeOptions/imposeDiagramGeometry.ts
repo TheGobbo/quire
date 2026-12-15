@@ -350,8 +350,7 @@ export function markHitRects(
   const out = rects.map((r) => {
     let top = r.t - pad;
     let bottom = r.t + r.h + pad;
-    // Divide the gap along a fold midway between neighbouring marks. A focused mark
-    // stacks above the rest, so its padding must never cover the next target.
+    // Split the gap along a fold so the padding never covers the neighbouring mark.
     for (const other of neighbours) {
       if (other.l > r.l + r.w || other.l + other.w < r.l) continue;
       if ((!r.w && !r.h) || (!other.w && !other.h)) {
