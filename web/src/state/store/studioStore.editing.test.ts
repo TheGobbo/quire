@@ -7,6 +7,7 @@ import type { StudioStore } from './types';
 import { BASE_SIGNATURE_PLAN, makeTestVolumeSettings, TEST_CONTRACT_BOUNDS } from './testFixtures';
 import {
   createMockClient,
+  createReplyQueue,
   createShelfClient,
   makeChapter,
   makeEpubReport,
@@ -305,6 +306,58 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     handle.dispose();
   });
 
+  it.each(['plain', 'markup'] as const)('never deletes a selected %s draft, even in a mixed selection', async (format) => {
+    const client = createMockClient();
+    const handle = createStudioStore({ createClient: async () => client });
+    const state = handle.store.getState;
+    try {
+      await state().connectClient();
+      await state().importManuscript(makeFile('drafts.epub', [0x50, 0x4b]));
+      const draft = { value: 'Keep my new words', format };
+      state().setTextDraft('1:1', draft);
+      state().setTextSelection({ nodeId: 1, indices: [0, 1] });
+      expect(await state().deleteBlock(1, 1)).toBe(false);
+      expect(await state().deleteBlocks(1, [0, 1])).toBe(false);
+      expect(state().textDrafts['1:1']).toEqual(draft);
+      expect(state().textSelection?.indices).toEqual([0, 1]);
+      expect(client.deleteBlock).not.toHaveBeenCalled();
+      expect(client.deleteBlocks).not.toHaveBeenCalled();
+      expect(state().toasts.at(-1)?.tone).toBe('warn');
+      state().setTextDraft('1:1', null);
+      expect(await state().deleteBlocks(1, [0, 1])).toBe(true);
+      expect(client.deleteBlocks).toHaveBeenCalledTimes(1);
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it('finishes a saving sibling before shifting its block index and prevents stale writes during removal', async () => {
+    const client = createMockClient();
+    const handle = createStudioStore({ createClient: async () => client });
+    const state = handle.store.getState;
+    try {
+      await state().connectClient();
+      await state().importManuscript(makeFile('drafts.epub', [0x50, 0x4b]));
+      state().setTextDraft('1:1', 'Save this paragraph');
+      const queue = createReplyQueue(client);
+      const save = state().editBlock(1, 1, 'Save this paragraph');
+      const remove = state().deleteBlock(1, 0);
+      expect(queue.calls.some((c) => c.name === 'deleteBlock')).toBe(false);
+      const stale = state().editBlock(1, 1, 'Wrong paragraph');
+      const second = state().deleteBlocks(1, [0, 2]);
+      await queue.drain();
+      expect(await save).not.toBeNull();
+      expect(await remove).toBe(true);
+      expect(await stale).toBeNull();
+      expect(await second).toBe(false);
+      expect(queue.calls.map((c) => c.name).filter((n) => /^(edit|delete)Blocks?$/.test(n)))
+        .toEqual(['editBlock', 'deleteBlock']);
+      expect(state().textDrafts['1:0']?.value).toBe('Save this paragraph');
+    } finally {
+      handle.dispose();
+    }
+  });
+
   it('isolates draft formats, captures inline markup parse errors, and supports alignment patches', async () => {
     const editBlock = vi.fn(async (_nodeId: number, _blockIndex: number, patch: unknown) => {
       if (
@@ -390,12 +443,16 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     //    block 0 in chapter 1 remaps surviving higher-index drafts down cleanly.
     store.getState().setTextDraft('1:2', { value: 'Ch1 block 2 draft', format: 'plain' });
     store.getState().setTextDraft('2:0', { value: 'Ch2 draft', format: 'plain' });
-    await store.getState().deleteBlock(2, 0);
+    expect(await store.getState().deleteBlock(2, 0)).toBe(false);
+    expect(store.getState().textDrafts['2:0']?.value).toBe('Ch2 draft');
+    store.getState().setTextDraft('2:0', null);
+    expect(await store.getState().deleteBlock(2, 0)).toBe(true);
     expect(store.getState().textDrafts['2:0']).toBeUndefined();
     expect(store.getState().textDrafts['1:0']).toEqual({ value: '<WASM>x</WASM>', format: 'markup' });
     expect(store.getState().textDrafts['1:2']).toEqual({ value: 'Ch1 block 2 draft', format: 'plain' });
 
-    await store.getState().deleteBlock(1, 0);
+    store.getState().setTextDraft('1:0', null);
+    expect(await store.getState().deleteBlock(1, 0)).toBe(true);
     expect(store.getState().textDrafts['1:0']).toBeUndefined();
     expect(store.getState().textDrafts['1:1']).toEqual({ value: 'Ch1 block 2 draft', format: 'plain' });
     expect(store.getState().textDrafts['1:2']).toBeUndefined();

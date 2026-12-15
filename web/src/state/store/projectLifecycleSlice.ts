@@ -181,6 +181,7 @@ export function createProjectLifecycleSlice(
     pendingVolumeId: null,
     textScrollTops: {},
     textSelection: null,
+    deletingBlocksIn: null,
     ...structureSlicePatch(report),
     volumeSettings: null,
     images: [],

@@ -1096,6 +1096,7 @@
   "toast.redoBlockedByDrafts": "Speichere oder verwirf ungespeicherte Textentwürfe, bevor du diese Bearbeitung wiederholst",
   "toast.historyDiscardedDrafts.one": "{count} ungespeicherter Entwurf zu überschriebenem Text verworfen",
   "toast.historyDiscardedDrafts.other": "{count} ungespeicherte Entwürfe zu überschriebenem Text verworfen",
+  "toast.deleteBlockedByDrafts": "Änderungen an den ausgewählten Blöcken vor dem Löschen speichern oder verwerfen",
   "toast.replaceBlockedByDrafts": "Speichere oder verwirf ungespeicherte Textentwürfe, bevor du Suchen & Ersetzen anwendest",
   "toast.smartTypographyBlockedByDrafts": "Speichere oder verwirf ungespeicherte Textentwürfe, bevor du Intelligente Typografie anwendest",
   "toast.draftSaveConflict": "Dieser Absatz wurde geändert, während dein Entwurf offen war. Prüfe ihn vor dem erneuten Speichern.",

@@ -1096,6 +1096,7 @@
   "toast.redoBlockedByDrafts": "Save or discard unsaved text drafts before redoing this edit",
   "toast.historyDiscardedDrafts.one": "Discarded {count} unsaved draft on rewritten text",
   "toast.historyDiscardedDrafts.other": "Discarded {count} unsaved drafts on rewritten text",
+  "toast.deleteBlockedByDrafts": "Save or discard the selected drafts before deleting these blocks",
   "toast.replaceBlockedByDrafts": "Save or discard unsaved text drafts before applying Find & Replace",
   "toast.smartTypographyBlockedByDrafts": "Save or discard unsaved text drafts before applying Smart Typography",
   "toast.draftSaveConflict": "This paragraph changed while your draft was open. Review it before saving again.",

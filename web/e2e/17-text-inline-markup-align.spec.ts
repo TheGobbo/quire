@@ -21,6 +21,43 @@ async function auditLayout(page: Page): Promise<LayoutAudit> {
 }
 
 test.describe('Text View Inline Formatting, Canonical Markup & Block Alignment', () => {
+  test('Delete protects the selected draft and keeps its text when other blocks shift', async ({ page }) => {
+    const id = (s: string) => page.getByTestId(s);
+    await openStudio(page);
+    await id('input-import-file').setInputFiles({
+      name: 'drafts.md', mimeType: 'text/markdown',
+      buffer: Buffer.from('# One\n\nFirst\n\nSecond\n\nThird\n\nFourth\n'),
+    });
+    await id('tree-node-1').click();
+    await id('view-mode-edit').click();
+    const toggle = async (index: number) => {
+      const card = id(`block-card-1-${index}`);
+      await card.hover();
+      await card.getByRole('checkbox').click();
+    };
+    await toggle(0);
+    await toggle(1);
+    await id('block-prose-1-1').click();
+    const next = 'Keep this version of the second paragraph.';
+    await id('block-editor-1-1').fill(next);
+    for (const button of [id('delete-block-1-1'), id('btn-delete-selected-blocks')]) {
+      await expect(button).toBeDisabled();
+      await expect(button).toHaveAttribute('data-q-tip', /Save or discard/);
+    }
+    await toggle(1);
+    await toggle(2);
+    await id('btn-delete-selected-blocks').click();
+    await expect(id('block-editor-1-0')).toHaveValue(next);
+    await expect(id('block-prose-1-1')).toHaveText('Fourth');
+    await id('save-block-1-0').click();
+    await expect(id('block-prose-1-0')).toHaveText(next);
+    await id('btn-undo').click();
+    await expect(id('block-prose-1-0')).toHaveText('Second');
+    await id('btn-undo').click();
+    await expect(id('block-prose-1-0')).toHaveText('First');
+    await expect(id('block-prose-1-1')).toHaveText('Second');
+  });
+
   test('renders inline runs, suppresses dominant body left-class, preserves spans on plain edit, validates canonical markup, and round-trips alignment via Typst and .quire', async ({
     page,
     runtimeErrors,

@@ -338,6 +338,41 @@ export function createEditorSlice(
     }
   };
 
+  const removeBlocks = async (nodeId: number, indices: number[], batch: boolean) => {
+    const { projectGen, selectedNodeId, deletingBlocksIn } = get();
+    if (!indices.length || deletingBlocksIn !== null || rt.bookChanges) return false;
+    const current = () => projectGen === get().projectGen && !rt.disposed;
+    const hasDraft = () => {
+      const { textDrafts } = get();
+      if (!indices.some((i) => textDrafts[`${nodeId}:${i}`] !== undefined)) return false;
+      h.pushToast('warn', deps.i18n.t('toast.deleteBlockedByDrafts'));
+      return true;
+    };
+    if (hasDraft()) return false;
+
+    // A previous save can still be checking its original paragraph. It must reach the
+    // engine before we renumber the chapter. Waiting for later edits would include us.
+    const earlier = [...rt.editorWrites];
+    set({ deletingBlocksIn: nodeId });
+    try {
+      const ok = await h.withStructuralLock(() => h.runAction(async (client) => {
+        if (earlier.length) await Promise.allSettled(earlier);
+        if (!current() || hasDraft()) return false;
+        const count = batch
+          ? await client.deleteBlocks(nodeId, indices)
+          : await client.deleteBlock(nodeId, indices[0]).then(() => 1);
+        if (!count || !current()) return false;
+        await refreshAfterDeletion(client, projectGen, selectedNodeId, nodeId, indices);
+        if (!current()) return false;
+        if (batch) h.pushToast('ok', deps.i18n.tp('toast.deletedBlocks', count));
+        return true;
+      }));
+      return ok === true;
+    } finally {
+      if (current()) set({ deletingBlocksIn: null });
+    }
+  };
+
   const hasConflictingTextDrafts = (direction: 'undo' | 'redo'): boolean => {
     const struct = get().structure;
     const scope = direction === 'undo' ? struct?.undo_scope : struct?.redo_scope;
@@ -396,7 +431,9 @@ export function createEditorSlice(
     // Serialize Ctrl+Z / Ctrl+Y: a press made while a step is in flight runs once that step
     // settles, so a quick Undo-then-Redo is never dropped. Presses from an earlier book are skipped.
     const queuedGen = get().projectGen;
+    const earlier = [...rt.editorWrites];
     const step = async () => {
+      if (earlier.length) await Promise.allSettled(earlier);
       if (!get().structure || queuedGen !== get().projectGen) return;
       // Let every queued settings patch reach the engine first, so each one owns its undo step
       // and this press reverts the latest edit. Then drop the timers those patches scheduled
@@ -795,6 +832,7 @@ export function createEditorSlice(
   const actions: EditorSliceActions = {
     setTextDraft: (key: string, draft: TextDraft | string | null) => {
       if (get().openingProject) return;
+      if (draft !== null && get().deletingBlocksIn === parseDraftKey(key)?.nodeId) return;
       const normalized: TextDraft | null =
         draft === null
           ? null
@@ -1154,6 +1192,7 @@ export function createEditorSlice(
       blockIndex: number,
       patch: string | EditBlockOptions,
     ) => {
+      if (get().deletingBlocksIn === nodeId) return null;
       const opts: EditBlockOptions = typeof patch === 'string' ? { newText: patch } : patch;
       const draftKey = `${nodeId}:${blockIndex}`;
       return h.runAction(async (client) => {
@@ -1333,22 +1372,8 @@ export function createEditorSlice(
       });
     },
 
-    deleteBlock: async (nodeId: number, blockIndex: number) => {
-      await h.runAction(async (client) => {
-        const { projectGen, selectedNodeId } = get();
-        await client.deleteBlock(nodeId, blockIndex);
-        await refreshAfterDeletion(client, projectGen, selectedNodeId, nodeId, [blockIndex]);
-      });
-    },
-
-    deleteBlocks: async (nodeId: number, indices: number[]) => {
-      await h.runAction(async (client) => {
-        const { projectGen, selectedNodeId } = get();
-        const n = await client.deleteBlocks(nodeId, indices);
-        await refreshAfterDeletion(client, projectGen, selectedNodeId, nodeId, indices);
-        if (projectGen === get().projectGen) h.pushToast('ok', deps.i18n.tp('toast.deletedBlocks', n));
-      });
-    },
+    deleteBlock: (nodeId, blockIndex) => removeBlocks(nodeId, [blockIndex], false),
+    deleteBlocks: (nodeId, indices) => removeBlocks(nodeId, indices, true),
 
     replaceText: async (opts: ReplaceTextOptions) => {
       if (!opts.dryRun && hasConflictingTextDraftsForScope(opts.scopeNodeIds, opts.only)) {
@@ -1431,6 +1456,7 @@ export function createEditorSlice(
     },
 
     toggleKeepWithNext: async (nodeId: number, blockIndex: number) => {
+      if (get().deletingBlocksIn === nodeId) return;
       const existing =
         get().volumeSettings?.layout.keep_with_next_blocks?.[String(nodeId)] ?? [];
       const has = existing.includes(blockIndex);
