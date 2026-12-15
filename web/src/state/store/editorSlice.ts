@@ -195,8 +195,9 @@ export function createEditorSlice(
         onlyIfLoadedNode: loaded.node_id,
       });
     } else if (nodeId !== null) {
+      const { leafId } = chapterLocation(get().structure, nodeId);
       const ch = await readAfterWrite(snap.gen, () =>
-        client.readChapter(nodeId, 0, 80, STUDIO_READ_CHAPTER_OPTS),
+        client.readChapter(leafId, 0, 80, STUDIO_READ_CHAPTER_OPTS),
       );
       selection.showForPick(snap, { chapter: ch ?? null });
     }
@@ -435,11 +436,11 @@ export function createEditorSlice(
           h.clearTextDrafts(affectedNodeIds ?? undefined);
         }
         const discardedDrafts = draftsBefore - draftCount();
-        const refreshed = await internals.refreshStructureAndSettings(undefined, get().treeLimit, {
+        const report = await internals.refreshStructureAndSettings(undefined, get().treeLimit, {
           fromHistory: true,
           historyEvicted,
         });
-        if (!refreshed || gen !== get().projectGen) return;
+        if (!report || gen !== get().projectGen) return;
         // Prune any open drafts, block errors, or selections whose node IDs no longer exist in
         // the post-undo/redo tree (e.g. after undoing an appended manuscript).
         const curDraftState = get();
@@ -456,7 +457,6 @@ export function createEditorSlice(
           draftNodeIds.add(curDraftState.textSelection.nodeId);
         }
         if (draftNodeIds.size > 0) {
-          const report = refreshed.report;
           const assignedAll = new Set<number>();
           for (const v of report.volumes) {
             for (const nid of v.node_ids ?? []) assignedAll.add(nid);
@@ -526,31 +526,7 @@ export function createEditorSlice(
             cur.triggerEditToolRescan(singleNode);
           }
         }
-        if (!get().isPdfProject) {
-          // Re-read what is selected now, and drop the read once the user picks again: the pick
-          // loads its own chapter.
-          const snap = selection.snapshot();
-          const nodeId = get().selectedNodeId;
-          const leafId =
-            nodeId === null ? null : chapterLocation(refreshed.report, nodeId).leafId;
-          if (leafId !== null) {
-            try {
-              const prevLoaded = get().activeChapter;
-              const needed =
-                prevLoaded && prevLoaded.node_id === leafId
-                  ? Math.max(80, prevLoaded.blocks.length)
-                  : 80;
-              const ch = await readChapterBlocks(client, leafId, needed);
-              selection.showForPick(snap, { chapter: ch });
-            } catch {
-              selection.showForPick(snap, { chapter: null });
-            }
-          } else {
-            selection.showForPick(snap, { chapter: null });
-          }
-          if (gen !== get().projectGen) return;
-          await internals.invalidateCompiled(true);
-        }
+        if (!get().isPdfProject) await internals.invalidateCompiled(true);
         const label = formatHistoryAction(actionName, deps.i18n.t);
         const warningNotes =
           historyWarnings.length > 0

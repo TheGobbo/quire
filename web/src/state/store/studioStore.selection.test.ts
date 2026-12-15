@@ -125,6 +125,7 @@ function readFixtureChapter(nodeId: number, offset = 0, limit = 80): ChapterView
 interface EngineSnapshot {
   books: Record<number, number[]>;
   deleted: Set<number>;
+  group: { title: string; members: number[] } | null;
 }
 let engineBooks: Record<number, number[]> = BOOKS;
 let engineDeleted: Set<number> = new Set();
@@ -136,6 +137,7 @@ const renumbered = (lists: number[][]) =>
 const imageForBook = (id: number) => id === 1 ? 'figure.png' : `book-${id}.png`;
 
 function fixtureClient() {
+  let group: EngineSnapshot['group'] = null;
   engineBooks = BOOKS;
   engineDeleted = new Set();
   engineUndo = [];
@@ -143,6 +145,7 @@ function fixtureClient() {
   const snapshotEngine = (): EngineSnapshot => ({
     books: engineBooks,
     deleted: new Set(engineDeleted),
+    group,
   });
   const defaults = createMockClient(undefined, { spy: false });
   return createMockClient(
@@ -153,6 +156,7 @@ function fixtureClient() {
           engineRedo.push(snapshotEngine());
           engineBooks = prev.books;
           engineDeleted = prev.deleted;
+          group = prev.group;
         }
         return defaults.undo();
       },
@@ -162,13 +166,40 @@ function fixtureClient() {
           engineUndo.push(snapshotEngine());
           engineBooks = next.books;
           engineDeleted = next.deleted;
+          group = next.group;
         }
         return defaults.redo();
       },
       importManuscript: async () => fixtureReport(),
       appendManuscript: async () => fixtureReport(),
       applyReplaceManuscript: async () => fixtureReport(engineBooks, engineDeleted),
-      inspectStructure: async () => fixtureReport(engineBooks, engineDeleted),
+      inspectStructure: async () => {
+        const report = fixtureReport(engineBooks, engineDeleted);
+        if (!group) return report;
+        const { title, members } = group;
+        const children = report.tree.filter((n) => members.includes(n.id));
+        const tree = report.tree.filter((n) => !members.includes(n.id));
+        tree.splice(report.tree.indexOf(children[0]), 0, {
+          ...children[0], kind: 'part', id: CREATED_NODE, block_count: 0, title, children,
+        });
+        return { ...report, tree, total_nodes: report.total_nodes + 1 };
+      },
+      organizeLiteraryGroup: async (_kind, title, members) => {
+        engineUndo.push(snapshotEngine());
+        engineRedo = [];
+        group = { title, members };
+        return CREATED_NODE;
+      },
+      ungroupLiterary: async () => {
+        engineUndo.push(snapshotEngine());
+        engineRedo = [];
+        const count = group?.members.length ?? 0;
+        group = null;
+        return count;
+      },
+      updateNode: async (id, title) => {
+        if (id === CREATED_NODE && group && title) group = { ...group, title };
+      },
       setPhysicalSplits: async (specs: Array<{ node_ids: number[] }>) => {
         engineUndo.push(snapshotEngine());
         engineRedo = [];
@@ -276,17 +307,12 @@ interface Work {
   /** Brings the open book to the state the work starts from, after the common opening. */
   before?: (store: Store, queue: ReplyQueue) => Promise<void>;
   run: (s: StudioStore) => Promise<unknown> | void;
-  /**
-   * The work selects its own result, even over a chapter picked while it ran: a merge or a split
-   * selects the chapter it made, a new group is selected without opening anything.
-   */
-  selects?: { node: number; opensText: boolean };
   /** The work loads a new book and opens its first chapter, so a pick on the old book is moot. */
   replacesBook?: boolean;
 }
 
 /** Opens Text on chapter 1 with more blocks loaded than one read, then returns to Spread. */
-async function openFixtureBook(work: Work) {
+async function openFixtureBook(work?: Work) {
   const client = fixtureClient();
   const handle = createStudioStore({
     createClient: async () => client,
@@ -306,7 +332,7 @@ async function openFixtureBook(work: Work) {
   }
   const queue = createReplyQueue(client);
   await queue.drain();
-  if (work.before) await work.before(store, queue);
+  if (work?.before) await work.before(store, queue);
   return { handle, store, queue };
 }
 
@@ -327,12 +353,12 @@ const refreshCovers = [
 const WORKS: Work[] = [
   {
     name: 'Undo',
-    covers: ['editorSlice.ts:runHistoryStep', ...refreshCovers],
+    covers: refreshCovers,
     run: (s) => s.undo(),
   },
   {
     name: 'Redo',
-    covers: ['editorSlice.ts:runHistoryStep', ...refreshCovers],
+    covers: refreshCovers,
     run: (s) => s.redo(),
   },
   {
@@ -403,7 +429,7 @@ const WORKS: Work[] = [
   },
   {
     name: 'renaming the open chapter',
-    covers: ['structureSlice.ts:updateNode', ...refreshCovers],
+    covers: refreshCovers,
     run: (s) => s.updateNode(LONG_CHAPTER, 'Renamed'),
   },
   {
@@ -445,7 +471,7 @@ const WORKS: Work[] = [
   },
   {
     name: 'undoing a book split',
-    covers: ['editorSlice.ts:runHistoryStep', ...refreshCovers],
+    covers: refreshCovers,
     before: async (store, queue) => {
       void store.getState().splitVolumeAtNode(2);
       await queue.drain();
@@ -454,7 +480,7 @@ const WORKS: Work[] = [
   },
   {
     name: 'redoing a book split',
-    covers: ['editorSlice.ts:runHistoryStep', ...refreshCovers],
+    covers: refreshCovers,
     before: async (store, queue) => {
       void store.getState().splitVolumeAtNode(2);
       await queue.drain();
@@ -465,12 +491,12 @@ const WORKS: Work[] = [
   },
   {
     name: 'merging a chapter with the previous one',
-    covers: ['structureSlice.ts:changeChapterBoundary', ...refreshCovers],
+    covers: refreshCovers,
     run: (s) => s.mergeNodeWithPrevious(2),
   },
   {
     name: 'merging the only chapter of a book with the previous one',
-    covers: ['structureSlice.ts:changeChapterBoundary', ...refreshCovers],
+    covers: refreshCovers,
     before: async (store, queue) => {
       void store.getState().setPhysicalSplits([
         { title: 'Book 1', node_ids: [1, 2, 3] },
@@ -483,21 +509,21 @@ const WORKS: Work[] = [
   },
   {
     name: 'splitting a chapter at a heading',
-    covers: ['structureSlice.ts:changeChapterBoundary', ...refreshCovers],
+    covers: refreshCovers,
     run: (s) => s.splitChapterAtHeading(2, 1),
   },
   {
     name: 'grouping chapters',
-    covers: [
-      'structureSlice.ts:organizeGroup',
-      'projectLifecycleSlice.ts:refreshStructureAndSettings',
-    ],
-    selects: { node: CREATED_NODE, opensText: false },
-    run: (s) => s.organizeGroup('part', 'Part One', [2, 3]),
+    covers: refreshCovers,
+    run: (s) => s.organizeGroup('part', 'Part One', [4, 5]),
   },
   {
     name: 'ungrouping',
-    covers: ['projectLifecycleSlice.ts:refreshStructureAndSettings'],
+    covers: refreshCovers,
+    before: async (store, queue) => {
+      void store.getState().organizeGroup('part', 'Part One', [3, 4]);
+      await queue.drain();
+    },
     run: (s) => s.ungroupLiterary(CREATED_NODE),
   },
   {
@@ -665,15 +691,10 @@ async function pickDuring(work: Work, pick: Pick, order: ReplyOrder, step: numbe
     const at = `${pick.name} ${order} before step ${step}`;
     const broken: string[] = [];
     const moot = work.replacesBook === true && end.projectGen !== genAtPick;
-    const own = work.selects;
     const tree = end.selectedNodeId;
     // A book picked while the work ran is opened after it, so it also wins over the work's result.
-    const treeOk = moot
-      ? tree === BOOKS[1][0]
-      : tree === target.node || (pick.target === 'current' && tree === own?.node);
-    if (!treeOk) broken.push(`${at}: the tree shows ${tree}, picked ${target.node}`);
-    // A group the work selects opens nothing, so Text keeps the chapter picked before it.
-    const shown = own && tree === own.node && !own.opensText ? target.node : tree;
+    const shown = moot ? BOOKS[1][0] : target.node;
+    if (tree !== shown) broken.push(`${at}: the tree shows ${tree}, picked ${target.node}`);
     if (end.activeChapter?.node_id !== shown) {
       broken.push(`${at}: Text shows ${end.activeChapter?.node_id ?? null}, selected ${shown}`);
     }
@@ -739,6 +760,60 @@ describe('a pick made while earlier work is pending keeps what the screen shows'
       }
     }
     expect(broken).toEqual([]);
+  });
+
+  async function openForGrouping() {
+    const { handle, store, queue } = await openFixtureBook();
+    const s = () => store.getState();
+    const check = async (action: Promise<unknown>, book: number, leaf: number, row = CREATED_NODE) => {
+      await queue.drain();
+      await action;
+      expect(s()).toMatchObject({
+        activeVolumeId: book,
+        volumeSettings: { volume_id: book },
+        selectedNodeId: row,
+        activeChapter: { node_id: leaf },
+        chapterPreview: { node_id: row },
+      });
+      if (leaf === LONG_CHAPTER) expect(s().activeChapter?.blocks).toHaveLength(LOADED_BLOCKS);
+    };
+    return { handle, s, queue, check };
+  }
+
+  it.each([
+    { members: [1, 2], book: 1 },
+    { members: [2, 3], book: 1 },
+    { members: [3, 4], book: 1 },
+    { members: [4, 5], book: 2 },
+  ])('a group of $members previews the divider and edits and prints its opening chapter', async ({
+    members, book,
+  }) => {
+    const { handle, s, queue, check } = await openForGrouping();
+    const opening = members[0];
+    try {
+      await check(s().organizeGroup('part', 'Part One', members), book, opening);
+      const download = s().requestExportPdf('reading');
+      await queue.drain();
+      await download;
+      expect(queue.calls.filter((c) => c.name === 'compileBook').map((c) => c.args[0])).toEqual([book]);
+      await check(s().updateNode(CREATED_NODE, 'New title'), book, opening);
+      await check(s().ungroupLiterary(CREATED_NODE), book, opening, opening);
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it('follows the first printed chapter across exclusion, undo, redo and ungrouping', async () => {
+    const { handle, s, check } = await openForGrouping();
+    try {
+      await check(s().organizeGroup('part', 'Part One', [3, 4]), 1, 3);
+      await check(s().setNodeExcluded(3, true), 2, 4);
+      await check(s().undo(), 1, 3);
+      await check(s().redo(), 2, 4);
+      await check(s().ungroupLiterary(CREATED_NODE), 2, 4, 4);
+    } finally {
+      handle.dispose();
+    }
   });
 });
 

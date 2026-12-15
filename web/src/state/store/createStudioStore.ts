@@ -354,7 +354,6 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       ...exports,
       ...structure,
       appendManuscript: trackEdit(project.actions.appendManuscript),
-      ungroupLiterary: trackEdit(structure.ungroupLiterary),
       ...editor.actions,
       editBlock: trackEdit(editor.actions.editBlock),
       deleteBlock: trackEdit(editor.actions.deleteBlock),

@@ -6,6 +6,7 @@ import {
   importPdfFromWelcome,
   openOptionsSection,
   openStudio,
+  readDownloadBuffer,
   revealTreeRow,
   settleEdit,
   startTutorialFromWelcome,
@@ -542,6 +543,67 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     expect(await mountedRows.count()).toBeLessThan(100);
     await splitsDialog.getByRole('button', { name: 'Cancel' }).click();
     await expect(splitsDialog).toBeHidden();
+  });
+
+  test('a new Part spanning two books opens, edits and prints its first included chapter', async ({ page }) => {
+    await openStudio(page, { width: 1366, height: 860 });
+    const id = (name: string) => page.getByTestId(name);
+    const manuscript = ['Aster', 'Bluebell', 'Clover', 'Daisy']
+      .map((name, index) => `# Chapter ${index + 1}\n\n${name} in the garden.`)
+      .join('\n\n');
+    await id('input-import-file').setInputFiles({
+      name: 'Flowers.md', mimeType: 'text/markdown', buffer: Buffer.from(manuscript),
+    });
+    await id('ribbon-tab-structure').click();
+    await id('tree-node-3').click();
+    await id('ribbon-split-here').click();
+    await expect(id('tree-vol-divider-2')).toHaveAttribute('aria-current', 'true');
+
+    // From Book 2, group chapters 2 and 3 without clicking the new divider afterward.
+    await id('ribbon-group-nodes').click();
+    await id('group-member-2').click();
+    await id('group-kind-select').click();
+    await page.getByRole('option', { name: 'Part', exact: true }).click();
+    await id('group-title-input').fill('Wildflowers');
+    await id('confirm-group-nodes').click();
+    await expect(id('group-nodes-dialog')).toBeHidden();
+    await expect(id('tree-vol-divider-1')).toHaveAttribute('aria-current', 'true');
+    await expect(id('btn-divider-open-first-chapter')).toBeVisible();
+    await id('view-mode-edit').click();
+    await expect(id('block-prose-2-0')).toContainText('Bluebell');
+    await id('block-prose-2-0').click();
+    await id('block-editor-2-0').fill('Snowdrop in the garden.');
+    await id('save-block-2-0').click();
+    await id('ribbon-tab-file').click();
+    const [download] = await Promise.all([
+      page.waitForEvent('download'),
+      id('ribbon-export-reading-pdf').click(),
+    ]);
+    expect(download.suggestedFilename()).toMatch(/-vol1-reading\.pdf$/);
+    const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
+    const loading = getDocument({ data: new Uint8Array(await readDownloadBuffer(download)) });
+    try {
+      const pdf = await loading.promise;
+      let text = '';
+      for (let i = 1; i <= pdf.numPages; i++) {
+        const content = await (await pdf.getPage(i)).getTextContent();
+        text += content.items.map((item) => 'str' in item ? item.str : '').join('');
+      }
+      expect(text).toContain('Snowdrop');
+      expect(text).not.toMatch(/Bluebell|Clover/);
+    } finally {
+      await loading.destroy();
+    }
+
+    // The row stays selected when its first chapter moves out of print.
+    await id('ribbon-tab-structure').click();
+    await id('toggle-exclude-2').click();
+    await expect(id('tree-vol-divider-2')).toHaveAttribute('aria-current', 'true');
+    await expect(id('block-prose-3-0')).toContainText('Clover');
+    await id('view-mode-spread').click();
+    await id('book-tree-2').getByText('Wildflowers').click();
+    await id('btn-divider-open-first-chapter').click();
+    await expect(id('tree-node-3')).toHaveAttribute('aria-selected', 'true');
   });
 
   test('a Part split across books shows "(cont.)" in the next Book folder and opens there; excluded chapters gather in their own section', async ({

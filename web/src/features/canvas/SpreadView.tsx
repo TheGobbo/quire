@@ -26,8 +26,7 @@ import type { BookDiagnostics, PageDirection } from '@/client/types';
 import { useI18n } from '@/i18n';
 import {
   adjacentReadingNodeId,
-  collectLeafIds,
-  findNodeSummary,
+  chapterLocation,
   nodeDisplayTitle,
 } from '@/state/structureTree';
 import { type PageDesignTarget, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
@@ -510,20 +509,14 @@ export function SpreadView() {
     chapterPreview: s.chapterPreview,
   }));
   const { doc, numPages, error, skippedImagePages } = usePdfDocument(compiledPdfBytes);
-  const selectedExcluded = useMemo(() => {
-    if (isPdfProject || !structure || selectedNodeId === null) return false;
-    const assigned = new Set<number>();
-    for (const v of structure.volumes) {
-      for (const nid of v.node_ids ?? []) assigned.add(nid);
-    }
-    if (assigned.size === 0) return false;
-    const summary = findNodeSummary(structure.tree, selectedNodeId);
-    if (summary && summary.children.length > 0) {
-      const leaves = collectLeafIds(summary.children);
-      return leaves.length > 0 && !leaves.some((id) => assigned.has(id));
-    }
-    return !assigned.has(selectedNodeId);
-  }, [isPdfProject, structure, selectedNodeId]);
+  const location = useMemo(
+    () => isPdfProject || !structure || selectedNodeId === null
+      ? null
+      : chapterLocation(structure, selectedNodeId),
+    [isPdfProject, structure, selectedNodeId],
+  );
+  const selectedExcluded = location?.volumeId === null &&
+    Boolean(structure?.volumes.some((v) => v.node_ids?.length));
 
   if (error) {
     return (
@@ -536,12 +529,12 @@ export function SpreadView() {
     );
   }
   if (selectedExcluded && chapterPreview?.node_id === selectedNodeId) {
-    return <PreviewSpread isExcluded />;
+    return <PreviewSpread location={location} isExcluded />;
   }
   if (doc && numPages > 0) {
     return <CompiledSpread doc={doc} numPages={numPages} skippedImagePages={skippedImagePages} />;
   }
-  return <PreviewSpread isExcluded={selectedExcluded} />;
+  return <PreviewSpread location={location} isExcluded={selectedExcluded} />;
 }
 
 function specialPageDesignTarget(
@@ -847,7 +840,10 @@ function CompiledSpread({
   );
 }
 
-function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
+function PreviewSpread({ location, isExcluded }: {
+  location: ReturnType<typeof chapterLocation> | null;
+  isExcluded: boolean;
+}) {
   const { t, tp } = useI18n();
   const store = useStudioStoreApi();
   const isPhone = usePhoneLayout();
@@ -893,19 +889,13 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
   const [moreOpen, setMoreOpen] = usePillMoreSheet(isPhone, ribbonSheetOpen, leftPaneOpen);
   const [layoutOverride, setLayoutOverride] = useState<'single' | 'spread' | null>(null);
   const [dismissedExcludedNodeId, setDismissedExcludedNodeId] = useState<number | null>(null);
-  const selectedSummary = useMemo(
-    () => (structure && selectedNodeId !== null ? findNodeSummary(structure.tree, selectedNodeId) : null),
-    [structure, selectedNodeId],
-  );
+  const selectedSummary = location?.summary;
   const isContainerDividerPreview = Boolean(
     selectedSummary &&
       selectedSummary.children.length > 0 &&
       chapterPreview?.node_id === selectedSummary.id,
   );
-  const firstChildLeafId = useMemo(
-    () => (selectedSummary && selectedSummary.children.length > 0 ? collectLeafIds(selectedSummary.children)[0] : undefined),
-    [selectedSummary],
-  );
+  const firstChildLeafId = location?.container ? location.leafId : undefined;
   const previewKind = selectedSummary?.id === chapterPreview?.node_id ? selectedSummary?.kind : undefined;
   const previewLabel = previewKind === 'chapter'
     ? t('canvas.quickPreviewBadge')

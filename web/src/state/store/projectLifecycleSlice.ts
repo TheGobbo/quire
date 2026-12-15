@@ -22,6 +22,7 @@ import {
   findFirstLeafNodeId,
   initialEditToolState,
   MEMORY_PROFILE_VIEW,
+  readChapterBlocks,
   sniffDroppedFileKind,
   structureSlicePatch,
 } from './helpers';
@@ -405,16 +406,11 @@ export function createProjectLifecycleSlice(
     }
   };
 
-  const refreshStructureAndSettings = async (
-    volId?: number,
+  const refreshStructureAndSettings: StoreInternals['refreshStructureAndSettings'] = async (
+    volId,
     limit = get().treeLimit,
-    opts?: {
-      fromHistory?: boolean;
-      historyEvicted?: boolean;
-      fallbackNodeId?: number | null;
-      removedNodeId?: number | null;
-    },
-  ): Promise<{ report: StructureReport; volumeId: number; nodeReplaced: boolean } | null> => {
+    opts,
+  ) => {
     const client = get().client;
     if (!client) return null;
     const gen = get().projectGen;
@@ -442,6 +438,7 @@ export function createProjectLifecycleSlice(
       expectedGen: gen,
       report,
       preferredVolumeId: volId,
+      selectResult: opts?.selectResult,
       fallbackNodeId: opts?.fallbackNodeId,
       removedNodeId: opts?.removedNodeId,
       extra: structureSlicePatch(report),
@@ -453,26 +450,36 @@ export function createProjectLifecycleSlice(
     }
     h.scheduleDraftSnapshot(report.title, report.asset_bytes);
 
-    const nextVolId = refreshed.volumeId;
+    const { pick, leafId, needsChapter } = refreshed;
+    const nextVolId = pick.volumeId;
+    const loaded = get().activeChapter;
+    const readText = leafId !== undefined &&
+      (needsChapter || opts?.fromHistory || opts?.changedChapters?.includes(leafId));
     try {
-      const [settings, imgs] = await Promise.all([
+      const [settings, imgs, chapter] = await Promise.all([
         client.getVolumeSettings(nextVolId),
         client.inspectImages(nextVolId),
+        readText
+          ? h.runAction((c) => readChapterBlocks(
+              c, leafId, loaded?.node_id === leafId ? Math.max(80, loaded.blocks.length) : 80,
+            ))
+          : undefined,
       ]);
       if (get().projectGen !== gen) return null;
-      if (selection.isVolumePickCurrent(refreshed.pick)) {
+      if (selection.isVolumePickCurrent(pick)) {
         set({ volumeSettings: h.withQueuedOptimistic(nextVolId, settings), images: imgs });
       }
+      if (chapter !== undefined) selection.showForPick(pick, { chapter });
     } catch (error) {
       if (get().projectGen !== gen) return null;
       if (get().isPdfProject) await internals.invalidateCompiled(false);
-      else selection.showForPick(refreshed.pick, { chapter: null, preview: null });
+      else selection.showForPick(pick, { chapter: null, preview: null });
       throw error;
     }
     if (get().isPdfProject && !(await refreshPdfAfterWrite(client, nextVolId, !!opts?.fromHistory))) {
       return null;
     }
-    return { report, volumeId: nextVolId, nodeReplaced: refreshed.nodeReplaced };
+    return report;
   };
 
 
@@ -935,7 +942,6 @@ export function createProjectLifecycleSlice(
             // The replacement can reuse node IDs for entirely different text.
             selection.refreshInPlace({
               expectedGen: genAtStart,
-              nodeId: get().selectedNodeId,
               bumpNode: true,
               chapter: null,
             });
@@ -969,10 +975,10 @@ export function createProjectLifecycleSlice(
             await internals.invalidateCompiled(true);
             h.pushToast(
               'ok',
-              deps.i18n.tp('toast.replacedManuscriptSource', refreshed.report.chapter_count, {
+              deps.i18n.tp('toast.replacedManuscriptSource', refreshed.chapter_count, {
                 count:
-                  deps.i18n.formatNumber?.(refreshed.report.chapter_count, 0) ??
-                  String(refreshed.report.chapter_count),
+                  deps.i18n.formatNumber?.(refreshed.chapter_count, 0) ??
+                  String(refreshed.chapter_count),
               }),
             );
             const notice = formatBookChanges(report.structured_warnings ?? [], deps.i18n);
