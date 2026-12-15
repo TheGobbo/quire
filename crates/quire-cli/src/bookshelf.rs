@@ -12,7 +12,9 @@ use quire_core::session::{QuireSession, StructureReport};
 use quire_core::sha256::{Sha256Hasher, sha256_bytes};
 
 use crate::files::generate_opaque_token;
-use crate::host::{HostOpError, atomic_copy_file, atomic_write};
+use crate::host::{HostOpError, PendingFile};
+
+mod save;
 
 const MAX_CHECKPOINTS: usize = 8;
 static SLUG_FALLBACK_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -361,41 +363,29 @@ fn commit_bookshelf_save_at(
     }
 
     let cp_dir = proj_dir.join("checkpoints");
-    fs::create_dir_all(&cp_dir)
-        .map_err(|e| HostOpError::io(format!("create bookshelf dir: {e}")))?;
-    let explicit_tag = label.and_then(sanitize_checkpoint_tag);
-    let mut wrote_checkpoint = false;
+    let mut save = save::PendingSave::start(&proj_dir)?;
+    let current = (!unchanged)
+        .then(|| PendingFile::write(&current_path, archive.bytes))
+        .transpose()?;
 
-    // Before overwriting `current.quire`, preserve any unsnapshotted prior revision in a rolling
-    // `auto` checkpoint so untagged saves before a tagged or subsequent save are never lost.
+    // Preserve an unsnapshotted prior revision, including before tagged saves.
     if let Some(previous) = existing
         && !unchanged
         && !latest_checkpoint_matches(&cp_dir, previous, None)
     {
-        let cp_name = unique_checkpoint_name(&cp_dir, now_unix, "auto");
-        atomic_copy_file(&current_path, &cp_dir.join(&cp_name))?;
-        wrote_checkpoint = true;
+        save.checkpoint(now_unix, "auto", |path| {
+            PendingFile::copy(&current_path, path)
+        })?;
     }
 
-    if !unchanged {
-        atomic_write(&current_path, archive.bytes)?;
-    }
-
-    // A tagged save always snapshots the bytes being saved right now under that tag, avoiding
-    // duplicate back-to-back writes when the latest checkpoint already holds the same bytes and tag.
-    if let Some(cp_tag) = explicit_tag.as_deref()
-        && !latest_checkpoint_matches(&cp_dir, archive.revision, Some(cp_tag))
+    if let Some(tag) = label.and_then(sanitize_checkpoint_tag)
+        && !latest_checkpoint_matches(&cp_dir, archive.revision, Some(&tag))
     {
-        let cp_name = unique_checkpoint_name(&cp_dir, now_unix, cp_tag);
-        atomic_write(&cp_dir.join(&cp_name), archive.bytes)?;
-        wrote_checkpoint = true;
+        save.checkpoint(now_unix, &tag, |path| {
+            PendingFile::write(path, archive.bytes)
+        })?;
     }
 
-    if wrote_checkpoint {
-        prune_old_checkpoints(&cp_dir, MAX_CHECKPOINTS);
-    }
-
-    let checkpoints = list_checkpoints(&cp_dir);
     let entry = BookshelfEntry {
         project_id: pid,
         book_key,
@@ -407,13 +397,9 @@ fn commit_bookshelf_save_at(
         total_words,
         saved_at_unix: now_unix,
         archive_bytes: archive.bytes.len(),
-        checkpoints,
+        checkpoints: Vec::new(),
     };
-
-    let meta_bytes =
-        serde_json::to_vec_pretty(&entry).map_err(|e| HostOpError::io(e.to_string()))?;
-    atomic_write(&proj_dir.join("meta.json"), &meta_bytes)?;
-    Ok(entry)
+    save.publish(entry, current)
 }
 
 fn read_bookshelf_archive_opt_in(
@@ -549,38 +535,27 @@ fn checkpoint_has_tag(name: &str, tag: &str) -> bool {
     }
 }
 
-/// Allocates `cp-{unix_sec}-{seq:04}-{tag}.quire` with `seq = max_existing_seq + 1` across all
-/// checkpoints for `unix_sec` regardless of tag, so pruning older sequences never causes a new
-/// checkpoint to reuse a low sequence number and immediately get pruned as oldest.
-fn unique_checkpoint_name(cp_dir: &Path, unix_sec: u64, tag: &str) -> String {
-    let mut max_seq = 0u32;
-    if let Ok(entries) = fs::read_dir(cp_dir) {
-        for entry in entries.flatten() {
-            let Some(name) = entry.file_name().to_str().map(String::from) else {
-                continue;
-            };
-            if !name.ends_with(".quire") {
-                continue;
-            }
-            let (sec, seq) = checkpoint_age_key(&name);
-            if sec == unix_sec {
-                max_seq = max_seq.max(seq);
-            }
+/// Order new restore points after all existing ones, even if the clock moves
+/// backwards or a legacy "-latest" tag has used the last sequence number.
+fn unique_checkpoint_name(cp_dir: &Path, now: u64, tag: &str) -> Result<String, HostOpError> {
+    let read_error = |e| HostOpError::io(format!("list checkpoints: {e}"));
+    let mut last = (now, 0);
+    for item in fs::read_dir(cp_dir).map_err(read_error)? {
+        let filename = item.map_err(read_error)?.file_name();
+        if let Some(name) = filename.to_str() {
+            last = last.max(checkpoint_age_key(name));
         }
     }
-    let next_seq = max_seq.saturating_add(1);
-    let candidate = format!("cp-{unix_sec}-{next_seq:04}-{tag}.quire");
-    if !cp_dir.join(&candidate).exists() {
-        return candidate;
-    }
-    // Only reachable if a legacy `-latest` checkpoint saturated `max_seq` at `u32::MAX`.
-    for n in 2..=999u32 {
-        let fallback = format!("cp-{unix_sec}-{next_seq:04}-{tag}-{n}.quire");
-        if !cp_dir.join(&fallback).exists() {
-            return fallback;
-        }
-    }
-    candidate
+    let (seconds, sequence) = match last.1.checked_add(1) {
+        Some(next) => (last.0, next),
+        None => (
+            last.0
+                .checked_add(1)
+                .ok_or_else(|| HostOpError::io("no available checkpoint name"))?,
+            1,
+        ),
+    };
+    Ok(format!("cp-{seconds}-{sequence:04}-{tag}.quire"))
 }
 
 /// Age key of a checkpoint filename: `(unix_sec, seq)`, larger is newer. Current filenames carry
@@ -876,6 +851,95 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
+    fn a_refused_checkpoint_leaves_the_saved_revision_open_for_retry() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = std::env::temp_dir().join(format!("quire-shelf-refused-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let store = BookshelfStore::new(tmp.clone());
+        let mut session = sample_session();
+        let (entry, active) = store
+            .save(&mut session, Some("book"), Some("first"), None)
+            .unwrap();
+        let current = tmp.join("book/current.quire");
+        let checkpoint_dir = tmp.join("book/checkpoints");
+        let saved = fs::read(&current).unwrap();
+        session.edit_block(NodeId(1), 0, "New text".into()).unwrap();
+
+        let permissions = fs::metadata(&checkpoint_dir).unwrap().permissions();
+        fs::set_permissions(&checkpoint_dir, fs::Permissions::from_mode(0o500)).unwrap();
+        // A privileged test runner may bypass the read-only directory.
+        let denied = File::create(checkpoint_dir.join("probe")).is_err();
+        let result = store.save(&mut session, None, Some("second"), Some(&active));
+        fs::set_permissions(&checkpoint_dir, permissions).unwrap();
+        if denied {
+            assert!(result.is_err());
+            assert_eq!(fs::read(&current).unwrap(), saved);
+            assert_eq!(store.list().unwrap()[0].checkpoints, entry.checkpoints);
+            let (updated, _) = store
+                .save(&mut session, None, Some("second"), Some(&active))
+                .unwrap();
+            assert_eq!(updated.checkpoints.len(), 2);
+            assert_ne!(fs::read(&current).unwrap(), saved);
+        }
+        let _ = fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn a_failed_final_rename_rolls_back_metadata_and_does_not_prune_old_checkpoints() {
+        let tmp = std::env::temp_dir().join(format!("quire-shelf-rollback-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let store = BookshelfStore::new(tmp.clone());
+        let mut session = sample_session();
+        let mut active = None;
+        for i in 0..MAX_CHECKPOINTS {
+            let (_, next) = store
+                .save(
+                    &mut session,
+                    Some("book"),
+                    Some(&i.to_string()),
+                    active.as_ref(),
+                )
+                .unwrap();
+            active = Some(next);
+        }
+        let dir = tmp.join("book");
+        let before = store.list().unwrap().remove(0);
+        let meta = fs::read(dir.join("meta.json")).unwrap();
+        let saved = fs::read(dir.join("current.quire")).unwrap();
+        assert_eq!(before.checkpoints.len(), MAX_CHECKPOINTS);
+        let mut pending = save::PendingSave::start(&dir).unwrap();
+        pending
+            .checkpoint(1, "test", |path| PendingFile::write(path, b"trial"))
+            .unwrap();
+        let mut changed = before.clone();
+        changed.title = "Not published".into();
+        // Renaming a file onto an existing directory fails on every host.
+        let blocked = PendingFile::write(&dir.join("checkpoints"), b"trial").unwrap();
+        assert!(pending.publish(changed, Some(blocked)).is_err());
+        assert_eq!(fs::read(dir.join("meta.json")).unwrap(), meta);
+        assert_eq!(fs::read(dir.join("current.quire")).unwrap(), saved);
+        assert_eq!(store.list().unwrap()[0].checkpoints, before.checkpoints);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 3);
+        let _ = fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn new_checkpoints_stay_newest_after_clock_rollback_and_legacy_saturation() {
+        let tmp = std::env::temp_dir().join(format!("quire-shelf-clock-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        fs::write(tmp.join("cp-800-auto-latest.quire"), b"old").unwrap();
+        for i in 1..=MAX_CHECKPOINTS * 2 {
+            let name = unique_checkpoint_name(&tmp, 800 - i as u64, "draft").unwrap();
+            fs::write(tmp.join(&name), i.to_string()).unwrap();
+            prune_old_checkpoints(&tmp, MAX_CHECKPOINTS);
+            assert_eq!(list_checkpoints(&tmp)[0], name);
+        }
+        let _ = fs::remove_dir_all(tmp);
+    }
+
+    #[test]
     fn a_checkpoint_can_recover_a_missing_current_file() {
         let tmp =
             std::env::temp_dir().join(format!("quire-bookshelf-recover-{}", std::process::id()));
@@ -913,7 +977,7 @@ mod tests {
         let sec = 1_700_000_000u64;
         let mut written = Vec::new();
         for i in 1..=12u8 {
-            let name = unique_checkpoint_name(&cp_dir, sec, "pre-print");
+            let name = unique_checkpoint_name(&cp_dir, sec, "pre-print").unwrap();
             fs::write(cp_dir.join(&name), [i]).unwrap();
             written.push(name);
         }
