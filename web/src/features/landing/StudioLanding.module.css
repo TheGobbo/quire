@@ -430,7 +430,12 @@
   transition-timing-function: var(--q-ease);
 }
 
-.importCard:hover:not([data-drop-active]) {
+.importCard:disabled {
+  opacity: var(--q-disabled-opacity);
+  cursor: not-allowed;
+}
+
+.importCard:hover:not(:disabled):not([data-drop-active]) {
   border-color: var(--q-ink-muted);
   transition-duration: var(--q-dur-in);
 }

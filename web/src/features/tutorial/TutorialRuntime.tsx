@@ -10,13 +10,14 @@ import {
   useState,
 } from 'react';
 import type { StoreApi } from 'zustand/vanilla';
+import { bookFilesAllowed, canReceiveBookFiles } from '@/features/BookFileInput';
 import { useNudgePreview } from '@/features/inspector/useNudgePreview';
 import { detectVisitorPlatform } from '@/features/panels/visitorPlatform';
-import { type StudioStore, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
+import { type StudioStore, useStudioSelector, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import { modalDialogOpen, useCoarsePointer, useMediaQuery, usePhoneLayout } from '@/ui';
 import { prefersReducedMotion } from './confetti';
 import { preloadConfettiSound, primeConfettiSound, releaseConfettiSound } from './confettiSound';
-import { useModalDialogShown } from './dialogPresence';
+import { useGuideDialogs } from './dialogPresence';
 import { SAMPLE_MANIFEST } from './manifest';
 import { checkRows, type RowProgress, STEPS, type TutorialStep } from './steps';
 import type { GuideActions, GuideState } from './tutorialView';
@@ -230,7 +231,9 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
   const mac = useMemo(() => detectVisitorPlatform()?.startsWith('macos') ?? false, []);
   const roomy = useMediaQuery('(min-width: 1121px)');
   const beside = useMediaQuery('(min-width: 1121px) and (min-height: 701px)');
-  const modal = useModalDialogShown(active);
+  const finish = active && index === STEPS.length;
+  const { modal, fileSurface } = useGuideDialogs(active, finish);
+  const canImport = useStudioSelector((s) => finish && bookFilesAllowed(s, fileSurface));
 
   const [shortInspector, setShortInspector] = useState(false);
   const [folded, setFolded] = useState(false);
@@ -467,13 +470,14 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
         keepGuideFocus();
         finishTutorial();
       },
-      importFile: () => {
-        // Inside the click, so the browser lets the picker open.
-        pickerRef.current?.click();
+      importFile: !canImport ? undefined : () => {
+        // A dialog can change before the guide's next frame.
+        if (!pickerRef.current || !canReceiveBookFiles(store.getState())) return;
+        pickerRef.current.click();
         finishTutorial();
       },
     }),
-    [index, navigate, finishTutorial],
+    [index, navigate, finishTutorial, canImport, store],
   );
 
   const unfoldable = folded && !modal && (phone || (!inspectorOpen && (!editReviewOpen || roomy)));

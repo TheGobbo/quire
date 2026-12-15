@@ -5,7 +5,7 @@ import type { CoreCommand, TypographyPatch } from '../src/client/generated/core'
 export async function whilePending(
   page: Page,
   request: { chapters: number } | 'scan' | 'split' | 'organize' | 'partition' | 'preset'
-    | 'combine' | 'manuscript' | 'archive' | 'undo' | 'bookTitle',
+    | 'import' | 'preview' | 'compile' | 'combine' | 'manuscript' | 'archive' | 'undo' | 'bookTitle',
   start: () => Promise<void>,
   check: () => Promise<void>,
 ) {
@@ -34,6 +34,9 @@ export async function whilePending(
             organize: name === 'update_node' || name === 'group_nodes',
             partition: name === 'set_explicit_splits' && !fields?.dry_run,
             preset: name === 'export_preset',
+            import: name === 'import_source',
+            preview: name === 'preview_chapter',
+            compile: name === 'compile_book',
             combine: name === 'import_manuscripts',
             manuscript: name === 'export_manuscript',
             archive: name === 'save_project_archive' && fields?.include_system_fonts,
@@ -60,6 +63,9 @@ export async function whilePending(
           organize: action && 'organize_literary' in action,
           partition: explicit?.dry_run === false,
           preset: action && 'export_preset' in action,
+          import: message?.method === 'importManuscript',
+          preview: action && 'preview_chapter' in action,
+          compile: message?.method === 'compileBook',
           combine: message?.method === 'importManuscripts',
           manuscript: message?.method === 'exportManuscript',
           archive: message?.method === 'exportProjectArchive',

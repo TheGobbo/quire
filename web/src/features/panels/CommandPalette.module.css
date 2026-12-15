@@ -100,6 +100,11 @@
   border-color: var(--q-border-subtle);
 }
 
+.paletteItem[aria-disabled="true"] {
+  opacity: var(--q-disabled-opacity);
+  cursor: not-allowed;
+}
+
 .paletteItemHead {
   display: flex;
   align-items: center;

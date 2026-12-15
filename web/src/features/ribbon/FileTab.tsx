@@ -62,6 +62,7 @@ export function FileTab({ onOpen }: { onOpen: () => void }) {
           variant="ribbon"
           icon={<FolderOpen />}
           title={t('tip.openFile')}
+          disabled={structuralBusy}
           testId="ribbon-open-file"
           onClick={onOpen}
           {...cmdLabel(t('file.openFile'))}
