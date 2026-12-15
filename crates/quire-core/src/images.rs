@@ -332,22 +332,26 @@ pub struct AssetBatchStageReport {
     pub ambiguous_count: usize,
     pub unmatched_count: usize,
     pub unmatched_omitted: usize,
-    /// Remaining project archive headroom (bytes) before applying any row in this batch.
+    /// Remaining archive-wide budget in bytes for required uncompressed content.
+    /// Automatic fallback fonts are optional and can vary by host.
     pub project_headroom_bytes: i64,
-    /// Signed change in uncompressed archive bytes, including replacement metadata.
+    /// Signed change in required uncompressed bytes, including replacement metadata.
     pub projected_delta_bytes: i64,
-    /// Non-zero when applying all `matched` rows would exceed the maximum project archive budget.
+    /// Additional bytes over the project.json or total limit for all matched rows.
     pub over_limit_bytes: usize,
     pub rows: Vec<AssetBatchRow>,
 }
 
-/// Exact archive impact of a selection from a staged illustration batch.
+/// Archive impact of the selected illustrations using the same required content
+/// as staging. Optional automatic fallback fonts can be omitted at save time.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct AssetBatchSelectionReport {
     pub batch_id: String,
     pub state_version: u64,
+    /// Signed change in required uncompressed bytes, including replacement metadata.
     pub projected_delta_bytes: i64,
+    /// Additional bytes over the project.json or total limit for the selected rows.
     pub over_limit_bytes: usize,
 }
 

@@ -124,13 +124,13 @@ impl QuireSession {
         mut apply: impl FnMut(&mut super::Project, bool, EditCapacity) -> Result<(T, bool), EditError>,
     ) -> Result<T, SessionError> {
         let before = self.edit_archive_capacity()?;
-        let reserve = self.reserve_fallbacks(self.project()?);
+        let reserve = self.reserve_fallbacks(self.project()?, before);
         if !dry_run {
             *snapshot = capture(self);
         }
-        let first = before.after(reserve.unwrap_or(0));
-        let attempt = match first {
-            Ok(budget) => apply(self.project_mut()?, dry_run, budget),
+        let budget = reserve.unwrap_or(before);
+        let attempt = match budget.check_change(before) {
+            Ok(()) => apply(self.project_mut()?, dry_run, budget),
             Err(limit) => Err(EditError::ArchiveFull(limit)),
         };
         let (output, refresh, verify) = match attempt {

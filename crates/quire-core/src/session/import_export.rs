@@ -1294,7 +1294,11 @@ impl QuireSession {
     /// A different script can activate an archived face even when the edit
     /// shrinks the text. This upper bound only decides whether to recheck the
     /// candidate. It never rejects a change or selects files for a real export.
-    pub(super) fn reserve_fallbacks(&self, project: &Project) -> Option<i64> {
+    pub(super) fn reserve_fallbacks(
+        &self,
+        project: &Project,
+        before: EditCapacity,
+    ) -> Option<EditCapacity> {
         if self.archive_fonts.is_empty() {
             return None;
         }
@@ -1325,7 +1329,10 @@ impl QuireSession {
             possible.items.insert(id, Asset::new(mime, Vec::new()));
             bytes += font.bytes.len() as i64;
         }
-        Some(bytes + crate::archive::json_bytes(&BTreeMap::from([("custom_fonts", possible)])))
+        // project.json stores names and MIME types. Charging the font payload
+        // against that entry too can force a whole-book snapshot on a dry run.
+        let metadata = crate::archive::json_bytes(&BTreeMap::from([("custom_fonts", possible)]));
+        Some(before.changed(metadata, bytes))
     }
 
     /// Check a validated craft upload before either host persists it. A smaller
