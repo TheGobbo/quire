@@ -5,7 +5,7 @@ use crate::diagnostics::{
 };
 use crate::error::RangeUnit;
 use crate::error::{ErrorReason, SessionError};
-use crate::impose::{ImpositionSpec, plan::checked_page_range, plan_signatures_for_document};
+use crate::impose::{plan::checked_page_range, plan_signatures_for_document};
 use crate::model::bounds::{BOUNDS, IntBound, MAX_PAGE_SUBTITLE_CHARS, MAX_PAGE_TITLE_CHARS};
 use crate::model::{
     AddedPagePosition, AssetId, Block, CreepMode, DropCapStyle, NodeId, PageArtworkFraming,
@@ -570,49 +570,23 @@ impl QuireSession {
         expected_state_version: Option<u64>,
     ) -> Result<VolumeSettingsView, SessionError> {
         let sw = Stopwatch::start();
-        let mut snap = None;
-        let mut changed = false;
         let res = (|| {
             self.require_editable_work("set_typography")?;
             self.check_expected_state_version(expected_state_version)?;
-            {
-                let project = self.project_mut()?;
-                let (next_vol, will_change) = {
-                    let vol = project
-                        .volume(volume_id)
-                        .ok_or(SessionError::VolumeNotFound(volume_id))?;
-                    apply_typography_patch(project, vol, patch)?
-                };
-                if will_change {
-                    snap = Some(super::ProjectSnapshot {
-                        action: "set_typography".into(),
-                        scope: super::HistoryScope::default(),
-                        tree: super::TreeSnapshot::Unchanged,
-                        volumes: project.volumes.clone(),
-                        image_overrides: project.image_overrides.clone(),
-                        work_meta: None,
-                        asset_delta: super::AssetDeltaSnapshot::default(),
-                        replaced_asset_ids_delta: Vec::new(),
-                    });
-                    let vol_mut = project
-                        .volume_mut(volume_id)
-                        .ok_or(SessionError::VolumeNotFound(volume_id))?;
-                    *vol_mut = next_vol;
-                    changed = true;
-                }
-            }
-
+            let project = self.project()?;
+            let book = project
+                .volume(volume_id)
+                .ok_or(SessionError::VolumeNotFound(volume_id))?;
+            let (candidate, changed) = apply_typography_patch(project, book, patch)?;
             if changed {
-                self.invalidate_compiled_volume(volume_id);
+                self.commit_book(
+                    "set_typography",
+                    candidate,
+                    Self::invalidate_compiled_volume,
+                )?;
             }
             self.get_volume_settings(volume_id)
         })();
-        if res.is_ok()
-            && changed
-            && let Some(s) = snap
-        {
-            self.push_snapshot(s);
-        }
         self.record_result("set_typography", &sw, res, |v| {
             format!(
                 "vol={} size={}pt leading={}pt",
@@ -647,7 +621,10 @@ impl QuireSession {
         let before_sheets = before_plan.total_sheets;
         let before_blanks = before_plan.blank_pages;
 
-        let (candidate, _) = apply_typography_patch(project, vol, patch)?;
+        let (candidate, changed) = apply_typography_patch(project, vol, patch)?;
+        if changed {
+            self.book_edit_capacity(&candidate)?;
+        }
 
         let after_est = estimate_volume_pagination(work, &candidate, 1.0, &continued);
         let after_plan =
@@ -702,11 +679,7 @@ impl QuireSession {
         patch: ImpositionPatch,
     ) -> Result<VolumeSettingsView, SessionError> {
         let sw = Stopwatch::start();
-        let mut snap = None;
-        let mut changed = false;
-        let mut invalidate_pdf = false;
         let res = (|| {
-            let mut updated_imposition: Option<(ImpositionSpec, f64)> = None;
             let compiled_total_pages = self
                 .project
                 .as_ref()
@@ -716,8 +689,8 @@ impl QuireSession {
                         .get(&volume_id)
                         .map(|c| c.diagnostics.total_pages)
                 });
-            {
-                let project = self.project_mut()?;
+            let (candidate, invalidate_pdf) = {
+                let project = self.project()?;
                 let vol = project
                     .volume(volume_id)
                     .ok_or(SessionError::VolumeNotFound(volume_id))?;
@@ -847,71 +820,46 @@ impl QuireSession {
                     checked_page_range(&segments, compiled_total_pages)?;
                 }
 
-                let is_pdf = project.is_pdf();
-                let (will_change, layout_dir_sync) = {
-                    let vol_ref = project
-                        .volume(volume_id)
-                        .ok_or(SessionError::VolumeNotFound(volume_id))?;
-                    let dir_sync = patch.page_direction.is_some()
-                        && vol_ref.layout.page_direction != next_imp.page_direction;
-                    let differs = vol_ref.imposition != next_imp
-                        || (vol_ref.paper_caliper_mm - next_caliper).abs() > 1e-9
-                        || dir_sync;
-                    (differs, dir_sync)
-                };
-                if will_change {
-                    snap = Some(super::ProjectSnapshot {
-                        action: "set_imposition".into(),
-                        scope: super::HistoryScope::default(),
-                        tree: super::TreeSnapshot::Unchanged,
-                        volumes: project.volumes.clone(),
-                        image_overrides: project.image_overrides.clone(),
-                        work_meta: None,
-                        asset_delta: super::AssetDeltaSnapshot::default(),
-                        replaced_asset_ids_delta: Vec::new(),
-                    });
-                    let vol_mut = project
-                        .volume_mut(volume_id)
-                        .ok_or(SessionError::VolumeNotFound(volume_id))?;
-                    if patch.page_direction.is_some() {
-                        vol_mut.layout.page_direction = next_imp.page_direction;
-                    }
-                    vol_mut.imposition = next_imp.clone();
-                    vol_mut.paper_caliper_mm = next_caliper;
-                    changed = true;
-                    invalidate_pdf = layout_dir_sync && !is_pdf;
-                    updated_imposition = Some((next_imp, next_caliper));
+                let dir_sync = patch.page_direction.is_some()
+                    && vol.layout.page_direction != next_imp.page_direction;
+                if vol.imposition == next_imp
+                    && (vol.paper_caliper_mm - next_caliper).abs() <= 1e-9
+                    && !dir_sync
+                {
+                    return self.get_volume_settings(volume_id);
                 }
-            }
-
-            if changed {
+                let mut candidate = vol.clone();
+                if patch.page_direction.is_some() {
+                    candidate.layout.page_direction = next_imp.page_direction;
+                }
+                candidate.imposition = next_imp;
+                candidate.paper_caliper_mm = next_caliper;
+                (candidate, dir_sync && !project.is_pdf())
+            };
+            self.commit_book(
+                "set_imposition",
+                candidate,
                 if invalidate_pdf {
-                    self.invalidate_compiled_volume(volume_id);
+                    Self::invalidate_compiled_volume
                 } else {
-                    self.invalidate_nudge_volume(volume_id);
-                    if let (Some(cached), Some((imp, caliper))) =
-                        (self.compiled_cache.get_mut(&volume_id), updated_imposition)
-                        && let Some(project) = self.project.as_ref()
-                        && let Some(vol) = project.volume(volume_id)
-                    {
-                        refresh_imposition_diagnostics(
-                            &mut cached.diagnostics,
-                            &vol.layout,
-                            project.pdf_source(),
-                            &imp,
-                            caliper,
-                        );
-                    }
-                }
+                    Self::invalidate_nudge_volume
+                },
+            )?;
+            if !invalidate_pdf
+                && let Some(cached) = self.compiled_cache.get_mut(&volume_id)
+                && let Some(project) = self.project.as_ref()
+                && let Some(vol) = project.volume(volume_id)
+            {
+                refresh_imposition_diagnostics(
+                    &mut cached.diagnostics,
+                    &vol.layout,
+                    project.pdf_source(),
+                    &vol.imposition,
+                    vol.paper_caliper_mm,
+                );
             }
             self.get_volume_settings(volume_id)
         })();
-        if res.is_ok()
-            && changed
-            && let Some(s) = snap
-        {
-            self.push_snapshot(s);
-        }
         self.record_result("set_imposition", &sw, res, |v| {
             let mode = match v.imposition.creep_mode {
                 CreepMode::Manual => "manual",

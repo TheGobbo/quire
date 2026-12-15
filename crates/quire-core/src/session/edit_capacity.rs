@@ -93,7 +93,7 @@ fn check_boundary(
         for total in [false, true] {
             let mut s = session(project);
             let version = s.state_version();
-            s.edit_capacity = Some(if total {
+            s.edit_capacity = std::sync::OnceLock::from(if total {
                 EditCapacity::new(
                     original,
                     MAX_ARCHIVE_TOTAL_BYTES - (original + remaining) as usize,
@@ -208,7 +208,7 @@ fn fill_manifest(s: &mut QuireSession) {
         .import_warnings
         .last_mut()
         .unwrap() = "w".repeat(available);
-    s.edit_capacity = None;
+    s.edit_capacity.take();
 }
 
 #[test]
@@ -230,7 +230,18 @@ fn rejected_edits_and_history_transitions_preserve_version_contents_ids_and_both
         .unwrap()
         .clone();
     fill_manifest(&mut s);
+    let split = |n| crate::structure::PhysicalSplitSpec {
+        title: format!("New book {n}"),
+        subtitle: None,
+        author_line: None,
+        node_ids: vec![NodeId(n)],
+        include_toc: None,
+        toc: None,
+    };
     for err in [
+        s.preview_physical_splits(vec![split(1), split(2)], None)
+            .unwrap_err(),
+        s.set_physical_splits(vec![split(1), split(2)]).unwrap_err(),
         s.update_node(
             NodeId(3),
             Some("A much longer group title".into()),
@@ -278,7 +289,7 @@ fn rejected_edits_and_history_transitions_preserve_version_contents_ids_and_both
         .unwrap()
         .import_warnings
         .clear();
-    s.edit_capacity = None;
+    s.edit_capacity.take();
     s.redo().unwrap();
     s.undo().unwrap();
     s.undo().unwrap();
@@ -364,4 +375,58 @@ fn activating_an_embedded_fallback_counts_even_when_the_new_text_is_shorter() {
         .unwrap();
     assert_eq!(report.replacements, 1);
     assert_eq!((s.undo_depth(), s.redo_depth()), (1, 0));
+}
+
+#[test]
+fn book_settings_and_repeated_previews_use_the_same_archive_delta_as_export() {
+    let project = illustrated_project();
+    for patch in [
+        TypographyPatch {
+            title: Some("A larger title with \"quotes\"".into()),
+            ..Default::default()
+        },
+        TypographyPatch {
+            title: Some("A".into()),
+            ..Default::default()
+        },
+        TypographyPatch {
+            margin_outer_mm: Some(14.3456),
+            ..Default::default()
+        },
+    ] {
+        check_boundary(&project, true, |s, dry| {
+            if dry {
+                s.preview_typography_impact(1, patch.clone(), None)
+                    .map(drop)
+            } else {
+                s.set_typography(1, patch.clone()).map(drop)
+            }
+        });
+    }
+    check_boundary(&project, false, |s, _| {
+        s.set_imposition(
+            1,
+            ImpositionPatch {
+                back_offset_x_mm: Some(1.234567),
+                ..Default::default()
+            },
+        )
+        .map(drop)
+    });
+
+    let mut s = session(&project);
+    for margin in [14.5, 14.0, 14.454, 14.8] {
+        let patch = TypographyPatch {
+            margin_outer_mm: Some(margin),
+            ..Default::default()
+        };
+        for _ in 0..2 {
+            s.preview_typography_impact(1, patch.clone(), None).unwrap();
+        }
+        s.set_typography(1, patch).unwrap();
+        let cached = *s.edit_capacity.get().expect("committed capacity is cached");
+        let available = MAX_ARCHIVE_ENTRY_BYTES as i64 - manifest_size(&mut s);
+        assert!(cached.after(available).is_ok());
+        assert!(cached.after(available + 1).is_err());
+    }
 }

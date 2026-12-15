@@ -261,7 +261,7 @@ pub struct QuireSession {
     staged_replace: Option<crate::replace_plan::StagedReplacePlan>,
     nudge_cache: Option<nudge::CachedNudgePreview>,
     /// Reuse the serialized baseline across sample pages of the same edit preview.
-    edit_capacity: Option<crate::archive::EditCapacity>,
+    edit_capacity: std::sync::OnceLock<crate::archive::EditCapacity>,
     leaf_estimate_cache: Option<(u64, crate::structure::LeafEstimateTable)>,
     memory_profile: MemoryProfile,
     /// Optional user override for the single-volume page ceiling (`None` = profile default,
@@ -327,7 +327,7 @@ impl QuireSession {
             staged_asset_batch: None,
             staged_replace: None,
             nudge_cache: None,
-            edit_capacity: None,
+            edit_capacity: Default::default(),
             leaf_estimate_cache: None,
             memory_profile: MemoryProfile::Balanced,
             max_compile_pages_override: None,
@@ -386,7 +386,7 @@ impl QuireSession {
     }
 
     pub(super) fn bump_state_version(&mut self) {
-        self.edit_capacity = None;
+        self.edit_capacity.take();
         self.state_version = self.state_version.wrapping_add(1);
         self.leaf_estimate_cache = None;
         self.staged_replace = None;
@@ -821,7 +821,15 @@ impl QuireSession {
     }
 
     fn archive_font_families(&self, project: &Project) -> HashSet<String> {
-        let mut families = project.referenced_font_families();
+        self.archive_font_families_for(project, &project.volumes)
+    }
+
+    fn archive_font_families_for(
+        &self,
+        project: &Project,
+        volumes: &[PhysicalBook],
+    ) -> HashSet<String> {
+        let mut families = project.referenced_font_families_for(volumes);
         if self.user_fonts.is_empty() && self.archive_fonts.is_empty() {
             return families;
         }
@@ -838,7 +846,7 @@ impl QuireSession {
             crate::typeset::SceneArtwork::Project(&project.custom_assets),
         );
         let fonts = self.fonts.without_system_fonts();
-        for book in &project.volumes {
+        for book in volumes {
             let nodes = volume_font_nodes(book, &node_map);
             let fallbacks = crate::typeset::volume_archive_fallbacks(&text, book, &nodes, &fonts);
             families.extend(fallbacks.into_iter().map(|family| family.to_lowercase()));
@@ -1191,7 +1199,7 @@ impl QuireSession {
         // never register redundant faces into Typst's `FontBook`.
         if let Some(existing) = self.user_fonts.values().find(|e| e.bytes == bytes) {
             // An alias can change which filename wins for the same face.
-            self.edit_capacity = None;
+            self.edit_capacity.take();
             let digest = existing.digest.clone();
             let face_count = existing.face_count;
             let families_lower = existing.families_lower.clone();

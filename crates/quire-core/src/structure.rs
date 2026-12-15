@@ -3169,6 +3169,7 @@ pub fn preview_explicit_splits_from_table(
         compile_limits,
         &BTreeSet::new(),
     )
+    .map(|(report, _)| report)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3181,7 +3182,7 @@ pub(crate) fn preview_explicit_splits_from_table_with_exclusions(
     state_version: u64,
     compile_limits: Option<(usize, usize)>,
     excluded: &BTreeSet<NodeId>,
-) -> Result<SplitPreviewReport, String> {
+) -> Result<(SplitPreviewReport, Vec<PhysicalBook>), String> {
     let Some(work) = project.work() else {
         return Err("physical volume splits are only available for literary projects".into());
     };
@@ -3270,7 +3271,7 @@ pub(crate) fn preview_explicit_splits_from_table_with_exclusions(
         &unassigned_non_boilerplate,
     );
 
-    Ok(SplitPreviewReport {
+    let report = SplitPreviewReport {
         dry_run: true,
         state_version,
         volumes: estimates,
@@ -3278,7 +3279,8 @@ pub(crate) fn preview_explicit_splits_from_table_with_exclusions(
         unassigned_node_ids,
         bounds: ContractBounds::current(),
         suggestion: None,
-    })
+    };
+    Ok((report, built.volumes))
 }
 
 /// Evaluates an auto-split suggestion without mutating `project`, using the cached per-leaf table.
@@ -3308,6 +3310,7 @@ pub fn preview_auto_splits_from_table(
         compile_limits,
         &BTreeSet::new(),
     )
+    .map(|(report, _)| report)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3323,7 +3326,7 @@ pub(crate) fn preview_auto_splits_from_table_with_exclusions(
     state_version: u64,
     compile_limits: Option<(usize, usize)>,
     excluded: &BTreeSet<NodeId>,
-) -> Result<SplitPreviewReport, String> {
+) -> Result<(SplitPreviewReport, Vec<PhysicalBook>), String> {
     let Some(work) = project.work() else {
         return Err("auto-splitting is only available for literary projects".into());
     };
@@ -3349,7 +3352,7 @@ pub(crate) fn preview_auto_splits_from_table_with_exclusions(
         respect_containers,
     )?;
 
-    let mut report = preview_explicit_splits_from_table_with_exclusions(
+    let (mut report, volumes) = preview_explicit_splits_from_table_with_exclusions(
         project,
         table,
         planned.specs,
@@ -3413,7 +3416,7 @@ pub(crate) fn preview_auto_splits_from_table_with_exclusions(
         warnings: suggestion_warnings,
         structured_warnings: suggestion_structured_warnings,
     });
-    Ok(report)
+    Ok((report, volumes))
 }
 
 /// Automatically partitions `node_ids` into balanced physical books targeting `target_pages` each.
