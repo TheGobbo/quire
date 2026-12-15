@@ -1230,7 +1230,7 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
     const notice = page.getByTestId('toast-stack').locator('[data-q-persistent-overlay]').first();
     // Hold the import notice open until both directions have been exercised.
     await notice.focus();
-    const bars = '[data-q-toast-float], footer[role="status"], [data-q-persistent-overlay]';
+    const bars = '[data-q-toast-float], [data-testid="status-bar"], [data-q-persistent-overlay]';
     for (const withNotice of [true, false]) {
       await expectClearTip(page, page.getByTestId('spread-indicator'), bars);
       await expectClearTip(page, page.getByTestId('status-telemetry').locator('[data-seg="pages"]'), bars);

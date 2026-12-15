@@ -159,7 +159,7 @@ export function StatusBar() {
   };
 
   return (
-    <footer
+    <div
       className={styles.statusBar}
       role="status"
       aria-live="polite"
@@ -367,6 +367,6 @@ export function StatusBar() {
           </QButton>
         )}
       </div>
-    </footer>
+    </div>
   );
 }

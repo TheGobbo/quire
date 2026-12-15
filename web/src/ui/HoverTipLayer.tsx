@@ -82,7 +82,7 @@ function findTipTarget(target: EventTarget | null): Element | null {
   return el?.closest('[data-q-tip]') ?? null;
 }
 
-const BOTTOM_BAR = '[data-q-toast-float], footer[role="status"]';
+const BOTTOM_BAR = '[data-q-toast-float], [data-testid="status-bar"]';
 const TIP_SHELL = `${MODAL_LAYER_QUERY}, [data-q-sheet]`;
 
 /** Measure the active shell once when the tip opens, never while following the pointer. */
