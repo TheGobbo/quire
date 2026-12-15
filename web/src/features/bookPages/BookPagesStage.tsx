@@ -72,7 +72,6 @@ export interface BookPagesStageProps {
   assetId: string | null;
   bookImageIds: ReadonlySet<string>;
   framing: PageArtworkFraming;
-  rev: number;
   view: BookPagesView;
   activeTab: BookPagesTab;
   /** Signature bumped when page text/settings commit so core SVG preview refreshes cleanly. */
@@ -146,7 +145,6 @@ export function BookPagesStage({
   assetId,
   bookImageIds,
   framing,
-  rev,
   view,
   activeTab,
   renderSignature,
@@ -176,7 +174,7 @@ export function BookPagesStage({
   const isRtl = layout.page_direction === 'rtl';
 
   const assetCategory = assetId && !bookImageIds.has(assetId) ? ('pages' as const) : undefined;
-  const artworkUrl = useAssetObjectUrl(assetId, assetCategory, rev);
+  const artworkUrl = useAssetObjectUrl(assetId, assetCategory);
 
   // A page can keep its own last image while it refreshes, never a neighbour's.
   // The engine reads saved settings, so skip the intermediate optimistic revision.
