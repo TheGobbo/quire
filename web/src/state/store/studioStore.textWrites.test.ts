@@ -41,6 +41,7 @@ describe('text writes and chapter refreshes', () => {
           await state().compileActiveVolume();
           const pdf = state().compiledPdfBytes;
           expect(pdf).not.toBeNull();
+          state().patchEditTool({ skippedKeys: ['1:0:1'], currentOccurrenceKey: '1:0:0' });
           vi.mocked(client[method]).mockImplementationOnce(async () => {
             if (committed) version++;
             throw new QuireError('Lost reply', 'request_timeout');
@@ -48,6 +49,9 @@ describe('text writes and chapter refreshes', () => {
           await change(state());
           expect(client[method]).toHaveBeenCalledOnce();
           expect(state().compiledPdfBytes).toBe(committed ? null : pdf);
+          expect(state().editTool.skippedKeys).toEqual(committed ? [] : ['1:0:1']);
+          expect(state().editTool.skipsResetChapter).toBe(committed ? 'Chapter 1' : null);
+          expect(state().editTool.currentOccurrenceKey).toBe(committed ? null : '1:0:0');
           expect(state().hasUnsavedChanges).toBe(committed);
           expect(state().activeChapter?.state_version).toBe(version);
           expect(state().structure?.undo_depth).toBe(version);
@@ -57,6 +61,61 @@ describe('text writes and chapter refreshes', () => {
           dispose();
         }
       });
+  }
+
+  for (const method of ['replaceText', 'applySmartTypography'] as const) {
+    it(`retries a lost ${method} preview once without issuing a write`, async () => {
+      const client = createShelfClient();
+      const { state, dispose } = await open(client);
+      try {
+        vi.mocked(client[method]).mockRejectedValueOnce(new SyntaxError('Truncated'));
+        const options = { dryRun: true, find: '...', replace: '!', caseSensitive: true, includeTitles: false };
+        expect(await state()[method](options)).not.toBeNull();
+        expect(vi.mocked(client[method]).mock.calls).toEqual([[options], [options]]);
+        expect(state().hasUnsavedChanges).toBe(false);
+      } finally {
+        dispose();
+      }
+    });
+
+    it.each(['apply', 'lost read', 'peer write', 'peer rescan'])(
+      `${method} discards shifted ordinal selections after %s`,
+      async (outcome) => {
+        const peer = outcome.startsWith('peer');
+        const dryRun = outcome === 'peer rescan';
+        const client = createShelfClient({
+          inspectStructure: async () => makeEpubReport({ state_version: 1, undo_depth: 1 }),
+        });
+        const { state, dispose } = await open(client);
+        try {
+          const submitted = ['1:0:1', '2:0:0'];
+          state().patchEditTool({ skippedKeys: submitted, currentOccurrenceKey: '1:0:0' });
+          const report = {
+            dry_run: dryRun, state_version: 1, samples: [], samples_total: 1,
+            by_node: [{ node_id: 1, title: 'Chapter 1', count: 1, blocks: 1, substitutions: 1, is_container: false }],
+            affected_nodes: [1], replacements: 1, substitutions: 1, by_rule: {},
+            blocks_modified: 1, titles_modified: 0,
+          };
+          if (outcome === 'peer write') {
+            vi.mocked(client[method]).mockRejectedValueOnce(new QuireError('Stale', 'stale_preview'));
+          } else {
+            vi.mocked(client[method]).mockResolvedValueOnce(report);
+          }
+          if (outcome === 'lost read') {
+            vi.mocked(client.getVolumeSettings).mockRejectedValueOnce(new SyntaxError('Truncated'));
+          }
+          const opts = { dryRun, only: [{ node_id: 1, block_index: 0, ordinal: 0 }] };
+          await state()[method]({ ...opts, find: '...', replace: '!', caseSensitive: true, includeTitles: false });
+          expect(client[method]).toHaveBeenCalledOnce();
+          expect(state().structure?.state_version).toBe(1);
+          expect(state().editTool.currentOccurrenceKey).toBeNull();
+          expect(state().editTool.skippedKeys).toEqual(peer ? [] : ['2:0:0']);
+          expect(state().editTool.skipsResetChapter).toBe(peer ? 'Manuscript' : 'Chapter 1');
+        } finally {
+          dispose();
+        }
+      },
+    );
   }
 
   it('keeps the latest window during a delayed save, with access to every hidden draft', async () => {

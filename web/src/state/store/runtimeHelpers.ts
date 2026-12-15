@@ -646,7 +646,7 @@ export function createRuntimeHelpers(
   };
 
   return {
-    ...createWriteRecovery(set, get, rt, internals, reportProblem),
+    ...createWriteRecovery(set, get, rt, internals, deps, reportProblem),
     textWrites: createTextWrites(set, get, rt),
     withBusy,
     withStructuralLock,

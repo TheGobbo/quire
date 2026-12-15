@@ -42,7 +42,6 @@ import {
   fetchAllSamplePages,
   isGlyphChange,
   parseOccurrenceKey,
-  pruneSkippedKeysForNode,
   pruneSkippedKeysForNodes,
   type ReviewGroupRow,
   type ReviewTreeRow,
@@ -412,7 +411,7 @@ export function EditReviewBody({
       if (storeApi.getState().projectGen === projectGen) {
         storeApi.setState({ dryRunSummary: prevSummary });
       }
-      if (!res) return null;
+      if (!res || res.state_version !== scan.state_version) return null;
       return {
         samples: res.samples,
         total: res.samples_total ?? res.samples.length,
@@ -818,18 +817,7 @@ export function EditReviewBody({
           setManualRescan((n) => n + 1);
           return;
         }
-        if (targetNodeId !== undefined) {
-          // Preserve skips in other chapters; prune skips in the applied chapter.
-          const { nextSkipped, prunedCount } = pruneSkippedKeysForNode(
-            storeApi.getState().editTool.skippedKeys,
-            targetNodeId,
-            null,
-          );
-          patchEditTool({
-            skippedKeys: nextSkipped,
-            skipsResetChapter: prunedCount > 0 ? target?.title ?? null : null,
-          });
-        } else {
+        if (targetNodeId === undefined) {
           patchEditTool({ skippedKeys: [], skipsResetChapter: null });
         }
         if (closeAfter) {
@@ -858,11 +846,10 @@ export function EditReviewBody({
   );
 
   const applySingleOccurrence = useCallback(
-    (itemKey: string, nodeId: number) => {
+    (itemKey: string) => {
       if (!scan || !scanCurrent) return;
       const occ = parseOccurrenceKey(itemKey);
       if (!occ) return;
-      const nodeTitle = groupById.get(nodeId)?.title ?? null;
 
       void runApply(() => {
         if (scan.kind === 'smart') {
@@ -879,32 +866,11 @@ export function EditReviewBody({
           expectedStateVersion: scan.state_version,
           dryRun: false,
         });
-      }).then((res) => {
-        if (!mountedRef.current) return;
-        if (res) {
-          const { nextSkipped, prunedCount } = pruneSkippedKeysForNode(
-            storeApi.getState().editTool.skippedKeys,
-            nodeId,
-            null,
-          );
-          patchEditTool({
-            skippedKeys: nextSkipped,
-            skipsResetChapter: prunedCount > 0 ? nodeTitle : null,
-          });
-        }
-        setManualRescan((n) => n + 1);
+      }).then(() => {
+        if (mountedRef.current) setManualRescan((n) => n + 1);
       });
     },
-    [
-      scan,
-      scanCurrent,
-      groupById,
-      runApply,
-      applySmartTypography,
-      replaceText,
-      storeApi,
-      patchEditTool,
-    ],
+    [scan, scanCurrent, runApply, applySmartTypography, replaceText],
   );
 
   const renderGroupRow = (row: Extract<ReviewTreeRow, { kind: 'group' }>, isSticky = false) => {
@@ -1199,6 +1165,7 @@ export function EditReviewBody({
                         label={t('edit.includeChangeAria')}
                         hideLabel
                         checked={!skipped}
+                        disabled={applying || !scanCurrent}
                         testId={`edit-occ-check-${item.nodeId}-${item.blockIndex ?? 'title'}-${item.ordinal}`}
                         onChange={(checked) => toggleSkipOccurrence(item.key, checked)}
                       />
@@ -1270,7 +1237,7 @@ export function EditReviewBody({
                           size="xs"
                           disabled={applying || !scanCurrent}
                           testId={`edit-occ-apply-${item.nodeId}-${item.blockIndex ?? 'title'}-${item.ordinal}`}
-                          onClick={() => applySingleOccurrence(item.key, item.nodeId)}
+                          onClick={() => applySingleOccurrence(item.key)}
                         >
                           {mode === 'find' ? t('edit.replaceOne') : t('common.apply')}
                         </QButton>

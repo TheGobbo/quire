@@ -1,6 +1,7 @@
 import type {
   ChangeOccurrence,
   DiffSegment,
+  HistoryScope,
   ImageDiagnostic,
   NodeMatchCount,
   NodeSummary,
@@ -408,6 +409,37 @@ export function sharedCaptionNodes(
   return ids;
 }
 
+/** A scoped caption edit can move the shared match to a different chapter.
+ * Inside a quote this shifts the ordinals of the prose following that image. */
+export function affectedReviewTargets(
+  images: readonly Pick<ImageDiagnostic, 'caption_override' | 'occurrences'>[],
+  scope?: Pick<HistoryScope, 'node_ids' | 'blocks'>,
+  only?: readonly ChangeOccurrence[],
+) {
+  const nodes = scope?.node_ids && new Set(scope.node_ids);
+  const blocks = scope?.blocks && nodes?.size === 1 ? new Set(scope.blocks) : null;
+  const changed = (node: number, block?: number | null) =>
+    !nodes || (nodes.has(node) && (!blocks || (block != null && blocks.has(block))));
+
+  const selected = only && new Set(only.map((o) => `${o.node_id}:${o.block_index}`));
+  const linked = new Set<string>();
+  if (nodes) {
+    for (const { caption_override, occurrences } of images) {
+      if (!caption_override || !occurrences || occurrences.length < 2) continue;
+      if (!occurrences.some(({ node_id, block_index }) =>
+        changed(node_id, block_index) && (!selected || selected.has(`${node_id}:${block_index}`)),
+      )) continue;
+      for (const o of occurrences) linked.add(`${o.node_id}:${o.block_index}`);
+    }
+  }
+
+  return (key: string): number | null => {
+    const occ = parseOccurrenceKey(key);
+    return occ && (changed(occ.node_id, occ.block_index) || linked.has(`${occ.node_id}:${occ.block_index}`))
+      ? occ.node_id : null;
+  };
+}
+
 /** One page of a node's dry-run samples, with the node's sample total. */
 export interface SamplePage<T> {
   samples: T[];
@@ -423,19 +455,23 @@ export async function fetchAllSamplePages<T>(
   isCancelled: () => boolean = () => false,
 ): Promise<T[] | null> {
   const all: T[] = [];
+  let total: number | undefined;
   while (true) {
     const page = await fetchPage(all.length);
     if (isCancelled() || !page) return null;
+    total ??= page.total;
+    if (page.total !== total || all.length + page.samples.length > total) return null;
     all.push(...page.samples);
-    if (page.samples.length === 0 || all.length >= page.total) return all;
+    if (all.length === total) return all;
+    if (!page.samples.length) return null;
   }
 }
 
 /**
  * Quick Find's report with every match of the open chapter. The first read keeps the query's
  * scope for counts. Later pages can narrow to the chapter unless that would change the
- * ownership of a shared caption. A superseded run stops after its current page, and
- * a run that stops or fails keeps the first page.
+ * ownership of a shared caption. Stepping back into a chapter needs its last
+ * match, so a failed page cannot turn the first page into the whole chapter.
  */
 export async function readChapterMatches(
   replaceText: (opts: ReplaceTextOptions) => Promise<ReplaceReport | null>,
@@ -452,7 +488,8 @@ export async function readChapterMatches(
   });
   if (!first) return null;
   const total = first.samples_total ?? first.samples.length;
-  if (first.samples.length === 0 || first.samples.length >= total || isCancelled()) return first;
+  if (first.samples.length === total || isCancelled()) return first;
+  if (!first.samples.length || first.samples.length > total) return null;
   const rest = await fetchAllSamplePages(async (offset) => {
     const page = await replaceText({
       ...query,
@@ -460,9 +497,12 @@ export async function readChapterMatches(
       dryRun: true,
       samples: { node_id: chapterId, offset: first.samples.length + offset, limit: pageSize },
     });
-    return page ? { samples: page.samples, total: total - first.samples.length } : null;
+    return page && page.state_version === first.state_version && page.samples_total === total
+      ? { samples: page.samples, total: total - first.samples.length }
+      : null;
   }, isCancelled);
-  return rest ? { ...first, samples: [...first.samples, ...rest] } : first;
+  if (!rest) return isCancelled() ? first : null;
+  return { ...first, samples: [...first.samples, ...rest] };
 }
 
 /**
