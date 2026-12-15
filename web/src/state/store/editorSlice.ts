@@ -1,7 +1,8 @@
-import { formatStructuredWarning, humanizeMarkupError } from '@/client/humanizeError';
+import { formatByteLimit, formatStructuredWarning, humanizeMarkupError } from '@/client/humanizeError';
 import {
   QuireError,
   type AssetBatchApplyReport,
+  type AssetBatchStageReport,
   type ChangeOccurrence,
   type ChapterPreview,
   type EditBlockOptions,
@@ -179,10 +180,8 @@ export type EditorSliceActions = Pick<
   | 'configureImage'
   | 'setImageDpiCaps'
   | 'replaceBookAsset'
-  | 'stageBookAssetBatchZip'
-  | 'stageBookAssetBatchFiles'
+  | 'stageBookAssetBatch'
   | 'applyBookAssetBatch'
-  | 'discardBookAssetBatch'
   | 'downloadBookAsset'
   | 'downloadAllBookAssetsZip'
   | 'showImageInView'
@@ -1612,41 +1611,67 @@ export function createEditorSlice(
       );
     },
 
-    stageBookAssetBatchZip: async (file: File) => {
-      return h.runAction(
-        async (client) => {
-          const gen = get().projectGen;
-          const volId = get().activeVolumeId;
-          const bytes = new Uint8Array(await file.arrayBuffer());
-          const report = await client.stageBookAssetBatchZip(file.name, bytes, volId);
-          if (gen !== get().projectGen) return report;
-          const skipped = Math.max(0, report.total_files - report.matched_count);
-          set({
-            dryRunSummary: `replace_book_assets dry-run: ${report.matched_count} to replace, ${skipped} skipped`,
-          });
-          return report;
-        },
-        deps.i18n.t('busy.checkImages'),
-        'structural',
-      );
-    },
+    stageBookAssetBatch: async (files, signal) => {
+      const { projectGen, activeVolumeId, activeModal, volumeSettings, structure } = get();
+      const limits = (volumeSettings?.bounds ?? structure?.bounds)?.image;
+      if (!files.length || !limits) return null;
+      if (files.length > limits.max_batch_files) {
+        h.pushToast('danger', deps.i18n.t('errors.archiveCauseTooManyFiles'));
+        return null;
+      }
+      if (files.reduce((sum, file) => sum + file.size, 0) > limits.max_batch_input_bytes) {
+        h.pushToast('danger', deps.i18n.t('errors.requestTooLarge', {
+          size: formatByteLimit(limits.max_batch_input_bytes, deps.i18n.t),
+        }));
+        return null;
+      }
 
-    stageBookAssetBatchFiles: async (files: StagedBatchFilePayload[]) => {
-      return h.runAction(
-        async (client) => {
-          const gen = get().projectGen;
-          const volId = get().activeVolumeId;
-          const report = await client.stageBookAssetBatchFiles(files, volId);
-          if (gen !== get().projectGen) return report;
-          const skipped = Math.max(0, report.total_files - report.matched_count);
-          set({
-            dryRunSummary: `replace_book_assets dry-run: ${report.matched_count} to replace, ${skipped} skipped`,
-          });
-          return report;
-        },
-        deps.i18n.t('busy.checkImages'),
-        'structural',
-      );
+      const label = deps.i18n.t('busy.checkImages');
+      return h.runAction(async (client) => {
+        const current = () => {
+          const state = get();
+          return !signal.aborted && !rt.disposed && !state.openingProject &&
+            state.projectGen === projectGen && state.client === client &&
+            state.activeVolumeId === activeVolumeId && state.activeModal === activeModal;
+        };
+        const first = files[0];
+        const singleZip = files.length === 1 &&
+          (first.name.toLowerCase().endsWith('.zip') || first.type === 'application/zip');
+        const payloads: StagedBatchFilePayload[] = [];
+        for (const file of files) {
+          let bytes: Uint8Array | undefined;
+          // Oversize images are still reviewable rows. Never read their bytes.
+          if (singleZip || file.size <= limits.max_asset_bytes) {
+            try {
+              bytes = new Uint8Array(await file.arrayBuffer());
+            } catch (err) {
+              if (current()) h.reportProblem(err, label, deps.i18n.t('errors.replaceAllRefused', { detail: file.name }));
+              return null;
+            }
+            if (!current()) return null;
+          }
+          payloads.push({ filename: file.name, mime: file.type || undefined, bytes, declaredSizeBytes: file.size });
+        }
+        if (!current()) return null;
+        let report: AssetBatchStageReport;
+        try {
+          report = singleZip
+            ? await client.stageBookAssetBatchZip(first.name, payloads[0].bytes!, activeVolumeId)
+            : await client.stageBookAssetBatchFiles(payloads, activeVolumeId);
+        } catch (error) {
+          if (!current()) return null;
+          throw error;
+        }
+        // An old reply belongs to the client that accepted the bytes, even after reconnect.
+        const discard = () => client.discardBookAssetBatch(report.batch_id).catch(() => false);
+        if (!current()) {
+          await discard();
+          return null;
+        }
+        const skipped = report.total_files - report.matched_count;
+        set({ dryRunSummary: `replace_book_assets dry-run: ${report.matched_count} to replace, ${skipped} skipped` });
+        return { report, discard };
+      }, label);
     },
 
     applyBookAssetBatch: async (
@@ -1664,6 +1689,9 @@ export function createEditorSlice(
             applied = await writeImage(client, gen, () => client.applyBookAssetBatch(batchId, opts));
           } catch (err) {
             if (err instanceof QuireError) errorCode = err.code;
+            if (gen !== get().projectGen || rt.disposed) return null;
+            // The review handles these refusals inline and refreshes the picked files.
+            if (errorCode === 'stale_preview' || errorCode === 'invalid_input') return null;
             throw err;
           }
           const current = await refreshAfterImageEdit(client, gen, {
@@ -1682,16 +1710,6 @@ export function createEditorSlice(
         'structural',
       );
       return report ? { ok: true, report } : { ok: false, code: errorCode };
-    },
-
-    discardBookAssetBatch: async (batchId?: string): Promise<boolean> => {
-      const client = get().client;
-      if (!client) return false;
-      try {
-        return await client.discardBookAssetBatch(batchId);
-      } catch {
-        return false;
-      }
     },
 
     downloadBookAsset: async (assetId: string) => {

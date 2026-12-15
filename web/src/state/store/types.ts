@@ -43,7 +43,6 @@ import type {
   RuntimeInfo,
   SmartRule,
   SmartTypographyOptions,
-  StagedBatchFilePayload,
   StructureReport,
   StructuredWarning,
   TextFormat,
@@ -224,6 +223,11 @@ export interface InspectorPeekState {
   section?: InspectorTabId;
   items: InspectorPeekItem[];
   index: number;
+}
+
+export interface StagedImageBatch {
+  report: AssetBatchStageReport;
+  discard: () => Promise<boolean>;
 }
 
 export type ApplyBookAssetBatchResult =
@@ -743,15 +747,11 @@ export interface StudioActions {
   configureImage: (assetId: string, patch: ImageSpecPatch) => Promise<boolean>;
   setImageDpiCaps: (enabled: boolean) => Promise<boolean>;
   replaceBookAsset: (assetId: string, file: File) => Promise<ImageDiagnostic | null>;
-  stageBookAssetBatchZip: (file: File) => Promise<AssetBatchStageReport | null>;
-  stageBookAssetBatchFiles: (
-    files: StagedBatchFilePayload[],
-  ) => Promise<AssetBatchStageReport | null>;
+  stageBookAssetBatch: (files: File[], signal: AbortSignal) => Promise<StagedImageBatch | null>;
   applyBookAssetBatch: (
     batchId: string,
     opts?: { selectedAssetIds?: string[]; expectedStateVersion?: number },
   ) => Promise<ApplyBookAssetBatchResult>;
-  discardBookAssetBatch: (batchId?: string) => Promise<boolean>;
   downloadBookAsset: (assetId: string) => Promise<void>;
   downloadAllBookAssetsZip: () => Promise<void>;
   showImageInView: (
