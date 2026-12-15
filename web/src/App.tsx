@@ -36,6 +36,7 @@ import {
   QSplitPanel,
   QToastStack,
   QUiLabelsProvider,
+  restoreFocusAfterClose,
   type QUiLabels,
   useBackDismiss,
   useKeyboardInset,
@@ -665,21 +666,8 @@ function WorkspaceBody({
     return () => {
       window.cancelAnimationFrame(frame);
       window.removeEventListener('keydown', onKeyDown, true);
-      const opener = drawerOpenerRef.current;
+      restoreFocusAfterClose(drawerOpenerRef.current, '[data-testid="toggle-left-pane"]');
       drawerOpenerRef.current = null;
-      window.requestAnimationFrame(() => {
-        if (document.querySelector('[role="dialog"], [role="alertdialog"]') !== null) return;
-        const target =
-          opener &&
-          opener.isConnected &&
-          opener.getClientRects().length > 0 &&
-          !opener.closest('[inert]')
-            ? opener
-            : document.querySelector<HTMLElement>('[data-testid="toggle-left-pane"]');
-        if (target && target.isConnected && target.getClientRects().length > 0) {
-          target.focus();
-        }
-      });
     };
   }, [mobileDrawerActive]);
 

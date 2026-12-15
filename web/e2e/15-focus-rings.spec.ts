@@ -1,6 +1,13 @@
 import { expect, type Locator, type Page, test } from './test';
 import { buildSampleEpub } from './fixtures';
-import { closeTutorialGuide, importEpubFromWelcome, openOptionsSection, openStudio, startTutorialFromWelcome } from './helpers';
+import {
+  closeTutorialGuide,
+  expectBackLayerReleased,
+  importEpubFromWelcome,
+  openOptionsSection,
+  openStudio,
+  startTutorialFromWelcome,
+} from './helpers';
 
 /**
  * Ring focus geometry invariants across the Studio shell and dialogs.
@@ -244,6 +251,35 @@ test('closing a panel leaves focus in a dialog opened before the next frame', as
     await expect(id('settings-dialog').locator(':focus')).toHaveCount(1);
     await page.keyboard.press('Escape');
     await expect(id('settings-dialog')).toBeHidden();
+  }
+});
+
+test('phone sheets and the drawer return focus unless the next action already moved it', async ({ page }) => {
+  await openStudio(page, { width: 390, height: 844 });
+  await importEpubFromWelcome(page, 'focus.epub', buildSampleEpub(), 'The Bindery Chronicles');
+  await expect(page.getByTestId('preview-svg-page-1')).toBeVisible({ timeout: 40_000 });
+  await page.clock.install();
+  for (const [trigger, layer] of [
+    ['ribbon-tab-file', 'phone-ribbon-sheet'],
+    ['btn-pill-more', 'pill-more-sheet'],
+    ['toggle-left-pane', 'left-pane-drawer'],
+  ]) {
+    const opener = page.getByTestId(trigger);
+    const panel = page.getByTestId(layer);
+    for (const moveFocus of [false, true]) {
+      await opener.press('Enter');
+      await expect(panel).toBeVisible();
+      await panel.getByRole('button').first().focus();
+      await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 60_000);
+      await page.keyboard.press('Escape');
+      const destination = moveFocus ? page.getByTestId('btn-settings') : opener;
+      if (moveFocus) await destination.focus();
+      await page.clock.runFor(32);
+      await page.clock.resume();
+      await expect(panel).toBeHidden();
+      await expectBackLayerReleased(page);
+      await expect(destination).toBeFocused();
+    }
   }
 });
 
