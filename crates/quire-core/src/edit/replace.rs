@@ -43,7 +43,9 @@ pub struct ChangeOccurrence {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct DiffMark {
-    /// Index path into the block's inline AST (`inlines[i0]...`). Empty for titles/captions.
+    /// Path from the sampled block to this text. Quotes and lists prefix the child index,
+    /// tables prefix row (0 for headers, 1-based body) and column. Remaining indices follow
+    /// inline children. Titles and captions add no inline indices.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub leaf: Vec<usize>,
     pub start: usize,
@@ -1553,6 +1555,21 @@ fn replace_block_segments(
     )
 }
 
+/// Carry the route through the enclosing block without changing full-block text offsets.
+fn append_segments(out: &mut Vec<DiffSegment>, segments: Vec<DiffSegment>, path: &[usize]) {
+    for mut segment in segments {
+        if segment.after.is_none() {
+            push_same_seg(out, &segment.text);
+            continue;
+        }
+        for mark in &mut segment.marks {
+            mark.leaf.extend_from_slice(path);
+            mark.leaf.rotate_right(path.len());
+        }
+        out.push(segment);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn replace_block_segments_inner(
     block: &Block,
@@ -1613,13 +1630,7 @@ fn replace_block_segments_inner(
                     ordinal_cursor,
                     pos,
                 );
-                for seg in segs {
-                    if seg.after.is_none() {
-                        push_same_seg(&mut out, &seg.text);
-                    } else {
-                        out.push(seg);
-                    }
-                }
+                append_segments(&mut out, segs, &[idx]);
                 pos = next_pos;
             }
             out
@@ -1627,7 +1638,8 @@ fn replace_block_segments_inner(
         Block::Table { headers, rows } => {
             let mut out = Vec::new();
             let mut pos = plain_utf16_base;
-            let emit_row = |cells: &[Vec<Inline>],
+            let emit_row = |row: usize,
+                            cells: &[Vec<Inline>],
                             ord_cur: &mut usize,
                             out: &mut Vec<DiffSegment>,
                             pos: &mut usize| {
@@ -1639,18 +1651,12 @@ fn replace_block_segments_inner(
                     let (segs, next_pos) = replace_inlines_segments(
                         cell, find, replace, opts, node_id, bidx, filter, ord_cur, *pos,
                     );
-                    for seg in segs {
-                        if seg.after.is_none() {
-                            push_same_seg(out, &seg.text);
-                        } else {
-                            out.push(seg);
-                        }
-                    }
+                    append_segments(out, segs, &[row, ci]);
                     *pos = next_pos;
                 }
             };
             if !headers.is_empty() {
-                emit_row(headers, ordinal_cursor, &mut out, &mut pos);
+                emit_row(0, headers, ordinal_cursor, &mut out, &mut pos);
                 if !rows.is_empty() {
                     push_same_seg(&mut out, "\n");
                     pos += 1;
@@ -1661,7 +1667,7 @@ fn replace_block_segments_inner(
                     push_same_seg(&mut out, "\n");
                     pos += 1;
                 }
-                emit_row(row, ordinal_cursor, &mut out, &mut pos);
+                emit_row(ri + 1, row, ordinal_cursor, &mut out, &mut pos);
             }
             out
         }
@@ -1700,13 +1706,7 @@ fn replace_block_segments_inner(
                     if !in_blockquote && let Some(trim) = CaptionTrim::for_text(ov, pos) {
                         trim.align(&mut segments);
                     }
-                    for seg in segments {
-                        if seg.after.is_none() {
-                            push_same_seg(&mut out, &seg.text);
-                        } else {
-                            out.push(seg);
-                        }
-                    }
+                    append_segments(&mut out, segments, &[]);
                 }
                 ActiveImageCaption::Hidden | ActiveImageCaption::None => {
                     return vec![same_segment(super::image_review_text(
@@ -1765,13 +1765,7 @@ fn replace_block_segments_inner(
                     true,
                 );
                 pos += child_plain_len;
-                for seg in child_segs {
-                    if seg.after.is_none() {
-                        push_same_seg(&mut out, &seg.text);
-                    } else {
-                        out.push(seg);
-                    }
-                }
+                append_segments(&mut out, child_segs, &[idx]);
                 if !opts.caption_placements {
                     mark_image_overrides_seen(
                         node_id,

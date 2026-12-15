@@ -960,7 +960,9 @@ block_end?: number | null, };
 
 export type DiffMark = { 
 /**
- * Index path into the block's inline AST (`inlines[i0]...`). Empty for titles/captions.
+ * Path from the sampled block to this text. Quotes and lists prefix the child index,
+ * tables prefix row (0 for headers, 1-based body) and column. Remaining indices follow
+ * inline children. Titles and captions add no inline indices.
  */
 leaf?: Array<number>, start: number, end: number, };
 
