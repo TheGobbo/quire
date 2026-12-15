@@ -21,7 +21,7 @@ import {
   type ShelfSaveResult,
   sumShelfBytes,
 } from './shelf';
-import { type QuireClient, type SourceKind, type StructureReport } from './types';
+import { BeforeCommandError, type QuireClient, type SourceKind, type StructureReport } from './types';
 
 export const DRAFT_DB_NAME = 'quire-browser-drafts';
 export const MAX_BROWSER_DRAFTS = 12;
@@ -665,7 +665,9 @@ export function createBrowserShelf(client: QuireClient, store: BrowserDraftStore
       try {
         const loaded = await store.read(id);
         if (isLatest && !isLatest()) return { kind: 'cancelled' };
-        if (loaded.kind === 'transient_error') return { kind: 'error', error: loaded.error };
+        if (loaded.kind === 'transient_error') {
+          return { kind: 'error', error: loaded.error ? new BeforeCommandError(loaded.error) : undefined };
+        }
         if (loaded.kind === 'corrupt') return { kind: 'corrupt' };
         if (loaded.kind !== 'ok') {
           // Remove orphaned metadata when no archive bytes exist; never delete readable/unparseable bytes.

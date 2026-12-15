@@ -1,7 +1,9 @@
 import { createBrowserShelf } from '@/client/draftStore';
+import { QuireError } from '@/client/types';
 import { matchesTutorialBook } from '@/features/tutorial/progress';
 import { commitTutorialProgress, forgetTutorialBook, slugFile } from './helpers';
 import type { RuntimeHelpers } from './runtimeHelpers';
+import { outcomeUnknown, unconfirmedWrite } from './writeRecovery';
 import type {
   SliceSet,
   StoreGet,
@@ -101,6 +103,31 @@ export function createBookshelfSlice(
       return ok === true;
     });
 
+  const retireSavePoint = () => {
+    rt.savedShelfEntry = null;
+    rt.savedRevision = -1;
+    rt.savedUndoDepth = null;
+    h.syncDirtyFlag(true);
+  };
+
+  const shelfWriteFailed = async (error: unknown, affectsOpenBook: boolean): Promise<never> => {
+    const uncertain = outcomeUnknown(error);
+    if (rt.shelf?.kind === 'local_bookshelf' &&
+        (uncertain || (error instanceof QuireError && error.code === 'io_error'))) {
+      // The archive may have changed before the failure. Undo must not mark
+      // the old depth clean until the library confirms another save.
+      const book = get().structure;
+      if (affectsOpenBook && book) {
+        const needsDraft = rt.editRevision === rt.savedRevision;
+        retireSavePoint();
+        if (needsDraft) h.scheduleDraftSnapshot(book.title, book.asset_bytes);
+      }
+      await h.refreshShelfState();
+      if (uncertain) throw unconfirmedWrite(error);
+    }
+    throw error ?? new Error(deps.i18n.t('toast.draftStorageUnavailable'));
+  };
+
   return {
     refreshBookshelf: async () => {
       await h.runAction(async () => {
@@ -151,15 +178,11 @@ export function createBookshelfSlice(
           );
           return false;
         }
-        if (res.kind === 'error') {
-          throw res.error ?? new Error(deps.i18n.t('toast.draftStorageUnavailable'));
-        }
+        if (res.kind === 'error') return shelfWriteFailed(res.error, true);
         // Record the durable checkpoint before draft cleanup. A history step during
         // cleanup must compare against this checkpoint, not the previous one.
         if (shelf.kind === 'local_bookshelf' && revAtStart !== rt.editRevision) {
-          rt.savedRevision = -1;
-          rt.savedUndoDepth = null;
-          h.syncDirtyFlag(true);
+          retireSavePoint();
           await h.refreshShelfState();
           return false;
         }
@@ -285,18 +308,13 @@ export function createBookshelfSlice(
           h.pushToast('warn', deps.i18n.t(res.kind === 'conflict' ? 'toast.browserSaveConflict' : 'toast.draftOpenInAnotherTab'));
           return false;
         }
-        if (res.kind === 'error') {
-          throw res.error ?? new Error(deps.i18n.t('toast.draftStorageUnavailable'));
-        }
         const open = get().structure;
         const isOpenEntry = activeBrowserBook ||
           (rt.savedShelfEntry?.id === projectId && rt.savedShelfEntry.bookKey === targetKey);
+        if (res.kind === 'error') return shelfWriteFailed(res.error, isOpenEntry);
         if (isOpenEntry && open) {
           if (activeBrowserBook && rt.draftWriteSeq === seq) set({ browserSave: 'deleted' });
-          rt.savedShelfEntry = null;
-          rt.savedRevision = -1;
-          rt.savedUndoDepth = null;
-          h.syncDirtyFlag(true);
+          retireSavePoint();
           if (shelf.kind === 'local_bookshelf') {
             h.scheduleDraftSnapshot(open.title, open.asset_bytes);
           }

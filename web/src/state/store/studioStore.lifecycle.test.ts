@@ -14,6 +14,7 @@ import {
   type VirtualBrowser,
 } from '@/client/testBrowserStorage';
 import {
+  BeforeCommandError,
   QuireError,
   type ChapterView,
   type QuireClient,
@@ -3472,6 +3473,56 @@ describe('createStudioStore (edits, navigation and selection while a book opens 
     }
   });
 
+  it.each([
+    ['save', 'network_error'],
+    ['save', 'io_error'],
+    ['save as', 'request_timeout'],
+    ['delete', 'network_error'],
+    ['delete other', 'network_error'],
+  ])('protects the native working copy after %s returns %s', async (action, code) => {
+    vi.useFakeTimers();
+    const failure = new QuireError('Shelf unavailable', code);
+    const entry = await createShelfClient().saveToBookshelf!();
+    const save = vi.fn(async () => entry);
+    const { state, handle, browserDraftStore } = transactionStore('local_native', {
+      saveToBookshelf: save,
+      deleteFromBookshelf: async () => { throw failure; },
+    });
+    try {
+      await state().connectClient();
+      await state().importManuscript(makeFile('book.epub', EPUB_BYTES));
+      expect(await state().saveToBookshelf()).toBe(true);
+      const draft = state().activeShelfDocId!;
+      if (action.startsWith('save')) {
+        await state().updateTypography({ font_size_pt: 15 }, false);
+        save.mockRejectedValueOnce(failure);
+        const target = action === 'save as' ? 'copy' : undefined;
+        expect(await state().saveToBookshelf(target, 'proof')).toBe(false);
+        expect(save).toHaveBeenCalledTimes(2);
+        await state().undo();
+        expect(state().structure?.undo_depth).toBe(0);
+      } else {
+        const id = action === 'delete' ? entry.project_id : 'another';
+        expect(await state().deleteFromBookshelf(id)).toBe(false);
+      }
+      const atRisk = action !== 'delete other';
+      expect(state().hasUnsavedChanges).toBe(atRisk);
+      await vi.advanceTimersByTimeAsync(1400);
+      expect((await browserDraftStore.read(draft)).kind).toBe(atRisk ? 'ok' : 'missing');
+      state().requestCloseProject();
+      await settle();
+      expect(state().pendingReplace?.kind).toBe(atRisk ? 'close' : undefined);
+      if (atRisk) {
+        state().cancelPendingReplace();
+        expect(await state().saveToBookshelf()).toBe(true);
+        expect(state().hasUnsavedChanges).toBe(false);
+      }
+    } finally {
+      handle.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it.each(['saveToBookshelf', 'delete'])('keeps a later undo dirty across native %s', async (key) => {
     const { client, handle, state, browserDraftStore } = transactionStore('local_native', {
       saveToBookshelf: async () => ({
@@ -3629,6 +3680,91 @@ describe('createStudioStore (edits, navigation and selection while a book opens 
       open: (s) => s.openFromBookshelf('shelf-book'),
     },
   ];
+
+  it.each(OPEN_PATHS)('retires both editor and engine when the reply for $name is lost', async (path) => {
+    vi.useFakeTimers();
+    const native = path.shelf === 'native';
+    const mode = native ? 'local_native' : 'browser_wasm';
+    const before = new Uint8Array([1]);
+    const incoming = new Uint8Array([2]);
+    let bytes = before;
+    const { client, handle, state, browserDraftStore } = transactionStore(mode, {
+      exportProjectArchive: async () => bytes,
+    });
+    try {
+      await browserDraftStore.save('doc-saved', 'Incoming', incoming);
+      await state().connectClient();
+      await state().importManuscript(makeFile('previous.epub', EPUB_BYTES));
+      await vi.advanceTimersByTimeAsync(1400);
+      const previous = state().activeShelfDocId!;
+      const generation = state().projectGen;
+      const lost = vi.fn(async () => {
+        bytes = incoming;
+        throw new QuireError('Lost reply', native ? 'network_error' : 'internal');
+      });
+      Object.assign(client, {
+        importManuscript: lost, importManuscripts: lost, loadProjectArchive: lost, openFromBookshelf: lost,
+      });
+      await path.open(state());
+      expect(lost).toHaveBeenCalledOnce();
+      expect(client.closeProject).toHaveBeenCalledOnce();
+      expect(state()).toMatchObject({
+        projectGen: generation + 1, structure: null, volumeSettings: null, activeShelfDocId: null,
+        activeChapter: null, chapterPreview: null, openingProject: false, lastError: 'Lost reply',
+      });
+      expect(browserDraftStore.getActiveDocId()).toBeNull();
+      if (native) expect(state().recoveredDraft?.id).toBe(previous);
+      await vi.advanceTimersByTimeAsync(1400);
+      expect(await browserDraftStore.read(previous)).toMatchObject({ bytes: before });
+      expect(await browserDraftStore.read('doc-saved')).toMatchObject({ bytes: incoming });
+    } finally {
+      handle.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    new BeforeCommandError(new QuireError('Upload failed', 'network_error')),
+    new QuireError('Invalid file', 'invalid_input'),
+  ])('keeps the editor and draft when the engine could not replace the book ($code)', async (error) => {
+    const { client, handle, state } = transactionStore('local_native');
+    try {
+      await state().connectClient();
+      const book = makeFile('book.epub', EPUB_BYTES);
+      await state().importManuscript(book);
+      state().setTextDraft('1:0', 'Editing');
+      const previous = state();
+      vi.mocked(client.importManuscript).mockRejectedValueOnce(error);
+      await state().importManuscript(book);
+      await state().confirmPendingReplace();
+      expect(state().structure).toBe(previous.structure);
+      expect(state().activeShelfDocId).toBe(previous.activeShelfDocId);
+      expect(state().textDrafts).toBe(previous.textDrafts);
+      expect(client.closeProject).not.toHaveBeenCalled();
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it.each([
+    'getVolumeSettings', 'inspectImages', 'listLocalAssets', 'readChapter', 'previewChapterSvg',
+  ] as const)('retries a lost %s read without replaying the accepted import', async (key) => {
+    const { client, handle, state } = transactionStore('browser_wasm');
+    try {
+      await state().connectClient();
+      const read = vi.mocked(client[key]);
+      read.mockClear().mockRejectedValueOnce(new QuireError('Timeout', 'request_timeout'));
+      expect(await state().importManuscript(makeFile('next.epub', EPUB_BYTES))).toBe(true);
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(client.importManuscript).toHaveBeenCalledOnce();
+      expect(client.closeProject).not.toHaveBeenCalled();
+      expect(state().volumeSettings).not.toBeNull();
+      expect(state().activeChapter).not.toBeNull();
+      expect(state().chapterPreview).not.toBeNull();
+    } finally {
+      handle.dispose();
+    }
+  });
 
   const LOAD_STEPS: Array<[string, string, (args: unknown[]) => boolean]> = [
     ['the settings read', 'getVolumeSettings', () => true],
