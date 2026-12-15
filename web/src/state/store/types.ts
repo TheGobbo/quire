@@ -440,6 +440,8 @@ export interface StudioState {
   pendingTextScrollBlock: { nodeId: number; blockIndex: number; token: number } | null;
   textScrollTops: Record<number, number>;
   textSelection: { nodeId: number; indices: number[] } | null;
+  /** The visible block indices in this chapter may already differ from the engine. */
+  deletingBlocksIn: number | null;
   /** Non-null when the Combine Manuscripts dialog/sheet is open with ordered source files. */
   pendingCombineFiles: File[] | null;
   /** Non-null when opening another book or closing the current book would discard unsaved edits. */
@@ -697,8 +699,8 @@ export interface StudioActions {
     blockIndex: number,
     patch: string | EditBlockOptions,
   ) => Promise<EditBlockResult | null>;
-  deleteBlock: (nodeId: number, blockIndex: number) => Promise<void>;
-  deleteBlocks: (nodeId: number, indices: number[]) => Promise<void>;
+  deleteBlock: (nodeId: number, blockIndex: number) => Promise<boolean>;
+  deleteBlocks: (nodeId: number, indices: number[]) => Promise<boolean>;
   replaceText: (opts: ReplaceTextOptions) => Promise<ReplaceReport | null>;
   applySmartTypography: (opts: SmartTypographyOptions) => Promise<TypographyCleanReport | null>;
 

@@ -715,8 +715,8 @@ const BlockCard = memo(function BlockCard({
           size="xs"
           icon={<Trash2 size={13} />}
           ariaLabel={t('edit.deleteBlockAria', { index: block.index })}
-          title={t('common.delete')}
-          disabled={deleting}
+          title={draft ? t('toast.deleteBlockedByDrafts') : t('common.delete')}
+          held={deleting || Boolean(draft)}
           testId={`delete-block-${nodeId}-${block.index}`}
           onClick={() => onDeleteBlock(nodeId, block.index)}
         />
@@ -1122,6 +1122,7 @@ export function TextEditView({
     pendingTextScrollBlock,
     projectGen,
     openingProject,
+    deletingBlocksIn,
     textSelection,
     textDrafts,
     textEditFormat,
@@ -1165,6 +1166,7 @@ export function TextEditView({
     pendingTextScrollBlock: s.pendingTextScrollBlock,
     projectGen: s.projectGen,
     openingProject: s.openingProject,
+    deletingBlocksIn: s.deletingBlocksIn,
     textSelection: s.textSelection,
     textDrafts: s.textDrafts,
     textEditFormat: s.textEditFormat,
@@ -1236,13 +1238,9 @@ export function TextEditView({
   const [mobileFormatOpenKey, setMobileFormatOpenKey] = useState<string | null>(null);
   const activeChapterHasCjk = useMemo(() => chapterHasCjk(activeChapter), [activeChapter]);
 
-  const [deleting, setDeleting] = useState(false);
-  const deletingRef = useRef(false);
-  const pendingDeleteRemapRef = useRef<{
-    nodeId: number;
-    deletedIndices: number[];
-    prevChapter: typeof activeChapter;
-  } | null>(null);
+  const deleting = deletingBlocksIn !== null;
+  const indicesChanging = deleting && deletingBlocksIn === chapterNodeId;
+  const selectedDraft = Array.from(selectedIndices).some((i) => textDrafts[`${chapterNodeId}:${i}`]);
 
   const applyDeleteRemap = useCallback((deletedNodeId: number, deletedIndices: number[]) => {
     const deletedSet = new Set(deletedIndices);
@@ -1262,19 +1260,6 @@ export function TextEditView({
     });
   }, []);
 
-  useLayoutEffect(() => {
-    const pending = pendingDeleteRemapRef.current;
-    if (
-      !pending ||
-      activeChapter === pending.prevChapter ||
-      activeChapter?.node_id !== pending.nodeId
-    ) {
-      return;
-    }
-    pendingDeleteRemapRef.current = null;
-    applyDeleteRemap(pending.nodeId, pending.deletedIndices);
-  }, [activeChapter, applyDeleteRemap]);
-
   const splittingRef = useRef(false);
   const hasAnyDraft = Object.keys(textDrafts).length > 0;
   const runSplitAtHeading = useCallback(
@@ -1292,38 +1277,17 @@ export function TextEditView({
   );
 
   const runDelete = useCallback(
-    async (deletedIndices: number[], remove: () => Promise<unknown>) => {
-      if (deletingRef.current) return;
-      deletingRef.current = true;
-      setDeleting(true);
-      const liveChapter = storeApi.getState().activeChapter;
-      const deletedNodeId = liveChapter?.node_id ?? null;
-      if (deletedNodeId !== null) {
-        pendingDeleteRemapRef.current = {
-          nodeId: deletedNodeId,
-          deletedIndices,
-          prevChapter: liveChapter,
-        };
-      }
-      try {
-        await remove();
-        if (deletedNodeId === null) {
-          setActiveBlockKey(null);
-        }
-      } finally {
-        pendingDeleteRemapRef.current = null;
-        deletingRef.current = false;
-        setDeleting(false);
-      }
+    async (nodeId: number, indices: number[], batch: boolean) => {
+      const removed = batch ? await deleteBlocks(nodeId, indices) : await deleteBlock(nodeId, indices[0]);
+      if (!removed || storeApi.getState().projectGen !== projectGen) return;
+      applyDeleteRemap(nodeId, indices);
     },
-    [storeApi],
+    [deleteBlocks, deleteBlock, storeApi, projectGen, applyDeleteRemap],
   );
 
   const deleteSingleBlock = useCallback(
-    (nodeId: number, blockIndex: number) => {
-      void runDelete([blockIndex], () => deleteBlock(nodeId, blockIndex));
-    },
-    [runDelete, deleteBlock],
+    (nodeId: number, blockIndex: number) => void runDelete(nodeId, [blockIndex], false),
+    [runDelete],
   );
 
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -1553,7 +1517,7 @@ export function TextEditView({
   );
 
   const phoneKeyBarKey = useMemo(() => {
-    if (!isPhone || !activeChapter || openingProject) return null;
+    if (!isPhone || !activeChapter || openingProject || indicesChanging) return null;
     if (activeBlockKey) {
       const matched = activeChapter.blocks.find(
         (b) => EDITABLE_KINDS.has(b.kind) && `${activeChapter.node_id}:${b.index}` === activeBlockKey,
@@ -1581,6 +1545,7 @@ export function TextEditView({
     isPhone,
     activeChapter,
     openingProject,
+    indicesChanging,
     activeBlockKey,
     editPeeking,
     inspectorPeekActive,
@@ -1641,7 +1606,7 @@ export function TextEditView({
   });
 
   return (
-    <div className={styles.textViewShell} data-testid="text-edit-view" inert={openingProject}>
+    <div className={styles.textViewShell} data-testid="text-edit-view" inert={openingProject || indicesChanging}>
       <div className={styles.edTextHead} data-q-slot="pane-header">
         <div className={styles.editorContainer}>
           {selectedContainer && (
@@ -1710,11 +1675,12 @@ export function TextEditView({
                   variant="danger"
                   size="xs"
                   icon={<Trash2 size={13} />}
-                  disabled={deleting}
+                  held={deleting || selectedDraft}
+                  title={selectedDraft ? t('toast.deleteBlockedByDrafts') : undefined}
                   testId="btn-delete-selected-blocks"
                   onClick={() => {
                     const indices = Array.from(selectedIndices);
-                    void runDelete(indices, () => deleteBlocks(activeChapter.node_id, indices));
+                    void runDelete(activeChapter.node_id, indices, true);
                   }}
                 >
                   {t('edit.deleteSelectedBlocks')} ({selectedIndices.size})

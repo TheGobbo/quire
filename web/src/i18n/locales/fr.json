@@ -1096,6 +1096,7 @@
   "toast.redoBlockedByDrafts": "Enregistrez ou ignorez les brouillons de texte non enregistrés avant de rétablir cette modification",
   "toast.historyDiscardedDrafts.one": "{count} brouillon non enregistré abandonné sur du texte réécrit",
   "toast.historyDiscardedDrafts.other": "{count} brouillons non enregistrés abandonnés sur du texte réécrit",
+  "toast.deleteBlockedByDrafts": "Enregistrez ou annulez les modifications des blocs sélectionnés avant de les supprimer",
   "toast.replaceBlockedByDrafts": "Enregistrez ou ignorez les brouillons de texte non enregistrés avant d'appliquer Rechercher et remplacer",
   "toast.smartTypographyBlockedByDrafts": "Enregistrez ou ignorez les brouillons de texte non enregistrés avant d'appliquer la Typographie intelligente",
   "toast.draftSaveConflict": "Ce paragraphe a été modifié pendant que votre brouillon était ouvert. Vérifiez-le avant d'enregistrer à nouveau.",

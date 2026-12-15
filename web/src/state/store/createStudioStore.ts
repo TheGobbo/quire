@@ -323,6 +323,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       pendingTextScrollBlock: null,
       textScrollTops: {},
       textSelection: null,
+      deletingBlocksIn: null,
       pendingCombineFiles: null,
       pendingReplace: null,
       problemLog: initialProblems,

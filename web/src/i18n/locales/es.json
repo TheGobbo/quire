@@ -1096,6 +1096,7 @@
   "toast.redoBlockedByDrafts": "Guarda o descarta los borradores de texto sin guardar antes de rehacer esta edición",
   "toast.historyDiscardedDrafts.one": "Se descartó {count} borrador sin guardar en texto reescrito",
   "toast.historyDiscardedDrafts.other": "Se descartaron {count} borradores sin guardar en texto reescrito",
+  "toast.deleteBlockedByDrafts": "Guarda o descarta los cambios de los bloques seleccionados antes de eliminarlos",
   "toast.replaceBlockedByDrafts": "Guarda o descarta los borradores de texto sin guardar antes de aplicar Buscar y reemplazar",
   "toast.smartTypographyBlockedByDrafts": "Guarda o descarta los borradores de texto sin guardar antes de aplicar Tipografía inteligente",
   "toast.draftSaveConflict": "Este párrafo cambió mientras tu borrador estaba abierto. Revísalo antes de guardar de nuevo.",

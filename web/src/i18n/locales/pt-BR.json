@@ -1096,6 +1096,7 @@
   "toast.redoBlockedByDrafts": "Salve ou descarte os rascunhos de texto pendentes antes de refazer esta edição",
   "toast.historyDiscardedDrafts.one": "{count} rascunho não salvo descartado em texto reescrito",
   "toast.historyDiscardedDrafts.other": "{count} rascunhos não salvos descartados em texto reescrito",
+  "toast.deleteBlockedByDrafts": "Salve ou descarte as alterações nos blocos selecionados antes de excluí-los",
   "toast.replaceBlockedByDrafts": "Salve ou descarte os rascunhos de texto pendentes antes de aplicar Localizar e substituir",
   "toast.smartTypographyBlockedByDrafts": "Salve ou descarte os rascunhos de texto pendentes antes de aplicar Tipografia inteligente",
   "toast.draftSaveConflict": "Este parágrafo mudou enquanto seu rascunho estava aberto. Revise antes de salvar novamente.",
