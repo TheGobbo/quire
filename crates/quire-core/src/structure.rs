@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::diagnostics::{BookDiagnostics, SpecialPageKind, StructuredWarning};
+use crate::error::SpecError;
 use crate::impose::{SignaturePlan, plan_signatures_for_document};
 use crate::model::{
     AddedPage, AddedPageKind, AddedPagePosition, AddedPageStart, AssetId, Block, ChapterStart,
@@ -1032,9 +1033,11 @@ fn build_draft_volumes(
     subtitle_pattern: Option<&str>,
     node_map: &HashMap<NodeId, &LiteraryNode>,
     reading_pos: &HashMap<NodeId, usize>,
-) -> Result<BuiltDraftVolumes, String> {
+) -> Result<BuiltDraftVolumes, SpecError> {
     if specs.is_empty() {
-        return Err("at least one physical volume split is required".into());
+        return Err(SpecError::Structure(
+            "at least one physical volume split is required".into(),
+        ));
     }
 
     let fallback_layout = prev_volumes
@@ -1061,7 +1064,7 @@ fn build_draft_volumes(
     for (idx, spec) in specs.iter_mut().enumerate() {
         if spec.title.trim().is_empty() {
             if subtitle_pattern.is_none() || work.metadata.title.trim().is_empty() {
-                return Err(format!("physical book {} title must not be empty", idx + 1));
+                return Err(SpecError::MissingBookTitle(idx as u32 + 1));
             }
             spec.title.clone_from(&work.metadata.title);
         }
@@ -1070,51 +1073,54 @@ fn build_draft_volumes(
             validate_text_field(auth, "split.author_line", MAX_PAGE_TITLE_CHARS)?;
         }
         if spec.node_ids.is_empty() {
-            return Err(format!("physical book {} has empty node_ids", idx + 1));
+            return Err(SpecError::Structure(format!(
+                "physical book {} has empty node_ids",
+                idx + 1
+            )));
         }
         let expanded_ids = Work::expand_node_ids_with_map(&spec.node_ids, node_map)?;
         if expanded_ids.is_empty() {
-            return Err(format!(
+            return Err(SpecError::Structure(format!(
                 "physical book {} resolved to zero content nodes",
                 idx + 1
-            ));
+            )));
         }
         let mut seen_in_book: HashSet<NodeId> = HashSet::with_capacity(expanded_ids.len());
         let mut prev_pos: Option<(NodeId, usize)> = None;
         for &nid in &expanded_ids {
             if !seen_in_book.insert(nid) {
-                return Err(format!(
+                return Err(SpecError::Structure(format!(
                     "physical book {} contains duplicate node_id {}",
                     idx + 1,
                     nid.0
-                ));
+                )));
             }
             if !seen_across_books.insert(nid) {
-                return Err(format!(
+                return Err(SpecError::Structure(format!(
                     "node_id {} appears in more than one physical book (overlapping splits)",
                     nid.0
-                ));
+                )));
             }
             if let Some(&pos) = reading_pos.get(&nid) {
                 if let Some((prev_id, pp)) = prev_pos
                     && pos < pp
                 {
-                    return Err(format!(
+                    return Err(SpecError::Structure(format!(
                         "physical book {} node_ids must be in reading order (node {} precedes node {})",
                         idx + 1,
                         nid.0,
                         prev_id.0
-                    ));
+                    )));
                 }
                 if prev_pos.is_none()
                     && let Some(prev_max) = prev_book_last_pos
                     && pos < prev_max
                 {
-                    return Err(format!(
+                    return Err(SpecError::Structure(format!(
                         "physical book {} must follow physical book {} in reading order",
                         idx + 1,
                         idx
-                    ));
+                    )));
                 }
                 prev_pos = Some((nid, pos));
             }
@@ -1288,6 +1294,7 @@ pub fn set_physical_splits_with_pattern(
         subtitle_pattern,
         &BTreeSet::new(),
     )
+    .map_err(String::from)
 }
 
 pub(crate) fn set_physical_splits_with_pattern_and_exclusions(
@@ -1295,9 +1302,11 @@ pub(crate) fn set_physical_splits_with_pattern_and_exclusions(
     specs: Vec<PhysicalSplitSpec>,
     subtitle_pattern: Option<&str>,
     excluded: &BTreeSet<NodeId>,
-) -> Result<Vec<VolumeEstimate>, String> {
+) -> Result<Vec<VolumeEstimate>, SpecError> {
     let Some(work) = project.work() else {
-        return Err("physical volume splits are only available for literary projects".into());
+        return Err(SpecError::Structure(
+            "physical volume splits are only available for literary projects".into(),
+        ));
     };
 
     let node_map = work.node_map();
@@ -3170,6 +3179,7 @@ pub fn preview_explicit_splits_from_table(
         &BTreeSet::new(),
     )
     .map(|(report, _)| report)
+    .map_err(String::from)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3182,9 +3192,11 @@ pub(crate) fn preview_explicit_splits_from_table_with_exclusions(
     state_version: u64,
     compile_limits: Option<(usize, usize)>,
     excluded: &BTreeSet<NodeId>,
-) -> Result<(SplitPreviewReport, Vec<PhysicalBook>), String> {
+) -> Result<(SplitPreviewReport, Vec<PhysicalBook>), SpecError> {
     let Some(work) = project.work() else {
-        return Err("physical volume splits are only available for literary projects".into());
+        return Err(SpecError::Structure(
+            "physical volume splits are only available for literary projects".into(),
+        ));
     };
     let node_map = work.node_map();
     let reading_pos: HashMap<NodeId, usize> = table
@@ -3311,6 +3323,7 @@ pub fn preview_auto_splits_from_table(
         &BTreeSet::new(),
     )
     .map(|(report, _)| report)
+    .map_err(String::from)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3326,12 +3339,14 @@ pub(crate) fn preview_auto_splits_from_table_with_exclusions(
     state_version: u64,
     compile_limits: Option<(usize, usize)>,
     excluded: &BTreeSet<NodeId>,
-) -> Result<(SplitPreviewReport, Vec<PhysicalBook>), String> {
+) -> Result<(SplitPreviewReport, Vec<PhysicalBook>), SpecError> {
     let Some(work) = project.work() else {
-        return Err("auto-splitting is only available for literary projects".into());
+        return Err(SpecError::Structure(
+            "auto-splitting is only available for literary projects".into(),
+        ));
     };
     if node_ids.is_empty() {
-        return Err("node_ids must not be empty".into());
+        return Err(SpecError::Structure("node_ids must not be empty".into()));
     }
     let expanded = work.expand_node_ids(node_ids)?;
     let layout = project
@@ -3443,6 +3458,7 @@ pub fn auto_split_physical_books(
         respect_containers,
         &BTreeSet::new(),
     )
+    .map_err(String::from)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3455,22 +3471,26 @@ pub(crate) fn auto_split_physical_books_with_exclusions(
     calibration_scale: Option<f64>,
     respect_containers: bool,
     excluded: &BTreeSet<NodeId>,
-) -> Result<Vec<VolumeEstimate>, String> {
+) -> Result<Vec<VolumeEstimate>, SpecError> {
     if !(SPLIT_TARGET_PAGES_MIN..=SPLIT_TARGET_PAGES_MAX).contains(&target_pages) {
-        return Err(format!(
+        return Err(SpecError::Structure(format!(
             "target_pages must be between {SPLIT_TARGET_PAGES_MIN} and {SPLIT_TARGET_PAGES_MAX} (got {target_pages})"
-        ));
+        )));
     }
     if node_ids.is_empty() {
-        return Err("node_ids must not be empty".into());
+        return Err(SpecError::Structure("node_ids must not be empty".into()));
     }
     let Some(work) = project.work() else {
-        return Err("auto-splitting is only available for literary projects".into());
+        return Err(SpecError::Structure(
+            "auto-splitting is only available for literary projects".into(),
+        ));
     };
 
     let expanded = work.expand_node_ids(node_ids)?;
     if expanded.is_empty() {
-        return Err("node_ids resolved to zero content nodes".into());
+        return Err(SpecError::Structure(
+            "node_ids resolved to zero content nodes".into(),
+        ));
     }
 
     let layout = project

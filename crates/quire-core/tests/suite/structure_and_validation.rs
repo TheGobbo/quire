@@ -5214,6 +5214,59 @@ fn untitled_front_matter_and_chapter_resolved_titles_use_independent_ordinals() 
 }
 
 #[test]
+fn rejected_replacements_distinguish_wrong_source_from_expired_review() {
+    use quire_core::error::{ErrorCode, ErrorReason};
+    use quire_core::importer::ImporterRegistry;
+    use quire_core::session::ApplyReplaceManuscriptArgs;
+
+    let registry = ImporterRegistry::new().with_builtin_text_importers();
+    let mut session = common::make_session(make_flat_work(3, 20), false).unwrap();
+    let version = session.state_version();
+    for (name, bytes) in [
+        ("source.pdf", b"%PDF-1.7\n".to_vec()),
+        ("source.quire", session.export_project_archive().unwrap()),
+    ] {
+        let stage = session
+            .stage_replace_manuscript(
+                &registry,
+                Some("fresh.md"),
+                b"# New chapter\n\nNew text.".to_vec(),
+                Default::default(),
+            )
+            .unwrap();
+        let apply = |id: &str, digest: &str| ApplyReplaceManuscriptArgs {
+            stage_id: id.into(),
+            expected_state_version: version,
+            source_digest: digest.into(),
+        };
+        for args in [
+            apply("other", &stage.source_digest),
+            apply(&stage.stage_id, "other"),
+        ] {
+            let err = session
+                .apply_replace_manuscript(args)
+                .unwrap_err()
+                .to_structured();
+            assert_eq!(err.code, ErrorCode::InvalidInput);
+            assert_eq!(err.reason, Some(ErrorReason::ReplacementExpired));
+        }
+        let err = session
+            .stage_replace_manuscript(&registry, Some(name), bytes, Default::default())
+            .unwrap_err()
+            .to_structured();
+        assert_eq!(err.code, ErrorCode::InvalidInput);
+        assert_eq!(err.reason, Some(ErrorReason::ReplacePdfOrQuire));
+        let err = session
+            .apply_replace_manuscript(apply(&stage.stage_id, &stage.source_digest))
+            .unwrap_err()
+            .to_structured();
+        assert_eq!(err.code, ErrorCode::InvalidInput);
+        assert_eq!(err.reason, Some(ErrorReason::ReplacementExpired));
+        assert_eq!(session.state_version(), version);
+    }
+}
+
+#[test]
 fn replace_source_preserves_untitled_exclusions_and_containers_and_append_clears_decision() {
     let reg = quire_core::importer::ImporterRegistry::new()
         .with_importer(quire_core::importer::MarkdownImporter);

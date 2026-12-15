@@ -53,6 +53,7 @@ const CODE_MESSAGES: Partial<Record<QuireErrorCode, MessageKey>> = {
   wasm_oom: 'errors.outOfMemory',
   invalid_response: 'errors.invalidResponse',
   network_error: 'errors.serverUnreachable',
+  io_error: 'errors.storageAccess',
   write_unconfirmed: 'errors.writeUnconfirmed',
   no_project: 'errors.noProject',
   node_not_found: 'errors.nodeNotFound',
@@ -83,6 +84,8 @@ const REASON_MESSAGES: Partial<Record<ErrorReason, MessageKey>> = {
   unsupported_format: 'errors.unsupportedFormat',
   combine_pdf_or_quire: 'errors.combineUnsupportedPdfOrQuire',
   append_pdf_or_quire: 'errors.appendUnsupportedPdfOrQuire',
+  replace_pdf_or_quire: 'errors.replaceUnsupportedPdfOrQuire',
+  replacement_expired: 'errors.replacementExpired',
   pdf_invalid: 'errors.pdfInvalid',
   pdf_encrypted: 'errors.pdfEncrypted',
   pdf_empty: 'errors.pdfEmpty',
@@ -143,6 +146,10 @@ const STAGE_FALLBACKS: Partial<Record<QuireErrorCode, MessageKey>> = {
 const FIELD_LABELS: Record<string, MessageKey> = {
   'image width_percent': 'images.widthPercent',
   'volume title': 'errors.field.volumeTitle',
+  'split.title': 'structure.volumeTitle',
+  'split.subtitle': 'structure.volumeSubtitle',
+  'split.subtitle_pattern': 'structure.subtitlePattern',
+  'split.author_line': 'structure.volumeAuthor',
   target_pages: 'errors.field.targetPages',
   max_pages: 'errors.field.pages',
   leading_pt: 'errors.field.leading',
@@ -263,6 +270,10 @@ function localize(err: QuireError, t: Translate): string | HumanError | null {
     };
   }
   if (detail.markup) return humanizeMarkupError(detail.markup, t);
+  if (code === 'invalid_input' && detail.font_admission_code) {
+    return t(detail.font_admission_code === 'zip_rejected' ? 'errors.fontZipRejected' : 'errors.fontRejected');
+  }
+  if (reason === 'missing_book_title' && id !== undefined) return t('errors.missingBookTitle', { id });
   if (reason === 'text_outside_trim') return t('errors.textOutsideTrim');
   if (reason === 'would_empty_book') return t('errors.wouldEmptyBook', { dialog: t('structure.explicitTitle') });
   if (reason === 'page_hidden') return t('errors.pageHidden');

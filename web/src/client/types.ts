@@ -14,6 +14,7 @@ import type {
   ExportManuscriptArgs,
   ExportManuscriptFormat,
   ExportPresetArgs,
+  FontAdmissionErrorCode,
   ImpositionPreviewQuery,
   ImpositionPreviewResult,
   ImpositionPatch,
@@ -478,7 +479,9 @@ export type AdapterErrorCode =
 export type QuireErrorCode = ErrorCode | AdapterErrorCode | (string & {});
 
 /** The typed fields of a core `StructuredError` beyond its code and English message. */
-export type QuireErrorDetail = Omit<StructuredError, 'code' | 'message'>;
+export type QuireErrorDetail = Omit<StructuredError, 'code' | 'message'> & {
+  font_admission_code?: FontAdmissionErrorCode;
+};
 
 export class QuireError extends Error {
   readonly code?: QuireErrorCode;
@@ -511,6 +514,9 @@ export function parseErrorDetail(value: unknown): QuireErrorDetail {
   const v = value as Record<string, unknown>;
   const out: QuireErrorDetail = {};
   if (typeof v.reason === 'string') out.reason = v.reason as ErrorReason;
+  if (typeof v.font_admission_code === 'string' && v.font_admission_code) {
+    out.font_admission_code = v.font_admission_code as FontAdmissionErrorCode;
+  }
   if (isNum(v.limit)) out.limit = v.limit;
   if (isNum(v.volume_id)) out.volume_id = v.volume_id;
   if (isNum(v.page) && Number.isSafeInteger(v.page) && v.page > 0) out.page = v.page;

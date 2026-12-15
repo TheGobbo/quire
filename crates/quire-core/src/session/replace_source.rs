@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 
 use crate::diagnostics::StructuredWarning;
-use crate::error::SessionError;
+use crate::error::{ErrorReason, SessionError};
 use crate::importer::budget::{ImportContentBudget, ImportWarningLog};
 use crate::importer::zip_io::ZipBudget;
 use crate::importer::{ImportContext, ImporterRegistry, SniffedSource};
@@ -24,6 +24,20 @@ use crate::trace::Stopwatch;
 use super::{
     AssetDeltaSnapshot, HistoryScope, ProjectSnapshot, QuireSession, StructureReport, TreeSnapshot,
 };
+
+fn unsupported_replacement() -> SessionError {
+    SessionError::Rejected {
+        reason: ErrorReason::ReplacePdfOrQuire,
+        message: "PDF and .quire files cannot replace a literary manuscript source".into(),
+    }
+}
+
+fn expired_replacement(message: impl Into<String>) -> SessionError {
+    SessionError::Rejected {
+        reason: ErrorReason::ReplacementExpired,
+        message: message.into(),
+    }
+}
 
 impl QuireSession {
     /// Stages a literary manuscript replacement against the active project. Validates every
@@ -52,16 +66,8 @@ impl QuireSession {
             }
             let importer = match registry.sniff(filename, &bytes) {
                 Ok(SniffedSource::Literary(imp)) => imp,
-                Ok(SniffedSource::Pdf) => {
-                    return Err(SessionError::InvalidInput(
-                        "PDF and .quire files cannot replace a literary manuscript source".into(),
-                    ));
-                }
-                Err(rej) if rej.is_quire_archive() => {
-                    return Err(SessionError::InvalidInput(
-                        "PDF and .quire files cannot replace a literary manuscript source".into(),
-                    ));
-                }
+                Ok(SniffedSource::Pdf) => return Err(unsupported_replacement()),
+                Err(rej) if rej.is_quire_archive() => return Err(unsupported_replacement()),
                 Err(rej) => return Err(rej.into_session_error()),
             };
 
@@ -142,21 +148,19 @@ impl QuireSession {
             }
             {
                 let staged = self.staged_replace.as_ref().ok_or_else(|| {
-                    SessionError::InvalidInput(
-                        "no staged manuscript replacement is active; stage a replacement first"
-                            .into(),
+                    expired_replacement(
+                        "no staged manuscript replacement is active; stage a replacement first",
                     )
                 })?;
                 if staged.stage_id != args.stage_id {
-                    return Err(SessionError::InvalidInput(format!(
+                    return Err(expired_replacement(format!(
                         "staged manuscript replacement '{}' not found or superseded; stage again",
                         args.stage_id
                     )));
                 }
                 if staged.source_digest != args.source_digest {
-                    return Err(SessionError::InvalidInput(
-                        "staged manuscript source_digest mismatch; stage the replacement again"
-                            .into(),
+                    return Err(expired_replacement(
+                        "staged manuscript source_digest mismatch; stage the replacement again",
                     ));
                 }
                 if staged.state_version != self.state_version {
@@ -1209,7 +1213,7 @@ mod tests {
             )
             .expect("stage replace");
 
-        // Wrong stage_id -> InvalidInput (and does not consume staged plan? Actually let's check).
+        // A wrong stage ID or digest must not consume the staged plan.
         let wrong_id = session
             .apply_replace_manuscript(ApplyReplaceManuscriptArgs {
                 stage_id: "stage-wrong".into(),
@@ -1217,9 +1221,8 @@ mod tests {
                 source_digest: stage.source_digest.clone(),
             })
             .expect_err("wrong stage_id must fail");
-        assert!(matches!(wrong_id, SessionError::InvalidInput(_)));
+        assert_eq!(wrong_id.reason(), Some(ErrorReason::ReplacementExpired));
 
-        // Wrong source_digest -> InvalidInput.
         let wrong_digest = session
             .apply_replace_manuscript(ApplyReplaceManuscriptArgs {
                 stage_id: stage.stage_id.clone(),
@@ -1227,7 +1230,7 @@ mod tests {
                 source_digest: "0000".into(),
             })
             .expect_err("wrong source_digest must fail");
-        assert!(matches!(wrong_digest, SessionError::InvalidInput(_)));
+        assert_eq!(wrong_digest.reason(), Some(ErrorReason::ReplacementExpired));
 
         // Wrong expected_state_version -> StalePreview.
         let stale = session
@@ -1263,7 +1266,7 @@ mod tests {
                 ReplaceManuscriptStageOptions::default(),
             )
             .expect_err("incoming PDF must be rejected");
-        assert!(matches!(err_pdf_in, SessionError::InvalidInput(_)));
+        assert_eq!(err_pdf_in.reason(), Some(ErrorReason::ReplacePdfOrQuire));
 
         let archive_bytes = export_project_archive(session.project().unwrap()).unwrap();
         let err_quire_in = session
@@ -1274,7 +1277,7 @@ mod tests {
                 ReplaceManuscriptStageOptions::default(),
             )
             .expect_err("incoming .quire must be rejected");
-        assert!(matches!(err_quire_in, SessionError::InvalidInput(_)));
+        assert_eq!(err_quire_in.reason(), Some(ErrorReason::ReplacePdfOrQuire));
 
         // Validation failure before commit rolls back without bumping state_version!
         let mut bad_proj = make_two_volume_session().project().unwrap().clone();
@@ -1622,7 +1625,7 @@ mod tests {
                 ReplaceManuscriptStageOptions::default(),
             )
             .expect_err("re-stage with PDF must fail");
-        assert!(matches!(err, SessionError::InvalidInput(_)));
+        assert_eq!(err.reason(), Some(ErrorReason::ReplacePdfOrQuire));
 
         assert!(
             !session.discard_replace_manuscript(),
@@ -1635,7 +1638,7 @@ mod tests {
                 source_digest: stage1.source_digest,
             })
             .expect_err("applying cleared prior stage must fail");
-        assert!(matches!(apply_err, SessionError::InvalidInput(_)));
+        assert_eq!(apply_err.reason(), Some(ErrorReason::ReplacementExpired));
     }
 
     #[test]

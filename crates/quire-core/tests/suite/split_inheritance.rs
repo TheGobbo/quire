@@ -1,7 +1,7 @@
 mod subtitles;
 
 use quire_core::archive::export_project_archive;
-use quire_core::error::ErrorCode;
+use quire_core::error::{ErrorCode, ErrorReason};
 use quire_core::importer::{Importer, MarkdownImporter};
 use quire_core::model::{
     AddedPage, AddedPageKind, AddedPagePosition, AddedPageStart, NodeId, NodeKind, PhysicalBook,
@@ -71,6 +71,55 @@ fn custom_bindings(
         .load_project_archive(&export_project_archive(&project).unwrap())
         .unwrap();
     session
+}
+
+#[test]
+fn split_validation_identifies_the_untitled_draft_book_before_and_during_apply() {
+    let mut session = bindings(&[4]);
+    let version = session.state_version();
+    let before = session.project().unwrap().volumes.clone();
+    for index in 0..3 {
+        let mut draft = partition(&[1, 3, 4]);
+        draft[index].title = "   ".into();
+        for error in [
+            session
+                .preview_physical_splits(draft.clone(), None)
+                .unwrap_err(),
+            session.set_physical_splits(draft).unwrap_err(),
+        ] {
+            let error = error.to_structured();
+            assert_eq!(error.code, ErrorCode::InvalidInput);
+            assert_eq!(error.volume_id, Some(index as u32 + 1));
+            assert_eq!(error.reason, Some(ErrorReason::MissingBookTitle));
+        }
+        assert_eq!(session.state_version(), version);
+        assert_eq!(session.project().unwrap().volumes, before);
+    }
+}
+
+#[test]
+fn split_validation_reports_auto_titles_and_keeps_manual_edits_available() {
+    let mut work = MarkdownImporter.import(b"# Story\n\nText.").unwrap();
+    work.metadata.title.clear();
+    let mut session = crate::common::make_session(work, false).unwrap();
+    let version = session.state_version();
+    for error in [
+        session
+            .preview_auto_splits(None, 200, None, None, false)
+            .unwrap_err(),
+        session
+            .auto_split_volumes(None, 200, None, None, false)
+            .unwrap_err(),
+    ] {
+        let detail = error.to_structured();
+        assert_eq!(detail.reason, Some(ErrorReason::MissingBookTitle));
+        assert_eq!(detail.volume_id, Some(1));
+    }
+    assert_eq!(session.state_version(), version);
+    session
+        .preview_auto_splits(None, 200, Some("Title"), None, false)
+        .unwrap();
+    session.set_physical_splits(partition(&[1])).unwrap();
 }
 
 #[test]

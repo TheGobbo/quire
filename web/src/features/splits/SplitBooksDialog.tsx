@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { StructureReport } from '@/client/types';
+import { QuireError, type StructureReport } from '@/client/types';
 import { formatBookChanges, humanizeError } from '@/client/humanizeError';
 import { FullTreeDialog } from '@/features/FullTreeDialog';
 import treeStyles from '@/features/FullTreeDialog.module.css';
@@ -101,10 +101,18 @@ function SplitBooksEditor({ structure, initialTargetPages, onRefresh, onClose }:
   });
 
   const refresh = applying ? undefined : onRefresh;
+  const previewMessage = () => {
+    if (refresh) return t('errors.stalePreview');
+    const { hasDraftError, previewError } = editor;
+    if (!hasDraftError && previewError instanceof QuireError && previewError.detail.reason === 'missing_book_title') {
+      return t('errors.splitSuggestionTitle');
+    }
+    return humanizeError(previewError, t).message;
+  };
   const statusNote = refresh || editor.previewError ? (
     <span className={treeStyles.statusError} role="alert" data-testid="splits-preview-error">
       <TriangleAlert size={13} aria-hidden="true" />
-      <span>{refresh ? t('errors.stalePreview') : humanizeError(editor.previewError, t).message}</span>
+      <span>{previewMessage()}</span>
     </span>
   ) : editor.unassignedNonBoilerplate.length > 0 ? (
     <span className={styles.statusWarn} data-testid="splits-unassigned-note">

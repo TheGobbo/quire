@@ -437,14 +437,19 @@ describe('createStudioStore (assets, fonts & images)', () => {
       families: 'EB Garamond',
     });
 
-    // Non-conflict errors still flow through reportProblem.
-    vi.mocked(mockClient.registerUserFont).mockRejectedValueOnce(
-      new Error('No valid TTF/OTF/TTC font faces found in ZIP archive'),
-    );
-    const failed = await store.getState().registerUserFont(makeFile('empty.zip', [0x50, 0x4b]), false);
-    expect(failed).toBeNull();
-    expect(store.getState().lastError).toBe('No valid TTF/OTF/TTC font faces found in ZIP archive');
-    expect(store.getState().problemLog.length).toBe(1);
+    // Identical failures for different files must remain distinguishable in a batch.
+    for (const name of ['first.zip', 'second.zip']) {
+      const rejection = new QuireError('Rejected by the engine', 'invalid_input', {
+        font_admission_code: 'zip_rejected',
+      });
+      vi.mocked(mockClient.registerUserFont).mockRejectedValueOnce(rejection);
+      const failed = await store.getState().registerUserFont(makeFile(name, [0x50, 0x4b]), false);
+      expect(failed).toBeNull();
+      expect(store.getState().lastError).toBe(rejection.message);
+      expect(store.getState().lastToast).toContain(name);
+      expect(store.getState().lastToast).not.toContain(rejection.message);
+    }
+    expect(store.getState().problemLog).toHaveLength(2);
 
     handle.dispose();
   });
