@@ -6,7 +6,7 @@ use crate::fold::assembly::{self, CellPages};
 use crate::fold::cells;
 use crate::fold::layout::{self, FoldLayout, binding::PageDirection};
 use crate::fold::pairing;
-use crate::packing::signatures as packing;
+use crate::packing::{model::ImpositionSpec, signatures as packing};
 use crate::page_range::selection;
 use crate::physical;
 use crate::signature::{BlankPlacement, SignaturePlan, first_page, resolves};
@@ -103,6 +103,23 @@ verus! {
         let local = choose|local: usize| #[trigger] cells::is_page(t, n, pps, s.sheet_in_sig, local)
             && packing::matches_selection(base + local, first_page(plan) as usize, plan.logical_pages, printed);
         slot_agreement(plan, placement, total, sig, local, printed);
+    }
+
+    // The format and source bounds used by the two cell proofs follow
+    // from the planner, the selected ranges and the matching fold layout.
+    proof fn document_ready(
+        segments: Seq<selection::PageRangeSegment>, total: usize, limit: usize,
+        sources: Option<Vec<usize>>, spec: ImpositionSpec, plan: SignaturePlan, grid: FoldLayout,
+    )
+        requires
+            sources.is_some() ==> selection::exact(segments, total, limit, Ok(sources.unwrap())),
+            packing::planned(total, sources, spec, plan), layout::layout_for(grid, spec.format),
+        ensures
+            layout::layout_for(grid, grid.format), plan.pages_per_sheet == grid.pages_per_sheet,
+            packing::packed(plan, spec.blank_placement), within_document(plan, total),
+            plan.source_page_indices == sources,
+    {
+        layout::format_matches(grid, spec.format);
     }
 
     // The planner counts occurrences, including deliberate copies of a page.
@@ -214,5 +231,53 @@ verus! {
         assembly::printed_position(
             ts, cols, rtl, pps, n, sheet, labels, slot, local, Some(k as usize),
         );
+    }
+
+    // Earlier segments stay earlier in the folded book, even when both
+    // occurrences refer to the same source page and cross a signature.
+    proof fn ordered_copies(
+        segments: Seq<selection::PageRangeSegment>, total: usize, limit: usize, pages: Vec<usize>,
+        i: int, p: usize, j: int, q: usize, spec: ImpositionSpec, plan: SignaturePlan, grid: FoldLayout,
+    )
+        requires
+            selection::exact(segments, total, limit, Ok(pages)), 0 <= i < j < segments.len(),
+            segments[i].start <= p <= selection::last(segments[i], total),
+            segments[j].start <= q <= selection::last(segments[j], total),
+            packing::planned(total, Some(pages), spec, plan), layout::layout_for(grid, spec.format),
+        ensures ({
+            let k = selection::position(segments, total, i, p as int) as usize;
+            let l = selection::position(segments, total, j, q as int) as usize;
+            let sizes = plan.sheets_per_sig@;
+            let pps = plan.pages_per_sheet;
+            let start = first_page(plan) as usize;
+            let count = plan.logical_pages;
+            &&& k < l < count
+            &&& resolves(plan, k, (p - 1) as usize) && resolves(plan, l, (q - 1) as usize)
+            &&& exists|a: int, x: usize| #[trigger] packing::maps_to(sizes, pps, start, count, a, x, k)
+            &&& exists|b: int, y: usize| #[trigger] packing::maps_to(sizes, pps, start, count, b, y, l)
+            &&& forall|a: int, x: usize, b: int, y: usize|
+                #[trigger] packing::maps_to(sizes, pps, start, count, a, x, k)
+                && #[trigger] packing::maps_to(sizes, pps, start, count, b, y, l)
+                ==> a < b || (a == b && x < y)
+        }),
+    {
+        document_ready(segments, total, limit, Some(pages), spec, plan, grid);
+        selection::ordered_occurrences(segments, total, i, p as int, j, q as int);
+        selected_occurrence(segments, total, limit, pages, i, p, plan, spec.blank_placement, grid, spec.page_direction);
+        selected_occurrence(segments, total, limit, pages, j, q, plan, spec.blank_placement, grid, spec.page_direction);
+        let k = selection::position(segments, total, i, p as int) as usize;
+        let l = selection::position(segments, total, j, q as int) as usize;
+        let sizes = plan.sheets_per_sig@;
+        let pps = plan.pages_per_sheet;
+        let start = first_page(plan) as usize;
+        let count = plan.logical_pages;
+        assert forall|a: int, x: usize, b: int, y: usize|
+            #[trigger] packing::maps_to(sizes, pps, start, count, a, x, k)
+            && #[trigger] packing::maps_to(sizes, pps, start, count, b, y, l)
+            implies a < b || (a == b && x < y) by {
+            if b < a || (b == a && y < x) {
+                packing::page_order(sizes, pps, start, count, b, y, l, a, x, k);
+            }
+        }
     }
 }

@@ -38,7 +38,7 @@ pub enum ImpositionFormat {
 
 impl ImpositionFormat {
     #[cfg_attr(verus_keep_ghost, verus_spec(pps =>
-        ensures pps == capacity(self),
+        ensures pps == capacity(self), pps > 0, pps % 2 == 0,
     ))]
     pub const fn pages_per_sheet(self) -> usize {
         match self {

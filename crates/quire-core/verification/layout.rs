@@ -57,6 +57,11 @@ verus! {
         &&& folds_upright(front + back, cols, rows)
     }
 
+    pub(crate) proof fn format_matches(layout: FoldLayout, format: ImpositionFormat)
+        requires layout_for(layout, format),
+        ensures layout.format == format, layout.pages_per_sheet == binding::capacity(format),
+    {}
+
     pub(crate) proof fn checked_format(layout: FoldLayout, format: ImpositionFormat)
         requires layout_for(layout, format),
         ensures checked(layout),

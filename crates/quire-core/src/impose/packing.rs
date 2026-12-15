@@ -1,7 +1,52 @@
 // The optional Verus target checks these functions directly. Their predicates
 // and proof boundaries live in verification/packing.rs and verification/README.md.
 
-use super::{BlankPlacement, SignaturePlan};
+use super::{
+    BlankPlacement, ImpositionSpec, MAX_FLYLEAVES, MAX_SHEETS_PER_SIGNATURE, SignaturePlan,
+};
+
+/// Pack the selected occurrences in their requested order, or the entire book.
+#[cfg_attr(verus_keep_ghost, verus_spec(plan =>
+    requires room(total_pages, source_page_indices, *spec),
+    ensures planned(total_pages, source_page_indices, *spec, plan),
+))]
+pub(super) fn plan_pages(
+    total_pages: usize,
+    source_page_indices: Option<Vec<usize>>,
+    spec: &ImpositionSpec,
+) -> SignaturePlan {
+    let logical_pages = match &source_page_indices {
+        Some(pages) => pages.len(),
+        None => total_pages,
+    };
+    let pps = spec.format.pages_per_sheet();
+    let occupied = pages_with_flyleaves(
+        logical_pages,
+        spec.front_flyleaves,
+        spec.back_flyleaves,
+        MAX_FLYLEAVES,
+    );
+    let min_sheets = groups_needed(occupied.total, pps);
+
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        schedule_fits(total_pages, source_page_indices, *spec, logical_pages, pps, occupied, min_sheets);
+    }
+    let schedule = signature_schedule(min_sheets, spec, MAX_SHEETS_PER_SIGNATURE);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        ready_after_schedule(logical_pages, source_page_indices, *spec, occupied, pps, min_sheets, schedule);
+    }
+    finish_plan(
+        logical_pages,
+        source_page_indices,
+        pps,
+        occupied,
+        min_sheets,
+        schedule,
+        spec.blank_placement,
+    )
+}
 
 /// Every plan has at least one sheet and one signature. Round up a partial
 /// group without adding to the item count, which could overflow.
@@ -10,7 +55,7 @@ use super::{BlankPlacement, SignaturePlan};
     requires capacity > 0,
     ensures minimal_groups(items, capacity, groups),
 ))]
-pub(super) const fn groups_needed(items: usize, capacity: usize) -> usize {
+const fn groups_needed(items: usize, capacity: usize) -> usize {
     if items == 0 {
         1
     } else {
@@ -23,19 +68,13 @@ pub(super) const fn groups_needed(items: usize, capacity: usize) -> usize {
 #[cfg_attr(verus_keep_ghost, verus_spec(result =>
     requires
         sheets > 0, limit > 0, sheets + limit - 1 <= usize::MAX,
-        custom.is_some() ==> prefixes_fit(custom.unwrap()@, limit),
-    ensures dispatched(sheets, target, limit, custom, uniform, balanced, result),
+        spec.custom_signatures.is_some() ==> prefixes_fit(spec.custom_signatures.unwrap()@, limit),
+    ensures dispatched(sheets, spec.sheets_per_signature, limit, spec.custom_signatures,
+        spec.uniform_signatures, spec.balance_signatures, result),
 ))]
-pub(super) fn signature_schedule(
-    sheets: usize,
-    target: usize,
-    limit: usize,
-    custom: Option<&[usize]>,
-    uniform: bool,
-    balanced: bool,
-) -> (Vec<usize>, usize) {
-    let capacity = target.clamp(1, limit);
-    match custom {
+fn signature_schedule(sheets: usize, spec: &ImpositionSpec, limit: usize) -> (Vec<usize>, usize) {
+    let capacity = spec.sheets_per_signature.clamp(1, limit);
+    match &spec.custom_signatures {
         Some(entries) if !entries.is_empty() => {
             let mut sizes = Vec::with_capacity(entries.len());
             let mut covered = 0;
@@ -51,12 +90,14 @@ pub(super) fn signature_schedule(
                 let tail = *sizes.last().unwrap_or(&capacity);
                 append_signatures(&mut sizes, sheets - covered, tail, false);
             }
+            #[cfg(verus_keep_ghost)]
+            proof! { assert(sizes.len() <= usize::MAX); }
             (sizes, covered.max(sheets))
         }
-        _ if uniform => uniform_signatures(sheets, capacity),
+        _ if spec.uniform_signatures => uniform_signatures(sheets, capacity),
         _ => {
             let mut sizes = Vec::new();
-            append_signatures(&mut sizes, sheets, capacity, balanced);
+            append_signatures(&mut sizes, sheets, capacity, spec.balance_signatures);
             (sizes, sheets)
         }
     }
@@ -168,7 +209,7 @@ pub(super) struct PageCounts {
     requires logical + 4 * limit <= usize::MAX,
     ensures occupied(logical, front_leaves, back_leaves, limit, pages),
 ))]
-pub(super) fn pages_with_flyleaves(
+fn pages_with_flyleaves(
     logical: usize,
     front_leaves: usize,
     back_leaves: usize,
@@ -225,7 +266,7 @@ pub(super) const fn split_blank_pages(
         plan.pages_per_sheet == pps, plan.minimum_sheets == min_sheets,
         plan.sheets_per_sig == schedule.0, plan.total_sheets == schedule.1,
 ))]
-pub(super) fn finish_plan(
+fn finish_plan(
     logical_pages: usize,
     source_page_indices: Option<Vec<usize>>,
     pps: usize,
