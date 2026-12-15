@@ -165,29 +165,44 @@
   justify-content: center;
   align-self: stretch;
   gap: var(--q-space-1);
-  width: var(--q-ribbon-cmd-w, var(--q-ribbon-btn-w));
+  /* Ten cap heights approximate the 92px command at 13px. cap follows the
+     browser's minimum font size even when rem stays unchanged. */
+  --command-width: max(var(--q-ribbon-btn-w), 10cap);
+  width: var(--command-width);
   min-width: 0;
-  padding-block: 0;
+  padding-block: 3px;
   padding-inline: var(--q-ribbon-btn-pad);
   background-color: transparent;
   color: var(--q-ink-primary);
   font-size: var(--q-text-md);
   font-weight: var(--q-weight-medium);
-  line-height: var(--q-ribbon-label-leading);
+  line-height: max(var(--q-ribbon-label-leading), 1.75cap);
   white-space: normal;
   text-align: center;
 }
 
+/* A wide label or the longest option in a select must fit between the scroll buttons. */
+.toolbar :is(.btn-ribbon, [data-q-slot='select']) {
+  max-width: calc(100cqi - 2 * var(--q-ribbon-scroll-w));
+}
+
 .btn-ribbon[data-ribbon-wide] {
-  --q-ribbon-cmd-w: var(--q-ribbon-btn-w-wide);
+  width: calc(var(--command-width) + var(--q-ribbon-btn-w-wide) - var(--q-ribbon-btn-w));
+}
+
+.btn-ribbon[data-ribbon-wide='natural'] {
+  width: max-content;
+}
+
+.btn-ribbon[data-ribbon-wide='natural'] .ribbonLabel {
+  overflow-wrap: anywhere;
 }
 
 .ribbonLabel {
   display: block;
   align-content: center;
   width: 100%;
-  min-height: calc(2 * var(--q-ribbon-label-leading));
-  line-height: var(--q-ribbon-label-leading);
+  min-height: 2lh;
   white-space: normal;
   text-align: center;
   text-wrap: balance;
@@ -283,6 +298,8 @@
    the panel, so bodies, command icons and group labels line up across tabs; only separators
    space groups apart, with the same clear space on both sides. */
 .toolbar {
+  container-type: inline-size;
+  --q-ribbon-scroll-w: 20px;
   --q-ribbon-sep-space: 10px;
   /* A plain command's ink sits this far inside its box; blocks at a group's edge get the same
      inset, so every separator has the same visible clear space. */
@@ -296,7 +313,7 @@
   background-color: var(--q-bg-ribbon);
   background-image: var(--q-grad-bar);
   overflow: hidden;
-  height: var(--q-ribbon-panel-h);
+  min-height: var(--q-ribbon-panel-h);
 }
 
 /* Groups that fit leave the track at its content width, so a pinned group after it sits one
@@ -346,7 +363,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 20px;
+  width: var(--q-ribbon-scroll-w);
   margin-block: 2px 6px;
   padding: 0;
   border: 0;
@@ -386,6 +403,9 @@
   --q-ribbon-fade-end: 16px;
 }
 .toolbarTrackWrap:is([data-scroll-start], [data-scroll-end]) > .toolbarTrack {
+  /* Keep one gutter during an arrow swap so the track cannot briefly grow
+     and clamp its scroll position before the opposite button mounts. */
+  max-width: calc(100% - var(--q-ribbon-scroll-w));
   --q-ribbon-fade-dir: to right;
   mask-image: linear-gradient(
     var(--q-ribbon-fade-dir),
@@ -421,8 +441,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  flex: 1;
-  min-height: 0;
+  flex: 1 0 auto;
 }
 
 /* An icon button in a ribbon field row matches the 28px compact field height. */
@@ -446,8 +465,7 @@
 
 .toolbarGroupLabel {
   font-size: var(--q-text-xs);
-  line-height: 14px;
-  height: 14px;
+  line-height: normal;
   color: var(--q-ink-secondary);
   text-align: center;
   white-space: nowrap;
@@ -522,7 +540,17 @@
     padding-inline: 10px;
   }
 
-  /* Ribbon tracks fit two stacked field rows inside --q-ribbon-panel-h (96px). */
+  .toolbar {
+    --q-ribbon-scroll-w: 28px;
+    --q-ribbon-switch-h: 28px;
+  }
+
+  /* Reserve the same three switch rows on every tab, even those with commands alone. */
+  .toolbarGroupBody {
+    min-height: calc(3 * var(--q-ribbon-switch-h) + 2 * var(--q-space-1));
+  }
+
+  /* Two stacked field rows. */
   .toolbar .btn-xs,
   .toolbar .btn-xs.btn-iconOnly {
     min-height: 32px;
@@ -530,10 +558,6 @@
   }
   .toolbar [data-q-slot='segmented-item'] {
     min-height: 28px;
-  }
-
-  .toolbarScroll {
-    width: 28px;
   }
 }
 

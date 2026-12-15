@@ -971,7 +971,7 @@
     min-width: 32px;
   }
 
-  /* Ribbon tracks fit two stacked field rows inside --q-ribbon-panel-h (96px). */
+  /* Ribbon fields occupy two rows alongside the stack of three switches. */
   [data-q-slot='ribbon-toolbar'] .numGroup {
     height: 32px;
   }
@@ -995,7 +995,7 @@
 
   [data-q-slot='ribbon-toolbar'] .switchRow,
   [data-q-slot='ribbon-toolbar'] .checkboxRow {
-    min-height: 28px;
+    min-height: var(--q-ribbon-switch-h);
   }
 }
 

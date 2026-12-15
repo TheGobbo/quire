@@ -883,7 +883,7 @@
   display: flex;
   flex-direction: column;
   justify-content: center;
-  gap: 4px;
+  gap: var(--q-space-1);
 }
 
 .diagRow {
@@ -996,22 +996,23 @@
   }
 }
 
-/* Desktop compact widths (561px..1365px): reveal view-switch labels when CanvasViewSwitch measures
-   that all three words (or the selected word) fit cleanly without crowding the top bar. */
-@media (max-width: 1365px) and (min-width: 561px) {
-  .topViewSwitch[data-view-words='all'] [data-q-slot='segmented-label'],
-  .topViewSwitch[data-view-words='selected']
-    [data-q-slot='segmented-item']:is([data-checked], [aria-checked='true'])
-    [data-q-slot='segmented-label'] {
-    display: inline-flex;
-    flex-direction: column;
-    align-items: center;
-  }
-  .topViewSwitch[data-view-words='selected']
-    [data-q-slot='segmented-item']:is([data-checked], [aria-checked='true']) {
-    min-width: var(--view-choice-w);
-    justify-content: center;
-  }
+/* View words spend only the space the surrounding controls can spare. */
+.topViewSwitch[data-view-words='none'] [data-q-slot='segmented-label'],
+.topViewSwitch[data-view-words='selected'] [data-q-slot='segmented-label'] {
+  display: none;
+}
+.topViewSwitch[data-view-words='all'] [data-q-slot='segmented-label'],
+.topViewSwitch[data-view-words='selected']
+  [data-q-slot='segmented-item']:is([data-checked], [aria-checked='true'])
+  [data-q-slot='segmented-label'] {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+}
+.topViewSwitch[data-view-words='selected']
+  [data-q-slot='segmented-item']:is([data-checked], [aria-checked='true']) {
+  min-width: var(--view-choice-w);
+  justify-content: center;
 }
 
 @media (max-width: 1120px) {
@@ -1020,45 +1021,54 @@
   }
 }
 
-/* Two rows: title, undo/redo and the trailing controls on the first, the ribbon tabs on their
-   own row below, ending on the header hairline like the single-row layout. */
 @media (max-width: 960px) {
-  .topBar {
+  .topBar:not(:has(.topViewSwitch)) {
     flex-wrap: wrap;
     row-gap: 0;
     padding-block: 4px 0;
   }
-  /* Flex wrapping uses the title's preferred width before it has a chance to
-     ellipsize. Share the first row with the view switch even in landscape. */
-  .topBar:has(.topViewSwitch) .topGroupStart {
-    flex: 1 1 0;
-  }
-  .topGroup > .projectTitle {
-    min-width: 0;
-    max-width: 220px;
-  }
-  .topSpacer {
+  .topBar:not(:has(.topViewSwitch)) .topSpacer {
     display: none;
-  }
-  .topBar > [data-q-slot='tabs-list'] {
-    order: 3;
-    /* Bleed across the header padding so the row hairline runs edge to edge. */
-    flex-basis: calc(100% + 16px);
-    max-width: none;
-    min-height: calc(var(--q-ribbon-tabs-h) + var(--q-space-1) + var(--q-border-w));
-    margin-block-start: 4px;
-    margin-inline: -8px;
-    padding-inline: 12px;
-    border-block-start: 1px solid var(--q-border-subtle);
-    overflow-x: auto;
-    overflow-y: hidden;
-  }
-  .topViewSwitch {
-    margin-inline-start: auto;
   }
   .topBar:not(:has(.topViewSwitch)) .topGroupEnd {
     margin-inline-start: auto;
   }
+}
+
+/* Two rows: title, undo/redo and the trailing controls on the first, the ribbon tabs on their
+   own row below, ending on the header hairline like the single-row layout. */
+.topBar[data-wrap-tabs] {
+  flex-wrap: wrap;
+  row-gap: 0;
+  padding-block: 4px 0;
+}
+
+/* Share the first row with the view switch even before a long title ellipsizes. */
+.topBar[data-wrap-tabs] .topGroupStart {
+  flex: 1 1 0;
+}
+.topBar[data-wrap-tabs] .projectTitle {
+  min-width: 0;
+  max-width: 220px;
+}
+.topBar[data-wrap-tabs] .topSpacer {
+  display: none;
+}
+.topBar[data-wrap-tabs] > [data-q-slot='tabs-list'] {
+  order: 3;
+  /* Bleed across the header padding so the row hairline runs edge to edge. */
+  flex-basis: calc(100% + 16px);
+  max-width: none;
+  min-height: calc(var(--q-ribbon-tabs-h) + var(--q-space-1) + var(--q-border-w));
+  margin-block-start: 4px;
+  margin-inline: -8px;
+  padding-inline: 12px;
+  border-block-start: 1px solid var(--q-border-subtle);
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+.topBar[data-wrap-tabs] .topViewSwitch {
+  margin-inline-start: auto;
 }
 
 /* Compact phone header: 2 rows instead of 3 (3 total with ribbon open, 2 when collapsed).
