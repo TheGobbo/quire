@@ -6,7 +6,8 @@ use std::collections::HashSet;
 use std::fmt::Write as _;
 
 use super::{
-    ImposeError, SourceObjects, parse_pdf_rect, pdf_number, resolve_int_obj, resolve_name_obj,
+    ImposeError, SourceObjects, non_null_entry, parse_pdf_rect, pdf_number, resolve_int_obj,
+    resolve_name_obj,
 };
 use crate::diagnostics::StructuredWarning;
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
@@ -70,7 +71,7 @@ struct FlattenedAnnot {
 
 fn appearance_transform(doc: &Document, form: &Dictionary) -> Option<[f64; 6]> {
     let mut matrix = [1., 0., 0., 1., 0., 0.];
-    let Ok(obj) = form.get(b"Matrix") else {
+    let Some(obj) = non_null_entry(doc, form, b"Matrix") else {
         return Some(matrix);
     };
     let entries = doc.dereference(obj).ok()?.1.as_array().ok()?;
@@ -102,12 +103,13 @@ fn placed_appearance(
     }
     let (id, value) = doc.dereference(source).ok()?;
     let stream = value.as_stream().ok()?;
-    let bbox = parse_pdf_rect(doc, stream.dict.get(b"BBox").ok()?.clone(), "Annot BBox").ok()?;
+    let bbox = parse_pdf_rect(doc, stream.dict.get(b"BBox").ok()?, "Annot BBox").ok()?;
     let matrix = appearance_transform(doc, &stream.dict)?;
     let ctm = appearance_matrix(rect, bbox, matrix, counter_rotation)?;
+    let has_resources = non_null_entry(doc, &stream.dict, b"Resources").is_some();
     let ap_id = if let Some(id) = id
         && stream.dict.get(b"Subtype").and_then(Object::as_name).ok() == Some(b"Form")
-        && stream.dict.has(b"Resources")
+        && has_resources
     {
         id
     } else {
@@ -115,7 +117,7 @@ fn placed_appearance(
         form.dict.set("Type", Object::Name(b"XObject".to_vec()));
         form.dict.set("Subtype", Object::Name(b"Form".to_vec()));
         form.dict.set("FormType", Object::Integer(1));
-        if !form.dict.has(b"Resources") {
+        if !has_resources {
             form.dict.set("Resources", resources.clone());
         }
         doc.add_object(form)
@@ -298,7 +300,6 @@ pub(crate) fn collect_printable_annots(
         let rect = match annot_dict
             .get(b"Rect")
             .ok()
-            .cloned()
             .and_then(|o| parse_pdf_rect(doc, o, "Annot Rect").ok())
         {
             Some(r) if r[2] > r[0] && r[3] > r[1] => r,
@@ -378,7 +379,7 @@ pub(super) fn flatten_sample(
 ) -> Result<(), ImposeError> {
     let empty = Object::Dictionary(Dictionary::new());
     let resources = resources.unwrap_or(&empty);
-    let rotation = super::resolve_page_rotate(doc, page);
+    let rotation = super::resolve_page_rotate(doc, page)?;
     let annots =
         collect_printable_annots(doc, page, number, rotation, resources, objects, warnings);
     if annots.is_empty() {
