@@ -621,16 +621,19 @@ impl QuireSession {
         let input_bytes = bytes.len();
         let res = (|| {
             let inspected = inspect_pdf(&bytes, filename).map_err(SessionError::PdfImport)?;
-            let stored_bytes = inspected.repaired_bytes.unwrap_or(bytes);
             let project = Project::from_pdf(
                 inspected.title,
                 inspected.authors,
                 inspected.page_direction,
                 inspected.warnings,
                 inspected.info,
-                stored_bytes,
+                bytes,
             );
-            self.replace_project(project, AssetStore::default());
+            self.replace_project_with_repair(
+                project,
+                AssetStore::default(),
+                inspected.repaired_bytes,
+            );
             self.inspect_structure(0, 40)
         })();
         self.record_result("import_pdf", &sw, res, |r| {
@@ -650,14 +653,11 @@ impl QuireSession {
             for vol in &mut project.volumes {
                 vol.layout.drop_cap.normalize_keys();
             }
-            if let ProjectSource::PreTypesetPdf(ref mut pdf) = project.source {
-                // Reinspection sees repaired bytes. Preserve prior findings by
-                // source page and keep document-level notices separate.
+            let repaired_pdf = if let ProjectSource::PreTypesetPdf(ref mut pdf) = project.source {
+                // Older projects may contain only the repaired copy. Preserve
+                // prior findings that reinspection can no longer recover.
                 let inspected = inspect_pdf(&pdf.bytes, Some(&pdf.title))
                     .map_err(|e| SessionError::Archive(ArchiveError::InvalidPdf(e.to_string())))?;
-                if let Some(repaired) = inspected.repaired_bytes {
-                    pdf.bytes = repaired;
-                }
                 pdf.info = inspected.info;
                 let mut merged_warnings = inspected.warnings;
                 let mut damage: HashSet<_> = merged_warnings
@@ -688,12 +688,15 @@ impl QuireSession {
                         SessionError::Archive(ArchiveError::InvalidProject(SpecError::Settings(e)))
                     })?;
                 }
-            }
+                inspected.repaired_bytes
+            } else {
+                None
+            };
             project
                 .validate()
                 .map_err(|e| SessionError::Archive(ArchiveError::InvalidProject(e)))?;
             let embedded_fonts = std::mem::take(&mut project.custom_fonts);
-            self.replace_project(project, embedded_fonts);
+            self.replace_project_with_repair(project, embedded_fonts, repaired_pdf);
             self.exclusions = imported.exclusions;
             self.merged_heading_kinds = imported.merged_heading_kinds;
             self.prune_structural_metadata();
@@ -1643,9 +1646,10 @@ impl QuireSession {
 
     pub fn compiled_pdf(&self, volume_id: u32) -> Option<&[u8]> {
         if let Some(project) = self.project.as_ref()
-            && project.is_pdf()
+            && let Some(pdf) = project.pdf_project()
         {
-            return project.volume(volume_id).and(project.source_pdf_bytes());
+            project.volume(volume_id)?;
+            return Some(self.repaired_pdf.as_deref().unwrap_or(&pdf.bytes));
         }
         self.compiled_cache
             .get(&volume_id)
@@ -1728,7 +1732,10 @@ impl QuireSession {
 
     fn load_book_pdf(&self, volume_id: u32) -> Result<LoadedPdf, SessionError> {
         if let Some(pdf) = self.project()?.pdf_project() {
-            let mut loaded = load_pdf_for_imposition(&pdf.bytes)?;
+            let working = self
+                .compiled_pdf(volume_id)
+                .ok_or(SessionError::VolumeNotFound(volume_id))?;
+            let mut loaded = load_pdf_for_imposition(working)?;
             loaded.restore_damage(&pdf.import_warnings);
             return Ok(loaded);
         }

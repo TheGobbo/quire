@@ -1,3 +1,4 @@
+use quire_core::archive::import_project_archive;
 use quire_core::command::{CoreCommand, CoreOutput, ExportTestPrintArgs, ImposePdfArgs};
 use quire_core::diagnostics::{StructuredWarning, WarningCode, WarningDetail};
 use quire_core::impose::{
@@ -185,15 +186,20 @@ fn repaired_page_warnings_follow_the_rendered_source_pages_across_saves_and_prin
     ] {
         doc.get_dictionary_mut(pages[&p])?.set("Contents", invalid);
     }
+    let source = save(doc)?;
     let mut session = QuireSession::new();
-    let report = session.import_pdf(None, save(doc)?).unwrap();
+    let report = session.import_pdf(None, source.clone()).unwrap();
     assert_eq!(damaged(&report.structured_import_warnings), [2, 5, 6]);
     for profile in [MemoryProfile::Balanced, MemoryProfile::LowMemory] {
         let archive = session.export_project_archive().unwrap();
+        let stored = import_project_archive(&archive).unwrap();
+        assert!(stored.source_pdf_bytes() == Some(source.as_slice()));
         session = QuireSession::new();
         session.set_memory_profile(profile);
         let report = session.load_project_archive(&archive).unwrap();
         assert_eq!(damaged(&report.structured_import_warnings), [2, 5, 6]);
+        let working = session.compiled_pdf(1).unwrap();
+        assert!(inspect_pdf(working, None).unwrap().warnings.is_empty());
         for (range, mode, first, second, all) in [
             (
                 "1-8",
@@ -286,6 +292,57 @@ fn repaired_page_warnings_follow_the_rendered_source_pages_across_saves_and_prin
             };
             assert_eq!(damaged(&structured_warnings), expected);
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_repair_belongs_only_to_the_active_pdf_and_never_consumes_archive_space() -> lopdf::Result<()> {
+    let intact = save(document()?)?;
+    let mut session = QuireSession::new();
+    session.import_pdf(None, intact.clone()).unwrap();
+    let clean_archive = session.export_project_archive().unwrap();
+    let headroom = session.project_archive_headroom_bytes().unwrap();
+    for extra in [2048, 8192] {
+        let mut padded = intact.clone();
+        padded.resize(intact.len() + extra, b' ');
+        let report = session.import_pdf(None, padded.clone()).unwrap();
+        assert_eq!(report.asset_bytes, padded.len());
+        assert_eq!(
+            session.project_archive_headroom_bytes().unwrap(),
+            headroom - extra as i64
+        );
+        let reading = session.compiled_pdf(1).unwrap();
+        assert!(reading != padded);
+        assert!(inspect_pdf(reading, None).unwrap().warnings.is_empty());
+        let ptr = reading.as_ptr();
+        session
+            .set_imposition(
+                1,
+                ImpositionPatch {
+                    sheets_per_signature: Some(1),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        session.undo().unwrap();
+        session.redo().unwrap();
+        assert!(session.import_pdf(None, vec![]).is_err());
+        assert!(session.load_project_archive(b"invalid").is_err());
+        assert_eq!(session.compiled_pdf(1).unwrap().as_ptr(), ptr);
+        let saved = session.export_project_archive_with_report().unwrap();
+        let stored = import_project_archive(&saved.bytes).unwrap();
+        assert!(stored.source_pdf_bytes() == Some(padded.as_slice()));
+
+        session.load_project_archive(&clean_archive).unwrap();
+        let original = session.project().unwrap().source_pdf_bytes().unwrap();
+        assert!(original == intact);
+        assert!(std::ptr::eq(session.compiled_pdf(1).unwrap(), original));
+        assert_eq!(session.project_archive_headroom_bytes().unwrap(), headroom);
+        assert!(session.compiled_pdf(2).is_none());
+        session.load_project_archive(&saved.bytes).unwrap();
+        session.import_pdf(None, intact.clone()).unwrap();
+        assert!(session.compiled_pdf(1) == Some(intact.as_slice()));
     }
     Ok(())
 }

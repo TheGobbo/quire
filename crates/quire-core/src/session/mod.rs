@@ -249,6 +249,9 @@ struct CachedFontRefs {
 /// Zero duplicated domain logic across presentation layers.
 pub struct QuireSession {
     project: Option<Project>,
+    /// Working copy for reading and print, present only when the active PDF
+    /// needed a successful repair. The project keeps the original for saves.
+    repaired_pdf: Option<Vec<u8>>,
     /// Active registry with resolved variant shadows and portable fallback order.
     fonts: FontRegistry,
     /// Bundled and OS system faces. Survives project replacement and always yields to same-family
@@ -330,6 +333,7 @@ impl QuireSession {
     pub fn new() -> Self {
         Self {
             project: None,
+            repaired_pdf: None,
             fonts: FontRegistry::new(),
             system_fonts: FontRegistry::new(),
             user_fonts: BTreeMap::new(),
@@ -612,6 +616,7 @@ impl QuireSession {
         let had_state =
             self.project.is_some() || !self.compiled_cache.is_empty() || self.nudge_cache.is_some();
         let had_project = self.project.take().is_some();
+        self.repaired_pdf = None;
         self.prepared_asset_cache.clear();
         self.staged_asset_batch = None;
         self.staged_replace = None;
@@ -1162,7 +1167,17 @@ impl QuireSession {
     /// Makes `project` the active project. Fonts embedded in the previous archive are evicted,
     /// and `embedded_fonts` (from the new archive, if any) are registered in their place.
     fn replace_project(&mut self, project: Project, embedded_fonts: AssetStore) {
+        self.replace_project_with_repair(project, embedded_fonts, None);
+    }
+
+    fn replace_project_with_repair(
+        &mut self,
+        project: Project,
+        embedded_fonts: AssetStore,
+        repaired_pdf: Option<Vec<u8>>,
+    ) {
         self.project = Some(project);
+        self.repaired_pdf = repaired_pdf;
         self.prepared_asset_cache.clear();
         self.staged_asset_batch = None;
         self.staged_replace = None;
@@ -1861,7 +1876,10 @@ impl QuireSession {
     /// manifest reserve.
     pub fn project_archive_headroom_bytes(&self) -> Result<i64, SessionError> {
         let project = self.project()?;
-        let book_bytes = project.work().map_or(0usize, |w| w.assets.total_bytes());
+        let book_bytes = project.work().map_or_else(
+            || project.source_pdf_bytes().map_or(0, <[u8]>::len),
+            |w| w.assets.total_bytes(),
+        );
         let ref_custom = project.referenced_custom_asset_ids();
         let custom_bytes: usize = project
             .custom_assets
