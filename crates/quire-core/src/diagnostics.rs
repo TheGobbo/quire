@@ -20,11 +20,12 @@ use crate::model::{
     NodeId, PageDirection, PdfSourceInfo, PhysicalBook, TextDirection, Work,
 };
 use crate::structure::estimate_spine_thickness_mm;
+use crate::typeset::markup::GlyphSources;
 use crate::typeset::{FontRegistry, MissingGlyphTracker};
 
 pub use crate::warning_classify::{
-    ImportSplitRule, OverflowSide, PageRangeErrorKind, SignatureMargin, StructuredWarning,
-    SystemFontSkipReason, TypstFontSkipReason, WarningCode, WarningDetail,
+    ImportSplitRule, OverflowSide, PageRangeErrorKind, SignatureMargin, SourceBlock,
+    StructuredWarning, SystemFontSkipReason, TypstFontSkipReason, WarningCode, WarningDetail,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -346,6 +347,35 @@ pub fn analyze_document(
     imposition: &ImpositionSpec,
     initial_warnings: Vec<StructuredWarning>,
 ) -> BookDiagnostics {
+    analyze_document_with_sources(
+        document,
+        None,
+        book,
+        nodes,
+        titles_by_id,
+        work,
+        extra_assets,
+        continued_containers,
+        image_overrides,
+        imposition,
+        initial_warnings,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn analyze_document_with_sources(
+    document: &PagedDocument,
+    sources: Option<&GlyphSources<'_>>,
+    book: &PhysicalBook,
+    nodes: &[&LiteraryNode],
+    titles_by_id: &HashMap<NodeId, String>,
+    work: &Work,
+    extra_assets: &AssetStore,
+    continued_containers: &BTreeSet<NodeId>,
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
+    imposition: &ImpositionSpec,
+    initial_warnings: Vec<StructuredWarning>,
+) -> BookDiagnostics {
     let total_pages = document.pages().len();
     let mut starts: HashMap<NodeId, PagedPosition> = HashMap::new();
     let mut ends: HashMap<NodeId, PagedPosition> = HashMap::new();
@@ -489,6 +519,7 @@ pub fn analyze_document(
         0..total_pages,
         0,
         None,
+        sources,
         &mut structured_warnings,
     );
 
@@ -872,9 +903,10 @@ fn page_horizontal_margins_pt(page_num: usize, layout: &LayoutSpec) -> (f64, f64
 /// never be used, and a character count alone cannot locate a page after reflow.
 #[derive(Default)]
 struct PrintedFonts<'a> {
-    first_missing: Option<usize>,
+    sources: Option<&'a GlyphSources<'a>>,
+    first_missing: Option<(usize, Option<SourceBlock>)>,
     preview_missing: Option<(&'a FontRegistry, MissingGlyphTracker)>,
-    fallbacks: BTreeMap<String, (usize, String)>,
+    fallbacks: BTreeMap<String, (usize, String, Option<SourceBlock>)>,
 }
 
 impl PrintedFonts<'_> {
@@ -886,15 +918,20 @@ impl PrintedFonts<'_> {
                     .any(|ch| !crate::typeset::is_ignorable_glyph_char(ch))
             })
         };
-        if let Some((fonts, missing)) = &mut self.preview_missing {
+        let locate = |glyph| self.sources.and_then(|s| s.locate(run, glyph));
+        if self.first_missing.is_none() || self.preview_missing.is_some() {
             for glyph in run.glyphs.iter().filter(|g| g.id == 0 && visible(g)) {
-                if missing.scan_str(fonts, &run.text[glyph.range()]) {
-                    self.first_missing.get_or_insert(page);
+                if let Some((fonts, missing)) = &mut self.preview_missing
+                    && !missing.scan_str(fonts, &run.text[glyph.range()])
+                {
+                    continue;
+                }
+                self.first_missing
+                    .get_or_insert_with(|| (page, locate(glyph)));
+                if self.preview_missing.is_none() {
+                    break;
                 }
             }
-        } else if self.first_missing.is_none() && run.glyphs.iter().any(|g| g.id == 0 && visible(g))
-        {
-            self.first_missing = Some(page);
         }
         if layout
             .selected_fonts()
@@ -905,7 +942,8 @@ impl PrintedFonts<'_> {
         }
         if let Some(g) = run.glyphs.iter().find(|g| g.id != 0 && visible(g)) {
             let sample = run.text[g.range()].chars().take(8).collect();
-            self.fallbacks.insert(family.into(), (page, sample));
+            self.fallbacks
+                .insert(family.into(), (page, sample, locate(g)));
         }
     }
 }
@@ -916,6 +954,7 @@ fn summarize_pages(
     window: std::ops::Range<usize>,
     page_base: usize,
     preview_fonts: Option<&FontRegistry>,
+    sources: Option<&GlyphSources<'_>>,
     warnings: &mut Vec<StructuredWarning>,
 ) -> Vec<PageFrameSummary> {
     let clipped_pages: BTreeSet<_> = warnings
@@ -928,6 +967,7 @@ fn summarize_pages(
     // Preflight scans the whole source slice, including lead-in and trailing pages.
     // In a preview, count and sample missing glyphs only where they actually print.
     let mut fonts = PrintedFonts {
+        sources,
         preview_missing: preview_fonts
             .filter(|_| {
                 warnings
@@ -956,17 +996,19 @@ fn summarize_pages(
     if let Some((_, missing)) = fonts.preview_missing {
         warnings.retain(|w| w.code != WarningCode::MissingGlyphs);
         if let Some(warning) = missing.into_warning() {
-            warnings.push(warning.on_page(fonts.first_missing));
-        }
-    } else {
-        for warning in warnings.iter_mut() {
-            if warning.code == WarningCode::MissingGlyphs {
-                warning.page = fonts.first_missing;
-            }
+            warnings.push(warning);
         }
     }
-    for (family, (page, sample)) in fonts.fallbacks {
-        warnings.push(StructuredWarning::fallback_font_used(family, sample, page));
+    for warning in warnings.iter_mut() {
+        if warning.code == WarningCode::MissingGlyphs {
+            warning.page = fonts.first_missing.map(|(page, _)| page);
+            warning.source_block = fonts.first_missing.and_then(|(_, block)| block);
+        }
+    }
+    for (family, (page, sample, block)) in fonts.fallbacks {
+        warnings.push(
+            StructuredWarning::fallback_font_used(family, sample, page).with_source_block(block),
+        );
     }
     summaries
 }
@@ -975,6 +1017,7 @@ pub(crate) fn detect_preview_warnings(
     document: &PagedDocument,
     layout: &LayoutSpec,
     fonts: &FontRegistry,
+    sources: &GlyphSources<'_>,
     window: std::ops::Range<usize>,
     page_base: usize,
     warnings: &mut Vec<StructuredWarning>,
@@ -985,6 +1028,7 @@ pub(crate) fn detect_preview_warnings(
         window.clone(),
         page_base,
         Some(fonts),
+        Some(sources),
         warnings,
     );
     detect_line_overflows_from_summaries(&summaries, layout, window, page_base, warnings);

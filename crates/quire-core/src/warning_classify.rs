@@ -874,6 +874,14 @@ impl WarningDetail {
     }
 }
 
+/// A top-level manuscript block, numbered from zero in the full chapter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct SourceBlock {
+    pub node_id: crate::model::NodeId,
+    pub block_index: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[serde(from = "StoredStructuredWarning")]
@@ -894,6 +902,10 @@ pub struct StructuredWarning {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub page: Option<usize>,
+    // The block that produced the printed sample, when its source is unambiguous.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub source_block: Option<SourceBlock>,
 }
 
 /// The fields a stored warning is read from; the informational flag is derived, not read.
@@ -907,6 +919,8 @@ struct StoredStructuredWarning {
     source_file: Option<String>,
     #[serde(default)]
     page: Option<usize>,
+    #[serde(default)]
+    source_block: Option<SourceBlock>,
 }
 
 impl From<StoredStructuredWarning> for StructuredWarning {
@@ -914,6 +928,7 @@ impl From<StoredStructuredWarning> for StructuredWarning {
         Self::new(stored.code, stored.message, stored.detail)
             .with_source_file(stored.source_file)
             .on_page(stored.page)
+            .with_source_block(stored.source_block)
     }
 }
 
@@ -962,6 +977,7 @@ impl StructuredWarning {
             informational: detail.as_ref().is_some_and(WarningDetail::is_informational),
             detail,
             source_file: None,
+            source_block: None,
         }
     }
 
@@ -988,6 +1004,11 @@ impl StructuredWarning {
 
     pub(crate) fn on_page(mut self, page: Option<usize>) -> Self {
         self.page = self.page.or(page).filter(|p| *p > 0);
+        self
+    }
+
+    pub(crate) fn with_source_block(mut self, block: Option<SourceBlock>) -> Self {
+        self.source_block = block;
         self
     }
 

@@ -25,7 +25,7 @@ use typst_pdf::PdfOptions;
 use typst_svg::SvgOptions;
 
 use crate::diagnostics::{
-    BookDiagnostics, StructuredWarning, WarningCode, WarningDetail, analyze_document,
+    BookDiagnostics, StructuredWarning, WarningCode, WarningDetail, analyze_document_with_sources,
     detect_preview_warnings,
 };
 use crate::impose::ImpositionSpec;
@@ -52,12 +52,13 @@ pub use markup::{
     effective_chapter_break_space_mm, generate_typst_source, resolve_end_page_lines_for_work,
     resolve_title_page_lines,
 };
+use markup::{
+    GlyphSources, collect_needed_assets, emit_added_page, emit_divider_page, emit_end_page,
+    emit_title_page,
+};
 pub(crate) use markup::{
     PreparedAssetCache, collect_book_needed_assets, generate_typst_source_with_options,
     prepare_virtual_assets_bytes, prepare_virtual_assets_with_prefix, volume_zero_heading_tracking,
-};
-use markup::{
-    collect_needed_assets, emit_added_page, emit_divider_page, emit_end_page, emit_title_page,
 };
 pub(crate) use preflight::MissingGlyphTracker;
 use preflight::{collect_content_warnings, collect_divider_warnings};
@@ -939,6 +940,11 @@ pub(crate) fn preview_chapter_window_with_cache(
         &document,
         &preview_book.layout,
         fonts,
+        &GlyphSources {
+            source: &world.source,
+            blocks: &source.blocks,
+            block_base: slice_start_idx,
+        },
         window,
         approx_page_base,
         &mut structured_warnings,
@@ -1743,9 +1749,9 @@ fn compile_document_with_cache(
             .iter()
             .filter_map(|node| chapter_leading_warning(&book.layout, node.id)),
     );
-    if source.verse_paragraphs > 0 {
+    if source.blocks.verse_paragraphs > 0 {
         structured_warnings.push(StructuredWarning::verse_paragraphs_set(
-            source.verse_paragraphs,
+            source.blocks.verse_paragraphs,
         ));
     }
     push_typst_warnings(&mut structured_warnings, &warned.warnings, fonts);
@@ -1797,8 +1803,13 @@ fn compile_document_with_cache(
         .iter()
         .map(|w| w.message.clone())
         .collect();
-    let diagnostics = analyze_document(
+    let diagnostics = analyze_document_with_sources(
         &document,
+        Some(&GlyphSources {
+            source: &world.source,
+            blocks: &source.blocks,
+            block_base: 0,
+        }),
         book,
         &nodes,
         &titles_by_id,

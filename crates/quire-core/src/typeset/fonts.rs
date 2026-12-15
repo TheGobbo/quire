@@ -1090,7 +1090,7 @@ pub(super) struct QuireWorld<'a> {
     book: &'a LazyHash<FontBook>,
     fonts: &'a [Font],
     main: FileId,
-    source: Source,
+    pub(super) source: Source,
     files: HashMap<FileId, Bytes>,
 }
 
