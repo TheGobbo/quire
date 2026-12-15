@@ -33,7 +33,7 @@ export function ImageDpiLimits({ images, scope, disabled, onChange }: ImageDpiLi
         ariaLabel={tip}
         label={label}
         title={tip}
-        disabled={disabled}
+        held={disabled}
         value={enabled === total ? 'on' : enabled === 0 ? 'off' : 'mixed'}
         options={[
           { value: 'on', label: t('images.dpiAllOn'), testId: 'image-dpi-all-on' },

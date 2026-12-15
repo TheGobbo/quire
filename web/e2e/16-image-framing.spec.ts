@@ -214,8 +214,11 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     await single.click();
     await expect(limits).toContainText('2/3');
     await id('image-toggle-original').click();
-    await id('image-dpi-all-off').click();
+    await id('image-dpi-all-on').focus();
+    await page.keyboard.press('ArrowRight');
     await expect(limits).toContainText('0/3');
+    await expect(id('image-dpi-all-off')).toBeEnabled();
+    await expect(id('image-dpi-all-off')).toBeFocused();
     await expect(id('image-toggle-original')).toHaveAttribute('aria-pressed', 'true');
     await id('images-close').click();
     await id('btn-undo').click();
@@ -245,6 +248,14 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     await expect(id('images-empty')).toContainText('No illustrations in this book');
     await expect(limits).toContainText('All books');
     await id('image-dpi-all-off').click();
+    await expect(limits).toContainText('0/3');
+    await expect(id('image-dpi-all-off')).toBeEnabled();
+    await id('image-dpi-all-off').focus();
+    await page.keyboard.press('ArrowLeft');
+    await expect(limits).toContainText('3/3');
+    await expect(id('image-dpi-all-on')).toBeEnabled();
+    await expect(id('image-dpi-all-on')).toBeFocused();
+    await page.keyboard.press('ArrowRight');
     await expect(limits).toContainText('0/3');
     await id('images-close').click();
     await id('volume-card-1').click();
