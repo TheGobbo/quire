@@ -592,7 +592,7 @@ export function SharedKitSection() {
             values={optValues}
             bounds={OPTIONS_DEMO_BOUNDS}
             onChange={(patch) => setOptValues((prev) => ({ ...prev, ...patch }))}
-            sideTop={
+            sideNotice={
               optionsRailMode === 'subjects' ? (
                 <QBadge tone="neutral">Editing subject: {demoSubjectId}</QBadge>
               ) : undefined

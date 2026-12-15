@@ -126,7 +126,7 @@ export function QOptionsDialog<
   labels,
   dirtyGuard,
   float,
-  sideTop,
+  sideNotice,
   stageAfter,
   workspaceTestId,
   ariaBusy,
@@ -830,7 +830,6 @@ export function QOptionsDialog<
           })}
         </div>
       )}
-      {sideTop}
       <div className={styles.optScrollWrap}>
         <div
           ref={setScrollNode}
@@ -870,6 +869,7 @@ export function QOptionsDialog<
         </div>
         <QScrollCue visible={sideScroll.canScrollBottom} />
       </div>
+      {sideNotice}
     </div>
   );
 

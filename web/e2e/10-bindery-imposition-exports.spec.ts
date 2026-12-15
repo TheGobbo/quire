@@ -831,8 +831,16 @@ test.describe('Impose & Sewing Options figures', () => {
     const warning = id('impose-options-warnings');
     await expect(warning).toHaveCount(0);
     await openOptionsSection(page, 'duplex', 'impose-options-dialog');
+    const offset = id('input-offset-y');
+    await offset.hover();
+    const resting = await offset.boundingBox();
+    const table = id('impose-preview-light-table');
+    await expect(table.locator('[data-part="registration"]')).toHaveAttribute('data-linked', '');
     await setField(page, 'input-offset-y', '9');
     await expect(warning).toContainText(/Back offset clips marks.*fold.*trim/i);
+    // A live notice must not put another stepper or preview link under a stationary pointer.
+    expect(await offset.boundingBox()).toEqual(resting);
+    await expect(table.locator('[data-linked]')).toHaveCount(0);
     await id('impose-options-close').click();
     await id('ribbon-impose-download').click();
     await expect(id('export-preflight-dialog')).toContainText('Back offset clips marks');

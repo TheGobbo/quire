@@ -33,7 +33,8 @@
   flex: none;
   max-block-size: 35%;
   overflow-y: auto;
-  margin-block-end: var(--q-bleed);
+  margin-block-start: var(--q-bleed);
+  margin-block-end: var(--q-space-2);
   padding: var(--q-space-2) var(--q-space-3);
   border-radius: var(--q-radius-sm);
   border: var(--q-border-w) solid var(--q-warn-border);

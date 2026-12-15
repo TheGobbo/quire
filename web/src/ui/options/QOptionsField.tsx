@@ -346,7 +346,9 @@ export function QOptionsField<
                       : styles.optChipWrap
                   }
                   data-part={chip.part}
-                  onMouseEnter={chip.part && onPartHover ? () => onPartHover(chip.part!) : undefined}
+                  onMouseMove={chip.part && onPartHover ? (event) => {
+                    if (!event.buttons) onPartHover(chip.part!);
+                  } : undefined}
                   onMouseLeave={chip.part && onPartHover ? () => onPartHover(null) : undefined}
                   onFocus={
                     onFieldFocus
@@ -451,14 +453,11 @@ export function QOptionsField<
       data-off={ownOff.disabled && !parentDisabled ? '' : undefined}
       data-linked={linkedFieldId === field.id ? '' : undefined}
       data-testid={field.rowTestId}
-      onMouseEnter={
-        primaryPart && onPartHover ? () => onPartHover(primaryPart) : undefined
-      }
       onMouseMove={
         primaryPart && onPartHover && field.control !== 'chips'
           ? (event) => {
-              // A keyboard edit clears the preview while the pointer can stay parked
-              // over another row. Moving there again need not trigger mouseenter.
+              // Layout and scrolling can fire mouseenter under a stationary pointer.
+              // Only a deliberate move should replace the keyboard's preview link.
               if (!event.buttons && !event.currentTarget.contains(document.activeElement)) {
                 onPartHover(primaryPart);
               }
