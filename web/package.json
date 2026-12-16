@@ -6,7 +6,7 @@
   "scripts": {
     "build:wasm": "node scripts/build-wasm.mjs",
     "dev": "vite",
-    "build": "tsc -b && vite build",
+    "build": "tsc -b && vite build && node scripts/check-transfer.mjs",
     "preview": "vite preview",
     "lint": "eslint --cache --cache-location node_modules/.tmp/.eslintcache .",
     "typecheck": "tsc -b",
