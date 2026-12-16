@@ -4,7 +4,7 @@ import type { ChapterView } from '@/client/types';
 import type { MessageKey } from '@/i18n';
 import type { RibbonTabId, StudioStore } from '@/state/studioStore';
 import { draftLostTarget } from '@/state/store/textWrites';
-import { quotesCurled } from './editEvidence';
+import { hasTypographicQuotes } from './editEvidence';
 import { SAMPLE_MANIFEST, type SampleManifest } from './manifest';
 
 /** Ideas the tutorial teaches, in order. The ledger proves no step names one before it is taught. */
@@ -77,7 +77,7 @@ export interface TutorialRow {
   label: MessageKey;
   /** Placeholders filled from studio keys, so a renamed control renames the row. */
   labelParams?: Readonly<Record<string, MessageKey>>;
-  /** The action that opens the dialog this row works in, while that dialog is closed. */
+  /** The action needed to reach this control when its dialog, panel or section is closed. */
   reopen?: (s: TutorialSlice) => MessageKey | null;
   /** Reads store state only, never click counts. */
   done: (s: TutorialSlice, ctx: CheckContext) => boolean;
@@ -174,8 +174,14 @@ export function paragraphPhase(s: TutorialSlice, m: SampleManifest): ParagraphPh
   if (chapter.state_version !== undefined && chapter.state_version < (s.structure?.review_version ?? 0)) {
     return 'open';
   }
-  // Never restore or save over another paragraph. Undo can only help while there is history.
-  if (!holdsMarked(chapter, m)) return s.structure?.undo_depth ? 'undo' : 'lost';
+  if (!holdsMarked(chapter, m)) {
+    // A history entry for settings, another passage or a book-wide rewrite is not
+    // a safe way to recover one paragraph. Only offer a local undo for this target.
+    const scope = s.structure?.undo_scope;
+    const local = scope?.affects_text && scope.node_ids?.length === 1 && scope.node_ids[0] === first &&
+      (!scope.blocks || scope.blocks.includes(m.targets.markerBlock));
+    return s.structure?.undo_depth && local ? 'undo' : 'lost';
+  }
   const draft = s.textDrafts[key];
   if (draft && draftLostTarget(draft, chapter, m.targets.markerBlock)) {
     // The chapter changed size around the draft. Drop it only if it is the learner's attempt here.
@@ -225,16 +231,30 @@ async function ensureCompiled(get: () => StudioStore) {
   }
 }
 
-function inspectorRing(
-  s: TutorialSlice,
+// Closing the Inspector or a section changes both what to ask for and where to point.
+function inspectorAction(
   section: 'trailing' | 'widows',
-  target?: string,
-  fallback?: string,
-): readonly string[] {
-  if (!s.inspectorOpen) return ['status-inspector-toggle'];
-  if (!s.diagnostics) return ['inspector-compile-btn'];
-  if (!target || !s.inspectorOpenSections.includes(section)) return [`inspector-tab-${section}`];
-  return fallback && fallback !== target ? [target, fallback] : [target];
+  targets?: (s: TutorialSlice) => readonly string[],
+): Pick<TutorialRow, 'reopen' | 'labelParams' | 'ring'> {
+  const tab = [`inspector-tab-${section}`];
+  const next = (s: TutorialSlice): { label: MessageKey; targets: readonly string[] } | null => {
+    if (!s.inspectorOpen) return { label: 'tutorial.row.openInspector', targets: ['status-inspector-toggle'] };
+    if (!s.diagnostics) return { label: 'typeset.compileBook', targets: ['inspector-compile-btn'] };
+    if (targets && !s.inspectorOpenSections.includes(section)) {
+      return { label: 'tutorial.row.expandTrailing', targets: tab };
+    }
+    return null;
+  };
+  const needsGuardOff = (s: TutorialSlice) =>
+    section === 'widows' && targets && s.volumeSettings?.layout.widow_orphan_control;
+  return {
+    labelParams: {
+      section: section === 'widows' ? 'inspector.tab.widows' : 'inspector.tab.trailing',
+      field: 'typeset.widowControl',
+    },
+    reopen: (s) => needsGuardOff(s) ? 'tutorial.row.disableWidowControl' : next(s)?.label ?? null,
+    ring: (s, env) => needsGuardOff(s) ? guardRing(s, env, false) : next(s)?.targets ?? targets?.(s) ?? tab,
+  };
 }
 
 function showsFinding(s: TutorialSlice, findings: readonly { page: number }[]): boolean {
@@ -358,7 +378,7 @@ export const STEPS: readonly TutorialStep[] = [
         // the learner comes back. The bundled book starts with straight quotes and needs a pass.
         done: (s, { starter, manifest }) =>
           s.smartTypographyCount > starter.smartTypographyCount ||
-          (markerRemoved(s, manifest) && quotesCurled(s.activeChapter)),
+          (markerRemoved(s, manifest) && hasTypographicQuotes(s.activeChapter)),
         ring: (s, env) =>
           s.rightToolPanel === 'smart' && s.canvasView === 'edit'
             ? ['btn-smart-apply']
@@ -458,9 +478,8 @@ export const STEPS: readonly TutorialStep[] = [
       {
         id: 'inspect.expandWidows',
         label: 'tutorial.row.expandTrailing',
-        labelParams: { section: 'inspector.tab.widows' },
+        ...inspectorAction('widows'),
         done: (s) => s.inspectorOpen && s.inspectorOpenSections.includes('widows'),
-        ring: (s) => inspectorRing(s, 'widows'),
       },
       {
         id: 'inspect.showBreak',
@@ -471,10 +490,11 @@ export const STEPS: readonly TutorialStep[] = [
           return s.volumeSettings?.layout.widow_orphan_control === false && isCompileCurrent(s) &&
             !!issues && (!issues.length || showsFinding(s, issues));
         },
-        ring: (s, env) => s.volumeSettings?.layout.widow_orphan_control
-          ? guardRing(s, env, false)
+        ...inspectorAction('widows', (s) => {
           // The list can be capped before the preferred pair in an extensively edited sample.
-          : inspectorRing(s, 'widows', `widow-page-${breakIndex(s.diagnostics)}`, 'widow-page-0'),
+          const index = breakIndex(s.diagnostics);
+          return index ? [`widow-page-${index}`, 'widow-page-0'] : ['widow-page-0'];
+        }),
       },
       {
         id: 'inspect.enableWidowControl',
@@ -493,18 +513,17 @@ export const STEPS: readonly TutorialStep[] = [
       {
         id: 'inspect.expandTrailing',
         label: 'tutorial.row.expandTrailing',
-        labelParams: { section: 'inspector.tab.trailing' },
+        ...inspectorAction('trailing'),
         done: (s) => s.inspectorOpen && s.inspectorOpenSections.includes('trailing'),
-        ring: (s) => inspectorRing(s, 'trailing'),
       },
       {
         id: 'inspect.showShortPage',
         label: 'tutorial.row.showShortPage',
         done: (s) => showsFinding(s, s.diagnostics?.short_trailing_pages ?? []),
-        ring: (s) => {
+        ...inspectorAction('trailing', (s) => {
           const first = s.diagnostics?.short_trailing_pages[0];
-          return inspectorRing(s, 'trailing', first && `trailing-page-${first.node_id}`);
-        },
+          return first ? [`trailing-page-${first.node_id}`] : ['inspector-tab-trailing'];
+        }),
       },
       {
         id: 'inspect.previewTighten',
@@ -519,7 +538,7 @@ export const STEPS: readonly TutorialStep[] = [
             report.actions.some((a) => a.resolved)
           );
         },
-        ring: (s) => inspectorRing(s, 'trailing', 'inspector-nudge-preview'),
+        ...inspectorAction('trailing', () => ['inspector-nudge-preview']),
       },
       {
         id: 'inspect.tightenSpacing',
@@ -537,7 +556,7 @@ export const STEPS: readonly TutorialStep[] = [
               change.leading_delta_pt !== (prior?.[id]?.leading_delta_pt ?? 0) ||
               change.tracking_em !== (prior?.[id]?.tracking_em ?? 0));
         },
-        ring: (s) => inspectorRing(s, 'trailing', 'inspector-nudge-apply-previewed'),
+        ...inspectorAction('trailing', () => ['inspector-nudge-apply-previewed']),
         // Tightening directly can remove the pages to inspect, but cannot teach the guard.
         completesAfter: 'inspect.compileRestored',
       },

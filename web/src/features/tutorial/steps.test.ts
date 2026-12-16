@@ -24,7 +24,7 @@ import type { InspectorNudgeState, TextDraft } from '@/state/store/types';
 import { selectTextDraftCount, STUDIO_READ_CHAPTER_OPTS, TUTORIAL_BOOK_URL } from '@/state/store/helpers';
 import { createMockClient } from '@/state/store/testHarness';
 import { WasmQuireSession, initSync } from '@/wasm-pkg/quire_wasm.js';
-import { quoteExample, quotesCurled } from './editEvidence';
+import { quoteExample, hasTypographicQuotes } from './editEvidence';
 import { lessonResult } from './lessonResults';
 import { SAMPLE_MANIFEST as M } from './manifest';
 import {
@@ -653,7 +653,9 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
     const first = firstChapterId(w.s)!;
     const key = `${first}:${M.targets.markerBlock}`;
     const original = w.s.activeChapter!;
-    const structure = (undo_depth: number) => ({ ...w.s.structure!, undo_depth });
+    const structure = (undo_depth: number) => ({
+      ...w.s.structure!, undo_depth, undo_scope: undo_depth ? { affects_text: true, node_ids: [first] } : null,
+    });
     const reindex = (texts: string[]): ChapterView => ({
       ...original,
       total_blocks: texts.length,
@@ -717,6 +719,28 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
     expect(paragraphPhase(w.s, M)).toBe('remove');
     remove(M.targets.markerBlock);
     expect(paragraphPhase(w.s, M)).toBe('undo');
+    for (const undo_scope of [
+      null, { affects_text: false }, { affects_text: true }, { affects_text: true, node_ids: [first + 1] },
+      { affects_text: true, node_ids: [first], blocks: [M.targets.markerBlock + 1] },
+      { affects_text: true, node_ids: [first, first + 1] },
+    ]) {
+      const s = { ...w.s, structure: { ...w.s.structure!, undo_scope } };
+      expect(paragraphPhase(s, M)).toBe('lost');
+      expect(row('edit.fixParagraph').ring(s, { phone: false })).toEqual(['tutorial-next']);
+    }
+    // In the same session and after reopening, Undo would now revert page numbers.
+    const reopened = new SampleBook(w.book.session.export_project_archive());
+    try {
+      for (const saved of [w.book, reopened]) {
+        saved.setPageNumbers();
+        const s = { ...w.s, structure: saved.structure(), activeChapter: saved.chapter(first) };
+        expect(s.structure.undo_depth).toBeGreaterThan(0);
+        expect(s.structure.undo_scope?.affects_text).toBe(false);
+        expect(paragraphPhase(s, M)).toBe('lost');
+      }
+    } finally {
+      reopened.free();
+    }
     w.set({ structure: structure(0) });
     expect(paragraphPhase(w.s, M)).toBe('lost');
   }, COMPILE_TIMEOUT_MS);
@@ -747,7 +771,7 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
       return checkRows(edit, { latched: 0, skipped: [] }, walk.s, walk.ctx(walk.s));
     };
     expect(arrive(w).latched).toBe(0);
-    expect(quotesCurled(w.s.activeChapter)).toBe(false);
+    expect(hasTypographicQuotes(w.s.activeChapter)).toBe(false);
     w.view('edit');
     w.draftMarkerFix();
     w.saveMarkerFix();
@@ -823,6 +847,17 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
       const straight = quoteExample(original, w.s.activeChapter, false);
       expect(straight).toMatchObject({ open: '"', close: '"', words: 'We have not cared to live in the place ourselves,' });
       expect(quoteExample(original, w.s.activeChapter, true)).toBeUndefined();
+      for (const [open, close] of [['„', '“'], ['„', '”'], ['«', '»'], ['“', '”'], ['"', '”'], ['“', '"']]) {
+        const chapter = w.s.activeChapter!;
+        const passage = {
+          ...chapter,
+          blocks: chapter.blocks.map((block) => block.index === M.targets.markerBlock + 1
+            ? { ...block, text: block.text.replace('"', open).replace(/" /u, close + ' ') } : block),
+        };
+        const complete = open !== '"' && close !== '"';
+        expect(hasTypographicQuotes(passage)).toBe(complete);
+        expect(quoteExample(original, passage, true)).toEqual(complete ? { ...straight, open, close } : undefined);
+      }
       const report = w.applySmartTypography();
       expect(quoteExample(original, w.s.activeChapter, true)).toEqual({ ...straight, open: '“', close: '”' });
       expect(quoteExample(original, w.s.activeChapter, false)).toBeUndefined();
@@ -956,6 +991,21 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
     w.openInspector();
     w.expandWidows();
     const issues = diagnostics.widows_and_orphans;
+    const inspector = step('inspect').rows.filter((r) => r.reopen);
+    for (const action of inspector) {
+      const section = action.labelParams?.section === 'inspector.tab.trailing' ? 'trailing' : 'widows';
+      const closed = { ...w.s, inspectorOpen: false };
+      const collapsed = { ...w.s, inspectorOpenSections: [] };
+      const stale = { ...w.s, diagnostics: null };
+      for (const phone of [true, false]) {
+        expect(action.reopen!(closed)).toBe('tutorial.row.openInspector');
+        expect(action.ring(closed, { phone })).toEqual(['status-inspector-toggle']);
+        expect(action.reopen!(stale)).toBe('typeset.compileBook');
+        expect(action.ring(stale, { phone })).toEqual(['inspector-compile-btn']);
+        expect(action.reopen!(collapsed) ?? action.label).toBe('tutorial.row.expandTrailing');
+        expect(action.ring(collapsed, { phone })).toEqual([`inspector-tab-${section}`]);
+      }
+    }
     const pair = breakExamples(diagnostics, 1);
     expect(pair.map((line) => line.kind)).toEqual(['widow', 'orphan']);
     expect(row('inspect.showBreak').ring(w.s, { phone: false })[0]).toBe(`widow-page-${issues.indexOf(pair[0])}`);
@@ -1221,8 +1271,9 @@ it('asks to reopen the dialog a row works in exactly while its ring points outsi
     'search.chooseTrim': { activeModal: { kind: 'commandPalette' } },
   };
   const rows = STEPS.flatMap((st) => st.rows.map((r, i) => ({ r, opener: st.rows[i - 1] }))).filter(({ r }) => r.reopen);
-  expect(rows.map(({ r }) => r.id)).toEqual(Object.keys(inside));
-  for (const { r, opener } of rows) {
+  const dialogs = rows.filter(({ r }) => !r.id.startsWith('inspect.'));
+  expect(dialogs.map(({ r }) => r.id)).toEqual(Object.keys(inside));
+  for (const { r, opener } of dialogs) {
     // Cancelling leads back through the row that opened the dialog.
     for (const phone of [false, true]) {
       expect(r.reopen!(base)).toBe(opener.label);

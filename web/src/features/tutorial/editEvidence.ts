@@ -12,19 +12,23 @@ export interface QuoteExample {
 function openingQuote(chapter: ChapterView | null): QuoteExample | undefined {
   const index = SAMPLE_MANIFEST.targets.markerBlock + 1;
   const text = chapter?.blocks.find((b) => b.index === index && b.kind === 'paragraph')?.text;
-  const passage = text?.match(/^(["“])([^"”]+)(["”])( [^,]+),/u);
+  const passage = text?.match(/^(\p{Quotation_Mark})(.+?)(\p{Quotation_Mark})( [^,]+),/u);
   if (!passage) return;
   const [, open, words, close, attribution] = passage;
   return { open, words, close, attribution };
 }
 
-/** The chapter already holds what a Smart Typography pass leaves, whenever that pass ran. */
-export function quotesCurled(chapter: ChapterView | null): boolean {
-  const quote = openingQuote(chapter);
-  return quote?.open === '“' && quote.close === '”';
+// Read the marks the book actually uses. The engine chooses the pair for the book's language.
+function typographic(quote: QuoteExample): boolean {
+  return quote.open !== '"' && quote.close !== '"' && quote.open !== quote.close;
 }
 
-/** Only claim a change if the same passage went from straight to curly quotes. */
+export function hasTypographicQuotes(chapter: ChapterView | null): boolean {
+  const quote = openingQuote(chapter);
+  return !!quote && typographic(quote);
+}
+
+/** Only claim a change if the same passage went from straight to typographic quotes. */
 export function quoteExample(
   before: ChapterView | null,
   current: ChapterView | null,
@@ -33,6 +37,7 @@ export function quoteExample(
   if (!before || current?.node_id !== before.node_id) return;
   const initial = openingQuote(before);
   const quote = openingQuote(current);
-  if (!initial || !quote || initial.open + initial.close !== '""' || initial.words !== quote.words) return;
-  return quote.open + quote.close === (applied ? '“”' : '""') ? quote : undefined;
+  if (!initial || !quote || initial.open + initial.close !== '""' || initial.words.trim() !== quote.words.trim()) return;
+  const matches = applied ? typographic(quote) : quote.open + quote.close === '""';
+  return matches ? quote : undefined;
 }
