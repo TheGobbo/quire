@@ -3720,12 +3720,42 @@ describe('createStudioStore (guided tutorial progress)', () => {
       );
     }
 
-    it('a thawed copy cannot change progress or replace the source of the original lesson', async () => {
+    it.each(['tutorial', 'replacement'])('deleting the sample respects a newer step on the %s library identity', async (bookKey) => {
+      const storage = memoryStorage();
+      const { browserDraftStore } = browserStorage();
+      const { handle } = nativeTutorialStore(storage, browserDraftStore);
+      const state = handle.store.getState;
+      try {
+        await state().connectClient();
+        await state().startTutorial();
+        expect(await state().saveToBookshelf()).toBe(true);
+        storage.setItem(TUTORIAL_PROGRESS_KEY, record(SLUG, { bookKey, step: 5 }));
+        expect(await state().deleteFromBookshelf(SLUG, 'tutorial')).toBe(true);
+        const sameBook = bookKey === 'tutorial';
+        expect(state().tutorialBookOpen).toBe(sameBook);
+        expect(readTutorialProgress(storage)).toMatchObject({ bookId: sameBook ? '' : SLUG, step: 5 });
+        await state().closeProject();
+        if (sameBook) expect(readTutorialProgress(storage)).toBeNull();
+        else expect(readTutorialProgress(storage)).toMatchObject({ bookId: SLUG, bookKey, step: 5 });
+      } finally {
+        handle.dispose();
+      }
+    });
+
+    it('a thawed copy cannot remove, advance or replace the original lesson', async () => {
       const { storage, browser } = seeded({ step: 3 });
       const env = browser.tabEnv('frozen', { ids: () => 'rotated' });
       const frozen = createBrowserDraftStore(env);
       draftStores.push(frozen);
-      const first = tutorialStore(storage, frozen);
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      const client = createMockClient();
+      const first = tutorialStore(storage, frozen, {
+        setTypography: async (...args) => {
+          await gate;
+          return client.setTypography(...args);
+        },
+      });
       const second = tutorialStore(storage, peerTab(browser));
       const a = first.store.getState;
       const b = second.store.getState;
@@ -3736,9 +3766,16 @@ describe('createStudioStore (guided tutorial progress)', () => {
         browser.locks.dropOwner('frozen');
         await settle();
         expect(await b().resumeTutorial()).toBe(true);
+        // While removal waits for a write, waking this tab gives it a different copy.
+        const edit = a().updateTypography({ font_size_pt: 14 }, false);
+        const removal = a().removeTutorial();
+        await settle();
         env.window.dispatch('pageshow', { persisted: true });
         await settle();
         expect(a().activeShelfDocId).toBe('rotated');
+        release();
+        await edit;
+        expect(await removal).toBe(false);
         expect(a().tutorialBookOpen).toBe(false);
         expect(a().tutorialStep).toBeNull();
         expect((await a().applyReplaceManuscript(replacement)).ok).toBe(true);
@@ -3749,6 +3786,7 @@ describe('createStudioStore (guided tutorial progress)', () => {
         expect(await b().removeTutorial()).toBe(true);
         expect(browser.idb.ids().sort()).toEqual(['mine', 'rotated']);
       } finally {
+        release();
         first.dispose();
         second.dispose();
       }

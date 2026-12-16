@@ -1284,7 +1284,8 @@ export function createProjectLifecycleSlice(
       const { tutorialProgress: progress, projectGen, tutorialRunId, structure } = get();
       if (progress?.status !== 'active' || (structure && !get().tutorialBookOpen)) return false;
       const sameRun = () => !rt.disposed && get().projectGen === projectGen &&
-        get().tutorialRunId === tutorialRunId && get().tutorialProgress === progress;
+        get().tutorialRunId === tutorialRunId && get().tutorialProgress === progress &&
+        (!structure || get().tutorialBookOpen);
       const current = () => sameRun() && h.tutorial.current();
       const reconcile = async () => {
         if (sameRun() && !h.tutorial.sync()) await h.refreshShelfState();
