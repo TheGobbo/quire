@@ -17,63 +17,79 @@ function Guide() {
   return <GuideBody state={state} actions={actions} />;
 }
 
-it('compares each accepted spacing edit with the chapters just before it, even at equal counts', async () => {
+/** Step 5 on a two-chapter book, with the guide and the Inspector mounted together. */
+async function openSpacingLesson() {
   const client = createMockClient();
   const handle = createStudioStore({ createClient: async () => client, localStorage: null, sessionStorage: null });
   const { store } = handle;
   const host = document.body.appendChild(document.createElement('div'));
   const root = createRoot(host);
-  try {
-    await store.getState().connectClient();
-    const structure = makeEpubReport();
-    const settings = await client.getVolumeSettings(1);
-    const compiled = await client.compileBook(1);
-    const layout = (ids: number[]) => ({
-      ...compiled.diagnostics,
-      chapters: [1, 2].map((node_id) => ({
-        node_id, title: 'Chapter ' + node_id, start_page: 4 * node_id - 3, end_page: 4 * node_id,
-        page_span: 4, trailing_lines: 2, trailing_fill_ratio: 0.1,
-      })),
-      short_trailing_pages: ids.map((node_id) => ({
-        node_id, title: 'Chapter ' + node_id, page: 2 * node_id, trailing_lines: 2, trailing_fill_ratio: 0.1,
-      })),
+  await store.getState().connectClient();
+  const structure = makeEpubReport();
+  const settings = await client.getVolumeSettings(1);
+  const compiled = await client.compileBook(1);
+  const layout = (ids: number[]) => ({
+    ...compiled.diagnostics,
+    chapters: [1, 2].map((node_id) => ({
+      node_id, title: 'Chapter ' + node_id, start_page: 4 * node_id - 3, end_page: 4 * node_id,
+      page_span: 4, trailing_lines: 2, trailing_fill_ratio: 0.1,
+    })),
+    short_trailing_pages: ids.map((node_id) => ({
+      node_id, title: 'Chapter ' + node_id, page: 2 * node_id, trailing_lines: 2, trailing_fill_ratio: 0.1,
+    })),
+  });
+  store.setState({
+    structure, capabilities: structure.capabilities, activeVolumeId: 1, volumeSettings: settings, compileState: 'ready',
+    selectedNodeId: 1, compiledPdfBytes: compiled.pdfBytes, canvasView: 'spread',
+    tutorialStep: STEPS.findIndex((s) => s.id === 'endings'), tutorialBookOpen: true,
+    inspectorOpen: true, inspectorOpenSections: ['trailing'], diagnostics: layout([1]),
+  });
+  await act(async () => root.render(
+    <I18nProvider initialLocale="en">
+      <StudioStoreContext.Provider value={store}>
+        <TutorialProvider><Guide /><InspectorBody phoneMode={false} /></TutorialProvider>
+      </StudioStoreContext.Provider>
+    </I18nProvider>,
+  ));
+  /** Tightens the chapters `before` with chapter 1 selected, and `resolved` stop running short. */
+  const tighten = async (before: number[], resolved: number[]) => {
+    const remaining = before.filter((id) => !resolved.includes(id));
+    act(() => store.setState({
+      selectedNodeId: 1, volumeSettings: settings, diagnostics: layout(before), inspectorOpenSections: ['trailing'], inspectorReveal: null,
+    }));
+    const actions = before.map((node_id) => ({
+      node_id, title: 'Chapter ' + node_id, before_trailing_lines: 2, resolved: resolved.includes(node_id),
+      leading_delta_pt: -0.5, tracking_em: 0,
+    }));
+    vi.mocked(client.nudgeTrailingPages).mockResolvedValueOnce({
+      dry_run: false, volume_id: 1, state_version: 1, before_pages: 8, after_pages: 8, before_sheets: 2, after_sheets: 2,
+      before_short_trailing: before.length, after_short_trailing: remaining.length, actions,
     });
-    store.setState({
-      structure, capabilities: structure.capabilities, activeVolumeId: 1, volumeSettings: settings, compileState: 'ready',
-      selectedNodeId: 1, compiledPdfBytes: compiled.pdfBytes, canvasView: 'spread',
-      tutorialStep: STEPS.findIndex((s) => s.id === 'endings'), tutorialBookOpen: true,
-      inspectorOpen: true, inspectorOpenSections: ['trailing'], diagnostics: layout([1]),
-    });
-    await act(async () => root.render(
-      <I18nProvider initialLocale="en">
-        <StudioStoreContext.Provider value={store}>
-          <TutorialProvider><Guide /><InspectorBody phoneMode={false} /></TutorialProvider>
-        </StudioStoreContext.Provider>
-      </I18nProvider>,
-    ));
+    vi.mocked(client.compileBook).mockResolvedValueOnce({ ...compiled, diagnostics: layout(remaining) });
+    const chapter_overrides = Object.fromEntries(resolved.map((id) => [id, { leading_delta_pt: -0.5, tracking_em: 0 }]));
+    vi.mocked(client.getVolumeSettings).mockResolvedValueOnce({ ...settings, layout: { ...settings.layout, chapter_overrides } });
+    const button = host.querySelector<HTMLButtonElement>('[data-testid="inspector-nudge-apply"]');
+    expect(button).toBeTruthy();
+    await act(async () => button!.click());
+    return remaining;
+  };
+  const result = () => host.querySelector('[data-testid="tutorial-result"]')!.textContent;
+  const close = () => {
+    act(() => root.unmount());
+    handle.dispose();
+    host.remove();
+  };
+  return { store, host, tighten, result, close };
+}
 
+it('compares each accepted spacing edit with the chapters just before it, even at equal counts', async () => {
+  const { store, host, tighten, close } = await openSpacingLesson();
+  try {
     // A different trim can change which chapters run short. Resets can also repeat the exact set.
     for (const [before, resolved] of [
       [[2], [2]], [[1, 2], [2]], [[1], [1]], [[1], [1]], [[1, 2], [1, 2]],
     ]) {
-      const remaining = before.filter((id) => !resolved.includes(id));
-      act(() => store.setState({
-        selectedNodeId: 1, volumeSettings: settings, diagnostics: layout(before), inspectorOpenSections: ['trailing'], inspectorReveal: null,
-      }));
-      const actions = before.map((node_id) => ({
-        node_id, title: 'Chapter ' + node_id, before_trailing_lines: 2, resolved: resolved.includes(node_id),
-        leading_delta_pt: -0.5, tracking_em: 0,
-      }));
-      vi.mocked(client.nudgeTrailingPages).mockResolvedValueOnce({
-        dry_run: false, volume_id: 1, state_version: 1, before_pages: 8, after_pages: 8, before_sheets: 2, after_sheets: 2,
-        before_short_trailing: before.length, after_short_trailing: remaining.length, actions,
-      });
-      vi.mocked(client.compileBook).mockResolvedValueOnce({ ...compiled, diagnostics: layout(remaining) });
-      const chapter_overrides = Object.fromEntries(resolved.map((id) => [id, { leading_delta_pt: -0.5, tracking_em: 0 }]));
-      vi.mocked(client.getVolumeSettings).mockResolvedValueOnce({ ...settings, layout: { ...settings.layout, chapter_overrides } });
-      const button = host.querySelector<HTMLButtonElement>('[data-testid="inspector-nudge-apply"]');
-      expect(button).toBeTruthy();
-      await act(async () => button!.click());
+      const remaining = await tighten(before, resolved);
       expect(host.querySelector('[data-testid="tutorial-result"]')?.textContent).toContain(`${before.length} → ${remaining.length}`);
       expect([...host.querySelectorAll<HTMLElement>('[data-tutorial-change]')].map((el) => el.dataset.testid))
         .toEqual(resolved.map((id) => 'override-row-' + id));
@@ -118,8 +134,28 @@ it('compares each accepted spacing edit with the chapters just before it, even a
     }));
     expect(result()).not.toContain('only to this chapter');
   } finally {
-    act(() => root.unmount());
-    handle.dispose();
-    host.remove();
+    close();
+  }
+});
+
+it('remembers an outline visit to another adjusted chapter as Tune does', async () => {
+  const { store, host, tighten, result, close } = await openSpacingLesson();
+  try {
+    await tighten([1, 2], [1, 2]);
+    expect(result()).toContain('Tune');
+    const next = () => host.querySelector<HTMLButtonElement>('[data-testid="tutorial-next"]');
+    // Each route through the outline after the edit: the other chapter, back, and back again.
+    for (const node of [2, 1, 2, 1]) {
+      await act(async () => store.getState().selectNode(node));
+      expect(result(), `chapter ${node}`).not.toContain('Tune');
+      expect(result(), `chapter ${node}`).toContain('only to this chapter');
+      expect(next()?.disabled, `chapter ${node}`).toBe(false);
+    }
+    act(() => store.getState().setInspectorOverrideDraft(1, { tracking_em: 0.025 }));
+    expect(result()).not.toContain('only to this chapter');
+    expect(result()).not.toContain('Tune');
+    expect(next()?.disabled).toBe(false);
+  } finally {
+    close();
   }
 });
