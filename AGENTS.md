@@ -93,10 +93,10 @@ When your diff touches an area below, verify every listed lens before reporting 
 
 | Area touched | Coupled lenses & required checks |
 |---|---|
-| `crates/quire-core/`, `crates/quire-import-epub/`, `crates/quire-import-docx/` | **L1, L2, L3, L4, L8**: `make ts-bindings`, `coreParity`, WASM/Native + PDF parity, `make wasm` if deps or serde changed. |
+| `crates/quire-core/`, `crates/quire-import-epub/`, `crates/quire-import-docx/` | **L1, L2, L3, L4, L8**: `make ts-bindings`, `coreParity`, WASM/Native + PDF parity, `make verify-imposition` if imposition/page-range changed (when Verus is installed), `make wasm` if deps or serde changed. |
 | `crates/quire-cli/` (HTTP, MCP, bookshelf, files, assets) | **L3, L4, L5**: panic-isolated wrapper, loopback bind + Host/Origin guards, cross-OS path validator, `_meta.quire_error`, check `web/src/client/quire.worker.ts` parity. |
 | `crates/quire-wasm/`, `web/src/client/` | **L3, L4, L8**: WASM/Native + PDF parity, structured `QuireError.code`, `make wasm` size budget. |
-| `web/src/styles/`, `*.module.css`, `web/src/i18n/` | **L2, L6**: verify opposing extremes (`en`/`de`/`fr`, `390x844` + `1024x768` + `1366x768`, Light + Dark), tokens only, all 5 catalogs. |
+| `web/src/styles/`, `*.module.css`, `web/src/i18n/` | **L2, L6**: stress-test shared primitives in `/kitchen-sink` (`40-kitchen-sink.spec.ts`) before full sweeps, verify opposing extremes (`en`/`de`/`fr`, `390x844` + `1024x768` + `1366x768`, Light + Dark), prefer fluid wrapping and shared container rules over ad-hoc pixel breakpoints, tokens only, all registered catalogs. |
 | Dialogs, panels, previews, `web/src/state/store/` | **L4, L6, L7**: Sibling Sweep, visual grammar & setting-to-preview causality (compare candidates in the real app on visual redesigns), `can_typeset` PDF gating, checked return values before toast/clear, `useDirtyState`, `projectGen`, `useStudioSelector`/`useStudioShallow`. |
 | `.github/workflows/`, `Makefile`, `AGENTS.md`, `FOUNDATION.md`, `docs/` | **L3 + Decision Anchors**: check `git log -n 5 -- <file>` and [FOUNDATION.md §6](FOUNDATION.md#6-deliberate-tradeoffs--decision-anchors) before reversing prior policy; never change rules mid-stabilization. |
 
@@ -178,11 +178,13 @@ When your diff touches an area below, verify every listed lens before reporting 
   adapter.
 - **Frontend store & modal contracts (L7).** A mutating action called by a dialog or toast
   returns a boolean or result, and the caller reads it before clearing a draft or showing success.
-  An async write scoped to a selection checks a captured sequence or generation. A guarded dialog
-  uses the `useDirtyState` sync ref and the standard footer exit styling. Window-level `keydown`
-  listeners return early while a `[role="dialog"], [role="alertdialog"]` is open, and window file
-  drops return early over confirmation alerts or asset-upload dialogs. Subscribe to studio state
-  via `useStudioSelector` or `useStudioShallow`.
+  An async write scoped to a selection checks a captured sequence or generation; back async write
+  and dialog-exit fixes with deterministic delayed and lost-reply tests on the real store. A
+  guarded dialog uses the `useDirtyState` sync ref and the standard footer exit styling.
+  Window-level `keydown` listeners return early while a `[role="dialog"], [role="alertdialog"]`
+  is open, and window file drops return early over confirmation alerts or asset-upload dialogs.
+  Subscribe to studio state via `useStudioSelector` or `useStudioShallow`, and never query
+  `[data-testid=...]` in production runtime code (use refs or semantic `data-*` attributes).
 - **Dead-code, CSS, i18n, and E2E floor (L2, L6, L8).** Zero `#[allow(dead_code)]` in production
   code, zero unused locale keys, zero unresolved CSS module keys, zero em-dashes in UI or CLI
   copy, a unique numeric prefix for each E2E spec, deterministic waits (no new
@@ -201,6 +203,7 @@ Run these before you report a change as done:
 |---|---|
 | `make check` | Rust fmt, clippy, tests, the `ts-rs` contract, the wasm32 typecheck, then TypeScript, Vitest, ESLint, and maintenance script tests (bootstraps dev WASM bindings if `web/src/wasm-pkg` is missing). |
 | `make ts-bindings` | Regenerates `web/src/client/generated/core.ts` after a contract change. |
+| `make verify-imposition` | Optional Verus proof check over production page-range, packing, fold, and duplex Rust code (requires Verus; see `crates/quire-core/verification/README.md`). |
 | `make wasm` | Builds the release WASM. Warns above `24.00 MiB` and fails above `24.50 MiB` (the Cloudflare Pages cap is `25 MiB`). CI runs the same gate on release tags and manual runs, and on PRs when `crates/`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `web/scripts/build-wasm.mjs`, or `.github/workflows/ci.yml` change. |
 | `make front` | Builds `web/dist`. The native binary embeds it, so rebuild before native tests. |
 | `make e2e` | Rebuilds the WASM, `web/dist`, and the debug `quire`, then runs Playwright against Browser WASM and Local Native. Local only: CI does not run it. |

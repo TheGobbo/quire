@@ -51,14 +51,18 @@ To converge cleanly without stepping on earlier wins, Quire separates four disti
 - **Opposing tensions:** `L8` (rich typesetting/parsing vs WASM size and large-book speed) and
   `L2` (handling real-world malformed EPUBs/PDFs without special-case sprawl).
 - **Automated ratchets:** `crates/quire-core/tests/*`, `crates/quire-import-epub/tests/*`,
-  `crates/quire-import-docx/tests/*`, generalization/property test suites (outline parity,
-  round-trip, malformed XHTML conservation, Replace Source permutation invariants),
+  `crates/quire-import-docx/tests/*`, `make verify-imposition` (`crates/quire-core/verification/`,
+  optional Verus proofs over production page-range, packing, fold, and duplex code; `f64` geometry
+  and `lopdf` PDF rendering sit outside the proof boundary and stay guarded by independent PDF
+  checks), generalization/property test suites (outline parity, round-trip, malformed XHTML
+  conservation, Replace Source permutation invariants),
   `web/e2e/02-bookbinding-workflow.spec.ts`, `10-bindery-imposition-exports.spec.ts`,
   `17-text-inline-markup-align.spec.ts`.
-- **Judgment surface:** Print Round-Trip verification (`pdftotext` on exported PDFs matching Spread
-  and Text previews), observable assumptions (every lossy or heuristic normalization emits a
-  structured decision record or warning rather than acting silently), real bookbinding visual
-  inspection, and Preview Fidelity (`data-agent-watch=""`).
+- **Judgment surface:** Print Round-Trip verification (`pdftotext`, rendered glyph pixels, and
+  byte-for-byte original PDF preservation on exported PDFs matching Spread and Text previews),
+  observable assumptions (every lossy or heuristic normalization emits a structured decision record
+  or warning rather than acting silently), real bookbinding visual inspection, and Preview Fidelity
+  (`data-agent-watch=""`).
 
 ### L2. Architecture, Clean Design & Anti-Slop
 
@@ -139,15 +143,20 @@ To converge cleanly without stepping on earlier wins, Quire separates four disti
 - **Opposing tensions:** Compact desktop density vs long German/French/Portuguese strings vs phone
   (`390x844`) clearance; visual clarity vs packing every metric into a figure; fixing one corner of
   the matrix can break the opposite corner.
-- **Automated ratchets:** `window.__quireAgent.auditLayout()`, `locales.test.ts`,
-  `accents.test.ts`, `layoutAudit.test.ts`, `cssModules.test.ts`, `cssAnimations.test.ts`,
-  `exaggeration.test.ts`, `web/e2e/08-layout-and-dialogs.spec.ts`,
-  `10-bindery-imposition-exports.spec.ts`, `13-ribbon-layout.spec.ts`, `14-i18n-locale.spec.ts`,
-  `15-focus-rings.spec.ts`, `18-mobile-phone-ux.spec.ts`.
-- **Judgment surface:** Mock-first HTML alignment before editing source on new or redesigned visual
-  previews and layout patterns, Charter 1A/1B visual hierarchy critique and 4-state Light/Dark
-  screenshot self-critique (resting, stepped/extreme/non-default palette, hover/focus, live
-  transition), Firefox/WebKit rendering edges, and non-English bookbinding terminology.
+- **Automated ratchets:** `window.__quireAgent.auditLayout()` (including unfocused numeric input
+  and dialog-prose overflow checks), `locales.test.ts`, `web/src/i18n/registry.ts` (single locale
+  registry driving multi-language checks), `accents.test.ts`, `layoutAudit.test.ts`,
+  `cssModules.test.ts`, `cssAnimations.test.ts`, `exaggeration.test.ts`,
+  `web/e2e/08-layout-and-dialogs.spec.ts`, `10-bindery-imposition-exports.spec.ts`,
+  `13-ribbon-layout.spec.ts`, `14-i18n-locale.spec.ts`, `15-focus-rings.spec.ts`,
+  `18-mobile-phone-ux.spec.ts`, `40-kitchen-sink.spec.ts` (component workbench across registered
+  locales, enlarged text sizes, and adaptive boundary widths).
+- **Judgment surface:** Component workbench stress checks before full-app manual sweeps,
+  preferring fluid layout and shared container rules over ad-hoc per-translation CSS breakpoints,
+  mock-first HTML alignment before editing source on new or redesigned visual previews and layout
+  patterns, Charter 1A/1B visual hierarchy critique and 4-state Light/Dark screenshot self-critique
+  (resting, stepped/extreme/non-default palette, hover/focus, live transition), Firefox/WebKit
+  rendering edges, and non-English bookbinding terminology.
 
 ### L7. State Integrity, Concurrency & Sibling Symmetry
 
@@ -156,13 +165,16 @@ To converge cleanly without stepping on earlier wins, Quire separates four disti
   toasting success after a failed write), undo/redo corruption, keyboard/drop leaks over open
   modals, and behavioral asymmetry across sibling dialogs, store slices, or MCP tools.
 - **Opposing tensions:** Responsive optimistic UI vs strict serialized state consistency.
-- **Automated ratchets:** `web/src/state/store/studioStore.*.test.ts`,
-  `web/e2e/06-craft-editors.spec.ts`, `11-dogfooding-craft-dialogs.spec.ts`,
-  `12-close-coupling-sheets.spec.ts`, MCP undo/redo walk tests.
+- **Automated ratchets:** `web/src/state/store/studioStore.*.test.ts` (including controlled
+  delayed-reply, failed-write, and lost-reply action sequences plus `expected_state_version` and
+  detached-draft recovery checks), `web/e2e/06-craft-editors.spec.ts`,
+  `11-dogfooding-craft-dialogs.spec.ts`, `12-close-coupling-sheets.spec.ts`, MCP undo/redo walk
+  tests.
 - **Judgment surface:** Sibling Sweep across all dialogs, slices, and MCP tools; dirty-form exit
   matrix (Close, X, Tab+Escape, Enter+Escape, backdrop click, focused Escape); core-owned history
   and lifecycle facts (no shadow JS undo stacks or unreachable recovery dead ends); user-visible
-  decision records; verifying `useStudioSelector`/`useStudioShallow` usage.
+  decision records; verifying `useStudioSelector`/`useStudioShallow` usage and zero `[data-testid]`
+  queries in production runtime code.
 
 ### L8. Resource, Bundle & Performance Budgets
 
