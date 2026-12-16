@@ -314,6 +314,21 @@ export function assetForBookPageTarget(
   }
 }
 
+/** Whether a page of this book other than `target` shows `assetId`. */
+export function isArtworkOnAnotherPage(
+  layout: LayoutSpec,
+  target: PageDesignTarget,
+  assetId: string,
+): boolean {
+  const uses = [
+    layout.title_page_asset,
+    layout.end_page_asset,
+    ...Object.values(layout.divider_page_assets ?? {}),
+    ...(layout.added_pages ?? []).map((page) => page.asset_id),
+  ].filter((id) => id === assetId).length;
+  return uses > (assetForBookPageTarget(layout, target) === assetId ? 1 : 0);
+}
+
 export function framingForBookPageTarget(
   layout: LayoutSpec,
   target: PageDesignTarget,

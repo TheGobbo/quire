@@ -383,6 +383,12 @@ test('replacing artwork two pages share says which framing resets, and Undo brin
   await importEpubFromWelcome(page, 'shared.epub', buildSampleEpub({ title: 'Shared plate' }), 'Shared plate');
   await openPages('title');
   await id('page-design-file-input').setInputFiles(plate);
+  await expect(scale).toHaveValue('100');
+  // Neither a saved framing nor another page is affected yet, so the prompt names neither.
+  await id('page-design-file-input').setInputFiles(plate);
+  await expect(prompt.locator('p')).toHaveCount(1);
+  await id('confirm-page-design-overwrite').click();
+  await expect(prompt).toBeHidden();
   await scale.fill('150');
   await scale.press('Enter');
   await id('book-pages-card-end').click();
