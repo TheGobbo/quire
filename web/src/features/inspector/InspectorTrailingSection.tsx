@@ -131,6 +131,11 @@ export function InspectorTrailingSection({
         <div className={styles.fields2}>
           <QNumberInput
             label={t('inspector.maxLeading')}
+            title={t('inspector.maxLeadingTip', {
+              min: formatNumber(bounds.max_leading_delta_pt.min, 2),
+              max: formatNumber(bounds.max_leading_delta_pt.max, 2),
+              unit: t('unit.pt'),
+            })}
             value={maxLeading}
             min={bounds.max_leading_delta_pt.min}
             max={bounds.max_leading_delta_pt.max}
@@ -142,6 +147,11 @@ export function InspectorTrailingSection({
           />
           <QNumberInput
             label={t('inspector.maxTracking')}
+            title={t('inspector.maxTrackingTip', {
+              min: formatNumber(bounds.max_tracking_em.min, 3),
+              max: formatNumber(bounds.max_tracking_em.max, 3),
+              unit: t('unit.em'),
+            })}
             value={maxTracking}
             min={bounds.max_tracking_em.min}
             max={bounds.max_tracking_em.max}

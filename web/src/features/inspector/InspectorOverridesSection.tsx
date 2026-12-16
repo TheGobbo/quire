@@ -178,12 +178,12 @@ export function InspectorOverridesSection({
   const isBusy = busyAction !== null;
   const fieldsDisabled = isBusy || held;
 
-  const leadingRangeTip = t('inspector.overrideRangeHint', {
+  const leadingTip = t('inspector.overrideLeadingTip', {
     min: formatNumber(bounds.leading_delta_pt.min, 2),
     max: formatNumber(bounds.leading_delta_pt.max, 2),
     unit: t('unit.pt'),
   });
-  const trackingRangeTip = t('inspector.overrideRangeHint', {
+  const trackingTip = t('inspector.overrideTrackingTip', {
     min: formatNumber(bounds.tracking_em.min, 3),
     max: formatNumber(bounds.tracking_em.max, 3),
     unit: t('unit.em'),
@@ -278,7 +278,7 @@ export function InspectorOverridesSection({
             <div ref={leadingWrapRef}>
               <QNumberInput
                 label={t('inspector.overrideLeading')}
-                title={leadingRangeTip}
+                title={leadingTip}
                 value={leading}
                 min={bounds.leading_delta_pt.min}
                 max={bounds.leading_delta_pt.max}
@@ -292,7 +292,7 @@ export function InspectorOverridesSection({
             </div>
             <QNumberInput
               label={t('inspector.overrideTracking')}
-              title={trackingRangeTip}
+              title={trackingTip}
               value={tracking}
               min={bounds.tracking_em.min}
               max={bounds.tracking_em.max}
@@ -310,8 +310,8 @@ export function InspectorOverridesSection({
             label={t('inspector.overrideDropCap')}
             title={
               openingLetter
-                ? t('inspector.overrideStartsWith', { letter: openingLetter })
-                : undefined
+                ? `${t('inspector.overrideDropCapTip')} · ${t('inspector.overrideStartsWith', { letter: openingLetter })}`
+                : t('inspector.overrideDropCapTip')
             }
             value={selectedAssetId ?? '__default__'}
             disabled={fieldsDisabled}

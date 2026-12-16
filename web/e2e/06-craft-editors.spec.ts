@@ -285,6 +285,65 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await expect(page.getByTestId('volume-card-2')).toBeVisible();
   });
 
+  test.describe('Inspector field help', () => {
+    test.use({ hasTouch: true });
+
+    test('every editable field says what it does on hover, keyboard focus, and a long press', async ({ page }) => {
+      await openStudio(page, { width: 1366, height: 860 });
+      await importEpubFromWelcome(page, 'short-trailing.epub', buildShortTrailingEpub(), 'Short Trailing Study');
+      await page.getByTestId('ribbon-tab-typeset').click();
+      await page.getByTestId('ribbon-compile-book').click();
+      await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-compile-state', 'ready', {
+        timeout: 45_000,
+      });
+      await page.getByTestId('status-inspector-toggle').click();
+      for (const section of ['trailing', 'overrides']) {
+        const head = page.getByTestId(`inspector-tab-${section}`);
+        if ((await head.getAttribute('aria-expanded')) !== 'true') await head.click();
+      }
+      const tip = page.getByTestId('hover-tooltip');
+      const cdp = await page.context().newCDPSession(page);
+      for (const [field, effect, limits] of [
+        ['inspector-max-leading', /tighter lines/, /\(0 to [\d.]+ pt\)/],
+        ['inspector-max-tracking', /tighter letters/, /\(0 to [\d.]+ em\)/],
+        ['override-leading-input', /Negative tightens, positive loosens/, /\(-[\d.]+ to [\d.]+ pt\)/],
+        ['override-tracking-input', /Negative tightens, positive loosens/, /\(-[\d.]+ to [\d.]+ em\)/],
+        ['override-dropcap-select', /in place of the book’s drop cap/, /Book default/],
+      ] as const) {
+        const control = page.getByTestId(field);
+        await control.scrollIntoViewIfNeeded();
+        const expectHelp = async (how: string) => {
+          await expect(tip, `${field} ${how}`).toHaveText(effect);
+          await expect(tip, `${field} ${how}`).toHaveText(limits);
+          await expect(tip, `${field} ${how}`).toBeInViewport({ ratio: 1 });
+        };
+        await control.hover();
+        await expectHelp('hover');
+        await page.mouse.move(400, 400);
+        await expect(tip).toBeHidden();
+
+        await control.focus();
+        await page.keyboard.press('Shift+Tab');
+        await page.keyboard.press('Tab');
+        await expect(control).toBeFocused();
+        await expectHelp('keyboard');
+        await control.blur();
+        await expect(tip).toBeHidden();
+
+        const box = (await control.boundingBox())!;
+        await cdp.send('Input.dispatchTouchEvent', {
+          type: 'touchStart',
+          touchPoints: [{ x: box.x + 12, y: box.y + box.height / 2 }],
+        });
+        await expectHelp('long press');
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        // Any key closes a tip. Escape would also close the Inspector.
+        await page.keyboard.press('Shift');
+        await expect(tip).toBeHidden();
+      }
+    });
+  });
+
   test('a split retains old overrides without counting or editing them as printed settings', async ({ page }) => {
     const studio = await openStudio(page);
     const id = (name: string) => page.getByTestId(name);

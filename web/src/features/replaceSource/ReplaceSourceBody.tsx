@@ -284,6 +284,7 @@ export function ReplaceSourceBody({
           <div className={styles.policyGrid}>
             <QSelect
               label={t('replaceSource.imageConflictLabel')}
+              title={t('replaceSource.imageConflictTip')}
               value={options.image_conflict_policy}
               options={imageConflictOptions}
               disabled={disabled}
@@ -297,6 +298,7 @@ export function ReplaceSourceBody({
             />
             <QSelect
               label={t('replaceSource.chromePolicyLabel')}
+              title={t('replaceSource.chromePolicyTip')}
               value={options.chrome_asset_policy}
               options={chromePolicyOptions}
               disabled={disabled}
