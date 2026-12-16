@@ -839,7 +839,7 @@ pub struct PresetKeptSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub source_rotation: Option<SourceRotation>,
-    /// Whether Title, End or divider artwork keeps a framing the preset does not replace.
+    /// Whether Title, End, divider or added-page artwork keeps a framing the preset does not replace.
     pub artwork_framing: bool,
 }
 
@@ -857,7 +857,11 @@ impl PresetKeptSettings {
                     && !layout.title_page_framing.is_default())
                     || (preset.end_page_framing.is_none()
                         && !layout.end_page_framing.is_default())
-                    || !layout.divider_page_framings.is_empty()),
+                    || !layout.divider_page_framings.is_empty()
+                    || layout
+                        .added_pages
+                        .iter()
+                        .any(|page| !page.framing.is_default())),
         };
         (kept.custom_signatures.is_some()
             || kept.page_range.is_some()
@@ -1965,7 +1969,7 @@ mod tests {
         };
 
         // Each bit gives the last book one setting of its own. The first book has none.
-        for (pdf, combinations) in [(false, 32u8), (true, 8)] {
+        for (pdf, combinations) in [(false, 64u8), (true, 8)] {
             for bits in 0..combinations {
                 let on = |bit: u8| bits & (1 << bit) != 0;
                 let mut project = if pdf {
@@ -1994,16 +1998,32 @@ mod tests {
                         .divider_page_framings
                         .insert(NodeId(3), zoomed.clone());
                 }
+                if on(5) {
+                    layout.added_pages.push(AddedPage {
+                        id: "ded1".into(),
+                        kind: AddedPageKind::Dedication,
+                        position: AddedPagePosition::AfterTitle,
+                        starts_on: AddedPageStart::Recto,
+                        name: "For Readers".into(),
+                        heading: None,
+                        text: None,
+                        source: None,
+                        asset_id: Some(art.clone()),
+                        framing: zoomed.clone(),
+                        list_in_contents: false,
+                        enabled: true,
+                    });
+                }
                 let mut session = session_from_project(&project);
 
                 for (json, reframes) in [(&silent, false), (&reframing, true)] {
-                    let case = format!("pdf={pdf} bits={bits:05b} reframes={reframes}");
+                    let case = format!("pdf={pdf} bits={bits:06b} reframes={reframes}");
                     let kept = PresetKeptSettings {
                         volume_id: target,
                         custom_signatures: on(0).then(|| vec![2, 2]),
                         page_range: on(1).then(|| "1-2".into()),
                         source_rotation: (pdf && on(2)).then_some(SourceRotation::Cw90),
-                        artwork_framing: on(4) || (on(3) && !reframes),
+                        artwork_framing: on(4) || on(5) || (on(3) && !reframes),
                     };
                     let any = on(0) || on(1) || (pdf && on(2)) || kept.artwork_framing;
                     let kept: Vec<_> = any.then_some(kept).into_iter().collect();

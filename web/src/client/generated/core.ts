@@ -1800,7 +1800,7 @@ custom_signatures?: Array<number> | null, page_range?: string | null,
  */
 source_rotation?: SourceRotation | null, 
 /**
- * Whether Title, End or divider artwork keeps a framing the preset does not replace.
+ * Whether Title, End, divider or added-page artwork keeps a framing the preset does not replace.
  */
 artwork_framing: boolean, };
 
