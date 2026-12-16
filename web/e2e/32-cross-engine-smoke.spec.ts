@@ -9,6 +9,50 @@ import {
 import { expect, type Locator, test } from './test';
 
 test.describe('Cross-engine Studio smoke', () => {
+  test('Save respects modal focus, applies the active paragraph and reopens one saved book', async ({ page }, info) => {
+    const id = (name: string) => page.getByTestId(name);
+    const native = info.project.name === 'local-native';
+    const downloads: string[] = [];
+    let checkpoints = 0;
+    page.on('download', (download) => downloads.push(download.suggestedFilename()));
+    page.on('request', (req) => {
+      if (req.url().endsWith('/mcp') && req.method() === 'POST' &&
+          req.postDataJSON()?.params?.name === 'save_to_bookshelf') checkpoints++;
+    });
+    const studio = await openStudio(page);
+    const title = 'The saved proof';
+    await importEpubFromWelcome(page, 'proof.epub', buildSampleEpub({ title, chapters: 1 }), title);
+    await id('view-mode-edit').click();
+    await id('block-prose-1-0').click();
+    const editor = id('block-editor-1-0');
+    await editor.fill('First correction');
+    await id('btn-settings').click();
+    await expect(id('settings-dialog').locator(':focus')).toHaveCount(1);
+    await page.keyboard.press('ControlOrMeta+s');
+    await expect(id('settings-dialog')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(id('settings-dialog')).toBeHidden();
+    await expect(editor).toHaveValue('First correction');
+    await editor.press('ControlOrMeta+s');
+    await expect(studio).toHaveAttribute('data-quire-last-toast',
+      native ? /Saved .+ to the Local Bookshelf/ : /Saved in this browser.*\.quire/);
+    await expect(editor).toHaveValue('First correction');
+    expect(await page.evaluate(() => window.__quireAgent.getCraftTelemetry())).toMatchObject({
+      hasUnsavedChanges: false, textDraftCount: 0,
+    });
+    await editor.press('Escape');
+    await expect(id('block-prose-1-0')).toHaveText('First correction');
+    // Reload directly so Home cannot flush a write that Save missed.
+    await page.reload();
+    const books = page.locator('[data-testid^="welcome-shelf-open-"]');
+    await expect(books).toHaveText([title]);
+    await books.click();
+    await id('view-mode-edit').click();
+    await expect(id('block-prose-1-0')).toHaveText('First correction');
+    expect(downloads).toEqual([]);
+    expect(checkpoints).toBe(native ? 1 : 0);
+  });
+
   test('keyboard users can read overflowing dialog text and tab to the next action', async ({ page }) => {
     const id = (name: string) => page.getByTestId(name);
     const desktop = { width: 1366, height: 768 };

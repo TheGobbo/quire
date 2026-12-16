@@ -130,8 +130,16 @@ export function createDraftPersistence(
     const gen = get().projectGen;
     const live = () => !rt.disposed && get().projectGen === gen;
     while (live()) {
+      // A visibility flush must also cover edits made during Save. Only the
+      // working copy tells us whether another revision still needs writing.
+      const inFlight = rt.explicitSave ?? writing;
+      if (inFlight) {
+        await inFlight;
+        if (!live() || get().browserSave === 'failed') return false;
+        continue;
+      }
       await h.waitForOutput();
-      if (writing) await writing;
+      if (rt.explicitSave || writing) continue;
       if (!live() || !get().structure || get().browserSave === 'deleted') return false;
       const revision = rt.editRevision;
       if (get().browserSave !== 'saved' || revision !== rt.savedRevision) {
@@ -143,7 +151,7 @@ export function createDraftPersistence(
       const pending = h.pendingBookWrites();
       if (pending) await pending;
       if (!live() || h.hasPendingPatches()) return false;
-      if (revision === rt.editRevision) {
+      if (revision === rt.editRevision && !rt.explicitSave) {
         return get().browserSave === 'saved' && revision === rt.savedRevision;
       }
     }

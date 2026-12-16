@@ -148,6 +148,8 @@
   --q-btn-min-w: 96px;
   --q-ribbon-btn-w: 92px;
   --q-ribbon-btn-w-wide: 104px;
+  --q-ribbon-btn-w-compact: 82px;
+  --q-ribbon-btn-w-compact-wide: var(--q-ribbon-btn-w);
   --q-ribbon-btn-pad: var(--q-space-1);
   --q-ribbon-label-leading: var(--q-leading-sm);
   --q-title-w-min: 96px;

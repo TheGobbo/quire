@@ -480,7 +480,7 @@ export interface StudioState {
    */
   tutorialBookOpen: boolean;
   /** One-shot block highlight from diff jumps; `scrolled` prevents re-scrolling on remount. */
-  focusedBlock: { nodeId: number; blockIndex: number; token: number; scrolled: boolean } | null;
+  focusedBlock: { nodeId: number; blockIndex: number; token: number; scrolled: boolean; reviewDraft?: boolean } | null;
   /** One-shot reading-position scroll target when syncing Spread -> Text (no diff-highlight ring). */
   pendingTextScrollBlock: { nodeId: number; blockIndex: number; token: number } | null;
   textScrollPositions: Record<number, { top: number; first: number }>;
@@ -495,6 +495,7 @@ export interface StudioState {
     kind: 'replace' | 'close';
     title: string;
     incomingName?: string;
+    restoringCheckpoint?: boolean;
     browserReason?: 'text' | 'storage' | 'deleted';
   } | null;
   /** Failed operations this session, newest first (in memory only; shown in Settings → Diagnostics). */
@@ -511,6 +512,7 @@ export interface StudioState {
   maxCompilePagesOverride: number | null;
   /** Most recently created literary container (with monotonic token so LeftPane expands it once). */
   lastGroupedNode: { id: number; token: number } | null;
+  savingProject: boolean;
   /** A browser import needs its first shelf write even before the first edit. */
   browserSave: 'pending' | 'saved' | 'failed' | 'deleted' | null;
   /** True when the open project has uncommitted text drafts or edits since load or last save. */
@@ -541,6 +543,7 @@ export interface StudioActions {
   ) => void;
   clearPendingTextScroll: (token: number) => void;
   jumpToTextDraft: () => Promise<void>;
+  applyTextDraft: (key: string) => Promise<boolean>;
   setTextSelection: (selection: { nodeId: number; indices: number[] } | null) => void;
   markFocusedBlockScrolled: (token: number) => void;
   /** Close Book: asks first (pendingReplace.kind 'close') when edits or drafts would be lost. */
@@ -642,7 +645,7 @@ export interface StudioActions {
   resumeTutorial: () => Promise<boolean>;
   /** Closes the tutorial and marks the stored tutorial record done. */
   finishTutorial: () => void;
-  confirmPendingReplace: () => Promise<void>;
+  confirmPendingReplace: (choice: 'discard' | 'save') => Promise<boolean>;
   cancelPendingReplace: () => void;
   setTutorialStep: (step: number | null) => void;
   setDismissedOversize: (key: string | null) => void;
@@ -857,6 +860,7 @@ export interface StudioActions {
   setCustomThemeCss: (file: File | null) => Promise<boolean>;
 
   refreshBookshelf: () => Promise<void>;
+  saveProject: (focusedDraftKey?: string) => Promise<boolean>;
   saveToBookshelf: (projectId?: string, label?: string) => Promise<boolean>;
   openFromBookshelf: (
     id: string,
@@ -967,7 +971,8 @@ export interface StudioRuntime {
   importQueue: Promise<unknown>;
   /** Includes loading the first preview after the incoming project is published. */
   opening: Promise<boolean> | null;
-  pendingReplace: (() => Promise<void>) | null;
+  explicitSave: Promise<boolean> | null;
+  pendingReplace: ((choice: 'discard' | 'save') => Promise<boolean>) | null;
   lastProblem: { raw: string; message: string; at: number } | null;
   togglingExclude: Set<number>;
   loadingMoreBlocks: Set<string>;
@@ -977,11 +982,8 @@ export interface StudioRuntime {
   savedRevision: number;
   savedUndoDepth: number | null;
   lastUndoDepth: number | null;
-  /**
-   * Shelf entry that holds the open book's latest explicit save, or null when never saved
-   * or superseded by a `.quire` export. Deleting this entry makes the open book unsaved again.
-   */
-  savedShelfEntry: Pick<ShelfEntry, 'id' | 'bookKey'> | null;
+  /** A new or detached book has no entry. A lost native reply may have bound one. */
+  savedShelfEntry: Pick<ShelfEntry, 'id' | 'bookKey'> | 'unknown' | null;
   structuralBusyStack: string[];
   previewBusyStack: string[];
   unlabeledStructuralCount: number;
@@ -1033,7 +1035,11 @@ export interface StoreInternals {
   /** Serializes project loads; `isLatest` turns false once a newer load or a close starts. */
   enqueueImport: (fn: (isLatest: () => boolean) => Promise<boolean>) => Promise<boolean>;
   /** Asks before replacing a book with unsaved work (resolving false); otherwise runs `action`. */
-  guardReplaceOrRun: (incomingName: string, action: () => Promise<boolean>) => Promise<boolean>;
+  guardReplaceOrRun: (
+    incomingName: string | undefined,
+    action: () => Promise<boolean>,
+    options?: { stillRequested?: () => boolean; checkpointBookId?: string },
+  ) => Promise<boolean>;
   refreshQuickPreview: (volId: number, nodeId: number | null) => Promise<void>;
   /**
    * Resolves when the running preview render loop ends, follow-up renders included: at once when

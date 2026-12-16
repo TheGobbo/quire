@@ -1519,7 +1519,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
 
     await store.getState().importManuscripts([f2, f1], { mode: 'auto', title: 'Custom Saga' });
     expect(store.getState().pendingReplace?.kind).toBe('replace');
-    await store.getState().confirmPendingReplace();
+    await store.getState().confirmPendingReplace('discard');
     expect(store.getState().pendingCombineFiles).toBeNull();
 
     // Budget eviction during undo (remaining_undo_depth !== prevUndoDepth - 1) must
@@ -1720,7 +1720,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     vi.mocked(mockClient.importManuscripts).mockRejectedValueOnce(new Error('corrupt file'));
     await store.getState().importManuscripts([f2, f1], { mode: 'auto', title: 'Retry Saga' });
     expect(store.getState().pendingReplace?.kind).toBe('replace');
-    await store.getState().confirmPendingReplace();
+    await store.getState().confirmPendingReplace('discard');
     expect(store.getState().pendingCombineFiles).toEqual([f1, f2]);
 
     handle.dispose();

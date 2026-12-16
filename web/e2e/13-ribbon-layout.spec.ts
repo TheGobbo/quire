@@ -67,8 +67,10 @@ function measureTab(page: Page, tab: string): Promise<TabMetrics> {
       }
       return px;
     };
-    const btnW = readTokenPx('--q-ribbon-btn-w');
-    const btnWWide = readTokenPx('--q-ribbon-btn-w-wide');
+    // Only File uses compact widths. A tab's own CSS cannot redefine its expected width.
+    const compactFile = tabId === 'file' && matchMedia('(max-width: 1180px)').matches;
+    const btnW = readTokenPx(compactFile ? '--q-ribbon-btn-w-compact' : '--q-ribbon-btn-w');
+    const btnWWide = readTokenPx(compactFile ? '--q-ribbon-btn-w-compact-wide' : '--q-ribbon-btn-w-wide');
     const commands = [
       ...toolbar.querySelectorAll<HTMLElement>(
         '[data-q-slot="button"][data-q-variant="ribbon"], [data-q-slot="button"][data-q-variant="ribbonPrimary"]',
@@ -682,6 +684,15 @@ for (const locale of ['pt-BR', 'es', 'fr', 'de'] as const) {
       for (const tab of TABS) {
         await page.getByTestId(`ribbon-tab-${tab}`).click();
         await expectCleanBars(page, tab);
+        if (tab === 'file') {
+          await settleRibbon(page);
+          const { overflow, commands } = await measureTab(page, tab);
+          expect(overflow, 'File fits the compact ribbon').toBe(0);
+          for (const command of commands) {
+            expect(command.clipped, command.id).toBe(false);
+            expect(command.lines, command.id).toBeLessThanOrEqual(2);
+          }
+        }
       }
       const redo = (await page.getByTestId('btn-redo').boundingBox())!;
       const firstTab = (await page.getByTestId('ribbon-tab-file').boundingBox())!;

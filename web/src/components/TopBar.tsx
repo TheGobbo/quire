@@ -20,7 +20,7 @@ import { printPass } from '@/features/printSummary';
 import { landingHrefFor, useI18n } from '@/i18n';
 import { type CanvasViewMode, useStudioShallow } from '@/state/studioStore';
 import { useTheme } from '@/theme/ThemeProvider';
-import { BrandMark, modalDialogOpen, QButton, QDialog, QFilename, QSegmentedControl } from '@/ui';
+import { BrandMark, flushFocusedNumberInput, modalDialogOpen, QButton, QDialog, QFilename, QSegmentedControl } from '@/ui';
 import styles from './studio.module.css';
 
 const SAVE_STATES = {
@@ -50,6 +50,7 @@ export function TopBarStart({ bare = false }: { bare?: boolean }) {
     undo,
     redo,
     requestCloseProject,
+    saveProject,
     runtimeMode,
     setRoute,
   } = useStudioShallow((s) => ({
@@ -65,6 +66,7 @@ export function TopBarStart({ bare = false }: { bare?: boolean }) {
     undo: s.undo,
     redo: s.redo,
     requestCloseProject: s.requestCloseProject,
+    saveProject: s.saveProject,
     runtimeMode: s.runtime?.mode ?? s.detectedRuntimeMode,
     setRoute: s.setRoute,
   }));
@@ -79,12 +81,28 @@ export function TopBarStart({ bare = false }: { bare?: boolean }) {
         ? { label: t('download.backToStudio'), onClick: () => setRoute('studio') }
         : null;
 
-  // Keyboard shortcuts: Ctrl/Cmd+Z for Undo, Ctrl/Cmd+Shift+Z or Ctrl+Y for Redo.
+  // The project owns Save, including when the paragraph editor has focus.
   useEffect(() => {
     if (bare) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (!(e.ctrlKey || e.metaKey)) return;
-      const target = e.target as HTMLElement | null;
+      const target = e.target instanceof HTMLElement ? e.target : null;
+      if (hasStructure && e.key.toLowerCase() === 's' && !e.altKey && !e.shiftKey && e.ctrlKey !== e.metaKey) {
+        if (e.defaultPrevented || e.isComposing) return;
+        e.preventDefault();
+        if (e.repeat || modalDialogOpen(e)) return;
+        const key = target?.closest<HTMLElement>('[data-q-draft-key]')?.dataset.qDraftKey;
+        const measurement = target?.closest('[data-q-slot="ribbon-toolbar"] [data-q-slot="number-input"]');
+        if (measurement && target instanceof HTMLInputElement && target === document.activeElement) {
+          // Commit through the field's normal blur handler before Save waits for layout edits.
+          flushFocusedNumberInput(measurement);
+          if (document.activeElement === document.body) target.focus({ preventScroll: true });
+        } else if (!key && (target?.isContentEditable || target?.closest('input, textarea, select, [role="textbox"]'))) {
+          return;
+        }
+        void saveProject(key);
+        return;
+      }
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
       // An open dialog or a rich-text field owns its own undo: leave the book's history alone.
       if (modalDialogOpen(e)) return;
@@ -106,7 +124,7 @@ export function TopBarStart({ bare = false }: { bare?: boolean }) {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [bare, undoDepth, redoDepth, undo, redo]);
+  }, [bare, hasStructure, saveProject, undoDepth, redoDepth, undo, redo]);
 
   return (
     <div className={`${styles.topGroup} ${styles.topGroupStart}`}>

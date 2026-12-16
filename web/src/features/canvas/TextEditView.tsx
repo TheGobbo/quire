@@ -48,6 +48,7 @@ import type { EditTextMark, TextDraft } from '@/state/store/types';
 import { findNodeSummary, nodeDisplayTitle } from '@/state/structureTree';
 import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import {
+  modalDialogOpen,
   QButton,
   QCheckbox,
   QSegmentedControl,
@@ -340,7 +341,7 @@ const BlockCard = memo(function BlockCard({
     baseline,
   } = blockEditBaseline(block, draft?.format ?? formatOverride, defaultFormat);
   const draftValue = draft ? draft.value : baseline;
-  // A refreshed paragraph can equal an unacknowledged draft. Keep Save and Discard
+  // A refreshed paragraph can equal an unacknowledged draft. Keep Apply and Discard
   // available until the user resolves it, just as the navigation guard does.
   const isDirty = draft !== undefined;
   const submitted = saving?.value === draftValue && saving.format === effectiveFormat;
@@ -390,7 +391,7 @@ const BlockCard = memo(function BlockCard({
     });
   };
 
-  const closeEditor = (discardDraft: boolean) => {
+  const focusedControl = () => {
     const card = stageRef.current?.querySelector<HTMLElement>(
       `[data-testid="block-card-${nodeId}-${block.index}"]`,
     );
@@ -399,6 +400,13 @@ const BlockCard = memo(function BlockCard({
     const hadFocusInside = card?.contains(focused) ||
       (host?.contains(focused) &&
         host.querySelector(`[data-testid="save-block-${nodeId}-${block.index}"]`));
+    return hadFocusInside ? focused : null;
+  };
+
+  const closeEditor = (discardDraft: boolean, submittedFrom?: Element | null) => {
+    // A successful Apply can disable the focused button before React closes
+    // the editor. Restore only if focus hasn't moved to another control.
+    const focused = focusedControl() ?? submittedFrom;
     if (discardDraft) {
       onSetTextDraft(draftKey, null);
     }
@@ -411,27 +419,17 @@ const BlockCard = memo(function BlockCard({
       return copy;
     });
     onSetActiveBlockKey((cur) => (cur === draftKey ? null : cur));
-    if (hadFocusInside && focused) {
+    if (focused) {
       restoreEditFocus(focused);
     }
   };
 
   const commitDraft = async () => {
     if (!isDirty || submitted) return;
-    const gen = storeApi.getState().projectGen;
-    const res = await onEditBlock(nodeId, block.index, {
-      newText: draftValue,
-      format: effectiveFormat,
-    });
-    const current = storeApi.getState();
-    if (
-      res !== null &&
-      current.projectGen === gen &&
-      !current.savingText[draftKey] &&
-      current.textDrafts[draftKey]?.value === draftValue &&
-      current.textDrafts[draftKey]?.format === effectiveFormat
-    ) {
-      closeEditor(true);
+    const focused = focusedControl();
+    if (await storeApi.getState().applyTextDraft(draftKey)) {
+      // Mount the edit button before the focus restoration frame.
+      flushSync(() => closeEditor(false, focused));
     }
   };
 
@@ -599,20 +597,17 @@ const BlockCard = memo(function BlockCard({
       } ${hasRemoveMe ? styles.msBlockMarker : ''} ${isFocused ? styles.msBlockFocused : ''} ${
         keptWithNext ? styles.msBlockKeepWithNext : ''
       } ${isSelected ? styles.msBlockSelected : ''}`}
+      data-q-draft-key={isActive ? draftKey : undefined}
       data-block-index={block.index}
       data-block-kind={block.kind}
       data-block-align={alignAttr(block.align)}
       data-q-active-block-editor={isActive ? 'true' : undefined}
       data-testid={`block-card-${nodeId}-${block.index}`}
       onKeyDown={(e) => {
-        if (isActive && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        if (isDirty && e.ctrlKey !== e.metaKey && !e.shiftKey && !e.altKey && e.key === 'Enter') {
+          if (e.nativeEvent.isComposing || e.defaultPrevented || modalDialogOpen(e.nativeEvent)) return;
           e.preventDefault();
-          if (isDirty) void commitDraft();
-          return;
-        }
-        if (isDirty && (e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-          e.preventDefault();
-          void commitDraft();
+          if (!e.repeat) void commitDraft();
           return;
         }
         if (
@@ -976,7 +971,7 @@ const BlockCard = memo(function BlockCard({
                     testId={`save-block-${nodeId}-${block.index}`}
                     onClick={commitDraft}
                   >
-                    {t('common.save')}
+                    {t('common.apply')}
                   </QButton>
                   <span className={styles.msExitSlot}>
                     {(isDirty || !hasRemoveMe) && (
@@ -988,7 +983,7 @@ const BlockCard = memo(function BlockCard({
                         testId={`cancel-block-${nodeId}-${block.index}`}
                         onClick={() => closeEditor(true)}
                       >
-                        {isDirty ? t('edit.discardBlock') : t('common.close')}
+                        {isDirty ? t('common.discard') : t('common.close')}
                       </QButton>
                     )}
                   </span>
@@ -1058,7 +1053,7 @@ const BlockCard = memo(function BlockCard({
                         variant="ghost"
                         size="xs"
                         icon={isDirty ? <Undo2 size={14} /> : <X size={14} />}
-                        ariaLabel={isDirty ? t('edit.discardBlock') : t('common.close')}
+                        ariaLabel={isDirty ? t('common.discard') : t('common.close')}
                         title={isDirty ? t('edit.discardBlockTip') : t('edit.closeBlockTip')}
                         testId={`cancel-block-${nodeId}-${block.index}`}
                         onClick={() => closeEditor(true)}
@@ -1510,6 +1505,12 @@ export function TextEditView({
         `[data-testid="moved-draft-${target}"], [data-testid="block-card-${target}"]`,
       );
       if (el) {
+        // Only an explicit draft review moves the caret. A delayed chapter
+        // read must leave a newly focused field or modal alone.
+        if (focusedBlock.reviewDraft && !modalDialogOpen() &&
+            !document.activeElement?.matches('input, textarea, select, [contenteditable="true"]')) {
+          el.querySelector<HTMLTextAreaElement>('textarea')?.focus({ preventScroll: true });
+        }
         scrollElementIntoContainer(el, {
           block: 'center',
           behavior: 'smooth',

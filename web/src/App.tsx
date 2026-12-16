@@ -15,6 +15,7 @@ import { CraftInspectorDock } from '@/features/inspector/CraftInspectorDock';
 import { StudioLanding } from '@/features/landing/StudioLanding';
 import { QuarantinedFontBanner } from '@/features/panels/FontQuarantine';
 import { activeMissingGlyphWarning } from '@/features/panels/inspectorWarnings';
+import { ReplaceBookConfirmDialog } from '@/features/panels/ReplaceBookConfirmDialog';
 import { SettingsDialog } from '@/features/panels/SettingsDialog';
 import { SpotlightLayer } from '@/features/panels/SpotlightLayer';
 import { StatusBar } from '@/features/panels/StatusBar';
@@ -32,7 +33,6 @@ import {
   modalDialogOpen,
   QButton,
   QBusyCard,
-  QDialog,
   QErrorBoundary,
   type QErrorBoundaryLabels,
   QSplitHandle,
@@ -219,105 +219,6 @@ function MissingGlyphNotice({ samples }: { samples: string | null }) {
         />
       </div>
     </section>
-  );
-}
-
-function ReplaceBookConfirmDialog() {
-  const { t, tp } = useI18n();
-  const {
-    pendingReplace,
-    textDraftCount,
-    confirmPendingReplace,
-    cancelPendingReplace,
-    exportArchive,
-  } = useStudioShallow((s) => ({
-    pendingReplace: s.pendingReplace,
-    textDraftCount: Object.keys(s.textDrafts).length,
-    confirmPendingReplace: s.confirmPendingReplace,
-    cancelPendingReplace: s.cancelPendingReplace,
-    exportArchive: s.exportArchive,
-  }));
-  const [saving, setSaving] = useState(false);
-  const closing = pendingReplace?.kind === 'close';
-  const drafts = pendingReplace?.browserReason === 'text';
-  const storageFailed = pendingReplace?.browserReason === 'storage';
-  const message = () => {
-    if (!pendingReplace) return null;
-    const { title, incomingName = '' } = pendingReplace;
-    if (drafts) {
-      return closing ? t('close.browserDrafts') : t('replace.browserDrafts', { incoming: incomingName });
-    }
-    return closing
-      ? t(storageFailed ? 'close.confirmBodyBrowser' : 'close.confirmBody', { title })
-      : t(storageFailed ? 'replace.confirmBodyBrowser' : 'replace.confirmBody', { title, incoming: incomingName });
-  };
-  return (
-    <QDialog
-      open={Boolean(pendingReplace)}
-      onOpenChange={(open) => {
-        if (!open && !saving) cancelPendingReplace();
-      }}
-      title={closing ? t('close.confirmTitle') : t('replace.confirmTitle')}
-      size="sm"
-      testId="replace-book-confirm"
-      dismissDisabled={saving}
-      confirm
-      footer={
-        <>
-          <QButton
-            variant="secondary"
-            size="sm"
-            disabled={saving}
-            dialogDismiss
-            onClick={cancelPendingReplace}
-          >
-            {t('common.cancel')}
-          </QButton>
-          <QButton
-            variant="secondary"
-            size="sm"
-            disabled={saving}
-            testId={closing ? 'save-before-close-book' : 'save-before-replace-book'}
-            onClick={async () => {
-              setSaving(true);
-              try {
-                await exportArchive();
-              } finally {
-                setSaving(false);
-              }
-            }}
-          >
-            {t('replace.saveFirst')}
-          </QButton>
-          <QButton
-            variant="danger"
-            size="sm"
-            disabled={saving}
-            testId={closing ? 'confirm-close-book' : 'confirm-replace-book'}
-            onClick={() => void confirmPendingReplace()}
-          >
-            {drafts ? t('replace.discardDrafts') : closing ? t('close.confirmAction') : t('replace.confirmAction')}
-          </QButton>
-        </>
-      }
-    >
-      {pendingReplace && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <p style={{ margin: 0, fontSize: 'var(--q-text-sm)', color: 'var(--q-ink-secondary)' }}>
-            {message()}
-          </p>
-          {textDraftCount > 0 && (
-            <p
-              role="note"
-              data-testid="replace-unsaved-drafts-note"
-              className={`${styles.optHint} ${styles.optHintWarn}`}
-            >
-              {tp('edit.unsavedDraftsExcluded', textDraftCount)}
-            </p>
-          )}
-        </div>
-      )}
-    </QDialog>
   );
 }
 

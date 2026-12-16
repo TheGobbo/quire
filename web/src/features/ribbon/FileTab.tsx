@@ -1,6 +1,7 @@
 import {
   Assets,
   BookMarked,
+  Download,
   FileDown,
   FolderOpen,
   GraduationCap,
@@ -23,6 +24,8 @@ export function FileTab({ onOpen }: { onOpen: () => void }) {
     canTypeset,
     isLocalBookshelf,
     textDraftCount,
+    saveProject,
+    savingProject,
     exportArchive,
     setExportManuscriptOpen,
     setPresetDialogOpen,
@@ -38,6 +41,8 @@ export function FileTab({ onOpen }: { onOpen: () => void }) {
     canTypeset: s.capabilities.can_typeset,
     isLocalBookshelf: s.runtime?.capabilities.bookshelf ?? false,
     textDraftCount: Object.keys(s.textDrafts).length,
+    saveProject: s.saveProject,
+    savingProject: s.savingProject,
     exportArchive: s.exportArchive,
     setExportManuscriptOpen: s.setExportManuscriptOpen,
     setPresetDialogOpen: s.setPresetDialogOpen,
@@ -84,6 +89,16 @@ export function FileTab({ onOpen }: { onOpen: () => void }) {
         <QButton
           variant="ribbon"
           icon={<Save />}
+          title={t(isLocalBookshelf ? 'tip.saveNative' : 'tip.saveBrowser')}
+          disabled={!hasProject || structuralBusy || savingProject}
+          busy={savingProject}
+          testId="ribbon-save"
+          onClick={saveProject}
+          {...cmdLabel(t('common.save'))}
+        />
+        <QButton
+          variant="ribbon"
+          icon={<Download />}
           title={
             textDraftCount > 0
               ? `${t('tip.exportArchive')} (${tp('edit.unsavedDraftsExcluded', textDraftCount)})`
@@ -92,7 +107,7 @@ export function FileTab({ onOpen }: { onOpen: () => void }) {
           disabled={!hasProject}
           testId="ribbon-export-archive"
           onClick={exportArchive}
-          {...cmdLabel(t('file.exportArchive'))}
+          {...ribbonCmdProps(t('bookshelf.downloadQuire'), locale, t('file.exportArchive'))}
         />
         <QButton
           variant="ribbon"

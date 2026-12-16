@@ -226,7 +226,7 @@ describe('L6 preview SVG token purity', () => {
 describe('L7 dialog dirty-guard and window/document keydown modal-guard contracts', () => {
   // Dialogs that have no editable unsaved form draft (instant-apply, confirmation, search, or read-only).
   const NON_DRAFT_DIALOG_ALLOWLIST: Record<string, string> = {
-    'App.tsx': 'Confirm-close / replace-book / fatal recovery alert dialogs',
+    'features/panels/ReplaceBookConfirmDialog.tsx': 'Close and replace confirmations own no editable fields',
     'components/TopBar.tsx': 'Confirm-shutdown and close-book alert dialogs',
     'features/canvas/DraftRecovery.tsx': 'Read-only drafts survive dismissal. Discard requires a separate confirmation.',
     'features/canvas/TestPrintDialog.tsx': 'Instant-apply calibration/test-print generator dialog',

@@ -221,7 +221,7 @@ export function createLayoutSlice(
       resolveResult?.(false);
       return;
     }
-    h.invalidatePrintRequests();
+    h.invalidateWriteRequests();
     const callGen = get().projectGen;
     const targetVolId = get().activeVolumeId;
     const shownBefore = get().volumeSettings;
@@ -377,7 +377,7 @@ export function createLayoutSlice(
           }
           succeeded = ok === true && acknowledged;
         } finally {
-          if (!succeeded && entryGen === get().projectGen) h.invalidatePrintRequests();
+          if (!succeeded && entryGen === get().projectGen) h.invalidateWriteRequests();
           for (const resolve of entry.resolvers) resolve(succeeded);
         }
       }
@@ -412,7 +412,7 @@ export function createLayoutSlice(
       opts?: Parameters<StudioActions['updateTypography']>[2],
     ): Promise<boolean> => {
       if (get().openingProject) return false;
-      h.invalidatePrintRequests();
+      h.invalidateWriteRequests();
       const callGen = get().projectGen;
       const targetVolId = opts?.volumeId ?? get().activeVolumeId;
       const shownBefore = get().volumeSettings;
@@ -681,7 +681,7 @@ export function createLayoutSlice(
             succeeded = ok === true && acknowledged && get().projectGen === entryGen;
           } finally {
             if (!partitioned) {
-              if (!succeeded && entryGen === get().projectGen) h.invalidatePrintRequests();
+              if (!succeeded && entryGen === get().projectGen) h.invalidateWriteRequests();
               // The next queued write clears global error state before this caller resumes.
               if (refusal && !rt.disposed && get().projectGen === entryGen &&
                   get().client === refusal.client && !get().openingProject) {
