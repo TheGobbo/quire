@@ -293,6 +293,50 @@ export function CommandPalette() {
         ),
       },
       {
+        id: 'margin-inner',
+        label: t('palette.cmd.marginInner.label'),
+        group: gBookOptions,
+        hint: t('palette.cmd.marginInner.hint'),
+        keywords: 'inside inner spine binding gutter margin margins mm page',
+        requiresBook: true,
+        requiresCapability: 'can_typeset',
+        run: () =>
+          goBookOpt('[data-testid="input-margin-inner-dialog"]', t('palette.cmd.marginInner.beacon')),
+      },
+      {
+        id: 'margin-outer',
+        label: t('palette.cmd.marginOuter.label'),
+        group: gBookOptions,
+        hint: t('palette.cmd.marginOuter.hint'),
+        keywords: 'outside outer fore-edge fore edge margin margins mm page',
+        requiresBook: true,
+        requiresCapability: 'can_typeset',
+        run: () =>
+          goBookOpt('[data-testid="input-margin-outer-dialog"]', t('palette.cmd.marginOuter.beacon')),
+      },
+      {
+        id: 'margin-top',
+        label: t('palette.cmd.marginTop.label'),
+        group: gBookOptions,
+        hint: t('palette.cmd.marginTop.hint'),
+        keywords: 'top head upper header margin margins mm page',
+        requiresBook: true,
+        requiresCapability: 'can_typeset',
+        run: () =>
+          goBookOpt('[data-testid="input-margin-top-dialog"]', t('palette.cmd.marginTop.beacon')),
+      },
+      {
+        id: 'margin-bottom',
+        label: t('palette.cmd.marginBottom.label'),
+        group: gBookOptions,
+        hint: t('palette.cmd.marginBottom.hint'),
+        keywords: 'bottom foot tail lower footer margin margins mm page',
+        requiresBook: true,
+        requiresCapability: 'can_typeset',
+        run: () =>
+          goBookOpt('[data-testid="input-margin-bottom-dialog"]', t('palette.cmd.marginBottom.beacon')),
+      },
+      {
         id: 'trim',
         label: t('palette.cmd.trim.label'),
         group: gTypeset,
@@ -301,50 +345,6 @@ export function CommandPalette() {
         requiresBook: true,
         requiresCapability: 'can_typeset',
         run: () => goTab('typeset', '[data-testid="select-trim-preset"]', t('palette.cmd.trim.beacon')),
-      },
-      {
-        id: 'margin-inner',
-        label: t('palette.cmd.marginInner.label'),
-        group: gTypeset,
-        hint: t('palette.cmd.marginInner.hint'),
-        keywords: 'inside inner spine binding gutter margin margins mm page',
-        requiresBook: true,
-        requiresCapability: 'can_typeset',
-        run: () =>
-          goTab('typeset', '[data-testid="input-margin-inner"]', t('palette.cmd.marginInner.beacon')),
-      },
-      {
-        id: 'margin-outer',
-        label: t('palette.cmd.marginOuter.label'),
-        group: gTypeset,
-        hint: t('palette.cmd.marginOuter.hint'),
-        keywords: 'outside outer fore-edge fore edge margin margins mm page',
-        requiresBook: true,
-        requiresCapability: 'can_typeset',
-        run: () =>
-          goTab('typeset', '[data-testid="input-margin-outer"]', t('palette.cmd.marginOuter.beacon')),
-      },
-      {
-        id: 'margin-top',
-        label: t('palette.cmd.marginTop.label'),
-        group: gTypeset,
-        hint: t('palette.cmd.marginTop.hint'),
-        keywords: 'top head upper header margin margins mm page',
-        requiresBook: true,
-        requiresCapability: 'can_typeset',
-        run: () =>
-          goTab('typeset', '[data-testid="input-margin-top"]', t('palette.cmd.marginTop.beacon')),
-      },
-      {
-        id: 'margin-bottom',
-        label: t('palette.cmd.marginBottom.label'),
-        group: gTypeset,
-        hint: t('palette.cmd.marginBottom.hint'),
-        keywords: 'bottom foot tail lower footer margin margins mm page',
-        requiresBook: true,
-        requiresCapability: 'can_typeset',
-        run: () =>
-          goTab('typeset', '[data-testid="input-margin-bottom"]', t('palette.cmd.marginBottom.beacon')),
       },
       setting('typeset', '[data-testid="select-font-family"]', {
         id: 'font',

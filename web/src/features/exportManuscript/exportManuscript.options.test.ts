@@ -6,6 +6,7 @@ import { createTranslator } from '@/i18n';
 import {
   verifyOptionsEnumSets,
   verifyOptionsFields,
+  verifyOptionsHelp,
   verifyOptionsStructure,
 } from '@/ui/options/definitionContract';
 import { walkSectionFields } from '@/ui/options/useOptionsState';
@@ -103,6 +104,11 @@ describe('Export Manuscript definition contract', () => {
     for (const volumes of [1, 2]) {
       for (const native of [true, false]) {
         expect(verifyOptionsStructure(makeSections({ volumes, native }), baseState)).toEqual([]);
+        expect(
+          verifyOptionsHelp(makeSections({ volumes, native }), baseState, [
+            'scope', 'volumeId', 'includeExcluded', 'includeHiddenImages',
+          ]),
+        ).toEqual([]);
       }
     }
   });

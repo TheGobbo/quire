@@ -715,6 +715,19 @@ impl WasmQuireSession {
         .map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
+    pub fn preview_user_font_refs(
+        &self,
+        volume_id: u32,
+        node_id: Option<u32>,
+    ) -> Result<String, JsValue> {
+        serde_json::to_string(
+            &self
+                .inner
+                .preview_active_font_refs(volume_id, node_id.map(NodeId)),
+        )
+        .map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
     pub fn remove_archive_font_by_digest(&mut self, digest: &str) -> bool {
         self.inner.remove_archive_font_by_digest(digest)
     }

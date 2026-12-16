@@ -317,14 +317,16 @@ export class WasmWorkerQuireClient implements QuireClient {
 
   /**
    * Runs a compile, preview, or export with the crash-attribution sentinel set for the
-   * non-bundled fonts of `volumeId` plus the dry-run `extraFamilies`. A `wasm_panic` or
-   * `wasm_oom` leaves the sentinel for the next init to settle; any other outcome clears it.
+   * non-bundled fonts of `volumeId` plus the dry-run `extraFamilies`, or of one previewed
+   * `chapterId` in that volume. A `wasm_panic` or `wasm_oom` leaves the sentinel for the next
+   * init to settle; any other outcome clears it.
    */
   private async withCompileFontSentinel<T>(
     volumeId: number | null,
     extraFamilies: string[],
     run: (guard: CompileGuard) => Promise<T>,
     commitsEdit = false,
+    chapterId?: number,
   ): Promise<T> {
     const generation = this.ownerGeneration;
     await this.checkLibrary();
@@ -349,7 +351,9 @@ export class WasmWorkerQuireClient implements QuireClient {
     if (this.loadedUserFonts.size === 0 && !this.archiveMayHoldFonts) return finish(await run(guard));
     let refs: ActiveFontRef[] = [];
     try {
-      refs = await this.rawCall<ActiveFontRef[]>('activeUserFontRefs', [volumeId, extraFamilies]);
+      refs = chapterId === undefined
+        ? await this.rawCall<ActiveFontRef[]>('activeUserFontRefs', [volumeId, extraFamilies])
+        : await this.rawCall<ActiveFontRef[]>('previewUserFontRefs', [volumeId, chapterId]);
     } catch (err) {
       // A lookup failure leaves the compile unguarded rather than blocking it; a fatal trap
       // already reset the worker, so report it as the compile's own failure.
@@ -1343,6 +1347,8 @@ export class WasmWorkerQuireClient implements QuireClient {
         },
         ownerId,
       ),
+      false,
+      nodeId,
     );
   }
 

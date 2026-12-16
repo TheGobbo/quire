@@ -43,6 +43,7 @@ export {
   mapSchematic,
   packText,
   roundCoord,
+  softClamp,
   type DiagramStageBox,
   type DiagramBudgetItem,
   type DiagramBudgetResult,

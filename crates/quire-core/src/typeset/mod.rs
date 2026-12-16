@@ -643,6 +643,25 @@ pub fn preview_chapter_window(
     )
 }
 
+/// The book a chapter preview typesets: `node_id` alone, in `book`'s settings. The crash record of
+/// a preview reads its fonts from the same book, so it names every font the preview can use.
+pub(crate) fn chapter_preview_book(book: &PhysicalBook, node_id: NodeId) -> PhysicalBook {
+    let mut layout = book.layout.clone();
+    layout.include_title_page = false;
+    PhysicalBook {
+        id: book.id,
+        title: book.title.clone(),
+        subtitle: book.subtitle.clone(),
+        subtitle_pattern: book.subtitle_pattern.clone(),
+        author_line: book.author_line.clone(),
+        node_ids: vec![node_id],
+        toc: Default::default(),
+        layout,
+        imposition: book.imposition.clone(),
+        paper_caliper_mm: book.paper_caliper_mm,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn preview_chapter_window_with_cache(
     work: &Work,
@@ -662,21 +681,7 @@ pub(crate) fn preview_chapter_window_with_cache(
         return Err(TypesetError::NoFonts);
     }
 
-    let mut preview_layout = book.layout.clone();
-    preview_layout.include_title_page = false;
-
-    let mut preview_book = PhysicalBook {
-        id: book.id,
-        title: book.title.clone(),
-        subtitle: book.subtitle.clone(),
-        subtitle_pattern: book.subtitle_pattern.clone(),
-        author_line: book.author_line.clone(),
-        node_ids: vec![node.id],
-        toc: Default::default(),
-        layout: preview_layout,
-        imposition: book.imposition.clone(),
-        paper_caliper_mm: book.paper_caliper_mm,
-    };
+    let mut preview_book = chapter_preview_book(book, node.id);
 
     // Guard against giant monolithic single-chapter EPUBs (e.g. a 2.7M-word XHTML or a paragraph
     // packed with 10,000-character words) so `preview_chapter` never OOMs, while preserving exact

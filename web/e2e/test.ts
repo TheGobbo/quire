@@ -10,11 +10,14 @@ export { expect } from '@playwright/test';
 export type { Download, Locator, Page } from '@playwright/test';
 
 const E2E_DIR = path.dirname(fileURLToPath(import.meta.url));
-const NATIVE_BIN = path.resolve(
-  E2E_DIR,
-  '../../target/debug',
-  process.platform === 'win32' ? 'quire.exe' : 'quire',
-);
+/** The debug binary, or the one `make bench` names. */
+const NATIVE_BIN =
+  process.env.QUIRE_E2E_NATIVE_BIN ??
+  path.resolve(
+    E2E_DIR,
+    '../../target/debug',
+    process.platform === 'win32' ? 'quire.exe' : 'quire',
+  );
 
 function pickFreePort(): Promise<number> {
   return new Promise((resolve, reject) => {

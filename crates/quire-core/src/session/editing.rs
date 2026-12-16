@@ -37,8 +37,8 @@ use crate::structure::{
     preview_auto_splits_from_table_with_exclusions,
     preview_explicit_splits_from_table_with_exclusions,
     set_physical_splits_with_pattern_and_exclusions, split_literary_at_heading_with_kind,
-    summarize_volumes, unassigned_non_boilerplate_nodes_excluding, ungroup_literary_node,
-    update_node_metadata_with_detail,
+    summarize_volumes, summarize_volumes_counted, unassigned_non_boilerplate_nodes_excluding,
+    ungroup_literary_node, update_node_metadata_with_detail,
 };
 use crate::trace::Stopwatch;
 use crate::typeset::{
@@ -258,6 +258,7 @@ impl QuireSession {
                     .collect();
 
                 let resolved_titles = work.resolved_titles_across(&project.volumes);
+                let own_words = work.own_word_counts();
                 let node_map = work.node_map();
                 // Archived IDs are unique but need not follow book order.
                 let mut owner_volumes = HashMap::new();
@@ -295,7 +296,7 @@ impl QuireSession {
                         .iter()
                         .filter(|node| !owner_volumes.contains_key(&node.id))
                         .count(),
-                    total_words: work.total_words(),
+                    total_words: own_words.values().sum(),
                     asset_count: work.assets.len(),
                     asset_bytes: work.assets.total_bytes(),
                     loaded_font_families: self.fonts.families(),
@@ -303,7 +304,7 @@ impl QuireSession {
                     redo_depth: self.redo_stack.len(),
                     undo_scope: self.undo_stack.back().map(|e| e.snap.scope.clone()),
                     redo_scope: self.redo_stack.back().map(|e| e.snap.scope.clone()),
-                    volumes: summarize_volumes(project),
+                    volumes: summarize_volumes_counted(project, 1.0, &own_words),
                     excluded_openers: excluded_openers(
                         &leaves,
                         &project.volumes,
@@ -321,6 +322,7 @@ impl QuireSession {
                         preceding_top,
                         &owner_volumes,
                         &resolved_titles,
+                        &own_words,
                         &project.image_overrides,
                     ),
                     structure_decision: work.structure_decision.as_deref().cloned(),

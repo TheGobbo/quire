@@ -941,6 +941,10 @@ async function handleCall(
       );
       return { value: JSON.parse(refsJson) as ActiveFontRef[] };
     }
+    case 'previewUserFontRefs': {
+      const [volumeId, chapterId] = args as [number, number];
+      return { value: JSON.parse(s.preview_user_font_refs(volumeId, chapterId)) as ActiveFontRef[] };
+    }
     case 'setCompileFontOwnerInFlight': {
       const [stateJson, ownerId, refs] = args as [string, string, ActiveFontRef[]];
       return {

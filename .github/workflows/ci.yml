@@ -77,7 +77,7 @@ jobs:
         with:
           node-version: 22
       - name: Maintenance Script Tests
-        run: node --test scripts/prune-target.test.mjs
+        run: node --test scripts/*.test.mjs
 
   web:
     needs: rust
@@ -111,7 +111,7 @@ jobs:
           if grep -qE '^/studio[[:space:]]+/studio\.html' dist/_redirects; then exit 1; fi
           if grep -qE '[[:space:]]404[[:space:]]*$' dist/_redirects; then exit 1; fi
       - name: Maintenance Script Tests
-        run: node --test scripts/prune-target.test.mjs
+        run: node --test scripts/*.test.mjs
 
   changes:
     runs-on: ubuntu-latest

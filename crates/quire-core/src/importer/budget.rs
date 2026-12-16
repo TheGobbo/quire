@@ -2,6 +2,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 
 use crate::importer::ImportError;
+pub use crate::model::count_inline_words;
 use crate::model::{Inline, count_script_words};
 use crate::warning_classify::StructuredWarning;
 
@@ -477,14 +478,6 @@ pub fn count_inline_bytes(inlines: &[Inline]) -> usize {
             Inline::LineBreak => 1,
         })
         .sum()
-}
-
-pub fn count_inline_words(inlines: &[Inline]) -> usize {
-    let mut plain = String::new();
-    for inl in inlines {
-        inl.plain_text(&mut plain);
-    }
-    count_script_words(&plain)
 }
 
 #[cfg(test)]

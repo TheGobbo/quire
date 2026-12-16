@@ -100,8 +100,8 @@ describe('inspectorWarnings', () => {
       { code: 'collation_marks_obscured', expectedTabs: ['impose', 'impose'], dialog: 'imposeOptions' },
       { code: 'sewing_marks_suppressed', expectedTabs: ['impose'], dialog: 'imposeOptions' },
       { code: 'pages_scaled_down', expectedTabs: ['typeset', 'impose', 'impose'], dialog: 'imposeOptions' },
-      { code: 'inner_gutter_narrow', expectedTabs: ['typeset'] },
-      { code: 'outer_margins_narrow', expectedTabs: ['typeset', 'typeset', 'typeset'] },
+      { code: 'inner_gutter_narrow', expectedTabs: ['typeset'], dialog: 'bookOptions' },
+      { code: 'outer_margins_narrow', expectedTabs: ['typeset', 'typeset', 'typeset'], dialog: 'bookOptions' },
       { code: 'mixed_page_sizes', expectedTabs: ['impose'], dialog: 'imposeOptions' },
       { code: 'vertical_writing_fallback', expectedTabs: ['typeset'], dialog: 'bookOptions' },
       { code: 'chapter_folio_overlap', expectedTabs: ['typeset', 'typeset'], dialog: 'bookOptions' },
@@ -133,7 +133,7 @@ describe('inspectorWarnings', () => {
         detail: { kind: 'outer_margins_narrow', outer_mm, top_mm, bottom_mm, min_mm: 7 },
       }, enI18n);
       expect(result.actions.map((action) => action.selector)).toEqual(
-        edges.filter((_, index) => mask & (1 << index)).map((edge) => `[data-testid="input-margin-${edge}"]`),
+        edges.filter((_, index) => mask & (1 << index)).map((edge) => `[data-testid="input-margin-${edge}-dialog"]`),
       );
     }
   });
@@ -233,8 +233,8 @@ describe('inspectorWarnings', () => {
     expect(reprint(2)).toEqual([printedSpine]);
     expect(reprint(3)[0]).toMatchObject({ page: 2, detail: { inner_mm: 12 } });
     for (const i18n of [enI18n, ptI18n, esI18n, frI18n, deI18n]) {
-      expect(warningActionsFor(reprint(1)[0], i18n).actions[0].selector).toContain('input-margin-inner');
-      expect(warningActionsFor(reprint(3)[0], i18n).actions[0].selector).toContain('input-margin-outer');
+      expect(warningActionsFor(reprint(1)[0], i18n).actions[0].selector).toContain('input-margin-inner-dialog');
+      expect(warningActionsFor(reprint(3)[0], i18n).actions[0].selector).toContain('input-margin-outer-dialog');
     }
     expect(collectEngineWarnings(sources, enI18n)).toHaveLength(4);
     const same = { ...reading, detail: { ...reading.detail, inner_mm: 1, spine_mm: 46, recommended_mm: 20.1 } };

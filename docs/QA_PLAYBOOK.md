@@ -70,6 +70,10 @@ curl -sf "$NATIVE_URL/health" > /dev/null || { cat "$QA/native.log"; echo "nativ
 Use `target/release/quire` for timing and large-book checks. The temporary `XDG_DATA_HOME`
 keeps the bookshelf, assets, and theme away from the user's real data.
 
+For a suspected slowdown, run `make bench` on an idle machine before you write a timing script. It
+times a generated 3,000-chapter book in both runtimes and compares with a recorded baseline. Never
+run two timed builds at once.
+
 ### Keep state across shells
 
 Each tool call may start a new shell. Save the variables once and source the file in every

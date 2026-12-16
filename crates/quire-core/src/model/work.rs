@@ -329,22 +329,27 @@ pub enum Inline {
 
 impl Inline {
     pub fn plain_text(&self, out: &mut String) {
+        self.each_text(&mut |text| out.push_str(text));
+    }
+
+    /// Visits the pieces of the inline's plain text in order.
+    fn each_text(&self, visit: &mut dyn FnMut(&str)) {
         match self {
-            Inline::Text(s) | Inline::Superscript(s) | Inline::Subscript(s) => out.push_str(s),
-            Inline::Ruby { base, .. } => out.push_str(base),
+            Inline::Text(s) | Inline::Superscript(s) | Inline::Subscript(s) => visit(s),
+            Inline::Ruby { base, .. } => visit(base),
             Inline::Emphasis(children) | Inline::Strong(children) => {
                 for c in children {
-                    c.plain_text(out);
+                    c.each_text(visit);
                 }
             }
             Inline::Footnote(children) => {
-                out.push_str(" [");
+                visit(" [");
                 for c in children {
-                    c.plain_text(out);
+                    c.each_text(visit);
                 }
-                out.push(']');
+                visit("]");
             }
-            Inline::LineBreak => out.push(' '),
+            Inline::LineBreak => visit(" "),
         }
     }
 }
@@ -536,38 +541,71 @@ pub enum Block {
 /// ~5 Thai/Lao/Khmer/Myanmar characters ≈ 1 word) so CJK/Thai counts and compile guardrails
 /// stay proportional to real book length.
 pub fn count_script_words(text: &str) -> usize {
-    let mut words = 0usize;
-    for tok in text.split_whitespace() {
-        let mut cjk_chars = 0usize;
-        let mut sea_chars = 0usize;
-        let mut other_alnum = false;
-        for ch in tok.chars() {
-            let cp = ch as u32;
-            if matches!(
-                cp,
+    let mut counter = ScriptWordCounter::default();
+    counter.push(text);
+    counter.finish()
+}
+
+/// [`count_script_words`] over text that arrives in pieces. A word can run from one inline into
+/// the next (`un<em>believ</em>able`), and a book report counts every paragraph, so the pieces
+/// are read in place and never joined into one string.
+#[derive(Default)]
+struct ScriptWordCounter {
+    words: usize,
+    in_token: bool,
+    cjk_chars: usize,
+    sea_chars: usize,
+    other_alnum: bool,
+}
+
+impl ScriptWordCounter {
+    fn push(&mut self, text: &str) {
+        for ch in text.chars() {
+            if ch.is_whitespace() {
+                self.end_token();
+                continue;
+            }
+            self.in_token = true;
+            match ch as u32 {
                 0x3040..=0x30FF
-                    | 0x3400..=0x4DBF
-                    | 0x4E00..=0x9FFF
-                    | 0xF900..=0xFAFF
-                    | 0x20000..=0x2FA1F
-            ) {
-                cjk_chars += 1;
-            } else if matches!(
-                cp,
-                0x0E00..=0x0EFF | 0x1000..=0x109F | 0x1780..=0x17FF
-            ) {
-                sea_chars += 1;
-            } else if ch.is_alphanumeric() {
-                other_alnum = true;
+                | 0x3400..=0x4DBF
+                | 0x4E00..=0x9FFF
+                | 0xF900..=0xFAFF
+                | 0x20000..=0x2FA1F => self.cjk_chars += 1,
+                0x0E00..=0x0EFF | 0x1000..=0x109F | 0x1780..=0x17FF => self.sea_chars += 1,
+                _ => self.other_alnum = self.other_alnum || ch.is_alphanumeric(),
             }
         }
-        if cjk_chars > 0 || sea_chars > 0 {
-            words += cjk_chars.div_ceil(2) + sea_chars.div_ceil(5) + usize::from(other_alnum);
-        } else {
-            words += 1;
-        }
     }
-    words
+
+    fn end_token(&mut self) {
+        if !self.in_token {
+            return;
+        }
+        self.words += if self.cjk_chars > 0 || self.sea_chars > 0 {
+            self.cjk_chars.div_ceil(2) + self.sea_chars.div_ceil(5) + usize::from(self.other_alnum)
+        } else {
+            1
+        };
+        *self = Self {
+            words: self.words,
+            ..Self::default()
+        };
+    }
+
+    fn finish(mut self) -> usize {
+        self.end_token();
+        self.words
+    }
+}
+
+/// [`count_script_words`] of the inlines' plain text.
+pub fn count_inline_words(inlines: &[Inline]) -> usize {
+    let mut counter = ScriptWordCounter::default();
+    for inline in inlines {
+        inline.each_text(&mut |text| counter.push(text));
+    }
+    counter.finish()
 }
 
 impl Block {
@@ -714,46 +752,18 @@ impl Block {
 
     pub fn word_count(&self) -> usize {
         match self {
-            Block::Paragraph {
-                content: inlines, ..
-            }
-            | Block::Heading {
-                content: inlines, ..
-            }
-            | Block::Preformatted {
-                content: inlines, ..
-            } => {
-                let mut buf = String::new();
-                for i in inlines {
-                    i.plain_text(&mut buf);
-                }
-                count_script_words(&buf)
-            }
+            Block::Paragraph { content, .. }
+            | Block::Heading { content, .. }
+            | Block::Preformatted { content, .. } => count_inline_words(content),
             Block::SceneBreak => 0,
             Block::BlockQuote(blocks) => blocks.iter().map(Block::word_count).sum(),
-            Block::List { items, .. } => items
+            Block::List { items, .. } => items.iter().map(|item| count_inline_words(item)).sum(),
+            // Two cells never share a word, so each one counts on its own.
+            Block::Table { headers, rows } => headers
                 .iter()
-                .map(|item| {
-                    let mut buf = String::new();
-                    for i in item {
-                        i.plain_text(&mut buf);
-                    }
-                    count_script_words(&buf)
-                })
+                .chain(rows.iter().flatten())
+                .map(|cell| count_inline_words(cell))
                 .sum(),
-            Block::Table { headers, rows } => {
-                let count_cells = |cells: &[Vec<Inline>]| -> usize {
-                    let mut buf = String::new();
-                    for cell in cells {
-                        for i in cell {
-                            i.plain_text(&mut buf);
-                        }
-                        buf.push(' ');
-                    }
-                    count_script_words(&buf)
-                };
-                count_cells(headers) + rows.iter().map(|r| count_cells(r)).sum::<usize>()
-            }
             Block::Image { caption, .. } => caption.as_deref().map(count_script_words).unwrap_or(0),
         }
     }
@@ -792,6 +802,28 @@ impl LiteraryNode {
                 .iter()
                 .map(LiteraryNode::word_count)
                 .sum::<usize>()
+    }
+
+    /// Whether [`word_count`](Self::word_count) is under `limit`, reading no more text than that
+    /// takes. The boilerplate rules ask it of every chapter, and nearly all answer "no" at once.
+    pub(crate) fn has_fewer_words_than(&self, limit: usize) -> bool {
+        fn count_up_to(node: &LiteraryNode, limit: usize, words: &mut usize) {
+            for block in &node.blocks {
+                if *words >= limit {
+                    return;
+                }
+                *words += block.word_count();
+            }
+            for child in &node.children {
+                if *words >= limit {
+                    return;
+                }
+                count_up_to(child, limit, words);
+            }
+        }
+        let mut words = 0;
+        count_up_to(self, limit, &mut words);
+        words < limit
     }
 }
 
@@ -1389,6 +1421,20 @@ impl Work {
         self.tree.iter().map(LiteraryNode::word_count).sum()
     }
 
+    /// Each node's own word count, without its children. A report that shows counts for chapters,
+    /// books and the whole work takes them all from this one reading of the text.
+    pub(crate) fn own_word_counts(&self) -> HashMap<NodeId, usize> {
+        fn walk(nodes: &[LiteraryNode], out: &mut HashMap<NodeId, usize>) {
+            for node in nodes {
+                out.insert(node.id, node.own_word_count());
+                walk(&node.children, out);
+            }
+        }
+        let mut out = HashMap::new();
+        walk(&self.tree, &mut out);
+        out
+    }
+
     pub fn total_nodes(&self) -> usize {
         fn count(nodes: &[LiteraryNode]) -> usize {
             nodes.iter().map(|n| 1 + count(&n.children)).sum()
@@ -1504,13 +1550,13 @@ pub fn auto_exclusion_reason(node: &LiteraryNode) -> Option<&'static str> {
     }
     // Auxiliary click-to-zoom lightbox image wrapper pages (e.g. Gutenberg *.wrap-*.xhtml)
     if node.kind == NodeKind::BackMatter
-        && node.word_count() <= 3
+        && node.has_fewer_words_than(4)
         && (title_low.starts_with("image wrapper:") || title_low.contains("gutenberg"))
     {
         return Some("Auxiliary lightbox image wrapper page (excluded from default volume)");
     }
     // Scraper colophon / information page
-    if (title_low == "information" || title_low == "notes" || node.word_count() < 120)
+    if (title_low == "information" || title_low == "notes" || node.has_fewer_words_than(120))
         && (sample.contains("9kafe.com") || sample.contains("ebook from "))
     {
         return Some("E-book scraper colophon / notes");
@@ -1527,10 +1573,11 @@ pub fn auto_exclusion_reason(node: &LiteraryNode) -> Option<&'static str> {
     // Pure cover wrapper, empty front-matter shell, or tiny non-illustrated navigation/copyright
     // shell (intentional short front matter like Dedication, Epigraph, or About This Book stays).
     if node.kind == NodeKind::FrontMatter
-        && node.word_count() < 15
+        && node.has_fewer_words_than(15)
         && (is_cover_title(&title_low)
             || (!has_images
-                && (node.word_count() == 0 || is_sparse_front_boilerplate(&title_low, &sample))))
+                && (node.has_fewer_words_than(1)
+                    || is_sparse_front_boilerplate(&title_low, &sample))))
     {
         return Some("Sparse front-matter wrapper (e.g. cover image wrapper)");
     }
