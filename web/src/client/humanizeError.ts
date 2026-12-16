@@ -28,6 +28,22 @@ export interface HumanError {
   oversize?: OversizeErrorDetails;
 }
 
+/**
+ * A file or book size in the reader's number format: 0 KB only when there are no bytes, at least
+ * 1 KB otherwise, and MB with one decimal from 1 MiB.
+ */
+export function formatByteSize(
+  bytes: number,
+  t: Translate,
+  formatNumber: I18nContextValue['formatNumber'],
+): string {
+  if (bytes >= 1024 * 1024) {
+    return t('common.sizeMb', { size: formatNumber(bytes / (1024 * 1024), 1, 1) });
+  }
+  const kb = bytes <= 0 ? 0 : Math.max(1, Math.round(bytes / 1024));
+  return t('bookshelf.sizeKb', { size: formatNumber(kb, 0) });
+}
+
 /** A byte limit in whole KB below 1 MiB, else in MB with at most one decimal. */
 export function formatByteLimit(bytes: number, t: Translate): string {
   const mib = bytes / (1024 * 1024);

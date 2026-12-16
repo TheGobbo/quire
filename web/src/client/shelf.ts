@@ -98,17 +98,6 @@ export function resolveShelfUsage(usage: ShelfUsage | null, entries: readonly Sh
   return { count, maxEntries, totalBytes, atCapacity: maxEntries !== null && count >= maxEntries };
 }
 
-export function formatShelfSize(
-  bytes: number,
-  t: (key: 'common.sizeMb' | 'bookshelf.sizeKb', params?: Record<string, string | number>) => string,
-  formatNumber: (value: number, maxFrac?: number, minFrac?: number) => string,
-): string {
-  if (bytes >= 1024 * 1024) {
-    return t('common.sizeMb', { size: formatNumber(bytes / (1024 * 1024), 1, 1) });
-  }
-  const kb = bytes <= 0 ? 0 : Math.max(1, Math.round(bytes / 1024));
-  return t('bookshelf.sizeKb', { size: formatNumber(kb, 0) });
-}
 
 const mapNativeEntry = (e: BookshelfEntry): ShelfEntry => ({
   id: e.project_id,

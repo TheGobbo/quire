@@ -1,6 +1,6 @@
 import { ChevronDown, ChevronUp, Upload, X } from '@/ui/icons';
 import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { formatByteLimit } from '@/client/humanizeError';
+import { formatByteLimit, formatByteSize } from '@/client/humanizeError';
 import type { CombineInput, CombineMode, ImportBounds, StructurePolicy } from '@/client/types';
 import { structurePolicyOptions } from '@/features/panels/inspectorWarnings';
 import { useI18n } from '@/i18n';
@@ -124,17 +124,6 @@ function badgeLabel(badge: CombineFileBadge, otherLabel: string): string {
   }
 }
 
-function formatFileSize(
-  bytes: number,
-  formatNumber: (n: number, maxFrac?: number, minFrac?: number) => string,
-  t: (k: 'common.sizeMb' | 'bookshelf.sizeKb', params: { size: string }) => string,
-): string {
-  if (bytes >= 1024 * 1024) {
-    return t('common.sizeMb', { size: formatNumber(bytes / (1024 * 1024), 1, 1) });
-  }
-  return t('bookshelf.sizeKb', { size: formatNumber(Math.max(1, Math.round(bytes / 1024)), 0) });
-}
-
 export interface CombineImportBodyProps {
   files: readonly File[];
   onFilesChange: (next: File[]) => void;
@@ -249,10 +238,13 @@ export function CombineImportBody({
   return (
     <div className={styles.body} data-testid="combine-import-body">
       <div className={styles.toolbar}>
-        <p className={`${styles.summary} ${overBudget ? styles.summaryOver : ''}`}>
+        <p
+          className={`${styles.summary} ${overBudget ? styles.summaryOver : ''}`}
+          data-testid="combine-summary"
+        >
           {tp('combine.summary', files.length, {
             count: formatNumber(files.length, 0),
-            size: formatFileSize(validation.totalBytes, formatNumber, t),
+            size: formatByteSize(validation.totalBytes, t, formatNumber),
             maxFiles: formatNumber(importBounds.max_combine_files, 0),
             maxSize: maxSizeLabel,
           })}
@@ -335,7 +327,7 @@ export function CombineImportBody({
                     {badgeLabel(badge, t('combine.badgeOther'))}
                   </QBadge>
                   <span className={styles.size}>
-                    {formatFileSize(file.size, formatNumber, t)}
+                    {formatByteSize(file.size, t, formatNumber)}
                   </span>
                 </span>
                 <span className={styles.rowActions} data-q-tip={file.name}>

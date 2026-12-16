@@ -251,6 +251,31 @@ test.describe('Word (.docx) importer & Multi-file CombineImportBody', () => {
     expect(pickerOpened).toBe(false);
   });
 
+  test('the summary totals exactly the files still listed as they are removed and added', async ({ page }) => {
+    await openStudio(page, { width: 1366, height: 860 });
+    const control = (name: string) => page.getByTestId(`combine-${name}`);
+    const file = (name: string, bytes: number) => ({ name, mimeType: 'text/markdown', buffer: Buffer.alloc(bytes, 'a') });
+    await page.getByTestId('input-import-file').setInputFiles([
+      file('a.md', 600), file('b.md', 3000), file('c.md', 2 * 1024 * 1024),
+    ]);
+    const rows = control('file-list').getByRole('listitem');
+    await expect(rows).toHaveCount(3);
+    // Each step lists the files left and the total they add up to.
+    const steps: Array<[() => Promise<void>, number, string]> = [
+      [async () => {}, 3, '2.0 MB'],
+      [() => control('remove-2').click(), 2, '4 KB'],
+      [() => control('remove-1').click(), 1, '1 KB'],
+      [() => control('remove-0').click(), 0, '0 KB'],
+      [() => control('add-files-input').setInputFiles([file('d.md', 5000)]), 1, '5 KB'],
+      [() => control('add-files-input').setInputFiles([file('e.md', 1)]), 2, '5 KB'],
+    ];
+    for (const [act, count, size] of steps) {
+      await act();
+      await expect(rows).toHaveCount(count);
+      await expect(control('summary')).toContainText(`(${size} of `);
+    }
+  });
+
   test('opens CombineImportBody for multi-file picks, runs Natural Sort, audits Light/Dark on desktop and phone, and combines mixed .docx + .md files', async ({
     page,
   }) => {
