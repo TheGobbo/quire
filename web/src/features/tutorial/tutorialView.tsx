@@ -14,7 +14,7 @@ import {
 } from '@/ui/icons';
 import { TutorialRemoval } from '@/features/landing/TutorialRemoval';
 import type { QuoteExample } from './editEvidence';
-import { SAMPLE_MANIFEST } from './manifest';
+import { SAMPLE_MANIFEST, type SampleManifest } from './manifest';
 import { OrientationCard, type Orientation } from './Orientation';
 import type { ParagraphPractice } from './useParagraphPractice';
 import { type changedEndings, STEPS, type TutorialRow, type TutorialSlice, type TutorialStep } from './steps';
@@ -35,7 +35,8 @@ export function markStates(count: number, current: number, skipped: readonly num
 }
 
 // Translate the sentence as a whole. Only the requested choices and literal text get quotes.
-function RowText({ row, label = row.label, chapter }: {
+function RowText({ row, label = row.label, chapter, sample = SAMPLE_MANIFEST }: {
+  sample?: SampleManifest;
   row: TutorialRow;
   label?: MessageKey;
   chapter?: string;
@@ -44,7 +45,7 @@ function RowText({ row, label = row.label, chapter }: {
   return t(label).split(/\{(\w+)\}/u).map((part, i) => {
     if (i % 2 === 0) return part;
     const key = row.labelParams?.[part];
-    const text = part === 'marker' ? SAMPLE_MANIFEST.markerText : part === 'chapter' ? chapter : key && t(key);
+    const text = part === 'marker' ? sample.markerText : part === 'chapter' ? chapter : key && t(key);
     if (!text) return `{${part}}`;
     return part === 'value' || part === 'command' || part === 'marker' || part === 'chapter'
       ? <strong key={i} className={styles.value}>{t('tutorial.literal', { text })}</strong>
@@ -76,6 +77,7 @@ export interface GuideState {
   /** What opens the dialog the current row works in, while that dialog is closed. */
   reopen?: MessageKey | null;
   quotes?: QuoteExample;
+  sample?: SampleManifest;
   hasMarker?: boolean;
   reviewing?: boolean;
   options?: NonNullable<TutorialSlice['activeModal']>['kind'];
@@ -146,17 +148,17 @@ function Instruction({ row, state, locate, compact }: {
         now: t('edit.resultViewNow'), after: t('edit.resultViewAfter'),
       });
     }
-    if (state.reopen) return <RowText row={row} label={state.reopen} />;
+    if (state.reopen) return <RowText sample={state.sample} row={row} label={state.reopen} />;
     switch (practice) {
-      case 'open': return <RowText row={row} label="tutorial.row.openText" />;
-      case 'chapter': return <RowText row={row} label="tutorial.row.openChapter" chapter={state.firstChapter} />;
-      case 'remove': return <RowText row={row} label={state.coarse ? row.label : 'tutorial.deleteSelection'} />;
-      case 'wrong': return <RowText row={row} label="tutorial.wrongEdit" />;
+      case 'open': return <RowText sample={state.sample} row={row} label="tutorial.row.openText" />;
+      case 'chapter': return <RowText sample={state.sample} row={row} label="tutorial.row.openChapter" chapter={state.firstChapter} />;
+      case 'remove': return <RowText sample={state.sample} row={row} label={state.coarse ? row.label : 'tutorial.deleteSelection'} />;
+      case 'wrong': return <RowText sample={state.sample} row={row} label="tutorial.wrongEdit" />;
       case 'undo': return t('topbar.undo');
       case 'lost': return t('tutorial.paragraphLost');
       case 'saving':
       case 'save': return t('common.apply');
-      default: return <RowText row={row} />;
+      default: return <RowText sample={state.sample} row={row} />;
     }
   };
   return (
@@ -178,8 +180,8 @@ function Instruction({ row, state, locate, compact }: {
   );
 }
 
-function MarkerExcerpt({ saved = false }: { saved?: boolean }) {
-  const { markerParagraph, markerText } = SAMPLE_MANIFEST;
+function MarkerExcerpt({ saved = false, sample = SAMPLE_MANIFEST }: { saved?: boolean; sample?: SampleManifest }) {
+  const { markerParagraph, markerText } = sample;
   const [left, right] = markerParagraph.split(markerText);
   const [role, purchase] = right.split(',');
   return (
@@ -211,7 +213,7 @@ function LessonContext({ step, state }: { step: TutorialStep; state: GuideState 
     if (state.practice === 'open' && !state.latched && state.hasMarker) return (
       <>
         <p className={styles.excerptLead}>{t('tutorial.strayWord')}</p>
-        <MarkerExcerpt />
+        <MarkerExcerpt sample={state.sample} />
       </>
     );
     if (step.rows[state.latched]?.id !== 'edit.applySmart' || state.reviewing || !state.quotes) return null;
@@ -253,7 +255,7 @@ function LessonResult({ state, compact = false, strip = false, showLines }: {
         </>
       )}
       {!endings && !widow && !orphan && summary}
-      {!compact && result === 'tutorial.result.saved' && <MarkerExcerpt saved />}
+      {!compact && result === 'tutorial.result.saved' && <MarkerExcerpt sample={state.sample} saved />}
       {!compact && changedQuotes && <QuoteExcerpt quote={quotes} applied />}
       {lines && showLines && (
         <QButton variant="ghost" size="xs" icon={<Eye size={14} />} testId="tutorial-show-lines"
@@ -299,7 +301,7 @@ export function RowChecklist({ step, state, actions }: {
             ) : (
               <>
                 <StepMark state={states[i]} />
-                <span className={styles.checkLabel}><RowText row={row} /></span>
+                <span className={styles.checkLabel}><RowText sample={state.sample} row={row} /></span>
                 {states[i] === 'done' && <span className="q-sr-only">{t('tutorial.rowDone')}</span>}
               </>
             )}

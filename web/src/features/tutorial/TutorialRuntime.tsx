@@ -21,7 +21,7 @@ import { useGuideDialogs } from './dialogPresence';
 import { quoteExample } from './editEvidence';
 import { lessonResult } from './lessonResults';
 import { useParagraphPractice, type ParagraphPractice } from './useParagraphPractice';
-import { SAMPLE_MANIFEST } from './manifest';
+import { SAMPLE_MANIFEST, sampleFor, type SampleManifest } from './manifest';
 import { breakExamples, changedEndings, checkRows, firstChapterId, type RowProgress, showSewingMarks, STEPS, type TutorialStep } from './steps';
 import type { Orientation } from './Orientation';
 import type { GuideActions, GuideState } from './tutorialView';
@@ -124,6 +124,7 @@ interface Arrival extends RowProgress {
   key: string;
   /** The store once the step's starter finished. */
   starter: StudioStore;
+  manifest: SampleManifest;
   /** Rows already reviewed on this visit, even if fresh proof is pending. */
   reviewedThrough: number;
 }
@@ -331,13 +332,13 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
       }
       if (!isCurrent()) return;
       const snapshot = store.getState();
+      const manifest = step.id === 'edit' ? sampleFor(snapshot.activeChapter) : SAMPLE_MANIFEST;
       const progress = checkRows(step, { latched: 0, skipped: NO_ROWS }, snapshot, {
-        starter: snapshot,
-        manifest: SAMPLE_MANIFEST,
+        starter: snapshot, manifest,
       });
       setArrival({
         key: arrivalKey,
-        starter: snapshot,
+        starter: snapshot, manifest,
         ...progress,
         reviewedThrough: progress.latched,
       });
@@ -352,10 +353,7 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
     return store.subscribe((s, previous) => {
       setArrival((prev) => {
         if (!prev || prev.key !== currentKey) return prev;
-        const progress = checkRows(step, prev, s, {
-          starter: prev.starter,
-          manifest: SAMPLE_MANIFEST,
-        }, previous);
+        const progress = checkRows(step, prev, s, prev, previous);
         return progress === prev ? prev : { ...prev, ...progress };
       });
     });
@@ -403,8 +401,9 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
   }));
   const quotes = chapter && current ? quoteExample(current.starter.activeChapter, chapter, result === 'tutorial.result.edit') : undefined;
 
+  const sample = current?.manifest ?? SAMPLE_MANIFEST;
   const hasMarker = chapter?.blocks.some((block) =>
-    block.index === SAMPLE_MANIFEST.targets.markerBlock && block.text === SAMPLE_MANIFEST.markerParagraph);
+    block.index === sample.targets.markerBlock && block.text === sample.markerParagraph);
 
   // Reveal the fold once. Turning a sheet while reading the result must still work.
   useLayoutEffect(() => {
@@ -414,7 +413,7 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
   }, [result, store, index, tutorialRunId]);
 
   const nextCue = !!(orientation || result) && !listOpen && !changingBook;
-  const practice = useParagraphPractice(!starting && step?.rows[latched]?.id === 'edit.fixParagraph');
+  const practice = useParagraphPractice(!starting && step?.rows[latched]?.id === 'edit.fixParagraph', sample);
   const row = step?.rows[latched];
   const reopen = useStudioSelector((s) => row?.reopen?.(s) ?? null);
   const firstChapter = useStudioSelector((s) => {
@@ -535,7 +534,7 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
           // already-rendered Next button into an implicit Skip.
           const s = store.getState();
           if (bookChanging(s) || !sameVisit(s, current.starter)) return;
-          if (checkRows(step, current, s, { starter: current.starter, manifest: SAMPLE_MANIFEST }) !== current) return;
+          if (checkRows(step, current, s, current) !== current) return;
           if (current.latched < step.rows.length) {
             keepGuideFocus();
             setArrival((prev) => prev === current
@@ -592,7 +591,7 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
     practice,
     state: {
       index, latched, skipped, listOpen, coarse, mac, orientation, result, breaks, endings,
-      practice: practice.phase, changingBook, firstChapter, reopen, quotes, hasMarker, reviewing, options, exported,
+      practice: practice.phase, changingBook, firstChapter, reopen, quotes, sample, hasMarker, reviewing, options, exported,
     },
     actions,
     expand: () => {
