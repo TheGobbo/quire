@@ -19,8 +19,8 @@ use crate::model::{
     DropCapStyle, DuplexMode, FlipEdge, ImageRotation, ImpositionFormat, ImpositionSpec,
     LayoutSpec, MarkLineStyle, MarkTone, OpeningLeadIn, OpeningLeadInStyle, PageArtworkFit,
     PageArtworkFraming, PageDirection, PageNumberPosition, PagePositioning, PhysicalBook, Project,
-    QUIRE_VERSION, RunningHeadRecto, ScalingMode, SewingMarksSpec, TextCase, TextDirection,
-    TocConfig, TocStyle, normalize_hex_color, validate_text_field,
+    QUIRE_VERSION, RunningHeadRecto, ScalingMode, SewingMarksSpec, SourceRotation, TextCase,
+    TextDirection, TocConfig, TocStyle, normalize_hex_color, validate_text_field,
 };
 use crate::sha256::sha256_hex;
 
@@ -818,7 +818,53 @@ pub struct InspectPresetArgs {
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct PresetInspection {
     pub preset: CraftPreset,
+    /// Settings each book of the open project would keep, for the books that keep any.
+    pub kept: Vec<PresetKeptSettings>,
     pub structured_warnings: Vec<StructuredWarning>,
+}
+
+/// Print settings that belong to one book, so it still prints with them under a preset.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct PresetKeptSettings {
+    pub volume_id: u32,
+    /// Sheets in each signature, which print instead of the preset's `sheets_per_signature`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub custom_signatures: Option<Vec<usize>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub page_range: Option<String>,
+    /// Turn of the source pages, for PDF projects only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub source_rotation: Option<SourceRotation>,
+    /// Whether Title, End or divider artwork keeps a framing the preset does not replace.
+    pub artwork_framing: bool,
+}
+
+impl PresetKeptSettings {
+    fn of(preset: &PresetLayoutSpec, book: &PhysicalBook, is_pdf: bool) -> Option<Self> {
+        let (layout, imposition) = (&book.layout, &book.imposition);
+        let kept = Self {
+            volume_id: book.id,
+            custom_signatures: imposition.custom_signatures.clone(),
+            page_range: imposition.page_range.clone(),
+            source_rotation: Some(imposition.source_rotation)
+                .filter(|turn| is_pdf && *turn != SourceRotation::None),
+            artwork_framing: !is_pdf
+                && ((preset.title_page_framing.is_none()
+                    && !layout.title_page_framing.is_default())
+                    || (preset.end_page_framing.is_none()
+                        && !layout.end_page_framing.is_default())
+                    || !layout.divider_page_framings.is_empty()),
+        };
+        (kept.custom_signatures.is_some()
+            || kept.page_range.is_some()
+            || kept.source_rotation.is_some()
+            || kept.artwork_framing)
+            .then_some(kept)
+    }
 }
 
 /// Arguments for [`crate::command::CoreCommand::ApplyPreset`].
@@ -859,6 +905,8 @@ pub struct PresetApplied {
     /// Volumes whose settings changed. Empty when the preset already matched, in which case the
     /// apply leaves history and `state_version` untouched.
     pub volumes_updated: Vec<u32>,
+    /// Settings the target books kept, for the books that keep any.
+    pub kept: Vec<PresetKeptSettings>,
     pub direction_applied: bool,
     pub pdf_imposition_only: bool,
     pub state_version: u64,
@@ -1314,6 +1362,7 @@ pub(crate) struct PreparedPresetApplication {
     pub(crate) preset_name: String,
     pub(crate) next_volumes: Vec<PhysicalBook>,
     pub(crate) volumes_updated: Vec<u32>,
+    pub(crate) kept: Vec<PresetKeptSettings>,
     pub(crate) direction_applied: bool,
     pub(crate) pdf_imposition_only: bool,
     pub(crate) structured_warnings: Vec<StructuredWarning>,
@@ -1430,8 +1479,25 @@ fn decode_recipe(json: &str, is_pdf: bool) -> Result<PresetInspection, SessionEr
     );
     Ok(PresetInspection {
         preset,
+        kept: Vec::new(),
         structured_warnings,
     })
+}
+
+/// [`inspect_craft_preset`] for the open project, with what each of its books would keep.
+pub(crate) fn inspect_craft_preset_for(
+    project: &Project,
+    json: &str,
+) -> Result<PresetInspection, SessionError> {
+    let is_pdf = project.is_pdf();
+    let mut inspection = inspect_craft_preset(json, is_pdf)?;
+    let layout = &inspection.preset.layout;
+    inspection.kept = project
+        .volumes
+        .iter()
+        .filter_map(|book| PresetKeptSettings::of(layout, book, is_pdf))
+        .collect();
+    Ok(inspection)
 }
 
 /// Validate the recipe with the same field assignments as a real volume. Asset availability
@@ -1480,6 +1546,7 @@ pub(crate) fn prepare_preset_application(
     let PresetInspection {
         mut preset,
         mut structured_warnings,
+        ..
     } = decode_recipe(&args.preset_json, is_pdf)?;
     let mut omitted_warnings = 0usize;
 
@@ -1493,6 +1560,12 @@ pub(crate) fn prepare_preset_application(
     let work_assets = project.work().map(|w| &w.assets);
     let mut next_volumes = project.volumes.clone();
     let mut volumes_updated = Vec::new();
+    let kept = project
+        .volumes
+        .iter()
+        .filter(|book| args.volume_id.is_none_or(|id| id == book.id))
+        .filter_map(|book| PresetKeptSettings::of(&preset.layout, book, is_pdf))
+        .collect();
 
     if is_pdf {
         push_preset_warning(
@@ -1635,6 +1708,7 @@ pub(crate) fn prepare_preset_application(
         },
         next_volumes,
         volumes_updated,
+        kept,
         direction_applied,
         pdf_imposition_only: is_pdf,
         structured_warnings,
@@ -1870,6 +1944,110 @@ mod tests {
                 page_direction: PageDirection::Rtl,
             })
         );
+    }
+
+    #[test]
+    fn inspection_and_apply_name_every_setting_a_book_prints_instead_of_the_preset() {
+        use crate::command::{CoreCommand, CoreOutput};
+
+        let preset = |layout: &str| {
+            format!(
+                r#"{{"schema_version":1,"name":"House","layout":{{{layout}}},"imposition":{{"sheets_per_signature":4}}}}"#
+            )
+        };
+        let silent = preset("");
+        let reframing =
+            preset(r#""title_page_framing":{"zoom":1.0},"end_page_framing":{"zoom":1.0}"#);
+        let art = AssetId("pages/plate.svg".into());
+        let zoomed = PageArtworkFraming {
+            zoom: 1.5,
+            ..Default::default()
+        };
+
+        // Each bit gives the last book one setting of its own. The first book has none.
+        for (pdf, combinations) in [(false, 32u8), (true, 8)] {
+            for bits in 0..combinations {
+                let on = |bit: u8| bits & (1 << bit) != 0;
+                let mut project = if pdf {
+                    make_pdf_session().project().unwrap().clone()
+                } else {
+                    make_two_volume_project()
+                };
+                project
+                    .custom_assets
+                    .insert(&art.0, "image/svg+xml", SVG_A.to_vec());
+                let book = project.volumes.last_mut().unwrap();
+                let target = book.id;
+                book.imposition.custom_signatures = on(0).then(|| vec![2, 2]);
+                book.imposition.page_range = on(1).then(|| "1-2".to_string());
+                if on(2) {
+                    book.imposition.source_rotation = SourceRotation::Cw90;
+                }
+                let layout = &mut book.layout;
+                layout.title_page_asset = on(3).then(|| art.clone());
+                if on(3) {
+                    layout.title_page_framing = zoomed.clone();
+                }
+                if on(4) {
+                    layout.divider_page_assets.insert(NodeId(3), art.clone());
+                    layout
+                        .divider_page_framings
+                        .insert(NodeId(3), zoomed.clone());
+                }
+                let mut session = session_from_project(&project);
+
+                for (json, reframes) in [(&silent, false), (&reframing, true)] {
+                    let case = format!("pdf={pdf} bits={bits:05b} reframes={reframes}");
+                    let kept = PresetKeptSettings {
+                        volume_id: target,
+                        custom_signatures: on(0).then(|| vec![2, 2]),
+                        page_range: on(1).then(|| "1-2".into()),
+                        source_rotation: (pdf && on(2)).then_some(SourceRotation::Cw90),
+                        artwork_framing: on(4) || (on(3) && !reframes),
+                    };
+                    let any = on(0) || on(1) || (pdf && on(2)) || kept.artwork_framing;
+                    let kept: Vec<_> = any.then_some(kept).into_iter().collect();
+
+                    let CoreOutput::PresetInspected(inspected) = session
+                        .execute(CoreCommand::InspectPreset(InspectPresetArgs {
+                            preset_json: json.clone(),
+                        }))
+                        .unwrap()
+                    else {
+                        panic!("inspect_preset returned another output");
+                    };
+                    assert_eq!(inspected.kept, kept, "inspect {case}");
+
+                    let applied = session
+                        .apply_preset(&ApplyPresetArgs {
+                            preset_json: json.clone(),
+                            volume_id: None,
+                            apply_direction: false,
+                        })
+                        .unwrap();
+                    assert_eq!(applied.kept, kept, "apply {case}");
+                    let book = session.project().unwrap().volume(target).unwrap();
+                    // A range changes how many pages print, so it is left out of the sheet count.
+                    let imposition = ImpositionSpec {
+                        page_range: None,
+                        ..book.imposition.clone()
+                    };
+                    let plan = crate::impose::plan_signatures_for_document(64, &imposition);
+                    assert_eq!(
+                        plan.sheets_per_sig[0],
+                        if on(0) { 2 } else { 4 },
+                        "printed signature, {case}"
+                    );
+                    if !pdf && on(3) {
+                        assert_eq!(
+                            book.layout.title_page_framing == zoomed,
+                            !reframes,
+                            "printed framing, {case}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]

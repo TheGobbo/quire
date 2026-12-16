@@ -2654,6 +2654,8 @@
   "preset.applyScopeAll": "Todos os volumes",
   "preset.applyScopeVolume": "Volume único",
   "preset.targetVolumeLabel": "Volume de destino",
+  "preset.keptHeading": "Mantido do livro",
+  "preset.keptFraming": "Enquadramento da arte de página",
   "preset.applyDirection": "Aplicar direção de texto e encadernação",
   "preset.applyBindingDirection": "Aplicar sentido da encadernação",
   "preset.applyDirectionNoneInFile": "Esta predefinição não indica o sentido de leitura.",

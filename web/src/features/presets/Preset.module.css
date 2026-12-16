@@ -190,6 +190,20 @@
   line-height: 1.45;
 }
 
+.kept {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-block-start: 8px;
+  border-block-start: 1px solid var(--q-border-subtle);
+}
+
+.keptTitle {
+  font-size: var(--q-text-xs);
+  font-weight: 600;
+  color: var(--q-ink-secondary);
+}
+
 .reportCard {
   display: flex;
   flex-direction: column;

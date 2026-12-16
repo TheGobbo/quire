@@ -32,7 +32,8 @@ use quire_core::export::{
     ApplyPresetArgs, CraftPreset, ExportManuscriptArgs, ExportManuscriptFormat, ExportPresetArgs,
     ExportScope, InspectPresetArgs, ManuscriptExportReport, PresetAccentTargets, PresetApplied,
     PresetAssetRef, PresetDirectionSpec, PresetDropCapSpec, PresetExported, PresetImpositionSpec,
-    PresetInspection, PresetLayoutSpec, PresetPageArtworkFraming, PresetTocConfig,
+    PresetInspection, PresetKeptSettings, PresetLayoutSpec, PresetPageArtworkFraming,
+    PresetTocConfig,
 };
 use quire_core::images::{
     AssetBatchApplyReport, AssetBatchFileRange, AssetBatchRow, AssetBatchRowStatus,
@@ -306,6 +307,7 @@ fn render_core_ts() -> String {
     export_decl::<ExportPresetArgs>(&cfg, &mut out);
     export_decl::<InspectPresetArgs>(&cfg, &mut out);
     export_decl::<PresetInspection>(&cfg, &mut out);
+    export_decl::<PresetKeptSettings>(&cfg, &mut out);
     export_decl::<ApplyPresetArgs>(&cfg, &mut out);
     export_decl::<PresetExported>(&cfg, &mut out);
     export_decl::<PresetApplied>(&cfg, &mut out);

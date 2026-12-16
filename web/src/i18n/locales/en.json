@@ -2654,6 +2654,8 @@
   "preset.applyScopeAll": "All Volumes",
   "preset.applyScopeVolume": "Single Volume",
   "preset.targetVolumeLabel": "Target volume",
+  "preset.keptHeading": "Kept from the book",
+  "preset.keptFraming": "Page artwork framing",
   "preset.applyDirection": "Apply text & binding direction",
   "preset.applyBindingDirection": "Apply binding direction",
   "preset.applyDirectionNoneInFile": "No direction is set in this preset.",

@@ -2654,6 +2654,8 @@
   "preset.applyScopeAll": "Alle Bände",
   "preset.applyScopeVolume": "Einzelner Band",
   "preset.targetVolumeLabel": "Zielband",
+  "preset.keptHeading": "Aus dem Buch beibehalten",
+  "preset.keptFraming": "Ausschnitt der Seitengrafiken",
   "preset.applyDirection": "Text- und Bindungsrichtung anwenden",
   "preset.applyBindingDirection": "Bindungsrichtung übernehmen",
   "preset.applyDirectionNoneInFile": "Diese Vorlage gibt keine Richtung vor.",

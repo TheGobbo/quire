@@ -2654,6 +2654,8 @@
   "preset.applyScopeAll": "Tous les volumes",
   "preset.applyScopeVolume": "Un volume",
   "preset.targetVolumeLabel": "Volume cible",
+  "preset.keptHeading": "Conservé du livre",
+  "preset.keptFraming": "Cadrage des visuels de page",
   "preset.applyDirection": "Appliquer le sens du texte et de reliure",
   "preset.applyBindingDirection": "Appliquer le sens de reliure",
   "preset.applyDirectionNoneInFile": "Ce préréglage ne précise aucun sens de lecture.",

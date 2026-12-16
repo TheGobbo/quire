@@ -12,8 +12,8 @@ pub mod typst_bundle;
 pub use preset::{
     ApplyPresetArgs, CraftPreset, ExportPresetArgs, InspectPresetArgs, MAX_PRESET_JSON_BYTES,
     PRESET_SCHEMA_VERSION, PresetAccentTargets, PresetApplied, PresetAssetRef, PresetDirectionSpec,
-    PresetDropCapSpec, PresetExported, PresetImpositionSpec, PresetInspection, PresetLayoutSpec,
-    PresetPageArtworkFraming, PresetTocConfig,
+    PresetDropCapSpec, PresetExported, PresetImpositionSpec, PresetInspection, PresetKeptSettings,
+    PresetLayoutSpec, PresetPageArtworkFraming, PresetTocConfig,
 };
 
 use std::collections::{BTreeMap, HashSet};
