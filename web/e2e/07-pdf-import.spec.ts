@@ -100,6 +100,13 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
     await id('btn-next-spread').click();
     await check(4, 3 / 2, ['top']);
 
+    // The Shelf must preserve the original PDF through a project save and reopen.
+    await id('ribbon-tab-file').click();
+    await id('ribbon-save').click();
+    await expect(id('toast-stack')).toContainText(/Saved in this browser|Saved .+ to the Local Bookshelf/);
+    await id('ribbon-close-book').click();
+    await page.locator('[data-testid^="welcome-shelf-open-"]', { hasText: 'Page tree' }).click();
+    await expect(id('imposed-sheet-stage')).toBeVisible();
     await id('ribbon-tab-file').click();
     const download = page.waitForEvent('download');
     await id('ribbon-export-archive').click();

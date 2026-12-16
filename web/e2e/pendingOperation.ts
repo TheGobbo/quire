@@ -5,7 +5,7 @@ import type { CoreCommand, TypographyPatch } from '../src/client/generated/core'
 export async function whilePending(
   page: Page,
   request: { chapters: number } | 'scan' | 'split' | 'organize' | 'partition' | 'preset'
-    | 'import' | 'preview' | 'compile' | 'combine' | 'manuscript' | 'archive' | 'undo' | 'bookTitle',
+    | 'import' | 'preview' | 'compile' | 'combine' | 'manuscript' | 'archive' | 'save' | 'undo' | 'bookTitle',
   start: () => Promise<void>,
   check: () => Promise<void>,
 ) {
@@ -39,6 +39,7 @@ export async function whilePending(
             compile: name === 'compile_book',
             combine: name === 'import_manuscripts',
             manuscript: name === 'export_manuscript',
+            save: name === 'save_to_bookshelf',
             archive: name === 'save_project_archive' && fields?.include_system_fonts,
             split: name === 'set_explicit_splits' && fields?.dry_run,
             scan: name === 'smart_typography' && fields?.dry_run,
@@ -68,6 +69,7 @@ export async function whilePending(
           compile: message?.method === 'compileBook',
           combine: message?.method === 'importManuscripts',
           manuscript: message?.method === 'exportManuscript',
+          save: message?.method === 'exportProjectArchive',
           archive: message?.method === 'exportProjectArchive',
           split: explicit?.dry_run,
           scan: edit && 'smart_typography' in edit && edit.smart_typography.dry_run,
