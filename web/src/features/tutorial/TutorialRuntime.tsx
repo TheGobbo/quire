@@ -124,11 +124,25 @@ interface Arrival extends RowProgress {
   key: string;
   /** The store once the step's starter finished. */
   starter: StudioStore;
-  manifest: SampleManifest;
+  sample: SampleManifest | null;
   /** A direct download can finish the lesson without opening Search. */
   searched: boolean;
   /** Rows already reviewed on this visit, even if fresh proof is pending. */
   reviewedThrough: number;
+}
+
+// Applying the exercise erases the one difference between the two sample editions.
+// Keep positive evidence across lessons, and accept new evidence when Undo restores it.
+function visitSample(s: StudioStore, prev: Arrival | null): SampleManifest | null {
+  const sameRun = prev?.starter.projectGen === s.projectGen && prev.starter.tutorialRunId === s.tutorialRunId;
+  if (sameRun && prev.sample) return prev.sample;
+  return s.activeChapter?.node_id === firstChapterId(s) ? sampleFor(s.activeChapter) : null;
+}
+
+// Both editions have the same corrected text and layout. An unknown edition can still
+// be checked, but the instructions must not name a phrase that has never been seen.
+function evidence({ starter, sample }: Pick<Arrival, 'starter' | 'sample'>) {
+  return { starter, manifest: sample ?? SAMPLE_MANIFEST };
 }
 
 const NO_ROWS: readonly number[] = [];
@@ -336,16 +350,14 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
       }
       if (!isCurrent()) return;
       const snapshot = store.getState();
-      const manifest = step.id === 'edit' ? sampleFor(snapshot.activeChapter) : SAMPLE_MANIFEST;
-      const progress = checkRows(step, { latched: 0, skipped: NO_ROWS }, snapshot, {
-        starter: snapshot, manifest,
-      });
-      setArrival({
-        key: arrivalKey,
-        starter: snapshot, manifest,
-        searched: snapshot.activeModal?.kind === 'commandPalette',
-        ...progress,
-        reviewedThrough: progress.latched,
+      setArrival((prev) => {
+        const visit = { starter: snapshot, sample: visitSample(snapshot, prev) };
+        const progress = checkRows(step, { latched: 0, skipped: NO_ROWS }, snapshot, evidence(visit));
+        return {
+          key: arrivalKey, ...visit, ...progress,
+          searched: snapshot.activeModal?.kind === 'commandPalette',
+          reviewedThrough: progress.latched,
+        };
       });
     })();
     return cancel;
@@ -358,10 +370,12 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
     return store.subscribe((s, previous) => {
       setArrival((prev) => {
         if (!prev || prev.key !== currentKey) return prev;
-        const progress = checkRows(step, prev, s, prev, previous);
-        if (progress === prev) return prev;
-        const searched = prev.searched || s.activeModal?.kind === 'commandPalette';
-        return { ...prev, ...progress, searched };
+        const sample = s.activeChapter === previous.activeChapter ? prev.sample : visitSample(s, prev);
+        const visit = sample === prev.sample ? prev : { ...prev, sample };
+        const progress = checkRows(step, visit, s, evidence(visit), previous);
+        if (progress === visit) return visit;
+        const searched = visit.searched || s.activeModal?.kind === 'commandPalette';
+        return { ...visit, ...progress, searched };
       });
     });
   }, [currentKey, step, store]);
@@ -409,8 +423,8 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
   }));
   const quotes = chapter && current ? quoteExample(current.starter.activeChapter, chapter, result === 'tutorial.result.edit') : undefined;
 
-  const sample = current?.manifest ?? SAMPLE_MANIFEST;
-  const hasMarker = chapter?.blocks.some((block) =>
+  const sample = current?.sample ?? null;
+  const hasMarker = !!sample && chapter?.blocks.some((block) =>
     block.index === sample.targets.markerBlock && block.text === sample.markerParagraph);
 
   // Reveal the fold once. Turning a sheet while reading the result must still work.
@@ -542,7 +556,7 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
           // already-rendered Next button into an implicit Skip.
           const s = store.getState();
           if (bookChanging(s) || !sameVisit(s, current.starter)) return;
-          if (checkRows(step, current, s, current) !== current) return;
+          if (checkRows(step, current, s, evidence(current)) !== current) return;
           if (current.latched < step.rows.length) {
             keepGuideFocus();
             setArrival((prev) => prev === current

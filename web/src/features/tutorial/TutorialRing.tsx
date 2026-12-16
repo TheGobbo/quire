@@ -390,10 +390,11 @@ export function TutorialRing() {
   const { step, state, ringOn, returnToSheet, phone, arrivalKey, orientation, nextCue, locate } = useTutorial();
   const slice = useStudioShallow(ringSlice);
   const row = ringOn && step ? (step.rows[state.latched] ?? null) : null;
-  const targets = returnToSheet ? ['phone-return-back'] : nextCue ? ['next'] : row?.ring(slice, { phone }) ?? [];
+  const env = { phone, practice: state.practice };
+  const targets = returnToSheet ? ['phone-return-back'] : nextCue ? ['next'] : row?.ring(slice, env) ?? [];
   const key = ringOn && targets.length ? `${arrivalKey}:${orientation ?? state.latched}:${targets.join(' ')}` : null;
   const locating = useLocate(locate, key);
-  const running = !returnToSheet && !nextCue && row !== null && commandRunning(row, slice, { phone });
+  const running = !returnToSheet && !nextCue && row !== null && commandRunning(row, slice, env);
   const ringRef = useRef<HTMLDivElement | null>(null);
   const targetRef = useRef<Element | null>(null);
   // The ring keeps its target scrolled into view inside its own scroller (a dialog that opens

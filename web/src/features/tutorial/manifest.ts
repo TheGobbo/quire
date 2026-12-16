@@ -60,7 +60,8 @@ const previousSample: SampleManifest = {
   markerParagraph: SAMPLE_MANIFEST.markerParagraph.replace(SAMPLE_MANIFEST.markerText, legacyMarker),
 };
 
-export function sampleFor(chapter: ChapterView | null): SampleManifest {
-  const first = chapter?.blocks.find((block) => block.index === previousSample.targets.markerBlock);
-  return first?.text === previousSample.markerParagraph ? previousSample : SAMPLE_MANIFEST;
+export function sampleFor(chapter: ChapterView | null): SampleManifest | null {
+  const first = chapter?.blocks.find((block) => block.index === SAMPLE_MANIFEST.targets.markerBlock);
+  if (first?.text === previousSample.markerParagraph) return previousSample;
+  return first?.text === SAMPLE_MANIFEST.markerParagraph ? SAMPLE_MANIFEST : null;
 }

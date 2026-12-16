@@ -5,7 +5,7 @@ import type { MessageKey } from '@/i18n';
 import type { RibbonTabId, StudioStore } from '@/state/studioStore';
 import { draftLostTarget } from '@/state/store/textWrites';
 import { hasTypographicQuotes } from './editEvidence';
-import { SAMPLE_MANIFEST, sampleFor, type SampleManifest } from './manifest';
+import { SAMPLE_MANIFEST, type SampleManifest } from './manifest';
 
 /** Ideas the tutorial teaches, in order. The ledger proves no step names one before it is taught. */
 export type ConceptKey =
@@ -69,6 +69,7 @@ export interface CheckContext {
 export interface RingEnv {
   /** Portrait phone: ribbon commands live in a tab sheet that opens from the ribbon tab. */
   phone: boolean;
+  practice?: ParagraphPhase;
 }
 
 export interface TutorialRow {
@@ -374,12 +375,12 @@ export const STEPS: readonly TutorialStep[] = [
         recheck: (s, previous) =>
           s.activeChapter?.node_id === firstChapterId(s) ||
           s.structure?.review_version !== previous.structure?.review_version,
-        ring: (s) => {
+        ring: (s, { practice }) => {
           if (s.canvasView !== 'edit') return ['view-mode-edit'];
           const first = firstChapterId(s);
           if (first === null) return [];
           const suffix = `${first}-${SAMPLE_MANIFEST.targets.markerBlock}`;
-          switch (paragraphPhase(s, sampleFor(s.activeChapter))) {
+          switch (practice ?? paragraphPhase(s, SAMPLE_MANIFEST)) {
             case 'chapter': return [`tree-node-${first}`, 'left-tab-literary', 'toggle-left-pane'];
             case 'remove': return [`block-editor-${suffix}`];
             case 'wrong': return ['tutorial-restore-paragraph'];
