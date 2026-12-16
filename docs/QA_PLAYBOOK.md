@@ -17,9 +17,11 @@ protocol is in [docs/CONVERGENCE.md](CONVERGENCE.md).
 
 ## 1. Setup
 
-Run from the repository root. Build first if `web/dist` or `target/debug/quire` is older than
-the code under test (`make front && cargo build -p quire-cli`). The native binary embeds
-`web/dist` when it is built, so rebuild it after every `make front`.
+Run from the repository root. Build first if `web/src/wasm-pkg`, `web/dist`, or
+`target/debug/quire` is older than the code under test: refresh stale WASM first (`make wasm`, or
+`QUIRE_WASM_PROFILE=dev QUIRE_WASM_SKIP_OPT=1 node web/scripts/build-wasm.mjs` for fast local
+iteration), then run `make front && cargo build -p quire-cli`. The native binary embeds `web/dist`
+when it is built, so rebuild it after every `make front`.
 
 ```bash
 export REPO=$PWD WEB=$PWD/web QA=$(mktemp -d)
@@ -214,8 +216,8 @@ await page.evaluate(() => window.__quireAgent.clearRuntimeErrors());
 |---|---|
 | `viewport`, `theme`, `locale`, `runtime` | Where the report was taken. |
 | `agentControls` | `total` and `visible` agent components, and `unlabelledInteractive`: visible ones with actions but no accessible name. `snapshot()` lists at most 100 components, so on a long page `visible` counts only those. |
-| `clippedControls` | Buttons, tabs, and labels with a `reason`: `content` is wider than its box, `wrap` is a ribbon label on more than one line, `viewport` is cut by the window edge. |
-| `horizontalOverflows` | Toolbars, tab lists, or the document (`testId: "document"`) that scroll sideways. A ribbon track scrolls by design and is never listed; `e2e/13-ribbon-layout.spec.ts` guards that no tab scrolls at 1366 and that a track that scrolls shows working arrows. The document never should. |
+| `clippedControls` | Buttons, tabs, labels, and unfocused numeric inputs with a `reason`: `content` is wider than its box, `wrap` is a ribbon label on more than two lines, `viewport` is cut by the window edge. |
+| `horizontalOverflows` | Toolbars, tab lists, plain prose paragraphs directly inside a dialog body, or the document (`testId: "document"`) that scroll or overflow sideways. A ribbon track scrolls by design and is never listed; `e2e/13-ribbon-layout.spec.ts` guards that no tab scrolls at 1366 and that a track that scrolls shows working arrows. The document never should. |
 | `openDialogs` | Each open modal (`kind: "modal"`) and docked Find & Replace or Smart Typography panel (`kind: "panel"`): `testId`, whether the body or an inner `overflow-y: auto` container scrolls, the bottom padding of the first one that scrolls, and whether its footer is fully on screen (`null` when it has none). |
 | `belowFoldControls` | Enabled controls in the top modal, or in the docked panels when no modal is open, that sit past the visible bottom of their clipping container. Each has `container` (`null` when the window edge clips it), `hiddenPx`, and `containerScrollable`. Footer and dismiss buttons are skipped. |
 | `contrastIssues` | Text below WCAG AA (4.5, or 3 for large text), with both colors. With a modal open, only that modal is checked; otherwise the top bar, ribbon, status bar, left pane, docked side panels, and Craft Inspector. Findings with the same `testId`, colors, and threshold merge into one entry with a `count`. Disabled and hidden text is skipped. |
@@ -296,14 +298,23 @@ person reading the screen notices.
 
 ### Charter 1A: Mechanical Matrix & Structural Sweeps
 
-Run every probe on the matrix `{Browser WASM, Local Native} x {light, dark} x {en, pt-BR, es, fr, de} x
+Run the fast automated probes first (workbench + controlled store sequences), then run full-app
+matrix sweeps on `{Browser WASM, Local Native} x {light, dark} x {en, pt-BR, es, fr, de} x
 {1366x768, 1024x768, 760x700}`. Take `auditLayout()` after each step that changes the layout.
 
-1. **Audit sweep.** For each ribbon tab (`ribbon-tab-file`, `-structure`, `-edit`, `-typeset`,
-   `-impose`) and each canvas view (Spread, Text, Sheets), and with each dialog and docked panel
-   open, record `auditLayout()`. Read `overlappingControls`, `belowFoldControls`, and
-   `contrastIssues` (with `count`) on every screen. Compare the same screen across locales:
-   non-English strings (especially German, French, Spanish, and pt-BR) are longer and clip first.
+0. **Component workbench first (`/kitchen-sink`).** Before broad manual sweeps, run
+   `web/e2e/40-kitchen-sink.spec.ts` to stress-test shared UI primitives (`QToolbar`, notices,
+   dialogs, `QFilename`) across every locale in `web/src/i18n/registry.ts`, enlarged browser font
+   sizes (such as `18px`), and adaptive boundary widths (just above and below what the controls
+   measure), using URL-replayable cases to isolate failures fast.
+1. **Audit sweep & real input outcomes.** For each ribbon tab (`ribbon-tab-file`, `-structure`,
+   `-edit`, `-typeset`, `-impose`) and each canvas view (Spread, Text, Sheets), and with each
+   dialog and docked panel open, record `auditLayout()`. Read `overlappingControls`,
+   `belowFoldControls`, and `contrastIssues` (with `count`) on every screen. Pair `auditLayout()`
+   with physical checks that DOM audits can miss: real tap targets (`elementsFromPoint` / real
+   clicks), visible unclipped label area after `Tab`, and held-key repeats (`Enter`, `Escape`,
+   `Ctrl+K`). Compare the same screen across locales: non-English strings (especially German,
+   French, Spanish, and pt-BR) are longer and clip first.
 2. **Untranslated strings.** Take the same screen in `en` and each translated locale and diff the visible
    text, `aria-label`, and `title` values. A string that is the same in both is a likely English
    leak. Check it against `web/src/i18n/locales/<locale>.json` before you report it.
@@ -347,6 +358,10 @@ Run every probe on the matrix `{Browser WASM, Local Native} x {light, dark} x {e
    EPUB-only controls are disabled and look disabled.
 7. **Theme and locale switches at runtime.** Switch theme and language from Settings while a
    book is open and a dialog is up. Nothing should keep the old colors or old strings.
+8. **Controlled async & lost-reply sequences.** Exercise delayed saves, out-of-order responses,
+   and failed writes versus succeeded writes whose reply was lost directly against the real
+   Zustand store (`studioStore.*.test.ts`) or by holding native HTTP/worker replies, then verify
+   the saved `.quire` archive and Undo/Redo agree with the UI.
 
 ### Charter 1B: Bookbinder Persona Journeys, Unconditional Vision Critic & Print Round-Trip
 
@@ -372,8 +387,10 @@ previews, and anything a bookbinder would not trust.
    Open Images, read the figure caption, edit it, and save. Check the new caption in the Spread
    preview and in the Text view. Then export the Reading PDF (File > Reading PDF) and run
    `pdftotext "$QA/reading.pdf" -` on it: the exported text must match what the UI shows, with
-   no duplicated or stale text. A preview that disagrees with the PDF is a finding even when
-   both look fine alone. In the same session:
+   no duplicated or stale text. For font, artwork, or PDF-preservation changes, also compare
+   rendered page images (plain `pdftotext` misses substituted font shapes) and confirm original
+   imported PDF bytes survive `.quire` save/reopen intact. A preview that disagrees with the PDF
+   is a finding even when both look fine alone. In the same session:
    - Scroll deep into a long chapter of `grand-chronicle.epub` in each view, switch views and
      back, and check the reading position is kept (`getCraftTelemetry().textScrollTop` and
      `activeSpreadPage`).

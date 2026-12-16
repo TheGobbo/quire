@@ -31,9 +31,13 @@ Between Level 1 and Level 2, you can invoke a single cluster after touching its 
   `httpClient.ts`, `wasmClient.ts`), cross-OS paths, loopback/isolation, EPUB vs PDF gating, and live
   Charter 2 probes.
 - **Cluster C (`L6, L7`): UI Physics, Matrix & State Symmetry.** `web/src/features/`,
-  `web/src/state/store/`, `web/src/styles/`, `web/src/i18n/`, live Charter 1A/1B Playwright +
-  `auditLayout()` across locales/themes/viewports/browsers, dirty-form exits, async races, and
-  sibling symmetry.
+  `web/src/state/store/`, `web/src/styles/`, `web/src/i18n/`, Kitchen Sink workbench stress checks
+  (`web/e2e/40-kitchen-sink.spec.ts`), live Charter 1A/1B Playwright + `auditLayout()` across
+  locales/themes/viewports/browsers, dirty-form exits, async races, and sibling symmetry.
+
+When running parallel specialists, keep write lanes disjoint (at most 1-2 implementers touching
+non-overlapping files on one build directory) while remaining specialists run read-only independent
+verification (PDF/archive checks, delayed-save replays, keyboard and accessibility probes).
 
 ## 2. Fixed Scorecard and Finding Classification
 
@@ -71,8 +75,13 @@ Match fix scope to the actual cause instead of blindly banning structural repair
   boundary, or user-autonomy surface before writing another conditional branch, and replace
   example-pinned tests with a generalized invariant/property suite covering the whole class.
 - Never bundle unrelated style rewrites or speculative features into Phase B. Log deferred
-  pre-existing `Medium` and `Low` items in [TODO.md](../TODO.md) instead of growing the
-  stabilization diff.
+  pre-existing `Medium` and `Low` items in [TODO.md](../TODO.md) with short repro steps instead of
+  growing the stabilization diff.
+- **Commit batching & discovery freeze:** Commit verified fixes in small atomic chunks rather than
+  accumulating dozens of uncommitted files across parallel streams. Once every target surface has
+  had a focused pass, freeze new exploratory discovery: fix only remaining `Critical`/`High` and
+  verified `regression` findings, record deferred `Medium`/`Low` items in [TODO.md](../TODO.md),
+  and run one unmodified full integrated gate before applying any final patches.
 
 ## 4. Mid-Loop Rule Freeze
 
