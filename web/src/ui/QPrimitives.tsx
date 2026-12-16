@@ -617,6 +617,9 @@ function useToastPlacement(
       el.setAttribute('data-q-dialog-open', '');
       el.toggleAttribute('data-q-sheet-open', visibleAutoSheets.length > 0);
       capStackWidth(rect.width);
+      // A bar under the dialog can be taller than the stack, which then rests on the bar alone.
+      // Lift it first: what counts is whether it touches the dialog where it would show.
+      liftAboveSheets(visibleAutoSheets);
       // The stack is fixed in the top layer, so these measurements lay out the stack alone.
       const stackRect = el.getBoundingClientRect();
       const touchesDialog = toastStackTouchesDialog(stackRect, rect);
