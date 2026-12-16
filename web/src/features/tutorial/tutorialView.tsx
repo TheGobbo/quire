@@ -35,14 +35,18 @@ export function markStates(count: number, current: number, skipped: readonly num
 }
 
 // Translate the sentence as a whole. Only the requested choices and literal text get quotes.
-function RowText({ row, label = row.label }: { row: TutorialRow; label?: MessageKey }) {
+function RowText({ row, label = row.label, chapter }: {
+  row: TutorialRow;
+  label?: MessageKey;
+  chapter?: string;
+}) {
   const { t } = useI18n();
   return t(label).split(/\{(\w+)\}/u).map((part, i) => {
     if (i % 2 === 0) return part;
     const key = row.labelParams?.[part];
-    const text = part === 'marker' ? SAMPLE_MANIFEST.markerText : key && t(key);
+    const text = part === 'marker' ? SAMPLE_MANIFEST.markerText : part === 'chapter' ? chapter : key && t(key);
     if (!text) return `{${part}}`;
-    return part === 'value' || part === 'command' || part === 'marker'
+    return part === 'value' || part === 'command' || part === 'marker' || part === 'chapter'
       ? <strong key={i} className={styles.value}>{t('tutorial.literal', { text })}</strong>
       : text;
   });
@@ -66,6 +70,10 @@ export interface GuideState {
   result: MessageKey | null;
   breaks?: readonly WidowOrphanIssue[];
   practice?: ParagraphPractice['phase'];
+  /** Title of the chapter to return to, while another one is open in Text. */
+  firstChapter?: string;
+  /** What opens the dialog the current row works in, while that dialog is closed. */
+  reopen?: MessageKey | null;
   quotes?: QuoteExample;
   hasMarker?: boolean;
   reviewing?: boolean;
@@ -137,11 +145,14 @@ function Instruction({ row, state, locate, compact }: {
         now: t('edit.resultViewNow'), after: t('edit.resultViewAfter'),
       });
     }
+    if (state.reopen) return <RowText row={row} label={state.reopen} />;
     switch (practice) {
       case 'open': return <RowText row={row} label="tutorial.row.openText" />;
+      case 'chapter': return <RowText row={row} label="tutorial.row.openChapter" chapter={state.firstChapter} />;
       case 'remove': return <RowText row={row} label={state.coarse ? row.label : 'tutorial.deleteSelection'} />;
-      case 'wrong': return t('tutorial.wrongEdit');
+      case 'wrong': return <RowText row={row} label="tutorial.wrongEdit" />;
       case 'undo': return t('topbar.undo');
+      case 'lost': return t('tutorial.paragraphLost');
       case 'saving':
       case 'save': return t('common.save');
       default: return <RowText row={row} />;

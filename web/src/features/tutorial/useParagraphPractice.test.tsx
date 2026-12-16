@@ -21,7 +21,6 @@ function mountLesson() {
   const handle = createStudioStore({ localStorage: null, sessionStorage: null });
   const { store } = handle;
   const chapter = makeChapter(1);
-  chapter.total_blocks = sample.markerChapterBlocks;
   chapter.blocks[0].text = sample.markerParagraph;
   chapter.blocks[1].text = sample.markerText;
   store.setState({
@@ -85,6 +84,34 @@ describe('tutorial paragraph editor', () => {
     }));
     expect(restore()).toBeNull();
     expect(host.querySelector('textarea')).toBeNull();
+  });
+
+  it.each([-1, 0, 1])('restores by dropping only its own draft when the chapter changed by %i paragraphs', (change) => {
+    const corrected = sample.markerParagraph.replace(`${sample.markerText} `, '');
+    const bad = corrected.slice(corrected.indexOf('Indeed'));
+    const misplaced = { value: bad, format: 'plain' as const, target: { count: 5, kind: 'paragraph' } };
+    const sibling = { value: 'Unrelated work', format: 'plain' as const };
+    for (const saved of [sample.markerParagraph, corrected, bad]) {
+      const { host, render, store, chapter } = mountLesson();
+      act(() => store.setState({
+        activeChapter: {
+          ...chapter, total_blocks: 5 + change, blocks: [{ ...chapter.blocks[0], text: saved }, chapter.blocks[1]],
+        },
+        textDrafts: { '1:0': misplaced, '1:1': sibling },
+      }));
+      render(true);
+      act(() => host.querySelector<HTMLButtonElement>('[data-tutorial-target="tutorial-restore-paragraph"]')!.click());
+      const { '1:0': draft, '1:1': kept } = store.getState().textDrafts;
+      expect(kept).toBe(sibling);
+      if (saved !== bad) {
+        expect(draft).toBeUndefined();
+      } else {
+        expect(draft.value).toBe(sample.markerParagraph);
+        expect(draft.target?.count ?? 5 + change).toBe(5 + change);
+      }
+      expect(host.querySelector('[data-tutorial-target="tutorial-restore-paragraph"]')).toBeNull();
+      expect(store.getState().activeChapter?.blocks[0].text).toBe(saved);
+    }
   });
 
   it.each(['desktop', 'phone'])('selects the restored marker after explicit Discard on %s', async (layout) => {

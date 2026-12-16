@@ -1,8 +1,10 @@
 import { isCompileCurrent, isImposedViewCurrent, selectCurrentSheets } from '@/state/store/helpers';
 import { encodeOutputSide, spreadStart } from '@/features/canvas/spreadMath';
+import type { ChapterView } from '@/client/types';
 import type { MessageKey } from '@/i18n';
 import type { RibbonTabId, StudioStore } from '@/state/studioStore';
 import { draftLostTarget } from '@/state/store/textWrites';
+import { quotesCurled } from './editEvidence';
 import { SAMPLE_MANIFEST, type SampleManifest } from './manifest';
 
 /** Ideas the tutorial teaches, in order. The ledger proves no step names one before it is taught. */
@@ -75,6 +77,8 @@ export interface TutorialRow {
   label: MessageKey;
   /** Placeholders filled from studio keys, so a renamed control renames the row. */
   labelParams?: Readonly<Record<string, MessageKey>>;
+  /** The action that opens the dialog this row works in, while that dialog is closed. */
+  reopen?: (s: TutorialSlice) => MessageKey | null;
   /** Reads store state only, never click counts. */
   done: (s: TutorialSlice, ctx: CheckContext) => boolean;
   /** Events stay earned. A required result must still pass while the lesson is open. */
@@ -116,30 +120,71 @@ export function firstChapterId(s: Pick<StudioStore, 'structure'>): number | null
   return s.structure?.volumes[0]?.first_node ?? s.structure?.tree[0]?.id ?? null;
 }
 
-export type ParagraphPhase = 'open' | 'remove' | 'wrong' | 'save' | 'saving' | 'saved' | 'undo';
+/**
+ * `chapter`: another chapter is loaded. `undo`: the marked paragraph is gone and history may hold
+ * it. `lost`: nothing the lesson can offer would bring it back safely, so the learner skips.
+ */
+export type ParagraphPhase =
+  | 'open' | 'chapter' | 'remove' | 'wrong' | 'save' | 'saving' | 'saved' | 'undo' | 'lost';
+
+/** Deleting just the word leaves two spaces. Smart Typography can collapse them to one. */
+function isCorrected(text: string, m: SampleManifest): boolean {
+  return text === m.markerParagraph.replace(`${m.markerText} `, '') ||
+    text === m.markerParagraph.replace(m.markerText, '');
+}
+
+/** A clause this long appears in no other paragraph of the chapter (`steps.test.ts`). */
+const CLAUSE_CHARS = 30;
+
+/** The text still carries a clause of the marked paragraph, however badly the rest was edited. */
+function fromMarked(text: string, m: SampleManifest): boolean {
+  return m.markerParagraph.split(/[,.] /u).some((clause) => clause.length >= CLAUSE_CHARS && text.includes(clause));
+}
+
+function markedBlock(chapter: ChapterView, m: SampleManifest) {
+  return chapter.blocks.find((b) => b.index === m.targets.markerBlock);
+}
+
+/** Discarding a draft is enough to restore the paragraph while its saved text is sound. */
+export function savedParagraphSound(chapter: ChapterView, m: SampleManifest): boolean {
+  const block = markedBlock(chapter, m);
+  return block?.kind === 'paragraph' && (block.text === m.markerParagraph || isCorrected(block.text, m));
+}
+
+/**
+ * The saved block is the marked paragraph, intact or damaged. Its position or the chapter's length
+ * cannot tell: after a deletion or a split, another paragraph can hold that slot. A paragraph whose
+ * other half sits in another block is not ours to restore either, since that would repeat the half.
+ */
+function holdsMarked(chapter: ChapterView, m: SampleManifest): boolean {
+  const block = markedBlock(chapter, m);
+  return savedParagraphSound(chapter, m) ||
+    (block?.kind === 'paragraph' && fromMarked(block.text, m) &&
+      !chapter.blocks.some((b) => b !== block && fromMarked(b.text, m)));
+}
 
 /** The guide, editor and ring agree on the current draft and the last confirmed paragraph. */
 export function paragraphPhase(s: TutorialSlice, m: SampleManifest): ParagraphPhase {
   const first = firstChapterId(s);
   const chapter = s.activeChapter;
-  if (first === null || chapter?.node_id !== first) return 'open';
+  if (first === null) return 'open';
+  if (chapter?.node_id !== first) return 'chapter';
   const key = `${first}:${m.targets.markerBlock}`;
   if (s.savingText[key]) return 'saving';
   if (chapter.state_version !== undefined && chapter.state_version < (s.structure?.review_version ?? 0)) {
     return 'open';
   }
-  const block = chapter.blocks.find((b) => b.index === m.targets.markerBlock);
+  // Never restore or save over another paragraph. Undo can only help while there is history.
+  if (!holdsMarked(chapter, m)) return s.structure?.undo_depth ? 'undo' : 'lost';
   const draft = s.textDrafts[key];
-  // Deleting the paragraph moves the next one into its slot. Never restore over that text.
-  if (block?.kind !== 'paragraph' || draftLostTarget(draft, chapter, m.targets.markerBlock)) return 'undo';
-  const text = draft?.value ?? block.text;
+  if (draft && draftLostTarget(draft, chapter, m.targets.markerBlock)) {
+    // The chapter changed size around the draft. Drop it only if it is the learner's attempt here.
+    return fromMarked(draft.value, m) ? 'wrong' : 'lost';
+  }
+  const text = draft?.value ?? markedBlock(chapter, m)?.text ?? '';
   if (text === m.markerParagraph) return 'remove';
-  // Deleting just the word leaves two spaces. Smart Typography can collapse them to one.
-  if (
-    text === m.markerParagraph.replace(`${m.markerText} `, '') ||
-    text === m.markerParagraph.replace(m.markerText, '')
-  ) return draft ? 'save' : 'saved';
-  return chapter.total_blocks === m.markerChapterBlocks ? 'wrong' : 'undo';
+  if (isCorrected(text, m)) return draft ? 'save' : 'saved';
+  return 'wrong';
 }
 
 export function markerRemoved(s: TutorialSlice, m: SampleManifest): boolean {
@@ -293,15 +338,14 @@ export const STEPS: readonly TutorialStep[] = [
           if (s.canvasView !== 'edit') return ['view-mode-edit'];
           const first = firstChapterId(s);
           if (first === null) return [];
-          if (s.activeChapter && s.activeChapter.node_id !== first) {
-            return [`tree-node-${first}`, 'left-tab-literary', 'toggle-left-pane'];
-          }
           const suffix = `${first}-${SAMPLE_MANIFEST.targets.markerBlock}`;
           switch (paragraphPhase(s, SAMPLE_MANIFEST)) {
+            case 'chapter': return [`tree-node-${first}`, 'left-tab-literary', 'toggle-left-pane'];
             case 'remove': return [`block-editor-${suffix}`];
             case 'wrong': return ['tutorial-restore-paragraph'];
             case 'save': return [`save-block-${suffix}`];
             case 'undo': return ['btn-undo'];
+            case 'lost': return ['tutorial-next'];
             default: return [];
           }
         },
@@ -310,7 +354,11 @@ export const STEPS: readonly TutorialStep[] = [
         id: 'edit.applySmart',
         label: 'tutorial.row.openSmart',
         labelParams: { tool: 'edit.smartTypography', tab: 'ribbon.tab.edit' },
-        done: (s, { starter }) => s.smartTypographyCount > starter.smartTypographyCount,
+        // A finished lesson leaves nothing to apply, so the corrected passage itself counts when
+        // the learner comes back. The bundled book starts with straight quotes and needs a pass.
+        done: (s, { starter, manifest }) =>
+          s.smartTypographyCount > starter.smartTypographyCount ||
+          (markerRemoved(s, manifest) && quotesCurled(s.activeChapter)),
         ring: (s, env) =>
           s.rightToolPanel === 'smart' && s.canvasView === 'edit'
             ? ['btn-smart-apply']
@@ -342,6 +390,7 @@ export const STEPS: readonly TutorialStep[] = [
         id: 'typeset.setPageNumbers',
         recheck: true,
         label: 'tutorial.row.setPageNumbers',
+        reopen: (s) => s.activeModal?.kind === 'bookOptions' ? null : 'tutorial.row.openBookOptions',
         labelParams: { field: 'typeset.pageNumberPosition', value: 'typeset.pageNumberBottomOuter' },
         done: (s, { manifest }) =>
           s.volumeSettings?.layout.page_number_position === manifest.expected.pageNumberPosition,
@@ -516,6 +565,7 @@ export const STEPS: readonly TutorialStep[] = [
         id: 'impose.setSewingMarks',
         recheck: true,
         label: 'tutorial.row.setSewingMarks',
+        reopen: (s) => s.activeModal?.kind === 'imposeOptions' ? null : 'tutorial.row.openImposeOptions',
         labelParams: { field: 'impose.sewingMarks', value: 'impose.sewingCenter' },
         done: (s, { manifest }) =>
           s.volumeSettings?.imposition.sewing_marks.mode === manifest.expected.sewingMode,
@@ -565,6 +615,7 @@ export const STEPS: readonly TutorialStep[] = [
       {
         id: 'export.downloadAnyway',
         label: 'preflight.downloadAnyway',
+        reopen: (s) => s.exportPreflight?.kind === 'imposed' ? null : 'impose.downloadImposed',
         done: (s, { starter }) => s.exportedImposedPdfCount > starter.exportedImposedPdfCount,
         ring: (s, env) =>
           s.exportPreflight?.kind === 'imposed'
@@ -595,6 +646,7 @@ export const STEPS: readonly TutorialStep[] = [
       {
         id: 'search.chooseTrim',
         label: 'tutorial.row.chooseCommand',
+        reopen: (s) => s.activeModal?.kind === 'commandPalette' ? null : 'tutorial.row.openSearch',
         labelParams: { value: 'tutorial.trim', command: 'palette.cmd.trim.label' },
         // Choosing Trim size in search closes it and points at the trim preset, which leaves the
         // pointer in `spotlight` for a few seconds: search is closed and its answer is on screen.

@@ -9,7 +9,6 @@ export interface SampleManifest {
   /** Literal planted in the first paragraph of Chapter I; step 2 asks the learner to delete it. */
   markerText: string;
   markerParagraph: string;
-  markerChapterBlocks: number;
   targets: {
     /** Block index, in the first chapter, of the paragraph that holds `markerText`. */
     markerBlock: number;
@@ -37,7 +36,6 @@ export interface SampleManifest {
 export const SAMPLE_MANIFEST: SampleManifest = {
   markerText: 'PIZZA',
   markerParagraph: 'When Mr. Hiram B. Otis, PIZZA the American Minister, bought Canterville Chase, every one told him he was doing a very foolish thing, as there was no doubt at all that the place was haunted. Indeed, Lord Canterville himself, who was a man of the most punctilious honour, had felt it his duty to mention the fact to Mr. Otis when they came to discuss terms.',
-  markerChapterBlocks: 20,
   targets: { markerBlock: 0 },
   expected: {
     pageNumberPosition: 'bottom_outer',

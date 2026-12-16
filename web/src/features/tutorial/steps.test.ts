@@ -20,11 +20,12 @@ import {
 } from '@/features/panels/inspectorWarnings';
 import { defaultTranslator } from '@/i18n';
 import { createStudioStore } from '@/state/store/createStudioStore';
-import type { InspectorNudgeState } from '@/state/store/types';
+import type { InspectorNudgeState, TextDraft } from '@/state/store/types';
 import { selectTextDraftCount, STUDIO_READ_CHAPTER_OPTS, TUTORIAL_BOOK_URL } from '@/state/store/helpers';
 import { createMockClient } from '@/state/store/testHarness';
 import { WasmQuireSession, initSync } from '@/wasm-pkg/quire_wasm.js';
-import { quoteExample } from './editEvidence';
+import { quoteExample, quotesCurled } from './editEvidence';
+import { lessonResult } from './lessonResults';
 import { SAMPLE_MANIFEST as M } from './manifest';
 import {
   breakExamples,
@@ -65,17 +66,19 @@ class SampleBook {
   readonly session: WasmQuireSession;
   readonly volumeId: number;
 
-  constructor() {
+  /** The bundled sample, or a book saved from it. */
+  constructor(archive?: Uint8Array) {
     if (!wasmReady) {
       initSync({ module: readFileSync(path.join(WEB_ROOT, 'src/wasm-pkg/quire_wasm_bg.wasm')) });
       wasmReady = true;
     }
     this.session = new WasmQuireSession();
     for (const font of workerDefaultFonts()) this.session.add_font_bytes(font);
-    const epub = readFileSync(path.join(WEB_ROOT, 'public', TUTORIAL_BOOK_URL));
-    const report = JSON.parse(
-      this.session.import_source_named(path.basename(TUTORIAL_BOOK_URL), epub),
-    ) as StructureReport;
+    const report = JSON.parse(archive
+      ? this.session.load_project_archive(archive)
+      : this.session.import_source_named(
+        path.basename(TUTORIAL_BOOK_URL), readFileSync(path.join(WEB_ROOT, 'public', TUTORIAL_BOOK_URL)),
+      )) as StructureReport;
     this.volumeId = report.volumes[0].volume_id;
   }
 
@@ -608,7 +611,6 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
 
       const first = book.chapter(firstChapterId(w.s)!);
       const marked = first.blocks.find((b) => b.index === M.targets.markerBlock);
-      expect(first.total_blocks).toBe(M.markerChapterBlocks);
       expect(marked?.text).toBe(M.markerParagraph);
       expect(marked?.markup).toBe(M.markerParagraph);
       expect(M.markerParagraph.split(`${M.markerText} `)).toHaveLength(2);
@@ -643,6 +645,141 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
     w.applySmartTypography();
     expect(w.markerBlock().text).toBe(M.markerParagraph.replace(`${M.markerText} `, ''));
     expect(markerRemoved(w.s, M)).toBe(true);
+  }, COMPILE_TIMEOUT_MS);
+
+  it('restores only the marked paragraph, whatever else was deleted or split around it', () => {
+    w.openFirstChapter();
+    w.view('edit');
+    const first = firstChapterId(w.s)!;
+    const key = `${first}:${M.targets.markerBlock}`;
+    const original = w.s.activeChapter!;
+    const structure = (undo_depth: number) => ({ ...w.s.structure!, undo_depth });
+    const reindex = (texts: string[]): ChapterView => ({
+      ...original,
+      total_blocks: texts.length,
+      blocks: texts.map((text, index) => ({ ...original.blocks[1], index, text })),
+    });
+    const texts = original.blocks.map((b) => b.text);
+    const others = texts.slice(1);
+    const corrected = M.markerParagraph.replace(`${M.markerText} `, '');
+    const damaged = corrected.slice(corrected.indexOf('Indeed'));
+    const cut = corrected.indexOf('Indeed');
+    const look = (blocks: string[], draft?: TextDraft, undo = 1) => {
+      const s: TutorialSlice = {
+        ...w.s, activeChapter: reindex(blocks), structure: structure(undo), textDrafts: draft ? { [key]: draft } : {},
+      };
+      return [paragraphPhase(s, M), row('edit.fixParagraph').ring(s, { phone: false })];
+    };
+    const restore = ['wrong', ['tutorial-restore-paragraph']];
+    const undo = ['undo', ['btn-undo']];
+    const skip = ['lost', ['tutorial-next']];
+
+    // One fewer, the same and one more: deleting and splitting paragraphs after the marked one.
+    const half = others[0].length / 2;
+    const around = [
+      others.slice(1),
+      others,
+      [others[0].slice(0, half), others[0].slice(half), ...others.slice(1)],
+    ];
+    for (const rest of around) {
+      const count = rest.length + 1;
+      for (const target of [undefined, { count, kind: 'paragraph' }, { count: count + 1, kind: 'paragraph' }]) {
+        const draft = { value: damaged, format: 'plain' as const, target };
+        for (const saved of [M.markerParagraph, corrected]) {
+          expect(look([saved, ...rest], draft), `${count} blocks`).toEqual(restore);
+        }
+      }
+      expect(look([damaged, ...rest])).toEqual(restore);
+      // A misplaced draft of some other paragraph is never dropped, and nothing here needs Undo.
+      const foreign = { value: `${others[1]}!`, format: 'plain' as const, target: { count: count + 1, kind: 'paragraph' } };
+      expect(look([M.markerParagraph, ...rest], foreign)).toEqual(skip);
+      // The paragraph itself is gone or split in two. Restoring would overwrite or repeat text.
+      for (const blocks of [rest, [corrected.slice(0, cut), corrected.slice(cut), ...rest]]) {
+        for (const draft of [undefined, { value: corrected, format: 'plain' as const }]) {
+          expect(look(blocks, draft)).toEqual(undo);
+          expect(look(blocks, draft, 0)).toEqual(skip);
+        }
+      }
+    }
+
+    // The engine's own deletions agree: a neighbour first, then the marked paragraph.
+    const remove = (index: number) => {
+      const { total_blocks } = w.s.activeChapter!;
+      w.book.run({ edit_text: { delete_blocks: { node_id: first, block_indices: [index] } } });
+      w.set({ structure: w.book.structure() });
+      w.openFirstChapter();
+      expect(w.s.activeChapter!.total_blocks).toBe(total_blocks - 1);
+    };
+    remove(3);
+    w.set({ textDrafts: { [key]: { value: damaged, format: 'plain' } } });
+    expect(paragraphPhase(w.s, M)).toBe('wrong');
+    w.set({ textDrafts: {} });
+    expect(paragraphPhase(w.s, M)).toBe('remove');
+    remove(M.targets.markerBlock);
+    expect(paragraphPhase(w.s, M)).toBe('undo');
+    w.set({ structure: structure(0) });
+    expect(paragraphPhase(w.s, M)).toBe('lost');
+  }, COMPILE_TIMEOUT_MS);
+
+  it('sends the learner back to the first chapter from any other one, and to Text from any other view', () => {
+    w.openFirstChapter();
+    const fix = row('edit.fixParagraph');
+    const first = firstChapterId(w.s)!;
+    for (const id of [null, ...w.s.structure!.tree.map((n) => n.id)]) {
+      const activeChapter = id === null ? null : book.chapter(id);
+      for (const canvasView of ['spread', 'edit'] as const) {
+        const s = { ...w.s, canvasView, activeChapter };
+        const away = id !== first;
+        expect(paragraphPhase(s, M) === 'chapter').toBe(away);
+        const ring = fix.ring(s, { phone: false });
+        if (canvasView === 'spread') expect(ring).toEqual(['view-mode-edit']);
+        else if (away) expect(ring).toEqual([`tree-node-${first}`, 'left-tab-literary', 'toggle-left-pane']);
+        else expect(ring).toEqual([`block-editor-${first}-${M.targets.markerBlock}`]);
+      }
+    }
+  }, COMPILE_TIMEOUT_MS);
+
+  it.each(['Back', 'reload'])('accepts the finished paragraph lesson again after %s, but never a fresh book', (how) => {
+    const edit = step('edit');
+    const arrive = (walk: Walk) => {
+      begin(walk, 'edit');
+      walk.view('spread');
+      return checkRows(edit, { latched: 0, skipped: [] }, walk.s, walk.ctx(walk.s));
+    };
+    expect(arrive(w).latched).toBe(0);
+    expect(quotesCurled(w.s.activeChapter)).toBe(false);
+    w.view('edit');
+    w.draftMarkerFix();
+    w.saveMarkerFix();
+    // The corrected paragraph alone still needs a pass.
+    const halfway = arrive(w);
+    expect(edit.rows[halfway.latched].id).toBe('edit.applySmart');
+    w.applySmartTypography();
+
+    const reopened = how === 'reload' ? new SampleBook(w.book.session.export_project_archive()) : null;
+    try {
+      const again = reopened ? new Walk(reopened) : w;
+      const count = again.s.smartTypographyCount;
+      if (reopened) expect(count).toBe(0);
+      const progress = arrive(again);
+      // No row is left to ring, so nothing points at an Apply with no changes to make.
+      expect(progress).toEqual({ latched: edit.rows.length, skipped: [] });
+      const report = again.applySmartTypography();
+      expect(report.blocks_modified + report.titles_modified).toBe(0);
+      expect(again.s.smartTypographyCount).toBe(count);
+      // The result is the corrected sentence. This visit changed no quotes, so it claims none.
+      expect(lessonResult(edit, progress)).toBe('tutorial.result.edit');
+      expect(quoteExample(again.s.activeChapter, again.s.activeChapter, true)).toBeUndefined();
+
+      // Curled quotes never stand in for the paragraph itself.
+      const wrong = { ...again.s, textDrafts: {
+        [`${firstChapterId(again.s)}:${M.targets.markerBlock}`]: { value: 'x', format: 'plain' as const },
+      } };
+      expect(checkRows(edit, { latched: 0, skipped: [] }, wrong, again.ctx(wrong)).latched).toBe(0);
+      expect(row('edit.applySmart').done(wrong, again.ctx(wrong))).toBe(false);
+    } finally {
+      reopened?.free();
+    }
   }, COMPILE_TIMEOUT_MS);
 
   it(
@@ -1073,6 +1210,28 @@ describe('the step 4 starter on a store holding the real diagnostics', () => {
     expect(latchRows(step('inspect'), 0, opened, ctx)).toBe(0);
     handle.dispose();
   });
+});
+
+it('asks to reopen the dialog a row works in exactly while its ring points outside that dialog', () => {
+  const base = freshStudioSlice();
+  const inside: Record<string, Partial<TutorialSlice>> = {
+    'typeset.setPageNumbers': { activeModal: { kind: 'bookOptions' } },
+    'impose.setSewingMarks': { activeModal: { kind: 'imposeOptions' } },
+    'export.downloadAnyway': { exportPreflight: { kind: 'imposed' } },
+    'search.chooseTrim': { activeModal: { kind: 'commandPalette' } },
+  };
+  const rows = STEPS.flatMap((st) => st.rows.map((r, i) => ({ r, opener: st.rows[i - 1] }))).filter(({ r }) => r.reopen);
+  expect(rows.map(({ r }) => r.id)).toEqual(Object.keys(inside));
+  for (const { r, opener } of rows) {
+    // Cancelling leads back through the row that opened the dialog.
+    for (const phone of [false, true]) {
+      expect(r.reopen!(base)).toBe(opener.label);
+      expect(r.ring(base, { phone })).toEqual(opener.ring(base, { phone }));
+      const open = { ...base, ...inside[r.id] };
+      expect(r.reopen!(open)).toBeNull();
+      expect(r.ring(open, { phone })).not.toEqual(opener.ring(open, { phone }));
+    }
+  }
 });
 
 describe('tutorial rows on a learner walk through the real engine', () => {

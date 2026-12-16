@@ -3,7 +3,10 @@ import { flushSync } from 'react-dom';
 import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import { modalDialogOpen } from '@/ui';
 import { SAMPLE_MANIFEST as sample } from './manifest';
-import { firstChapterId, paragraphPhase, type ParagraphPhase } from './steps';
+import { firstChapterId, paragraphPhase, savedParagraphSound, type ParagraphPhase } from './steps';
+
+/** Phases in which the lesson keeps the paragraph's editor open. */
+const EDITING: ReadonlySet<ParagraphPhase> = new Set(['remove', 'wrong', 'save', 'saving']);
 
 export type ParagraphPractice = ReturnType<typeof useParagraphPractice>;
 
@@ -14,9 +17,7 @@ export function useParagraphPractice(active: boolean) {
     const phase: ParagraphPhase = active && s.tutorialBookOpen && s.canvasView === 'edit'
       ? paragraphPhase(s, sample)
       : 'open';
-    const key = phase === 'open' || phase === 'undo' || phase === 'saved'
-      ? null
-      : `${firstChapterId(s)}:${sample.targets.markerBlock}`;
+    const key = EDITING.has(phase) ? `${firstChapterId(s)}:${sample.targets.markerBlock}` : null;
     return { phase, key, visit: key && `${s.projectGen}:${s.tutorialRunId}:${s.tutorialStep}` };
   });
 
@@ -43,11 +44,13 @@ export function useParagraphPractice(active: boolean) {
         visit !== `${s.projectGen}:${s.tutorialRunId}:${s.tutorialStep}` ||
         key !== `${firstChapterId(s)}:${sample.targets.markerBlock}` ||
         paragraphPhase(s, sample) !== 'wrong') return;
-    const saved = s.activeChapter?.blocks.find((block) => block.index === sample.targets.markerBlock);
-    // Recovery from a saved mistake is an editable draft. Only the learner's Save writes the book.
-    flushSync(() => s.setTextDraft(key, saved?.text === sample.markerParagraph
-      ? null
-      : { value: sample.markerParagraph, format: 'plain' }));
+    const sound = s.activeChapter !== null && savedParagraphSound(s.activeChapter, sample);
+    flushSync(() => {
+      // A new draft inherits the target of the one it replaces, so drop a misplaced draft first.
+      s.setTextDraft(key, null);
+      // Recovery from a saved mistake is an editable draft. Only the learner's Save writes the book.
+      if (!sound) s.setTextDraft(key, { value: sample.markerParagraph, format: 'plain' });
+    });
     selectMarker();
   }, [key, selectMarker, store, visit]);
 

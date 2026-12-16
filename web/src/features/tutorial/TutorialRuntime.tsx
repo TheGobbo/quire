@@ -13,6 +13,7 @@ import type { StoreApi } from 'zustand/vanilla';
 import { useNudgePreview } from '@/features/inspector/useNudgePreview';
 import { detectVisitorPlatform } from '@/features/panels/visitorPlatform';
 import { type StudioStore, useStudioSelector, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
+import { findNodeSummary, nodeDisplayTitle } from '@/state/structureTree';
 import { modalDialogOpen, useCoarsePointer, useMediaQuery, usePhoneLayout } from '@/ui';
 import { prefersReducedMotion } from './confetti';
 import { preloadConfettiSound, primeConfettiSound, releaseConfettiSound } from './confettiSound';
@@ -21,7 +22,7 @@ import { quoteExample } from './editEvidence';
 import { lessonResult } from './lessonResults';
 import { useParagraphPractice, type ParagraphPractice } from './useParagraphPractice';
 import { SAMPLE_MANIFEST } from './manifest';
-import { breakExamples, checkRows, type RowProgress, showSewingMarks, STEPS, type TutorialStep } from './steps';
+import { breakExamples, checkRows, firstChapterId, type RowProgress, showSewingMarks, STEPS, type TutorialStep } from './steps';
 import type { Orientation } from './Orientation';
 import type { GuideActions, GuideState } from './tutorialView';
 
@@ -390,6 +391,13 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
 
   const nextCue = !!(orientation || result) && !listOpen && !changingBook;
   const practice = useParagraphPractice(!starting && step?.rows[latched]?.id === 'edit.fixParagraph');
+  const row = step?.rows[latched];
+  const reopen = useStudioSelector((s) => row?.reopen?.(s) ?? null);
+  const firstChapter = useStudioSelector((s) => {
+    const node = practice.phase === 'chapter' && s.structure
+      ? findNodeSummary(s.structure.tree, firstChapterId(s)) : null;
+    return node ? nodeDisplayTitle(node) : '';
+  });
   // A phone bar replaces the guide, but Save and Return are still the learner's next targets.
   const returnToSheet = placement.surface === 'none' && peekActive;
   const savingMarker = phoneKeyBarActive && step?.rows[latched]?.id === 'edit.fixParagraph';
@@ -560,7 +568,7 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
     practice,
     state: {
       index, latched, skipped, listOpen, coarse, mac, orientation, result, breaks,
-      practice: practice.phase, changingBook, quotes, hasMarker, reviewing, options, exported,
+      practice: practice.phase, changingBook, firstChapter, reopen, quotes, hasMarker, reviewing, options, exported,
     },
     actions,
     expand: () => {
