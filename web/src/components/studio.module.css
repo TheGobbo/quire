@@ -423,6 +423,23 @@
   overflow: hidden;
 }
 
+.canvasPill[data-side] {
+  inset: 0 auto 0 0;
+  margin: auto 0;
+  max-width: none;
+  height: fit-content;
+  padding: 3px;
+}
+
+.canvasPill[data-side] .canvasPillTrack {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+}
+
+.canvasPill[data-side] .zoomReadout {
+  grid-area: 1 / 1 / 2 / -1;
+}
+
 .canvasPillTrack {
   display: flex;
   align-items: center;

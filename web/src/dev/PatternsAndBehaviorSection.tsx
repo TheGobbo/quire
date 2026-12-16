@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import type { ImpositionPatch, ImpositionSpec, ImpositionSummary } from '@/client/types';
 import studioStyles from '@/components/studio.module.css';
 import { CanvasPill, PillDivider, ZoomControls } from '@/features/canvas/CanvasPill';
-import { PX_PER_PT, useFitZoom } from '@/features/canvas/canvasHooks';
+import { useFitZoom } from '@/features/canvas/canvasHooks';
 import { FormatGuide } from '@/features/landing/FormatGuide';
 import { MarkSwitches } from '@/features/ribbon/MarkSwitches';
 import optStyles from '@/ui/options/options.module.css';
@@ -242,7 +242,7 @@ export function PatternsAndBehaviorSection({ onRaiseToast, replay }: PatternsAnd
         ? styles.viewportCompact
         : styles.viewportDesktop;
 
-  const pillScale = zoomState.mode === 'width' ? PX_PER_PT * 1.15 : PX_PER_PT * zoomState.zoom;
+  const pillZoom = zoomState.mode === 'width' ? 1.15 : zoomState.zoom;
 
   return (
     <section id="patterns" className={styles.card} data-testid="ks-patterns-section">
@@ -413,7 +413,7 @@ export function PatternsAndBehaviorSection({ onRaiseToast, replay }: PatternsAnd
                 <PillDivider />
                 <ZoomControls
                   zoomState={zoomState}
-                  scale={pillScale}
+                  shown={pillZoom}
                   relative={zoomState.zoom}
                   fitLabel={t('canvas.zoomFitLabel')}
                   fitWidth

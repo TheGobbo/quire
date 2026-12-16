@@ -4,11 +4,14 @@ import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
 import { QButton, useHorizontalScrollEdges } from '@/ui';
 import styles from '@/components/studio.module.css';
-import { type FitZoomState, PX_PER_PT } from './canvasHooks';
+import type { FitZoomState } from './canvasHooks';
 
 /**
- * Floating control pill at the bottom centre of the canvas: the only page / zoom controls of the
- * Spread and Sheets views. `attrs` carries the telemetry `data-quire-*` attributes.
+ * Floating control pill at the bottom centre of a canvas: the only page / zoom controls of the
+ * Spread and Sheets views and of the Illustrations figure. `attrs` carries the telemetry
+ * `data-quire-*` attributes.
+ *
+ * `side` stacks the controls at the start edge, for a figure too short to spare a bottom row.
  *
  * When `trailing` is provided (e.g. phone More button), the scrollable core stays inside
  * `.canvasPillTrack` so `trailing` remains pinned outside the scroll track.
@@ -18,10 +21,12 @@ export function CanvasPill({
   ariaLabel,
   attrs,
   trailing,
+  side = false,
   children,
 }: {
   testId: string;
   ariaLabel: string;
+  side?: boolean;
   attrs?: Record<`data-${string}`, string | number>;
   trailing?: ReactNode;
   children: ReactNode;
@@ -35,6 +40,7 @@ export function CanvasPill({
       aria-label={ariaLabel}
       data-testid={testId}
       data-q-toast-float=""
+      data-side={side ? '' : undefined}
       {...attrs}
     >
       <div
@@ -163,18 +169,19 @@ export function GuidesToggle() {
 }
 
 /**
- * Zoom out / readout / zoom in, then the fit buttons. `scale` is CSS px per pt on screen and
- * `relative` the same zoom relative to the whole-spread fit (zoom steps continue from it).
+ * Zoom out / readout / zoom in, then the fit buttons. `shown` is the zoom the readout names
+ * (1 = 100%) and `relative` the zoom relative to the fit (zoom steps continue from it). Both are
+ * viewport zoom: they never change what prints.
  */
 export function ZoomControls({
   zoomState,
-  scale,
+  shown,
   relative,
   fitLabel,
   fitWidth = false,
 }: {
   zoomState: FitZoomState;
-  scale: number;
+  shown: number;
   relative: number;
   fitLabel: string;
   fitWidth?: boolean;
@@ -193,7 +200,7 @@ export function ZoomControls({
         onClick={() => zoomState.zoomOut(relative)}
       />
       <span className={styles.zoomReadout} data-testid="zoom-readout">
-        {scale > 0 ? `${Math.round((scale / PX_PER_PT) * 100)}%` : '–'}
+        {shown > 0 ? `${Math.round(shown * 100)}%` : '–'}
       </span>
       <QButton
         variant="ghost"
