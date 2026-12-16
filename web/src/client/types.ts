@@ -82,6 +82,7 @@ export type {
   BlankPlacement,
   BlockAlignPatch,
   BoilerplateCandidate,
+  BookLanguage,
   BookPageEntry,
   BookPageFacing,
   BookPageInactiveReason,

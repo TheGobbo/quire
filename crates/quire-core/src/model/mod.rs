@@ -1,6 +1,7 @@
 mod binding;
 pub mod bounds;
 pub mod imposition;
+mod language;
 pub mod layout;
 mod lenient;
 pub mod lines;
@@ -28,7 +29,10 @@ pub use imposition::{
     MarkLineStyle, MarkTone, PagePositioning, ScalingMode, SewingMarkStyle, SewingMarksMode,
     SewingMarksSpec, SignaturePlan, SourceRotation, TRIM_MIN_MARGIN_MM, validate_page_range_syntax,
 };
-pub(crate) use layout::deserialize_double_option;
+pub(crate) use language::typst_lang;
+pub use language::{
+    BookLanguage, is_cjk_traditionally_vertical_language, is_rtl_language, primary_lang_subtag,
+};
 pub use layout::{
     AccentTargets, AccentTargetsPatch, AddedPage, AddedPageKind, AddedPagePosition, AddedPageStart,
     ChapterHeadingOrnamentPosition, ChapterHeadingStyle, ChapterLabelMode, ChapterOverride,
@@ -39,6 +43,7 @@ pub use layout::{
     TextDirection, TocConfig, TocStyle, format_f64_compact, initial_asset_letter,
     normalize_hex_color, validate_text_field,
 };
+pub(crate) use layout::{checked_language_tag, deserialize_double_option};
 pub use lines::{
     LastLineMeasure, TAB_STOP_COLUMNS, code_language_hint, display_columns, expand_tabs,
     expanded_tabs_len, is_verse_paragraph, last_line_columns, next_tab_stop, normalize_inlines,
@@ -51,8 +56,7 @@ pub use work::{
     MAX_TREE_DEPTH, NodeId, NodeKind, OrderedListStyle, PlainInlineSpan, PlainSpanKind,
     SourceFormat, TextAlign, Work, WorkMetadata, auto_exclusion_reason, collect_plain_inline_spans,
     count_script_words, has_visible_text, image_source_caption, is_auto_excluded_boilerplate,
-    is_cjk_traditionally_vertical_language, is_rtl_language, is_short_figure_caption,
-    primary_lang_subtag,
+    is_short_figure_caption,
 };
 pub(crate) use work::{boilerplate_sample, format_image_plain_text};
 

@@ -29,7 +29,7 @@ use crate::model::{
     LiteraryNode, MM_TO_PT, NodeId, OpeningLeadIn, OpeningLeadInStyle, PageArtworkFit,
     PageArtworkFraming, PageDirection, PageNumberPosition, PhysicalBook, RunningHeadRecto,
     TextAlign, TextCase, TextDirection, TocStyle, Work, has_visible_text, is_verse_paragraph,
-    primary_lang_subtag, split_inline_lines, trim_blank_edge_lines,
+    primary_lang_subtag, split_inline_lines, trim_blank_edge_lines, typst_lang,
 };
 
 use super::fonts::FontRegistry;
@@ -88,23 +88,23 @@ pub struct EndPageLines {
 fn localized_end_of_heading(lang: Option<&str>, target: &str) -> String {
     let primary = lang.map(primary_lang_subtag).unwrap_or_default();
     match primary.as_str() {
-        "pt" | "por" => format!("Fim de {target}"),
-        "es" | "spa" => format!("Fin de {target}"),
-        "fr" | "fra" | "fre" => format!("Fin de {target}"),
-        "de" | "deu" | "ger" => format!("Ende von {target}"),
-        "it" | "ita" => format!("Fine di {target}"),
-        "nl" | "nld" | "dut" => format!("Einde van {target}"),
-        "ja" | "jpn" => format!("{target}・完"),
-        "zh" | "zho" | "chi" => format!("{target} 完"),
-        "ko" | "kor" => format!("{target} 끝"),
+        "pt" => format!("Fim de {target}"),
+        "es" => format!("Fin de {target}"),
+        "fr" => format!("Fin de {target}"),
+        "de" => format!("Ende von {target}"),
+        "it" => format!("Fine di {target}"),
+        "nl" => format!("Einde van {target}"),
+        "ja" => format!("{target}・完"),
+        "zh" => format!("{target} 完"),
+        "ko" => format!("{target} 끝"),
         _ => format!("End of {target}"),
     }
 }
 
 /// Resolves both the effective printed lines AND default placeholder lines for a physical book's
-/// closing end page, localized by the work's language.
+/// closing end page, localized by the book's language.
 pub fn resolve_end_page_lines_for_work(work: &Work, book: &PhysicalBook) -> EndPageLines {
-    let lang = work.effective_language();
+    let lang = work.language_for(&book.layout);
     let book_sub = book
         .subtitle
         .as_deref()
@@ -190,7 +190,7 @@ fn volume_has_cursive_heading(work: &Work, book: &PhysicalBook) -> bool {
     if book.toc.enabled
         && book
             .toc
-            .effective_title(work.effective_language())
+            .effective_title(work.language_for(&book.layout))
             .chars()
             .any(is_cursive_joining_char)
     {
@@ -342,11 +342,12 @@ pub(crate) fn generate_typst_source_with_options(
     // When containers exist, they print as divider pages at heading level 1..depth,
     // and each chapter prints at its own `ancestor_depth + 1` so uneven nesting stays accurate.
     // Single-chapter or empty-node previews skip resolving titles across the entire work.
+    let lang = work.language_for(&book.layout);
     let resolved_titles: HashMap<NodeId, String> = if emit_dividers || nodes.len() > 1 {
-        work.resolved_titles()
+        work.resolved_titles_for(&book.layout)
     } else if let Some(single) = nodes.first() {
         let mut map = HashMap::with_capacity(1);
-        map.insert(single.id, work.resolved_node_title(single.id));
+        map.insert(single.id, work.resolved_node_title(single.id, lang));
         map
     } else {
         HashMap::new()
@@ -404,10 +405,10 @@ pub(crate) fn generate_typst_source_with_options(
         TextDirection::Ltr => "ltr",
         TextDirection::Rtl => "rtl",
     };
-    let typst_lang = sanitize_typst_lang(work.effective_language());
+    let typst_lang = typst_lang(lang);
     let font_expr = build_font_list_expr_with_extras(
         &[l.font_family.trim()],
-        work.effective_language(),
+        lang,
         fonts,
         &font_stack.ext_b_chars,
         &font_stack.extra_script_fallbacks,
@@ -420,7 +421,7 @@ pub(crate) fn generate_typst_source_with_options(
         .map(|hf| {
             build_font_list_expr_with_extras(
                 &[hf, l.font_family.trim()],
-                work.effective_language(),
+                lang,
                 fonts,
                 &font_stack.ext_b_chars,
                 &font_stack.extra_script_fallbacks,
@@ -442,7 +443,7 @@ pub(crate) fn generate_typst_source_with_options(
     };
     let cap_font_expr = build_font_list_expr_with_extras(
         &[cap_family, l.font_family.trim()],
-        work.effective_language(),
+        lang,
         fonts,
         &font_stack.ext_b_chars,
         &font_stack.extra_script_fallbacks,
@@ -823,7 +824,7 @@ pub(crate) fn generate_typst_source_with_options(
     if let Some(mono) = l.monospace_font() {
         let mono_expr = build_font_list_expr_with_extras(
             &[mono, l.font_family.trim()],
-            work.effective_language(),
+            lang,
             fonts,
             &font_stack.ext_b_chars,
             &font_stack.extra_script_fallbacks,
@@ -870,7 +871,7 @@ pub(crate) fn generate_typst_source_with_options(
     );
 
     if book.toc.enabled {
-        let toc_title = book.toc.effective_title(work.effective_language());
+        let toc_title = book.toc.effective_title(lang);
         if emitted_any_body {
             emit_recto_break(&mut out);
         }
@@ -1415,41 +1416,6 @@ fn emit_toc(
                 "#[\n  #set text(size: 8.8pt)\n  #set par(first-line-indent: 0pt, justify: false, leading: 2.2pt, spacing: 2.4pt)\n{bold_l1}{dotted_entry}  #outline(title: [{title}], depth: {depth}, indent: 0.9em)\n]\n"
             );
         }
-    }
-}
-
-pub(super) fn sanitize_typst_lang(raw: Option<&str>) -> String {
-    let Some(raw) = raw else {
-        return "en".to_string();
-    };
-    let primary = primary_lang_subtag(raw);
-    let mapped = match primary.as_str() {
-        "eng" => "en",
-        "ara" => "ar",
-        "heb" | "iw" => "he",
-        "jpn" => "ja",
-        "zho" | "chi" => "zh",
-        "kor" => "ko",
-        "pol" => "pl",
-        "ell" | "gre" => "el",
-        "ben" => "bn",
-        "tha" => "th",
-        "fra" | "fre" => "fr",
-        "deu" | "ger" => "de",
-        "spa" => "es",
-        "por" => "pt",
-        "ita" => "it",
-        "rus" => "ru",
-        "fas" | "per" => "fa",
-        "urd" => "ur",
-        "yid" | "ji" => "yi",
-        "in" => "id",
-        other => other,
-    };
-    if !mapped.is_empty() && mapped.parse::<typst::text::Lang>().is_ok() {
-        mapped.to_string()
-    } else {
-        "en".to_string()
     }
 }
 

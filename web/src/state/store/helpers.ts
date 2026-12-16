@@ -611,6 +611,7 @@ export function applyOptimisticTypography(
   if (patch.font_size_pt !== undefined) nextLayout.font_size_pt = patch.font_size_pt;
   if (patch.leading_pt !== undefined) nextLayout.leading_pt = patch.leading_pt;
   if (patch.indent_em !== undefined) nextLayout.indent_em = patch.indent_em;
+  if (patch.language !== undefined) nextLayout.language = patch.language?.trim() || null;
   if (patch.text_direction !== undefined) nextLayout.text_direction = patch.text_direction;
   if (patch.page_direction !== undefined) {
     nextLayout.page_direction = patch.page_direction;

@@ -137,7 +137,7 @@ pub struct LeafEstimateTable {
 impl LeafEstimateTable {
     pub fn build(work: &Work, layout: &LayoutSpec) -> Self {
         let reading = work.reading_order_nodes();
-        let resolved_titles = work.resolved_titles();
+        let resolved_titles = work.resolved_titles_for(layout);
         let ancestors_map = work.resolved_ancestor_containers_map(&resolved_titles);
         let mut rows = Vec::with_capacity(reading.len());
         let mut by_id = HashMap::with_capacity(reading.len());
@@ -1080,7 +1080,7 @@ fn build_draft_volumes(
         .unwrap_or(DEFAULT_PAPER_CALIPER_MM);
 
     let total_books = specs.len();
-    let pattern = subtitle_pattern
+    let mut pattern = subtitle_pattern
         .map(|text| subtitles::Pattern::new(work, text, total_books))
         .transpose()?;
     let mut generated = Vec::with_capacity(total_books);
@@ -1159,8 +1159,12 @@ fn build_draft_volumes(
         generated.push(spec.subtitle.is_none());
         if let Some(ref sub) = spec.subtitle {
             validate_text_field(sub, "split.subtitle", MAX_PAGE_SUBTITLE_CHARS)?;
-        } else if let Some(pattern) = &pattern {
-            spec.subtitle = pattern.render(idx, &spec.node_ids)?;
+        } else if let Some(pattern) = &mut pattern {
+            // A previous book with this name may donate its settings below.
+            let layout = prev_volumes
+                .get(idx)
+                .map_or(&fallback_layout, |v| &v.layout);
+            spec.subtitle = pattern.render(idx, &spec.node_ids, layout)?;
         }
     }
 
@@ -1180,6 +1184,13 @@ fn build_draft_volumes(
             .map(|v| v.toc.clone())
             .unwrap_or_default()
             .with_patch(spec.include_toc, spec.toc)?;
+        let layout = prev
+            .map(|v| v.layout.clone())
+            .unwrap_or_else(|| fallback_layout.clone());
+        let subtitle = match &mut pattern {
+            Some(pattern) if generated[idx] => pattern.render(idx, &spec.node_ids, &layout)?,
+            _ => spec.subtitle,
+        };
         let mut imposition = prev
             .map(|v| v.imposition.clone())
             .unwrap_or_else(|| fallback_imposition.clone());
@@ -1194,7 +1205,7 @@ fn build_draft_volumes(
         volumes.push(PhysicalBook {
             id: (idx + 1) as u32,
             title: spec.title,
-            subtitle: spec.subtitle,
+            subtitle,
             subtitle_pattern: subtitle_pattern
                 .filter(|_| generated[idx])
                 .map(str::to_owned),
@@ -1204,9 +1215,7 @@ fn build_draft_volumes(
                 .or_else(|| work.metadata.authors.first().cloned()),
             node_ids: spec.node_ids,
             toc,
-            layout: prev
-                .map(|v| v.layout.clone())
-                .unwrap_or_else(|| fallback_layout.clone()),
+            layout,
             imposition,
             paper_caliper_mm: prev.map(|v| v.paper_caliper_mm).unwrap_or(fallback_caliper),
         });
@@ -2137,7 +2146,7 @@ pub fn estimate_volume_pagination(
     continued_containers: &BTreeSet<NodeId>,
 ) -> VolumePaginationEstimate {
     let node_map = work.node_map();
-    let resolved_titles = work.resolved_titles();
+    let resolved_titles = work.resolved_titles_for(&vol.layout);
     let ancestors_map = work.resolved_ancestor_containers_map(&resolved_titles);
     estimate_volume_pagination_indexed(
         vol,
@@ -2714,7 +2723,7 @@ pub fn build_book_pages_sequence(
     // Walk the volume's chapters in reading order to emit printing container dividers (depth <= 2,
     // skipping continued containers), their `AfterDivider` inserts, and chapter-gap counts.
     let node_map = work.node_map();
-    let resolved_titles = work.resolved_titles();
+    let resolved_titles = work.resolved_titles_for(&vol.layout);
     let ancestors_map = work.resolved_ancestor_containers_map(&resolved_titles);
     let expanded = Work::expand_node_ids_with_map(&vol.node_ids, &node_map)
         .unwrap_or_else(|_| vol.node_ids.clone());
@@ -2852,7 +2861,7 @@ pub fn build_compiled_toc_preview(
     continued_containers: &BTreeSet<NodeId>,
 ) -> Vec<TocPreviewEntry> {
     let node_map = work.node_map();
-    let resolved_titles = work.resolved_titles();
+    let resolved_titles = work.resolved_titles_for(&vol.layout);
     let ancestors_map = work.resolved_ancestor_containers_map(&resolved_titles);
     let expanded = Work::expand_node_ids_with_map(&vol.node_ids, &node_map)
         .unwrap_or_else(|_| vol.node_ids.clone());
@@ -3616,7 +3625,7 @@ pub fn summarize_volumes_with_scale(project: &Project, scale: f64) -> Vec<Volume
             .collect(),
         crate::model::ProjectSource::Literary(work) => {
             let node_map = work.node_map();
-            let resolved_titles = work.resolved_titles();
+            let resolved_titles = work.resolved_titles_across(&project.volumes);
             let ancestors_map = work.resolved_ancestor_containers_map(&resolved_titles);
             let continued_all = project.containers_continued_all_with_map(work, &node_map);
             let empty_continued = BTreeSet::new();

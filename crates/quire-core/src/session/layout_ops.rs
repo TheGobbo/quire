@@ -9,11 +9,11 @@ use crate::impose::{plan::checked_page_range, plan_signatures_for_document};
 use crate::model::bounds::{BOUNDS, IntBound, MAX_PAGE_SUBTITLE_CHARS, MAX_PAGE_TITLE_CHARS};
 use crate::model::{
     AddedPagePosition, AssetId, Block, CreepMode, DropCapStyle, NodeId, PageArtworkFraming,
-    PhysicalBook, ProjectSource, Work, format_f64_compact, normalize_hex_color,
-    validate_text_field,
+    PhysicalBook, ProjectSource, Work, checked_language_tag, format_f64_compact,
+    normalize_hex_color, validate_text_field,
 };
 use crate::structure::{
-    build_book_pages_sequence, estimate_volume_pagination,
+    build_book_pages_sequence, estimate_volume_pagination, subtitles,
     unassigned_non_boilerplate_nodes_excluding, volume_printing_dividers,
 };
 use crate::trace::Stopwatch;
@@ -115,6 +115,12 @@ fn apply_typography_patch(
     }
     if let Some(v) = patch.indent_em {
         next.layout.indent_em = v;
+    }
+    if let Some(v) = patch.language {
+        next.layout.language = v
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| checked_language_tag(&s))
+            .transpose()?;
     }
     if let Some(v) = patch.text_direction {
         next.layout.text_direction = v;
@@ -423,6 +429,12 @@ fn apply_typography_patch(
         patch.chapter_overrides,
         patch.keep_with_next_blocks,
     )?;
+
+    if next.layout.language != vol.layout.language
+        && let Some(line) = subtitles::line_after(work, &project.volumes, &next)?
+    {
+        next.subtitle = line;
+    }
 
     // Validate candidate settings strictly BEFORE mutating live volume.
     next.toc = next.toc.with_patch(patch.include_toc, patch.toc)?;

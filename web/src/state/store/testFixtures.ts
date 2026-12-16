@@ -237,6 +237,14 @@ export function makeTestVolumeSettings(): VolumeSettingsView {
     bounds: TEST_CONTRACT_BOUNDS,
     effective_chapter_break_space_mm: 12,
     default_chapter_label: { before: 'Chapter ', after: '' },
+    default_toc_title: 'Contents',
+    language: {
+      automatic: 'en',
+      detected: true,
+      typeset: 'en',
+      hyphenates: true,
+      choices: ['en', 'pt', 'vi', 'zh-Hant'],
+    },
   };
 }
 

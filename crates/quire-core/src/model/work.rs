@@ -5,7 +5,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::warning_classify::StructuredWarning;
 
-use super::layout::{PageDirection, SourceWritingMode};
+use super::PhysicalBook;
+use super::language::primary_lang_subtag;
+use super::layout::{LayoutSpec, PageDirection, SourceWritingMode};
 
 /// Maximum literary tree nesting depth permitted across all importers and `.quire` archives
 /// (keeping JSON depth well below `serde_json`'s 128 recursion limit).
@@ -206,52 +208,6 @@ impl NodeKind {
     pub fn container_schema(_gen: &mut schemars::SchemaGenerator) -> schemars::Schema {
         schemars::json_schema!({ "type": "string", "enum": Self::CONTAINERS })
     }
-}
-
-/// Returns `true` when a BCP-47 language tag's primary subtag is a right-to-left script language.
-pub fn is_rtl_language(lang: &str) -> bool {
-    let primary = primary_lang_subtag(lang);
-    matches!(
-        primary.as_str(),
-        "ar" | "ara"
-            | "he"
-            | "heb"
-            | "iw"
-            | "fa"
-            | "fas"
-            | "per"
-            | "ur"
-            | "urd"
-            | "yi"
-            | "yid"
-            | "ji"
-            | "ps"
-            | "pus"
-            | "sd"
-            | "snd"
-            | "ug"
-            | "uig"
-            | "ckb"
-            | "dv"
-            | "div"
-            | "syr"
-    )
-}
-
-/// Returns `true` for Japanese and Chinese, where books are traditionally vertical/right-bound
-/// or horizontal/left-bound depending on edition.
-pub fn is_cjk_traditionally_vertical_language(lang: &str) -> bool {
-    let primary = primary_lang_subtag(lang);
-    matches!(primary.as_str(), "ja" | "jpn" | "zh" | "zho" | "chi")
-}
-
-/// Extracts the lowercased primary language subtag from a BCP-47 tag (e.g. `"zh-TW"` -> `"zh"`).
-pub fn primary_lang_subtag(lang: &str) -> String {
-    lang.trim()
-        .split(['-', '_'])
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -949,18 +905,18 @@ impl ChapterLabelWord {
 /// Chapter numbering words by primary language subtag, shared by the chapter label line and the
 /// fallback title of an untitled chapter. A language outside the table has no word.
 const CHAPTER_WORDS: &[(&[&str], &str, &str)] = &[
-    (&["", "en", "eng"], "Chapter ", ""),
-    (&["pt", "por", "es", "spa"], "Capítulo ", ""),
-    (&["fr", "fra", "fre"], "Chapitre ", ""),
-    (&["de", "deu", "ger"], "Kapitel ", ""),
-    (&["it", "ita"], "Capitolo ", ""),
-    (&["nl", "nld", "dut"], "Hoofdstuk ", ""),
-    (&["ar", "ara"], "الفصل ", ""),
-    (&["ru", "rus"], "Глава ", ""),
-    (&["pl", "pol"], "Rozdział ", ""),
-    (&["he", "heb"], "פרק ", ""),
-    (&["ja", "jpn", "zh", "zho", "chi"], "第", "章"),
-    (&["ko", "kor"], "제", "장"),
+    (&["", "en"], "Chapter ", ""),
+    (&["pt", "es"], "Capítulo ", ""),
+    (&["fr"], "Chapitre ", ""),
+    (&["de"], "Kapitel ", ""),
+    (&["it"], "Capitolo ", ""),
+    (&["nl"], "Hoofdstuk ", ""),
+    (&["ar"], "الفصل ", ""),
+    (&["ru"], "Глава ", ""),
+    (&["pl"], "Rozdział ", ""),
+    (&["he"], "פרק ", ""),
+    (&["ja", "zh"], "第", "章"),
+    (&["ko"], "제", "장"),
 ];
 
 fn chapter_word_parts(lang: Option<&str>) -> Option<(&'static str, &'static str)> {
@@ -977,35 +933,35 @@ pub fn localized_untitled_label(lang: Option<&str>, kind: NodeKind, ordinal: usi
     let primary = lang.map(primary_lang_subtag).unwrap_or_default();
     match kind {
         NodeKind::Part => match primary.as_str() {
-            "pt" | "por" | "es" | "spa" | "it" | "ita" => format!("Parte {ordinal}"),
-            "fr" | "fra" | "fre" => format!("Partie {ordinal}"),
-            "de" | "deu" | "ger" => format!("Teil {ordinal}"),
-            "nl" | "nld" | "dut" => format!("Deel {ordinal}"),
-            "ja" | "jpn" | "zh" | "zho" | "chi" => format!("第{ordinal}部"),
-            "ko" | "kor" => format!("제{ordinal}부"),
-            "" | "en" | "eng" => format!("Part {ordinal}"),
+            "pt" | "es" | "it" => format!("Parte {ordinal}"),
+            "fr" => format!("Partie {ordinal}"),
+            "de" => format!("Teil {ordinal}"),
+            "nl" => format!("Deel {ordinal}"),
+            "ja" | "zh" => format!("第{ordinal}部"),
+            "ko" => format!("제{ordinal}부"),
+            "" | "en" => format!("Part {ordinal}"),
             _ => ordinal.to_string(),
         },
         NodeKind::Volume => match primary.as_str() {
-            "es" | "spa" => format!("Volumen {ordinal}"),
-            "de" | "deu" | "ger" => format!("Band {ordinal}"),
-            "nl" | "nld" | "dut" => format!("Deel {ordinal}"),
-            "ja" | "jpn" | "zh" | "zho" | "chi" => format!("第{ordinal}巻"),
-            "ko" | "kor" => format!("제{ordinal}권"),
-            "" | "en" | "eng" | "pt" | "por" | "fr" | "fra" | "fre" | "it" | "ita" => {
+            "es" => format!("Volumen {ordinal}"),
+            "de" => format!("Band {ordinal}"),
+            "nl" => format!("Deel {ordinal}"),
+            "ja" | "zh" => format!("第{ordinal}巻"),
+            "ko" => format!("제{ordinal}권"),
+            "" | "en" | "pt" | "fr" | "it" => {
                 format!("Volume {ordinal}")
             }
             _ => ordinal.to_string(),
         },
         NodeKind::Book => match primary.as_str() {
-            "pt" | "por" => format!("Livro {ordinal}"),
-            "es" | "spa" | "it" | "ita" => format!("Libro {ordinal}"),
-            "fr" | "fra" | "fre" => format!("Livre {ordinal}"),
-            "de" | "deu" | "ger" => format!("Buch {ordinal}"),
-            "nl" | "nld" | "dut" => format!("Boek {ordinal}"),
-            "ja" | "jpn" | "zh" | "zho" | "chi" => format!("第{ordinal}書"),
-            "ko" | "kor" => format!("제{ordinal}권"),
-            "" | "en" | "eng" => format!("Book {ordinal}"),
+            "pt" => format!("Livro {ordinal}"),
+            "es" | "it" => format!("Libro {ordinal}"),
+            "fr" => format!("Livre {ordinal}"),
+            "de" => format!("Buch {ordinal}"),
+            "nl" => format!("Boek {ordinal}"),
+            "ja" | "zh" => format!("第{ordinal}書"),
+            "ko" => format!("제{ordinal}권"),
+            "" | "en" => format!("Book {ordinal}"),
             _ => ordinal.to_string(),
         },
         NodeKind::Chapter => match chapter_word_parts(lang) {
@@ -1013,15 +969,15 @@ pub fn localized_untitled_label(lang: Option<&str>, kind: NodeKind, ordinal: usi
             None => ordinal.to_string(),
         },
         NodeKind::FrontMatter | NodeKind::BackMatter => match primary.as_str() {
-            "pt" | "por" => format!("Seção {ordinal}"),
-            "es" | "spa" => format!("Sección {ordinal}"),
-            "fr" | "fra" | "fre" => format!("Section {ordinal}"),
-            "de" | "deu" | "ger" => format!("Abschnitt {ordinal}"),
-            "it" | "ita" => format!("Sezione {ordinal}"),
-            "nl" | "nld" | "dut" => format!("Sectie {ordinal}"),
-            "ja" | "jpn" | "zh" | "zho" | "chi" => format!("第{ordinal}節"),
-            "ko" | "kor" => format!("제{ordinal}절"),
-            "" | "en" | "eng" => format!("Section {ordinal}"),
+            "pt" => format!("Seção {ordinal}"),
+            "es" => format!("Sección {ordinal}"),
+            "fr" => format!("Section {ordinal}"),
+            "de" => format!("Abschnitt {ordinal}"),
+            "it" => format!("Sezione {ordinal}"),
+            "nl" => format!("Sectie {ordinal}"),
+            "ja" | "zh" => format!("第{ordinal}節"),
+            "ko" => format!("제{ordinal}절"),
+            "" | "en" => format!("Section {ordinal}"),
             _ => ordinal.to_string(),
         },
     }
@@ -1043,10 +999,64 @@ impl Work {
             .or(self.metadata.language.as_deref())
     }
 
+    /// The language a volume is set in: the binder's override, else the manuscript's own.
+    pub fn language_for<'a>(&'a self, layout: &'a LayoutSpec) -> Option<&'a str> {
+        layout.language().or_else(|| self.effective_language())
+    }
+
+    /// The binder's language override for every node that prints under one. A node follows the
+    /// first volume that holds it, and a container the first volume that holds one of its nodes.
+    pub(crate) fn language_overrides<'v>(
+        &self,
+        volumes: &'v [PhysicalBook],
+    ) -> HashMap<NodeId, &'v str> {
+        if volumes.iter().all(|v| v.layout.language().is_none()) {
+            return HashMap::new();
+        }
+        let node_map = self.node_map();
+        let ancestors = self.ancestor_containers_map();
+        let mut by_node: HashMap<NodeId, Option<&str>> = HashMap::new();
+        for vol in volumes {
+            let expanded = Self::expand_node_ids_with_map(&vol.node_ids, &node_map)
+                .unwrap_or_else(|_| vol.node_ids.clone());
+            for id in expanded {
+                let containers = ancestors.get(&id).into_iter().flatten();
+                for id in containers.map(|&(id, _)| id).chain([id]) {
+                    by_node.entry(id).or_insert_with(|| vol.layout.language());
+                }
+            }
+        }
+        by_node
+            .into_iter()
+            .filter_map(|(id, lang)| Some((id, lang?)))
+            .collect()
+    }
+
     /// Resolves display/typeset titles for every node in `self.tree` in a single `O(N)` pass.
     /// Titled nodes keep their exact `node.title`; untitled nodes (`node.title.trim().is_empty()`)
     /// receive sequential language-localized fallback labels (`"Chapter 1"`, `"Part 1"`, etc.).
     pub fn resolved_titles(&self) -> HashMap<NodeId, String> {
+        self.titles_in(self.effective_language(), &HashMap::new())
+    }
+
+    /// [`Self::resolved_titles`] as one volume prints them, in that volume's language.
+    pub(crate) fn resolved_titles_for(&self, layout: &LayoutSpec) -> HashMap<NodeId, String> {
+        self.titles_in(self.language_for(layout), &HashMap::new())
+    }
+
+    /// [`Self::resolved_titles`] for the whole work, each node in the language of its volume.
+    pub(crate) fn resolved_titles_across(
+        &self,
+        volumes: &[PhysicalBook],
+    ) -> HashMap<NodeId, String> {
+        self.titles_in(self.effective_language(), &self.language_overrides(volumes))
+    }
+
+    fn titles_in(
+        &self,
+        base: Option<&str>,
+        overrides: &HashMap<NodeId, &str>,
+    ) -> HashMap<NodeId, String> {
         #[derive(Default)]
         struct Counters {
             part: usize,
@@ -1057,7 +1067,8 @@ impl Work {
         }
         fn walk(
             nodes: &[LiteraryNode],
-            lang: Option<&str>,
+            base: Option<&str>,
+            overrides: &HashMap<NodeId, &str>,
             counters: &mut Counters,
             out: &mut HashMap<NodeId, String>,
         ) {
@@ -1090,34 +1101,39 @@ impl Work {
                     }
                 };
                 let resolved = if is_untitled {
+                    let lang = overrides.get(&node.id).copied().or(base);
                     localized_untitled_label(lang, node.kind, ord)
                 } else {
                     node.title.clone()
                 };
                 out.insert(node.id, resolved);
                 if !node.children.is_empty() {
-                    walk(&node.children, lang, counters, out);
+                    walk(&node.children, base, overrides, counters, out);
                 }
             }
         }
         let mut out = HashMap::new();
         walk(
             &self.tree,
-            self.effective_language(),
+            base,
+            overrides,
             &mut Counters::default(),
             &mut out,
         );
         out
     }
 
-    /// Resolves the display/typeset title for a single node (empty string if not found).
-    pub fn resolved_node_title(&self, node_id: NodeId) -> String {
+    /// Resolves the display/typeset title for a single node (empty string if not found), with the
+    /// fallback label of an untitled node in `lang`.
+    pub(crate) fn resolved_node_title(&self, node_id: NodeId, lang: Option<&str>) -> String {
         if let Some(node) = self.find_node(node_id)
             && !node.title.trim().is_empty()
         {
             return node.title.clone();
         }
-        self.resolved_titles().remove(&node_id).unwrap_or_default()
+        self.titles_in(lang, &HashMap::new())
+            .remove(&node_id)
+            .unwrap_or_default()
     }
 
     /// Builds a single-pass `O(N)` map from every `NodeId` to its ancestor container trail

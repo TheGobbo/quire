@@ -846,7 +846,7 @@ pub(crate) fn preview_chapter_window_with_cache(
         asset_cache,
     );
 
-    let display_title = work.resolved_node_title(node.id);
+    let display_title = work.resolved_node_title(node.id, work.language_for(&book.layout));
     // Never spend preview pages on outer Volume/Part half-title dividers; preview the chapter itself.
     let zero_heading_tracking = volume_zero_heading_tracking(work, book)
         || display_title.chars().any(is_cursive_joining_char);
@@ -1089,7 +1089,8 @@ pub(crate) fn preview_divider_page_with_cache(
         asset_cache,
     );
 
-    let container_display_title = work.resolved_node_title(container.id);
+    let container_display_title =
+        work.resolved_node_title(container.id, work.language_for(&book.layout));
     let depth = (work.ancestor_containers(container.id).len() + 1).min(2);
     let zero_heading_tracking = volume_zero_heading_tracking(work, book)
         || container_display_title.chars().any(is_cursive_joining_char);
@@ -1694,7 +1695,7 @@ fn compile_document_with_cache(
     }
 
     let node_map = work.node_map();
-    let resolved_titles = work.resolved_titles();
+    let resolved_titles = work.resolved_titles_for(&book.layout);
     let expanded_ids = crate::model::Work::expand_node_ids_with_map(&book.node_ids, &node_map)
         .unwrap_or_else(|_| book.node_ids.clone());
     let mut titles_by_id: HashMap<NodeId, String> = HashMap::with_capacity(expanded_ids.len());
