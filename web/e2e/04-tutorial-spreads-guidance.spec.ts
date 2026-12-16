@@ -642,7 +642,11 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     const hornResponsePromise = page.waitForResponse((res) =>
       /party-horn[^/]*\.mp3$/i.test(new URL(res.url()).pathname),
     );
+    const markedFace = page.getByTestId('imposed-side-8');
+    await expect(markedFace.locator('canvas')).toBeVisible({ timeout: 30_000 });
+    await expect(markedFace.getByTestId('sheet-fold-guides')).toHaveCount(0);
     await expectTutorialStepDone(page, 6);
+    await expect(markedFace.getByTestId('sheet-fold-guides')).toBeVisible();
     await expect(studio).toHaveAttribute('data-quire-canvas-view', 'imposed');
     await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible();
 
@@ -984,7 +988,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     expect(progress).toMatchObject({ v: 2, status: 'done', step: TUTORIAL_STEP_COUNT, total: TUTORIAL_STEP_COUNT });
   });
 
-  test('returning to the bookshelf waits for busy work and yields to open dialogs', async ({ page }) => {
+  test('returning to the bookshelf waits for busy work and yields to open dialogs', async ({ page }, testInfo) => {
     const id = (name: string) => page.getByTestId(name);
     await openTutorialBook(page, { width: 1366, height: 768 });
     await jumpToStep(page, TUTORIAL_STEP_COUNT);
@@ -993,6 +997,9 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expect(id('tutorial-finish')).not.toContainText('PDF');
     await expect(home).toBeEnabled();
     await id('ribbon-tab-typeset').click();
+    // The download lesson already compiled this book. Change the layout to require a new pass.
+    await id('switch-justify').click();
+    await expect(id('ribbon-compile-book')).toBeEnabled();
     await whilePending(page, 'compile', () => id('ribbon-compile-book').click(), async () => {
       await expect(home).toBeDisabled();
       await expect(id('tutorial-finish-explore')).toBeEnabled();
@@ -1004,6 +1011,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await page.keyboard.press('Escape');
     await expect(home).toBeEnabled();
     await home.click();
+    if (testInfo.project.name === 'local-native') await id('confirm-close-book').click();
     await expect(id('welcome-dropzone')).toBeVisible();
     await expect(id('welcome-import-file')).toBeVisible();
   });

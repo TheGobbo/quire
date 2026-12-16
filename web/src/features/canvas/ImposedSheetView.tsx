@@ -65,7 +65,7 @@ export function toggleSheetBackIndex(
  */
 let imposedProjectGen: number | null = null;
 
-export function ImposedSheetView() {
+export function ImposedSheetView({ sewingSide }: { sewingSide?: number | null }) {
   const i18n = useI18n();
   const { t, formatNumber } = i18n;
   const isPhone = usePhoneLayout();
@@ -410,7 +410,8 @@ export function ImposedSheetView() {
                     intent="print"
                     fill
                   />
-                  {showPrintGuides && (
+                  {/* On the example face the dashed fold would cover the printed sewing marks. */}
+                  {showPrintGuides && idx !== sewingSide && (
                     <FoldGuides
                       testId="sheet-fold-guides"
                       vertical={verticalFoldFracs}

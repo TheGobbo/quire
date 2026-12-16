@@ -309,17 +309,24 @@ function guardRing(s: TutorialSlice, env: RingEnv, enabled: boolean): readonly s
   return ribbonCommand(s, env, 'typeset', ready ? 'ribbon-compile-book' : 'switch-widow-control');
 }
 
+// The core chooses which face carries the centre fold. A one-sided print pass can omit it.
+export function sewingExample(s: TutorialSlice, m: SampleManifest = SAMPLE_MANIFEST): number | null {
+  const imposed = selectCurrentSheets(s);
+  if (!imposed?.plan) return null;
+  const { plan, imposition: spec, imposition_summary: summary } = imposed;
+  const center = plan.sheets_per_sig[0];
+  if (!center || spec.sewing_marks.mode !== m.expected.sewingMode) return null;
+  const face = summary.centerfold_is_back ? 'back' : 'front';
+  if (spec.duplex_mode === (face === 'back' ? 'fronts_only' : 'backs_only')) return null;
+  return encodeOutputSide(center, face, plan.total_sheets, spec.duplex_mode, spec.reverse_manual_backs);
+}
+
 /** Put the evidence on screen as soon as Sheets opens, including a direct jump to Download. */
 export function showSewingMarks(s: StudioStore, m: SampleManifest) {
-  const imposed = selectCurrentSheets(s);
-  if (!imposed?.plan) return;
-  const { plan, imposition: spec } = imposed;
-  const center = plan.sheets_per_sig[0];
-  const showMarks = center && spec.duplex_mode !== 'fronts_only' && spec.sewing_marks.mode === m.expected.sewingMode;
-  if (s.canvasView !== 'imposed') s.switchCanvasView('imposed', { syncPosition: !showMarks });
-  if (!showMarks) return;
-  const side = encodeOutputSide(center, 'back', plan.total_sheets, spec.duplex_mode, spec.reverse_manual_backs);
-  if (side !== s.activeSheetIndex) s.setActiveSheetIndex(side);
+  if (!selectCurrentSheets(s)?.plan) return;
+  const side = sewingExample(s, m);
+  if (s.canvasView !== 'imposed') s.switchCanvasView('imposed', { syncPosition: side === null });
+  if (side !== null && side !== s.activeSheetIndex) s.setActiveSheetIndex(side);
 }
 
 function sheetsRequested(s: TutorialSlice, { starter }: CheckContext): boolean {

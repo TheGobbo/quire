@@ -275,7 +275,7 @@ function CanvasArea() {
         </LazySlot>
       ) : canvasView === 'imposed' ? (
         <LazySlot resetKey={canvasView} onError={handleCanvasViewError}>
-          <ImposedSheetView />
+          <ImposedSheetView sewingSide={guide.sewingSide} />
         </LazySlot>
       ) : (
         <SpreadView markBreaks={guide.result === 'tutorial.result.break'} />
