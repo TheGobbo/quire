@@ -15,7 +15,7 @@ use crate::host::{HostOpError, PendingFile};
 
 mod save;
 
-const MAX_CHECKPOINTS: usize = 8;
+const CHECKPOINT_WINDOW: usize = 8;
 const AUTO_TAG: &str = "auto";
 static SLUG_FALLBACK_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -347,19 +347,14 @@ fn commit_bookshelf_save_at(
         .then(|| PendingFile::write(&current_path, archive.bytes))
         .transpose()?;
 
-    // Preserve an unsnapshotted prior revision, including before tagged saves.
-    if let Some(previous) = existing
-        && !unchanged
-        && !latest_checkpoint_matches(&cp_dir, previous, None)
-    {
+    let (backup, tag) = plan_checkpoints(&cp_dir, existing, archive.revision, label);
+    if backup {
         save.checkpoint(now_unix, AUTO_TAG, |path| {
             PendingFile::copy(&current_path, path)
         })?;
     }
 
-    if let Some(tag) = label.and_then(sanitize_checkpoint_tag)
-        && !latest_checkpoint_matches(&cp_dir, archive.revision, Some(&tag))
-    {
+    if let Some(tag) = tag {
         save.checkpoint(now_unix, &tag, |path| {
             PendingFile::write(path, archive.bytes)
         })?;
@@ -567,18 +562,52 @@ fn list_checkpoints(cp_dir: &Path) -> Vec<String> {
     names
 }
 
-/// Plan metadata and cleanup together. Labels have first claim on the eight
-/// slots, but the restore list stays newest first across both kinds of save.
-fn checkpoint_retention(names: Vec<String>) -> (Vec<String>, Vec<String>) {
-    if names.len() <= MAX_CHECKPOINTS {
-        return (names, Vec::new());
-    }
-    let mut labeled = names
+fn retained_labels(names: &[String]) -> impl Iterator<Item = &String> {
+    names
         .iter()
         .filter(|name| !checkpoint_has_tag(name, AUTO_TAG))
-        .count()
-        .min(MAX_CHECKPOINTS);
-    let mut automatic = MAX_CHECKPOINTS - labeled;
+        .take(CHECKPOINT_WINDOW)
+}
+
+/// Decide both writes before staging either. A retry can find its label
+/// behind an automatic backup, and a new label can evict the oldest one.
+fn plan_checkpoints(
+    dir: &Path,
+    current: Option<ArchiveRevision>,
+    incoming: ArchiveRevision,
+    label: Option<&str>,
+) -> (bool, Option<String>) {
+    let names = list_checkpoints(dir);
+    let mut labels: Vec<_> = retained_labels(&names).collect();
+    let tag = label.and_then(sanitize_checkpoint_tag).filter(|tag| {
+        !labels
+            .iter()
+            .any(|name| checkpoint_has_tag(name, tag) && checkpoint_matches(dir, name, incoming))
+    });
+    if tag.is_some() {
+        labels.truncate(CHECKPOINT_WINDOW - 1);
+    }
+    // These labels and the newest automatic copy are guaranteed to survive.
+    // Avoid scanning older rolling archives under the exclusive shelf lock.
+    let latest_auto = names.iter().find(|name| checkpoint_has_tag(name, AUTO_TAG));
+    let backup = current.is_some_and(|previous| {
+        previous != incoming
+            && !latest_auto
+                .into_iter()
+                .chain(labels)
+                .any(|name| checkpoint_matches(dir, name, previous))
+    });
+    (backup, tag)
+}
+
+/// Reserve one rolling backup even when all eight label slots are occupied.
+/// Keep the restore list newest first across both kinds of checkpoint.
+fn checkpoint_retention(names: Vec<String>) -> (Vec<String>, Vec<String>) {
+    if names.len() <= CHECKPOINT_WINDOW {
+        return (names, Vec::new());
+    }
+    let mut labeled = retained_labels(&names).count();
+    let mut automatic = (CHECKPOINT_WINDOW - labeled).max(1);
     names.into_iter().partition(|name| {
         let slots = if checkpoint_has_tag(name, AUTO_TAG) {
             &mut automatic
@@ -613,18 +642,8 @@ fn stream_sha256_reader(mut reader: impl Read) -> std::io::Result<[u8; 32]> {
     Ok(hasher.finalize())
 }
 
-fn latest_checkpoint_matches(
-    cp_dir: &Path,
-    expected: ArchiveRevision,
-    expected_tag: Option<&str>,
-) -> bool {
-    let Some(latest) = list_checkpoints(cp_dir).into_iter().next() else {
-        return false;
-    };
-    if expected_tag.is_some_and(|tag| !checkpoint_has_tag(&latest, tag)) {
-        return false;
-    }
-    let Ok(file) = File::open(cp_dir.join(latest)) else {
+fn checkpoint_matches(cp_dir: &Path, name: &str, expected: ArchiveRevision) -> bool {
+    let Ok(file) = File::open(cp_dir.join(name)) else {
         return false;
     };
     file.metadata().is_ok_and(|meta| meta.len() == expected.len)
@@ -895,7 +914,7 @@ mod tests {
         let store = BookshelfStore::new(tmp.clone());
         let mut session = sample_session();
         let mut active = None;
-        for i in 0..MAX_CHECKPOINTS {
+        for i in 0..CHECKPOINT_WINDOW {
             let (_, next) = store
                 .save(
                     &mut session,
@@ -910,8 +929,11 @@ mod tests {
         let before = store.list().unwrap().remove(0);
         let meta = fs::read(dir.join("meta.json")).unwrap();
         let saved = fs::read(dir.join("current.quire")).unwrap();
-        assert_eq!(before.checkpoints.len(), MAX_CHECKPOINTS);
+        assert_eq!(before.checkpoints.len(), CHECKPOINT_WINDOW);
         let mut pending = save::PendingSave::start(&dir).unwrap();
+        pending
+            .checkpoint(1, AUTO_TAG, |path| PendingFile::write(path, &saved))
+            .unwrap();
         pending
             .checkpoint(1, "test", |path| PendingFile::write(path, b"trial"))
             .unwrap();
@@ -933,7 +955,7 @@ mod tests {
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(&tmp).unwrap();
         fs::write(tmp.join("cp-800-auto-latest.quire"), b"old").unwrap();
-        for i in 1..=MAX_CHECKPOINTS * 2 {
+        for i in 1..=CHECKPOINT_WINDOW * 2 {
             let name = unique_checkpoint_name(&tmp, 800 - i as u64, "draft").unwrap();
             fs::write(tmp.join(&name), i.to_string()).unwrap();
             let (_, obsolete) = checkpoint_retention(list_checkpoints(&tmp));
@@ -1032,7 +1054,7 @@ mod tests {
         // Pruning to eight drops the four oldest (`0001`..`0004`).
         let (_, obsolete) = checkpoint_retention(list_checkpoints(&cp_dir));
         prune_old_checkpoints(&cp_dir, obsolete);
-        assert_eq!(list_checkpoints(&cp_dir), newest_first[..MAX_CHECKPOINTS]);
+        assert_eq!(list_checkpoints(&cp_dir), newest_first[..CHECKPOINT_WINDOW]);
         for dropped in &written[..4] {
             assert!(!cp_dir.join(dropped).exists(), "{dropped} should be pruned");
         }
@@ -1050,7 +1072,7 @@ mod tests {
         let sec = 1_700_000_000u64;
 
         // Initial save (`REV_0`) followed by 11 rapid unlabeled saves (`REV_1`..`REV_11`) in the
-        // exact same Unix second -> 11 checkpoints created, rolling window of MAX_CHECKPOINTS (8).
+        // exact same Unix second -> 11 checkpoints created, rolling window of CHECKPOINT_WINDOW (8).
         let mut last_entry = None;
         for rev in 0..=11usize {
             let payload = format!("REV_{rev}");
@@ -1073,7 +1095,7 @@ mod tests {
             );
         }
         let entry = last_entry.unwrap();
-        assert_eq!(entry.checkpoints.len(), MAX_CHECKPOINTS);
+        assert_eq!(entry.checkpoints.len(), CHECKPOINT_WINDOW);
 
         // Current archive holds REV_11; retained checkpoints newest-first hold REV_10 down to REV_3.
         let current = read_bookshelf_archive_in(&tmp, "rapid-book", None).unwrap();
@@ -1090,7 +1112,7 @@ mod tests {
         let expected: Vec<String> = (3..=10).rev().map(|r| format!("REV_{r}")).collect();
         assert_eq!(
             restored, expected,
-            "rapid same-second saves past MAX_CHECKPOINTS must retain REV_10..=REV_3: {:?}",
+            "rapid same-second saves past CHECKPOINT_WINDOW must retain REV_10..=REV_3: {:?}",
             entry.checkpoints
         );
 
@@ -1098,10 +1120,10 @@ mod tests {
     }
 
     #[test]
-    fn routine_saves_preserve_labels_and_use_remaining_slots_for_recent_revisions() {
+    fn routine_saves_preserve_labels_and_the_latest_unlabelled_revisions() {
         let root = std::env::temp_dir().join(format!("quire-shelf-labels-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        for labels in 1..=MAX_CHECKPOINTS {
+        for labels in 0..=CHECKPOINT_WINDOW {
             let id = format!("book-{labels}");
             let dir = root.join(&id);
             let write = |revision: usize, label: Option<&str>| {
@@ -1127,7 +1149,7 @@ mod tests {
                 named.push(write(i, Some(label)).checkpoints[0].clone());
             }
             named.reverse();
-            for revision in labels..labels + MAX_CHECKPOINTS + 3 {
+            for revision in labels..labels + CHECKPOINT_WINDOW + 3 {
                 let entry = write(revision, None);
                 let names = entry.checkpoints;
                 assert_eq!(names, read_entry(&dir).unwrap().unwrap().checkpoints);
@@ -1136,7 +1158,7 @@ mod tests {
                     names.ends_with(&named),
                     "lost a label on save {revision}: {names:?}"
                 );
-                let automatic = (revision - labels).min(MAX_CHECKPOINTS - labels);
+                let automatic = (revision - labels).min((CHECKPOINT_WINDOW - labels).max(1));
                 assert_eq!(names.len(), labels + automatic);
                 let versions: Vec<_> = names
                     .iter()
@@ -1154,6 +1176,93 @@ mod tests {
                     [revision as u8]
                 );
             }
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn saving_restored_labels_keeps_the_displaced_book_recoverable() {
+        let root = std::env::temp_dir().join(format!("quire-shelf-restore-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let store = BookshelfStore::new(root.clone());
+        for count in (1..=CHECKPOINT_WINDOW).rev() {
+            let id = format!("book-{count}");
+            let mut session = sample_session();
+            let mut active = None;
+            for n in 0..count {
+                session
+                    .edit_block(NodeId(1), 0, format!("Label {n}"))
+                    .unwrap();
+                let (_, next) = store
+                    .save(
+                        &mut session,
+                        Some(&id),
+                        Some(&format!("proof-{n}")),
+                        active.as_ref(),
+                    )
+                    .unwrap();
+                active = Some(next);
+            }
+            session
+                .edit_block(NodeId(1), 0, "Latest work".into())
+                .unwrap();
+            let (book, _) = store
+                .save(&mut session, None, None, active.as_ref())
+                .unwrap();
+            let read = |cp: Option<&str>| {
+                store
+                    .read_archive(&id, cp, Some(&book.book_key))
+                    .unwrap()
+                    .unwrap()
+            };
+            let latest = read(None);
+            assert_eq!(book.checkpoints.len(), count);
+            // A second restore must not replace the only backup with a duplicate of a label.
+            for (n, name) in (0..count).rev().zip(&book.checkpoints) {
+                let requested = read(Some(name));
+                let (_, opened) = store
+                    .open(&mut session, &id, Some(name), Some(&book.book_key))
+                    .unwrap();
+                let (saved, next) = store.save(&mut session, None, None, Some(&opened)).unwrap();
+                assert_eq!(read(None), requested);
+                assert!(
+                    book.checkpoints
+                        .iter()
+                        .all(|cp| saved.checkpoints.contains(cp))
+                );
+                assert!(
+                    saved.checkpoints.iter().any(|cp| read(Some(cp)) == latest),
+                    "lost the displaced revision after restoring {name} with {count} labels"
+                );
+                // A retry after the automatic backup moved to the front must
+                // not spend another label slot on the same name and bytes.
+                let tag = format!("proof-{n}");
+                let (retry, next) = store
+                    .save(&mut session, None, Some(&tag), Some(&next))
+                    .unwrap();
+                assert_eq!(retry.checkpoints, saved.checkpoints);
+                active = Some(next);
+            }
+
+            // The oldest label is now current. A new label can evict that name,
+            // but the revision it names must still be recoverable.
+            let outgoing = read(None);
+            session
+                .edit_block(NodeId(1), 0, "New proof".into())
+                .unwrap();
+            let (saved, _) = store
+                .save(&mut session, None, Some("new-proof"), active.as_ref())
+                .unwrap();
+            assert!(
+                saved
+                    .checkpoints
+                    .iter()
+                    .any(|cp| read(Some(cp)) == outgoing)
+            );
+            assert_eq!(
+                saved.checkpoints,
+                read_entry(&root.join(&id)).unwrap().unwrap().checkpoints
+            );
         }
         let _ = fs::remove_dir_all(root);
     }
