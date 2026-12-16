@@ -1,0 +1,3158 @@
+{
+  "version": 1,
+  "description": "Repo-native semantic bookbinding, imposition, typography, and Studio glossary for Quire. Consult this file before adding or editing any string in web/src/i18n/locales/*.json or web/src/i18n/landing/*.json. Enforced by web/src/i18n/locales.test.ts.",
+  "locales": {
+    "en": {
+      "label": "English",
+      "address": "neutral second person (you / your)",
+      "imperativeStyle": "Concise Title Case or imperative verbs for buttons and menus; plain, factual imperatives for hints, warnings, and errors.",
+      "quotes": "Curly double quotes (“…”) or straight quotes where technical syntax is shown.",
+      "punctuationNotes": "No em-dashes in UI copy; use colons, commas, or parentheses instead.",
+      "rationale": "English is the reference catalog. Keep short UI labels crisp and authentic, and explain specialist bindery concepts in tooltips and hints.",
+      "registerChecks": []
+    },
+    "pt-BR": {
+      "label": "Português (Brasil)",
+      "address": "second person você (você / seu / sua / seus / suas)",
+      "imperativeStyle": "Infinitive for short button, menu, and tooltip actions (Abrir arquivo, Baixar PDF); você-imperative (3rd-person subjunctive: Abra, Escolha, Salve, Confira, Reduza) for full-sentence guidance, warnings, and errors.",
+      "quotes": "Double quotes (“…” or \"…\"); avoid European/French guillemets («…»).",
+      "punctuationNotes": "Zero em-dashes. Use Brazilian Portuguese orthography and terminology (encadernação artesanal, produção gráfica, tipografia editorial).",
+      "rationale": "Brazilian Portuguese software and craft tutorials consistently use você with infinitive labels and você-imperatives. Never mix tu/teu/tua.",
+      "registerChecks": [
+        {
+          "pattern": "(?:tu|teu|tua|teus|tuas|contigo)",
+          "match": "wordRegex",
+          "reason": "Use 'você' / 'seu' / 'sua' consistently in pt-BR; never mix 'tu' / 'teu' / 'tua'."
+        },
+        {
+          "pattern": "[«»]",
+          "match": "regex",
+          "reason": "Use double quotes rather than French/Spanish guillemets («») in pt-BR."
+        }
+      ]
+    },
+    "es": {
+      "label": "Español",
+      "address": "informal second person tú (tú / tu / tus / ti)",
+      "imperativeStyle": "Infinitive for short button and menu labels (Abrir archivo, Guardar .quire); tú-imperative (Abre, Elige, Usa, Guarda, Revisa, Reduce, Comprueba) for full-sentence guidance, warnings, and errors.",
+      "quotes": "Spanish angular guillemets («…») with no interior spaces.",
+      "punctuationNotes": "Zero em-dashes. Use neutral pan-Hispanic bookbinding and typography terms (encuadernación, artes gráficas, tipografía editorial).",
+      "rationale": "Quire's Spanish landing page and Studio are consistently written in informal tú. Never mix usted/ustedes or formal imperatives.",
+      "registerChecks": [
+        {
+          "pattern": "(?:usted|ustedes)",
+          "match": "wordRegex",
+          "reason": "Use informal 'tú' consistently in Spanish; never mix 'usted' / 'ustedes'."
+        },
+        {
+          "pattern": "(?:^|[.!?]\\s+)(?:Abra|Elija|Seleccione|Haga|Utilice|Guarde|Cierre|Pulse|Arrastre|Pruebe|Compruebe|Verifique|Revise|Añada|Agregue|Elimine|Quite|Cambie|Modifique|Aumente|Reduzca|Disminuya|Active|Desactive|Descargue|Importe|Exporte|Aplique|Copie|Pegue|Busque|Escriba|Introduzca|Ingrese|Mantenga|Deje|Vuelva|Intente|Edite|Cree|Mueva|Recargue|Actualice|Configure|Establezca|Consulte|Reemplace|Combine|Divida|Separe)(?![\\p{L}\\p{N}])",
+          "match": "regex",
+          "caseSensitive": true,
+          "reason": "Use informal 'tú' imperatives (Abre, Elige, Guarda, Usa) rather than formal 'usted' imperatives in Spanish."
+        }
+      ]
+    },
+    "fr": {
+      "label": "Français",
+      "address": "formal second person vous (vous / votre / vos)",
+      "imperativeStyle": "Infinitive for short button, menu, and tooltip actions (Ouvrir un fichier, Enregistrer .quire); vous-imperative (Ouvrez, Choisissez, Vérifiez, Enregistrez, Utilisez) for full-sentence guidance, warnings, and errors.",
+      "quotes": "French guillemets with interior non-breaking spaces (« … »).",
+      "punctuationNotes": "Non-breaking space (\\u00a0 or \\u202f) before ; : ? ! and inside « … ». Zero em-dashes. Follow classical French reliure and typographie vocabulary.",
+      "rationale": "French creative and publishing software universally uses vous. Keep vous across Studio and landing pages, with zero stray tu forms.",
+      "registerChecks": [
+        {
+          "pattern": "(?:tu|toi|ton|ta|tes)",
+          "match": "wordRegex",
+          "reason": "Use 'vous' / 'votre' / 'vos' consistently in French; never mix 'tu' / 'ton' / 'ta' / 'tes'.",
+          "allowKeys": [
+            "images.tabTone"
+          ]
+        },
+        {
+          "pattern": "« | »",
+          "match": "regex",
+          "reason": "Use non-breaking spaces (\\u00a0) inside French guillemets («\\u00a0…\\u00a0»)."
+        }
+      ]
+    },
+    "de": {
+      "label": "Deutsch",
+      "address": "informal second person du (du / dir / dich / dein / deine / deinem / deinen / deiner / deines)",
+      "imperativeStyle": "Infinitive for short button, menu, and concise UI hints (Datei öffnen, Buch setzen, Bogenrand vergrößern); du-imperative (Öffne, Wähle, Speichere, Prüfe, Nutze, Entferne) for full-sentence guidance, warnings, and errors.",
+      "quotes": "German typographic quotation marks („…“); avoid raw ASCII quotes in prose.",
+      "punctuationNotes": "Zero em-dashes. Follow authentic Buchbinderei and Typografie terminology, including the trade plural 'die Bogen' (not 'Bögen').",
+      "rationale": "Selected 'du' because web/src/i18n/landing/de.json is 100% 'du', the core Studio surfaces (tutorial, topbar, bookshelf, assets, images, impose, canvas, toast) already used 'du', and informal direct address matches modern craft studios as well as pt-BR ('você') and es ('tú').",
+      "registerChecks": [
+        {
+          "pattern": "(?:Sie|Ihnen|Ihr(?:e[mnrs]?)?)",
+          "match": "wordRegex",
+          "caseSensitive": true,
+          "reason": "Use informal 'du' / 'dein' consistently in German; never mix formal 'Sie' / 'Ihr' / 'Ihnen'.",
+          "allowKeys": [
+            "bookOpt.previewSampleText",
+            "warn.monospaceFontMissingGlyphs.other",
+            "warn.monospaceFontMissingGlyphsGeneric.other"
+          ]
+        }
+      ]
+    }
+  },
+  "terms": [
+    {
+      "id": "signature",
+      "term": "signature / gathering",
+      "domain": "bookbinding",
+      "partOfSpeech": "noun",
+      "description": "A folded section of nested printed sheets sewn together through the centerfold to form a bookblock. Never confuse with a cryptographic or handwritten signature.",
+      "preferred": {
+        "en": [
+          "signature",
+          "gathering"
+        ],
+        "pt-BR": [
+          "caderno"
+        ],
+        "es": [
+          "cuadernillo"
+        ],
+        "fr": [
+          "cahier"
+        ],
+        "de": [
+          "Lage"
+        ]
+      },
+      "forbidden": {
+        "pt-BR": [
+          {
+            "pattern": "assinaturas?",
+            "match": "wordRegex",
+            "reason": "False friend: 'assinatura' means handwritten/cryptographic signature or subscription; use 'caderno' for a bookbinding signature.",
+            "allowKeys": [
+              "download.firstRunTitle"
+            ]
+          }
+        ],
+        "es": [
+          {
+            "pattern": "signaturas?",
+            "match": "wordRegex",
+            "reason": "Use 'cuadernillo' for a sewn gathering rather than 'signatura' (which denotes the printed gathering mark).",
+            "allowKeys": []
+          }
+        ],
+        "fr": [
+          {
+            "pattern": "signatures?",
+            "match": "wordRegex",
+            "reason": "Use 'cahier' for a sewn gathering; 'signature' denotes the printed gathering letter/number or cryptographic signature."
+          }
+        ],
+        "de": [
+          {
+            "pattern": "Signaturen?",
+            "match": "wordRegex",
+            "reason": "Use 'Lage' (pl. 'Lagen') for a bookbinding gathering; 'Signatur' means printed signature mark or digital signature."
+          }
+        ]
+      }
+    },
+    {
+      "id": "creep",
+      "term": "creep / shingling",
+      "domain": "imposition",
+      "partOfSpeech": "noun",
+      "description": "Progressive outward push of inner leaves in a folded gathering caused by paper thickness, and the inward imposition shift applied to compensate for it.",
+      "preferred": {
+        "en": [
+          "creep"
+        ],
+        "pt-BR": [
+          "deslizamento",
+          "Deslizamento (creep)"
+        ],
+        "es": [
+          "desmedro",
+          "Desmedro (creep)"
+        ],
+        "fr": [
+          "chasse",
+          "Chasse (creep)"
+        ],
+        "de": [
+          "Bundzuwachs",
+          "Bundzuwachs (Creep)"
+        ]
+      },
+      "forbidden": {
+        "pt-BR": [
+          {
+            "pattern": "creep",
+            "reason": "Use 'deslizamento' in Brazilian Portuguese copy; '(creep)' is allowed only in the primary label, tooltip, and Command Palette search entry.",
+            "allowKeys": [
+              "impose.creep",
+              "palette.placeholder",
+              "palette.cmd.foldCreep.label",
+              "tip.creep"
+            ]
+          }
+        ],
+        "es": [
+          {
+            "pattern": "creep",
+            "reason": "Use 'desmedro' in Spanish copy; '(creep)' is allowed only in the primary label, tooltip, and Command Palette search entry.",
+            "allowKeys": [
+              "impose.creep",
+              "palette.placeholder",
+              "palette.cmd.foldCreep.label",
+              "tip.creep"
+            ]
+          }
+        ],
+        "fr": [
+          {
+            "pattern": "creep",
+            "reason": "Use 'chasse' in French copy; '(creep)' is allowed only in the primary field label.",
+            "allowKeys": [
+              "impose.creep"
+            ]
+          }
+        ],
+        "de": [
+          {
+            "pattern": "Verdrängung",
+            "reason": "Use 'Bundzuwachs' consistently instead of bare 'Verdrängung'."
+          },
+          {
+            "pattern": "creep",
+            "reason": "Use 'Bundzuwachs' in German copy; '(Creep)' is allowed only in the primary field label.",
+            "allowKeys": [
+              "impose.creep"
+            ]
+          }
+        ]
+      },
+      "notes": "Keep '(creep)' in the primary field label and Command Palette search entry so binders who learned the English term still find it immediately; use the localized term in tabs, warnings, and prose."
+    },
+    {
+      "id": "inner-margin",
+      "term": "inner margin / gutter",
+      "domain": "bookbinding",
+      "partOfSpeech": "noun",
+      "description": "The page margin next to the bound spine fold. Distinct from the outer fore-edge margin. Note false friend: French 'gouttière' means fore-edge, not inner gutter.",
+      "preferred": {
+        "en": [
+          "inner margin",
+          "Inner",
+          "gutter"
+        ],
+        "pt-BR": [
+          "margem interna",
+          "Interna",
+          "medianiz"
+        ],
+        "es": [
+          "margen interior",
+          "Interior",
+          "medianil"
+        ],
+        "fr": [
+          "petit fond",
+          "marge intérieure"
+        ],
+        "de": [
+          "Bundsteg",
+          "Innenrand"
+        ]
+      },
+      "notes": "Pair specialist terms ('petit fond', 'Bundsteg', 'medianiz', 'medianil') with plain-language context ('lado da lombada', 'côté dos', 'Innenrand') in tooltips and palette labels."
+    },
+    {
+      "id": "fore-edge",
+      "term": "outer margin / fore-edge",
+      "domain": "bookbinding",
+      "partOfSpeech": "noun",
+      "description": "The outer thumb-side edge and margin of a book opposite the spine. In French reliure, 'gouttière' is this outer fore-edge.",
+      "preferred": {
+        "en": [
+          "outer margin",
+          "Outer",
+          "fore-edge"
+        ],
+        "pt-BR": [
+          "margem externa",
+          "Externa",
+          "corte dianteiro"
+        ],
+        "es": [
+          "margen exterior",
+          "Exterior",
+          "corte delantero"
+        ],
+        "fr": [
+          "grand fond",
+          "marge extérieure",
+          "gouttière"
+        ],
+        "de": [
+          "Außensteg",
+          "Vorderschnitt"
+        ]
+      },
+      "forbidden": {
+        "pt-BR": [
+          {
+            "pattern": "goteira",
+            "reason": "False friend / mistranslation of 'gutter'/'gouttière': 'goteira' means a roof leak. Use 'corte dianteiro' for the fore-edge."
+          }
+        ]
+      }
+    },
+    {
+      "id": "top-margin",
+      "term": "top margin / head margin",
+      "domain": "typography",
+      "partOfSpeech": "noun",
+      "description": "The upper margin of a book page above the text block and running head.",
+      "preferred": {
+        "en": [
+          "top margin",
+          "Top",
+          "head"
+        ],
+        "pt-BR": [
+          "margem superior",
+          "Superior",
+          "cabeça"
+        ],
+        "es": [
+          "margen superior",
+          "Superior",
+          "cabeza"
+        ],
+        "fr": [
+          "marge de tête",
+          "Tête"
+        ],
+        "de": [
+          "Kopfsteg",
+          "oberer Rand"
+        ]
+      }
+    },
+    {
+      "id": "bottom-margin",
+      "term": "bottom margin / foot margin",
+      "domain": "typography",
+      "partOfSpeech": "noun",
+      "description": "The lower margin of a book page below the text block and page number.",
+      "preferred": {
+        "en": [
+          "bottom margin",
+          "Bottom",
+          "foot"
+        ],
+        "pt-BR": [
+          "margem inferior",
+          "Inferior",
+          "pé"
+        ],
+        "es": [
+          "margen inferior",
+          "Inferior",
+          "pie"
+        ],
+        "fr": [
+          "marge de pied",
+          "Pied"
+        ],
+        "de": [
+          "Fußsteg",
+          "unterer Rand"
+        ]
+      }
+    },
+    {
+      "id": "recto",
+      "term": "recto",
+      "domain": "bookbinding",
+      "partOfSpeech": "noun",
+      "description": "The front (right-hand, odd-numbered in LTR books) page of a leaf, where new chapters and half-titles traditionally begin.",
+      "preferred": {
+        "en": [
+          "recto",
+          "Recto (odd)"
+        ],
+        "pt-BR": [
+          "frente (ímpar)",
+          "página ímpar",
+          "recto"
+        ],
+        "es": [
+          "recto",
+          "Recto (impar)",
+          "página impar"
+        ],
+        "fr": [
+          "recto",
+          "belle page"
+        ],
+        "de": [
+          "Vorderseite (Rekto)",
+          "rechte Seite",
+          "Rekto"
+        ]
+      }
+    },
+    {
+      "id": "verso",
+      "term": "verso",
+      "domain": "bookbinding",
+      "partOfSpeech": "noun",
+      "description": "The back (left-hand, even-numbered in LTR books) page of a leaf, facing the recto across a spread.",
+      "preferred": {
+        "en": [
+          "verso",
+          "blank verso"
+        ],
+        "pt-BR": [
+          "verso",
+          "verso em branco"
+        ],
+        "es": [
+          "verso",
+          "verso en blanco"
+        ],
+        "fr": [
+          "verso",
+          "fausse page",
+          "verso blanc"
+        ],
+        "de": [
+          "Rückseite",
+          "Verso",
+          "leere Rückseite"
+        ]
+      }
+    },
+    {
+      "id": "flyleaf",
+      "term": "flyleaf / endleaf",
+      "domain": "bookbinding",
+      "partOfSpeech": "noun",
+      "description": "A blank protective leaf (two pages) placed at the front or back of a bookblock adjacent to the endpapers. Distinct from a half-title leaf.",
+      "preferred": {
+        "en": [
+          "flyleaf",
+          "flyleaves",
+          "endleaf"
+        ],
+        "pt-BR": [
+          "guarda",
+          "folha de guarda",
+          "guardas"
+        ],
+        "es": [
+          "guarda",
+          "hoja de guarda",
+          "guardas"
+        ],
+        "fr": [
+          "garde",
+          "page de garde",
+          "gardes"
+        ],
+        "de": [
+          "Vorsatz",
+          "Vorsatzblatt",
+          "Vorsatzblätter"
+        ]
+      }
+    },
+    {
+      "id": "kettle-stitch",
+      "term": "kettle stitch",
+      "domain": "bookbinding",
+      "partOfSpeech": "noun",
+      "description": "The linking lock-stitch made near the head and tail ends of the spine when sewing signatures together by hand.",
+      "preferred": {
+        "en": [
+          "kettle stitch",
+          "end station"
+        ],
+        "pt-BR": [
+          "ponto correntinha",
+          "pontos das pontas"
+        ],
+        "es": [
+          "punto de cadeneta",
+          "cadeneta"
+        ],
+        "fr": [
+          "point de chaînette",
+          "chaînette"
+        ],
+        "de": [
+          "Kettenstich",
+          "Endstation"
+        ]
+      },
+      "forbidden": {
+        "pt-BR": [
+          {
+            "pattern": "pontos? de cadeia",
+            "match": "wordRegex",
+            "reason": "Avoid literal 'ponto de cadeia' ('cadeia' suggests prison in Brazilian Portuguese); use 'ponto correntinha'."
+          },
+          {
+            "pattern": "recuo da cadeia",
+            "reason": "Avoid 'recuo da cadeia'; use 'recuo do ponto correntinha'."
+          }
+        ]
+      },
+      "notes": "In German hand-bookbinding, 'Fitzbund' is the traditional craft synonym; 'Kettenstich' is kept as primary for broad clarity."
+    },
+    {
+      "id": "sewing-station",
+      "term": "sewing station",
+      "domain": "bookbinding",
+      "partOfSpeech": "noun",
+      "description": "A pierced needle position along the signature spine fold where thread enters or exits during hand sewing.",
+      "preferred": {
+        "en": [
+          "sewing station",
+          "station"
+        ],
+        "pt-BR": [
+          "ponto de costura",
+          "ponto"
+        ],
+        "es": [
+          "estación de costura",
+          "estación"
+        ],
+        "fr": [
+          "station de couture",
+          "station"
+        ],
+        "de": [
+          "Heftstation",
+          "Station"
+        ]
+      },
+      "forbidden": {
+        "pt-BR": [
+          {
+            "pattern": "estaç(?:ão|ões)",
+            "match": "wordRegex",
+            "reason": "Use 'ponto' / 'pontos' (matching impose.sewingStations) rather than literal 'estação' / 'estações'."
+          }
+        ]
+      }
+    },
+    {
+      "id": "sewing-tape",
+      "term": "sewing tape",
+      "domain": "bookbinding",
+      "partOfSpeech": "noun",
+      "description": "A flat linen or cotton support tape laid across the spine; each inner sewing station receives a pair of holes straddling the tape width.",
+      "preferred": {
+        "en": [
+          "tape",
+          "linen tape"
+        ],
+        "pt-BR": [
+          "fita",
+          "fita de linho"
+        ],
+        "es": [
+          "cinta",
+          "cinta de lino"
+        ],
+        "fr": [
+          "ruban",
+          "ruban de lin"
+        ],
+        "de": [
+          "Heftband",
+          "Band",
+          "Leinenband"
+        ]
+      }
+    },
+    {
+      "id": "collation-marks",
+      "term": "collation marks",
+      "domain": "imposition",
+      "partOfSpeech": "noun",
+      "description": "Stepped black bars printed across the outer spine folds of signatures so a binder can verify gathering order at a glance.",
+      "preferred": {
+        "en": [
+          "collation marks",
+          "Collation"
+        ],
+        "pt-BR": [
+          "marcas de alceamento",
+          "Alceamento"
+        ],
+        "es": [
+          "marcas de alzado",
+          "Alzado"
+        ],
+        "fr": [
+          "indices de collationnement",
+          "Collationnement"
+        ],
+        "de": [
+          "Flattermarken"
+        ]
+      },
+      "forbidden": {
+        "fr": [
+          {
+            "pattern": "collation",
+            "reason": "False friend: bare 'collation' means a light snack in French. Use 'collationnement' or 'indices de collationnement'."
+          },
+          {
+            "pattern": "témoins? de collation",
+            "match": "wordRegex",
+            "reason": "Use 'indices de collationnement' consistently across all French UI and warning strings."
+          }
+        ]
+      }
+    },
+    {
+      "id": "fold-marks",
+      "term": "fold marks",
+      "domain": "imposition",
+      "partOfSpeech": "noun",
+      "description": "Small printed ticks or non-printing preview dashed lines showing where to fold a sheet.",
+      "preferred": {
+        "en": [
+          "fold marks",
+          "Fold",
+          "fold guides"
+        ],
+        "pt-BR": [
+          "marcas de dobra",
+          "Dobra",
+          "guias de dobra"
+        ],
+        "es": [
+          "marcas de pliegue",
+          "Pliegue",
+          "guías de pliegue"
+        ],
+        "fr": [
+          "traits de pli",
+          "Pli",
+          "repères de pli"
+        ],
+        "de": [
+          "Falzmarken",
+          "Falz",
+          "Falzlinien"
+        ]
+      }
+    },
+    {
+      "id": "trim-marks",
+      "term": "trim marks",
+      "domain": "imposition",
+      "partOfSpeech": "noun",
+      "description": "Outer corner marks indicating where to guillotine or plough the folded bookblock to its final trim size.",
+      "preferred": {
+        "en": [
+          "trim marks",
+          "Trim"
+        ],
+        "pt-BR": [
+          "marcas de corte",
+          "Corte"
+        ],
+        "es": [
+          "marcas de corte",
+          "Corte"
+        ],
+        "fr": [
+          "traits de coupe",
+          "Coupe"
+        ],
+        "de": [
+          "Beschnittmarken",
+          "Beschnitt"
+        ]
+      },
+      "forbidden": {
+        "de": [
+          {
+            "pattern": "Schnittmarken",
+            "reason": "Use 'Beschnittmarken' consistently (matching impose.trimMarks and inspector.actTrimMarks)."
+          },
+          {
+            "pattern": "Schnitt- und Rückenmarken",
+            "reason": "Use 'Beschnitt- und Rückenmarken' consistently."
+          }
+        ]
+      }
+    },
+    {
+      "id": "spine-ticks",
+      "term": "head/tail spine ticks",
+      "domain": "imposition",
+      "partOfSpeech": "noun",
+      "description": "Fine ticks printed on the spine fold marking the exact head and tail trim bounds.",
+      "preferred": {
+        "en": [
+          "head/tail spine ticks",
+          "spine ticks"
+        ],
+        "pt-BR": [
+          "marcas cabeça/pé na lombada",
+          "traços da lombada"
+        ],
+        "es": [
+          "marcas de cabeza/pie en el lomo",
+          "marcas del lomo"
+        ],
+        "fr": [
+          "repères tête/pied au dos",
+          "repères du dos"
+        ],
+        "de": [
+          "Kopf-/Fuß-Marken am Rücken",
+          "Rückenmarken"
+        ]
+      }
+    },
+    {
+      "id": "imposition",
+      "term": "imposition",
+      "domain": "imposition",
+      "partOfSpeech": "noun",
+      "description": "Arranging book pages onto larger printer sheets in the order and orientation required so they read sequentially after folding and trimming.",
+      "preferred": {
+        "en": [
+          "imposition"
+        ],
+        "pt-BR": [
+          "imposição"
+        ],
+        "es": [
+          "imposición"
+        ],
+        "fr": [
+          "imposition"
+        ],
+        "de": [
+          "Ausschießen"
+        ]
+      }
+    },
+    {
+      "id": "impose",
+      "term": "impose",
+      "domain": "imposition",
+      "partOfSpeech": "verb",
+      "description": "To lay out pages onto duplex printer sheets ready for folding into signatures.",
+      "preferred": {
+        "en": [
+          "impose"
+        ],
+        "pt-BR": [
+          "impor"
+        ],
+        "es": [
+          "imponer"
+        ],
+        "fr": [
+          "imposer"
+        ],
+        "de": [
+          "ausschießen"
+        ]
+      }
+    },
+    {
+      "id": "sheet",
+      "term": "sheet",
+      "domain": "imposition",
+      "partOfSpeech": "noun",
+      "description": "A full printer sheet (such as A4 or Letter) fed through a printer before folding. Distinct from a single bound leaf and from a facing-page spread.",
+      "preferred": {
+        "en": [
+          "sheet",
+          "printer sheet"
+        ],
+        "pt-BR": [
+          "folha"
+        ],
+        "es": [
+          "pliego"
+        ],
+        "fr": [
+          "feuille"
+        ],
+        "de": [
+          "Bogen",
+          "Druckbogen"
+        ]
+      },
+      "forbidden": {
+        "de": [
+          {
+            "pattern": "Bögen",
+            "reason": "In German printing and bookbinding trade usage (Duden), the plural of Bogen/Druckbogen is 'die Bogen', not 'Bögen'."
+          }
+        ]
+      },
+      "notes": "In Spanish, use 'pliego' for an imposed printer sheet and reserve 'hoja' for a single book leaf ('hoja en blanco', 'hoja de guarda') or counting individual paper sheets in a ream stack."
+    },
+    {
+      "id": "leaf",
+      "term": "leaf",
+      "domain": "bookbinding",
+      "partOfSpeech": "noun",
+      "description": "One physical piece of paper in a bound book, carrying two pages (recto and verso).",
+      "preferred": {
+        "en": [
+          "leaf",
+          "leaves"
+        ],
+        "pt-BR": [
+          "folha",
+          "folhas"
+        ],
+        "es": [
+          "hoja",
+          "hojas"
+        ],
+        "fr": [
+          "feuillet",
+          "feuillets"
+        ],
+        "de": [
+          "Blatt",
+          "Blätter"
+        ]
+      }
+    },
+    {
+      "id": "bifolium",
+      "term": "bifolium",
+      "domain": "bookbinding",
+      "partOfSpeech": "noun",
+      "description": "A single folded sheet forming two joined leaves (four pages) nested inside a signature.",
+      "preferred": {
+        "en": [
+          "bifolium",
+          "bifolia"
+        ],
+        "pt-BR": [
+          "folha dobrada",
+          "bifólio"
+        ],
+        "es": [
+          "bifolio",
+          "bifolios"
+        ],
+        "fr": [
+          "bifeuillet",
+          "bifeuillets"
+        ],
+        "de": [
+          "Doppelblatt",
+          "Doppelblätter"
+        ]
+      }
+    },
+    {
+      "id": "folio",
+      "term": "Folio (2-up)",
+      "domain": "imposition",
+      "partOfSpeech": "noun",
+      "description": "Folding format with 1 fold per sheet, placing 2 pages per side (4 pages per sheet).",
+      "preferred": {
+        "en": [
+          "Folio (2-up)",
+          "Folio"
+        ],
+        "pt-BR": [
+          "Fólio (2 por folha)",
+          "Fólio"
+        ],
+        "es": [
+          "Folio (2/pliego)",
+          "Folio"
+        ],
+        "fr": [
+          "In-folio (2/feuille)",
+          "In-folio"
+        ],
+        "de": [
+          "Folio (2-fach)",
+          "Folio"
+        ]
+      }
+    },
+    {
+      "id": "quarto",
+      "term": "Quarto (4-up)",
+      "domain": "imposition",
+      "partOfSpeech": "noun",
+      "description": "Folding format with 2 perpendicular folds per sheet, placing 4 pages per side (8 pages per sheet).",
+      "preferred": {
+        "en": [
+          "Quarto (4-up)",
+          "Quarto"
+        ],
+        "pt-BR": [
+          "Quarto (4 por folha)",
+          "Quarto"
+        ],
+        "es": [
+          "Cuarto (4/pliego)",
+          "Cuarto"
+        ],
+        "fr": [
+          "In-quarto (4/feuille)",
+          "In-quarto"
+        ],
+        "de": [
+          "Quart (4-fach)",
+          "Quart"
+        ]
+      }
+    },
+    {
+      "id": "octavo",
+      "term": "Octavo (8-up)",
+      "domain": "imposition",
+      "partOfSpeech": "noun",
+      "description": "Folding format with 3 folds per sheet, placing 8 pages per side (16 pages per sheet).",
+      "preferred": {
+        "en": [
+          "Octavo (8-up)",
+          "Octavo"
+        ],
+        "pt-BR": [
+          "Oitavo (8 por folha)",
+          "Oitavo"
+        ],
+        "es": [
+          "Octavo (8/pliego)",
+          "Octavo"
+        ],
+        "fr": [
+          "In-octavo (8/feuille)",
+          "In-octavo"
+        ],
+        "de": [
+          "Oktav (8-fach)",
+          "Oktav"
+        ]
+      }
+    },
+    {
+      "id": "sextodecimo",
+      "term": "Sextodecimo (16-up)",
+      "domain": "imposition",
+      "partOfSpeech": "noun",
+      "description": "Folding format with 4 folds per sheet, placing 16 pages per side (32 pages per sheet).",
+      "preferred": {
+        "en": [
+          "Sextodecimo (16-up)",
+          "Sextodecimo"
+        ],
+        "pt-BR": [
+          "Dezesseis-avos (16 por folha)",
+          "Dezesseis-avos"
+        ],
+        "es": [
+          "Dieciseisavo (16/pliego)",
+          "Dieciseisavo"
+        ],
+        "fr": [
+          "In-seize (16/feuille)",
+          "In-seize"
+        ],
+        "de": [
+          "Sedez (16-fach)",
+          "Sedez"
+        ]
+      }
+    },
+    {
+      "id": "duplex",
+      "term": "duplex",
+      "domain": "imposition",
+      "partOfSpeech": "noun",
+      "description": "Double-sided printing on both front and back of a printer sheet (automatic or manual duplex).",
+      "preferred": {
+        "en": [
+          "duplex",
+          "Auto duplex",
+          "Manual duplex"
+        ],
+        "pt-BR": [
+          "frente e verso",
+          "Duplex"
+        ],
+        "es": [
+          "doble cara"
+        ],
+        "fr": [
+          "recto verso",
+          "Duplex"
+        ],
+        "de": [
+          "Duplex",
+          "beidseitig"
+        ]
+      },
+      "notes": "In pt-BR and fr, 'frente e verso' / 'recto verso' are standard in prose and menus; compact 'Duplex' is retained in the 4-tab imposition preview switcher where 'Frente / Verso' / 'Recto / Verso' is the adjacent tab."
+    },
+    {
+      "id": "flip-edge",
+      "term": "duplex flip edge",
+      "domain": "imposition",
+      "partOfSpeech": "noun",
+      "description": "The sheet edge (short edge or long edge) along which a duplex printer turns the paper to print the back side.",
+      "preferred": {
+        "en": [
+          "Duplex flip",
+          "Short edge",
+          "Long edge"
+        ],
+        "pt-BR": [
+          "Virada frente e verso",
+          "Borda curta",
+          "Borda longa"
+        ],
+        "es": [
+          "Volteo doble cara",
+          "Borde corto",
+          "Borde largo"
+        ],
+        "fr": [
+          "Retournement",
+          "Bord court",
+          "Bord long"
+        ],
+        "de": [
+          "Duplex-Wendung",
+          "Kurze Kante",
+          "Lange Kante"
+        ]
+      }
+    },
+    {
+      "id": "back-offset",
+      "term": "back-side registration offset",
+      "domain": "imposition",
+      "partOfSpeech": "noun",
+      "description": "Small horizontal (ΔX) or vertical (ΔY) shift applied to back sides to correct mechanical paper-feed misalignment on a home printer. Distinct from fold creep.",
+      "preferred": {
+        "en": [
+          "back offset",
+          "Back ΔX",
+          "Back ΔY"
+        ],
+        "pt-BR": [
+          "deslocamento do verso",
+          "Verso ΔX",
+          "Verso ΔY"
+        ],
+        "es": [
+          "desplazamiento del reverso",
+          "Reverso ΔX",
+          "Reverso ΔY"
+        ],
+        "fr": [
+          "décalage du verso",
+          "calage du verso",
+          "Verso ΔX",
+          "Verso ΔY"
+        ],
+        "de": [
+          "Rückseitenversatz",
+          "Rückseite ΔX",
+          "Rückseite ΔY"
+        ]
+      }
+    },
+    {
+      "id": "calibration-sheet",
+      "term": "calibration sheet",
+      "domain": "imposition",
+      "partOfSpeech": "noun",
+      "description": "Pure-vector duplex test sheet used to measure a printer's front-to-back registration offset and flip axis.",
+      "preferred": {
+        "en": [
+          "calibration sheet",
+          "Calibration"
+        ],
+        "pt-BR": [
+          "folha de calibração",
+          "Calibração"
+        ],
+        "es": [
+          "pliego de calibración",
+          "Calibración"
+        ],
+        "fr": [
+          "feuille de calibration",
+          "Calibration"
+        ],
+        "de": [
+          "Kalibrierungsbogen",
+          "Kalibrierung"
+        ]
+      }
+    },
+    {
+      "id": "spine",
+      "term": "spine",
+      "domain": "bookbinding",
+      "partOfSpeech": "noun",
+      "description": "The bound back edge of a book where folded signatures meet and are sewn or glued.",
+      "preferred": {
+        "en": [
+          "spine"
+        ],
+        "pt-BR": [
+          "lombada"
+        ],
+        "es": [
+          "lomo"
+        ],
+        "fr": [
+          "dos"
+        ],
+        "de": [
+          "Rücken",
+          "Buchrücken"
+        ]
+      }
+    },
+    {
+      "id": "bookblock",
+      "term": "bookblock / text block",
+      "domain": "bookbinding",
+      "partOfSpeech": "noun",
+      "description": "The assembled stack of sewn signatures before casing-in; also 'text block' for the printed area inside a page's margins.",
+      "preferred": {
+        "en": [
+          "bookblock",
+          "text block"
+        ],
+        "pt-BR": [
+          "miolo",
+          "mancha gráfica",
+          "mancha"
+        ],
+        "es": [
+          "cuerpo del libro",
+          "caja de texto"
+        ],
+        "fr": [
+          "corps d'ouvrage",
+          "justification",
+          "bloc de texte"
+        ],
+        "de": [
+          "Buchblock",
+          "Satzspiegel"
+        ]
+      }
+    },
+    {
+      "id": "paper-caliper",
+      "term": "paper caliper",
+      "domain": "bookbinding",
+      "partOfSpeech": "noun",
+      "description": "Physical thickness of one sheet of paper in millimeters, used to calculate spine width and automatic fold creep.",
+      "preferred": {
+        "en": [
+          "paper caliper",
+          "caliper"
+        ],
+        "pt-BR": [
+          "espessura do papel"
+        ],
+        "es": [
+          "grosor del papel"
+        ],
+        "fr": [
+          "épaisseur du papier"
+        ],
+        "de": [
+          "Papierdicke"
+        ]
+      },
+      "forbidden": {
+        "de": [
+          {
+            "pattern": "Papierstärke",
+            "reason": "Use 'Papierdicke' consistently (matching impose.caliper and impose.creepModeHint)."
+          }
+        ]
+      }
+    },
+    {
+      "id": "single-booklet",
+      "term": "Single Booklet",
+      "domain": "imposition",
+      "partOfSpeech": "noun",
+      "description": "All sheets nested into one single gathering (pamphlet / saddle-stitched booklet).",
+      "preferred": {
+        "en": [
+          "Single Booklet"
+        ],
+        "pt-BR": [
+          "Livreto único"
+        ],
+        "es": [
+          "Folleto único"
+        ],
+        "fr": [
+          "Cahier unique"
+        ],
+        "de": [
+          "Einzelheft"
+        ]
+      }
+    },
+    {
+      "id": "perfect-bound",
+      "term": "Perfect Bound",
+      "domain": "bookbinding",
+      "partOfSpeech": "noun",
+      "description": "Adhesive binding of single folded folios or milled leaves with a flat glued spine.",
+      "preferred": {
+        "en": [
+          "Perfect Bound"
+        ],
+        "pt-BR": [
+          "Lombada quadrada"
+        ],
+        "es": [
+          "Rústica fresada"
+        ],
+        "fr": [
+          "Dos carré collé"
+        ],
+        "de": [
+          "Klebebindung"
+        ]
+      }
+    },
+    {
+      "id": "uncut-bolt",
+      "term": "uncut bolt",
+      "domain": "bookbinding",
+      "partOfSpeech": "noun",
+      "description": "A closed folded edge (head or fore-edge) created by Quarto, Octavo, or Sextodecimo folding that is slit or trimmed open during binding.",
+      "preferred": {
+        "en": [
+          "uncut bolt",
+          "uncut bolts"
+        ],
+        "pt-BR": [
+          "dobra não cortada",
+          "dobras não cortadas"
+        ],
+        "es": [
+          "pliegue sin cortar",
+          "pliegues sin cortar"
+        ],
+        "fr": [
+          "pli non rogné",
+          "plis non rognés"
+        ],
+        "de": [
+          "unbeschnittener Falz",
+          "unbeschnittene Falze"
+        ]
+      }
+    },
+    {
+      "id": "blank-padding",
+      "term": "blank padding page",
+      "domain": "imposition",
+      "partOfSpeech": "noun",
+      "description": "Extra blank pages inserted to fill out the final multiple of pages per signature (4, 8, 16, or 32).",
+      "preferred": {
+        "en": [
+          "blank page",
+          "blanks",
+          "printer padding"
+        ],
+        "pt-BR": [
+          "página em branco",
+          "brancos",
+          "preenchimento"
+        ],
+        "es": [
+          "página en blanco",
+          "blancos",
+          "relleno"
+        ],
+        "fr": [
+          "page blanche",
+          "blanches",
+          "complément"
+        ],
+        "de": [
+          "Leerseite",
+          "Füllseite"
+        ]
+      }
+    },
+    {
+      "id": "binding-direction",
+      "term": "binding direction",
+      "domain": "bookbinding",
+      "partOfSpeech": "noun",
+      "description": "Which edge carries the spine and which direction pages turn: left-bound (LTR) or right-bound (RTL / manga).",
+      "preferred": {
+        "en": [
+          "Binding direction",
+          "LTR (Left-bound)",
+          "RTL (Right-bound)"
+        ],
+        "pt-BR": [
+          "Sentido da encadernação",
+          "LTR (lombada à esquerda)",
+          "RTL (lombada à direita)"
+        ],
+        "es": [
+          "Sentido de encuadernación",
+          "LTR (lomo a la izquierda)",
+          "RTL (lomo a la derecha)"
+        ],
+        "fr": [
+          "Sens de reliure",
+          "LTR (dos à gauche)",
+          "RTL (dos à droite)"
+        ],
+        "de": [
+          "Bindungsrichtung",
+          "LTR (linksgebunden)",
+          "RTL (rechtsgebunden)"
+        ]
+      }
+    },
+    {
+      "id": "signatures-map",
+      "term": "Signatures Map",
+      "domain": "imposition",
+      "partOfSpeech": "noun",
+      "description": "Dialog showing the exact page order of every signature, gathering modes, blank placement, flyleaves, and per-signature PDF reprints.",
+      "preferred": {
+        "en": [
+          "Signatures Map"
+        ],
+        "pt-BR": [
+          "Mapa de cadernos"
+        ],
+        "es": [
+          "Mapa de cuadernillos"
+        ],
+        "fr": [
+          "Plan des cahiers"
+        ],
+        "de": [
+          "Lagenplan"
+        ]
+      }
+    },
+    {
+      "id": "trim-size",
+      "term": "trim size",
+      "domain": "bookbinding",
+      "partOfSpeech": "noun",
+      "description": "Finished width and height of a single book page after final trimming (e.g. A5 148 × 210 mm, Trade 6×9 in).",
+      "preferred": {
+        "en": [
+          "trim size",
+          "Trim preset",
+          "trim"
+        ],
+        "pt-BR": [
+          "formato final",
+          "formato"
+        ],
+        "es": [
+          "formato final",
+          "formato"
+        ],
+        "fr": [
+          "format fini"
+        ],
+        "de": [
+          "Endformat"
+        ]
+      },
+      "forbidden": {
+        "de": [
+          {
+            "pattern": "Buchformat",
+            "reason": "Use 'Endformat' consistently for finished trim size (matching typeset.trimPreset and errors.field.trimWidth)."
+          }
+        ]
+      }
+    },
+    {
+      "id": "bleed",
+      "term": "bleed / edge-to-edge fill",
+      "domain": "bookbinding",
+      "partOfSpeech": "noun",
+      "description": "Artwork extending all the way to (or past) the trim edge with no surrounding margin.",
+      "preferred": {
+        "en": [
+          "bleed",
+          "edge to edge",
+          "Fill page"
+        ],
+        "pt-BR": [
+          "sangria",
+          "de borda a borda",
+          "Preencher"
+        ],
+        "es": [
+          "sangrado",
+          "de borde a borde",
+          "Rellenar"
+        ],
+        "fr": [
+          "fond perdu",
+          "bord à bord",
+          "Remplir"
+        ],
+        "de": [
+          "Anschnitt",
+          "randlos",
+          "Füllen"
+        ]
+      }
+    },
+    {
+      "id": "proof",
+      "term": "test print / proof",
+      "domain": "imposition",
+      "partOfSpeech": "noun",
+      "description": "A 1-page or 1-sheet trial print used to check type size, margins, and registration on actual paper before printing the full book.",
+      "preferred": {
+        "en": [
+          "Test Print",
+          "proof"
+        ],
+        "pt-BR": [
+          "Teste de impressão",
+          "prova"
+        ],
+        "es": [
+          "Prueba impresa",
+          "prueba"
+        ],
+        "fr": [
+          "Essai papier",
+          "épreuve"
+        ],
+        "de": [
+          "Probedruck"
+        ]
+      }
+    },
+    {
+      "id": "typeset",
+      "term": "typeset",
+      "domain": "typography",
+      "partOfSpeech": "verb",
+      "description": "To compose manuscript text into paginated book pages with fonts, margins, headers, and page breaks. Prefer craft wording over programmer 'compile' in user-facing copy (except when citing the `typst compile` CLI command).",
+      "preferred": {
+        "en": [
+          "typeset",
+          "Typeset Full Book"
+        ],
+        "pt-BR": [
+          "diagramar",
+          "Diagramar livro",
+          "diagramação"
+        ],
+        "es": [
+          "maquetar",
+          "Maquetar libro",
+          "maquetación"
+        ],
+        "fr": [
+          "composer",
+          "Composer le livre",
+          "composition"
+        ],
+        "de": [
+          "setzen",
+          "Buch setzen",
+          "Satz",
+          "Buchsatz"
+        ]
+      }
+    },
+    {
+      "id": "spread",
+      "term": "spread",
+      "domain": "typography",
+      "partOfSpeech": "noun",
+      "description": "A pair of facing pages (left verso and right recto) seen together when a bound book lies open. Never confuse with an imposed printer sheet.",
+      "preferred": {
+        "en": [
+          "Spread",
+          "two-page spread"
+        ],
+        "pt-BR": [
+          "Dupla",
+          "página dupla"
+        ],
+        "es": [
+          "Doble",
+          "página doble"
+        ],
+        "fr": [
+          "Double",
+          "double page"
+        ],
+        "de": [
+          "Doppelseite"
+        ]
+      },
+      "forbidden": {
+        "es": [
+          {
+            "pattern": "vista de Pliegos",
+            "reason": "Spread view is 'vista Doble' (facing pages); 'pliego' means imposed printer sheet."
+          }
+        ]
+      }
+    },
+    {
+      "id": "leading",
+      "term": "leading",
+      "domain": "typography",
+      "partOfSpeech": "noun",
+      "description": "Vertical distance from one line's baseline to the next line's baseline, measured in points.",
+      "preferred": {
+        "en": [
+          "Leading"
+        ],
+        "pt-BR": [
+          "Entrelinha"
+        ],
+        "es": [
+          "Interlineado"
+        ],
+        "fr": [
+          "Interlignage"
+        ],
+        "de": [
+          "Zeilenabstand"
+        ]
+      },
+      "forbidden": {
+        "fr": [
+          {
+            "pattern": "interlignes?",
+            "match": "wordRegex",
+            "reason": "Use 'interlignage' consistently (matching typeset.leading and errors.field.leading) instead of drifting to 'interligne'."
+          }
+        ]
+      },
+      "notes": "In German, 'Zeilenabstand' is preferred over metal-type 'Durchschuss' because Quire sets baseline-to-baseline height (line height) rather than extra lead strip thickness."
+    },
+    {
+      "id": "tracking",
+      "term": "tracking",
+      "domain": "typography",
+      "partOfSpeech": "noun",
+      "description": "Uniform horizontal spacing adjustment across all letters in a run, heading, or chapter (positive to open up, negative to tighten). Distinct from kerning (pair spacing) and word spacing.",
+      "preferred": {
+        "en": [
+          "Tracking"
+        ],
+        "pt-BR": [
+          "Tracking"
+        ],
+        "es": [
+          "Interletraje"
+        ],
+        "fr": [
+          "Approche"
+        ],
+        "de": [
+          "Laufweite"
+        ]
+      },
+      "forbidden": {
+        "pt-BR": [
+          {
+            "pattern": "espacejamento",
+            "reason": "In Brazilian typography, 'espacejamento' denotes word spacing; use 'tracking' consistently for uniform letter-spacing."
+          }
+        ],
+        "es": [
+          {
+            "pattern": "tracking",
+            "reason": "Use 'interletraje' consistently in Spanish instead of untranslated 'tracking'."
+          }
+        ],
+        "fr": [
+          {
+            "pattern": "interlettrage",
+            "reason": "Use 'approche' consistently in French (matching inspector.overrideTracking and PAO conventions) instead of drifting to 'interlettrage'."
+          }
+        ],
+        "de": [
+          {
+            "pattern": "(?:Zusatz)?sperrung",
+            "match": "wordRegex",
+            "reason": "Use 'Laufweite' consistently for bidirectional tracking; 'Sperrung' specifically refers to positive letter-spacing emphasis."
+          }
+        ]
+      }
+    },
+    {
+      "id": "indent",
+      "term": "paragraph indent",
+      "domain": "typography",
+      "partOfSpeech": "noun",
+      "description": "First-line horizontal indentation of body paragraphs, measured in em units.",
+      "preferred": {
+        "en": [
+          "Indent",
+          "paragraph indent"
+        ],
+        "pt-BR": [
+          "Recuo",
+          "recuo de parágrafo"
+        ],
+        "es": [
+          "Sangría",
+          "sangría de párrafo"
+        ],
+        "fr": [
+          "Alinéa"
+        ],
+        "de": [
+          "Einzug",
+          "Absatzeinzug",
+          "Erstzeileneinzug"
+        ]
+      }
+    },
+    {
+      "id": "body-size",
+      "term": "body font size",
+      "domain": "typography",
+      "partOfSpeech": "noun",
+      "description": "Point size of the main book prose typeface.",
+      "preferred": {
+        "en": [
+          "Size (pt)",
+          "Font size"
+        ],
+        "pt-BR": [
+          "Corpo (pt)",
+          "corpo da fonte"
+        ],
+        "es": [
+          "Cuerpo (pt)",
+          "cuerpo de fuente"
+        ],
+        "fr": [
+          "Corps (pt)",
+          "corps de police"
+        ],
+        "de": [
+          "Größe (pt)",
+          "Schriftgröße"
+        ]
+      }
+    },
+    {
+      "id": "serif-typeface",
+      "term": "serif typeface",
+      "domain": "typography",
+      "partOfSpeech": "noun",
+      "description": "A typeface with serifs (book roman font), as opposed to the serif stroke itself. Avoid literal calques like French 'l'empattement' or Portuguese 'a serifa' when referring to a font.",
+      "preferred": {
+        "en": [
+          "serif",
+          "preview serif"
+        ],
+        "pt-BR": [
+          "fonte serifada"
+        ],
+        "es": [
+          "fuente serif"
+        ],
+        "fr": [
+          "police à empattements"
+        ],
+        "de": [
+          "Serifenschrift",
+          "Vorschauschrift"
+        ]
+      },
+      "forbidden": {
+        "pt-BR": [
+          {
+            "pattern": "na serifa da prévia",
+            "reason": "Calque: 'serifa' is the stroke on a letter, not the typeface. Use 'na fonte serifada da prévia'."
+          }
+        ],
+        "fr": [
+          {
+            "pattern": "l’empattement de l’aperçu",
+            "reason": "Calque: 'empattement' is the serif stroke, not a typeface. Use 'la police à empattements de l’aperçu'."
+          }
+        ]
+      }
+    },
+    {
+      "id": "monospace-font",
+      "term": "monospace font",
+      "domain": "typography",
+      "partOfSpeech": "noun",
+      "description": "Fixed-width typeface used for preformatted text, code listings, telegrams, and spaced text diagrams.",
+      "preferred": {
+        "en": [
+          "Monospace font"
+        ],
+        "pt-BR": [
+          "Fonte monoespaçada"
+        ],
+        "es": [
+          "Fuente monoespaciada"
+        ],
+        "fr": [
+          "Police monospace",
+          "police à chasse fixe"
+        ],
+        "de": [
+          "Festbreitenschrift"
+        ]
+      }
+    },
+    {
+      "id": "drop-cap",
+      "term": "drop cap",
+      "domain": "typography",
+      "partOfSpeech": "noun",
+      "description": "An enlarged initial letter set into the first several lines of a chapter opening paragraph.",
+      "preferred": {
+        "en": [
+          "Drop Cap",
+          "drop cap"
+        ],
+        "pt-BR": [
+          "Capitular",
+          "capitular"
+        ],
+        "es": [
+          "Capitular",
+          "capitular"
+        ],
+        "fr": [
+          "Lettrine",
+          "lettrine"
+        ],
+        "de": [
+          "Initiale",
+          "Initialen"
+        ]
+      },
+      "forbidden": {
+        "de": [
+          {
+            "pattern": "(?:das|ein)\\s+(?:Holzschnitt-)?Initial",
+            "match": "wordRegex",
+            "reason": "Use feminine 'die Initiale' / 'die Holzschnitt-Initiale' consistently across German copy."
+          }
+        ]
+      }
+    },
+    {
+      "id": "woodcut-initial",
+      "term": "woodcut initial",
+      "domain": "typography",
+      "partOfSpeech": "noun",
+      "description": "A decorative illustrated image (A-Z) used as a chapter-opening drop cap instead of a typographic letter.",
+      "preferred": {
+        "en": [
+          "woodcut initial",
+          "Woodcut images"
+        ],
+        "pt-BR": [
+          "capitular xilogravada",
+          "Imagens xilogravadas"
+        ],
+        "es": [
+          "capitular xilográfica",
+          "Imágenes xilográficas"
+        ],
+        "fr": [
+          "lettrine gravée",
+          "Images gravées"
+        ],
+        "de": [
+          "Holzschnitt-Initiale",
+          "Holzschnittbilder"
+        ]
+      }
+    },
+    {
+      "id": "ornament",
+      "term": "ornament / fleuron",
+      "domain": "typography",
+      "partOfSpeech": "noun",
+      "description": "Small decorative typographic piece or custom graphic used between scenes or with chapter headings.",
+      "preferred": {
+        "en": [
+          "ornament",
+          "fleuron"
+        ],
+        "pt-BR": [
+          "ornamento",
+          "vinheta"
+        ],
+        "es": [
+          "ornamento",
+          "florón"
+        ],
+        "fr": [
+          "fleuron",
+          "ornement"
+        ],
+        "de": [
+          "Ornament",
+          "Kapitelschmuck"
+        ]
+      },
+      "forbidden": {
+        "es": [
+          {
+            "pattern": "adornos?",
+            "match": "wordRegex",
+            "reason": "Use 'ornamento' consistently in Spanish instead of drifting to 'adorno'."
+          }
+        ],
+        "fr": [
+          {
+            "pattern": "vignettes?",
+            "match": "wordRegex",
+            "reason": "Use 'fleuron' consistently in French for scene-break ornaments instead of drifting to 'vignette'."
+          }
+        ]
+      }
+    },
+    {
+      "id": "hairline-rule",
+      "term": "hairline rule",
+      "domain": "typography",
+      "partOfSpeech": "noun",
+      "description": "A thin horizontal typographic line printed beneath ornamental chapter headings or on closing pages.",
+      "preferred": {
+        "en": [
+          "hairline rule",
+          "rule"
+        ],
+        "pt-BR": [
+          "filete"
+        ],
+        "es": [
+          "filete",
+          "línea fina"
+        ],
+        "fr": [
+          "filet"
+        ],
+        "de": [
+          "Trennlinie",
+          "Linie"
+        ]
+      },
+      "forbidden": {
+        "pt-BR": [
+          {
+            "pattern": "fios?",
+            "match": "wordRegex",
+            "reason": "Use 'filete' / 'filetes' for typographic rules so it never collides with sewing thread ('fio')."
+          }
+        ]
+      }
+    },
+    {
+      "id": "running-head",
+      "term": "running head / running header",
+      "domain": "typography",
+      "partOfSpeech": "noun",
+      "description": "Repeated line of text in the top margin showing author name (verso) and chapter/book title (recto). Distinct from a chapter heading inside the text block.",
+      "preferred": {
+        "en": [
+          "running head",
+          "running headers",
+          "Headers"
+        ],
+        "pt-BR": [
+          "cabeçalho corrente",
+          "Cabeçalhos"
+        ],
+        "es": [
+          "cornisa",
+          "Cornisas"
+        ],
+        "fr": [
+          "titre courant",
+          "Titres courants"
+        ],
+        "de": [
+          "Kolumnentitel"
+        ]
+      },
+      "forbidden": {
+        "fr": [
+          {
+            "pattern": "en-tête courant",
+            "reason": "Use authentic French 'titre courant' rather than calqued 'en-tête courant'."
+          }
+        ]
+      },
+      "notes": "In Spanish, always use 'cornisa' for Quire's running heads; reserve 'encabezado' for chapter headings and imported Word headers."
+    },
+    {
+      "id": "chapter-heading",
+      "term": "chapter heading",
+      "domain": "typography",
+      "partOfSpeech": "noun",
+      "description": "The title block that opens a chapter inside the text column.",
+      "preferred": {
+        "en": [
+          "chapter heading",
+          "Heading"
+        ],
+        "pt-BR": [
+          "título do capítulo",
+          "Título"
+        ],
+        "es": [
+          "título del capítulo",
+          "Encabezado"
+        ],
+        "fr": [
+          "titre de chapitre",
+          "Titre"
+        ],
+        "de": [
+          "Kapitelüberschrift",
+          "Überschrift"
+        ]
+      }
+    },
+    {
+      "id": "page-number",
+      "term": "page number / folio",
+      "domain": "typography",
+      "partOfSpeech": "noun",
+      "description": "Printed sequential page numeral placed in the footer or header margin.",
+      "preferred": {
+        "en": [
+          "Page numbers",
+          "page number"
+        ],
+        "pt-BR": [
+          "Numeração",
+          "número de página"
+        ],
+        "es": [
+          "Numeración",
+          "número de página"
+        ],
+        "fr": [
+          "Folios",
+          "folio",
+          "numéro de page"
+        ],
+        "de": [
+          "Seitenzahlen",
+          "Seitenzahl"
+        ]
+      }
+    },
+    {
+      "id": "small-caps",
+      "term": "small caps",
+      "domain": "typography",
+      "partOfSpeech": "noun",
+      "description": "Uppercase letterforms scaled to x-height, used for running heads, chapter lead-ins, and titles.",
+      "preferred": {
+        "en": [
+          "Small caps"
+        ],
+        "pt-BR": [
+          "Versaletes"
+        ],
+        "es": [
+          "Versalitas"
+        ],
+        "fr": [
+          "Petites capitales"
+        ],
+        "de": [
+          "Kapitälchen"
+        ]
+      }
+    },
+    {
+      "id": "lead-in",
+      "term": "lead-in",
+      "domain": "typography",
+      "partOfSpeech": "noun",
+      "description": "Display styling (such as small caps) applied to the first few words or first line opening a chapter.",
+      "preferred": {
+        "en": [
+          "Lead-in"
+        ],
+        "pt-BR": [
+          "Abertura do texto",
+          "abertura"
+        ],
+        "es": [
+          "Entrada"
+        ],
+        "fr": [
+          "Attaque"
+        ],
+        "de": [
+          "Auftakt"
+        ]
+      }
+    },
+    {
+      "id": "scene-break",
+      "term": "scene break",
+      "domain": "typography",
+      "partOfSpeech": "noun",
+      "description": "Visual pause centered between narrative scenes within a chapter, printed as a text glyph (* * *) or custom ornament.",
+      "preferred": {
+        "en": [
+          "Scene break"
+        ],
+        "pt-BR": [
+          "Quebra de cena"
+        ],
+        "es": [
+          "Salto de escena"
+        ],
+        "fr": [
+          "Rupture de scène"
+        ],
+        "de": [
+          "Szenenwechsel"
+        ]
+      }
+    },
+    {
+      "id": "widow",
+      "term": "widow",
+      "domain": "typography",
+      "partOfSpeech": "noun",
+      "description": "A single closing line of a paragraph stranded alone at the top of a new page.",
+      "preferred": {
+        "en": [
+          "widow",
+          "widows"
+        ],
+        "pt-BR": [
+          "viúva",
+          "viúvas"
+        ],
+        "es": [
+          "viuda",
+          "viudas"
+        ],
+        "fr": [
+          "veuve",
+          "veuves"
+        ],
+        "de": [
+          "Hurenkind",
+          "Hurenkinder"
+        ]
+      }
+    },
+    {
+      "id": "orphan",
+      "term": "orphan",
+      "domain": "typography",
+      "partOfSpeech": "noun",
+      "description": "A single opening line of a paragraph stranded alone at the bottom of a page.",
+      "preferred": {
+        "en": [
+          "orphan",
+          "orphans"
+        ],
+        "pt-BR": [
+          "órfã",
+          "órfãs"
+        ],
+        "es": [
+          "huérfana",
+          "huérfanas"
+        ],
+        "fr": [
+          "orpheline",
+          "orphelines"
+        ],
+        "de": [
+          "Schusterjunge",
+          "Schusterjungen"
+        ]
+      }
+    },
+    {
+      "id": "short-trailing-page",
+      "term": "short trailing page",
+      "domain": "typography",
+      "partOfSpeech": "noun",
+      "description": "A chapter's final page holding only 1 to 4 stray lines, which can often be pulled back onto the preceding page by slightly tightening spacing.",
+      "preferred": {
+        "en": [
+          "short trailing page",
+          "short end"
+        ],
+        "pt-BR": [
+          "página final curta",
+          "final curto"
+        ],
+        "es": [
+          "página final corta",
+          "final corto"
+        ],
+        "fr": [
+          "fin de chapitre courte",
+          "fin courte"
+        ],
+        "de": [
+          "kurze Schlussseite",
+          "kurzes Ende"
+        ]
+      },
+      "forbidden": {
+        "de": [
+          {
+            "pattern": "Endseiten?",
+            "match": "wordRegex",
+            "reason": "Use 'Schlussseite' / 'kurzes Ende' consistently rather than 'Endseite'."
+          }
+        ]
+      }
+    },
+    {
+      "id": "tighten-spacing",
+      "term": "tighten spacing",
+      "domain": "typography",
+      "partOfSpeech": "verb",
+      "description": "Subtly reduce a chapter's leading and tracking within safe bounds to eliminate a short trailing page.",
+      "preferred": {
+        "en": [
+          "Tighten spacing"
+        ],
+        "pt-BR": [
+          "Apertar espaçamento"
+        ],
+        "es": [
+          "Apretar espaciado"
+        ],
+        "fr": [
+          "Resserrer l'espacement"
+        ],
+        "de": [
+          "Abstände verdichten"
+        ]
+      }
+    },
+    {
+      "id": "keep-with-next",
+      "term": "keep with next",
+      "domain": "typography",
+      "partOfSpeech": "phrase",
+      "description": "Layout lock keeping a block (such as an illustration or subheading) on the same page as the block that follows it.",
+      "preferred": {
+        "en": [
+          "Keep with next"
+        ],
+        "pt-BR": [
+          "Manter com o próximo"
+        ],
+        "es": [
+          "Conservar con el siguiente"
+        ],
+        "fr": [
+          "Solidaire du suivant"
+        ],
+        "de": [
+          "Mit nächstem Block zusammenhalten",
+          "Zusammenhalten"
+        ]
+      }
+    },
+    {
+      "id": "smart-typography",
+      "term": "Smart Typography",
+      "domain": "typography",
+      "partOfSpeech": "noun",
+      "description": "Reviewable typographic pass converting straight quotes, apostrophes, double hyphens, ellipses, and spaces into book typography.",
+      "preferred": {
+        "en": [
+          "Smart Typography"
+        ],
+        "pt-BR": [
+          "Tipografia inteligente"
+        ],
+        "es": [
+          "Tipografía inteligente"
+        ],
+        "fr": [
+          "Typographie fine"
+        ],
+        "de": [
+          "Feintypografie"
+        ]
+      }
+    },
+    {
+      "id": "title-page",
+      "term": "title page",
+      "domain": "bookbinding",
+      "partOfSpeech": "noun",
+      "description": "Front recto page carrying the book's full title, subtitle, and author line (distinct from the exterior cover).",
+      "preferred": {
+        "en": [
+          "Title page"
+        ],
+        "pt-BR": [
+          "Folha de rosto"
+        ],
+        "es": [
+          "Portada interior",
+          "Portada"
+        ],
+        "fr": [
+          "Page de titre"
+        ],
+        "de": [
+          "Titelseite"
+        ]
+      }
+    },
+    {
+      "id": "half-title",
+      "term": "half-title",
+      "domain": "bookbinding",
+      "partOfSpeech": "noun",
+      "description": "Minimal recto leaf before the full title page carrying only the title of the book (or a part/volume opening).",
+      "preferred": {
+        "en": [
+          "Half-title"
+        ],
+        "pt-BR": [
+          "Falso-rosto"
+        ],
+        "es": [
+          "Portadilla"
+        ],
+        "fr": [
+          "Faux-titre"
+        ],
+        "de": [
+          "Schmutztitel"
+        ]
+      },
+      "forbidden": {
+        "pt-BR": [
+          {
+            "pattern": "mei[oa]-título",
+            "match": "wordRegex",
+            "reason": "Literal English calque of 'half-title'; use authentic Portuguese 'falso-rosto'."
+          }
+        ]
+      }
+    },
+    {
+      "id": "divider-page",
+      "term": "divider page",
+      "domain": "bookbinding",
+      "partOfSpeech": "noun",
+      "description": "Part or literary-volume opening page separating major divisions inside a bound book.",
+      "preferred": {
+        "en": [
+          "Divider",
+          "divider page"
+        ],
+        "pt-BR": [
+          "Divisória",
+          "página divisória"
+        ],
+        "es": [
+          "Portadilla",
+          "divisora"
+        ],
+        "fr": [
+          "Faux-titre"
+        ],
+        "de": [
+          "Trennseite"
+        ]
+      },
+      "forbidden": {
+        "fr": [
+          {
+            "pattern": "séparateurs?",
+            "match": "wordRegex",
+            "reason": "Use 'faux-titre' consistently for part/volume divider pages in French."
+          },
+          {
+            "pattern": "intercalaires?",
+            "match": "wordRegex",
+            "reason": "Use 'faux-titre' consistently for part/volume divider pages in French."
+          }
+        ],
+        "es": [
+          {
+            "pattern": "separadores?",
+            "match": "wordRegex",
+            "reason": "Use 'divisora' or 'portadilla' consistently for part/volume divider pages in Spanish."
+          }
+        ]
+      }
+    },
+    {
+      "id": "end-page",
+      "term": "End-of-Book page",
+      "domain": "bookbinding",
+      "partOfSpeech": "noun",
+      "description": "Closing recto page printed after the final chapter (e.g. Finis or colophon closing).",
+      "preferred": {
+        "en": [
+          "End-of-Book page",
+          "End page"
+        ],
+        "pt-BR": [
+          "Página final"
+        ],
+        "es": [
+          "Página final"
+        ],
+        "fr": [
+          "Page de fin"
+        ],
+        "de": [
+          "Schlussseite"
+        ]
+      }
+    },
+    {
+      "id": "colophon",
+      "term": "colophon",
+      "domain": "bookbinding",
+      "partOfSpeech": "noun",
+      "description": "Edition, credits, copyright, or bindery production note printed on the title verso or end of a book.",
+      "preferred": {
+        "en": [
+          "colophon",
+          "Credits & copyright"
+        ],
+        "pt-BR": [
+          "colofão",
+          "Créditos e direitos"
+        ],
+        "es": [
+          "colofón",
+          "Créditos y derechos"
+        ],
+        "fr": [
+          "colophon",
+          "Crédits et mentions"
+        ],
+        "de": [
+          "Kolophon",
+          "Impressum"
+        ]
+      }
+    },
+    {
+      "id": "table-of-contents",
+      "term": "Table of Contents",
+      "domain": "bookbinding",
+      "partOfSpeech": "noun",
+      "description": "Auto-numbered list of books, parts, and chapters printed in the front matter.",
+      "preferred": {
+        "en": [
+          "Table of Contents",
+          "Contents"
+        ],
+        "pt-BR": [
+          "Sumário"
+        ],
+        "es": [
+          "Índice"
+        ],
+        "fr": [
+          "Table des matières",
+          "table"
+        ],
+        "de": [
+          "Inhaltsverzeichnis",
+          "Inhalt"
+        ]
+      },
+      "forbidden": {
+        "fr": [
+          {
+            "pattern": "sommaire",
+            "reason": "Use 'Table des matières' (short 'table') consistently in French rather than drifting to 'Sommaire'."
+          }
+        ]
+      }
+    },
+    {
+      "id": "front-back-matter",
+      "term": "front matter / back matter",
+      "domain": "bookbinding",
+      "partOfSpeech": "noun",
+      "description": "Book sections before the main chapters (prefaces, dedications) or after them (epilogues, appendices, afterwords).",
+      "preferred": {
+        "en": [
+          "Front matter",
+          "Back matter"
+        ],
+        "pt-BR": [
+          "Pré-textual",
+          "Pós-textual"
+        ],
+        "es": [
+          "Preliminares",
+          "Finales"
+        ],
+        "fr": [
+          "Pages liminaires",
+          "Pages finales"
+        ],
+        "de": [
+          "Titelei",
+          "Anhang"
+        ]
+      }
+    },
+    {
+      "id": "boilerplate",
+      "term": "boilerplate",
+      "domain": "studio",
+      "partOfSpeech": "noun",
+      "description": "Detected accessory ebook sections (such as publisher ads, newsletter promos, or legal notices) that binders usually leave out of printed books.",
+      "preferred": {
+        "en": [
+          "boilerplate"
+        ],
+        "pt-BR": [
+          "seções acessórias",
+          "páginas acessórias"
+        ],
+        "es": [
+          "secciones accesorias"
+        ],
+        "fr": [
+          "sections accessoires"
+        ],
+        "de": [
+          "Beiwerk"
+        ]
+      }
+    },
+    {
+      "id": "inline-image",
+      "term": "inline illustration",
+      "domain": "typography",
+      "partOfSpeech": "noun",
+      "description": "An illustration flowing inside the chapter text column, as opposed to a full-page plate. Avoid literal 'em linha' / 'en línea' / 'en ligne' for image placement because they read as 'online'.",
+      "preferred": {
+        "en": [
+          "Inline",
+          "inline illustration"
+        ],
+        "pt-BR": [
+          "No texto",
+          "ilustração no texto"
+        ],
+        "es": [
+          "En el texto",
+          "ilustración en el texto"
+        ],
+        "fr": [
+          "Dans le texte",
+          "illustration dans le texte"
+        ],
+        "de": [
+          "Im Text",
+          "Fließtext-Abbildung"
+        ]
+      },
+      "forbidden": {
+        "pt-BR": [
+          {
+            "pattern": "(?:imagens?|ilustraç(?:ão|ões))\\s+em\\s+linha",
+            "match": "wordRegex",
+            "reason": "Calque of 'inline images': use 'imagens no texto' / 'ilustrações no texto'."
+          }
+        ],
+        "es": [
+          {
+            "pattern": "(?:imágenes|imagen|ilustraciones|ilustración)\\s+en\\s+línea",
+            "match": "wordRegex",
+            "reason": "False friend ('online'): use 'imágenes en el texto' / 'ilustraciones en el texto'."
+          }
+        ],
+        "fr": [
+          {
+            "pattern": "(?:images?|illustrations?)\\s+en\\s+ligne",
+            "match": "wordRegex",
+            "reason": "False friend ('online'): use 'images dans le texte' / 'illustrations dans le texte'."
+          }
+        ]
+      }
+    },
+    {
+      "id": "full-page-plate",
+      "term": "full-page plate",
+      "domain": "bookbinding",
+      "partOfSpeech": "noun",
+      "description": "An illustration printed centered alone on its own full book page.",
+      "preferred": {
+        "en": [
+          "Plate",
+          "full-page plate"
+        ],
+        "pt-BR": [
+          "Prancha",
+          "prancha de página inteira"
+        ],
+        "es": [
+          "Lámina",
+          "lámina a página completa"
+        ],
+        "fr": [
+          "Planche",
+          "planche pleine page"
+        ],
+        "de": [
+          "Tafel",
+          "ganzseitige Tafel"
+        ]
+      }
+    },
+    {
+      "id": "caption",
+      "term": "caption",
+      "domain": "typography",
+      "partOfSpeech": "noun",
+      "description": "Explanatory line printed underneath an illustration.",
+      "preferred": {
+        "en": [
+          "Caption"
+        ],
+        "pt-BR": [
+          "Legenda"
+        ],
+        "es": [
+          "Pie de imagen",
+          "Pie de figura"
+        ],
+        "fr": [
+          "Légende"
+        ],
+        "de": [
+          "Bildunterschrift"
+        ]
+      }
+    },
+    {
+      "id": "ruby-annotation",
+      "term": "ruby annotation",
+      "domain": "typography",
+      "partOfSpeech": "noun",
+      "description": "Small pronunciation gloss (such as Japanese furigana) set above or beside base characters via <ruby>base<rt>reading</rt></ruby>.",
+      "preferred": {
+        "en": [
+          "ruby annotation",
+          "Ruby"
+        ],
+        "pt-BR": [
+          "anotação ruby",
+          "Ruby"
+        ],
+        "es": [
+          "anotación ruby",
+          "Ruby"
+        ],
+        "fr": [
+          "annotation ruby",
+          "Ruby"
+        ],
+        "de": [
+          "Ruby-Anmerkung",
+          "Ruby"
+        ]
+      }
+    },
+    {
+      "id": "text-flow",
+      "term": "text flow",
+      "domain": "typography",
+      "partOfSpeech": "noun",
+      "description": "Horizontal writing direction of the script (LTR or RTL), independent from which edge carries the spine.",
+      "preferred": {
+        "en": [
+          "Text flow",
+          "Text direction"
+        ],
+        "pt-BR": [
+          "Fluxo do texto",
+          "Direção do texto"
+        ],
+        "es": [
+          "Flujo del texto",
+          "Dirección del texto"
+        ],
+        "fr": [
+          "Sens du texte"
+        ],
+        "de": [
+          "Schreibrichtung"
+        ]
+      }
+    },
+    {
+      "id": "studio",
+      "term": "Studio",
+      "domain": "studio",
+      "partOfSpeech": "noun",
+      "description": "Quire's workspace brand name ('Quire Studio' / 'Studio') and generic noun for the offline bookbinding studio.",
+      "preferred": {
+        "en": [
+          "Studio"
+        ],
+        "pt-BR": [
+          "Studio",
+          "estúdio"
+        ],
+        "es": [
+          "Studio",
+          "estudio"
+        ],
+        "fr": [
+          "Studio",
+          "atelier"
+        ],
+        "de": [
+          "Studio"
+        ]
+      },
+      "forbidden": {
+        "pt-BR": [
+          {
+            "pattern": "ateliê",
+            "reason": "Use 'Studio' (proper workspace name) or 'estúdio' consistently in pt-BR instead of drifting to 'ateliê'."
+          }
+        ]
+      }
+    },
+    {
+      "id": "bookshelf",
+      "term": "Bookshelf / Shelf",
+      "domain": "studio",
+      "partOfSpeech": "noun",
+      "description": "Unified persistence surface holding saved books in Local Native (disk Bookshelf with checkpoints) and Browser Mode (Browser Storage).",
+      "preferred": {
+        "en": [
+          "Bookshelf",
+          "Shelf"
+        ],
+        "pt-BR": [
+          "Estante"
+        ],
+        "es": [
+          "Estantería"
+        ],
+        "fr": [
+          "Bibliothèque"
+        ],
+        "de": [
+          "Buchregal",
+          "Regal"
+        ]
+      },
+      "forbidden": {
+        "de": [
+          {
+            "pattern": "Bücherregal",
+            "reason": "Use 'Buchregal' consistently (matching file.bookshelfOpen and bookshelf.title) instead of drifting to 'Bücherregal'."
+          },
+          {
+            "pattern": "Browser-Regal",
+            "reason": "Use 'Browser-Buchregal' or 'Buchregal im Browser' consistently."
+          }
+        ]
+      },
+      "notes": "In Spanish, always use 'Estantería' for the book shelf; reserve 'biblioteca' for the local asset/font library ('biblioteca local' / 'biblioteca de fuentes')."
+    },
+    {
+      "id": "checkpoint",
+      "term": "checkpoint",
+      "domain": "studio",
+      "partOfSpeech": "noun",
+      "description": "A timestamped, optionally tagged .quire snapshot saved inside the Local Native Bookshelf.",
+      "preferred": {
+        "en": [
+          "checkpoint",
+          "Checkpoints"
+        ],
+        "pt-BR": [
+          "ponto de restauração",
+          "Pontos de restauração"
+        ],
+        "es": [
+          "punto de control",
+          "Puntos de control"
+        ],
+        "fr": [
+          "point de reprise",
+          "Points de reprise"
+        ],
+        "de": [
+          "Stand",
+          "Stände"
+        ]
+      }
+    },
+    {
+      "id": "draft",
+      "term": "draft",
+      "domain": "studio",
+      "partOfSpeech": "noun",
+      "description": "Uncommitted paragraph edit in Text view or an auto-saved browser recovery copy.",
+      "preferred": {
+        "en": [
+          "draft",
+          "text draft"
+        ],
+        "pt-BR": [
+          "rascunho",
+          "rascunho de texto"
+        ],
+        "es": [
+          "borrador",
+          "borrador de texto"
+        ],
+        "fr": [
+          "brouillon",
+          "brouillon de texte"
+        ],
+        "de": [
+          "Entwurf",
+          "Textentwurf"
+        ]
+      }
+    },
+    {
+      "id": "preview",
+      "term": "preview",
+      "domain": "studio",
+      "partOfSpeech": "noun",
+      "description": "Live visual preview of a chapter, spread, sheet, or staged edit before committing or printing.",
+      "preferred": {
+        "en": [
+          "preview"
+        ],
+        "pt-BR": [
+          "prévia"
+        ],
+        "es": [
+          "vista previa"
+        ],
+        "fr": [
+          "aperçu"
+        ],
+        "de": [
+          "Vorschau"
+        ]
+      },
+      "forbidden": {
+        "pt-BR": [
+          {
+            "pattern": "pré-visualizaç(?:ão|ões)",
+            "match": "wordRegex",
+            "reason": "Use 'prévia' consistently in pt-BR instead of drifting to 'pré-visualização'."
+          }
+        ],
+        "es": [
+          {
+            "pattern": "previsualizaci(?:ón|ones)",
+            "match": "wordRegex",
+            "reason": "Use 'vista previa' consistently in Spanish for the noun."
+          }
+        ],
+        "fr": [
+          {
+            "pattern": "prévisualisations?",
+            "match": "wordRegex",
+            "reason": "Use 'aperçu' consistently in French for the noun."
+          }
+        ]
+      }
+    },
+    {
+      "id": "craft-inspector",
+      "term": "Craft Inspector",
+      "domain": "studio",
+      "partOfSpeech": "noun",
+      "description": "Collapsible bottom report panel listing short trailing pages, widows/orphans, image DPI, per-chapter overrides, and binding warnings.",
+      "preferred": {
+        "en": [
+          "Craft Inspector"
+        ],
+        "pt-BR": [
+          "Inspetor de Acabamento"
+        ],
+        "es": [
+          "Inspector de acabado"
+        ],
+        "fr": [
+          "Inspecteur éditorial"
+        ],
+        "de": [
+          "Satzprüfer"
+        ]
+      }
+    },
+    {
+      "id": "section",
+      "term": "section",
+      "domain": "studio",
+      "partOfSpeech": "noun",
+      "description": "User-facing name for an item in the literary outline tree (chapter, part, volume, front/back matter). Never expose internal AST jargon ('node').",
+      "preferred": {
+        "en": [
+          "section",
+          "chapter"
+        ],
+        "pt-BR": [
+          "seção",
+          "capítulo"
+        ],
+        "es": [
+          "sección",
+          "capítulo"
+        ],
+        "fr": [
+          "section",
+          "chapitre"
+        ],
+        "de": [
+          "Abschnitt",
+          "Kapitel"
+        ]
+      },
+      "forbidden": {
+        "en": [
+          {
+            "pattern": "nodes?",
+            "match": "wordRegex",
+            "reason": "Avoid internal AST jargon 'node' in user-facing UI copy; use 'section' or 'chapter'."
+          }
+        ],
+        "pt-BR": [
+          {
+            "pattern": "nós?",
+            "match": "wordRegex",
+            "reason": "Avoid internal AST jargon 'nó' / 'nós' in UI copy; use 'seção' / 'seções'."
+          }
+        ],
+        "es": [
+          {
+            "pattern": "nodos?",
+            "match": "wordRegex",
+            "reason": "Avoid internal AST jargon 'nodo' / 'nodos' in UI copy; use 'sección' / 'secciones'."
+          }
+        ],
+        "fr": [
+          {
+            "pattern": "nœuds?",
+            "match": "wordRegex",
+            "reason": "Avoid internal AST jargon 'nœud' / 'nœuds' in UI copy; use 'section' / 'sections'."
+          }
+        ],
+        "de": [
+          {
+            "pattern": "Knoten",
+            "reason": "Avoid internal AST jargon 'Knoten' in UI copy; use 'Abschnitt' / 'Abschnitte'."
+          }
+        ]
+      }
+    },
+    {
+      "id": "physical-book",
+      "term": "physical book / split",
+      "domain": "studio",
+      "partOfSpeech": "noun",
+      "description": "One physically bound volume created by partitioning a long literary work into bindable books.",
+      "preferred": {
+        "en": [
+          "Book",
+          "physical book",
+          "splits"
+        ],
+        "pt-BR": [
+          "Livro",
+          "livro físico",
+          "divisões"
+        ],
+        "es": [
+          "Libro",
+          "libro físico",
+          "divisiones"
+        ],
+        "fr": [
+          "Livre",
+          "livre physique",
+          "découpage"
+        ],
+        "de": [
+          "Buch",
+          "physisches Buch",
+          "Teilung"
+        ]
+      }
+    },
+    {
+      "id": "reading-pdf",
+      "term": "Reading PDF",
+      "domain": "studio",
+      "partOfSpeech": "noun",
+      "description": "Single-page sequential PDF in normal reading order (as opposed to an imposed Print Sheets PDF).",
+      "preferred": {
+        "en": [
+          "Reading PDF"
+        ],
+        "pt-BR": [
+          "PDF de leitura"
+        ],
+        "es": [
+          "PDF de lectura"
+        ],
+        "fr": [
+          "PDF de lecture"
+        ],
+        "de": [
+          "Lese-PDF"
+        ]
+      }
+    },
+    {
+      "id": "print-sheets-pdf",
+      "term": "Print Sheets PDF",
+      "domain": "studio",
+      "partOfSpeech": "noun",
+      "description": "Imposed duplex printer-sheet PDF ready to print, fold into signatures, and sew.",
+      "preferred": {
+        "en": [
+          "Print Sheets PDF"
+        ],
+        "pt-BR": [
+          "PDF de folhas"
+        ],
+        "es": [
+          "PDF de pliegos"
+        ],
+        "fr": [
+          "PDF des feuilles"
+        ],
+        "de": [
+          "Druckbogen-PDF"
+        ]
+      }
+    },
+    {
+      "id": "custom-assets",
+      "term": "Assets",
+      "domain": "studio",
+      "partOfSpeech": "noun",
+      "description": "User-supplied craft files: custom fonts (.ttf/.otf/.ttc), woodcut initials, scene-break ornaments, and page artwork.",
+      "preferred": {
+        "en": [
+          "Assets",
+          "Custom Assets"
+        ],
+        "pt-BR": [
+          "Recursos"
+        ],
+        "es": [
+          "Recursos"
+        ],
+        "fr": [
+          "Ressources"
+        ],
+        "de": [
+          "Ressourcen"
+        ]
+      }
+    },
+    {
+      "id": "style-preset",
+      "term": "Style Preset",
+      "domain": "studio",
+      "partOfSpeech": "noun",
+      "description": "Portable .quire-preset.json file exporting or applying typography and imposition settings across books.",
+      "preferred": {
+        "en": [
+          "Style Presets",
+          "preset"
+        ],
+        "pt-BR": [
+          "Predefinições",
+          "predefinição"
+        ],
+        "es": [
+          "Preajustes",
+          "preajuste"
+        ],
+        "fr": [
+          "Préréglages",
+          "préréglage"
+        ],
+        "de": [
+          "Vorlagen",
+          "Vorlage"
+        ]
+      }
+    },
+    {
+      "id": "chapter-override",
+      "term": "chapter override",
+      "domain": "studio",
+      "partOfSpeech": "noun",
+      "description": "Per-chapter adjustment to leading, tracking, or woodcut initial that overrides book-wide defaults.",
+      "preferred": {
+        "en": [
+          "Chapter Overrides",
+          "override"
+        ],
+        "pt-BR": [
+          "Ajustes por capítulo",
+          "ajuste"
+        ],
+        "es": [
+          "Ajustes por capítulo",
+          "ajuste"
+        ],
+        "fr": [
+          "Réglages par chapitre",
+          "réglage"
+        ],
+        "de": [
+          "Kapitel-Abweichungen",
+          "Abweichung"
+        ]
+      }
+    },
+    {
+      "id": "markup-mode",
+      "term": "Markup mode",
+      "domain": "studio",
+      "partOfSpeech": "noun",
+      "description": "Lossless paragraph editing mode exposing canonical inline tags (<b>, <i>, <fn>, <ruby>, <br/>).",
+      "preferred": {
+        "en": [
+          "Markup",
+          "Markup mode"
+        ],
+        "pt-BR": [
+          "Marcação",
+          "modo Marcação"
+        ],
+        "es": [
+          "Marcado",
+          "modo Marcado"
+        ],
+        "fr": [
+          "Balisage",
+          "mode Balisage"
+        ],
+        "de": [
+          "Auszeichnung",
+          "Modus Auszeichnung"
+        ]
+      }
+    },
+    {
+      "id": "ribbon",
+      "term": "ribbon",
+      "domain": "studio",
+      "partOfSpeech": "noun",
+      "description": "Top tabbed workspace toolbar grouping File, Structure, Edit, Typeset, and Impose commands.",
+      "preferred": {
+        "en": [
+          "ribbon"
+        ],
+        "pt-BR": [
+          "faixa"
+        ],
+        "es": [
+          "cinta"
+        ],
+        "fr": [
+          "ruban"
+        ],
+        "de": [
+          "Leiste",
+          "Werkzeugleiste"
+        ]
+      }
+    },
+    {
+      "id": "settings",
+      "term": "Settings",
+      "domain": "studio",
+      "partOfSpeech": "noun",
+      "description": "Studio Settings dialog covering theme, language, memory/page limits, Local MCP, diagnostics, and updates.",
+      "preferred": {
+        "en": [
+          "Settings",
+          "Studio Settings"
+        ],
+        "pt-BR": [
+          "Configurações"
+        ],
+        "es": [
+          "Configuración"
+        ],
+        "fr": [
+          "Paramètres"
+        ],
+        "de": [
+          "Einstellungen",
+          "Studio-Einstellungen"
+        ]
+      }
+    }
+  ]
+}
