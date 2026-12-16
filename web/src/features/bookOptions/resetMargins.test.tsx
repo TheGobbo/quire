@@ -87,8 +87,11 @@ describe('Book Options reset and the page margins', () => {
     );
     // Reset stays available while anything still differs from the defaults.
     expect(resetDone()).toBe(refuses === null);
-    const kept = store.getState().toasts.filter((toast) => /Margins kept/.test(toast.message));
-    expect(kept).toHaveLength(refuses === 'margins' ? 1 : 0);
+    // One notice says what happened. A refusal that the reset recovered from is not an error.
+    const notices = store.getState().toasts.filter(({ tone }) => tone !== 'ok');
+    expect(notices.map(({ tone, message }) => [tone, /^Margins kept/.test(message)])).toEqual(
+      refuses === null ? [] : [refuses === 'margins' ? ['warn', true] : ['danger', false]],
+    );
 
     act(() => root.unmount());
     handle.dispose();

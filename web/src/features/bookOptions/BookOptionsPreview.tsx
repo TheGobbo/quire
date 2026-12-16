@@ -349,20 +349,25 @@ function buildSpreadGeometry(
   scale: DiagramScale,
   PW: number,
   single: boolean,
+  view: BookPreviewTab,
 ): SpreadGeometry {
+  // The body view owns the margins, so each step moves them. The other views keep that
+  // height for the heading and the text under it.
+  const body = view === 'body';
+  const fit = body ? softClamp : clamp;
   const s = PAGE_H / Math.max(60, layout.trim_height_mm);
   const line = scale.u(26);
   const edge = scale.u(8);
-  const top = softClamp(
+  const top = fit(
     layout.margin_top_mm * s,
     layout.running_headers || layout.page_number_position === 'top_outer'
       ? line
-      : scale.u(DIAGRAM_LABEL_PX),
+      : body ? scale.u(DIAGRAM_LABEL_PX) : edge,
     PAGE_H * 0.26,
   );
-  const bottom = softClamp(layout.margin_bottom_mm * s, line, PAGE_H * 0.26);
-  const inner = softClamp(layout.margin_inner_mm * s, edge, PW * 0.28);
-  const outer = softClamp(layout.margin_outer_mm * s, edge, PW * 0.28);
+  const bottom = fit(layout.margin_bottom_mm * s, line, PAGE_H * 0.26);
+  const inner = fit(layout.margin_inner_mm * s, edge, PW * 0.28);
+  const outer = fit(layout.margin_outer_mm * s, edge, PW * 0.28);
   const BW = Math.max(24, PW - inner - outer);
   const rtlBook = layout.page_direction === 'rtl';
 
@@ -1662,7 +1667,7 @@ function renderPagesDiagram({ ctx, texts, PW, t }: PagesDiagramArgs): ReactNode 
     }
   }
   const { cols, rows, W, nameH, scale } = best!;
-  const g = buildSpreadGeometry(layout, scale, PW, true);
+  const g = buildSpreadGeometry(layout, scale, PW, true, 'pages');
   const headingsInked = isInked(layout, 'headings');
   const rulesInked = isInked(layout, 'rules');
 
@@ -1903,7 +1908,7 @@ export function renderBookOptionsPreview({
     PW * 2 * box.h > PAGE_H * box.w * 1.15;
   const W = single ? PW : PW * 2;
   const scale = createDiagramScale(box, W, PAGE_H);
-  const g = buildSpreadGeometry(layout, scale, PW, single);
+  const g = buildSpreadGeometry(layout, scale, PW, single, ctx.view);
 
   const notes = computeBookPreviewNotes(
     ctx.view,

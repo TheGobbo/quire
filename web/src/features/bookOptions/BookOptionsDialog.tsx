@@ -262,19 +262,16 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
   const resetToDefaults = async () => {
     cancelPendingTextDrafts();
     const patch = buildBookOptionsResetPatch(bounds, bookHasGroups);
-    const volumeId = volumeSettings.volume_id;
-    const { projectGen } = storeApi.getState();
-    let refusedByCore = false;
-    await updateTypography(patch, true, {
-      volumeId,
-      onInvalid: () => {
-        refusedByCore = true;
+    let marginsRefused = false;
+    const saved = await updateTypography(patch, true, {
+      fallback: {
+        patch: withoutMargins(patch),
+        onRefused: () => {
+          marginsRefused = true;
+        },
       },
     });
-    if (!refusedByCore || storeApi.getState().projectGen !== projectGen) return;
-    if (await updateTypography(withoutMargins(patch), true, { volumeId })) {
-      pushToast('warn', t('bookOpt.marginsKept'));
-    }
+    if (saved && marginsRefused) pushToast('warn', t('bookOpt.marginsKept'));
   };
 
   const hasTextDraft = [sceneBreakField, tocTitleField, labelTextField, inkField].some(
