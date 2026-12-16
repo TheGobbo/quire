@@ -4054,6 +4054,49 @@ describe('createStudioStore (guided tutorial progress)', () => {
       }
     });
 
+    it.each(['remove', 'edit'] as const)('keeps an accepted native library copy visible across %s during Save', async (action) => {
+      const storage = memoryStorage();
+      const { browserDraftStore } = browserStorage();
+      const { handle, client } = nativeTutorialStore(storage, browserDraftStore);
+      const state = handle.store.getState;
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      const save = vi.mocked(client.saveToBookshelf!);
+      const write = save.getMockImplementation()!;
+      save.mockImplementationOnce(async (...args) => {
+        await gate;
+        return write(...args);
+      });
+      try {
+        await state().connectClient();
+        await state().startTutorial();
+        state().setTutorialStep(4);
+        const pending = state().saveProject();
+        await vi.waitFor(() => expect(save).toHaveBeenCalled());
+        const removal = action === 'remove' ? state().removeTutorial() : null;
+        if (!removal) await state().updateTypography({ font_size_pt: 14 }, false);
+        release();
+        expect(await pending).toBe(action === 'remove');
+        if (removal) {
+          expect(await removal).toBe(true);
+          expect(state().tutorialProgress).toBeNull();
+        } else {
+          expect(state().hasUnsavedChanges).toBe(true);
+          state().requestCloseProject();
+          await vi.waitFor(() => expect(state().pendingReplace).not.toBeNull());
+          await state().confirmPendingReplace('discard');
+          expect(readTutorialProgress(storage)).toMatchObject({ bookId: SLUG, bookKey: 'tutorial', step: 5 });
+          expect(await state().resumeTutorial()).toBe(true);
+          expect(state().tutorialStep).toBe(4);
+        }
+        expect(client.deleteFromBookshelf).not.toHaveBeenCalled();
+        expect(state().bookshelf.map((b) => b.id)).toEqual([SLUG]);
+      } finally {
+        release();
+        handle.dispose();
+      }
+    });
+
     it('keeps the native library save and clears only the progress', async () => {
       for (const open of [true, false]) {
         const storage = memoryStorage();
