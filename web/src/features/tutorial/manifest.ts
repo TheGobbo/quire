@@ -1,4 +1,4 @@
-import type { PageNumberPosition, SewingMarksMode } from '@/client/types';
+import type { ChapterView, PageNumberPosition, SewingMarksMode } from '@/client/types';
 
 /**
  * Facts about the bundled tutorial book (`TUTORIAL_BOOK_URL`) that the tutorial copy and checks
@@ -50,3 +50,17 @@ export const SAMPLE_MANIFEST: SampleManifest = {
     imageWarnings: 4,
   },
 };
+
+// Older shelf copies keep the original manuscript. Recognize only the exact planted
+// paragraph so an ordinary sentence containing these words never becomes an exercise.
+const legacyMarker = 'REMOVE ME';
+const previousSample: SampleManifest = {
+  ...SAMPLE_MANIFEST,
+  markerText: legacyMarker,
+  markerParagraph: SAMPLE_MANIFEST.markerParagraph.replace(SAMPLE_MANIFEST.markerText, legacyMarker),
+};
+
+export function sampleFor(chapter: ChapterView | null): SampleManifest {
+  const first = chapter?.blocks.find((block) => block.index === previousSample.targets.markerBlock);
+  return first?.text === previousSample.markerParagraph ? previousSample : SAMPLE_MANIFEST;
+}

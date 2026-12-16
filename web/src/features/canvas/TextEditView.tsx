@@ -40,7 +40,6 @@ import type {
 } from '@/client/types';
 import { QuickFindBar } from '@/features/editReview/QuickFindBar';
 import { detectVisitorPlatform } from '@/features/panels/visitorPlatform';
-import { SAMPLE_MANIFEST } from '@/features/tutorial/manifest';
 import type { ParagraphPractice } from '@/features/tutorial/useParagraphPractice';
 import { type MessageKey, numberFormat, type Translate, useI18n } from '@/i18n';
 import { blockEnd, firstBlock } from '@/state/store/chapterWindow';
@@ -236,7 +235,7 @@ function ParagraphHint({ practice }: { practice: ParagraphPractice }) {
     <div className={styles.msMarkerTag} id="tutorial-edit-hint">
       <span role="status">
         {withStrong(t(wrong ? 'tutorial.wrongEdit' : 'edit.removeMeHint'), 'marker',
-          t('tutorial.literal', { text: SAMPLE_MANIFEST.markerText }))}
+          t('tutorial.literal', { text: practice.marker }))}
         {!touch && <> {t('tutorial.editUndo', { shortcut })}</>}
       </span>
       {wrong && (

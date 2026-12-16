@@ -4,16 +4,17 @@ import { createRoot } from 'react-dom/client';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { setPhoneKeyBarHostEl, TextEditView } from '@/features/canvas/TextEditView';
 import { I18nProvider } from '@/i18n';
-import { createStudioStore, StudioStoreContext } from '@/state/studioStore';
+import { createStudioStore, StudioStoreContext, useStudioSelector } from '@/state/studioStore';
 import { makeChapter, makeEpubReport } from '@/state/store/testHarness';
 import { PHONE_LAYOUT_MEDIA_QUERY } from '@/ui';
-import { SAMPLE_MANIFEST as sample } from './manifest';
+import { SAMPLE_MANIFEST as sample, sampleFor } from './manifest';
 import { useParagraphPractice } from './useParagraphPractice';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 function Lesson({ active }: { active: boolean }) {
-  const practice = useParagraphPractice(active);
+  const manifest = useStudioSelector((s) => sampleFor(s.activeChapter));
+  const practice = useParagraphPractice(active, manifest);
   return <TextEditView practice={practice} />;
 }
 
@@ -46,6 +47,22 @@ function mountLesson() {
 }
 
 describe('tutorial paragraph editor', () => {
+  it('guides an earlier edition by the actual planted phrase without rewriting the saved paragraph', () => {
+    const { host, render, store, chapter } = mountLesson();
+    const original = sample.markerParagraph.replace(sample.markerText, 'REMOVE ME');
+    chapter.blocks[0].text = original;
+    const other = { ...chapter, blocks: [{ ...chapter.blocks[0], text: 'REMOVE ME in a different sentence' }] };
+    expect(sampleFor(other)).toBe(sample);
+    render(true);
+    const field = host.querySelector('textarea')!;
+    expect(field.value.slice(field.selectionStart, field.selectionEnd)).toBe('REMOVE ME ');
+    expect(host.querySelector('#tutorial-edit-hint')?.textContent).toContain('REMOVE ME');
+    expect(store.getState().textDrafts).toEqual({});
+    act(() => store.getState().setTextDraft('1:0', original.replace('REMOVE ME ', '')));
+    expect(host.querySelector('[data-tutorial-target="tutorial-restore-paragraph"]')).toBeNull();
+    expect(store.getState().activeChapter?.blocks[0].text).toBe(original);
+  });
+
   it.each(['draft', 'saved'])('selects only on entry and explicit restoration of a wrong %s', (mode) => {
     const { host, render, store, chapter } = mountLesson();
     const restore = () => host.querySelector<HTMLButtonElement>('[data-tutorial-target="tutorial-restore-paragraph"]');

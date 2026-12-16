@@ -5,7 +5,7 @@ import type { MessageKey } from '@/i18n';
 import type { RibbonTabId, StudioStore } from '@/state/studioStore';
 import { draftLostTarget } from '@/state/store/textWrites';
 import { hasTypographicQuotes } from './editEvidence';
-import { SAMPLE_MANIFEST, type SampleManifest } from './manifest';
+import { SAMPLE_MANIFEST, sampleFor, type SampleManifest } from './manifest';
 
 /** Ideas the tutorial teaches, in order. The ledger proves no step names one before it is taught. */
 export type ConceptKey =
@@ -379,7 +379,7 @@ export const STEPS: readonly TutorialStep[] = [
           const first = firstChapterId(s);
           if (first === null) return [];
           const suffix = `${first}-${SAMPLE_MANIFEST.targets.markerBlock}`;
-          switch (paragraphPhase(s, SAMPLE_MANIFEST)) {
+          switch (paragraphPhase(s, sampleFor(s.activeChapter))) {
             case 'chapter': return [`tree-node-${first}`, 'left-tab-literary', 'toggle-left-pane'];
             case 'remove': return [`block-editor-${suffix}`];
             case 'wrong': return ['tutorial-restore-paragraph'];

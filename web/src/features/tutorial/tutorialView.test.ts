@@ -6,6 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { createTranslator, I18nProvider, type LocaleMessages } from '@/i18n';
 import enMessages from '@/i18n/locales/en.json';
+import { SAMPLE_MANIFEST } from './manifest';
 import { TUTORIAL_STEP_COUNT } from './progress';
 import { STEPS } from './steps';
 import {
@@ -297,6 +298,20 @@ describe('tutorial pieces', () => {
         expect(result).toContain(endings ? t('tutorial.endings.count', { before: 5, after: 2 }) : t('tutorial.result.endings'));
         expect(result.includes(t('inspector.tab.overrides'))).toBe(!!endings);
       }
+    }
+  });
+
+  it('uses the same original marker in the instruction, checklist, and completed excerpt', () => {
+    const index = STEPS.findIndex((s) => s.id === 'edit');
+    const sample = { ...SAMPLE_MANIFEST, markerText: 'REMOVE ME',
+      markerParagraph: SAMPLE_MANIFEST.markerParagraph.replace(SAMPLE_MANIFEST.markerText, 'REMOVE ME') };
+    for (const saved of [false, true]) {
+      const current: GuideState = { ...state(index, saved ? 1 : 0), sample, hasMarker: !saved,
+        practice: saved ? 'saved' : 'open', result: saved ? 'tutorial.result.saved' : null };
+      const html = render(createElement(GuideBody, { state: current, actions: ACTIONS }));
+      expect(html).not.toContain('PIZZA');
+      expect(html).toContain(saved ? '<del>REMOVE ME</del>' : '<mark>REMOVE ME</mark>');
+      expect(html.match(/REMOVE ME/g)?.length).toBeGreaterThan(1);
     }
   });
 
