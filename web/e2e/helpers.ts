@@ -640,7 +640,8 @@ export async function inspectOtherChapter(page: Page) {
   const tune = (await row.getByRole('button', { name: /Tune.*Chapter VI/ }).boundingBox())!;
   await page.mouse.click(tune.x + tune.width / 2, tune.y + tune.height / 2);
   await expect(page.getByTestId('override-editor-6')).toBeVisible();
-  await expect.poll(() => activeSpreadPage(page)).toBeGreaterThan(previous!);
+  // Sheets shows no Spread page, so any page after Tune is a move to the chapter.
+  await expect.poll(() => activeSpreadPage(page)).toBeGreaterThan(previous ?? 0);
   for (const [i, key] of ['leading', 'tracking'].entries()) {
     await expect.poll(async () => Number(await page.getByTestId(`override-${key}-input`).inputValue())).toBe(values[i]);
   }
