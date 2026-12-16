@@ -496,6 +496,13 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expect(page.getByTestId('tutorial-result').locator('blockquote mark')).toHaveText(['“', '”']);
     await expectTutorialStepDone(page, 2);
 
+    // Back reads the saved passage. There is no second Smart Typography pass to apply.
+    await page.getByTestId('tutorial-prev').click();
+    await step(2);
+    await expect(page.getByTestId('tutorial-result')).toBeVisible();
+    await expect(page.getByTestId('tutorial-result').locator('blockquote mark')).toHaveCount(0);
+    await expectTutorialStepDone(page, 2);
+
     // Step 3: Style and compile.
     await step(3);
     await expectRows(page, ['current', 'upcoming', 'upcoming']);
@@ -526,6 +533,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expect(dock).toBeVisible();
     await expectRows(page, ['done', 'current', 'upcoming']);
     await expectRingOn(page, 'btn-more-typeset-options');
+    await expect(locate).toContainText('Open Book Options');
     await page.getByTestId('btn-more-typeset-options').click();
     await expectRingOn(page, 'options-section-heads');
     await page.getByTestId('options-section-heads').click();

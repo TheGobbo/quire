@@ -386,11 +386,15 @@ previews, and anything a bookbinder would not trust.
    throughout. Activate the current row to locate its control, then use the control itself.
    Find PIZZA in the first sentence on Spread, discard a mistaken edit in Text and save just
    the deletion. Compare the real quotes before and after Smart Typography. Each change waits
-   for Next. Inspect a real widow and orphan, replay the marks and restore protection on the
-   same spread before fixing short chapter endings. Verify the marks never enter print output.
+   for Next. Go Back and check that the guide accepts the saved edit without asking to apply it
+   twice. Inspect a real widow and orphan, replay the marks and restore protection on the same
+   spread before fixing short chapter endings. Verify the marks never enter print output.
    Check the center fold as soon as Sheets opens. Hold Enter on Next and verify it cannot also
    skip a step. Try both finish choices and return from a cancelled close. Cancel a fresh lesson
    and remove a paused one. An empty shelf offers both Open File and the tutorial again.
+   Leave a removal confirmation open in a second tab. Finish the lesson or replace the sample's
+   source in the first tab, then confirm in the second. Check the warning and reopen the saved
+   book to verify its contents. Use a disposable test manuscript.
    Close the guide mid-way and reopen it from the top-bar toggle (`btn-tutorial`). Repeat with
    Skip step (`tutorial-next`) during pending work. Check the dock, strip, ring and notices stay
    clear of the target control and any live preview (`overlayOverlaps` with `target: "watch"`).
