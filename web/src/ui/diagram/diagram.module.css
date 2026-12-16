@@ -349,6 +349,11 @@
   inset-block-end: calc(-1 * var(--q-space-2));
 }
 
+.dgDimH.dgDimBase {
+  inset-block-start: auto;
+  inset-block-end: var(--q-space-2);
+}
+
 .dgDimH::before,
 .dgDimH::after {
   content: '';
@@ -418,7 +423,13 @@
   background:
     var(--line) center / var(--q-guide-w) 100% no-repeat,
     var(--line) center top / 50% var(--q-guide-w) no-repeat,
-    var(--line) center bottom / 50% var(--q-guide-w) no-repeat;
+    var(--line) center bottom / 50% var(--q-guide-w) no-repeat,
+    linear-gradient(var(--ground, transparent) 0 0) center / 62.5% 100% no-repeat;
+}
+
+/* Outside the page the line can stand on a dark stage, so it brings a strip of paper like its label. */
+.dgDimV.dgDimOut {
+  --ground: var(--q-bg-paper);
 }
 
 .dgDimV::after {

@@ -211,6 +211,120 @@ describe('BookOptionsPreview schematic diagram', () => {
     expect(pagesHtml).toMatch(/data-link="toc"[^>]*data-linked=""/);
   });
 
+  // Desktop, and the stages left on 390x844, 375x667 and 360x740 phones.
+  it.each([
+    { w: 520, h: 380, phone: false },
+    { w: 320, h: 220, phone: true },
+    { w: 334, h: 138, phone: true },
+    { w: 334, h: 116, phone: true },
+  ])('draws each page margin in place on both pages and states its true size once in $w x $h', (figure) => {
+    const MARGINS = [
+      ['marginInner', 'margin_inner_mm'],
+      ['marginOuter', 'margin_outer_mm'],
+      ['marginTop', 'margin_top_mm'],
+      ['marginBottom', 'margin_bottom_mm'],
+    ] as const;
+    type Band = { l: number; t: number; w: number; h: number; dim: string | null; linked: boolean };
+    const bandsOf = (
+      values: BookOptionsFormValues,
+      activePart: BookPreviewLink | null = null,
+    ): Record<(typeof MARGINS)[number][0], Band[]> => {
+      const html = renderHtml(
+        renderBookOptionsPreview({
+          ctx: {
+            view: 'body',
+            sectionId: 'margins',
+            values,
+            box: { w: figure.w, h: figure.h },
+            phone: figure.phone,
+            activePart,
+            isLinked: (part) =>
+              activePart !== null &&
+              (Array.isArray(part) ? part.includes(activePart) : part === activePart),
+            onPartClick: () => {},
+            linkPartProps: (part) => ({ 'data-part': part, 'data-link': part, onClick: () => {} }),
+          },
+          bounds,
+          effectiveChapterBreakSpaceMm: 12,
+          defaultChapterLabel: { before: 'Chapter ', after: '' },
+          titlePageLines: null,
+          tocPreview: [],
+          headingArtUrl: null,
+          headingAspect: null,
+          sceneArtUrl: null,
+          sceneAspect: null,
+          t: fakeT,
+          locale: 'en',
+        }).figure,
+      );
+      return Object.fromEntries(
+        MARGINS.map(([part]) => [
+          part,
+          [...html.matchAll(new RegExp(`<div[^>]*data-part="${part}"[^>]*>(.*?)</div>`, 'g'))].map((m) => {
+            const unit = (name: string) =>
+              Number(new RegExp(`--x-${name}:\\s*(-?[\\d.]+)`).exec(m[0])?.[1]);
+            return {
+              l: unit('l'), t: unit('t'), w: unit('w'), h: unit('h'),
+              dim: /<b>(.*?)<\/b>/.exec(m[1])?.[1] ?? null,
+              linked: m[0].includes('data-linked=""'),
+            };
+          }),
+        ]),
+      ) as Record<(typeof MARGINS)[number][0], Band[]>;
+    };
+
+    for (const page_direction of ['ltr', 'rtl'] as const) {
+      for (const running_headers of [true, false]) {
+        const values: BookOptionsFormValues = {
+          ...baseValues(),
+          page_direction,
+          running_headers,
+          margin_inner_mm: 21,
+          margin_outer_mm: 11.5,
+          margin_top_mm: 13.125,
+          margin_bottom_mm: 17.25,
+        };
+        const where = `${page_direction} box=${figure.w}x${figure.h} heads=${running_headers}`;
+        const bands = bandsOf(values);
+        const [versoTop, rectoTop] = bands.marginTop;
+        const spine = versoTop.w;
+        const recto = page_direction === 'rtl' ? 0 : spine;
+        expect(rectoTop.l, where).toBe(recto);
+        expect(versoTop.l, where).toBe(spine - recto);
+
+        // The inner bands meet at the spine and the outer bands end at the far page edges.
+        const inner = [...bands.marginInner].sort((a, b) => a.l - b.l);
+        expect(inner[0].l + inner[0].w, where).toBeCloseTo(spine, 1);
+        expect(inner[1].l, where).toBeCloseTo(spine, 1);
+        const outer = [...bands.marginOuter].sort((a, b) => a.l - b.l);
+        expect(outer[0].l, where).toBeCloseTo(0, 1);
+        expect(outer[1].l + outer[1].w, where).toBeCloseTo(2 * spine, 1);
+        for (const band of [...inner, ...outer]) {
+          expect(band.t, where).toBeCloseTo(rectoTop.h, 1);
+          expect(band.t + band.h, where).toBeCloseTo(bands.marginBottom[0].t, 1);
+        }
+
+        for (const [part, key] of MARGINS) {
+          expect(bands[part].map((band) => band.dim), `${where} ${part}`)
+            .toEqual([null, `${values[key]} mm`]);
+          const linked = bandsOf(values, part);
+          for (const [other] of MARGINS) {
+            expect(linked[other].map((band) => band.linked), `${where} ${part}/${other}`)
+              .toEqual([other === part, other === part]);
+          }
+          // A larger margin is always drawn larger, also where the figure is at its limits.
+          const axis = part === 'marginTop' || part === 'marginBottom' ? 'h' : 'w';
+          const sizes = [0, 5, 12, 20, 40, 60].map(
+            (mm) => bandsOf({ ...values, [key]: mm })[part][1][axis],
+          );
+          for (let i = 1; i < sizes.length; i += 1) {
+            expect(sizes[i], `${where} ${part} step ${i}`).toBeGreaterThan(sizes[i - 1]);
+          }
+        }
+      }
+    }
+  });
+
   it('reverses book page sequence in Pages view when page_direction is rtl', () => {
     const v = { ...baseValues(), page_direction: 'rtl' as const };
     const res = renderBookOptionsPreview({

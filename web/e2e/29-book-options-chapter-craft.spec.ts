@@ -235,6 +235,95 @@ test.describe('Book Options chapter craft', () => {
     }
   });
 
+  test('search opens each page margin beside its band, and an edit reaches the preview and the ribbon', async ({
+    page,
+  }) => {
+    await openStudio(page, { width: 1366, height: 768 });
+    await importEpubFromWelcome(page, 'chapter-craft.epub', CRAFT_EPUB, 'Chapter Craft');
+    const dialog = page.getByTestId('typeset-craft-dialog');
+    const preview = page.getByTestId('book-options-preview');
+    const reset = page.getByTestId('book-options-reset');
+    for (const [side, link, axis, value] of [
+      ['inner', 'marginInner', 'width', '30'],
+      ['outer', 'marginOuter', 'width', '24.5'],
+      ['top', 'marginTop', 'height', '28'],
+      ['bottom', 'marginBottom', 'height', '32.5'],
+    ] as const) {
+      await page.keyboard.press('ControlOrMeta+k');
+      const search = page.getByTestId('command-palette-input');
+      await search.fill(`${side} margin`);
+      await search.press('Enter');
+      const input = page.getByTestId(`input-margin-${side}-dialog`);
+      await expect(input).toBeFocused();
+      await expect(input).toBeInViewport({ ratio: 1 });
+      await expect(preview).toHaveAttribute('data-view', 'body');
+      const bands = preview.locator(`[data-link="${link}"]`);
+      await expect(bands).toHaveCount(2);
+      await expect(preview.locator(`[data-link="${link}"][data-linked]`)).toHaveCount(2);
+      await expect(preview.locator('[data-link^="margin"][data-linked]')).toHaveCount(2);
+      const dimension = preview.locator(`[data-dim="${link}"]`);
+      await expect(dimension).toHaveText(`${await input.inputValue()} mm`);
+      await expect(dimension).toBeVisible();
+
+      await expect(reset).toBeDisabled();
+      const before = (await bands.first().boundingBox())![axis];
+      await input.fill(value);
+      await input.press('Enter');
+      await expect(dimension).toHaveText(`${value} mm`);
+      await expect.poll(async () => (await bands.first().boundingBox())![axis]).toBeGreaterThan(before);
+      await expect(page.getByTestId(`input-margin-${side}`)).toHaveValue(value);
+      await reset.click();
+      await expect(reset).toBeDisabled();
+      await expect(input).not.toHaveValue(value);
+
+      // A click on the band leads back to its field.
+      await bands.first().click({ position: { x: 3, y: 3 } });
+      await expect(input).toBeFocused();
+      await expectAuditClean(page);
+      await page.getByTestId('book-options-close').click();
+      await expect(dialog).toBeHidden();
+    }
+  });
+
+  test('Reset on a page too small for the default margins keeps them and resets everything else in one undo step', async ({
+    page,
+  }) => {
+    await openStudio(page, { width: 1366, height: 768 });
+    await importEpubFromWelcome(page, 'chapter-craft.epub', CRAFT_EPUB, 'Chapter Craft');
+    await page.getByTestId('ribbon-tab-typeset').click();
+    const commit = async (testId: string, value: string) => {
+      const input = page.getByTestId(testId);
+      await input.fill(value);
+      await input.press('Enter');
+      await expect(input).toHaveValue(value);
+    };
+    await commit('input-margin-inner', '7');
+    await commit('input-margin-outer', '6');
+    await page.getByTestId('select-trim-preset').click();
+    await page.getByRole('option', { name: 'Custom (mm)' }).click();
+    await commit('input-trim-width', '50');
+
+    await page.getByTestId('btn-more-typeset-options').click();
+    const topSpace = page.getByTestId('input-chapter-top-space');
+    const before = await topSpace.inputValue();
+    await commit('input-chapter-top-space', '3');
+    const reset = page.getByTestId('book-options-reset');
+    await reset.click();
+    await expect(page.getByText('Margins kept: the defaults do not fit this page size.')).toBeVisible();
+    await expect(topSpace).toHaveValue(before);
+    await openOptionsSection(page, 'margins');
+    await expect(page.getByTestId('input-margin-inner-dialog')).toHaveValue('7');
+    await expect(page.getByTestId('input-margin-outer-dialog')).toHaveValue('6');
+    await expect(reset).toBeEnabled();
+    await expectAuditClean(page);
+
+    await page.getByTestId('book-options-close').click();
+    await page.keyboard.press('ControlOrMeta+z');
+    await page.getByTestId('btn-more-typeset-options').click();
+    await openOptionsSection(page, 'opener');
+    await expect(topSpace).toHaveValue('3');
+  });
+
   test('label line, title type, accent ink, running heads, and lead-in drive the schematic preview and reset cleanly', async ({
     page,
   }) => {
