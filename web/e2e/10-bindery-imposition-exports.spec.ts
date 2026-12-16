@@ -1381,6 +1381,62 @@ test.describe('Impose & Sewing Options figures', () => {
     await expect(face).toHaveAttribute('data-frame', landscapeFrame);
   });
 
+  test('solid and dotted lines in each figure and its legend stand out from what they sit on in both themes', async ({ page }) => {
+    await openTutorialImpose(page, { width: 1366, height: 800 });
+    await openOptionsSection(page, 'creep', 'impose-options-dialog');
+    await setField(page, 'input-creep-mm', '0.6');
+    const views: Array<[string, string | null]> = [
+      ['impose-preview-creep-tab', 'impose-preview-creep-view-stacked'],
+      ['impose-preview-creep-tab', 'impose-preview-creep-view-sheet'],
+      ['impose-preview-duplex', null],
+    ];
+    // Each line's non-text contrast against the colour painted under its top edge.
+    const measure = (scope: Locator) => scope.evaluate((root) => {
+      const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true })!;
+      const rgba = (css: string) => {
+        ctx.clearRect(0, 0, 1, 1);
+        ctx.fillStyle = css;
+        ctx.fillRect(0, 0, 1, 1);
+        return [...ctx.getImageData(0, 0, 1, 1).data];
+      };
+      const luminance = (css: string) => {
+        const [r, g, b] = rgba(css).map((c) => c / 255);
+        const lin = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+        return 0.2126 * lin(r!) + 0.7152 * lin(g!) + 0.0722 * lin(b!);
+      };
+      return [...root.querySelectorAll<HTMLElement>('*')].flatMap((el) => {
+        const style = getComputedStyle(el);
+        const kind = style.borderTopStyle;
+        if ((kind !== 'solid' && kind !== 'dotted') || parseFloat(style.borderTopWidth) === 0) return [];
+        const box = el.getBoundingClientRect();
+        if (box.width < 4) return [];
+        const under = document
+          .elementsFromPoint(box.left + box.width / 2, box.top + parseFloat(style.borderTopWidth) / 2)
+          .find((below) => below !== el && !el.contains(below) && rgba(getComputedStyle(below).backgroundColor)[3] === 255);
+        if (!under) return [];
+        const [hi, lo] = [luminance(style.borderTopColor), luminance(getComputedStyle(under).backgroundColor)].sort((a, b) => b - a);
+        return [{ kind, contrast: (hi! + 0.05) / (lo! + 0.05) }];
+      });
+    });
+    for (const scheme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme: scheme });
+      await expect(page.locator('html')).toHaveAttribute('data-theme', scheme);
+      for (const [tab, view] of views) {
+        await page.getByTestId(tab).click();
+        if (view) await page.getByTestId(view).click();
+        const where = `${scheme} ${view ?? tab}`;
+        const legend = await measure(page.getByTestId('impose-preview-legend'));
+        const drawn = await measure(figure(page));
+        // The legend names exactly the line styles the figure draws.
+        expect(new Set(legend.map((line) => line.kind)), where).toEqual(new Set(['solid', 'dotted']));
+        expect(new Set(drawn.map((line) => line.kind)), where).toEqual(new Set(['solid', 'dotted']));
+        for (const line of [...legend, ...drawn]) {
+          expect(line.contrast, `${where} ${line.kind}`).toBeGreaterThanOrEqual(3);
+        }
+      }
+    }
+  });
+
   test('a creep change glides the blocks, and reduced motion moves them without a transition', async ({ page }) => {
     await openTutorialImpose(page, { width: 1366, height: 800 }, /Quarto/);
     await openOptionsSection(page, 'creep', 'impose-options-dialog');
