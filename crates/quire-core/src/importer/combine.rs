@@ -1163,7 +1163,9 @@ pub fn append_into(
                 None,
             ),
         };
-        // Clear per-node maps and added pages that belonged to the previous volume's nodes.
+        // Clear per-node maps and added pages that belonged to the previous volume's nodes, and the
+        // language chosen for its text.
+        layout.language = None;
         layout.chapter_overrides.clear();
         layout.divider_page_assets.clear();
         layout.divider_page_framings.clear();

@@ -191,7 +191,7 @@ const SCRIPTS: &[ScriptProfile] = &[
             &[(0x0900, 0x097F), (0xA8E0, 0xA8FF), (0x11B00, 0x11B5F)],
             'क',
         )),
-        &["hi", "mr", "mar", "sa", "san", "ne", "nep"],
+        &["hi", "mr", "sa", "ne", "nep"],
         &[
             "Noto Serif Devanagari",
             "Noto Sans Devanagari",
