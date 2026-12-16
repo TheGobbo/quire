@@ -1,10 +1,12 @@
 import { Play, SlidersHorizontal } from '@/ui/icons';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { DEFAULT_FONT_FAMILY } from '@/client/fontSummary';
+import { inchesFromMm } from '@/client/sheetPresets';
+import type { NumericBound } from '@/client/types';
 import styles from '@/components/studio.module.css';
 import { useI18n } from '@/i18n';
 import { isCompileCurrent } from '@/state/store/helpers';
-import { useStudioShallow } from '@/state/studioStore';
+import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import {
   QButton,
   QNumberInput,
@@ -16,6 +18,7 @@ import {
 } from '@/ui';
 import { ribbonCmdProps } from './ribbonLabels';
 
+const TYPE_STEP_PT = 0.5;
 const TRIM_PRESETS = [
   { id: 'a5', labelKey: 'typeset.trimA5', w: 148, h: 210 },
   { id: 'trade', labelKey: 'typeset.trimTrade', w: 152.4, h: 228.6 },
@@ -23,11 +26,18 @@ const TRIM_PRESETS = [
   { id: 'royal', labelKey: 'typeset.trimRoyal', w: 156, h: 234 },
 ] as const;
 
+function leadingRange(size: number, ratio: NumericBound) {
+  return { min: size * ratio.min, max: size * ratio.max };
+}
+
 export function TypesetTab({ fontFamilies }: { fontFamilies: string[] }) {
-  const { locale, t } = useI18n();
-  const cmdLabel = (label: string) => ribbonCmdProps(label, locale, styles.ribbonBtnWide);
+  const { locale, t, formatNumber } = useI18n();
+  const cmdLabel = (label: string) => ribbonCmdProps(label, locale);
   const {
+    projectGen,
+    volumeId,
     layout,
+    bounds,
     compileState,
     compileCurrent,
     structuralBusy,
@@ -35,7 +45,10 @@ export function TypesetTab({ fontFamilies }: { fontFamilies: string[] }) {
     updateTypography,
     compileActiveVolume,
   } = useStudioShallow((s) => ({
+    projectGen: s.projectGen,
+    volumeId: s.activeVolumeId,
     layout: s.volumeSettings?.layout,
+    bounds: s.volumeSettings?.bounds.layout,
     compileState: s.compileState,
     compileCurrent: isCompileCurrent(s),
     structuralBusy: s.structuralBusy,
@@ -43,19 +56,69 @@ export function TypesetTab({ fontFamilies }: { fontFamilies: string[] }) {
     updateTypography: s.updateTypography,
     compileActiveVolume: s.compileActiveVolume,
   }));
-  const [customTrimForced, setCustomTrimForced] = useState(false);
+  const [customTrim, setCustomTrim] = useState<{ projectGen: number; volumeId: number } | null>(null);
+
+  const store = useStudioStoreApi();
+  const adjustmentSeq = useRef(0);
+  const [noticeId, setNoticeId] = useState<number>();
+  useEffect(() => () => {
+    adjustmentSeq.current += 1;
+  }, [projectGen, volumeId]);
+
+  // Undo, a manual leading change or a new book retires the previous adjustment notice.
+  useEffect(() => () => {
+    if (noticeId !== undefined) store.getState().dismissToast(noticeId);
+  }, [store, noticeId, projectGen, volumeId, layout?.leading_pt]);
+
+  const changeFontSize = async (font_size_pt: number) => {
+    const current = store.getState();
+    const settings = current.volumeSettings;
+    if (!settings || current.projectGen !== projectGen || settings.volume_id !== volumeId) return;
+    const ratio = settings.bounds.layout.leading_ratio;
+    const { min, max } = leadingRange(font_size_pt, ratio);
+    if (settings.layout.leading_pt >= min && settings.layout.leading_pt <= max) {
+      await updateTypography({ font_size_pt });
+      return;
+    }
+
+    const scaled = Math.round(font_size_pt * ratio.default / TYPE_STEP_PT) * TYPE_STEP_PT;
+    const leading_pt = Math.max(min, Math.min(max, scaled));
+    const seq = ++adjustmentSeq.current;
+    if (!await updateTypography({ font_size_pt, leading_pt })) return;
+    const after = store.getState();
+    if (
+      seq !== adjustmentSeq.current || after.projectGen !== projectGen ||
+      after.activeVolumeId !== volumeId || after.volumeSettings?.layout.leading_pt !== leading_pt
+    ) return;
+    const message = t('toast.leadingAdjusted');
+    after.pushToast('neutral', message);
+    setNoticeId(store.getState().toasts.find(
+      (toast) => toast.tone === 'neutral' && toast.message === message,
+    )?.id);
+  };
+
+  // Keep the absolute grid origin. Clamping to a size-dependent range would silently
+  // change typed leading and shift half-point steps on fractional body sizes.
+  let leadingTip = t('tip.leading');
+  if (layout && bounds) {
+    const { min, max } = leadingRange(layout.font_size_pt, bounds.leading_ratio);
+    if (Number(min.toFixed(3)) === min && Number(max.toFixed(3)) === max) {
+      leadingTip += ` · ${formatNumber(min, 3)}–${formatNumber(max, 3)} ${t('unit.pt')}`;
+    }
+  }
 
   const disabled = !layout;
 
   const matchedTrimPreset = !layout
     ? 'a5'
     : (TRIM_PRESETS.find(
-        (p) =>
-          Math.abs(p.w - layout.trim_width_mm) < 0.6 &&
-          Math.abs(p.h - layout.trim_height_mm) < 0.6,
+        (p) => p.w === layout.trim_width_mm && p.h === layout.trim_height_mm,
       )?.id ?? 'custom');
   // Unloaded layout always reads as A5, so the idle ribbon never shows Custom W/H inputs.
-  const currentTrimPreset = customTrimForced && layout ? 'custom' : matchedTrimPreset;
+  const currentTrimPreset =
+    layout && customTrim?.projectGen === projectGen && customTrim.volumeId === volumeId
+      ? 'custom'
+      : matchedTrimPreset;
 
   return (
     <QToolbar
@@ -65,7 +128,6 @@ export function TypesetTab({ fontFamilies }: { fontFamilies: string[] }) {
       scrollRightLabel={t('ribbon.scrollRight')}
     >
         <QToolbarGroup label={t('typeset.group.page')} disabled={disabled}>
-          {/* mirrors crates/quire-core/src/model/layout.rs (LayoutSpec::validate) */}
           <div className={styles.ribbonCol}>
             <QSelect
               compact
@@ -76,15 +138,23 @@ export function TypesetTab({ fontFamilies }: { fontFamilies: string[] }) {
               testId="select-trim-preset"
               fitOptions
               options={[
-                ...TRIM_PRESETS.map((p) => ({ value: p.id, label: t(p.labelKey) })),
+                ...TRIM_PRESETS.map(({ id, labelKey, w, h }) => ({
+                  value: id,
+                  label: t(labelKey, {
+                    w: formatNumber(w),
+                    h: formatNumber(h),
+                    inchW: formatNumber(inchesFromMm(w), 2),
+                    inchH: formatNumber(inchesFromMm(h), 2),
+                  }),
+                })),
                 { value: 'custom', label: t('common.customMm') },
               ]}
               onChange={(id) => {
                 if (id === 'custom') {
-                  setCustomTrimForced(true);
+                  setCustomTrim({ projectGen, volumeId });
                   return;
                 }
-                setCustomTrimForced(false);
+                setCustomTrim(null);
                 const p = TRIM_PRESETS.find((x) => x.id === id);
                 if (p) {
                   void updateTypography({ trim_width_mm: p.w, trim_height_mm: p.h });
@@ -92,14 +162,13 @@ export function TypesetTab({ fontFamilies }: { fontFamilies: string[] }) {
               }}
             />
             {currentTrimPreset === 'custom' && (
-              // mirrors crates/quire-core/src/model/layout.rs (LayoutSpec::validate)
-              <div className={styles.ribbonRow}>
+              <div className={`${styles.ribbonRow} ${styles.ribbonTrimPair}`}>
                 <QNumberInput
-                  ariaLabel={t('typeset.trimWidth')}
+                  ariaLabel={t('common.width')}
                   title={t('tip.trimWidth')}
                   value={layout?.trim_width_mm ?? 148}
-                  min={50}
-                  max={500}
+                  min={bounds?.trim_width_mm.min}
+                  max={bounds?.trim_width_mm.max}
                   step={1}
                   unit={t('unit.width')}
                   disabled={disabled}
@@ -110,8 +179,8 @@ export function TypesetTab({ fontFamilies }: { fontFamilies: string[] }) {
                   ariaLabel={t('typeset.trimHeight')}
                   title={t('tip.trimHeight')}
                   value={layout?.trim_height_mm ?? 210}
-                  min={50}
-                  max={600}
+                  min={bounds?.trim_height_mm.min}
+                  max={bounds?.trim_height_mm.max}
                   step={1}
                   unit={t('unit.height')}
                   disabled={disabled}
@@ -122,15 +191,14 @@ export function TypesetTab({ fontFamilies }: { fontFamilies: string[] }) {
             )}
           </div>
 
-          {/* mirrors crates/quire-core/src/model/layout.rs (LayoutSpec::validate) */}
           <div className={styles.ribbonCol}>
             <div className={styles.ribbonRow}>
               <QNumberInput
                 ariaLabel={t('typeset.marginInner')}
                 title={t('tip.marginInner')}
                 value={layout?.margin_inner_mm ?? 18}
-                min={4}
-                max={60}
+                min={bounds?.margin_inner_mm.min}
+                max={bounds?.margin_inner_mm.max}
                 step={0.5}
                 unit={t('unit.inner')}
                 disabled={disabled}
@@ -141,8 +209,8 @@ export function TypesetTab({ fontFamilies }: { fontFamilies: string[] }) {
                 ariaLabel={t('typeset.marginOuter')}
                 title={t('tip.marginOuter')}
                 value={layout?.margin_outer_mm ?? 14}
-                min={4}
-                max={60}
+                min={bounds?.margin_outer_mm.min}
+                max={bounds?.margin_outer_mm.max}
                 step={0.5}
                 unit={t('unit.outer')}
                 disabled={disabled}
@@ -155,8 +223,8 @@ export function TypesetTab({ fontFamilies }: { fontFamilies: string[] }) {
                 ariaLabel={t('typeset.marginTop')}
                 title={t('tip.marginTop')}
                 value={layout?.margin_top_mm ?? 16}
-                min={4}
-                max={60}
+                min={bounds?.margin_top_mm.min}
+                max={bounds?.margin_top_mm.max}
                 step={0.5}
                 unit={t('unit.top')}
                 disabled={disabled}
@@ -167,8 +235,8 @@ export function TypesetTab({ fontFamilies }: { fontFamilies: string[] }) {
                 ariaLabel={t('typeset.marginBottom')}
                 title={t('tip.marginBottom')}
                 value={layout?.margin_bottom_mm ?? 18}
-                min={4}
-                max={60}
+                min={bounds?.margin_bottom_mm.min}
+                max={bounds?.margin_bottom_mm.max}
                 step={0.5}
                 unit={t('unit.bottom')}
                 disabled={disabled}
@@ -182,8 +250,7 @@ export function TypesetTab({ fontFamilies }: { fontFamilies: string[] }) {
         <QToolbarSeparator />
 
         <QToolbarGroup label={t('typeset.group.type')} disabled={disabled}>
-          {/* mirrors crates/quire-core/src/model/layout.rs (LayoutSpec::validate) */}
-          <div className={styles.ribbonCol}>
+          <div className={`${styles.ribbonCol} ${styles.ribbonTypeFields}`}>
             <QSelect
               compact
               userText
@@ -192,7 +259,6 @@ export function TypesetTab({ fontFamilies }: { fontFamilies: string[] }) {
               value={layout?.font_family ?? DEFAULT_FONT_FAMILY}
               disabled={disabled}
               testId="select-font-family"
-              minWidth={134}
               options={fontFamilies.map((f) => ({ value: f, label: f }))}
               onChange={(font_family) => void updateTypography({ font_family })}
             />
@@ -201,48 +267,35 @@ export function TypesetTab({ fontFamilies }: { fontFamilies: string[] }) {
                 ariaLabel={t('typeset.fontSize')}
                 title={t('tip.fontSize')}
                 value={layout?.font_size_pt ?? 10}
-                min={6}
-                max={24}
-                step={0.5}
+                min={bounds?.font_size_pt.min}
+                max={bounds?.font_size_pt.max}
+                step={TYPE_STEP_PT}
                 unit={t('unit.pt')}
                 disabled={disabled}
                 testId="input-font-size"
-                onChange={(font_size_pt) => {
-                  const currentLeading = layout?.leading_pt ?? 13.5;
-                  if (font_size_pt > currentLeading) {
-                    const scaled = Math.min(36, Math.round(font_size_pt * 1.35 * 2) / 2);
-                    void updateTypography({
-                      font_size_pt,
-                      leading_pt: Math.max(font_size_pt, scaled),
-                    });
-                  } else if (currentLeading > font_size_pt * 4) {
-                    void updateTypography({
-                      font_size_pt,
-                      leading_pt: Math.max(font_size_pt, Math.round(font_size_pt * 1.35 * 2) / 2),
-                    });
-                  } else {
-                    void updateTypography({ font_size_pt });
-                  }
-                }}
+                onChange={(v) => void changeFontSize(v)}
               />
               <QNumberInput
                 ariaLabel={t('typeset.leading')}
-                title={t('tip.leading')}
+                title={leadingTip}
                 value={layout?.leading_pt ?? 13.5}
-                min={8}
-                max={36}
-                step={0.5}
+                min={bounds?.leading_pt.min}
+                max={bounds?.leading_pt.max}
+                step={TYPE_STEP_PT}
                 unit={t('unit.leading')}
                 disabled={disabled}
                 testId="input-leading"
-                onChange={(leading_pt) => void updateTypography({ leading_pt })}
+                onChange={(leading_pt) => {
+                  adjustmentSeq.current += 1;
+                  void updateTypography({ leading_pt });
+                }}
               />
               <QNumberInput
                 ariaLabel={t('typeset.indent')}
                 title={t('tip.indent')}
                 value={layout?.indent_em ?? 1.2}
-                min={0}
-                max={5}
+                min={bounds?.indent_em.min}
+                max={bounds?.indent_em.max}
                 step={0.2}
                 unit={t('unit.indent')}
                 disabled={disabled}

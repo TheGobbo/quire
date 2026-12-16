@@ -73,14 +73,49 @@ function renderSummary(nudgePreview: NudgeReport): string {
   return html.slice(start).replace(/<[^>]+>/g, ' ');
 }
 
+describe('InspectorTrailingSection chapter outcomes', () => {
+  it('keeps trial precision in the visible row and its accessible description', () => {
+    const trial = { ...UNRESOLVED, leading_delta_pt: -0.035, tracking_em: 0.0135 };
+    const html = renderSection(report(true, [trial], 1), [SHORT]);
+    expect(html).toContain('−0.035 pt · +0.0135 em');
+    expect(html).toContain('tracking +0.0135 em');
+  });
+
+  it('marks a short page without implying a result before Check or after Apply', () => {
+    for (const state of [null, report(false, [UNRESOLVED], 1)]) {
+      const html = renderSection(state, [SHORT]);
+      expect(html).toMatch(/data-q-slot="badge"[^>]*badge-warn[^>]*><svg/);
+      expect(html).not.toContain('trailing-outcome-');
+      expect(html).not.toContain('role="note"');
+    }
+  });
+
+  it('shows an outcome per chapter, with a focusable tip only for attempted adjustments', () => {
+    const second = { ...SHORT, node_id: 6, title: 'Chapter 6', page: 17 };
+    const resolved = { ...UNRESOLVED, node_id: second.node_id, title: second.title, resolved: true };
+    const mixed = renderSection(
+      { ...report(true, [resolved, UNRESOLVED], 1), before_short_trailing: 2 },
+      [SHORT, second],
+    );
+    expect(mixed).toMatch(/trailing-outcome-4"[^>]*role="note"[^>]*badge-warn[^>]*>Unchanged</);
+    expect(mixed).toMatch(/trailing-outcome-6"[^>]*role="note"[^>]*badge-ok[^>]*>Resolved</);
+
+    const noAdjustment = renderSection(report(true, [], 1), [SHORT]);
+    expect(noAdjustment).toMatch(/trailing-outcome-4"[^>]*badge-warn[^>]*>Unchanged</);
+    expect(noAdjustment).not.toContain('role="note"');
+  });
+});
+
 describe('InspectorTrailingSection result line', () => {
   // Invariant: a Preview or an Apply that resolved no chapter says so, since it changed nothing.
   it('says none resolved after an Apply that resolved no chapter, as after a Preview', () => {
     for (const actions of [[], [UNRESOLVED]]) {
-      expect(renderSummary(report(true, actions, 1))).toContain('None resolved at these limits.');
-      const applied = renderSummary(report(false, actions, 1));
-      expect(applied).toContain('Applied:');
-      expect(applied).toContain('None resolved at these limits.');
+      for (const dryRun of [true, false]) {
+        const summary = renderSummary(report(dryRun, actions, 1));
+        expect(summary).toContain(dryRun ? 'Dry-run:' : 'Applied:');
+        expect(summary).toContain('None resolved at these limits.');
+        expect(summary).not.toContain('→');
+      }
     }
   });
 

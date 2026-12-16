@@ -11,6 +11,7 @@ use quire_core::command::{
     PreviewChapterArgs, PreviewImpositionArgs, SetImpositionArgs, SetTypographyArgs,
     default_volume_id,
 };
+use quire_core::diagnostics::StructuredWarning;
 use quire_core::export::{
     ExportManuscriptArgs, ExportManuscriptFormat, ExportScope, MAX_PRESET_JSON_BYTES,
 };
@@ -29,6 +30,10 @@ use crate::mcp::args::{
 use crate::mcp::io::{ensure_parent_dir, resolve_output_path, trim_size_slug, write_output_file};
 use crate::mcp::validate::parse_args;
 use crate::mcp::{HttpContext, McpServer, McpToolError, to_json};
+
+fn warning_messages(warnings: &[StructuredWarning]) -> Vec<&str> {
+    warnings.iter().map(|w| w.message.as_str()).collect()
+}
 
 impl McpServer {
     pub(super) fn tool_set_typography(&mut self, args: &Value) -> Result<Value, McpToolError> {
@@ -58,7 +63,21 @@ impl McpServer {
         };
         let extra_refs: Vec<&str> = extra_fams.iter().map(String::as_str).collect();
         let patch_needs_cjk = typography_patch_needs_cjk_fonts(&patch);
-        self.ensure_cjk_fonts_if_needed(&extra_refs, patch_needs_cjk);
+        let before = self.session.state_version();
+        let mut expected_state_version = parsed.expected_state_version;
+        if dry_run
+            && self
+                .session
+                .project()
+                .is_ok_and(|project| !project.is_pdf())
+        {
+            // A preview needs fonts before compilation. Check the caller's revision
+            // before loading them, then pin the preview to the prepared session.
+            self.session
+                .check_expected_state_version(expected_state_version)?;
+            self.ensure_cjk_fonts_if_needed(&extra_refs, patch_needs_cjk);
+            expected_state_version = expected_state_version.map(|_| self.session.state_version());
+        }
         let host = dry_run.then(|| Arc::clone(&self.host));
         let _font_guard = host.as_ref().map(|h| {
             h.assets()
@@ -70,9 +89,18 @@ impl McpServer {
                 volume_id,
                 patch,
                 dry_run,
-                expected_state_version: parsed.expected_state_version,
+                expected_state_version,
             })))? {
-            CoreOutput::VolumeSettings(updated) => to_json(*updated),
+            CoreOutput::VolumeSettings(mut updated) => {
+                // Let the core check the original revision before attaching fonts for this patch.
+                if updated.state_version != before
+                    && (patch_needs_cjk || !extra_refs.is_empty())
+                    && self.ensure_cjk_fonts_if_needed(&extra_refs, patch_needs_cjk)
+                {
+                    updated.state_version = self.session.state_version();
+                }
+                to_json(*updated)
+            }
             CoreOutput::TypographyPreview(preview) => to_json(*preview),
             _ => unreachable!(),
         }
@@ -96,61 +124,84 @@ impl McpServer {
     pub(super) fn tool_preview_imposition(&mut self, args: &Value) -> Result<Value, McpToolError> {
         let parsed: PreviewImpositionMcpArgs = parse_args(args)?;
         let volume_id = parsed.volume_id;
-        let vol = self.session.get_volume_settings(volume_id)?;
         let project = self.session.project()?;
-        let is_pdf = project.is_pdf();
-        let (logical_pages, source_page_w_mm, source_page_h_mm, upright_source, margin_inner_mm) =
-            if let Some(pdf_info) = project.pdf_source() {
-                (
-                    Some(pdf_info.page_count),
-                    Some(pdf_info.effective_max_width_mm()),
-                    Some(pdf_info.effective_max_height_mm()),
-                    false,
-                    None,
-                )
-            } else {
-                let pages = self
-                    .session
-                    .inspect_structure(0, 0)
-                    .ok()
-                    .and_then(|report| {
-                        report
-                            .volumes
-                            .into_iter()
-                            .find(|v| v.volume_id == volume_id)
-                            .map(|v| v.estimated_pages)
-                    });
+        let vol = project
+            .volume(volume_id)
+            .ok_or(quire_core::error::SessionError::VolumeNotFound(volume_id))?;
+        let compiled = self.session.compiled_diagnostics(volume_id);
+        let estimated = !project.is_pdf() && compiled.is_none();
+        // Ranges are relative to the complete source, before selecting pages or adding blanks.
+        let (pages, width, height, margin_inner_mm) = match &project.source {
+            quire_core::model::ProjectSource::PreTypesetPdf(pdf) => (
+                pdf.info.page_count,
+                pdf.info.page_width_mm,
+                pdf.info.page_height_mm,
+                None,
+            ),
+            quire_core::model::ProjectSource::Literary(work) => {
+                let pages = compiled.map_or_else(
+                    || {
+                        quire_core::structure::estimate_volume_pagination(
+                            work,
+                            vol,
+                            1.0,
+                            &project.containers_continued_in(volume_id),
+                        )
+                        .estimated_pages
+                    },
+                    |diag| diag.total_pages,
+                );
                 (
                     pages,
-                    Some(vol.layout.trim_width_mm),
-                    Some(vol.layout.trim_height_mm),
-                    true,
+                    vol.layout.trim_width_mm,
+                    vol.layout.trim_height_mm,
                     Some(vol.layout.margin_inner_mm),
                 )
-            };
+            }
+        };
+        if let Some(range) = &vol.imposition.page_range {
+            quire_core::impose::parse_page_range(range, pages).map_err(|message| {
+                McpToolError::invalid_input(if estimated {
+                    format!("{message}. Run compile_book to check the exact page count.")
+                } else {
+                    message
+                })
+            })?;
+        }
         let view = parsed.view.unwrap_or_default();
         let query = ImpositionPreviewQuery {
             is_back: matches!(view, ImpositionPreviewView::Back),
-            sheet_in_sig: parsed.sheet_index.unwrap_or(0),
-            sig_index: parsed.sig_index.unwrap_or(0),
-            logical_pages,
-            source_page_w_mm,
-            source_page_h_mm,
-            upright_source,
+            sheet_in_sig: parsed.sheet_index,
+            sig_index: parsed.sig_index,
+            sheet_target: parsed.sheet_target,
+            logical_pages: Some(pages),
+            source_page_w_mm: Some(width),
+            source_page_h_mm: Some(height),
+            upright_source: !project.is_pdf(),
             caliper_mm: Some(vol.paper_caliper_mm),
             margin_inner_mm,
+            margin_outer_mm: margin_inner_mm.map(|_| vol.layout.margin_outer_mm),
             include_light_table: matches!(view, ImpositionPreviewView::LightTable),
         };
-        let mut spec = vol.imposition;
-        if !is_pdf {
+        let mut spec = vol.imposition.clone();
+        let source_volume_id = (!estimated).then_some(volume_id);
+        if !project.is_pdf() {
             spec.source_rotation = quire_core::model::SourceRotation::None;
         }
         match self
             .session
             .execute(CoreCommand::PreviewImposition(Box::new(
-                PreviewImpositionArgs { spec, query },
+                PreviewImpositionArgs {
+                    spec,
+                    query,
+                    source_volume_id,
+                },
             )))? {
-            CoreOutput::ImpositionPreview(preview) => to_json(*preview),
+            CoreOutput::ImpositionPreview(preview) => {
+                let mut out = to_json(*preview)?;
+                out["total_pages_estimated"] = json!(estimated);
+                Ok(out)
+            }
             _ => unreachable!(),
         }
     }
@@ -240,6 +291,7 @@ impl McpServer {
                     "title": preview.title,
                     "format": "pdf",
                     "page_offset": preview.page_offset,
+                    "image_pages": preview.image_pages,
                     "total_chapter_pages": preview.total_chapter_pages,
                     "total_pages_estimated": preview.total_pages_estimated,
                     "rendered_pages": preview.rendered_pages,
@@ -313,6 +365,7 @@ impl McpServer {
                     "title": preview.title,
                     "format": "svg",
                     "page_offset": preview.page_offset,
+                    "image_pages": preview.image_pages,
                     "total_chapter_pages": preview.total_chapter_pages,
                     "total_pages_estimated": preview.total_pages_estimated,
                     "rendered_pages": preview.rendered_pages,
@@ -361,6 +414,11 @@ impl McpServer {
             CoreOutput::BookCompiled(diag) => diag,
             _ => unreachable!(),
         };
+        if !parsed.proof
+            && (output_path.is_some() || http_ctx.is_some_and(|ctx| !ctx.skip_file_output))
+        {
+            self.session.ensure_print_ready(volume_id)?;
+        }
         let mut val = to_json(&diag)?;
         if let Some(pdf) = self.session.compiled_pdf(volume_id) {
             if let Some(out_path) = output_path {
@@ -429,6 +487,12 @@ impl McpServer {
     ) -> Result<Value, McpToolError> {
         let parsed: ImposePdfMcpArgs = parse_args(args)?;
         let volume_id = parsed.volume_id;
+        let full_volume = parsed.signature_index.is_none() && !parsed.all_signatures_zip;
+        if parsed.proof && !full_volume {
+            return Err(McpToolError::invalid_input(
+                "proof requires a full-volume PDF without signature_index or all_signatures_zip",
+            ));
+        }
         let output_path = resolve_output_path(
             parsed.output_path.as_deref(),
             http_ctx,
@@ -440,20 +504,33 @@ impl McpServer {
         let _font_guard = host
             .assets()
             .begin_compile_guard(&self.session, Some(volume_id), &[]);
-        match self.session.execute(CoreCommand::ImposePdf(ImposePdfArgs {
+        if full_volume && !parsed.proof {
+            self.session.ensure_imposed_print_ready(volume_id, None)?;
+        }
+        let output = self.session.execute(CoreCommand::ImposePdf(ImposePdfArgs {
             volume_id,
             signature_index: parsed.signature_index,
             all_signatures_zip: parsed.all_signatures_zip,
-        }))? {
+        }))?;
+        let spec = &self
+            .session
+            .project()?
+            .volume(volume_id)
+            .ok_or(quire_core::error::SessionError::VolumeNotFound(volume_id))?
+            .imposition;
+        let pass = spec.duplex_mode.filename_suffix();
+        let mut out = match output {
             CoreOutput::ImposedSignaturesZip {
                 zip_bytes,
                 signature_count,
+                structured_warnings,
             } => {
                 if let Some(path) = output_path {
                     write_output_file(path, &zip_bytes)?;
                 }
                 let download_url = if let Some(ctx) = http_ctx {
-                    let fname = self.volume_download_slug(volume_id, "signatures.zip");
+                    let fname =
+                        self.volume_download_slug(volume_id, &format!("signatures{pass}.zip"));
                     let (token, _) =
                         ctx.files
                             .put(&ctx.session_id, &fname, "application/zip", &zip_bytes)?;
@@ -461,31 +538,26 @@ impl McpServer {
                 } else {
                     None
                 };
-                let mut out = json!({
+                json!({
                     "download_url": download_url,
                     "bytes": zip_bytes.len(),
-                    "signature_count": signature_count
-                });
-                if http_ctx.is_none()
-                    && let Some(obj) = out.as_object_mut()
-                {
-                    obj.insert("output_path".into(), json!(output_path));
-                }
-                Ok(out)
+                    "signature_count": signature_count,
+                    "warnings": warning_messages(&structured_warnings),
+                    "structured_warnings": structured_warnings
+                })
             }
             CoreOutput::ImposedPdf(imposed) => {
+                if full_volume && !parsed.proof {
+                    imposed.ensure_pages_visible()?;
+                }
                 if let Some(path) = output_path {
                     write_output_file(path, &imposed.pdf_bytes)?;
                 }
                 let download_url = if let Some(ctx) = http_ctx {
-                    let sheet_tag = self
-                        .session
-                        .get_volume_settings(volume_id)
-                        .map(|v| quire_core::impose::sheet_size_slug(&v.imposition))
-                        .unwrap_or_else(|_| "a4".into());
+                    let sheet_tag = quire_core::impose::sheet_size_slug(spec);
                     let suffix = match parsed.signature_index {
-                        Some(sig) => format!("imposed-sig-{sig}-{sheet_tag}.pdf"),
-                        None => format!("imposed-{sheet_tag}.pdf"),
+                        Some(sig) => format!("imposed-sig-{sig}{pass}-{sheet_tag}.pdf"),
+                        None => format!("imposed{pass}-{sheet_tag}.pdf"),
                     };
                     let fname = self.volume_download_slug(volume_id, &suffix);
                     let (token, _) = ctx.files.put(
@@ -498,7 +570,7 @@ impl McpServer {
                 } else {
                     None
                 };
-                let mut out = json!({
+                json!({
                     "download_url": download_url,
                     "bytes": imposed.pdf_bytes.len(),
                     "output_pdf_pages": imposed.output_pdf_pages,
@@ -506,16 +578,16 @@ impl McpServer {
                     "warnings": imposed.warnings,
                     "structured_warnings": imposed.structured_warnings,
                     "plan": imposed.plan
-                });
-                if http_ctx.is_none()
-                    && let Some(obj) = out.as_object_mut()
-                {
-                    obj.insert("output_path".into(), json!(output_path));
-                }
-                Ok(out)
+                })
             }
             _ => unreachable!(),
+        };
+        out["duplex_mode"] = json!(spec.duplex_mode);
+        out["reverse_manual_backs"] = json!(spec.reverse_manual_backs);
+        if http_ctx.is_none() {
+            out["output_path"] = json!(output_path);
         }
+        Ok(out)
     }
 
     pub(super) fn tool_export_test_print(
@@ -537,7 +609,7 @@ impl McpServer {
         let _font_guard = host
             .assets()
             .begin_compile_guard(&self.session, Some(volume_id), &[]);
-        let pdf_bytes =
+        let (pdf_bytes, structured_warnings) =
             match self
                 .session
                 .execute(CoreCommand::ExportTestPrint(ExportTestPrintArgs {
@@ -546,7 +618,10 @@ impl McpServer {
                     page: parsed.page,
                     imposed_sheet,
                 }))? {
-                CoreOutput::TestPrintPdf { pdf_bytes } => pdf_bytes,
+                CoreOutput::TestPrintPdf {
+                    pdf_bytes,
+                    structured_warnings,
+                } => (pdf_bytes, structured_warnings),
                 _ => unreachable!(),
             };
         if let Some(path) = output_path {
@@ -569,7 +644,9 @@ impl McpServer {
         let mut out = json!({
             "download_url": download_url,
             "bytes": pdf_bytes.len(),
-            "imposed_sheet": imposed_sheet
+            "imposed_sheet": imposed_sheet,
+            "warnings": warning_messages(&structured_warnings),
+            "structured_warnings": structured_warnings
         });
         if http_ctx.is_none()
             && let Some(obj) = out.as_object_mut()
@@ -752,6 +829,10 @@ impl McpServer {
             obj.insert("download_url".into(), json!(download_url));
         }
         Ok(out)
+    }
+
+    pub(super) fn tool_inspect_preset(&mut self, args: &Value) -> Result<Value, McpToolError> {
+        self.run_json_command(CoreCommand::InspectPreset(parse_args(args)?))
     }
 
     pub(super) fn tool_apply_preset(

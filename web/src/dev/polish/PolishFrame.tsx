@@ -15,11 +15,11 @@ import {
 function usePolishFrameView(): PolishFrameView {
   const [view, setView] = useState<PolishFrameView>(() => {
     const params = new URLSearchParams(window.location.search);
-    return {
-      theme: params.get('theme') === 'dark' ? 'dark' : 'light',
-      accent: params.get('accent') ?? 'garnet',
+    return parsePolishView({
+      theme: params.get('theme'),
+      accent: params.get('accent'),
       candidate: params.get('v'),
-    };
+    })!;
   });
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
@@ -48,6 +48,7 @@ export function PolishFrame() {
       back: t('common.back'),
       close: t('common.close'),
       dismissDialog: t('common.dismissDialog'),
+      loading: t('common.loading'),
       dismissNotice: t('common.dismissNotice'),
       increaseValue: (label) => t('common.increaseValue', { label }),
       decreaseValue: (label) => t('common.decreaseValue', { label }),

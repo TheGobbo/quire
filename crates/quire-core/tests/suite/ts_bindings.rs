@@ -13,8 +13,9 @@ use quire_core::command::{
 };
 use quire_core::diagnostics::{
     BookDiagnostics, BreakIssueKind, ChapterMetrics, ImportSplitRule, OverflowSide,
-    PageRangeErrorKind, ShortTrailingPage, SpecialPageKind, SpecialPageMarker, StructuredWarning,
-    SystemFontSkipReason, TypstFontSkipReason, WarningCode, WarningDetail, WidowOrphanIssue,
+    PageRangeErrorKind, ShortTrailingPage, SignatureMargin, SourceBlock, SpecialPageKind,
+    SpecialPageMarker, StructuredWarning, SystemFontSkipReason, TypstFontSkipReason, WarningCode,
+    WarningDetail, WidowOrphanIssue,
 };
 use quire_core::edit::{
     BlockAlignPatch, BoilerplateCandidate, ChangeOccurrence, ChapterView, DiffMark, DiffSegment,
@@ -29,13 +30,14 @@ use quire_core::error::{
 };
 use quire_core::export::{
     ApplyPresetArgs, CraftPreset, ExportManuscriptArgs, ExportManuscriptFormat, ExportPresetArgs,
-    ExportScope, ManuscriptExportReport, PresetAccentTargets, PresetApplied, PresetAssetRef,
-    PresetDirectionSpec, PresetDropCapSpec, PresetExported, PresetImpositionSpec, PresetLayoutSpec,
-    PresetPageArtworkFraming, PresetTocConfig,
+    ExportScope, InspectPresetArgs, ManuscriptExportReport, PresetAccentTargets, PresetApplied,
+    PresetAssetRef, PresetDirectionSpec, PresetDropCapSpec, PresetExported, PresetImpositionSpec,
+    PresetInspection, PresetLayoutSpec, PresetPageArtworkFraming, PresetTocConfig,
 };
 use quire_core::images::{
-    AssetBatchApplyReport, AssetBatchRow, AssetBatchRowStatus, AssetBatchStageReport, DpiSeverity,
-    ImageDiagnostic, ImageDpiMark, ImageHeldBy, ImageLimits, ImageOccurrenceCaption, ImageRole,
+    AssetBatchApplyReport, AssetBatchFileRange, AssetBatchRow, AssetBatchRowStatus,
+    AssetBatchSelectionReport, AssetBatchStageReport, DpiSeverity, ImageDiagnostic, ImageDpiMark,
+    ImageHeldBy, ImageLimits, ImageOccurrenceCaption, ImageRole, RasterOverflow,
 };
 use quire_core::importer::{
     AppendOptions, CombineMode, CombineOptions, PreambleDecision, StructureDecision,
@@ -44,10 +46,11 @@ use quire_core::importer::{
 use quire_core::impose::{
     BlankPlacement, CreepMode, DuplexMode, FlipEdge, ImpositionFormat, ImpositionPreviewQuery,
     ImpositionPreviewResult, ImpositionSpec, ImpositionSummary, LightTableGeometry, MarkBox,
-    MarkLine, MarkLineStyle, MarkTone, PagePositioning, PlacedCellGeometry, ScalingMode,
-    SewingMarkStyle, SewingMarksMode, SewingMarksSpec, SheetGeometry, SheetMarksGeometry,
-    SignaturePlan, SourceRotation, SourceTurnSuggestion, ThroughCellGeometry,
+    MarkLine, MarkLineStyle, MarkTone, PagePositioning, PlacedCellGeometry, PreviewSheetTarget,
+    ScalingMode, SewingLayout, SewingMarkStyle, SewingMarksMode, SewingMarksSpec, SheetGeometry,
+    SheetMarksGeometry, SignaturePlan, SourceRotation, SourceTurnSuggestion, ThroughCellGeometry,
 };
+use quire_core::library_rules::FontRemovalTargets;
 use quire_core::model::{
     AccentTargets, AccentTargetsPatch, AddedPage, AddedPageKind, AddedPagePosition, AddedPageStart,
     AssetId, ChapterHeadingOrnamentPosition, ChapterHeadingStyle, ChapterLabelMode,
@@ -75,8 +78,9 @@ use quire_core::structure::{
     VolumeEstimate,
 };
 use quire_core::typeset::{
-    ActiveFontRef, ChapterPreview, EndPageLines, FontQuarantineState, MemoryProfile, PreviewFormat,
-    PreviewPageKind, QuarantinedFontEntry, TitlePageLines,
+    ActiveFontRef, ChapterPreview, EndPageLines, FontAdmissionErrorCode, FontDecision,
+    FontQuarantineState, MemoryProfile, PreviewFormat, PreviewPageKind, QuarantinedFontEntry,
+    TitlePageLines,
 };
 
 fn export_decl<T: TS>(cfg: &Config, out: &mut String) {
@@ -165,6 +169,11 @@ fn render_core_ts() -> String {
     export_decl::<LayoutSpec>(&cfg, &mut out);
 
     // Imposition specs & preview geometry
+    let sheet_presets = serde_json::to_string(quire_core::impose::plan::SHEET_PRESETS)
+        .expect("serialize standard sheet sizes");
+    out.push_str(&format!(
+        "export const SHEET_PRESETS = {sheet_presets} as const;\n\n"
+    ));
     export_decl::<ImpositionFormat>(&cfg, &mut out);
     export_decl::<FlipEdge>(&cfg, &mut out);
     export_decl::<DuplexMode>(&cfg, &mut out);
@@ -186,7 +195,9 @@ fn render_core_ts() -> String {
     export_decl::<PlacedCellGeometry>(&cfg, &mut out);
     export_decl::<SheetGeometry>(&cfg, &mut out);
     export_decl::<SourceTurnSuggestion>(&cfg, &mut out);
+    export_decl::<SewingLayout>(&cfg, &mut out);
     export_decl::<ImpositionSummary>(&cfg, &mut out);
+    export_decl::<PreviewSheetTarget>(&cfg, &mut out);
     export_decl::<ImpositionPreviewQuery>(&cfg, &mut out);
     export_decl::<ThroughCellGeometry>(&cfg, &mut out);
     export_decl::<LightTableGeometry>(&cfg, &mut out);
@@ -240,10 +251,13 @@ fn render_core_ts() -> String {
     export_decl::<ImageDpiMark>(&cfg, &mut out);
     export_decl::<ImageLimits>(&cfg, &mut out);
     export_decl::<ImageOccurrenceCaption>(&cfg, &mut out);
+    export_decl::<RasterOverflow>(&cfg, &mut out);
     export_decl::<ImageDiagnostic>(&cfg, &mut out);
     export_decl::<AssetBatchRowStatus>(&cfg, &mut out);
     export_decl::<AssetBatchRow>(&cfg, &mut out);
+    export_decl::<AssetBatchFileRange>(&cfg, &mut out);
     export_decl::<AssetBatchStageReport>(&cfg, &mut out);
+    export_decl::<AssetBatchSelectionReport>(&cfg, &mut out);
     export_decl::<AssetBatchApplyReport>(&cfg, &mut out);
 
     // Patches & session views
@@ -270,7 +284,9 @@ fn render_core_ts() -> String {
     export_decl::<SystemFontSkipReason>(&cfg, &mut out);
     export_decl::<TypstFontSkipReason>(&cfg, &mut out);
     export_decl::<ImportSplitRule>(&cfg, &mut out);
+    export_decl::<SignatureMargin>(&cfg, &mut out);
     export_decl::<WarningDetail>(&cfg, &mut out);
+    export_decl::<SourceBlock>(&cfg, &mut out);
     export_decl::<StructuredWarning>(&cfg, &mut out);
     export_decl::<ExportManuscriptFormat>(&cfg, &mut out);
     export_decl::<ExportScope>(&cfg, &mut out);
@@ -286,6 +302,8 @@ fn render_core_ts() -> String {
     export_decl::<PresetImpositionSpec>(&cfg, &mut out);
     export_decl::<CraftPreset>(&cfg, &mut out);
     export_decl::<ExportPresetArgs>(&cfg, &mut out);
+    export_decl::<InspectPresetArgs>(&cfg, &mut out);
+    export_decl::<PresetInspection>(&cfg, &mut out);
     export_decl::<ApplyPresetArgs>(&cfg, &mut out);
     export_decl::<PresetExported>(&cfg, &mut out);
     export_decl::<PresetApplied>(&cfg, &mut out);
@@ -306,6 +324,7 @@ fn render_core_ts() -> String {
     export_decl::<OversizeErrorDetails>(&cfg, &mut out);
     export_decl::<MarkupErrorDetail>(&cfg, &mut out);
     export_decl::<ErrorReason>(&cfg, &mut out);
+    export_decl::<FontAdmissionErrorCode>(&cfg, &mut out);
     export_decl::<RangeUnit>(&cfg, &mut out);
     export_decl::<RangeViolation>(&cfg, &mut out);
     export_decl::<StructuredError>(&cfg, &mut out);
@@ -316,7 +335,9 @@ fn render_core_ts() -> String {
     export_decl::<ChapterPreview>(&cfg, &mut out);
     export_decl::<ActiveFontRef>(&cfg, &mut out);
     export_decl::<QuarantinedFontEntry>(&cfg, &mut out);
+    export_decl::<FontDecision>(&cfg, &mut out);
     export_decl::<FontQuarantineState>(&cfg, &mut out);
+    export_decl::<FontRemovalTargets>(&cfg, &mut out);
 
     // Command wire form
     export_decl::<InspectStructureArgs>(&cfg, &mut out);
@@ -329,6 +350,8 @@ fn render_core_ts() -> String {
     export_decl::<EditTextCommand>(&cfg, &mut out);
     export_decl::<InspectImagesArgs>(&cfg, &mut out);
     export_decl::<ConfigureImageArgs>(&cfg, &mut out);
+    export_decl::<quire_core::command::SetImageDpiCapsArgs>(&cfg, &mut out);
+    export_decl::<quire_core::session::ImageDpiCapsReport>(&cfg, &mut out);
     export_decl::<ApplyBookAssetBatchCommand>(&cfg, &mut out);
     export_decl::<DiscardBookAssetBatchCommand>(&cfg, &mut out);
     export_decl::<DiscardReplaceManuscriptArgs>(&cfg, &mut out);

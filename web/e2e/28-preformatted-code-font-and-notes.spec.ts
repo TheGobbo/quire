@@ -135,7 +135,7 @@ test.describe('Preformatted text keeps its spaces and line breaks', () => {
 test.describe('Book Options code font', () => {
   test('sets the font for preformatted text and is out of reach for a PDF project', async ({
     page,
-  }) => {
+  }, testInfo) => {
     await openStudio(page, { width: 1366, height: 768 });
     await importMarkdown(page);
 
@@ -171,13 +171,13 @@ test.describe('Book Options code font', () => {
 
     // A PDF project cannot typeset, so Book Options and its code font stay out of reach.
     await page.getByTestId('ribbon-tab-file').click();
-    await page.getByTestId('ribbon-input-pdf').setInputFiles({
+    await page.getByTestId('input-import-file').setInputFiles({
       name: 'scan.pdf',
       mimeType: 'application/pdf',
       buffer: buildSamplePdf({ pages: 8 }),
     });
-    const confirm = page.getByTestId('confirm-replace-book');
-    if (await confirm.isVisible().catch(() => false)) await confirm.click();
+    // Only Local Native needs confirmation to leave the edited book.
+    if (testInfo.project.name === 'local-native') await page.getByTestId('confirm-replace-book').click();
     await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-source-kind', 'pdf');
     await expect(page.getByTestId('ribbon-tab-typeset')).toBeDisabled();
     await expect(page.getByTestId('select-code-font')).toHaveCount(0);
@@ -227,6 +227,31 @@ test.describe('Informational import notes are not warnings', () => {
       }),
       'Missing Mark Codex',
     );
+    // The banner is dismissible. Its Quick Preview finding stays actionable before compile.
+    const banner = page.getByTestId('missing-glyph-banner');
+    await expect(banner).toContainText('U+E000');
+    await page.getByTestId('missing-glyph-dismiss').click();
+    await expect(banner).toBeHidden();
+    const warningButton = page.getByTestId('status-warnings');
+    await expect(warningButton).toHaveAttribute('data-q-tip', /^1 layout/i);
+    await warningButton.click();
+    const warnings = page.getByTestId('inspector-section-warnings');
+    await expect(warnings).toContainText('Chapter preview');
+    await expect(warnings.getByTestId('inspector-warning-page')).toHaveCount(0);
+    await expect(warnings).toContainText('U+E000');
+    await expect(warnings).toContainText(await page.getByTestId('select-font-family').innerText());
+    await warnings.getByRole('button', { name: 'Add Font' }).click();
+    await expect(page.getByTestId('assets-upload-font')).toBeVisible();
+    await expect(page.getByTestId('assets-dialog')).toContainText('U+E000');
+    await expect(page.getByTestId('assets-google-fonts-link')).toHaveAttribute(
+      'href',
+      'https://fonts.google.com/noto',
+    );
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('assets-dialog')).toBeHidden();
+    await expect(warnings).toContainText('U+E000');
+    await page.getByTestId('craft-inspector-close').click();
+
     await page.getByTestId('ribbon-tab-file').click();
     await page.getByTestId('ribbon-export-reading-pdf').click();
     const preflight = page.getByTestId('export-preflight-dialog');
@@ -234,6 +259,18 @@ test.describe('Informational import notes are not warnings', () => {
     await expect(preflight).toContainText('U+E000');
     await page.keyboard.press('Escape');
     await expect(preflight).toBeHidden();
+
+    // The compiled book replaces the preview scope without duplicating its count.
+    await expect(warningButton).toHaveAttribute('data-q-tip', /^1 layout/i);
+    await warningButton.click();
+    await expect(warnings).not.toContainText('Chapter preview');
+    await expect(warnings).toContainText('U+E000');
+    const jump = warnings.getByTestId('inspector-warning-page').first();
+    await expect(jump).toBeVisible();
+    const target = Number((await jump.innerText()).match(/\d+/)?.[0]);
+    expect(target).toBeGreaterThan(1);
+    await jump.click();
+    await expect(page.getByTestId(`spread-page-${target}`)).toBeVisible();
   });
 });
 

@@ -10,9 +10,9 @@ use crate::diagnostics::{StructuredWarning, WarningCode};
 use crate::error::{ErrorReason, SpecError};
 use crate::images::sanitize_mime_type;
 use crate::model::{
-    AssetId, AssetStore, Block, ImageSpec, MAX_SOURCE_PDF_BYTES, NodeId, NodeKind, PdfProject,
-    PdfSourceInfo, PhysicalBook, Project, ProjectSource, QUIRE_VERSION, SourceKind, Work,
-    WorkMetadata, is_future_archive_version,
+    AssetId, AssetStore, Block, ChapterExclusions, ImageSpec, MAX_SOURCE_PDF_BYTES, NodeId,
+    NodeKind, PdfProject, PdfSourceInfo, PhysicalBook, Project, ProjectSource, QUIRE_VERSION,
+    SourceKind, Work, WorkMetadata, is_future_archive_version,
 };
 use crate::typeset::{validate_font_container_bytes, validate_font_for_typst};
 
@@ -54,8 +54,8 @@ pub enum ArchiveError {
     SizeLimitExceeded(usize),
     #[error("invalid project data: {0}")]
     InvalidProject(#[from] SpecError),
-    #[error("invalid embedded PDF: {0}")]
-    InvalidPdf(String),
+    #[error("could not read embedded PDF")]
+    InvalidPdf(#[source] crate::pdf::ImposeError),
     #[error("invalid embedded font '{0}': {1}")]
     InvalidFont(String, String),
 }
@@ -73,7 +73,7 @@ impl ArchiveError {
             Self::InvalidEntryPath(_) => ErrorReason::UnsafePath,
             Self::SizeLimitExceeded(_) => ErrorReason::ArchiveSizeLimit,
             Self::InvalidProject(err) => err.reason(),
-            Self::InvalidPdf(_) => ErrorReason::PdfInvalid,
+            Self::InvalidPdf(err) => return err.reason(),
             Self::Io(_) | Self::InvalidFont(..) => return None,
         })
     }
@@ -104,8 +104,174 @@ struct ExportManifest<'a> {
     image_overrides: &'a BTreeMap<AssetId, ImageSpec>,
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     excluded_node_ids: &'a BTreeSet<NodeId>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    excluded_chapter_anchors: &'a BTreeMap<NodeId, NodeId>,
     #[serde(skip_serializing_if = "is_empty_merged_kinds")]
     merged_heading_kinds: &'a [(NodeId, usize, NodeKind)],
+}
+
+/// Count with the same serializer as export. A single writer type keeps the
+/// manifest serializer shared on WASM, without buffering a second project.json.
+fn write_json(writer: &mut dyn Write, value: &(impl Serialize + ?Sized)) -> serde_json::Result<()> {
+    serde_json::to_writer(writer, value)
+}
+
+pub(crate) fn json_bytes(value: &(impl Serialize + ?Sized)) -> i64 {
+    struct Counter(i64);
+
+    impl Write for Counter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0 += buf.len() as i64;
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut counter = Counter(0);
+    write_json(&mut counter, value).expect("archive fields serialize into an infallible counter");
+    counter.0
+}
+
+fn archive_work(project: &Project) -> std::borrow::Cow<'_, Work> {
+    // For PDF projects, materialize the lightweight compatibility Work shell only for project.json.
+
+    match &project.source {
+        ProjectSource::Literary(work) => std::borrow::Cow::Borrowed(work),
+        ProjectSource::PreTypesetPdf(pdf) => std::borrow::Cow::Owned(Work {
+            metadata: WorkMetadata {
+                title: pdf.title.clone(),
+                authors: pdf.authors.clone(),
+                language: None,
+                identifier: None,
+            },
+            tree: Vec::new(),
+            assets: AssetStore::default(),
+            source_format: None,
+            source_page_direction: pdf.source_page_direction,
+            source_writing_mode: None,
+            detected_language: None,
+            import_warnings: pdf
+                .import_warnings
+                .iter()
+                .map(|w| w.message.clone())
+                .collect(),
+            structured_import_warnings: pdf.import_warnings.clone(),
+            next_node_id: None,
+            replaced_asset_ids: std::collections::BTreeSet::new(),
+            replaced_asset_source_hashes: std::collections::BTreeMap::new(),
+            structure_decision: None,
+        }),
+    }
+}
+
+impl<'a> ExportManifest<'a> {
+    fn new(
+        project: &'a Project,
+        work: &'a Work,
+        custom_assets: &'a AssetStore,
+        custom_fonts: &'a AssetStore,
+        exclusions: &'a ChapterExclusions,
+        merged_heading_kinds: &'a [(NodeId, usize, NodeKind)],
+    ) -> Self {
+        Self {
+            version: &project.version,
+            source_kind: project.source_kind(),
+            pdf_source: match &project.source {
+                ProjectSource::Literary(_) => None,
+                ProjectSource::PreTypesetPdf(pdf) => Some(&pdf.info),
+            },
+            work,
+            volumes: &project.volumes,
+            custom_assets,
+            custom_fonts,
+            image_overrides: &project.image_overrides,
+            excluded_node_ids: &exclusions.ids,
+            excluded_chapter_anchors: &exclusions.anchors,
+            merged_heading_kinds,
+        }
+    }
+}
+
+/// Remaining space for edits, limited by both the individual manifest
+/// and the whole uncompressed archive. Signed so a shrinking edit can recover space.
+#[derive(Clone, Copy)]
+pub(crate) struct EditCapacity {
+    manifest_left: i64,
+    pub(crate) archive_left: i64,
+}
+
+impl EditCapacity {
+    pub(crate) fn new(manifest: i64, binary: usize) -> Self {
+        Self {
+            manifest_left: MAX_ARCHIVE_ENTRY_BYTES as i64 - manifest,
+            archive_left: MAX_ARCHIVE_TOTAL_BYTES as i64 - manifest - binary as i64,
+        }
+    }
+
+    pub(crate) fn project(
+        project: &Project,
+        volumes: &[PhysicalBook],
+        custom_assets: &AssetStore,
+        custom_fonts: &AssetStore,
+        exclusions: &ChapterExclusions,
+        merged_heading_kinds: &[(NodeId, usize, NodeKind)],
+        extra_bytes: usize,
+    ) -> Self {
+        let work = archive_work(project);
+        let mut manifest = ExportManifest::new(
+            project,
+            &work,
+            custom_assets,
+            custom_fonts,
+            exclusions,
+            merged_heading_kinds,
+        );
+        manifest.volumes = volumes;
+        Self::new(
+            json_bytes(&manifest),
+            work.assets
+                .total_bytes()
+                .saturating_add(extra_bytes)
+                .saturating_add(project.source_pdf_bytes().map_or(0, <[u8]>::len)),
+        )
+    }
+
+    pub(crate) fn changed(self, manifest: i64, binary: i64) -> Self {
+        Self {
+            manifest_left: self.manifest_left - manifest,
+            archive_left: self.archive_left - manifest - binary,
+        }
+    }
+
+    /// A newly registered font can already put an open project over budget.
+    /// Permit recovery without requiring the whole deficit to be fixed in one step.
+    fn excess(self, previous: Self) -> (i64, usize) {
+        let entry = previous.manifest_left.min(0) - self.manifest_left;
+        let total = previous.archive_left.min(0) - self.archive_left;
+        if entry >= total {
+            (entry, MAX_ARCHIVE_ENTRY_BYTES)
+        } else {
+            (total, MAX_ARCHIVE_TOTAL_BYTES)
+        }
+    }
+
+    pub(crate) fn over_limit(self, previous: Self) -> usize {
+        self.excess(previous).0.max(0) as usize
+    }
+
+    pub(crate) fn check_change(self, previous: Self) -> Result<(), usize> {
+        let (bytes, limit) = self.excess(previous);
+        if bytes > 0 { Err(limit) } else { Ok(()) }
+    }
+
+    pub(crate) fn after(self, growth: i64) -> Result<Self, usize> {
+        let next = self.changed(growth, 0);
+        next.check_change(self)?;
+        Ok(next)
+    }
 }
 
 #[derive(Deserialize)]
@@ -126,13 +292,15 @@ struct ImportManifest {
     #[serde(default)]
     excluded_node_ids: BTreeSet<NodeId>,
     #[serde(default)]
+    excluded_chapter_anchors: BTreeMap<NodeId, NodeId>,
+    #[serde(default)]
     merged_heading_kinds: Vec<(NodeId, usize, NodeKind)>,
 }
 
 /// Project payload plus optional session-level structural metadata restored from a `.quire` archive.
 pub(crate) struct ImportedArchive {
     pub(crate) project: Project,
-    pub(crate) excluded_node_ids: BTreeSet<NodeId>,
+    pub(crate) exclusions: ChapterExclusions,
     pub(crate) merged_heading_kinds: BTreeMap<(NodeId, usize), NodeKind>,
 }
 
@@ -175,7 +343,7 @@ pub(crate) fn export_project_archive_with_stores(
     custom_assets: &AssetStore,
     custom_fonts: &AssetStore,
 ) -> Result<Vec<u8>, ArchiveError> {
-    let empty_excluded = BTreeSet::new();
+    let empty_excluded = ChapterExclusions::default();
     export_project_archive_with_metadata(project, custom_assets, custom_fonts, &empty_excluded, &[])
 }
 
@@ -185,7 +353,7 @@ pub(crate) fn export_project_archive_with_metadata(
     project: &Project,
     custom_assets: &AssetStore,
     custom_fonts: &AssetStore,
-    excluded_node_ids: &BTreeSet<NodeId>,
+    exclusions: &ChapterExclusions,
     merged_heading_kinds: &[(NodeId, usize, NodeKind)],
 ) -> Result<Vec<u8>, ArchiveError> {
     // Fast Deflate level 1 keeps archive exports snappy on large manifests while still compressing
@@ -195,65 +363,24 @@ pub(crate) fn export_project_archive_with_metadata(
         .compression_level(Some(1));
     let bin_opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
 
-    // For PDF projects, materialize the lightweight compatibility Work shell only for project.json.
-    let pdf_compat_work;
-    let (work_ref, pdf_source_ref, source_pdf_bytes): (
-        &Work,
-        Option<&PdfSourceInfo>,
-        Option<&[u8]>,
-    ) = match &project.source {
-        ProjectSource::Literary(work) => (work, None, None),
-        ProjectSource::PreTypesetPdf(pdf) => {
-            pdf_compat_work = Work {
-                metadata: WorkMetadata {
-                    title: pdf.title.clone(),
-                    authors: pdf.authors.clone(),
-                    language: None,
-                    identifier: None,
-                },
-                tree: Vec::new(),
-                assets: AssetStore::default(),
-                source_format: None,
-                source_page_direction: pdf.source_page_direction,
-                source_writing_mode: None,
-                detected_language: None,
-                import_warnings: pdf
-                    .import_warnings
-                    .iter()
-                    .map(|w| w.message.clone())
-                    .collect(),
-                structured_import_warnings: pdf.import_warnings.clone(),
-                next_node_id: None,
-                replaced_asset_ids: std::collections::BTreeSet::new(),
-                replaced_asset_source_hashes: std::collections::BTreeMap::new(),
-                structure_decision: None,
-            };
-            (
-                &pdf_compat_work,
-                Some(&pdf.info),
-                Some(pdf.bytes.as_slice()),
-            )
-        }
-    };
+    let work_ref = archive_work(project);
+    let source_pdf_bytes = project.source_pdf_bytes();
 
     // Enforce tree depth before serializing so no archive can exceed `serde_json`'s recursion limit.
     if let ProjectSource::Literary(work) = &project.source {
         work.validate_tree_depth().map_err(SpecError::Structure)?;
     }
 
-    let manifest_view = ExportManifest {
-        version: &project.version,
-        source_kind: project.source_kind(),
-        pdf_source: pdf_source_ref,
-        work: work_ref,
-        volumes: &project.volumes,
+    let manifest_view = ExportManifest::new(
+        project,
+        &work_ref,
         custom_assets,
         custom_fonts,
-        image_overrides: &project.image_overrides,
-        excluded_node_ids,
+        exclusions,
         merged_heading_kinds,
-    };
-    let manifest = serde_json::to_vec(&manifest_view)?;
+    );
+    let mut manifest = Vec::new();
+    write_json(&mut manifest, &manifest_view)?;
     if manifest.len() > MAX_ARCHIVE_ENTRY_BYTES {
         return Err(ArchiveError::SizeLimitExceeded(MAX_ARCHIVE_ENTRY_BYTES));
     }
@@ -324,6 +451,59 @@ pub(crate) fn export_project_archive_with_metadata(
 
     writer.finish()?;
     Ok(cursor.into_inner())
+}
+
+/// Read only the shelf artwork, without creating a session, deserializing the chapter tree,
+/// or loading unrelated assets. A missing or unreadable preview always falls back to a title leaf.
+pub fn shelf_cover_png<R: Read + std::io::Seek>(reader: R) -> Option<Vec<u8>> {
+    #[derive(Deserialize)]
+    struct CoverManifest {
+        work: CoverWork,
+    }
+    #[derive(Deserialize)]
+    struct CoverWork {
+        #[serde(deserialize_with = "AssetStore::deserialize_work")]
+        assets: AssetStore,
+    }
+
+    let mut archive = ZipArchive::new(reader).ok()?;
+    validate_archive_entry_paths(&archive).ok()?;
+    if !archive
+        .file_names()
+        .flatten()
+        .any(|name| name.starts_with("assets/"))
+    {
+        return None;
+    }
+
+    let mut remaining = MAX_ARCHIVE_TOTAL_BYTES;
+    let json = read_bounded(
+        archive.by_name("project.json").ok()?,
+        MAX_ARCHIVE_ENTRY_BYTES,
+        &mut remaining,
+    )
+    .ok()?;
+    let assets = serde_json::from_slice::<CoverManifest>(&json)
+        .ok()?
+        .work
+        .assets;
+    drop(json);
+    let id = assets.cover.as_ref()?;
+    assets.get(id)?;
+    let bytes = read_archive_asset(&mut archive, "assets", id, &mut remaining).ok()?;
+    let dims = crate::images::probe_image_intrinsic_dims("", &bytes).ok()?;
+    dims.check_pixels().ok()?;
+
+    // Re-encode a static raster at twice the shelf card's display size. Never send the
+    // original asset (including active formats and embedded metadata) to the landing page.
+    let image = image::load_from_memory(&bytes).ok()?;
+    let mut png = Cursor::new(Vec::new());
+    image
+        .thumbnail(360, 460)
+        .to_rgba8()
+        .write_to(&mut png, image::ImageFormat::Png)
+        .ok()?;
+    Some(png.into_inner())
 }
 
 /// Imports a portable `.quire` ZIP archive back into a lossless `Project`.
@@ -432,6 +612,10 @@ pub(crate) fn import_project_archive_with_metadata(
                 }
                 Err(err) => return Err(ArchiveError::Zip(err)),
             };
+            // Older presets could change the PDF sheet binding without updating facing spreads.
+            for vol in &mut manifest.volumes {
+                vol.layout.page_direction = vol.imposition.page_direction;
+            }
             ProjectSource::PreTypesetPdf(PdfProject {
                 title: manifest.work.metadata.title,
                 authors: manifest.work.metadata.authors,
@@ -462,27 +646,15 @@ pub(crate) fn import_project_archive_with_metadata(
             .into());
         }
     }
+    project.refresh_book_subtitles()?;
     project.prune_orphaned_occurrence_caption_overrides();
-    let (excluded_node_ids, merged_heading_kinds) = if let Some(work) = project.work() {
+    let (exclusions, merged_heading_kinds) = if let Some(work) = project.work() {
         let node_map = work.node_map();
-        let assigned: BTreeSet<NodeId> = project
-            .volumes
-            .iter()
-            .flat_map(|v| {
-                Work::expand_node_ids_with_map(&v.node_ids, &node_map)
-                    .unwrap_or_else(|_| v.node_ids.clone())
-            })
-            .collect();
-        let excluded: BTreeSet<NodeId> = manifest
-            .excluded_node_ids
-            .into_iter()
-            .filter(|id| {
-                !assigned.contains(id)
-                    && node_map
-                        .get(id)
-                        .is_some_and(|n| n.children.is_empty() || !n.blocks.is_empty())
-            })
-            .collect();
+        let mut excluded = ChapterExclusions {
+            ids: manifest.excluded_node_ids,
+            anchors: manifest.excluded_chapter_anchors,
+        };
+        excluded.prune(&project, &node_map);
         let merged_kinds: BTreeMap<(NodeId, usize), NodeKind> = manifest
             .merged_heading_kinds
             .into_iter()
@@ -499,11 +671,11 @@ pub(crate) fn import_project_archive_with_metadata(
             .collect();
         (excluded, merged_kinds)
     } else {
-        (BTreeSet::new(), BTreeMap::new())
+        (ChapterExclusions::default(), BTreeMap::new())
     };
     Ok(ImportedArchive {
         project,
-        excluded_node_ids,
+        exclusions,
         merged_heading_kinds,
     })
 }
@@ -649,8 +821,8 @@ mod tests {
 
     use super::{encode_asset_key, export_project_archive, import_project_archive};
     use crate::model::{
-        AssetId, AssetStore, Block, Inline, LiteraryNode, NodeId, NodeKind, Project, Work,
-        WorkMetadata,
+        AssetId, AssetStore, Block, Inline, LiteraryNode, NodeId, NodeKind, PageDirection, Project,
+        Work, WorkMetadata,
     };
 
     #[test]
@@ -1041,16 +1213,14 @@ mod tests {
         }
     }
 
-    #[test]
-    fn legacy_text_only_pdf_warnings_receive_typed_identity_at_archive_load_boundary() {
-        use crate::diagnostics::{WarningCode, WarningDetail};
+    fn legacy_pdf_project(source_direction: Option<PageDirection>) -> Project {
         use crate::model::PdfSourceInfo;
 
         let pdf_bytes = b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Count 1/Kids[3 0 R]>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 420 595]>>endobj\nxref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000052 00000 n \n0000000101 00000 n \ntrailer<</Size 4/Root 1 0 R>>\nstartxref\n169\n%%EOF\n".to_vec();
-        let project = Project::from_pdf(
+        Project::from_pdf(
             "Legacy PDF".into(),
             Vec::new(),
-            None,
+            source_direction,
             Vec::new(),
             PdfSourceInfo {
                 page_count: 1,
@@ -1059,9 +1229,34 @@ mod tests {
                 max_page_width_mm: Some(148.2),
                 max_page_height_mm: Some(209.9),
                 mixed_page_sizes: false,
+                page_sizes_mm: Default::default(),
             },
             pdf_bytes,
-        );
+        )
+    }
+
+    #[test]
+    fn reopened_pdf_spreads_follow_sheet_binding_and_preserve_source_direction() {
+        for (source, binding) in [
+            (PageDirection::Ltr, PageDirection::Rtl),
+            (PageDirection::Rtl, PageDirection::Ltr),
+        ] {
+            let mut project = legacy_pdf_project(Some(source));
+            project.volumes[0].imposition.page_direction = binding;
+            let archive = export_project_archive(&project).unwrap();
+            let loaded = import_project_archive(&archive).unwrap();
+
+            assert_eq!(loaded.source.source_page_direction(), Some(source));
+            assert_eq!(loaded.volumes[0].imposition.page_direction, binding);
+            assert_eq!(loaded.volumes[0].layout.page_direction, binding);
+        }
+    }
+
+    #[test]
+    fn legacy_text_only_pdf_warnings_receive_typed_identity_at_archive_load_boundary() {
+        use crate::diagnostics::{WarningCode, WarningDetail};
+
+        let project = legacy_pdf_project(None);
         let base_zip = export_project_archive(&project).unwrap();
         let legacy_zip = with_manifest(&base_zip, |m| {
             m["work"]["import_warnings"] = serde_json::json!([
@@ -1109,6 +1304,7 @@ mod tests {
         use std::io::{Cursor, Read};
 
         use super::{export_project_archive_with_metadata, import_project_archive_with_metadata};
+        use crate::model::ChapterExclusions;
 
         let work = Work {
             metadata: WorkMetadata {
@@ -1140,7 +1336,7 @@ mod tests {
         let mut project = Project::from_work(work);
         project.volumes[0].node_ids = vec![NodeId(1)];
 
-        // Empty metadata must omit both JSON keys for backward compatibility.
+        // Empty metadata must omit the optional JSON keys for backward compatibility.
         let empty_zip = export_project_archive(&project).unwrap();
         {
             let mut reader = zip::ZipArchive::new(Cursor::new(&empty_zip)).unwrap();
@@ -1151,10 +1347,14 @@ mod tests {
                 .read_to_string(&mut manifest)
                 .unwrap();
             assert!(!manifest.contains("excluded_node_ids"));
+            assert!(!manifest.contains("excluded_chapter_anchors"));
             assert!(!manifest.contains("merged_heading_kinds"));
         }
 
-        let excluded = BTreeSet::from([NodeId(2), NodeId(1), NodeId(99)]);
+        let mut excluded = ChapterExclusions {
+            ids: BTreeSet::from([NodeId(2), NodeId(1), NodeId(99)]),
+            anchors: BTreeMap::new(),
+        };
         let merged_kinds = vec![
             (NodeId(1), 1usize, NodeKind::BackMatter),
             (NodeId(1), 0usize, NodeKind::BackMatter), // paragraph, not heading -> pruned
@@ -1169,10 +1369,34 @@ mod tests {
         )
         .unwrap();
         let restored = import_project_archive_with_metadata(&zip_bytes).unwrap();
-        assert_eq!(restored.excluded_node_ids, BTreeSet::from([NodeId(2)]));
+        assert_eq!(restored.exclusions.ids, BTreeSet::from([NodeId(2)]));
+        assert!(restored.exclusions.anchors.is_empty());
         assert_eq!(
             restored.merged_heading_kinds,
             BTreeMap::from([((NodeId(1), 1usize), NodeKind::BackMatter)])
         );
+
+        // Only a deliberately excluded node may reference a surviving printed chapter.
+        for (anchor, valid) in [(1, true), (2, false), (99, false)] {
+            excluded.anchors = BTreeMap::from([
+                (NodeId(2), NodeId(anchor)),
+                (NodeId(1), NodeId(1)),
+                (NodeId(99), NodeId(1)),
+            ]);
+            let bytes = export_project_archive_with_metadata(
+                &project,
+                &project.custom_assets,
+                &project.custom_fonts,
+                &excluded,
+                &[],
+            )
+            .unwrap();
+            let saved = import_project_archive_with_metadata(&bytes).unwrap();
+            assert_eq!(saved.exclusions.anchors.len(), usize::from(valid));
+            assert_eq!(
+                saved.exclusions.anchors.get(&NodeId(2)),
+                valid.then_some(&NodeId(1))
+            );
+        }
     }
 }

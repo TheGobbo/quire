@@ -1,53 +1,57 @@
 import { useState } from 'react';
 import type { ImageDiagnostic } from '@/client/types';
-import { shortAssetName } from '@/features/panels/assetNames';
 import { useAssetObjectUrl } from '@/features/useAssetObjectUrl';
 import { type Translate, useI18n } from '@/i18n';
 import {
   type OptionsSubjectItem,
+  filenameEdges,
+  QFilename,
   QBadge,
-  type QBadgeTone,
   QButton,
   QSheet,
   QWindowedList,
 } from '@/ui';
-import { ChevronDown, Download, Upload } from '@/ui/icons';
+import { ChevronDown, Download, TriangleAlert, Upload } from '@/ui/icons';
+import { imageReadoutFlags } from './illustrationsModel';
+import { imageDpiBadge, type ImageDpiBadge } from './IllustrationsResolution';
 import styles from './Illustrations.module.css';
 
 const RAIL_PITCH_PX = 64;
 
+export function illustrationThumbnail(unreadable: boolean, url: string | null) {
+  if (unreadable) return <TriangleAlert size={14} aria-hidden="true" />;
+  return url ? <img src={url} alt="" /> : null;
+}
+
 /** Saved resolution badge for one image in the list (Hidden, Vector, or its effective DPI). */
-function railBadge(item: ImageDiagnostic, t: Translate): { tone: QBadgeTone; label: string } {
-  const isHidden = item.placement === 'hidden';
-  const tone: QBadgeTone = isHidden
-    ? 'neutral'
-    : item.severity === 'critical'
-      ? 'danger'
-      : item.severity === 'low'
-        ? 'warn'
-        : 'ok';
-  const label = isHidden
-    ? t('images.placementHidden')
-    : item.mime.toLowerCase() === 'image/svg+xml'
-      ? t('images.vector')
-      : item.effective_dpi != null
-        ? t('images.dpiValue', { dpi: Math.floor(item.effective_dpi) })
-        : t('images.dpiLow');
-  return { tone, label };
+function railBadge(item: ImageDiagnostic, t: Translate) {
+  return imageDpiBadge(
+    { severity: item.severity, effectiveDpi: item.effective_dpi ?? null },
+    imageReadoutFlags(item),
+    t,
+  );
+}
+
+export interface IllustrationLabels {
+  names: ReadonlyMap<string, string>;
+  edges: ReturnType<typeof filenameEdges>;
 }
 
 /** Subject rows for the `QOptionsDialog` rail: one per image, its name and resolution badge. */
 export function illustrationsRailItems(
   images: readonly ImageDiagnostic[],
+  labels: IllustrationLabels,
   t: Translate,
+  selectedId: string,
+  selectedBadge: ImageDpiBadge,
 ): OptionsSubjectItem[] {
   return images.map((item) => {
-    const badge = railBadge(item, t);
+    const badge = item.asset_id === selectedId ? selectedBadge : railBadge(item, t);
     return {
       id: item.asset_id,
-      label: shortAssetName(item.export_name || item.asset_id),
-      userText: true,
-      meta: <QBadge tone={badge.tone}>{badge.label}</QBadge>,
+      label: <QFilename name={labels.names.get(item.asset_id)!} fixed edges={labels.edges} />,
+      tip: item.export_name || item.asset_id,
+      meta: <QBadge tone={badge.tone}>{badge.text}</QBadge>,
       testId: `image-rail-card-${item.asset_id}`,
     };
   });
@@ -60,6 +64,8 @@ export interface IllustrationsRailActionsProps {
   /** True while a Replace All batch is staging or applying. */
   batchBusy: boolean;
   busyLabel: string | null;
+  allBooks: boolean;
+  dpiLimits: React.ReactNode;
   onDownloadAll: () => void;
   /** Commits pending caption drafts and opens the Replace All file picker. */
   onReplaceAll: () => void;
@@ -71,6 +77,8 @@ export function IllustrationsRailActions({
   structuralBusy,
   batchBusy,
   busyLabel,
+  allBooks,
+  dpiLimits,
   onDownloadAll,
   onReplaceAll,
 }: IllustrationsRailActionsProps) {
@@ -81,6 +89,7 @@ export function IllustrationsRailActions({
   const btnClass = placement === 'rail' ? styles.railActionBtn : undefined;
   return (
     <>
+      {allBooks && <span className={styles.allBooks}>{t('images.allBooks')}</span>}
       <QButton
         variant="secondary"
         size={size}
@@ -106,22 +115,27 @@ export function IllustrationsRailActions({
       >
         {t('images.replaceAll')}
       </QButton>
+      {dpiLimits}
     </>
   );
 }
 
 function RailCard({
   item,
+  labels,
   selected,
+  badge,
   onSelect,
 }: {
   item: ImageDiagnostic;
+  labels: IllustrationLabels;
   selected: boolean;
+  badge: ImageDpiBadge;
   onSelect: (assetId: string) => void;
 }) {
   const { t } = useI18n();
-  const thumbUrl = useAssetObjectUrl(item.asset_id);
-  const badge = railBadge(item, t);
+  const { isUnreadable } = imageReadoutFlags(item);
+  const thumbUrl = useAssetObjectUrl(isUnreadable ? null : item.asset_id);
 
   return (
     <div className={styles.railCardWrap} role="listitem">
@@ -130,17 +144,18 @@ function RailCard({
         className={`${styles.railCard} ${selected ? styles.railCardSelected : ''}`}
         aria-current={selected ? 'true' : undefined}
         data-testid={`image-rail-card-${item.asset_id}`}
+        data-q-tip={item.export_name || item.asset_id}
         onClick={() => onSelect(item.asset_id)}
       >
         <span className={styles.railThumb}>
-          {thumbUrl ? <img src={thumbUrl} alt="" /> : null}
+          {illustrationThumbnail(isUnreadable, thumbUrl)}
         </span>
         <span className={styles.railCardBody}>
           <span className={styles.railCardName} data-q-user-text="">
-            {shortAssetName(item.export_name || item.asset_id)}
+            <QFilename name={labels.names.get(item.asset_id)!} fixed edges={labels.edges} />
           </span>
           <span className={styles.railCardMeta}>
-            <QBadge tone={badge.tone}>{badge.label}</QBadge>
+            <QBadge tone={badge.tone}>{badge.text}</QBadge>
             {item.placement === 'full_page_plate' && (
               <span className={styles.railPlateTag}>{t('images.placementPlateShort')}</span>
             )}
@@ -154,11 +169,11 @@ function RailCard({
 export interface IllustrationsPhoneRailProps
   extends Omit<IllustrationsRailActionsProps, 'placement' | 'onReplaceAll'> {
   images: ImageDiagnostic[];
+  labels: IllustrationLabels;
   selected: ImageDiagnostic;
   /** Selected image's object URL for the picker trigger thumbnail. */
   previewUrl: string | null;
-  dpiBadgeTone: QBadgeTone;
-  dpiBadgeText: string;
+  dpiBadge: ImageDpiBadge;
   onSelect: (assetId: string) => void;
   /** Commits pending caption drafts; resolves false when a draft was refused. */
   commitCaption: () => Promise<boolean>;
@@ -171,10 +186,10 @@ export interface IllustrationsPhoneRailProps
  */
 export function IllustrationsPhoneRail({
   images,
+  labels,
   selected,
   previewUrl,
-  dpiBadgeTone,
-  dpiBadgeText,
+  dpiBadge,
   onSelect,
   commitCaption,
   onOpenReplaceAllPicker,
@@ -190,20 +205,21 @@ export function IllustrationsPhoneRail({
         type="button"
         className={styles.phonePickerTrigger}
         data-testid="images-phone-picker-trigger"
+        data-q-tip={selected.export_name || selected.asset_id}
         onClick={() => setPickerOpen(true)}
       >
         <span className={styles.phonePickerThumb}>
-          {previewUrl ? <img src={previewUrl} alt="" /> : null}
+          {illustrationThumbnail(imageReadoutFlags(selected).isUnreadable, previewUrl)}
         </span>
         <span className={styles.phonePickerText}>
           <span className={styles.phonePickerName} data-q-user-text="">
-            {shortAssetName(selected.export_name || selected.asset_id)}
+            <QFilename name={labels.names.get(selected.asset_id)!} fixed edges={labels.edges} />
           </span>
           <span className={`${styles.phonePickerPos} q-mono`}>
             {formatNumber(position, 0)}/{formatNumber(images.length, 0)}
           </span>
         </span>
-        <QBadge tone={dpiBadgeTone}>{dpiBadgeText}</QBadge>
+        <QBadge tone={dpiBadge.tone}>{dpiBadge.text}</QBadge>
         <ChevronDown size={15} aria-hidden="true" />
       </button>
 
@@ -242,7 +258,9 @@ export function IllustrationsPhoneRail({
           renderItem={(img) => (
             <RailCard
               item={img}
+              labels={labels}
               selected={img.asset_id === selected.asset_id}
+              badge={img.asset_id === selected.asset_id ? dpiBadge : railBadge(img, t)}
               onSelect={(id) => {
                 setPickerOpen(false);
                 onSelect(id);

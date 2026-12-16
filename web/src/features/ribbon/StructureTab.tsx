@@ -1,12 +1,14 @@
 import { BookMarked, EyeOff, FolderPlus, FolderMinus, Merge, Pencil, Split } from '@/ui/icons';
 import { memo, useCallback, useMemo, useRef, useState } from 'react';
-import type { NodeKind, NodeSummary } from '@/client/types';
+import type { NodeKind, NodeSummary, StructureReport } from '@/client/types';
 import {
+  chapterLocation,
   collectSiblingGroups,
   findNodeSummary,
   findParentId,
   nodeDisplayTitle,
 } from '@/state/structureTree';
+import { FullTreeDialog } from '@/features/FullTreeDialog';
 import { useDirtyForm, useDirtyGuard } from '@/features/useDirtyGuard';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
@@ -90,9 +92,10 @@ function renameFormDiffers(values: RenameForm, initial: RenameForm): boolean {
   );
 }
 
-/** One member row in the Group Nodes picker: a 28px (or 40px coarse) row plus its 2px gap. */
+/** Uniform member slots include a 2px gap. The narrow layout puts metadata below the title. */
 const GROUP_ROW_HEIGHT = 30;
 const COARSE_GROUP_ROW_HEIGHT = 42;
+const STACKED_GROUP_ROW_HEIGHT = 50;
 
 export interface StructureDialogActions {
   openGroup: () => void;
@@ -120,14 +123,24 @@ export function StructureDialogs({
   lastGroupKind,
   onCommitGroupKind,
 }: StructureDialogsProps) {
+  const { t } = useI18n();
   return (
     <>
       {groupOpen && (
-        <GroupNodesDialog
-          initialKind={lastGroupKind}
-          onCommitKind={onCommitGroupKind}
-          onOpenChange={onGroupOpenChange}
-        />
+        <FullTreeDialog
+          title={t('structure.groupSelected')}
+          testId="group-nodes"
+          onClose={() => onGroupOpenChange(false)}
+        >
+          {(structure) => (
+            <GroupNodesDialog
+              structure={structure}
+              initialKind={lastGroupKind}
+              onCommitKind={onCommitGroupKind}
+              onOpenChange={onGroupOpenChange}
+            />
+          )}
+        </FullTreeDialog>
       )}
       {renameOpen && <RenameNodeDialog onOpenChange={onRenameOpenChange} />}
     </>
@@ -135,18 +148,21 @@ export function StructureDialogs({
 }
 
 function GroupNodesDialog({
+  structure,
   initialKind,
   onCommitKind,
   onOpenChange,
 }: {
+  structure: StructureReport;
   initialKind: GroupKind;
   onCommitKind: (kind: GroupKind) => void;
   onOpenChange: (open: boolean) => void;
 }) {
-  const { t } = useI18n();
+  const { t, tp } = useI18n();
   const coarsePointer = useMediaQuery('(pointer: coarse)');
-  const { structure, selectedNodeId, organizeGroup } = useStudioShallow((s) => ({
-    structure: s.structure,
+  const stacked = useMediaQuery('(max-width: 480px)');
+  const rowHeight = stacked ? STACKED_GROUP_ROW_HEIGHT : coarsePointer ? COARSE_GROUP_ROW_HEIGHT : GROUP_ROW_HEIGHT;
+  const { selectedNodeId, organizeGroup } = useStudioShallow((s) => ({
     selectedNodeId: s.selectedNodeId,
     organizeGroup: s.organizeGroup,
   }));
@@ -154,7 +170,7 @@ function GroupNodesDialog({
   const [initialForm] = useState<GroupForm>(() => ({
     kind: initialKind,
     title: t('structure.groupTitleDefault'),
-    parentId: structure ? findParentId(structure.tree, selectedNodeId) : null,
+    parentId: findParentId(structure.tree, selectedNodeId),
     selectedIds: selectedNodeId !== null ? [selectedNodeId] : [],
   }));
   const group = useDirtyForm(initialForm, groupFormDiffers);
@@ -168,7 +184,7 @@ function GroupNodesDialog({
   const [groupPending, runGroup] = useInFlight();
 
   const siblingGroups = useMemo(
-    () => (structure ? collectSiblingGroups(structure.tree, t('structure.topLevel')) : []),
+    () => collectSiblingGroups(structure.tree, t('structure.topLevel')),
     [structure, t],
   );
   const activeSiblingGroup = useMemo(
@@ -226,10 +242,11 @@ function GroupNodesDialog({
       onOpenChange={onOpenChange}
       title={t('structure.groupSelected')}
       testId="group-nodes-dialog"
+      dismissDisabled={groupPending}
       dirtyGuard={groupGuard}
       footer={({ requestClose }) => (
         <>
-          <QButton variant="secondary" dialogDismiss onClick={requestClose}>
+          <QButton variant="secondary" dialogDismiss disabled={groupPending} onClick={requestClose}>
             {t('common.cancel')}
           </QButton>
           <QButton
@@ -248,6 +265,7 @@ function GroupNodesDialog({
         <QSelect<GroupKind>
           label={t('structure.nodeKind')}
           value={groupKind}
+          disabled={groupPending}
           testId="group-kind-select"
           onChange={(kind) => updateGroup((prev) => ({ ...prev, kind }))}
           options={[
@@ -259,6 +277,7 @@ function GroupNodesDialog({
         <QInput
           label={t('structure.nodeTitle')}
           value={groupTitle}
+          readOnly={groupPending}
           testId="group-title-input"
           onChange={(title) => updateGroup((prev) => ({ ...prev, title }))}
           onEnter={() => void submitGroup()}
@@ -268,6 +287,7 @@ function GroupNodesDialog({
       {siblingGroups.length > 1 && (
         <QSelect
           label={t('structure.groupParent')}
+          disabled={groupPending}
           value={groupParentId === null ? 'root' : String(groupParentId)}
           userText
           testId="select-group-parent"
@@ -285,11 +305,11 @@ function GroupNodesDialog({
         />
       )}
 
-      <div className={styles.nodePicker}>
+      <div className={styles.nodePicker} data-stacked={stacked ? '' : undefined}>
         <div className={styles.nodePickerHead}>
           <span className={styles.optLabel}>{t('structure.groupMembers')}</span>
           <QBadge tone={groupSelectionInfo.isContiguous ? 'accent' : 'neutral'}>
-            {t('structure.groupSelectedCount', { count: groupSelectionInfo.orderedIds.length })}
+            {tp('structure.groupSelectedCount', groupSelectionInfo.orderedIds.length)}
           </QBadge>
         </div>
 
@@ -312,7 +332,7 @@ function GroupNodesDialog({
         <QWindowedList
           key={activeSiblingGroup?.parentId ?? 'root'}
           items={activeSiblingGroup?.children ?? []}
-          rowHeight={coarsePointer ? COARSE_GROUP_ROW_HEIGHT : GROUP_ROW_HEIGHT}
+          rowHeight={rowHeight}
           initialIndex={groupFirstSelectedIndex}
           className={styles.nodePickerList}
           testId="group-node-picker"
@@ -321,6 +341,7 @@ function GroupNodesDialog({
             <GroupMemberRow
               node={child}
               checked={groupSelectedSet.has(child.id)}
+              disabled={groupPending}
               onToggle={toggleGroupMember}
             />
           )}
@@ -404,10 +425,11 @@ function RenameNodeDialog({ onOpenChange }: { onOpenChange: (open: boolean) => v
       onOpenChange={onOpenChange}
       title={t('structure.renameTitle')}
       testId="rename-node-dialog"
+      dismissDisabled={renamePending}
       dirtyGuard={renameGuard}
       footer={({ requestClose }) => (
         <>
-          <QButton variant="secondary" dialogDismiss onClick={requestClose}>
+          <QButton variant="secondary" dialogDismiss disabled={renamePending} onClick={requestClose}>
             {t('common.cancel')}
           </QButton>
           <QButton
@@ -425,6 +447,7 @@ function RenameNodeDialog({ onOpenChange }: { onOpenChange: (open: boolean) => v
       <QInput
         label={t('structure.nodeTitle')}
         value={renameTitle}
+        readOnly={renamePending}
         placeholder={initialState.placeholder}
         testId="rename-node-title"
         onChange={(title) => rename.update((prev) => ({ ...prev, title }))}
@@ -433,6 +456,7 @@ function RenameNodeDialog({ onOpenChange }: { onOpenChange: (open: boolean) => v
       <QSelect<NodeKind>
         label={t('structure.nodeKind')}
         value={renameKind}
+        disabled={renamePending}
         testId="rename-node-kind"
         onChange={(kind) => rename.update((prev) => ({ ...prev, kind }))}
         options={[
@@ -448,28 +472,13 @@ function RenameNodeDialog({ onOpenChange }: { onOpenChange: (open: boolean) => v
         <QCheckbox
           label={t('structure.includeInPrint')}
           checked={renameIncluded}
+          disabled={renamePending}
           testId="rename-node-include"
           onChange={(included) => rename.update((prev) => ({ ...prev, included }))}
         />
       )}
     </QDialog>
   );
-}
-
-/** First content-bearing leaf beneath `node` that belongs to a printed volume, returning its volume index. */
-function findFirstVolumeLeafIndex(
-  node: NodeSummary,
-  volumeIndexByNode: ReadonlyMap<number, number>,
-): number | undefined {
-  if (node.block_count > 0 || node.children.length === 0) {
-    const pos = volumeIndexByNode.get(node.id);
-    if (pos !== undefined) return pos;
-  }
-  for (const child of node.children) {
-    const pos = findFirstVolumeLeafIndex(child, volumeIndexByNode);
-    if (pos !== undefined) return pos;
-  }
-  return undefined;
 }
 
 export function StructureTab({
@@ -479,7 +488,7 @@ export function StructureTab({
 }) {
   const { locale, t, tp } = useI18n();
   const cmdLabel = (label: string, explicitAriaLabel?: string) =>
-    ribbonCmdProps(label, locale, styles.ribbonBtnWide, explicitAriaLabel);
+    ribbonCmdProps(label, locale, explicitAriaLabel);
   const {
     structure,
     canSplitVolumes,
@@ -546,15 +555,14 @@ export function StructureTab({
     return candidates.filter((c) => volumeIndexByNode.has(c.node_id)).length;
   }, [structure, volumeIndexByNode]);
 
-  // Mirrors the store's splitVolumeAtNode: a container splits at its first printed chapter, and
-  // a chapter that already opens its book has nothing to split.
+  // A chapter that already opens its book has nothing to split.
   const canSplitHere = useMemo(() => {
     if (!structure || selectedNodeId === null || !canSplitVolumes) return false;
     const directPos = volumeIndexByNode.get(selectedNodeId);
     if (directPos !== undefined) return directPos > 0;
     // Outside the loaded tree window: let the store load the full tree and decide.
     if (!selectedNode) return structure.tree_truncated;
-    const leafPos = findFirstVolumeLeafIndex(selectedNode, volumeIndexByNode);
+    const leafPos = volumeIndexByNode.get(chapterLocation(structure, selectedNodeId).leafId);
     return leafPos !== undefined && leafPos > 0;
   }, [structure, selectedNodeId, selectedNode, canSplitVolumes, volumeIndexByNode]);
 
@@ -666,7 +674,7 @@ export function StructureTab({
             onClick={() => {
               if (selectedNode) openRename();
             }}
-            {...cmdLabel(t('structure.renameNode'))}
+            {...cmdLabel(t('structure.renameTitle'))}
           />
         </QToolbarGroup>
       </QToolbar>
@@ -676,13 +684,15 @@ export function StructureTab({
 const GroupMemberRow = memo(function GroupMemberRow({
   node,
   checked,
+  disabled,
   onToggle,
 }: {
   node: NodeSummary;
   checked: boolean;
+  disabled: boolean;
   onToggle: (id: number, checked: boolean) => void;
 }) {
-  const { t, formatNumber } = useI18n();
+  const { t, tp, formatNumber } = useI18n();
   return (
     <div
       className={`${styles.nodePickerRow} ${styles.nodePickerRowFixed} ${checked ? styles.nodePickerRowActive : ''}`}
@@ -690,7 +700,9 @@ const GroupMemberRow = memo(function GroupMemberRow({
       <div className={styles.nodePickerMain}>
         <QCheckbox
           label={nodeDisplayTitle(node)}
+          title={nodeDisplayTitle(node)}
           checked={checked}
+          disabled={disabled}
           testId={`group-member-${node.id}`}
           onChange={(next) => onToggle(node.id, next)}
         />
@@ -699,8 +711,8 @@ const GroupMemberRow = memo(function GroupMemberRow({
         <QBadge tone="neutral">{t(`structure.kind.${node.kind}`)}</QBadge>
         <span>
           {node.children.length > 0
-            ? t('structure.groupItemsCount', { count: node.children.length })
-            : t('structure.wordsShort', { words: formatNumber(node.word_count) })}
+            ? tp('edit.itemsCount', node.children.length)
+            : tp('structure.wordsShort', node.word_count, { count: formatNumber(node.word_count) })}
         </span>
       </div>
     </div>

@@ -91,10 +91,7 @@ function CombineImportModal({
         files,
         combineInputFor({ files, title, mode, structurePolicy }),
       );
-      if (ok) {
-        setDirty(false);
-        closeCombineImport();
-      }
+      if (ok) setDirty(false);
     } finally {
       setSubmitting(false);
     }
@@ -112,7 +109,8 @@ function CombineImportModal({
       }}
       title={t('combine.title')}
       size={isPhone ? 'xl' : 'md'}
-      dirtyGuard={submitting ? undefined : dirtyGuard}
+      dismissDisabled={submitting}
+      dirtyGuard={dirtyGuard}
       footer={({ requestClose }) => (
         <div className={styles.footerActions}>
           <QButton

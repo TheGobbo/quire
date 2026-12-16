@@ -1,12 +1,158 @@
 // @vitest-environment happy-dom
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { QButton } from './QButton';
-import { dialogExitButton } from './QOverlays';
+import { dialogExitButton, QDialog } from './QOverlays';
 import { QSelect } from './QSelect';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+describe('native editing history', () => {
+  it('keeps composition, AltGr and field shortcuts available inside a modal', () => {
+    const dialog = document.createElement('div');
+    dialog.setAttribute('role', 'dialog');
+    const field = document.createElement('textarea');
+    dialog.appendChild(field);
+    const press = (modifiers: KeyboardEventInit = {}) => document.activeElement!.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true, ...modifiers }),
+    );
+    expect(press()).toBe(true);
+    document.body.appendChild(dialog);
+    try {
+      expect(press()).toBe(false);
+      expect(press({ isComposing: true })).toBe(true);
+      expect(press({ altKey: true })).toBe(true);
+      field.focus();
+      expect(press()).toBe(true);
+    } finally {
+      dialog.remove();
+    }
+  });
+
+  it.each(['historyUndo', 'historyRedo'])('keeps %s inside active fields', (inputType) => {
+    const host = document.createElement('div');
+    host.innerHTML = '<div inert><textarea></textarea></div><div role="dialog"><input /></div>';
+    document.body.appendChild(host);
+    const editor = host.querySelector('textarea')!;
+    const field = host.querySelector('input')!;
+    const edit = (el: HTMLElement, type: string) =>
+      el.dispatchEvent(new InputEvent('beforeinput', { inputType: type, bubbles: true, cancelable: true }));
+    try {
+      field.focus();
+      expect(edit(field, inputType)).toBe(true);
+      expect(edit(editor, inputType)).toBe(false);
+      expect(edit(editor, 'insertText')).toBe(true);
+      editor.parentElement!.removeAttribute('inert');
+      expect(edit(editor, inputType)).toBe(true);
+    } finally {
+      host.remove();
+    }
+  });
+});
+
+it('a pending dialog clears an armed discard without removing the unload guard', () => {
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  const discard = vi.fn();
+  const leave = vi.fn();
+  const change = vi.fn();
+  const render = (pending: boolean) => act(() => {
+    root.render(
+      <QDialog
+        open
+        title="Chapters"
+        onOpenChange={change}
+        dismissDisabled={pending}
+        dirtyGuard={{
+          dirty: true, message: 'Discard?', keepLabel: 'Keep', discardLabel: 'Discard', onDiscard: discard,
+        }}
+      >
+        {({ requestCloseAnd }) => (
+          <button id="leave" onClick={() => requestCloseAnd(leave)}>Leave</button>
+        )}
+      </QDialog>,
+    );
+  });
+  const prompt = () => document.querySelector<HTMLElement>('[data-testid="dialog-dirty-discard"]');
+  try {
+    render(false);
+    act(() => document.getElementById('leave')!.click());
+    expect(prompt()).not.toBeNull();
+    render(true);
+    expect(prompt()).toBeNull();
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(false);
+    act(() => document.getElementById('leave')!.click());
+    expect(prompt()).toBeNull();
+    render(false);
+    expect(prompt()).toBeNull();
+    act(() => document.querySelector<HTMLElement>('[data-q-dialog-dismiss]')!.click());
+    act(() => prompt()!.click());
+    expect(discard).toHaveBeenCalledOnce();
+    expect(change).toHaveBeenCalledExactlyOnceWith(false);
+    expect(leave).not.toHaveBeenCalled();
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+  }
+});
+
+it.each(['remounted', 'disabled', 'missing', 'new focus'])(
+  'Keep editing restores the guarded action only when it is usable (%s)',
+  (state) => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const submit = vi.fn();
+    const render = (changed: boolean) => act(() => {
+      root.render(
+        <QDialog
+          open
+          title="Chapters"
+          onOpenChange={vi.fn()}
+          dirtyGuard={{ dirty: true, message: 'Discard?', keepLabel: 'Keep', discardLabel: 'Discard' }}
+          footer={({ requestGuard }) => !(changed && state === 'missing') && (
+            <QButton
+              testId="refresh"
+              dialogDismiss={state === 'disabled'}
+              disabled={changed && state === 'disabled'}
+              onClick={() => requestGuard(submit)}
+            >
+              Refresh
+            </QButton>
+          )}
+        >
+          <input id="draft" />
+          <input id="another" />
+        </QDialog>,
+      );
+    });
+    const find = (id: string) => document.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`);
+    try {
+      render(false);
+      const original = find('refresh')!;
+      act(() => {
+        original.focus();
+        original.click();
+      });
+      expect(original.isConnected).toBe(false);
+      render(true);
+      expect(find('refresh')).toBeNull();
+      act(() => {
+        find('dialog-dirty-keep')!.click();
+        if (state === 'new focus') document.getElementById('another')!.focus();
+      });
+      const expected = state === 'remounted' ? find('refresh')
+        : document.getElementById(state === 'new focus' ? 'another' : 'draft');
+      expect(document.activeElement).toBe(expected);
+      expect(submit).not.toHaveBeenCalled();
+    } finally {
+      act(() => root.unmount());
+      host.remove();
+    }
+  },
+);
 
 describe('dialogExitButton dismiss restriction', () => {
   afterEach(() => {

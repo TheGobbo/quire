@@ -8,7 +8,7 @@ import { formatStructuredWarning } from '@/client/humanizeError';
 import { useI18n } from '@/i18n';
 import { type InspectorPeekItem, useStudioShallow } from '@/state/studioStore';
 import { QBadge, QButton, QNumberInput } from '@/ui';
-import { FoldVertical, Pencil, SlidersHorizontal } from '@/ui/icons';
+import { FoldVertical, Pencil, SlidersHorizontal, TriangleAlert } from '@/ui/icons';
 import { CappedSectionList, formatSignedDelta, InspectorRow } from './InspectorRow';
 import styles from './Inspector.module.css';
 
@@ -32,7 +32,7 @@ export interface InspectorTrailingSectionProps {
 /**
  * Craft Inspector "Short Trailing Pages" section (`Inspector` spec 2.7):
  * - Bounds and defaults from core `ContractBounds`.
- * - Fixed 52px result slot + fixed 88px outcome badge slot per row (zero layout shift).
+ * - Reserve two lines for the summary and space for each chapter's outcome badge.
  */
 export function InspectorTrailingSection({
   items,
@@ -52,9 +52,8 @@ export function InspectorTrailingSection({
 }: InspectorTrailingSectionProps) {
   const i18n = useI18n();
   const { t, tp, formatNumber } = i18n;
-  const { setActiveSpreadPage, switchCanvasView, selectNode } = useStudioShallow((s) => ({
-    setActiveSpreadPage: s.setActiveSpreadPage,
-    switchCanvasView: s.switchCanvasView,
+  const { jumpToSpreadPage, selectNode } = useStudioShallow((s) => ({
+    jumpToSpreadPage: s.jumpToSpreadPage,
     selectNode: s.selectNode,
   }));
 
@@ -62,13 +61,9 @@ export function InspectorTrailingSection({
     return <p className={styles.emptyHint}>{t('inspector.noTrailing')}</p>;
   }
 
-  const isPreviewResult = Boolean(nudgePreview && nudgePreview.dry_run);
-  const resolvedCount = isPreviewResult
-    ? nudgePreview!.actions.filter((a) => a.resolved).length
-    : 0;
+  const isPreviewResult = nudgePreview?.dry_run === true;
+  const resolvedCount = nudgePreview?.actions.filter((a) => a.resolved).length ?? 0;
   const noneResolved = isPreviewResult && resolvedCount === 0;
-  // A run that resolved no chapter changed nothing, so it says why, after Preview and Apply alike.
-  const resolvedNothing = nudgePreview !== null && !nudgePreview.actions.some((a) => a.resolved);
 
   const nudgeSummarySlot = (
     <div
@@ -82,20 +77,19 @@ export function InspectorTrailingSection({
             <span className={styles.nudgeResultLabel}>
               {nudgePreview.dry_run ? t('inspector.nudgeDryRun') : t('inspector.nudgeApplied')}
             </span>{' '}
-            <span>
-              {t('inspector.nudgeSummary', {
+            {resolvedCount === 0 ? (
+              <span className={styles.nudgeWarnNote}>{t('inspector.nudgeNoResolved')}</span>
+            ) : (
+              t('inspector.nudgeSummary', {
                 beforePages: nudgePreview.before_pages,
                 afterPages: nudgePreview.after_pages,
                 beforeShort: nudgePreview.before_short_trailing,
                 afterShort: nudgePreview.after_short_trailing,
                 beforeSheets: nudgePreview.before_sheets,
                 afterSheets: nudgePreview.after_sheets,
-              })}
-            </span>
+              })
+            )}
           </div>
-          {resolvedNothing && (
-            <span className={styles.nudgeWarnNote}>{t('inspector.nudgeNoResolved')}</span>
-          )}
           {(nudgePreview.structured_warnings ?? []).map((w, idx) => (
             <span key={idx} className={styles.nudgeWarnNote}>
               {formatStructuredWarning(w, i18n)}
@@ -116,7 +110,7 @@ export function InspectorTrailingSection({
   }
 
   const actionByNode = new Map<number, NudgeAction>();
-  if (isPreviewResult && nudgePreview) {
+  if (isPreviewResult) {
     for (const act of nudgePreview.actions) {
       actionByNode.set(act.node_id, act);
     }
@@ -128,6 +122,8 @@ export function InspectorTrailingSection({
   const isPreviewBusy = busyMode === 'preview';
   const isApplyBusy = busyMode === 'apply';
   const inputsReadOnly = busyMode !== null || held;
+  const applyLabel = t('inspector.nudgeApply');
+  const previewed = isPreviewResult && resolvedCount > 0;
 
   return (
     <>
@@ -175,6 +171,7 @@ export function InspectorTrailingSection({
             variant={noneResolved ? 'secondary' : 'primary'}
             size="xs"
             busy={isApplyBusy}
+            reserveBusyWidth
             held={!isApplyBusy && (isPreviewBusy || held)}
             disabled={noneResolved}
             title={
@@ -184,20 +181,17 @@ export function InspectorTrailingSection({
                   ? holdTip
                   : t('inspector.nudgeApplyTip')
             }
-            testId={
-              isPreviewResult && resolvedCount > 0
-                ? 'inspector-nudge-apply-previewed'
-                : 'inspector-nudge-apply'
-            }
+            testId={previewed ? 'inspector-nudge-apply-previewed' : 'inspector-nudge-apply'}
             onClick={() => void onRunNudge(false)}
           >
-            {isPreviewResult && resolvedCount > 0
-              ? tp('inspector.nudgeApplyPreviewed', resolvedCount)
-              : t('inspector.nudgeApply')}
+            <span className={styles.nudgeCaption}>
+              <span>{previewed ? tp('inspector.nudgeApplyPreviewed', resolvedCount) : applyLabel}</span>
+              <span aria-hidden="true" data-caption={applyLabel} />
+              <span aria-hidden="true" data-caption={tp('inspector.nudgeApplyPreviewed', items.length)} />
+            </span>
           </QButton>
         </div>
 
-        {/* Fixed 52px result slot: arriving/changing/clearing never moves the list below */}
         {nudgeSummarySlot}
       </div>
 
@@ -230,14 +224,14 @@ export function InspectorTrailingSection({
               current={activeSpreadPage !== null && item.page === activeSpreadPage}
               testId={`trailing-row-${item.node_id}`}
               outcomeSlot={
-                action ? (
+                isPreviewResult ? (
                   <QBadge
-                    tone={action.resolved ? 'ok' : 'neutral'}
-                    focusable
+                    tone={action?.resolved ? 'ok' : 'warn'}
+                    focusable={Boolean(action)}
                     title={wordedDelta}
                     testId={`trailing-outcome-${item.node_id}`}
                   >
-                    {action.resolved
+                    {action?.resolved
                       ? t('inspector.nudgeActionResolved')
                       : t('inspector.nudgeActionUnresolved')}
                   </QBadge>
@@ -251,10 +245,9 @@ export function InspectorTrailingSection({
                     data-testid={`trailing-page-${item.node_id}`}
                     data-q-tip={t('images.showInSpread')}
                     onClick={() => {
-                      setActiveSpreadPage(item.page);
-                      switchCanvasView('spread', { syncPosition: false });
+                      jumpToSpreadPage(item.page, item.node_id);
                       onPeek?.(
-                        items.map((s) => ({ kind: 'spread', page: s.page })),
+                        items.map((s) => ({ kind: 'spread', page: s.page, nodeId: s.node_id })),
                         idx,
                       );
                     }}
@@ -273,6 +266,11 @@ export function InspectorTrailingSection({
               }
               actions={
                 <>
+                  {!isPreviewResult && (
+                    <QBadge tone="warn" variant="plain">
+                      <TriangleAlert size={14} />
+                    </QBadge>
+                  )}
                   <QButton
                     variant="ghost"
                     size="xs"
@@ -302,7 +300,7 @@ export function InspectorTrailingSection({
                     onClick={() => {
                       void selectNode(item.node_id, true);
                       onPeek?.(
-                        items.map((s) => ({ kind: 'text', nodeId: s.node_id, blockIndex: 0 })),
+                        items.map((s) => ({ kind: 'text', nodeId: s.node_id, page: s.page })),
                         idx,
                       );
                     }}

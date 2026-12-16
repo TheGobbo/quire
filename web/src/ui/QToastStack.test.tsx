@@ -50,7 +50,7 @@ describe('QToastStack DOM placement', () => {
     message,
   });
 
-  it('places a lone notice in the free stretch of the dialog footer lane when it fits', () => {
+  it.each([1, 2, 3])('fits all %i notices in free footer space before reducing a tall stack', (count) => {
     const dialog = document.createElement('div');
     dialog.setAttribute('data-q-slot', 'dialog');
     setBox(dialog, 240, 80, 800, 680);
@@ -76,13 +76,15 @@ describe('QToastStack DOM placement', () => {
       this: HTMLElement,
     ) {
       if (this.getAttribute('data-testid') === 'toast-stack') {
-        return domRect(480, 720, 320, 36);
+        const height = this.hasAttribute('data-q-toast-lane') ? 36 : 200 * count;
+        return domRect(480, 756 - height, 320, height);
       }
       return domRect(0, 0, 0, 0);
     });
 
     act(() => {
-      root.render(<QToastStack toasts={[notice(1, 'Saved')]} onDismiss={() => {}} />);
+      const notices = Array.from({ length: count }, (_, id) => notice(id, 'Saved ' + id));
+      root.render(<QToastStack toasts={notices} onDismiss={() => {}} />);
     });
 
     const stack = document.querySelector<HTMLElement>('[data-testid="toast-stack"]');
@@ -90,12 +92,14 @@ describe('QToastStack DOM placement', () => {
     expect(stack!.hasAttribute('data-q-dialog-open')).toBe(true);
     expect(stack!.hasAttribute('data-q-toast-docked')).toBe(true);
     expect(stack!.hasAttribute('data-q-toast-lane')).toBe(true);
+    expect(stack!.hasAttribute('data-q-toast-dock-one')).toBe(false);
+    expect(stack!.childElementCount).toBe(count);
     expect(stack!.style.getPropertyValue('--q-toast-left')).toBeTruthy();
     expect(stack!.style.getPropertyValue('--q-toast-right')).toBeTruthy();
     expect(stack!.style.getPropertyValue('--q-toast-lift')).toBeTruthy();
   });
 
-  it('falls back to docking over the lower body edge for multiple notices or a full footer', () => {
+  it.each(['ok', 'warn', 'danger'] as const)('keeps an actionable %s with its dialog as a sheet becomes active and inert', async (tone) => {
     const dialog = document.createElement('div');
     dialog.setAttribute('data-q-slot', 'dialog');
     setBox(dialog, 240, 80, 800, 680);
@@ -114,6 +118,18 @@ describe('QToastStack DOM placement', () => {
     dialog.appendChild(footer);
     document.body.appendChild(dialog);
 
+    const workspace = document.createElement('div');
+    workspace.setAttribute('inert', '');
+    const sheet = document.createElement('div');
+    sheet.setAttribute('data-q-slot', 'dialog');
+    setBox(sheet, 0, 0, 1280, 800);
+    const sheetBody = document.createElement('div');
+    sheetBody.setAttribute('data-q-dialog-body', '');
+    setBox(sheetBody, 0, 60, 1280, 740);
+    sheet.append(sheetBody);
+    workspace.append(sheet);
+    document.body.append(workspace);
+
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
       this: HTMLElement,
     ) {
@@ -123,23 +139,186 @@ describe('QToastStack DOM placement', () => {
       return domRect(0, 0, 0, 0);
     });
 
-    act(() => {
-      root.render(
-        <QToastStack
-          toasts={[notice(1, 'First notice'), notice(2, 'Second notice')]}
-          onDismiss={() => {}}
-        />,
-      );
-    });
-
+    const onDismiss = vi.fn();
+    const parent = { ...notice(1, 'First'), tone, action: { label: 'Details', onClick: vi.fn() } };
+    const sibling = notice(2, 'Second');
+    const render = (...extra: ToastNotice[]) => {
+      act(() => root.render(<QToastStack toasts={[parent, sibling, ...extra]} onDismiss={onDismiss} />));
+    };
+    render();
     const stack = document.querySelector<HTMLElement>('[data-testid="toast-stack"]');
     expect(stack).not.toBeNull();
     expect(stack!.hasAttribute('data-q-toast-docked')).toBe(true);
     expect(stack!.hasAttribute('data-q-toast-lane')).toBe(false);
-    // Seated just above the footer top (700) in an 800px viewport.
-    expect(Number.parseFloat(stack!.style.getPropertyValue('--q-toast-lift'))).toBeGreaterThanOrEqual(
-      100,
-    );
+    const lift = () => Number.parseFloat(stack!.style.getPropertyValue('--q-toast-lift'));
+    // The footer starts at 700 in an 800px viewport.
+    expect(lift()).toBeGreaterThanOrEqual(100);
+    workspace.removeAttribute('inert');
+    const deferred = () => stack!.hasAttribute('data-q-toast-deferred');
+    await vi.waitFor(() => expect(deferred()).toBe(true));
+    expect(stack!.style.getPropertyValue('--q-toast-lift')).toBe('');
+    // A new notice can have the same wording. Its dismissal restores the earlier deferral.
+    render({ ...parent, id: 3 });
+    expect(deferred()).toBe(false);
+    expect(lift()).toBeLessThan(100);
+    render();
+    expect(deferred()).toBe(true);
+    workspace.setAttribute('inert', '');
+    await vi.waitFor(() => expect(lift()).toBeGreaterThanOrEqual(100));
+    expect(deferred()).toBe(false);
+    expect(onDismiss).not.toHaveBeenCalled();
+  });
+
+  it.each([128, 740])('clears only carried, non-actionable successes when a new dialog has no spare footer room (%ipx body)', (height) => {
+    const onDismiss = vi.fn();
+    const imported = notice(1, 'Imported');
+    const actionable = { ...notice(2, 'Saved'), action: { label: 'Details', onClick: vi.fn() } };
+    const warning = { ...notice(3, 'Low resolution'), tone: 'warn' as const };
+    const render = (toasts: ToastNotice[]) => {
+      act(() => root.render(<QToastStack toasts={toasts} onDismiss={onDismiss} />));
+    };
+    render([imported, actionable, warning]);
+    const stack = document.querySelector<HTMLElement>('[data-testid="toast-stack"]')!;
+    setBox(stack, 500, 720, 280, 64);
+
+    const dialog = document.createElement('div');
+    dialog.setAttribute('data-q-slot', 'dialog');
+    setBox(dialog, 0, 0, 1280, 800);
+    const body = document.createElement('div');
+    body.setAttribute('data-q-dialog-body', '');
+    setBox(body, 0, 800 - height, 1280, height);
+    dialog.append(body);
+    document.body.append(dialog);
+    const pending = document.createElement('div');
+    pending.setAttribute('aria-busy', 'true');
+    body.append(pending);
+    render([imported, actionable, warning]);
+    expect(onDismiss).not.toHaveBeenCalled();
+    pending.remove();
+    render([imported, actionable, warning]);
+    expect(stack.hasAttribute('data-q-toast-deferred')).toBe(true);
+    render([actionable, warning, notice(4, 'Copied')]);
+    expect(stack.hasAttribute('data-q-toast-deferred')).toBe(false);
+    render([actionable, warning]);
+    expect(stack.hasAttribute('data-q-toast-deferred')).toBe(true);
+    dialog.remove();
+    render([actionable, warning]);
+    expect(stack.hasAttribute('data-q-toast-deferred')).toBe(false);
+    expect(onDismiss.mock.calls).toEqual([[imported.id]]);
+  });
+
+  it.each([true, false])('wraps focus inside a modal with or without a leading link (%s)', (withLink) => {
+    const dialog = document.createElement('div');
+    dialog.setAttribute('data-q-slot', 'dialog');
+    dialog.tabIndex = -1;
+    setBox(dialog, 200, 40, 880, 720);
+    const link = document.createElement('a');
+    link.href = '#help';
+    const disabled = document.createElement('button');
+    disabled.disabled = true;
+    dialog.append(disabled);
+    if (withLink) dialog.append(link);
+    document.body.append(dialog);
+
+    act(() => {
+      root.render(<QToastStack toasts={[notice(1, 'Saved')]} onDismiss={() => {}} />);
+    });
+    const card = dialog.querySelector<HTMLElement>('[role="status"]')!;
+    const dismiss = card.querySelector('button')!;
+    setBox(dismiss, 620, 700, 26, 26);
+    act(() => {
+      dismiss.focus();
+      dismiss.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+    });
+    expect(document.activeElement).toBe(withLink ? link : card);
+    if (!withLink) {
+      act(() => {
+        card.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true }));
+      });
+      expect(document.activeElement).toBe(dismiss);
+    }
+  });
+
+  it('returns focus when a focused notice is retired without interrupting a newer interaction', () => {
+    const opener = document.createElement('button');
+    const other = document.createElement('input');
+    document.body.append(opener, other);
+    const render = (toasts: ToastNotice[]) => {
+      act(() => root.render(<QToastStack toasts={toasts} onDismiss={() => {}} />));
+    };
+    for (const moved of [false, true]) {
+      opener.focus();
+      render([notice(1, 'Saved')]);
+      act(() => document.querySelector<HTMLElement>('[data-testid="toast-ok"]')!.focus());
+      if (moved) other.focus();
+      render([]);
+      expect(document.activeElement).toBe(moved ? other : opener);
+    }
+  });
+
+  it('uses the bottom edge only while the workspace has no canvas or sheet', () => {
+    const render = () => {
+      act(() => root.render(<QToastStack toasts={[notice(1, 'Saved')]} onDismiss={() => {}} />));
+    };
+    render();
+    const stack = document.querySelector<HTMLElement>('[data-testid="toast-stack"]')!;
+    expect(stack.hasAttribute('data-q-toast-edge')).toBe(true);
+    for (const attr of ['data-q-toast-area', 'data-q-toast-clear']) {
+      const surface = document.createElement('div');
+      surface.setAttribute(attr, '');
+      setBox(surface, 0, 680, 1280, 120);
+      document.body.append(surface);
+      render();
+      expect(stack.hasAttribute('data-q-toast-edge')).toBe(false);
+      surface.remove();
+      render();
+      expect(stack.hasAttribute('data-q-toast-edge')).toBe(true);
+    }
+  });
+
+  it('retires only idle workspace successes when clearing a control lifts the stack outside the canvas', () => {
+    const dismiss = vi.fn();
+    const imported = notice(1, 'Imported');
+    const notices: ToastNotice[] = [
+      imported,
+      { ...notice(2, 'Saved'), action: { label: 'Show', onClick: vi.fn() } },
+      { ...notice(3, 'Warning'), tone: 'warn' },
+      { ...notice(4, 'Error'), tone: 'danger' },
+      { ...notice(5, 'Progress'), tone: 'neutral' },
+    ];
+    const render = () => act(() => root.render(<QToastStack toasts={[...notices]} onDismiss={dismiss} />));
+    render();
+    const stack = document.querySelector<HTMLElement>('[data-testid="toast-stack"]')!;
+    const area = document.createElement('div');
+    area.setAttribute('data-q-toast-area', '');
+    const control = document.createElement('button');
+    control.setAttribute('data-q-toast-float', '');
+    document.body.append(control);
+    stack.getBoundingClientRect = () => {
+      const inset = Number.parseFloat(stack.style.getPropertyValue('--q-toast-lift')) || 40;
+      return domRect(480, window.innerHeight - inset - 100, 320, 100);
+    };
+    setBox(control, 500, 650, 280, 40);
+    render();
+    const top = stack.getBoundingClientRect().top;
+    document.body.append(area);
+    for (const y of [top - 100, top]) {
+      setBox(area, 0, y, 1280, window.innerHeight - y);
+      render();
+    }
+    setBox(area, 0, top + 1, 1280, window.innerHeight - top - 1);
+    setBox(control, 50, 650, 280, 40);
+    render();
+    setBox(control, 500, 650, 280, 40);
+    expect(dismiss).not.toHaveBeenCalled();
+    const button = stack.querySelector('button')!;
+    act(() => button.focus());
+    expect(document.activeElement).toBe(button);
+    render();
+    expect(dismiss).not.toHaveBeenCalled();
+    act(() => button.blur());
+    render();
+    expect(dismiss.mock.calls).toEqual([[imported.id]]);
   });
 
   it('lifts the toast stack above a floating canvas bar sharing horizontal columns', () => {

@@ -31,11 +31,13 @@ function volume(id: number): VolumeEstimate {
   return { volume_id: id, title: 'Book', subtitle: `Part ${id}` } as VolumeEstimate;
 }
 
-function makeSections(opts: { volumes: number; native: boolean }) {
+function makeSections(opts: { volumes: number | VolumeEstimate[]; native: boolean }) {
   const i18n = createTranslator('en', null);
   return buildExportManuscriptSections({
     ...i18n,
-    volumes: Array.from({ length: opts.volumes }, (_, i) => volume(i + 1)),
+    volumes: typeof opts.volumes === 'number'
+      ? Array.from({ length: opts.volumes }, (_, i) => volume(i + 1))
+      : opts.volumes,
     excludedCount: 2,
     showSystemFontsOption: opts.native,
     submitting: false,
@@ -79,6 +81,24 @@ function coreUnion(typeName: string): string[] {
 }
 
 describe('Export Manuscript definition contract', () => {
+  it('distinguishes identical titles by physical book without repeating the book label', () => {
+    const volumes = [
+      { ...volume(7), title: 'River', subtitle: 'North' },
+      { ...volume(3), title: 'River', subtitle: null },
+      { ...volume(5), title: 'River', subtitle: 'North' },
+      { ...volume(9), title: 'Book 9', subtitle: 'Book 9' },
+    ];
+    const sections = makeSections({ volumes, native: false });
+    const choices = sections[0]!.items.find((item) => item.id === 'volumeId');
+    if (!choices || isOptionsGroup(choices)) throw new Error('Missing book selector');
+    expect(choices.options).toEqual([
+      { value: '7', label: 'Book 7 · River · North' },
+      { value: '3', label: 'Book 3 · River' },
+      { value: '5', label: 'Book 5 · River · North' },
+      { value: '9', label: 'Book 9' },
+    ]);
+  });
+
   it('has unique ids and an accessible name on every field', () => {
     for (const volumes of [1, 2]) {
       for (const native of [true, false]) {

@@ -1,4 +1,4 @@
-import type { ImpositionSpec } from '@/client/types';
+import { isCompileCurrent, isImposedViewCurrent, selectCurrentSheets } from '@/state/store/helpers';
 import { encodeOutputSide, spreadStart } from '@/features/canvas/spreadMath';
 import type { MessageKey } from '@/i18n';
 import type { RibbonTabId, StudioStore } from '@/state/studioStore';
@@ -48,6 +48,8 @@ export type TutorialSlice = Pick<
   | 'inspectorOpenSections'
   | 'inspectorNudgeState'
   | 'imposedOutput'
+  | 'impositionPending'
+  | 'reimposeOwed'
   | 'exportPreflight'
   | 'exportedImposedPdfCount'
   | 'spotlight'
@@ -57,8 +59,6 @@ export type TutorialSlice = Pick<
 export interface CheckContext {
   /** The store as it stood once the step's starter finished. */
   starter: TutorialSlice;
-  /** `impositionKey` of the spec the current `imposedOutput` was built from, or null. */
-  imposedFor: string | null;
   manifest: SampleManifest;
 }
 
@@ -73,8 +73,10 @@ export interface TutorialRow {
   label: MessageKey;
   /** Placeholders filled from studio keys, so a renamed control renames the row. */
   labelParams?: Readonly<Record<string, MessageKey>>;
-  /** Reads store state only, never click counts. Rows latch once true and tick in order. */
+  /** Reads store state only, never click counts. */
   done: (s: TutorialSlice, ctx: CheckContext) => boolean;
+  /** Events stay earned. A required result must still pass while the lesson is open. */
+  recheck?: true | ((s: TutorialSlice, previous: TutorialSlice) => boolean);
   /**
    * `data-testid`s of the control the learner can touch now, best first. The ring takes the first
    * visible, enabled one; a control behind an open modal falls back to that modal's exit.
@@ -94,7 +96,6 @@ export interface TutorialStep {
   body: MessageKey;
   /** The body on a touch screen, when `body` names a key to press. */
   bodyTouch?: MessageKey;
-  task: MessageKey;
   teaches: readonly ConceptKey[];
   requires: readonly ConceptKey[];
   rows: readonly TutorialRow[];
@@ -108,11 +109,6 @@ export interface TutorialStep {
   starter: (get: () => StudioStore, m: SampleManifest, isCurrent: () => boolean) => Promise<void>;
 }
 
-/** Identity of an imposition spec, to tell whether imposed sheets were built from it. */
-export function impositionKey(spec: ImpositionSpec | null | undefined): string | null {
-  return spec ? JSON.stringify(spec) : null;
-}
-
 export function firstChapterId(s: Pick<StudioStore, 'structure'>): number | null {
   return s.structure?.volumes[0]?.first_node ?? s.structure?.tree[0]?.id ?? null;
 }
@@ -124,6 +120,7 @@ export function markerRemoved(s: TutorialSlice, m: SampleManifest): boolean {
   if (first === null || chapter?.node_id !== first) return false;
   const block = chapter.blocks.find((b) => b.index === m.targets.markerBlock);
   if (!block || block.text.includes(m.markerText)) return false;
+  if (chapter.state_version !== undefined && chapter.state_version < (s.structure?.review_version ?? 0)) return false;
   return s.textDrafts[`${first}:${m.targets.markerBlock}`] === undefined;
 }
 
@@ -168,6 +165,7 @@ async function ensureCompiled(get: () => StudioStore) {
 /** The inspector's ring chain: open it, expand Short Trailing Pages, then `testIds`. */
 function trailingRing(s: TutorialSlice, testIds: readonly string[]): readonly string[] {
   if (!s.inspectorOpen) return ['status-inspector-toggle'];
+  if (!s.diagnostics) return ['inspector-compile-btn'];
   if (!s.inspectorOpenSections.includes('trailing')) return ['inspector-tab-trailing'];
   return testIds;
 }
@@ -185,7 +183,6 @@ export const STEPS: readonly TutorialStep[] = [
     id: 'spreads',
     title: 'tutorial.step.spreads.title',
     body: 'tutorial.step.spreads.body',
-    task: 'tutorial.step.spreads.task',
     teaches: ['spread', 'text_view'],
     requires: [],
     // Both page counters start at 1 with no position carried over from Text view, so a return
@@ -223,7 +220,6 @@ export const STEPS: readonly TutorialStep[] = [
     id: 'edit',
     title: 'tutorial.step.edit.title',
     body: 'tutorial.step.edit.body',
-    task: 'tutorial.step.edit.task',
     teaches: ['paragraph_edit', 'ribbon_tab', 'smart_typography'],
     requires: ['text_view'],
     // Opens Chapter I in the current view: the spread moves to its first page and its text loads,
@@ -237,10 +233,17 @@ export const STEPS: readonly TutorialStep[] = [
         id: 'edit.fixParagraph',
         label: 'tutorial.row.fixParagraph',
         done: (s, { manifest }) => markerRemoved(s, manifest),
+        // Reading another chapter does not undo the saved fix. A text revision needs fresh proof.
+        recheck: (s, previous) =>
+          s.activeChapter?.node_id === firstChapterId(s) ||
+          s.structure?.review_version !== previous.structure?.review_version,
         ring: (s) => {
           if (s.canvasView !== 'edit') return ['view-mode-edit'];
           const first = firstChapterId(s);
           if (first === null) return [];
+          if (s.activeChapter && s.activeChapter.node_id !== first) {
+            return [`tree-node-${first}`, 'left-tab-literary', 'toggle-left-pane'];
+          }
           return [`save-block-${first}-0`, `block-card-${first}-0`];
         },
       },
@@ -259,8 +262,7 @@ export const STEPS: readonly TutorialStep[] = [
     id: 'typeset',
     title: 'tutorial.step.typeset.title',
     body: 'tutorial.step.typeset.body',
-    task: 'tutorial.step.typeset.task',
-    teaches: ['book_options', 'running_head', 'compile'],
+    teaches: ['book_options', 'compile'],
     requires: ['ribbon_tab'],
     starter: async () => {},
     rows: [
@@ -272,6 +274,7 @@ export const STEPS: readonly TutorialStep[] = [
       },
       {
         id: 'typeset.setPageNumbers',
+        recheck: true,
         label: 'tutorial.row.setPageNumbers',
         labelParams: { field: 'typeset.pageNumberPosition', value: 'typeset.pageNumberBottomOuter' },
         done: (s, { manifest }) =>
@@ -285,12 +288,9 @@ export const STEPS: readonly TutorialStep[] = [
         // A layout change clears `diagnostics`, so diagnostics present after row 2 latched come
         // from a compile of the current layout.
         id: 'typeset.compile',
+        recheck: true,
         label: 'typeset.compileBook',
-        done: (s) =>
-          s.activeModal === null &&
-          !s.typographyPending &&
-          s.compileState === 'ready' &&
-          s.diagnostics !== null,
+        done: (s) => s.activeModal === null && isCompileCurrent(s),
         ring: (s, env) =>
           s.activeModal?.kind === 'bookOptions'
             ? ['book-options-close']
@@ -302,8 +302,7 @@ export const STEPS: readonly TutorialStep[] = [
     id: 'inspect',
     title: 'tutorial.step.inspect.title',
     body: 'tutorial.step.inspect.body',
-    task: 'tutorial.step.inspect.task',
-    teaches: ['craft_inspector', 'short_trailing_page', 'tighten_spacing', 'widows_orphans'],
+    teaches: ['craft_inspector', 'short_trailing_page', 'tighten_spacing'],
     requires: ['compile'],
     starter: async (get) => {
       // Without this the first open expands every section with findings, Short Trailing Pages
@@ -329,7 +328,7 @@ export const STEPS: readonly TutorialStep[] = [
         label: 'tutorial.row.expandTrailing',
         labelParams: { section: 'inspector.tab.trailing' },
         done: (s) => s.inspectorOpenSections.includes('trailing'),
-        ring: (s) => (s.inspectorOpen ? ['inspector-tab-trailing'] : ['status-inspector-toggle']),
+        ring: (s) => trailingRing(s, ['inspector-tab-trailing']),
       },
       {
         id: 'inspect.showShortPage',
@@ -357,18 +356,20 @@ export const STEPS: readonly TutorialStep[] = [
       },
       {
         id: 'inspect.tightenSpacing',
+        recheck: true,
         label: 'inspector.nudgeApply',
         done: (s, { starter }) => {
           const now = shortTrailingCount(s);
           const before = shortTrailingCount(starter);
           return (
+            isCompileCurrent(s) &&
             now !== null &&
             before !== null &&
             now < before &&
             overrideCount(s) > overrideCount(starter)
           );
         },
-        ring: (s) => trailingRing(s, ['inspector-nudge-apply-previewed', 'inspector-nudge-apply']),
+        ring: (s) => trailingRing(s, ['inspector-nudge-apply-previewed']),
         // Tighten spacing is enabled before any preview, and once it ran no short page is left
         // to see or preview: the rows before it can no longer pass.
         completesStep: true,
@@ -379,7 +380,6 @@ export const STEPS: readonly TutorialStep[] = [
     id: 'impose',
     title: 'tutorial.step.impose.title',
     body: 'tutorial.step.impose.body',
-    task: 'tutorial.step.impose.task',
     teaches: ['signature', 'sewing_marks', 'imposition'],
     requires: ['ribbon_tab', 'compile'],
     starter: async (get) => {
@@ -396,25 +396,24 @@ export const STEPS: readonly TutorialStep[] = [
       },
       {
         id: 'impose.setSewingMarks',
+        recheck: true,
         label: 'tutorial.row.setSewingMarks',
         labelParams: { field: 'impose.sewingMarks', value: 'impose.sewingCenter' },
         done: (s, { manifest }) =>
           s.volumeSettings?.imposition.sewing_marks.mode === manifest.expected.sewingMode,
         ring: (s, env) =>
           s.activeModal?.kind === 'imposeOptions'
-            ? ['select-sewing-mode']
+            ? ['select-sewing-mode', 'options-section-marks']
             : ribbonCommand(s, env, 'impose', 'ribbon-impose-options'),
       },
       {
         id: 'impose.imposeSheets',
+        recheck: true,
         label: 'impose.imposeAndView',
-        done: (s, { imposedFor }) =>
+        done: (s) =>
           s.activeModal === null &&
-          s.imposedOutput !== null &&
-          s.canvasView === 'imposed' &&
-          s.compileState === 'ready' &&
-          imposedFor !== null &&
-          imposedFor === impositionKey(s.volumeSettings?.imposition),
+          isImposedViewCurrent(s) &&
+          s.imposedOutput?.imposition.sewing_marks.mode === s.volumeSettings?.imposition.sewing_marks.mode,
         ring: (s, env) =>
           s.activeModal?.kind === 'imposeOptions'
             ? ['impose-options-close']
@@ -426,17 +425,16 @@ export const STEPS: readonly TutorialStep[] = [
     id: 'export',
     title: 'tutorial.step.export.title',
     body: 'tutorial.step.export.body',
-    task: 'tutorial.step.export.task',
     teaches: ['export_notes'],
     requires: ['imposition', 'craft_inspector'],
     starter: async (get, m, isCurrent) => {
       closeInspector(get);
       await ensureCompiled(get);
       if (!isCurrent()) return;
-      const imposed = get().imposedOutput ?? (await get().imposeActiveVolume(false));
+      const imposed = selectCurrentSheets(get()) ?? (await get().imposeActiveVolume());
       if (!isCurrent()) return;
       const plan = imposed?.plan;
-      const spec = get().volumeSettings?.imposition;
+      const spec = imposed?.imposition;
       if (!plan || !spec) return;
       if (get().canvasView !== 'imposed') get().switchCanvasView('imposed');
       // View only: the sewing marks print on the back of signature 1's centre sheet.
@@ -477,7 +475,6 @@ export const STEPS: readonly TutorialStep[] = [
     title: 'tutorial.step.search.title',
     body: 'tutorial.step.search.body',
     bodyTouch: 'tutorial.step.search.bodyTouch',
-    task: 'tutorial.step.search.task',
     teaches: ['search'],
     requires: ['ribbon_tab'],
     starter: async (get) => {
@@ -505,6 +502,33 @@ export const STEPS: readonly TutorialStep[] = [
     ],
   },
 ];
+
+export interface RowProgress {
+  latched: number;
+  /** Unticked rows bypassed by a result that completed the lesson directly. */
+  skipped: readonly number[];
+}
+
+/** Resume at the first lost result, or the first bypassed action if its shortcut was undone. */
+export function checkRows(
+  step: TutorialStep,
+  progress: RowProgress,
+  s: TutorialSlice,
+  ctx: CheckContext,
+  previous: TutorialSlice = s,
+): RowProgress {
+  let from = progress.latched;
+  for (let i = 0; i < from; i += 1) {
+    const row = step.rows[i];
+    if ((row.recheck === true || row.recheck?.(s, previous)) && !row.done(s, ctx)) {
+      from = Math.min(i, progress.skipped[0] ?? i);
+      break;
+    }
+  }
+  const latched = latchRows(step, from, s, ctx);
+  if (latched === progress.latched) return progress;
+  return { latched, skipped: rowsSkipped(step, from, s, ctx) };
+}
 
 /**
  * Rows latch in order: from `latched` on, each row that passes ticks, and the first one that

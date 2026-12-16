@@ -41,8 +41,6 @@ interface Tab {
   current: Uint8Array | null;
   /** Bytes this tab last committed (or loaded) for each document it worked on. */
   committed: Map<string, Uint8Array>;
-  /** Active fresh documents this tab created and has never explicitly saved, closed cleanly, or opened from storage. */
-  unsavedNew: Set<string>;
 }
 
 interface Stats {
@@ -52,10 +50,9 @@ interface Stats {
   copies: number;
   raceFull: number;
   autosaves: number;
-  discardRestored: number;
-  discardDeletedEphemeral: number;
+  staleWritesSkipped: number;
   cleanCloses: number;
-  reopenedWithSnapshot: number;
+  reopens: number;
 }
 
 const sameBytes = (a: Uint8Array | undefined, b: Uint8Array | undefined) =>
@@ -68,8 +65,6 @@ function runTrace(seed: number, stats: Stats) {
   const browser: VirtualBrowser = createVirtualBrowser();
   /** Bytes that must be in storage (`drafts`) for each document, per the model. */
   const expected = new Map<string, Uint8Array>();
-  /** Committed pre-edit snapshots that must be in `draft_snapshots`, per the model. */
-  const expectedSnapshots = new Map<string, Uint8Array>();
   let generation = 0;
   let byteSeq = 0;
   const freshBytes = () => {
@@ -92,7 +87,6 @@ function runTrace(seed: number, stats: Stats) {
       dispatch: (type, init) => env.window.dispatch(type, init),
       current: null,
       committed: new Map(),
-      unsavedNew: new Set(),
     };
     const client = createMockClient({
       exportProjectArchive: vi.fn(async () => tab.current ?? new Uint8Array([0])),
@@ -115,25 +109,16 @@ function runTrace(seed: number, stats: Stats) {
   };
   const idleIds = () => [...expected.keys()].filter((id) => !ownerOfActive(id));
 
-  /** Saves the tab's book explicitly; on `full`, deletes one idle entry and proves the save then succeeds. */
+  /** Saves the tab's current book; on `full`, deletes one idle entry and proves the save then succeeds. */
   const saveWithRecovery = async (tab: Tab, label: string, autosave = false) => {
     const docId = tab.store.getActiveDocId();
     const bytes = tab.current!;
     const runSave = () =>
       autosave && docId
-        ? tab.store.save(docId, label, bytes, 'epub', { autosave: true })
+        ? tab.store.save(docId, label, bytes, 'epub', () => tab.store.getActiveDocId() === docId)
         : tab.shelf.save({ title: label });
     const recordSaved = (savedId: string) => {
-      if (autosave) {
-        stats.autosaves += 1;
-        if (expected.has(savedId) && !tab.unsavedNew.has(savedId) && !expectedSnapshots.has(savedId)) {
-          expectedSnapshots.set(savedId, expected.get(savedId)!);
-        }
-        if (!expected.has(savedId)) tab.unsavedNew.add(savedId);
-      } else {
-        expectedSnapshots.delete(savedId);
-        tab.unsavedNew.delete(savedId);
-      }
+      if (autosave) stats.autosaves += 1;
       expected.set(savedId, bytes);
       tab.committed.set(savedId, bytes);
     };
@@ -148,7 +133,6 @@ function runTrace(seed: number, stats: Stats) {
       expect(victim).toBeDefined();
       expect(await tab.shelf.delete(victim!)).toEqual({ kind: 'deleted' });
       expected.delete(victim!);
-      expectedSnapshots.delete(victim!);
       const retry = await runSave();
       expect(retry.kind).toBe('saved');
       if (retry.kind === 'saved') {
@@ -168,7 +152,6 @@ function runTrace(seed: number, stats: Stats) {
     tab.current = freshBytes();
     const id = await tab.store.startNewDoc();
     expect(id).not.toBeNull();
-    tab.unsavedNew.add(id!);
     await saveWithRecovery(tab, `import-${byteSeq}`, rand() < 0.5);
   };
 
@@ -201,51 +184,32 @@ function runTrace(seed: number, stats: Stats) {
         const res = await tab.shelf.load(id);
         expect(res).toMatchObject({ kind: 'ok', id });
         if (res.kind !== 'ok') return;
-        expect(Boolean(res.hasUnsavedSnapshot)).toBe(expectedSnapshots.has(id));
-        if (res.hasUnsavedSnapshot) stats.reopenedWithSnapshot += 1;
+        stats.reopens += 1;
         expect(sameBytes(tab.current!, expected.get(id))).toBe(true);
         expect(tab.store.getActiveDocId()).toBe(id);
-        tab.unsavedNew.delete(id);
         tab.committed.set(id, expected.get(id)!);
       },
     ],
     [
       3,
       async () => {
-        // Discard & Close: restores snapshot for opened/saved books; deletes only active unsaved fresh imports.
+        // A queued export that outlives its book must never overwrite or recreate its entry.
         const tab = pick(tabs.filter((t) => t.store.getActiveDocId() !== null))!;
         if (!tab) return;
         const active = tab.store.getActiveDocId()!;
-        const wasEphemeral = tab.unsavedNew.has(active);
-        const existed = expected.has(active);
-        const snap = expectedSnapshots.get(active);
-        const res = await tab.store.discardUnsaved(active);
-        if (wasEphemeral) {
-          expect(res).toEqual({ kind: existed ? 'deleted' : 'unchanged' });
-          if (existed) stats.discardDeletedEphemeral += 1;
-          expected.delete(active);
-          expectedSnapshots.delete(active);
-        } else if (snap) {
-          expect(res).toEqual({ kind: 'restored' });
-          stats.discardRestored += 1;
-          expected.set(active, snap);
-          expectedSnapshots.delete(active);
-        } else {
-          expect(res).toEqual({ kind: 'unchanged' });
-        }
+        const pending = tab.store.save(active, 'Stale', freshBytes(), 'epub', () => tab.store.getActiveDocId() === active);
         tab.store.releaseActiveDoc();
-        tab.unsavedNew.clear();
+        expect((await pending).kind).toBe('error');
+        stats.staleWritesSkipped += 1;
         tab.current = null;
       },
     ],
     [
       2,
       async () => {
-        // Clean close: releases active doc so reopening it later never deletes it on Discard.
         const tab = pick(tabs.filter((t) => t.store.getActiveDocId() !== null))!;
         if (!tab) return;
         tab.store.releaseActiveDoc();
-        tab.unsavedNew.clear();
         tab.current = null;
         stats.cleanCloses += 1;
       },
@@ -266,7 +230,6 @@ function runTrace(seed: number, stats: Stats) {
         expect(tab.store.getActiveDocId()).toBe(copy.id);
         expect(peer.store.getActiveDocId()).toBe(id);
         expect(sameBytes(tab.current!, expected.get(id))).toBe(true);
-        tab.unsavedNew.add(copy.id);
         if (rand() < 0.5) await saveWithRecovery(tab, `copy-${id}`, rand() < 0.5);
       },
     ],
@@ -304,9 +267,6 @@ function runTrace(seed: number, stats: Stats) {
         if (!id) return;
         expect(await tab.shelf.delete(id)).toEqual({ kind: 'deleted' });
         expected.delete(id);
-        expectedSnapshots.delete(id);
-        if (tab.store.getActiveDocId() === id) tab.unsavedNew.add(id);
-        else tab.unsavedNew.delete(id);
       },
     ],
     [
@@ -316,16 +276,13 @@ function runTrace(seed: number, stats: Stats) {
         const [a, b] = [...tabs].sort(() => rand() - 0.5);
         const run = async (tab: Tab) => {
           tab.current = freshBytes();
-          const newId = await tab.store.startNewDoc();
-          if (newId) tab.unsavedNew.add(newId);
+          await tab.store.startNewDoc();
           return { tab, bytes: tab.current, res: await tab.shelf.save({ title: `race-${byteSeq}` }) };
         };
         const outcomes = await Promise.all([run(a!), run(b!)]);
         for (const { tab, bytes, res } of outcomes) {
           if (res.kind === 'saved') {
             expected.set(res.entry.id, bytes);
-            expectedSnapshots.delete(res.entry.id);
-            tab.unsavedNew.delete(res.entry.id);
             tab.committed.set(res.entry.id, bytes);
           } else {
             expect(res.kind).toBe('full');
@@ -365,16 +322,12 @@ function runTrace(seed: number, stats: Stats) {
     // Non-destructive capacity: storage holds exactly the model's entries, never more than the cap.
     expect(browser.idb.ids(), where).toEqual([...expected.keys()].sort());
     expect(browser.idb.ids('drafts'), where).toEqual([...expected.keys()].sort());
-    expect(browser.idb.ids('draft_snapshots'), where).toEqual([...expectedSnapshots.keys()].sort());
+    expect(browser.idb.ids('draft_snapshots'), where).toEqual([]);
     expect(expected.size, where).toBeLessThanOrEqual(MAX_BROWSER_DRAFTS);
-    // Zero cross-tab overwrite: stored bytes and snapshots match the model byte-for-byte.
+    // Zero cross-tab overwrite: stored bytes match the model byte-for-byte.
     const stored = browser.idb.rows('drafts');
-    const snaps = browser.idb.rows('draft_snapshots');
     for (const [id, bytes] of expected) {
       expect(sameBytes(stored.get(id)?.bytes as Uint8Array, bytes), `${where}: bytes of ${id}`).toBe(true);
-    }
-    for (const [id, bytes] of expectedSnapshots) {
-      expect(sameBytes(snaps.get(id)?.bytes as Uint8Array, bytes), `${where}: snapshot of ${id}`).toBe(true);
     }
     for (const tab of tabs) {
       const active = tab.store.getActiveDocId();
@@ -428,10 +381,9 @@ describe('Browser Storage multi-tab model', () => {
     copies: 0,
     raceFull: 0,
     autosaves: 0,
-    discardRestored: 0,
-    discardDeletedEphemeral: 0,
+    staleWritesSkipped: 0,
     cleanCloses: 0,
-    reopenedWithSnapshot: 0,
+    reopens: 0,
   };
 
   afterEach(() => {
@@ -439,21 +391,20 @@ describe('Browser Storage multi-tab model', () => {
   });
 
   for (let seed = 1; seed <= SEEDS; seed += 1) {
-    it(`keeps locks exclusive, bytes and snapshots intact, and capacity non-destructive across a seeded trace (seed ${seed})`, async () => {
+    it(`keeps locks exclusive, the latest bytes intact, and capacity non-destructive across a seeded trace (seed ${seed})`, async () => {
       await runTrace(seed, stats).run();
     });
   }
 
-  it('exercised capacity limits, refused peer deletes, copies, racing saves, autosaves, clean closes, and discards across the seeds', () => {
+  it('exercised capacity limits, refused peer deletes, copies, racing saves, autosaves, clean closes, and stale writes across the seeds', () => {
     expect(stats.full).toBeGreaterThan(0);
     expect(stats.unblockedAfterDelete).toBe(stats.full);
     expect(stats.refusedPeerDelete).toBeGreaterThan(0);
     expect(stats.copies).toBeGreaterThan(0);
     expect(stats.raceFull).toBeGreaterThan(0);
     expect(stats.autosaves).toBeGreaterThan(0);
-    expect(stats.discardRestored).toBeGreaterThan(0);
-    expect(stats.discardDeletedEphemeral).toBeGreaterThan(0);
+    expect(stats.staleWritesSkipped).toBeGreaterThan(0);
     expect(stats.cleanCloses).toBeGreaterThan(0);
-    expect(stats.reopenedWithSnapshot).toBeGreaterThan(0);
+    expect(stats.reopens).toBeGreaterThan(0);
   });
 });

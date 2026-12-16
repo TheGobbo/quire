@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ImpositionSpec } from '@/client/types';
+import { createTranslator } from '@/i18n';
 import { makeTestVolumeSettings, TEST_CONTRACT_BOUNDS } from '@/state/store/testFixtures';
 import {
   findOwnerForSelector,
@@ -8,20 +9,19 @@ import {
   resolveTargetView,
   walkSectionFields,
 } from '@/ui';
+import { creepMmText } from './ImposeCreepFigures';
+import { formatDimMm } from './imposeDiagramGeometry';
 import { buildImposeOptionsSections } from './imposeOptions.options';
 import {
   buildDefaultSewing,
   buildImposeDialogResetPatch,
   IMPOSE_DIALOG_ENUM_DEFAULTS,
   IMPOSE_PREVIEW_LINKS,
-  IMPOSE_SEWING_ENUM_DEFAULTS,
   type ImposeOptionsFormValues,
   isImposeOptionsAtDefaults,
-  leaveAfterFlush,
   parseCustomSigDraft,
   resolveSigPreset,
   snapCreepMm,
-  validatePageRangeDraft,
   viewForImposeLink,
 } from './imposeOptionsModel';
 
@@ -49,7 +49,7 @@ function buildTestSections(uprightSource = true) {
   return buildImposeOptionsSections({
     bounds,
     summary: null,
-    totalSheets: 8,
+    minimumSheets: 8,
     previewFresh: true,
     uprightSource,
     customSheetForced: false,
@@ -66,7 +66,6 @@ function buildTestSections(uprightSource = true) {
     onEditStack: () => {},
     onCaliperChange: () => {},
     onCustomSigsDraftChange: () => {},
-    onPageRangeDraftChange: () => {},
     onOpenSignaturesMap: () => {},
   });
 }
@@ -129,7 +128,8 @@ describe('Impose Options Reset Defaults invariants', () => {
     const a = buildDefaultSewing(bounds);
     const b = buildDefaultSewing(bounds);
     expect(a).toEqual({
-      ...IMPOSE_SEWING_ENUM_DEFAULTS,
+      mode: bounds.default_sewing_mode,
+      style: bounds.default_sewing_style,
       stations: bounds.sewing_stations.default,
       margin_mm: bounds.sewing_margin_mm.default,
       tape_width_mm: bounds.sewing_tape_width_mm.default,
@@ -162,21 +162,6 @@ describe('Impose Options blur-commit draft validation invariants', () => {
     ).toContain('impose.customSigsError.outOfRange');
   });
 
-  it('validates 1-based page ranges including open-ended ranges, reversals, and page-count caps', () => {
-    expect(validatePageRangeDraft('   ', 32, t)).toEqual({ normalized: null, error: null });
-    expect(validatePageRangeDraft('1-8, 12, 20-', 32, t)).toEqual({
-      normalized: '1-8, 12, 20-',
-      error: null,
-    });
-    expect(validatePageRangeDraft('1,,3', 32, t).error).toContain('impose.pageRangeError.empty');
-    expect(validatePageRangeDraft('0-8', 32, t).error).toContain('impose.pageRangeError.startAtOne');
-    expect(validatePageRangeDraft('10-4', 32, t).error).toContain('impose.pageRangeError.reversed');
-    expect(validatePageRangeDraft('1-40', 32, t).error).toContain('impose.pageRangeError.exceeds');
-    expect(validatePageRangeDraft('40-', 32, t).error).toContain('impose.pageRangeError.exceeds');
-    expect(validatePageRangeDraft('1-2-3', 32, t).error).toContain(
-      'impose.pageRangeError.invalidRange',
-    );
-  });
 });
 
 describe('Impose Options presets, snapping, and section contracts', () => {
@@ -207,6 +192,20 @@ describe('Impose Options presets, snapping, and section contracts', () => {
     ).toBe(true);
   });
 
+  it('matches only the minimum unpadded booklet and rejects stale or unknown counts', () => {
+    const max = bounds.sheets_per_signature.max;
+    const def = defaultSpec();
+    for (let sheets = 1; sheets <= max; sheets++) {
+      const imp = { ...def, sheets_per_signature: sheets };
+      expect(resolveSigPreset(imp, sheets, true, max).activePreset).toBe('booklet');
+      expect(resolveSigPreset(imp, sheets, false, max).bookletDisabled).toBe(true);
+      expect(resolveSigPreset(imp, 0, true, max).bookletDisabled).toBe(true);
+      expect(resolveSigPreset(imp, sheets - 1, true, max).activePreset).not.toBe('booklet');
+      expect(resolveSigPreset({ ...imp, custom_signatures: [sheets] }, sheets, true, max).activePreset)
+        .toBe('custom');
+    }
+  });
+
   it("snaps creep to the field's 0.001 mm and rounds both pages of a bifolium alike", () => {
     expect(snapCreepMm(0.105 * 3)).toBe(0.315);
     expect(snapCreepMm(0.6)).toBe(0.6);
@@ -216,6 +215,19 @@ describe('Impose Options presets, snapping, and section contracts', () => {
     expect(snapCreepMm(0.5249999999999999)).toBe(snapCreepMm(0.5250000000000001));
     expect(snapCreepMm(0.1575 - 1e-15)).toBe(0.158);
     expect(snapCreepMm(0.1575 + 1e-15)).toBe(0.158);
+  });
+
+  it.each(['en', 'de', 'fr', 'pt-BR', 'es'])('keeps print dimensions readable at field precision in %s', (locale) => {
+    const { formatNumber } = createTranslator(locale, null);
+    for (const mm of [0, 0.0004, 0.001, 0.004, 0.105, 0.5, 2]) {
+      const expected = formatNumber(mm, 4, 2);
+      expect(creepMmText(formatNumber, mm)).toBe(expected);
+      expect(formatDimMm(mm, 'mm', formatNumber, 2)).toBe(`${expected} mm`);
+      expect(formatDimMm(-mm, 'mm', formatNumber, 2)).toBe(`${formatNumber(-mm, 4, 2)} mm`);
+    }
+    for (const size of [0.0004, 0.012, 210, 297.123]) {
+      expect(formatDimMm(size, 'mm', formatNumber)).toBe(`${formatNumber(size, 4)} mm`);
+    }
   });
 
   it('covers every preview link part, binds every numeric field to ContractBounds, and routes every Command Palette spotlight', () => {
@@ -248,6 +260,9 @@ describe('Impose Options presets, snapping, and section contracts', () => {
       ['[data-testid="input-sheets-per-sig"]', 'signatures', 'signatures'],
       ['[data-testid="input-custom-signatures"]', 'signatures', 'signatures'],
       ['[data-testid="input-page-range"]', 'signatures', 'signatures'],
+      ['[data-testid="select-sheet-preset-dialog"]', 'layout', 'sheet'],
+      ['[data-testid="sheet-orientation-control-dialog"]', 'layout', 'sheet'],
+      ['[data-testid="select-impose-format-dialog"]', 'layout', 'sheet'],
       ['[data-testid="select-impose-page-direction"]', 'layout', 'sheet'],
       ['[data-testid="input-sheet-margin"]', 'layout', 'sheet'],
       ['[data-testid="select-scaling-mode"]', 'layout', 'sheet'],
@@ -256,8 +271,13 @@ describe('Impose Options presets, snapping, and section contracts', () => {
       ['[data-testid="select-duplex-mode"]', 'duplex', 'duplex'],
       ['[data-testid="select-flip-edge"]', 'duplex', 'duplex'],
       ['[data-testid="creep-mode-control"]', 'creep', 'creep'],
-      ['[data-testid="select-sewing-mode"]', 'marks', 'signatures'],
-      ['[data-testid="input-sewing-margin"]', 'marks', 'signatures'],
+      ['[data-testid="input-offset-x"]', 'duplex', 'duplex'],
+      ['[data-testid="input-offset-y"]', 'duplex', 'duplex'],
+      ['[data-testid="switch-fold-marks-dialog"]', 'marks', 'sheet'],
+      ['[data-testid="switch-trim-marks-dialog"]', 'marks', 'sheet'],
+      ['[data-testid="switch-collation-marks-dialog"]', 'marks', 'sheet'],
+      ['[data-testid="select-sewing-mode"]', 'marks', 'sheet'],
+      ['[data-testid="input-sewing-margin"]', 'marks', 'sheet'],
     ];
 
     const allViews = ['signatures', 'sheet', 'duplex', 'creep'] as const;
@@ -267,44 +287,12 @@ describe('Impose Options presets, snapping, and section contracts', () => {
       expect(owner!.section.id, selector).toBe(expectedSection);
       const resolvedView = resolveTargetView(
         values,
-        'signatures',
+        null,
         owner!.section,
         owner!.field,
         allViews,
       );
       expect(resolvedView, selector).toBe(expectedView);
     }
-  });
-});
-
-describe('leaveAfterFlush', () => {
-  const deferred = () => {
-    let resolve!: () => void;
-    const promise = new Promise<void>((r) => {
-      resolve = r;
-    });
-    return { promise, resolve };
-  };
-
-  it('leaves once the drafts have flushed, not before', async () => {
-    const flush = deferred();
-    const left: string[] = [];
-    const done = leaveAfterFlush(() => flush.promise, () => true, () => left.push('map'));
-    await Promise.resolve();
-    expect(left).toEqual([]);
-    flush.resolve();
-    await done;
-    expect(left).toEqual(['map']);
-  });
-
-  it('stays put when the dialog closed while a commit was still out', async () => {
-    const flush = deferred();
-    let open = true;
-    const left: string[] = [];
-    const done = leaveAfterFlush(() => flush.promise, () => open, () => left.push('map'));
-    open = false; // Escape before the reply
-    flush.resolve();
-    await done;
-    expect(left).toEqual([]);
   });
 });

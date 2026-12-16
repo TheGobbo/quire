@@ -1,5 +1,6 @@
 import { Upload } from '@/ui/icons';
 import { useI18n } from '@/i18n';
+import { useStudioSelector } from '@/state/studioStore';
 import { useCoarsePointer } from '@/ui';
 import styles from './StudioLanding.module.css';
 
@@ -43,7 +44,7 @@ function DropMessage() {
 export function ImportHero({ onPick, dragActive }: ImportCardProps) {
   const { t } = useI18n();
   const touch = useCoarsePointer();
-  const helpId = 'welcome-import-help';
+  const structuralBusy = useStudioSelector((s) => s.structuralBusy);
   return (
     <button
       type="button"
@@ -51,12 +52,13 @@ export function ImportHero({ onPick, dragActive }: ImportCardProps) {
       data-testid="welcome-import-file"
       data-first-visit-card=""
       data-drop-active={dragActive || undefined}
-      aria-describedby={helpId}
-      title={t(touch ? 'canvas.importCardTipTouch' : 'canvas.importCardTip')}
+      aria-label={t('file.openFile')}
+      title={t('tip.openFile')}
+      disabled={structuralBusy}
       onClick={onPick}
     >
       <ImportArt />
-      <span className={styles.heroTitle}>{t('canvas.importCardTitle')}</span>
+      <span className={styles.heroTitle}>{t('file.openFile')}</span>
       <span className={styles.importHint}>
         {t(touch ? 'canvas.importCardHintTouch' : 'canvas.importCardHint')}
       </span>
@@ -64,9 +66,6 @@ export function ImportHero({ onPick, dragActive }: ImportCardProps) {
         {FORMAT_CHIPS.map((chip) => (
           <span key={chip}>{chip}</span>
         ))}
-      </span>
-      <span id={helpId} className="q-sr-only">
-        {t(touch ? 'canvas.importCardTipTouch' : 'canvas.importCardTip')}
       </span>
       {dragActive && <DropMessage />}
     </button>
@@ -77,6 +76,7 @@ export function ImportHero({ onPick, dragActive }: ImportCardProps) {
 export function ImportCell({ onPick, dragActive }: ImportCardProps) {
   const { t } = useI18n();
   const touch = useCoarsePointer();
+  const structuralBusy = useStudioSelector((s) => s.structuralBusy);
   return (
     <button
       type="button"
@@ -84,11 +84,13 @@ export function ImportCell({ onPick, dragActive }: ImportCardProps) {
       data-testid="welcome-import-file"
       data-shelf-cell=""
       data-drop-active={dragActive || undefined}
-      title={t(touch ? 'canvas.importCardTipTouch' : 'canvas.importCardTip')}
+      aria-label={t('file.openFile')}
+      title={t('tip.openFile')}
+      disabled={structuralBusy}
       onClick={onPick}
     >
       <ImportArt small />
-      <span className={styles.importTitle}>{t('canvas.importCardTitle')}</span>
+      <span className={styles.importTitle}>{t('file.openFile')}</span>
       <span className={styles.importHint}>
         {t(touch ? 'canvas.importCardHintShelfTouch' : 'canvas.importCardHintShelf')}
       </span>

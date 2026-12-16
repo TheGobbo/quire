@@ -1,4 +1,5 @@
 import { createElement } from 'react';
+import { inchesFromMm, matchedSheetPresetId, SHEET_PRESETS } from '@/client/sheetPresets';
 import type {
   ContractBounds,
   CreepMode,
@@ -15,7 +16,7 @@ import type {
   SewingMarksMode,
   SourceRotation,
 } from '@/client/types';
-import { SHEET_PRESETS } from '@/features/ribbon/SheetControls';
+import { printMmPrecision, trimClearanceLabels } from '@/features/printSummary';
 import type { I18nContextValue } from '@/i18n';
 import type {
   OptionsFieldDef,
@@ -34,15 +35,16 @@ import {
 } from './ImposeOptionsControls';
 import {
   buildDefaultSewing,
+  gatheringMode,
   hasCustomSignatures,
   type ImposeOptionsFormValues,
   type ImposePreviewLink,
   type ImposePreviewTab,
+  PRESET_PERFECT_SHEETS,
+  PRESET_STANDARD_SHEETS,
   resolveSigPreset,
   type SigPresetId,
 } from './imposeOptionsModel';
-
-const MM_PER_INCH = 25.4;
 
 type Translate = I18nContextValue['t'];
 type FormatNumber = I18nContextValue['formatNumber'];
@@ -50,7 +52,8 @@ type FormatNumber = I18nContextValue['formatNumber'];
 export interface ImposeOptionsBuilderContext {
   bounds: ContractBounds['imposition'];
   summary: ImpositionSummary | null;
-  totalSheets: number;
+  unsafeCut?: { trim: boolean; spine: boolean; reason: string };
+  minimumSheets: number;
   previewFresh: boolean;
   uprightSource: boolean;
   customSheetForced: boolean;
@@ -67,7 +70,6 @@ export interface ImposeOptionsBuilderContext {
   onEditStack: (mm: number, sheets: number) => void;
   onCaliperChange: (caliperMm: number) => void;
   onCustomSigsDraftChange: (next: string) => void;
-  onPageRangeDraftChange: (next: string) => void;
   /** Opens the Signatures Map, which replaces this dialog, through the dialog's guard. */
   onOpenSignaturesMap: (dialog: QDialogActions) => void;
 }
@@ -84,23 +86,6 @@ export type ImposeOptionsField = OptionsFieldDef<
   ImposePreviewTab
 >;
 
-function nearMm(a: number, b: number): boolean {
-  return Math.abs(a - b) < 0.5;
-}
-
-/** Matches `sheet_width_mm x sheet_height_mm` against `SHEET_PRESETS` regardless of orientation. */
-export function matchedSheetPresetId(
-  v: Pick<ImposeOptionsFormValues, 'sheet_width_mm' | 'sheet_height_mm'>,
-): string {
-  return (
-    SHEET_PRESETS.find(
-      (p) =>
-        (nearMm(p.long, v.sheet_width_mm) && nearMm(p.short, v.sheet_height_mm)) ||
-        (nearMm(p.short, v.sheet_width_mm) && nearMm(p.long, v.sheet_height_mm)),
-    )?.id ?? 'custom'
-  );
-}
-
 /**
  * Pure Impose Options sections definition typed against `ImpositionSpec`,
  * `ContractBounds['imposition']`, `ImposePreviewLink`, and `ImposePreviewTab`.
@@ -112,7 +97,7 @@ export function buildImposeOptionsSections(
   const {
     bounds,
     summary,
-    totalSheets,
+    minimumSheets,
     previewFresh,
     uprightSource,
     customSheetForced,
@@ -129,7 +114,6 @@ export function buildImposeOptionsSections(
     onEditStack,
     onCaliperChange,
     onCustomSigsDraftChange,
-    onPageRangeDraftChange,
     onOpenSignaturesMap,
   } = ctx;
 
@@ -144,24 +128,23 @@ export function buildImposeOptionsSections(
   });
 
   const trimWhyFor = (v: ImposeOptionsFormValues): string | null => {
+    if (v.trim_marks && ctx.unsafeCut?.trim) return ctx.unsafeCut.reason;
     if (!(v.trim_marks && summary?.trim_suppressed)) return null;
-    return t('impose.trimSuppressed', {
-      gap: formatNumber(summary.trim_clearance_mm, 1, 1),
-      min: formatNumber(summary.trim_min_margin_mm, 1, 1),
-    });
+    return t('impose.trimSuppressed', trimClearanceLabels(formatNumber, summary));
   };
 
-  const spineSuppressedFor = (v: ImposeOptionsFormValues): boolean =>
-    Boolean(v.spine_bounds_marks && summary?.spine_bounds_suppressed);
+  const spineWhyFor = (v: ImposeOptionsFormValues): string | null => {
+    if (!v.spine_bounds_marks) return null;
+    if (ctx.unsafeCut?.spine) return ctx.unsafeCut.reason;
+    return summary?.spine_bounds_suppressed ? t('impose.spineBoundsSuppressed') : null;
+  };
 
-  const gatheringModeLabelFor = (v: ImposeOptionsFormValues): string =>
-    hasCustomSignatures(v)
-      ? t('impose.gatheringModeCustom')
-      : v.uniform_signatures
-        ? t('impose.gatheringModeUniform')
-        : (v.balance_signatures ?? true)
-          ? t('impose.gatheringModeBalanced')
-          : t('impose.gatheringModeFixed');
+  const gatheringLabels = {
+    custom: 'impose.gatheringModeCustom',
+    uniform: 'impose.gatheringModeUniform',
+    balanced: 'impose.gatheringModeBalanced',
+    fixed: 'impose.gatheringModeFixed',
+  } as const;
 
   const signaturesSection: ImposeOptionsSection = {
     id: 'signatures',
@@ -172,16 +155,18 @@ export function buildImposeOptionsSections(
       {
         id: 'sig_preset',
         label: t('impose.sigPresets'),
-        title: (v) =>
-          resolveSigPreset(v, totalSheets, previewFresh, bounds.sheets_per_signature.max)
-            .bookletUnsupported
-            ? t('impose.sigPresetsBookletLimit', { sheets: totalSheets })
-            : t('impose.sigPresetsHint'),
+        title: (v) => {
+          if (!minimumSheets) return t('sig.estimatedTip');
+          const max = bounds.sheets_per_signature.max;
+          return resolveSigPreset(v, minimumSheets, previewFresh, max).bookletUnsupported
+            ? t('impose.sigPresetsBookletLimit', { sheets: minimumSheets, max })
+            : t('impose.sigPresetsHint');
+        },
         control: 'select',
         part: 'gathering',
         testId: 'select-sig-preset',
         get: (v) =>
-          resolveSigPreset(v, totalSheets, previewFresh, bounds.sheets_per_signature.max).activePreset,
+          resolveSigPreset(v, minimumSheets, previewFresh, bounds.sheets_per_signature.max).activePreset,
         set: (next) => {
           onSelectPreset(next as SigPresetId);
           return {};
@@ -189,18 +174,22 @@ export function buildImposeOptionsSections(
         options: (v): readonly QSelectOption<SigPresetId>[] => {
           const { activePreset, bookletDisabled } = resolveSigPreset(
             v,
-            totalSheets,
+            minimumSheets,
             previewFresh,
             bounds.sheets_per_signature.max,
           );
-          return [
-            { value: 'standard', label: t('impose.presetStandard') },
-            { value: 'booklet', label: t('impose.presetBooklet'), disabled: bookletDisabled },
-            { value: 'perfect', label: t('impose.presetPerfect') },
-            ...(activePreset === 'custom'
-              ? [{ value: 'custom' as const, label: t('impose.presetCustom') }]
-              : []),
-          ];
+          // A one- or four-sheet booklet can be identical to another shortcut.
+          // Offer each resulting setting once, under the label the field will keep.
+          const options: QSelectOption<SigPresetId>[] = [];
+          if (bookletDisabled || minimumSheets !== PRESET_STANDARD_SHEETS) {
+            options.push({ value: 'standard', label: t('impose.presetStandard') });
+          }
+          options.push({ value: 'booklet', label: t('impose.presetBooklet'), disabled: bookletDisabled });
+          if (bookletDisabled || minimumSheets !== PRESET_PERFECT_SHEETS) {
+            options.push({ value: 'perfect', label: t('impose.presetPerfect') });
+          }
+          if (activePreset === 'custom') options.push({ value: 'custom', label: t('impose.presetCustom') });
+          return options;
         },
       },
       {
@@ -250,12 +239,11 @@ export function buildImposeOptionsSections(
             disabled,
             testId: 'input-page-range',
             errorTestId: 'page-range-error',
-            onDraftChange: onPageRangeDraftChange,
           }),
       },
       {
         id: 'signatures_map',
-        label: (v) => t('impose.gatheringBanner', { mode: gatheringModeLabelFor(v) }),
+        label: (v) => t('impose.gatheringBanner', { mode: t(gatheringLabels[gatheringMode(v)]) }),
         ariaLabel: t('impose.signaturesMap'),
         title: t('impose.openSignaturesMapHint'),
         control: 'button',
@@ -294,7 +282,7 @@ export function buildImposeOptionsSections(
             ...SHEET_PRESETS.map((p) => {
               const w = portrait ? p.short : p.long;
               const h = portrait ? p.long : p.short;
-              const inch = (mm: number) => formatNumber(mm / MM_PER_INCH, 2);
+              const inch = (mm: number) => formatNumber(inchesFromMm(mm), 2);
               const size = p.inches
                 ? t('impose.sheetSizeIn', { w: inch(w), h: inch(h) })
                 : t('pane.pdfSize', { w: Math.round(w), h: Math.round(h) });
@@ -388,6 +376,7 @@ export function buildImposeOptionsSections(
         title: t('impose.sheetMarginHint'),
         control: 'number',
         boundKey: 'sheet_margin_mm',
+        precision: printMmPrecision,
         step: 0.5,
         unit: t('unit.mm'),
         part: 'sheetMargin',
@@ -489,6 +478,7 @@ export function buildImposeOptionsSections(
         title: t('tip.offsetX'),
         control: 'number',
         boundKey: 'back_offset_x_mm',
+        precision: printMmPrecision,
         step: 0.25,
         unit: t('unit.mm'),
         part: 'registration',
@@ -501,6 +491,7 @@ export function buildImposeOptionsSections(
         title: t('tip.offsetY'),
         control: 'number',
         boundKey: 'back_offset_y_mm',
+        precision: printMmPrecision,
         step: 0.25,
         unit: t('unit.mm'),
         part: 'registration',
@@ -653,22 +644,23 @@ export function buildImposeOptionsSections(
       {
         id: 'spine_bounds_marks',
         label: t('impose.spineBoundsLabel'),
-        title: (v) =>
-          spineSuppressedFor(v) ? t('impose.spineBoundsSuppressed') : t('impose.spineBoundsHint'),
+        title: (v) => spineWhyFor(v) ?? t('impose.spineBoundsHint'),
         control: 'switch',
         part: 'spineTicks',
         partTarget: true,
         view: stayOnSignaturesOrSheet,
         testId: 'switch-spine-bounds',
-        note: (v) =>
-          spineSuppressedFor(v)
+        note: (v) => {
+          const why = spineWhyFor(v);
+          return why
             ? {
                 text: t('impose.spineBoundsSuppressedShort'),
-                tip: t('impose.spineBoundsSuppressed'),
+                tip: why,
                 tone: 'warn',
                 testId: 'spine-ticks-suppressed-note',
               }
-            : null,
+            : null;
+        },
       },
       {
         id: 'mark_tone',
@@ -730,6 +722,7 @@ export function buildImposeOptionsSections(
               sewing_marks: { ...sewingOf(v), style: next as SewingMarkStyle },
             }),
             options: [
+              { value: 'ring', label: t('impose.sewingStyleRing') },
               { value: 'crosshair', label: t('impose.sewingStyleCrosshair') },
               { value: 'tick', label: t('impose.sewingStyleTick') },
               { value: 'micro_dot', label: t('impose.sewingStyleMicroDot') },
@@ -778,6 +771,9 @@ export function buildImposeOptionsSections(
             part: 'sewing',
             view: stayOnSignaturesOrSheet,
             testId: 'input-sewing-tape',
+            off: (v) => sewingOf(v).stations === bounds.sewing_stations.min
+              ? t('impose.sewingTapeNeedsInner')
+              : false,
             get: (v) => sewingOf(v).tape_width_mm,
             set: (next, v) => ({
               sewing_marks: { ...sewingOf(v), tape_width_mm: Number(next) },

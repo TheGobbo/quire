@@ -6,11 +6,14 @@ use crate::model::{
     AssetId, Block, ImageSpec, Inline, LiteraryNode, NodeId, Work, primary_lang_subtag,
 };
 
+use super::EditError;
+use super::capacity::{EditBudget, EditGrowth};
 use super::replace::{
-    ChangeOccurrence, DiffMark, DiffSegment, SampleCursor, SampleLocationKind, SampleWindow,
-    SelectionFilter, TypographyDiffSample, same_segment, sample_from_segments,
+    CaptionTrim, ChangeOccurrence, DiffMark, DiffSegment, SampleCursor, SampleLocationKind,
+    SampleWindow, SelectionFilter, TypographyDiffSample, same_segment, sample_from_segments,
     sample_location_kind_for_block,
 };
+use super::scoped_captions::CaptionScope;
 use super::{
     EditableImageCaption, ImageCaptionState, image_caption_state, masked_paired_image_at,
     resolve_editable_image_caption,
@@ -73,6 +76,10 @@ pub struct SmartTypographyOptions {
     #[serde(default)]
     #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
     pub samples: SampleWindow,
+    /// Match each placement of a shared image caption independently.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
+    pub caption_placements: bool,
     /// Specific change occurrences to exclude from this run.
     #[serde(default)]
     pub skip: Option<Vec<ChangeOccurrence>>,
@@ -118,8 +125,12 @@ pub struct NodeTypographyCount {
     pub blocks: usize,
     pub substitutions: usize,
     /// `true` when this entry aggregates a literary container's subtree.
+    /// In that case, `own_count` excludes descendants and counts only this node's title and blocks.
     #[serde(default)]
     pub is_container: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional))]
+    pub own_count: Option<usize>,
 }
 
 /// Applies (or previews when `dry_run = true`) smart typography across text blocks, titles, and
@@ -131,12 +142,73 @@ pub fn apply_smart_typography(
     dry_run: bool,
     opts: &SmartTypographyOptions,
 ) -> Result<TypographyCleanReport, String> {
+    apply_smart_typography_with_budget(
+        work,
+        image_overrides,
+        scope,
+        dry_run,
+        opts,
+        EditBudget::manuscript(work, image_overrides),
+    )
+    .map_err(EditError::into_message)
+}
+
+pub(crate) fn apply_smart_typography_with_budget(
+    work: &mut Work,
+    image_overrides: &mut BTreeMap<AssetId, ImageSpec>,
+    scope: Option<&[NodeId]>,
+    dry_run: bool,
+    opts: &SmartTypographyOptions,
+    budget: EditBudget<'_>,
+) -> Result<TypographyCleanReport, EditError> {
+    // Preflight the same selection before writing without allocating diff samples.
+    if !dry_run {
+        smart_pass(
+            work,
+            image_overrides,
+            scope,
+            true,
+            opts,
+            budget,
+            SampleWindow {
+                limit: 0,
+                ..Default::default()
+            },
+        )?;
+    }
+    smart_pass(
+        work,
+        image_overrides,
+        scope,
+        dry_run,
+        opts,
+        budget,
+        opts.samples,
+    )
+}
+
+fn smart_pass(
+    work: &mut Work,
+    image_overrides: &mut BTreeMap<AssetId, ImageSpec>,
+    scope: Option<&[NodeId]>,
+    dry_run: bool,
+    opts: &SmartTypographyOptions,
+    budget: EditBudget<'_>,
+    samples: SampleWindow,
+) -> Result<TypographyCleanReport, EditError> {
     let filter = SelectionFilter::new(opts.skip.as_deref(), opts.only.as_deref())?;
     let expanded_scope: Option<HashSet<NodeId>> = match scope {
         Some(ids) => Some(work.expand_node_ids(ids)?.into_iter().collect()),
         None => None,
     };
 
+    let mut captions = CaptionScope::new(
+        work,
+        image_overrides,
+        expanded_scope.as_ref(),
+        &filter,
+        opts.caption_placements,
+    );
     let mut report = TypographyCleanReport {
         dry_run,
         blocks_modified: 0,
@@ -157,15 +229,14 @@ pub fn apply_smart_typography(
         filter,
     );
     pass.write = !dry_run;
-    let mut cursor = SampleCursor::new(opts.samples);
-    let mut handled_overrides: HashSet<AssetId> = HashSet::new();
+    let mut cursor = SampleCursor::new(samples);
 
     #[allow(clippy::too_many_arguments)]
     fn walk(
         nodes: &mut [LiteraryNode],
         scope: Option<&HashSet<NodeId>>,
         image_overrides: &mut BTreeMap<AssetId, ImageSpec>,
-        handled_overrides: &mut HashSet<AssetId>,
+        captions: &mut CaptionScope,
         pass: &mut SmartPass,
         cursor: &mut SampleCursor,
         report: &mut TypographyCleanReport,
@@ -181,7 +252,16 @@ pub fn apply_smart_typography(
 
             if in_scope && pass.filter.allows_node(node.id) {
                 pass.begin(node.id, None, cursor.wants(node.id, None));
-                let n = pass.leaf(&mut node.title);
+                let n = if !pass.write && !node.children.is_empty() {
+                    let mut candidate = String::new();
+                    let n = pass.smarten(&node.title, &mut candidate);
+                    if n > 0 && !candidate.trim().is_empty() {
+                        pass.growth.titles.insert(node.id, candidate);
+                    }
+                    n
+                } else {
+                    pass.leaf(&mut node.title)
+                };
                 if n > 0 {
                     let (rules, segs) = pass.finish();
                     if let Some(segs) = segs {
@@ -217,7 +297,7 @@ pub fn apply_smart_typography(
                         &[bidx],
                         &mut node.blocks[bidx],
                         image_overrides,
-                        handled_overrides,
+                        captions,
                         pass,
                     );
                     if n == 0 {
@@ -252,13 +332,14 @@ pub fn apply_smart_typography(
                 blocks: node_blocks,
                 substitutions: node_subs,
                 is_container,
+                own_count: is_container.then_some(node_subs),
             });
 
             let (child_blocks, child_subs) = walk(
                 &mut node.children,
                 scope,
                 image_overrides,
-                handled_overrides,
+                captions,
                 pass,
                 cursor,
                 report,
@@ -277,11 +358,20 @@ pub fn apply_smart_typography(
         &mut work.tree,
         expanded_scope.as_ref(),
         image_overrides,
-        &mut handled_overrides,
+        &mut captions,
         &mut pass,
         &mut cursor,
         &mut report,
     );
+    if let Some(error) = pass.validation_error {
+        return Err(error);
+    }
+    if dry_run {
+        pass.growth.bytes += captions.placement_bytes(image_overrides)?;
+        budget.check(work, pass.growth)?;
+    } else {
+        captions.commit(image_overrides);
+    }
     report.by_node.retain(|n| n.substitutions > 0);
     report.samples_total = cursor.seen;
     for rule in SmartRule::ALL {
@@ -328,7 +418,11 @@ pub(super) struct SmartPass {
     block_rules: u8,
     /// The current block's text as unchanged runs and changes, when it may become a sample.
     trace: Option<Vec<DiffSegment>>,
+    caption_trim: Option<CaptionTrim>,
     filter: SelectionFilter,
+    validation_error: Option<EditError>,
+    markup_delta: i64,
+    growth: EditGrowth,
     current_node_id: NodeId,
     current_block_index: Option<usize>,
     item_ordinal: usize,
@@ -357,7 +451,11 @@ impl SmartPass {
             first_by_rule: std::array::from_fn(|_| None),
             block_rules: 0,
             trace: None,
+            caption_trim: None,
             filter,
+            validation_error: None,
+            markup_delta: 0,
+            growth: EditGrowth::default(),
             current_node_id: NodeId(0),
             current_block_index: None,
             item_ordinal: 0,
@@ -377,6 +475,7 @@ impl SmartPass {
         self.leaf_utf16_pos = 0;
         self.block_rules = 0;
         self.trace = trace.then(Vec::new);
+        self.caption_trim = None;
     }
 
     /// The rules and traced segments of the block started by the last `begin`.
@@ -385,6 +484,9 @@ impl SmartPass {
             .into_iter()
             .filter(|r| self.block_rules & r.bit() != 0)
             .collect();
+        if let (Some(trim), Some(segments)) = (&self.caption_trim, &mut self.trace) {
+            trim.align(segments);
+        }
         (rules, self.trace.take())
     }
 
@@ -393,6 +495,13 @@ impl SmartPass {
         self.plain_utf16_pos += text.encode_utf16().count();
         if let Some(trace) = self.trace.as_mut() {
             push_same(trace, text);
+        }
+    }
+
+    fn caption_header(&mut self, id: &AssetId, path: &[usize], text: &str) {
+        self.literal(&format!("[Image: {}]: ", id.0));
+        if path.len() == 1 && self.trace.is_some() {
+            self.caption_trim = CaptionTrim::for_text(text, self.plain_utf16_pos);
         }
     }
 
@@ -422,6 +531,12 @@ impl SmartPass {
         }
     }
 
+    fn check_block_size<'a>(&mut self, runs: impl Iterator<Item = &'a Vec<Inline>>, before: i64) {
+        if let Err(error) = super::markup::check_markup_growth(runs, self.markup_delta - before) {
+            self.validation_error = Some(error.into());
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn record(
         &mut self,
@@ -434,6 +549,11 @@ impl SmartPass {
         leaf_start: usize,
         leaf_end: usize,
     ) {
+        if !self.write {
+            self.growth.text(src, emitted);
+            // No typography rule consumes or emits an escaped markup character.
+            self.markup_delta += emitted.len() as i64 - src.len() as i64;
+        }
         self.by_rule[rule as usize] += 1;
         self.block_rules |= rule.bit();
         if self.first_by_rule[rule as usize].is_none() {
@@ -844,16 +964,21 @@ fn smarten_block(
     path: &[usize],
     block: &mut Block,
     image_overrides: &mut BTreeMap<AssetId, ImageSpec>,
-    handled_overrides: &mut HashSet<AssetId>,
+    captions: &mut CaptionScope,
     pass: &mut SmartPass,
 ) -> usize {
+    let before = pass.markup_delta;
     match block {
         Block::Paragraph {
             content: inlines, ..
         }
         | Block::Heading {
             content: inlines, ..
-        } => smarten_inlines(inlines, pass),
+        } => {
+            let n = smarten_inlines(inlines, pass);
+            pass.check_block_size(std::iter::once(&*inlines), before);
+            n
+        }
         // Code keeps its straight quotes and literal dashes: advance the sample cursor only.
         Block::Preformatted { content, .. } => {
             let mut text = String::new();
@@ -863,12 +988,17 @@ fn smarten_block(
             pass.literal(&text);
             0
         }
-        Block::SceneBreak => 0,
+        Block::SceneBreak => {
+            pass.literal("* * *");
+            0
+        }
         Block::BlockQuote(blocks) => {
             let mut n = 0;
             let mut emitted_any = false;
             for idx in 0..blocks.len() {
                 if masked_paired_image_at(node_id, path, blocks, idx, image_overrides).is_some() {
+                    // The suppressed paragraph is still present in the chapter read.
+                    pass.plain_utf16_pos += 1 + blocks[idx].plain_text().encode_utf16().count();
                     continue;
                 }
                 if emitted_any {
@@ -877,14 +1007,16 @@ fn smarten_block(
                 let mut child_path = Vec::with_capacity(path.len() + 1);
                 child_path.extend_from_slice(path);
                 child_path.push(idx);
+                pass.leaf_path.push(idx);
                 n += smarten_block(
                     node_id,
                     &child_path,
                     &mut blocks[idx],
                     image_overrides,
-                    handled_overrides,
+                    captions,
                     pass,
                 );
+                pass.leaf_path.pop();
                 emitted_any = true;
             }
             n
@@ -901,24 +1033,31 @@ fn smarten_block(
                     pass.literal("\n");
                 }
                 pass.literal(&Block::list_item_prefix(*ordered, *start, *list_style, idx));
+                pass.leaf_path.push(idx);
                 n += smarten_inlines(item, pass);
+                pass.leaf_path.pop();
             }
+            pass.check_block_size(items.iter(), before);
             n
         }
         Block::Table { headers, rows } => {
-            let row_n = |cells: &mut [Vec<Inline>], pass: &mut SmartPass| {
+            let row_n = |row: usize, cells: &mut [Vec<Inline>], pass: &mut SmartPass| {
+                pass.leaf_path.push(row);
                 let mut n = 0;
                 for (ci, cell) in cells.iter_mut().enumerate() {
                     if ci > 0 {
                         pass.literal(" | ");
                     }
+                    pass.leaf_path.push(ci);
                     n += smarten_inlines(cell, pass);
+                    pass.leaf_path.pop();
                 }
+                pass.leaf_path.pop();
                 n
             };
             let mut n = 0;
             if !headers.is_empty() {
-                n += row_n(headers, pass);
+                n += row_n(0, headers, pass);
                 if !rows.is_empty() {
                     pass.literal("\n");
                 }
@@ -927,8 +1066,9 @@ fn smarten_block(
                 if ri > 0 {
                     pass.literal("\n");
                 }
-                n += row_n(row, pass);
+                n += row_n(ri + 1, row, pass);
             }
+            pass.check_block_size(headers.iter().chain(rows.iter().flatten()), before);
             n
         }
         Block::Image {
@@ -936,27 +1076,58 @@ fn smarten_block(
             alt,
             caption,
         } => {
-            pass.literal(&format!("[Image: {}]", asset_id.0));
             let occ_key = ImageSpec::occurrence_key_path(node_id, path);
-            let is_source = matches!(
-                image_caption_state(image_overrides, asset_id, &occ_key),
-                ImageCaptionState::Source
-            );
+            let state = image_caption_state(image_overrides, asset_id, &occ_key);
+            if let ImageCaptionState::Override(text) = state
+                && captions.by_placement(asset_id)
+            {
+                pass.caption_header(asset_id, path, text);
+                let before = pass.growth.bytes;
+                let mut edited = String::new();
+                let count = pass.smarten(text, &mut edited);
+                // Charge the final caption fields once, after comparing all placements.
+                pass.growth.bytes = before;
+                captions.record(asset_id, occ_key, text, edited);
+                return count;
+            }
+            let shared = matches!(state, ImageCaptionState::Override(_));
             match resolve_editable_image_caption(
                 asset_id,
                 &occ_key,
                 caption,
                 image_overrides,
-                handled_overrides,
+                &mut captions.seen,
             ) {
                 EditableImageCaption::Override(target) | EditableImageCaption::Source(target) => {
-                    pass.literal(": ");
-                    pass.leaf(target)
+                    pass.caption_header(asset_id, path, target);
+                    if !pass.write && shared && captions.split(asset_id) {
+                        let before = pass.growth.bytes;
+                        let mut preview = String::new();
+                        let changed = pass.smarten(target, &mut preview);
+                        if changed > 0 {
+                            // The shared value stays put. Charge only the new copies.
+                            match captions.copy_bytes(
+                                asset_id,
+                                &image_overrides[asset_id],
+                                &preview,
+                            ) {
+                                Ok(bytes) => pass.growth.bytes = before + bytes,
+                                Err(error) => pass.validation_error = Some(error.into()),
+                            }
+                        }
+                        changed
+                    } else {
+                        pass.leaf(target)
+                    }
                 }
                 EditableImageCaption::Skip => {
-                    if is_source && caption.is_none() && !alt.is_empty() {
-                        pass.literal(&format!(" (alt: {alt})"));
-                    }
+                    pass.literal(&super::image_review_text(
+                        image_overrides,
+                        asset_id,
+                        &occ_key,
+                        caption.as_deref(),
+                        alt,
+                    ));
                     0
                 }
             }

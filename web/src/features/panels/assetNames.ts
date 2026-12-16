@@ -1,5 +1,10 @@
 import type { ImageDiagnostic } from '@/client/types';
 
+/** Book Options and Assets both store the artwork ID for each letter. */
+export function woodcutAlphabet(letters?: Readonly<Record<string, string>>): Record<string, string> {
+  return Object.fromEntries(Object.entries(letters ?? {}).map(([id, letter]) => [letter, id]));
+}
+
 /** Readable name for an asset id such as `OEBPS/images/plate-03.png` ("plate 03"). */
 export function shortAssetName(assetId: string): string {
   const parts = assetId.split('/').filter(Boolean);
@@ -11,47 +16,41 @@ export function shortAssetName(assetId: string): string {
   return stem || base;
 }
 
-const MIME_TO_EXT: Record<string, string> = {
-  'image/png': 'png',
-  'image/jpeg': 'jpg',
-  'image/jpg': 'jpg',
-  'image/webp': 'webp',
-  'image/gif': 'gif',
-  'image/svg+xml': 'svg',
-};
-
-/**
- * Clean, basename-safe filename for downloading a single book illustration, matching the asset's
- * current MIME extension (for example, after replacing a `.jpg` asset with PNG bytes).
- */
-export function bookAssetDownloadFilename(assetId: string, mime: string): string {
-  const normalizedPath = assetId.replace(/\\/g, '/');
-  const rawBase =
-    normalizedPath
-      .split('/')
-      .filter((seg) => seg.length > 0 && seg !== '.' && seg !== '..')
-      .pop() ?? 'illustration';
-  const dot = rawBase.lastIndexOf('.');
-  const rawStem = dot > 0 ? rawBase.slice(0, dot) : rawBase;
-  const rawExt = dot > 0 ? rawBase.slice(dot + 1).toLowerCase() : '';
-  const safeStem =
-    rawStem
-      .replace(/[^A-Za-z0-9._-]+/g, '-')
-      .replace(/^[.-]+|[.-]+$/g, '') || 'illustration';
-  const mimeExt = MIME_TO_EXT[mime.trim().toLowerCase()];
-  const safeFallbackExt = /^[a-z0-9]{1,8}$/.test(rawExt) ? rawExt : 'bin';
-  const ext = mimeExt ?? safeFallbackExt;
-  return `${safeStem}.${ext}`;
+/** A friendly caption is only useful when it distinguishes siblings. Keep the
+ * engine's exact spelling for collisions, including differences in extension. */
+export function assetLabels(items: readonly Pick<ImageDiagnostic, 'asset_id' | 'export_name'>[]) {
+  const files = new Map<string, string>();
+  for (const { asset_id, export_name } of items) {
+    files.set(asset_id, export_name || files.get(asset_id) || asset_id);
+  }
+  const labels = new Map(Array.from(files, ([id, file]) => [id, shortAssetName(file)]));
+  const distinguish = (fallback: (id: string) => string) => {
+    const counts = new Map<string, number>();
+    for (const label of labels.values()) {
+      const key = label.toLowerCase();
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    for (const [id, label] of labels) {
+      if (counts.get(label.toLowerCase())! > 1) labels.set(id, fallback(id));
+    }
+  };
+  distinguish((id) => files.get(id)!);
+  // Page artwork can have the same name as an imported file.
+  distinguish((id) => id);
+  return labels;
 }
 
 /**
- * Picks the chapter node to navigate to for an illustration: prefers the first reference inside
- * the active volume, falling back to the first reference in reading order or `node_id`.
+ * Follow the placement measured in this book. Older reports have only chapter references.
  */
 export function pickIllustrationTargetNodeId(
-  item: Pick<ImageDiagnostic, 'used_in_node_ids' | 'node_id'>,
+  item: Pick<ImageDiagnostic, 'used_in_node_ids' | 'node_id' | 'occurrences' | 'occurrence_key'>,
   activeVolumeNodeIds: ReadonlySet<number>,
 ): number | null {
+  const measured = item.occurrences?.find((o) => o.occurrence_key === item.occurrence_key);
+  if (measured && (!activeVolumeNodeIds.size || activeVolumeNodeIds.has(measured.node_id))) {
+    return measured.node_id;
+  }
   const refs = item.used_in_node_ids ?? [];
   if (refs.length > 0) {
     return refs.find((id) => activeVolumeNodeIds.has(id)) ?? refs[0];

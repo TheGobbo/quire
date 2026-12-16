@@ -2,14 +2,24 @@ import type {
   LeafSplitEstimate,
   PhysicalSplitSpec,
   StructureReport,
+  StructuredWarning,
+  VolumeEstimate,
 } from '@/client/types';
-import { isBareBookNumber, type LeafNodeEntry } from '@/state/structureTree';
+import type { LeafNodeEntry } from '@/state/structureTree';
+
+/** A change to the whole partition travels with the first volume in the core report. */
+export function isSplitImpact(w: StructuredWarning): boolean {
+  return w.detail?.kind === 'split_added_pages_changed' || w.detail?.kind === 'book_print_selection_reset';
+}
+
+export function splitImpact(volumes: readonly VolumeEstimate[]): StructuredWarning[] {
+  return volumes[0]?.structured_warnings?.filter(isSplitImpact) ?? [];
+}
 
 export interface SplitBookMeta {
   title: string;
-  subtitle: string;
-  /** True when the binder typed or preserved a non-numbered subtitle; false lets core pattern render. */
-  customSubtitle: boolean;
+  /** Only a literal override is sent back. An omitted line follows the pattern. */
+  subtitle?: string;
   authorLine: string;
 }
 
@@ -20,8 +30,13 @@ export interface SplitDraft {
   excludedIds: ReadonlySet<number>;
   /** Metadata per physical book (`books.length === splitIndices.length + 1`). */
   books: SplitBookMeta[];
-  /** Subtitle pattern sent to the core (`""` uses core's default `"Book {n}"`). */
+  /** An empty pattern leaves the generated line blank. */
   subtitlePattern: string;
+}
+
+/** A delayed preview may supply a generated line, never a previous literal override. */
+export function shownBookSubtitle(book: SplitBookMeta, preview: VolumeEstimate | undefined) {
+  return book.subtitle ?? (preview?.subtitle_pattern != null ? preview.subtitle : null);
 }
 
 export interface LeafGroupInfo {
@@ -54,9 +69,42 @@ export function bookPrintedCount(
   return count;
 }
 
+/** Reuse the recorded pattern across locale changes, and leave older archives' text literal.
+ * An explicit blank keeps a cleared title-page line out of a pattern used by the other books. */
+export function currentBookSpecs(volumes: readonly VolumeEstimate[], firstSplitPattern = '') {
+  const pattern = volumes.find((v) => v.subtitle_pattern != null)?.subtitle_pattern;
+  const blank = pattern == null ? undefined : '';
+  const specs = volumes.map((v): PhysicalSplitSpec => ({
+    title: v.title,
+    subtitle: v.subtitle_pattern == null ? v.subtitle ?? blank : undefined,
+    author_line: v.author_line ?? undefined,
+    node_ids: v.node_ids ?? [],
+  }));
+  return {
+    specs,
+    subtitlePattern: pattern ?? (volumes.length > 1 ? '' : firstSplitPattern),
+  };
+}
+
+/** Merging back to a single book retires the old numbering unless a new pattern was entered. */
+export function draftSubtitlePattern(
+  draft: SplitDraft,
+  initial: SplitDraft,
+  previous: readonly VolumeEstimate[],
+): string | undefined {
+  if (
+    draft.books.length === 1 &&
+    draft.subtitlePattern === initial.subtitlePattern &&
+    (previous.length !== 1 || previous[0].subtitle_pattern == null)
+  ) {
+    return undefined;
+  }
+  return draft.subtitlePattern.trim() || undefined;
+}
+
 /**
  * Builds the initial editor draft from `structure.volumes` and the complete reading-order leaves.
- * Preserves gapped exclusions, detects numbered vs custom subtitles, and normalizes any hand-edited
+ * Preserves gapped exclusions and manual subtitles, and normalizes any hand-edited
  * interleaved archive into reading order (returning `normalizedInterleaved: true` so Apply is dirty).
  */
 export function buildInitialSplitDraft(
@@ -73,14 +121,14 @@ export function buildInitialSplitDraft(
     firstIdx: number;
     lastIdx: number;
     meta: SplitBookMeta;
-    ids: number[];
+    excludedOpener: number | undefined;
   }> = [];
 
-  let detectedPattern: string | null = null;
   let normalizedInterleaved = false;
   const seenOwner = new Set<number>();
 
-  for (const v of structure.volumes) {
+  const { specs, subtitlePattern } = currentBookSpecs(structure.volumes, defaultSubtitlePattern);
+  for (const [index, v] of structure.volumes.entries()) {
     let ids: number[];
     if (v.node_ids && v.node_ids.length > 0) {
       ids = [...v.node_ids];
@@ -117,20 +165,13 @@ export function buildInitialSplitDraft(
       normalizedInterleaved = true;
     }
 
-    const rawSub = (v.subtitle ?? '').trim();
-    const isNumbered = rawSub.length === 0 || isBareBookNumber(rawSub);
-    if (detectedPattern === null && rawSub.length > 0 && isBareBookNumber(rawSub)) {
-      detectedPattern = rawSub.replace(/\d+$/, '{n}');
-    }
-
     rawBooks.push({
       firstIdx: sorted[0],
       lastIdx: sorted[sorted.length - 1],
-      ids: sorted.map((i) => leaves[i].node.id),
+      excludedOpener: structure.excluded_openers?.[v.volume_id],
       meta: {
         title: v.title || structure.title,
-        subtitle: isNumbered ? '' : rawSub,
-        customSubtitle: !isNumbered,
+        subtitle: specs[index].subtitle,
         authorLine: v.author_line ?? structure.authors[0] ?? '',
       },
     });
@@ -151,20 +192,21 @@ export function buildInitialSplitDraft(
     }
   }
 
-  // Build split points between consecutive books (placed at each book's first printed leaf).
+  // Seed the boundary once. Explicit moves and suggestions own subsequent edits.
   const splitIndices: number[] = [];
   const books: SplitBookMeta[] = [];
   if (rawBooks.length === 0) {
     books.push({
       title: structure.title,
-      subtitle: '',
-      customSubtitle: false,
       authorLine: structure.authors[0] ?? '',
     });
   } else {
     books.push(rawBooks[0].meta);
     for (let i = 1; i < rawBooks.length; i += 1) {
-      const candidate = rawBooks[i].firstIdx;
+      const { firstIdx, excludedOpener } = rawBooks[i];
+      const candidate = !normalizedInterleaved && excludedOpener !== undefined
+        ? (leafIndexById.get(excludedOpener) ?? firstIdx)
+        : firstIdx;
       const prev = splitIndices[splitIndices.length - 1] ?? 0;
       if (candidate > prev && candidate < leaves.length) {
         splitIndices.push(candidate);
@@ -180,7 +222,7 @@ export function buildInitialSplitDraft(
       splitIndices,
       excludedIds,
       books,
-      subtitlePattern: detectedPattern ?? defaultSubtitlePattern,
+      subtitlePattern,
     },
     normalizedInterleaved,
   };
@@ -206,9 +248,7 @@ export function draftToSpecs(
       title: meta.title.trim() || fallbackTitle,
       node_ids,
     };
-    if (meta.customSubtitle && meta.subtitle.trim()) {
-      spec.subtitle = meta.subtitle.trim();
-    }
+    if (meta.subtitle !== undefined) spec.subtitle = meta.subtitle;
     if (meta.authorLine.trim()) {
       spec.author_line = meta.authorLine.trim();
     }
@@ -320,6 +360,17 @@ export function computeLegalPositions(
     out.push(b);
   }
   return out;
+}
+
+/** An existing boundary can sit inside an excluded run or a group. Step from
+ * its place in reading order even when it is no longer a legal destination. */
+export function stepSplitBoundary(legal: readonly number[], boundary: number, delta: number): number {
+  const found = legal.findIndex((position) => position >= boundary);
+  const at = found < 0 ? legal.length : found;
+  if (delta < 0) return at === 0 ? boundary : legal[Math.max(0, at + delta)];
+  const next = legal[at] === boundary ? at + 1 : at;
+  if (delta === 0 || next === legal.length) return boundary;
+  return legal[Math.min(legal.length - 1, next + delta - 1)];
 }
 
 /** True when a chapter row at `leafIdx` can legally start a new book via "Split Here". */
@@ -445,8 +496,6 @@ export function splitAtLeaf(
     ...draft.books.slice(0, insertPos + 1),
     {
       title: fallbackTitle,
-      subtitle: '',
-      customSubtitle: false,
       authorLine: prevBook?.authorLine ?? '',
     },
     ...draft.books.slice(insertPos + 1),
@@ -559,8 +608,6 @@ export function applySuggestedSplits(
     if (existing) return existing;
     return {
       title: fallbackTitle,
-      subtitle: '',
-      customSubtitle: false,
       authorLine: draft.books[0]?.authorLine ?? fallbackAuthor,
     };
   });
@@ -590,7 +637,6 @@ export function splitDraftsEqual(a: SplitDraft, b: SplitDraft): boolean {
     if (
       ba.title !== bb.title ||
       ba.subtitle !== bb.subtitle ||
-      ba.customSubtitle !== bb.customSubtitle ||
       ba.authorLine !== bb.authorLine
     ) {
       return false;

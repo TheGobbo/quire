@@ -1,0 +1,42 @@
+.label {
+  user-select: all;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  overflow: hidden;
+  min-width: 0;
+}
+
+.label:focus-visible {
+  outline-offset: calc(-1 * var(--q-focus-w));
+}
+
+.source,
+.display {
+  grid-area: 1 / 1;
+  min-width: 0;
+}
+
+.source {
+  width: max-content;
+  white-space: pre;
+}
+
+.source[data-hidden] {
+  clip-path: inset(50%);
+}
+
+.display {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: none;
+}
+
+.display[data-fixed] {
+  white-space: pre;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.display::before {
+  content: attr(data-display);
+}

@@ -75,6 +75,7 @@ pub(crate) struct ManifestItem {
 }
 
 pub(crate) struct OpfData {
+    pub(crate) cover_path: Option<String>,
     pub(crate) metadata: WorkMetadata,
     pub(crate) manifest: HashMap<String, ManifestItem>,
     pub(crate) manifest_by_path: HashMap<String, String>,
@@ -257,6 +258,8 @@ pub(crate) fn parse_opf(
     let mut primary_writing_mode = None;
     let mut toc_id = None;
     let mut nav_path = None;
+    let mut cover_id = None;
+    let mut cover_image_id = None;
     let mut non_linear_spine_items = 0usize;
     let mut non_linear_indices = HashSet::new();
 
@@ -300,6 +303,7 @@ pub(crate) fn parse_opf(
                         &mut manifest_item_count,
                         &mut manifest_path_bytes,
                         &mut nav_path,
+                        &mut cover_image_id,
                     )?,
                     "itemref" => push_spine_itemref(
                         &e,
@@ -308,6 +312,9 @@ pub(crate) fn parse_opf(
                         &mut non_linear_indices,
                     )?,
                     "meta" if in_metadata => {
+                        if attr_value(&e, "name").is_some_and(|n| n.eq_ignore_ascii_case("cover")) {
+                            cover_id = attr_value(&e, "content");
+                        }
                         inspect_writing_mode_meta(
                             &e,
                             "OPF metadata",
@@ -336,6 +343,7 @@ pub(crate) fn parse_opf(
                         &mut manifest_item_count,
                         &mut manifest_path_bytes,
                         &mut nav_path,
+                        &mut cover_image_id,
                     )?,
                     "itemref" => push_spine_itemref(
                         &e,
@@ -344,6 +352,9 @@ pub(crate) fn parse_opf(
                         &mut non_linear_indices,
                     )?,
                     "meta" if in_metadata => {
+                        if attr_value(&e, "name").is_some_and(|n| n.eq_ignore_ascii_case("cover")) {
+                            cover_id = attr_value(&e, "content");
+                        }
                         inspect_writing_mode_meta(
                             &e,
                             "OPF metadata",
@@ -401,7 +412,15 @@ pub(crate) fn parse_opf(
         }
     }
 
+    // EPUB 3 names the image on the manifest item. EPUB 2 points to its id from metadata.
+    let cover_path = [cover_image_id, cover_id]
+        .into_iter()
+        .flatten()
+        .filter_map(|id| manifest.get(id.trim()))
+        .find(|item| item.media_type.starts_with("image/"))
+        .map(|item| item.path.clone());
     Ok(OpfData {
+        cover_path,
         metadata,
         manifest,
         manifest_by_path,
@@ -496,6 +515,7 @@ fn register_manifest_item(
     manifest_item_count: &mut usize,
     manifest_path_bytes: &mut usize,
     nav_path: &mut Option<String>,
+    cover_image_id: &mut Option<String>,
 ) -> Result<(), ImportError> {
     let Some(id) = attr_value(e, "id") else {
         return Ok(());
@@ -561,6 +581,9 @@ fn register_manifest_item(
 
     if properties.split_whitespace().any(|p| p == "nav") {
         *nav_path = Some(path.clone());
+    }
+    if properties.split_whitespace().any(|p| p == "cover-image") {
+        *cover_image_id = Some(id.clone());
     }
     remote_manifest_ids.remove(&id);
     manifest_by_path.insert(path.clone(), media_type.clone());

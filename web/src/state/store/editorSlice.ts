@@ -1,23 +1,24 @@
-import { formatStructuredWarning, humanizeMarkupError } from '@/client/humanizeError';
+import { formatByteLimit, formatStructuredWarning, humanizeMarkupError } from '@/client/humanizeError';
 import {
   QuireError,
   type AssetBatchApplyReport,
+  type AssetBatchStageReport,
   type ChangeOccurrence,
   type ChapterPreview,
-  type EditBlockOptions,
   type HistoryScope,
+  type ImageDiagnostic,
+  type ImageSpec,
   type ImageSpecPatch,
   type NodeSummary,
   type QuireClient,
   type ReplaceTextOptions,
   type SmartTypographyOptions,
   type StagedBatchFilePayload,
-  type StructuredWarning,
   type TextFormat,
 } from '@/client/types';
 import {
+  buildReviewGroups,
   pruneSkippedKeysForBlock,
-  pruneSkippedKeysForNodes,
   pruneSkippedKeysFromBlockIndex,
 } from '@/features/editReview/editReviewModel';
 import {
@@ -29,33 +30,40 @@ import {
 } from '@/features/canvas/readingSync';
 import {
   encodeOutputSide,
-  resolveSelectedPages,
   sheetIndexForPage,
   sheetLocationForPage,
   spreadStart,
 } from '@/features/canvas/spreadMath';
-import {
-  bookAssetDownloadFilename,
-  pickIllustrationTargetNodeId,
-  shortAssetName,
-} from '@/features/panels/assetNames';
+import { pickIllustrationTargetNodeId } from '@/features/panels/assetNames';
 import type { MessageKey, Translate } from '@/i18n';
 import {
+  chapterLocation,
   collectLeafIds,
   findNodeDisplayTitle,
-  findNodeSummary,
-  firstLeafIdOf,
   nodeDisplayTitle,
 } from '@/state/structureTree';
 import {
   MEMORY_PROFILE_VIEW,
   STUDIO_READ_CHAPTER_OPTS,
-  readChapterBlocks,
+  selectCurrentSheets,
   slugFile,
+  currentReport,
   structureSlicePatch,
 } from './helpers';
-import type { RuntimeHelpers } from './runtimeHelpers';
-import type { SelectionController } from './selection';
+import {
+  blockEnd,
+  containsBlock,
+  extendChapter,
+  findImageWindow,
+  firstBlock,
+  readChapterAt,
+  rereadChapter,
+  sameWindow,
+} from './chapterWindow';
+import { readLocalFile, type RuntimeHelpers } from './runtimeHelpers';
+import type { SelectionController, SelectionPick } from './selection';
+import { type BlockEdit, displayedVersion, draftLostTarget } from './textWrites';
+import { outcomeUnknown, retryRead, unconfirmedWrite } from './writeRecovery';
 import type {
   ApplyBookAssetBatchResult,
   CanvasViewMode,
@@ -92,6 +100,7 @@ const HISTORY_ACTION_MAP = {
   replace_manuscript_source: 'toast.action.replace_manuscript_source',
   apply_preset: 'toast.action.apply_preset',
   configure_image: 'toast.action.configure_image',
+  set_image_dpi_caps: 'toast.action.configure_image',
 } as const satisfies Record<string, MessageKey>;
 
 export const HISTORY_ACTION_KEYS: Readonly<Record<string, MessageKey>> = HISTORY_ACTION_MAP;
@@ -110,6 +119,36 @@ export function formatHistoryAction(actionName: string, t: Translate): string {
   return key ? t(key) : actionName.replace(/_/g, ' ');
 }
 
+// A settings acknowledgement identifies the saved values, but only a new inventory
+// can measure them. Keep per-book membership so sibling captions stay editable.
+function withoutImageMeasurements(image: ImageDiagnostic): ImageDiagnostic {
+  const unmeasured = { effective_dpi: null, effective_width_percent: null, limits: null };
+  return {
+    ...image,
+    ...unmeasured,
+    page: null,
+    note: null,
+    severity: image.unreadable || image.raster_overflow ? image.severity : 'ok',
+    occurrences: image.occurrences?.map((occ) => ({ ...occ, ...unmeasured })),
+  };
+}
+
+// If the refresh fails, a later per-occurrence edit must still see the accepted overrides.
+// Otherwise migrating an old shared caption again can overwrite the first correction.
+function acceptedImageSettings(image: ImageDiagnostic, spec: ImageSpec): ImageDiagnostic {
+  const { occurrence_caption_overrides: overrides, ...settings } = spec;
+  return {
+    ...image,
+    ...settings,
+    page: null,
+    occurrences: image.occurrences?.map((occ) => ({
+      ...occ,
+      caption_override: overrides?.[occ.occurrence_key] ?? spec.caption_override,
+      effective_caption: undefined,
+    })),
+  };
+}
+
 export type EditorSliceActions = Pick<
   StudioActions,
   | 'setTextDraft'
@@ -122,9 +161,9 @@ export type EditorSliceActions = Pick<
   | 'setTextSelection'
   | 'markFocusedBlockScrolled'
   | 'selectNode'
+  | 'jumpToSpreadPage'
   | 'jumpToBlock'
   | 'loadMoreBlocks'
-  | 'editBlock'
   | 'deleteBlock'
   | 'deleteBlocks'
   | 'replaceText'
@@ -133,15 +172,14 @@ export type EditorSliceActions = Pick<
   | 'undo'
   | 'redo'
   | 'configureImage'
+  | 'setImageDpiCaps'
   | 'replaceBookAsset'
-  | 'stageBookAssetBatchZip'
-  | 'stageBookAssetBatchFiles'
+  | 'stageBookAssetBatch'
   | 'applyBookAssetBatch'
-  | 'discardBookAssetBatch'
   | 'downloadBookAsset'
   | 'downloadAllBookAssetsZip'
   | 'showImageInView'
->;
+> & { editBlock: BlockEdit };
 
 export function formatSmartTypographyToast(
   blocks: number,
@@ -184,25 +222,271 @@ export function createEditorSlice(
     const loaded = get().activeChapter;
     const nodeId = get().selectedNodeId;
     if (loaded) {
-      const ch = await readChapterBlocks(client, loaded.node_id, Math.max(80, loaded.blocks.length));
-      // A refresh replaces only the chapter it re-read: a pick made before it started may still be
-      // loading its own chapter, and a later one replaces this read anyway.
+      const ch = await readAfterWrite(snap.gen, () =>
+        rereadChapter(client, loaded.node_id, loaded),
+      );
+      if (!sameWindow(loaded, get().activeChapter)) return;
       selection.refreshInPlace({
         expectedGen: snap.gen,
-        chapter: ch,
-        onlyIfLoadedNode: ch.node_id,
+        chapter: ch ?? null,
+        onlyIfLoadedNode: loaded.node_id,
       });
     } else if (nodeId !== null) {
-      const ch = await client.readChapter(nodeId, 0, 80, STUDIO_READ_CHAPTER_OPTS);
-      selection.showForPick(snap, { chapter: ch });
+      const { leafId } = chapterLocation(get().structure, nodeId);
+      const ch = await readAfterWrite(snap.gen, () =>
+        client.readChapter(leafId, 0, 80, STUDIO_READ_CHAPTER_OPTS),
+      );
+      selection.showForPick(snap, { chapter: ch ?? null });
     }
   };
 
-  const hasConflictingTextDrafts = (direction: 'undo' | 'redo'): boolean => {
-    const struct = get().structure;
-    const scope = direction === 'undo' ? struct?.undo_scope : struct?.redo_scope;
-    if (!scope) return false;
-    return Object.keys(get().textDrafts).some((key) => scopeCoversDraft(scope, key));
+  // A read after a committed write can fail independently. Report it and still run
+  // the normal history, snapshot and preview updates for the accepted change.
+  const readAfterWrite = async <T>(gen: number, read: () => Promise<T>): Promise<T | undefined> => {
+    try {
+      return await read();
+    } catch (error) {
+      if (gen === get().projectGen && !rt.disposed) h.reportProblem(error, null);
+      return undefined;
+    }
+  };
+
+  let imageReadSeq = 0;
+  const refreshAfterImageEdit = async (
+    client: QuireClient,
+    gen: number,
+    change:
+      | {
+          kind: 'configure';
+          patch: ImageSpecPatch;
+          recover: (image: ImageDiagnostic) => ImageDiagnostic;
+        }
+      | { kind: 'replace' | 'batch'; prevUndoDepth: number; volumeId: number; diagnostics: ImageDiagnostic[] },
+  ) => {
+    const current = () => gen === get().projectGen && !rt.disposed;
+    if (!current()) return false;
+    const seq = ++imageReadSeq;
+    // Image bytes and overrides are shared across books. Retire all compiled
+    // pages on acknowledgement, even if another book is already on screen.
+    void internals.invalidateCompiled(false);
+    const pick = selection.snapshot();
+    const volId = pick.volumeId;
+    const [images, report, settings] = await Promise.all([
+      readAfterWrite(gen, () => retryRead(
+        () => client.inspectImages(volId),
+        () => current() && seq === imageReadSeq && selection.isVolumePickCurrent(pick),
+      )),
+      readAfterWrite(gen, () => client.inspectStructure(0, get().treeLimit)),
+      change.kind === 'configure'
+        ? undefined
+        : readAfterWrite(gen, () => client.getVolumeSettings(volId)),
+    ]);
+    if (!current()) return false;
+    if (!report || (change.kind !== 'configure' && report.undo_depth !== change.prevUndoDepth + 1)) {
+      rt.savedUndoDepth = null;
+    }
+    // A later edit may have published a newer history while this inventory was loading.
+    const applicable = report && currentReport(get().structure, report);
+    const latest = seq === imageReadSeq && applicable !== null;
+    const sameVol = latest && selection.isVolumePickCurrent(pick);
+    const recoverInventory = (previous: ImageDiagnostic[]) => {
+      const replacements = new Map(change.kind === 'configure' ? [] :
+        change.diagnostics.map((image) => [image.asset_id, image] as const));
+      return previous.map((image) => {
+        if (change.kind === 'configure') {
+          const accepted = change.recover(image);
+          if (accepted !== image) return withoutImageMeasurements(accepted);
+        } else {
+          const replacement = replacements.get(image.asset_id);
+          if (replacement) return change.volumeId === volId ? replacement : withoutImageMeasurements(replacement);
+        }
+        return image.page == null ? image : { ...image, page: null };
+      });
+    };
+    set((s) => ({
+      ...(latest && applicable ? structureSlicePatch(deps.browserDraftStore.withShelfTitle(applicable)) : {}),
+      ...(sameVol ? { images: images ?? recoverInventory(s.images) } : {}),
+      ...(sameVol && settings && settings.state_version >= (s.volumeSettings?.state_version ?? 0)
+        ? { volumeSettings: h.withQueuedOptimistic(volId, settings) } : {}),
+      ...(change.kind === 'configure' ? {} : { assetVersion: s.assetVersion + 1 }),
+      ...(change.kind === 'batch' ? { dryRunSummary: null } : {}),
+    }));
+    h.markUnsaved();
+    const { structure } = get();
+    if (structure) h.scheduleDraftSnapshot(structure.title, structure.asset_bytes);
+
+    if (
+      change.kind === 'configure' &&
+      (change.patch.caption_override !== undefined || change.patch.occurrence_caption_overrides !== undefined)
+    ) {
+      await refreshLoadedChapter(client);
+    }
+    if (!current()) return false;
+    if (selection.isVolumePickCurrent(pick)) {
+      if (get().activeModal?.kind === 'images') rt.pendingPreviewRefresh = true;
+      else await internals.refreshQuickPreview(volId, get().selectedNodeId);
+    }
+    return current();
+  };
+
+  // Only an explicit Save after seeing the newer text may replace it.
+  const reportConflict = (nodeId: number, draftIndex?: number) => {
+    const { activeChapter, textDrafts, textSelection, focusedBlock } = get();
+    if (textSelection?.nodeId === nodeId) set({ textSelection: null });
+    if (focusedBlock?.nodeId === nodeId) set({ focusedBlock: null });
+    const key = `${nodeId}:${draftIndex}`;
+    if (draftIndex === undefined || !textDrafts[key]) {
+      h.pushToast('warn', deps.i18n.t('toast.chapterChanged'));
+      return;
+    }
+    if (activeChapter?.node_id === nodeId) {
+      if (draftLostTarget(textDrafts[key], activeChapter, draftIndex)) {
+        h.pushToast('warn', deps.i18n.t('edit.draftMoved'));
+        return;
+      }
+      const block = activeChapter.blocks.find((b) => b.index === draftIndex);
+      if (block) rt.textDraftBases.set(key, { text: block.text, markup: block.markup ?? null });
+    }
+    set((s) => ({
+      textBlockErrors: { ...s.textBlockErrors, [key]: deps.i18n.t('errors.draftConflict') },
+    }));
+    h.pushToast('warn', deps.i18n.t('toast.draftSaveConflict'));
+  };
+
+  const refreshConflict = async (
+    client: QuireClient,
+    gen: number,
+    nodeId: number,
+    draftIndex?: number,
+  ) => {
+    if (gen !== get().projectGen) return;
+    if (get().activeChapter?.node_id === nodeId) await refreshLoadedChapter(client);
+    if (gen !== get().projectGen) return;
+    reportConflict(nodeId, draftIndex);
+    void internals.invalidateCompiled(false);
+    await readAfterWrite(gen, () => internals.refreshStructureAndSettings());
+  };
+
+  // A rescan may be the first indication of an edit from another session.
+  const checkReviewVersion = async (client: QuireClient, gen: number, version: number) => {
+    const known = get().structure?.state_version;
+    if (known === undefined || version <= known) return;
+    await h.reconcileUnconfirmedWrite(client, gen, known, undefined, 'review');
+  };
+
+  const writeImage = async <T>(client: QuireClient, gen: number, write: () => Promise<T>) => {
+    const version = get().structure?.state_version;
+    try {
+      return await write();
+    } catch (error) {
+      if (outcomeUnknown(error) && gen === get().projectGen && !rt.disposed) {
+        const seq = ++imageReadSeq;
+        // A late gallery read must not restore measurements from before the write.
+        const pending = get().images.map(withoutImageMeasurements);
+        set({ images: pending });
+        await h.reconcileUnconfirmedWrite(client, gen, version);
+        const current = () => gen === get().projectGen && seq === imageReadSeq && !rt.disposed;
+        if (current() && get().images === pending) {
+          const pick = selection.snapshot();
+          const images = await readAfterWrite(gen, () => client.inspectImages(pick.volumeId));
+          if (images && current() && get().images === pending && selection.isVolumePickCurrent(pick)) {
+            set({ images });
+          }
+        }
+        if (current() && get().activeModal?.kind === 'images') rt.pendingPreviewRefresh = true;
+        throw unconfirmedWrite(error);
+      }
+      throw error;
+    }
+  };
+
+  const refreshAfterDeletion = async (
+    client: QuireClient,
+    gen: number,
+    initialSelectedNodeId: number | null,
+    nodeId: number,
+    indices: number[],
+  ) => {
+    if (gen !== get().projectGen) return;
+    const isStillViewingNode = () =>
+      get().selectedNodeId === nodeId ||
+      (get().activeChapter?.node_id === nodeId && get().selectedNodeId === initialSelectedNodeId);
+    const loaded = get().activeChapter;
+    const chapter = isStillViewingNode()
+      ? await readAfterWrite(gen, () => rereadChapter(client, nodeId, loaded))
+      : undefined;
+    if (gen !== get().projectGen) return;
+    const replace = isStillViewingNode() && sameWindow(loaded, get().activeChapter);
+    h.remapChapterTextDrafts(nodeId, indices, replace ? chapter ?? null : undefined);
+    await internals.refreshStructureAndSettings();
+    if (gen !== get().projectGen) return;
+    await internals.invalidateCompiled(true, get().activeVolumeId, get().selectedNodeId);
+    if (gen !== get().projectGen) return;
+    const cur = get();
+    if (cur.rightToolPanel !== null || cur.editFindBarOpen) {
+      if (cur.editTool.skippedKeys.length > 0 && indices.length > 0) {
+        const { nextSkipped, prunedCount } = pruneSkippedKeysFromBlockIndex(
+          cur.editTool.skippedKeys,
+          nodeId,
+          Math.min(...indices),
+        );
+        if (prunedCount > 0) {
+          cur.patchEditTool({
+            skippedKeys: nextSkipped,
+            skipsResetChapter: cur.structure ? findNodeDisplayTitle(cur.structure.tree, nodeId) : null,
+          });
+        }
+      }
+      cur.triggerEditToolRescan(nodeId);
+    }
+  };
+
+  const removeBlocks = async (nodeId: number, indices: number[], batch: boolean) => {
+    const { projectGen, selectedNodeId, textRewrite } = get();
+    if (!indices.length || textRewrite !== null || rt.bookChanges) return false;
+    const current = () => projectGen === get().projectGen && !rt.disposed;
+    const hasDraft = () => {
+      const { textDrafts } = get();
+      if (!indices.some((i) => textDrafts[`${nodeId}:${i}`] !== undefined)) return false;
+      h.pushToast('warn', deps.i18n.t('toast.deleteBlockedByDrafts'));
+      return true;
+    };
+    if (hasDraft()) return false;
+
+    const ok = await h.textWrites.rewrite(nodeId, () =>
+      h.withStructuralLock(() => h.runAction(async (client) => {
+        if (!current() || hasDraft()) return false;
+        const loaded = get().activeChapter;
+        const version = loaded?.node_id === nodeId && loaded.state_version !== undefined
+          ? await displayedVersion(client, loaded, indices)
+          : get().structure?.state_version;
+        if (!current()) return false;
+        if (version === null) {
+          await refreshConflict(client, projectGen, nodeId);
+          return false;
+        }
+        let count;
+        try {
+          count = batch
+            ? await client.deleteBlocks(nodeId, indices, version)
+            : await client.deleteBlock(nodeId, indices[0], version).then(() => 1);
+        } catch (error) {
+          if (outcomeUnknown(error)) {
+            await h.reconcileUnconfirmedWrite(client, projectGen, version, nodeId);
+            throw unconfirmedWrite(error);
+          }
+          if (!(error instanceof QuireError && error.code === 'stale_preview')) throw error;
+          await refreshConflict(client, projectGen, nodeId);
+          return false;
+        }
+        if (!count || !current()) return false;
+        await refreshAfterDeletion(client, projectGen, selectedNodeId, nodeId, indices);
+        if (!current()) return false;
+        if (batch) h.pushToast('ok', deps.i18n.tp('toast.deletedBlocks', count));
+        return true;
+      })),
+    );
+    return ok === true;
   };
 
   const collectSubtreeNodeIds = (
@@ -263,14 +547,25 @@ export function createEditorSlice(
       // against the pre-undo state.
       await h.waitForPendingPatches();
       if (queuedGen !== get().projectGen) return;
-      if (hasConflictingTextDrafts(direction)) {
-        h.pushToast(
-          'warn',
-          deps.i18n.t(
+      // A lost reply or another writer can leave the cached history pointing at a different
+      // paragraph. Hold the editor through inspection and apply exactly the inspected step.
+      let expectedVersion: number | undefined;
+      const drafts = Object.keys(get().textDrafts);
+      if (drafts.length) {
+        const live = await h.runAction((client) => client.inspectStructure(0, 0));
+        if (!live || queuedGen !== get().projectGen || rt.disposed) return;
+        const scope = direction === 'undo' ? live.undo_scope : live.redo_scope;
+        if (!scope || !Number.isSafeInteger(live.state_version)) {
+          h.pushToast('warn', deps.i18n.t('toast.historyChanged'));
+          return;
+        }
+        if (drafts.some((key) => scopeCoversDraft(scope, key))) {
+          h.pushToast('warn', deps.i18n.t(
             direction === 'undo' ? 'toast.undoBlockedByDrafts' : 'toast.redoBlockedByDrafts',
-          ),
-        );
-        return;
+          ));
+          return;
+        }
+        expectedVersion = live.state_version;
       }
       if (rt.imposeTimer !== null) {
         globalThis.clearTimeout(rt.imposeTimer);
@@ -286,87 +581,37 @@ export function createEditorSlice(
 
       const gen = get().projectGen;
       const prevUndoDepth = get().structure?.undo_depth ?? null;
-      const pdfImpose = { seq: null as number | null, volId: 0 };
-      const done = await h.runAction(async (client) => {
-        let actionName: string;
-        let scope: HistoryScope;
-        let historyWarnings: readonly StructuredWarning[];
-        let fallbackWarningStrings: readonly string[];
-        let historyEvicted = false;
-        if (direction === 'undo') {
-          const report = await client.undo();
-          if (gen !== get().projectGen) return;
-          actionName = report.reverted_action;
-          scope = report.scope;
-          historyWarnings = report.structured_warnings ?? [];
-          fallbackWarningStrings = report.warnings ?? [];
-          if (prevUndoDepth !== null && report.remaining_undo_depth !== prevUndoDepth - 1) {
-            historyEvicted = true;
+      await h.runAction(async (client) => {
+        const previousVersion = expectedVersion ?? get().structure?.state_version;
+        const result = await client[direction](expectedVersion).catch(async (error: unknown) => {
+          if (outcomeUnknown(error)) {
+            await h.reconcileUnconfirmedWrite(client, gen, previousVersion);
+            throw unconfirmedWrite(error);
           }
-        } else {
-          const report = await client.redo();
-          if (gen !== get().projectGen) return;
-          actionName = report.reapplied_action;
-          scope = report.scope;
-          historyWarnings = report.structured_warnings ?? [];
-          fallbackWarningStrings = report.warnings ?? [];
-          if (prevUndoDepth !== null && report.undo_depth !== prevUndoDepth + 1) {
-            historyEvicted = true;
+          if (!(error instanceof QuireError && error.code === 'stale_preview')) throw error;
+          if (gen === get().projectGen && !rt.disposed) {
+            h.pushToast('warn', deps.i18n.t('toast.historyChanged'));
           }
-        }
+          return null;
+        });
+        if (!result || gen !== get().projectGen) return;
+        const undo = 'reverted_action' in result;
+        const actionName = undo ? result.reverted_action : result.reapplied_action;
+        const depth = undo ? result.remaining_undo_depth : result.undo_depth;
+        const historyEvicted = prevUndoDepth !== null && depth !== prevUndoDepth + (undo ? -1 : 1);
+        const { scope } = result;
         const affectedNodeIds = scope.node_ids ?? null;
-        // Drop every draft the reported step rewrote, even if the cached scope checked above was
-        // stale: a draft left on reverted text would overwrite the step when saved. A step that
-        // rewrites blocks in place keeps drafts on every other block of its chapters. The check
-        // above refused every draft it saw covered, so any draft dropped here gets a notice.
-        const draftCount = () => Object.keys(get().textDrafts).length;
-        const draftsBefore = draftCount();
-        if (scope.blocks) {
-          for (const key of Object.keys(get().textDrafts)) {
-            if (scopeCoversDraft(scope, key)) get().setTextDraft(key, null);
-          }
-        } else if (scope.affects_text) {
-          h.clearTextDrafts(affectedNodeIds ?? undefined);
+        if (scope.affects_text) h.invalidateReviewTargets(scope);
+        const { textSelection } = get();
+        if (scope.affects_text && !scope.blocks && textSelection &&
+            (!affectedNodeIds || affectedNodeIds.includes(textSelection.nodeId))) {
+          set({ textSelection: null });
         }
-        const discardedDrafts = draftsBefore - draftCount();
-        const refreshed = await internals.refreshStructureAndSettings(undefined, get().treeLimit, {
+        const report = await internals.refreshStructureAndSettings(undefined, get().treeLimit, {
           fromHistory: true,
           historyEvicted,
         });
-        if (!refreshed || gen !== get().projectGen) return;
-        // Prune any open drafts, block errors, or selections whose node IDs no longer exist in
-        // the post-undo/redo tree (e.g. after undoing an appended manuscript).
-        const curDraftState = get();
-        const draftNodeIds = new Set<number>();
-        for (const key of Object.keys(curDraftState.textDrafts)) {
-          const parsed = parseDraftKey(key);
-          if (parsed !== null) draftNodeIds.add(parsed.nodeId);
-        }
-        for (const key of Object.keys(curDraftState.textBlockErrors)) {
-          const parsed = parseDraftKey(key);
-          if (parsed !== null) draftNodeIds.add(parsed.nodeId);
-        }
-        if (curDraftState.textSelection) {
-          draftNodeIds.add(curDraftState.textSelection.nodeId);
-        }
-        if (draftNodeIds.size > 0) {
-          const report = refreshed.report;
-          const assignedAll = new Set<number>();
-          for (const v of report.volumes) {
-            for (const nid of v.node_ids ?? []) assignedAll.add(nid);
-          }
-          let missingIds = Array.from(draftNodeIds).filter(
-            (nid) => findNodeSummary(report.tree, nid) === null && !assignedAll.has(nid),
-          );
-          if (missingIds.length > 0 && report.tree_truncated) {
-            const full = await client.inspectStructure(0, report.total_nodes + 1);
-            if (gen !== get().projectGen) return;
-            missingIds = missingIds.filter((nid) => findNodeSummary(full.tree, nid) === null);
-          }
-          if (missingIds.length > 0) {
-            h.clearTextDrafts(missingIds);
-          }
-        }
+        if (!report || gen !== get().projectGen) return;
         if (
           actionName === 'replace_book_asset' ||
           actionName === 'replace_book_asset_batch' ||
@@ -380,117 +625,14 @@ export function createEditorSlice(
           if (cur.rightToolPanel !== null || cur.editFindBarOpen) {
             const singleNode =
               affectedNodeIds && affectedNodeIds.length === 1 ? affectedNodeIds[0] : null;
-            if (cur.editTool.skippedKeys.length > 0) {
-              let nextSkipped: string[] = cur.editTool.skippedKeys;
-              let prunedCount = 0;
-              let firstPrunedNodeId: number | null = singleNode;
-              if (affectedNodeIds === null) {
-                const parsed = Number(nextSkipped[0]?.split(':')[0]);
-                firstPrunedNodeId = Number.isFinite(parsed) ? parsed : null;
-                prunedCount = nextSkipped.length;
-                nextSkipped = [];
-              } else if (scope.blocks && singleNode !== null) {
-                for (const blockIndex of scope.blocks) {
-                  const res = pruneSkippedKeysForBlock(nextSkipped, singleNode, blockIndex);
-                  if (res.prunedCount > 0 && firstPrunedNodeId === null) {
-                    firstPrunedNodeId = singleNode;
-                  }
-                  nextSkipped = res.nextSkipped;
-                  prunedCount += res.prunedCount;
-                }
-              } else if (affectedNodeIds.length > 0) {
-                const invalidByNode = new Map<number, ReadonlySet<string> | null>();
-                for (const nid of affectedNodeIds) invalidByNode.set(nid, null);
-                const res = pruneSkippedKeysForNodes(nextSkipped, invalidByNode);
-                nextSkipped = res.nextSkipped;
-                prunedCount = res.prunedCount;
-                if (res.prunedNodeIds.length > 0) firstPrunedNodeId = res.prunedNodeIds[0];
-              }
-              if (prunedCount > 0) {
-                const chapterTitle =
-                  firstPrunedNodeId !== null && cur.structure
-                    ? findNodeDisplayTitle(cur.structure.tree, firstPrunedNodeId)
-                    : null;
-                cur.patchEditTool({
-                  skippedKeys: nextSkipped,
-                  skipsResetChapter: chapterTitle,
-                });
-              }
-            }
             cur.triggerEditToolRescan(singleNode);
           }
         }
-        const volId = refreshed.volumeId;
-        if (get().isPdfProject) {
-          const impSeq = ++rt.imposeSeq;
-          const compiled =
-            get().canvasView === 'imposed'
-              ? await client.compileBook(volId, { fetchPdf: false })
-              : await client.compileBook(volId);
-          if (gen !== get().projectGen || get().activeVolumeId !== volId) return;
-          set({
-            diagnostics: compiled.diagnostics,
-            compiledPdfBytes: compiled.pdfBytes,
-          });
-          const curState = get();
-          if (curState.canvasView === 'imposed' || curState.imposedOutput !== null) {
-            set({ compileState: 'imposing' });
-            pdfImpose.seq = impSeq;
-            pdfImpose.volId = volId;
-            const imposed = await client.imposePdf(volId);
-            if (
-              gen !== get().projectGen ||
-              impSeq !== rt.imposeSeq ||
-              get().activeVolumeId !== volId
-            ) {
-              return;
-            }
-            const dropReading = get().memoryProfile === 'low_memory';
-            set((s) => ({
-              compiledPdfBytes: dropReading ? null : s.compiledPdfBytes,
-              imposedOutput: imposed,
-              reimposeOwed: false,
-              activeSheetIndex: imposed.outputPdfPages
-                ? Math.max(0, Math.min(imposed.outputPdfPages - 1, s.activeSheetIndex))
-                : s.activeSheetIndex,
-              compileState: 'ready',
-            }));
-          } else {
-            set({ imposedOutput: null, reimposeOwed: false });
-          }
-        } else {
-          // Re-read what is selected now, and drop the read once the user picks again: the pick
-          // loads its own chapter.
-          const snap = selection.snapshot();
-          const nodeId = get().selectedNodeId;
-          const leafId =
-            nodeId === null ? null : (firstLeafIdOf(refreshed.report.tree, nodeId) ?? nodeId);
-          if (leafId !== null) {
-            try {
-              const prevLoaded = get().activeChapter;
-              const needed =
-                prevLoaded && prevLoaded.node_id === leafId
-                  ? Math.max(80, prevLoaded.blocks.length)
-                  : 80;
-              const ch = await readChapterBlocks(client, leafId, needed);
-              selection.showForPick(snap, { chapter: ch });
-            } catch {
-              selection.showForPick(snap, { chapter: null });
-            }
-          } else {
-            selection.showForPick(snap, { chapter: null });
-          }
-          if (gen !== get().projectGen) return;
-          await internals.invalidateCompiled(true);
-        }
+        if (!get().isPdfProject) await internals.invalidateCompiled(true);
         const label = formatHistoryAction(actionName, deps.i18n.t);
-        const warningNotes =
-          historyWarnings.length > 0
-            ? historyWarnings.map((w) => formatStructuredWarning(w, deps.i18n))
-            : [...fallbackWarningStrings];
-        if (discardedDrafts > 0) {
-          warningNotes.push(deps.i18n.tp('toast.historyDiscardedDrafts', discardedDrafts));
-        }
+        const warningNotes = result.structured_warnings?.length
+          ? result.structured_warnings.map((w) => formatStructuredWarning(w, deps.i18n))
+          : result.warnings ?? [];
         if (warningNotes.length > 0) {
           h.pushToast('warn', warningNotes.join(' '));
         } else {
@@ -499,22 +641,31 @@ export function createEditorSlice(
             deps.i18n.t(direction === 'undo' ? 'toast.undid' : 'toast.redid', { action: label }),
           );
         }
-        return true;
       });
-      // A failed PDF re-impose must not leave the Sheets card spinning on 'imposing'.
-      if (
-        done === null &&
-        pdfImpose.seq !== null &&
-        gen === get().projectGen &&
-        pdfImpose.seq === rt.imposeSeq &&
-        get().activeVolumeId === pdfImpose.volId
-      ) {
-        set({ compileState: 'error' });
-      }
     };
-    const next = h.whileBooksChange(() => rt.historyChain.then(step, step));
-    rt.historyChain = next.catch(() => undefined);
-    return next;
+    return h.whileBooksChange(async () => {
+      await h.textWrites.rewrite('all', step);
+    });
+  };
+
+  // Keep the exact source of a printed finding for the next switch to Text.
+  // A different page, selection or book revision retires the link.
+  let linkedSource: {
+    pick: SelectionPick;
+    seq: number;
+    version: number | undefined;
+    page: number;
+    nodeId: number;
+    blockIndex: number;
+  } | undefined;
+
+  const linkSpreadSource = (page: number, nodeId?: number, blockIndex?: number) => {
+    linkedSource = nodeId !== undefined && blockIndex !== undefined ? {
+      pick: selection.snapshot(),
+      seq: rt.spreadNavSeq,
+      version: get().structure?.state_version,
+      page, nodeId, blockIndex,
+    } : undefined;
   };
 
   const openChapterForPage = async (
@@ -524,24 +675,32 @@ export function createEditorSlice(
     endPage: number,
     opts?: { switchView?: boolean },
   ) => {
+    const source = linkedSource;
+    linkedSource = undefined;
+    const exact = source && source.page === page && source.nodeId === nodeId &&
+      source.seq === rt.spreadNavSeq && source.version === get().structure?.state_version &&
+      selection.isPickCurrent(source.pick) ? source.blockIndex : undefined;
+    const targetFor = (count: number) => exact !== undefined && exact >= 0 && exact < count
+      ? exact : spreadPageToBlockIndex(page, startPage, endPage, count);
+    const position = (blockIndex: number) => {
+      rt.textReadingBlockByNode.set(nodeId, blockIndex);
+      rt.lastSyncedSpreadSeq = rt.spreadNavSeq;
+      rt.lastSyncedTextSeq = rt.textNavSeq;
+      const target = { nodeId, blockIndex, token: ++rt.textScrollToken };
+      return {
+        pendingTextScrollBlock: target,
+        focusedBlock: exact === blockIndex ? { ...target, scrolled: true } : null,
+      };
+    };
     const pick = selection.pick({ nodeId, extra: { pendingTextScrollBlock: null } });
     if (opts?.switchView !== false) {
       get().switchCanvasView('edit', { syncPosition: false });
     }
     const existing = get().activeChapter;
     if (existing && existing.node_id === nodeId) {
-      const targetBlock = spreadPageToBlockIndex(page, startPage, endPage, existing.total_blocks);
-      if (targetBlock < existing.blocks.length) {
-        rt.textReadingBlockByNode.set(nodeId, targetBlock);
-        rt.lastSyncedSpreadSeq = rt.spreadNavSeq;
-        rt.lastSyncedTextSeq = rt.textNavSeq;
-        set({
-          pendingTextScrollBlock: {
-            nodeId,
-            blockIndex: targetBlock,
-            token: ++rt.textScrollToken,
-          },
-        });
+      const targetBlock = targetFor(existing.total_blocks);
+      if (containsBlock(existing, targetBlock)) {
+        set(position(targetBlock));
         return;
       }
     }
@@ -554,27 +713,14 @@ export function createEditorSlice(
               ? existing
               : await client.readChapter(nodeId, 0, 80, STUDIO_READ_CHAPTER_OPTS);
           if (!selection.isPickCurrent(pick)) return;
-          const targetBlock = spreadPageToBlockIndex(page, startPage, endPage, ch.total_blocks);
-          if (targetBlock >= ch.blocks.length && ch.blocks.length < ch.total_blocks) {
-            const needed = Math.min(2000, Math.max(80, targetBlock + 20));
-            ch = await readChapterBlocks(client, nodeId, needed);
+          const targetBlock = targetFor(ch.total_blocks);
+          if (ch.total_blocks > 0 && !containsBlock(ch, targetBlock)) {
+            ch = await readChapterAt(client, nodeId, targetBlock);
             if (!selection.isPickCurrent(pick)) return;
           }
-          rt.textReadingBlockByNode.set(nodeId, targetBlock);
-          rt.lastSyncedSpreadSeq = rt.spreadNavSeq;
-          rt.lastSyncedTextSeq = rt.textNavSeq;
           selection.showForPick(pick, {
             chapter: ch,
-            extra: () =>
-              get().canvasView === 'edit'
-                ? {
-                    pendingTextScrollBlock: {
-                      nodeId,
-                      blockIndex: targetBlock,
-                      token: ++rt.textScrollToken,
-                    },
-                  }
-                : {},
+            extra: (state) => state.canvasView === 'edit' ? position(targetBlock) : {},
           });
         });
       },
@@ -589,7 +735,7 @@ export function createEditorSlice(
     if (fromView === 'spread' && toView === 'edit') {
       const spreadMoved = rt.spreadNavSeq > rt.lastSyncedSpreadSeq;
       if (s.compiledPdfBytes && s.diagnostics) {
-        const hit = chapterForSpreadPage(s.diagnostics, s.activeSpreadPage);
+        const hit = chapterForSpreadPage(s.diagnostics, s.activeSpreadPage, s.selectedNodeId);
         if (!hit) {
           rt.lastSyncedSpreadSeq = rt.spreadNavSeq;
           return;
@@ -619,7 +765,7 @@ export function createEditorSlice(
           rt.lastSyncedSpreadSeq = rt.spreadNavSeq;
           return;
         }
-        const leafId = firstLeafIdOf(s.structure.tree, previewNodeId) ?? previewNodeId;
+        const { leafId } = chapterLocation(s.structure, previewNodeId);
         const chapterChanged = s.activeChapter?.node_id !== leafId;
         if (!chapterChanged && !spreadMoved) {
           rt.lastSyncedSpreadSeq = rt.spreadNavSeq;
@@ -729,7 +875,9 @@ export function createEditorSlice(
 
   const actions: EditorSliceActions = {
     setTextDraft: (key: string, draft: TextDraft | string | null) => {
-      const normalized: TextDraft | null =
+      if (get().openingProject) return;
+      if (draft !== null && h.textWrites.blocked(parseDraftKey(key)?.nodeId)) return;
+      let normalized: TextDraft | null =
         draft === null
           ? null
           : typeof draft === 'string'
@@ -743,11 +891,16 @@ export function createEditorSlice(
           rt.textReadingBlockByNode.set(parsed.nodeId, parsed.blockIndex);
           rt.textNavSeq += 1;
           rt.lastNavSource = 'text';
+          const original = get().textDrafts[key]?.target;
+          if (original) normalized = { ...normalized, target: original };
           if (!rt.textDraftBases.has(key)) {
             const active = get().activeChapter;
             if (active && active.node_id === parsed.nodeId) {
               const block = active.blocks.find((b) => b.index === parsed.blockIndex);
               if (block) {
+                if (active.state_version !== undefined && !original) {
+                  normalized = { ...normalized, target: { count: active.total_blocks, kind: block.kind } };
+                }
                 rt.textDraftBases.set(key, {
                   text: block.text,
                   markup: block.markup ?? null,
@@ -773,7 +926,12 @@ export function createEditorSlice(
               })()
             : s.textBlockErrors;
         const dirty = rt.editRevision !== rt.savedRevision || Object.keys(next).length > 0;
-        return { textDrafts: next, textBlockErrors: nextErrors, hasUnsavedChanges: dirty };
+        return {
+          textDrafts: next,
+          textBlockErrors: nextErrors,
+          hasUnsavedChanges: dirty,
+          focusedBlock: normalized ? null : s.focusedBlock,
+        };
       });
     },
 
@@ -790,12 +948,12 @@ export function createEditorSlice(
       });
     },
 
-    setTextScrollTop: (projectGen: number, nodeId: number, scrollTop: number) => {
-      set((s) =>
-        s.projectGen !== projectGen || s.textScrollTops[nodeId] === scrollTop
-          ? s
-          : { textScrollTops: { ...s.textScrollTops, [nodeId]: scrollTop } },
-      );
+    setTextScrollTop: (projectGen, nodeId, top, first = 0) => {
+      set((s) => {
+        const saved = s.textScrollPositions[nodeId];
+        if (s.projectGen !== projectGen || (saved?.top === top && saved.first === first)) return s;
+        return { textScrollPositions: { ...s.textScrollPositions, [nodeId]: { top, first } } };
+      });
     },
 
     setTextReadingBlock: (
@@ -822,17 +980,13 @@ export function createEditorSlice(
       const s = get();
       if (!s.structure || s.isPdfProject || !s.capabilities.can_edit_text) return;
       const orderedLeafIds = collectLeafIds(s.structure.tree);
+      const visible = s.canvasView === 'edit' ? s.activeChapter : null;
       const target = pickFirstDraftTarget(s.textDrafts, orderedLeafIds, {
         preferredNodeId: s.selectedNodeId,
-        excludeNodeId: s.canvasView === 'edit' ? (s.activeChapter?.node_id ?? null) : null,
+        excludeNodeId: visible?.node_id,
+        visibleRange: visible && { start: firstBlock(visible), end: blockEnd(visible) },
       });
       if (!target) return;
-      const gen = s.projectGen;
-      const targetVol = s.structure.volumes.find((v) => (v.node_ids ?? []).includes(target.nodeId));
-      if (targetVol && targetVol.volume_id !== s.activeVolumeId) {
-        await get().selectVolume(targetVol.volume_id);
-        if (get().projectGen !== gen) return;
-      }
       await get().jumpToBlock(target.nodeId, target.blockIndex);
     },
 
@@ -844,12 +998,29 @@ export function createEditorSlice(
       );
     },
 
-    selectNode: async (
-      nodeId: number,
-      switchToEdit = false,
-      opts?: { atEnd?: boolean; stayOnCanvas?: boolean },
-    ) => {
-      const pick = selection.pick({ nodeId, extra: { pendingTextScrollBlock: null } });
+    jumpToSpreadPage: (page, nodeId, blockIndex) => {
+      const state = get();
+      const { diagnostics, structure, selectedNodeId } = state;
+      if (!diagnostics || page < 1 || page > diagnostics.total_pages) return;
+      // Leave excluded previews and retain the finding's chapter on shared pages.
+      const excluded = selectedNodeId !== null && chapterLocation(structure, selectedNodeId).volumeId === null;
+      if (excluded || (nodeId !== undefined && nodeId !== selectedNodeId)) {
+        selection.pick({
+          nodeId: chapterForSpreadPage(diagnostics, page, nodeId)?.chapter.node_id ?? null,
+          chapter: null,
+          preview: null,
+          extra: { pendingTextScrollBlock: null },
+        });
+      }
+      state.setActiveSpreadPage(page);
+      linkSpreadSource(page, nodeId, blockIndex);
+      state.switchCanvasView('spread', { syncPosition: false });
+    },
+
+    selectNode: async (nodeId, switchToEdit = false, opts) => {
+      const switching = internals.switchBookForNode(nodeId);
+      const pick = switching ? await switching : selection.pick({ nodeId, extra: { pendingTextScrollBlock: null } });
+      if (!pick || !selection.isPickCurrent(pick)) return;
       if (opts?.stayOnCanvas && !switchToEdit) return;
       if (switchToEdit) get().switchCanvasView('edit', { syncPosition: false });
       const s = get();
@@ -860,16 +1031,10 @@ export function createEditorSlice(
 
       // Resolve leaf node for container items (used for Text View & volume membership), while
       // letting Spread View preview/jump straight to the container's printed half-title divider!
-      const summary = curStruct ? findNodeSummary(curStruct.tree, nodeId) : null;
-      const isContainer = Boolean(summary && summary.children.length > 0);
-      // A container split across books resolves to its first chapter in the active book, so a
-      // "(cont.)" row opens this book's part of it (node_ids is complete even past the tree window).
-      const containerLeaves = isContainer ? collectLeafIds(summary!.children) : [];
-      const activeIds = new Set(curStruct?.volumes.find((v) => v.volume_id === volId)?.node_ids ?? []);
-      const leafId = isContainer
-        ? (containerLeaves.find((id) => activeIds.has(id)) ?? containerLeaves[0] ?? nodeId)
-        : nodeId;
-      rt.textReadingBlockByNode.set(leafId, 0);
+      const { leafId, summary, container: isContainer, volumeId } = chapterLocation(curStruct, nodeId);
+      const resume = targetView === 'edit' && !switchToEdit && !isContainer
+        ? rt.textReadingBlockByNode.get(leafId) ?? 0 : 0;
+      rt.textReadingBlockByNode.set(leafId, resume);
       if (targetView === 'edit') {
         rt.textNavSeq += 1;
         rt.lastNavSource = 'text';
@@ -883,28 +1048,35 @@ export function createEditorSlice(
           )
         : undefined;
       const chapterMetric = s.diagnostics?.chapters.find((c) => c.node_id === leafId);
-      const targetPage = dividerMarker?.page ?? chapterMetric?.start_page;
+      const occurrence = opts?.occurrence;
+      const figurePage = occurrence && compiled
+        ? s.diagnostics?.image_pages?.[occurrence.occurrence_key]
+        : undefined;
+      const targetPage = figurePage ?? dividerMarker?.page ?? chapterMetric?.start_page;
 
+      if (targetView === 'spread' && figurePage !== undefined && occurrence) {
+        s.jumpToSpreadPage(figurePage, occurrence.node_id, occurrence.block_index);
+        return;
+      }
       if (targetView === 'spread' && compiled && targetPage !== undefined) {
         set({ activeSpreadPage: targetPage });
       } else if (targetView === 'imposed') {
-        if (targetPage !== undefined && s.imposedOutput?.plan) {
+        const plan = selectCurrentSheets(s)?.plan;
+        if (targetPage !== undefined && plan) {
           const duplexMode = s.volumeSettings?.imposition.duplex_mode ?? 'duplex';
           const reverseBacks = s.volumeSettings?.imposition.reverse_manual_backs ?? true;
           const pageRange = s.volumeSettings?.imposition.page_range;
-          const totalPages = s.diagnostics?.total_pages ?? s.imposedOutput.plan.logical_pages;
-          let logicalPage: number | null = targetPage;
-          if (pageRange?.trim()) {
-            const selected = resolveSelectedPages(pageRange, totalPages);
-            const selectedIdx = selected.indexOf(targetPage);
-            logicalPage = selectedIdx >= 0 ? selectedIdx + 1 : null;
+          const outputSide = (page: number) => sheetIndexForPage(plan, page, duplexMode, reverseBacks);
+          let logicalPage = targetPage;
+          const selected = plan.source_page_indices;
+          if (selected) {
+            // A later copy can print even when the first falls on an omitted side.
+            const source = targetPage - 1;
+            const printed = selected.findIndex((index, i) => index === source && outputSide(i + 1) !== null);
+            logicalPage = (printed >= 0 ? printed : selected.indexOf(source)) + 1;
           }
-          const loc =
-            logicalPage !== null ? sheetLocationForPage(s.imposedOutput.plan, logicalPage) : null;
-          const sheetIdx =
-            logicalPage !== null
-              ? sheetIndexForPage(s.imposedOutput.plan, logicalPage, duplexMode, reverseBacks)
-              : null;
+          const loc = sheetLocationForPage(plan, logicalPage);
+          const sheetIdx = outputSide(logicalPage);
           const labelTitle =
             dividerMarker?.title ?? chapterMetric?.title ?? (summary ? nodeDisplayTitle(summary) : '');
           if (sheetIdx !== null && loc) {
@@ -925,7 +1097,7 @@ export function createEditorSlice(
             const fallbackIdx = encodeOutputSide(
               loc.sheetNum,
               printedSide,
-              s.imposedOutput.plan.total_sheets,
+              plan.total_sheets,
               duplexMode,
               reverseBacks,
             );
@@ -965,11 +1137,7 @@ export function createEditorSlice(
         }
       }
 
-      const assignedIds = new Set<number>();
-      for (const v of curStruct?.volumes ?? []) {
-        for (const nid of v.node_ids ?? []) assignedIds.add(nid);
-      }
-      const isExcludedLeaf = assignedIds.size > 0 && !assignedIds.has(leafId);
+      const isExcludedLeaf = volumeId === null;
 
       const previewTargetId = isContainer ? nodeId : leafId;
       const previewIt =
@@ -979,8 +1147,20 @@ export function createEditorSlice(
         previewIt ? deps.i18n.t('busy.preview') : deps.i18n.t('busy.openChapter'),
         async () => {
           await h.runAction(async (client) => {
-            const ch = await client.readChapter(leafId, 0, 80, STUDIO_READ_CHAPTER_OPTS);
-            selection.showForPick(pick, { chapter: ch });
+            const ch = await readChapterAt(client, leafId, resume);
+            // A pixel offset from a different window is meaningless. Resume at the
+            // reading block when a fresh chapter read has a different starting point.
+            const saved = get().textScrollPositions[leafId];
+            const reposition = resume > 0 && (!saved || saved.first !== firstBlock(ch));
+            selection.showForPick(pick, {
+              chapter: ch,
+              extra: reposition ? {
+                pendingTextScrollBlock: {
+                  nodeId: leafId, blockIndex: Math.min(resume, Math.max(0, ch.total_blocks - 1)),
+                  token: ++rt.textScrollToken,
+                },
+              } : undefined,
+            });
           });
           const client = get().client;
           if (!previewIt || !client) return;
@@ -998,26 +1178,35 @@ export function createEditorSlice(
               true,
             );
             const lastPage = Math.max(1, prev.total_chapter_pages);
-            if (opts?.atEnd && lastPage > windowEnd(prev) && selection.isPickCurrent(previewPick)) {
-              // Start the last window on a spread so the final facing pair renders whole.
-              const offset = spreadStart(Math.max(1, lastPage - previewPages + 1), lastPage) - 1;
+            const previewFigure = () => occurrence ? prev.image_pages?.[occurrence.occurrence_key] : undefined;
+            const requestedPage = opts?.atEnd ? lastPage : previewFigure();
+            if (requestedPage && requestedPage > windowEnd(prev) && selection.isPickCurrent(previewPick)) {
+              // Keep the facing pair together when the target is outside the opening window.
+              const start = Math.min(requestedPage, Math.max(1, lastPage - previewPages + 1));
+              const offset = spreadStart(start, lastPage) - 1;
               prev = await client.previewChapterSvg(
                 volId,
                 previewTargetId,
-                lastPage - offset,
+                Math.min(lastPage - offset, previewPages + 1),
                 offset,
                 true,
               );
             }
+            const previewPage = previewFigure();
+            const firstPage = (prev.page_offset ?? 0) + 1;
+            const hasFigure = previewPage != null && previewPage >= firstPage && previewPage <= windowEnd(prev);
             const applied = selection.showForPick(previewPick, {
               preview: prev,
               extra: {
-                previewSpreadPage: opts?.atEnd ? windowEnd(prev) : (prev.page_offset ?? 0) + 1,
+                previewSpreadPage: opts?.atEnd ? windowEnd(prev) : hasFigure ? previewPage : firstPage,
               },
             });
-            if (applied && opts?.atEnd) {
+            if (applied && (opts?.atEnd || hasFigure)) {
               rt.spreadNavSeq += 1;
               rt.lastNavSource = 'spread';
+              if (hasFigure && occurrence && !opts?.atEnd) {
+                linkSpreadSource(previewPage, occurrence.node_id, occurrence.block_index);
+              }
             }
           } catch {
             // Keep current spread if preview fails (e.g. empty chapter or missing font).
@@ -1027,14 +1216,34 @@ export function createEditorSlice(
       );
     },
 
-    jumpToBlock: async (nodeId: number, blockIndex: number) => {
+    jumpToBlock: async (nodeId, blockIndex, forCurrentMatch) => {
+      if (forCurrentMatch) {
+        // An automatic reveal owns neither the chapter selection nor a newer scroll.
+        const active = get().activeChapter;
+        if (active?.node_id !== nodeId || containsBlock(active, blockIndex)) return;
+        const pick = selection.snapshot();
+        const seq = rt.textNavSeq;
+        const version = get().structure?.state_version;
+        await h.runAction(async (client) => {
+          const chapter = await readChapterAt(client, nodeId, blockIndex);
+          if (!forCurrentMatch() || rt.textNavSeq !== seq || get().structure?.state_version !== version ||
+            chapter.state_version !== version || !containsBlock(chapter, blockIndex)) return;
+          selection.showForPick(pick, { chapter: (current) => current === active ? chapter : undefined });
+        });
+        return;
+      }
+      const switching = internals.switchBookForNode(nodeId);
+      const pick = switching ? await switching : selection.pick({ nodeId, extra: { pendingTextScrollBlock: null } });
+      if (!pick || !selection.isPickCurrent(pick)) return;
       rt.textReadingBlockByNode.set(nodeId, Math.max(0, blockIndex));
       rt.textNavSeq += 1;
       rt.lastNavSource = 'text';
-      const pick = selection.pick({ nodeId, extra: { pendingTextScrollBlock: null } });
       get().switchCanvasView('edit', { syncPosition: false });
       await h.runAction(async (client) => {
-        const ch = await readChapterBlocks(client, nodeId, Math.max(80, blockIndex + 20));
+        const active = get().activeChapter;
+        const ch = active?.node_id === nodeId && containsBlock(active, blockIndex)
+          ? await rereadChapter(client, nodeId, active)
+          : await readChapterAt(client, nodeId, blockIndex);
         selection.showForPick(pick, {
           chapter: ch,
           extra: { focusedBlock: { nodeId, blockIndex, token: Date.now(), scrolled: false } },
@@ -1042,41 +1251,35 @@ export function createEditorSlice(
       });
     },
 
-    loadMoreBlocks: async () => {
+    loadMoreBlocks: async (edge = 'after') => {
       const s = get();
       const ch = s.activeChapter;
-      if (!ch || ch.blocks.length >= ch.total_blocks) return;
+      const earlier = edge === 'before';
+      if (!ch || (earlier ? !firstBlock(ch) : blockEnd(ch) >= ch.total_blocks)) return;
       const snap = selection.snapshot();
       const nodeId = ch.node_id;
-      const offset = ch.blocks.length;
       const initialSelectedNodeId = s.selectedNodeId;
-      const inFlightKey = `${snap.gen}:${nodeId}:${offset}`;
+      const inFlightKey = `${snap.gen}:${nodeId}:${firstBlock(ch)}:${blockEnd(ch)}`;
       if (rt.loadingMoreBlocks.has(inFlightKey)) return;
       rt.loadingMoreBlocks.add(inFlightKey);
       try {
         await h.runAction(async (client) => {
-          const next = await client.readChapter(nodeId, offset, 80, STUDIO_READ_CHAPTER_OPTS);
-          selection.showForPick(snap, {
+          const next = await extendChapter(client, ch, earlier);
+          const applied = selection.showForPick(snap, {
             expectedSelectedNodeId: initialSelectedNodeId,
-            chapter: (cur) => {
-              if (!cur || cur.node_id !== nodeId || cur.blocks.length !== offset) {
-                return undefined;
-              }
-              return { ...next, blocks: [...cur.blocks, ...next.blocks] };
-            },
+            chapter: (cur) => cur === ch ? next : undefined,
+            extra: earlier ? {
+              pendingTextScrollBlock: { nodeId, blockIndex: firstBlock(next), token: ++rt.textScrollToken },
+            } : undefined,
           });
+          if (applied && earlier) rt.textReadingBlockByNode.set(nodeId, firstBlock(next));
         });
       } finally {
         rt.loadingMoreBlocks.delete(inFlightKey);
       }
     },
 
-    editBlock: async (
-      nodeId: number,
-      blockIndex: number,
-      patch: string | EditBlockOptions,
-    ) => {
-      const opts: EditBlockOptions = typeof patch === 'string' ? { newText: patch } : patch;
+    editBlock: async (nodeId, blockIndex, opts, submitted) => {
       const draftKey = `${nodeId}:${blockIndex}`;
       return h.runAction(async (client) => {
         const gen = get().projectGen;
@@ -1085,52 +1288,44 @@ export function createEditorSlice(
           get().selectedNodeId === nodeId ||
           (get().activeChapter?.node_id === nodeId &&
             get().selectedNodeId === initialSelectedNodeId);
-        // Defensively guard against overwriting a block that changed in the engine underneath an
-        // open draft (e.g. via external MCP edit or another session write).
-        if (opts.newText !== undefined) {
-          const base = rt.textDraftBases.get(draftKey);
-          if (base) {
-            const liveCh = await client.readChapter(nodeId, blockIndex, 1, STUDIO_READ_CHAPTER_OPTS);
-            if (gen !== get().projectGen) return null;
-            const liveBlock = liveCh.blocks.find((b) => b.index === blockIndex);
-            const changedUnderneath =
-              liveBlock !== undefined &&
-              (liveBlock.text !== base.text ||
-                (base.markup !== null &&
-                  liveBlock.markup !== undefined &&
-                  liveBlock.markup !== base.markup));
-            if (changedUnderneath && liveBlock) {
-              rt.textDraftBases.set(draftKey, {
-                text: liveBlock.text,
-                markup: liveBlock.markup ?? null,
-              });
-              if (isStillViewingNode()) {
-                const loadedCount =
-                  get().activeChapter?.node_id === nodeId
-                    ? get().activeChapter!.blocks.length
-                    : 80;
-                const ch = await readChapterBlocks(client, nodeId, Math.max(80, loadedCount));
-                if (gen === get().projectGen && isStillViewingNode()) {
-                  selection.refreshInPlace({ expectedGen: gen, chapter: ch });
-                }
-              }
-              if (gen === get().projectGen) {
-                set((s) => ({
-                  textBlockErrors: {
-                    ...s.textBlockErrors,
-                    [draftKey]: deps.i18n.t('errors.draftConflict'),
-                  },
-                }));
-                h.pushToast('warn', deps.i18n.t('toast.draftSaveConflict'));
-              }
-              return null;
-            }
+        const hasText = opts.newText !== undefined;
+        const base = hasText ? rt.textDraftBases.get(draftKey) : undefined;
+        const displayed = get().activeChapter;
+        let version = opts.expectedStateVersion ?? get().structure?.state_version;
+        if (base) {
+          const live = await client.readChapter(nodeId, blockIndex, 1, STUDIO_READ_CHAPTER_OPTS);
+          if (gen !== get().projectGen) return null;
+          const block = live.blocks.find((b) => b.index === blockIndex);
+          if (
+            !block || draftLostTarget(get().textDrafts[draftKey], live, blockIndex) ||
+            block.text !== base.text ||
+            (base.markup !== null && block.markup !== undefined && block.markup !== base.markup)
+          ) {
+            await refreshConflict(client, gen, nodeId, blockIndex);
+            return null;
           }
+          version = live.state_version ?? version;
+        } else if (displayed?.node_id === nodeId && displayed.state_version !== undefined) {
+          const checked = await displayedVersion(client, displayed, [blockIndex]);
+          if (gen !== get().projectGen) return null;
+          if (checked === null) {
+            await refreshConflict(client, gen, nodeId);
+            return null;
+          }
+          version = checked;
         }
         let res;
         try {
-          res = await client.editBlock(nodeId, blockIndex, opts);
+          res = await client.editBlock(nodeId, blockIndex, { ...opts, expectedStateVersion: version });
         } catch (err) {
+          if (err instanceof QuireError && err.code === 'stale_preview') {
+            await refreshConflict(client, gen, nodeId, hasText ? blockIndex : undefined);
+            return null;
+          }
+          if (outcomeUnknown(err)) {
+            await h.reconcileUnconfirmedWrite(client, gen, version, nodeId);
+            throw unconfirmedWrite(err);
+          }
           const raw = err instanceof Error ? err.message : String(err);
           const isTransportErr =
             (err instanceof QuireError &&
@@ -1138,37 +1333,26 @@ export function createEditorSlice(
                 err.code === 'wasm_oom' ||
                 err.code === 'session_expired' ||
                 err.code === 'server_busy' ||
-                err.code === 'session_limit' ||
-                err.code === 'request_timeout' ||
-                err.code === 'network_error' ||
-                err.code === 'internal')) ||
-            /^(?:TypeError:\s*)?(?:Failed to fetch|NetworkError|Load failed)\b|^Failed to reach Local Native server|^WASM (?:worker|panic:|out of memory)|^(?:Session expired|Unknown or expired Mcp-Session-Id)|^HTTP 5\d\d\b/i.test(
-              raw,
-            );
+                err.code === 'session_limit')) ||
+            /^(?:WASM (?:worker|panic:|out of memory)|Session expired|Unknown or expired Mcp-Session-Id)/i.test(raw);
+          let msg: string;
           if (opts.format === 'markup' && !isTransportErr) {
-            const msg =
+            msg =
               err instanceof QuireError && err.detail.markup
                 ? humanizeMarkupError(err.detail.markup, deps.i18n.t)
                 : err instanceof QuireError && err.detail.reason === 'invalid_inline_markup'
                   ? deps.i18n.t('errors.markupInvalid')
                   : raw;
-            if (gen === get().projectGen) {
-              set((s) => ({ textBlockErrors: { ...s.textBlockErrors, [draftKey]: msg } }));
-            }
-            return null;
+          } else if (err instanceof QuireError && err.code === 'plain_newline_unsupported') {
+            msg = deps.i18n.t('errors.plainNewlineUnsupported');
+          } else {
+            throw err;
           }
-          if (err instanceof QuireError && err.code === 'plain_newline_unsupported') {
-            if (gen === get().projectGen) {
-              set((s) => ({
-                textBlockErrors: {
-                  ...s.textBlockErrors,
-                  [draftKey]: deps.i18n.t('errors.plainNewlineUnsupported'),
-                },
-              }));
-            }
-            return null;
+          // A draft can be replaced or discarded while its Save is still queued.
+          if (gen === get().projectGen && get().textDrafts[draftKey] === submitted) {
+            set((s) => ({ textBlockErrors: { ...s.textBlockErrors, [draftKey]: msg } }));
           }
-          throw err;
+          return null;
         }
         if (gen !== get().projectGen) return res;
         if (opts.newText !== undefined && draftKey in get().textBlockErrors) {
@@ -1179,45 +1363,35 @@ export function createEditorSlice(
           });
         }
         if (!res.changed) return res;
-        if (isStillViewingNode()) {
-          const loadedCount =
-            get().activeChapter?.node_id === nodeId ? get().activeChapter!.blocks.length : 80;
-          const ch = await readChapterBlocks(client, nodeId, Math.max(80, loadedCount));
-          if (gen !== get().projectGen) return res;
-          if (isStillViewingNode()) {
-            selection.refreshInPlace({ expectedGen: gen, chapter: ch });
-          }
-          if (opts.newText !== undefined) {
-            const refreshed = ch.blocks.find((b) => b.index === blockIndex);
-            if (refreshed && draftKey in get().textDrafts) {
-              rt.textDraftBases.set(draftKey, {
-                text: refreshed.text,
-                markup: refreshed.markup ?? null,
-              });
-            } else {
-              rt.textDraftBases.delete(draftKey);
-            }
-          }
-        } else if (opts.newText !== undefined) {
-          if (draftKey in get().textDrafts) {
-            const single = await client.readChapter(nodeId, blockIndex, 1, STUDIO_READ_CHAPTER_OPTS);
-            if (gen !== get().projectGen) return res;
-            const refreshed = single.blocks.find((b) => b.index === blockIndex);
-            if (refreshed && draftKey in get().textDrafts) {
-              rt.textDraftBases.set(draftKey, {
-                text: refreshed.text,
-                markup: refreshed.markup ?? null,
-              });
-            } else {
-              rt.textDraftBases.delete(draftKey);
-            }
-          } else {
-            rt.textDraftBases.delete(draftKey);
-          }
-        }
-        await internals.refreshStructureAndSettings();
+        const loaded = get().activeChapter;
+        const full = isStillViewingNode() && (!loaded || loaded.node_id !== nodeId || containsBlock(loaded, blockIndex));
+        const refreshed = full
+          ? await readAfterWrite(gen, () => rereadChapter(client, nodeId, loaded))
+          : hasText && draftKey in get().textDrafts
+            ? await readAfterWrite(gen, () =>
+                client.readChapter(nodeId, blockIndex, 1, STUDIO_READ_CHAPTER_OPTS))
+            : undefined;
         if (gen !== get().projectGen) return res;
-        await internals.invalidateCompiled(true, get().activeVolumeId, get().selectedNodeId);
+        if (full && isStillViewingNode() && sameWindow(loaded, get().activeChapter)) {
+          selection.refreshInPlace({ expectedGen: gen, chapter: refreshed ?? null });
+        }
+        let conflict = false;
+        if (hasText && refreshed && draftKey in get().textDrafts) {
+          const block = refreshed.blocks.find((b) => b.index === blockIndex);
+          // A peer can edit the same paragraph after this save commits but before this read.
+          // Do not adopt its text as the baseline for the user's next queued Save.
+          const newer = res.state_version !== undefined && refreshed.state_version !== res.state_version;
+          const saved = opts.format === 'markup' ? block?.markup : block?.text;
+          conflict = !block || (newer && (saved !== opts.newText ||
+            draftLostTarget(get().textDrafts[draftKey], refreshed, blockIndex)));
+          if (conflict) reportConflict(nodeId, blockIndex);
+          else if (block) rt.textDraftBases.set(draftKey, { text: block.text, markup: block.markup ?? null });
+        }
+        await readAfterWrite(gen, () => internals.refreshStructureAndSettings());
+        if (gen !== get().projectGen) return res;
+        // The editor clears the submitted draft on acknowledgement. A slow preview must
+        // not leave the saved paragraph in the discard prompt while the user goes Home.
+        void internals.invalidateCompiled(true, get().activeVolumeId, get().selectedNodeId);
         if (opts.newText !== undefined) {
           const cur = get();
           if (cur.rightToolPanel !== null || cur.editFindBarOpen) {
@@ -1245,112 +1419,12 @@ export function createEditorSlice(
             h.pushToast('warn', formatStructuredWarning(w, deps.i18n));
           }
         }
-        return res;
+        return conflict ? null : res;
       });
     },
 
-    deleteBlock: async (nodeId: number, blockIndex: number) => {
-      await h.runAction(async (client) => {
-        const gen = get().projectGen;
-        const initialSelectedNodeId = get().selectedNodeId;
-        const isStillViewingNode = () =>
-          get().selectedNodeId === nodeId ||
-          (get().activeChapter?.node_id === nodeId &&
-            get().selectedNodeId === initialSelectedNodeId);
-        await client.deleteBlock(nodeId, blockIndex);
-        if (gen !== get().projectGen) return;
-        if (isStillViewingNode()) {
-          let ch;
-          try {
-            const loadedCount =
-              get().activeChapter?.node_id === nodeId ? get().activeChapter!.blocks.length : 80;
-            ch = await readChapterBlocks(client, nodeId, Math.max(80, loadedCount));
-          } catch (err) {
-            if (gen === get().projectGen) h.remapChapterTextDrafts(nodeId, [blockIndex]);
-            throw err;
-          }
-          if (gen !== get().projectGen) return;
-          h.remapChapterTextDrafts(nodeId, [blockIndex], isStillViewingNode() ? ch : undefined);
-        } else {
-          h.remapChapterTextDrafts(nodeId, [blockIndex]);
-        }
-        await internals.refreshStructureAndSettings();
-        if (gen !== get().projectGen) return;
-        await internals.invalidateCompiled(true, get().activeVolumeId, get().selectedNodeId);
-        const cur = get();
-        if (cur.rightToolPanel !== null || cur.editFindBarOpen) {
-          if (cur.editTool.skippedKeys.length > 0) {
-            const { nextSkipped, prunedCount } = pruneSkippedKeysFromBlockIndex(
-              cur.editTool.skippedKeys,
-              nodeId,
-              blockIndex,
-            );
-            if (prunedCount > 0) {
-              const chapterTitle = cur.structure
-                ? findNodeDisplayTitle(cur.structure.tree, nodeId)
-                : null;
-              cur.patchEditTool({
-                skippedKeys: nextSkipped,
-                skipsResetChapter: chapterTitle,
-              });
-            }
-          }
-          cur.triggerEditToolRescan(nodeId);
-        }
-      });
-    },
-
-    deleteBlocks: async (nodeId: number, indices: number[]) => {
-      await h.runAction(async (client) => {
-        const gen = get().projectGen;
-        const initialSelectedNodeId = get().selectedNodeId;
-        const isStillViewingNode = () =>
-          get().selectedNodeId === nodeId ||
-          (get().activeChapter?.node_id === nodeId &&
-            get().selectedNodeId === initialSelectedNodeId);
-        const n = await client.deleteBlocks(nodeId, indices);
-        if (gen !== get().projectGen) return;
-        if (isStillViewingNode()) {
-          let ch;
-          try {
-            const loadedCount =
-              get().activeChapter?.node_id === nodeId ? get().activeChapter!.blocks.length : 80;
-            ch = await readChapterBlocks(client, nodeId, Math.max(80, loadedCount));
-          } catch (err) {
-            if (gen === get().projectGen) h.remapChapterTextDrafts(nodeId, indices);
-            throw err;
-          }
-          if (gen !== get().projectGen) return;
-          h.remapChapterTextDrafts(nodeId, indices, isStillViewingNode() ? ch : undefined);
-        } else {
-          h.remapChapterTextDrafts(nodeId, indices);
-        }
-        await internals.refreshStructureAndSettings();
-        if (gen !== get().projectGen) return;
-        await internals.invalidateCompiled(true, get().activeVolumeId, get().selectedNodeId);
-        const cur = get();
-        if (cur.rightToolPanel !== null || cur.editFindBarOpen) {
-          if (cur.editTool.skippedKeys.length > 0 && indices.length > 0) {
-            const { nextSkipped, prunedCount } = pruneSkippedKeysFromBlockIndex(
-              cur.editTool.skippedKeys,
-              nodeId,
-              Math.min(...indices),
-            );
-            if (prunedCount > 0) {
-              const chapterTitle = cur.structure
-                ? findNodeDisplayTitle(cur.structure.tree, nodeId)
-                : null;
-              cur.patchEditTool({
-                skippedKeys: nextSkipped,
-                skipsResetChapter: chapterTitle,
-              });
-            }
-          }
-          cur.triggerEditToolRescan(nodeId);
-        }
-        h.pushToast('ok', deps.i18n.tp('toast.deletedBlocks', n));
-      });
-    },
+    deleteBlock: (nodeId, blockIndex) => removeBlocks(nodeId, [blockIndex], false),
+    deleteBlocks: (nodeId, indices) => removeBlocks(nodeId, indices, true),
 
     replaceText: async (opts: ReplaceTextOptions) => {
       if (!opts.dryRun && hasConflictingTextDraftsForScope(opts.scopeNodeIds, opts.only)) {
@@ -1364,13 +1438,17 @@ export function createEditorSlice(
             h.pushToast('warn', deps.i18n.t('toast.replaceBlockedByDrafts'));
             return null;
           }
-          const report = await client.replaceText(opts);
+          const apply = () => client.replaceText(opts);
+          const report = opts.dryRun
+            ? await retryRead(apply, () => gen === get().projectGen && !rt.disposed)
+            : await h.writeBook(client, apply);
           if (gen !== get().projectGen) return report;
           if (opts.dryRun) {
-            set({
-              dryRunSummary: `replace_text dry-run: ${report.replacements} replacement(s) across ${report.affected_nodes.length} chapter(s)`,
-            });
+            await checkReviewVersion(client, gen, report.state_version);
+            if (gen !== get().projectGen) return null;
           } else if (report.replacements > 0) {
+            const node_ids = buildReviewGroups(report.by_node).map((group) => group.nodeId);
+            h.invalidateReviewTargets({ node_ids }, opts.only);
             set({ dryRunSummary: null });
             await internals.refreshStructureAndSettings();
             if (gen !== get().projectGen) return report;
@@ -1398,13 +1476,17 @@ export function createEditorSlice(
             h.pushToast('warn', deps.i18n.t('toast.smartTypographyBlockedByDrafts'));
             return null;
           }
-          const report = await client.applySmartTypography(opts);
+          const apply = () => client.applySmartTypography(opts);
+          const report = opts.dryRun
+            ? await retryRead(apply, () => gen === get().projectGen && !rt.disposed)
+            : await h.writeBook(client, apply);
           if (gen !== get().projectGen) return report;
           if (opts.dryRun) {
-            set({
-              dryRunSummary: `smart_typography dry-run: ${report.blocks_modified} block(s), ${report.titles_modified} title(s)`,
-            });
+            await checkReviewVersion(client, gen, report.state_version);
+            if (gen !== get().projectGen) return null;
           } else if (report.blocks_modified > 0 || report.titles_modified > 0) {
+            const node_ids = buildReviewGroups(report.by_node).map((group) => group.nodeId);
+            h.invalidateReviewTargets({ node_ids }, opts.only);
             set((s) => ({
               dryRunSummary: null,
               // Any real pass counts for the tutorial, whether it covered the book or one chapter.
@@ -1433,6 +1515,7 @@ export function createEditorSlice(
     },
 
     toggleKeepWithNext: async (nodeId: number, blockIndex: number) => {
+      if (h.textWrites.blocked(nodeId)) return;
       const existing =
         get().volumeSettings?.layout.keep_with_next_blocks?.[String(nodeId)] ?? [];
       const has = existing.includes(blockIndex);
@@ -1461,39 +1544,30 @@ export function createEditorSlice(
     configureImage: async (assetId: string, patch: ImageSpecPatch): Promise<boolean> => {
       const ok = await h.runAction(async (client) => {
         const gen = get().projectGen;
-        const volId = get().activeVolumeId;
-        await client.configureImage(assetId, patch);
-        if (gen !== get().projectGen) return false;
-        const [imgs, struct] = await Promise.all([
-          client.inspectImages(volId),
-          client.inspectStructure(0, get().treeLimit),
-        ]);
-        if (gen !== get().projectGen) return false;
-        const sameVol = get().activeVolumeId === volId;
-        set({
-          ...(sameVol ? { images: imgs } : {}),
-          ...structureSlicePatch(struct),
+        const spec = await writeImage(client, gen, () => client.configureImage(assetId, patch));
+        return refreshAfterImageEdit(client, gen, {
+          kind: 'configure',
+          patch,
+          recover: (image) => image.asset_id === assetId ? acceptedImageSettings(image, spec) : image,
         });
-        if (
-          patch.caption_override !== undefined ||
-          patch.occurrence_caption_overrides !== undefined
-        ) {
-          await refreshLoadedChapter(client);
-        }
-        if (gen !== get().projectGen) return false;
-        h.markUnsaved();
-        const s = get();
-        if (s.activeVolumeId === volId) {
-          if (s.activeModal?.kind === 'images') {
-            rt.pendingPreviewRefresh = true;
-            await internals.invalidateCompiled(false, volId, s.selectedNodeId);
-          } else {
-            await internals.invalidateCompiled(true, volId, s.selectedNodeId);
-          }
-        }
-        h.scheduleDraftSnapshot(struct.title, struct.asset_bytes);
-        return true;
       });
+      return ok === true;
+    },
+
+    setImageDpiCaps: async (enabled) => {
+      const ok = await h.runAction(async (client) => {
+        const gen = get().projectGen;
+        const { changed } = await writeImage(client, gen, () => client.setImageDpiCaps(enabled));
+        if (gen !== get().projectGen || rt.disposed) return false;
+        if (!changed) return true;
+        return refreshAfterImageEdit(client, gen, {
+          kind: 'configure',
+          patch: { cap_to_natural_size: enabled },
+          recover: (image) => image.dpi_cap_eligible
+            ? { ...image, cap_to_natural_size: enabled, page: null }
+            : image,
+        });
+      }, deps.i18n.t('images.dpiLimits'));
       return ok === true;
     },
 
@@ -1503,47 +1577,26 @@ export function createEditorSlice(
           const gen = get().projectGen;
           const volId = get().activeVolumeId;
           const prevUndoDepth = get().structure?.undo_depth ?? 0;
-          const bytes = new Uint8Array(await file.arrayBuffer());
-          const updated = await client.replaceBookAsset(
+          let bytes: Uint8Array;
+          try {
+            bytes = await readLocalFile(file);
+          } catch (error) {
+            if (gen !== get().projectGen || rt.disposed) return null;
+            throw error;
+          }
+          if (gen !== get().projectGen || rt.disposed) return null;
+          const updated = await writeImage(client, gen, () => client.replaceBookAsset(
             assetId,
             file.name,
             bytes,
             file.type || undefined,
             volId,
-          );
-          if (gen !== get().projectGen) return updated;
-          const [imgs, struct, settings] = await Promise.all([
-            client.inspectImages(volId),
-            client.inspectStructure(0, get().treeLimit),
-            client.getVolumeSettings(volId),
-          ]);
-          if (gen !== get().projectGen) return updated;
-          if (struct.undo_depth !== prevUndoDepth + 1) {
-            rt.savedUndoDepth = null;
-          }
-          const sameVol = get().activeVolumeId === volId;
-          set((s) => ({
-            ...(sameVol
-              ? {
-                  images: imgs,
-                  volumeSettings: h.withQueuedOptimistic(volId, settings),
-                }
-              : {}),
-            ...structureSlicePatch(struct),
-            assetVersion: s.assetVersion + 1,
-          }));
-          h.markUnsaved();
-          const s = get();
-          if (s.activeVolumeId === volId) {
-            if (s.activeModal?.kind === 'images') {
-              rt.pendingPreviewRefresh = true;
-              await internals.invalidateCompiled(false, volId, s.selectedNodeId);
-            } else {
-              await internals.invalidateCompiled(true, volId, s.selectedNodeId);
-            }
-          }
-          h.scheduleDraftSnapshot(struct.title, struct.asset_bytes);
-          h.pushToast('ok', deps.i18n.t('toast.imageReplaced', { name: shortAssetName(assetId) }));
+          ));
+          const current = await refreshAfterImageEdit(client, gen, {
+            kind: 'replace', prevUndoDepth, volumeId: volId, diagnostics: [updated],
+          });
+          if (!current) return null;
+          h.pushToast('ok', deps.i18n.t('toast.imageReplaced', { name: updated.export_name ?? assetId }));
           for (const warn of updated.structured_warnings ?? []) {
             if (warn.detail?.kind === 'undo_budget_exceeded') {
               h.pushToast('warn', formatStructuredWarning(warn, deps.i18n));
@@ -1556,41 +1609,67 @@ export function createEditorSlice(
       );
     },
 
-    stageBookAssetBatchZip: async (file: File) => {
-      return h.runAction(
-        async (client) => {
-          const gen = get().projectGen;
-          const volId = get().activeVolumeId;
-          const bytes = new Uint8Array(await file.arrayBuffer());
-          const report = await client.stageBookAssetBatchZip(file.name, bytes, volId);
-          if (gen !== get().projectGen) return report;
-          const skipped = Math.max(0, report.total_files - report.matched_count);
-          set({
-            dryRunSummary: `replace_book_assets dry-run: ${report.matched_count} to replace, ${skipped} skipped`,
-          });
-          return report;
-        },
-        deps.i18n.t('busy.checkImages'),
-        'structural',
-      );
-    },
+    stageBookAssetBatch: async (files, signal) => {
+      const { projectGen, activeVolumeId, activeModal, volumeSettings, structure } = get();
+      const limits = (volumeSettings?.bounds ?? structure?.bounds)?.image;
+      if (!files.length || !limits) return null;
+      if (files.length > limits.max_batch_files) {
+        h.pushToast('danger', deps.i18n.t('errors.archiveCauseTooManyFiles'));
+        return null;
+      }
+      if (files.reduce((sum, file) => sum + file.size, 0) > limits.max_batch_input_bytes) {
+        h.pushToast('danger', deps.i18n.t('errors.requestTooLarge', {
+          size: formatByteLimit(limits.max_batch_input_bytes, deps.i18n.t),
+        }));
+        return null;
+      }
 
-    stageBookAssetBatchFiles: async (files: StagedBatchFilePayload[]) => {
-      return h.runAction(
-        async (client) => {
-          const gen = get().projectGen;
-          const volId = get().activeVolumeId;
-          const report = await client.stageBookAssetBatchFiles(files, volId);
-          if (gen !== get().projectGen) return report;
-          const skipped = Math.max(0, report.total_files - report.matched_count);
-          set({
-            dryRunSummary: `replace_book_assets dry-run: ${report.matched_count} to replace, ${skipped} skipped`,
-          });
-          return report;
-        },
-        deps.i18n.t('busy.checkImages'),
-        'structural',
-      );
+      const label = deps.i18n.t('busy.checkImages');
+      return h.runAction(async (client) => {
+        const current = () => {
+          const state = get();
+          return !signal.aborted && !rt.disposed && !state.openingProject &&
+            state.projectGen === projectGen && state.client === client &&
+            state.activeVolumeId === activeVolumeId && state.activeModal === activeModal;
+        };
+        const first = files[0];
+        const singleZip = files.length === 1 &&
+          (first.name.toLowerCase().endsWith('.zip') || first.type === 'application/zip');
+        const payloads: StagedBatchFilePayload[] = [];
+        for (const file of files) {
+          let bytes: Uint8Array | undefined;
+          // Oversize images are still reviewable rows. Never read their bytes.
+          if (singleZip || file.size <= limits.max_asset_bytes) {
+            try {
+              bytes = await readLocalFile(file);
+            } catch (err) {
+              if (current()) h.reportProblem(err, label, deps.i18n.t('errors.replaceAllRefused', { detail: file.name }));
+              return null;
+            }
+            if (!current()) return null;
+          }
+          payloads.push({ filename: file.name, mime: file.type || undefined, bytes, declaredSizeBytes: file.size });
+        }
+        if (!current()) return null;
+        let report: AssetBatchStageReport;
+        try {
+          report = singleZip
+            ? await client.stageBookAssetBatchZip(first.name, payloads[0].bytes!, activeVolumeId)
+            : await client.stageBookAssetBatchFiles(payloads, activeVolumeId);
+        } catch (error) {
+          if (!current()) return null;
+          throw error;
+        }
+        // An old reply belongs to the client that accepted the bytes, even after reconnect.
+        const discard = () => client.discardBookAssetBatch(report.batch_id).catch(() => false);
+        if (!current()) {
+          await discard();
+          return null;
+        }
+        const skipped = report.total_files - report.matched_count;
+        set({ dryRunSummary: `replace_book_assets dry-run: ${report.matched_count} to replace, ${skipped} skipped` });
+        return { report, discard };
+      }, label);
     },
 
     applyBookAssetBatch: async (
@@ -1601,48 +1680,22 @@ export function createEditorSlice(
       const report = await h.runAction(
         async (client) => {
           const gen = get().projectGen;
-          const volId = get().activeVolumeId;
           const prevUndoDepth = get().structure?.undo_depth ?? 0;
+          const volumeId = get().activeVolumeId;
           let applied: AssetBatchApplyReport;
           try {
-            applied = await client.applyBookAssetBatch(batchId, opts);
+            applied = await writeImage(client, gen, () => client.applyBookAssetBatch(batchId, opts));
           } catch (err) {
             if (err instanceof QuireError) errorCode = err.code;
+            if (gen !== get().projectGen || rt.disposed) return null;
+            // The review handles these refusals inline and refreshes the picked files.
+            if (errorCode === 'stale_preview' || errorCode === 'invalid_input') return null;
             throw err;
           }
-          if (gen !== get().projectGen) return applied;
-          const [imgs, struct, settings] = await Promise.all([
-            client.inspectImages(volId),
-            client.inspectStructure(0, get().treeLimit),
-            client.getVolumeSettings(volId),
-          ]);
-          if (gen !== get().projectGen) return applied;
-          if (struct.undo_depth !== prevUndoDepth + 1) {
-            rt.savedUndoDepth = null;
-          }
-          const sameVol = get().activeVolumeId === volId;
-          set((s) => ({
-            ...(sameVol
-              ? {
-                  images: imgs,
-                  volumeSettings: h.withQueuedOptimistic(volId, settings),
-                }
-              : {}),
-            ...structureSlicePatch(struct),
-            assetVersion: s.assetVersion + 1,
-            dryRunSummary: null,
-          }));
-          h.markUnsaved();
-          const s = get();
-          if (s.activeVolumeId === volId) {
-            if (s.activeModal?.kind === 'images') {
-              rt.pendingPreviewRefresh = true;
-              await internals.invalidateCompiled(false, volId, s.selectedNodeId);
-            } else {
-              await internals.invalidateCompiled(true, volId, s.selectedNodeId);
-            }
-          }
-          h.scheduleDraftSnapshot(struct.title, struct.asset_bytes);
+          const current = await refreshAfterImageEdit(client, gen, {
+            kind: 'batch', prevUndoDepth, volumeId, diagnostics: applied.diagnostics,
+          });
+          if (!current) return null;
           h.pushToast('ok', deps.i18n.tp('toast.imagesReplaced', applied.replaced_count));
           for (const warn of applied.structured_warnings ?? []) {
             if (warn.detail?.kind === 'undo_budget_exceeded') {
@@ -1657,24 +1710,26 @@ export function createEditorSlice(
       return report ? { ok: true, report } : { ok: false, code: errorCode };
     },
 
-    discardBookAssetBatch: async (batchId?: string): Promise<boolean> => {
-      const client = get().client;
-      if (!client) return false;
-      try {
-        return await client.discardBookAssetBatch(batchId);
-      } catch {
-        return false;
-      }
-    },
-
     downloadBookAsset: async (assetId: string) => {
       await h.runAction(async (client) => {
-        const gen = get().projectGen;
-        const bin = await client.getAssetBytes(assetId);
-        if (gen !== get().projectGen) return;
-        const fname = bookAssetDownloadFilename(assetId, bin.mime);
-        deps.triggerDownload(bin.bytes, fname, bin.mime || 'application/octet-stream');
-        h.pushToast('ok', deps.i18n.t('toast.downloaded', { filename: fname }));
+        const { projectGen, activeModal, selectedImageAssetId, assetVersion, images } = get();
+        const expected = images.find((image) => image.asset_id === assetId)?.export_name;
+        if (!expected) throw new QuireError('Missing book illustration', 'asset_not_found');
+        const current = () => {
+          const state = get();
+          return !rt.disposed && !state.openingProject && state.client === client &&
+            state.projectGen === projectGen && state.assetVersion === assetVersion &&
+            state.activeModal === activeModal && state.selectedImageAssetId === selectedImageAssetId;
+        };
+        const bin = await client.getAssetBytes(assetId).catch((err) => {
+          if (current()) throw err;
+          return null;
+        });
+        if (!bin || !current()) return;
+        if (!bin.export_name) throw new QuireError('Missing book illustration', 'asset_not_found');
+        if (bin.export_name !== expected) throw new QuireError('Illustration name changed', 'stale_preview');
+        deps.triggerDownload(bin.bytes, bin.export_name, bin.mime || 'application/octet-stream');
+        h.pushToast('ok', deps.i18n.t('toast.downloaded', { filename: bin.export_name }));
       });
     },
 
@@ -1698,7 +1753,7 @@ export function createEditorSlice(
       assetId: string,
       view: 'edit' | 'spread',
       explicitTargetNodeId?: number | null,
-      page?: number | null,
+      occurrenceKey?: string | null,
     ) => {
       const initial = get();
       if (!initial.structure || initial.isPdfProject) return;
@@ -1706,14 +1761,14 @@ export function createEditorSlice(
         (v) => v.volume_id === initial.activeVolumeId,
       );
       const activeNodeIds = new Set(activeVol?.node_ids ?? []);
-      const resolvedNodeId =
-        explicitTargetNodeId !== undefined && explicitTargetNodeId !== null
-          ? explicitTargetNodeId
-          : (() => {
-              const item = initial.images.find((i) => i.asset_id === assetId);
-              return item ? pickIllustrationTargetNodeId(item, activeNodeIds) : null;
-            })();
+      const item = initial.images.find((i) => i.asset_id === assetId);
+      const requested = item?.occurrences?.find((occ) => occ.occurrence_key === occurrenceKey);
+      const resolvedNodeId = explicitTargetNodeId ?? requested?.node_id ??
+        (item ? pickIllustrationTargetNodeId(item, activeNodeIds) : null);
       if (resolvedNodeId === null) return;
+      const occurrence = (requested?.node_id === resolvedNodeId ? requested : undefined) ??
+        item?.occurrences?.find((occ) => occ.node_id === resolvedNodeId && occ.occurrence_key === item.occurrence_key) ??
+        item?.occurrences?.find((occ) => occ.node_id === resolvedNodeId);
 
       const gen = initial.projectGen;
       const hadPendingPreview = rt.pendingPreviewRefresh;
@@ -1722,27 +1777,26 @@ export function createEditorSlice(
         set({ activeModal: null });
       }
 
-      const targetVol = initial.structure.volumes.find((v) =>
-        (v.node_ids ?? []).includes(resolvedNodeId),
-      );
-
-      if (targetVol && targetVol.volume_id !== get().activeVolumeId) {
-        await get().selectVolume(targetVol.volume_id);
-        if (get().projectGen !== gen) return;
-      }
-
       if (view === 'spread') {
         get().switchCanvasView('spread', { syncPosition: false });
-        const compiled = Boolean(get().compiledPdfBytes && get().diagnostics);
-        if (compiled && typeof page === 'number' && page > 0) {
-          selection.pick({ nodeId: resolvedNodeId });
-          get().setActiveSpreadPage(page);
-          return;
-        }
-        await get().selectNode(resolvedNodeId, false);
+        await get().selectNode(resolvedNodeId, false, { occurrence });
         return;
       }
 
+      if (occurrence) {
+        await get().jumpToBlock(resolvedNodeId, occurrence.block_index);
+        if (hadPendingPreview && gen === get().projectGen) {
+          void internals.refreshQuickPreview(get().activeVolumeId, get().selectedNodeId);
+        }
+        return;
+      }
+
+      // Compatibility with reports that only include chapter references.
+      const switching = internals.switchBookForNode(resolvedNodeId);
+      if (switching) {
+        const switched = await switching;
+        if (!switched || !selection.isPickCurrent(switched)) return;
+      }
       rt.textNavSeq += 1;
       rt.lastNavSource = 'text';
       const pick = selection.pick({
@@ -1754,47 +1808,17 @@ export function createEditorSlice(
         deps.i18n.t('busy.openChapter'),
         async () => {
           await h.runAction(async (client) => {
-            const pageSize = 80;
-            const maxBlocksToScan = 2000;
-            let loaded = await client.readChapter(
-              resolvedNodeId,
-              0,
-              pageSize,
-              STUDIO_READ_CHAPTER_OPTS,
-            );
-            if (!selection.isPickCurrent(pick)) return;
-            let match = loaded.blocks.find(
-              (b) => b.kind === 'image' && b.asset_id?.trim() === assetId,
-            );
-            while (
-              !match &&
-              loaded.blocks.length < loaded.total_blocks &&
-              loaded.blocks.length < maxBlocksToScan
-            ) {
-              const next = await client.readChapter(
-                resolvedNodeId,
-                loaded.blocks.length,
-                pageSize,
-                STUDIO_READ_CHAPTER_OPTS,
-              );
-              if (!selection.isPickCurrent(pick)) return;
-              if (next.blocks.length === 0) break;
-              loaded = { ...next, blocks: [...loaded.blocks, ...next.blocks] };
-              match = next.blocks.find(
-                (b) => b.kind === 'image' && b.asset_id?.trim() === assetId,
-              );
-            }
-            if (!selection.isPickCurrent(pick)) return;
-            if (match) {
-              rt.textReadingBlockByNode.set(resolvedNodeId, match.index);
-            }
+            const match = await findImageWindow(client, resolvedNodeId, assetId, () => selection.isPickCurrent(pick));
+            if (!match || !selection.isPickCurrent(pick)) return;
+            const { chapter, index } = match;
+            if (index !== undefined) rt.textReadingBlockByNode.set(resolvedNodeId, index);
             selection.showForPick(pick, {
-              chapter: loaded,
-              extra: match
+              chapter,
+              extra: index !== undefined
                 ? {
                     focusedBlock: {
                       nodeId: resolvedNodeId,
-                      blockIndex: match.index,
+                      blockIndex: index,
                       token: Date.now(),
                       scrolled: false,
                     },

@@ -2,11 +2,12 @@ use std::sync::Once;
 
 use wasm_bindgen::prelude::*;
 
-use quire_core::command::{CoreCommand, CoreOutput};
+use quire_core::command::{CoreCommand, CoreOutput, ExportTestPrintArgs, ImposePdfArgs};
+use quire_core::diagnostics::StructuredWarning;
 use quire_core::error::SessionError;
 use quire_core::export::ExportManuscriptArgs;
 use quire_core::images::{
-    AssetBatchPayload, StagedBatchFileInput, validate_and_decode_image_asset,
+    AssetBatchManifest, AssetBatchPayload, check_image_preview, validate_and_decode_image_asset,
 };
 use quire_core::importer::{
     AppendOptions, CombineOptions, ImporterRegistry, MAX_COMBINE_FILES, MAX_COMBINE_INPUT_BYTES,
@@ -16,7 +17,8 @@ use quire_core::library_rules::{self, LibraryRuleError};
 use quire_core::model::{AssetId, NodeId, QUIRE_VERSION};
 use quire_core::session::{QuireSession, ReplaceManuscriptStageOptions};
 use quire_core::typeset::{
-    ActiveFontRef, FontQuarantineState, font_bytes_digest as core_font_bytes_digest,
+    ActiveFontRef, FontDecision, FontQuarantineState, QuarantinedFontEntry,
+    font_bytes_digest as core_font_bytes_digest,
 };
 use quire_import_docx::DocxImporter;
 use quire_import_epub::{EpubImporter, HtmlImporter};
@@ -62,10 +64,10 @@ export function create_font_zip_result(
     skipped_corrupt_names: skipped_corrupt_names_json ? JSON.parse(skipped_corrupt_names_json) : [],
   };
 }
-export function push_font_zip_entry(result, filename, bytes) {
-  result.fonts.push({ filename, bytes: bytes.slice() });
+export function push_font_zip_entry(result, filename, bytes, replaced) {
+  result.fonts.push({ filename, bytes: bytes.slice(), replaced });
 }
-export function create_manuscript_export_result(report_json, bytes) {
+export function create_export_result(report_json, bytes) {
   const report = JSON.parse(report_json);
   return { ...report, bytes: bytes.slice() };
 }
@@ -78,8 +80,29 @@ extern "C" {
         skipped_corrupt_count: f64,
         skipped_corrupt_names_json: &str,
     ) -> JsValue;
-    fn push_font_zip_entry(result: &JsValue, filename: &str, bytes: &[u8]);
-    fn create_manuscript_export_result(report_json: &str, bytes: &[u8]) -> JsValue;
+    fn push_font_zip_entry(result: &JsValue, filename: &str, bytes: &[u8], replaced: Option<&str>);
+    fn create_export_result(report_json: &str, bytes: &[u8]) -> JsValue;
+}
+
+fn export_result(report: &impl serde::Serialize, bytes: &[u8]) -> Result<JsValue, JsValue> {
+    let json = serde_json::to_string(report).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    Ok(create_export_result(&json, bytes))
+}
+
+fn print_result(
+    bytes: &[u8],
+    structured_warnings: Vec<StructuredWarning>,
+) -> Result<JsValue, JsValue> {
+    #[derive(serde::Serialize)]
+    struct PrintReport {
+        structured_warnings: Vec<StructuredWarning>,
+    }
+    export_result(
+        &PrintReport {
+            structured_warnings,
+        },
+        bytes,
+    )
 }
 
 static PANIC_HOOK_INIT: Once = Once::new();
@@ -101,13 +124,16 @@ fn session_err(err: SessionError) -> JsValue {
 }
 
 fn rule_err(err: LibraryRuleError) -> JsValue {
+    if let Some(rejection) = err.rejection() {
+        return session_err(rejection);
+    }
     let structured_json = err
         .font_admission_code
         .map(|code| {
             serde_json::json!({
                 "code": err.code.as_str(),
                 "message": err.message,
-                "font_admission_code": code.as_str(),
+                "font_admission_code": code,
             })
             .to_string()
         })
@@ -146,23 +172,10 @@ pub fn quire_version() -> String {
     QUIRE_VERSION.to_string()
 }
 
-/// Extracts validated font files from an uploaded `.zip` archive, each under its stored upload
-/// name, as `{ fonts: [{ filename, bytes }], skipped_variable_count, skipped_corrupt_count, skipped_corrupt_names }`.
+/// A shelf preview does not open the project or disturb the current session.
 #[wasm_bindgen]
-pub fn extract_fonts_from_zip(zip_bytes: &[u8]) -> Result<JsValue, JsValue> {
-    install_panic_hook();
-    let extracted = library_rules::extract_font_upload_zip(zip_bytes).map_err(rule_err)?;
-    let corrupt_names_json =
-        serde_json::to_string(&extracted.skipped_corrupt_names).unwrap_or_else(|_| "[]".into());
-    let result = create_font_zip_result(
-        extracted.skipped_variable_count as f64,
-        extracted.skipped_corrupt_count as f64,
-        &corrupt_names_json,
-    );
-    for font in extracted.fonts {
-        push_font_zip_entry(&result, &font.filename, &font.bytes);
-    }
-    Ok(result)
+pub fn shelf_cover_png(bytes: &[u8]) -> Option<Vec<u8>> {
+    quire_core::archive::shelf_cover_png(std::io::Cursor::new(bytes))
 }
 
 /// Extracts unique display family names from raw TTF/OTF/TTC font bytes as a JSON array.
@@ -183,6 +196,28 @@ pub fn normalized_asset_key(name: &str) -> String {
     library_rules::normalized_asset_key(name)
 }
 
+#[wasm_bindgen]
+pub fn initial_asset_letters(names: Vec<String>) -> String {
+    serde_json::to_string(&library_rules::initial_asset_letters(&names))
+        .expect("initial letters are a string-keyed map")
+}
+
+#[wasm_bindgen]
+pub fn font_upload_targets(names: Vec<String>, aliases: Vec<String>) -> String {
+    serde_json::to_string(&library_rules::font_upload_targets(&names, &aliases))
+        .expect("font targets are a string-keyed map")
+}
+
+#[wasm_bindgen]
+pub fn ornament_upload_id(filename: &str, typed: &str, existing: Vec<String>) -> Option<String> {
+    library_rules::ornament_upload_id(filename, typed, &existing).ok()
+}
+
+#[wasm_bindgen]
+pub fn is_font_zip_upload(filename: &str, bytes: &[u8]) -> bool {
+    library_rules::is_font_zip_upload(filename, bytes)
+}
+
 /// The stored asset name that `name` collides with, exact match first.
 #[wasm_bindgen]
 pub fn find_colliding_asset_name(stored: Vec<String>, name: &str) -> Option<String> {
@@ -193,6 +228,12 @@ pub fn find_colliding_asset_name(stored: Vec<String>, name: &str) -> Option<Stri
 #[wasm_bindgen]
 pub fn font_upload_name(filename: &str, bytes: &[u8]) -> Result<String, JsValue> {
     library_rules::font_upload_name(filename, bytes).map_err(rule_err)
+}
+
+/// The MIME type for the core-assigned filename in browser storage.
+#[wasm_bindgen]
+pub fn font_mime_for_name(name: &str) -> String {
+    quire_core::typeset::fonts::font_mime_for_name(name).to_owned()
 }
 
 /// Validates one uploaded font; returns its face count.
@@ -210,34 +251,64 @@ pub fn admit_font_upload(bytes: &[u8]) -> Result<String, JsValue> {
     serde_json::to_string(&record).map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
-/// Throws `asset_exists` naming every stored font that an upload collides with.
-#[wasm_bindgen]
-pub fn check_font_conflicts(stored: Vec<String>, overwrite: bool) -> Result<(), JsValue> {
-    library_rules::check_font_conflicts(&stored, overwrite).map_err(rule_err)
+fn quarantine_storage_error() -> JsValue {
+    create_quire_error(
+        "font_quarantine_storage",
+        "Invalid font decision history",
+        "",
+    )
 }
 
-fn parse_quarantine_state(state_json: &str) -> FontQuarantineState {
-    serde_json::from_slice(state_json.as_bytes()).unwrap_or_default()
+fn parse_quarantine_state(state_json: &str) -> Result<FontQuarantineState, JsValue> {
+    let state: FontQuarantineState =
+        parse_json(state_json).map_err(|_| quarantine_storage_error())?;
+    if !state.valid_decisions() {
+        return Err(quarantine_storage_error());
+    }
+    Ok(state)
+}
+
+/// A legacy row can be displayed without ever authorizing an unreadable new
+/// journal. Refuse that transition before publication or an IndexedDB delete.
+fn quarantine_json(state: &FontQuarantineState) -> Result<String, JsValue> {
+    if !state.valid_decisions() {
+        return Err(quarantine_storage_error());
+    }
+    serde_json::to_string(state).map_err(|_| quarantine_storage_error())
+}
+
+fn promotion_result(
+    mut state: FontQuarantineState,
+    promoted: Vec<QuarantinedFontEntry>,
+) -> Result<String, JsValue> {
+    state.record_promotions(&promoted);
+    let state_json = quarantine_json(&state)?;
+    Ok(serde_json::json!({
+        "state_json": state_json,
+        "promoted": promoted,
+        "blocked": state.blocked_digests(&state.decisions, []),
+        "quarantined": state.quarantined,
+    })
+    .to_string())
 }
 
 /// Core-owned quarantine transition: promotes legacy `in_flight` and every `in_flight_by_owner`
-/// entry whose owner is absent from `live_owners_json`. Returns `{ state_json, promoted, quarantined }`.
+/// entry whose owner is absent from `live_owners_json`. Returns `{ state_json, promoted, quarantined, blocked }`.
 #[wasm_bindgen]
-pub fn font_quarantine_promote_dead_owners(state_json: &str, live_owners_json: &str) -> String {
-    let mut state = parse_quarantine_state(state_json);
-    let live: std::collections::HashSet<String> =
-        serde_json::from_slice::<Vec<String>>(live_owners_json.as_bytes())
-            .unwrap_or_default()
-            .into_iter()
-            .collect();
+pub fn font_quarantine_promote_dead_owners(
+    state_json: &str,
+    live_owners_json: &str,
+    abandoned_json: Option<String>,
+) -> Result<String, JsValue> {
+    let mut state = parse_quarantine_state(state_json)?;
+    let live = parse_json(live_owners_json)?;
+    if let Some(raw) = abandoned_json {
+        for owner in parse_json::<Vec<String>>(&raw)? {
+            state.clear_owner_in_flight(&owner);
+        }
+    }
     let promoted = state.promote_dead_owners(&live);
-    let next_json = serde_json::to_string(&state).unwrap_or_else(|_| "{}".into());
-    serde_json::json!({
-        "state_json": next_json,
-        "promoted": promoted,
-        "quarantined": state.quarantined,
-    })
-    .to_string()
+    promotion_result(state, promoted)
 }
 
 /// Core-owned quarantine transition: updates only `owner_id`'s in-flight sentinel.
@@ -246,68 +317,78 @@ pub fn font_quarantine_set_owner_in_flight(
     state_json: &str,
     owner_id: &str,
     refs_json: &str,
-) -> String {
-    let mut state = parse_quarantine_state(state_json);
-    let refs: Vec<ActiveFontRef> = serde_json::from_slice(refs_json.as_bytes()).unwrap_or_default();
+) -> Result<String, JsValue> {
+    let mut state = parse_quarantine_state(state_json)?;
+    let refs = parse_json(refs_json)?;
     state.set_owner_in_flight(owner_id, refs);
-    serde_json::to_string(&state).unwrap_or_else(|_| "{}".into())
+    quarantine_json(&state)
 }
 
 /// Core-owned quarantine transition: clears `owner_id`'s in-flight sentinel and OOM suspect key.
 #[wasm_bindgen]
-pub fn font_quarantine_finish_owner(state_json: &str, owner_id: &str, clear_oom: bool) -> String {
-    let mut state = parse_quarantine_state(state_json);
+pub fn font_quarantine_finish_owner(
+    state_json: &str,
+    owner_id: &str,
+    clear_oom: bool,
+) -> Result<String, JsValue> {
+    let mut state = parse_quarantine_state(state_json)?;
     state.clear_owner_in_flight(owner_id);
     if clear_oom {
         state.clear_oom_suspect();
     }
-    serde_json::to_string(&state).unwrap_or_else(|_| "{}".into())
+    quarantine_json(&state)
 }
 
 /// Core-owned quarantine transition: records ONE browser OOM fatal event across all simultaneously
 /// executing `owner_ids_json`, promoting only on a second consecutive OOM on the exact same font set.
 #[wasm_bindgen]
-pub fn font_quarantine_record_oom(state_json: &str, owner_ids_json: &str) -> String {
-    let mut state = parse_quarantine_state(state_json);
-    let owner_ids: Vec<String> =
-        serde_json::from_slice(owner_ids_json.as_bytes()).unwrap_or_default();
+pub fn font_quarantine_record_oom(
+    state_json: &str,
+    owner_ids_json: &str,
+) -> Result<String, JsValue> {
+    let mut state = parse_quarantine_state(state_json)?;
+    let owner_ids: Vec<String> = parse_json(owner_ids_json)?;
     let promoted = state.record_oom_for_owners(&owner_ids);
-    let next_json = serde_json::to_string(&state).unwrap_or_else(|_| "{}".into());
-    serde_json::json!({
-        "state_json": next_json,
-        "promoted": promoted,
-        "quarantined": state.quarantined,
-    })
-    .to_string()
+    promotion_result(state, promoted)
 }
 
 /// Core-owned quarantine transition: re-enables a quarantined font by digest or filename.
 #[wasm_bindgen]
-pub fn font_quarantine_reenable(state_json: &str, query: &str) -> String {
-    let mut state = parse_quarantine_state(state_json);
+pub fn font_quarantine_reenable(state_json: &str, query: &str) -> Result<String, JsValue> {
+    let mut state = parse_quarantine_state(state_json)?;
     let reenabled = state.reenable(query);
-    let next_json = serde_json::to_string(&state).unwrap_or_else(|_| "{}".into());
-    serde_json::json!({
+    if let Some(entry) = &reenabled {
+        state.record_decision(entry.digest.clone(), FontDecision::Reenabled);
+    }
+    let next_json = quarantine_json(&state)?;
+    Ok(serde_json::json!({
         "state_json": next_json,
         "reenabled": reenabled,
         "quarantined": state.quarantined,
     })
-    .to_string()
+    .to_string())
 }
 
 /// Core-owned quarantine transition: removes matching user/archive quarantine entries by digest or filename.
 #[wasm_bindgen]
-pub fn font_quarantine_remove(state_json: &str, query: &str) -> String {
-    let mut state = parse_quarantine_state(state_json);
+pub fn font_quarantine_remove(state_json: &str, query: &str) -> Result<String, JsValue> {
+    let mut state = parse_quarantine_state(state_json)?;
     let removed = state.remove_matching(query);
-    let next_json = serde_json::to_string(&state).unwrap_or_else(|_| "{}".into());
-    serde_json::json!({
+    for entry in &removed {
+        state.record_decision(entry.digest.clone(), FontDecision::Purged);
+    }
+    let next_json = quarantine_json(&state)?;
+    Ok(serde_json::json!({
         "state_json": next_json,
         "removed": removed,
         "quarantined": state.quarantined,
     })
-    .to_string()
+    .to_string())
 }
+
+/// Holds a checked, byte-free plan until IndexedDB commits or aborts.
+#[wasm_bindgen]
+pub struct WasmFontRemoval(quire_core::session::FontRemoval);
 
 /// Stateful browser-side handle binding `QuireSession` directly for the WASM worker.
 #[wasm_bindgen]
@@ -315,6 +396,57 @@ pub struct WasmQuireSession {
     inner: QuireSession,
     /// PDF bytes of the last `impose_pdf` command, held until `last_imposed_pdf` takes them.
     last_imposed: Option<Vec<u8>>,
+}
+
+impl WasmQuireSession {
+    /// An older browser library may keep the original filename as its key.
+    /// Resolve both spellings, returning the actual stored key to the worker.
+    fn check_font_upload<'a>(
+        &mut self,
+        names: &'a [String],
+        upload_names: &[String],
+        overwrite: bool,
+        files: &[(&str, &[u8])],
+        retries: Option<String>,
+    ) -> Result<Vec<Option<&'a str>>, JsValue> {
+        if names.len() != upload_names.len() {
+            return Err(create_quire_error(
+                "invalid_input",
+                "Missing font upload names",
+                "",
+            ));
+        }
+        let conflicts: Vec<_> = files
+            .iter()
+            .map(|(name, _)| {
+                library_rules::find_colliding_name(names.iter().map(String::as_str), name).or_else(
+                    || {
+                        let canonical = library_rules::find_colliding_name(
+                            upload_names.iter().map(String::as_str),
+                            name,
+                        )?;
+                        let index = upload_names.iter().position(|n| n == canonical)?;
+                        Some(names[index].as_str())
+                    },
+                )
+            })
+            .collect();
+        let replaced: Vec<_> = conflicts
+            .iter()
+            .flatten()
+            .map(|name| name.to_string())
+            .collect();
+        library_rules::check_font_conflicts(&replaced, overwrite).map_err(rule_err)?;
+        let retries = retries
+            .as_deref()
+            .map(parse_json::<Vec<String>>)
+            .transpose()?
+            .unwrap_or_default();
+        self.inner
+            .check_font_library_change(&replaced, files.iter().copied(), &[], &retries)
+            .map_err(session_err)?;
+        Ok(conflicts)
+    }
 }
 
 #[wasm_bindgen]
@@ -336,6 +468,222 @@ impl WasmQuireSession {
     /// if referenced by the project's typography.
     pub fn add_user_font_bytes(&mut self, name: &str, font_bytes: &[u8]) -> usize {
         self.inner.add_user_font_bytes(name, font_bytes.to_vec())
+    }
+
+    /// Project the entire ZIP while its validated bytes are still in Rust.
+    /// Sending each entry to the worker and packing it back into WASM would
+    /// require two more full copies of an expanded font archive.
+    pub fn extract_fonts_from_zip(
+        &mut self,
+        zip_bytes: &[u8],
+        names: Vec<String>,
+        upload_names: Vec<String>,
+        overwrite: bool,
+        retries: Option<String>,
+    ) -> Result<JsValue, JsValue> {
+        let extracted = library_rules::extract_font_upload_zip(zip_bytes).map_err(rule_err)?;
+        let files: Vec<_> = extracted
+            .fonts
+            .iter()
+            .map(|font| (font.filename.as_str(), font.bytes.as_slice()))
+            .collect();
+        let conflicts =
+            self.check_font_upload(&names, &upload_names, overwrite, &files, retries)?;
+        let corrupt_names_json =
+            serde_json::to_string(&extracted.skipped_corrupt_names).unwrap_or_else(|_| "[]".into());
+        let result = create_font_zip_result(
+            extracted.skipped_variable_count as f64,
+            extracted.skipped_corrupt_count as f64,
+            &corrupt_names_json,
+        );
+        for (font, old) in extracted.fonts.into_iter().zip(conflicts) {
+            push_font_zip_entry(&result, &font.filename, &font.bytes, old);
+        }
+        Ok(result)
+    }
+
+    pub fn check_font_upload_capacity(
+        &mut self,
+        name: &str,
+        bytes: &[u8],
+        names: Vec<String>,
+        upload_names: Vec<String>,
+        overwrite: bool,
+        retries: Option<String>,
+    ) -> Result<Option<String>, JsValue> {
+        let conflicts =
+            self.check_font_upload(&names, &upload_names, overwrite, &[(name, bytes)], retries)?;
+        Ok(conflicts[0].map(String::from))
+    }
+
+    pub fn prepare_font_removal(
+        &mut self,
+        names: Vec<String>,
+        expected_state_version: Option<u64>,
+    ) -> Result<WasmFontRemoval, JsValue> {
+        self.inner
+            .prepare_font_removal(&names, expected_state_version, None)
+            .map(WasmFontRemoval)
+            .map_err(session_err)
+    }
+
+    pub fn apply_font_removal(&mut self, removal: WasmFontRemoval) {
+        self.inner.apply_font_removal(removal.0);
+    }
+
+    pub fn superseded_font_digests(
+        &self,
+        candidates: Vec<String>,
+        remaining: Vec<String>,
+    ) -> Vec<String> {
+        self.inner.superseded_font_digests(candidates, remaining)
+    }
+
+    pub fn font_removal_targets(
+        &self,
+        query: &str,
+        reviewed: Vec<String>,
+        names: Vec<String>,
+        digests: Vec<String>,
+    ) -> Result<String, JsValue> {
+        let targets = library_rules::font_removal_targets(
+            query,
+            &reviewed,
+            names.iter().map(String::as_str).zip(digests),
+            std::convert::identity,
+        )
+        .map_err(rule_err)?;
+        serde_json::to_string(&targets).map_err(|err| JsValue::from_str(&err.to_string()))
+    }
+
+    pub fn prepare_file_removal(
+        &mut self,
+        names: Vec<String>,
+        digests: Vec<String>,
+    ) -> Result<WasmFontRemoval, JsValue> {
+        self.inner
+            .prepare_file_removal(&names, &digests)
+            .map(WasmFontRemoval)
+            .map_err(session_err)
+    }
+
+    /// Listing includes this book's disabled copies. A write includes only
+    /// the reviewed digest, so unrelated copies never become global entries.
+    pub fn review_font_quarantine(
+        &self,
+        state_json: &str,
+        query: Option<String>,
+    ) -> Result<String, JsValue> {
+        let mut state = parse_quarantine_state(state_json)?;
+        if let Some(query) = query {
+            self.inner
+                .review_font_quarantine(&mut state, &query)
+                .map_err(rule_err)?;
+        } else {
+            self.inner
+                .include_quarantined_book_fonts(&mut state.quarantined);
+        }
+        quarantine_json(&state)
+    }
+
+    /// Block new crash bytes before any delayed lift or reload can fail.
+    pub fn stage_font_quarantine(
+        &mut self,
+        state_json: &str,
+        previous_json: &str,
+        registered: Vec<String>,
+    ) -> Result<String, JsValue> {
+        let state = parse_quarantine_state(state_json)?;
+        let previous = parse_quarantine_state(previous_json)?;
+        let book = self.inner.quarantined_book_fonts();
+        let held: std::collections::HashSet<_> = registered
+            .into_iter()
+            .chain(book.iter().map(|entry| entry.digest.clone()))
+            .collect();
+        let blocked = state.blocked_digests(&state.decisions, book);
+        let mut lifted = self.inner.stage_font_quarantine(&blocked);
+        // Expired decisions for unrelated files require no capacity checks.
+        lifted.retain(|digest| held.contains(digest));
+        lifted.sort();
+        if !state.follows(&previous) {
+            return Err(create_quire_error(
+                "font_library_changed",
+                "Font decisions expired",
+                "",
+            ));
+        }
+        let purged: Vec<_> = state
+            .decisions
+            .iter()
+            .filter(|(_, (_, decision))| *decision == FontDecision::Purged)
+            .map(|(digest, _)| digest)
+            .collect();
+        Ok(
+            serde_json::json!({ "blocked": blocked, "lifted": lifted, "purged": purged })
+                .to_string(),
+        )
+    }
+
+    /// Only complete purges are eligible for a new admission. A matching
+    /// active quarantine, library alias or book copy keeps the bytes inert.
+    pub fn font_reinstall_candidates(
+        &self,
+        state_json: &str,
+        existing: Vec<String>,
+    ) -> Result<Vec<String>, JsValue> {
+        let state = parse_quarantine_state(state_json)?;
+        let active = state.quarantined_digests();
+        let retries = state
+            .decisions
+            .iter()
+            .filter(|(digest, (_, decision))| {
+                *decision == FontDecision::Purged && !active.contains(*digest)
+            })
+            .map(|(digest, _)| digest.clone());
+        Ok(self.inner.superseded_font_digests(retries, existing))
+    }
+
+    pub fn installed_font_quarantine(
+        &self,
+        state_json: &str,
+        names: Vec<String>,
+        digests: Vec<String>,
+        existing: Vec<String>,
+    ) -> Result<String, JsValue> {
+        let mut state = parse_quarantine_state(state_json)?;
+        let retries = self.font_reinstall_candidates(state_json, existing)?;
+        let blocked = state.blocked_digests(&state.decisions, self.inner.quarantined_book_fonts());
+        for (name, digest) in names.into_iter().zip(digests) {
+            if retries.contains(&digest) {
+                state.reinstalled(&digest);
+            } else if blocked.contains(&digest) && state.find_quarantined(&digest).is_none() {
+                let added = state.promote_refs(&[ActiveFontRef {
+                    digest,
+                    name,
+                    is_system_font: false,
+                }]);
+                state.record_promotions(&added);
+            }
+        }
+        quarantine_json(&state)
+    }
+
+    /// Aliases of one quarantined digest share the same file bytes.
+    pub fn check_font_reenable_capacity(
+        &mut self,
+        digest: String,
+        names: Vec<String>,
+        bytes: &[u8],
+    ) -> Result<(), JsValue> {
+        let files = names.iter().map(|name| (name.as_str(), bytes));
+        self.inner
+            .check_font_library_change(&[], files, &[], &[digest])
+            .map_err(session_err)
+    }
+
+    pub fn archive_font_key(&self) -> Result<String, JsValue> {
+        serde_json::to_string(&self.inner.archive_font_key())
+            .map_err(|error| JsValue::from_str(&error.to_string()))
     }
 
     pub fn clear_fonts(&mut self) {
@@ -374,6 +722,10 @@ impl WasmQuireSession {
     pub fn font_families(&self) -> Result<String, JsValue> {
         serde_json::to_string(&self.inner.font_families())
             .map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    pub fn state_version(&self) -> u64 {
+        self.inner.state_version()
     }
 
     pub fn has_project(&self) -> bool {
@@ -476,6 +828,11 @@ impl WasmQuireSession {
         self.inner.has_custom_asset(id)
     }
 
+    pub fn book_asset_export_name(&self, asset_id: &str) -> Option<String> {
+        self.inner
+            .book_asset_export_name(&AssetId(asset_id.to_string()))
+    }
+
     pub fn get_asset_mime(&self, asset_id: &str) -> Result<String, JsValue> {
         self.inner
             .get_asset(&AssetId(asset_id.to_string()))
@@ -483,11 +840,20 @@ impl WasmQuireSession {
             .ok_or_else(|| session_err(SessionError::AssetNotFound(asset_id.to_string())))
     }
 
-    pub fn get_asset_bytes(&self, asset_id: &str) -> Result<Vec<u8>, JsValue> {
-        self.inner
+    /// A blocked preview is distinct from a missing asset: keep the original available to download.
+    pub fn get_asset_bytes(
+        &self,
+        asset_id: &str,
+        preview: bool,
+    ) -> Result<Option<Vec<u8>>, JsValue> {
+        let (mime, bytes) = self
+            .inner
             .get_asset(&AssetId(asset_id.to_string()))
-            .map(|(_, bytes)| bytes.to_vec())
-            .ok_or_else(|| session_err(SessionError::AssetNotFound(asset_id.to_string())))
+            .ok_or_else(|| session_err(SessionError::AssetNotFound(asset_id.to_string())))?;
+        if preview && check_image_preview(mime, bytes).is_err() {
+            return Ok(None);
+        }
+        Ok(Some(bytes.to_vec()))
     }
 
     /// Sniffs `bytes` (and `filename`) identically to the native MCP `import_source` path,
@@ -638,43 +1004,16 @@ impl WasmQuireSession {
         concatenated_bytes: Vec<u8>,
         volume_id: Option<u32>,
     ) -> Result<String, JsValue> {
-        #[derive(serde::Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct ManifestEntry {
-            filename: String,
-            #[serde(default)]
-            mime: Option<String>,
-            byte_offset: usize,
-            byte_len: usize,
-            #[serde(default)]
-            declared_size_bytes: Option<usize>,
-        }
-        let entries: Vec<ManifestEntry> = parse_json(manifest_json)?;
-        let mut files = Vec::with_capacity(entries.len());
-        for entry in entries {
-            let end = entry
-                .byte_offset
-                .checked_add(entry.byte_len)
-                .ok_or_else(|| {
-                    session_err(SessionError::InvalidInput(
-                        "batch file byte range overflow".into(),
-                    ))
-                })?;
-            if end > concatenated_bytes.len() {
-                return Err(session_err(SessionError::InvalidInput(
-                    "batch file byte range exceeds buffer length".into(),
-                )));
-            }
-            files.push(StagedBatchFileInput {
-                filename: entry.filename,
-                mime: entry.mime,
-                bytes: concatenated_bytes[entry.byte_offset..end].to_vec(),
-                declared_size_bytes: entry.declared_size_bytes,
-            });
-        }
+        let manifest =
+            AssetBatchManifest::new(parse_json(manifest_json)?, concatenated_bytes.len())
+                .map_err(|message| session_err(SessionError::InvalidInput(message)))?;
+        let payload = manifest
+            .read(concatenated_bytes.as_slice())
+            .map_err(|e| session_err(SessionError::InvalidInput(e.to_string())))?;
+        drop(concatenated_bytes);
         let report = self
             .inner
-            .stage_book_asset_batch(AssetBatchPayload::Files(files), volume_id)
+            .stage_book_asset_batch(payload, volume_id)
             .map_err(session_err)?;
         serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
     }
@@ -705,12 +1044,23 @@ impl WasmQuireSession {
             .map_err(session_err)
     }
 
-    pub fn export_all_signatures_zip(&mut self, volume_id: u32) -> Result<Vec<u8>, JsValue> {
-        let (bytes, _) = self
+    pub fn export_all_signatures_zip(&mut self, volume_id: u32) -> Result<JsValue, JsValue> {
+        let CoreOutput::ImposedSignaturesZip {
+            zip_bytes,
+            structured_warnings,
+            ..
+        } = self
             .inner
-            .export_all_signatures_zip(volume_id)
-            .map_err(session_err)?;
-        Ok(bytes)
+            .execute(CoreCommand::ImposePdf(ImposePdfArgs {
+                volume_id,
+                signature_index: None,
+                all_signatures_zip: true,
+            }))
+            .map_err(session_err)?
+        else {
+            unreachable!()
+        };
+        print_result(&zip_bytes, structured_warnings)
     }
 
     pub fn export_test_print_pdf(
@@ -719,10 +1069,24 @@ impl WasmQuireSession {
         node_id: Option<u32>,
         page_1based: usize,
         imposed_sheet: bool,
-    ) -> Result<Vec<u8>, JsValue> {
-        self.inner
-            .export_test_print_pdf(volume_id, node_id.map(NodeId), page_1based, imposed_sheet)
-            .map_err(session_err)
+    ) -> Result<JsValue, JsValue> {
+        let args = ExportTestPrintArgs {
+            volume_id,
+            node_id: node_id.map(NodeId),
+            page: page_1based,
+            imposed_sheet,
+        };
+        let CoreOutput::TestPrintPdf {
+            pdf_bytes,
+            structured_warnings,
+        } = self
+            .inner
+            .execute(CoreCommand::ExportTestPrint(args))
+            .map_err(session_err)?
+        else {
+            unreachable!()
+        };
+        print_result(&pdf_bytes, structured_warnings)
     }
 
     pub fn export_project_archive(&mut self) -> Result<Vec<u8>, JsValue> {
@@ -734,9 +1098,7 @@ impl WasmQuireSession {
     pub fn export_manuscript(&mut self, options_json: &str) -> Result<JsValue, JsValue> {
         let args: ExportManuscriptArgs = parse_json_with_path(options_json)?;
         let res = self.inner.export_manuscript(&args).map_err(session_err)?;
-        let report_json =
-            serde_json::to_string(&res.report()).map_err(|e| JsValue::from_str(&e.to_string()))?;
-        Ok(create_manuscript_export_result(&report_json, &res.bytes))
+        export_result(&res.report(), &res.bytes)
     }
 
     /// Stages a literary manuscript replacement and returns the exact dry-run report.
@@ -766,6 +1128,7 @@ impl WasmQuireSession {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 struct PreparedCraftUpload {
+    project_changed: bool,
     replaced_id: Option<String>,
     mime: &'static str,
 }
@@ -811,29 +1174,17 @@ impl WasmQuireSession {
             })
             .map_err(CraftUploadCheckError::Rule)?;
         if self.inner.has_project() && !self.is_pdf() {
-            let freed_referenced = conflict_replaced
-                .as_deref()
-                .filter(|&rep| rep != asset_id)
-                .and_then(|rep| {
-                    let project = self.inner.project().ok()?;
-                    let rep_id = AssetId(rep.to_string());
-                    project
-                        .referenced_custom_asset_ids()
-                        .contains(&rep_id)
-                        .then(|| {
-                            project
-                                .custom_assets
-                                .get(&rep_id)
-                                .map_or(0, |a| a.bytes.len())
-                        })
-                })
-                .unwrap_or(0);
-            let effective_new_bytes = bytes.len().saturating_sub(freed_referenced);
+            // A case-variant ID can remain pinned by the book or undo history.
             self.inner
-                .check_custom_asset_headroom(&AssetId(asset_id.to_string()), effective_new_bytes)
+                .check_craft_upload_capacity(
+                    &AssetId(asset_id.to_string()),
+                    upload.mime,
+                    bytes.len(),
+                )
                 .map_err(CraftUploadCheckError::Session)?;
         }
         Ok(PreparedCraftUpload {
+            project_changed: self.inner.craft_upload_changes_project(asset_id, bytes),
             replaced_id: conflict_replaced,
             mime: upload.mime,
         })
@@ -938,6 +1289,7 @@ mod tests {
                 r#"{"ornaments":["Vine"]}"#,
             )
             .expect("valid overwrite must succeed");
+        assert!(!prepared.project_changed);
         assert_eq!(prepared.mime, "image/svg+xml");
         assert_eq!(prepared.replaced_id.as_deref(), Some("Vine"));
 

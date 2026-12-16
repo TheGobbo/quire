@@ -248,7 +248,7 @@
 .paper {
   position: relative;
   background: var(--q-bg-paper);
-  border: 1px solid var(--q-paper-border);
+  outline: 1px solid var(--q-paper-border);
   box-shadow: var(--q-shadow-paper);
   overflow: visible;
 }
@@ -433,11 +433,6 @@
   font-size: var(--q-text-xs);
   line-height: var(--q-leading-xs);
   color: var(--q-ink-muted);
-}
-
-.reasonSlotError {
-  color: var(--q-danger);
-  font-weight: 500;
 }
 
 .artworkPickerRow {

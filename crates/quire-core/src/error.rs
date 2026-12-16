@@ -136,10 +136,15 @@ pub enum ErrorReason {
     CombineTooLarge,
     CombinePdfOrQuire,
     AppendPdfOrQuire,
+    ReplacePdfOrQuire,
+    ReplacementExpired,
+    MissingBookTitle,
     PdfInvalid,
     PdfEncrypted,
     PdfEmpty,
     PdfTooLarge,
+    PdfPageTreeLimit,
+    PdfPageContentLimit,
     MissingManifest,
     UnsupportedVersion,
     MissingAsset,
@@ -149,9 +154,15 @@ pub enum ErrorReason {
     CorruptZip,
     InvalidStructure,
     InvalidSettings,
+    InvalidPageRange,
+    TooManySelectedPages,
     NoFonts,
     InvalidImposeOption,
     ImageTooLarge,
+    ImagePixelLimit,
+    PageHidden,
+    WouldEmptyBook,
+    TextOutsideTrim,
     InvalidImage,
     NoIllustrations,
     SignatureIndexMin,
@@ -162,12 +173,18 @@ pub enum ErrorReason {
 }
 
 impl ErrorReason {
-    /// The cap a reason refers to, in files for `CombineTooManyFiles` and bytes otherwise.
+    /// The cap in files, pixels, selected pages, page-tree levels or bytes, according to the reason.
     const fn limit(self) -> Option<u64> {
         match self {
             Self::CombineTooManyFiles => Some(crate::model::bounds::MAX_COMBINE_FILES as u64),
             Self::CombineTooLarge => Some(crate::model::bounds::MAX_COMBINE_INPUT_BYTES as u64),
             Self::ImageTooLarge => Some(crate::images::MAX_IMAGE_ASSET_BYTES as u64),
+            Self::ImagePixelLimit => Some(crate::images::MAX_IMAGE_PIXELS),
+            Self::TooManySelectedPages => Some(crate::model::MAX_PAGE_RANGE_PAGES as u64),
+            Self::PdfPageTreeLimit => Some(crate::policy::PAGE_TREE_DEPTH as u64),
+            Self::PdfPageContentLimit => {
+                Some(crate::policy::MAX_PAGE_CONTENT_DECOMPRESS_BYTES as u64)
+            }
             _ => None,
         }
     }
@@ -263,7 +280,13 @@ pub enum SpecError {
     #[error("{0}")]
     Settings(String),
     #[error("{0}")]
+    InvalidPageRange(String),
+    #[error("page_range selects more than {0} pages")]
+    TooManySelectedPages(usize),
+    #[error("{0}")]
     Structure(String),
+    #[error("physical book {0} title must not be empty")]
+    MissingBookTitle(u32),
     #[error("{0}")]
     MissingAsset(String),
     #[error("{0}")]
@@ -274,7 +297,10 @@ impl SpecError {
     pub const fn reason(&self) -> ErrorReason {
         match self {
             Self::Range(_) | Self::Settings(_) => ErrorReason::InvalidSettings,
+            Self::InvalidPageRange(_) => ErrorReason::InvalidPageRange,
+            Self::TooManySelectedPages(_) => ErrorReason::TooManySelectedPages,
             Self::Structure(_) => ErrorReason::InvalidStructure,
+            Self::MissingBookTitle(_) => ErrorReason::MissingBookTitle,
             Self::MissingAsset(_) => ErrorReason::MissingAsset,
             Self::UnsupportedVersion(_) => ErrorReason::UnsupportedVersion,
         }
@@ -298,6 +324,7 @@ impl From<SpecError> for SessionError {
     fn from(err: SpecError) -> Self {
         match err {
             SpecError::Range(range) => Self::OutOfRange(range),
+            SpecError::MissingBookTitle(id) => Self::MissingBookTitle(id),
             other => Self::Rejected {
                 reason: other.reason(),
                 message: other.to_string(),
@@ -331,6 +358,10 @@ pub struct StructuredError {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional))]
     pub volume_id: Option<u32>,
+    // One-based page in the source, before selection or imposition.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional))]
+    pub page: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional))]
     pub markup: Option<MarkupErrorDetail>,
@@ -348,6 +379,7 @@ impl StructuredError {
             range: None,
             limit: None,
             volume_id: None,
+            page: None,
             markup: None,
         }
     }
@@ -372,6 +404,8 @@ pub enum SessionError {
     AssetNotFound(String),
     #[error("volume {0} has no chapters to preview")]
     EmptyVolume(u32),
+    #[error("{}", SpecError::MissingBookTitle(*.0))]
+    MissingBookTitle(u32),
     #[error(
         "volume {volume_id} is too large for a single compile ({words} words, ~{estimated_pages} est. pages; limit {max_words} words / {max_pages} pages); split the project into multiple volumes first"
     )]
@@ -410,7 +444,7 @@ pub enum SessionError {
         reason: ErrorReason,
         message: String,
     },
-    #[error("{0}")]
+    #[error("could not parse inline markup")]
     InvalidMarkup(#[from] crate::edit::MarkupParseError),
     #[error(
         "plain text edits cannot contain line breaks; use format 'markup' with '<br/>' for an explicit line break"
@@ -452,6 +486,7 @@ impl SessionError {
             Self::NothingToRedo => ErrorCode::NothingToRedo,
             Self::UnsupportedForPdf(_) => ErrorCode::UnsupportedForPdf,
             Self::InvalidInput(_)
+            | Self::MissingBookTitle(_)
             | Self::OutOfRange(_)
             | Self::Rejected { .. }
             | Self::InvalidMarkup(_) => ErrorCode::InvalidInput,
@@ -472,6 +507,7 @@ impl SessionError {
         match self {
             Self::Rejected { reason, .. } => Some(*reason),
             Self::OutOfRange(_) => Some(ErrorReason::InvalidSettings),
+            Self::MissingBookTitle(_) => Some(ErrorReason::MissingBookTitle),
             Self::InvalidMarkup(_) => Some(ErrorReason::InvalidInlineMarkup),
             Self::Import(err) => err.reason(),
             Self::PdfImport(err) | Self::Impose(err) => err.reason(),
@@ -529,12 +565,15 @@ impl SessionError {
                     max_table_cells: Some(max_table_cells),
                 });
             }
-            Self::VolumeNotFound(volume_id) | Self::EmptyVolume(volume_id) => {
+            Self::VolumeNotFound(volume_id)
+            | Self::EmptyVolume(volume_id)
+            | Self::MissingBookTitle(volume_id) => {
                 out.volume_id = Some(volume_id);
             }
             Self::ProjectArchiveFull { max_mib } => out.limit = Some(max_mib as u64 * 1024 * 1024),
             Self::OutOfRange(ref range) => out.range = Some(range.clone()),
             Self::InvalidMarkup(ref err) => out.markup = Some(err.to_detail()),
+            Self::Impose(ImposeError::PageContentLimit { page }) => out.page = Some(page),
             _ => {}
         }
         out

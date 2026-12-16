@@ -52,6 +52,8 @@ function boxAround(el: Element): TrackedBox | null {
 export interface TrackedRectOptions {
   /** Runs on every measure that found the target, before its box is read (scroll it here). */
   onResolve?: (el: Element) => void;
+  /** Fit a custom outline in the same measurement as the reveal, before layout can move the target again. */
+  measure?: (el: Element) => TrackedBox | null;
   /** The overlay itself: mutations inside it never trigger a measure. */
   ignore?: RefObject<HTMLElement | null>;
 }
@@ -69,14 +71,14 @@ export function useTrackedRect(
 ): TrackedBox | null {
   const [tracked, setTracked] = useState<{ key: string; box: TrackedBox | null } | null>(null);
   const resolveRef = useRef(resolve);
-  const onResolveRef = useRef(options.onResolve);
+  const optionsRef = useRef(options);
   const scheduleRef = useRef<(() => void) | null>(null);
   const { ignore } = options;
 
   // A new resolver (new store state behind it) may point at another element: measure again.
   useLayoutEffect(() => {
     resolveRef.current = resolve;
-    onResolveRef.current = options.onResolve;
+    optionsRef.current = options;
     scheduleRef.current?.();
   });
 
@@ -89,14 +91,16 @@ export function useTrackedRect(
     const measure = () => {
       frame = 0;
       const el = resolveRef.current();
-      if (el !== observed) {
+      const changed = el !== observed;
+      if (changed) {
         if (observed) targetObserver.unobserve(observed);
         if (el) targetObserver.observe(el);
         observed = el;
       }
-      if (el) onResolveRef.current?.(el);
-      const box = el ? boxAround(el) : null;
-      setTracked((prev) => (prev?.key === key && sameBox(prev.box, box) ? prev : { key, box }));
+      const { onResolve, measure: fit = boxAround } = optionsRef.current;
+      if (el) onResolve?.(el);
+      const box = el ? fit(el) : null;
+      setTracked((prev) => (!changed && prev?.key === key && sameBox(prev.box, box) ? prev : { key, box }));
     };
     const schedule = () => {
       if (frame === 0) frame = window.requestAnimationFrame(measure);

@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::images::{MAX_IMAGE_ASSET_BYTES, canonical_image_mime, validate_image_intrinsic_dims};
+use crate::images::{MAX_IMAGE_ASSET_BYTES, manuscript_image};
 use crate::importer::budget::{
     count_inline_bytes, count_inline_nodes, count_inline_words, short_path,
 };
@@ -730,15 +730,7 @@ impl<'a> MdParseState<'a> {
                 return Ok(None);
             }
             let mime_hint = guess_mime(&rel_path);
-            let Ok(mime) = canonical_image_mime(mime_hint, &img_bytes) else {
-                bundle.failed_images.insert(rel_path);
-                let img_path = short_path(src).into_owned();
-                ctx.warnings.push_structured_with(|| {
-                    StructuredWarning::import_missing_image(source, img_path, false)
-                });
-                return Ok(None);
-            };
-            let Ok(dims) = validate_image_intrinsic_dims(mime, &img_bytes) else {
+            let Some((mime, dims)) = manuscript_image(mime_hint, &img_bytes) else {
                 bundle.failed_images.insert(rel_path);
                 let img_path = short_path(src).into_owned();
                 ctx.warnings.push_structured_with(|| {

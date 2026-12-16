@@ -26,12 +26,11 @@ import type { BookDiagnostics, PageDirection } from '@/client/types';
 import { useI18n } from '@/i18n';
 import {
   adjacentReadingNodeId,
-  collectLeafIds,
-  findNodeSummary,
+  chapterLocation,
   nodeDisplayTitle,
 } from '@/state/structureTree';
 import { type PageDesignTarget, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
-import { LazySlot, QBadge, QButton, QSheet, usePhoneLayout } from '@/ui';
+import { LazyDialogSlot, QBadge, QButton, QSheet, usePhoneLayout } from '@/ui';
 import studioStyles from '@/components/studio.module.css';
 import styles from './SpreadView.module.css';
 import {
@@ -44,7 +43,6 @@ import {
   useElementSize,
   useFitZoom,
   usePageTurnKeys,
-  useSwipeTurn,
 } from './canvasHooks';
 import {
   CanvasPill,
@@ -54,7 +52,8 @@ import {
   usePillMoreSheet,
   ZoomControls,
 } from './CanvasPill';
-import { PdfPageCanvas, usePdfDocument, usePdfPageSize } from './PdfPageCanvas';
+import { PdfDocumentError, PdfPageCanvas, usePdfDocument, usePdfPageSize } from './PdfPageCanvas';
+import { PdfPreviewNotice } from './PdfPreviewNotice';
 import {
   nextSinglePage,
   nextSpreadStart,
@@ -66,6 +65,7 @@ import {
   spreadIndex,
   spreadStart,
 } from './spreadMath';
+import { useCanvasGestures } from './useCanvasGestures';
 import { SvgPageImage } from './SvgPageImage';
 
 const LazyTestPrintDialog = lazy(() =>
@@ -88,6 +88,8 @@ interface SpreadBookProps {
   pageSizePt: { width: number; height: number };
   /** CSS px per pt, already fitted to the stage. */
   scale: number;
+  zoom: FitZoomState;
+  relative: number;
   /** Measured stage width in CSS px (0 before the first measure). */
   stageWidth: number;
   /** Optional predicate filtering which absolute page numbers are currently loaded into memory. */
@@ -141,6 +143,8 @@ const SpreadBook = memo(function SpreadBook({
   singlePage = false,
   pageSizePt,
   scale,
+  zoom,
+  relative,
   stageWidth,
   isPageLoaded,
   renderPage,
@@ -160,12 +164,6 @@ const SpreadBook = memo(function SpreadBook({
     [measureRef],
   );
   const noop = useCallback(() => {}, []);
-  useSwipeTurn(stageRef, {
-    enabled: numPages > 1 && Boolean(onPrev || onNext),
-    dir,
-    onPrev: onPrev ?? noop,
-    onNext: onNext ?? noop,
-  });
   const spread = singlePage ? singlePageSpread(page, numPages, dir) : spreadFor(page, numPages, dir);
   const pw = Math.round(pageSizePt.width * scale);
   const ph = Math.round(pageSizePt.height * scale);
@@ -232,6 +230,15 @@ const SpreadBook = memo(function SpreadBook({
     lastView.current = stageView(el);
   }, [scale, spreadStartVal, collapseSpacer]);
 
+  useCanvasGestures(stageRef, {
+    zoom,
+    relative,
+    enabled: numPages > 1 && Boolean(onPrev || onNext),
+    dir,
+    onPrev: onPrev ?? noop,
+    onNext: onNext ?? noop,
+  });
+
   const onStageScroll = useCallback(() => {
     if (scrollRafRef.current !== null) return;
     scrollRafRef.current = window.requestAnimationFrame(() => {
@@ -253,6 +260,7 @@ const SpreadBook = memo(function SpreadBook({
         className={`${styles.paperSlot} ${solo ? styles.paperSlotSolo : ''}`}
         style={{ width: pw, height: ph }}
         data-testid={pageTestId(p)}
+        data-canvas-page={p}
         onDoubleClick={onPageDoubleClick ? () => onPageDoubleClick(p) : undefined}
       >
         {scale > 0 && renderPage(p, scale)}
@@ -292,6 +300,7 @@ function SpreadIndicator({
   numPages,
   dir,
   singlePage = false,
+  previewLabel,
   visibleMin,
   visibleMax,
   estimated,
@@ -301,6 +310,7 @@ function SpreadIndicator({
   numPages: number;
   dir: PageDirection;
   singlePage?: boolean;
+  previewLabel?: string;
   visibleMin?: number;
   visibleMax?: number;
   /** `numPages` is the core's page estimate, not a typeset count. */
@@ -322,6 +332,7 @@ function SpreadIndicator({
     safeStart === safeEnd
       ? t('canvas.spreadPage', { page: safeStart, total })
       : t('canvas.spreadPages', { left: safeStart, right: safeEnd, total });
+  const description = previewLabel ? `${previewLabel} · ${fullLabel}` : fullLabel;
   const shortLabel = t('canvas.pageShort', {
     pages: safeStart === safeEnd ? String(safeStart) : `${safeStart}–${safeEnd}`,
     total,
@@ -330,10 +341,10 @@ function SpreadIndicator({
     <span
       className={studioStyles.pageIndicator}
       data-testid="spread-indicator"
-      aria-label={compact ? fullLabel : undefined}
+      aria-label={compact || previewLabel ? description : undefined}
       data-q-tip={
-        compact
-          ? fullLabel
+        compact || previewLabel
+          ? description
           : singlePage
             ? t('canvas.spreadPage', { page: safeStart, total })
             : t('canvas.spreadOf', {
@@ -342,6 +353,7 @@ function SpreadIndicator({
               })
       }
     >
+      {previewLabel && <span className={styles.previewScope}>{previewLabel}</span>}
       {compact ? shortLabel : fullLabel}
     </span>
   );
@@ -362,6 +374,7 @@ function SpreadPager({
   numPages,
   dir,
   singlePage = false,
+  previewLabel,
   visibleMin,
   visibleMax,
   estimated,
@@ -375,6 +388,7 @@ function SpreadPager({
   numPages: number;
   dir: PageDirection;
   singlePage?: boolean;
+  previewLabel?: string;
   visibleMin?: number;
   visibleMax?: number;
   estimated?: boolean;
@@ -408,6 +422,7 @@ function SpreadPager({
         numPages={numPages}
         dir={dir}
         singlePage={singlePage}
+        previewLabel={previewLabel}
         visibleMin={visibleMin}
         visibleMax={visibleMax}
         estimated={estimated}
@@ -479,7 +494,6 @@ function SpreadLayoutToggle({
 }
 
 export function SpreadView() {
-  const { t } = useI18n();
   const {
     compiledPdfBytes,
     isPdfProject,
@@ -493,39 +507,34 @@ export function SpreadView() {
     selectedNodeId: s.selectedNodeId,
     chapterPreview: s.chapterPreview,
   }));
-  const { doc, numPages, error } = usePdfDocument(compiledPdfBytes);
-  const selectedExcluded = useMemo(() => {
-    if (isPdfProject || !structure || selectedNodeId === null) return false;
-    const assigned = new Set<number>();
-    for (const v of structure.volumes) {
-      for (const nid of v.node_ids ?? []) assigned.add(nid);
-    }
-    if (assigned.size === 0) return false;
-    const summary = findNodeSummary(structure.tree, selectedNodeId);
-    if (summary && summary.children.length > 0) {
-      const leaves = collectLeafIds(summary.children);
-      return leaves.length > 0 && !leaves.some((id) => assigned.has(id));
-    }
-    return !assigned.has(selectedNodeId);
-  }, [isPdfProject, structure, selectedNodeId]);
+  const { doc, numPages, error, skippedImagePages, missingResource, reload } = usePdfDocument(compiledPdfBytes);
+  const location = useMemo(
+    () => isPdfProject || !structure || selectedNodeId === null
+      ? null
+      : chapterLocation(structure, selectedNodeId),
+    [isPdfProject, structure, selectedNodeId],
+  );
+  const selectedExcluded = location?.volumeId === null &&
+    Boolean(structure?.volumes.some((v) => v.node_ids?.length));
 
   if (error) {
-    return (
-      <div className={studioStyles.canvasStage} data-testid="spread-pdf-error">
-        <div className={studioStyles.emptyCard}>
-          <h2 className={studioStyles.emptyCardTitle}>{t('canvas.pdfViewerFailed')}</h2>
-          <p className={studioStyles.emptyCardBody}>{error}</p>
-        </div>
-      </div>
-    );
+    return <PdfDocumentError error={error} reload={reload} testId="spread-pdf-error" />;
   }
   if (selectedExcluded && chapterPreview?.node_id === selectedNodeId) {
-    return <PreviewSpread isExcluded />;
+    return <PreviewSpread location={location} isExcluded />;
   }
   if (doc && numPages > 0) {
-    return <CompiledSpread doc={doc} numPages={numPages} />;
+    return (
+      <CompiledSpread
+        doc={doc}
+        reload={reload}
+        numPages={numPages}
+        skippedImagePages={skippedImagePages}
+        missingResource={missingResource}
+      />
+    );
   }
-  return <PreviewSpread isExcluded={selectedExcluded} />;
+  return <PreviewSpread location={location} isExcluded={selectedExcluded} />;
 }
 
 function specialPageDesignTarget(
@@ -542,7 +551,15 @@ function specialPageDesignTarget(
   return { kind: 'title_page' };
 }
 
-function CompiledSpread({ doc, numPages }: { doc: PDFDocumentProxy; numPages: number }) {
+function CompiledSpread({
+  doc, numPages, skippedImagePages, missingResource, reload,
+}: {
+  doc: PDFDocumentProxy;
+  reload: () => void;
+  numPages: number;
+  skippedImagePages?: ReadonlySet<number>;
+  missingResource?: boolean;
+}) {
   const { t } = useI18n();
   const store = useStudioStoreApi();
   const isPhone = usePhoneLayout();
@@ -626,17 +643,24 @@ function CompiledSpread({ doc, numPages }: { doc: PDFDocumentProxy; numPages: nu
     (p: number, s: number) => (
       <PdfPageCanvas
         doc={doc}
+        reload={reload}
         pageNumber={p}
         scale={s}
         maxWidth={Math.round(pageSize.width * s)}
         maxHeight={Math.round(pageSize.height * s)}
       />
     ),
-    [doc, pageSize],
+    [doc, pageSize, reload],
   );
 
   return (
     <div className={studioStyles.stageMeasure}>
+      <PdfPreviewNotice
+        missingResource={missingResource}
+        locations={[spread?.leftPage, spread?.rightPage]
+          .filter((n): n is number => n != null && !!skippedImagePages?.has(n))
+          .map((page) => t('canvas.pageNum', { page }))}
+      />
       <SpreadBook
         testId="spread-stage"
         measureRef={measureRef}
@@ -647,6 +671,8 @@ function CompiledSpread({ doc, numPages }: { doc: PDFDocumentProxy; numPages: nu
         singlePage={singlePage}
         pageSizePt={pageSize}
         scale={scale}
+        zoom={zoomState}
+        relative={relative}
         stageWidth={stageWidth}
         onPrev={goPrev}
         onNext={goNext}
@@ -790,10 +816,14 @@ function CompiledSpread({ doc, numPages }: { doc: PDFDocumentProxy; numPages: nu
         </QSheet>
       )}
       {testPrintMounted && (
-        <LazySlot
+        <LazyDialogSlot
           resetKey={testPrintOpen}
-          onError={() => {
+          title={t('canvas.testPrintTitle')}
+          onClose={() => {
+            setTestPrintMounted(false);
             setTestPrintOpen(false);
+          }}
+          onError={() => {
             store.getState().pushToast('danger', t('errorBoundary.title'), {
               label: t('errorBoundary.reload'),
               onClick: () => window.location.reload(),
@@ -812,13 +842,16 @@ function CompiledSpread({ doc, numPages }: { doc: PDFDocumentProxy; numPages: nu
                 : [activeSpreadPage]
             }
           />
-        </LazySlot>
+        </LazyDialogSlot>
       )}
     </div>
   );
 }
 
-function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
+function PreviewSpread({ location, isExcluded }: {
+  location: ReturnType<typeof chapterLocation> | null;
+  isExcluded: boolean;
+}) {
   const { t, tp } = useI18n();
   const store = useStudioStoreApi();
   const isPhone = usePhoneLayout();
@@ -864,19 +897,17 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
   const [moreOpen, setMoreOpen] = usePillMoreSheet(isPhone, ribbonSheetOpen, leftPaneOpen);
   const [layoutOverride, setLayoutOverride] = useState<'single' | 'spread' | null>(null);
   const [dismissedExcludedNodeId, setDismissedExcludedNodeId] = useState<number | null>(null);
-  const selectedSummary = useMemo(
-    () => (structure && selectedNodeId !== null ? findNodeSummary(structure.tree, selectedNodeId) : null),
-    [structure, selectedNodeId],
-  );
+  const selectedSummary = location?.summary;
   const isContainerDividerPreview = Boolean(
     selectedSummary &&
       selectedSummary.children.length > 0 &&
       chapterPreview?.node_id === selectedSummary.id,
   );
-  const firstChildLeafId = useMemo(
-    () => (selectedSummary && selectedSummary.children.length > 0 ? collectLeafIds(selectedSummary.children)[0] : undefined),
-    [selectedSummary],
-  );
+  const firstChildLeafId = location?.container ? location.leafId : undefined;
+  const previewKind = selectedSummary?.id === chapterPreview?.node_id ? selectedSummary?.kind : undefined;
+  const previewLabel = previewKind === 'chapter'
+    ? t('canvas.quickPreviewBadge')
+    : previewKind && t(`structure.kind.${previewKind}`);
   const zoomState = useFitZoom();
   const svgs = useMemo(() => chapterPreview?.svgs ?? [], [chapterPreview?.svgs]);
   const numPages = svgs.length;
@@ -1051,6 +1082,7 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
         className={styles.previewEndCard}
         style={{ width: pw, height: ph }}
         data-testid="preview-end-card"
+        data-canvas-card=""
       >
         <div className={styles.previewEndInner}>
           <QBadge tone="accent">{t('canvas.quickPreviewBadge')}</QBadge>
@@ -1203,6 +1235,8 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
           singlePage={singlePage}
           pageSizePt={pageSize}
           scale={scale}
+          zoom={zoomState}
+          relative={relative}
           stageWidth={stageWidth}
           isPageLoaded={isLoaded}
           onPrev={goPrev}
@@ -1255,6 +1289,7 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
           numPages={totalChapterPages}
           dir={dir}
           singlePage={singlePage}
+          previewLabel={isPhone && previewKind === 'chapter' ? t('structure.kind.chapter') : previewLabel}
           visibleMin={shownStart}
           visibleMax={shownEnd}
           estimated={totalPagesEstimated}
@@ -1389,10 +1424,14 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
         </QSheet>
       )}
       {chapterPreview && testPrintMounted && (
-        <LazySlot
+        <LazyDialogSlot
           resetKey={testPrintOpen}
-          onError={() => {
+          title={t('canvas.testPrintTitle')}
+          onClose={() => {
+            setTestPrintMounted(false);
             setTestPrintOpen(false);
+          }}
+          onError={() => {
             store.getState().pushToast('danger', t('errorBoundary.title'), {
               label: t('errorBoundary.reload'),
               onClick: () => window.location.reload(),
@@ -1404,8 +1443,9 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
             onOpenChange={setTestPrintOpen}
             visiblePages={visibleLoadedPages}
             nodeId={chapterPreview.node_id}
+            previewLabel={previewLabel}
           />
-        </LazySlot>
+        </LazyDialogSlot>
       )}
     </div>
   );

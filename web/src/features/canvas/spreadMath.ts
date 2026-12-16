@@ -88,7 +88,7 @@ export function spreadIndex(page: number, numPages: number): number {
  * logical `pageNumber` under Folio (4 pp/sheet), Quarto (8 pp/sheet), Octavo (16 pp/sheet),
  * or Sextodecimo (32 pp/sheet), independent of duplex output filtering, or null if out of range.
  */
-// mirrors crates/quire-core/src/impose/fold.rs (FoldCellTemplate::sig_page, FOLIO/QUARTO/OCTAVO/SEXTODECIMO tables)
+// mirrors crates/quire-core/src/impose/fold/cells.rs (FoldCellTemplate::sig_page and fold tables)
 export function sheetLocationForPage(
   plan: SignaturePlan,
   pageNumber: number,
@@ -151,7 +151,7 @@ export function sheetIndexForPage(
  * Decodes a 0-based output PDF page index into its physical 1-based sheet number and side ('front' | 'back')
  * under the active `duplexMode` and `reverseManualBacks`.
  */
-// mirrors crates/quire-core/src/impose/fold.rs (order_sides_for_output)
+// mirrors crates/quire-core/src/impose/duplex.rs (order_sides_for_output)
 export function decodeOutputSide(
   pdfSideIdx: number,
   totalSheets: number,
@@ -180,7 +180,7 @@ export function decodeOutputSide(
 }
 
 /** Returns the 0-based output PDF index for `(sheetNum 1-based, side)` under `duplexMode`. */
-// mirrors crates/quire-core/src/impose/fold.rs (order_sides_for_output)
+// mirrors crates/quire-core/src/impose/duplex.rs (order_sides_for_output)
 export function encodeOutputSide(
   sheetNum: number,
   side: 'front' | 'back',
@@ -198,43 +198,6 @@ export function encodeOutputSide(
     return totalSheets + (reverseManualBacks ? Math.max(0, totalSheets - 1 - s) : s);
   }
   return s * 2 + (side === 'back' ? 1 : 0);
-}
-
-/**
- * Resolves a 1-based page-range expression (e.g. `"10-20, 25"`) against `totalPages` into
- * the ordered list of selected source page numbers. Falls back to `1..totalPages` on empty or
- * invalid input.
- */
-// mirrors crates/quire-core/src/impose/plan.rs (parse_page_range)
-export function resolveSelectedPages(
-  pageRange: string | null | undefined,
-  totalPages: number,
-): number[] {
-  const all = () => Array.from({ length: totalPages }, (_, idx) => idx + 1);
-  const trimmed = pageRange?.trim();
-  if (!trimmed || totalPages <= 0) return all();
-  const selected: number[] = [];
-  for (const rawSeg of trimmed.split(',')) {
-    const seg = rawSeg.trim();
-    if (!seg) return all();
-    if (seg.includes('-')) {
-      const parts = seg.split('-');
-      if (parts.length !== 2) return all();
-      const startStr = parts[0].trim();
-      const endStr = parts[1].trim();
-      if (!/^\d+$/.test(startStr)) return all();
-      const start = Number(startStr);
-      const end = endStr === '' ? totalPages : /^\d+$/.test(endStr) ? Number(endStr) : NaN;
-      if (!Number.isInteger(end) || start < 1 || end < start || end > totalPages) return all();
-      for (let p = start; p <= end; p++) selected.push(p);
-    } else {
-      if (!/^\d+$/.test(seg)) return all();
-      const n = Number(seg);
-      if (n < 1 || n > totalPages) return all();
-      selected.push(n);
-    }
-  }
-  return selected.length > 0 ? selected : all();
 }
 
 /**

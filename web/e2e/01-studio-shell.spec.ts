@@ -124,6 +124,10 @@ test.describe('Studio Shell, Theme & Explicit Updates', () => {
     for (const key of ['linux_x86_64', 'macos_arm64', 'macos_x86_64', 'windows_x86_64']) {
       await expect(page.getByTestId(`download-card-${key}`)).toBeVisible();
     }
+    await expect(page.getByTestId('download-releases-fallback-link')).toHaveCount(0);
+    const nativeDownloads = page.getByTestId('download-native-section').locator('a[href]');
+    await expect(nativeDownloads).toHaveCount(4);
+    await expect(nativeDownloads.first()).toBeInViewport({ ratio: 1 });
     // The view reuses the manifest the update check fetched, and labels the return button Back to Studio.
     await expect(page.getByTestId('download-version-badge')).toContainText(futureVersion);
     await expect(page.getByTestId('download-back-studio')).toHaveText('Back to Studio');
@@ -169,6 +173,8 @@ test.describe('Studio Shell, Theme & Explicit Updates', () => {
     const badge = page.getByTestId('download-version-badge');
     await expect(badge).toBeVisible();
     await expect(badge).toContainText(currentVersion);
+    await expect(page.getByTestId('download-native-section').locator('a[href]')).toHaveCount(1);
+    await expect(page.getByTestId('download-releases-fallback-link')).toBeInViewport({ ratio: 1 });
     if (testInfo.project.name === 'local-native') {
       await expect(badge).toContainText('Installed');
       expect(releaseFetches).toBe(0);
@@ -178,25 +184,143 @@ test.describe('Studio Shell, Theme & Explicit Updates', () => {
     await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
   });
 
-  test('switches bookcloth accent presets and custom color, derives tokens in Light and Dark, and persists across reload', async ({
+  test('download keeps one releases link for missing builds and exposes platform details on demand', async ({
+    page,
+  }, testInfo) => {
+    test.skip(testInfo.project.name !== 'browser-wasm', 'Browser loads the manifest on entry');
+    const url = 'https://example.invalid/quire.zip';
+    const releaseUrl = 'https://example.invalid/releases';
+    const filename = 'quire-windows-x86_64.zip';
+    const sha256 = '1234abcd'.repeat(8);
+    const engines: string[] = [];
+    page.on('worker', (worker) => {
+      if (worker.url().includes('quire.worker')) engines.push(worker.url());
+    });
+    let ready = false;
+    await page.route('**/release.json', (route) => route.fulfill({
+      json: ready ? {
+        version: currentVersion,
+        release_url: releaseUrl,
+        assets: { windows_x86_64: { filename, url, sha256 } },
+      } : {},
+    }));
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/download');
+    const section = page.getByTestId('download-native-section');
+    const fallback = page.getByTestId('download-releases-fallback-link');
+    await expect(page.getByTestId('download-manifest-fallback')).toBeVisible();
+    await expect(section.locator('a[href]')).toHaveCount(1);
+    await expect(fallback).toBeInViewport({ ratio: 1 });
+
+    ready = true;
+    await page.getByTestId('download-check-updates').click();
+    await expect(page.getByTestId('download-update-status')).toBeInViewport({ ratio: 1 });
+    await expect(page.getByTestId('download-manifest-fallback')).toHaveCount(0);
+    await expect(section.locator('a[href]')).toHaveCount(2);
+    await expect(fallback).toHaveAttribute('href', releaseUrl);
+    const build = page.getByTestId('download-card-windows_x86_64');
+    const download = build.locator('a');
+    await expect(download).toHaveAttribute('href', url);
+    await expect(download).toHaveAccessibleName(/Download.*Windows/);
+    await expect(download).toBeInViewport({ ratio: 1 });
+
+    await expect(build.getByText(sha256)).toBeHidden();
+    await build.locator('summary').press('Enter');
+    await expect(build.getByText(sha256)).toBeVisible();
+    await expect(build.getByText(filename)).toBeVisible();
+    const instructions = page.getByTestId('download-first-run');
+    await instructions.locator('summary').press('Space');
+    await expect(instructions.getByText('quire.exe')).toBeVisible();
+    expect(await page.getByTestId('download-view').evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+
+    // With one platform build and a fallback there is no second card to share its row.
+    await page.setViewportSize({ width: 1366, height: 768 });
+    expect((await build.boundingBox())!.width).toBe((await section.boundingBox())!.width);
+
+    expect(engines).toHaveLength(0);
+    await page.getByTestId('download-back-studio').click();
+    await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
+    expect(engines).toHaveLength(1);
+  });
+
+  test('a warmed Studio keeps its language and appearance and starts the tutorial offline', async ({ page, context }, testInfo) => {
+    test.skip(testInfo.project.name !== 'browser-wasm', 'Only the static app installs a service worker');
+    await page.addInitScript(() => localStorage.setItem('quire.locale', 'de'));
+    await page.goto('/studio?runtime=wasm');
+    await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
+    await expect(page.locator('html')).toHaveAttribute('lang', 'de');
+    await page.getByTestId('btn-settings').click();
+    const swatch = page.getByTestId('settings-accent-garnet');
+    await swatch.click();
+    const fill = await swatch.evaluate((el) => getComputedStyle(el).backgroundColor);
+
+    // Production registers on HTTPS. Exercise the built worker on Playwright's loopback origin.
+    await page.evaluate(async () => {
+      await navigator.serviceWorker.register('/sw.js');
+      const { active } = await navigator.serviceWorker.ready;
+      active!.postMessage({ type: 'QUIRE_WARM_STUDIO', locale: document.documentElement.lang });
+    });
+    await expect.poll(() =>
+      page.evaluate(async () => {
+        if (!navigator.serviceWorker.controller) return false;
+        const keys = await caches.keys();
+        const assets = await Promise.all(keys.map(async (key) => (await caches.open(key)).keys()));
+        const urls = assets.flat().map((request) => request.url);
+        return urls.some((url) => url.includes('/assets/de-')) &&
+          urls.some((url) => url.includes('/assets/pdfCMaps-')) &&
+          urls.some((url) => url.includes('/assets/pdf-cmap-')) &&
+          ['FoxitSymbol', 'FoxitDingbats'].every((name) =>
+            urls.some((url) => url.includes(`/assets/${name}-`) && url.endsWith('.pfb')),
+          ) &&
+          ['quire_wasm_bg', 'jbig2', 'openjpeg'].every((name) =>
+            urls.some((url) => url.includes(`/assets/${name}-`) && url.endsWith('.wasm')),
+          );
+      }),
+    ).toBe(true);
+
+    await context.setOffline(true);
+    try {
+      await page.reload();
+      const start = page.getByTestId('welcome-tutorial-book');
+      await expect(start).toHaveCSS('background-color', fill);
+      await expect(page.locator('html')).toHaveAttribute('lang', 'de');
+      await page.getByTestId('welcome-tutorial-card').locator('img').evaluate((img: HTMLImageElement) => img.decode());
+      await page.getByTestId('btn-settings').click();
+      await expect(swatch).toHaveAttribute('aria-checked', 'true');
+      await page.keyboard.press('Escape');
+      await start.click();
+      await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-tutorial-step', '1');
+      await expect(page.getByTestId('tutorial-ring')).toBeVisible();
+    } finally {
+      await context.setOffline(false);
+    }
+  });
+
+  test('bookcloth accents persist and leave the paper, workspace and dividers neutral in both themes', async ({
     page,
   }) => {
     const readAccentColors = () =>
       page.evaluate(() => {
         const probe = document.createElement('div');
-        probe.style.color = 'var(--q-accent)';
-        probe.style.backgroundColor = 'var(--q-accent-subtle)';
-        probe.style.borderColor = 'var(--q-accent-fill)';
         document.body.appendChild(probe);
-        const cs = getComputedStyle(probe);
+        const color = (token: string) => {
+          probe.style.color = `var(--q-${token})`;
+          return getComputedStyle(probe).color;
+        };
         const out = {
           theme: document.documentElement.dataset.theme ?? null,
           accentAttr: document.documentElement.dataset.accent ?? null,
           customVar: document.documentElement.style.getPropertyValue('--q-accent-custom').trim(),
           stored: window.localStorage.getItem('quire.accent'),
-          accent: cs.color,
-          subtle: cs.backgroundColor,
-          fill: cs.borderColor,
+          accent: color('accent'),
+          subtle: color('accent-subtle'),
+          fill: color('accent-fill'),
+          neutral: {
+            paper: color('bg-paper'),
+            workbench: color('bg-workbench'),
+            chrome: color('bg-chrome'),
+            divider: color('border-subtle'),
+          },
         };
         probe.remove();
         return out;
@@ -205,30 +329,42 @@ test.describe('Studio Shell, Theme & Explicit Updates', () => {
     await page.goto('/studio');
     await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
 
-    // Start in explicit Light mode with default Garnet accent.
+    // With no saved preference, the swatch and favicon both use the default Forest fill.
     await page.getByTestId('btn-settings').click();
     const settingsDialog = page.getByTestId('settings-dialog');
     await expect(settingsDialog).toBeVisible();
     await page.getByTestId('settings-theme-control').getByRole('radio', { name: 'Light' }).click();
 
-    const garnetLight = await readAccentColors();
-    expect(garnetLight.accentAttr).toBeNull();
-    // The favicon is the Nip A tile in the live accent fill.
-    await expect.poll(() => readFaviconSvg(page)).toContain('fill="#cc4343"');
-
-    // Switch to Forest preset and verify computed --q-accent and --q-accent-subtle update.
-    await page.getByTestId('settings-accent-forest').click();
+    await expect(page.getByTestId('settings-accent-forest')).toHaveAttribute('aria-checked', 'true');
     const forestLight = await readAccentColors();
-    expect(forestLight.accentAttr).toBe('forest');
-    expect(forestLight.stored).toBe('forest');
-    expect(forestLight.accent).not.toBe(garnetLight.accent);
-    expect(forestLight.subtle).not.toBe(garnetLight.subtle);
+    expect(forestLight.accentAttr).toBeNull();
     await expect.poll(() => readFaviconSvg(page)).toContain('fill="#368362"');
 
-    // Switch to Dark mode and confirm Forest adapts both ink and fill tokens while staying AA-clean.
+    // Explicitly selecting the previous default must still work after reload.
+    await page.getByTestId('settings-accent-garnet').click();
+    const garnetLight = await readAccentColors();
+    expect(garnetLight.accentAttr).toBe('garnet');
+    expect(garnetLight.stored).toBe('garnet');
+    expect(garnetLight.accent).not.toBe(forestLight.accent);
+    expect(garnetLight.subtle).not.toBe(forestLight.subtle);
+    expect(garnetLight.neutral).toEqual(forestLight.neutral);
+    await expect.poll(() => readFaviconSvg(page)).toContain('fill="#cc4343"');
+    await page.reload();
+    await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
+    expect(await readAccentColors()).toEqual(garnetLight);
+
+    await page.getByTestId('btn-settings').click();
     await page.getByTestId('settings-theme-control').getByRole('radio', { name: 'Dark' }).click();
+    const garnetDark = await readAccentColors();
+    expect(garnetDark.theme).toBe('dark');
+    expect(garnetDark.accent).not.toBe(garnetLight.accent);
+    expect(garnetDark.fill).not.toBe(garnetDark.accent);
+    expect(garnetDark.neutral.divider).not.toBe(garnetLight.neutral.divider);
+    await expect.poll(() => readFaviconSvg(page)).toContain('fill="#bc3231"');
+
+    await page.getByTestId('settings-accent-forest').click();
     const forestDark = await readAccentColors();
-    expect(forestDark.theme).toBe('dark');
+    expect(forestDark.neutral).toEqual(garnetDark.neutral);
     expect(forestDark.accent).not.toBe(forestLight.accent);
     expect(forestDark.fill).not.toBe(forestDark.accent);
     await expect.poll(() => readFaviconSvg(page)).toContain('fill="#26664b"');
@@ -243,6 +379,7 @@ test.describe('Studio Shell, Theme & Explicit Updates', () => {
     expect(customDark.accentAttr).toBe('custom');
     expect(customDark.customVar).toBe('#00ffff');
     expect(customDark.stored).toBe('custom:#00ffff');
+    expect(customDark.neutral).toEqual(garnetDark.neutral);
     await expect
       .poll(() => page.evaluate(() => window.__quireAgent.auditLayout().contrastIssues))
       .toEqual([]);
@@ -251,6 +388,7 @@ test.describe('Studio Shell, Theme & Explicit Updates', () => {
     const customLight = await readAccentColors();
     expect(customLight.theme).toBe('light');
     expect(customLight.accent).not.toBe(customDark.accent);
+    expect(customLight.neutral).toEqual(forestLight.neutral);
     await expect
       .poll(() => page.evaluate(() => window.__quireAgent.auditLayout().contrastIssues))
       .toEqual([]);
@@ -263,22 +401,22 @@ test.describe('Studio Shell, Theme & Explicit Updates', () => {
     expect(afterReload.customVar).toBe('#00ffff');
     expect(afterReload.stored).toBe('custom:#00ffff');
 
-    // Resetting back to Garnet clears data-accent and --q-accent-custom.
+    // Resetting to Forest clears data-accent and --q-accent-custom.
     await page.getByTestId('btn-settings').click();
     await expect(settingsDialog).toBeVisible();
-    await page.getByTestId('settings-accent-garnet').click();
+    await page.getByTestId('settings-accent-forest').click();
     const restored = await readAccentColors();
     expect(restored.accentAttr).toBeNull();
     expect(restored.customVar).toBe('');
-    expect(restored.accent).toBe(garnetLight.accent);
+    expect(restored.accent).toBe(forestLight.accent);
     await settingsDialog.getByRole('button', { name: 'Close' }).click();
 
-    // Legacy persisted 'oxblood' accent migrates silently to default Garnet on reload.
+    // Legacy oxblood keeps its Garnet colour even when the default changes.
     await page.evaluate(() => localStorage.setItem('quire.accent', 'oxblood'));
     await page.reload();
     await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
     const migrated = await readAccentColors();
-    expect(migrated.accentAttr).toBeNull();
+    expect(migrated.accentAttr).toBe('garnet');
     expect(migrated.accent).toBe(garnetLight.accent);
   });
 
@@ -410,6 +548,7 @@ test.describe('Studio Shell, Theme & Explicit Updates', () => {
     const baseURL = testInfo.project.use.baseURL;
     const iosStandaloneCtx = await browser.newContext({
       baseURL,
+      serviceWorkers: 'block',
       viewport: { width: 390, height: 844 },
       userAgent:
         'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1',
@@ -420,7 +559,11 @@ test.describe('Studio Shell, Theme & Explicit Updates', () => {
         Object.defineProperty(navigator, 'standalone', { value: true, configurable: true });
       });
       await iosPage.goto('/download');
-      await expect(iosPage.getByTestId('download-pwa-standalone')).toBeVisible();
+      // The display mode proves installation even when no worker can prepare the offline files.
+      const status = iosPage.getByTestId('download-pwa-standalone');
+      await expect(status).toBeVisible();
+      await expect(status).toContainText(/\binstalled\b/i);
+      await expect(status).not.toContainText(/\b(?:ready|available)\b.*\boffline\b/i);
       await expect(iosPage.getByTestId('download-pwa-install')).toHaveCount(0);
       await expect(iosPage.getByTestId('download-pwa-steps-ios')).toBeVisible();
       // Mobile visitors should not get a "For your OS" badge on desktop binary cards.

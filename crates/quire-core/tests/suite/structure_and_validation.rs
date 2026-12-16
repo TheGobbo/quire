@@ -635,6 +635,83 @@ fn legacy_code_font_family_reads_as_monospace_font() {
 }
 
 #[test]
+fn section_title_limits_survive_grouping_and_renaming() {
+    use quire_core::error::RangeUnit;
+    use quire_core::policy::MAX_TITLE_CHARS;
+
+    let mut session = common::make_session(make_flat_work(2, 20), false).unwrap();
+    let version = session.state_version();
+    let title = "𐐀".repeat(MAX_TITLE_CHARS + 1);
+    for error in [
+        session
+            .update_node(NodeId(1), Some(title.clone()), None, None)
+            .unwrap_err(),
+        session
+            .group_literary(NodeKind::Part, title, &[NodeId(1)])
+            .unwrap_err(),
+    ] {
+        let range = error.to_structured().range.unwrap();
+        assert_eq!(range.field, "title");
+        assert_eq!(range.unit, Some(RangeUnit::Characters));
+        assert_eq!(range.max, MAX_TITLE_CHARS as f64);
+        assert_eq!(range.got, (MAX_TITLE_CHARS + 1) as f64);
+    }
+    assert_eq!(session.state_version(), version);
+}
+
+#[test]
+fn title_page_fields_report_the_same_character_bounds_on_preview_and_apply() {
+    use quire_core::error::{RangeUnit, RangeViolation};
+    use quire_core::model::bounds::{MAX_PAGE_SUBTITLE_CHARS, MAX_PAGE_TITLE_CHARS};
+
+    let mut session = common::make_session(make_flat_work(1, 20), false).unwrap();
+    for (field, min, max) in [
+        ("volume title", 1, MAX_PAGE_TITLE_CHARS),
+        ("volume subtitle", 0, MAX_PAGE_SUBTITLE_CHARS),
+        ("volume author_line", 0, MAX_PAGE_TITLE_CHARS),
+    ] {
+        let patch = |text| {
+            let mut patch = TypographyPatch::default();
+            match field {
+                "volume title" => patch.title = Some(text),
+                "volume subtitle" => patch.subtitle = Some(Some(text)),
+                _ => patch.author_line = Some(Some(text)),
+            }
+            patch
+        };
+        let valid = "𐐀".repeat(max);
+        session
+            .set_typography(1, patch(format!(" {valid} ")))
+            .unwrap();
+        let version = session.state_version();
+        let over = patch(format!("{valid}A"));
+        for error in [
+            session
+                .preview_typography_impact(1, over.clone(), None)
+                .unwrap_err(),
+            session.set_typography(1, over).unwrap_err(),
+        ] {
+            assert_eq!(
+                error.to_structured().range,
+                Some(RangeViolation {
+                    field: field.into(),
+                    min: min as f64,
+                    max: max as f64,
+                    got: (max + 1) as f64,
+                    unit: Some(RangeUnit::Characters),
+                })
+            );
+        }
+        assert!(
+            session
+                .set_typography(1, patch("two\nlines".into()))
+                .is_err()
+        );
+        assert_eq!(session.state_version(), version);
+    }
+}
+
+#[test]
 fn optional_layout_fonts_share_patch_validation_and_reference_contracts() {
     use quire_core::model::LayoutSpec;
     type LayoutField = fn(&mut LayoutSpec) -> &mut Option<String>;
@@ -905,32 +982,30 @@ fn imposition_plan_warnings_consistent_across_set_compile_impose_and_memory_prof
         "set_imposition should report duplicate page_range warning: {:?}",
         updated.warnings
     );
-    assert!(
-        updated
-            .warnings
-            .iter()
-            .any(|w| w.contains("extra blank sheet")),
-        "set_imposition should report excess custom_signatures warning: {:?}",
-        updated.warnings
-    );
-
     let diag = sess.compile_and_inspect(1).unwrap();
-    assert!(
-        diag.warnings.iter().any(|w| w.contains("duplicate page")),
-        "compile_book should report duplicate page_range warning: {:?}",
-        diag.warnings
-    );
-    assert!(
-        diag.warnings
-            .iter()
-            .any(|w| w.contains("extra blank sheet")),
-        "compile_book should report excess custom_signatures warning: {:?}",
-        diag.warnings
-    );
-
     let imp = sess.impose_volume(1).unwrap();
+    assert!(diag.warnings.iter().any(|w| w.contains("duplicate page")));
     assert!(imp.warnings.iter().any(|w| w.contains("duplicate page")));
-    assert!(imp.warnings.iter().any(|w| w.contains("extra blank sheet")));
+    for warnings in [
+        &updated.structured_warnings,
+        &diag.structured_warnings,
+        &imp.structured_warnings,
+    ] {
+        assert!(
+            warnings.iter().any(|w| matches!(
+                w.detail,
+                Some(
+                    quire_core::diagnostics::WarningDetail::CustomSignaturesExtra {
+                        requested_sheets: 8,
+                        needed_sheets: 2,
+                        extra_sheets: 6,
+                        extra_blank_pages: 24,
+                    }
+                )
+            )),
+            "expected the same extra sheets and blank pages in all stages: {warnings:?}"
+        );
+    }
 
     // 3) LowMemory profile tightens the single-volume compile guardrail to 150k words / 500 est. pages.
     let Some(mut medium) = common::make_session(make_flat_work(10, 18_000), true) else {
@@ -1164,6 +1239,79 @@ fn physical_splits_carry_settings_by_shared_chapters_not_position() {
 }
 
 #[test]
+fn block_writes_reject_shifted_indices_without_changing_the_manuscript_or_history() {
+    use quire_core::command::{CoreOutput, EditTextCommand};
+    use quire_core::edit::BlockAlignPatch;
+
+    let mut work = make_flat_work(1, 1);
+    work.tree[0].blocks = ["first", "second", "third", "fourth"]
+        .map(|s| Block::paragraph(vec![Inline::Text(s.into())]))
+        .into();
+    let mut session = common::make_session(work, false).unwrap();
+    let node_id = NodeId(1);
+    let read = |s: &QuireSession| s.read_chapter(node_id, 0, 4).unwrap();
+    let version = read(&session).state_version.unwrap();
+    assert_eq!(version, session.state_version());
+    session.delete_blocks(node_id, &[0]).unwrap();
+    let shifted = read(&session);
+    let current = shifted.state_version.unwrap();
+    assert_ne!(version, current);
+    let history = (session.undo_depth(), session.redo_depth());
+    let edit = |new_text, align, expected_state_version| EditTextCommand::EditBlock {
+        node_id,
+        block_index: 1,
+        new_text,
+        format: None,
+        align,
+        expected_state_version,
+    };
+    for cmd in [
+        edit(Some("wrong target".into()), None, Some(version)),
+        edit(None, Some(BlockAlignPatch::Right), Some(version)),
+        EditTextCommand::DeleteBlocks {
+            node_id,
+            block_indices: vec![0, 1],
+            expected_state_version: Some(version),
+        },
+    ] {
+        assert!(matches!(
+            session.execute(CoreCommand::EditText(cmd)),
+            Err(SessionError::StalePreview { expected, actual }) if expected == version && actual == current
+        ));
+        assert_eq!(
+            serde_json::to_value(read(&session)).unwrap(),
+            serde_json::to_value(&shifted).unwrap()
+        );
+        assert_eq!((session.undo_depth(), session.redo_depth()), history);
+    }
+
+    let corrected = edit(
+        Some("new third".into()),
+        Some(BlockAlignPatch::Center),
+        Some(current),
+    );
+    assert!(matches!(
+        session.execute(CoreCommand::EditText(corrected)),
+        Ok(CoreOutput::BlockEdited(result))
+            if result.changed && result.state_version == Some(session.state_version())
+    ));
+    let reread = session.read_chapter(node_id, 1, 1).unwrap();
+    assert_eq!(reread.blocks[0].text, "new third");
+    assert_ne!(reread.state_version, Some(current));
+    assert!(matches!(
+        session.execute(CoreCommand::EditText(EditTextCommand::DeleteBlocks {
+            node_id,
+            block_indices: vec![0, 2],
+            expected_state_version: reread.state_version,
+        })),
+        Ok(CoreOutput::BlocksDeleted { deleted: 2 })
+    ));
+    let remaining = read(&session);
+    assert_eq!(remaining.total_blocks, 1);
+    assert_eq!(remaining.blocks[0].text, "new third");
+}
+
+#[test]
 fn edit_block_command_rejects_format_without_text_and_an_empty_edit() {
     let mut session = common::make_session(make_flat_work(1, 50), false).unwrap();
     let depth = session.undo_depth();
@@ -1266,6 +1414,444 @@ fn node_exclusion_set_is_idempotent_and_combined_update_is_one_undo_step() {
     );
 }
 
+mod exclusion_restoration {
+    use super::{
+        Block, Inline, NodeId, PhysicalSplitSpec, QuireSession, TypographyPatch, common,
+        make_flat_work,
+    };
+    use quire_core::session::ChapterOverridePatch;
+
+    fn books(groups: &[&[u32]]) -> Vec<PhysicalSplitSpec> {
+        groups
+            .iter()
+            .enumerate()
+            .map(|(i, ids)| PhysicalSplitSpec {
+                title: format!("Binding {i}"),
+                subtitle: None,
+                author_line: None,
+                node_ids: ids.iter().copied().map(NodeId).collect(),
+                include_toc: None,
+                toc: None,
+            })
+            .collect()
+    }
+
+    fn set_excluded(session: &mut QuireSession, chapter: u32, excluded: bool) {
+        session
+            .update_node(NodeId(chapter), None, None, Some(excluded))
+            .unwrap();
+    }
+
+    fn reopen(session: &mut QuireSession) {
+        let bytes = session.export_project_archive().unwrap();
+        session.load_project_archive(&bytes).unwrap();
+    }
+
+    #[test]
+    fn physical_words_follow_assigned_blocks_across_nested_splits() {
+        use quire_core::diagnostics::WarningDetail;
+        use quire_core::model::NodeKind;
+
+        let mut work = make_flat_work(4, 5);
+        let mut inner = work.tree.remove(1);
+        inner.kind = NodeKind::Part;
+        inner.children = work.tree.split_off(1);
+        inner.children[1].blocks =
+            vec![Block::paragraph(vec![Inline::Text("long ".repeat(30_000))])];
+        work.tree[0].kind = NodeKind::Volume;
+        work.tree[0].children.push(inner);
+
+        let mut session = common::make_session(work, false).unwrap();
+        session.set_max_compile_pages_override(Some(32));
+        let (limit, _) = session.effective_compile_limits_info();
+        for specs in [
+            books(&[&[1, 2, 3, 4]]),
+            books(&[&[1], &[2, 3, 4]]),
+            books(&[&[1, 2], &[3, 4]]),
+            books(&[&[1, 2, 3]]),
+        ] {
+            let preview = session
+                .preview_physical_splits(specs.clone(), None)
+                .unwrap();
+            let applied = session.set_physical_splits(specs).unwrap();
+            reopen(&mut session);
+            let report = session.inspect_structure(0, 1).unwrap();
+            assert_eq!(report.total_words, 30_015);
+            assert_eq!(report.tree[0].word_count, report.total_words);
+            assert_eq!(report.tree[0].children[0].word_count, 30_010);
+
+            let nodes = session.project().unwrap().work().unwrap().node_map();
+            for (i, volume) in report.volumes.iter().enumerate() {
+                let words: usize = volume
+                    .node_ids
+                    .iter()
+                    .flat_map(|id| &nodes[id].blocks)
+                    .map(Block::word_count)
+                    .sum();
+                for estimate in [&preview.volumes[i], &applied[i], volume] {
+                    assert_eq!(estimate.word_count, words, "{:?}", volume.node_ids);
+                }
+                let warning =
+                    preview.volumes[i]
+                        .structured_warnings
+                        .iter()
+                        .find_map(|w| match w.detail {
+                            Some(WarningDetail::SplitCompileLimitExceeded { words, .. }) => {
+                                Some(words)
+                            }
+                            _ => None,
+                        });
+                assert_eq!(warning, (words > limit).then_some(words));
+            }
+        }
+        for node in session
+            .project()
+            .unwrap()
+            .work()
+            .unwrap()
+            .reading_order_nodes()
+        {
+            let view = session.read_chapter(node.id, 0, 1).unwrap();
+            assert_eq!(
+                view.word_count,
+                node.blocks.iter().map(Block::word_count).sum::<usize>()
+            );
+        }
+    }
+
+    #[test]
+    fn physical_words_of_descendants_do_not_force_a_sliced_parent_preview() {
+        use quire_core::model::NodeKind;
+        use quire_core::typeset::PreviewFormat;
+
+        let mut work = make_flat_work(2, 30_000);
+        let child = work.tree.pop().unwrap();
+        work.tree[0].kind = NodeKind::Book;
+        work.tree[0].blocks = vec![Block::paragraph(vec![Inline::Text("Opening.".into())])];
+        work.tree[0].children.push(child);
+        let mut session = common::make_session(work, true).unwrap();
+        let preview = session
+            .preview_chapter(1, Some(NodeId(1)), 2, PreviewFormat::Svg)
+            .unwrap();
+        assert!(!preview.total_pages_estimated);
+        assert!(!preview.truncated);
+    }
+
+    #[test]
+    fn split_previews_count_dividers_from_the_first_included_leaf() {
+        use quire_core::diagnostics::WarningDetail;
+        use quire_core::model::NodeKind;
+
+        let mut work = make_flat_work(6, 5);
+        let mut second = work.tree.remove(3);
+        second.children = work.tree.split_off(3);
+        let mut first = work.tree.remove(1);
+        first.children = work.tree.split_off(1);
+        for part in [&mut first, &mut second] {
+            part.kind = NodeKind::Part;
+            part.title = "Interlude".into();
+        }
+        work.tree[0].kind = NodeKind::Volume;
+        work.tree[0].children = vec![first, second];
+
+        let mut session = common::make_session(work, false).unwrap();
+        for specs in [
+            books(&[&[1], &[2], &[3], &[4], &[5, 6]]),
+            books(&[&[2], &[3], &[5], &[6]]),
+            books(&[&[1, 2], &[3, 5], &[6]]),
+            books(&[&[3], &[4, 5], &[6]]),
+        ] {
+            let applied = session.set_physical_splits(specs.clone()).unwrap();
+            session.undo().unwrap();
+            let limit = applied.iter().map(|v| v.estimated_pages).min().unwrap();
+            for cap in [limit, limit - 1] {
+                session.set_max_compile_pages_override(Some(cap));
+                let preview = session
+                    .preview_physical_splits(specs.clone(), None)
+                    .unwrap();
+                assert_eq!(preview.volumes.len(), applied.len());
+                for (draft, book) in preview.volumes.iter().zip(&applied) {
+                    assert_eq!(draft.node_ids, book.node_ids);
+                    assert_eq!(
+                        draft.estimated_pages, book.estimated_pages,
+                        "{:?}",
+                        book.node_ids
+                    );
+                    assert_eq!(
+                        draft.estimated_signature_plan,
+                        book.estimated_signature_plan
+                    );
+                    let warned = draft.structured_warnings.iter().any(|w| {
+                        matches!(
+                            w.detail,
+                            Some(WarningDetail::SplitCompileLimitExceeded { .. })
+                        )
+                    });
+                    assert_eq!(warned, book.estimated_pages > cap);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn flat_work_has_an_empty_continuation_set_for_each_book_id() {
+        let mut session = common::make_session(make_flat_work(4, 5), false).unwrap();
+        session
+            .set_physical_splits(books(&[&[1, 2], &[3, 4]]))
+            .unwrap();
+        let mut project = session.project().unwrap().clone();
+        project.volumes[0].id = 7;
+        let continued = project.containers_continued_all();
+        assert_eq!(continued.len(), project.volumes.len());
+        for book in &project.volumes {
+            assert!(continued[&book.id].is_empty());
+        }
+    }
+
+    #[test]
+    fn restored_openers_follow_book_order_independent_of_archive_ids() {
+        let mut session = common::make_session(make_flat_work(6, 8), false).unwrap();
+        session
+            .set_physical_splits(books(&[&[1, 2], &[3, 4], &[5, 6]]))
+            .unwrap();
+        let mut project = session.project().unwrap().clone();
+        for (vol, id) in project.volumes.iter_mut().zip([7, 1, 4]) {
+            vol.id = id;
+        }
+        let bytes = super::export_project_archive(&project).unwrap();
+        session.load_project_archive(&bytes).unwrap();
+        set_excluded(&mut session, 3, true);
+        set_excluded(&mut session, 5, true);
+        reopen(&mut session);
+        let report = session.inspect_structure(0, 1).unwrap();
+        assert_eq!(report.excluded_openers.get(&1), Some(&NodeId(3)));
+        assert_eq!(report.excluded_openers.get(&4), Some(&NodeId(5)));
+        set_excluded(&mut session, 3, false);
+        set_excluded(&mut session, 5, false);
+        assert_eq!(session.project().unwrap().volumes, project.volumes);
+    }
+
+    #[test]
+    fn excluded_count_tracks_whole_work_across_tree_windows_and_history() {
+        let mut session = common::make_session(make_flat_work(8, 8), false).unwrap();
+        session
+            .set_physical_splits(books(&[&[1, 2, 4], &[5, 6, 7]]))
+            .unwrap();
+        let check = |session: &QuireSession, expected| {
+            for (offset, limit) in [(0, 0), (0, 1), (3, 3), (0, 8)] {
+                let report = session.inspect_structure(offset, limit).unwrap();
+                assert_eq!(report.excluded_node_count, expected);
+            }
+        };
+        check(&session, 2);
+        set_excluded(&mut session, 5, true);
+        check(&session, 3);
+        session.undo().unwrap();
+        check(&session, 2);
+        session.redo().unwrap();
+        reopen(&mut session);
+        check(&session, 3);
+    }
+
+    #[test]
+    fn excluding_the_last_chapter_preserves_each_book_and_its_history() {
+        use quire_core::error::{ErrorCode, ErrorReason};
+        use quire_core::model::NodeKind;
+        use quire_core::session::ImpositionPatch;
+
+        for book in 1..=3 {
+            let mut session = common::make_session(make_flat_work(6, 8), false).unwrap();
+            session
+                .set_physical_splits(books(&[&[1, 2], &[3, 4], &[5, 6]]))
+                .unwrap();
+            session
+                .set_imposition(
+                    book,
+                    ImpositionPatch {
+                        page_range: Some(Some("1".into())),
+                        custom_signatures: Some(Some(vec![2])),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let original = session.project().unwrap().volumes.clone();
+            let last = NodeId(2 * book);
+            let sibling = last.0 - 1;
+            set_excluded(&mut session, sibling, true);
+            let partial = session.project().unwrap().volumes.clone();
+            set_excluded(&mut session, sibling, false);
+            session.undo().unwrap();
+            let version = session.state_version();
+            let history = (session.undo_depth(), session.redo_depth());
+
+            for combined in [false, true] {
+                let error = session
+                    .update_node(
+                        last,
+                        combined.then(|| "New title".into()),
+                        combined.then_some(NodeKind::FrontMatter),
+                        Some(true),
+                    )
+                    .unwrap_err()
+                    .to_structured();
+                assert_eq!(error.code, ErrorCode::InvalidInput);
+                assert_eq!(error.reason, Some(ErrorReason::WouldEmptyBook));
+                let project = session.project().unwrap();
+                assert_eq!(project.volumes, partial);
+                let chapter = project.work().unwrap().find_node(last).unwrap();
+                assert_eq!(chapter.title, format!("Chapter {}", last.0));
+                assert_eq!(chapter.kind, NodeKind::Chapter);
+                assert_eq!(session.state_version(), version);
+                assert_eq!((session.undo_depth(), session.redo_depth()), history);
+            }
+
+            session.redo().unwrap();
+            assert_eq!(session.project().unwrap().volumes, original);
+            session.undo().unwrap();
+            reopen(&mut session);
+            assert_eq!(session.project().unwrap().volumes, partial);
+            set_excluded(&mut session, sibling, false);
+            assert_eq!(session.project().unwrap().volumes, original);
+        }
+    }
+
+    #[test]
+    fn adjacent_exclusions_restore_the_original_books_and_overrides_in_any_order() {
+        for boundary in [4, 8] {
+            for reverse in [false, true] {
+                let mut session = common::make_session(make_flat_work(12, 8), false).unwrap();
+                session
+                    .set_physical_splits(books(&[&[1, 2, 3, 4], &[5, 6, 7, 8], &[9, 10, 11, 12]]))
+                    .unwrap();
+                let mut patch = TypographyPatch::default();
+                patch.chapter_overrides.insert(
+                    NodeId(boundary + 1),
+                    Some(ChapterOverridePatch {
+                        tracking_em: Some(0.08),
+                        ..Default::default()
+                    }),
+                );
+                session.set_typography(boundary / 4 + 1, patch).unwrap();
+                let original = session.project().unwrap().volumes.clone();
+
+                // Both sides of a split lose chapters, including consecutive openers.
+                let mut removed = [boundary - 1, boundary, boundary + 1, boundary + 2];
+                for id in removed {
+                    set_excluded(&mut session, id, true);
+                }
+                let partial = session.project().unwrap().volumes.clone();
+                session.undo().unwrap();
+                session.redo().unwrap();
+                if reverse {
+                    reopen(&mut session);
+                    removed.reverse();
+                }
+                let book = boundary / 4 + 1;
+                for id in removed {
+                    let report = session.inspect_structure(0, 1).unwrap();
+                    let printed = &report.volumes[(book - 1) as usize].node_ids;
+                    let expected = (printed[0].0 > boundary + 1).then_some(NodeId(boundary + 1));
+                    assert_eq!(report.excluded_openers.get(&book).copied(), expected);
+                    set_excluded(&mut session, id, false);
+                }
+                assert!(
+                    session
+                        .inspect_structure(0, 1)
+                        .unwrap()
+                        .excluded_openers
+                        .is_empty()
+                );
+                assert_eq!(session.project().unwrap().volumes, original);
+                for _ in removed {
+                    session.undo().unwrap();
+                }
+                assert_eq!(session.project().unwrap().volumes, partial);
+                for _ in removed {
+                    session.redo().unwrap();
+                }
+                assert_eq!(session.project().unwrap().volumes, original);
+            }
+        }
+    }
+
+    #[test]
+    fn restoration_follows_surviving_books_without_crossing_new_splits() {
+        let mut session = common::make_session(make_flat_work(7, 8), false).unwrap();
+        session
+            .set_physical_splits(books(&[&[1], &[2, 3], &[4, 5, 6, 7]]))
+            .unwrap();
+        set_excluded(&mut session, 4, true);
+        // Explicitly remove the first book, then mark its gap intentional.
+        session
+            .set_physical_splits(books(&[&[2, 3], &[5, 6, 7]]))
+            .unwrap();
+        set_excluded(&mut session, 1, true);
+        reopen(&mut session);
+        let report = session.inspect_structure(0, 0).unwrap();
+        assert_eq!(report.excluded_openers.get(&2), Some(&NodeId(4)));
+        set_excluded(&mut session, 4, false);
+        assert_eq!(
+            session.project().unwrap().volumes[1].node_ids,
+            [4, 5, 6, 7].map(NodeId)
+        );
+
+        set_excluded(&mut session, 4, true);
+        set_excluded(&mut session, 5, true);
+        session
+            .set_physical_splits(books(&[&[2, 3, 5], &[6, 7]]))
+            .unwrap();
+        reopen(&mut session);
+        assert!(
+            session
+                .inspect_structure(0, 0)
+                .unwrap()
+                .excluded_openers
+                .is_empty()
+        );
+        set_excluded(&mut session, 4, false);
+        assert_eq!(
+            session.project().unwrap().volumes[0].node_ids,
+            [2, 3, 4, 5].map(NodeId)
+        );
+        assert_eq!(
+            session.project().unwrap().volumes[1].node_ids,
+            [6, 7].map(NodeId)
+        );
+    }
+
+    #[test]
+    fn excluded_heading_splits_and_merges_keep_their_book_after_reload() {
+        let mut work = make_flat_work(5, 8);
+        work.tree[2].blocks.extend([
+            Block::heading(2, vec![Inline::Text("Second scene".into())]),
+            Block::paragraph(vec![Inline::Text("Another paragraph.".into())]),
+        ]);
+        let mut session = common::make_session(work, false).unwrap();
+        session
+            .set_physical_splits(books(&[&[1, 2], &[3, 4, 5]]))
+            .unwrap();
+        set_excluded(&mut session, 3, true);
+        let created = session
+            .split_literary_at_heading(NodeId(3), 1)
+            .unwrap()
+            .created_node_id;
+        reopen(&mut session);
+        set_excluded(&mut session, created.0, false);
+        assert_eq!(
+            session.project().unwrap().volumes[1].node_ids,
+            [created, NodeId(4), NodeId(5)]
+        );
+        session.undo().unwrap();
+        session.merge_literary_with_previous(created).unwrap();
+        reopen(&mut session);
+        set_excluded(&mut session, 3, false);
+        assert_eq!(
+            session.project().unwrap().volumes[1].node_ids,
+            [3, 4, 5].map(NodeId)
+        );
+    }
+}
+
 #[test]
 fn auto_split_without_node_ids_keeps_manual_chapter_exclusions() {
     let mut session = common::make_session(make_flat_work(8, 4000), false).unwrap();
@@ -1341,12 +1927,23 @@ fn set_imposition_reports_the_compiled_plan_not_the_word_count_estimate() {
 
 #[test]
 fn set_imposition_refreshes_compiled_imposition_warnings() {
+    use quire_core::diagnostics::{StructuredWarning, WarningDetail};
+
     let Some(mut sess) = common::make_session(make_flat_work(6, 400), true) else {
         return;
     };
     let compiled = sess.compile_and_inspect(1).unwrap();
     assert!(compiled.total_pages >= 4, "fixture must span several pages");
-    let has = |warnings: &[String], prefix: &str| warnings.iter().any(|w| w.starts_with(prefix));
+    let has_short_schedule = |warnings: &[StructuredWarning]| {
+        warnings
+            .iter()
+            .any(|w| matches!(w.detail, Some(WarningDetail::CustomSignaturesShort { .. })))
+    };
+    let has_duplicate = |warnings: &[StructuredWarning]| {
+        warnings
+            .iter()
+            .any(|w| matches!(w.detail, Some(WarningDetail::PageRangeDuplicates { .. })))
+    };
 
     // One 1-sheet signature cannot hold the book: the engine pads with trailing signatures.
     let short = sess
@@ -1359,9 +1956,9 @@ fn set_imposition_refreshes_compiled_imposition_warnings() {
         )
         .unwrap();
     let warnings = short
-        .compiled_warnings
+        .compiled_structured_warnings
         .expect("a compiled volume reports its compiled warnings");
-    assert!(has(&warnings, "custom_signatures sums to "), "{warnings:?}");
+    assert!(has_short_schedule(&warnings), "{warnings:?}");
 
     // Fixing the schedule clears its warning; a duplicating page range raises its own.
     let dup = sess
@@ -1374,12 +1971,9 @@ fn set_imposition_refreshes_compiled_imposition_warnings() {
             },
         )
         .unwrap();
-    let warnings = dup.compiled_warnings.unwrap();
-    assert!(
-        !has(&warnings, "custom_signatures sums to "),
-        "{warnings:?}"
-    );
-    assert!(has(&warnings, "page_range selects "), "{warnings:?}");
+    let warnings = dup.compiled_structured_warnings.unwrap();
+    assert!(!has_short_schedule(&warnings), "{warnings:?}");
+    assert!(has_duplicate(&warnings), "{warnings:?}");
 
     let fixed = sess
         .set_imposition(
@@ -1390,10 +1984,12 @@ fn set_imposition_refreshes_compiled_imposition_warnings() {
             },
         )
         .unwrap();
-    let warnings = fixed.compiled_warnings.unwrap();
-    assert!(!has(&warnings, "page_range selects "), "{warnings:?}");
+    let warnings = fixed.compiled_structured_warnings.unwrap();
+    assert!(!has_duplicate(&warnings), "{warnings:?}");
     // The view matches what a fresh compile reports for the same settings.
-    assert_eq!(warnings, sess.compile_and_inspect(1).unwrap().warnings);
+    let fresh = sess.compile_and_inspect(1).unwrap();
+    assert_eq!(warnings, fresh.structured_warnings);
+    assert_eq!(fixed.compiled_warnings.unwrap(), fresh.warnings);
 }
 
 /// EPUB pages are typeset upright: a stored `source_rotation` is kept but never turns them.
@@ -2022,6 +2618,7 @@ fn contract_bounds_stale_preview_splits_images_and_special_pages() {
             "bindery",
             "atelier",
             &ReplaceOptions {
+                caption_placements: false,
                 case_sensitive: true,
                 include_titles: false,
                 whole_word: true,
@@ -2045,6 +2642,7 @@ fn contract_bounds_stale_preview_splits_images_and_special_pages() {
             find: "bindery".into(),
             replace: "atelier".into(),
             options: ReplaceOptions {
+                caption_placements: false,
                 case_sensitive: true,
                 include_titles: false,
                 whole_word: true,
@@ -2938,6 +3536,74 @@ fn book_pages_sequence_end_page_locales_added_pages_and_dry_run() {
 }
 
 #[test]
+fn selecting_a_part_title_preserves_its_children_and_round_trips_through_history() {
+    use quire_core::edit::{ChangeOccurrence, ReplaceOptions, SmartTypographyOptions};
+
+    for smart in [false, true] {
+        let mut work = make_flat_work(2, 1);
+        let mut chapters = std::mem::take(&mut work.tree);
+        chapters[0].title = "Chapter...".into();
+        work.tree.push(LiteraryNode {
+            id: NodeId(3),
+            kind: NodeKind::Part,
+            title: "Part...".into(),
+            blocks: Vec::new(),
+            children: chapters,
+        });
+        let mut session = common::make_session(work, false).unwrap();
+        let only = Some(vec![ChangeOccurrence {
+            node_id: NodeId(3),
+            block_index: None,
+            ordinal: 0,
+        }]);
+        if smart {
+            let report = session
+                .apply_smart_typography_with(
+                    None,
+                    false,
+                    &SmartTypographyOptions {
+                        only,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            assert_eq!(report.substitutions, 1);
+            assert_eq!(report.by_node[0].own_count, Some(1));
+        } else {
+            let report = session
+                .replace_text_with(
+                    None,
+                    "...",
+                    "…",
+                    &ReplaceOptions {
+                        caption_placements: false,
+                        case_sensitive: true,
+                        include_titles: true,
+                        whole_word: false,
+                        samples: Default::default(),
+                        skip: None,
+                        only,
+                    },
+                    false,
+                )
+                .unwrap();
+            assert_eq!(report.replacements, 1);
+            assert_eq!(report.by_node[0].own_count, Some(1));
+        }
+        let check = |session: &QuireSession, expected: &str| {
+            let part = &session.project().unwrap().work().unwrap().tree[0];
+            assert_eq!(part.title, expected);
+            assert_eq!(part.children[0].title, "Chapter...");
+        };
+        check(&session, "Part…");
+        session.undo().unwrap();
+        check(&session, "Part...");
+        session.redo().unwrap();
+        check(&session, "Part…");
+    }
+}
+
+#[test]
 fn edit_proofing_skip_only_diff_marks_spans_caps_and_container_sums() {
     use quire_core::edit::{
         ChangeOccurrence, ReadChapterOptions, ReplaceOptions, SampleLocationKind, SampleWindow,
@@ -3070,6 +3736,7 @@ fn edit_proofing_skip_only_diff_marks_spans_caps_and_container_sums() {
             "alpha",
             "OMEGA",
             &ReplaceOptions {
+                caption_placements: false,
                 case_sensitive: false,
                 include_titles: true,
                 whole_word: true,
@@ -3086,6 +3753,7 @@ fn edit_proofing_skip_only_diff_marks_spans_caps_and_container_sums() {
         .find(|n| n.node_id == NodeId(10))
         .expect("Part Alpha container sum in by_node");
     assert!(part_entry.is_container);
+    assert_eq!(part_entry.own_count, Some(1));
     let ch1_count = dry
         .by_node
         .iter()
@@ -3143,6 +3811,7 @@ fn edit_proofing_skip_only_diff_marks_spans_caps_and_container_sums() {
             "alpha",
             "OMEGA",
             &ReplaceOptions {
+                caption_placements: false,
                 case_sensitive: false,
                 include_titles: true,
                 whole_word: true,
@@ -3169,6 +3838,7 @@ fn edit_proofing_skip_only_diff_marks_spans_caps_and_container_sums() {
             "alpha",
             "OMEGA",
             &ReplaceOptions {
+                caption_placements: false,
                 case_sensitive: false,
                 include_titles: false,
                 whole_word: true,
@@ -3201,6 +3871,7 @@ fn edit_proofing_skip_only_diff_marks_spans_caps_and_container_sums() {
             "alpha",
             &huge_repl,
             &ReplaceOptions {
+                caption_placements: false,
                 case_sensitive: false,
                 include_titles: false,
                 whole_word: false,
@@ -3219,6 +3890,7 @@ fn edit_proofing_skip_only_diff_marks_spans_caps_and_container_sums() {
             "alpha",
             "beta",
             &ReplaceOptions {
+                caption_placements: false,
                 case_sensitive: true,
                 include_titles: false,
                 whole_word: false,
@@ -3246,6 +3918,7 @@ fn edit_proofing_skip_only_diff_marks_spans_caps_and_container_sums() {
             None,
             true,
             &SmartTypographyOptions {
+                caption_placements: false,
                 rules: None,
                 samples: SampleWindow {
                     limit: 0,
@@ -3271,6 +3944,7 @@ fn edit_proofing_skip_only_diff_marks_spans_caps_and_container_sums() {
     );
     assert!(smart_dry.by_node.iter().any(|n| n.node_id == NodeId(10)
         && n.is_container
+        && n.own_count == Some(0)
         && n.substitutions == smart_dry.substitutions));
 
     // Skip occurrence 0 (the `--` dash in block 2) while applying all other smart typography in Ch 1.
@@ -3279,6 +3953,7 @@ fn edit_proofing_skip_only_diff_marks_spans_caps_and_container_sums() {
             Some(&[NodeId(1)]),
             false,
             &SmartTypographyOptions {
+                caption_placements: false,
                 rules: None,
                 samples: SampleWindow::default(),
                 skip: Some(vec![ChangeOccurrence {
@@ -3909,7 +4584,9 @@ fn prose_bearing_container_exclusions_and_splits_never_reexpand_children() {
         sess.project().unwrap().validate().unwrap();
 
         // Toggling exclude on prose-bearing container excludes only its intro prose cleanly.
+        assert_eq!(sess.inspect_structure(0, 1).unwrap().excluded_node_count, 0);
         sess.update_node(NodeId(1), None, None, Some(true)).unwrap();
+        assert_eq!(sess.inspect_structure(0, 1).unwrap().excluded_node_count, 1);
         assert_eq!(
             sess.project().unwrap().volumes[0].node_ids,
             vec![NodeId(2), NodeId(3)]
@@ -4775,6 +5452,59 @@ fn untitled_front_matter_and_chapter_resolved_titles_use_independent_ordinals() 
 }
 
 #[test]
+fn rejected_replacements_distinguish_wrong_source_from_expired_review() {
+    use quire_core::error::{ErrorCode, ErrorReason};
+    use quire_core::importer::ImporterRegistry;
+    use quire_core::session::ApplyReplaceManuscriptArgs;
+
+    let registry = ImporterRegistry::new().with_builtin_text_importers();
+    let mut session = common::make_session(make_flat_work(3, 20), false).unwrap();
+    let version = session.state_version();
+    for (name, bytes) in [
+        ("source.pdf", b"%PDF-1.7\n".to_vec()),
+        ("source.quire", session.export_project_archive().unwrap()),
+    ] {
+        let stage = session
+            .stage_replace_manuscript(
+                &registry,
+                Some("fresh.md"),
+                b"# New chapter\n\nNew text.".to_vec(),
+                Default::default(),
+            )
+            .unwrap();
+        let apply = |id: &str, digest: &str| ApplyReplaceManuscriptArgs {
+            stage_id: id.into(),
+            expected_state_version: version,
+            source_digest: digest.into(),
+        };
+        for args in [
+            apply("other", &stage.source_digest),
+            apply(&stage.stage_id, "other"),
+        ] {
+            let err = session
+                .apply_replace_manuscript(args)
+                .unwrap_err()
+                .to_structured();
+            assert_eq!(err.code, ErrorCode::InvalidInput);
+            assert_eq!(err.reason, Some(ErrorReason::ReplacementExpired));
+        }
+        let err = session
+            .stage_replace_manuscript(&registry, Some(name), bytes, Default::default())
+            .unwrap_err()
+            .to_structured();
+        assert_eq!(err.code, ErrorCode::InvalidInput);
+        assert_eq!(err.reason, Some(ErrorReason::ReplacePdfOrQuire));
+        let err = session
+            .apply_replace_manuscript(apply(&stage.stage_id, &stage.source_digest))
+            .unwrap_err()
+            .to_structured();
+        assert_eq!(err.code, ErrorCode::InvalidInput);
+        assert_eq!(err.reason, Some(ErrorReason::ReplacementExpired));
+        assert_eq!(session.state_version(), version);
+    }
+}
+
+#[test]
 fn replace_source_preserves_untitled_exclusions_and_containers_and_append_clears_decision() {
     let reg = quire_core::importer::ImporterRegistry::new()
         .with_importer(quire_core::importer::MarkdownImporter);
@@ -5288,6 +6018,7 @@ mod replace_source_properties {
                             drop_cap_asset: rng
                                 .bool_pct(60)
                                 .then(|| AssetId("initials/D.svg".into())),
+                            ..Default::default()
                         },
                     );
                 }
@@ -6095,8 +6826,7 @@ mod replace_source_properties {
                 tracked_leaf,
                 ChapterOverride {
                     leading_delta_pt: -0.3,
-                    tracking_em: 0.0,
-                    drop_cap_asset: None,
+                    ..Default::default()
                 },
             );
             project.volumes[0]
@@ -6220,8 +6950,7 @@ mod replace_source_properties {
                 NodeId(1),
                 ChapterOverride {
                     leading_delta_pt: -0.25,
-                    tracking_em: 0.0,
-                    drop_cap_asset: None,
+                    ..Default::default()
                 },
             );
             let dup_new = Work {
@@ -6340,8 +7069,7 @@ mod replace_source_properties {
                 NodeId(1),
                 ChapterOverride {
                     leading_delta_pt: -0.2,
-                    tracking_em: 0.0,
-                    drop_cap_asset: None,
+                    ..Default::default()
                 },
             );
             let opening_edit_new = Work {
@@ -6449,8 +7177,7 @@ mod replace_source_properties {
                 NodeId(1),
                 ChapterOverride {
                     leading_delta_pt: -0.3,
-                    tracking_em: 0.0,
-                    drop_cap_asset: None,
+                    ..Default::default()
                 },
             );
             let short_new = Work {
@@ -6724,6 +7451,7 @@ mod replace_source_properties {
                                     leading_delta_pt: 0.0,
                                     tracking_em: 0.0,
                                     drop_cap_asset: Some(drop_cap.clone()),
+                                    ..Default::default()
                                 },
                             );
                         }
@@ -6733,7 +7461,7 @@ mod replace_source_properties {
                                 ChapterOverride {
                                     leading_delta_pt: 0.5,
                                     tracking_em: 0.02,
-                                    drop_cap_asset: None,
+                                    ..Default::default()
                                 },
                             );
                         }
@@ -6876,6 +7604,43 @@ mod replace_source_properties {
     }
 }
 
+#[test]
+fn history_stamps_protect_both_stacks_across_intervening_edits_and_book_changes() {
+    let mut session = common::make_session(make_flat_work(2, 10), false).unwrap();
+    let archive = session.export_project_archive().unwrap();
+    let stamp = |s: &QuireSession| s.inspect_structure(0, 0).unwrap().state_version;
+    let first = stamp(&session);
+    session
+        .edit_block(NodeId(1), 0, "New opening".into())
+        .unwrap();
+    let edited = stamp(&session);
+    session.execute(CoreCommand::UndoAt(edited)).unwrap();
+    let undone = stamp(&session);
+    session.load_project_archive(&archive).unwrap();
+    session
+        .edit_block(NodeId(2), 0, "New ending".into())
+        .unwrap();
+    session
+        .edit_block(NodeId(1), 0, "Second opening".into())
+        .unwrap();
+    session.undo().unwrap();
+    let current = stamp(&session);
+    for stale in [first, edited, undone] {
+        for command in [CoreCommand::UndoAt(stale), CoreCommand::RedoAt(stale)] {
+            assert!(matches!(
+                session.execute(command),
+                Err(SessionError::StalePreview { expected, actual }) if expected == stale && actual == current
+            ));
+            assert_eq!(
+                (stamp(&session), session.undo_depth(), session.redo_depth()),
+                (current, 1, 1)
+            );
+        }
+    }
+    session.execute(CoreCommand::RedoAt(current)).unwrap();
+    assert_eq!((session.undo_depth(), session.redo_depth()), (2, 0));
+}
+
 /// Wire name of a JSON-reachable command; the exhaustive match makes a new variant fail here
 /// until its wire form is listed below.
 fn core_command_wire_name(cmd: &CoreCommand) -> &'static str {
@@ -6888,11 +7653,15 @@ fn core_command_wire_name(cmd: &CoreCommand) -> &'static str {
         CoreCommand::EditText(_) => "edit_text",
         CoreCommand::Undo => "undo",
         CoreCommand::Redo => "redo",
+        CoreCommand::UndoAt(_) => "undo_at",
+        CoreCommand::RedoAt(_) => "redo_at",
         CoreCommand::InspectImages(_) => "inspect_images",
         CoreCommand::ConfigureImage(_) => "configure_image",
+        CoreCommand::SetImageDpiCaps(_) => "set_image_dpi_caps",
         CoreCommand::ApplyBookAssetBatch(_) => "apply_book_asset_batch",
         CoreCommand::DiscardBookAssetBatch(_) => "discard_book_asset_batch",
         CoreCommand::ExportPreset(_) => "export_preset",
+        CoreCommand::InspectPreset(_) => "inspect_preset",
         CoreCommand::ApplyPreset(_) => "apply_preset",
         CoreCommand::ApplyReplaceManuscript(_) => "apply_replace_manuscript",
         CoreCommand::DiscardReplaceManuscript(_) => "discard_replace_manuscript",
@@ -6934,15 +7703,21 @@ fn every_json_core_command_parses_from_its_wire_form_and_byte_commands_do_not() 
         r#"{"read_chapter":{"node_id":1,"offset":0,"limit":40,"format":"markup","include_inlines":true}}"#,
         r#"{"edit_text":{"edit_block":{"node_id":1,"block_index":0,"new_text":"x","format":"plain","align":"center"}}}"#,
         r#"{"edit_text":{"delete_blocks":{"node_id":1,"block_indices":[0,2]}}}"#,
+        r#"{"edit_text":{"edit_block":{"node_id":1,"block_index":0,"align":"right","expected_state_version":3}}}"#,
+        r#"{"edit_text":{"delete_blocks":{"node_id":1,"block_indices":[1],"expected_state_version":4}}}"#,
         r#"{"edit_text":{"replace":{"scope_node_ids":[1],"find":"a","replace":"b","options":{"case_sensitive":true,"include_titles":false,"whole_word":true},"dry_run":true,"expected_state_version":2}}}"#,
         r#"{"edit_text":{"smart_typography":{"options":{"rules":["dashes"]},"dry_run":true}}}"#,
         r#""undo""#,
         r#""redo""#,
+        r#"{"undo_at":4}"#,
+        r#"{"redo_at":5}"#,
         r#"{"inspect_images":{"volume_id":1}}"#,
         r#"{"configure_image":{"asset_id":"img","spec":{}}}"#,
+        r#"{"set_image_dpi_caps":{"enabled":false}}"#,
         r#"{"apply_book_asset_batch":{"batch_id":"b","selected_asset_ids":["img"],"expected_state_version":1}}"#,
         r#"{"discard_book_asset_batch":{"batch_id":"b"}}"#,
         r#"{"export_preset":{"volume_id":1}}"#,
+        r#"{"inspect_preset":{"preset_json":"{}"}}"#,
         r#"{"apply_preset":{"preset_json":"{}","apply_direction":true}}"#,
         r#"{"apply_replace_manuscript":{"stage_id":"s","expected_state_version":1,"source_digest":"d"}}"#,
         r#"{"discard_replace_manuscript":{"stage_id":"s"}}"#,
@@ -6978,7 +7753,7 @@ fn every_json_core_command_parses_from_its_wire_form_and_byte_commands_do_not() 
     );
     assert_eq!(
         seen.len(),
-        26,
+        30,
         "every JSON command variant has a wire sample"
     );
 
@@ -6991,6 +7766,8 @@ fn every_json_core_command_parses_from_its_wire_form_and_byte_commands_do_not() 
         r#"{"generate_calibration_sheet":{}}"#,
         r#"{"inspect_structure":{"tree_offset":"0"}}"#,
         r#"{"toggle_node_excluded":{"node_id":1}}"#,
+        r#"{"undo_at":null}"#,
+        r#"{"redo_at":-1}"#,
         r#"{"edit_text":{"delete_block":{"node_id":1,"block_index":0}}}"#,
         r#"{"organize_literary":{"update":{"node_id":1,"extra":true}}}"#,
     ] {

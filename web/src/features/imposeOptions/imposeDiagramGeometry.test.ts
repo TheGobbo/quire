@@ -14,7 +14,9 @@ import { makeTestVolumeSettings, TEST_CONTRACT_BOUNDS } from '@/state/store/test
 import { createDiagramScale } from '@/ui/diagram';
 import { initSync, WasmQuireSession } from '@/wasm-pkg/quire_wasm.js';
 import {
+  blockNumberFits,
   buildImposeScaleSpecs,
+  computeCreepEdge,
   computeSchematicDuplexShift,
   computeSchematicSewingStations,
   computeSheetDiagramGeo,
@@ -51,9 +53,9 @@ afterAll(() => {
   session.free();
 });
 
-/** The sheet the core imposes for `spec`, as the Studio's preview receives it. */
-function coreSheet(spec: ImpositionSpec, query: ImpositionPreviewQuery = {}): SheetGeometry {
-  const res = JSON.parse(
+/** The imposition result received by Studio, including the real shift per bifolium. */
+function corePreview(spec: ImpositionSpec, query: ImpositionPreviewQuery = {}): ImpositionPreviewResult {
+  return JSON.parse(
     session.execute_command(
       JSON.stringify({
         preview_imposition: {
@@ -63,7 +65,10 @@ function coreSheet(spec: ImpositionSpec, query: ImpositionPreviewQuery = {}): Sh
       }),
     ),
   ) as ImpositionPreviewResult;
-  return res.sheet;
+}
+
+function coreSheet(spec: ImpositionSpec, query: ImpositionPreviewQuery = {}): SheetGeometry {
+  return corePreview(spec, query).sheet;
 }
 
 const near = (a: number, b: number) => Math.abs(a - b) < 1e-6;
@@ -81,10 +86,31 @@ function rowSpans(g: SheetDiagramGeo): Array<[number, number]> {
 }
 
 describe('Impose schematic diagram geometry invariants', () => {
+  it('keeps room for every digit and turns the label with its block at any zoom', () => {
+    for (const box of [PHONE_BOX, DESKTOP_BOX]) {
+      const scale = createDiagramScale(box, IMPOSE_SHEET_LONG, 210);
+      for (const framed of [false, true]) {
+        let previous = 0;
+        for (const label of [1, 10, 100, 1000, 10000]) {
+          const fits = (angle: number, w: number, h: number) =>
+            blockNumberFits({ label, angle }, scale, scale.u(w), scale.u(h), framed);
+          const widths = Array.from({ length: 64 }, (_, i) => i + 1);
+          const first = widths.find((w) => fits(0, w, 24))!;
+          expect(first).toBeGreaterThan(previous);
+          previous = first;
+          for (const angle of [0, 90, 180, 270]) {
+            const turned = angle === 90 || angle === 270;
+            expect(widths.map((w) => turned ? fits(angle, 24, w) : fits(angle, w, 24)))
+              .toEqual(widths.map((w) => w >= first));
+          }
+        }
+      }
+    }
+  });
+
   it('binds every scale spec max directly to ContractBounds and keeps scaling strictly monotonic', () => {
     expect(specs.sheetMargin.max).toBe(bounds.sheet_margin_mm.max);
     expect(specs.creep.max).toBe(bounds.creep_mm.max);
-    expect(specs.creepEdge.max).toBe(bounds.creep_mm.max);
     expect(specs.caliper.max).toBe(bounds.paper_caliper_mm.max);
     expect(specs.tape.max).toBe(bounds.sewing_tape_width_mm.max);
     expect(specs.sewInset.max).toBe(bounds.sewing_margin_mm.max);
@@ -198,7 +224,7 @@ describe('Impose schematic diagram geometry invariants', () => {
             trim_marks: true,
             spine_bounds_marks: true,
             collation_marks: true,
-            sewing_marks: { mode, stations: 5, margin_mm: 15, tape_width_mm: 10, style: 'crosshair' },
+            sewing_marks: { mode, stations: 5, margin_mm: 10, tape_width_mm: 10, style: 'crosshair' },
           });
           // Signature-centre sewing prints on whichever side holds the centrefold.
           const front = coreSheet(imp);
@@ -260,6 +286,18 @@ describe('Impose schematic diagram geometry invariants', () => {
     expect(rects[0]).toEqual({ l: 7, t: 7, w: 6, h: 6 });
     expect(rects[1]).toEqual({ l: 98, t: 8, w: 4, h: 6 });
     expect(markHitRects([], 2)).toEqual([]);
+  });
+
+  it('splits close targets along a fold without shrinking their free sides', () => {
+    for (const gap of [0.25, 1, 3, 10, 24]) {
+      const tick = { l: 10, t: 0, w: 0, h: 6 };
+      const block = { l: 8, t: 6 + gap, w: 4, h: 8 };
+      const [upper] = markHitRects([tick], 8, [block]);
+      const [lower] = markHitRects([block], 8, [tick]);
+      expect(upper.t + upper.h).toBeLessThanOrEqual(lower.t);
+      expect(upper.t).toBe(-8);
+      expect(lower.t + lower.h).toBe(block.t + block.h + 8);
+    }
   });
 
   it('grows a short stroke about its midpoint and keeps a long one as printed', () => {
@@ -354,6 +392,87 @@ describe('Impose schematic diagram geometry invariants', () => {
     expect(yPos.dy).toBeLessThan(0);
   });
 
+  it.each([
+    { margin_mm: 40, tape_width_mm: 12, centres: [40, 50, 60], holes: [40, 44, 56, 60] },
+    { margin_mm: 20, tape_width_mm: 18, centres: [20, 40, 60, 80], holes: [20, 31, 49, 51, 69, 80] },
+    { margin_mm: 10, tape_width_mm: 0, centres: [10, 50, 90], holes: [10, 50, 90] },
+    { margin_mm: 10, tape_width_mm: 12, centres: [10, 90], holes: [10, 90] },
+  ])('matches the printed holes at $margin_mm mm inset and $tape_width_mm mm tape', ({
+    margin_mm, tape_width_mm, centres, holes,
+  }) => {
+    const sewing = {
+      mode: 'spine_outside' as const,
+      style: 'crosshair' as const,
+      stations: centres.length,
+      margin_mm,
+      tape_width_mm,
+    };
+    const imp = baseImp({ sewing_marks: sewing });
+    const { sheet, summary } = corePreview(imp, { source_page_w_mm: 70, source_page_h_mm: 100 });
+    expect(summary.sewing_layout).toEqual({
+      spine_height_mm: 100,
+      station_centres_mm: centres,
+      tape_width_mm: centres.length === 2 ? 0 : tape_width_mm,
+    });
+    const tail = sheet.cells[0].y;
+    const g = computeSheetDiagramGeo(imp, sheet, DESKTOP_BOX, specs);
+    const drawn = computeSchematicSewingStations(sheet.marks, sewing, g, specs);
+    expect(drawn.stations).toHaveLength(holes.length);
+    for (const [i, offset] of holes.entries()) {
+      const dot = sheet.marks.sewing_dots[i];
+      expect(dot.y + dot.h / 2).toBeCloseTo(tail + offset);
+      expect(sheet.marks.sewing_lines[i].y1).toBeCloseTo(tail + offset);
+      expect(drawn.stations[i].y).toBeCloseTo(g.printY(tail + offset));
+    }
+  });
+
+  it.each([
+    { margin_mm: bounds.sewing_margin_mm.max, tape_width_mm: 0 },
+    { margin_mm: bounds.sewing_margin_mm.min, tape_width_mm: bounds.sewing_tape_width_mm.max },
+  ])('warns and omits impossible marks at $margin_mm mm inset and $tape_width_mm mm tape', (values) => {
+    const sewing = {
+      mode: 'all_folios' as const,
+      style: 'crosshair' as const,
+      stations: bounds.sewing_stations.max,
+      ...values,
+    };
+    const imp = baseImp({ format: 'sextodecimo', sewing_marks: sewing });
+    const { sheet, summary, structured_warnings } = corePreview(imp);
+    expect(summary.sewing_layout ?? null).toBeNull();
+    expect(structured_warnings).toContainEqual(expect.objectContaining({
+      code: 'sewing_marks_suppressed',
+      detail: { kind: 'sewing_marks_suppressed' },
+      informational: false,
+    }));
+    expect(sheet.marks.sewing_lines).toHaveLength(0);
+    expect(sheet.marks.sewing_dots).toHaveLength(0);
+    const g = computeSheetDiagramGeo(imp, sheet, PHONE_BOX, specs);
+    expect(computeSchematicSewingStations(sheet.marks, sewing, g, specs).stations).toHaveLength(0);
+  });
+
+  it('keeps adjacent tape pairs in order even when the preferred spacing exceeds the page row', () => {
+    for (const format of FORMATS) {
+      const sewing = {
+        mode: 'all_folios' as const,
+        style: 'crosshair' as const,
+        stations: bounds.sewing_stations.max,
+        margin_mm: 12,
+        tape_width_mm: 1,
+      };
+      const imp = baseImp({ format, sewing_marks: sewing });
+      const model = coreSheet(imp);
+      const g = computeSheetDiagramGeo(imp, model, { w: 280, h: 110 }, specs);
+      const drawn = computeSchematicSewingStations(model.marks, sewing, g, specs);
+      expect(drawn.stations.length, format).toBeGreaterThan(0);
+      expect(drawn.tapeFloored, format).toBe(true);
+      for (let i = 1; i < drawn.stations.length; i++) {
+        const a = drawn.stations[i - 1];
+        const b = drawn.stations[i];
+        if (a.x === b.x) expect(a.y, format).toBeGreaterThan(b.y);
+      }
+    }
+  });
+
   it('widens a narrow tape pair to the tape floor without moving its centre or losing a station', () => {
     const sewing = {
       mode: 'spine_outside' as const,
@@ -378,6 +497,44 @@ describe('Impose schematic diagram geometry invariants', () => {
     for (let i = 1; i < ys.length - 1; i += 2) {
       expect(Math.abs(ys[i + 1] - ys[i])).toBeGreaterThanOrEqual(g.scale.u(specs.tape.lo) - 1e-6);
       expect((ys[i] + ys[i + 1]) / 2).toBeCloseTo((trueYs[i] + trueYs[i + 1]) / 2, 6);
+    }
+  });
+
+  it('keeps the folds fixed as compensation draws the ink inward to the outer text edge', () => {
+    for (const format of FORMATS) {
+      for (const caliper of [bounds.paper_caliper_mm.min, 0.105, bounds.paper_caliper_mm.max]) {
+        const edge = (creep: number | 'auto') => {
+          const imp = baseImp({
+            format,
+            sheets_per_signature: 3,
+            creep_mode: creep === 'auto' ? 'auto' : 'manual',
+            creep_mm: creep === 'auto' ? 0 : creep,
+          });
+          const { bifolium_creep_mm } = corePreview(imp, { caliper_mm: caliper });
+          return computeCreepEdge(bifolium_creep_mm, caliper, specs.caliper);
+        };
+        const flat = edge(0);
+        const auto = edge('auto');
+        const max = edge(bounds.creep_mm.max);
+        expect(flat.leaves.length).toBeGreaterThan(1);
+        expect(auto.leaves).toHaveLength(flat.leaves.length);
+        for (const [i, leaf] of flat.leaves.entries()) {
+          const aligned = auto.leaves[i];
+          const excessive = max.leaves[i];
+          expect(leaf.shift).toBe(0);
+          expect(aligned.radius).toBe(leaf.radius);
+          expect(aligned.edge).toBe(leaf.edge);
+          expect(excessive.edge).toBe(leaf.edge);
+          expect(aligned.inkEnd - aligned.shift).toBeCloseTo(flat.guideX, 6);
+          expect(excessive.shift).toBeGreaterThanOrEqual(aligned.shift);
+          expect(excessive.inkStart - excessive.shift).toBeGreaterThanOrEqual(flat.spineX);
+          if (i > 0) {
+            expect(leaf.radius).toBeLessThan(flat.leaves[i - 1].radius);
+            expect(leaf.edge).toBeGreaterThan(flat.leaves[i - 1].edge);
+            expect(leaf.inkEnd).toBeGreaterThan(flat.guideX);
+          }
+        }
+      }
     }
   });
 

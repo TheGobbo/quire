@@ -1,7 +1,6 @@
 import { type RefObject, useEffect, useLayoutEffect, useRef } from 'react';
+import { BookFileInput } from '@/features/BookFileInput';
 import { useI18n } from '@/i18n';
-import { IMPORT_ACCEPT } from '@/state/store/helpers';
-import { useStudioSelector } from '@/state/studioStore';
 import { useTopLayer } from '@/ui';
 import { TutorialBurst } from './TutorialBurst';
 import { TutorialPhoneDock } from './TutorialDock';
@@ -93,9 +92,7 @@ export function TutorialBottom() {
  * picker, which must outlive the tutorial it closes.
  */
 export function TutorialLayer() {
-  const { t } = useI18n();
   const { placement, pickerRef, burst, endBurst, notifySurfaceMount } = useTutorial();
-  const importDroppedFiles = useStudioSelector((s) => s.importDroppedFiles);
   useEffect(() => {
     notifySurfaceMount();
   }, [notifySurfaceMount]);
@@ -104,20 +101,7 @@ export function TutorialLayer() {
       <TutorialRing />
       {burst !== null && <TutorialBurst key={burst} onDone={endBurst} />}
       {placement.surface === 'strip' && placement.stripLayer && <TutorialStrip layered />}
-      <input
-        ref={pickerRef}
-        type="file"
-        multiple
-        accept={IMPORT_ACCEPT}
-        tabIndex={-1}
-        aria-label={t('tutorial.finish.importFile')}
-        className="q-sr-only"
-        onChange={(e) => {
-          const files = e.target.files;
-          if (files && files.length > 0) void importDroppedFiles(files);
-          e.target.value = '';
-        }}
-      />
+      <BookFileInput ref={pickerRef} testId="tutorial-input-file" />
     </>
   );
 }

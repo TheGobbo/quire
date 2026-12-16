@@ -372,6 +372,26 @@ fn phase2_http_endpoints_serve_assets_theme_css_and_shutdown() {
     assert!(asset_ok.starts_with("HTTP/1.1 200 OK"));
     assert!(asset_ok.contains("Content-Type: image/svg+xml"));
     assert!(asset_ok.contains("<svg "));
+    assert!(!asset_ok.contains("Content-Disposition:"));
+
+    for (id, flags, named) in [
+        ("fig-1", "download=1", true),
+        ("fig-1", "preview=1&download=1", false),
+        ("orn-1", "download=1", false),
+        ("orn-1", "category=ornaments", false),
+    ] {
+        let response = send_raw_http(
+            &state,
+            &format!(
+                "GET /api/asset?id={id}&{flags} HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\n\r\n"
+            ),
+        );
+        assert!(response.starts_with("HTTP/1.1 200 OK"));
+        assert_eq!(response.contains("Content-Disposition:"), named);
+        if named {
+            assert!(response.contains(r#"attachment; filename="fig-1.svg""#));
+        }
+    }
 
     let custom_ok = send_raw_http(
         &state,
@@ -487,6 +507,22 @@ fn http_cross_session_asset_sync_serves_and_evicts_via_api_asset() {
     assert!(b_get.starts_with("HTTP/1.1 200 OK"), "{b_get}");
     assert!(b_get.contains("<circle r=\"4\"/>"));
     assert!(srv_b.lock().unwrap().session.has_custom_asset("star-orn"));
+    let change = srv_b.lock().unwrap().session.state_version();
+    assert!(b_get.contains(&format!("X-Quire-Library-Revision: {change}\r\n")));
+    assert!(b_get.contains("X-Quire-Book-Asset-Revision: 0\r\n"));
+    // Even if the thumbnail response was lost, an unrelated command reports
+    // the same watermark. The writing session has no peer change to announce.
+    assert!(!reg_resp.contains("X-Quire-Library-Revision:"));
+    let limits = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"set_session_limits","arguments":{}}}"#;
+    let check = send_raw_http(
+        &state,
+        &format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid_b}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{limits}",
+            limits.len()
+        ),
+    );
+    assert!(check.contains(&format!("X-Quire-Library-Revision: {change}\r\n")));
+    assert_eq!(srv_b.lock().unwrap().session.state_version(), change);
 
     // Session A removes `star-orn` -> Session B immediately sees 404 and drops it from custom_assets!
     let rm_body = serde_json::json!({
@@ -510,6 +546,20 @@ fn http_cross_session_asset_sync_serves_and_evicts_via_api_asset() {
         ),
     );
     assert!(rm_resp.starts_with("HTTP/1.1 200 OK"), "{rm_resp}");
+
+    let thumbnail = send_raw_http(
+        &state,
+        &format!(
+            "GET /api/asset?id=star-orn&preview=1 HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid_b}\r\n\r\n"
+        ),
+    );
+    assert!(
+        thumbnail.starts_with("HTTP/1.1 204 No Content"),
+        "{thumbnail}"
+    );
+    assert!(thumbnail.contains("Cache-Control: no-store"));
+    assert!(thumbnail.contains("X-Quire-Book-Asset-Revision: 0\r\n"));
+    assert!(srv_b.lock().unwrap().session.state_version() > change);
 
     let b_after = send_raw_http(
         &state,
@@ -773,6 +823,33 @@ fn impose_preview_endpoint_returns_geometry_and_summary() {
     );
     assert_eq!(parsed["summary"]["pages_per_sheet"], 4);
     assert!(parsed["plan"]["total_sheets"].as_u64().unwrap_or(0) >= 8);
+
+    // A PDF preview must never fall back to schematic geometry after losing the project.
+    let (sid, _) = state.create_session().unwrap();
+    let session_header = format!("Mcp-Session-Id: {sid}\r\n");
+    for (header, volume_id, code) in [
+        ("", 1, "invalid_input"),
+        ("Mcp-Session-Id: expired\r\n", 1, "session_expired"),
+        (session_header.as_str(), 1, "no_project"),
+        (session_header.as_str(), 0, "invalid_input"),
+    ] {
+        let pdf_body = serde_json::json!({
+            "spec": ImpositionSpec::default(),
+            "source_volume_id": volume_id,
+        })
+        .to_string();
+        let response = send_raw_http(
+            &state,
+            &format!(
+                "POST /api/impose/preview HTTP/1.1\r\nHost: 127.0.0.1:7420\r\n{header}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{pdf_body}",
+                pdf_body.len()
+            ),
+        );
+        assert!(response.starts_with("HTTP/1.1 4"), "{response}");
+        let error: serde_json::Value =
+            serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(error["code"], code, "{response}");
+    }
 
     // Negative sheet dimensions and extreme logical_pages must return 400 Bad Request cleanly.
     let bad_spec = ImpositionSpec {
@@ -1300,6 +1377,10 @@ fn upload_and_download_tokens_are_session_scoped_and_revoked_on_delete_mcp() {
 }
 
 fn one_chapter_archive() -> Vec<u8> {
+    one_chapter_archive_with_assets(AssetStore::default())
+}
+
+fn one_chapter_archive_with_assets(assets: AssetStore) -> Vec<u8> {
     export_project_archive(&Project::from_work(Work {
         tree: vec![LiteraryNode {
             id: NodeId(1),
@@ -1308,7 +1389,7 @@ fn one_chapter_archive() -> Vec<u8> {
             blocks: Vec::new(),
             children: Vec::new(),
         }],
-        assets: AssetStore::default(),
+        assets,
         ..Default::default()
     }))
     .unwrap()
@@ -1587,6 +1668,59 @@ fn send_raw_http_bytes(state: &Arc<HttpAppState>, raw_req: &[u8]) -> Vec<u8> {
     client.read_to_end(&mut resp).unwrap();
     srv_handle.join().unwrap();
     resp
+}
+
+#[test]
+fn asset_previews_check_book_and_library_rasters_without_blocking_original_downloads() {
+    use base64::Engine;
+
+    // One pixel on a 9000 x 9000 GIF canvas. A preview would allocate the full canvas.
+    let large = base64::engine::general_purpose::STANDARD
+        .decode("R0lGODlhKCMoI4AAAAAAAP///ywAAAAAAQABAAACAUwAOw==")
+        .unwrap();
+    let small = br#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"/>"#;
+    let (tmp_root, host) = temp_host("asset-preview");
+    let pages = tmp_root.join("assets/pages");
+    fs::create_dir_all(&pages).unwrap();
+    fs::write(pages.join("book.svg"), small).unwrap();
+    fs::write(pages.join("library.svg"), &large).unwrap();
+    let state = Arc::new(
+        HttpAppState::new(
+            test_endpoints(),
+            false,
+            Arc::new(AtomicBool::new(false)),
+            host,
+        )
+        .unwrap(),
+    );
+    let (sid, srv) = state.create_session().unwrap();
+    let mut assets = AssetStore::default();
+    assets.insert("book", "image/gif", large.clone());
+    assets.insert("small", "image/svg+xml", small.to_vec());
+    srv.lock()
+        .unwrap()
+        .session
+        .load_project_archive(&one_chapter_archive_with_assets(assets))
+        .unwrap();
+
+    let fetch = |method: &str, query: &str| {
+        let req = format!(
+            "{method} /api/asset?id={query} HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\n\r\n"
+        );
+        send_raw_http_bytes(&state, req.as_bytes())
+    };
+    assert!(fetch("GET", "small&preview=1").ends_with(small));
+    for query in ["book", "library&category=pages"] {
+        for method in ["GET", "HEAD"] {
+            let preview = fetch(method, &format!("{query}&preview=1"));
+            assert!(preview.starts_with(b"HTTP/1.1 204 No Content\r\n"));
+            assert!(preview.ends_with(b"\r\n\r\n"));
+        }
+        let download = fetch("GET", query);
+        assert!(download.starts_with(b"HTTP/1.1 200 OK\r\n"));
+        assert!(download.ends_with(&large));
+    }
+    let _ = fs::remove_dir_all(tmp_root);
 }
 
 fn build_test_epub_with_crlf_mime() -> Vec<u8> {
@@ -3587,6 +3721,16 @@ fn http_structured_errors_skip_file_output_bookshelf_download_and_font_name() {
         "bookshelf download must return valid .quire zip archive"
     );
 
+    for kind in ["download", "cover"] {
+        let stale = send_raw_http(
+            &state,
+            &format!(
+                "GET /api/bookshelf/{kind}?id=shelf-dl-book&book_key=stale HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\n\r\n"
+            ),
+        );
+        assert!(stale.starts_with("HTTP/1.1 409 Conflict\r\n"), "{stale}");
+        assert!(stale.contains("\"code\":\"bookshelf_changed\""), "{stale}");
+    }
     let missing_dl = send_raw_http(
         &state,
         &format!(
@@ -3627,6 +3771,43 @@ fn http_structured_errors_skip_file_output_bookshelf_download_and_font_name() {
     let font_name_json: serde_json::Value =
         serde_json::from_str(font_name_resp.split("\r\n\r\n").nth(1).unwrap()).unwrap();
     assert_eq!(font_name_json["stored_name"], "源ノ明朝.otf");
+    assert_eq!(font_name_json["key"], "源ノ明朝.otf");
+
+    for (path, body, expected) in [
+        (
+            "ornament-name",
+            serde_json::json!({"filename":"f.svg","typed":"Οσ1","existing":["ΟΣ1"]}),
+            serde_json::json!("ΟΣ1"),
+        ),
+        (
+            "ornament-name",
+            serde_json::json!({"filename":"f.svg","typed":"COM¹","existing":[]}),
+            serde_json::json!(null),
+        ),
+        (
+            "ornament-name",
+            serde_json::json!({"filename":"花.png","typed":"","existing":["Ornament"]}),
+            serde_json::json!("ornament-2"),
+        ),
+        (
+            "font-name",
+            serde_json::json!({"filename":"Book.ttf","header_base64":"UEsDBA=="}),
+            serde_json::json!(true),
+        ),
+    ] {
+        let size = body.to_string().len();
+        let response = send_raw_http(
+            &state,
+            &format!(
+                "POST /api/{path} HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Type: application/json\r\nContent-Length: {size}\r\n\r\n{body}",
+            ),
+        );
+        assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
+        let result: serde_json::Value =
+            serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap();
+        let field = if path == "font-name" { "zip" } else { "id" };
+        assert_eq!(result.get(field), Some(&expected));
+    }
 
     // Non-font pre-checks return HTTP 200 with stored_name: null + structured error code
     // so browsers do not log console errors on expected upload rejections.

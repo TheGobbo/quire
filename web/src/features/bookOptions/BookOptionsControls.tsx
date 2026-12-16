@@ -91,7 +91,6 @@ export interface BlurCommitTextControlProps {
   ariaLabel: string;
   title?: string;
   placeholder?: string;
-  maxLength?: number;
   disabled?: boolean;
   testId: string;
   errorTestId: string;
@@ -104,28 +103,24 @@ export function BlurCommitTextControl({
   ariaLabel,
   title,
   placeholder,
-  maxLength,
   disabled = false,
   testId,
   errorTestId,
 }: BlurCommitTextControlProps) {
   return (
-    <div className={styles.textCommitWrap}>
-      <QInput
-        ariaLabel={ariaLabel}
-        title={title}
-        placeholder={placeholder}
-        maxLength={maxLength}
-        value={field.draft ?? committedValue}
-        disabled={disabled}
-        invalid={Boolean(field.error)}
-        testId={testId}
-        onChange={(val) => field.setDraft(val)}
-        onBlur={() => void field.commit()}
-        onEnter={() => void field.commit()}
-      />
-      <QFieldNote text={field.error} className={styles.fieldError} testId={errorTestId} />
-    </div>
+    <QInput
+      ariaLabel={ariaLabel}
+      title={title}
+      placeholder={placeholder}
+      value={field.draft ?? committedValue}
+      disabled={disabled}
+      inputRef={field.inputRef}
+      error={{ text: field.error, testId: errorTestId }}
+      testId={testId}
+      onChange={(val) => field.setDraft(val)}
+      onBlur={() => void field.commit()}
+      onEnter={() => void field.commit()}
+    />
   );
 }
 

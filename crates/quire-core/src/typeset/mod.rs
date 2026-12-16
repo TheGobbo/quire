@@ -3,8 +3,11 @@ mod font_zip;
 pub mod fonts;
 pub mod markup;
 mod preflight;
+mod printed_code;
 mod quarantine;
 mod script_fonts;
+mod text_bounds;
+pub(crate) use text_bounds::run_crosses_trim;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::num::NonZeroUsize;
@@ -22,8 +25,8 @@ use typst_pdf::PdfOptions;
 use typst_svg::SvgOptions;
 
 use crate::diagnostics::{
-    BookDiagnostics, StructuredWarning, WarningCode, WarningDetail, analyze_document,
-    detect_line_overflows,
+    BookDiagnostics, StructuredWarning, WarningCode, WarningDetail, analyze_document_with_sources,
+    detect_preview_warnings,
 };
 use crate::impose::ImpositionSpec;
 use crate::model::{
@@ -49,17 +52,24 @@ pub use markup::{
     effective_chapter_break_space_mm, generate_typst_source, resolve_end_page_lines_for_work,
     resolve_title_page_lines,
 };
+use markup::{
+    GlyphSources, collect_needed_assets, emit_added_page, emit_divider_page, emit_end_page,
+    emit_title_page,
+};
 pub(crate) use markup::{
     PreparedAssetCache, collect_book_needed_assets, generate_typst_source_with_options,
     prepare_virtual_assets_bytes, prepare_virtual_assets_with_prefix, volume_zero_heading_tracking,
 };
-use markup::{
-    collect_needed_assets, emit_added_page, emit_divider_page, emit_end_page, emit_title_page,
-};
+pub(crate) use preflight::MissingGlyphTracker;
 use preflight::{collect_content_warnings, collect_divider_warnings};
-pub use quarantine::{ActiveFontRef, FontQuarantineState, QuarantinedFontEntry, font_bytes_digest};
+pub use quarantine::{
+    ActiveFontRef, FontDecision, FontQuarantineState, QuarantinedFontEntry, font_bytes_digest,
+};
 use script_fonts::is_cursive_joining_char;
-pub(crate) use script_fonts::resolve_volume_font_stack;
+pub(crate) use script_fonts::{
+    FontScanSummary, FontScanText, SceneArtwork, is_ignorable_glyph_char,
+    resolve_volume_font_stack, volume_archive_fallbacks,
+};
 pub use script_fonts::{
     font_family_hints_cjk, is_cjk_language, preset_json_cjk_requirements, project_needs_cjk_fonts,
     str_contains_cjk, typography_patch_needs_cjk_fonts,
@@ -279,15 +289,28 @@ fn push_typst_warnings(
     }
 }
 
-/// Post-compile layout checks for chapter craft invariants:
-/// 1. Running heads truncated with an ellipsis (`<quire-head-truncated>`).
-/// 2. Wrapped chapter titles whose height exceeds the configured chapter top sink.
+pub(crate) fn chapter_leading_warning(
+    layout: &LayoutSpec,
+    node_id: NodeId,
+) -> Option<StructuredWarning> {
+    let (requested, effective) = markup::chapter_leading_pt(layout, node_id);
+    // Typst paragraph gaps are emitted to 0.001 pt. Ignore differences within that precision.
+    (requested < effective - 0.001)
+        .then(|| StructuredWarning::chapter_leading_limited(node_id.0, requested, effective))
+}
+
+/// Post-compile checks for code blocks, running heads and chapter titles.
 fn detect_craft_layout_warnings(
     document: &PagedDocument,
     layout: &LayoutSpec,
+    fonts: &FontRegistry,
+    window: std::ops::Range<usize>,
+    page_base: usize,
     out: &mut Vec<StructuredWarning>,
 ) {
-    // 1. Running heads truncated with an ellipsis.
+    printed_code::check(document, layout, fonts, window.clone(), page_base, out);
+
+    // Running heads truncated with an ellipsis.
     let head_label = Label::new(typst::utils::PicoStr::intern("quire-head-truncated"))
         .expect("valid static label");
     let trunc_elems = document
@@ -297,25 +320,30 @@ fn detect_craft_layout_warnings(
     if !trunc_elems.is_empty() {
         let mut seen: HashSet<String> = HashSet::new();
         let mut first_sample: Option<String> = None;
+        let mut first_page = None;
         for elem in &trunc_elems {
             if let Some(meta) = elem.to_packed::<MetadataElem>()
                 && let Value::Str(s) = &meta.value
+                && let Some(pos) = elem
+                    .location()
+                    .and_then(|loc| document.introspector().position(loc))
+                && window.contains(&(pos.page.get() - 1))
             {
                 let text = s.as_str().trim().to_string();
                 if !text.is_empty() && seen.insert(text.clone()) && first_sample.is_none() {
                     first_sample = Some(text);
+                    first_page = Some(page_base.saturating_add(pos.page.get()));
                 }
             }
         }
         if let Some(sample) = first_sample {
-            out.push(StructuredWarning::running_head_truncated(
-                seen.len(),
-                sample,
-            ));
+            out.push(
+                StructuredWarning::running_head_truncated(seen.len(), sample).on_page(first_page),
+            );
         }
     }
 
-    // 2. Wrapped chapter titles exceeding the configured chapter top sink.
+    // Wrapped chapter titles exceeding the configured chapter top sink.
     let ch_label = Label::new(typst::utils::PicoStr::intern("quire-chapter-heading"))
         .expect("valid static label");
     let headings = document
@@ -392,7 +420,7 @@ fn detect_craft_layout_warnings(
 
     let small_caps = layout.chapter_title_case == TextCase::SmallCaps;
     let mut exceed_count = 0usize;
-    let mut worst: Option<(String, f64)> = None;
+    let mut worst: Option<(String, f64, usize)> = None;
 
     for heading in &headings {
         let Some(loc) = heading.location() else {
@@ -401,7 +429,10 @@ fn detect_craft_layout_warnings(
         let Some(pos) = document.introspector().position(loc) else {
             continue;
         };
-        let page_idx = pos.page.get().saturating_sub(1);
+        let page_idx = pos.page.get() - 1;
+        if !window.contains(&page_idx) {
+            continue;
+        }
         let Some(page) = document.pages().get(page_idx) else {
             continue;
         };
@@ -445,20 +476,23 @@ fn detect_craft_layout_warnings(
                 && (title_size_pt >= 20.0 || title_height_mm > reported_sink_mm + 8.0);
             if exceeds {
                 exceed_count += 1;
-                if worst.as_ref().is_none_or(|(_, h)| title_height_mm > *h) {
-                    worst = Some((plain_title, title_height_mm));
+                if worst.as_ref().is_none_or(|(_, h, _)| title_height_mm > *h) {
+                    worst = Some((plain_title, title_height_mm, pos.page.get()));
                 }
             }
         }
     }
 
-    if let Some((sample_title, title_height_mm)) = worst {
-        out.push(StructuredWarning::chapter_title_exceeds_sink(
-            exceed_count,
-            sample_title,
-            title_height_mm,
-            reported_sink_mm,
-        ));
+    if let Some((sample_title, title_height_mm, page)) = worst {
+        out.push(
+            StructuredWarning::chapter_title_exceeds_sink(
+                exceed_count,
+                sample_title,
+                title_height_mm,
+                reported_sink_mm,
+            )
+            .on_page(Some(page_base.saturating_add(page))),
+        );
     }
 }
 
@@ -505,6 +539,10 @@ pub struct ChapterPreview {
     pub truncated: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub svgs: Vec<String>,
+    /// Figure occurrences in the typeset slice, in one-based chapter preview coordinates.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
+    pub image_pages: BTreeMap<String, usize>,
     #[serde(skip)]
     pub pdf_bytes: Option<Vec<u8>>,
     pub warnings: Vec<String>,
@@ -631,6 +669,7 @@ pub(crate) fn preview_chapter_window_with_cache(
         id: book.id,
         title: book.title.clone(),
         subtitle: book.subtitle.clone(),
+        subtitle_pattern: book.subtitle_pattern.clone(),
         author_line: book.author_line.clone(),
         node_ids: vec![node.id],
         toc: Default::default(),
@@ -654,7 +693,7 @@ pub(crate) fn preview_chapter_window_with_cache(
         .map(crate::structure::count_block_table_cells)
         .fold(0usize, usize::saturating_add);
     let exceeds_single_shot_budget = node.blocks.len() > MAX_PREVIEW_BLOCKS
-        || node.word_count() > MAX_PREVIEW_WORDS
+        || node.own_word_count() > MAX_PREVIEW_WORDS
         || chapter_chars > MAX_PREVIEW_CHARS
         || chapter_table_cells > MAX_PREVIEW_TABLE_CELLS
         || est_full_pages > MAX_PREVIEW_EST_PAGES;
@@ -811,7 +850,7 @@ pub(crate) fn preview_chapter_window_with_cache(
     // Never spend preview pages on outer Volume/Part half-title dividers; preview the chapter itself.
     let zero_heading_tracking = volume_zero_heading_tracking(work, book)
         || display_title.chars().any(is_cursive_joining_char);
-    let markup = generate_typst_source_with_options(
+    let source = generate_typst_source_with_options(
         work,
         &preview_book,
         &[effective_node],
@@ -821,9 +860,8 @@ pub(crate) fn preview_chapter_window_with_cache(
         Some(fonts),
         &BTreeSet::new(),
         zero_heading_tracking,
-    )
-    .markup;
-    let world = QuireWorld::new_with_bytes(library, markup, fonts, virtual_files);
+    );
+    let world = QuireWorld::new_with_bytes(library, source.markup, fonts, virtual_files);
     let warned = typst::compile::<PagedDocument>(&world);
     let mut structured_warnings = collect_content_warnings(
         work,
@@ -835,6 +873,7 @@ pub(crate) fn preview_chapter_window_with_cache(
         &prepared_assets,
         &bad_assets,
     );
+    structured_warnings.extend(source.warnings);
     if was_truncated {
         if slice_start_idx == 0 {
             structured_warnings.push(StructuredWarning::general(format!(
@@ -864,10 +903,9 @@ pub(crate) fn preview_chapter_window_with_cache(
         }
     };
 
-    detect_line_overflows(&document, &preview_book.layout, &mut structured_warnings);
-    detect_craft_layout_warnings(&document, &preview_book.layout, &mut structured_warnings);
-
     let slice_pages = document.pages().len();
+    let image_pages =
+        crate::diagnostics::preview_image_pages(&document, slice_start_idx, approx_page_base);
     let total_chapter_pages = stable_total_est
         .map(|est| est.max(approx_page_base.saturating_add(slice_pages)))
         .unwrap_or(slice_pages);
@@ -881,6 +919,38 @@ pub(crate) fn preview_chapter_window_with_cache(
     let effective_offset = approx_page_base.saturating_add(local_offset);
     let remaining = slice_pages.saturating_sub(local_offset);
     let limit = target_pages_clamped.min(remaining.max(1));
+    if let Some(warning) = chapter_leading_warning(&preview_book.layout, node.id) {
+        let first_page = (!was_truncated && remaining > 0).then_some(local_offset + 1);
+        structured_warnings.push(warning.on_page(first_page));
+    }
+    let window = local_offset..local_offset + limit;
+    detect_craft_layout_warnings(
+        &document,
+        &preview_book.layout,
+        fonts,
+        window.clone(),
+        approx_page_base,
+        &mut structured_warnings,
+    );
+    text_bounds::check_text_bounds(
+        &document,
+        window.clone(),
+        approx_page_base,
+        &mut structured_warnings,
+    );
+    detect_preview_warnings(
+        &document,
+        &preview_book.layout,
+        fonts,
+        &GlyphSources {
+            source: &world.source,
+            blocks: &source.blocks,
+            block_base: slice_start_idx,
+        },
+        window,
+        approx_page_base,
+        &mut structured_warnings,
+    );
 
     let res = match format {
         PreviewFormat::Svg => {
@@ -936,6 +1006,7 @@ pub(crate) fn preview_chapter_window_with_cache(
         rendered_pages,
         truncated: was_truncated
             || effective_offset.saturating_add(rendered_pages) < total_chapter_pages,
+        image_pages,
         svgs,
         pdf_bytes,
         warnings,
@@ -966,6 +1037,7 @@ pub fn preview_divider_page(
         extra_assets,
         image_overrides,
         format,
+        1,
         memory_profile,
         None,
     )
@@ -981,6 +1053,7 @@ pub(crate) fn preview_divider_page_with_cache(
     extra_assets: &AssetStore,
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
     format: PreviewFormat,
+    max_pages: usize,
     memory_profile: MemoryProfile,
     asset_cache: Option<&mut PreparedAssetCache>,
 ) -> Result<ChapterPreview, TypesetError> {
@@ -994,6 +1067,7 @@ pub(crate) fn preview_divider_page_with_cache(
         id: book.id,
         title: book.title.clone(),
         subtitle: book.subtitle.clone(),
+        subtitle_pattern: book.subtitle_pattern.clone(),
         author_line: book.author_line.clone(),
         node_ids: vec![container.id],
         toc: Default::default(),
@@ -1065,63 +1139,15 @@ pub(crate) fn preview_divider_page_with_cache(
         }
     };
 
-    let res = match format {
-        PreviewFormat::Svg => {
-            let opts = SvgOptions::default();
-            let pages: Vec<String> = document
-                .pages()
-                .iter()
-                .take(1)
-                .map(|page| typst_svg::svg(page, &opts))
-                .collect();
-            let count = pages.len();
-            Ok((pages, None, count))
-        }
-        PreviewFormat::Pdf => {
-            let pdf_options = PdfOptions {
-                ident: Smart::Auto,
-                creator: Smart::Custom(Some(format!("Quire {}", crate::model::QUIRE_VERSION))),
-                page_ranges: Some(PageRanges::new(vec![
-                    NonZeroUsize::new(1)..=NonZeroUsize::new(1),
-                ])),
-                tagged: false,
-                ..PdfOptions::default()
-            };
-            typst_pdf::pdf(&document, &pdf_options)
-                .map(|bytes| (Vec::new(), Some(bytes), 1))
-                .map_err(|errs| {
-                    let joined = errs
-                        .into_iter()
-                        .map(|e| e.message.to_string())
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    TypesetError::PdfExport(joined)
-                })
-        }
-    };
-    drop(document);
-    memory_profile.evict_typst_cache();
-    let (svgs, pdf_bytes, rendered_pages) = res?;
-
-    let warnings = structured_warnings
-        .iter()
-        .map(|w| w.message.clone())
-        .collect();
-
-    Ok(ChapterPreview {
-        node_id: container.id,
-        title: container_display_title,
+    render_named_preview(
+        document,
+        container.id,
+        container_display_title,
         format,
-        page_offset: 0,
-        total_chapter_pages: rendered_pages.max(1),
-        total_pages_estimated: false,
-        rendered_pages,
-        truncated: false,
-        svgs,
-        pdf_bytes,
-        warnings,
+        max_pages,
         structured_warnings,
-    })
+        memory_profile,
+    )
 }
 
 /// Fast single-page preview of a physical book's named special page (`TitlePage` or `EndPage`),
@@ -1147,6 +1173,7 @@ pub fn preview_special_page(
         extra_assets,
         image_overrides,
         format,
+        1,
         memory_profile,
         None,
     )
@@ -1162,6 +1189,7 @@ pub(crate) fn preview_special_page_with_cache(
     extra_assets: &AssetStore,
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
     format: PreviewFormat,
+    max_pages: usize,
     memory_profile: MemoryProfile,
     asset_cache: Option<&mut PreparedAssetCache>,
 ) -> Result<ChapterPreview, TypesetError> {
@@ -1175,6 +1203,7 @@ pub(crate) fn preview_special_page_with_cache(
         id: book.id,
         title: book.title.clone(),
         subtitle: book.subtitle.clone(),
+        subtitle_pattern: book.subtitle_pattern.clone(),
         author_line: book.author_line.clone(),
         node_ids: Vec::new(),
         toc: Default::default(),
@@ -1271,61 +1300,15 @@ pub(crate) fn preview_special_page_with_cache(
         }
     };
 
-    let res = match format {
-        PreviewFormat::Svg => {
-            let opts = SvgOptions::default();
-            let pages: Vec<String> = document
-                .pages()
-                .iter()
-                .take(1)
-                .map(|page| typst_svg::svg(page, &opts))
-                .collect();
-            let count = pages.len();
-            Ok((pages, None, count))
-        }
-        PreviewFormat::Pdf => {
-            let pdf_options = PdfOptions {
-                ident: Smart::Auto,
-                creator: Smart::Custom(Some(format!("Quire {}", crate::model::QUIRE_VERSION))),
-                page_ranges: Some(PageRanges::new(vec![
-                    NonZeroUsize::new(1)..=NonZeroUsize::new(1),
-                ])),
-                tagged: false,
-                ..PdfOptions::default()
-            };
-            typst_pdf::pdf(&document, &pdf_options)
-                .map(|bytes| (Vec::new(), Some(bytes), 1))
-                .map_err(|errs| {
-                    let joined = errs
-                        .into_iter()
-                        .map(|e| e.message.to_string())
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    TypesetError::PdfExport(joined)
-                })
-        }
-    };
-    drop(document);
-    memory_profile.evict_typst_cache();
-    let (svgs, pdf_bytes, rendered_pages) = res?;
-    let warnings = structured_warnings
-        .iter()
-        .map(|w| w.message.clone())
-        .collect();
-    Ok(ChapterPreview {
-        node_id: NodeId(0),
+    render_named_preview(
+        document,
+        NodeId(0),
         title,
         format,
-        page_offset: 0,
-        total_chapter_pages: rendered_pages.max(1),
-        total_pages_estimated: false,
-        rendered_pages,
-        truncated: false,
-        svgs,
-        pdf_bytes,
-        warnings,
+        max_pages,
         structured_warnings,
-    })
+        memory_profile,
+    )
 }
 
 /// Fast single-page preview of a user-added binder page, honoring custom artwork and
@@ -1351,6 +1334,7 @@ pub fn preview_added_page(
         extra_assets,
         image_overrides,
         format,
+        1,
         memory_profile,
         None,
     )
@@ -1366,6 +1350,7 @@ pub(crate) fn preview_added_page_with_cache(
     extra_assets: &AssetStore,
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
     format: PreviewFormat,
+    max_pages: usize,
     memory_profile: MemoryProfile,
     asset_cache: Option<&mut PreparedAssetCache>,
 ) -> Result<ChapterPreview, TypesetError> {
@@ -1380,6 +1365,7 @@ pub(crate) fn preview_added_page_with_cache(
         id: book.id,
         title: book.title.clone(),
         subtitle: book.subtitle.clone(),
+        subtitle_pattern: book.subtitle_pattern.clone(),
         author_line: book.author_line.clone(),
         node_ids: Vec::new(),
         toc: Default::default(),
@@ -1451,30 +1437,55 @@ pub(crate) fn preview_added_page_with_cache(
         }
     };
 
+    render_named_preview(
+        document,
+        NodeId(0),
+        page.name.clone(),
+        format,
+        max_pages,
+        structured_warnings,
+        memory_profile,
+    )
+}
+
+/// A title can wrap across pages on a small trim, and a blank leaf has two sides.
+/// Named previews always start at the first page and report the whole typeset span.
+fn render_named_preview(
+    document: PagedDocument,
+    node_id: NodeId,
+    title: String,
+    format: PreviewFormat,
+    max_pages: usize,
+    mut structured_warnings: Vec<StructuredWarning>,
+    memory_profile: MemoryProfile,
+) -> Result<ChapterPreview, TypesetError> {
+    let total_chapter_pages = document.pages().len();
+    let rendered_pages = total_chapter_pages.min(max_pages);
+    text_bounds::check_text_bounds(&document, 0..rendered_pages, 0, &mut structured_warnings);
+
     let res = match format {
         PreviewFormat::Svg => {
             let opts = SvgOptions::default();
-            let pages: Vec<String> = document
+            let pages = document
                 .pages()
                 .iter()
-                .take(1)
-                .map(|p| typst_svg::svg(p, &opts))
+                .take(rendered_pages)
+                .map(|page| typst_svg::svg(page, &opts))
                 .collect();
-            let count = pages.len();
-            Ok((pages, None, count))
+            Ok((pages, None))
         }
         PreviewFormat::Pdf => {
             let pdf_options = PdfOptions {
                 ident: Smart::Auto,
                 creator: Smart::Custom(Some(format!("Quire {}", crate::model::QUIRE_VERSION))),
                 page_ranges: Some(PageRanges::new(vec![
-                    NonZeroUsize::new(1)..=NonZeroUsize::new(1),
+                    NonZeroUsize::new(1)..=NonZeroUsize::new(rendered_pages),
                 ])),
                 tagged: false,
                 ..PdfOptions::default()
             };
             typst_pdf::pdf(&document, &pdf_options)
-                .map(|bytes| (Vec::new(), Some(bytes), 1))
+                .map(|bytes| (Vec::new(), Some(bytes)))
                 .map_err(|errs| {
                     let joined = errs
                         .into_iter()
@@ -1487,20 +1498,21 @@ pub(crate) fn preview_added_page_with_cache(
     };
     drop(document);
     memory_profile.evict_typst_cache();
-    let (svgs, pdf_bytes, rendered_pages) = res?;
+    let (svgs, pdf_bytes) = res?;
     let warnings = structured_warnings
         .iter()
         .map(|w| w.message.clone())
         .collect();
     Ok(ChapterPreview {
-        node_id: NodeId(0),
-        title: page.name.clone(),
+        node_id,
+        title,
         format,
         page_offset: 0,
-        total_chapter_pages: rendered_pages.max(1),
+        total_chapter_pages,
         total_pages_estimated: false,
         rendered_pages,
-        truncated: false,
+        truncated: rendered_pages < total_chapter_pages,
+        image_pages: BTreeMap::new(),
         svgs,
         pdf_bytes,
         warnings,
@@ -1733,9 +1745,15 @@ fn compile_document_with_cache(
         &prepared_assets,
         &bad_assets,
     );
-    if source.verse_paragraphs > 0 {
+    structured_warnings.extend(source.warnings);
+    structured_warnings.extend(
+        nodes
+            .iter()
+            .filter_map(|node| chapter_leading_warning(&book.layout, node.id)),
+    );
+    if source.blocks.verse_paragraphs > 0 {
         structured_warnings.push(StructuredWarning::verse_paragraphs_set(
-            source.verse_paragraphs,
+            source.blocks.verse_paragraphs,
         ));
     }
     push_typst_warnings(&mut structured_warnings, &warned.warnings, fonts);
@@ -1768,14 +1786,32 @@ fn compile_document_with_cache(
         });
     }
 
-    detect_craft_layout_warnings(&document, &book.layout, &mut structured_warnings);
+    detect_craft_layout_warnings(
+        &document,
+        &book.layout,
+        fonts,
+        0..document.pages().len(),
+        0,
+        &mut structured_warnings,
+    );
+    text_bounds::check_text_bounds(
+        &document,
+        0..document.pages().len(),
+        0,
+        &mut structured_warnings,
+    );
 
     let initial_messages: Vec<String> = structured_warnings
         .iter()
         .map(|w| w.message.clone())
         .collect();
-    let diagnostics = analyze_document(
+    let diagnostics = analyze_document_with_sources(
         &document,
+        Some(&GlyphSources {
+            source: &world.source,
+            blocks: &source.blocks,
+            block_base: 0,
+        }),
         book,
         &nodes,
         &titles_by_id,
@@ -2728,6 +2764,7 @@ mod tests {
             id: 1,
             title: "Volume 1".into(),
             subtitle: None,
+            subtitle_pattern: None,
             author_line: None,
             node_ids: vec![NodeId(1), NodeId(2)],
             toc: Default::default(),
@@ -2739,6 +2776,7 @@ mod tests {
             id: 2,
             title: "Volume 2".into(),
             subtitle: None,
+            subtitle_pattern: None,
             author_line: None,
             node_ids: vec![NodeId(3)],
             toc: Default::default(),
@@ -2856,7 +2894,19 @@ mod tests {
         };
         let fonts = FontRegistry::new();
         let nodes = work.reading_order_nodes();
-        let stack = resolve_volume_font_stack(&work, &book, &nodes, Some(&fonts), &[]);
+        let stack = resolve_volume_font_stack(
+            &super::FontScanText::new(
+                &work,
+                &work.resolved_titles(),
+                &BTreeMap::new(),
+                true,
+                super::SceneArtwork::Prepared(&Default::default()),
+            ),
+            &book,
+            &nodes,
+            Some(&fonts),
+            &[],
+        );
         assert!(stack.printed_layout.chapter_heading_font.is_none());
         assert!(stack.printed_layout.monospace_font.is_none());
         assert!(matches!(

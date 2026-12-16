@@ -77,12 +77,41 @@
   flex: none;
   display: flex;
   flex-direction: column;
-  max-height: min(58dvh, calc(100dvh - 190px));
+  /* Leave the chapter heading, marker and editable opening lines visible on short phones. */
+  max-height: clamp(45dvh, 100dvh - 360px, 58dvh);
   color: var(--q-ink-primary);
   background: var(--q-bg-surface);
   border-block-start: var(--q-border-w) solid var(--q-border-strong);
   border-radius: var(--q-radius-md) var(--q-radius-md) 0 0;
   box-shadow: var(--q-shadow-lg);
+}
+
+/* Keep the current action beside the book. The last check stays visible during advancement. */
+.phoneDock .scroll {
+  gap: var(--q-space-1);
+  padding-block: var(--q-space-1) var(--q-space-2);
+}
+
+.phoneDock .head .title {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--q-text-lg);
+  line-height: var(--q-leading-md);
+}
+
+/* The current instruction is a label. Reserve the larger touch targets for its controls. */
+.phoneDock .check {
+  min-height: calc(var(--q-leading-sm) + var(--q-space-3));
+}
+
+.phoneDock .foot {
+  padding-block: 6px;
+}
+
+.phoneDock .check[data-state='upcoming'],
+.phoneDock .check[data-state='done']:not(:last-child) {
+  display: none;
 }
 
 /* Pinned card: the top of the Craft Inspector column. */
@@ -119,6 +148,15 @@
   justify-content: space-between;
   gap: 8px;
   min-height: 28px;
+}
+
+/* The rail shares its header centre with the editor and review panes. */
+.rail .scroll {
+  padding-block-start: var(--q-space-2);
+}
+
+.rail .head {
+  min-height: calc(var(--q-pane-header-h) - 2 * var(--q-space-2) - var(--q-border-w));
 }
 
 .pin .head {
@@ -220,6 +258,7 @@
   margin-block: var(--q-space-1);
 }
 
+.phoneDock .progress,
 .pin .progress {
   margin: 0;
 }
@@ -257,23 +296,7 @@
   color: var(--q-ink-secondary);
 }
 
-/* T2: plain primary-ink task copy without the tinted "Your task" callout box. */
-.task {
-  display: block;
-}
-
-.taskText {
-  margin: 0;
-  font-size: var(--q-text-md);
-  line-height: var(--q-leading-md);
-  color: var(--q-ink-primary);
-}
-
-.taskText strong {
-  font-weight: var(--q-weight-strong);
-}
-
-/* The setting value a row asks for, in the task and in every row label. */
+/* Emphasise the setting value wherever its row appears. */
 .value {
   color: var(--q-accent);
   font-weight: var(--q-weight-strong);
@@ -383,7 +406,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 10px 16px 12px;
+  padding: var(--q-pane-footer-pad) var(--q-space-4);
   border-block-start: var(--q-border-w) solid var(--q-border-subtle);
 }
 
@@ -420,9 +443,7 @@
 .pinTask {
   flex: 1;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .pinFoot {
@@ -533,9 +554,23 @@
 }
 
 .strip[data-phone] {
-  height: 48px;
+  height: auto;
+  min-height: 48px;
   gap: 8px;
-  padding: 0 4px 0 12px;
+  padding: 3px 4px 3px 12px;
+}
+
+.strip[data-phone] .stripTask {
+  white-space: normal;
+  text-wrap: balance;
+  line-height: var(--q-leading-sm);
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 360px) {
+  .strip[data-phone] .pips {
+    display: none;
+  }
 }
 
 .stripSpacer {
@@ -608,15 +643,12 @@
 .strip[data-phone] .sheet {
   inset-inline-start: 0;
   width: auto;
-  max-height: min(58dvh, calc(100dvh - 190px));
+  /* Leave the chapter heading, marker and editable opening lines visible on short phones. */
+  max-height: clamp(45dvh, 100dvh - 360px, 58dvh);
 }
 
 /* Ring tutorial target: a crisp 2px solid --q-accent line, zero halo wash. The ring's box is the
-   line's outer edge and hugs the target: the line sits just outside it, or just inside on a side
-   where outside would cross a neighbour, the target's panel or the window (fitted from script).
-   Its corners follow the target's own (also set from script), so the ring never clips a rounded
-   control or rounds a square one. A focused target's own focus ring (2 to 4px out) sits just
-   beyond the ring's line (0 to 2px out), so the two never overlap. */
+   outer edge. The fitted corners and paired edges follow the target without crossing neighbours. */
 .ring {
   position: fixed;
   inset: auto;
@@ -630,6 +662,16 @@
   border-radius: var(--q-radius-md);
   outline: none;
   box-shadow: var(--q-target-shadow);
+}
+
+/* Separate the accent frame from a matching button fill, even with motion off. */
+.ring[data-filled] {
+  box-shadow: inset 0 0 0 var(--q-border-w-strong) var(--q-ink-on-accent);
+}
+
+.ring[data-focus-frame] {
+  border-color: transparent;
+  box-shadow: none;
 }
 
 /* An outward ping when the ring lands on a new target, after its glide (--ring-ping-delay), and

@@ -9,6 +9,8 @@ import {
 import { ChevronRight } from './icons';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
+import { filenameEdges } from './filename';
+import { QFilename } from './QFilename';
 import { rowOffsets, windowRange } from './windowRange';
 import styles from './navigation.module.css';
 
@@ -38,6 +40,7 @@ const OVERSCAN = 12;
 const FALLBACK_ROW_PX = 28;
 
 const EMPTY: string[] = [];
+const LabelEdges = React.createContext<ReturnType<typeof filenameEdges> | undefined>(undefined);
 
 function scrollParentOf(el: HTMLElement): HTMLElement | null {
   for (let cur = el.parentElement; cur; cur = cur.parentElement) {
@@ -68,6 +71,7 @@ export function QTree<N extends QTreeNode>({
 }: QTreeProps<N>) {
   const open = expanded ?? EMPTY;
   const rows = useMemo(() => visibleTreeRows(items, open), [items, open]);
+  const labels = useMemo(() => filenameEdges(rows.map((row) => row.item.label)), [rows]);
   const bodyRef = useRef<HTMLDivElement>(null);
   const scrollerRef = useRef<HTMLElement | null>(null);
 
@@ -292,22 +296,24 @@ export function QTree<N extends QTreeNode>({
         if (row) setFocused(row.dataset.qTreeRow ?? null);
       }}
     >
-      <div ref={bodyRef} className={styles.treeBody} style={{ height: offsets[rows.length] }}>
-        {mounted.map((i) => {
-          const row = rows[i];
-          return (
-            <div
-              key={row.item.value}
-              ref={observeRow}
-              className={styles.treeSlot}
-              data-q-tree-row={row.item.value}
-              style={{ transform: `translateY(${offsets[i] + gapBefore(i)}px)` }}
-            >
-              {renderItem(row.item as N)}
-            </div>
-          );
-        })}
-      </div>
+      <LabelEdges value={labels}>
+        <div ref={bodyRef} className={styles.treeBody} style={{ height: offsets[rows.length] }}>
+          {mounted.map((i) => {
+            const row = rows[i];
+            return (
+              <div
+                key={row.item.value}
+                ref={observeRow}
+                className={styles.treeSlot}
+                data-q-tree-row={row.item.value}
+                style={{ transform: `translateY(${offsets[i] + gapBefore(i)}px)` }}
+              >
+                {renderItem(row.item as N)}
+              </div>
+            );
+          })}
+        </div>
+      </LabelEdges>
     </Tree>
   );
 }
@@ -332,12 +338,14 @@ export function QTreeItem({
   active = false,
   testId,
 }: QTreeItemProps) {
+  const labels = React.useContext(LabelEdges);
   return (
     <TreeItem
       value={value}
       label={label}
       data-testid={testId}
       data-q-slot="tree-item"
+      data-q-tip-from-label=""
       className={styles.treeItem}
     >
       <div className={`${styles.treeRow} ${active ? styles.treeRowActive : ''}`}>
@@ -349,8 +357,8 @@ export function QTreeItem({
           <span className={styles.treeIndicator} aria-hidden="true" />
         )}
         {leading}
-        <TreeItemLabel className={styles.treeLabel} title={label}>
-          {label}
+        <TreeItemLabel className={styles.treeLabel}>
+          <QFilename name={label} fixed edges={labels} />
         </TreeItemLabel>
         {trailing}
       </div>

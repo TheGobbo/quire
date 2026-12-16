@@ -9,6 +9,8 @@ export interface TutorialProgress {
   v: 1;
   /** Shelf id of the tutorial book, '' when unknown. */
   bookId: string;
+  /** Native library identity, absent for drafts and older library entries. */
+  bookKey?: string;
   /** 1-based current step, within 1..total. */
   step: number;
   /** Step count when the record was written. */
@@ -16,6 +18,15 @@ export interface TutorialProgress {
   status: 'active' | 'done';
   /** Date.now() in milliseconds. */
   updatedAt: number;
+}
+
+/** A native slug can be reused. Legacy records match only entries that also lack a key. */
+export function matchesTutorialBook(
+  progress: TutorialProgress | null,
+  id: string | null | undefined,
+  bookKey?: string,
+): boolean {
+  return Boolean(id) && progress?.bookId === id && progress?.bookKey === bookKey;
 }
 
 /**
@@ -28,9 +39,8 @@ export function onTutorialBook(
     'structure' | 'isPdfProject' | 'tutorialProgress' | 'tutorialBookOpen' | 'activeShelfDocId'
   >,
 ): boolean {
-  const bookId = s.tutorialProgress?.bookId ?? '';
   if (s.structure === null || s.isPdfProject || s.tutorialProgress === null) return false;
-  return s.tutorialBookOpen || (bookId !== '' && bookId === s.activeShelfDocId);
+  return s.tutorialBookOpen || matchesTutorialBook(s.tutorialProgress, s.activeShelfDocId);
 }
 
 function isPositiveInteger(value: unknown): value is number {
@@ -49,12 +59,14 @@ export function readTutorialProgress(storage: StorageLike | null): TutorialProgr
     if (typeof parsed !== 'object' || parsed === null) return null;
     const p = parsed as Record<string, unknown>;
     if (p.v !== 1 || typeof p.bookId !== 'string') return null;
+    if (p.bookKey !== undefined && (typeof p.bookKey !== 'string' || !p.bookKey || !p.bookId)) return null;
     if (p.total !== TUTORIAL_STEP_COUNT || !isPositiveInteger(p.step) || p.step > p.total) return null;
     if (p.status !== 'active' && p.status !== 'done') return null;
     if (typeof p.updatedAt !== 'number' || !Number.isFinite(p.updatedAt)) return null;
     return {
       v: 1,
       bookId: p.bookId,
+      bookKey: p.bookKey,
       step: p.step,
       total: TUTORIAL_STEP_COUNT,
       status: p.status,
@@ -70,6 +82,7 @@ export function writeTutorialProgress(storage: StorageLike | null, p: TutorialPr
     const record: TutorialProgress = {
       v: 1,
       bookId: p.bookId,
+      bookKey: p.bookKey,
       step: p.step,
       total: p.total,
       status: p.status,

@@ -33,6 +33,7 @@
 }
 
 .alert {
+  overflow-wrap: anywhere;
   padding: 9px 11px;
   border-radius: var(--q-radius-sm);
   border: 1px solid var(--q-danger);
@@ -84,9 +85,6 @@
 
 .name {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   font-size: var(--q-text-sm);
   color: var(--q-ink-primary);
   font-weight: 500;

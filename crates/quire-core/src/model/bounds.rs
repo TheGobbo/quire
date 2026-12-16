@@ -32,9 +32,14 @@ pub const FONT_SIZE_MIN_PT: f64 = 4.0;
 pub const FONT_SIZE_MAX_PT: f64 = 72.0;
 pub const FONT_SIZE_DEFAULT_PT: f64 = 10.0;
 
-pub const LEADING_MIN_PT: f64 = 4.0;
-pub const LEADING_MAX_PT: f64 = 288.0;
 pub const LEADING_DEFAULT_PT: f64 = 13.5;
+pub const LEADING_RATIO: NumericBound = NumericBound {
+    min: 1.0,
+    max: 4.0,
+    default: LEADING_DEFAULT_PT / FONT_SIZE_DEFAULT_PT,
+};
+pub const LEADING_MIN_PT: f64 = FONT_SIZE_MIN_PT * LEADING_RATIO.min;
+pub const LEADING_MAX_PT: f64 = FONT_SIZE_MAX_PT * LEADING_RATIO.max;
 
 pub const INDENT_MIN_EM: f64 = 0.0;
 pub const INDENT_MAX_EM: f64 = 10.0;
@@ -266,6 +271,8 @@ pub struct LayoutBounds {
     pub margin_bottom_mm: NumericBound,
     pub font_size_pt: NumericBound,
     pub leading_pt: NumericBound,
+    // Leading in multiples of the current body size.
+    pub leading_ratio: NumericBound,
     pub indent_em: NumericBound,
     pub chapter_top_space_mm: NumericBound,
     pub chapter_break_space_mm: NumericBound,
@@ -372,6 +379,8 @@ pub struct ImpositionBounds {
     pub front_flyleaves: IntBound,
     pub back_flyleaves: IntBound,
     pub paper_caliper_mm: NumericBound,
+    pub default_sewing_mode: super::SewingMarksMode,
+    pub default_sewing_style: super::SewingMarkStyle,
     pub sewing_stations: IntBound,
     pub sewing_margin_mm: NumericBound,
     pub sewing_tape_width_mm: NumericBound,
@@ -485,6 +494,7 @@ impl ContractBounds {
                     max: LEADING_MAX_PT,
                     default: LEADING_DEFAULT_PT,
                 },
+                leading_ratio: LEADING_RATIO,
                 indent_em: NumericBound {
                     min: INDENT_MIN_EM,
                     max: INDENT_MAX_EM,
@@ -725,6 +735,8 @@ impl ContractBounds {
                     max: PAPER_CALIPER_MAX_MM,
                     default: DEFAULT_PAPER_CALIPER_MM,
                 },
+                default_sewing_mode: super::SewingMarksMode::None,
+                default_sewing_style: super::SewingMarkStyle::Ring,
                 sewing_stations: IntBound {
                     min: SEWING_STATIONS_MIN,
                     max: MAX_SEWING_STATIONS,
@@ -778,6 +790,10 @@ mod tests {
         assert_eq!(b.layout.margin_bottom_mm.default, layout.margin_bottom_mm);
         assert_eq!(b.layout.font_size_pt.default, layout.font_size_pt);
         assert_eq!(b.layout.leading_pt.default, layout.leading_pt);
+        assert_eq!(
+            b.layout.leading_ratio.default,
+            layout.leading_pt / layout.font_size_pt
+        );
         assert_eq!(b.layout.indent_em.default, layout.indent_em);
         assert_eq!(
             b.layout.chapter_top_space_mm.default,
@@ -879,9 +895,76 @@ mod tests {
             b.imposition.paper_caliper_mm.default,
             DEFAULT_PAPER_CALIPER_MM
         );
+        assert_eq!(b.imposition.default_sewing_style, sew.style);
+        assert_eq!(b.imposition.default_sewing_mode, sew.mode);
         assert_eq!(b.imposition.sewing_stations.default, sew.stations);
         assert_eq!(b.imposition.sewing_margin_mm.default, sew.margin_mm);
         assert_eq!(b.imposition.sewing_tape_width_mm.default, sew.tape_width_mm);
+    }
+
+    #[test]
+    fn opposing_margins_must_leave_twenty_millimetres_for_text_on_both_axes() {
+        let b = BOUNDS.layout;
+        for (width, height) in [
+            (b.trim_width_mm.min, b.trim_height_mm.min),
+            (b.trim_width_mm.default, b.trim_height_mm.default),
+            (b.trim_width_mm.max, b.trim_height_mm.max),
+        ] {
+            let page = LayoutSpec {
+                trim_width_mm: width,
+                trim_height_mm: height,
+                margin_inner_mm: 10.0,
+                margin_outer_mm: width - 30.0,
+                margin_top_mm: 11.0,
+                margin_bottom_mm: height - 31.0,
+                ..LayoutSpec::default()
+            };
+            assert!(page.validate(None, None).is_ok());
+            for (inner, top) in [(10.01, 11.0), (10.0, 11.01)] {
+                let overflow = LayoutSpec {
+                    margin_inner_mm: inner,
+                    margin_top_mm: top,
+                    ..page.clone()
+                };
+                assert!(matches!(
+                    overflow.validate(None, None),
+                    Err(SpecError::Settings(_))
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn leading_limits_follow_the_body_size_across_the_layout_range() {
+        let b = BOUNDS.layout;
+        let ratio = b.leading_ratio;
+        for font_size_pt in [
+            b.font_size_pt.min,
+            b.font_size_pt.default,
+            11.25,
+            b.font_size_pt.max,
+        ] {
+            let min = font_size_pt * ratio.min;
+            let max = font_size_pt * ratio.max;
+            for (leading_pt, valid) in [
+                (min.next_down(), false),
+                (min, true),
+                (font_size_pt * ratio.default, true),
+                (max, true),
+                (max.next_up(), false),
+            ] {
+                let layout = LayoutSpec {
+                    font_size_pt,
+                    leading_pt,
+                    ..LayoutSpec::default()
+                };
+                assert_eq!(
+                    layout.validate(None, None).is_ok(),
+                    valid,
+                    "size {font_size_pt}, leading {leading_pt}"
+                );
+            }
+        }
     }
 
     #[test]

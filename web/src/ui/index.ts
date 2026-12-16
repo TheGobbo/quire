@@ -4,7 +4,7 @@ export {
   type QErrorBoundaryLabels,
   type QErrorBoundaryProps,
 } from './QErrorBoundary';
-export { LazySlot, type LazySlotProps, type LazySlotResetKey } from './LazySlot';
+export { LazyDialogSlot, LazySlot, type LazySlotProps, type LazySlotResetKey } from './LazySlot';
 export { QButton, type QButtonProps, type QButtonSize, type QButtonVariant } from './QButton';
 export { HoverTipLayer } from './HoverTipLayer';
 export { QUiLabelsProvider, type QUiLabels } from './labels';
@@ -59,6 +59,7 @@ export { QInput, QTextarea, type QInputProps, type QTextareaProps } from './QInp
 export { QNumberInput, type QNumberInputProps } from './QNumberInput';
 export {
   dialogExitButton,
+  restoreFocusAfterClose,
   modalDialogOpen,
   flushFocusedNumberInput,
   QDialog,
@@ -76,10 +77,12 @@ export {
   PREVIEW_SPINNER_DELAY_MS,
   QPendingSpinner,
   QPreviewStage,
+  QPreviewError,
   type QPendingSpinnerProps,
   type QPreviewStageProps,
   type QPreviewStageViewSwitch,
 } from './QPreviewStage';
+export { BUSY_CARD_DELAY_MS, QBusyCard } from './QBusyCard';
 export { useDelayedPending } from './useDelayedPending';
 export {
   QBadge,
@@ -254,3 +257,6 @@ export {
   type QWindowedListHandle,
   type QWindowedListProps,
 } from './QWindowedList';
+export { useBeforeUnloadGuard } from './useBeforeUnloadGuard';
+export { QFilename } from './QFilename';
+export { filenameEdges } from './filename';

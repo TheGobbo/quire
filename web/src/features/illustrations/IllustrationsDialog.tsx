@@ -1,19 +1,21 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { formatByteLimit } from '@/client/humanizeError';
-import type { ImageSpecPatch } from '@/client/types';
 import { imagePreviewLayout, imageTonePreview } from '@/features/panels/artworkFraming';
-import { pickIllustrationTargetNodeId, shortAssetName } from '@/features/panels/assetNames';
-import { filterImagesForVolume } from '@/features/panels/inspectorWarnings';
+import { assetLabels, pickIllustrationTargetNodeId } from '@/features/panels/assetNames';
+import { filterImagesForVolume, isIllustrationWarning } from '@/features/panels/inspectorWarnings';
 import { useAssetObjectUrl } from '@/features/useAssetObjectUrl';
 import { useI18n } from '@/i18n';
 import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import {
+  filenameEdges,
+  QFilename,
   QBadge,
   QButton,
   QDialog,
   previewLinkAttrs,
   QOptionsDialog,
   type QOptionsDialogProps,
+  useBeforeUnloadGuard,
   usePhoneLayout,
   usePreviewLinks,
 } from '@/ui';
@@ -22,12 +24,14 @@ import {
   buildIllustrationsSections,
   type IllustrationsOptionsContext,
 } from './illustrations.options';
+import { ImageDpiLimits } from './ImageDpiLimits';
 import { IllustrationsFooterEnd, IllustrationsFooterStart } from './IllustrationsFooter';
 import {
   computeLiveImageMetrics,
+  focusedFigure,
   IMAGE_PREVIEW_LINKS,
-  type ImageDrafts,
   type ImagePreviewLink,
+  imageReadoutFlags,
   imageResetDefaults,
   type ImageSpecValues,
   type ImageStageView,
@@ -49,11 +53,11 @@ import {
 import { IllustrationsStage, IllustrationsStageTools } from './IllustrationsStage';
 import { ReplaceAllDialog } from './ReplaceAllDialog';
 import { useIllustrationCaptions } from './useIllustrationCaptions';
+import { useIllustrationEdits } from './useIllustrationEdits';
 import { useReplaceAllBatch } from './useReplaceAllBatch';
 import { WidthTrackControl } from './WidthTrackControl';
 import styles from './Illustrations.module.css';
 
-const KEY_DEBOUNCE_MS = 250;
 const ACCEPTED_IMAGE_TYPES =
   'image/png,image/jpeg,image/webp,image/gif,image/svg+xml,.png,.jpg,.jpeg,.webp,.gif,.svg';
 const ACCEPTED_REPLACE_ALL_TYPES = `.zip,application/zip,${ACCEPTED_IMAGE_TYPES}`;
@@ -73,15 +77,17 @@ export function IllustrationsDialog() {
   const {
     open,
     structure,
+    projectGen,
     activeVolumeId,
     images,
     selectedImageAssetId,
+    target,
     volumeSettings,
     structuralBusy,
     busyLabel,
     setImagesModalOpen,
     setSelectedImageAssetId,
-    configureImage,
+    setImageDpiCaps,
     replaceBookAsset,
     downloadBookAsset,
     downloadAllBookAssetsZip,
@@ -90,15 +96,17 @@ export function IllustrationsDialog() {
   } = useStudioShallow((s) => ({
     open: s.activeModal?.kind === 'images',
     structure: s.structure,
+    projectGen: s.projectGen,
     activeVolumeId: s.activeVolumeId,
     images: s.images,
     selectedImageAssetId: s.selectedImageAssetId,
+    target: s.activeModal?.kind === 'images' ? s.activeModal.target : undefined,
     volumeSettings: s.volumeSettings,
     structuralBusy: s.structuralBusy,
     busyLabel: s.busyLabel,
     setImagesModalOpen: s.setImagesModalOpen,
     setSelectedImageAssetId: s.setSelectedImageAssetId,
-    configureImage: s.configureImage,
+    setImageDpiCaps: s.setImageDpiCaps,
     replaceBookAsset: s.replaceBookAsset,
     downloadBookAsset: s.downloadBookAsset,
     downloadAllBookAssetsZip: s.downloadAllBookAssetsZip,
@@ -114,15 +122,21 @@ export function IllustrationsDialog() {
     [activeVol],
   );
   const scopedImages = useMemo(
-    () => filterImagesForVolume(images, activeNodeIds),
-    [images, activeNodeIds],
+    // Text can explicitly open a figure in an excluded chapter. Keep that
+    // placement reachable without adding it to this book's print warnings.
+    () => filterImagesForVolume(images, activeNodeIds, target?.assetId),
+    [images, activeNodeIds, target],
   );
+  const labels = useMemo(() => {
+    const names = assetLabels(images);
+    return { names, edges: filenameEdges([...names.values()]) };
+  }, [images]);
   const selected = useMemo(
     () =>
       scopedImages.find((img) => img.asset_id === selectedImageAssetId) ??
-      scopedImages[0] ??
+      (target && selectedImageAssetId === target.assetId ? null : scopedImages[0]) ??
       null,
-    [scopedImages, selectedImageAssetId],
+    [scopedImages, selectedImageAssetId, target],
   );
 
   const [tab, setTab] = useState<ImageStageView>('page');
@@ -130,7 +144,8 @@ export function IllustrationsDialog() {
   const [pinnedView, setPinnedView] = useState(false);
   const [showOriginal, setShowOriginal] = useState(false);
   const [inspectOpen, setInspectOpen] = useState(false);
-  const [drafts, setDrafts] = useState<ImageDrafts>({});
+  const currentAssetId = selected?.asset_id ?? null;
+  const { edits, drafts } = useIllustrationEdits(currentAssetId, projectGen, activeVolumeId);
   const [cropHitMax, setCropHitMax] = useState(false);
   const widthBlockRef = useRef<HTMLDivElement | null>(null);
   const singleFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -138,10 +153,18 @@ export function IllustrationsDialog() {
 
   const captions = useIllustrationCaptions({
     selected,
+    initialOccurrenceKey: currentAssetId === target?.assetId ? target.occurrenceKey : undefined,
+    volumes: structure?.volumes,
     maxCaptionChars: bounds?.image.max_caption_chars,
-    configureImage,
+    currentWrite: edits.currentWrite,
+    configureImage: edits.saveCaption,
   });
-  const { commitCaption, clearAll: clearCaptions } = captions;
+  const { commitCaption, hasDrafts, activeOccurrenceKey, setActiveOccurrenceKey } = captions;
+  useBeforeUnloadGuard(open, () => hasDrafts() || edits.pending());
+  const figure = useMemo(
+    () => selected && focusedFigure(selected, activeOccurrenceKey),
+    [selected, activeOccurrenceKey],
+  );
 
   // Hover and focus on the Width and Resolution blocks and on stage parts mark the linked part.
   const { linked, controlsHandlers, stageHandlers } = usePreviewLinks<ImagePreviewLink>(
@@ -149,136 +172,65 @@ export function IllustrationsDialog() {
     null,
   );
 
-  // Debounced commit timer for keyboard slider and crop steps (250ms shared constant).
-  const commitTimerRef = useRef<number | null>(null);
-  const pendingPatchRef = useRef<ImageSpecPatch>({});
-  const editSeqRef = useRef(0);
-  const selectedAssetIdRef = useRef<string | null>(selected?.asset_id ?? null);
-  useEffect(() => {
-    selectedAssetIdRef.current = selected?.asset_id ?? null;
-  }, [selected?.asset_id]);
-
-  // Reset per-image transient drafts when the selection changes (caption drafts reset in their hook).
-  const currentAssetId = selected?.asset_id ?? null;
   const [prevAssetId, setPrevAssetId] = useState<string | null>(currentAssetId);
   if (prevAssetId !== currentAssetId) {
     setPrevAssetId(currentAssetId);
-    setDrafts({});
     setCropHitMax(false);
     setShowOriginal(false);
     setInspectOpen(false);
   }
 
-  // Flush any pending debounced patch on unmount (declared before the batch hook so the patch
-  // flush still runs before a lingering staged batch is discarded).
-  useEffect(() => {
-    return () => {
-      if (commitTimerRef.current !== null) {
-        window.clearTimeout(commitTimerRef.current);
-        commitTimerRef.current = null;
-      }
-      const pending = pendingPatchRef.current;
-      pendingPatchRef.current = {};
-      if (selectedAssetIdRef.current && Object.keys(pending).length > 0) {
-        void storeApi.getState().configureImage(selectedAssetIdRef.current, pending);
-      }
-    };
-  }, [storeApi]);
-
-  const batch = useReplaceAllBatch(bounds);
+  const batch = useReplaceAllBatch();
   const { report: batchReport, close: closeBatch } = batch;
-  const batchBusy = batch.staging || batch.applying;
+  const batchBusy = batch.busy;
+  const busy = structuralBusy || batchBusy;
 
-  const previewUrl = useAssetObjectUrl(open ? currentAssetId : null);
+  const flags = selected && imageReadoutFlags({
+    ...selected,
+    placement: drafts.placement ?? selected.placement,
+  });
+  const previewUrl = useAssetObjectUrl(open && !flags?.isUnreadable ? currentAssetId : null);
 
-  const cancelPendingTimer = useCallback(() => {
-    if (commitTimerRef.current !== null) {
-      window.clearTimeout(commitTimerRef.current);
-      commitTimerRef.current = null;
-    }
-    pendingPatchRef.current = {};
-    editSeqRef.current += 1;
-  }, []);
+  // A later navigation request supersedes an earlier waiter on the same save.
+  const exitSeq = useRef(0);
+  const flushSelection = useCallback(async () => {
+    const seq = ++exitSeq.current;
+    const { activeModal, selectedImageAssetId } = storeApi.getState();
+    if (!(await commitCaption()) || !(await edits.flush())) return false;
+    const state = storeApi.getState();
+    return seq === exitSeq.current && !hasDrafts() && !edits.pending() &&
+      state.projectGen === projectGen && state.activeVolumeId === activeVolumeId &&
+      state.activeModal === activeModal && state.selectedImageAssetId === selectedImageAssetId;
+  }, [storeApi, projectGen, activeVolumeId, commitCaption, hasDrafts, edits]);
 
-  const commitPatchNow = useCallback(
-    async (assetId: string, patch: ImageSpecPatch): Promise<boolean> => {
-      if (commitTimerRef.current !== null) {
-        window.clearTimeout(commitTimerRef.current);
-        commitTimerRef.current = null;
-      }
-      const merged: ImageSpecPatch = { ...pendingPatchRef.current, ...patch };
-      pendingPatchRef.current = {};
-      editSeqRef.current += 1;
-      const seq = editSeqRef.current;
-      const ok = await configureImage(assetId, merged);
-      if (ok) {
-        if (editSeqRef.current === seq) {
-          setDrafts({});
-        }
-      } else if (editSeqRef.current === seq) {
-        pendingPatchRef.current = { ...merged, ...pendingPatchRef.current };
-      }
-      return ok;
-    },
-    [configureImage],
-  );
-
-  const scheduleStepPatch = useCallback(
-    (assetId: string, patch: ImageSpecPatch) => {
-      pendingPatchRef.current = { ...pendingPatchRef.current, ...patch };
-      editSeqRef.current += 1;
-      if (commitTimerRef.current !== null) window.clearTimeout(commitTimerRef.current);
-      commitTimerRef.current = window.setTimeout(() => {
-        commitTimerRef.current = null;
-        const toSend = pendingPatchRef.current;
-        pendingPatchRef.current = {};
-        const seq = editSeqRef.current;
-        void configureImage(assetId, toSend).then((ok) => {
-          if (ok) {
-            if (editSeqRef.current === seq) setDrafts({});
-          } else if (editSeqRef.current === seq) {
-            pendingPatchRef.current = { ...toSend, ...pendingPatchRef.current };
-          }
-        });
-      }, KEY_DEBOUNCE_MS);
-    },
-    [configureImage],
-  );
-
-  const flushBeforeClose = useCallback(async (): Promise<boolean> => {
-    const captionOk = await commitCaption();
-    if (!captionOk) return false;
-    if (
-      (commitTimerRef.current !== null || Object.keys(pendingPatchRef.current).length > 0) &&
-      selected
-    ) {
-      const patchOk = await commitPatchNow(selected.asset_id, {});
-      if (!patchOk) return false;
-    }
+  const flushBeforeClose = useCallback(async () => {
+    if (busy || !(await flushSelection())) return false;
     if (batchReport) closeBatch();
     return true;
-  }, [commitCaption, commitPatchNow, selected, batchReport, closeBatch]);
+  }, [busy, flushSelection, batchReport, closeBatch]);
 
   const selectImage = useCallback(
     async (nextAssetId: string) => {
-      if (nextAssetId === selected?.asset_id) return;
-      const ok = await commitCaption();
-      if (!ok) return;
-      if (
-        (commitTimerRef.current !== null || Object.keys(pendingPatchRef.current).length > 0) &&
-        selected
-      ) {
-        const patchOk = await commitPatchNow(selected.asset_id, {});
-        if (!patchOk) return;
-      }
-      setSelectedImageAssetId(nextAssetId);
+      if (!(await flushSelection())) return;
+      // A warning can lead back to the same image after a different caption took focus.
+      if (nextAssetId === currentAssetId) setActiveOccurrenceKey(null);
+      else setSelectedImageAssetId(nextAssetId);
     },
-    [selected, commitCaption, commitPatchNow, setSelectedImageAssetId],
+    [currentAssetId, flushSelection, setActiveOccurrenceKey, setSelectedImageAssetId],
   );
 
-  // Each section shows its own stage view. A view picked by hand stays until the next section change.
-  const handleTabChange = (nextTab: ImageStageView) => {
+  // The caption belongs to Page. A refused draft must stay visible and editable.
+  const handleTabChange = async (nextTab: ImageStageView, link?: ImagePreviewLink) => {
+    if (nextTab === 'image' && !(await commitCaption())) return;
     setTab(nextTab);
+    // Stage links focus their control without switching away from the view the user clicked.
+    if (link) {
+      window.requestAnimationFrame(() => {
+        if (link === 'caption') captions.focusCaption();
+        else document.querySelector<HTMLElement>(IMAGE_PREVIEW_LINKS[link].selector)?.focus();
+      });
+      return;
+    }
     setPinnedView(false);
     setView(nextTab);
   };
@@ -291,15 +243,15 @@ export function IllustrationsDialog() {
     () =>
       selected
         ? {
-            placement: selected.placement,
+            placement: drafts.placement ?? selected.placement,
             widthPercent: drafts.width_percent ?? selected.width_percent,
-            capToNaturalSize: selected.cap_to_natural_size,
-            grayscale: selected.grayscale,
+            capToNaturalSize: drafts.cap_to_natural_size ?? selected.cap_to_natural_size,
+            grayscale: drafts.grayscale ?? selected.grayscale,
             contrast: drafts.contrast ?? selected.contrast,
             brightness: drafts.brightness ?? selected.brightness,
-            rotation: selected.rotation ?? 'deg0',
-            alignment: selected.alignment ?? 'center',
-            plateFit: selected.plate_fit ?? 'margins',
+            rotation: drafts.rotation ?? selected.rotation ?? 'deg0',
+            alignment: drafts.alignment ?? selected.alignment ?? 'center',
+            plateFit: drafts.plate_fit ?? selected.plate_fit ?? 'margins',
             zoom: drafts.zoom ?? selected.zoom ?? 1,
             offsetX: drafts.offset_x ?? selected.offset_x ?? 0,
             offsetY: drafts.offset_y ?? selected.offset_y ?? 0,
@@ -309,85 +261,81 @@ export function IllustrationsDialog() {
   );
 
   const widthBounds = bounds?.image.width_percent;
+  const layout = useMemo(() => imagePreviewLayout(volumeSettings?.layout), [volumeSettings?.layout]);
+  const stageCaption = captions.stageCaption;
   const metrics = useMemo(
     () =>
-      selected && values && widthBounds
-        ? computeLiveImageMetrics(selected, values, widthBounds.max)
+      values && widthBounds
+        ? computeLiveImageMetrics(figure, values, widthBounds.max, { text: stageCaption, layout })
         : null,
-    [selected, values, widthBounds],
+    [figure, values, widthBounds, stageCaption, layout],
   );
 
   const lowDpiItems = useMemo(
-    () => scopedImages.filter((i) => i.severity !== 'ok' && i.placement !== 'hidden'),
-    [scopedImages],
+    () => scopedImages.filter((i) => isIllustrationWarning(i, activeNodeIds)),
+    [scopedImages, activeNodeIds],
   );
   const canShowInBook = useMemo(() => {
     if (!selected) return false;
     return pickIllustrationTargetNodeId(selected, activeNodeIds ?? new Set()) !== null;
   }, [selected, activeNodeIds]);
   const modified = Boolean(selected && values && bounds && isImageModified(selected, values, bounds));
-  const busy = structuralBusy || batchBusy;
 
   const selectNextLowDpi = useCallback(() => {
     if (lowDpiItems.length === 0) return;
     const curIdx = selected ? scopedImages.findIndex((i) => i.asset_id === selected.asset_id) : -1;
     for (let offset = 1; offset <= scopedImages.length; offset += 1) {
       const candidate = scopedImages[(curIdx + offset) % scopedImages.length];
-      if (candidate.severity !== 'ok' && candidate.placement !== 'hidden') {
+      if (isIllustrationWarning(candidate, activeNodeIds)) {
         void selectImage(candidate.asset_id);
         return;
       }
     }
-  }, [lowDpiItems.length, scopedImages, selected, selectImage]);
+  }, [lowDpiItems.length, scopedImages, selected, selectImage, activeNodeIds]);
 
   const resetSelected = useCallback(async () => {
-    if (!selected || !bounds) return;
-    const captionOk = await commitCaption();
-    if (!captionOk) return;
-    cancelPendingTimer();
-    const ok = await configureImage(selected.asset_id, imageResetDefaults(bounds));
-    if (ok) {
-      setDrafts({});
-      clearCaptions();
-      setCropHitMax(false);
-    }
-  }, [selected, commitCaption, cancelPendingTimer, configureImage, bounds, clearCaptions]);
+    if (!selected || !bounds || !(await flushSelection())) return;
+    const ok = await edits.write(imageResetDefaults(bounds));
+    if (ok && !edits.pending()) setCropHitMax(false);
+  }, [selected, flushSelection, bounds, edits]);
 
   const dismiss = useCallback(() => setImagesModalOpen(false), [setImagesModalOpen]);
 
   const handleClose = useCallback(async () => {
-    if (busy) return;
-    const ok = await flushBeforeClose();
-    if (!ok) return;
-    dismiss();
-  }, [busy, flushBeforeClose, dismiss]);
+    if (await flushBeforeClose()) dismiss();
+  }, [flushBeforeClose, dismiss]);
 
   const handleShowInView = useCallback(
     async (targetView: 'edit' | 'spread') => {
       if (!selected) return;
       const ok = await flushBeforeClose();
       if (!ok) return;
-      dismiss();
-      void showImageInView(selected.asset_id, targetView, undefined, selected.page);
+      const state = storeApi.getState();
+      if (state.projectGen !== projectGen || state.activeModal?.kind !== 'images') return;
+      if (isPhone && state.inspectorOpen) state.setInspectorOpen(false);
+      await showImageInView(selected.asset_id, targetView, undefined, activeOccurrenceKey);
     },
-    [selected, flushBeforeClose, dismiss, showImageInView],
+    [selected, flushBeforeClose, storeApi, projectGen, isPhone, showImageInView, activeOccurrenceKey],
   );
-
-  // A click on a stage part opens the section that owns it and focuses its control, keeping the view.
-  const handleActivateLink = useCallback((link: ImagePreviewLink) => {
-    setTab(sectionForImageLink(link));
-    const selector = IMAGE_PREVIEW_LINKS[link].selector;
-    window.requestAnimationFrame(() => {
-      document.querySelector<HTMLElement>(selector)?.focus();
-    });
-  }, []);
 
   const title =
     scopedImages.length > 0
       ? `${t('images.openGallery')} (${tp('images.countSummary', scopedImages.length)})`
       : t('images.openGallery');
 
-  if (scopedImages.length === 0) {
+  const allBooks = (structure?.volumes.length ?? 0) > 1;
+  const dpiLimits = (
+    <ImageDpiLimits
+      images={images}
+      scope={scopedImages.length === 0 ? t('images.allBooks') : undefined}
+      disabled={busy}
+      onChange={async (enabled) =>
+        (await flushSelection()) && edits.run(() => setImageDpiCaps(enabled))
+      }
+    />
+  );
+
+  if (!selected) {
     return (
       <QDialog
         open={open}
@@ -399,7 +347,7 @@ export function IllustrationsDialog() {
         testId="images-dialog"
         footer={
           <QButton
-            variant="primary"
+            variant="secondary"
             size="sm"
             dialogDismiss
             testId="images-close"
@@ -411,21 +359,24 @@ export function IllustrationsDialog() {
       >
         <div className={styles.emptyState} data-testid="images-empty">
           <p>{t('images.empty')}</p>
+          {allBooks && dpiLimits}
         </div>
       </QDialog>
     );
   }
-  if (!bounds || !selected || !values || !metrics) return null;
+  if (!bounds || !values || !metrics || !flags) return null;
 
-  const isSvg = selected.mime.toLowerCase() === 'image/svg+xml';
-  const isUnreadable = !isSvg && (selected.width_px == null || selected.height_px == null);
-  const isHidden = values.placement === 'hidden';
+  const { isSvg, isUnreadable, isHidden } = flags;
   const isPlate = values.placement === 'full_page_plate';
-  const flags = { isSvg, isHidden, isUnreadable };
-  const dpiBadge = imageDpiBadge(metrics, flags, t);
-  const dpiHint = imageDpiHint(selected, values, metrics, t);
-  const layout = imagePreviewLayout(volumeSettings?.layout);
-  const stageCaption = captions.stageCaption;
+  const dimensions = selected.raster_overflow ?? selected;
+  const inactive = activeOccurrenceKey && !isHidden && !isUnreadable
+    ? captions.inactivePlacements.get(activeOccurrenceKey)
+    : undefined;
+  const dpiBadge = inactive
+    ? { tone: 'neutral' as const, text: inactive.label }
+    : imageDpiBadge(metrics, flags, t);
+  const dpiHint = imageDpiHint(figure ?? selected, values, metrics, t, bounds.image.width_percent.min, formatNumber);
+  const stageNotice = inactive?.hint ?? (flags.oversized ? dpiHint : null);
   const hasCaption = !isHidden && Boolean(stageCaption.trim());
   const tone = imageTonePreview({
     mime: selected.mime,
@@ -434,6 +385,7 @@ export function IllustrationsDialog() {
     brightness: values.brightness,
   });
   const assetId = selected.asset_id;
+  const name = labels.names.get(assetId)!;
 
   const widthTrack = (
     <div {...previewLinkAttrs<ImagePreviewLink>('width')}>
@@ -447,21 +399,23 @@ export function IllustrationsDialog() {
         widthBounds={bounds.image.width_percent}
         disabled={isPlate || isHidden || isUnreadable}
         linkedCap={linked === 'cap'}
-        onDraft={(pct) => setDrafts((prev) => ({ ...prev, width_percent: pct }))}
-        onCommit={(pct) => void commitPatchNow(assetId, { width_percent: pct })}
-        onStepCommit={(pct) => scheduleStepPatch(assetId, { width_percent: pct })}
+        onDraft={(pct) => edits.draft({ width_percent: pct })}
+        onCancel={edits.cancelWidth}
+        onCommit={(pct) => void edits.commit({ width_percent: pct })}
+        onStepCommit={(pct) => edits.step({ width_percent: pct })}
       />
     </div>
   );
   const resolutionBlock = (
     <ResolutionBlock
-      item={selected}
+      capDpi={selected.limits?.dpi_marks.find((m) => m.is_cap)?.dpi ?? null}
+      dpiHint={dpiHint}
       values={values}
       metrics={metrics}
       flags={flags}
       isPlate={isPlate}
       dpiBadge={dpiBadge}
-      onCommit={(patch) => void commitPatchNow(assetId, patch)}
+      onCommit={(patch) => void edits.commit(patch)}
     />
   );
 
@@ -470,6 +424,7 @@ export function IllustrationsDialog() {
     values,
     imageBounds: bounds.image,
     layout,
+    plateFrame: metrics.plateFrame,
     flags,
     cropHitMax,
     effectiveDpi: metrics.effectiveDpi,
@@ -477,9 +432,12 @@ export function IllustrationsDialog() {
     t,
     formatNumber,
     onFollowView: followView,
-    onCommit: (patch) => void commitPatchNow(assetId, patch),
-    onStepCommit: (patch) => scheduleStepPatch(assetId, patch),
-    onDraft: (next) => setDrafts((prev) => ({ ...prev, ...next })),
+    onCommit: async (patch) => {
+      if (patch.placement === 'hidden' && !(await commitCaption())) return;
+      await edits.commit(patch);
+    },
+    onStepCommit: (patch) => edits.step(patch),
+    onDraft: edits.draft,
     onCropHitMaxChange: setCropHitMax,
     widthTrack: (
       <div ref={widthBlockRef} className={styles.sheetSlot} {...controlsHandlers}>
@@ -510,10 +468,11 @@ export function IllustrationsDialog() {
     <div className={styles.identityRow}>
       {/* Hidden file inputs for single Replace and bulk Replace All (every layout mounts the head). */}
       <input
+        key={assetId}
         ref={singleFileInputRef}
         type="file"
         accept={ACCEPTED_IMAGE_TYPES}
-        aria-label={t('images.replaceFileAria', { name: shortAssetName(assetId) })}
+        aria-label={t('images.replaceFileAria', { name })}
         className="q-sr-only"
         data-testid="image-replace-file-input"
         onChange={(e) => {
@@ -544,13 +503,13 @@ export function IllustrationsDialog() {
       />
       <div className={styles.identityText}>
         <h3 className={styles.identityName} data-q-tip={assetId} data-testid="image-selected-name">
-          {shortAssetName(selected.export_name || assetId)}
+          <QFilename name={name} fixed edges={labels.edges} />
         </h3>
         <span className={`${styles.identityMeta} q-mono`}>
-          {selected.width_px != null && selected.height_px != null
+          {dimensions.width_px != null && dimensions.height_px != null
             ? `${t('images.pixelSize', {
-                width: formatNumber(selected.width_px, 0),
-                height: formatNumber(selected.height_px, 0),
+                width: formatNumber(dimensions.width_px, 0),
+                height: formatNumber(dimensions.height_px, 0),
               })} · ${formatByteLimit(selected.size_bytes, t)}`
             : formatByteLimit(selected.size_bytes, t)}
         </span>
@@ -575,7 +534,7 @@ export function IllustrationsDialog() {
           held={busy}
           testId="image-replace-one"
           onClick={async () => {
-            const ok = await commitCaption();
+            const ok = await flushSelection();
             if (!ok) return;
             singleFileInputRef.current?.click();
           }}
@@ -597,27 +556,30 @@ export function IllustrationsDialog() {
         testId="images-dialog"
         workspaceTestId="image-preview-workspace"
         ariaBusy={batchBusy}
+        dismissDisabled={busy}
         values={values}
         bounds={bounds.image}
         onChange={() => {}}
         sectionId={tab}
-        onSectionChange={(id) => handleTabChange(id as ImageStageView)}
+        onSectionChange={(id) => void handleTabChange(id as ImageStageView)}
         subjects={{
           label: t('images.openGallery'),
           tabsLabel: t('images.tabsLabel'),
           listTestId: 'images-rail-list',
           activeId: assetId,
-          items: () => illustrationsRailItems(scopedImages, t),
+          items: () => illustrationsRailItems(scopedImages, labels, t, assetId, dpiBadge),
           onSelect: (id) => void selectImage(id),
           top: (
             <IllustrationsRailActions
               placement="rail"
+              allBooks={allBooks}
+              dpiLimits={dpiLimits}
               structuralBusy={structuralBusy}
               batchBusy={batchBusy}
               busyLabel={busyLabel}
               onDownloadAll={() => void downloadAllBookAssetsZip()}
               onReplaceAll={async () => {
-                const ok = await commitCaption();
+                const ok = await flushSelection();
                 if (ok) openReplaceAllPicker();
               }}
             />
@@ -625,16 +587,18 @@ export function IllustrationsDialog() {
           phoneRail: (
             <IllustrationsPhoneRail
               images={scopedImages}
+              labels={labels}
               selected={selected}
               previewUrl={previewUrl}
-              dpiBadgeTone={dpiBadge.tone}
-              dpiBadgeText={dpiBadge.text}
+              dpiBadge={dpiBadge}
+              allBooks={allBooks}
+              dpiLimits={dpiLimits}
               structuralBusy={structuralBusy}
               batchBusy={batchBusy}
               busyLabel={busyLabel}
               onSelect={(id) => void selectImage(id)}
               onDownloadAll={() => void downloadAllBookAssetsZip()}
-              commitCaption={commitCaption}
+              commitCaption={flushSelection}
               onOpenReplaceAllPicker={openReplaceAllPicker}
             />
           ),
@@ -646,7 +610,7 @@ export function IllustrationsDialog() {
           viewSwitchTestId: 'image-stage-view-switch',
           testId: 'image-preview-stage',
           stageTestId: 'image-stage-surface',
-          pending: !previewUrl,
+          pending: !isUnreadable && !previewUrl,
           pendingLabel: t('common.loading'),
           view,
           onViewChange: (next, reason) => {
@@ -668,9 +632,10 @@ export function IllustrationsDialog() {
             figure: (
               <>
                 {/* On Phone the readout strip under the stage carries the warning. */}
-                {!isPhone && <StageDpiNotice hint={dpiHint} dpiBadge={dpiBadge} />}
+                {!isPhone && !flags.oversized && <StageDpiNotice hint={dpiHint} dpiBadge={dpiBadge} />}
                 <IllustrationsStage
                   item={selected}
+                  name={name}
                   previewUrl={previewUrl}
                   values={values}
                   metrics={metrics}
@@ -691,15 +656,14 @@ export function IllustrationsDialog() {
                   stageHandlers={stageHandlers}
                   onDraftCrop={(next) => {
                     if (next.hitMax !== undefined) setCropHitMax(next.hitMax);
-                    setDrafts((prev) => ({
-                      ...prev,
+                    edits.draft({
                       ...(next.zoom !== undefined ? { zoom: next.zoom } : {}),
                       ...(next.offsetX !== undefined ? { offset_x: next.offsetX } : {}),
                       ...(next.offsetY !== undefined ? { offset_y: next.offsetY } : {}),
-                    }));
+                    });
                   }}
                   onCommitCrop={(next) => {
-                    void commitPatchNow(assetId, {
+                    void edits.commit({
                       ...(next.zoom !== undefined ? { zoom: next.zoom } : {}),
                       ...(next.offsetX !== undefined ? { offset_x: next.offsetX } : {}),
                       ...(next.offsetY !== undefined ? { offset_y: next.offsetY } : {}),
@@ -707,36 +671,28 @@ export function IllustrationsDialog() {
                   }}
                   onCancelCrop={() => {
                     setCropHitMax(false);
-                    setDrafts((prev) => {
-                      const copy = { ...prev };
-                      delete copy.zoom;
-                      delete copy.offset_x;
-                      delete copy.offset_y;
-                      return copy;
-                    });
+                    edits.cancelCrop();
                   }}
                   onStepCrop={(next) => {
                     setCropHitMax(next.hitMax);
-                    setDrafts((prev) => ({
-                      ...prev,
-                      zoom: next.zoom,
-                      offset_x: next.offsetX,
-                      offset_y: next.offsetY,
-                    }));
-                    scheduleStepPatch(assetId, {
+                    edits.step({
                       zoom: next.zoom,
                       offset_x: next.offsetX,
                       offset_y: next.offsetY,
                     });
                   }}
-                  onActivateLink={handleActivateLink}
+                  onActivateLink={(link) => void handleTabChange(sectionForImageLink(link), link)}
                 />
               </>
             ),
           }),
         }}
         stageAfter={
-          isPhone ? (
+          stageNotice ? (
+            <div className={styles.imageLimitHint} role="note" data-testid="image-dpi-hint">
+              {stageNotice}
+            </div>
+          ) : isPhone ? (
             <PhoneReadoutStrip
               metrics={metrics}
               flags={flags}
@@ -744,7 +700,7 @@ export function IllustrationsDialog() {
               dpiBadge={dpiBadge}
               dpiHint={dpiHint}
               onActivate={() => {
-                handleTabChange('page');
+                void handleTabChange('page');
                 window.requestAnimationFrame(() =>
                   widthBlockRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }),
                 );
@@ -774,11 +730,8 @@ export function IllustrationsDialog() {
       />
 
       <ReplaceAllDialog
-        report={batchReport}
+        batch={batch}
         bounds={bounds}
-        applying={batch.applying}
-        onClose={closeBatch}
-        onApply={batch.apply}
         onDownloadAll={() => void downloadAllBookAssetsZip()}
       />
     </>

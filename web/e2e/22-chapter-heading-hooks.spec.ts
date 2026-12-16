@@ -243,8 +243,13 @@ test.describe('Book-Wide Chapter Heading Craft Hooks', () => {
       // 5. Extreme height (30mm) visibly scales ornament monotonically inside schematic preview and prints true 30 mm dimension.
       const heightBefore = (await ornImg.boundingBox())!.height;
       const heightInput = page.getByTestId('input-heading-ornament-height');
+      const previewStage = page.locator('[data-testid="book-options-preview"] [data-active-link]');
+      const ornamentSelect = page.getByTestId('select-heading-ornament');
+      await ornamentSelect.hover({ position: { x: 12, y: 12 } });
+      await expect(previewStage).toHaveAttribute('data-active-link', 'chapterHeadingOrnament');
       await heightInput.fill('30');
       await heightInput.press('Enter');
+      await expect(previewStage).toHaveCount(0);
       await expect
         .poll(async () => (await ornImg.boundingBox())?.height ?? 0)
         .toBeGreaterThan(heightBefore * 1.2);
@@ -253,8 +258,8 @@ test.describe('Book-Wide Chapter Heading Craft Hooks', () => {
       ).toHaveText('30 mm');
 
       // 6. Bidirectional preview link: hover control highlights ornament, click ornament focuses select.
-      const previewStage = page.locator('[data-testid="book-options-preview"] [data-active-link]');
-      await page.getByTestId('select-heading-ornament').hover();
+      // The pointer stayed over the selector while the keyboard changed height.
+      await ornamentSelect.hover();
       await expect(previewStage).toHaveAttribute('data-active-link', 'chapterHeadingOrnament');
       await page
         .locator('[data-testid="book-options-preview"] [data-link="chapterHeadingOrnament"]')

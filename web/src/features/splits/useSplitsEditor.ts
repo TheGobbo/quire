@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { SplitPreviewReport, StructureReport, VolumeEstimate } from '@/client/types';
 import { useI18n } from '@/i18n';
 import { collectLeafNodes } from '@/state/structureTree';
 import { useStudioShallow } from '@/state/studioStore';
-import { type QWindowedListHandle, useSingleFlightDryRun } from '@/ui';
+import { type QWindowedListHandle, scrollElementIntoContainer, useSingleFlightDryRun } from '@/ui';
 import {
   applySuggestedSplits,
   bookHoldingChapter,
@@ -11,12 +11,15 @@ import {
   bookRange,
   buildInitialSplitDraft,
   buildLeafGroupMap,
+  draftSubtitlePattern,
   draftToSpecs,
   edgeMoveAtLeaf,
+  isSplitImpact,
   mergeBookIntoPrev,
   shownSuggestion,
   type SplitDraft,
   splitDraftsEqual,
+  splitImpact,
   splitInsideGroup,
 } from './splitsModel';
 
@@ -56,9 +59,10 @@ interface SuggestArgs {
  */
 export function useSplitsEditor({ structure, initialTargetPages, onApplied }: UseSplitsEditorOptions) {
   const { t, tp, formatNumber } = useI18n();
-  const { client, projectGen, setPhysicalSplits } = useStudioShallow((s) => ({
+  const { client, projectGen, checkSplitSource, setPhysicalSplits } = useStudioShallow((s) => ({
     client: s.client,
     projectGen: s.projectGen,
+    checkSplitSource: s.checkSplitSource,
     setPhysicalSplits: s.setPhysicalSplits,
   }));
 
@@ -121,7 +125,6 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
   const [linkedBookIdx, setLinkedBookIdx] = useState<number | null>(null);
   const [linkedLeafIdx, setLinkedLeafIdx] = useState<number | null>(null);
   const [focusedRowIdx, setFocusedRowIdx] = useState(0);
-  const [activeOverviewBookIdx, setActiveOverviewBookIdx] = useState(1);
   const [flashRowKey, setFlashRowKey] = useState<string | null>(null);
   const [overview, setOverview] = useState(false);
   const [notToScale, setNotToScale] = useState(false);
@@ -136,15 +139,14 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
 
   // Single-flight stale-safe dry run for the current draft partition.
   const draftDryRun = useSingleFlightDryRun<
-    { specs: ReturnType<typeof draftToSpecs>; subtitlePattern: string },
-    SplitPreviewReport
+    { specs: ReturnType<typeof draftToSpecs>; subtitlePattern?: string },
+    { specs: ReturnType<typeof draftToSpecs>; report: SplitPreviewReport }
   >({
     generation: projectGen,
     execute: async ({ specs, subtitlePattern }) => {
       if (!client) throw new Error('Engine not ready');
-      return client.previewPhysicalSplits(specs, {
-        subtitlePattern: subtitlePattern.trim() || undefined,
-      });
+      const report = await client.previewPhysicalSplits(specs, { subtitlePattern });
+      return { specs, report };
     },
   });
 
@@ -168,15 +170,16 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
   );
 
   // Preview the draft whenever partition, exclusions, names, or subtitle pattern change.
+  const subtitlePattern = draftSubtitlePattern(draft, initialDraft, structure.volumes);
   const draftSpecs = useMemo(
     () => draftToSpecs(draft, leaves, structure.title),
     [draft, leaves, structure.title],
   );
   useEffect(() => {
     if (!client || draftSpecs.length === 0) return;
-    draftDryRun.run({ specs: draftSpecs, subtitlePattern: draft.subtitlePattern });
+    draftDryRun.run({ specs: draftSpecs, subtitlePattern });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client, draftSpecs, draft.subtitlePattern]);
+  }, [client, draftSpecs, subtitlePattern]);
 
   // Preview the suggestion whenever target, keepGroups, or printed leaves change.
   const suggestArgs = useMemo<SuggestArgs>(
@@ -194,7 +197,9 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [client, suggestArgs]);
 
-  const previewReport = draftDryRun.data;
+  const previewReport = draftDryRun.data?.report;
+  // A preview for the previous partition can still be visible while this one runs.
+  const draftCurrent = draftDryRun.data?.specs === draftSpecs && !draftDryRun.pending && !draftDryRun.error;
   /** True once the suggestion held was worked out for the settings shown. */
   const suggestionCurrent = suggestDryRun.data?.args === suggestArgs;
   // A stale suggestion stays on screen (marked stale) only while a newer request runs.
@@ -207,10 +212,21 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
   const hasDraftError = draftDryRun.error !== null;
   const previewError = draftDryRun.error ?? suggestDryRun.error;
 
-  const volumes = useMemo<readonly VolumeEstimate[]>(
-    () => (hasDraftError ? [] : (previewReport?.volumes ?? structure.volumes)),
-    [hasDraftError, previewReport?.volumes, structure.volumes],
-  );
+  // A chapter removed by another writer can invalidate the draft before a preview is available.
+  useEffect(() => {
+    if (previewError) void checkSplitSource(structure.state_version);
+  }, [previewError, checkSplitSource, structure.state_version]);
+
+  const { volumes, impact } = useMemo(() => {
+    const books: VolumeEstimate[] = hasDraftError ? [] : previewReport?.volumes ?? structure.volumes;
+    const impact = splitImpact(books);
+    if (impact.length === 0) return { volumes: books, impact };
+    const [first, ...rest] = books;
+    return {
+      volumes: [{ ...first, structured_warnings: (first.structured_warnings ?? []).filter((w) => !isSplitImpact(w)) }, ...rest],
+      impact,
+    };
+  }, [hasDraftError, previewReport?.volumes, structure.volumes]);
   const groupMap = useMemo(() => buildLeafGroupMap(previewReport?.leaves), [previewReport?.leaves]);
   const leafWeights = useMemo(() => {
     const map = new Map<number, number>();
@@ -239,8 +255,7 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
         i === idx
           ? {
               title: editing.title.trim() || structure.title,
-              subtitle: nextSub,
-              customSubtitle: nextSub.length > 0,
+              subtitle: nextSub === (cur.subtitle ?? '').trim() ? cur.subtitle : nextSub || undefined,
               authorLine: editing.authorLine.trim(),
             }
           : b,
@@ -253,19 +268,21 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
 
   /** Commits an open rename, then applies `change` to the result (`null` keeps it as is). */
   const edit = (change: (base: SplitDraft) => SplitDraft | null) => {
+    if (applyingRef.current) return draft;
     const base = commitInlineEdit(draft);
     const next = change(base) ?? base;
     if (next !== draft) setDraft(next);
+    return next;
   };
 
   const startEditing = (bookIdx: number) => {
-    edit(() => null);
-    const book = draft.books[bookIdx];
-    const vol = volumes[bookIdx];
+    if (applyingRef.current) return;
+    // A preview may still describe a previous name or a different partition.
+    const book = edit(() => null).books[bookIdx];
     setEditing({
       bookIdx,
-      title: vol?.title || book.title || t('structure.untitledVolume'),
-      subtitle: book.customSubtitle ? book.subtitle : '',
+      title: book.title,
+      subtitle: book.subtitle ?? '',
       authorLine: book.authorLine,
     });
   };
@@ -277,7 +294,7 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
     if (!book) return false;
     return (
       editing.title.trim() !== book.title.trim() ||
-      editing.subtitle.trim() !== book.subtitle.trim() ||
+      editing.subtitle.trim() !== (book.subtitle ?? '').trim() ||
       editing.authorLine.trim() !== book.authorLine.trim()
     );
   }, [editing, draft.books]);
@@ -285,23 +302,28 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
   const isDirty = normalizedInterleaved || editingDirty || !splitDraftsEqual(draft, initialDraft);
 
   const apply = useCallback(async (): Promise<boolean> => {
-    if (applyingRef.current) return false;
+    if (applyingRef.current || draftDryRun.pending) return false;
     const finalized = commitInlineEdit(draft);
     if (finalized !== draft) setDraft(finalized);
+    if (!draftCurrent || !previewReport) {
+      // A corrected inline title starts a new preview through the changed draft.
+      if (finalized === draft) draftDryRun.run({ specs: draftSpecs, subtitlePattern });
+      return false;
+    }
     const specs = draftToSpecs(finalized, leaves, structure.title);
     if (specs.length === 0) return false;
     applyingRef.current = true;
     setApplying(true);
     try {
       const ok = await setPhysicalSplits(specs, {
-        subtitlePattern: finalized.subtitlePattern.trim() || undefined,
-        expectedStateVersion: draftDryRun.stateVersion ?? structure.state_version,
-      });
+        subtitlePattern,
+        expectedStateVersion: previewReport.state_version,
+      }, structure.state_version);
       if (ok) {
         onApplied();
-      } else {
-        // Refresh the dry run so a retry carries the latest state_version.
-        draftDryRun.run({ specs, subtitlePattern: finalized.subtitlePattern });
+      } else if (finalized === draft) {
+        // A finalized inline edit already triggers its own new preview.
+        draftDryRun.run({ specs: draftSpecs, subtitlePattern });
       }
       return ok;
     } finally {
@@ -314,12 +336,16 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
     leaves,
     structure.title,
     structure.state_version,
+    previewReport,
+    draftCurrent,
+    draftSpecs,
+    subtitlePattern,
     setPhysicalSplits,
     draftDryRun,
     onApplied,
   ]);
 
-  // Book headers plus the chapters of every expanded book.
+  // All book headers, plus the chapters of the open book.
   const flatRows = useMemo<SplitsFlatRow[]>(() => {
     const out: SplitsFlatRow[] = [];
     for (let b = 0; b < draft.books.length; b += 1) {
@@ -339,9 +365,15 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
     const firstRow = flatRows[Math.max(0, Math.min(flatRows.length - 1, visibleRowRange.first))];
     const lastRow = flatRows[Math.max(0, Math.min(flatRows.length - 1, visibleRowRange.last - 1))];
     const start = firstRow.kind === 'chapter' ? firstRow.leafIdx : firstRow.firstLeafIdx;
-    const end = lastRow.kind === 'chapter' ? lastRow.leafIdx : lastRow.firstLeafIdx;
+    // A folded header stands for the whole book, an expanded one for its start.
+    const end =
+      lastRow.kind === 'chapter'
+        ? lastRow.leafIdx
+        : lastRow.bookIdx === shownBook
+          ? lastRow.firstLeafIdx
+          : (draft.splitIndices[lastRow.bookIdx] ?? leaves.length) - 1;
     return { start, end: Math.max(start, end) };
-  }, [flatRows, visibleRowRange]);
+  }, [flatRows, visibleRowRange, shownBook, draft.splitIndices, leaves.length]);
 
   const flashRow = (key: string) => {
     setFlashRowKey(key);
@@ -376,7 +408,7 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
   };
 
   // Finish a scroll (and a focus move) once the rows have caught up with the open book and the draft.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const pending = pendingRowRef.current;
     if (pending === null) return;
     let idx: number;
@@ -389,8 +421,13 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
     }
     if (idx < 0) return;
     pendingRowRef.current = null;
+    // On a phone the list itself can be below the settings in the outer scroll area.
+    const list = listRef.current?.element;
+    if (list) scrollElementIntoContainer(list);
     if (pending.kind === 'book') {
-      listRef.current?.scrollToIndex(idx, 'nearest');
+      // The header alone at the bottom of the list gives no view of the selected chapters.
+      listRef.current?.scrollToIndex(idx, 'start');
+      setFocusedRowIdx(idx);
       flashRow(`book-${pending.bookIdx}`);
     } else if (pending.kind === 'header') {
       revealRow(idx, '', true);
@@ -408,8 +445,10 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
   };
 
   /** Opens `bookIdx` and folds the book that was open; on the open book, folds it. */
-  const toggleCollapsed = (bookIdx: number) =>
-    setOpenChapterId(shownBook === bookIdx ? null : firstChapterId(bookIdx));
+  const toggleCollapsed = (bookIdx: number) => {
+    if (shownBook === bookIdx) setOpenChapterId(null);
+    else scrollToBook(bookIdx);
+  };
 
   /**
    * An edit made from a chapter row: the book holding the chapter afterwards is the open one, and
@@ -477,11 +516,11 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
     suggestion?.structured_warnings?.some((w) => w.detail?.kind === 'split_volume_overshoot'),
   );
 
-  // Unassigned leaves that are not boilerplate candidates.
-  const unassignedNonBoilerplate = useMemo(() => {
-    const unassigned = previewReport?.unassigned_node_ids ?? [...draft.excludedIds];
-    return unassigned.filter((id) => !boilerplateIds.has(id));
-  }, [previewReport?.unassigned_node_ids, draft.excludedIds, boilerplateIds]);
+  // Include all acts on the current draft, even while the previous preview is visible.
+  const unassignedNonBoilerplate = useMemo(
+    () => [...draft.excludedIds].filter((id) => !boilerplateIds.has(id)),
+    [draft.excludedIds, boilerplateIds],
+  );
 
   const totalChapters = useMemo(
     () => volumes.reduce((acc, v) => acc + v.chapter_count, 0),
@@ -511,7 +550,7 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
         structure.authors[0] ?? '',
       ),
     );
-    setLiveAnnouncement(summaryLine);
+    setLiveAnnouncement(tp('structure.booksCount', suggestion.volumes.length));
   };
 
   const includeUnassigned = () =>
@@ -521,27 +560,23 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
       return { ...base, excludedIds: nextExcluded };
     });
 
-  const moveHandle = useCallback(
-    (handleIdx: number, nextBoundary: number) => {
-      setDraft((prev) => {
-        if (prev.splitIndices[handleIdx] === nextBoundary) return prev;
-        const nextSplits = [...prev.splitIndices];
-        nextSplits[handleIdx] = nextBoundary;
-        return { ...prev, splitIndices: nextSplits };
-      });
-      // The book after the handle opens, followed by its first chapter once the edge has moved.
-      setOpenChapterId(leaves[nextBoundary]?.node.id ?? null);
-      requestReveal({ kind: 'book', bookIdx: handleIdx + 1 });
-    },
-    [leaves],
-  );
+  const moveHandle = (handleIdx: number, nextBoundary: number) => {
+    edit((base) => {
+      if (base.splitIndices[handleIdx] === nextBoundary) return null;
+      const splitIndices = [...base.splitIndices];
+      splitIndices[handleIdx] = nextBoundary;
+      return { ...base, splitIndices };
+    });
+    // The book after the handle opens, followed by its first chapter once the edge has moved.
+    setOpenChapterId(leaves[nextBoundary]?.node.id ?? null);
+    requestReveal({ kind: 'book', bookIdx: handleIdx + 1 });
+  };
 
-  const removeHandle = useCallback((handleIdx: number) => {
-    setDraft((prev) => mergeBookIntoPrev(prev, handleIdx + 1));
-  }, []);
+  const mergeBook = (bookIdx: number) =>
+    editFromHeader(bookIdx, (base) => mergeBookIntoPrev(base, bookIdx));
 
   const setSubtitlePattern = (subtitlePattern: string) =>
-    setDraft((prev) => ({ ...prev, subtitlePattern }));
+    edit((base) => ({ ...base, subtitlePattern }));
 
   return {
     structure,
@@ -561,6 +596,8 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
     sugHasOvershoot,
     insideGroupTitle,
     draftPending: draftDryRun.pending,
+    draftCurrent,
+    impact,
     anyPending,
     hasDraftError,
     previewError,
@@ -573,12 +610,12 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
     liveAnnouncement,
     flatRows,
     collapsedBooks,
+    shownBook,
     editing,
     focusedRowIdx,
     flashRowKey,
     linkedBookIdx,
     linkedLeafIdx,
-    activeOverviewBookIdx,
     visibleLeafRange,
     listRef,
     firstHandleRef,
@@ -596,13 +633,13 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
     moveEdge,
     editFromChapter,
     editFromHeader,
-    removeHandle,
+    mergeBook,
+    removeHandle: (handleIdx: number) => mergeBook(handleIdx + 1),
     scrollToBook,
     scrollToLeaf,
     toggleCollapsed,
     setLinked,
     setFocusedRowIdx,
-    setActiveOverviewBookIdx,
     setVisibleRowRange,
     setOverview,
     setNotToScale,

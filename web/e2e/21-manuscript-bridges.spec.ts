@@ -1,6 +1,7 @@
 import { expect, type Page, test } from './test';
 import { buildSampleEpub, buildSamplePdf } from './fixtures';
 import {
+  dismissVisibleNotices,
   expectBackLayerReleased,
   importEpubFromWelcome,
   importPdfFromWelcome,
@@ -45,6 +46,129 @@ async function importMarkdownFromWelcome(page: Page, name: string, markdown: str
 }
 
 test.describe('Style & Imposition Presets and Staged Replace Manuscript Source', () => {
+  for (const operation of ['split', 'append', 'replace'] as const) {
+    test(`${operation} discloses changed print selections and Undo restores both choices`, async ({ page }) => {
+      const id = (name: string) => page.getByTestId(name);
+      const source = '---\ntitle: The Binding\n---\n# First\n\nOpening.\n\n# Second\n\nEnding.';
+      const added = '\n\n# Third\n\nMore text.';
+      const file = (text: string) => ({
+        name: 'revision.md', mimeType: 'text/markdown', buffer: Buffer.from(text),
+      });
+      const options = async () => {
+        await id('ribbon-tab-impose').click();
+        await id('ribbon-impose-options').click();
+        await openOptionsSection(page, 'signatures', 'impose-options-dialog');
+      };
+      await openStudio(page);
+      await importMarkdownFromWelcome(page, 'original.md', source, 'The Binding');
+      await options();
+      const range = id('input-page-range');
+      const schedule = id('input-custom-signatures');
+      await range.fill('1-2');
+      await range.press('Enter');
+      await schedule.fill('2, 1');
+      await schedule.press('Enter');
+      await id('impose-options-close').click();
+      await dismissVisibleNotices(page);
+      const change = 'Book 1 · Page range and custom signatures reset.';
+      if (operation === 'split') {
+        await id('ribbon-tab-structure').click();
+        await id('ribbon-split-books').click();
+        const second = page.getByTestId(/^split-node-/).filter({ hasText: 'Second' }).first();
+        await second.hover();
+        await second.getByTestId(/^split-here-/).click();
+        await expect(id('splits-impact')).toContainText(change);
+        await id('confirm-split-books').click();
+      } else if (operation === 'append') {
+        await id('ribbon-input-append').setInputFiles(file(added));
+      } else {
+        await id('ribbon-tab-file').click();
+        await id('ribbon-replace-source').click();
+        await id('replace-source-input').setInputFiles(file(source + added));
+        await expect(id('replace-preview-import-warnings')).toContainText(change);
+        await id('replace-source-apply').click();
+      }
+      await expect(id('toast-warn')).toContainText(change);
+      await dismissVisibleNotices(page);
+      await options();
+      await expect(range).toHaveValue('');
+      await expect(schedule).toHaveValue('');
+      await id('impose-options-close').click();
+      await id('btn-undo').click();
+      await options();
+      await expect(range).toHaveValue('1-2');
+      await expect(schedule).toHaveValue(/^2,\s*1$/);
+    });
+  }
+
+  test('only the latest applicable preset can replace the print setup', async ({ page }) => {
+    await openStudio(page, { width: 1024, height: 768 });
+    const title = 'Press proof';
+    await importPdfFromWelcome(page, 'press.pdf', buildSamplePdf({ title, pages: 16 }), title);
+    const id = (name: string) => page.getByTestId(name);
+    await id('ribbon-tab-file').click();
+    await id('ribbon-style-presets').click();
+    await id('preset-tab-apply').click();
+    const summary = id('preset-apply-summary');
+    const apply = id('preset-apply-submit');
+    const select = (input: unknown) => id('preset-apply-input').setInputFiles({
+      name: 'recipe.json',
+      mimeType: 'application/json',
+      buffer: Buffer.isBuffer(input) ? input : Buffer.from(JSON.stringify(input)),
+    });
+    await select({ schema_version: 1, imposition: { format: 'quarto' } });
+    await expect(summary).toContainText('Quarto');
+    await expect(summary).toContainText(/Sheet .+ mm/);
+    await expect(summary).toContainText('Auto duplex');
+    await expect(summary).toContainText('Back ΔX 0 mm');
+    await expect(id('preset-apply-dropzone')).toContainText('defaults');
+    await expect(apply).toBeEnabled();
+
+    // Hold one actual drop in flight while replacing it with a different file.
+    const release = await id('preset-apply-dropzone').evaluateHandle((zone) => {
+      const file = new File(['{"schema_version":1,"name":"Stale","paper_caliper_mm":0.1}'], 'slow.json');
+      const read = file.arrayBuffer.bind(file);
+      let finish!: () => void;
+      const gate = new Promise<void>((resolve) => { finish = resolve; });
+      file.arrayBuffer = async () => { await gate; return read(); };
+      const transfer = new DataTransfer();
+      transfer.items.add(file);
+      zone.dispatchEvent(new DragEvent('drop', { dataTransfer: transfer, bubbles: true, cancelable: true }));
+      return finish;
+    });
+    await expect(id('preset-apply-dropzone')).toContainText('slow.json');
+    await expect(apply).toBeDisabled();
+    await expect(summary).toHaveCount(0);
+    await select({
+      schema_version: 2, name: 'Current',
+      layout: { font_family: 'Ignored typeface' },
+      imposition: { duplex_mode: 'fronts_only', flip_edge: 'unknown_edge', back_offset_x_mm: 1.25 },
+    });
+    await expect(summary).toContainText('Fronts only');
+    await expect(summary).toContainText('Back ΔX 1.25 mm');
+    await expect(summary).toContainText('unknown_edge');
+    await expect(summary).not.toContainText('Ignored typeface');
+    await release.evaluate((finish) => finish());
+    await expect(summary).toContainText('Current');
+    for (const invalid of [
+      { schema_version: 1, name: 'Ink', sheets: [{}] },
+      { schema_version: 1, layout: { font_size_pt: 12 } },
+      { schema_version: 1, imposition: { unknown: true } },
+      { schema_version: 1, imposition: { sheet_width_mm: 1 } },
+      Buffer.from('{"schema_version":1,"paper_caliper_mm":0.1,"schema_version":1}'),
+      Buffer.from([0xff, 0xfe]),
+    ]) {
+      await select(invalid);
+      await expect(id('preset-apply-error')).toBeVisible();
+      await expect(summary).toHaveCount(0);
+      await expect(apply).toBeDisabled();
+    }
+    await id('preset-dialog-close').click();
+    await expect(id('preset-dialog')).toHaveCount(0);
+    await id('ribbon-tab-impose').click();
+    await expect(id('select-impose-format')).toContainText('Folio');
+  });
+
   test('exports and applies .quire-preset.json across literary RTL and pre-typeset PDF books with Preset Report', async ({
     page,
     context,
@@ -629,13 +753,7 @@ test.describe('Style & Imposition Presets and Staged Replace Manuscript Source',
         await page.getByTestId(`toggle-exclude-${nodeId}`).click();
         await expect(page.getByTestId(`excluded-badge-${nodeId}`)).toBeVisible();
       }
-      // Clear transient exclusion toasts before auditing the scrolling modal on phone viewports.
-      const dismissToast = page.locator('[data-testid="toast-stack"] button').last();
-      for (let i = 0; i < 6; i++) {
-        if (!(await dismissToast.isVisible().catch(() => false))) break;
-        await dismissToast.click({ timeout: 2_000 }).catch(() => {});
-      }
-      await expect(page.locator('[data-testid="toast-stack"] > *')).toHaveCount(0);
+      await dismissVisibleNotices(page);
 
       await page.getByTestId('ribbon-tab-file').click();
       await page.getByTestId('ribbon-replace-source').click();

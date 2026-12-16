@@ -562,7 +562,8 @@ pub fn font_face_embedding_permitted(font: &Font) -> bool {
     font_face_embed_policy(font) <= Os2EmbedPolicy::PreviewAndPrint
 }
 
-pub(crate) fn font_mime_for_name(name: &str) -> &'static str {
+/// MIME type stored with an admitted font in the library or project archive.
+pub fn font_mime_for_name(name: &str) -> &'static str {
     let low = name.to_ascii_lowercase();
     if low.ends_with(".otf") {
         "font/otf"
@@ -834,6 +835,27 @@ impl FontRegistry {
         (added, families)
     }
 
+    /// The font choices available when opening this project on a different host.
+    /// Keep uploaded and archive faces even if this machine has another fallback.
+    pub(crate) fn without_system_fonts(&self) -> Cow<'_, Self> {
+        if self.system_fonts.is_empty() {
+            return Cow::Borrowed(self);
+        }
+        let excluded = self
+            .system_fonts
+            .iter()
+            .map(|entry| entry.digest.clone())
+            .collect();
+        let mut portable = Self::new();
+        portable.extend_from_unshadowed_excluding_digests(
+            self,
+            &FontShadowState::default(),
+            &mut FontShadowState::default(),
+            &excluded,
+        );
+        Cow::Owned(portable)
+    }
+
     /// Appends all font faces from another registry via cheap `Arc`-backed `Font` clones
     /// (allows cached system default fonts to share memory across sessions without duplicating buffers).
     pub fn extend_from(&mut self, other: &FontRegistry) -> usize {
@@ -917,6 +939,29 @@ impl FontRegistry {
             );
         }
         added
+    }
+
+    /// Both our coverage walk and Typst's last-resort fallback break ties in
+    /// registration order. Permute the custom prefix by family, taking each
+    /// family's variants in their original order so explicit choices stay put.
+    pub(crate) fn order_custom_families(&mut self, order: Vec<usize>) {
+        if order.is_sorted() {
+            return;
+        }
+        debug_assert!(self.system_fonts.is_empty());
+        let mut ordered = Self::new();
+        let remaining = order.len()..self.fonts.len();
+        for slot in order.into_iter().chain(remaining) {
+            let family = &self.face_families_lower[slot];
+            let prior = ordered.family_index.get(family).map_or(0, Vec::len);
+            let index = self.family_index[family][prior];
+            ordered.push_face_with_small_caps(
+                self.fonts[index].clone(),
+                family.clone(),
+                self.face_small_caps[index].clone(),
+            );
+        }
+        *self = ordered;
     }
 
     pub fn face_count(&self) -> usize {
@@ -1069,7 +1114,7 @@ pub(super) struct QuireWorld<'a> {
     book: &'a LazyHash<FontBook>,
     fonts: &'a [Font],
     main: FileId,
-    source: Source,
+    pub(super) source: Source,
     files: HashMap<FileId, Bytes>,
 }
 

@@ -15,7 +15,7 @@ import {
   rotationDegrees,
   stepRotation,
 } from '@/features/panels/artworkFraming';
-import { shortAssetName } from '@/features/panels/assetNames';
+import { assetLabels } from '@/features/panels/assetNames';
 import { imageWarningHint } from '@/features/panels/inspectorWarnings';
 import type { Translate } from '@/i18n';
 import type { PageDesignTarget } from '@/state/store/types';
@@ -42,7 +42,7 @@ import {
 } from './bookPagesModel';
 import styles from './BookPages.module.css';
 
-export type BookPagesFocusField = 'title' | 'divider' | 'endTitle' | 'addedName';
+export type BookPagesFocusField = keyof BookPagesTextDrafts;
 
 export interface BookPagesTextDrafts {
   title: string;
@@ -80,17 +80,17 @@ export interface BookPagesOptionsContext {
   savedPageAssets: readonly string[];
   bounds: ContractBounds;
   textDrafts: BookPagesTextDrafts;
-  textError: string | null;
-  onRegisterInput: (field: BookPagesFocusField, el: HTMLInputElement | null) => void;
+  textError: { field: BookPagesFocusField; message: string } | null;
+  onRegisterInput: (field: BookPagesFocusField, el: HTMLInputElement | HTMLTextAreaElement | null) => void;
   currentAssetId: string | null;
   currentFraming: PageArtworkFraming;
   artworkDiagnostic: ImageDiagnostic | null;
   frameBoundHit: 'min' | 'max' | null;
-  canPanX: boolean;
-  canPanY: boolean;
+  canPanX: boolean | undefined;
+  canPanY: boolean | undefined;
   uploading: boolean;
   t: Translate;
-  onTextChange: (patch: Partial<BookPagesTextDrafts>) => void;
+  onTextChange: (field: BookPagesFocusField, value: string) => void;
   onCommitText: () => Promise<boolean>;
   onAssignArtwork: (assetId: string | null) => void;
   onTriggerUpload: () => void;
@@ -148,23 +148,28 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
   const offsetMinPct = Math.round(paBounds.offset_x.min * 100);
   const offsetMaxPct = Math.round(paBounds.offset_x.max * 100);
 
+  const labels = assetLabels([
+    ...images,
+    ...savedPageAssets.map((asset_id) => ({ asset_id })),
+    ...(currentAssetId ? [{ asset_id: currentAssetId }] : []),
+  ]);
   const artworkOptions: QSelectOption<string>[] = [
     { value: '', label: t('pageDesign.noArtwork') },
     ...images.map((img) => ({
       value: img.asset_id,
-      label: shortAssetName(img.export_name || img.asset_id),
+      label: labels.get(img.asset_id)!,
       group: t('pageDesign.bookImages'),
     })),
     ...savedPageAssets.map((asset) => ({
       value: asset,
-      label: shortAssetName(asset),
+      label: labels.get(asset)!,
       group: t('pageDesign.savedArtwork'),
     })),
   ];
   if (currentAssetId && !artworkOptions.some((o) => o.value === currentAssetId)) {
     artworkOptions.push({
       value: currentAssetId,
-      label: shortAssetName(currentAssetId),
+      label: labels.get(currentAssetId)!,
       group: t('pageDesign.savedArtwork'),
     });
   }
@@ -189,9 +194,7 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
       : undefined;
 
   let textReason: string | null = null;
-  if (textError) {
-    textReason = textError;
-  } else if (activeTarget.kind === 'title_page' && hasArtwork) {
+  if (activeTarget.kind === 'title_page' && hasArtwork) {
     textReason = t('pageDesign.reasonTitleHidden');
   } else if (activeTarget.kind === 'divider_page' && hasArtwork) {
     textReason = t('pageDesign.reasonDividerHidden');
@@ -217,7 +220,7 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
         currentFraming.fit === 'cover'
           ? t('pageDesign.reasonScaleMin', { pct: minZoomPct })
           : t('pageDesign.reasonScaleFloor', { pct: minZoomPct });
-    } else if (!canPanX && !canPanY) {
+    } else if (canPanX === false && canPanY === false) {
       frameReason = t('pageDesign.reasonNoRoom');
     }
   }
@@ -244,6 +247,18 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
   const canMoveDown =
     activeAddedPage !== null && canMoveAddedPage(addedPages, bookPages, activeAddedPage.id, 1);
 
+  const textField = (field: BookPagesFocusField) => ({
+    inputRef: (el: HTMLInputElement | HTMLTextAreaElement | null) => onRegisterInput(field, el),
+    value: textDrafts[field],
+    error: {
+      text: textError?.field === field ? textError.message : null,
+      testId: 'page-design-text-reason',
+    },
+    onChange: (value: string) => onTextChange(field, value),
+    // Leaving a refused draft to correct another field must not resubmit it.
+    onBlur: textError ? undefined : () => void onCommitText(),
+  });
+
   const textSection: BookPagesSection = {
     id: 'text',
     label: t('pageDesign.tabText'),
@@ -260,14 +275,10 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
         show: (v) => v.targetKind === 'title_page',
         render: () =>
           createElement(QInput, {
-            inputRef: (el: HTMLInputElement | null) => onRegisterInput('title', el),
             ariaLabel: t('pageDesign.bookTitle'),
             title: t('pageDesign.bookTitleTip'),
-            value: textDrafts.title,
-            invalid: textError !== null && !textDrafts.title.trim(),
+            ...textField('title'),
             testId: 'page-design-title-input',
-            onChange: (title: string) => onTextChange({ title }),
-            onBlur: () => void onCommitText(),
             onEnter: () => void onCommitText(),
           }),
       },
@@ -283,10 +294,8 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
             ariaLabel: t('pageDesign.subtitle'),
             title: t('pageDesign.subtitleTip'),
             placeholder: t('pageDesign.subtitlePlaceholder'),
-            value: textDrafts.subtitle,
+            ...textField('subtitle'),
             testId: 'page-design-subtitle-input',
-            onChange: (subtitle: string) => onTextChange({ subtitle }),
-            onBlur: () => void onCommitText(),
             onEnter: () => void onCommitText(),
           }),
       },
@@ -302,31 +311,25 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
             ariaLabel: t('pageDesign.authorLine'),
             title: t('pageDesign.authorLineTip'),
             placeholder: t('pageDesign.authorPlaceholder'),
-            value: textDrafts.author,
+            ...textField('author'),
             testId: 'page-design-author-input',
-            onChange: (author: string) => onTextChange({ author }),
-            onBlur: () => void onCommitText(),
             onEnter: () => void onCommitText(),
           }),
       },
       // Divider page heading
       {
         id: 'dividerTitle',
-        label: t('pageDesign.dividerTitle'),
+        label: t('structure.nodeTitle'),
         title: t('pageDesign.dividerTitleTip'),
         wide: true,
         control: 'custom',
         show: (v) => v.targetKind === 'divider_page',
         render: () =>
           createElement(QInput, {
-            inputRef: (el: HTMLInputElement | null) => onRegisterInput('divider', el),
-            ariaLabel: t('pageDesign.dividerTitle'),
+            ariaLabel: t('structure.nodeTitle'),
             title: t('pageDesign.dividerTitleTip'),
-            value: textDrafts.dividerTitle,
-            invalid: textError !== null && !textDrafts.dividerTitle.trim(),
+            ...textField('dividerTitle'),
             testId: 'page-design-divider-input',
-            onChange: (dividerTitle: string) => onTextChange({ dividerTitle }),
-            onBlur: () => void onCommitText(),
             onEnter: () => void onCommitText(),
           }),
       },
@@ -341,15 +344,12 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
         off: (v) => v.hasArtwork,
         render: ({ disabled }) =>
           createElement(QInput, {
-            inputRef: (el: HTMLInputElement | null) => onRegisterInput('endTitle', el),
             ariaLabel: t('pageDesign.endTitle'),
             title: t('pageDesign.endTitleTip'),
             placeholder: endHeadingPlaceholder,
             disabled,
-            value: textDrafts.endTitle,
+            ...textField('endTitle'),
             testId: 'page-design-end-title-input',
-            onChange: (endTitle: string) => onTextChange({ endTitle }),
-            onBlur: () => void onCommitText(),
             onEnter: () => void onCommitText(),
           }),
       },
@@ -367,10 +367,8 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
             title: t('pageDesign.endSubtitleTip'),
             placeholder: endSubtitlePlaceholder,
             disabled,
-            value: textDrafts.endSubtitle,
+            ...textField('endSubtitle'),
             testId: 'page-design-end-subtitle-input',
-            onChange: (endSubtitle: string) => onTextChange({ endSubtitle }),
-            onBlur: () => void onCommitText(),
             onEnter: () => void onCommitText(),
           }),
       },
@@ -404,14 +402,10 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
         show: (v) => v.targetKind === 'added_page' && activeAddedPage !== null,
         render: () =>
           createElement(QInput, {
-            inputRef: (el: HTMLInputElement | null) => onRegisterInput('addedName', el),
             ariaLabel: t('pageDesign.name'),
             title: t('pageDesign.nameTip'),
-            value: textDrafts.addedName,
-            invalid: textError !== null && !textDrafts.addedName.trim(),
+            ...textField('addedName'),
             testId: 'page-design-added-name',
-            onChange: (addedName: string) => onTextChange({ addedName }),
-            onBlur: () => void onCommitText(),
             onEnter: () => void onCommitText(),
           }),
       },
@@ -430,10 +424,8 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
             placeholder: halfTitlePlaceholder,
             rows: 5,
             disabled,
-            value: textDrafts.addedText,
+            ...textField('addedText'),
             testId: 'page-design-added-text',
-            onChange: (addedText: string) => onTextChange({ addedText }),
-            onBlur: () => void onCommitText(),
           }),
       },
       {
@@ -455,20 +447,18 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
                 ? t('pageDesign.sourceTip')
                 : t('pageDesign.reasonEpigraphOnly'),
             disabled,
-            value: textDrafts.addedSource,
+            ...textField('addedSource'),
             testId: 'page-design-added-source',
-            onChange: (addedSource: string) => onTextChange({ addedSource }),
-            onBlur: () => void onCommitText(),
             onEnter: () => void onCommitText(),
           }),
       },
     ],
     after: () =>
-      createElement(
+      textError ? null : createElement(
         'div',
         {
-          className: `${styles.reasonSlot} ${textError ? styles.reasonSlotError : ''}`,
-          role: textError ? 'alert' : 'note',
+          className: styles.reasonSlot,
+          role: 'note',
           'data-testid': 'page-design-text-reason',
         },
         textReason ?? '\u00a0',
@@ -487,7 +477,7 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
         title: t('pageDesign.assignedArtworkTip'),
         wide: true,
         control: 'custom',
-        subOff: (v) => (!v.hasArtwork ? t('pageDesign.reasonNoArtwork') : false),
+        subOff: (v) => (!v.hasArtwork ? t('pageDesign.reasonNoArtwork') : canPanX === undefined),
         render: () =>
           createElement(
             'div',
@@ -497,6 +487,7 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
               title: t('pageDesign.assignedArtworkTip'),
               value: currentAssetId ?? '',
               options: artworkOptions,
+              userText: true,
               testId: 'page-design-artwork-select',
               onChange: (val: string) => onAssignArtwork(val || null),
             }),

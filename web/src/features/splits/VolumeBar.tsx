@@ -13,9 +13,11 @@ import {
   bookRange,
   checkBoundaryLegality,
   computeLegalPositions,
+  shownBookSubtitle,
   type LeafGroupInfo,
   type SplitDraft,
   splitInsideGroup,
+  stepSplitBoundary,
   type SplitRefusalReason,
 } from './splitsModel';
 import styles from './Splits.module.css';
@@ -31,9 +33,9 @@ export interface VolumeBarProps {
   pending: boolean;
   disabled: boolean;
   linkedControl: 'suggest' | 'groups' | null;
+  shownBook: number;
   linkedBookIdx: number | null;
   linkedLeafIdx: number | null;
-  activeOverviewBookIdx: number;
   visibleLeafRange: { start: number; end: number } | null;
   onMoveHandle: (handleIdx: number, nextBoundary: number) => void;
   onRemoveHandle: (handleIdx: number) => void;
@@ -56,8 +58,6 @@ interface HandleItemProps {
   volumes: readonly VolumeEstimate[];
   keepGroups: boolean;
   disabled: boolean;
-  overview: boolean;
-  isOverviewFocusable: boolean;
   leafCenterX: readonly number[];
   getBarLeft: () => number;
   onMoveHandle: (handleIdx: number, nextBoundary: number) => void;
@@ -112,8 +112,6 @@ function SplitHandle({
   volumes,
   keepGroups,
   disabled,
-  overview,
-  isOverviewFocusable,
   leafCenterX,
   getBarLeft,
   onMoveHandle,
@@ -195,12 +193,9 @@ function SplitHandle({
     };
   }, []);
 
-  const stepToIndex = (targetIdxInLegal: number, dir: -1 | 1) => {
+  const stepToBoundary = (nextBoundary: number, dir: -1 | 1) => {
     if (legal.length === 0) return;
-    const curPos = legal.indexOf(boundary);
-    const clamped = Math.max(0, Math.min(legal.length - 1, targetIdxInLegal));
-    const nextBoundary = legal[clamped];
-    if (nextBoundary === boundary || curPos === clamped) {
+    if (nextBoundary === boundary) {
       const candidate = boundary + dir;
       const reason = checkBoundaryLegality(
         candidate,
@@ -224,14 +219,14 @@ function SplitHandle({
 
   const { dragProps } = useDragFrame({
     axis: 'x',
-    disabled: disabled || (overview && !isOverviewFocusable),
+    disabled,
     onDragStart: () => {
       dragBarLeftRef.current = getBarLeft();
       originRef.current = currentBoundaryRef.current;
       onReadoutChange({ handleIdx, boundary: currentBoundaryRef.current, refusal: null });
     },
     onDragMove: ({ clientX }) => {
-      if (overview || legal.length === 0) return;
+      if (legal.length === 0) return;
       const relX = clientX - dragBarLeftRef.current;
       // Find nearest boundary across all leaves, then check legality.
       let nearestAll = boundary;
@@ -287,26 +282,16 @@ function SplitHandle({
     },
     onStep: (dx, _dy, { coarse }) => {
       if (dx === 0) return;
-      const curIdx = legal.indexOf(boundary);
-      const base = curIdx >= 0 ? curIdx : 0;
       const delta = dx * (coarse ? 10 : 1);
-      stepToIndex(base + delta, dx > 0 ? 1 : -1);
+      stepToBoundary(stepSplitBoundary(legal, boundary, delta), dx);
     },
     onJump: (edge) => {
-      stepToIndex(edge === 'start' ? 0 : legal.length - 1, edge === 'start' ? -1 : 1);
+      stepToBoundary(edge === 'start' ? legal[0] : legal[legal.length - 1], edge === 'start' ? -1 : 1);
     },
     onDelete: () => {
       onRemoveHandle(handleIdx);
     },
   });
-
-  if (overview && !isOverviewFocusable) {
-    return (
-      <div className={styles.handleGap} aria-hidden="true">
-        <span className={styles.handleLine} />
-      </div>
-    );
-  }
 
   return (
     <div className={styles.handleGap} onPointerEnter={onPointerEnter}>
@@ -314,27 +299,24 @@ function SplitHandle({
         ref={buttonRef}
         type="button"
         role="slider"
+        disabled={disabled}
         tabIndex={0}
         aria-orientation="horizontal"
         aria-label={t('structure.splitHandleAria', { a: bookA, b: bookB })}
-        aria-valuemin={legal[0] ?? boundary}
-        aria-valuemax={legal[legal.length - 1] ?? boundary}
+        aria-valuemin={Math.min(boundary, legal[0] ?? boundary)}
+        aria-valuemax={Math.max(boundary, legal[legal.length - 1] ?? boundary)}
         aria-valuenow={boundary}
         aria-valuetext={valueText}
         data-testid={`split-handle-${bookB}`}
         data-q-tip={tip}
-        className={`${styles.handle} ${overview ? styles.handleOverview : ''} ${
+        className={`${styles.handle} ${
           insideGroup ? styles.handleWarn : ''
         } ${refused ? styles.handleRefused : ''}`}
         {...dragProps}
       >
         <span className={styles.handleLine} aria-hidden="true" />
-        {!overview && (
-          <>
-            {insideGroup && <span className={styles.handleWarnDot} aria-hidden="true" />}
-            <span className={styles.handlePill} aria-hidden="true" />
-          </>
-        )}
+        {insideGroup && <span className={styles.handleWarnDot} aria-hidden="true" />}
+        <span className={styles.handlePill} aria-hidden="true" />
       </button>
     </div>
   );
@@ -352,9 +334,9 @@ export function VolumeBar({
   pending,
   disabled,
   linkedControl,
+  shownBook,
   linkedBookIdx,
   linkedLeafIdx,
-  activeOverviewBookIdx,
   visibleLeafRange,
   onMoveHandle,
   onRemoveHandle,
@@ -366,7 +348,7 @@ export function VolumeBar({
   onAnnounce,
   firstHandleRef,
 }: VolumeBarProps) {
-  const { t, formatNumber } = useI18n();
+  const { t, tp, formatNumber } = useI18n();
   const coarsePointer = useMediaQuery('(pointer: coarse)');
   const barRef = useRef<HTMLDivElement | null>(null);
   const [barWidth, setBarWidth] = useState(900);
@@ -405,7 +387,9 @@ export function VolumeBar({
 
   // Compute per-book widths and per-leaf X coordinates along the horizontal scale.
   const layout = useMemo(() => {
-    const gap = overview ? 2 : handleGapPx;
+    // In overview the seam lies over the two books. Reserving a gap per seam would
+    // leave dead hit areas and eventually consume the entire width of a narrow screen.
+    const gap = overview ? 0 : handleGapPx;
     const border = overview ? 0 : SEGMENT_BORDER_PX;
     const totalGap = Math.max(0, bookCount - 1) * gap;
     const availW = Math.max(60, barWidth - totalGap);
@@ -469,7 +453,7 @@ export function VolumeBar({
         }
       }
       const notchW = overview ? 0 : Math.min(10, (segW * 0.4) / Math.max(1, notchCount));
-      const printedW = Math.max(2, segW - 2 * border - notchCount * notchW);
+      const printedW = segW - 2 * border - notchCount * notchW;
 
       let inner = cursor + border;
       let i = start;
@@ -606,6 +590,29 @@ export function VolumeBar({
     return out;
   }, [suggestion, leafIndexById, layout, draft.splitIndices, keepGroups, leaves, groupMap]);
 
+  // Half the tightest interval leaves room for the diagonal and the hover enlargement.
+  const diamondSize = diamonds.reduce((size, point, i) => {
+    const gap = point.x - (diamonds[i - 1]?.x ?? 0);
+    return Math.min(size, Math.max(2, gap / 2));
+  }, 8);
+
+  // A dense map keeps the open book identified after a tap, even without hover.
+  const highlightedBook = linkedBookIdx ?? (overview ? shownBook : -1);
+  const linkedLeaf = linkedLeafIdx === null ? undefined : leaves[linkedLeafIdx];
+  const bookLabels = useMemo(
+    () => draft.books.map((_, b) => {
+      const badge = t('pane.volBadge', { id: b + 1 });
+      const volume = volumes.length === bookCount ? volumes[b] : undefined;
+      if (!volume) return badge;
+      return [
+        badge,
+        tp('pane.chaptersCount', volume.chapter_count),
+        t('pane.estPages', { pages: formatNumber(volume.estimated_pages, 0) }),
+      ].join(' · ');
+    }),
+    [draft.books, volumes, bookCount, t, tp, formatNumber],
+  );
+
   const readoutLeaf = readout ? leaves[readout.boundary] : null;
   const readoutGroup = readoutLeaf ? groupMap.get(readoutLeaf.node.id)?.groupTitle : null;
   const readoutVolA = readout ? volumes[readout.handleIdx] : null;
@@ -653,7 +660,7 @@ export function VolumeBar({
             className={`${styles.sugDiamond} ${d.filled ? styles.sugDiamondFilled : ''} ${
               d.warn ? styles.sugDiamondWarn : ''
             } ${linkedControl === 'suggest' ? styles.sugDiamondLinked : ''}`}
-            style={{ left: d.x }}
+            style={{ left: d.x, width: diamondSize }}
           />
         ))}
       </div>
@@ -666,10 +673,10 @@ export function VolumeBar({
           const hasWarn = (vol?.structured_warnings?.length ?? 0) > 0;
           const bookNum = b + 1;
           const badgeText = t('pane.volBadge', { id: bookNum });
-          const displaySub =
-            vol?.subtitle && vol.subtitle !== badgeText ? vol.subtitle : book.title;
+          const subtitle = shownBookSubtitle(book, vol);
+          const displaySub = subtitle && subtitle !== badgeText ? subtitle : book.title;
           const labelText =
-            overview && segW < 28
+            overview && segW < 6 + String(bookCount).length * 7
               ? ''
               : segW >= 180
                 ? `${badgeText} · ${displaySub}`
@@ -683,7 +690,8 @@ export function VolumeBar({
 
           return (
             <div key={b} style={{ display: 'contents' }}>
-              {b > 0 && (
+              {b > 0 && overview && <span className={styles.overviewSeam} aria-hidden="true" />}
+              {b > 0 && !overview && (
                 <SplitHandle
                   handleIdx={b - 1}
                   boundary={draft.splitIndices[b - 1]}
@@ -693,8 +701,6 @@ export function VolumeBar({
                   volumes={volumes}
                   keepGroups={keepGroups}
                   disabled={disabled}
-                  overview={overview}
-                  isOverviewFocusable={b === Math.max(1, activeOverviewBookIdx)}
                   leafCenterX={layout.leafXStart}
                   getBarLeft={getBarLeft}
                   onMoveHandle={onMoveHandle}
@@ -706,14 +712,29 @@ export function VolumeBar({
                 />
               )}
 
-              <div
-                className={`${styles.segment} ${
-                  linkedBookIdx === b ? styles.segmentLinked : ''
-                }`}
+              <button
+                type="button"
+                className={`${styles.segment} ${highlightedBook === b ? styles.segmentLinked : ''}`}
                 style={{ width: segW }}
                 data-testid={`split-segment-${bookNum}`}
+                disabled={disabled}
+                aria-label={bookLabels[b]}
+                aria-current={shownBook === b ? 'true' : undefined}
+                tabIndex={b === Math.max(0, shownBook) ? 0 : -1}
                 onClick={() => onClickBook(b)}
                 onPointerEnter={() => onHover(b, null)}
+                onFocus={() => onHover(b, null)}
+                onBlur={() => onHover(null, null)}
+                onKeyDown={(event) => {
+                  const next = event.key === 'ArrowLeft' ? b - 1
+                    : event.key === 'ArrowRight' ? b + 1
+                    : event.key === 'Home' ? 0
+                    : event.key === 'End' ? bookCount - 1
+                    : null;
+                  if (next === null) return;
+                  event.preventDefault();
+                  barRef.current?.querySelectorAll<HTMLButtonElement>(`.${styles.segment}`)[next]?.focus();
+                }}
               >
                 {runs.map((run) => {
                   if (run.kind === 'excluded') {
@@ -767,7 +788,7 @@ export function VolumeBar({
                 })}
 
                 {labelText && (
-                  <div
+                  <span
                     className={styles.segmentLabel}
                     style={leadingNotch ? { insetInlineStart: 14 } : undefined}
                   >
@@ -783,9 +804,9 @@ export function VolumeBar({
                         {t('pane.estPages', { pages: formatNumber(vol.estimated_pages, 0) })}
                       </span>
                     )}
-                  </div>
+                  </span>
                 )}
-              </div>
+              </button>
             </div>
           );
         })}
@@ -809,7 +830,7 @@ export function VolumeBar({
       <div className={styles.listWindowTrack} aria-hidden="true">
         <div
           className={styles.listWindowBar}
-          style={{ left: winLeft, width: Math.max(12, winRight - winLeft) }}
+          style={{ left: Math.min(winLeft, barWidth - 12), width: Math.max(12, winRight - winLeft) }}
         />
       </div>
 
@@ -839,6 +860,12 @@ export function VolumeBar({
                 </span>
               )
             )}
+          </>
+        )}
+        {!readout && bookLabels[highlightedBook] && (
+          <>
+            <span className={styles.readoutChapter}>{bookLabels[highlightedBook]}</span>
+            {linkedLeaf && <span className={styles.readoutTitle}>{nodeDisplayTitle(linkedLeaf.node)}</span>}
           </>
         )}
         <QPendingSpinner

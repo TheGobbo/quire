@@ -1,0 +1,14 @@
+.loadingStage {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+  padding: var(--q-space-3);
+}
+
+.statusError {
+  color: var(--q-danger);
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}

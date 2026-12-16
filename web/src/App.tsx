@@ -1,30 +1,37 @@
-import { lazy, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { resetQuireBrowserStorage } from '@/client/browserStorageReset';
 import { humanizeError } from '@/client/humanizeError';
 import { LeftPane } from '@/components/LeftPane';
 import { BareTopBar, EmptyShellTopBar } from '@/components/TopBar';
 import styles from '@/components/studio.module.css';
+import { canReceiveBookFiles } from '@/features/BookFileInput';
 import { BusyOverlay } from '@/features/canvas/BusyOverlay';
+import { pageTurnFocus } from '@/features/canvas/canvasHooks';
+import { DetachedTextDrafts } from '@/features/canvas/DraftRecovery';
 import { OversizeGuidance } from '@/features/canvas/OversizeGuidance';
 import { setPhoneKeyBarHostEl } from '@/features/canvas/phoneKeyBarHost';
 import { SpreadView } from '@/features/canvas/SpreadView';
 import { CraftInspectorDock } from '@/features/inspector/CraftInspectorDock';
 import { StudioLanding } from '@/features/landing/StudioLanding';
 import { QuarantinedFontBanner } from '@/features/panels/FontQuarantine';
+import { activeMissingGlyphWarning } from '@/features/panels/inspectorWarnings';
 import { SettingsDialog } from '@/features/panels/SettingsDialog';
 import { SpotlightLayer } from '@/features/panels/SpotlightLayer';
 import { StatusBar } from '@/features/panels/StatusBar';
 import { Ribbon } from '@/features/ribbon/Ribbon';
 import { TutorialProvider, useTutorial } from '@/features/tutorial/TutorialRuntime';
 import { I18nProvider, type LocaleMessages, useI18n } from '@/i18n';
+import { LEFT_PANE_DRAWER_MAX_WIDTH } from '@/state/store/helpers';
 import { StudioProvider, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import { ThemeProvider } from '@/theme/ThemeProvider';
 import {
   createSplitController,
   HoverTipLayer,
+  LazyDialogSlot,
   LazySlot,
   modalDialogOpen,
   QButton,
+  QBusyCard,
   QDialog,
   QErrorBoundary,
   type QErrorBoundaryLabels,
@@ -33,13 +40,14 @@ import {
   QSplitPanel,
   QToastStack,
   QUiLabelsProvider,
+  restoreFocusAfterClose,
   type QUiLabels,
   useBackDismiss,
   useKeyboardInset,
   useMediaQuery,
   usePhoneLayout,
 } from '@/ui';
-import { BookOpen, ChevronDown, ChevronLeft, ChevronUp, X } from '@/ui/icons';
+import { ChevronDown, ChevronLeft, ChevronUp, TriangleAlert, X } from '@/ui/icons';
 
 // Conditional route, canvas view, and dock chunks loaded on demand.
 const DownloadView = lazy(() =>
@@ -144,35 +152,54 @@ function useChunkLoadRecovery() {
 }
 
 function MissingGlyphBanner() {
-  const { t } = useI18n();
-  const { diagnostics, chapterPreview, canTypeset, setAssetsOpen } = useStudioShallow((s) => ({
-    diagnostics: s.diagnostics,
-    chapterPreview: s.chapterPreview,
-    canTypeset: s.capabilities.can_typeset,
-    setAssetsOpen: s.setAssetsOpen,
-  }));
-  const [dismissedKey, setDismissedKey] = useState<string | null>(null);
+  const { diagnostics, chapterPreview, canTypeset, projectGen, activeVolumeId } = useStudioShallow(
+    (s) => ({
+      diagnostics: s.diagnostics,
+      chapterPreview: s.chapterPreview,
+      canTypeset: s.capabilities.can_typeset,
+      projectGen: s.projectGen,
+      activeVolumeId: s.activeVolumeId,
+    }),
+  );
   if (!canTypeset) return null;
-  // A full compile reports for the whole book and has the last word, even with no warnings.
-  // Before one, the Quick Preview reports for its chapter.
-  const sourceWarnings =
-    (diagnostics ? diagnostics.structured_warnings : chapterPreview?.structured_warnings) ?? [];
-  const glyphWarnings = sourceWarnings
-    .filter((w) => w.code === 'missing_glyphs')
-    .map((w) => w.message);
-  if (glyphWarnings.length === 0) return null;
-  const key = glyphWarnings.join('|');
-  if (dismissedKey === key) return null;
+  const warning = activeMissingGlyphWarning({ diagnostics, chapterPreview });
+  if (!warning) return null;
   return (
-    <div
-      className={`${styles.banner} ${styles.bannerWarn} ${styles.inlineBanner}`}
+    <MissingGlyphNotice
+      key={`${projectGen}:${activeVolumeId}:${warning.message}`}
+      samples={warning.detail?.kind === 'missing_glyphs' ? warning.detail.samples : null}
+    />
+  );
+}
+
+function MissingGlyphNotice({ samples }: { samples: string | null }) {
+  const { t } = useI18n();
+  const { setAssetsOpen } = useStudioShallow((s) => ({ setAssetsOpen: s.setAssetsOpen }));
+  const [dismissed, setDismissed] = useState(false);
+  if (dismissed) return null;
+  return (
+    <section
+      className={styles.guidance}
+      role="alert"
+      aria-labelledby="missing-glyph-title"
       data-testid="missing-glyph-banner"
     >
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-        <strong>{t('glyphBanner.title')}</strong>
-        <span style={{ fontSize: 'var(--q-text-xs)' }}>{t('glyphBanner.body')}</span>
+      <div className={styles.guidanceInfo}>
+        <span className={styles.guidanceIcon} aria-hidden="true">
+          <TriangleAlert />
+        </span>
+        <div className={styles.guidanceCopy}>
+          <h2 className={styles.guidanceTitle} id="missing-glyph-title">
+            {t('glyphBanner.title')}
+          </h2>
+          {samples && (
+            <bdi dir="ltr" className={styles.guidanceSamples}>
+              {samples}
+            </bdi>
+          )}
+        </div>
       </div>
-      <div className={styles.ribbonRow}>
+      <div className={styles.guidanceActions}>
         <QButton
           variant="primary"
           size="xs"
@@ -186,24 +213,24 @@ function MissingGlyphBanner() {
           size="xs"
           icon={<X size={13} />}
           ariaLabel={t('oversize.dismiss')}
-          onClick={() => setDismissedKey(key)}
+          title={t('oversize.dismiss')}
+          testId="missing-glyph-dismiss"
+          onClick={() => setDismissed(true)}
         />
       </div>
-    </div>
+    </section>
   );
 }
 
 function ReplaceBookConfirmDialog() {
   const { t, tp } = useI18n();
   const {
-    isLocalBookshelf,
     pendingReplace,
     textDraftCount,
     confirmPendingReplace,
     cancelPendingReplace,
     exportArchive,
   } = useStudioShallow((s) => ({
-    isLocalBookshelf: s.runtime?.capabilities.bookshelf ?? false,
     pendingReplace: s.pendingReplace,
     textDraftCount: Object.keys(s.textDrafts).length,
     confirmPendingReplace: s.confirmPendingReplace,
@@ -212,6 +239,18 @@ function ReplaceBookConfirmDialog() {
   }));
   const [saving, setSaving] = useState(false);
   const closing = pendingReplace?.kind === 'close';
+  const drafts = pendingReplace?.browserReason === 'text';
+  const storageFailed = pendingReplace?.browserReason === 'storage';
+  const message = () => {
+    if (!pendingReplace) return null;
+    const { title, incomingName = '' } = pendingReplace;
+    if (drafts) {
+      return closing ? t('close.browserDrafts') : t('replace.browserDrafts', { incoming: incomingName });
+    }
+    return closing
+      ? t(storageFailed ? 'close.confirmBodyBrowser' : 'close.confirmBody', { title })
+      : t(storageFailed ? 'replace.confirmBodyBrowser' : 'replace.confirmBody', { title, incoming: incomingName });
+  };
   return (
     <QDialog
       open={Boolean(pendingReplace)}
@@ -221,6 +260,7 @@ function ReplaceBookConfirmDialog() {
       title={closing ? t('close.confirmTitle') : t('replace.confirmTitle')}
       size="sm"
       testId="replace-book-confirm"
+      dismissDisabled={saving}
       confirm
       footer={
         <>
@@ -256,7 +296,7 @@ function ReplaceBookConfirmDialog() {
             testId={closing ? 'confirm-close-book' : 'confirm-replace-book'}
             onClick={() => void confirmPendingReplace()}
           >
-            {closing ? t('close.confirmAction') : t('replace.confirmAction')}
+            {drafts ? t('replace.discardDrafts') : closing ? t('close.confirmAction') : t('replace.confirmAction')}
           </QButton>
         </>
       }
@@ -264,14 +304,7 @@ function ReplaceBookConfirmDialog() {
       {pendingReplace && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           <p style={{ margin: 0, fontSize: 'var(--q-text-sm)', color: 'var(--q-ink-secondary)' }}>
-            {pendingReplace.kind === 'close'
-              ? t(isLocalBookshelf ? 'close.confirmBody' : 'close.confirmBodyBrowser', {
-                  title: pendingReplace.title,
-                })
-              : t(isLocalBookshelf ? 'replace.confirmBody' : 'replace.confirmBodyBrowser', {
-                  title: pendingReplace.title,
-                  incoming: pendingReplace.incomingName ?? '',
-                })}
+            {message()}
           </p>
           {textDraftCount > 0 && (
             <p
@@ -293,14 +326,22 @@ function CanvasArea() {
   const { t } = useI18n();
   const { store, notifyLoadError, handleTutorialChunkError } = useChunkLoadRecovery();
   const isPhone = usePhoneLayout();
-  const { canvasView, canEditText, rightToolPanel, tutorialActive } = useStudioShallow((s) => ({
+  const { canvasView, canEditText, rightToolPanel, tutorialActive, rulesInDrawer } = useStudioShallow((s) => ({
     canvasView: s.canvasView,
     canEditText: s.capabilities.can_edit_text,
     rightToolPanel: s.rightToolPanel,
     tutorialActive: s.tutorialStep !== null,
+    rulesInDrawer: s.leftPaneBeforeNarrowing !== null,
   }));
   const [dismissedCjkHintKey, setDismissedCjkHintKey] = useState<string | null>(null);
-  const isCompactReview = useMediaQuery('(max-width: 720px)');
+  // Stacking needs space for both panels below the ribbon. In short landscape they fit side by side.
+  const shortWindow = useMediaQuery('(max-height: 599px)');
+  const narrowWindow = useMediaQuery('(max-width: 479px)');
+  const stackReview = rulesInDrawer && (!shortWindow || narrowWindow);
+  // Pixel minimums can consume the whole workspace after rotating a short phone.
+  const compactSplit = rulesInDrawer && shortWindow;
+  const reviewMin = stackReview ? (compactSplit ? 44 : '200px') : '260px';
+  const textMin = compactSplit ? 40 : stackReview ? '180px' : '260px';
   const showEditReview = canEditText && canvasView === 'edit' && rightToolPanel !== null;
   const showSplitEditReview = showEditReview && !isPhone;
 
@@ -315,7 +356,7 @@ function CanvasArea() {
   }, [store, notifyLoadError]);
 
   const canvasColumn = (
-    <div className={styles.canvasColumn} data-testid="canvas-area">
+    <div className={styles.canvasColumn} data-testid="canvas-area" data-q-toast-area="">
       {canvasView !== 'edit' && <OversizeGuidance />}
       <QuarantinedFontBanner />
       {canvasView !== 'edit' && <MissingGlyphBanner />}
@@ -337,25 +378,13 @@ function CanvasArea() {
     </div>
   );
 
-  if (isPhone) {
-    return (
-      <div className={styles.canvasHost}>
-        <div className={styles.canvasRow}>{canvasColumn}</div>
-        {showEditReview && (
-          <LazySlot resetKey={rightToolPanel} onError={handleEditReviewError}>
-            <EditReviewPanel />
-          </LazySlot>
-        )}
-        <CraftInspectorDock />
-      </div>
-    );
-  }
-
+  // Keep the canvas mounted when a dock moves to a phone sheet. It owns the
+  // current zoom, editor position and open proof dialog.
   return (
     <div className={styles.canvasHost}>
       <QSplitPane
-        orientation={isCompactReview ? 'vertical' : 'horizontal'}
-        autoSaveId={showSplitEditReview && !isCompactReview ? 'quire-edit-review-split-v1' : undefined}
+        orientation={stackReview ? 'vertical' : 'horizontal'}
+        autoSaveId={showSplitEditReview && !stackReview ? 'quire-edit-review-split-v1' : undefined}
         ariaLabel={t('edit.resizeReview')}
         className={styles.mainSplit}
       >
@@ -363,30 +392,30 @@ function CanvasArea() {
           <QSplitPanel
             key="edit-review-pane"
             id="edit-review-pane"
-            defaultSize={isCompactReview ? 54 : 42}
-            minSize={isCompactReview ? '200px' : '260px'}
-            maxSize={isCompactReview ? 75 : 64}
+            defaultSize={stackReview ? 54 : compactSplit ? 50 : 42}
+            minSize={reviewMin}
+            maxSize={stackReview ? 75 : 64}
           >
             <LazySlot resetKey={rightToolPanel} onError={handleEditReviewError}>
-              <EditReviewPanel showInlineRules={isCompactReview} />
+              <EditReviewPanel />
             </LazySlot>
           </QSplitPanel>
         )}
         {showSplitEditReview && (
           <QSplitHandle
             key="edit-review-handle"
-            orientation={isCompactReview ? 'vertical' : 'horizontal'}
+            orientation={stackReview ? 'vertical' : 'horizontal'}
             ariaLabel={t('edit.resizeReview')}
           />
         )}
         <QSplitPanel
           key="edit-text-pane"
           id="edit-text-pane"
-          minSize={showSplitEditReview ? (isCompactReview ? '180px' : '260px') : undefined}
+          minSize={showSplitEditReview ? textMin : undefined}
         >
           <div className={styles.canvasRow}>
             {canvasColumn}
-            {!showSplitEditReview && (
+            {!isPhone && !showSplitEditReview && (
               <CraftInspectorDock
                 topSlot={
                   tutorialActive ? (
@@ -400,6 +429,12 @@ function CanvasArea() {
           </div>
         </QSplitPanel>
       </QSplitPane>
+      {isPhone && showEditReview && (
+        <LazySlot resetKey={rightToolPanel} onError={handleEditReviewError}>
+          <EditReviewPanel />
+        </LazySlot>
+      )}
+      {isPhone && <CraftInspectorDock />}
     </div>
   );
 }
@@ -414,9 +449,9 @@ function PhoneReturnBar() {
     patchEditTool,
     setInspectorPeek,
     returnToInspectorFromPeek,
+    selectNode,
     jumpToBlock,
-    setActiveSpreadPage,
-    switchCanvasView,
+    jumpToSpreadPage,
   } = useStudioShallow((s) => ({
     rightToolPanel: s.rightToolPanel,
     editTool: s.editTool,
@@ -424,9 +459,9 @@ function PhoneReturnBar() {
     patchEditTool: s.patchEditTool,
     setInspectorPeek: s.setInspectorPeek,
     returnToInspectorFromPeek: s.returnToInspectorFromPeek,
+    selectNode: s.selectNode,
     jumpToBlock: s.jumpToBlock,
-    setActiveSpreadPage: s.setActiveSpreadPage,
-    switchCanvasView: s.switchCanvasView,
+    jumpToSpreadPage: s.jumpToSpreadPage,
   }));
 
   let config: {
@@ -472,12 +507,12 @@ function PhoneReturnBar() {
         const next = (pos + delta + total) % total;
         const item = items[next];
         if (!item) return;
-        setInspectorPeek({ items, index: next });
+        setInspectorPeek({ ...inspectorPeek, index: next });
         if (item.kind === 'spread' && item.page !== undefined) {
-          setActiveSpreadPage(item.page);
-          switchCanvasView('spread', { syncPosition: false });
+          jumpToSpreadPage(item.page, item.nodeId, item.blockIndex);
         } else if (item.kind === 'text' && item.nodeId !== undefined) {
-          void jumpToBlock(item.nodeId, item.blockIndex ?? 0);
+          if (item.blockIndex === undefined) void selectNode(item.nodeId, true);
+          else void jumpToBlock(item.nodeId, item.blockIndex);
         }
       },
     };
@@ -502,7 +537,6 @@ function PhoneReturnBar() {
         >
           {config.label}
         </QButton>
-        <span className={styles.phoneReturnSpacer} />
         {config.total > 0 && (
           <>
             <QButton
@@ -551,7 +585,8 @@ function WorkspaceBody({
   fileDragActive: boolean;
 }) {
   const { t } = useI18n();
-  const navSplit = usePinnedPanelWidth('left-nav', hasStructure && leftPaneOpen && !isMobileDrawer);
+  const pinned = hasStructure && leftPaneOpen && !isMobileDrawer;
+  const navSplit = usePinnedPanelWidth('left-nav', pinned);
   const mobileDrawerActive = hasStructure && leftPaneOpen && isMobileDrawer;
   const drawerRef = useRef<HTMLDivElement | null>(null);
   const backgroundRef = useRef<HTMLDivElement | null>(null);
@@ -631,21 +666,8 @@ function WorkspaceBody({
     return () => {
       window.cancelAnimationFrame(frame);
       window.removeEventListener('keydown', onKeyDown, true);
-      const opener = drawerOpenerRef.current;
+      restoreFocusAfterClose(drawerOpenerRef.current, '[data-testid="toggle-left-pane"]');
       drawerOpenerRef.current = null;
-      window.requestAnimationFrame(() => {
-        if (document.querySelector('[role="dialog"], [role="alertdialog"]') !== null) return;
-        const target =
-          opener &&
-          opener.isConnected &&
-          opener.getClientRects().length > 0 &&
-          !opener.closest('[inert]')
-            ? opener
-            : document.querySelector<HTMLElement>('[data-testid="toggle-left-pane"]');
-        if (target && target.isConnected && target.getClientRects().length > 0) {
-          target.focus();
-        }
-      });
     };
   }, [mobileDrawerActive]);
 
@@ -658,29 +680,29 @@ function WorkspaceBody({
             <StudioLanding fileDragActive={fileDragActive} />
             <BusyOverlay />
           </div>
-        ) : leftPaneOpen && !isMobileDrawer ? (
-          <QSplitPane
-            orientation="horizontal"
-            autoSaveId="quire-main-split-v2"
-            ariaLabel={t('pane.resizeNav')}
-            className={styles.mainSplit}
-            controller={navSplit.controller}
-            onLayoutCommit={navSplit.onLayoutCommit}
-          >
-            <QSplitPanel id="left-nav" defaultSize="260px" minSize="160px" maxSize="420px">
-              <LeftPane />
-            </QSplitPanel>
-            <QSplitHandle orientation="horizontal" ariaLabel={t('pane.resizeNav')} />
-            <QSplitPanel id="center-canvas" minSize="200px">
-              <CanvasArea />
-            </QSplitPanel>
-          </QSplitPane>
         ) : (
           <>
             <div ref={backgroundRef} className={styles.mainSplit}>
-              <CanvasArea />
+              <QSplitPane
+                orientation="horizontal"
+                autoSaveId={pinned ? 'quire-main-split-v2' : undefined}
+                ariaLabel={t('pane.resizeNav')}
+                className={styles.mainSplit}
+                controller={navSplit.controller}
+                onLayoutCommit={navSplit.onLayoutCommit}
+              >
+                {pinned && (
+                  <QSplitPanel id="left-nav" defaultSize="260px" minSize="160px" maxSize="420px">
+                    <LeftPane />
+                  </QSplitPanel>
+                )}
+                {pinned && <QSplitHandle orientation="horizontal" ariaLabel={t('pane.resizeNav')} />}
+                <QSplitPanel id="center-canvas" minSize={pinned ? '200px' : undefined}>
+                  <CanvasArea />
+                </QSplitPanel>
+              </QSplitPane>
             </div>
-            {leftPaneOpen && isMobileDrawer && (
+            {mobileDrawerActive && (
               <>
                 <div
                   className={styles.drawerScrim}
@@ -710,6 +732,7 @@ function WorkspaceBody({
 
 /** Conditionally mounts modals & top-layer overlays only while active, keeping Ctrl+K global. */
 function StudioOverlays() {
+  const { t } = useI18n();
   const { store, notifyLoadError, handleTutorialChunkError } = useChunkLoadRecovery();
   const {
     activeModal,
@@ -758,7 +781,9 @@ function StudioOverlays() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        if (e.isComposing) return;
         e.preventDefault();
+        if (e.repeat) return;
         // The shortcut still closes the palette; it never opens it over another dialog.
         if (!commandPaletteOpen && modalDialogOpen(e)) return;
         setCommandPaletteOpen(!commandPaletteOpen);
@@ -771,148 +796,135 @@ function StudioOverlays() {
   return (
     <>
       {activeModal === 'images' && (
-        <LazySlot
+        <LazyDialogSlot
           resetKey={activeModal}
-          onError={() => {
-            store.getState().setImagesModalOpen(false);
-            notifyLoadError();
-          }}
+          title={t('images.openGallery')}
+          onClose={() => store.getState().setImagesModalOpen(false)}
+          onError={notifyLoadError}
         >
           <IllustrationsDialog />
-        </LazySlot>
+        </LazyDialogSlot>
       )}
       {activeModal === 'pageDesign' && (
-        <LazySlot
+        <LazyDialogSlot
           resetKey={activeModal}
-          onError={() => {
-            store.getState().setPageDesignTarget(null);
-            notifyLoadError();
-          }}
+          title={t('pageDesign.dialogTitle')}
+          onClose={() => store.getState().setPageDesignTarget(null)}
+          onError={notifyLoadError}
         >
           <BookPagesDialog />
-        </LazySlot>
+        </LazyDialogSlot>
       )}
       {bookshelfOpen && (
-        <LazySlot
+        <LazyDialogSlot
           resetKey={bookshelfOpen}
-          onError={() => {
-            store.getState().setBookshelfOpen(false);
-            notifyLoadError();
-          }}
+          title={t('file.bookshelfOpen')}
+          onClose={() => store.getState().setBookshelfOpen(false)}
+          onError={notifyLoadError}
         >
           <BookshelfDialog />
-        </LazySlot>
+        </LazyDialogSlot>
       )}
       {activeModal === 'exportManuscript' && (
-        <LazySlot
+        <LazyDialogSlot
           resetKey={activeModal}
-          onError={() => {
-            store.getState().setExportManuscriptOpen(false);
-            notifyLoadError();
-          }}
+          title={t('exportManuscript.title')}
+          onClose={() => store.getState().setExportManuscriptOpen(false)}
+          onError={notifyLoadError}
         >
           <ExportManuscriptDialog />
-        </LazySlot>
+        </LazyDialogSlot>
       )}
       {activeModal === 'preset' && (
-        <LazySlot
+        <LazyDialogSlot
           resetKey={activeModal}
-          onError={() => {
-            store.getState().setPresetDialogOpen(false);
-            notifyLoadError();
-          }}
+          title={t('preset.title')}
+          onClose={() => store.getState().setPresetDialogOpen(false)}
+          onError={notifyLoadError}
         >
           <PresetDialog />
-        </LazySlot>
+        </LazyDialogSlot>
       )}
       {activeModal === 'replaceSource' && (
-        <LazySlot
+        <LazyDialogSlot
           resetKey={activeModal}
-          onError={() => {
-            store.getState().setReplaceSourceOpen(false);
-            notifyLoadError();
-          }}
+          title={t('replaceSource.title')}
+          onClose={() => store.getState().setReplaceSourceOpen(false)}
+          onError={notifyLoadError}
         >
           <ReplaceSourceDialog />
-        </LazySlot>
+        </LazyDialogSlot>
       )}
       {activeModal === 'assets' && (
-        <LazySlot
+        <LazyDialogSlot
           resetKey={activeModal}
-          onError={() => {
-            store.getState().setAssetsOpen(false);
-            notifyLoadError();
-          }}
+          title={t('assets.title')}
+          onClose={() => store.getState().setAssetsOpen(false)}
+          onError={notifyLoadError}
         >
           <AssetsDialog />
-        </LazySlot>
+        </LazyDialogSlot>
       )}
       {settingsOpen && <SettingsDialog />}
       {activeModal === 'splitBooks' && (
-        <LazySlot
+        <LazyDialogSlot
           resetKey={activeModal}
-          onError={() => {
-            store.getState().closeSplitEditor();
-            notifyLoadError();
-          }}
+          title={t('structure.explicitTitle')}
+          onClose={() => store.getState().closeSplitEditor()}
+          onError={notifyLoadError}
         >
           <SplitBooksDialog />
-        </LazySlot>
+        </LazyDialogSlot>
       )}
       {activeModal === 'signatures' && (
-        <LazySlot
+        <LazyDialogSlot
           resetKey={activeModal}
-          onError={() => {
-            store.getState().setSignaturesDialogOpen(false);
-            notifyLoadError();
-          }}
+          title={t('impose.signaturesMap')}
+          onClose={() => store.getState().setSignaturesDialogOpen(false)}
+          onError={notifyLoadError}
         >
           <SignaturesMapDialog />
-        </LazySlot>
+        </LazyDialogSlot>
       )}
       {commandPaletteOpen && (
-        <LazySlot
+        <LazyDialogSlot
           resetKey={commandPaletteOpen}
-          onError={() => {
-            store.getState().setCommandPaletteOpen(false);
-            notifyLoadError();
-          }}
+          title={t('palette.title')}
+          onClose={() => store.getState().setCommandPaletteOpen(false)}
+          onError={notifyLoadError}
         >
           <CommandPalette />
-        </LazySlot>
+        </LazyDialogSlot>
       )}
       {exportPreflightOpen && (
-        <LazySlot
+        <LazyDialogSlot
           resetKey={exportPreflightOpen}
-          onError={() => {
-            store.getState().cancelExportPreflight();
-            notifyLoadError();
-          }}
+          title={t('preflight.title')}
+          onClose={() => store.getState().cancelExportPreflight()}
+          onError={notifyLoadError}
         >
           <ExportPreflightDialog />
-        </LazySlot>
+        </LazyDialogSlot>
       )}
       {activeModal === 'tutorialConfirm' && (
-        <LazySlot
+        <LazyDialogSlot
           resetKey={activeModal}
-          onError={() => {
-            store.getState().setTutorialConfirmOpen(false);
-            notifyLoadError();
-          }}
+          title={t('file.tutorialBook')}
+          onClose={() => store.getState().setTutorialConfirmOpen(false)}
+          onError={notifyLoadError}
         >
           <TutorialConfirmDialog />
-        </LazySlot>
+        </LazyDialogSlot>
       )}
       {combineImportOpen && (
-        <LazySlot
+        <LazyDialogSlot
           resetKey={combineImportOpen}
-          onError={() => {
-            store.getState().closeCombineImport();
-            notifyLoadError();
-          }}
+          title={t('combine.title')}
+          onClose={() => store.getState().closeCombineImport()}
+          onError={notifyLoadError}
         >
           <CombineImportDialog />
-        </LazySlot>
+        </LazyDialogSlot>
       )}
       {pendingReplaceOpen && <ReplaceBookConfirmDialog />}
       <div data-testid="tutorial-layer-host">
@@ -975,7 +987,7 @@ function usePinnedPanelWidth(panelId: string, active: boolean) {
   return { controller, onLayoutCommit };
 }
 
-function StudioShell() {
+function StudioShell({ onStudioOpen }: { onStudioOpen?: () => void }) {
   const { t, formatNumber } = useI18n();
   const { store, notifyLoadError, handleTutorialChunkError } = useChunkLoadRecovery();
   const {
@@ -998,6 +1010,7 @@ function StudioShell() {
     diagnostics,
     canvasView,
     leftPaneOpen,
+    isMobileDrawer,
     setLeftPaneOpen,
     fitLeftPaneToWidth,
     busyLabel,
@@ -1014,13 +1027,13 @@ function StudioShell() {
     bootProgress: s.bootProgress,
     initError: s.initError,
     serverStopped: s.serverStopped,
-    runtimeMode: s.runtime?.mode ?? 'initializing',
+    runtimeMode: s.runtime?.mode ?? (s.route === 'download' ? s.detectedRuntimeMode : null) ?? 'initializing',
     route: s.route,
     hasStructure: s.structure !== null,
     sourceKind: s.structure?.source_kind ?? '',
     activeVolumeId: s.activeVolumeId,
-    hasUnsavedChanges: s.hasUnsavedChanges,
-    textDraftCount: Object.keys(s.textDrafts).length,
+    hasUnsavedChanges: s.hasUnsavedChanges || s.detachedTextDrafts.length > 0,
+    textDraftCount: Object.keys(s.textDrafts).length + s.detachedTextDrafts.length,
     pageDirection: s.volumeSettings?.layout.page_direction ?? 'ltr',
     compileState: s.compileState,
     lastError: s.lastError,
@@ -1029,6 +1042,7 @@ function StudioShell() {
     diagnostics: s.diagnostics,
     canvasView: s.canvasView,
     leftPaneOpen: s.leftPaneOpen,
+    isMobileDrawer: s.leftPaneBeforeNarrowing !== null,
     setLeftPaneOpen: s.setLeftPaneOpen,
     fitLeftPaneToWidth: s.fitLeftPaneToWidth,
     busyLabel: s.busyLabel,
@@ -1042,28 +1056,20 @@ function StudioShell() {
     retryConnect: s.retryConnect,
   }));
 
+  useEffect(() => {
+    if (route === 'studio') onStudioOpen?.();
+  }, [route, onStudioOpen]);
+
   const isPhone = usePhoneLayout();
   useKeyboardInset(isPhone);
-  const isMobileDrawer = useMediaQuery('(max-width: 720px)');
+  const narrow = useMediaQuery(`(max-width: ${LEFT_PANE_DRAWER_MAX_WIDTH}px)`);
   const [windowDragOver, setWindowDragOver] = useState(false);
 
-  useBackDismiss(hasStructure && leftPaneOpen && isMobileDrawer, () => setLeftPaneOpen(false));
+  useLayoutEffect(() => {
+    fitLeftPaneToWidth(!narrow);
+  }, [narrow, fitLeftPaneToWidth]);
 
-  // A pinned nav pane never becomes a modal drawer over the work when the window narrows past the
-  // drawer breakpoint: it closes on the way down and reopens on the way back up.
-  const wasMobileDrawerRef = useRef(isMobileDrawer);
-  const paneClosedByNarrowingRef = useRef(false);
-  useEffect(() => {
-    if (wasMobileDrawerRef.current === isMobileDrawer) return;
-    wasMobileDrawerRef.current = isMobileDrawer;
-    if (isMobileDrawer && leftPaneOpen) {
-      paneClosedByNarrowingRef.current = true;
-      fitLeftPaneToWidth(false);
-    } else if (!isMobileDrawer && paneClosedByNarrowingRef.current) {
-      paneClosedByNarrowingRef.current = false;
-      if (!leftPaneOpen) fitLeftPaneToWidth(true);
-    }
-  }, [isMobileDrawer, leftPaneOpen, fitLeftPaneToWidth]);
+  useBackDismiss(hasStructure && leftPaneOpen && isMobileDrawer, () => setLeftPaneOpen(false));
 
   useEffect(() => {
     if (!isMobileDrawer || !leftPaneOpen || !hasStructure) return;
@@ -1085,20 +1091,12 @@ function StudioShell() {
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [isMobileDrawer, leftPaneOpen, hasStructure, setLeftPaneOpen]);
 
-  // Global drag-and-drop for .epub / .pdf / .quire anywhere on the Studio window.
-  // A clean Book Options dialog intentionally allows book drops (verified by 07-pdf-import.spec.ts),
-  // whereas dirty dialogs, confirmation alerts, and all other modals block background book replacement.
   useEffect(() => {
-    const windowDropBlocked = (): boolean =>
-      route !== 'studio' ||
-      document.querySelector(
-        '[role="alertdialog"], [data-q-confirm="true"], [data-q-dirty="true"], [role="dialog"]:not([data-testid="typeset-craft-dialog"])',
-      ) !== null;
     const onDragOver = (e: DragEvent) => {
       if (e.dataTransfer?.types?.includes('Files')) {
         // Always claim the drag so the browser never navigates to the file.
         e.preventDefault();
-        if (!windowDropBlocked()) setWindowDragOver(true);
+        if (canReceiveBookFiles(store.getState())) setWindowDragOver(true);
       }
     };
     const onDragLeave = (e: DragEvent) => {
@@ -1109,12 +1107,9 @@ function StudioShell() {
     const onDrop = (e: DragEvent) => {
       e.preventDefault();
       setWindowDragOver(false);
-      // Do not replace the book behind non-studio routes, dirty dialogs, confirmation alerts,
-      // or modal dialogs that own their own workflow.
-      if (windowDropBlocked()) return;
       const dropped = e.dataTransfer?.files;
       if (!dropped || dropped.length === 0) return;
-      void importDroppedFiles(dropped);
+      void importDroppedFiles(dropped, canReceiveBookFiles);
     };
     window.addEventListener('dragover', onDragOver);
     window.addEventListener('dragleave', onDragLeave);
@@ -1124,18 +1119,7 @@ function StudioShell() {
       window.removeEventListener('dragleave', onDragLeave);
       window.removeEventListener('drop', onDrop);
     };
-  }, [importDroppedFiles, route]);
-
-  if (serverStopped) {
-    return (
-      <div className={styles.studioShell} data-testid="server-stopped-view">
-        <div className={styles.welcomeWrap} style={{ textAlign: 'center' }}>
-          <h1 className={styles.welcomeTitle}>{t('app.name')}</h1>
-          <p className={styles.welcomeBody}>{t('topbar.quitDone')}</p>
-        </div>
-      </div>
-    );
-  }
+  }, [importDroppedFiles, store]);
 
   if (initError) {
     const human = humanizeError(initError, t);
@@ -1186,8 +1170,23 @@ function StudioShell() {
     'data-quire-tutorial-step': tutorialStep !== null ? String(tutorialStep + 1) : '',
   };
 
+  if (serverStopped) {
+    return (
+      <div className={styles.studioShell} data-testid="server-stopped-view" {...telemetryAttrs}>
+        <DetachedTextDrafts />
+        <div className={styles.welcomeWrap} style={{ textAlign: 'center' }}>
+          <h1 className={styles.welcomeTitle}>{t('app.name')}</h1>
+          <p className={styles.welcomeBody}>
+            {t(textDraftCount > 0 ? 'topbar.quitWithDrafts' : 'topbar.quitDone')}
+          </p>
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <div className={styles.studioShell} {...telemetryAttrs}>
+    <div className={styles.studioShell} {...telemetryAttrs} {...pageTurnFocus}>
+      <DetachedTextDrafts />
       {route === 'download' ? (
         <>
           <BareTopBar />
@@ -1205,65 +1204,48 @@ function StudioShell() {
         <>
           <BareTopBar />
           <div className={styles.bootLoadingStage} data-testid="studio-loading">
-            <div
-              className={styles.busyCard}
-              role="status"
-              aria-live="polite"
-              aria-label={t('common.loading')}
-            >
-              <span className={styles.busyMark} aria-hidden="true">
-                <BookOpen />
-              </span>
-              <div className={styles.bootCardBody}>
-                <p className={styles.busyTitle}>
-                  <span>{t('common.loading').replace(/(?:\u2026|\.{3})$/, '')}</span>
-                  <span className={styles.loadingDots} aria-hidden="true">
-                    <span className={styles.loadingDot}>.</span>
-                    <span className={styles.loadingDot}>.</span>
-                    <span className={styles.loadingDot}>.</span>
-                  </span>
-                </p>
-                {bootProgress && (() => {
-                  const hasDeterminatePct =
-                    bootProgress.phase === 'downloading' && bootProgress.total > 0;
-                  const pct = hasDeterminatePct
-                    ? Math.min(100, Math.round((bootProgress.loaded / bootProgress.total) * 100))
-                    : undefined;
-                  const label =
-                    bootProgress.phase === 'compiling' ||
-                    (bootProgress.loaded <= 0 && bootProgress.total <= 0)
-                      ? t('common.compilingEngine')
-                      : hasDeterminatePct
-                        ? t('common.loadingEnginePct', {
-                            pct: pct!,
-                            loaded: formatNumber(bootProgress.loaded / (1024 * 1024), 1, 1),
-                            total: formatNumber(bootProgress.total / (1024 * 1024), 1, 1),
-                          })
-                        : t('common.loadingEngineMb', {
-                            loaded: formatNumber(bootProgress.loaded / (1024 * 1024), 1, 1),
-                          });
-                  return (
-                    <div className={styles.bootProgressWrap} data-testid="boot-progress">
+            <QBusyCard label={t('common.loading')}>
+              {bootProgress && (() => {
+                const hasDeterminatePct =
+                  bootProgress.phase === 'downloading' && bootProgress.total > 0;
+                const pct = hasDeterminatePct
+                  ? Math.min(100, Math.round((bootProgress.loaded / bootProgress.total) * 100))
+                  : undefined;
+                const label =
+                  bootProgress.phase === 'compiling' ||
+                  (bootProgress.loaded <= 0 && bootProgress.total <= 0)
+                    ? t('common.compilingEngine')
+                    : hasDeterminatePct
+                      ? t('common.loadingEnginePct', {
+                          pct: pct!,
+                          loaded: formatNumber(bootProgress.loaded / (1024 * 1024), 1, 1),
+                          total: formatNumber(bootProgress.total / (1024 * 1024), 1, 1),
+                        })
+                      : t('common.loadingEngineMb', {
+                          loaded: formatNumber(bootProgress.loaded / (1024 * 1024), 1, 1),
+                        });
+                return (
+                  <div className={styles.bootProgressWrap} data-testid="boot-progress">
+                    <div
+                      className={styles.bootProgressTrack}
+                      role="progressbar"
+                      aria-label={label}
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-valuenow={pct}
+                    >
                       <div
-                        className={styles.bootProgressTrack}
-                        role="progressbar"
-                        aria-valuemin={0}
-                        aria-valuemax={100}
-                        aria-valuenow={pct}
-                      >
-                        <div
-                          className={`${styles.bootProgressFill} ${
-                            hasDeterminatePct ? '' : styles.bootProgressIndeterminate
-                          }`}
-                          style={hasDeterminatePct ? { width: `${pct}%` } : undefined}
-                        />
-                      </div>
-                      <p className={styles.bootProgressText}>{label}</p>
+                        className={`${styles.bootProgressFill} ${
+                          hasDeterminatePct ? '' : styles.bootProgressIndeterminate
+                        }`}
+                        style={hasDeterminatePct ? { width: `${pct}%` } : undefined}
+                      />
                     </div>
-                  );
-                })()}
-              </div>
-            </div>
+                    <p className={styles.bootProgressText}>{label}</p>
+                  </div>
+                );
+              })()}
+            </QBusyCard>
           </div>
         </>
       ) : (
@@ -1271,7 +1253,7 @@ function StudioShell() {
           <>
             <Ribbon />
 
-            <div className={styles.workspaceRow}>
+            <main className={styles.workspaceRow}>
               <WorkspaceBody
                 hasStructure
                 leftPaneOpen={leftPaneOpen}
@@ -1284,7 +1266,7 @@ function StudioShell() {
                   <TutorialRail />
                 </LazySlot>
               )}
-            </div>
+            </main>
 
             {tutorialStep !== null && (
               <LazySlot resetKey={tutorialStep} onError={handleTutorialChunkError}>
@@ -1353,6 +1335,7 @@ function UiLabelsBridge({ children }: { children: ReactNode }) {
       back: t('common.back'),
       close: t('common.close'),
       dismissDialog: t('common.dismissDialog'),
+      loading: t('common.loading'),
       dismissNotice: t('common.dismissNotice'),
       increaseValue: (label) => t('common.increaseValue', { label }),
       decreaseValue: (label) => t('common.decreaseValue', { label }),
@@ -1396,9 +1379,11 @@ function StudioErrorBoundary({ children }: { children: ReactNode }) {
 export function App({
   initialLocale,
   initialMessages,
+  onStudioOpen,
 }: {
   initialLocale?: string;
   initialMessages?: LocaleMessages | null;
+  onStudioOpen?: () => void;
 } = {}) {
   return (
     <ThemeProvider>
@@ -1407,7 +1392,7 @@ export function App({
           <UiLabelsBridge>
             <StudioProvider>
               <TutorialProvider>
-                <StudioShell />
+                <StudioShell onStudioOpen={onStudioOpen} />
               </TutorialProvider>
             </StudioProvider>
           </UiLabelsBridge>

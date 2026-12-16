@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 
 use crate::diagnostics::StructuredWarning;
-use crate::error::SessionError;
+use crate::error::{ErrorReason, SessionError};
 use crate::importer::budget::{ImportContentBudget, ImportWarningLog};
 use crate::importer::zip_io::ZipBudget;
 use crate::importer::{ImportContext, ImporterRegistry, SniffedSource};
@@ -24,6 +24,20 @@ use crate::trace::Stopwatch;
 use super::{
     AssetDeltaSnapshot, HistoryScope, ProjectSnapshot, QuireSession, StructureReport, TreeSnapshot,
 };
+
+fn unsupported_replacement() -> SessionError {
+    SessionError::Rejected {
+        reason: ErrorReason::ReplacePdfOrQuire,
+        message: "PDF and .quire files cannot replace a literary manuscript source".into(),
+    }
+}
+
+fn expired_replacement(message: impl Into<String>) -> SessionError {
+    SessionError::Rejected {
+        reason: ErrorReason::ReplacementExpired,
+        message: message.into(),
+    }
+}
 
 impl QuireSession {
     /// Stages a literary manuscript replacement against the active project. Validates every
@@ -52,16 +66,8 @@ impl QuireSession {
             }
             let importer = match registry.sniff(filename, &bytes) {
                 Ok(SniffedSource::Literary(imp)) => imp,
-                Ok(SniffedSource::Pdf) => {
-                    return Err(SessionError::InvalidInput(
-                        "PDF and .quire files cannot replace a literary manuscript source".into(),
-                    ));
-                }
-                Err(rej) if rej.is_quire_archive() => {
-                    return Err(SessionError::InvalidInput(
-                        "PDF and .quire files cannot replace a literary manuscript source".into(),
-                    ));
-                }
+                Ok(SniffedSource::Pdf) => return Err(unsupported_replacement()),
+                Err(rej) if rej.is_quire_archive() => return Err(unsupported_replacement()),
                 Err(rej) => return Err(rej.into_session_error()),
             };
 
@@ -88,17 +94,7 @@ impl QuireSession {
             let old_work = project
                 .work()
                 .ok_or(SessionError::UnsupportedForPdf("replace_manuscript_source"))?;
-            let ref_families = project.referenced_font_families();
-            let referenced_font_bytes: usize = self
-                .user_fonts
-                .values()
-                .chain(self.archive_fonts.values())
-                .filter(|e| {
-                    (e.face_count == 0 && self.is_font_quarantined(&e.digest))
-                        || e.families_lower.iter().any(|f| ref_families.contains(f))
-                })
-                .map(|e| e.bytes.len())
-                .sum();
+            let referenced_font_bytes = self.referenced_custom_font_bytes(project);
 
             let next_seq = self.next_batch_seq.wrapping_add(1);
             let stage_id = format!("replace-{next_seq}");
@@ -152,21 +148,19 @@ impl QuireSession {
             }
             {
                 let staged = self.staged_replace.as_ref().ok_or_else(|| {
-                    SessionError::InvalidInput(
-                        "no staged manuscript replacement is active; stage a replacement first"
-                            .into(),
+                    expired_replacement(
+                        "no staged manuscript replacement is active; stage a replacement first",
                     )
                 })?;
                 if staged.stage_id != args.stage_id {
-                    return Err(SessionError::InvalidInput(format!(
+                    return Err(expired_replacement(format!(
                         "staged manuscript replacement '{}' not found or superseded; stage again",
                         args.stage_id
                     )));
                 }
                 if staged.source_digest != args.source_digest {
-                    return Err(SessionError::InvalidInput(
-                        "staged manuscript source_digest mismatch; stage the replacement again"
-                            .into(),
+                    return Err(expired_replacement(
+                        "staged manuscript source_digest mismatch; stage the replacement again",
                     ));
                 }
                 if staged.state_version != self.state_version {
@@ -204,7 +198,7 @@ impl QuireSession {
                 pairs
             };
 
-            let mut before_snap = ProjectSnapshot {
+            let snapshot = ProjectSnapshot {
                 action: "replace_manuscript_source".into(),
                 scope: HistoryScope::whole_book(),
                 tree: TreeSnapshot::Unchanged,
@@ -220,6 +214,8 @@ impl QuireSession {
                 replaced_asset_ids_delta: Vec::new(),
             };
 
+            let mut pending = self.begin_edit(Some(snapshot))?;
+            let before_snap = &mut pending.history.snap;
             // Infallible swap block: records every delta directly into `before_snap` so any
             // post-swap validation or headroom rejection rolls back atomically.
             {
@@ -272,7 +268,7 @@ impl QuireSession {
                             .unwrap_or(1)
                             .max(work.next_node_id.unwrap_or(1)),
                     );
-                    next_work.assets = std::mem::take(&mut work.assets);
+                    next_work.assets.items = std::mem::take(&mut work.assets.items);
                     std::mem::replace(work, next_work).tree
                 };
 
@@ -283,29 +279,20 @@ impl QuireSession {
                     std::mem::replace(&mut project.image_overrides, staged.planned_image_overrides);
             }
 
-            // Final commit-time invariants: validate full project & archive headroom before
-            // bumping `state_version` or invalidating compiled caches; roll back atomically on error.
-            let commit_check: Result<(), SessionError> = (|| {
-                self.project()?.validate().map_err(SessionError::from)?;
-                if self.project_archive_headroom_bytes()? < 0 {
-                    return Err(SessionError::ProjectArchiveFull {
-                        max_mib: MAX_ARCHIVE_TOTAL_BYTES / (1024 * 1024),
-                    });
-                }
-                Ok(())
-            })();
-            if let Err(err) = commit_check {
-                let _ = self.apply_snapshot_to_project(before_snap);
-                return Err(err);
-            }
-
+            self.merged_heading_kinds.clear();
+            self.prune_structural_metadata();
+            let result = self.project()?.validate().map_err(SessionError::from);
+            let (_, history_dropped) = self.finish_edit(pending, result)?;
             self.invalidate_compiled_all();
-            let history_dropped = self.push_snapshot(before_snap);
             let project = self
                 .project
                 .as_ref()
                 .expect("committed replace_manuscript_source project");
             let mut report = self.inspect_structure_for_project(project, 0, 40);
+            for warning in staged.selection_warnings {
+                report.warnings.push(warning.message.clone());
+                report.structured_warnings.push(warning);
+            }
             if history_dropped {
                 let warn = StructuredWarning::undo_budget_exceeded();
                 report.warnings.push(warn.message.clone());
@@ -425,7 +412,7 @@ mod tests {
         ) -> Result<Work, ImportError> {
             let mut fixture: TestWorkFixture = serde_json::from_slice(bytes)
                 .map_err(|e| ImportError::InvalidArchive(format!("test json work: {e}")))?;
-            fixture.work.assets = AssetStore::default();
+            fixture.work.assets.items.clear();
             for (id, mime, data) in fixture.assets {
                 fixture.work.assets.insert(id, mime, data);
             }
@@ -505,6 +492,7 @@ mod tests {
                 leading_delta_pt: -0.4,
                 tracking_em: -0.015,
                 drop_cap_asset: Some(AssetId("initials/C.svg".into())),
+                ..Default::default()
             },
         );
         vol1.layout
@@ -759,7 +747,8 @@ mod tests {
 
         // Old work has `word/media/image1.png` (SVG_ALPHA bytes) with an image override.
         let mut old_assets = AssetStore::default();
-        old_assets.insert("word/media/image1.png", "image/svg+xml", SVG_ALPHA.to_vec());
+        old_assets.cover =
+            Some(old_assets.insert("word/media/image1.png", "image/svg+xml", SVG_ALPHA.to_vec()));
         let old_work = Work {
             metadata: WorkMetadata {
                 title: "Word Shifts".into(),
@@ -785,7 +774,8 @@ mod tests {
         // Incoming v2 inserts a brand-new image as `word/media/image1.png` (SVG_BETA bytes),
         // shifting the original SVG_ALPHA image to `word/media/image2.png`!
         let mut inc_assets = AssetStore::default();
-        inc_assets.insert("word/media/image1.png", "image/svg+xml", SVG_BETA.to_vec());
+        inc_assets.cover =
+            Some(inc_assets.insert("word/media/image1.png", "image/svg+xml", SVG_BETA.to_vec()));
         inc_assets.insert("word/media/image2.png", "image/svg+xml", SVG_ALPHA.to_vec());
         let inc_work = Work {
             metadata: WorkMetadata {
@@ -846,6 +836,8 @@ mod tests {
             .find(|(id, _)| id.0 != "word/media/image1.png")
             .expect("collision-safe renamed new image");
         assert_eq!(new_entry.1.bytes, SVG_BETA);
+        let new_cover = new_entry.0.clone();
+        assert_eq!(w.assets.cover.as_ref(), Some(&new_cover));
         // Undo delta holds 0 restore bytes because SVG_ALPHA was reused in-place and new asset is just removed on Undo!
         assert_eq!(session.total_history_asset_bytes(), 0);
 
@@ -854,12 +846,21 @@ mod tests {
         let w_undo = session.project().unwrap().work().unwrap();
         assert_eq!(w_undo.assets.len(), 1);
         assert_eq!(
+            w_undo.assets.cover,
+            Some(AssetId("word/media/image1.png".into()))
+        );
+        assert_eq!(
             w_undo
                 .assets
                 .get(&AssetId("word/media/image1.png".into()))
                 .unwrap()
                 .bytes,
             SVG_ALPHA
+        );
+        session.redo().expect("redo shifted images");
+        assert_eq!(
+            session.project().unwrap().work().unwrap().assets.cover,
+            Some(new_cover)
         );
     }
 
@@ -1212,7 +1213,7 @@ mod tests {
             )
             .expect("stage replace");
 
-        // Wrong stage_id -> InvalidInput (and does not consume staged plan? Actually let's check).
+        // A wrong stage ID or digest must not consume the staged plan.
         let wrong_id = session
             .apply_replace_manuscript(ApplyReplaceManuscriptArgs {
                 stage_id: "stage-wrong".into(),
@@ -1220,9 +1221,8 @@ mod tests {
                 source_digest: stage.source_digest.clone(),
             })
             .expect_err("wrong stage_id must fail");
-        assert!(matches!(wrong_id, SessionError::InvalidInput(_)));
+        assert_eq!(wrong_id.reason(), Some(ErrorReason::ReplacementExpired));
 
-        // Wrong source_digest -> InvalidInput.
         let wrong_digest = session
             .apply_replace_manuscript(ApplyReplaceManuscriptArgs {
                 stage_id: stage.stage_id.clone(),
@@ -1230,7 +1230,7 @@ mod tests {
                 source_digest: "0000".into(),
             })
             .expect_err("wrong source_digest must fail");
-        assert!(matches!(wrong_digest, SessionError::InvalidInput(_)));
+        assert_eq!(wrong_digest.reason(), Some(ErrorReason::ReplacementExpired));
 
         // Wrong expected_state_version -> StalePreview.
         let stale = session
@@ -1266,7 +1266,7 @@ mod tests {
                 ReplaceManuscriptStageOptions::default(),
             )
             .expect_err("incoming PDF must be rejected");
-        assert!(matches!(err_pdf_in, SessionError::InvalidInput(_)));
+        assert_eq!(err_pdf_in.reason(), Some(ErrorReason::ReplacePdfOrQuire));
 
         let archive_bytes = export_project_archive(session.project().unwrap()).unwrap();
         let err_quire_in = session
@@ -1277,7 +1277,7 @@ mod tests {
                 ReplaceManuscriptStageOptions::default(),
             )
             .expect_err("incoming .quire must be rejected");
-        assert!(matches!(err_quire_in, SessionError::InvalidInput(_)));
+        assert_eq!(err_quire_in.reason(), Some(ErrorReason::ReplacePdfOrQuire));
 
         // Validation failure before commit rolls back without bumping state_version!
         let mut bad_proj = make_two_volume_session().project().unwrap().clone();
@@ -1625,7 +1625,7 @@ mod tests {
                 ReplaceManuscriptStageOptions::default(),
             )
             .expect_err("re-stage with PDF must fail");
-        assert!(matches!(err, SessionError::InvalidInput(_)));
+        assert_eq!(err.reason(), Some(ErrorReason::ReplacePdfOrQuire));
 
         assert!(
             !session.discard_replace_manuscript(),
@@ -1638,7 +1638,7 @@ mod tests {
                 source_digest: stage1.source_digest,
             })
             .expect_err("applying cleared prior stage must fail");
-        assert!(matches!(apply_err, SessionError::InvalidInput(_)));
+        assert_eq!(apply_err.reason(), Some(ErrorReason::ReplacementExpired));
     }
 
     #[test]

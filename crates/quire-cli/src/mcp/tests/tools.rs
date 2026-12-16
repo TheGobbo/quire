@@ -258,6 +258,18 @@ fn mcp_replace_book_asset_and_export_book_assets_zip_roundtrip() {
     assert_eq!(inspected[0]["used_in_node_ids"], json!([7]));
     assert_eq!(inspected[0]["mime"], "image/png");
 
+    assert_eq!(inspected[0]["dpi_cap_eligible"], true);
+    let caps = srv
+        .dispatch_tool("set_image_dpi_caps", &json!({"enabled": false}), None)
+        .unwrap();
+    assert_eq!(caps, json!({"changed": 1, "eligible": 1}));
+    for args in [json!({}), json!({"enabled": true, "volume_id": 1})] {
+        assert!(
+            srv.dispatch_tool("set_image_dpi_caps", &args, None)
+                .is_err()
+        );
+    }
+
     // Replace over HTTP via upload_id with SVG payload.
     let files = Arc::new(FileStore::new().unwrap());
     let http_ctx = HttpContext {
@@ -288,6 +300,15 @@ fn mcp_replace_book_asset_and_export_book_assets_zip_roundtrip() {
     assert_eq!(replaced["mime"], "image/svg+xml");
     assert_eq!(replaced["severity"], "ok");
     assert_eq!(replaced["used_in_node_ids"], json!([7]));
+
+    let caps = srv
+        .dispatch_tool(
+            "set_image_dpi_caps",
+            &json!({"enabled": true}),
+            Some(&http_ctx),
+        )
+        .unwrap();
+    assert_eq!(caps, json!({"changed": 0, "eligible": 0}));
 
     // Export ZIP over HTTP returns download_url with Stored ZIP containing plate-01.svg.
     let zip_http = srv
@@ -1554,6 +1575,50 @@ fn mcp_presets_http_stdio_and_pdf_parity() {
         "export_preset reports bytes"
     );
 
+    // Inspection must use the same defaults on both transports and preserve
+    // the current print job, even when inspecting a different paper format.
+    let settings = |srv: &mut McpServer| {
+        srv.dispatch_tool("get_volume_settings", &json!({ "volume_id": 1 }), None)
+            .unwrap()
+    };
+    let before = settings(&mut srv);
+    for transport in [None, Some(&http_ctx)] {
+        let recipe = srv
+            .dispatch_tool(
+                "inspect_preset",
+                &json!({ "preset_json": preset_json }),
+                transport,
+            )
+            .unwrap();
+        assert_eq!(
+            recipe["preset"],
+            serde_json::from_str::<serde_json::Value>(&preset_json).unwrap()
+        );
+        let sparse = json!({"schema_version": 1, "imposition":{"format": "octavo"}});
+        let response = srv
+            .dispatch_tool(
+                "inspect_preset",
+                &json!({ "preset_json": sparse.to_string() }),
+                transport,
+            )
+            .unwrap();
+        assert_eq!(response["preset"]["imposition"]["format"], "octavo");
+        assert!(response["preset"]["imposition"]["sheet_width_mm"].is_number());
+        for tool in ["inspect_preset", "apply_preset"] {
+            let foreign = json!({"schema_version": 1, "name": "Ink", "inks": ["black"]});
+            let req = json!({
+                "jsonrpc": "2.0", "id": 803, "method": "tools/call",
+                "params": { "name": tool, "arguments": { "preset_json": foreign.to_string() } }
+            });
+            let reply = srv.handle_message(&req.to_string(), transport).unwrap();
+            assert_eq!(
+                reply["result"]["_meta"]["quire_error"]["code"],
+                "invalid_input"
+            );
+        }
+        assert_eq!(settings(&mut srv), before);
+    }
+
     // 3. Stdio export writes `.quire-preset.json` to disk, and stdio apply reads it via `path`.
     let preset_file = tmp.join("house.quire-preset.json");
     srv.dispatch_tool(
@@ -2433,8 +2498,24 @@ fn mcp_parity_tools_output_path_guards_http_omissions_and_corrupt_zip_surfacing(
         assert!(preview["summary"]["pages_per_sheet"].as_u64().unwrap_or(0) >= 2);
         assert!(preview["plan"]["total_sheets"].as_u64().unwrap_or(0) >= 1);
         assert!(preview["sheet"].is_object());
+        assert_eq!(preview["sig_index"], 0);
+        assert_eq!(preview["sheet_index"], 0);
         if view == "light_table" {
             assert!(preview["light_table"].is_object());
+        }
+    }
+
+    for transport in [None, Some(&http_ctx)] {
+        for invalid in [
+            json!({"sig_index": 100_001}),
+            json!({"sheet_index": 100_001}),
+            json!({"sheet_target": "innermost", "sheet_index": 0}),
+            json!({"sheet_target": "innermost_of_largest", "sig_index": 0}),
+        ] {
+            let err = srv
+                .dispatch_tool("preview_imposition", &invalid, transport)
+                .expect_err("invalid or conflicting selection must not return a substitute");
+            assert_eq!(err.structured.code, "invalid_input");
         }
     }
 

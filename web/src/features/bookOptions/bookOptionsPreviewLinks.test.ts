@@ -27,7 +27,7 @@ function sectionsFor(ornaments: readonly string[]) {
     bounds,
     fontFamilies: ['Liberation Serif'],
     ornaments: [...ornaments],
-    initials: [],
+    initialsByLetter: {},
     artworkDiagnostics: [],
     defaultChapterLabel: { before: 'Chapter ', after: '' },
     bookHasGroups: false,
@@ -96,6 +96,7 @@ function drawnLinks(view: BookPreviewTab, values: BookOptionsFormValues, phone: 
   const res = renderBookOptionsPreview({
     ctx: {
       view,
+      sectionId: 'openings',
       values,
       box: phone ? { w: 330, h: 300 } : { w: 560, h: 420 },
       phone,

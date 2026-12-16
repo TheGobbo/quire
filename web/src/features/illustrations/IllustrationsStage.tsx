@@ -1,9 +1,9 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import type {
   ContractBounds,
   ImageDiagnostic,
 } from '@/client/types';
-import { fitScale, useElementSize, useFitZoom } from '@/features/canvas/canvasHooks';
+import { useElementSize, useFitZoom } from '@/features/canvas/canvasHooks';
 import {
   applyDragDeltaToOffsets,
   computeImagePreviewFrame,
@@ -11,12 +11,12 @@ import {
   mockPageSizePx,
   previewCaptionStyle,
   rectoMarginRectPx,
-  rotationDegrees,
+  svgAspectError,
   trimSizePt,
 } from '@/features/panels/artworkFraming';
-import { shortAssetName } from '@/features/panels/assetNames';
 import { useI18n } from '@/i18n';
 import {
+  DRAG_HIT_TARGET_PX,
   isPreviewLinkActive,
   previewLinkAttrs,
   QBadge,
@@ -25,21 +25,26 @@ import {
   useDragFrame,
   useMediaQuery,
 } from '@/ui';
-import { Maximize, MoveHorizontal, ZoomIn, ZoomOut } from '@/ui/icons';
+import { Maximize, MoveHorizontal, TriangleAlert, ZoomIn, ZoomOut } from '@/ui/icons';
 import {
   computeBoundaryRect,
   computeCropRect,
   type CropHandleId,
+  cropFitSpan,
+  cropHandleLayout,
   cropPixelDimensions,
   type ImagePreviewLink,
+  imageReadoutFlags,
   type ImageSpecValues,
   type ImageStageView,
   type LiveImageMetrics,
+  printDimension,
   resizeCropFromHandle,
 } from './illustrationsModel';
 import styles from './Illustrations.module.css';
 
-const PAGE_STAGE_PAD = { top: 16, inline: 16, bottom: 52 };
+// The short phone figure fits the zoom controls beside the artwork, with the page inset opposite.
+const SIDE_TOOLS_WIDTH = 84;
 
 const ALL_HANDLES: readonly {
   id: CropHandleId;
@@ -78,12 +83,19 @@ export function IllustrationsStageTools({
   const { t } = useI18n();
   return (
     <>
-      <span
-        className={styles.approxSlot}
-        style={{ visibility: toneApproximate ? 'visible' : 'hidden' }}
-      >
-        <QBadge tone="neutral" title={t('images.toneApproxTip')}>
-          {t('images.toneApprox')}
+      <span className={styles.approxSlot}>
+        <span className={styles.toneBadge} style={{ visibility: toneApproximate ? 'visible' : 'hidden' }}>
+          <QBadge tone="neutral" title={t('images.toneApproxTip')}>
+            {t('images.toneApprox')}
+          </QBadge>
+        </span>
+        <QBadge
+          className={styles.scaleBadge}
+          testId="image-preview-fidelity"
+          tone="neutral"
+          title={toneApproximate ? t('images.toneApproxTip') : undefined}
+        >
+          {t('impose.preview.notToScale')}
         </QBadge>
       </span>
       <QButton
@@ -114,6 +126,7 @@ export function IllustrationsStageTools({
 
 export interface IllustrationsStageProps {
   item: ImageDiagnostic;
+  name: string;
   previewUrl: string | null;
   values: ImageSpecValues;
   metrics: LiveImageMetrics;
@@ -151,7 +164,7 @@ function CropHandle({
   cursor: string;
   disabled: boolean;
   onStart: (handle: CropHandleId) => void;
-  onMove: (handle: CropHandleId, clientX: number, clientY: number) => void;
+  onMove: (handle: CropHandleId, dx: number, dy: number) => void;
   onEnd: () => void;
   onCancel: () => void;
 }) {
@@ -159,7 +172,7 @@ function CropHandle({
     disabled: disabled || inactive,
     axis: 'xy',
     onDragStart: () => onStart(handle),
-    onDragMove: (ctx) => onMove(handle, ctx.clientX, ctx.clientY),
+    onDragMove: (ctx) => onMove(handle, ctx.dx, ctx.dy),
     onDragEnd: () => onEnd(),
     onDragCancel: () => onCancel(),
   });
@@ -190,6 +203,7 @@ function CropHandle({
  */
 export function IllustrationsStage({
   item,
+  name,
   previewUrl,
   values,
   metrics,
@@ -213,42 +227,55 @@ export function IllustrationsStage({
 }: IllustrationsStageProps) {
   const { t, formatNumber } = useI18n();
   const isCoarse = useMediaQuery('(pointer: coarse)');
+  const handleSize = DRAG_HIT_TARGET_PX[isCoarse ? 'coarse' : 'fine'];
   const zoomState = useFitZoom();
   const [stageRef, stageSize] = useElementSize();
+  const [cropViewRef, viewport] = useElementSize();
   const [loadedSize, setLoadedSize] = useState<{ url: string; w: number; h: number } | null>(null);
   const [liveAnnouncement, setLiveAnnouncement] = useState('');
   const [hitMaxRefusal, setHitMaxRefusal] = useState(false);
 
-  const imgBoxRef = useRef<HTMLDivElement | null>(null);
   const [lastPreviewUrl, setLastPreviewUrl] = useState<string | null>(previewUrl);
   if (previewUrl && previewUrl !== lastPreviewUrl) {
     setLastPreviewUrl(previewUrl);
   }
   const shownUrl = previewUrl ?? lastPreviewUrl;
 
-  const isSvg = item.mime.toLowerCase() === 'image/svg+xml';
-  const isUnreadable = !isSvg && (item.width_px == null || item.height_px == null);
-  const isHidden = values.placement === 'hidden';
+  const { isSvg, isUnreadable, isHidden } = imageReadoutFlags(item);
+  const fallback = item.raster_overflow
+    ? <TriangleAlert size={18} aria-hidden="true" />
+    : <span>{isUnreadable ? t('images.unreadable') : item.mime}</span>;
   const zoomBounds = bounds.image.zoom;
   const offsetBounds = bounds.image.offset_x;
 
   const naturalSize = loadedSize && loadedSize.url === shownUrl ? loadedSize : null;
-  const srcW = naturalSize?.w ?? item.width_px ?? 4;
-  const srcH = naturalSize?.h ?? item.height_px ?? 3;
-  const swapped = values.rotation === 'deg90' || values.rotation === 'deg270';
+  const srcW = item.width_px ?? item.limits?.svg_viewport?.[0] ?? naturalSize?.w ?? 4;
+  const srcH = item.height_px ?? item.limits?.svg_viewport?.[1] ?? naturalSize?.h ?? 3;
+  const aspectError = svgAspectError(item.limits?.svg_viewport);
+  const swapped = !showOriginal && (values.rotation === 'deg90' || values.rotation === 'deg270');
   const rotW = swapped ? srcH : srcW;
   const rotH = swapped ? srcW : srcH;
 
-  // Page view geometry
+  const stageW = stageSize.width || 560;
+  const stageH = stageSize.height || 440;
+  // A fitted figure must clear the zoom bar, DPI notice and page inset at either pointer size.
+  const sideTools = stageH < 200 && stageW >= 260;
+  const bottomSpace = sideTools ? 0 : isCoarse ? 62 : 52;
+  const topSpace = sideTools ? 4 : 26;
+  const sideSpace = sideTools ? SIDE_TOOLS_WIDTH + 4 : 16;
+  const availableHeight = Math.max(1, stageH - topSpace - bottomSpace);
+  const bottomInset = sideTools ? 0 : bottomSpace - topSpace;
   const pagePt = trimSizePt(layout);
-  const scale = fitScale(stageSize, pagePt, PAGE_STAGE_PAD, zoomState.zoom, zoomState.mode);
-  const baseScale = fitScale(stageSize, pagePt, PAGE_STAGE_PAD, 1, 'spread');
+  const widthScale = Math.max(1, stageW - 2 * sideSpace) / pagePt.width;
+  const baseScale = Math.min(widthScale, availableHeight / pagePt.height);
+  const scale = zoomState.mode === 'width' ? widthScale : baseScale * zoomState.zoom;
   const relativeZoom = baseScale > 0 ? scale / baseScale : 1;
   const { mockW, mockH } = mockPageSizePx(scale, layout);
   const marginRect = rectoMarginRectPx(mockW, mockH, layout);
-  const effectiveVisualWidthPct =
-    values.placement === 'full_page_plate' ? 100 : Math.max(5, Math.min(100, metrics.printedPct));
-
+  const plateFit = showOriginal ? 'margins' : values.plateFit;
+  const pageBox = values.placement === 'full_page_plate' && plateFit !== 'margins'
+    ? { left: 0, top: 0, width: mockW, height: mockH }
+    : marginRect;
   const controlsFrame = computeImagePreviewFrame({
     placement: values.placement,
     layout,
@@ -257,60 +284,61 @@ export function IllustrationsStage({
     marginRect,
     srcW,
     srcH,
-    visualWidthPct: effectiveVisualWidthPct,
+    aspectError,
+    visualWidthPct: metrics.printedPct,
+    plateFrame: showOriginal ? undefined : metrics.plateFrame,
     caption: hasCaption ? caption : null,
     rotation: showOriginal ? 'deg0' : values.rotation,
-    plateFit: showOriginal ? 'margins' : values.plateFit,
+    plateFit,
     zoom: showOriginal ? 1 : values.zoom,
     offsetX: showOriginal ? 0 : values.offsetX,
     offsetY: showOriginal ? 0 : values.offsetY,
   });
 
-  // Asked outline on Page view when held
-  const askedFrame =
-    values.placement !== 'inline' ||
-    metrics.heldBy === 'none' ||
-    metrics.askedPct <= metrics.printedPct + 0.4
-      ? null
-      : (() => {
-          const w = Math.min(marginRect.width, marginRect.width * (metrics.askedPct / 100));
-          const aspect = rotH / Math.max(1e-3, rotW);
-          const h = Math.min(marginRect.height, w * aspect);
-          return { w, h };
-        })();
+  // Compare widths along the printed frame. A scaled-up copy of a tall source
+  // would cover the caption and run off the bottom of the paper.
+  const askedWidth = values.placement === 'inline' && !showOriginal && metrics.heldBy !== 'none'
+    ? marginRect.width * (metrics.askedPct / 100)
+    : null;
+  const askedTip = askedWidth === null ? undefined : t('images.askedTip', {
+    asked: printDimension(metrics.askedPct, formatNumber),
+    real: printDimension(metrics.printedPct, formatNumber),
+  });
 
-  // Image view fitted box geometry (spec 2.4 & phone/spec.md §2.10)
-  const imageBox = useMemo(() => {
-    const stageW = stageSize.width || 560;
-    const horizPad = stageW < 520 ? 48 : isCoarse ? 232 : 224;
-    const availW = Math.max(120, stageW - horizPad);
-    const availH = Math.max(120, (stageSize.height || 440) - (stageW < 520 ? 52 : isCoarse ? 88 : 68));
-    const aspect = rotW / Math.max(1e-3, rotH);
-    let w = availW;
-    let h = w / aspect;
-    if (h > availH) {
-      h = availH;
-      w = h * aspect;
-    }
-    return {
-      w: Math.max(48, Math.round(w * relativeZoom)),
-      h: Math.max(48, Math.round(h * relativeZoom)),
-    };
-  }, [stageSize.width, stageSize.height, isCoarse, rotW, rotH, relativeZoom]);
-
-  const crop = computeCropRect({
+  const insetW = Math.min(
+    SIDE_TOOLS_WIDTH,
+    Math.round(stageW / 5),
+    Math.floor((availableHeight * pagePt.width) / pagePt.height),
+  );
+  const insetScale = insetW / mockW;
+  const insetH = mockH * insetScale;
+  const cropSettings = {
     placement: values.placement,
     plateFit: values.plateFit,
     rotation: values.rotation,
     srcW,
     srcH,
-    frameW: controlsFrame.frameW,
-    frameH: controlsFrame.frameH,
+    aspectError,
+    layout,
+    plateFrame: metrics.plateFrame,
+    caption: hasCaption ? caption : null,
     zoom: values.zoom,
     offsetX: values.offsetX,
     offsetY: values.offsetY,
     minZoom: zoomBounds.min,
-  });
+  };
+  const crop = computeCropRect(cropSettings);
+  const fit = Math.min(
+    cropFitSpan(viewport.width, handleSize, crop.ratioX, zoomBounds.max) / rotW,
+    cropFitSpan(viewport.height, handleSize, crop.ratioY, zoomBounds.max) / rotH,
+  );
+  const imageBox = { w: rotW * fit * relativeZoom, h: rotH * fit * relativeZoom };
+  const handles = cropHandleLayout(crop, imageBox, handleSize, viewport);
+  // Paint subpixel strips as a single hairline. Preserve the physical dimensions
+  // above for all readouts, anchors and pointer deltas.
+  const shortSide = view === 'page'
+    ? Math.min(controlsFrame.placement.visW, controlsFrame.placement.visH)
+    : Math.min(imageBox.w * (showOriginal ? 1 : crop.width), imageBox.h * (showOriginal ? 1 : crop.height));
 
   const boundary =
     showOriginal || isHidden || isUnreadable || isSvg
@@ -343,17 +371,10 @@ export function IllustrationsStage({
 
   const announceCrop = (nextZoom: number, nextOx: number, nextOy: number) => {
     const nextCrop = computeCropRect({
-      placement: values.placement,
-      plateFit: values.plateFit,
-      rotation: values.rotation,
-      srcW,
-      srcH,
-      frameW: controlsFrame.frameW,
-      frameH: controlsFrame.frameH,
+      ...cropSettings,
       zoom: nextZoom,
       offsetX: nextOx,
       offsetY: nextOy,
-      minZoom: zoomBounds.min,
     });
     const px = cropPixelDimensions(item, values.rotation, nextCrop);
     if (!px) return;
@@ -383,19 +404,25 @@ export function IllustrationsStage({
     onDragMove: (ctx) => {
       const start = dragStartRef.current;
       if (!start) return;
-      const roomX = (1 - start.crop.width) * imageBox.w;
-      const roomY = (1 - start.crop.height) * imageBox.h;
-      const clampOff = (v: number) =>
-        Math.round(Math.max(offsetBounds.min, Math.min(offsetBounds.max, v)) * 100) / 100;
-      const nextOx = roomX > 1 ? clampOff(start.offsetX + (2 * ctx.dx) / roomX) : start.offsetX;
-      const nextOy = roomY > 1 ? clampOff(start.offsetY + (2 * ctx.dy) / roomY) : start.offsetY;
-      latestDraftRef.current = { zoom: start.zoom, offsetX: nextOx, offsetY: nextOy };
-      onDraftCrop({ offsetX: nextOx, offsetY: nextOy });
+      const next = applyDragDeltaToOffsets({
+        startOffsetX: start.offsetX,
+        startOffsetY: start.offsetY,
+        deltaPxX: ctx.dx,
+        deltaPxY: ctx.dy,
+        panRangeX: start.crop.canMoveX ? (1 - start.crop.width) * imageBox.w : 0,
+        panRangeY: start.crop.canMoveY ? (1 - start.crop.height) * imageBox.h : 0,
+      });
+      const last = latestDraftRef.current;
+      if (next.offsetX === last.offsetX && next.offsetY === last.offsetY) return;
+      latestDraftRef.current = { zoom: start.zoom, ...next };
+      onDraftCrop(next);
     },
     onDragEnd: () => {
       const d = latestDraftRef.current;
+      const start = dragStartRef.current;
       dragStartRef.current = null;
-      onCommitCrop({ offsetX: d.offsetX, offsetY: d.offsetY });
+      if (start && start.offsetX === d.offsetX && start.offsetY === d.offsetY) onCancelCrop();
+      else onCommitCrop({ offsetX: d.offsetX, offsetY: d.offsetY });
     },
     onDragCancel: () => {
       dragStartRef.current = null;
@@ -407,8 +434,9 @@ export function IllustrationsStage({
       const step = range * (coarse ? 0.1 : 0.01);
       const clampOff = (v: number) =>
         Math.round(Math.max(offsetBounds.min, Math.min(offsetBounds.max, v)) * 100) / 100;
-      const nextOx = crop.canMoveX ? clampOff(values.offsetX + dx * step) : values.offsetX;
-      const nextOy = crop.canMoveY ? clampOff(values.offsetY + dy * step) : values.offsetY;
+      const nextOx = dx && crop.canMoveX ? clampOff(values.offsetX + dx * step) : values.offsetX;
+      const nextOy = dy && crop.canMoveY ? clampOff(values.offsetY + dy * step) : values.offsetY;
+      if (nextOx === values.offsetX && nextOy === values.offsetY) return;
       setHitMaxRefusal(false);
       onStepCrop({ zoom: values.zoom, offsetX: nextOx, offsetY: nextOy, hitMax: false });
       announceCrop(values.zoom, nextOx, nextOy);
@@ -427,7 +455,9 @@ export function IllustrationsStage({
   });
 
   // Handle drag callbacks
-  const handleResizeStart = useCallback(() => {
+  const [resizing, setResizing] = useState<CropHandleId | null>(null);
+  const handleResizeStart = (handle: CropHandleId) => {
+    setResizing(handle);
     dragStartRef.current = {
       zoom: values.zoom,
       offsetX: values.offsetX,
@@ -439,22 +469,24 @@ export function IllustrationsStage({
       offsetX: values.offsetX,
       offsetY: values.offsetY,
     };
-  }, [values.zoom, values.offsetX, values.offsetY, crop]);
+  };
 
   const handleResizeMove = useCallback(
-    (handle: CropHandleId, clientX: number, clientY: number) => {
+    (handle: CropHandleId, dx: number, dy: number) => {
       const start = dragStartRef.current;
-      const box = imgBoxRef.current?.getBoundingClientRect();
-      if (!start || !box || box.width <= 0 || box.height <= 0) return;
-      const pointerNormX = (clientX - box.left) / box.width;
-      const pointerNormY = (clientY - box.top) / box.height;
+      if (!start) return;
+      // Start at the true crop edge, including when the user grabs a large
+      // touch target a little outside the picture.
+      const { left, top, width, height } = start.crop;
+      const pointerNormX = left + (handle.includes('e') ? width : 0) + dx / imageBox.w;
+      const pointerNormY = top + (handle.includes('s') ? height : 0) + dy / imageBox.h;
       const res = resizeCropFromHandle({
         handle,
         startCrop: start.crop,
         pointerNormX,
         pointerNormY,
-        boxW: box.width,
-        boxH: box.height,
+        boxW: imageBox.w,
+        boxH: imageBox.h,
         zCap: metrics.zCap,
         zoomBounds,
         offsetBounds,
@@ -463,10 +495,11 @@ export function IllustrationsStage({
       latestDraftRef.current = { zoom: res.zoom, offsetX: res.offsetX, offsetY: res.offsetY };
       onDraftCrop({ zoom: res.zoom, offsetX: res.offsetX, offsetY: res.offsetY, hitMax: res.hitMax });
     },
-    [metrics.zCap, zoomBounds, offsetBounds, onDraftCrop],
+    [imageBox.w, imageBox.h, metrics.zCap, zoomBounds, offsetBounds, onDraftCrop],
   );
 
   const handleResizeEnd = useCallback(() => {
+    setResizing(null);
     const d = latestDraftRef.current;
     dragStartRef.current = null;
     setHitMaxRefusal(d.zoom >= zoomBounds.max - 1e-4);
@@ -474,6 +507,7 @@ export function IllustrationsStage({
   }, [onCommitCrop, zoomBounds.max]);
 
   const handleResizeCancel = useCallback(() => {
+    setResizing(null);
     dragStartRef.current = null;
     setHitMaxRefusal(false);
     onCancelCrop();
@@ -501,6 +535,7 @@ export function IllustrationsStage({
       const start = pagePanStartRef.current;
       if (!start) return;
       if (Math.hypot(ctx.dx, ctx.dy) >= 2) pagePanMovedRef.current = true;
+      if (!pagePanMovedRef.current) return;
       const next = applyDragDeltaToOffsets({
         startOffsetX: start.ox,
         startOffsetY: start.oy,
@@ -509,15 +544,18 @@ export function IllustrationsStage({
         panRangeX: controlsFrame.placement.panRangeX,
         panRangeY: controlsFrame.placement.panRangeY,
       });
+      const last = pagePanLatestRef.current;
+      if (next.offsetX === last.ox && next.offsetY === last.oy) return;
       pagePanLatestRef.current = { ox: next.offsetX, oy: next.offsetY };
       onDraftCrop({ offsetX: next.offsetX, offsetY: next.offsetY });
     },
     onDragEnd: () => {
       const d = pagePanLatestRef.current;
+      const start = pagePanStartRef.current;
       pagePanStartRef.current = null;
-      if (pagePanMovedRef.current) {
-        onCommitCrop({ offsetX: d.ox, offsetY: d.oy });
-      }
+      if (!pagePanMovedRef.current) return;
+      if (start && start.ox === d.ox && start.oy === d.oy) onCancelCrop();
+      else onCommitCrop({ offsetX: d.ox, offsetY: d.oy });
     },
     onDragCancel: () => {
       pagePanStartRef.current = null;
@@ -526,6 +564,8 @@ export function IllustrationsStage({
   });
 
   const capDpi = metrics.capMark?.dpi ?? null;
+  const guideBelow = crop.top < 1 - crop.top - crop.height;
+  const guideRoom = (guideBelow ? 1 - crop.top - crop.height : crop.top) * imageBox.h;
   const showAtMaxOutline = hitMaxRefusal || values.zoom >= zoomBounds.max - 1e-4;
   const pageAlignJustify =
     values.alignment === 'left'
@@ -534,37 +574,41 @@ export function IllustrationsStage({
         ? 'flex-end'
         : 'center';
 
-  const imgRotDeg = rotationDegrees(showOriginal ? 'deg0' : values.rotation);
+  // CSS centres the painted image and frame, including the one-pixel minimum.
+  // Apply only the displacement from centre so rotation never clips a hairline.
+  const { placement } = controlsFrame;
+  const imgRotDeg = placement.deg;
+  const framedStyle = (factor = 1): React.CSSProperties => ({
+    width: placement.preW * factor,
+    height: placement.preH * factor,
+    left: `calc(50% + ${(placement.dx - placement.panRangeX / 2) * factor}px)`,
+    top: `calc(50% + ${(placement.dy - placement.panRangeY / 2) * factor}px)`,
+    transform: imgRotDeg ? `rotate(${imgRotDeg}deg)` : undefined,
+    filter: showOriginal ? 'none' : filterCss,
+  });
 
-  // Page inset size (84px wide by trim aspect)
-  const insetW = 84;
-  const insetH = Math.round((insetW * layout.trim_height_mm) / Math.max(10, layout.trim_width_mm));
-  const insetMargin = rectoMarginRectPx(insetW, insetH, layout);
-  const insetImgW =
-    values.placement === 'full_page_plate'
-      ? values.plateFit === 'margins'
-        ? insetMargin.width
-        : insetW
-      : Math.max(8, insetMargin.width * (effectiveVisualWidthPct / 100));
-  const insetImgH =
-    values.placement === 'full_page_plate'
-      ? values.plateFit === 'margins'
-        ? insetMargin.height
-        : insetH
-      : Math.min(insetMargin.height * 0.65, insetImgW * (rotH / Math.max(1e-3, rotW)));
+  const insetImgW = controlsFrame.frameW * insetScale;
+  const insetImgH = controlsFrame.frameH * insetScale;
 
   return (
     <>
-      <div ref={stageRef} className={styles.stageInner} {...stageHandlers}>
+      <div
+        ref={stageRef}
+        className={styles.stageInner}
+        data-side-tools={sideTools || undefined}
+        data-image-view={view === 'image' || undefined}
+        data-hairline={(!isUnreadable && shortSide < 1) || undefined}
+        style={{ '--inset-width': `${insetW}px` } as React.CSSProperties}
+        {...stageHandlers}
+      >
         {view === 'image' ? (
-          <div className={styles.imageViewWrap}>
+          <div ref={cropViewRef} className={styles.imageViewWrap}>
             {isUnreadable || !shownUrl ? (
               <div className={styles.unreadableFrame} data-testid="image-unreadable-frame">
-                <span>{item.mime || t('images.unreadable')}</span>
+                {fallback}
               </div>
             ) : (
               <div
-                ref={imgBoxRef}
                 className={styles.imageCropCanvas}
                 style={{
                   width: imageBox.w,
@@ -581,14 +625,12 @@ export function IllustrationsStage({
                 {/* Rotated raster/vector image */}
                 <img
                   src={shownUrl}
-                  alt={shortAssetName(item.asset_id)}
+                  alt={name}
                   draggable={false}
                   className={styles.cropSourceImg}
                   style={{
                     width: swapped ? imageBox.h : imageBox.w,
                     height: swapped ? imageBox.w : imageBox.h,
-                    left: swapped ? (imageBox.w - imageBox.h) / 2 : 0,
-                    top: swapped ? (imageBox.h - imageBox.w) / 2 : 0,
                     transform: imgRotDeg ? `rotate(${imgRotDeg}deg)` : undefined,
                     filter: showOriginal ? 'none' : filterCss,
                   }}
@@ -628,17 +670,6 @@ export function IllustrationsStage({
                           fillOpacity="0.4"
                         />
                       </pattern>
-                      <mask id="il-crop-dim-mask">
-                        <rect x="0" y="0" width={imageBox.w} height={imageBox.h} fill="var(--q-bg-paper)" />
-                        <rect
-                          x={crop.left * imageBox.w}
-                          y={crop.top * imageBox.h}
-                          width={crop.width * imageBox.w}
-                          height={crop.height * imageBox.h}
-                          fill="var(--q-ink-primary)"
-                          fillOpacity="0"
-                        />
-                      </mask>
                     </defs>
 
                     {/* 4 dim rectangles around crop frame (avoids mask color issues) */}
@@ -740,16 +771,14 @@ export function IllustrationsStage({
                   </svg>
                 )}
 
-                {/* Boundary DPI numeral chip */}
-                {boundary && capDpi !== null && (
+                {/* Leave the illustration and its handles clear on a narrow stage. */}
+                {boundary && capDpi !== null && imageBox.w >= handleSize && guideRoom >= handleSize && (
                   <span
                     className={`${styles.boundaryNumeral} q-mono`}
                     style={{
-                      left: Math.min(imageBox.w - 36, Math.max(4, boundary.left * imageBox.w + 8)),
-                      top:
-                        (boundary.top + boundary.height) * imageBox.h + 18 < imageBox.h
-                          ? (boundary.top + boundary.height) * imageBox.h + 2
-                          : Math.max(4, (boundary.top + boundary.height) * imageBox.h - 18),
+                      left: `${(boundary.left + boundary.width / 2) * 100}%`,
+                      top: guideBelow ? `${(boundary.top + boundary.height) * 100}%` : `${boundary.top * 100}%`,
+                      transform: guideBelow ? 'translate(-50%, -100%)' : 'translateX(-50%)',
                     }}
                   >
                     {capDpi}
@@ -770,27 +799,26 @@ export function IllustrationsStage({
                       crop.canMoveX || crop.canMoveY ? styles.cropFrameMovable : ''
                     } ${cropDragging ? styles.cropFrameDragging : ''}`}
                     style={{
-                      left: `${crop.left * 100}%`,
-                      top: `${crop.top * 100}%`,
+                      '--crop-hit': `${handleSize}px`,
+                      '--pan-x': `${handles.axis === 'x' ? handles.shift : 0}px`,
+                      '--pan-y': `${handles.axis === 'y' ? handles.shift : 0}px`,
+                      '--grip-start': `${handles.shift - handles.spread}px`,
+                      '--grip-end': `${handles.shift + handles.spread}px`,
+                      left: `${(crop.left + crop.width / 2) * 100}%`,
+                      top: `${(crop.top + crop.height / 2) * 100}%`,
                       width: `${crop.width * 100}%`,
                       height: `${crop.height * 100}%`,
                       opacity: isHidden ? 0.4 : 1,
-                    }}
+                    } as React.CSSProperties}
                     {...previewLinkAttrs('crop')}
                     {...cropDragProps}
                   >
                     {ALL_HANDLES.map((h) => {
-                      // On touch/phone screens, hide edge midpoint handles when the side is too short
-                      // for 36px hit targets without overlapping the corner handles (§2.10).
-                      if (isCoarse && h.edgeAxis === 'x' && crop.height * imageBox.h < 108) {
-                        return null;
-                      }
-                      if (isCoarse && h.edgeAxis === 'y' && crop.width * imageBox.w < 108) {
-                        return null;
-                      }
+                      // Keep the captured handle mounted until pointer release or cancellation.
+                      if (h.id !== resizing && !handles.visible(h.edgeAxis)) return null;
                       const inactive =
-                        (h.edgeAxis === 'x' && !crop.clipsX) ||
-                        (h.edgeAxis === 'y' && !crop.clipsY);
+                        (h.edgeAxis === 'x' && !crop.canResizeX) ||
+                        (h.edgeAxis === 'y' && !crop.canResizeY);
                       return (
                         <CropHandle
                           key={h.id}
@@ -815,81 +843,23 @@ export function IllustrationsStage({
                 )}
               </div>
             )}
-
-            {/* Live Page inset thumbnail button */}
-            <button
-              type="button"
-              className={styles.pageInsetBtn}
-              style={{ width: insetW, height: insetH }}
-              aria-label={t('images.viewPage')}
-              title={t('images.viewPage')}
-              data-testid="image-page-inset"
-              onClick={() => onViewChange('page')}
-            >
-              <div
-                className={styles.pageInsetMargin}
-                style={{
-                  left: insetMargin.left,
-                  top: insetMargin.top,
-                  width: insetMargin.width,
-                  height: insetMargin.height,
-                }}
-              >
-                {values.placement === 'inline' && (
-                  <div className={styles.pageInsetBars}>
-                    <span />
-                    <span />
-                    <span style={{ width: '62%' }} />
-                  </div>
-                )}
-                <div
-                  className={styles.pageInsetImgRow}
-                  style={{ justifyContent: pageAlignJustify }}
-                >
-                  <div
-                    className={styles.pageInsetImgBox}
-                    style={{
-                      width: Math.min(insetMargin.width, insetImgW),
-                      height: Math.max(8, insetImgH),
-                      opacity: isHidden ? 0.25 : 1,
-                    }}
-                  >
-                    {shownUrl && !isUnreadable && (
-                      <img
-                        src={shownUrl}
-                        alt=""
-                        style={{
-                          filter: showOriginal ? 'none' : filterCss,
-                          transform: imgRotDeg ? `rotate(${imgRotDeg}deg)` : undefined,
-                        }}
-                      />
-                    )}
-                  </div>
-                </div>
-                {hasCaption && <span className={styles.pageInsetCaptionBar} />}
-                {values.placement === 'inline' && (
-                  <div className={styles.pageInsetBars}>
-                    <span />
-                    <span />
-                    <span style={{ width: '62%' }} />
-                  </div>
-                )}
-              </div>
-            </button>
           </div>
         ) : (
           /* Page View */
-          <div className={styles.pageViewWrap}>
+          <div
+            className={styles.pageViewWrap}
+            style={{ paddingBlockEnd: bottomInset }}
+          >
             <div
               className={styles.mockPaper}
               style={{ width: mockW, height: mockH }}
               data-testid="image-page-preview"
               data-placement={values.placement}
-              data-plate-fit={values.plateFit}
+              data-plate-fit={plateFit}
               data-link-accent={
                 isPreviewLinkActive(linked, 'placement') ||
                 (values.placement === 'full_page_plate' &&
-                  values.plateFit !== 'margins' &&
+                  plateFit !== 'margins' &&
                   isPreviewLinkActive(linked, 'fit'))
                   ? ''
                   : undefined
@@ -908,13 +878,13 @@ export function IllustrationsStage({
                   width: marginRect.width,
                   height: marginRect.height,
                   opacity:
-                    values.placement === 'full_page_plate' && values.plateFit === 'margins'
+                    values.placement === 'full_page_plate' && plateFit === 'margins'
                       ? 0.5
                       : 0.28,
                 }}
                 data-link-accent={
                   values.placement === 'full_page_plate' &&
-                  values.plateFit === 'margins' &&
+                  plateFit === 'margins' &&
                   isPreviewLinkActive(linked, 'fit')
                     ? ''
                     : undefined
@@ -926,10 +896,10 @@ export function IllustrationsStage({
                 <div
                   className={styles.plateContainer}
                   style={{
-                    left: values.plateFit === 'margins' ? marginRect.left : 0,
-                    top: values.plateFit === 'margins' ? marginRect.top : 0,
+                    left: pageBox.left,
+                    top: pageBox.top,
                     width: controlsFrame.frameW,
-                    height: controlsFrame.frameH,
+                    height: pageBox.height,
                   }}
                 >
                   <div
@@ -956,24 +926,15 @@ export function IllustrationsStage({
                   >
                     {isUnreadable || !shownUrl ? (
                       <div className={styles.unreadableFrame}>
-                        <span>{item.mime || t('images.unreadable')}</span>
+                        {fallback}
                       </div>
                     ) : (
                       <img
                         src={shownUrl}
-                        alt={shortAssetName(item.asset_id)}
+                        alt={name}
                         draggable={false}
                         className={styles.framedImg}
-                        style={{
-                          width: controlsFrame.placement.preW,
-                          height: controlsFrame.placement.preH,
-                          left: controlsFrame.placement.left,
-                          top: controlsFrame.placement.top,
-                          transform: controlsFrame.placement.deg
-                            ? `rotate(${controlsFrame.placement.deg}deg)`
-                            : undefined,
-                          filter: showOriginal ? 'none' : filterCss,
-                        }}
+                        style={framedStyle()}
                       />
                     )}
                   </div>
@@ -1018,25 +979,27 @@ export function IllustrationsStage({
                     className={styles.inlineFigureRow}
                     style={{ justifyContent: pageAlignJustify }}
                   >
-                    <div className={styles.inlineFigureStack}>
+                    <div className={styles.inlineFigureStack} style={{ width: controlsFrame.frameW }}>
                       {/* Dotted asked outline when held */}
-                      {askedFrame && !showOriginal && !isHidden && (
+                      {askedWidth !== null && (
                         <div
                           className={styles.askedOutline}
+                          role="img"
+                          aria-label={askedTip}
+                          data-testid="image-requested-width"
+                          data-q-tip={askedTip}
                           style={{
-                            width: askedFrame.w,
-                            height: askedFrame.h,
+                            width: askedWidth,
+                            height: controlsFrame.frameH,
                             left:
                               values.alignment === 'left'
                                 ? 0
                                 : values.alignment === 'right'
-                                  ? controlsFrame.frameW - askedFrame.w
-                                  : (controlsFrame.frameW - askedFrame.w) / 2,
+                                  ? controlsFrame.frameW - askedWidth
+                                  : (controlsFrame.frameW - askedWidth) / 2,
                           }}
-                          data-q-tip={t('images.askedTip', {
-                            asked: Math.round(metrics.askedPct),
-                            real: Math.round(metrics.printedPct),
-                          })}
+                          {...previewLinkAttrs('width')}
+                          onClick={() => onActivateLink('width')}
                           data-link-accent={
                             isPreviewLinkActive(linked, 'width') ||
                             isPreviewLinkActive(linked, 'cap')
@@ -1072,24 +1035,15 @@ export function IllustrationsStage({
                       >
                         {isUnreadable || !shownUrl ? (
                           <div className={styles.unreadableFrame}>
-                            <span>{item.mime || t('images.unreadable')}</span>
+                            {fallback}
                           </div>
                         ) : (
                           <img
                             src={shownUrl}
-                            alt={shortAssetName(item.asset_id)}
+                            alt={name}
                             draggable={false}
                             className={styles.framedImg}
-                            style={{
-                              width: controlsFrame.placement.preW,
-                              height: controlsFrame.placement.preH,
-                              left: controlsFrame.placement.left,
-                              top: controlsFrame.placement.top,
-                              transform: controlsFrame.placement.deg
-                                ? `rotate(${controlsFrame.placement.deg}deg)`
-                                : undefined,
-                              filter: showOriginal ? 'none' : filterCss,
-                            }}
+                            style={framedStyle()}
                           />
                         )}
                       </div>
@@ -1134,6 +1088,70 @@ export function IllustrationsStage({
           </div>
         )}
 
+        {/* Live Page inset thumbnail button */}
+        {view === 'image' && (
+          <button
+            type="button"
+            className={styles.pageInsetBtn}
+            style={{
+              width: insetW,
+              height: insetH,
+            }}
+            aria-label={t('images.viewPage')}
+            title={t('images.viewPage')}
+            data-testid="image-page-inset"
+            onClick={() => onViewChange('page')}
+          >
+            <div
+              className={styles.pageInsetMargin}
+              style={{
+                left: pageBox.left * insetScale,
+                top: pageBox.top * insetScale,
+                width: pageBox.width * insetScale,
+                height: pageBox.height * insetScale,
+              }}
+            >
+              {values.placement === 'inline' && (
+                <div className={styles.pageInsetBars}>
+                  <span />
+                  <span />
+                  <span style={{ width: '62%' }} />
+                </div>
+              )}
+              <div
+                className={styles.pageInsetImgRow}
+                style={{ justifyContent: pageAlignJustify }}
+              >
+                <div
+                  className={styles.pageInsetImgBox}
+                  data-q-image-crop=""
+                  style={{
+                    width: insetImgW,
+                    height: insetImgH,
+                    opacity: isHidden ? 0.25 : 1,
+                  }}
+                >
+                  {shownUrl && !isUnreadable && (
+                    <img
+                      src={shownUrl}
+                      alt=""
+                      style={framedStyle(insetScale)}
+                    />
+                  )}
+                </div>
+              </div>
+              {hasCaption && <span className={styles.pageInsetCaptionBar} />}
+              {values.placement === 'inline' && (
+                <div className={styles.pageInsetBars}>
+                  <span />
+                  <span />
+                  <span style={{ width: '62%' }} />
+                </div>
+              )}
+            </div>
+          </button>
+        )}
+
         {/* Shared canvas zoom pill */}
         <div
           className={styles.zoomPill}
@@ -1147,7 +1165,7 @@ export function IllustrationsStage({
             icon={<ZoomOut size={13} />}
             ariaLabel={t('canvas.zoomOut')}
             title={t('canvas.zoomOut')}
-            onClick={zoomState.zoomOut}
+            onClick={() => zoomState.zoomOut(relativeZoom)}
           />
           <span className={`${styles.zoomReadout} q-mono`}>
             {Math.round(relativeZoom * 100)}%
@@ -1158,7 +1176,7 @@ export function IllustrationsStage({
             icon={<ZoomIn size={13} />}
             ariaLabel={t('canvas.zoomIn')}
             title={t('canvas.zoomIn')}
-            onClick={zoomState.zoomIn}
+            onClick={() => zoomState.zoomIn(relativeZoom)}
           />
           <span className={styles.pillDivider} aria-hidden="true" />
           <QButton
@@ -1192,14 +1210,14 @@ export function IllustrationsStage({
         <QLightbox
           open={inspectOpen}
           onOpenChange={onInspectOpenChange}
-          title={shortAssetName(item.asset_id)}
+          title={name}
           closeLabel={t('common.close')}
           testId="image-inspect-lightbox"
         >
           <div className={styles.lightboxBody}>
             <img
               src={shownUrl}
-              alt={shortAssetName(item.asset_id)}
+              alt={name}
               className={styles.lightboxImg}
               style={{
                 filter: showOriginal ? 'none' : filterCss,

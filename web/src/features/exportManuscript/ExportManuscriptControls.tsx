@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import type { ExportManuscriptFormat, ManuscriptExportReport } from '@/client/types';
+import { copyTextToClipboard } from '@/ui/clipboard';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import type { ExportManuscriptFormat } from '@/client/types';
 import { useI18n } from '@/i18n';
-import { QBadge, QButton } from '@/ui';
+import type { ManuscriptDownload } from '@/state/store/types';
+import { QBadge, QButton, scrollElementIntoContainer } from '@/ui';
 import { BookOpen, Check, Code2, Copy, FileEdit, FileText, TriangleAlert } from '@/ui/icons';
 import {
-  copyTextToClipboard,
   EXPORT_FORMATS,
   formatExportReportText,
   localizeExportReportLines,
@@ -123,7 +124,7 @@ export function ExportTypstScope({ label, tip }: { label: string; tip: string })
 
 export interface ExportReportCardProps {
   bookTitle: string;
-  report: ManuscriptExportReport;
+  report: ManuscriptDownload;
   onCopyFailed: () => void;
 }
 
@@ -131,9 +132,14 @@ export interface ExportReportCardProps {
 export function ExportReportCard({ bookTitle, report, onCopyFailed }: ExportReportCardProps) {
   const i18n = useI18n();
   const { t, tp, formatNumber } = i18n;
-  const [copiedForReport, setCopiedForReport] = useState<ManuscriptExportReport | null>(null);
+  const [copiedForReport, setCopiedForReport] = useState<ManuscriptDownload | null>(null);
   const copiedTimerRef = useRef<number | null>(null);
   const copied = copiedForReport === report;
+  const reportRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    if (reportRef.current) scrollElementIntoContainer(reportRef.current);
+  }, [report]);
 
   useEffect(() => {
     return () => {
@@ -163,12 +169,13 @@ export function ExportReportCard({ bookTitle, report, onCopyFailed }: ExportRepo
   };
 
   return (
-    <div className={styles.reportCard} role="status" data-testid="export-manuscript-report">
+    <div ref={reportRef} className={styles.reportCard} role="status" data-testid="export-manuscript-report">
       <div className={styles.reportHeader}>
         <span className={styles.reportTitle}>
           <TriangleAlert size={15} />
           <span>
-            {tp('exportManuscript.reportTitle', lines.length, {
+            {tp('toast.exportedManuscriptWithNotes', lines.length, {
+              filename: report.filename,
               count: formatNumber(lines.length, 0),
             })}
           </span>

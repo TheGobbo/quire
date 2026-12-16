@@ -45,11 +45,9 @@
   flex-shrink: 0;
 }
 
-/* The book title is the only element that gives way when the row gets tight: the group never
-   shrinks below its fixed controls plus the title's minimum, so it cannot slide under the tabs. */
+/* Only the title shrinks. CanvasViewSwitch checks the group's contents before adding labels. */
 .topGroupStart {
   flex: 0 1 auto;
-  min-width: auto;
 }
 
 .topGroupEnd {
@@ -60,6 +58,25 @@
   display: flex;
   align-items: center;
   flex: none;
+}
+
+/* Every workflow tab shares the centre of its row. Its underline still meets the hairline. */
+.topBar > [data-q-slot='tabs-list'] {
+  align-self: stretch;
+  align-items: stretch;
+  height: auto;
+}
+
+.topBar > [data-q-slot='tabs-list'] > [data-q-slot='tabs-tab'] {
+  height: auto;
+  min-height: var(--q-ribbon-tabs-h);
+}
+
+/* Use the tab's existing gutters for the disclosure, keeping neighbouring tabs still. */
+.foldedTabLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--q-space-05);
 }
 
 .phoneHideTheme {
@@ -107,17 +124,28 @@
 }
 
 .topGroup > .projectTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   flex: 0 1 auto;
-  min-width: 60px;
+  min-width: 80px;
   max-width: 280px;
   font-size: var(--q-text-md);
   font-weight: 600;
   color: var(--q-ink-primary);
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   padding-inline: 2px 4px;
   border-radius: var(--q-radius-xs);
+}
+
+.saveStatus {
+  display: inline-flex;
+  flex: none;
+  color: var(--q-ink-muted);
+}
+
+.saveStatus:is([data-state='failed'], [data-state='deleted']) {
+  color: var(--q-warn);
 }
 
 .topGroup > .projectTitle:focus-visible {
@@ -215,11 +243,6 @@
   background: var(--q-bg-active);
   transform: translateY(var(--q-press-shift));
   transition-duration: var(--q-dur-press);
-}
-
-/* Wide desktop ribbon command slot when a two-line label would wrap to a third line. */
-.ribbonBtnWide {
-  --q-ribbon-cmd-w: var(--q-ribbon-btn-w-wide);
 }
 
 /* Indeterminate progress thread along the bottom edge of the top bar. */
@@ -371,7 +394,8 @@
    hairline, radius md, and no drop shadow so it sits quieter than the sheet above it. */
 .canvasPill {
   position: absolute;
-  inset-block-end: 10px;
+  /* Centre both pointer sizes in the 52px reserved below the paper. */
+  inset-block-end: calc((52px - var(--q-canvas-bar-h)) / 2);
   inset-inline: 0;
   margin-inline: auto;
   width: fit-content;
@@ -549,6 +573,14 @@
   flex-direction: row-reverse;
 }
 
+.pillDivider {
+  width: 1px;
+  height: 16px;
+  margin-inline: 4px;
+  background: var(--q-border-subtle);
+  flex-shrink: 0;
+}
+
 @container canvas-stage (max-width: 520px) {
   .pillBtnLabel {
     display: none;
@@ -567,12 +599,29 @@
   }
 }
 
-.pillDivider {
-  width: 1px;
-  height: 16px;
-  margin-inline: 4px;
-  background: var(--q-border-subtle);
-  flex-shrink: 0;
+/* Keep the tap targets intact. The readouts and separators give up space first. */
+@container canvas-stage (max-width: 380px) {
+  .pageIndicator {
+    min-width: 48px;
+    padding-inline: 0;
+  }
+}
+
+@container canvas-stage (max-width: 359px) {
+  .canvasPillTrack,
+  .canvasPillTrailing {
+    gap: 0;
+  }
+
+  .pillDivider {
+    display: none;
+  }
+
+  .pageIndicator,
+  .zoomReadout {
+    min-width: 0;
+    padding-inline: var(--q-space-05);
+  }
 }
 
 .canvasStage {
@@ -613,7 +662,7 @@
 }
 
 .welcomeBody {
-  margin: 0;
+  margin: 0 auto;
   font-size: var(--q-text-md);
   line-height: 1.5;
   color: var(--q-ink-secondary);
@@ -663,6 +712,15 @@
   background-image: var(--q-grad-bench);
 }
 
+.spreadStage[data-can-pan] {
+  cursor: grab;
+}
+
+.spreadStage[data-panning] {
+  cursor: grabbing;
+  user-select: none;
+}
+
 .spreadStage[data-swipe-turn='true'] {
   touch-action: pan-y pinch-zoom;
 }
@@ -703,6 +761,35 @@
   border-radius: var(--q-radius-paper);
 }
 
+.pdfPaintStatus {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  z-index: 1;
+}
+
+.pdfPaintStatus:not([aria-busy]) {
+  background: var(--q-bg-surface);
+  border-radius: var(--q-radius-paper);
+  container: pdf-error / size;
+}
+
+.pdfRetryCompact {
+  display: none;
+}
+
+/* Leave a reachable retry even on the smallest zoomed-out facing page. */
+@container pdf-error (width < 160px) or (height < 132px) {
+  .pdfRetryDetail {
+    display: none;
+  }
+
+  .pdfRetryCompact {
+    display: flex;
+  }
+}
+
 .blockCard {
   display: flex;
   flex-direction: column;
@@ -741,6 +828,32 @@
   gap: 6px;
 }
 
+[data-q-slot='ribbon-toolbar'] .ribbonTrimPair {
+  justify-content: space-between;
+}
+
+/* The full row needs about 1220px, or 1450px with touch targets and 16px fields. */
+@media (max-width: 1240px), (pointer: coarse) and (max-width: 1460px) {
+  /* Let the numeric fields size two columns, independent of the selected family name. */
+  [data-q-slot='ribbon-toolbar'] .ribbonTypeFields {
+    display: grid;
+    grid-template-columns: repeat(2, max-content);
+  }
+
+  [data-q-slot='ribbon-toolbar'] .ribbonTypeFields > .ribbonRow {
+    display: contents;
+  }
+
+  [data-q-slot='ribbon-toolbar'] .ribbonTypeFields > [data-q-slot='select'] {
+    contain: inline-size;
+  }
+
+  [data-q-slot='ribbon-toolbar'] .ribbonTypeFields [data-q-user-text] {
+    padding-inline: 3px 1px;
+    gap: 1px;
+  }
+}
+
 /* Two rows of ribbon fields whose first column shares one width: the selects in that column
    stretch to the widest of them, extra controls sit beside the first row. */
 .ribbonGrid {
@@ -764,7 +877,7 @@
   display: flex;
   flex-direction: column;
   justify-content: center;
-  gap: 4px;
+  gap: var(--q-space-1);
 }
 
 .diagRow {
@@ -778,6 +891,12 @@
   background: var(--q-bg-surface-subtle);
   border: 1px solid var(--q-border-subtle);
   font-size: var(--q-text-sm);
+}
+
+.diagRow > span,
+.diagRow code,
+.inlineBanner > div:first-child {
+  overflow-wrap: anywhere;
 }
 
 /* Modals / Forms / Galleries */
@@ -801,8 +920,32 @@
 }
 
 /* Shared badge row & dialog typography hierarchy (Section -> Field Label -> Helper Hint) */
-.bookOptChips {
+.printDetails {
   display: flex;
+  flex-wrap: wrap;
+  column-gap: 12px;
+  overflow: clip;
+}
+
+.printDetails > span {
+  position: relative;
+}
+
+/* The first separator on each line falls outside the row, including after a wrap. */
+.printDetails > span + span::before {
+  content: '';
+  position: absolute;
+  inset-inline-start: -7px;
+  inset-block-start: calc(0.7em - 1px);
+  width: 2px;
+  height: 2px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.preflightSummary {
+  display: flex;
+  align-items: center;
   flex-wrap: wrap;
   gap: 6px;
 }
@@ -847,15 +990,23 @@
   }
 }
 
-/* Desktop compact widths (561px..1365px): reveal view-switch labels when CanvasViewSwitch measures
-   that all three words (or the selected word) fit cleanly without crowding the top bar. */
-@media (max-width: 1365px) and (min-width: 561px) {
-  .topViewSwitch[data-view-words='all'] [data-q-slot='segmented-label'],
-  .topViewSwitch[data-view-words='selected']
-    [data-q-slot='segmented-item']:is([data-checked], [aria-checked='true'])
-    [data-q-slot='segmented-label'] {
-    display: inline;
-  }
+/* View words spend only the space the surrounding controls can spare. */
+.topViewSwitch[data-view-words='none'] [data-q-slot='segmented-label'],
+.topViewSwitch[data-view-words='selected'] [data-q-slot='segmented-label'] {
+  display: none;
+}
+.topViewSwitch[data-view-words='all'] [data-q-slot='segmented-label'],
+.topViewSwitch[data-view-words='selected']
+  [data-q-slot='segmented-item']:is([data-checked], [aria-checked='true'])
+  [data-q-slot='segmented-label'] {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+}
+.topViewSwitch[data-view-words='selected']
+  [data-q-slot='segmented-item']:is([data-checked], [aria-checked='true']) {
+  min-width: var(--view-choice-w);
+  justify-content: center;
 }
 
 @media (max-width: 1120px) {
@@ -864,45 +1015,54 @@
   }
 }
 
-/* Two rows: title, undo/redo and the trailing controls on the first, the ribbon tabs on their
-   own row below, ending on the header hairline like the single-row layout. */
 @media (max-width: 960px) {
-  .topBar {
+  .topBar:not(:has(.topViewSwitch)) {
     flex-wrap: wrap;
     row-gap: 0;
     padding-block: 4px 0;
   }
-  .topGroupStart {
-    min-width: 0;
-    max-width: 100%;
-  }
-  .topGroup > .projectTitle {
-    min-width: 0;
-    max-width: 220px;
-  }
-  .topSpacer {
+  .topBar:not(:has(.topViewSwitch)) .topSpacer {
     display: none;
-  }
-  .topBar > [data-q-slot='tabs-list'] {
-    order: 3;
-    /* Bleed across the header padding so the row hairline runs edge to edge. */
-    flex-basis: calc(100% + 16px);
-    max-width: none;
-    height: auto;
-    margin-block-start: 4px;
-    margin-inline: -8px;
-    padding-block: 4px 0;
-    padding-inline: 12px;
-    border-block-start: 1px solid var(--q-border-subtle);
-    overflow-x: auto;
-    overflow-y: hidden;
-  }
-  .topViewSwitch {
-    margin-inline-start: auto;
   }
   .topBar:not(:has(.topViewSwitch)) .topGroupEnd {
     margin-inline-start: auto;
   }
+}
+
+/* Two rows: title, undo/redo and the trailing controls on the first, the ribbon tabs on their
+   own row below, ending on the header hairline like the single-row layout. */
+.topBar[data-wrap-tabs] {
+  flex-wrap: wrap;
+  row-gap: 0;
+  padding-block: 4px 0;
+}
+
+/* Share the first row with the view switch even before a long title ellipsizes. */
+.topBar[data-wrap-tabs] .topGroupStart {
+  flex: 1 1 0;
+}
+.topBar[data-wrap-tabs] .projectTitle {
+  min-width: 0;
+  max-width: 220px;
+}
+.topBar[data-wrap-tabs] .topSpacer {
+  display: none;
+}
+.topBar[data-wrap-tabs] > [data-q-slot='tabs-list'] {
+  order: 3;
+  /* Bleed across the header padding so the row hairline runs edge to edge. */
+  flex-basis: calc(100% + 16px);
+  max-width: none;
+  min-height: calc(var(--q-ribbon-tabs-h) + var(--q-space-1) + var(--q-border-w));
+  margin-block-start: 4px;
+  margin-inline: -8px;
+  padding-inline: 12px;
+  border-block-start: 1px solid var(--q-border-subtle);
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+.topBar[data-wrap-tabs] .topViewSwitch {
+  margin-inline-start: auto;
 }
 
 /* Compact phone header: 2 rows instead of 3 (3 total with ribbon open, 2 when collapsed).
@@ -911,7 +1071,8 @@
 @media (max-width: 560px) {
   .topBar:not([data-bare], [data-empty-shell]) {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
+    /* Tutorial and Quit can widen the first row's trailing group without narrowing the tabs. */
+    grid-template-columns: minmax(0, 1fr) max-content max-content;
     grid-template-rows: auto auto;
     align-items: center;
     gap: 0;
@@ -951,7 +1112,7 @@
   }
 
   .topBar:not([data-bare], [data-empty-shell]) .topGroupEnd {
-    grid-column: 2;
+    grid-column: 2 / -1;
     grid-row: 1;
     margin-inline-start: 0;
     gap: 2px;
@@ -964,19 +1125,15 @@
   }
 
   .topBar:not([data-bare], [data-empty-shell]) > [data-q-slot='tabs-list'] {
-    grid-column: 1;
+    grid-column: 1 / 3;
     grid-row: 2;
     order: initial;
     flex-basis: auto;
     min-width: 0;
     margin: 0;
-    padding-block: 2px 0;
     padding-inline: 6px 2px;
     gap: 1px;
-    align-self: stretch;
-    align-items: stretch;
-    height: auto;
-    min-height: var(--q-ribbon-tabs-h);
+    min-height: calc(var(--q-ribbon-tabs-h) + var(--q-space-05) + var(--q-border-w));
     border-block-start: 1px solid var(--q-border-subtle);
   }
 
@@ -986,8 +1143,6 @@
   }
 
   .topBar:not([data-bare], [data-empty-shell]) > [data-q-slot='tabs-list'] > [data-q-slot='tabs-tab'] {
-    height: auto;
-    min-height: var(--q-ribbon-tabs-h);
     padding-inline: 6px;
     font-size: var(--q-text-sm);
   }
@@ -1009,13 +1164,52 @@
   }
 
   .topBar:not([data-bare], [data-empty-shell]) .topViewSwitch {
-    grid-column: 2;
+    grid-column: 3;
     grid-row: 2;
     margin-inline-start: 0;
     justify-content: flex-end;
     align-self: stretch;
     padding: 3px 6px 3px 4px;
     border-block-start: 1px solid var(--q-border-subtle);
+  }
+}
+
+/* Inline ribbon tabs reserve the same width with or without the disclosure. */
+@media (min-width: 360px) and (max-height: 500px) {
+  .topBar > [data-q-slot='tabs-list'] > [data-q-slot='tabs-tab'][aria-selected='true'] {
+    padding-inline: 12px;
+  }
+}
+
+.topBar[data-ribbon-collapsed] > [data-q-slot='tabs-list'] > [aria-selected='true'] {
+  padding-inline: 5px;
+}
+
+.topBar[data-ribbon-collapsed] > [data-q-slot='tabs-list'] > [aria-selected='true']::after {
+  inset-inline: var(--q-space-1);
+}
+
+/* At 320px the longest active tab needs the gutters to keep all four icon targets intact. */
+@media (max-width: 359px) {
+  .topBar[data-ribbon-collapsed] > [data-q-slot='tabs-list'] > [aria-selected='true'] {
+    padding-inline: 0;
+  }
+
+  .foldedTabLabel {
+    gap: 0;
+  }
+
+  .topBar:not([data-bare], [data-empty-shell]) > [data-q-slot='tabs-list'] {
+    padding-inline: 0;
+    gap: 0;
+  }
+
+  .topBar:not([data-bare], [data-empty-shell]) .topViewSwitch {
+    padding-inline: 2px 4px;
+  }
+
+  .topBar:not([data-bare], [data-empty-shell]) .topViewSwitch [data-q-slot='segmented-item'] {
+    padding-inline: 7px;
   }
 }
 
@@ -1065,43 +1259,6 @@
   }
 }
 
-.busyCard {
-  display: flex;
-  align-items: center;
-  gap: 18px;
-  width: min(440px, 100%);
-  padding: 22px 24px;
-  border-radius: var(--q-radius-lg);
-  background: var(--q-bg-surface);
-  border: 1px solid var(--q-border-subtle);
-  box-shadow: var(--q-shadow-lg);
-}
-
-.busyMark {
-  position: relative;
-  width: 48px;
-  height: 48px;
-  flex-shrink: 0;
-  color: var(--q-accent);
-}
-
-.busyMark::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border-radius: 50%;
-  border: 3px solid var(--q-accent-subtle);
-  border-block-start-color: var(--q-accent);
-  border-inline-end-color: color-mix(in oklch, var(--q-accent) 42%, transparent);
-  animation: q-spin 1s linear infinite;
-}
-
-@keyframes q-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 .bootLoadingStage {
   flex: 1;
   min-height: 0;
@@ -1110,14 +1267,6 @@
   justify-content: center;
   padding: 24px;
   background: var(--q-bg-workbench);
-}
-
-.bootCardBody {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  min-width: 0;
-  flex: 1;
 }
 
 .bootProgressWrap {
@@ -1163,65 +1312,10 @@
   font-variant-numeric: tabular-nums;
 }
 
-.loadingDots {
-  display: inline-flex;
-  margin-inline-start: 1px;
-}
-
-.loadingDot {
-  display: inline-block;
-  animation: q-dot-jump 1.2s ease-in-out infinite;
-}
-
-.loadingDot:nth-child(2) {
-  animation-delay: 160ms;
-}
-
-.loadingDot:nth-child(3) {
-  animation-delay: 320ms;
-}
-
-@keyframes q-dot-jump {
-  0%,
-  60%,
-  100% {
-    transform: translateY(0);
-    opacity: 0.45;
-  }
-  30% {
-    transform: translateY(-4px);
-    opacity: 1;
-  }
-}
-
-.busyMark svg {
-  position: absolute;
-  inset: 12px;
-  width: 24px;
-  height: 24px;
-}
-
-.busyTitle {
-  margin: 0;
-  font-size: var(--q-text-lg);
-  font-weight: 650;
-  color: var(--q-ink-primary);
-}
-
-.busyElapsed {
-  margin-inline-start: 8px;
-  font-weight: 500;
-  font-size: var(--q-text-md);
-  color: var(--q-ink-muted);
-  font-variant-numeric: tabular-nums;
-}
-
-/* Oversize book guidance: one band in normal flow, so it stacks with the missing-glyph and
-   excluded-chapter banners. Sentence and meter on the start side, actions on the end side. On a
-   narrow canvas the meter gives way first (the tip carries the numbers); the actions drop to a
-   second row only when even that is not enough. */
+/* Canvas warnings stack above the page. On narrow canvases the meter yields before
+   the actions wrap to a second line. */
 .guidance {
-  container: oversize-guidance / inline-size;
+  container: canvas-guidance / inline-size;
   margin: 12px 16px 0;
   flex-shrink: 0;
   display: flex;
@@ -1273,6 +1367,20 @@
   color: var(--q-ink-primary);
 }
 
+.guidanceCopy {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  min-width: 0;
+  gap: 2px 10px;
+}
+
+.guidanceSamples {
+  font-size: var(--q-text-xs);
+  color: var(--q-ink-secondary);
+  overflow-wrap: anywhere;
+}
+
 .guidanceActions {
   display: flex;
   align-items: center;
@@ -1280,7 +1388,7 @@
   margin-inline-start: auto;
 }
 
-@container oversize-guidance (max-width: 800px) {
+@container canvas-guidance (max-width: 800px) {
   .guidance .meterTrack {
     display: none;
   }
@@ -1414,14 +1522,9 @@
 }
 
 /* Preflight & Assets */
-.preflightBody {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-}
-
 .preflightLead {
   margin: 0;
+  overflow-wrap: anywhere;
   font-size: var(--q-text-sm);
   line-height: 1.45;
   color: var(--q-ink-secondary);
@@ -1494,7 +1597,7 @@
 
 /* Itemized Preflight Warning List */
 .preflightList {
-  margin: 10px 0 0;
+  margin: 0;
   padding-inline-start: 18px;
   display: flex;
   flex-direction: column;
@@ -1509,8 +1612,9 @@
 }
 
 .preflightMore {
-  color: var(--q-ink-muted);
-  font-style: italic;
+  margin: 0;
+  font-size: var(--q-text-xs);
+  color: var(--q-ink-secondary);
 }
 
 /* Visual Node Picker (Explicit Splits & Group Nodes) */
@@ -1556,10 +1660,11 @@
 }
 
 .nodePickerRowActive {
-  background: var(--q-accent-subtle);
+  background: var(--q-selected-bg);
+  box-shadow: inset 0 0 0 var(--q-border-w) var(--q-selected-edge);
 }
 
-/* Windowed picker rows: one fixed slot each (28px row + 2px gap = PICKER_ROW_HEIGHT). */
+/* Windowed picker rows match the Group Nodes list's slot heights, including the 2px gap. */
 .nodePickerRowFixed {
   box-sizing: border-box;
   height: 28px;
@@ -1680,6 +1785,25 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Keep the checkbox label clickable across both lines, including the metadata beneath it. */
+.nodePicker[data-stacked] .nodePickerRowFixed {
+  position: relative;
+  height: 48px;
+}
+
+.nodePicker[data-stacked] [data-q-slot='checkbox'] {
+  width: 100%;
+  height: 100%;
+  padding-block-end: var(--q-leading-md);
+}
+
+.nodePicker[data-stacked] .nodePickerMeta {
+  position: absolute;
+  inset-inline-start: calc(6px + var(--q-check-size) + var(--q-space-2));
+  inset-block-end: var(--q-space-1);
+  pointer-events: none;
+}
+
 .nodePickerAlert {
   display: flex;
   align-items: center;
@@ -1712,7 +1836,7 @@
     height: 24px;
   }
 
-  /* Matches COARSE_PICKER_ROW_HEIGHT (40px row + 2px margin = 42px) in windowed lists. */
+  /* Matches COARSE_GROUP_ROW_HEIGHT (40px row + 2px margin = 42px) in windowed lists. */
   .nodePickerRowFixed {
     height: 40px;
   }
@@ -1799,22 +1923,22 @@
   align-items: center;
   gap: 4px;
   width: 100%;
+  min-width: 0;
   height: 100%;
 }
 
-.phoneReturnBack {
-  min-width: 148px;
-  max-width: calc(100% - 168px);
+.phoneReturnBar .phoneReturnBack {
+  min-width: 0;
+  margin-inline-end: auto;
+  padding: 0 6px;
   justify-content: flex-start;
-  font-variant-numeric: tabular-nums;
-}
-
-.phoneReturnSpacer {
-  flex: 1;
+  text-align: start;
+  white-space: normal;
 }
 
 .phoneReturnPos {
-  min-width: 84px;
+  min-width: 6ch;
+  flex: none;
   text-align: center;
   font-size: var(--q-text-xs);
   font-variant-numeric: tabular-nums;

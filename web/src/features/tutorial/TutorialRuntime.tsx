@@ -10,14 +10,16 @@ import {
   useState,
 } from 'react';
 import type { StoreApi } from 'zustand/vanilla';
+import { bookFilesAllowed, canReceiveBookFiles } from '@/features/BookFileInput';
+import { useNudgePreview } from '@/features/inspector/useNudgePreview';
 import { detectVisitorPlatform } from '@/features/panels/visitorPlatform';
-import { type StudioStore, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
+import { type StudioStore, useStudioSelector, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import { modalDialogOpen, useCoarsePointer, useMediaQuery, usePhoneLayout } from '@/ui';
 import { prefersReducedMotion } from './confetti';
 import { preloadConfettiSound, primeConfettiSound, releaseConfettiSound } from './confettiSound';
-import { useModalDialogShown } from './dialogPresence';
+import { useGuideDialogs } from './dialogPresence';
 import { SAMPLE_MANIFEST } from './manifest';
-import { type CheckContext, impositionKey, latchRows, rowsSkipped, STEPS, type TutorialStep } from './steps';
+import { checkRows, type RowProgress, STEPS, type TutorialStep } from './steps';
 import type { GuideActions, GuideState } from './tutorialView';
 
 /** The one surface the guide shows on, so its controls never appear twice. */
@@ -45,6 +47,7 @@ export interface PlacementInput {
   beside: boolean;
   modal: boolean;
   inspectorOpen: boolean;
+  shortInspector: boolean;
   editReviewOpen: boolean;
   folded: boolean;
   /** Phone: the block-editor key bar or the peek Return bar owns the bottom slot. */
@@ -64,15 +67,10 @@ export function placeGuide(p: PlacementInput): GuidePlacement {
     if (p.bottomBusy) return { surface: 'none', ...NO_EXTRAS };
     return { surface: p.folded ? 'strip' : 'phoneDock', ...NO_EXTRAS };
   }
-  // The guide stays docked while it runs. The inspector takes the right of the canvas, so the
-  // guide pins above it in the same column; Edit Review splits the canvas on its left, so the
-  // rail stays wherever the window leaves both panes their minimum width.
-  const base: GuideSurface = p.inspectorOpen
-    ? 'pin'
-    : p.folded || (p.editReviewOpen && !p.roomy)
-      ? 'strip'
-      : 'rail';
-  if (!p.modal || base === 'pin') return { surface: base, ...NO_EXTRAS, lane: base === 'rail' && p.beside };
+  // A stacked inspector needs its full height for the scrollable controls.
+  if (p.inspectorOpen && !p.shortInspector) return { surface: 'pin', ...NO_EXTRAS };
+  const base = p.inspectorOpen || p.folded || (p.editReviewOpen && !p.roomy) ? 'strip' : 'rail';
+  if (!p.modal) return { surface: base, ...NO_EXTRAS, lane: base === 'rail' && p.beside };
   if (base === 'rail' && p.beside) return { surface: 'rail', ...NO_EXTRAS, lit: true, lane: true };
   return {
     surface: 'strip',
@@ -83,35 +81,59 @@ export function placeGuide(p: PlacementInput): GuidePlacement {
   };
 }
 
+/** Undo and Redo hold the text write queue even for a settings change with no busy overlay. */
+function bookChanging(s: StudioStore): boolean {
+  return s.openingProject || s.structuralBusy || s.textRewrite !== null;
+}
+
+function sameVisit(
+  s: StudioStore,
+  visit: Pick<StudioStore, 'projectGen' | 'tutorialRunId' | 'tutorialStep'>,
+): boolean {
+  return s.projectGen === visit.projectGen && s.tutorialRunId === visit.tutorialRunId &&
+    s.tutorialStep === visit.tutorialStep;
+}
+
 /**
  * `isCurrent()` holds while the arrival at step `index` still stands: not cancelled, the same
- * book open (`projectGen`), and the tutorial still on that step. A starter checks it after each
+ * book open, and the same tutorial run still on that step. A starter checks it after each
  * `await`, so a step left mid-compile never imposes or switches views behind the learner.
  */
 export function arrivalGuard(store: StoreApi<StudioStore>, index: number) {
-  const gen = store.getState().projectGen;
+  const { projectGen, tutorialRunId } = store.getState();
+  const visit = { projectGen, tutorialRunId, tutorialStep: index };
   let cancelled = false;
   return {
-    isCurrent: () =>
-      !cancelled && store.getState().projectGen === gen && store.getState().tutorialStep === index,
+    isCurrent: () => !cancelled && sameVisit(store.getState(), visit),
     cancel: () => {
       cancelled = true;
     },
   };
 }
 
-interface Arrival {
+interface Arrival extends RowProgress {
   key: string;
   /** The store once the step's starter finished. */
   starter: StudioStore;
-  latched: number;
-  /** Rows below `latched` the learner never did: a `completesStep` row completed the step. */
-  skipped: readonly number[];
   /** Some row was still open on arrival, so completing them all moves the tutorial on. */
   armed: boolean;
 }
 
 const NO_ROWS: readonly number[] = [];
+
+/** When a guide button disappears, the next Tab should still start from the guide, even after a click. */
+function keepGuideFocus() {
+  if (modalDialogOpen()) return;
+  window.requestAnimationFrame(() => {
+    if (document.activeElement !== document.body || modalDialogOpen()) return;
+    const target =
+      document.querySelector<HTMLElement>('[data-testid="tutorial-title"]') ??
+      document.querySelector<HTMLElement>('[data-testid="tutorial-expand"]') ??
+      document.querySelector<HTMLElement>('[data-testid="btn-tutorial"]') ??
+      document.querySelector<HTMLElement>('[data-testid^="ribbon-tab-"][aria-selected="true"]');
+    target?.focus({ preventScroll: true });
+  });
+}
 
 /** How long a just-completed step stays still, with its ticks drawn, before the next one opens. */
 export const ADVANCE_MS = 1100;
@@ -135,9 +157,11 @@ export interface TutorialRuntime {
   arrivalKey: string;
   phone: boolean;
   placement: GuidePlacement;
+  setShortInspector: (short: boolean) => void;
   expanded: boolean;
   /** Ring the control to touch next. */
   ringOn: boolean;
+  returnToSheet: boolean;
   state: GuideState;
   actions: GuideActions;
   /** Strip Expand: unfolds the dock when only a fold hid it, else raises the guide as a sheet. */
@@ -169,6 +193,7 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
   const {
     tutorialStep,
     tutorialRunId,
+    changingBook,
     hasBook,
     isPdfProject,
     inspectorOpen,
@@ -183,6 +208,7 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
   } = useStudioShallow((s) => ({
     tutorialStep: s.tutorialStep,
     tutorialRunId: s.tutorialRunId,
+    changingBook: s.tutorialStep !== null && bookChanging(s),
     hasBook: s.structure !== null,
     isPdfProject: s.isPdfProject,
     inspectorOpen: s.inspectorOpen,
@@ -205,8 +231,11 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
   const mac = useMemo(() => detectVisitorPlatform()?.startsWith('macos') ?? false, []);
   const roomy = useMediaQuery('(min-width: 1121px)');
   const beside = useMediaQuery('(min-width: 1121px) and (min-height: 701px)');
-  const modal = useModalDialogShown(active);
+  const finish = active && index === STEPS.length;
+  const { modal, fileSurface } = useGuideDialogs(active, finish);
+  const canImport = useStudioSelector((s) => finish && bookFilesAllowed(s, fileSurface));
 
+  const [shortInspector, setShortInspector] = useState(false);
   const [folded, setFolded] = useState(false);
   const [listOpen, setListOpen] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -217,6 +246,7 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
         beside,
         modal,
         inspectorOpen,
+        shortInspector,
         editReviewOpen,
         folded,
         bottomBusy: phone && (phoneKeyBarActive || peekActive || findKeyboardOpen),
@@ -272,18 +302,6 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
   const current = arrival?.key === arrivalKey ? arrival : null;
   const starting = step !== null && current === null;
 
-  // The imposition spec the current imposed sheets were built from, kept from mount on, so a
-  // check can tell sheets made before a setting change from sheets made after it.
-  const imposedForRef = useRef<string | null>(null);
-  useEffect(() => {
-    const keyOf = (s: StudioStore) =>
-      s.imposedOutput ? impositionKey(s.volumeSettings?.imposition) : null;
-    imposedForRef.current = keyOf(store.getState());
-    return store.subscribe((s, prev) => {
-      if (s.imposedOutput !== prev.imposedOutput) imposedForRef.current = keyOf(s);
-    });
-  }, [store]);
-
   // Arrival: the starter puts the studio where the step begins, then the snapshot is taken.
   useEffect(() => {
     if (!step) return;
@@ -296,53 +314,65 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
       }
       if (!isCurrent()) return;
       const snapshot = store.getState();
-      const ctx: CheckContext = {
+      const progress = checkRows(step, { latched: 0, skipped: NO_ROWS }, snapshot, {
         starter: snapshot,
-        imposedFor: imposedForRef.current,
         manifest: SAMPLE_MANIFEST,
-      };
-      const latched = latchRows(step, 0, snapshot, ctx);
+      });
       setArrival({
         key: arrivalKey,
         starter: snapshot,
-        latched,
-        skipped: rowsSkipped(step, 0, snapshot, ctx),
-        armed: latched < step.rows.length,
+        ...progress,
+        armed: progress.latched < step.rows.length,
       });
     })();
     return cancel;
   }, [arrivalKey, step, index, store]);
 
-  // Rows latch in order as the store changes; a latched row never unticks.
+  // Observe transitions, including short-lived events between React renders.
   const currentKey = current?.key ?? null;
   useEffect(() => {
     if (!step || currentKey === null) return;
-    return store.subscribe((s) => {
+    return store.subscribe((s, previous) => {
       setArrival((prev) => {
         if (!prev || prev.key !== currentKey) return prev;
-        const ctx: CheckContext = {
+        const progress = checkRows(step, prev, s, {
           starter: prev.starter,
-          imposedFor: imposedForRef.current,
           manifest: SAMPLE_MANIFEST,
-        };
-        const latched = latchRows(step, prev.latched, s, ctx);
-        if (latched === prev.latched) return prev;
-        return { ...prev, latched, skipped: [...prev.skipped, ...rowsSkipped(step, prev.latched, s, ctx)] };
+        }, previous);
+        return progress === prev ? prev : { ...prev, ...progress };
       });
     });
   }, [currentKey, step, store]);
 
-  const latched = current?.latched ?? 0;
+  // Keep earned progress, but point the checklist and ring back to Check while the preview
+  // is stale. Restoring the checked limits makes that preview usable again.
+  const completed = current?.latched ?? 0;
+  const atTighten = step?.rows[completed]?.id === 'inspect.tightenSpacing';
+  const preview = useNudgePreview(atTighten)?.report;
+  const needsCheck = atTighten && !(preview?.dry_run && preview.actions.some((a) => a.resolved));
+  const latched = needsCheck ? completed - 1 : completed;
   const skipped = current?.skipped ?? NO_ROWS;
-  const advancing = step !== null && current !== null && shouldAdvance(step.rows.length, current);
+  const advancing =
+    !changingBook && step !== null && current !== null && shouldAdvance(step.rows.length, current);
   useEffect(() => {
     if (!advancing) return;
-    const id = window.setTimeout(() => setTutorialStep(Math.min(STEPS.length, index + 1)), ADVANCE_MS);
+    const id = window.setTimeout(() => {
+      // A change can land after the last render but before effect cleanup.
+      const s = store.getState();
+      if (bookChanging(s) || !sameVisit(s, current.starter)) return;
+      const progress = checkRows(step, current, s, { starter: current.starter, manifest: SAMPLE_MANIFEST });
+      if (progress.latched === step.rows.length) setTutorialStep(index + 1);
+    }, ADVANCE_MS);
     return () => window.clearTimeout(id);
-  }, [advancing, index, setTutorialStep]);
-  const ringOn = step !== null && !starting && placement.surface !== 'none';
+  }, [advancing, current, index, setTutorialStep, step, store]);
+  // A phone bar replaces the guide, but Save and Return are still the learner's next targets.
+  const returnToSheet = placement.surface === 'none' && peekActive;
+  const savingMarker = phoneKeyBarActive && step?.rows[latched]?.id === 'edit.fixParagraph';
+  // A raised guide covers the action beneath it. A top-layer ring would frame the guide's own controls.
+  const ringOn =
+    step !== null && !starting && !expanded && (placement.surface !== 'none' || savingMarker || returnToSheet);
 
-  // A step change moves focus to the new title, unless a dialog holds focus.
+  // Automatic advances leave a dialog, a field being edited, or a spotlight target in control.
   // A fold from inside the dock hands focus to the strip's Expand button once the strip shows,
   // so the keyboard never drops to the page. Both wait until the lazy tutorial surface mounts
   // before latching.
@@ -360,7 +390,13 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
       }
     }
     if (!active || focusedKeyRef.current === arrivalKey) return;
-    if (modal) {
+    const focused = document.activeElement;
+    const spotlight = store.getState().spotlight;
+    if (
+      modal ||
+      focused?.matches('input, textarea, select, [contenteditable=""], [contenteditable="true"]') ||
+      (spotlight && focused?.closest(spotlight.selector))
+    ) {
       focusedKeyRef.current = arrivalKey;
       return;
     }
@@ -368,7 +404,7 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
     if (!title) return;
     focusedKeyRef.current = arrivalKey;
     title.focus({ preventScroll: true });
-  }, [active, arrivalKey, modal, placement.surface]);
+  }, [active, arrivalKey, modal, placement.surface, store]);
 
   useEffect(() => {
     if (!active) {
@@ -404,6 +440,7 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
         document.querySelector<HTMLElement>('[data-testid="tutorial-step-button"]')?.focus();
       } else if (expanded) {
         e.preventDefault();
+        keepGuideFocus();
         setExpanded(false);
       } else if (placement.surface === 'rail' || placement.surface === 'phoneDock') {
         e.preventDefault();
@@ -415,21 +452,32 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
   }, [active, listOpen, expanded, placement.surface, store, foldFromDock]);
 
   const pickerRef = useRef<HTMLInputElement | null>(null);
+  const navigate = useCallback(
+    (to: number | null) => {
+      keepGuideFocus();
+      setTutorialStep(to);
+    },
+    [setTutorialStep],
+  );
   const actions = useMemo<GuideActions>(
     () => ({
-      back: () => setTutorialStep(Math.max(0, index - 1)),
-      next: () => setTutorialStep(Math.min(STEPS.length, index + 1)),
-      close: () => setTutorialStep(null),
+      back: () => navigate(Math.max(0, index - 1)),
+      next: () => navigate(Math.min(STEPS.length, index + 1)),
+      close: () => navigate(null),
       toggleList: () => setListOpen((open) => !open),
-      jump: (to) => setTutorialStep(to),
-      done: finishTutorial,
-      importFile: () => {
-        // Inside the click, so the browser lets the picker open.
-        pickerRef.current?.click();
+      jump: navigate,
+      done: () => {
+        keepGuideFocus();
+        finishTutorial();
+      },
+      importFile: !canImport ? undefined : () => {
+        // A dialog can change before the guide's next frame.
+        if (!pickerRef.current || !canReceiveBookFiles(store.getState())) return;
+        pickerRef.current.click();
         finishTutorial();
       },
     }),
-    [index, setTutorialStep, finishTutorial],
+    [index, navigate, finishTutorial, canImport, store],
   );
 
   const unfoldable = folded && !modal && (phone || (!inspectorOpen && (!editReviewOpen || roomy)));
@@ -441,11 +489,15 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
     arrivalKey,
     phone,
     placement,
+    setShortInspector,
     expanded,
     ringOn,
+    returnToSheet,
     state: { index, latched, skipped, listOpen, coarse, mac },
     actions,
     expand: () => {
+      // Unfolding re-enters the same step, including when a sheet opens above the strip.
+      if (!expanded) focusedKeyRef.current = null;
       if (!unfoldable) {
         setExpanded((open) => !open);
         return;

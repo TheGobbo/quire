@@ -1,20 +1,21 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useMemo, useState } from 'react';
 import {
-  formatStructuredWarning,
+  formatStructuredWarningAtPage,
   isInformationalWarning,
   toStructuredList,
 } from '@/client/humanizeError';
+import { matchedSheetPresetId, SHEET_PRESETS } from '@/client/sheetPresets';
 import type {
   ImpositionFormat,
-  ImpositionPatch,
   SewingMarksMode,
 } from '@/client/types';
-import { SHEET_PRESETS } from '@/features/ribbon/SheetControls';
+import { isSheetImpositionOnlyWarning } from '@/features/panels/inspectorWarnings';
 import { STEPS } from '@/features/tutorial/steps';
 import { useDirtyGuard, useDirtyState } from '@/features/useDirtyGuard';
+import { useOptionDrafts } from '@/features/useOptionDrafts';
 import { useI18n } from '@/i18n';
-import { suspendedModalOf } from '@/state/store/helpers';
-import { useStudioSelector, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
+import { selectCurrentSheets, suspendedModalOf } from '@/state/store/helpers';
+import { useStudioSelector, useStudioShallow } from '@/state/studioStore';
 import { QOptionsDialog, type QDialogActions, useBlurCommitField } from '@/ui';
 import { RotateCcw } from '@/ui/icons';
 import {
@@ -26,27 +27,22 @@ import {
 import { buildImposeOptionsSections } from './imposeOptions.options';
 import {
   buildImposeDialogResetPatch,
+  canStageImposition,
   type ImposeOptionsFormValues,
   type ImposePreviewLink,
   type ImposePreviewSide,
   type ImposePreviewTab,
   isImposeOptionsAtDefaults,
-  leaveAfterFlush,
   parseCustomSigDraft,
   PRESET_PERFECT_SHEETS,
   PRESET_STANDARD_SHEETS,
   resolveSigPreset,
   type SigPresetId,
-  validatePageRangeDraft,
   viewForImposeLink,
 } from './imposeOptionsModel';
 import { type CreepView, renderImposeOptionsPreview } from './ImposePreview';
 import { useImpositionPreview } from './useImpositionPreview';
 import styles from './ImposeOptions.module.css';
-
-// `preview_imposition` clamps `sheet_in_sig` to `sheets_in_sig - 1`, so any large index
-// always selects the exact innermost sheet of the newly planned signature.
-const INNER_SHEET_IN_SIG = 1024;
 
 /**
  * Reports the view the shell drew. The shell calls `onViewChange` only for tab clicks; it sets the
@@ -56,25 +52,34 @@ const INNER_SHEET_IN_SIG = 1024;
 function PreviewViewSync({
   view,
   onView,
+  inspectingMarks,
+  onEnterMarks,
 }: {
   view: ImposePreviewTab;
   onView: (v: ImposePreviewTab) => void;
+  inspectingMarks: boolean;
+  onEnterMarks: () => void;
 }) {
   useEffect(() => {
     onView(view);
   }, [view, onView]);
+  // Restore the sewn sheet on entry, including a direct command-palette jump.
+  // Once inside, a manual flip must stay put.
+  const enterMarks = useEffectEvent(onEnterMarks);
+  useEffect(() => {
+    if (inspectingMarks) enterMarks();
+  }, [inspectingMarks]);
   return null;
 }
 
 /**
  * Impose & Sewing Options modal dialog built on the shared `QOptionsDialog` shell (`Sections`
  * pattern, `In the row, cut` long values, `Diagram` schematic 2D previews with `Linked part`
- * dimensions, untouched 3D Signatures diagram, and blur/Enter commit text fields).
+ * dimensions, 3D Signatures diagram, and blur/Enter commit text fields).
  */
 export function ImposeOptionsDialog() {
   const i18n = useI18n();
   const { t, formatNumber } = i18n;
-  const storeApi = useStudioStoreApi();
   const {
     structure,
     capabilities,
@@ -89,13 +94,14 @@ export function ImposeOptionsDialog() {
     setImposeOptionsOpen,
     setSignaturesDialogOpen,
     updateImposition,
+    stageImposition,
   } = useStudioShallow((s) => ({
     structure: s.structure,
     capabilities: s.capabilities,
     activeVolumeId: s.activeVolumeId,
     volumeSettings: s.volumeSettings,
     diagnostics: s.diagnostics,
-    imposedOutput: s.imposedOutput,
+    imposedOutput: selectCurrentSheets(s),
     spotlight: s.spotlight,
     tutorialStep: s.tutorialStep,
     imposeOptionsOpen: s.activeModal?.kind === 'imposeOptions',
@@ -103,6 +109,7 @@ export function ImposeOptionsDialog() {
     setImposeOptionsOpen: s.setImposeOptionsOpen,
     setSignaturesDialogOpen: s.setSignaturesDialogOpen,
     updateImposition: s.updateImposition,
+    stageImposition: s.stageImposition,
   }));
 
   const showPrintGuides = useStudioSelector((s) => s.showPrintGuides);
@@ -117,12 +124,13 @@ export function ImposeOptionsDialog() {
   const [side, setSide] = useState<ImposePreviewSide>('front');
   const [innerSheet, setInnerSheet] = useState(false);
   const [rotateView, setRotateView] = useState(false);
+  const [markGuides, setMarkGuides] = useState(false);
   const [creepPick, setCreepPick] = useState<{ format: ImpositionFormat; view: CreepView } | null>(
     null,
   );
-  const [forcedCustomAtDims, setForcedCustomAtDims] = useState<{ w: number; h: number } | null>(
-    null,
-  );
+  const [editedPreset, setEditedPreset] = useState<string | null>(null);
+  const sheetPreset = imp ? matchedSheetPresetId(imp) : null;
+  if (editedPreset !== null && editedPreset !== sheetPreset) setEditedPreset(null);
   const [resetNonce, setResetNonce] = useState(0);
 
   // Ruler calculator state for Paper caliper sub-settings (linked both ways to `caliperMm`).
@@ -147,7 +155,7 @@ export function ImposeOptionsDialog() {
     setSyncedVolumeId(activeVolumeId);
     if (reset) {
       setStackSheets(sheets);
-      setForcedCustomAtDims(null);
+      setEditedPreset(null);
     }
     if (
       reset ||
@@ -164,11 +172,7 @@ export function ImposeOptionsDialog() {
 
   const pdf = structure?.source_kind === 'pdf' ? structure.pdf_source : null;
   const layout = volumeSettings?.layout;
-  const sourcePage = pdf
-    ? { w: pdf.page_width_mm, h: pdf.page_height_mm }
-    : layout
-      ? { w: layout.trim_width_mm, h: layout.trim_height_mm }
-      : null;
+  const sourcePage = pdf ? null : layout;
   const uprightSource = !pdf;
   const marginInnerMm = capabilities.can_typeset && layout ? layout.margin_inner_mm : null;
   const compiledTotalPages = diagnostics?.total_pages ?? structure?.pdf_source?.page_count ?? null;
@@ -184,25 +188,10 @@ export function ImposeOptionsDialog() {
   const fallbackSheetsPerSig = activePlan?.sheets_per_sig.length
     ? activePlan.sheets_per_sig
     : [Math.max(1, imp?.sheets_per_signature ?? 4)];
-  // Pass the unfiltered document page count so `preview_imposition` never applies `page_range` twice.
-  const logicalPages =
-    diagnostics?.total_pages ?? pdf?.page_count ?? vol?.estimated_pages ?? null;
+  // PDF counts and page boxes come from the session. For manuscripts send the count before filtering.
+  const logicalPages = pdf ? null : diagnostics?.total_pages ?? vol?.estimated_pages ?? null;
 
-  const studioCommitOpts = {
-    captureScope: () => {
-      const { projectGen, activeVolumeId: vid } = storeApi.getState();
-      return { projectGen, activeVolumeId: vid };
-    },
-    isScopeCurrent: (cap: { projectGen: number; activeVolumeId: number }) => {
-      const cur = storeApi.getState();
-      return cur.projectGen === cap.projectGen && cur.activeVolumeId === cap.activeVolumeId;
-    },
-    readError: () => {
-      const cur = storeApi.getState();
-      return (cur.lastError && cur.problemLog[0]?.message) || null;
-    },
-  };
-
+  const { flush, fieldOptions, invalidate } = useOptionDrafts('imposeOptions');
   const fallbackFieldError = t('errors.invalidSettings');
   const customSigsError = (raw: string) =>
     bounds ? parseCustomSigDraft(raw, bounds.sheets_per_signature, t).error : null;
@@ -210,42 +199,24 @@ export function ImposeOptionsDialog() {
   const customSigsField = useBlurCommitField(
     imp?.custom_signatures?.join(', ') ?? '',
     // `validate` has already refused a malformed draft before `save` runs.
-    async (raw, scope) => {
+    async (raw) => {
       if (!bounds) return false;
       const { list } = parseCustomSigDraft(raw, bounds.sheets_per_signature, t);
-      const ok = await updateImposition({ custom_signatures: list });
-      // A reply for another book or volume must not mark this dialog dirty.
-      if (studioCommitOpts.isScopeCurrent(scope)) setCustomSigsInvalid(!ok);
-      return ok;
+      return updateImposition({ custom_signatures: list });
     },
     fallbackFieldError,
     {
-      ...studioCommitOpts,
-      validate: (raw) => {
-        const err = customSigsError(raw);
-        setCustomSigsInvalid(Boolean(err));
-        return err;
-      },
+      ...fieldOptions,
+      validate: customSigsError,
+      onInvalidChange: setCustomSigsInvalid,
     },
   );
 
   const pageRangeField = useBlurCommitField(
     imp?.page_range ?? '',
-    async (raw, scope) => {
-      const { normalized } = validatePageRangeDraft(raw, compiledTotalPages, t);
-      const ok = await updateImposition({ page_range: normalized });
-      if (studioCommitOpts.isScopeCurrent(scope)) setPageRangeInvalid(!ok);
-      return ok;
-    },
+    (raw, _scope, onInvalid) => updateImposition({ page_range: raw }, onInvalid),
     fallbackFieldError,
-    {
-      ...studioCommitOpts,
-      validate: (raw) => {
-        const err = validatePageRangeDraft(raw, compiledTotalPages, t).error;
-        setPageRangeInvalid(Boolean(err));
-        return err;
-      },
-    },
+    { ...fieldOptions, onInvalidChange: setPageRangeInvalid },
   );
 
   // The field objects are new each render; their callbacks are stable, so the effect below runs
@@ -255,19 +226,23 @@ export function ImposeOptionsDialog() {
   const cancelPendingTextDrafts = useCallback(() => {
     cancelCustomSigs();
     cancelPageRange();
-    setCustomSigsInvalid(false);
-    setPageRangeInvalid(false);
-  }, [cancelCustomSigs, cancelPageRange, setCustomSigsInvalid, setPageRangeInvalid]);
+  }, [cancelCustomSigs, cancelPageRange]);
 
   // Clear pending text drafts whenever the user switches to a different volume.
   useEffect(() => {
     cancelPendingTextDrafts();
   }, [activeVolumeId, cancelPendingTextDrafts]);
 
-  const flushAllTextDrafts = useCallback(async (): Promise<boolean> => {
-    const results = await Promise.all([commitCustomSigs(), commitPageRange()]);
-    return results.every(Boolean);
-  }, [commitCustomSigs, commitPageRange]);
+  const flushAllTextDrafts = useCallback(async (dialog?: QDialogActions): Promise<boolean> => {
+    const { current, failed } = await flush([commitCustomSigs, commitPageRange]);
+    if (!current()) return false;
+    // A refused Map request must offer Keep editing or Discard, just like Close.
+    dialog?.requestGuard(() => {
+      setSignaturesDialogOpen(true, { returnToImposeOptions: true });
+      setImposeOptionsOpen(false);
+    });
+    return failed < 0;
+  }, [flush, commitCustomSigs, commitPageRange, setSignaturesDialogOpen, setImposeOptionsOpen]);
 
   const dirtyGuard = useDirtyGuard(
     customSigsInvalid || pageRangeInvalid || Boolean(customSigsField.error || pageRangeField.error),
@@ -281,45 +256,32 @@ export function ImposeOptionsDialog() {
   // Track which view is currently rendered so the creep preview query activates only when needed.
   const [renderedView, setRenderedView] = useState<ImposePreviewTab>('signatures');
 
-  const baseQuery = {
-    logical_pages: logicalPages,
-    source_page_w_mm: sourcePage?.w ?? null,
-    source_page_h_mm: sourcePage?.h ?? null,
-    upright_source: uprightSource,
-    caliper_mm: caliperMm,
-    margin_inner_mm: marginInnerMm,
-  };
-
-  const mainPreview = useImpositionPreview(
-    imp ?? null,
+  const isCreep = renderedView === 'creep';
+  const livePreview = useImpositionPreview(
+    imposeOptionsOpen ? imp ?? null : null,
     {
-      ...baseQuery,
-      is_back: side === 'back',
-      sheet_in_sig: innerSheet ? INNER_SHEET_IN_SIG : 0,
-      sig_index: 0,
+      logical_pages: logicalPages,
+      source_page_w_mm: sourcePage?.trim_width_mm ?? null,
+      source_page_h_mm: sourcePage?.trim_height_mm ?? null,
+      upright_source: uprightSource,
+      caliper_mm: caliperMm,
+      margin_inner_mm: marginInnerMm,
+      margin_outer_mm: capabilities.can_typeset && layout ? layout.margin_outer_mm : null,
+      is_back: !isCreep && side === 'back',
+      sheet_target: isCreep ? 'innermost_of_largest' : innerSheet ? 'innermost' : undefined,
       include_light_table: renderedView === 'duplex',
     },
-    imposeOptionsOpen && Boolean(imp),
+    // Only the compiled book knows which versos and inserted leaves are blank.
+    pdf || compiledTotalPages ? activeVolumeId : undefined,
   );
 
-  const sheetsPerSig = mainPreview.preview?.plan.sheets_per_sig.length
-    ? mainPreview.preview.plan.sheets_per_sig
+  const sheetsPerSig = livePreview.preview?.plan.sheets_per_sig.length
+    ? livePreview.preview.plan.sheets_per_sig
     : fallbackSheetsPerSig;
-  const totalSheets = sheetsPerSig.reduce((a, b) => a + b, 0) || 1;
-  const maxSheets = Math.max(1, ...sheetsPerSig);
-
-  const creepPreview = useImpositionPreview(
-    imp ?? null,
-    {
-      ...baseQuery,
-      is_back: false,
-      sheet_in_sig: INNER_SHEET_IN_SIG,
-      sig_index: Math.max(0, sheetsPerSig.indexOf(maxSheets)),
-    },
-    imposeOptionsOpen && Boolean(imp) && renderedView === 'creep',
-  );
-
-  const summary = mainPreview.preview?.summary ?? volumeSettings?.imposition_summary ?? null;
+  // A shortcut for one gathering must not inherit blanks from the old binding
+  // or turn a word-count estimate into a permanent sheet count.
+  const minimumSheets = compiledTotalPages ? livePreview.preview?.plan.minimum_sheets ?? 0 : 0;
+  const summary = livePreview.preview?.summary ?? volumeSettings?.imposition_summary ?? null;
 
   const focusSewing = useCallback(
     (mode: SewingMarksMode) => {
@@ -337,8 +299,11 @@ export function ImposeOptionsDialog() {
   const handlePatch = useCallback(
     (patch: Partial<ImposeOptionsFormValues>) => {
       if (Object.keys(patch).length === 0) return;
+      invalidate();
       if (patch.sewing_marks) {
         focusSewing(patch.sewing_marks.mode);
+      } else if (patch.mark_tone !== undefined && imp?.sewing_marks?.mode === 'signature_center') {
+        focusSewing('signature_center');
       } else if (
         patch.fold_marks !== undefined ||
         patch.trim_marks !== undefined ||
@@ -361,9 +326,10 @@ export function ImposeOptionsDialog() {
       ) {
         setInnerSheet(false);
       }
-      void updateImposition(patch as ImpositionPatch);
+      if (canStageImposition(patch)) stageImposition(patch);
+      else void updateImposition(patch);
     },
-    [focusSewing, updateImposition],
+    [invalidate, focusSewing, imp?.sewing_marks?.mode, stageImposition, updateImposition],
   );
 
   const handleSelectPreset = useCallback(
@@ -371,18 +337,15 @@ export function ImposeOptionsDialog() {
       if (!imp || !bounds) return;
       const { bookletDisabled } = resolveSigPreset(
         imp,
-        totalSheets,
-        mainPreview.fresh,
+        minimumSheets,
+        livePreview.fresh,
         bounds.sheets_per_signature.max,
       );
       const sheetsPerSignature =
         preset === 'standard'
           ? PRESET_STANDARD_SHEETS
           : preset === 'booklet' && !bookletDisabled
-            ? Math.min(
-                bounds.sheets_per_signature.max,
-                Math.max(bounds.sheets_per_signature.min, totalSheets),
-              )
+            ? minimumSheets
             : preset === 'perfect'
               ? PRESET_PERFECT_SHEETS
               : null;
@@ -394,16 +357,16 @@ export function ImposeOptionsDialog() {
         sheets_per_signature: sheetsPerSignature,
       });
     },
-    [imp, bounds, totalSheets, mainPreview.fresh, cancelCustomSigs, setCustomSigsInvalid, updateImposition],
+    [imp, bounds, minimumSheets, livePreview.fresh, cancelCustomSigs, setCustomSigsInvalid, updateImposition],
   );
 
   const handleSelectSheetPreset = useCallback(
     (presetId: string, values: ImposeOptionsFormValues) => {
       if (presetId === 'custom') {
-        setForcedCustomAtDims({ w: values.sheet_width_mm, h: values.sheet_height_mm });
+        setEditedPreset(matchedSheetPresetId(values));
         return;
       }
-      setForcedCustomAtDims(null);
+      setEditedPreset(null);
       const preset = SHEET_PRESETS.find((p) => p.id === presetId);
       if (!preset) return;
       const portrait = values.sheet_height_mm > values.sheet_width_mm;
@@ -421,13 +384,10 @@ export function ImposeOptionsDialog() {
       const long = Math.max(values.sheet_width_mm, values.sheet_height_mm);
       const nextW = orientation === 'portrait' ? short : long;
       const nextH = orientation === 'portrait' ? long : short;
-      if (forcedCustomAtDims) {
-        setForcedCustomAtDims({ w: nextW, h: nextH });
-      }
       setInnerSheet(false);
       void updateImposition({ sheet_width_mm: nextW, sheet_height_mm: nextH });
     },
-    [forcedCustomAtDims, updateImposition],
+    [updateImposition],
   );
 
   const handleEditStack = useCallback(
@@ -437,50 +397,32 @@ export function ImposeOptionsDialog() {
       if (!bounds) return;
       const calc = caliperFromStack(mm, sheets, bounds.paper_caliper_mm);
       if (calc?.inRange && calc.caliperMm !== caliperMm) {
-        void updateImposition({ paper_caliper_mm: calc.caliperMm });
+        stageImposition({ paper_caliper_mm: calc.caliperMm });
       }
     },
-    [bounds, caliperMm, updateImposition],
+    [bounds, caliperMm, stageImposition],
   );
 
   const handleCaliperChange = useCallback(
     (nextCaliper: number) => {
       setStackMm(stackHeightForCaliper(nextCaliper, stackSheets, defaultCaliperMm));
-      void updateImposition({ paper_caliper_mm: nextCaliper });
+      stageImposition({ paper_caliper_mm: nextCaliper });
     },
-    [stackSheets, defaultCaliperMm, updateImposition],
+    [stackSheets, defaultCaliperMm, stageImposition],
   );
 
-  // Valid entries apply on the way out; a refused one asks first (Discard / Keep editing), as Close
-  // does, so the Map and a jump from it never drop it without a word.
-  const handleOpenSignaturesMap = useCallback(
-    (dialog: QDialogActions) =>
-      leaveAfterFlush(
-        flushAllTextDrafts,
-        () => storeApi.getState().activeModal?.kind === 'imposeOptions',
-        () =>
-          dialog.requestGuard(() => {
-            setSignaturesDialogOpen(true, { returnToImposeOptions: true });
-            setImposeOptionsOpen(false);
-          }),
-      ),
-    [flushAllTextDrafts, storeApi, setSignaturesDialogOpen, setImposeOptionsOpen],
-  );
-
-  const planWarnings = useMemo(
-    () =>
-      toStructuredList(volumeSettings?.structured_warnings, volumeSettings?.warnings).filter(
-        (w) => !isInformationalWarning(w),
-      ),
-    [volumeSettings?.structured_warnings, volumeSettings?.warnings],
-  );
+  const liveWarnings = livePreview.preview?.structured_warnings;
+  const planWarnings = useMemo(() => {
+    const saved = toStructuredList(volumeSettings?.structured_warnings, volumeSettings?.warnings);
+    const warnings = liveWarnings
+      ? [...saved.filter((w) => !isSheetImpositionOnlyWarning(w)), ...liveWarnings.filter(isSheetImpositionOnlyWarning)]
+      : saved;
+    return warnings.filter((w) => !isInformationalWarning(w));
+  }, [volumeSettings?.structured_warnings, volumeSettings?.warnings, liveWarnings]);
 
   if (!imp || !bounds || !volumeSettings) return null;
 
-  const customSheetForced =
-    forcedCustomAtDims !== null &&
-    Math.abs(imp.sheet_width_mm - forcedCustomAtDims.w) < 0.01 &&
-    Math.abs(imp.sheet_height_mm - forcedCustomAtDims.h) < 0.01;
+  const customSheetForced = editedPreset !== null && editedPreset === sheetPreset;
 
   const stackCalc = caliperFromStack(stackMm, stackSheets, bounds.paper_caliper_mm);
   const stackRangeError =
@@ -501,11 +443,18 @@ export function ImposeOptionsDialog() {
     },
   };
 
+  const cut = planWarnings.find((w) => w.detail?.kind === 'mixed_size_marks_suppressed');
+  const estimatedRange = compiledTotalPages === null && planWarnings.some(
+    (w) => w.code === 'page_range_applied' || w.code === 'page_range_invalid',
+  );
   const sections = buildImposeOptionsSections({
     bounds: effectiveBounds,
     summary,
-    totalSheets,
-    previewFresh: mainPreview.fresh,
+    unsafeCut: cut?.detail?.kind === 'mixed_size_marks_suppressed'
+      ? { ...cut.detail, reason: formatStructuredWarningAtPage(cut, i18n) }
+      : undefined,
+    minimumSheets,
+    previewFresh: livePreview.fresh,
     uprightSource,
     customSheetForced,
     stackSheets,
@@ -523,11 +472,7 @@ export function ImposeOptionsDialog() {
     onCustomSigsDraftChange: (next) => {
       setCustomSigsInvalid(Boolean(customSigsError(next)));
     },
-    onPageRangeDraftChange: (next) => {
-      const err = validatePageRangeDraft(next, compiledTotalPages, t).error;
-      setPageRangeInvalid(Boolean(err));
-    },
-    onOpenSignaturesMap: handleOpenSignaturesMap,
+    onOpenSignaturesMap: flushAllTextDrafts,
   });
 
   const formValues: ImposeOptionsFormValues = {
@@ -547,8 +492,7 @@ export function ImposeOptionsDialog() {
   const tutorialWantsMarks =
     tutorialStep !== null && STEPS[tutorialStep]?.id === 'impose';
 
-  const shownPreview = renderedView === 'creep' ? creepPreview : mainPreview;
-  const stale = renderedView !== 'signatures' && !shownPreview.fresh;
+  const stale = renderedView !== 'signatures' && !livePreview.fresh && !livePreview.error;
 
   return (
     <QOptionsDialog<ImposeOptionsFormValues, ImposePreviewLink, ImposePreviewTab>
@@ -566,11 +510,12 @@ export function ImposeOptionsDialog() {
       initialSectionId={tutorialWantsMarks ? 'marks' : 'signatures'}
       revealSelector={spotlight?.selector ?? null}
       onFlushDrafts={flushAllTextDrafts}
-      sideTop={
+      sideNotice={
         planWarnings.length > 0 ? (
-          <div className={styles.warningsBanner} data-testid="impose-options-warnings">
+          <div role="status" className={styles.warningsBanner} data-testid="impose-options-warnings">
+            {estimatedRange && <span>{t('bookOpt.previewEstimatedTip')}</span>}
             {planWarnings.map((w, idx) => (
-              <span key={idx}>{formatStructuredWarning(w, i18n)}</span>
+              <span key={idx}>{formatStructuredWarningAtPage(w, i18n)}</span>
             ))}
           </div>
         ) : undefined
@@ -587,7 +532,10 @@ export function ImposeOptionsDialog() {
         testId: 'impose-options-preview',
         stageTestId: 'impose-preview-stage',
         pending: stale,
-        onViewChange: setRenderedView,
+        onViewChange: (view, reason) => {
+          if (reason === 'manual') invalidate();
+          setRenderedView(view);
+        },
         pendingLabel: t('status.updating'),
         offViewForPart: (part, currentView) => viewForImposeLink(part, currentView),
         views: [
@@ -613,26 +561,27 @@ export function ImposeOptionsDialog() {
           },
         ],
         render: (ctx) => {
-          const activePreview = ctx.view === 'creep' ? creepPreview : mainPreview;
+          // Isolate printed ink without changing the user's guide preference on the canvas.
+          const inspectingMarks = ctx.sectionId === 'marks' && ctx.view === 'sheet';
           const rendered = renderImposeOptionsPreview({
             ctx,
             imp,
             bounds: effectiveBounds,
-            preview: activePreview.preview,
-            previewError: activePreview.error,
+            preview: livePreview.preview,
+            previewError: livePreview.error,
+            onRetry: livePreview.retry,
             summary,
             sheetsPerSig,
             caliperMm,
             side,
-            onSideChange: (nextSide) => {
-              setSide(nextSide);
-              setInnerSheet(false);
-            },
+            onSideChange: setSide,
             innerSheet,
             rotated: rotateView,
             onToggleRotated: () => setRotateView((v) => !v),
-            showGuides: showPrintGuides,
-            onToggleGuides: () => setShowPrintGuides(!showPrintGuides),
+            showGuides: inspectingMarks ? markGuides : showPrintGuides,
+            onToggleGuides: inspectingMarks
+              ? () => setMarkGuides((shown) => !shown)
+              : () => setShowPrintGuides(!showPrintGuides),
             creepView,
             onCreepViewChange: (view) => setCreepPick({ format, view }),
             t,
@@ -642,7 +591,16 @@ export function ImposeOptionsDialog() {
             ...rendered,
             figure: (
               <>
-                <PreviewViewSync view={ctx.view} onView={setRenderedView} />
+                <PreviewViewSync
+                  view={ctx.view}
+                  onView={setRenderedView}
+                  inspectingMarks={inspectingMarks}
+                  onEnterMarks={() => {
+                    if (imp.sewing_marks?.mode === 'signature_center' && (!ctx.activePart || ctx.isLinked('sewing'))) {
+                      focusSewing('signature_center');
+                    }
+                  }}
+                />
                 {rendered.figure}
               </>
             ),

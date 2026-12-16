@@ -37,6 +37,8 @@ export default defineConfig({
     },
     {
       name: 'local-native',
+      // The Kitchen Sink is dev-only. Run its component checks once in the browser project.
+      testIgnore: /40-kitchen-sink\.spec\.ts$/,
       use: {
         ...devices['Desktop Chrome'],
         // Overridden per Playwright worker by the isolated server fixture in `e2e/test.ts`.

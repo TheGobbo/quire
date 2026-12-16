@@ -1,16 +1,21 @@
+import { assetBatchCommand, packAssetBatch } from './assetBatch';
 import { APP_VERSION } from './version';
 import {
-  deleteBrowserAsset,
   loadBrowserAssets,
-  saveBrowserAsset,
+  type StoredAssetIdentity,
+  type UnsavedArtwork,
 } from './browserAssetStore';
 import {
+  abandonedFontOwners,
   abandonOwnerSentinelsInStorage,
+  clearAbandonedFontOwners,
+  FONT_QUARANTINE_STORAGE_KEY,
+  fontQuarantinePolicy,
   acquireCompileOwnerLock,
   createCompileOwnerId,
   queryLiveFontOwners,
   readQuarantinedFontsFromStorage,
-  readRawFontQuarantineJson,
+  readFontQuarantineSnapshot,
   withQuarantineStateLock,
   writeRawFontQuarantineJson,
 } from './fontQuarantine';
@@ -21,6 +26,8 @@ import {
   type AppendInput,
   type ApplyReplaceManuscriptArgs,
   type AssetBatchApplyReport,
+  type AssetBatchSelection,
+  type AssetBatchSelectionReport,
   type AssetBatchStageReport,
   type AssetBinary,
   type BookDiagnostics,
@@ -28,19 +35,26 @@ import {
   type ChapterPreview,
   type ChapterView,
   type CombineInput,
+  type CraftRegisterResult,
   type EditBlockResult,
   type ExportedArchive,
   type ExportedManuscript,
+  type PrintExport,
   type ExportManuscriptInput,
   type ExportPresetArgs,
   type FontRegisterResult,
+  type FontUploadName,
+  type FontRemoval,
   type ImageDiagnostic,
+  type ImageDpiCapsReport,
+  type ImageSpec,
   type ImageSpecPatch,
   type ImposedOutput,
   type ImpositionPatch,
   type ImpositionPreviewQuery,
   type ImpositionPreviewResult,
   type ImpositionSpec,
+  type LibraryChange,
   type LiteraryMergeResult,
   type LiterarySplitResult,
   type LocalAssetListing,
@@ -51,6 +65,7 @@ import {
   type PhysicalSplitSpec,
   type PresetApplied,
   type PresetExported,
+  type PresetInspection,
   type PreviewPageKind,
   type QuarantinedFontEntry,
   type QuireClient,
@@ -73,6 +88,12 @@ import {
   type VolumeSettingsView,
 } from './types';
 import type { CoreCommand, SetSessionLimitsArgs } from './generated/core';
+
+interface CompileGuard {
+  generation: number;
+  revision: number;
+  ownerId?: string;
+}
 
 interface PendingCall {
   resolve: (value: unknown) => void;
@@ -105,24 +126,11 @@ function guessImageMime(filename: string): string {
   return guessImageMimeOptional(filename) || 'image/png';
 }
 
-function mimeForFont(filename: string): string {
-  const dot = filename.lastIndexOf('.');
-  if (dot < 0) return 'font/ttf';
-  switch (filename.slice(dot + 1).toLowerCase()) {
-    case 'otf':
-      return 'font/otf';
-    case 'ttc':
-      return 'font/collection';
-    case 'ttf':
-    default:
-      return 'font/ttf';
-  }
-}
-
 /** Result of a core quarantine transition that may change the `quarantined` list. */
 interface QuarantineTransition {
   state_json: string;
   quarantined: QuarantinedFontEntry[];
+  blocked: string[];
 }
 
 function quarantinedDigests(entries: readonly QuarantinedFontEntry[]): string[] {
@@ -160,7 +168,25 @@ export class WasmWorkerQuireClient implements QuireClient {
   private seq = 1;
   private pending = new Map<number, PendingCall>();
   private fatalListeners = new Set<(rawError: string, code?: string) => void>();
+  private assetStorageFailureListeners = new Set<(reason?: 'quarantine') => void>();
+  private libraryListeners = new Set<(bookChanged: boolean) => void>();
+  private quarantineWarning = false;
+  private observedQuarantine: string | null = '{}';
+  private appliedPolicy = '{}';
+  private policyRevision = 0;
+  /** pagehide, disposal or worker replacement invalidates even an owner
+   * still looking up refs or waiting for its liveness lock. */
+  private ownerGeneration = 0;
+  private blockedDigests: string[] = [];
+  /** A failed write or a denied read on respawn must not lose the active refs. */
+  private ownerEvidence = new Map<string, { refs: ActiveFontRef[]; armed: boolean }>();
   private loadedUserFonts = new Map<string, Uint8Array>();
+  /** Keep preflight, IndexedDB write and registry rebuild together across worker calls. */
+  private fontChanges: Promise<unknown> = Promise.resolve();
+  // A failed replacement leaves the previous bytes on disk. Worker restart must
+  // preserve the session version and check the same prior identity on retry.
+  private unsavedFonts = new Map<string, StoredAssetIdentity | undefined>();
+  private unsavedArtwork = new Map<string, UnsavedArtwork>();
   private onBootProgress?: (progress: BootProgress) => void;
   /** True while the open book may carry archive-embedded fonts (set by `loadProjectArchive`). */
   private archiveMayHoldFonts = false;
@@ -173,7 +199,14 @@ export class WasmWorkerQuireClient implements QuireClient {
   private pendingCrashOwners: string[] = [];
   /** Serializes this tab's read, transition, and write of the stored quarantine state. */
   private quarantineChain: Promise<unknown> = Promise.resolve();
+  /** IndexedDB holds whole archives. Keep at most one visible thumbnail read in flight. */
+  private coverReads: Promise<void> = Promise.resolve();
   private readonly onPageHide = () => this.abandonCompileOwners();
+  private readonly onStorage = (event: StorageEvent) => {
+    if (this.initialized && (event.key === FONT_QUARANTINE_STORAGE_KEY || event.key === null)) {
+      void this.checkLibrary().catch(() => this.reportStorageFailure('quarantine'));
+    }
+  };
 
   constructor(onBootProgress?: (progress: BootProgress) => void) {
     this.onBootProgress = onBootProgress;
@@ -181,17 +214,20 @@ export class WasmWorkerQuireClient implements QuireClient {
     // sentinels so the next boot does not quarantine the fonts that were in use.
     if (typeof window !== 'undefined') {
       window.addEventListener('pagehide', this.onPageHide);
+      window.addEventListener('storage', this.onStorage);
     }
   }
 
   private abandonCompileOwners(): void {
+    this.ownerGeneration++;
     const oomOwners = this.pendingOomBatches.flatMap((b) => b.owners);
     const allOwners = [
       ...this.inFlightCompileOwners.keys(),
       ...this.pendingClearOwners.keys(),
       ...oomOwners,
     ];
-    abandonOwnerSentinelsInStorage(allOwners);
+    if (!abandonOwnerSentinelsInStorage(allOwners)) this.reportStorageFailure('quarantine');
+    this.ownerEvidence.clear();
     for (const release of this.inFlightCompileOwners.values()) release();
     this.inFlightCompileOwners.clear();
     for (const release of this.pendingClearOwners.values()) release();
@@ -210,31 +246,53 @@ export class WasmWorkerQuireClient implements QuireClient {
     }
   }
 
-  /**
-   * Runs one core quarantine transition on the stored state and stores the result. Drains any
-   * prior queued worker work via `ping` BEFORE acquiring the cross-tab Web Lock so a busy compile
-   * worker never holds the cross-tab lock across a long compile.
-   * With `skipWhenEmpty`, an empty stored state resolves to `null` without a worker call.
-   */
-  private quarantineTransition<R extends { state_json: string }>(
-    method: string,
-    args: unknown[],
-    skipWhenEmpty = false,
-  ): Promise<R | null> {
+  /** Drain the worker before taking the state lock. A waiting compile never
+   * holds up another tab's sentinel or approval. */
+  private lockedQuarantine<T>(run: (raw: string) => Promise<T>, allowEmpty = false): Promise<T> {
+    const generation = this.ownerGeneration;
     const step = this.quarantineChain.then(async () => {
+      if (generation !== this.ownerGeneration) throw this.staleLibrary();
       await this.ensureInitialized();
-      if (skipWhenEmpty && readRawFontQuarantineJson() === '{}') return null;
-      await this.rawCall('ping');
+      if (this.pending.size) await this.rawCall('ping');
       return withQuarantineStateLock(async () => {
-        const raw = readRawFontQuarantineJson();
-        if (skipWhenEmpty && raw === '{}') return null;
-        const res = await this.rawCall<R>(method, [raw, ...args]);
-        if (res.state_json !== raw) writeRawFontQuarantineJson(res.state_json);
-        return res;
+        if (generation !== this.ownerGeneration) throw this.staleLibrary();
+        const raw = readFontQuarantineSnapshot();
+        if (raw === null || !fontQuarantinePolicy(raw)) {
+          if (allowEmpty && this.appliedPolicy === '{}') return run('{}');
+          throw this.storageError();
+        }
+        return run(raw);
       });
     });
     this.quarantineChain = step.catch(() => undefined);
     return step;
+  }
+
+  private storageError() {
+    return new QuireError('Could not update disabled fonts', 'font_quarantine_storage');
+  }
+
+  private staleLibrary() {
+    return new QuireError('Font library state changed', 'font_library_changed');
+  }
+
+  private updateOwner(method: string, ownerId: string, value: ActiveFontRef[] | boolean) {
+    return this.lockedQuarantine(async (raw) => {
+      const starting = method === 'setCompileFontOwnerInFlight';
+      if (starting && fontQuarantinePolicy(raw) !== this.appliedPolicy) {
+        if (raw === this.observedQuarantine) throw this.storageError();
+        throw this.staleLibrary();
+      }
+      const result = await this.rawCall<{ state_json: string }>(method, [raw, ownerId, value]);
+      // pagehide may have released an owner while its registration was in flight.
+      if (starting && !this.inFlightCompileOwners.has(ownerId)) throw this.staleLibrary();
+      if (readFontQuarantineSnapshot() !== raw) throw this.staleLibrary();
+      if (result.state_json !== raw && !writeRawFontQuarantineJson(result.state_json)) {
+        throw this.storageError();
+      }
+      if (!starting) clearAbandonedFontOwners([ownerId]);
+      this.quarantineWarning = false;
+    });
   }
 
   /** Ends `ownerId`'s sentinel after its guarded call has already returned, then releases its lock. */
@@ -243,12 +301,14 @@ export class WasmWorkerQuireClient implements QuireClient {
     if (!release) return;
     this.inFlightCompileOwners.delete(ownerId);
     this.pendingClearOwners.set(ownerId, release);
+    const evidence = this.ownerEvidence.get(ownerId);
+    this.ownerEvidence.delete(ownerId);
     try {
-      await this.quarantineTransition('finishCompileFontOwner', [ownerId, clean]);
+      if (evidence?.armed) await this.updateOwner('finishCompileFontOwner', ownerId, clean);
     } catch {
       // The worker died from a different compile meanwhile; drop this already-finished owner
       // without attributing the unrelated failure to it.
-      abandonOwnerSentinelsInStorage([ownerId]);
+      if (!abandonOwnerSentinelsInStorage([ownerId])) this.reportStorageFailure('quarantine');
     } finally {
       this.pendingClearOwners.get(ownerId)?.();
       this.pendingClearOwners.delete(ownerId);
@@ -263,11 +323,30 @@ export class WasmWorkerQuireClient implements QuireClient {
   private async withCompileFontSentinel<T>(
     volumeId: number | null,
     extraFamilies: string[],
-    run: (ownerId?: string) => Promise<T>,
+    run: (guard: CompileGuard) => Promise<T>,
+    commitsEdit = false,
   ): Promise<T> {
-    await this.ensureInitialized();
+    const generation = this.ownerGeneration;
+    await this.checkLibrary();
+    if (generation !== this.ownerGeneration) throw this.staleLibrary();
+    const revision = this.policyRevision;
+    const guard = { generation, revision };
+    const finish = async (result: T) => {
+      if (commitsEdit) {
+        // A completed edit must reach its caller even if a peer invalidated
+        // its print while the reply was in flight. Never invite a second edit.
+        if (generation === this.ownerGeneration) {
+          await this.checkLibrary().catch(() => this.reportStorageFailure('quarantine'));
+        }
+      } else {
+        if (generation !== this.ownerGeneration) throw this.staleLibrary();
+        await this.checkLibrary();
+        if (revision !== this.policyRevision) throw this.staleLibrary();
+      }
+      return result;
+    };
     // With no library font and no archive, no non-bundled font can be active.
-    if (this.loadedUserFonts.size === 0 && !this.archiveMayHoldFonts) return run();
+    if (this.loadedUserFonts.size === 0 && !this.archiveMayHoldFonts) return finish(await run(guard));
     let refs: ActiveFontRef[] = [];
     try {
       refs = await this.rawCall<ActiveFontRef[]>('activeUserFontRefs', [volumeId, extraFamilies]);
@@ -278,29 +357,40 @@ export class WasmWorkerQuireClient implements QuireClient {
         throw err;
       }
     }
-    if (refs.length === 0) return run();
+    if (generation !== this.ownerGeneration) throw this.staleLibrary();
+    if (refs.length === 0) return finish(await run(guard));
     const ownerId = createCompileOwnerId();
     const releaseLock = await acquireCompileOwnerLock(ownerId);
-    this.inFlightCompileOwners.set(ownerId, releaseLock);
-    try {
-      await this.quarantineTransition('setCompileFontOwnerInFlight', [ownerId, refs]);
-    } catch (err) {
-      this.inFlightCompileOwners.delete(ownerId);
+    if (generation !== this.ownerGeneration) {
       releaseLock();
-      if (err instanceof QuireError && err.code !== undefined && FATAL_WASM_ERROR_CODES.has(err.code)) {
+      throw this.staleLibrary();
+    }
+    this.inFlightCompileOwners.set(ownerId, releaseLock);
+    const evidence = { refs, armed: false };
+    this.ownerEvidence.set(ownerId, evidence);
+    try {
+      await this.updateOwner('setCompileFontOwnerInFlight', ownerId, refs);
+      evidence.armed = true;
+    } catch (err) {
+      if (!this.inFlightCompileOwners.has(ownerId) ||
+          (err instanceof QuireError && err.code && (FATAL_WASM_ERROR_CODES.has(err.code) ||
+            err.code === 'font_library_changed'))) {
+        this.inFlightCompileOwners.delete(ownerId);
+        this.ownerEvidence.delete(ownerId);
+        releaseLock();
         throw err;
       }
-      return run();
+      this.reportStorageFailure('quarantine');
     }
     let out: T;
     try {
-      out = await run(ownerId);
+      out = await run({ ...guard, ownerId });
     } catch (err) {
       await this.finishCompileOwner(ownerId, false);
       throw err;
     }
     await this.finishCompileOwner(ownerId, true);
-    return out;
+    return finish(out);
   }
 
   public info: RuntimeInfo = {
@@ -323,10 +413,31 @@ export class WasmWorkerQuireClient implements QuireClient {
     };
   }
 
+  onAssetStorageFailure(listener: (reason?: 'quarantine') => void): () => void {
+    this.assetStorageFailureListeners.add(listener);
+    if (this.quarantineWarning) listener('quarantine');
+    return () => { this.assetStorageFailureListeners.delete(listener); };
+  }
+
+  private reportStorageFailure(reason?: 'quarantine'): void {
+    if (reason) {
+      if (this.quarantineWarning) return;
+      this.quarantineWarning = true;
+    }
+    for (const listener of this.assetStorageFailureListeners) {
+      try {
+        listener(reason);
+      } catch {
+        // A failed notification cannot roll back a completed storage operation.
+      }
+    }
+  }
+
   private resetBrokenWorker(
     reason: Error,
     failure?: { knownCall: boolean; failedOwnerId?: string },
   ) {
+    this.ownerGeneration++;
     const code = reason instanceof QuireError ? reason.code : undefined;
     // Drop owners whose call already returned cleanly so an unrelated failure never blames them.
     if (this.pendingClearOwners.size > 0) {
@@ -351,8 +462,7 @@ export class WasmWorkerQuireClient implements QuireClient {
     } else if (code === 'wasm_panic') {
       const blamedOwners: string[] = [];
       const innocentOwners: string[] = [];
-      for (const [ownerId, release] of inFlightEntries) {
-        release();
+      for (const [ownerId] of inFlightEntries) {
         if (failure?.knownCall) {
           if (ownerId === failure.failedOwnerId) blamedOwners.push(ownerId);
           else innocentOwners.push(ownerId);
@@ -362,13 +472,16 @@ export class WasmWorkerQuireClient implements QuireClient {
       }
       if (innocentOwners.length > 0) {
         abandonOwnerSentinelsInStorage(innocentOwners);
+        for (const id of innocentOwners) this.ownerEvidence.delete(id);
       }
+      for (const [, release] of inFlightEntries) release();
       if (blamedOwners.length > 0) {
         this.pendingCrashOwners.push(...blamedOwners);
       }
     } else {
       if (inFlightEntries.length > 0) {
         abandonOwnerSentinelsInStorage(inFlightEntries.map(([ownerId]) => ownerId));
+        for (const [id] of inFlightEntries) this.ownerEvidence.delete(id);
       }
       for (const [, release] of inFlightEntries) release();
     }
@@ -483,10 +596,15 @@ export class WasmWorkerQuireClient implements QuireClient {
         id: string;
         mime: string;
         bytes: Uint8Array;
+        sessionOnly?: boolean;
+        prior?: StoredAssetIdentity;
       }> = [];
+      const hidden = new Set(this.unsavedFonts.keys());
+      for (const prior of this.unsavedFonts.values()) if (prior) hidden.add(prior.id);
       const hydratedFontIds = new Set<string>();
       for (const a of saved) {
         if (a.category === 'fonts') {
+          if (hidden.has(a.id)) continue;
           // Keep an owned in-memory copy before transferring the IndexedDB buffer to the worker.
           this.loadedUserFonts.set(a.id, new Uint8Array(a.bytes));
           hydratedFontIds.add(a.id);
@@ -503,9 +621,14 @@ export class WasmWorkerQuireClient implements QuireClient {
         items.push({
           category: 'fonts',
           id,
-          mime: mimeForFont(id),
+          mime: '',
           bytes: new Uint8Array(fontBytes),
+          sessionOnly: true,
+          prior: this.unsavedFonts.get(id),
         });
+      }
+      for (const item of this.unsavedArtwork.values()) {
+        items.push({ ...item, bytes: new Uint8Array(item.bytes), sessionOnly: true });
       }
       const quarantined = await this.settleFontSentinelsOnBoot();
       if (items.length > 0) {
@@ -536,50 +659,63 @@ export class WasmWorkerQuireClient implements QuireClient {
    */
   private async settleFontSentinelsOnBoot(): Promise<string[]> {
     return withQuarantineStateLock(async () => {
-      let raw = readRawFontQuarantineJson();
-      let quarantined: QuarantinedFontEntry[] | null = null;
+      const source = readFontQuarantineSnapshot();
+      const policy = source && fontQuarantinePolicy(source);
+      const unavailable = !policy || (policy === '{}' && this.appliedPolicy !== '{}');
+      let raw = unavailable ? this.appliedPolicy : source!;
+      let result: QuarantineTransition | undefined;
       try {
-        while (this.pendingOomBatches.length > 0) {
-          const batch = this.pendingOomBatches[0]!;
-          const res = await this.rawCall<QuarantineTransition>('recordOomFontOwners', [
-            raw,
-            batch.owners,
-          ]);
+        for (const [owner, { refs, armed }] of this.ownerEvidence) {
+          if (armed && !unavailable && source !== '{}') continue;
+          const res = await this.rawCall<{ state_json: string }>(
+            'setCompileFontOwnerInFlight', [raw, owner, refs],
+          );
           raw = res.state_json;
-          quarantined = res.quarantined;
-          writeRawFontQuarantineJson(raw);
-          // Only drop a pending OOM batch and release its Web Locks once recorded in storage.
-          this.pendingOomBatches.shift();
-          for (const release of batch.releases) release();
         }
-        const excluded = new Set(this.pendingCrashOwners);
-        if (raw !== '{}' || excluded.size > 0) {
-          const liveOwners = await queryLiveFontOwners(excluded);
-          const res = await this.rawCall<QuarantineTransition>('promoteDeadFontOwners', [
-            raw,
-            liveOwners,
-          ]);
-          if (res.state_json !== raw) writeRawFontQuarantineJson(res.state_json);
-          quarantined = res.quarantined;
+        for (const batch of this.pendingOomBatches) {
+          result = await this.rawCall<QuarantineTransition>('recordOomFontOwners', [raw, batch.owners]);
+          raw = result.state_json;
+        }
+        const live = await queryLiveFontOwners(new Set(this.pendingCrashOwners));
+        const abandoned = unavailable ? [] : abandonedFontOwners(raw);
+        if (raw !== '{}' || this.pendingCrashOwners.length) {
+          result = await this.rawCall<QuarantineTransition>('promoteDeadFontOwners', [raw, live, abandoned]);
+          raw = result.state_json;
+        }
+        const saved = !unavailable && source === readFontQuarantineSnapshot() &&
+          (source === raw || writeRawFontQuarantineJson(raw));
+        this.rememberPolicy(raw, saved ? raw : source, result?.blocked ?? []);
+        if (!saved) {
+          if (raw !== '{}' || this.pendingCrashOwners.length || this.pendingOomBatches.length) {
+            this.reportStorageFailure('quarantine');
+          }
+          return this.blockedDigests;
         }
         this.pendingCrashOwners.length = 0;
-      } catch (err) {
-        // A failed transition must not block boot; the stored quarantine still applies and any
-        // unsettled OOM batches retain their Web Locks until a later boot settles them.
-        if (
-          err instanceof QuireError &&
-          err.code !== undefined &&
-          FATAL_WASM_ERROR_CODES.has(err.code)
-        ) {
-          throw err;
+        this.ownerEvidence.clear();
+        for (const batch of this.pendingOomBatches.splice(0)) {
+          for (const release of batch.releases) release();
         }
-        quarantined = null;
+        clearAbandonedFontOwners(abandoned);
+        this.quarantineWarning = false;
+      } catch (err) {
+        if (err instanceof QuireError && err.code && FATAL_WASM_ERROR_CODES.has(err.code)) throw err;
+        // Preserve applied evidence on a warm respawn. Cold legacy stores can
+        // still have usable rows alongside an unreadable record.
+        if (this.appliedPolicy === '{}') {
+          const quarantined = readQuarantinedFontsFromStorage();
+          if (quarantined.length) {
+            this.rememberPolicy(JSON.stringify({ quarantined }), source, quarantinedDigests(quarantined));
+          }
+        }
+        if (raw !== '{}') this.reportStorageFailure('quarantine');
       }
-      return quarantinedDigests(quarantined ?? readQuarantinedFontsFromStorage());
+      return this.blockedDigests;
     });
   }
 
   async closeProject(): Promise<void> {
+    await this.fontChanges;
     if (!this.worker || !this.initialized) return;
     await this.rawCall('closeProject');
     this.archiveMayHoldFonts = false;
@@ -588,6 +724,7 @@ export class WasmWorkerQuireClient implements QuireClient {
   async dispose(): Promise<void> {
     if (typeof window !== 'undefined') {
       window.removeEventListener('pagehide', this.onPageHide);
+      window.removeEventListener('storage', this.onStorage);
     }
     this.abandonCompileOwners();
     this.worker?.terminate();
@@ -595,12 +732,16 @@ export class WasmWorkerQuireClient implements QuireClient {
     this.initPromise = null;
     this.initialized = false;
     this.loadedUserFonts.clear();
+    this.unsavedFonts.clear();
+    this.unsavedArtwork.clear();
     const err = new Error('WASM worker disposed');
     for (const entry of this.pending.values()) {
       entry.reject(err);
     }
     this.pending.clear();
     this.fatalListeners.clear();
+    this.assetStorageFailureListeners.clear();
+    this.libraryListeners.clear();
   }
 
   private rawCall<T>(
@@ -627,19 +768,93 @@ export class WasmWorkerQuireClient implements QuireClient {
     });
   }
 
+  onLibraryChange(listener: (bookChanged: boolean) => void): () => void {
+    this.libraryListeners.add(listener);
+    return () => this.libraryListeners.delete(listener);
+  }
+
+  private rememberPolicy(raw: string, observed: string | null, blocked: string[]) {
+    const policy = fontQuarantinePolicy(raw)!;
+    if (this.appliedPolicy !== policy) this.policyRevision++;
+    this.appliedPolicy = policy;
+    this.observedQuarantine = observed;
+    this.blockedDigests = blocked;
+  }
+
+  /** Only policy changes cross the worker boundary. Owner churn never
+   * enumerates the library or invalidates an otherwise current print. */
+  private async syncFontPolicy(origin: 'peer' | 'write' | 'local' = 'peer'): Promise<string[] | undefined> {
+    let families: string[] | undefined;
+    for (;;) {
+      const raw = readFontQuarantineSnapshot();
+      if (raw === this.observedQuarantine) return families;
+      const policy = raw && fontQuarantinePolicy(raw);
+      if (!raw || !policy || (policy === '{}' && this.appliedPolicy !== '{}')) {
+        // A checked action reports its own rejection. Only a background
+        // failure needs a separate storage notice.
+        if (this.appliedPolicy !== '{}' && origin !== 'write') this.reportStorageFailure('quarantine');
+        this.observedQuarantine = raw;
+        return families;
+      }
+      if (policy === this.appliedPolicy) {
+        this.observedQuarantine = raw;
+        return families;
+      }
+      const files = this.collectLibraryFonts();
+      const result = await this.rawCall<{
+        removed: string[]; families: string[]; bookChanged: boolean; blocked: string[];
+      }>('reconcileFontQuarantine', [
+        raw, this.appliedPolicy, files, this.policyRevision + 1,
+      ], files.map((file) => file.bytes.buffer)).catch((err) => {
+        if (origin === 'write' || !(err instanceof QuireError) || err.code !== 'font_quarantine_storage') throw err;
+        this.observedQuarantine = raw;
+        this.reportStorageFailure('quarantine');
+        return null;
+      });
+      if (!result) return families;
+      this.forgetFonts(result.removed);
+      this.rememberPolicy(raw, raw, result.blocked);
+      this.quarantineWarning = false;
+      families = result.families;
+      if (origin !== 'local') for (const listener of this.libraryListeners) listener(result.bookChanged);
+      origin = 'peer';
+    }
+  }
+
+  async checkLibrary(): Promise<void> {
+    const generation = this.ownerGeneration;
+    await this.fontChanges;
+    if (generation !== this.ownerGeneration) throw this.staleLibrary();
+    await this.ensureInitialized();
+    if (readFontQuarantineSnapshot() === this.observedQuarantine) return;
+    const next = this.fontChanges.then(() => this.syncFontPolicy());
+    this.fontChanges = next.catch(() => undefined);
+    await next;
+  }
+
   private async call<T>(
     method: string,
     args: unknown[] = [],
     transfer: Transferable[] = [],
-    compileOwnerId?: string,
+    guard?: CompileGuard,
   ): Promise<T> {
-    await this.ensureInitialized();
-    return this.rawCall<T>(method, args, transfer, compileOwnerId);
+    await this.checkLibrary();
+    const revision = this.policyRevision;
+    if (guard && (guard.generation !== this.ownerGeneration || guard.revision !== revision ||
+        (guard.ownerId && !this.inFlightCompileOwners.has(guard.ownerId)))) throw this.staleLibrary();
+    if (method === 'listLocalAssets') args = [this.appliedPolicy];
+    const result = await this.rawCall<T>(method, args, transfer, guard?.ownerId);
+    if (method === 'getCompiledPdf' || method === 'exportManuscript' ||
+        method === 'exportProjectArchive' || method === 'listLocalAssets') {
+      await this.checkLibrary();
+      if (this.policyRevision !== revision) throw this.staleLibrary();
+    }
+    return result;
   }
 
   /** Runs one `CoreCommand` through the worker's JSON dispatcher. */
-  private command<T>(cmd: CoreCommand, compileOwnerId?: string): Promise<T> {
-    return this.call<T>('command', [cmd], [], compileOwnerId);
+  private command<T>(cmd: CoreCommand, guard?: CompileGuard): Promise<T> {
+    return this.call<T>('command', [cmd], [], guard);
   }
 
   /** Runs a call that replaces the open project, updating archive font tracking only on success. */
@@ -859,18 +1074,25 @@ export class WasmWorkerQuireClient implements QuireClient {
           new_text: opts.newText,
           format: opts.format,
           align: opts.align,
+          expected_state_version: opts.expectedStateVersion,
         },
       },
     });
   }
 
-  async deleteBlock(nodeId: number, blockIndex: number): Promise<void> {
-    await this.deleteBlocks(nodeId, [blockIndex]);
+  async deleteBlock(nodeId: number, blockIndex: number, expectedStateVersion?: number): Promise<void> {
+    await this.deleteBlocks(nodeId, [blockIndex], expectedStateVersion);
   }
 
-  async deleteBlocks(nodeId: number, blockIndices: number[]): Promise<number> {
+  async deleteBlocks(nodeId: number, blockIndices: number[], expectedStateVersion?: number): Promise<number> {
     const res = await this.command<{ deleted: number }>({
-      edit_text: { delete_blocks: { node_id: nodeId, block_indices: blockIndices } },
+      edit_text: {
+        delete_blocks: {
+          node_id: nodeId,
+          block_indices: blockIndices,
+          expected_state_version: expectedStateVersion,
+        },
+      },
     });
     return res.deleted;
   }
@@ -885,6 +1107,7 @@ export class WasmWorkerQuireClient implements QuireClient {
           options: {
             case_sensitive: opts.caseSensitive,
             include_titles: opts.includeTitles,
+            caption_placements: opts.captionPlacements,
             whole_word: opts.wholeWord,
             samples: opts.samples,
             skip: opts.skip,
@@ -902,7 +1125,13 @@ export class WasmWorkerQuireClient implements QuireClient {
       edit_text: {
         smart_typography: {
           scope_node_ids: scopeIds(opts.scopeNodeIds),
-          options: { rules: opts.rules, samples: opts.samples, skip: opts.skip, only: opts.only },
+          options: {
+            rules: opts.rules,
+            caption_placements: opts.captionPlacements,
+            samples: opts.samples,
+            skip: opts.skip,
+            only: opts.only,
+          },
           dry_run: opts.dryRun,
           expected_state_version: opts.expectedStateVersion,
         },
@@ -910,20 +1139,25 @@ export class WasmWorkerQuireClient implements QuireClient {
     });
   }
 
-  undo(): Promise<UndoReport> {
-    return this.command('undo');
+  undo(expectedStateVersion?: number): Promise<UndoReport> {
+    return this.command(expectedStateVersion === undefined ? 'undo' : { undo_at: expectedStateVersion });
   }
 
-  redo(): Promise<RedoReport> {
-    return this.command('redo');
+  redo(expectedStateVersion?: number): Promise<RedoReport> {
+    return this.command(expectedStateVersion === undefined ? 'redo' : { redo_at: expectedStateVersion });
   }
 
   inspectImages(volumeId: number): Promise<ImageDiagnostic[]> {
     return this.command({ inspect_images: { volume_id: volumeId } });
   }
 
-  async configureImage(assetId: string, patch: ImageSpecPatch): Promise<void> {
-    await this.command({ configure_image: { asset_id: assetId, spec: patch } });
+  async configureImage(assetId: string, patch: ImageSpecPatch): Promise<ImageSpec> {
+    const { spec } = await this.command<{ spec: ImageSpec }>({ configure_image: { asset_id: assetId, spec: patch } });
+    return spec;
+  }
+
+  setImageDpiCaps(enabled: boolean): Promise<ImageDpiCapsReport> {
+    return this.command({ set_image_dpi_caps: { enabled } });
   }
 
   replaceBookAsset(
@@ -947,45 +1181,11 @@ export class WasmWorkerQuireClient implements QuireClient {
     return this.call('stageBookAssetBatchZip', [filename, copy, volumeId], [copy.buffer]);
   }
 
-  stageBookAssetBatchFiles(
+  async stageBookAssetBatchFiles(
     files: StagedBatchFilePayload[],
     volumeId?: number,
   ): Promise<AssetBatchStageReport> {
-    let totalBytes = 0;
-    for (const f of files) {
-      if (f.bytes) totalBytes += f.bytes.byteLength;
-    }
-    const packed = new Uint8Array(totalBytes);
-    const manifest: Array<{
-      filename: string;
-      mime?: string;
-      byte_offset: number;
-      byte_len: number;
-      declared_size_bytes?: number;
-    }> = [];
-    let offset = 0;
-    for (const f of files) {
-      const byteLen = f.bytes ? f.bytes.byteLength : 0;
-      if (f.bytes && byteLen > 0) {
-        packed.set(f.bytes, offset);
-      }
-      const entry: {
-        filename: string;
-        mime?: string;
-        byte_offset: number;
-        byte_len: number;
-        declared_size_bytes?: number;
-      } = {
-        filename: f.filename,
-        byte_offset: offset,
-        byte_len: byteLen,
-      };
-      const resolvedMime = f.mime?.trim() || guessImageMimeOptional(f.filename);
-      if (resolvedMime) entry.mime = resolvedMime;
-      if (f.declaredSizeBytes !== undefined) entry.declared_size_bytes = f.declaredSizeBytes;
-      manifest.push(entry);
-      offset += byteLen;
-    }
+    const { manifest, packed } = packAssetBatch(files);
     return this.call(
       'stageBookAssetBatchFiles',
       [manifest, packed, volumeId],
@@ -993,17 +1193,15 @@ export class WasmWorkerQuireClient implements QuireClient {
     );
   }
 
+  previewBookAssetBatch(batchId: string, selection: AssetBatchSelection): Promise<AssetBatchSelectionReport> {
+    return this.command({ apply_book_asset_batch: assetBatchCommand(batchId, selection, true) });
+  }
+
   applyBookAssetBatch(
     batchId: string,
-    opts?: { selectedAssetIds?: string[]; expectedStateVersion?: number },
+    opts?: Partial<AssetBatchSelection>,
   ): Promise<AssetBatchApplyReport> {
-    return this.command({
-      apply_book_asset_batch: {
-        batch_id: batchId,
-        selected_asset_ids: opts?.selectedAssetIds,
-        expected_state_version: opts?.expectedStateVersion,
-      },
-    });
+    return this.command({ apply_book_asset_batch: assetBatchCommand(batchId, opts) });
   }
 
   async discardBookAssetBatch(batchId?: string): Promise<boolean> {
@@ -1021,18 +1219,25 @@ export class WasmWorkerQuireClient implements QuireClient {
     return this.call('getAssetBytes', [assetId, category]);
   }
 
+  getAssetPreview(
+    assetId: string,
+    category?: 'initials' | 'ornaments' | 'pages',
+  ): Promise<AssetBinary | null> {
+    return this.call('getAssetPreview', [assetId, category]);
+  }
+
   async setMemoryProfile(profile: MemoryProfile): Promise<void> {
-    this.memoryProfile = profile;
     if (this.worker) {
       await this.command({ set_session_limits: { memory_profile: profile } });
     }
+    this.memoryProfile = profile;
   }
 
   async setMaxCompilePagesOverride(maxPages: number | null): Promise<void> {
-    this.maxCompilePagesOverride = maxPages;
     if (this.worker) {
       await this.command({ set_session_limits: { max_compile_pages: maxPages } });
     }
+    this.maxCompilePagesOverride = maxPages;
   }
 
   async setNodeExcluded(nodeId: number, excluded: boolean): Promise<boolean> {
@@ -1084,8 +1289,9 @@ export class WasmWorkerQuireClient implements QuireClient {
   previewImposition(
     spec: ImpositionSpec,
     query: ImpositionPreviewQuery,
+    sourceVolumeId?: number,
   ): Promise<ImpositionPreviewResult> {
-    return this.command({ preview_imposition: { spec, query } });
+    return this.command({ preview_imposition: { spec, query, source_volume_id: sourceVolumeId } });
   }
 
   nudgeTrailingPages(opts: {
@@ -1108,6 +1314,7 @@ export class WasmWorkerQuireClient implements QuireClient {
         },
         ownerId,
       ),
+      !opts.dryRun,
     );
   }
 
@@ -1156,7 +1363,7 @@ export class WasmWorkerQuireClient implements QuireClient {
       if (
         err instanceof QuireError &&
         err.code !== undefined &&
-        (FATAL_WASM_ERROR_CODES.has(err.code) || err.code === 'no_project')
+        (FATAL_WASM_ERROR_CODES.has(err.code) || err.code === 'no_project' || err.code === 'font_library_changed')
       ) {
         throw err;
       }
@@ -1181,7 +1388,7 @@ export class WasmWorkerQuireClient implements QuireClient {
     return this.call('calibrationSheetPdf', [volumeId]);
   }
 
-  exportAllSignaturesZip(volumeId: number): Promise<Uint8Array> {
+  exportAllSignaturesZip(volumeId: number): Promise<PrintExport> {
     return this.withCompileFontSentinel(volumeId, [], (ownerId) =>
       this.call('exportAllSignaturesZip', [volumeId], [], ownerId),
     );
@@ -1190,7 +1397,7 @@ export class WasmWorkerQuireClient implements QuireClient {
   exportTestPrintPdf(
     volumeId: number,
     opts: { nodeId?: number; page: number; imposedSheet: boolean },
-  ): Promise<Uint8Array> {
+  ): Promise<PrintExport> {
     return this.withCompileFontSentinel(volumeId, [], (ownerId) =>
       this.call(
         'exportTestPrintPdf',
@@ -1199,6 +1406,14 @@ export class WasmWorkerQuireClient implements QuireClient {
         ownerId,
       ),
     );
+  }
+
+  getBookshelfCover(projectId: string, signal?: AbortSignal): Promise<Uint8Array | null> {
+    const read = this.coverReads.then(() =>
+      signal?.aborted ? null : this.call<Uint8Array | null>('getBookshelfCover', [projectId]),
+    );
+    this.coverReads = read.then(() => undefined, () => undefined);
+    return read;
   }
 
   exportProjectArchive(): Promise<Uint8Array> {
@@ -1223,6 +1438,10 @@ export class WasmWorkerQuireClient implements QuireClient {
 
   exportPreset(args?: Partial<ExportPresetArgs>): Promise<PresetExported> {
     return this.command({ export_preset: args ?? {} });
+  }
+
+  inspectPreset(presetJson: string): Promise<PresetInspection> {
+    return this.command({ inspect_preset: { preset_json: presetJson } });
   }
 
   applyPreset(
@@ -1266,87 +1485,138 @@ export class WasmWorkerQuireClient implements QuireClient {
     );
   }
 
-  async registerUserFont(
+  private changeFonts<T>(run: () => Promise<T>): Promise<T> {
+    const next = this.fontChanges.then(async () => {
+      await this.ensureInitialized();
+      await this.syncFontPolicy('write');
+      return run();
+    });
+    this.fontChanges = next.catch(() => undefined);
+    return next;
+  }
+
+  // A replacement may rebuild the registry after updating browser storage. Only
+  // the final selection tells us which files the open book would save.
+  private async projectFontsChanged(previous?: string): Promise<boolean | undefined> {
+    if (previous === undefined) return undefined;
+    return previous !== await this.rawCall<string>('archiveFontKey');
+  }
+
+  private reviewedFontWrite<T>(
+    expected: string | undefined,
+    run: (raw: string, reviewed?: number) => Promise<T>,
+    target: 'quarantine' | 'files' = 'quarantine',
+  ) {
+    return this.changeFonts(async () => {
+      let reviewed: number | undefined;
+      if (expected !== undefined && expected !== String(this.policyRevision)) {
+        reviewed = Number(expected);
+        if (target === 'quarantine' || !Number.isSafeInteger(reviewed) ||
+            reviewed < 0 || reviewed >= this.policyRevision) throw this.staleLibrary();
+      }
+      const result = await this.lockedQuarantine(async (raw) => {
+        if (fontQuarantinePolicy(raw) !== this.appliedPolicy &&
+            !(raw === '{}' && this.observedQuarantine === raw)) throw this.staleLibrary();
+        return run(raw, reviewed);
+      }, target === 'files' || this.appliedPolicy === '{}');
+      // A committed file operation remains committed if the peer won a
+      // lockless race. Reconcile before the next command can see those bytes.
+      await this.syncFontPolicy().catch(() => this.reportStorageFailure('quarantine'));
+      return result;
+    });
+  }
+
+  private async publishPolicy(raw: string, next: string, committed: boolean) {
+    if (fontQuarantinePolicy(next) === this.appliedPolicy) return;
+    if (readFontQuarantineSnapshot() !== raw || !writeRawFontQuarantineJson(next)) {
+      if (committed) throw new QuireError('Font update could not be confirmed', 'write_unconfirmed');
+      throw this.storageError();
+    }
+    return this.syncFontPolicy('local');
+  }
+
+  registerUserFont(
     filename: string,
     bytes: Uint8Array,
     overwrite = true,
+    expectedLibraryRevision?: string,
   ): Promise<FontRegisterResult> {
     const copy = new Uint8Array(bytes);
-    const res = await this.call<
+    return this.reviewedFontWrite(expectedLibraryRevision, (raw, reviewed) =>
+      this.installFonts(filename, copy, overwrite, raw, reviewed), 'files');
+  }
+
+  private async installFonts(
+    filename: string,
+    bytes: Uint8Array,
+    overwrite: boolean,
+    raw: string,
+    reviewed?: number,
+  ): Promise<FontRegisterResult> {
+    const res = await this.rawCall<
       FontRegisterResult & {
-        extracted?: Array<{ filename: string; bytes: Uint8Array }>;
+        previousFontKey?: string;
+        stored: boolean;
+        extracted: Array<{ filename: string; bytes: Uint8Array; prior?: StoredAssetIdentity }>;
         replacedNames?: string[];
         overwroteExisting?: boolean;
         supersededDigests?: string[];
+        installedPolicy?: string;
       }
-    >('registerUserFont', [filename, copy, overwrite], [copy.buffer]);
-    // New bytes under an old name end that file's quarantine, as on Local Native.
-    let lifted: QuarantinedFontEntry[] | null = null;
-    for (const digest of res.supersededDigests ?? []) {
-      const removal = await this.removeQuarantineRecord(digest);
-      if (removal && removal.removed.length > 0) lifted = removal.quarantined;
-    }
-    if (lifted) {
-      await this.call('setQuarantinedFontDigests', [quarantinedDigests(lifted)]);
-    }
-    for (const oldName of res.replacedNames ?? []) {
-      this.loadedUserFonts.delete(oldName);
-      await deleteBrowserAsset('fonts', oldName);
-    }
-    if (res.extracted && res.extracted.length > 0) {
-      for (const item of res.extracted) {
-        this.loadedUserFonts.set(item.filename, new Uint8Array(item.bytes));
-        await saveBrowserAsset('fonts', item.filename, mimeForFont(item.filename), item.bytes);
-      }
-    } else {
-      const [storedName] = res.filenames;
-      this.loadedUserFonts.set(storedName, new Uint8Array(bytes));
-      await saveBrowserAsset('fonts', storedName, mimeForFont(storedName), bytes);
+    >('registerUserFont', [filename, bytes, overwrite, raw, reviewed], [bytes.buffer]);
+    const { extracted: fonts, stored } = res;
+    if (fonts.length && !stored) this.reportStorageFailure();
+    this.forgetFonts(res.replacedNames ?? []);
+    for (const font of fonts) {
+      this.loadedUserFonts.set(font.filename, font.bytes);
+      if (stored) this.unsavedFonts.delete(font.filename);
+      else this.unsavedFonts.set(font.filename, font.prior);
     }
     let families = res.families;
     if (res.overwroteExisting || (res.replacedNames?.length ?? 0) > 0) {
       const rebuilt = await this.rebuildWorkerFonts();
       if (rebuilt) families = rebuilt;
     }
+    // A refused IndexedDB write cannot lift a block on the old bytes.
+    if (stored && raw !== '{}') {
+      let next = res.installedPolicy ?? raw;
+      for (const digest of res.supersededDigests ?? []) {
+        const removal = await this.rawCall<QuarantineTransition>('removeQuarantinedFontRecord', [next, digest]);
+        next = removal.state_json;
+      }
+      families = await this.publishPolicy(raw, next, true) ?? families;
+    }
     return {
       families,
       filenames: res.filenames,
+      project_changed: await this.projectFontsChanged(res.previousFontKey),
       skippedVariableCount: res.skippedVariableCount,
+      replacedCount: res.replacedCount,
       skippedCorruptCount: res.skippedCorruptCount ?? 0,
       skippedCorruptNames: Array.isArray(res.skippedCorruptNames) ? res.skippedCorruptNames : [],
     };
   }
 
-  normalizeFontFilename(filename: string, headerBytes?: Uint8Array): Promise<string> {
-    if (headerBytes && headerBytes.byteLength > 0) {
+  normalizeFontFilename(filename: string, headerBytes?: Uint8Array): Promise<FontUploadName> {
+    if (headerBytes) {
       const copy = new Uint8Array(headerBytes.subarray(0, Math.min(headerBytes.byteLength, 16)));
       return this.call('normalizeFontFilename', [filename, copy], [copy.buffer]);
     }
     return this.call('normalizeFontFilename', [filename]);
   }
 
-  /** Every library font from IndexedDB and memory, as fresh buffers safe to transfer. */
-  private async collectLibraryFonts(): Promise<Array<{ id: string; bytes: Uint8Array }>> {
-    const merged = new Map<string, Uint8Array>();
-    try {
-      for (const a of await loadBrowserAssets()) {
-        if (a.category === 'fonts') merged.set(a.id, a.bytes);
-      }
-    } catch {
-      // IndexedDB unavailable or evicted: preserve surviving in-memory fonts.
-    }
-    for (const [id, fontBytes] of this.loadedUserFonts.entries()) {
-      // Copy buffers before transferring to the worker so in-memory copies stay intact.
-      merged.set(id, new Uint8Array(fontBytes));
-    }
-    return Array.from(merged.entries()).map(([id, bytes]) => ({ id, bytes }));
+  ornamentUploadId(filename: string, typed: string, existing: string[]): Promise<string | null> {
+    return this.call('ornamentUploadId', [filename, typed, existing]);
   }
 
-  private async rebuildWorkerFonts(
-    fonts?: Array<{ id: string; bytes: Uint8Array }>,
-  ): Promise<string[] | null> {
-    const remaining = fonts ?? (await this.collectLibraryFonts());
-    const res = await this.call<unknown>(
+  /** Rebuild exactly the preflighted snapshot, without activating other tabs' uploads. */
+  private collectLibraryFonts(): Array<{ id: string; bytes: Uint8Array }> {
+    return Array.from(this.loadedUserFonts, ([id, bytes]) => ({ id, bytes: new Uint8Array(bytes) }));
+  }
+
+  private async rebuildWorkerFonts(): Promise<string[] | null> {
+    const remaining = this.collectLibraryFonts();
+    const res = await this.rawCall<unknown>(
       'rebuildUserFonts',
       [remaining],
       remaining.map((f) => f.bytes.buffer),
@@ -1360,130 +1630,124 @@ export class WasmWorkerQuireClient implements QuireClient {
     filename: string,
     bytes: Uint8Array,
     overwrite = true,
-  ): Promise<void> {
+  ): Promise<CraftRegisterResult> {
     const mimeHint = guessImageMime(filename);
     const copy = new Uint8Array(bytes);
-    const res = await this.call<{ replacedId: string | null; mime: string } | string | null>(
-      'registerCraftAsset',
-      [category, assetId, mimeHint, copy, overwrite],
-      [copy.buffer],
-    );
-    const replacedId = typeof res === 'string' || res === null ? res : res.replacedId;
-    const persistedMime =
-      res && typeof res === 'object' && typeof res.mime === 'string' && res.mime.length > 0
-        ? res.mime
-        : mimeHint;
-    // Save the replacement before deleting any superseded case/NFC variant so a failed write
-    // never drops the previously stored asset.
-    await saveBrowserAsset(category, assetId, persistedMime, bytes);
-    if (replacedId && replacedId !== assetId) {
-      try {
-        await deleteBrowserAsset(category, replacedId);
-      } catch {
-        // Best-effort IndexedDB cleanup for superseded case/NFC variant.
-      }
+    const result = await this.call<CraftRegisterResult & {
+      replacedId: string | null;
+      unsaved?: UnsavedArtwork;
+    }>('registerCraftAsset', [category, assetId, mimeHint, copy, overwrite], [copy.buffer]);
+    if (result.replacedId) this.unsavedArtwork.delete(result.replacedId);
+    if (result.unsaved) {
+      this.unsavedArtwork.set(assetId, result.unsaved);
+      this.reportStorageFailure();
+    } else {
+      this.unsavedArtwork.delete(assetId);
     }
+    return { project_changed: result.project_changed };
+  }
+
+  identifyInitials(names: string[]): Promise<Record<string, string>> {
+    return this.call('identifyInitials', [names]);
   }
 
   async listLocalAssets(): Promise<LocalAssetListing> {
-    // Through `call`, so a worker reset settles the sentinels before the quarantine is read.
     const listing = await this.call<LocalAssetListing>('listLocalAssets');
-    return { ...listing, quarantined_fonts: readQuarantinedFontsFromStorage() };
+    return { ...listing, library_revision: String(this.policyRevision) };
   }
 
-  async reenableQuarantinedFont(idOrDigest: string): Promise<boolean> {
-    const res = await this.quarantineTransition<
-      QuarantineTransition & { reenabled: QuarantinedFontEntry | null }
-    >('reenableQuarantinedFont', [idOrDigest], true);
-    if (!res?.reenabled) return false;
-    // Send the library again: a quarantined file was never handed to the core.
-    const fonts = await this.collectLibraryFonts();
-    await this.call(
-      'setQuarantinedFontDigests',
-      [quarantinedDigests(res.quarantined), fonts],
-      fonts.map((f) => f.bytes.buffer),
-    );
-    return true;
+  reenableQuarantinedFont(idOrDigest: string, expectedLibraryRevision?: string): Promise<LibraryChange> {
+    return this.reviewedFontWrite(expectedLibraryRevision, async (raw) => {
+      if (this.appliedPolicy === '{}') return { changed: false };
+      const fonts = this.collectLibraryFonts();
+      const seed = raw === '{}' ? this.appliedPolicy : raw;
+      const res = await this.rawCall<
+        QuarantineTransition & { reenabled: QuarantinedFontEntry | null; previousFontKey?: string }
+      >('reenableQuarantinedFont', [seed, idOrDigest, fonts], fonts.map((f) => f.bytes.buffer));
+      if (!res.reenabled) return { changed: false };
+      await this.publishPolicy(raw, res.state_json, false);
+      return { changed: true, project_changed: await this.projectFontsChanged(res.previousFontKey) };
+    });
   }
 
-  /** Deletes the quarantine entries matching `query`, or resolves `null` when none are stored. */
-  private removeQuarantineRecord(
-    query: string,
-  ): Promise<(QuarantineTransition & { removed: QuarantinedFontEntry[] }) | null> {
-    return this.quarantineTransition('removeQuarantinedFontRecord', [query], true);
+  removeFonts(
+    filenames: readonly string[],
+    expectedLibraryRevision?: string,
+    expectedStateVersion?: number,
+  ): Promise<FontRemoval> {
+    return this.reviewedFontWrite(expectedLibraryRevision, async (_raw, reviewed) => {
+      // The worker commits the whole group and updates the active registry together.
+      // Rebuilding here could discard a face the book or its undo history still needs.
+      const report = await this.rawCall<{
+        previousFontKey: string;
+        removedNames: string[];
+        state_version: number;
+      }>('removeLocalAsset', [
+        'fonts', filenames, [], Array.from(this.loadedUserFonts.keys()), expectedStateVersion, reviewed,
+      ]);
+      if (!Number.isSafeInteger(report.state_version) ||
+          report.removedNames.length !== filenames.length ||
+          report.removedNames.some((name, index) => name !== filenames[index])) {
+        throw new QuireError('Incomplete font removal reply', 'invalid_response');
+      }
+      this.forgetFonts(report.removedNames);
+      return {
+        changed: report.removedNames.length > 0,
+        project_changed: await this.projectFontsChanged(report.previousFontKey),
+        state_version: report.state_version,
+      };
+    }, 'files');
+  }
+
+  private forgetFonts(names: readonly string[]) {
+    for (const name of names) {
+      this.loadedUserFonts.delete(name);
+      this.unsavedFonts.delete(name);
+    }
   }
 
   /**
-   * Removes a font by filename or digest: the library file, any archive-embedded copy, and its
-   * quarantine entry. Returns `true` when any of the three was removed.
+   * Only confirmed quarantine digests can purge matching archive copies and records.
+   * Removing an ordinary library filename leaves embedded fonts intact.
    */
-  private async removeFont(assetId: string): Promise<boolean> {
-    const firstRemoval = await this.removeQuarantineRecord(assetId);
-    const quarantineRemoved = firstRemoval?.removed ?? [];
-    let quarantinedAfter = firstRemoval?.quarantined ?? null;
-    const library = await this.collectLibraryFonts();
-    const res = await this.call<unknown>('removeLocalAsset', [
+  private async removeFont(assetId: string, raw: string): Promise<LibraryChange> {
+    // Resolve quarantined digests without changing their records until the worker commits.
+    const seed = raw === '{}' ? this.appliedPolicy : raw;
+    const preview = seed === '{}' ? null : await this.rawCall<
+      QuarantineTransition & { removed: QuarantinedFontEntry[] }
+    >('removeQuarantinedFontRecord', [seed, assetId]);
+    const report = await this.rawCall<{
+      previousFontKey: string;
+      removedNames: string[];
+      removedDigests: string[];
+      removedArchive: boolean;
+    }>('removeLocalAsset', [
       'fonts',
       assetId,
-      quarantineRemoved.map((e) => e.digest),
-      quarantineRemoved.flatMap((e) => (e.name ? [e.name] : [])),
-      library.map((f) => f.id),
+      preview?.removed.map((e) => e.digest) ?? [],
+      Array.from(this.loadedUserFonts.keys()),
     ]);
-    const report =
-      res && typeof res === 'object'
-        ? (res as {
-            removedNames?: unknown;
-            removedDigests?: unknown;
-            removedArchive?: unknown;
-            matchedStored?: unknown;
-          })
-        : {};
-    const strings = (v: unknown) =>
-      Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
-    const workerNames = strings(report.removedNames);
-    const removedDigests = strings(report.removedDigests);
-    let removedQuarantine = quarantineRemoved.length > 0;
-    for (const digest of removedDigests) {
-      const removal = await this.removeQuarantineRecord(digest);
-      if (removal && removal.removed.length > 0) {
-        removedQuarantine = true;
-        quarantinedAfter = removal.quarantined;
-      }
-    }
-
-    const gone = new Set([assetId, ...workerNames, ...strings(report.matchedStored)]);
-    let removedLocal = false;
-    for (const key of gone) {
-      if (this.loadedUserFonts.delete(key)) removedLocal = true;
-    }
-    for (const key of gone) {
-      try {
-        await deleteBrowserAsset('fonts', key);
-      } catch {
-        // Best-effort IndexedDB cleanup; in-memory font tracking stays authoritative.
-      }
-    }
-    if (removedQuarantine) {
-      await this.call('setQuarantinedFontDigests', [quarantinedDigests(quarantinedAfter ?? [])]);
-    }
-    await this.rebuildWorkerFonts(library.filter((f) => !gone.has(f.id)));
-    return removedLocal || removedQuarantine || report.removedArchive === true;
+    this.forgetFonts(report.removedNames);
+    if (report.removedNames.length) await this.rebuildWorkerFonts();
+    const purged = report.removedDigests.length > 0;
+    if (purged && preview) await this.publishPolicy(raw, preview.state_json, true);
+    return {
+      changed: report.removedNames.length > 0 || purged || report.removedArchive,
+      project_changed: await this.projectFontsChanged(report.previousFontKey),
+    };
   }
 
   async removeLocalAsset(
     category: 'fonts' | 'initials' | 'ornaments' | 'pages',
     assetId: string,
-  ): Promise<boolean> {
+    expectedLibraryRevision?: string,
+  ): Promise<LibraryChange> {
     if (category === 'fonts') {
-      return this.removeFont(assetId);
+      return this.reviewedFontWrite(expectedLibraryRevision, (raw) => this.removeFont(assetId, raw));
     }
     const removedId = await this.call<string | null>('removeLocalAsset', [category, assetId]);
-    try {
-      await deleteBrowserAsset(category, removedId ?? assetId);
-    } catch {
-      // Best-effort IndexedDB cleanup; worker asset tracking stays authoritative.
-    }
-    return removedId !== null;
+    if (removedId !== null) this.unsavedArtwork.delete(removedId);
+    return { changed: removedId !== null };
   }
 
   getTraces(clear = false): Promise<unknown> {

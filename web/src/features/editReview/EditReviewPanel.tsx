@@ -10,6 +10,7 @@ import {
   usePhoneLayout,
 } from '@/ui';
 import { Quote, RefreshCw, Replace } from '@/ui/icons';
+import { restoreEditOpener } from './editFocus';
 import { EditReviewBody } from './EditReviewBody';
 import styles from './EditReview.module.css';
 
@@ -18,7 +19,7 @@ import styles from './EditReview.module.css';
  * Mounts beside `TextEditView` on desktop/tablet/short-landscape and as a `QSheet size="full"`
  * (with List/Rules drill-in and Peek/Return) on phone (`(max-width: 640px) and (min-height: 501px)`).
  */
-export function EditReviewPanel({ showInlineRules = false }: { showInlineRules?: boolean } = {}) {
+export function EditReviewPanel() {
   const { t } = useI18n();
   const isPhone = usePhoneLayout();
   const { rightToolPanel, structure, projectGen, editTool, closeEditReview, patchEditTool } =
@@ -52,26 +53,6 @@ export function EditReviewPanel({ showInlineRules = false }: { showInlineRules?:
     }
   }, [rightToolPanel]);
 
-  const restoreFocusAfterClose = useCallback((panel: 'smart' | 'find' | null) => {
-    const savedOpener = openerRef.current;
-    window.requestAnimationFrame(() => {
-      const fallbackTestId =
-        panel === 'smart' ? 'ribbon-smart-typography' : 'ribbon-find-replace';
-      const candidates = [
-        savedOpener,
-        document.querySelector<HTMLElement>(`[data-testid="${fallbackTestId}"]`),
-        document.querySelector<HTMLElement>('[data-testid="ribbon-tab-edit"]'),
-        document.querySelector<HTMLElement>('[data-testid="view-mode-edit"]'),
-      ];
-      for (const el of candidates) {
-        if (el && el.isConnected && el.getClientRects().length > 0 && !el.closest('[inert]')) {
-          el.focus();
-          return;
-        }
-      }
-    });
-  }, []);
-
   if (prevScopeKey !== scopeKey) {
     setPrevScopeKey(scopeKey);
     setRulesView(false);
@@ -82,16 +63,16 @@ export function EditReviewPanel({ showInlineRules = false }: { showInlineRules?:
     const closingPanel = rightToolPanel;
     closeEditReview('return_to_quick');
     if (closingPanel === 'smart') {
-      restoreFocusAfterClose(closingPanel);
+      restoreEditOpener(openerRef.current, closingPanel);
     }
-  }, [closeEditReview, rightToolPanel, restoreFocusAfterClose]);
+  }, [closeEditReview, rightToolPanel]);
 
   const handleButtonClose = useCallback(() => {
     const closingPanel = rightToolPanel;
     setRulesView(false);
     closeEditReview('close');
-    restoreFocusAfterClose(closingPanel);
-  }, [closeEditReview, rightToolPanel, restoreFocusAfterClose]);
+    restoreEditOpener(openerRef.current, closingPanel);
+  }, [closeEditReview, rightToolPanel]);
 
   const handleReturnFromPeek = useCallback(() => {
     patchEditTool({ peeking: false });
@@ -183,11 +164,12 @@ export function EditReviewPanel({ showInlineRules = false }: { showInlineRules?:
               size="xs"
               disabled={rightToolPanel === 'find' && !editTool.findQuery}
               icon={
-                scanPending ? (
-                  <QPendingSpinner pending={scanPending} variant="compact" label={t('common.loading')} />
-                ) : (
-                  <RefreshCw size={14} />
-                )
+                <QPendingSpinner
+                  pending={scanPending}
+                  variant="compact"
+                  label={t('common.loading')}
+                  fallback={<RefreshCw size={14} />}
+                />
               }
               ariaLabel={t('edit.dryRun')}
               title={t('edit.dryRun')}
@@ -220,7 +202,6 @@ export function EditReviewPanel({ showInlineRules = false }: { showInlineRules?:
         key={`${projectGen}:${rightToolPanel}`}
         mode={rightToolPanel}
         onClose={handleButtonClose}
-        showInlineRules={showInlineRules}
       />
     </aside>
   );

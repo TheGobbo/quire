@@ -27,13 +27,15 @@ export function scheduleRevokeObjectUrl(url: string, delayMs = REVOKE_DELAY_MS):
 }
 
 export interface LoadedAssetUrl {
+  revision: number;
+  mime: string;
   assetId: string;
   category: AssetObjectUrlCategory | undefined;
   url: string;
 }
 
 export interface AssetBytesFetcher {
-  getAssetBytes: QuireClient['getAssetBytes'];
+  getAssetPreview: QuireClient['getAssetPreview'];
 }
 
 export interface AssetObjectUrlController {
@@ -50,57 +52,60 @@ export interface AssetObjectUrlController {
   dispose(): void;
 }
 
+/** Undefined while a new selection loads, null when cleared or unavailable. */
 export function createAssetObjectUrlController(
-  onChange: (entry: LoadedAssetUrl | null) => void,
+  onChange: (entry: LoadedAssetUrl | null | undefined) => void,
   revokeDelayMs = REVOKE_DELAY_MS,
 ): AssetObjectUrlController {
   let current: LoadedAssetUrl | null = null;
-  let requestSeq = 0;
+  let pending: AbortController | null = null;
 
-  const retireCurrent = (notify: boolean) => {
+  const retireCurrent = () => {
     if (!current) return;
     const staleUrl = current.url;
     current = null;
     scheduleRevokeObjectUrl(staleUrl, revokeDelayMs);
-    if (notify) onChange(null);
   };
 
   return {
     sync(client, assetId, category, rev) {
-      void rev;
-      requestSeq += 1;
-      const seq = requestSeq;
+      pending?.abort();
 
       if (!client || !assetId) {
-        retireCurrent(false);
+        retireCurrent();
         onChange(null);
         return;
       }
 
       if (current && (current.assetId !== assetId || current.category !== category)) {
-        retireCurrent(true);
+        retireCurrent();
       }
+      if (!current) onChange(undefined);
 
-      const request = category
-        ? client.getAssetBytes(assetId, category)
-        : client.getAssetBytes(assetId);
-
-      request
+      pending = new AbortController();
+      const { signal } = pending;
+      client
+        .getAssetPreview(assetId, category, signal)
         .then((bin) => {
-          if (seq !== requestSeq) return;
+          if (signal.aborted) return;
+          if (!bin) {
+            retireCurrent();
+            onChange(null);
+            return;
+          }
           const nextUrl = URL.createObjectURL(
             new Blob([bin.bytes as BlobPart], { type: bin.mime }),
           );
           const supersededUrl = current?.url ?? null;
-          current = { assetId, category, url: nextUrl };
+          current = { assetId, category, url: nextUrl, mime: bin.mime, revision: rev };
           if (supersededUrl && supersededUrl !== nextUrl) {
             scheduleRevokeObjectUrl(supersededUrl, revokeDelayMs);
           }
           onChange(current);
         })
         .catch(() => {
-          if (seq !== requestSeq) return;
-          retireCurrent(false);
+          if (signal.aborted) return;
+          retireCurrent();
           onChange(null);
         });
     },
@@ -111,8 +116,8 @@ export function createAssetObjectUrlController(
     },
 
     dispose() {
-      requestSeq += 1;
-      retireCurrent(false);
+      pending?.abort();
+      retireCurrent();
     },
   };
 }
@@ -125,22 +130,21 @@ export function createAssetObjectUrlController(
  * - Defers `URL.revokeObjectURL` by `REVOKE_DELAY_MS` on replacement, invalidation, or unmount
  *   so in-flight browser image loads never hit `net::ERR_FILE_NOT_FOUND`.
  */
-export function useAssetObjectUrl(
+export function useAssetPreviewUrl(
   assetId: string | null | undefined,
   category?: AssetObjectUrlCategory,
   rev = 0,
-): string | null {
+): (LoadedAssetUrl & { current: boolean }) | null | undefined {
   const client = useStudioSelector((s) => s.client);
   const assetVersion = useStudioSelector((s) => s.assetVersion);
-  const [entry, setEntry] = useState<LoadedAssetUrl | null>(null);
+  const [entry, setEntry] = useState<LoadedAssetUrl | null>();
   const controllerRef = useRef<AssetObjectUrlController | null>(null);
 
   useEffect(() => {
     void rev;
-    void assetVersion;
     const controller = controllerRef.current ?? createAssetObjectUrlController(setEntry);
     controllerRef.current = controller;
-    controller.sync(client, assetId, category, rev);
+    controller.sync(client, assetId, category, assetVersion);
   }, [client, assetId, category, rev, assetVersion]);
 
   useEffect(() => {
@@ -149,7 +153,15 @@ export function useAssetObjectUrl(
     };
   }, []);
 
-  return assetId && entry && entry.assetId === assetId && entry.category === category
-    ? entry.url
-    : null;
+  if (!client || !assetId || entry === null) return null;
+  if (!entry || entry.assetId !== assetId || entry.category !== category) return undefined;
+  return { ...entry, current: entry.revision === assetVersion };
+}
+
+export function useAssetObjectUrl(
+  assetId: string | null | undefined,
+  category?: AssetObjectUrlCategory,
+  rev = 0,
+): string | null {
+  return useAssetPreviewUrl(assetId, category, rev)?.url ?? null;
 }

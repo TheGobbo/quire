@@ -12,6 +12,7 @@ import {
   toastFitsFooterRow,
   toastFitsOverBody,
   toastFooterLane,
+  toastOutsideSlots,
   toastStackTouchesDialog,
 } from './QPrimitives';
 
@@ -66,6 +67,56 @@ describe('toast over an open dialog', () => {
     { width: 844, height: 390 },
   ];
 
+  it('keeps outside notices clear of the dialog, tutorial rail and unsafe screen edges', () => {
+    for (const { width, height } of viewports) {
+      for (const rail of [0, 164]) {
+        const available = width - rail;
+        for (const margin of [0, 16, available / 3]) {
+          for (const gap of [0, 16, 110.5]) {
+            const dialog = box(margin, gap, available - 2 * margin, height - 2 * gap);
+            for (const safe of [box(0, 0, width, height), box(18, 14, width - 65, height - 48)]) {
+              const slots = toastOutsideSlots(dialog, safe);
+              for (const slot of slots) {
+                expect(slot.left).toBeGreaterThanOrEqual(safe.left);
+                expect(slot.right).toBeLessThanOrEqual(Math.min(available, safe.right));
+                expect(slot.top).toBeGreaterThanOrEqual(safe.top);
+                expect(slot.bottom).toBeLessThanOrEqual(safe.bottom);
+                expect(toastStackTouchesDialog(slot, dialog)).toBe(false);
+                if (slot.position === 'below') {
+                  expect(slot.left + slot.right).toBeCloseTo(dialog.left + dialog.right);
+                }
+              }
+              if (!gap && !margin) expect(slots).toEqual([]);
+            }
+          }
+        }
+      }
+    }
+  });
+
+  it('uses the safe upper margin of bottom-aligned dialogs', () => {
+    for (const { width, height } of viewports) {
+      for (const inset of [0, 24, 68]) {
+        const safe = box(inset, 16, width - inset, height - 16);
+        const sheet = box(0, height / 2, width, height / 2);
+        const above = toastOutsideSlots(sheet, safe).find((slot) => slot.position === 'above')!;
+        expect(above.left).toBeGreaterThanOrEqual(safe.left);
+        expect(above.right).toBeLessThanOrEqual(safe.right);
+        expect(above.top).toBeGreaterThanOrEqual(safe.top);
+        expect(above.bottom).toBeLessThan(sheet.top);
+        expect(above.bottom - above.top).toBeGreaterThan(96);
+      }
+    }
+  });
+
+  it('tries a dialog-width row before a wider one and then a side stack', () => {
+    const dialog = box(200, 52, 460, 640);
+    const slots = toastOutsideSlots(dialog, box(0, 0, 860, 744));
+    expect(slots.map((slot) => slot.position)).toEqual(['below', 'below', 'beside']);
+    expect(slots[0]).toMatchObject({ left: dialog.left, right: dialog.right });
+    expect(slots[1].left).toBeLessThan(slots[0].left);
+  });
+
   it('puts the stack above the footer, inside the dialog, leaving the floor of the body uncovered', () => {
     for (const viewport of viewports) {
       for (const inset of [0, 20, 63]) {
@@ -116,6 +167,15 @@ describe('a notice in a dialog footer row', () => {
     expect(toastFooterLane({ left: 20, right: 520 }, [])).toEqual({ left: 20, right: 520 });
   });
 
+  it('offers a narrow gap for measurement without reducing clearance around actions', () => {
+    for (const width of [0, 1, 50, TOAST_LANE_MIN_PX - 1]) {
+      const row = { left: 0, right: 224 + width };
+      const actions = [[0, 100], [124 + width, row.right]] as const;
+      expect(toastFooterLane(row, actions)).toBeNull();
+      expect(toastFooterLane(row, actions, 0)).toEqual(width ? { left: 112, right: 112 + width } : null);
+    }
+  });
+
   it('holds no notice when the row leaves less than the narrowest notice free', () => {
     // A phone footer full of buttons.
     expect(toastFooterLane({ left: 16, right: 374 }, [[16, 120], [128, 250], [258, 374]])).toBeNull();
@@ -126,19 +186,15 @@ describe('a notice in a dialog footer row', () => {
   });
 });
 
-describe('the footer row holds a notice', () => {
-  it('only while one notice is up, so no second notice waits there unseen', () => {
-    // An upload error (7 s) and a success a second later (4.5 s): both must show, so the stack
-    // leaves the row for the body's edge until one of them has gone.
-    expect(toastFitsFooterRow(1, 34, 51)).toBe(true);
-    expect(toastFitsFooterRow(2, 34, 51)).toBe(false);
-    expect(toastFitsFooterRow(3, 34, 51)).toBe(false);
-    expect(toastFitsFooterRow(0, 0, 51)).toBe(false);
-  });
-
-  it('only when the notice is no taller than the row allows', () => {
-    expect(toastFitsFooterRow(1, 47, 51)).toBe(true);
-    expect(toastFitsFooterRow(1, 48, 51)).toBe(false);
+describe('the compact row of notices', () => {
+  it('fits only when the full content clears both the row edges and the actions', () => {
+    for (const height of [34, 42, 56]) {
+      const row = height + 4;
+      expect(toastFitsFooterRow(height, row, 0)).toBe(true);
+      expect(toastFitsFooterRow(height, row - 1, 0)).toBe(false);
+      expect(toastFitsFooterRow(height, row, 1)).toBe(false);
+      expect(toastFitsFooterRow(0, row, 0)).toBe(false);
+    }
   });
 });
 

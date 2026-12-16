@@ -3,15 +3,14 @@ import React, { createContext, useCallback, useContext, useLayoutEffect, useRef,
 import { ChevronLeft, ChevronRight } from './icons';
 import { QScrollCue } from './QOverlays';
 import { QSectionHeading } from './QPrimitives';
-import { matchesMedia } from './useMediaQuery';
+import { FOCUSABLE_QUERY } from './dialogFocus';
+import { scrollElementIntoContainer } from './scroll';
 import { useVerticalScrollEdges } from './useVerticalScrollEdges';
 import styles from './buttons.module.css';
 import overlayStyles from './overlays.module.css';
 
 /** Share of the visible track one scroll button click moves. */
 const SCROLL_STEP = 0.7;
-/** Below this toolbar width, trailing pinned groups join the scroll track so other controls stay usable. */
-const TOOLBAR_UNPIN_WIDTH = 540;
 
 export type QToolbarVariant = 'ribbon' | 'sheet';
 
@@ -177,6 +176,38 @@ function QSheetToolbar({
   );
 }
 
+/** Let the browser choose word breaks. Only labels needing a third line grow
+ * beyond the standard slot. Read the whole row between each set of writes. */
+function fitRibbonLabels(toolbar: HTMLElement) {
+  const labels = Array.from(toolbar.querySelectorAll<HTMLElement>('[data-q-slot="ribbon-label"]'));
+  const overflows = (label: HTMLElement) =>
+    label.scrollHeight > 2 * parseFloat(getComputedStyle(label).lineHeight) + 1 ||
+    label.scrollWidth > label.clientWidth + 1;
+
+  for (const label of labels) label.parentElement?.removeAttribute('data-ribbon-wide');
+  const wide = labels.filter(overflows);
+  for (const label of wide) label.parentElement?.setAttribute('data-ribbon-wide', '');
+  const longer = wide.filter(overflows);
+  for (const label of longer) label.parentElement?.setAttribute('data-ribbon-wide', 'natural');
+}
+
+/** Measure the same controls on both sides of a move. The track itself changes
+ * size when output moves into it or an arrow appears. */
+function canPinOutput(toolbar: HTMLElement, output: HTMLElement) {
+  const style = getComputedStyle(toolbar);
+  const room = toolbar.clientWidth - parseFloat(style.paddingInlineStart) - parseFloat(style.paddingInlineEnd);
+  const arrows = 2 * parseFloat(style.getPropertyValue('--q-ribbon-scroll-w'));
+  const separator = output.previousElementSibling;
+  const gap = separator?.matches('[data-q-slot="ribbon-separator"]')
+    ? separator.getBoundingClientRect().width + 2 * parseFloat(style.getPropertyValue('--q-ribbon-sep-space'))
+    : 0;
+  const controls = toolbar.querySelectorAll(
+    '[data-q-slot="ribbon-group"]:not([data-q-pinned]) > [data-q-slot="ribbon-group-body"] > *',
+  );
+  const widest = Math.max(0, ...Array.from(controls, (el) => el.getBoundingClientRect().width));
+  return output.getBoundingClientRect().width + gap + widest + arrows <= room;
+}
+
 function QRibbonToolbar({
   children,
   ariaLabel,
@@ -191,9 +222,8 @@ function QRibbonToolbar({
   scrollRightLabel?: string;
 }) {
   const trackRef = useRef<HTMLDivElement>(null);
-  const [unpinTrailing, setUnpinTrailing] = useState(() =>
-    matchesMedia(`(max-width: ${TOOLBAR_UNPIN_WIDTH - 1}px)`),
-  );
+  const [unpinTrailing, setUnpinTrailing] = useState(false);
+  const restoreFocus = useRef(-1);
 
   const items = React.Children.toArray(children);
   const last = items.at(-1);
@@ -214,10 +244,19 @@ function QRibbonToolbar({
 
   const measure = useCallback(() => {
     const track = trackRef.current;
-    if (!track) return;
+    if (!track?.parentElement) return;
+    // The arrows consume track width. Once the commands fit without them, release both gutters.
+    if (track.scrollWidth <= track.parentElement.clientWidth + 1) {
+      setCanScrollStart(false);
+      setCanScrollEnd(false);
+      return;
+    }
     // RTL scroll offsets run from 0 toward negative values, so the distance from the start is absolute.
     const offset = Math.abs(track.scrollLeft);
-    const max = track.scrollWidth - track.clientWidth;
+    // When the start arrow appears it takes a gutter. Release the opposite
+    // gutter as soon as doing so exposes the last control.
+    const arrow = track.previousElementSibling ?? track.nextElementSibling;
+    const max = track.scrollWidth - track.parentElement.clientWidth + (arrow?.clientWidth ?? 0);
     setCanScrollStart(offset > 1);
     setCanScrollEnd(offset < max - 1);
   }, []);
@@ -226,29 +265,74 @@ function QRibbonToolbar({
     const track = trackRef.current;
     if (!track) return;
     const toolbar = track.closest<HTMLElement>('[data-q-slot="ribbon-toolbar"]');
-    const mediaQuery = `(max-width: ${TOOLBAR_UNPIN_WIDTH - 1}px)`;
+    if (!toolbar) return;
+    // A tap can make text fields :focus-visible. Ignore its synthetic mouse press,
+    // but never keep a target from a click that did not move focus.
+    let pressed: EventTarget | null = null;
+    const recordPress = (event: MouseEvent) => {
+      pressed = event.target;
+      requestAnimationFrame(() => { pressed = null; });
+    };
+    const revealFocus = () => {
+      const active = document.activeElement;
+      if (active === pressed || !active?.matches(':focus-visible') || !track.contains(active)) return;
+      const control = active.closest('[data-q-slot="ribbon-group-body"] > *');
+      const target = control && control.clientWidth <= track.clientWidth ? control : active;
+      const box = target.getBoundingClientRect();
+      const visible = track.getBoundingClientRect();
+      if (box.left < visible.left || box.right > visible.right) {
+        scrollElementIntoContainer(target, { container: track, inline: 'center' });
+      }
+    };
     const syncWidth = () => {
-      if (!toolbar) return;
-      const width = toolbar.clientWidth;
-      const narrow = width > 0 ? width < TOOLBAR_UNPIN_WIDTH : matchesMedia(mediaQuery);
-      setUnpinTrailing((prev) => (prev === narrow ? prev : narrow));
-      if (width > 0) measure();
+      if (!toolbar.clientWidth) return;
+      fitRibbonLabels(toolbar);
+      const output = toolbar.querySelector<HTMLElement>('[data-q-pinned]');
+      const unpin = output !== null && !canPinOutput(toolbar, output);
+      if (unpin !== unpinTrailing) {
+        if (output && document.activeElement) {
+          restoreFocus.current = Array.from(output.querySelectorAll(FOCUSABLE_QUERY)).indexOf(document.activeElement);
+        }
+        setUnpinTrailing(unpin);
+        return;
+      }
+      if (restoreFocus.current >= 0) {
+        output?.querySelectorAll<HTMLElement>(FOCUSABLE_QUERY)[restoreFocus.current]?.focus();
+        restoreFocus.current = -1;
+      }
+      revealFocus();
+      measure();
     };
     syncWidth();
-    const observer = new ResizeObserver(syncWidth);
-    if (toolbar) observer.observe(toolbar);
-    observer.observe(track);
+    // Deferring the writes keeps a growing label from resizing its observer in the same frame.
+    let frame = 0;
+    const schedule = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(syncWidth);
+    };
+    const observer = new ResizeObserver(schedule);
+    observer.observe(toolbar);
     for (const child of track.children) observer.observe(child);
-    const mql =
-      typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-        ? window.matchMedia(mediaQuery)
-        : null;
-    mql?.addEventListener('change', syncWidth);
-    track.addEventListener('scroll', measure, { passive: true });
+    // Scroll buttons change the track width. Re-fitting labels mid-scroll
+    // would momentarily shorten the row and reset its scroll position.
+    const text = new MutationObserver((records) => {
+      if (records.some(({ target }) => target !== track.parentElement)) schedule();
+    });
+    text.observe(toolbar, { childList: true, subtree: true, characterData: true });
+    document.fonts?.addEventListener('loadingdone', schedule);
+    // Changing gutters mid-gesture can interrupt smooth scrolling.
+    const scrollEvent = 'onscrollend' in track ? 'scrollend' : 'scroll';
+    track.addEventListener('mousedown', recordPress, true);
+    track.addEventListener('focusin', revealFocus);
+    track.addEventListener(scrollEvent, measure, { passive: true });
     return () => {
       observer.disconnect();
-      mql?.removeEventListener('change', syncWidth);
-      track.removeEventListener('scroll', measure);
+      text.disconnect();
+      cancelAnimationFrame(frame);
+      document.fonts?.removeEventListener('loadingdone', schedule);
+      track.removeEventListener('mousedown', recordPress, true);
+      track.removeEventListener('focusin', revealFocus);
+      track.removeEventListener(scrollEvent, measure);
     };
   }, [measure, unpinTrailing]);
 

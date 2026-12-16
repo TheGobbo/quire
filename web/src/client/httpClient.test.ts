@@ -1,8 +1,9 @@
+import { setImmediate as flushRequests } from 'node:timers/promises';
 import { describe, expect, it, vi } from 'vitest';
 import { makeTestVolumeSettings } from '@/state/store/testFixtures';
 import { buildStoredZip, isSessionExpiredError, LocalHttpQuireClient } from './httpClient';
 import {
-  type AssetBatchStageReport,
+  BeforeCommandError,
   type ImpositionPreviewResult,
   QuireError,
   type StagedBatchFilePayload,
@@ -35,7 +36,45 @@ function sessionExpiredResponse(): Response {
   );
 }
 
+function toolReply(payload: unknown) {
+  return { result: { content: [{ type: 'text', text: JSON.stringify(payload) }] } };
+}
+
 describe('LocalHttpQuireClient', () => {
+  it('processes peer edits once even if a later thumbnail arrives before the older command', async () => {
+    const client = makeClient();
+    const headers = (revision: number, book: number, sid = 'current') => ({
+      'Mcp-Session-Id': sid,
+      'X-Quire-Library-Revision': String(revision),
+      'X-Quire-Book-Asset-Revision': String(book),
+    });
+    const limits = toolReply({ memory_profile: 'balanced' });
+    const replies = [
+      jsonResponse({ result: {} }, 200, headers(0, 0)),
+      new Response(null, { status: 204, headers: headers(8, 5) }),
+      jsonResponse(limits, 200, headers(5, 5)),
+      jsonResponse(limits, 200, headers(8, 5)),
+      jsonResponse(limits, 200, headers(14, 14, 'retired')),
+      jsonResponse(limits, 200, headers(9, 5)),
+      jsonResponse(limits, 200, headers(10, 10)),
+    ];
+    vi.stubGlobal('fetch', async () => replies.shift() ?? new Response(null, { status: 204 }));
+    const listener = vi.fn();
+    try {
+      await client.init();
+      const unsubscribe = client.onLibraryChange(listener);
+      expect(await client.getAssetPreview('gone', 'pages')).toBeNull();
+      for (let i = 0; i < 4; i++) await client.checkLibrary();
+      expect(listener.mock.calls).toEqual([[true], [false]]);
+      unsubscribe();
+      await client.checkLibrary();
+      expect(listener).toHaveBeenCalledTimes(2);
+    } finally {
+      await client.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('detects 404 session-expired errors via isSessionExpiredError', () => {
     expect(isSessionExpiredError(404, '{"error":"gone","code":"session_expired"}')).toBe(true);
     expect(isSessionExpiredError(404, '{"error":"session asset missing","code":"asset_not_found"}')).toBe(false);
@@ -43,6 +82,118 @@ describe('LocalHttpQuireClient', () => {
     expect(isSessionExpiredError(404, '{"error":"session expired"}')).toBe(false);
     expect(isSessionExpiredError(404, 'Asset not found')).toBe(false);
     expect(isSessionExpiredError(500, 'session expired')).toBe(false);
+  });
+
+  it.each(['upload', 'command'])('distinguishes a lost %s reply during an import', async (stage) => {
+    const client = makeClient();
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'DELETE') return new Response(null, { status: 204 });
+      if (String(input).includes('/api/upload')) {
+        if (stage === 'command') return jsonResponse({ upload_id: 'up' });
+      } else if (JSON.parse(String(init?.body)).method === 'initialize') {
+        return jsonResponse({ result: {} }, 200, { 'Mcp-Session-Id': 'sid' });
+      }
+      throw new TypeError('Failed to fetch');
+    });
+    try {
+      await client.init();
+      const result = await client.importManuscript('book.md', new Uint8Array([1])).catch((e) => e);
+      expect(result).toMatchObject({ code: 'network_error' });
+      expect(result instanceof BeforeCommandError).toBe(stage === 'upload');
+    } finally {
+      await client.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('rejects unreadable native replies without acknowledging or repeating a write', async () => {
+    const client = makeClient();
+    const invalid = [
+      new Response(''), new Response('{'), jsonResponse({}), jsonResponse({ result: {} }),
+      jsonResponse({ result: { content: [{ text: '{' }] } }), jsonResponse(toolReply(null)), jsonResponse(toolReply({})),
+      jsonResponse({ ...toolReply({ node_id: 1 }), id: -1 }),
+    ];
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ result: {} }, 200, { 'Mcp-Session-Id': 'sid' }));
+    for (const reply of invalid) fetchMock.mockResolvedValueOnce(reply);
+    const failure = { code: 'invalid_input', message: 'Rejected', reason: 'empty_file' };
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      result: { isError: true, _meta: { quire_error: failure } },
+    }));
+    fetchMock.mockResolvedValueOnce(jsonResponse(toolReply([])));
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      await client.init();
+      for (let i = 0; i < invalid.length; i++) {
+        await expect(client.updateNode(1, 'New title')).rejects.toMatchObject({ code: 'invalid_response' });
+      }
+      await expect(client.updateNode(1, 'Rejected')).rejects.toMatchObject({
+        code: failure.code, message: failure.message, detail: { reason: failure.reason },
+      });
+      await expect(client.inspectImages(1)).resolves.toEqual([]);
+      expect(fetchMock).toHaveBeenCalledTimes(invalid.length + 3);
+    } finally {
+      await client.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('only acknowledges shutdown on an explicit positive response and never retries it', async () => {
+    const client = makeClient();
+    const invalid = [
+      new Response(null, { status: 204 }), new Response('{'), jsonResponse({}),
+      ...[null, false, 1, 'true'].map((shutting_down) => jsonResponse({ shutting_down })),
+    ];
+    const send = vi.fn();
+    for (const reply of invalid) send.mockResolvedValueOnce(reply);
+    send.mockResolvedValueOnce(jsonResponse({ shutting_down: true }));
+    vi.stubGlobal('fetch', send);
+    try {
+      for (let i = 0; i < invalid.length; i++) {
+        await expect(client.shutdownServer()).rejects.toMatchObject({ code: 'invalid_response' });
+      }
+      await expect(client.shutdownServer()).resolves.toBeUndefined();
+      expect(send).toHaveBeenCalledTimes(invalid.length + 1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('returns control after a stalled shutdown without repeating the request', async () => {
+    vi.useFakeTimers();
+    const send = vi.fn((_url: string, { signal }: RequestInit) =>
+      new Promise<Response>((_, reject) => signal?.addEventListener('abort', () => reject(signal.reason))),
+    );
+    vi.stubGlobal('fetch', send);
+    try {
+      const reply = makeClient().shutdownServer();
+      const failed = expect(reply).rejects.toMatchObject({ code: 'network_error' });
+      expect(vi.getTimerCount()).toBeGreaterThan(0);
+      await vi.runAllTimersAsync();
+      await failed;
+      expect(send).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it('a missing upload handle stops before the tool call', async () => {
+    const client = makeClient();
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ result: {} }, 200, { 'Mcp-Session-Id': 'sid' }))
+      .mockResolvedValueOnce(jsonResponse({}));
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      await client.init();
+      const failure = await client.importManuscript('book.md', new Uint8Array([1])).catch((e) => e);
+      expect(failure).toBeInstanceOf(BeforeCommandError);
+      expect(failure).toMatchObject({ code: 'invalid_response' });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      await client.dispose();
+      vi.unstubAllGlobals();
+    }
   });
 
   it('avoids copying full ArrayBuffer uploads while still copying subarray slices', async () => {
@@ -96,12 +247,295 @@ describe('LocalHttpQuireClient', () => {
     }
   });
 
+  it('requests proofs only for the full-volume views that precede print preflight', async () => {
+    const requests: unknown[] = [];
+    const warnings = [{ code: 'dropped_content', page: 6, message: 'Missing annotation', informational: false }];
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'DELETE') return new Response(null, { status: 204 });
+      if (String(input).includes('/api/files/')) return new Response(new Uint8Array([1]));
+      const { id, method, params } = JSON.parse(String(init?.body));
+      if (method === 'initialize') {
+        return jsonResponse({ jsonrpc: '2.0', id, result: {} }, 200, { 'Mcp-Session-Id': 'sid' });
+      }
+      requests.push(params);
+      return jsonResponse({
+        jsonrpc: '2.0', id,
+        result: { content: [{ type: 'text', text: JSON.stringify({
+          download_url: '/api/files/print', structured_warnings: warnings,
+        }) }] },
+      });
+    });
+    const client = makeClient();
+    try {
+      await client.init();
+      await client.compileBook(2);
+      await client.imposePdf(2);
+      await client.imposePdf(2, 3);
+      expect(await client.exportAllSignaturesZip(2)).toEqual({
+        bytes: new Uint8Array([1]), structured_warnings: warnings,
+      });
+      expect(requests).toEqual([
+        { name: 'compile_book', arguments: { volume_id: 2, proof: true } },
+        { name: 'impose_pdf', arguments: { volume_id: 2, proof: true } },
+        { name: 'impose_pdf', arguments: { volume_id: 2, signature_index: 3 } },
+        { name: 'impose_pdf', arguments: { volume_id: 2, all_signatures_zip: true } },
+      ]);
+    } finally {
+      await client.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('bounds mixed bursts through body completion, keeping commands independent of retired previews', async () => {
+    const started: string[] = [];
+    const held: Array<() => void> = [];
+    let peak = 0;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (init?.method === 'DELETE') return new Response(null, { status: 204 });
+      const rpc = JSON.parse(String(init?.body ?? '{}'));
+      if (rpc.method === 'initialize') {
+        return jsonResponse({ result: {} }, 200, { 'Mcp-Session-Id': 'sid' });
+      }
+      const name = url.searchParams.get('id') ?? rpc.params.name;
+      started.push(name);
+      if (name === 'undo') return jsonResponse({ code: 'server_busy', error: 'busy' }, 503);
+      if (name === 'offline') throw new TypeError('offline');
+      // Headers arrive immediately. The server still owns the slot until it finishes writing.
+      return new Response(new ReadableStream({
+        start(controller) {
+          held.push(() => {
+            controller.enqueue(new TextEncoder().encode(rpc.method ? '{"result":{}}' : name));
+            controller.close();
+          });
+          peak = Math.max(peak, held.length);
+        },
+      }));
+    });
+    const client = makeClient();
+    try {
+      await client.init();
+      const categories = ['initials', 'ornaments', 'pages', undefined] as const;
+      const previews = Array.from({ length: 40 }, (_, i) => ({
+        id: `thumb-${i}`,
+        category: categories[i % categories.length],
+        controller: new AbortController(),
+      }));
+      const batch = Promise.all(previews.map(({ id, category, controller }) =>
+        client.getAssetPreview(id, category, controller.signal),
+      ));
+      await flushRequests();
+      for (let i = 1; i < previews.length; i += 3) previews[i].controller.abort();
+
+      const reads = Array.from({ length: 8 }, (_, i) => client.getAssetBytes(`original-${i}`));
+      const mutation = expect(client.undo()).rejects.toMatchObject({ code: 'server_busy' });
+      const offline = expect(client.getAssetPreview('offline')).rejects.toMatchObject({
+        code: 'network_error',
+      });
+      const last = client.getAssetPreview('last');
+      await flushRequests();
+      expect(started).toEqual(['thumb-0', 'original-0', 'original-1']);
+      // Let all the interactive work finish while the first preview is still streaming.
+      while (held.length > 1) {
+        held.pop()!();
+        await flushRequests();
+      }
+      await Promise.all([...reads, mutation]);
+      expect(started.filter((id) => id === 'undo')).toHaveLength(1);
+      while (held.length) {
+        held.shift()!();
+        await flushRequests();
+      }
+      await Promise.all([batch, offline, last]);
+      expect(peak).toBe(3);
+      expect(started.filter((id) => id.startsWith('thumb-'))).toEqual(
+        previews.filter(({ controller }) => !controller.signal.aborted).map(({ id }) => id),
+      );
+      expect(started.slice(-2)).toEqual(['offline', 'last']);
+    } finally {
+      await client.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each(['closeProject', 'dispose'] as const)(
+    'lets %s bypass a saturated session and retires waiting commands and previews',
+    async (exit) => {
+      const started: string[] = [];
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input));
+        const rpc = JSON.parse(String(init?.body ?? '{}'));
+        if (rpc.method === 'initialize') {
+          return jsonResponse({ result: {} }, 200, { 'Mcp-Session-Id': 'sid' });
+        }
+        if (init?.method === 'DELETE' || url.pathname === '/api/close') {
+          started.push('exit');
+          return jsonResponse({ closed: true });
+        }
+        started.push(url.searchParams.get('id') ?? rpc.params.name);
+        await gate;
+        return sessionExpiredResponse();
+      });
+      const client = makeClient();
+      try {
+        await client.init();
+        const settled = Promise.allSettled([
+          client.getAssetPreview('first'), client.getAssetPreview('queued', 'ornaments'),
+          client.inspectStructure(), client.inspectStructure(), client.undo(),
+        ]);
+        await flushRequests();
+        await client[exit]();
+        release();
+        const results = await settled;
+        expect(started).toEqual(['first', 'inspect_structure', 'inspect_structure', 'exit']);
+        for (const result of results) {
+          expect(result).toMatchObject({ status: 'rejected', reason: { code: 'no_project' } });
+        }
+      } finally {
+        release();
+        await client.dispose();
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
+  it.each(['preview', 'command'])(
+    'retires the session on an expired %s before sending waiting book or library reads',
+    async (source) => {
+      let session = 0;
+      const reads: string[] = [];
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (init?.method === 'DELETE') return new Response(null, { status: 204 });
+        const url = new URL(String(input));
+        const rpc = JSON.parse(String(init?.body ?? '{}'));
+        if (rpc.method === 'initialize') {
+          return jsonResponse({ result: {} }, 200, { 'Mcp-Session-Id': `sid-${++session}` });
+        }
+        if (rpc.params?.name === 'set_session_limits') return jsonResponse(toolReply({ memory_profile: 'fast' }));
+        if (rpc.params?.name === 'inspect_structure') return sessionExpiredResponse();
+        const sid = new Headers(init?.headers).get('Mcp-Session-Id');
+        reads.push(`${sid}:${url.searchParams.get('id')}`);
+        if (source === 'preview' && sid === 'sid-1') return sessionExpiredResponse();
+        await gate;
+        return new Response('asset');
+      });
+      const client = makeClient();
+      try {
+        await client.init();
+        await client.setMemoryProfile('fast');
+        const lost = vi.fn();
+        client.onSessionLost(lost);
+        const first = client.getAssetPreview('first');
+        const book = client.getAssetPreview('book');
+        const library = client.getAssetPreview('library', 'pages');
+        const results = Promise.allSettled([first, book, library]);
+        if (source === 'command') {
+          await expect(client.inspectStructure()).rejects.toMatchObject({ code: 'session_expired' });
+        }
+        release();
+        const [, stale, recovered] = await results;
+        expect(stale).toMatchObject({ status: 'rejected', reason: { code: 'session_expired' } });
+        expect(recovered.status).toBe('fulfilled');
+        expect(reads).toEqual(['sid-1:first', 'sid-2:library']);
+        expect(lost).toHaveBeenCalledTimes(1);
+        expect(session).toBe(2);
+      } finally {
+        release();
+        await client.dispose();
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
+  it.each(['closeProject', 'dispose'] as const)(
+    'finishes a replacement handshake during %s without replaying old reads',
+    async (exit) => {
+      const calls: string[] = [];
+      let session = 0;
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+        const rpc = JSON.parse(String(init?.body ?? '{}'));
+        if (rpc.method === 'initialize') {
+          if (++session > 1) await gate;
+          return jsonResponse({ result: {} }, 200, { 'Mcp-Session-Id': `sid-${session}` });
+        }
+        const id = new URL(String(input)).searchParams.get('id');
+        const name = id ?? rpc.params?.name ?? init?.method;
+        calls.push(`${name}:${new Headers(init?.headers).get('Mcp-Session-Id')}`);
+        if (id) return sessionExpiredResponse();
+        return jsonResponse({ result: { content: [{ text: '{"projects":[]}' }] } });
+      });
+      const client = makeClient();
+      try {
+        await client.init();
+        const old = expect(client.getAssetPreview('old', 'pages')).rejects.toMatchObject({ code: 'no_project' });
+        await flushRequests();
+        expect(session).toBe(2);
+        const closing = client[exit]();
+        release();
+        await Promise.all([old, closing]);
+        if (exit === 'closeProject') await client.listBookshelf();
+        const final = exit === 'closeProject' ? 'list_bookshelf' : 'DELETE';
+        expect(calls).toEqual(['old:sid-1', `${final}:sid-2`]);
+      } finally {
+        release();
+        await client.dispose();
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
+  it('preserves preview mode across library retries and keeps raw downloads separate', async () => {
+    const requests: string[] = [];
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (init?.method === 'DELETE') return new Response(null, { status: 204 });
+      if (url.pathname === '/mcp') {
+        const req = JSON.parse(String(init?.body)) as { id: number };
+        return jsonResponse({ jsonrpc: '2.0', id: req.id, result: {} }, 200, {
+          'Mcp-Session-Id': `sid-${requests.length}`,
+        });
+      }
+      requests.push(url.search);
+      if (requests.length === 1) return sessionExpiredResponse();
+      if (url.searchParams.has('preview')) return new Response(null, { status: 204 });
+      return new Response(new Uint8Array([1, 2, 3]), {
+        headers: { 'Content-Disposition': 'attachment; filename="plate_2.png"' },
+      });
+    });
+    try {
+      const client = makeClient();
+      await client.init();
+      expect(await client.getAssetPreview('plate', 'pages')).toBeNull();
+      expect(await client.getAssetPreview('plate')).toBeNull();
+      expect(await client.getAssetBytes('plate')).toMatchObject({
+        bytes: new Uint8Array([1, 2, 3]), export_name: 'plate_2.png',
+      });
+      expect(requests).toEqual([
+        '?id=plate&category=pages&preview=1',
+        '?id=plate&category=pages&preview=1',
+        '?id=plate&preview=1',
+        '?id=plate&download=1',
+      ]);
+      await client.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('waits for session init on getAssetBytes and previewImposition, and handles 404 session expiry cleanly', async () => {
     let releaseInit!: () => void;
     let initCalls = 0;
     let assetCalls = 0;
     const callOrder: string[] = [];
     const previewRes: ImpositionPreviewResult = {
+      sig_index: 0,
+      sheet_index: 0,
       sheet: {
         sheet_w: 297,
         sheet_h: 210,
@@ -132,6 +566,7 @@ describe('LocalHttpQuireClient', () => {
         leading_blank_pages: 0,
         trailing_blank_pages: 0,
         sheets_per_sig: [1],
+        minimum_sheets: 1,
         total_sheets: 1,
         pages_per_sheet: 4,
       },
@@ -163,6 +598,11 @@ describe('LocalHttpQuireClient', () => {
         return new Response(null, { status: 204 });
       }
       if (url.includes('/api/impose/preview')) {
+        const { source_volume_id } = JSON.parse(String(init?.body));
+        if (source_volume_id != null) {
+          callOrder.push('pdf:' + source_volume_id);
+          return sessionExpiredResponse();
+        }
         callOrder.push('preview');
         return jsonResponse(previewRes);
       }
@@ -210,6 +650,13 @@ describe('LocalHttpQuireClient', () => {
         code: 'session_expired',
       });
       expect(onSessionLost).toHaveBeenCalledTimes(1);
+
+      // A new session has no measured PDF pages. Never retry it as a schematic.
+      await expect(client.previewImposition(makeTestVolumeSettings().imposition, {}, 3))
+        .rejects.toMatchObject({ code: 'session_expired' });
+      expect(callOrder.filter((call) => call.startsWith('pdf:') || call === 'preview'))
+        .toEqual(['preview', 'pdf:3']);
+      expect(onSessionLost).toHaveBeenCalledTimes(2);
 
       await client.dispose();
     } finally {
@@ -418,8 +865,8 @@ describe('LocalHttpQuireClient', () => {
         { digest, name: 'Crashy.ttf', is_system_font: false },
         { digest: systemDigest, name: 'SystemSans.ttf', is_system_font: true },
       ]);
-      expect(await client.reenableQuarantinedFont(digest)).toBe(true);
-      expect(await client.reenableQuarantinedFont('other.ttf')).toBe(false);
+      expect(await client.reenableQuarantinedFont(digest)).toMatchObject({ changed: true });
+      expect(await client.reenableQuarantinedFont('other.ttf')).toMatchObject({ changed: false });
       expect(toolCalls.filter((a) => a.name === 'reenable_font')).toEqual([
         { name: 'reenable_font', asset_id: digest },
         { name: 'reenable_font', asset_id: 'other.ttf' },
@@ -454,7 +901,7 @@ describe('LocalHttpQuireClient', () => {
       const name = req.params?.name ?? '';
       tools.push(name);
       if (name === 'compile_book') compiles += 1;
-      const payload = name === 'compile_book' ? { download_url: `/api/files/pdf-${compiles}` } : {};
+      const payload = name === 'compile_book' ? { download_url: `/api/files/pdf-${compiles}` } : { state_version: 1 };
       return jsonResponse({
         jsonrpc: '2.0',
         id: req.id,
@@ -466,6 +913,11 @@ describe('LocalHttpQuireClient', () => {
       const client = makeClient();
       await client.init();
       await client.compileBook(1);
+      await client.getCompiledPdf(1);
+      expect(compiles).toBe(1);
+
+      await client.inspectPreset('{}');
+      expect(tools.at(-1)).toBe('inspect_preset');
       await client.getCompiledPdf(1);
       expect(compiles).toBe(1);
 
@@ -979,7 +1431,7 @@ describe('LocalHttpQuireClient', () => {
       return jsonResponse({
         jsonrpc: '2.0',
         id: req.id,
-        result: { content: [{ type: 'text', text: '{}' }] },
+        ...toolReply({ state_version: 1 }),
       });
     });
     vi.stubGlobal('fetch', fetchMock);
@@ -1015,6 +1467,8 @@ describe('LocalHttpQuireClient', () => {
         dryRun: false,
         expectedStateVersion: 10,
       });
+      await client.undo(11);
+      await client.redo(12);
 
       expect(calls).toEqual([
         {
@@ -1079,6 +1533,8 @@ describe('LocalHttpQuireClient', () => {
             expected_state_version: 10,
           },
         },
+        { name: 'undo', args: { expected_state_version: 11 } },
+        { name: 'redo', args: { expected_state_version: 12 } },
       ]);
 
       await client.dispose();
@@ -1112,7 +1568,7 @@ describe('LocalHttpQuireClient', () => {
         const text =
           name === 'discard_staged'
             ? JSON.stringify({ discarded: true })
-            : JSON.stringify({});
+            : JSON.stringify({ state_version: 1 });
         return jsonResponse({
           jsonrpc: '2.0',
           id: req.id,
@@ -1139,6 +1595,10 @@ describe('LocalHttpQuireClient', () => {
         ],
         1,
       );
+      await client.previewBookAssetBatch('batch-1', {
+        selectedAssetIds: ['img-1'],
+        expectedStateVersion: 12,
+      });
       await client.applyBookAssetBatch('batch-1', {
         selectedAssetIds: ['img-1'],
         expectedStateVersion: 12,
@@ -1157,16 +1617,18 @@ describe('LocalHttpQuireClient', () => {
         caseSensitive: true,
         dryRun: false,
         includeTitles: false,
+        captionPlacements: true,
         only: [{ node_id: 2, block_index: 0, ordinal: 1 }],
         expectedStateVersion: 14,
       });
       await client.applySmartTypography({
         dryRun: false,
+        captionPlacements: true,
         skip: [{ node_id: 2, block_index: 3, ordinal: 0 }],
         expectedStateVersion: 15,
       });
 
-      expect(uploadedFilenames).toEqual(['plates.zip', 'batch.zip']);
+      expect(uploadedFilenames).toEqual(['plates.zip', 'images.bin']);
       expect(toolCalls).toEqual([
         {
           name: 'stage_asset_batch',
@@ -1179,11 +1641,24 @@ describe('LocalHttpQuireClient', () => {
         {
           name: 'stage_asset_batch',
           args: {
+            bundle_upload_id: 'up-2',
             files: [
-              { filename: 'batch.zip', upload_id: 'up-2' },
-              { filename: 'huge.png', declared_size_bytes: 70 * 1024 * 1024 },
+              { filename: 'plate-01.png', mime: 'image/png', byte_offset: 0, byte_len: 3 },
+              {
+                filename: 'huge.png',
+                byte_offset: 3, byte_len: 0, declared_size_bytes: 70 * 1024 * 1024,
+              },
             ],
             volume_id: 1,
+          },
+        },
+        {
+          name: 'apply_asset_batch',
+          args: {
+            batch_id: 'batch-1',
+            selected_asset_ids: ['img-1'],
+            expected_state_version: 12,
+            dry_run: true,
           },
         },
         {
@@ -1234,6 +1709,7 @@ describe('LocalHttpQuireClient', () => {
             case_sensitive: true,
             dry_run: false,
             include_titles: false,
+            caption_placements: true,
             only: [{ node_id: 2, block_index: 0, ordinal: 1 }],
             expected_state_version: 14,
           },
@@ -1242,6 +1718,7 @@ describe('LocalHttpQuireClient', () => {
           name: 'smart_typography',
           args: {
             dry_run: false,
+            caption_placements: true,
             skip: [{ node_id: 2, block_index: 3, ordinal: 0 }],
             expected_state_version: 15,
           },
@@ -1254,231 +1731,119 @@ describe('LocalHttpQuireClient', () => {
     }
   });
 
-  describe('a replacement batch names only an archive the binder chose', () => {
-    const png = (seed: number) => new Uint8Array([0x89, 0x50, 0x4e, 0x47, seed]);
-    const chosenZip = () => new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0, 0]);
-    const loosePngs = (count: number): StagedBatchFilePayload[] =>
-      Array.from({ length: count }, (_, i) => ({
-        filename: `plate-${String(i + 1).padStart(3, '0')}.png`,
-        bytes: png(i),
-        mime: 'image/png',
-      }));
+  describe('one upload preserves the original illustration selection', () => {
+    const png = (i: number) => ({
+      filename: 'plate-' + i + '.png',
+      bytes: new Uint8Array([255, i, i >> 8, 0, 255]).subarray(1, 4),
+      mime: 'image/png',
+    });
+    const archive = { filename: 'plates.zip', bytes: new Uint8Array([0x50, 0x4b, 3, 4]) };
+    const skipped = { filename: 'huge.png', declaredSizeBytes: 70 * 1024 * 1024 };
+    const empty = { filename: 'empty.png', bytes: new Uint8Array(0), declaredSizeBytes: 0 };
+    const many = Array.from({ length: 257 }, (_, i) => png(i));
+    it('refuses missing bytes before upload and never replays a token on a fresh session', async () => {
+      const requests: string[] = [];
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (init?.method === 'DELETE') return new Response(null, { status: 204 });
+        if (String(input).includes('/api/upload')) {
+          requests.push('upload');
+          return jsonResponse({ upload_id: 'old-token' });
+        }
+        const req = JSON.parse(String(init?.body));
+        if (req.method === 'initialize') {
+          return jsonResponse({ result: {} }, 200, { 'Mcp-Session-Id': 'sid' });
+        }
+        requests.push(req.params.name);
+        return sessionExpiredResponse();
+      });
+      const client = makeClient();
+      try {
+        await client.init();
+        const lost = vi.fn();
+        client.onSessionLost(lost);
+        await expect(client.stageBookAssetBatchFiles([archive, { filename: 'missing.png' }]))
+          .rejects.toMatchObject({ code: 'invalid_input' });
+        expect(requests).toEqual([]);
+        await expect(client.stageBookAssetBatchFiles([png(0), archive]))
+          .rejects.toMatchObject({ code: 'session_expired' });
+        expect(requests).toEqual(['upload', 'stage_asset_batch']);
+        expect(lost).toHaveBeenCalledOnce();
+      } finally {
+        await client.dispose();
+        vi.unstubAllGlobals();
+      }
+    });
 
-    type Pick = {
-      pick: string;
-      stage: (client: LocalHttpQuireClient) => Promise<AssetBatchStageReport>;
-      archiveName: string | undefined;
-    };
-    const picks: Pick[] = [
-      {
-        pick: 'loose files only',
-        stage: (c) => c.stageBookAssetBatchFiles(loosePngs(2), 1),
-        archiveName: undefined,
-      },
-      {
-        pick: 'more loose files than the upload store holds',
-        stage: (c) => c.stageBookAssetBatchFiles(loosePngs(257), 1),
-        archiveName: undefined,
-      },
-      {
-        pick: 'loose files with one too large to read',
-        stage: (c) =>
-          c.stageBookAssetBatchFiles(
-            [...loosePngs(1), { filename: 'huge.png', declaredSizeBytes: 70 * 1024 * 1024 }],
-            1,
-          ),
-        archiveName: undefined,
-      },
-      {
-        pick: 'loose files with one name that cannot be an archive entry',
-        stage: (c) =>
-          c.stageBookAssetBatchFiles(
-            [...loosePngs(1), { filename: '../outside.png', bytes: png(9), mime: 'image/png' }],
-            1,
-          ),
-        archiveName: undefined,
-      },
-      {
-        pick: 'a chosen ZIP opened as an archive',
-        stage: (c) => c.stageBookAssetBatchZip('plates.zip', chosenZip(), 1),
-        archiveName: 'plates.zip',
-      },
-      {
-        pick: 'a chosen ZIP among the loose files',
-        stage: (c) => c.stageBookAssetBatchFiles([{ filename: 'plates.zip', bytes: chosenZip() }], 1),
-        archiveName: 'plates.zip',
-      },
-      {
-        pick: 'a chosen ZIP with loose files',
-        stage: (c) =>
-          c.stageBookAssetBatchFiles([{ filename: 'plates.zip', bytes: chosenZip() }, ...loosePngs(2)], 1),
-        archiveName: 'plates.zip',
-      },
+    const picks: Array<[string, StagedBatchFilePayload[]]> = [
+      ['two loose images', [png(0), png(1)]],
+      ['more loose files than upload slots', many],
+      ['empty and skipped files', [empty, skipped]],
+      ['a skipped file between loaded files', [png(0), skipped, png(1)]],
+      ['unusual and duplicate names', [png(0), { ...png(1), filename: '../outside.png' }, png(0)]],
+      ['an archive among named files', [archive]],
+      ['an archive before loose files', [archive, ...many]],
+      ['an archive after loose files', [...many, archive]],
+      ['two archives around loose files', [archive, ...many, { ...archive, filename: 'other.zip' }]],
     ];
 
-    it.each(picks)('$pick', async ({ stage, archiveName }) => {
-      // The fake server records an archive name the way `stage_asset_batch` does: a single archive
-      // source takes `filename` or else the name it was uploaded under, and a `files` entry whose
-      // bytes are a ZIP lends the batch that entry's name.
-      const uploads = new Map<string, { name: string; bytes: Uint8Array }>();
-      const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = String(input);
-        if (url.includes('/api/upload')) {
-          const id = `up-${uploads.size + 1}`;
-          const body = init?.body;
-          const bytes = body instanceof ArrayBuffer ? new Uint8Array(body) : (body as Uint8Array);
-          uploads.set(id, { name: new URL(url).searchParams.get('filename') ?? '', bytes });
-          return jsonResponse({ upload_id: id });
-        }
-        if (!url.endsWith('/mcp')) throw new Error(`Unexpected URL: ${url}`);
+    it.each(picks)('%s', async (_, files) => {
+      const uploads: Uint8Array[] = [];
+      const calls: unknown[] = [];
+      const source = files.includes(archive) ? archive.filename : undefined;
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
         if (init?.method === 'DELETE') return new Response(null, { status: 204 });
-        const req = JSON.parse(String(init?.body ?? '{}')) as {
-          id: number;
-          method: string;
-          params?: { name?: string; arguments?: Record<string, unknown> };
-        };
+        if (String(input).includes('/api/upload')) {
+          uploads.push(new Uint8Array(init?.body as ArrayBuffer));
+          return jsonResponse({ upload_id: 'bundle' });
+        }
+        const req = JSON.parse(String(init?.body));
         if (req.method === 'initialize') {
-          return jsonResponse({ jsonrpc: '2.0', id: req.id, result: {} }, 200, {
-            'Mcp-Session-Id': 'sid-batch-name',
-          });
+          return jsonResponse({ result: {} }, 200, { 'Mcp-Session-Id': 'sid' });
         }
-        const args = req.params?.arguments ?? {};
-        const isZip = (b: Uint8Array) => b[0] === 0x50 && b[1] === 0x4b;
-        let recorded: string | undefined;
-        if (Array.isArray(args.files)) {
-          const entries = args.files as Array<{ filename: string; upload_id?: string }>;
-          recorded = entries.find((e) => e.upload_id && isZip(uploads.get(e.upload_id)!.bytes))?.filename;
-        } else {
-          recorded = (args.filename as string | undefined) ?? uploads.get(args.upload_id as string)!.name;
-        }
-        const report = {
-          batch_id: 'batch-1',
-          volume_id: 1,
-          state_version: 1,
-          ...(recorded !== undefined ? { source_zip_name: recorded } : {}),
-          total_files: 0,
-          matched_count: 0,
-          unchanged_count: 0,
-          too_large_count: 0,
-          unreadable_count: 0,
-          ambiguous_count: 0,
-          unmatched_count: 0,
-          unmatched_omitted: 0,
-          rows: [],
-        };
-        return jsonResponse({
-          jsonrpc: '2.0',
-          id: req.id,
-          result: { content: [{ type: 'text', text: JSON.stringify(report) }] },
-        });
+        calls.push(req.params);
+        return jsonResponse(toolReply({ batch_id: 'staged', source_zip_name: source }));
       });
-      vi.stubGlobal('fetch', fetchMock);
+      const client = makeClient();
       try {
-        const client = makeClient();
         await client.init();
-        const report = await stage(client);
-        expect(report.source_zip_name).toBe(archiveName);
-        expect('source_zip_name' in report).toBe(archiveName !== undefined);
-        await client.dispose();
+        const report = await client.stageBookAssetBatchFiles(files, 1);
+        expect(report.source_zip_name).toBe(source);
+        expect('source_zip_name' in report).toBe(source !== undefined);
+        const expected = files.flatMap((file) => Array.from(file.bytes ?? []));
+        expect(uploads).toEqual(expected.length ? [new Uint8Array(expected)] : []);
+        let offset = 0;
+        const ranges = files.map((file) => {
+          const byteLen = file.bytes?.length ?? 0;
+          const entry = {
+            filename: file.filename,
+            mime: file.mime,
+            byte_offset: offset,
+            byte_len: byteLen,
+            declared_size_bytes: file.declaredSizeBytes,
+          };
+          offset += byteLen;
+          return entry;
+        });
+        expect(calls).toEqual([{
+          name: 'stage_asset_batch',
+          arguments: {
+            ...(expected.length ? { bundle_upload_id: 'bundle' } : {}),
+            volume_id: 1,
+            files: ranges,
+          },
+        }]);
       } finally {
+        await client.dispose();
         vi.unstubAllGlobals();
       }
     });
   });
 
-  it('packs 257 loose batch files into a single Stored ZIP upload so Local Native matches MAX_BATCH_FILES', async () => {
-    const uploadedBodies: Uint8Array[] = [];
-    const uploadedFilenames: string[] = [];
-    const toolCalls: Array<{ name: string; args: Record<string, unknown> }> = [];
-    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-      if (url.endsWith('/mcp')) {
-        const req = JSON.parse(String(init?.body ?? '{}')) as {
-          id?: number;
-          method: string;
-          params?: { name?: string; arguments?: Record<string, unknown> };
-        };
-        if (req.method === 'initialize') {
-          return jsonResponse(
-            { jsonrpc: '2.0', id: req.id, result: { protocolVersion: '2025-03-26' } },
-            200,
-            { 'Mcp-Session-Id': 'sid-batch-257' },
-          );
-        }
-        if (req.method === 'notifications/initialized') {
-          return new Response('', { status: 202 });
-        }
-        const name = req.params?.name ?? '';
-        toolCalls.push({ name, args: req.params?.arguments ?? {} });
-        return jsonResponse({
-          jsonrpc: '2.0',
-          id: req.id,
-          result: {
-            content: [
-              {
-                type: 'text',
-                text: JSON.stringify({
-                  batch_id: 'batch-257',
-                  volume_id: 1,
-                  state_version: 2,
-                  total_files: 257,
-                  matched_count: 257,
-                  unchanged_count: 0,
-                  too_large_count: 0,
-                  unreadable_count: 0,
-                  ambiguous_count: 0,
-                  unmatched_count: 0,
-                  unmatched_omitted: 0,
-                  rows: [],
-                }),
-              },
-            ],
-          },
-        });
-      }
-      if (url.includes('/api/upload')) {
-        const parsed = new URL(url);
-        uploadedFilenames.push(parsed.searchParams.get('filename') ?? '');
-        const body = init?.body;
-        if (body instanceof Uint8Array) {
-          uploadedBodies.push(body);
-        } else if (body instanceof ArrayBuffer) {
-          uploadedBodies.push(new Uint8Array(body));
-        } else {
-          throw new Error('Expected binary upload body');
-        }
-        return jsonResponse({ upload_id: 'up-batch-zip' });
-      }
-      throw new Error(`Unexpected URL: ${url}`);
-    });
-    vi.stubGlobal('fetch', fetchMock);
-    try {
-      const client = makeClient();
-      await client.init();
-
-      const files = Array.from({ length: 257 }, (_, i) => ({
-        filename: `plate-${String(i + 1).padStart(3, '0')}.png`,
-        bytes: new TextEncoder().encode(i === 0 ? '123456789' : `img-${i + 1}`),
-        mime: 'image/png',
-      }));
-      const report = await client.stageBookAssetBatchFiles(files, 1);
-
-      expect(report.batch_id).toBe('batch-257');
-      expect(uploadedFilenames).toEqual(['batch.zip']);
-      expect(uploadedBodies).toHaveLength(1);
-      expect(toolCalls).toEqual([
-        {
-          name: 'stage_asset_batch',
-          args: {
-            upload_id: 'up-batch-zip',
-            filename: 'batch.zip',
-            volume_id: 1,
-          },
-        },
-      ]);
-
-      // Verify Stored ZIP framing, EOCD count = 257, and standard IEEE CRC32 check vector.
-      const zip = uploadedBodies[0]!;
+  it('retains the Stored ZIP framing and IEEE CRC32 of Combine bundles', () => {
+    const bytes = new TextEncoder().encode('123456789');
+    const entries = Array.from({ length: 257 }, (_, i) => ({ name: 'f' + i + '.bin', bytes }));
+    for (const files of [entries.slice(0, 1), entries]) {
+      const zip = buildStoredZip(files);
       const view = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
       expect(view.getUint32(0, true)).toBe(0x04034b50);
       expect(view.getUint16(6, true)).toBe(0x0800);
@@ -1486,19 +1851,8 @@ describe('LocalHttpQuireClient', () => {
       expect(view.getUint32(14, true)).toBe(0xcbf43926);
       const eocdPos = zip.byteLength - 22;
       expect(view.getUint32(eocdPos, true)).toBe(0x06054b50);
-      expect(view.getUint16(eocdPos + 8, true)).toBe(257);
-      expect(view.getUint16(eocdPos + 10, true)).toBe(257);
-
-      // Verify standalone helper also preserves exact filenames and payloads.
-      const tiny = buildStoredZip([{ name: 'f0/plate-001.png', bytes: new Uint8Array([1, 2, 3]) }]);
-      const tinyView = new DataView(tiny.buffer, tiny.byteOffset, tiny.byteLength);
-      expect(tinyView.getUint32(0, true)).toBe(0x04034b50);
-      expect(tinyView.getUint32(tiny.byteLength - 22, true)).toBe(0x06054b50);
-      expect(tinyView.getUint16(tiny.byteLength - 14, true)).toBe(1);
-
-      await client.dispose();
-    } finally {
-      vi.unstubAllGlobals();
+      expect(view.getUint16(eocdPos + 8, true)).toBe(files.length);
+      expect(view.getUint16(eocdPos + 10, true)).toBe(files.length);
     }
   });
 
@@ -1531,7 +1885,7 @@ describe('LocalHttpQuireClient', () => {
       const args = req.params?.arguments ?? {};
       const name = req.params?.name ?? '';
       calls.push({ name, args });
-      const reply = replies[name] ?? {};
+      const reply = replies[name] ?? { state_version: 1 };
       return jsonResponse({
         jsonrpc: '2.0',
         id: req.id,
@@ -1616,16 +1970,26 @@ describe('LocalHttpQuireClient', () => {
 
   it('sends each structure, text, host, and session-limit call as its own MCP tool with flat arguments', async () => {
     const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
+    const proofWarnings = [{
+      code: 'general',
+      page: 4,
+      message: 'Unreadable annotation',
+      detail: { kind: 'source_pdf_unflattened_annotations', page: 4, count: 1 },
+    }];
     const replies: Record<string, unknown> = {
       group_nodes: { created_node_id: 9 },
       ungroup_node: { node_id: 9, restored_children: 2 },
       update_node: { node_id: 4, excluded: false },
       delete_blocks: { deleted: 1 },
-      export_test_print: { download_url: '/api/files/tok-test-print' },
+      export_test_print: { download_url: '/api/files/tok-test-print', structured_warnings: proofWarnings },
       export_preset: { name: 'House', preset_json: '{}', bytes: 2 },
       discard_staged: { kind: 'manuscript', discarded: true },
+      list_local_assets: { library: { library_revision: 'reviewed' } },
+      reenable_font: { reenabled: true },
       register_font: { filenames: ['a.ttf'], loaded_font_families: ['A'] },
+      register_local_asset: { project_changed: true },
       remove_local_asset: { removed: true },
+      remove_fonts: { removed: true, project_changed: false, state_version: 9 },
       list_bookshelf: { projects: [] },
       delete_from_bookshelf: { project_id: 'p', deleted: true },
     };
@@ -1658,7 +2022,7 @@ describe('LocalHttpQuireClient', () => {
       return jsonResponse({
         jsonrpc: '2.0',
         id: req.id,
-        result: { content: [{ type: 'text', text: JSON.stringify(replies[name] ?? {}) }] },
+        result: { content: [{ type: 'text', text: JSON.stringify(replies[name] ?? { state_version: 1 }) }] },
       });
     });
     vi.stubGlobal('fetch', fetchMock);
@@ -1675,18 +2039,32 @@ describe('LocalHttpQuireClient', () => {
       await client.editBlock(4, 0, { align: 'center' });
       await client.deleteBlock(4, 2);
       const pdf = await client.exportTestPrintPdf(1, { page: 3, imposedSheet: true });
-      expect(Array.from(pdf)).toEqual([0x25, 0x50, 0x44, 0x46]);
+      expect(pdf).toEqual({
+        bytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
+        structured_warnings: proofWarnings,
+      });
       expect((await client.exportPreset({ name: 'House' })).bytes).toBe(2);
       await client.applyPreset('{}', { volumeId: 2 });
       expect(await client.discardReplaceManuscript('stage-1')).toBe(true);
       await client.loadProjectArchive('p.quire', bytes);
-      expect((await client.registerUserFont('a.ttf', bytes)).filenames).toEqual(['a.ttf']);
-      await client.registerCraftAsset('initials', 'drop-a', 'a.png', bytes);
-      expect(await client.removeLocalAsset('initials', 'drop-a')).toBe(true);
+      const revision = (await client.listLocalAssets()).library_revision;
+      expect((await client.registerUserFont('a.ttf', bytes, true, revision)).filenames).toEqual(['a.ttf']);
+      expect(await client.reenableQuarantinedFont('a.ttf', revision)).toMatchObject({ changed: true });
+      expect(await client.registerCraftAsset('initials', 'drop-a', 'a.png', bytes, true, revision)).toMatchObject({
+        project_changed: true,
+      });
+      expect(await client.removeLocalAsset('initials', 'drop-a', revision)).toMatchObject({ changed: true });
+      await client.removeLocalAsset('initials', 'other');
+      expect(await client.removeFonts(['a.ttf', 'b.ttf'], revision, 7)).toEqual({
+        changed: true, project_changed: false, state_version: 9,
+      });
+      await client.removeFonts(['c.ttf'], revision);
+      replies.remove_fonts = { removed: true };
+      await expect(client.removeFonts(['d.ttf'], revision, 9)).rejects.toMatchObject({ code: 'invalid_response' });
       expect(await client.listBookshelf()).toEqual([]);
       await client.saveToBookshelf(undefined, 'Draft');
-      await client.openFromBookshelf('p', 'cp-1');
-      expect(await client.deleteFromBookshelf('p')).toBe(true);
+      await client.openFromBookshelf('p', 'cp-1', 'original');
+      expect(await client.deleteFromBookshelf('p', 'original')).toBe(true);
       await client.setMemoryProfile('low_memory');
       await client.setMaxCompilePagesOverride(null);
 
@@ -1703,16 +2081,40 @@ describe('LocalHttpQuireClient', () => {
         { name: 'apply_preset', args: { preset_json: '{}', volume_id: 2 } },
         { name: 'discard_staged', args: { kind: 'manuscript', id: 'stage-1' } },
         { name: 'load_project_archive', args: { upload_id: 'up-1' } },
-        { name: 'register_font', args: { upload_id: 'up-2', overwrite: true } },
+        { name: 'list_local_assets', args: {} },
+        {
+          name: 'register_font',
+          args: { upload_id: 'up-2', overwrite: true, expected_library_revision: 'reviewed' },
+        },
+        {
+          name: 'reenable_font',
+          args: { asset_id: 'a.ttf', expected_library_revision: 'reviewed' },
+        },
         {
           name: 'register_local_asset',
-          args: { category: 'initials', asset_id: 'drop-a', upload_id: 'up-3', overwrite: true },
+          args: {
+            category: 'initials', asset_id: 'drop-a', upload_id: 'up-3', overwrite: true,
+            expected_library_revision: 'reviewed',
+          },
         },
-        { name: 'remove_local_asset', args: { category: 'initials', asset_id: 'drop-a' } },
+        {
+          name: 'remove_local_asset',
+          args: { category: 'initials', asset_id: 'drop-a', expected_library_revision: 'reviewed' },
+        },
+        { name: 'remove_local_asset', args: { category: 'initials', asset_id: 'other' } },
+        {
+          name: 'remove_fonts',
+          args: { filenames: ['a.ttf', 'b.ttf'], expected_library_revision: 'reviewed', expected_state_version: 7 },
+        },
+        { name: 'remove_fonts', args: { filenames: ['c.ttf'], expected_library_revision: 'reviewed' } },
+        {
+          name: 'remove_fonts',
+          args: { filenames: ['d.ttf'], expected_library_revision: 'reviewed', expected_state_version: 9 },
+        },
         { name: 'list_bookshelf', args: {} },
         { name: 'save_to_bookshelf', args: { label: 'Draft' } },
-        { name: 'open_from_bookshelf', args: { project_id: 'p', checkpoint: 'cp-1' } },
-        { name: 'delete_from_bookshelf', args: { project_id: 'p' } },
+        { name: 'open_from_bookshelf', args: { project_id: 'p', checkpoint: 'cp-1', book_key: 'original' } },
+        { name: 'delete_from_bookshelf', args: { project_id: 'p', book_key: 'original' } },
         { name: 'set_session_limits', args: { memory_profile: 'low_memory' } },
         { name: 'set_session_limits', args: { max_compile_pages: null } },
       ]);
@@ -1722,7 +2124,27 @@ describe('LocalHttpQuireClient', () => {
     }
   });
 
-  it('re-sends session limits while a fresh session initializes without waiting on itself', async () => {
+  it('rejects a limit change if its retry also expires', async () => {
+    let sid = 0;
+    vi.stubGlobal('fetch', async (_url: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'DELETE') return new Response(null, { status: 204 });
+      const req = JSON.parse(String(init?.body));
+      return req.method === 'initialize'
+        ? jsonResponse({ result: {} }, 200, { 'Mcp-Session-Id': `sid-${++sid}` })
+        : sessionExpiredResponse();
+    });
+    const client = makeClient();
+    try {
+      await client.init();
+      await expect(client.setMemoryProfile('low_memory')).rejects.toMatchObject({ code: 'session_expired' });
+      expect(sid).toBe(2);
+    } finally {
+      await client.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('re-sends only accepted session limits while a fresh session initializes without waiting on itself', async () => {
     let initCalls = 0;
     let inspectCalls = 0;
     const limitCalls: Array<{ sid: string; args: Record<string, unknown> }> = [];
@@ -1744,7 +2166,12 @@ describe('LocalHttpQuireClient', () => {
       }
       const sid = new Headers(init?.headers).get('Mcp-Session-Id') ?? '';
       if (req.params?.name === 'set_session_limits') {
-        limitCalls.push({ sid, args: req.params.arguments ?? {} });
+        const args = req.params.arguments ?? {};
+        limitCalls.push({ sid, args });
+        if (args.memory_profile === 'low_memory' || args.max_compile_pages === 200) {
+          const failure = { code: 'invalid_input', message: 'Refused' };
+          return jsonResponse({ result: { isError: true, _meta: { quire_error: failure } } });
+        }
       } else if (req.params?.name === 'inspect_structure') {
         inspectCalls += 1;
         if (inspectCalls === 1) return sessionExpiredResponse();
@@ -1752,7 +2179,7 @@ describe('LocalHttpQuireClient', () => {
       return jsonResponse({
         jsonrpc: '2.0',
         id: req.id,
-        result: { content: [{ type: 'text', text: '{}' }] },
+        ...toolReply({ state_version: 1 }),
       });
     });
     vi.stubGlobal('fetch', fetchMock);
@@ -1761,12 +2188,16 @@ describe('LocalHttpQuireClient', () => {
       await client.init();
       await client.setMemoryProfile('fast');
       await client.setMaxCompilePagesOverride(0);
+      await expect(client.setMemoryProfile('low_memory')).rejects.toMatchObject({ code: 'invalid_input' });
+      await expect(client.setMaxCompilePagesOverride(200)).rejects.toMatchObject({ code: 'invalid_input' });
 
       await expect(client.inspectStructure()).rejects.toMatchObject({ code: 'session_expired' });
       expect(initCalls).toBe(2);
       expect(limitCalls).toEqual([
         { sid: 'sid-1', args: { memory_profile: 'fast' } },
         { sid: 'sid-1', args: { max_compile_pages: 0 } },
+        { sid: 'sid-1', args: { memory_profile: 'low_memory' } },
+        { sid: 'sid-1', args: { max_compile_pages: 200 } },
         { sid: 'sid-2', args: { memory_profile: 'fast', max_compile_pages: 0 } },
       ]);
       await client.dispose();
@@ -1840,6 +2271,64 @@ describe('LocalHttpQuireClient', () => {
 
       await client.dispose();
     } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([
+    ['typography', 'before'],
+    ['imposition direction', 'after'],
+    ['undo', 'after'],
+  ] as const)('never reuses a compile predating %s that replies %s a Sheets compile', async (edit, order) => {
+    let started!: () => void;
+    let release!: () => void;
+    const firstCompile = new Promise<void>((resolve) => { started = resolve; });
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let revision = 1;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'DELETE') return new Response(null, { status: 204 });
+      const url = String(input);
+      if (url.includes('/api/files/')) return new Response(new Uint8Array([Number(url.split('/').at(-1))]));
+      const { id, method, params } = JSON.parse(String(init?.body));
+      if (method === 'initialize') {
+        return jsonResponse({ jsonrpc: '2.0', id, result: {} }, 200, { 'Mcp-Session-Id': 'sid' });
+      }
+      let payload: object = { state_version: 1 };
+      if (params.name === 'compile_book') {
+        const skip = new Headers(init?.headers).has('X-Quire-Skip-File-Output');
+        payload = { total_pages: revision, ...(!skip && { download_url: `/api/files/${revision}` }) };
+        if (revision === 1) {
+          started();
+          await held;
+        }
+      } else {
+        revision += 1;
+      }
+      return jsonResponse({
+        jsonrpc: '2.0', id,
+        result: { content: [{ type: 'text', text: JSON.stringify(payload) }] },
+      });
+    });
+    const client = makeClient();
+    try {
+      await client.init();
+      const old = client.compileBook(1);
+      await firstCompile;
+      if (edit === 'typography') await client.setTypography(1, { font_size_pt: 12 });
+      else if (edit === 'imposition direction') await client.setImposition(1, { page_direction: 'rtl' });
+      else await client.undo();
+      if (order === 'before') {
+        release();
+        await old;
+      }
+      const sheets = await client.compileBook(1, { fetchPdf: false });
+      expect(sheets.diagnostics.total_pages).toBe(2);
+      release();
+      await old;
+      expect(await client.getCompiledPdf(1)).toEqual(new Uint8Array([2]));
+    } finally {
+      release();
+      await client.dispose();
       vi.unstubAllGlobals();
     }
   });
@@ -1976,7 +2465,7 @@ describe('LocalHttpQuireClient', () => {
       return jsonResponse({
         jsonrpc: '2.0',
         id: req.id,
-        result: { content: [{ type: 'text', text: '{}' }] },
+        ...toolReply({ state_version: 1 }),
       });
     });
 
@@ -2054,6 +2543,7 @@ describe('LocalHttpQuireClient', () => {
         if (url.includes('id=missing-book')) {
           return jsonResponse({ code: 'asset_not_found', error: 'Bookshelf project not found' }, 404);
         }
+        expect(url).toContain('book_key=original');
         if (bookshelfCalls === 1) {
           return sessionExpiredResponse();
         }
@@ -2061,6 +2551,10 @@ describe('LocalHttpQuireClient', () => {
           status: 200,
           headers: { 'Content-Type': 'application/octet-stream' },
         });
+      }
+      if (url.endsWith('/api/ornament-name')) {
+        const body = JSON.parse(String(init?.body)) as { typed: string };
+        return jsonResponse(body.typed === 'missing' ? {} : { id: body.typed || null });
       }
       if (url.endsWith('/api/font-name')) {
         const body = JSON.parse(String(init?.body ?? '{}')) as { filename: string; header_base64?: string };
@@ -2073,6 +2567,7 @@ describe('LocalHttpQuireClient', () => {
         }
         return jsonResponse({
           stored_name: body.header_base64 ? `${body.filename}.otf` : body.filename,
+          key: 'from-engine',
         });
       }
       const req = JSON.parse(String(init?.body ?? '{}')) as {
@@ -2102,7 +2597,7 @@ describe('LocalHttpQuireClient', () => {
         return jsonResponse({
           jsonrpc: '2.0',
           id: req.id,
-          result: { content: [{ type: 'text', text: JSON.stringify({}) }] },
+          ...toolReply({ state_version: 1 }),
         });
       }
       if (req.params?.name === 'register_font') {
@@ -2115,6 +2610,7 @@ describe('LocalHttpQuireClient', () => {
                 type: 'text',
                 text: JSON.stringify({
                   filenames: ['good.ttf'],
+                  project_changed: true,
                   loaded_font_families: ['Good Serif'],
                   skipped_variable_count: 1,
                   skipped_corrupt_count: 2,
@@ -2166,22 +2662,31 @@ describe('LocalHttpQuireClient', () => {
       expect((emptyErr as QuireError).detail.reason).toBe('empty_file');
 
       // 5. Bookshelf download retries transparently on expired session and maps 404 to asset_not_found.
-      const dl = await client.downloadBookshelfArchive('book-1');
+      const dl = await client.downloadBookshelfArchive('book-1', undefined, 'original');
       expect(Array.from(dl)).toEqual(Array.from(archiveBytes));
       await expect(client.downloadBookshelfArchive('missing-book')).rejects.toMatchObject({
         name: 'QuireError',
         code: 'asset_not_found',
       });
 
+      await expect(client.ornamentUploadId('leaf.svg', 'Étoile', [])).resolves.toBe('Étoile');
+      await expect(client.ornamentUploadId('leaf.svg', '', [])).resolves.toBeNull();
+      await expect(client.ornamentUploadId('leaf.svg', 'missing', [])).rejects.toMatchObject({
+        code: 'invalid_response',
+      });
+
       // 6. normalizeFontFilename routes to /api/font-name (throwing QuireError on HTTP 200 rejection),
       //    and registerUserFont forwards skipped corrupt ZIP entries.
-      expect(await client.normalizeFontFilename('源ノ明朝.otf')).toBe('源ノ明朝.otf');
+      expect(await client.normalizeFontFilename('源ノ明朝.otf')).toEqual({
+        zip: false, stored_name: '源ノ明朝.otf', key: 'from-engine',
+      });
       await expect(client.normalizeFontFilename('notes.txt')).rejects.toMatchObject({
         name: 'QuireError',
         code: 'invalid_input',
       });
       const reg = await client.registerUserFont('bundle.zip', new Uint8Array([0x50, 0x4b, 0x03, 0x04]));
       expect(reg.skippedVariableCount).toBe(1);
+      expect(reg.project_changed).toBe(true);
       expect(reg.skippedCorruptCount).toBe(2);
       expect(reg.skippedCorruptNames).toEqual(['bad1.ttf', 'bad2.otf']);
 

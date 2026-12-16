@@ -1,41 +1,43 @@
+import { selectCurrentSheets } from '@/state/store/helpers';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { ImageDiagnostic, NodeSummary, NudgeReport } from '@/client/types';
+import type { NodeSummary } from '@/client/types';
 import { formatStructuredWarning, isInformationalWarning } from '@/client/humanizeError';
 import {
   computeOversizeSplitTarget,
   useOversizeInfo,
 } from '@/features/canvas/OversizeGuidance';
-import { pickIllustrationTargetNodeId, shortAssetName } from '@/features/panels/assetNames';
 import {
   activeImageWarnings,
   buildImportReport,
   collectEngineWarnings,
+  overrideWarningNode,
   countedWarnings,
-  imageRoleLabel,
-  imageWarningHint,
   type InspectorWarning,
+  selectedExclusionWarning,
   structureDecisionRows,
   warningActionsFor,
+  warningChapter,
 } from '@/features/panels/inspectorWarnings';
+import { useImposeOptionsSpotlight, useRibbonSpotlight } from '@/features/ribbon/useRibbonSpotlight';
 import { useI18n } from '@/i18n';
-import { findNodeSummary, nodeDisplayTitle } from '@/state/structureTree';
+import { nodeDisplayTitle } from '@/state/structureTree';
 import { type InspectorPeekItem, type InspectorTabId, useStudioShallow } from '@/state/studioStore';
 import { QBadge, QButton, QCollapsibleSection, QScrollCue, useVerticalScrollEdges } from '@/ui';
 import {
   Check,
+  Checklist,
   Copy,
-  Fleuron,
-  Image as ImageIcon,
   Info,
-  PageFrame,
   Pencil,
   Play,
-  Ruler,
   SlidersHorizontal,
 } from '@/ui/icons';
+import { InspectorImagesSection } from './InspectorImagesSection';
 import { InspectorOverridesSection } from './InspectorOverridesSection';
 import { CappedSectionList, InspectorRow } from './InspectorRow';
 import { InspectorTrailingSection } from './InspectorTrailingSection';
+import { overrideScope } from './overrideScope';
+import { useNudgePreview } from './useNudgePreview';
 import styles from './Inspector.module.css';
 
 function collectChapterMaps(nodes: readonly NodeSummary[]): {
@@ -69,6 +71,8 @@ function formatBadgeCount(count: number, formatNumber: (n: number, d?: number) =
  */
 export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {}) {
   const i18n = useI18n();
+  const showRibbonControl = useRibbonSpotlight();
+  const showImposeControl = useImposeOptionsSpotlight();
   const { t, formatNumber } = i18n;
   const {
     projectGen,
@@ -76,6 +80,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     activeVolumeId,
     volumeSettings,
     diagnostics,
+    chapterPreview,
     imposedOutput,
     images,
     capabilities,
@@ -88,10 +93,8 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     selectedNodeId,
     inspectorOpenSections,
     inspectorReveal,
+    printReport,
     inspectorScrollTop,
-    inspectorNudgeMaxLeading,
-    inspectorNudgeMaxTracking,
-    inspectorNudgeState,
     toggleInspectorSection,
     clearInspectorReveal,
     openInspector,
@@ -104,16 +107,12 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     nudgeTrailingPages,
     selectNode,
     jumpToBlock,
-    setActiveSpreadPage,
-    switchCanvasView,
-    setImagesModalOpen,
-    setPageDesignTarget,
+    jumpToSpreadPage,
     setAssetsOpen,
+    setSignaturesDialogOpen,
+    selectVolume,
     setBookOptionsOpen,
-    showImageInView,
     setRibbonTab,
-    setRibbonSheetOpen,
-    setImposeOptionsOpen,
     pulseSpotlight,
     openSplitEditor,
     setNodeExcluded,
@@ -124,7 +123,8 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     activeVolumeId: s.activeVolumeId,
     volumeSettings: s.volumeSettings,
     diagnostics: s.diagnostics,
-    imposedOutput: s.imposedOutput,
+    chapterPreview: s.chapterPreview,
+    imposedOutput: selectCurrentSheets(s),
     images: s.images,
     capabilities: s.capabilities,
     isPdfProject: s.isPdfProject,
@@ -136,10 +136,9 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     selectedNodeId: s.selectedNodeId,
     inspectorOpenSections: s.inspectorOpenSections,
     inspectorReveal: s.inspectorReveal,
+    printReport: s.inspectorPrintReport?.volumeId === s.activeVolumeId &&
+      s.inspectorPrintReport.version === s.structure?.state_version ? s.inspectorPrintReport : null,
     inspectorScrollTop: s.inspectorScrollTop,
-    inspectorNudgeMaxLeading: s.inspectorNudgeMaxLeading,
-    inspectorNudgeMaxTracking: s.inspectorNudgeMaxTracking,
-    inspectorNudgeState: s.inspectorNudgeState,
     toggleInspectorSection: s.toggleInspectorSection,
     clearInspectorReveal: s.clearInspectorReveal,
     openInspector: s.openInspector,
@@ -152,16 +151,12 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     nudgeTrailingPages: s.nudgeTrailingPages,
     selectNode: s.selectNode,
     jumpToBlock: s.jumpToBlock,
-    setActiveSpreadPage: s.setActiveSpreadPage,
-    switchCanvasView: s.switchCanvasView,
-    setImagesModalOpen: s.setImagesModalOpen,
-    setPageDesignTarget: s.setPageDesignTarget,
+    jumpToSpreadPage: s.jumpToSpreadPage,
     setAssetsOpen: s.setAssetsOpen,
+    setSignaturesDialogOpen: s.setSignaturesDialogOpen,
+    selectVolume: s.selectVolume,
     setBookOptionsOpen: s.setBookOptionsOpen,
-    showImageInView: s.showImageInView,
     setRibbonTab: s.setRibbonTab,
-    setRibbonSheetOpen: s.setRibbonSheetOpen,
-    setImposeOptionsOpen: s.setImposeOptionsOpen,
     pulseSpotlight: s.pulseSpotlight,
     openSplitEditor: s.openSplitEditor,
     setNodeExcluded: s.setNodeExcluded,
@@ -233,10 +228,10 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
   }, [phoneMode, scrollerEl, inspectorScrollTop]);
 
   const enterPhonePeek = useCallback(
-    (items: InspectorPeekItem[], index: number) => {
+    (items: InspectorPeekItem[], index: number, section: InspectorTabId) => {
       if (!phoneMode) return;
       setInspectorScrollTop(scrollerRef.current?.scrollTop ?? 0);
-      setInspectorPeek({ items, index });
+      setInspectorPeek({ items, index, section });
     },
     [phoneMode, setInspectorScrollTop, setInspectorPeek],
   );
@@ -257,6 +252,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     for (const ch of diagnostics?.chapters ?? []) {
       if (ch.title.trim() || !maps.titles.has(ch.node_id)) maps.titles.set(ch.node_id, ch.title);
       if (ch.opening_letter) maps.openingLetters.set(ch.node_id, ch.opening_letter);
+      else maps.openingLetters.delete(ch.node_id);
     }
     return maps;
   }, [structure?.tree, diagnostics?.chapters]);
@@ -311,30 +307,18 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
         }),
       });
     }
-    if (
-      selectedNodeId !== null &&
-      activeVolNodeSet.size > 0 &&
-      !activeVolNodeSet.has(selectedNodeId) &&
-      chapterTitleById.has(selectedNodeId)
-    ) {
-      out.push({
-        code: 'general',
-        uiKind: 'excluded',
-        message: t('inspector.excludedWarn', {
-          title: chapterTitleById.get(selectedNodeId) ?? '',
-        }),
-      });
-    }
+    const excluded = selectedExclusionWarning(structure, selectedNodeId, i18n);
+    if (excluded) out.push(excluded);
     return out;
-  }, [oversizeInfo, activeVolumeId, selectedNodeId, activeVolNodeSet, chapterTitleById, t, formatNumber]);
+  }, [oversizeInfo, activeVolumeId, selectedNodeId, structure, i18n, t, formatNumber]);
 
   const allWarnings = useMemo(
     () =>
       collectEngineWarnings(
-        { structure, volumeSettings, diagnostics, imposedOutput, extra: extraWarnings },
+        { structure, volumeSettings, diagnostics, chapterPreview, imposedOutput, imageWarnings, extra: extraWarnings, printReport },
         i18n,
       ),
-    [structure, volumeSettings, diagnostics, imposedOutput, extraWarnings, i18n],
+    [structure, volumeSettings, diagnostics, chapterPreview, imposedOutput, imageWarnings, extraWarnings, printReport, i18n],
   );
   // Separate actionable warnings (which drive the badge and clean state) from calm informational
   // import notes so notes are never visually confused with warning rows.
@@ -345,99 +329,14 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
   );
   const warnCount = activeWarnings.length;
 
-  const chapterOverrides = useMemo(
-    () => volumeSettings?.layout.chapter_overrides ?? {},
-    [volumeSettings?.layout.chapter_overrides],
+  const overrides = volumeSettings?.layout.chapter_overrides;
+  const scope = useMemo(
+    () => overrideScope(structure?.volumes ?? [], activeVolumeId, overrides ?? {}),
+    [structure?.volumes, activeVolumeId, overrides],
   );
-  const overrideCount = Object.keys(chapterOverrides).length;
-
+  const overrideCount = volumeSettings ? scope.printedCount : null;
   const bounds = volumeSettings?.bounds ?? structure?.bounds;
-  const maxLeading =
-    inspectorNudgeMaxLeading ?? bounds?.nudge.max_leading_delta_pt.default ?? 0.5;
-  const maxTracking =
-    inspectorNudgeMaxTracking ?? bounds?.nudge.max_tracking_em.default ?? 0.01;
-
-  // All invalidation signatures from Inspector spec 2.11.
-  const layoutSig = useMemo(
-    () =>
-      volumeSettings
-        ? JSON.stringify([
-            { ...volumeSettings.layout, chapter_overrides: undefined },
-            volumeSettings.toc,
-          ])
-        : '',
-    [volumeSettings],
-  );
-  const trailingSig = useMemo(
-    () => shortTrailing.map((s) => `${s.node_id}@${s.page}:${s.trailing_lines}`).join(','),
-    [shortTrailing],
-  );
-  const overrideSig = useMemo(
-    () =>
-      Object.entries(chapterOverrides)
-        .map(([id, ov]) => `${id}:${ov.leading_delta_pt}:${ov.tracking_em}:${ov.drop_cap_asset ?? ''}`)
-        .sort()
-        .join(','),
-    [chapterOverrides],
-  );
-
-  const nudgePreview: NudgeReport | null = useMemo(() => {
-    if (!inspectorNudgeState || !diagnostics) return null;
-    const { report, meta } = inspectorNudgeState;
-    if (
-      meta.projectGen !== projectGen ||
-      meta.volumeId !== activeVolumeId ||
-      report.volume_id !== activeVolumeId ||
-      (meta.layoutSig !== '' && meta.layoutSig !== layoutSig)
-    ) {
-      return null;
-    }
-    if (report.dry_run) {
-      if (
-        diagnostics.total_pages !== report.before_pages ||
-        shortTrailing.length !== report.before_short_trailing ||
-        diagnostics.signature_plan.total_sheets !== report.before_sheets ||
-        meta.trailingSig !== trailingSig ||
-        meta.overrideSig !== overrideSig ||
-        Math.abs(meta.maxLeading - maxLeading) > 1e-6 ||
-        Math.abs(meta.maxTracking - maxTracking) > 1e-6
-      ) {
-        return null;
-      }
-      return report;
-    }
-    if (
-      diagnostics.total_pages !== report.after_pages ||
-      shortTrailing.length !== report.after_short_trailing ||
-      diagnostics.signature_plan.total_sheets !== report.after_sheets
-    ) {
-      return null;
-    }
-    for (const act of report.actions) {
-      if (!act.resolved) continue;
-      const savedOv = chapterOverrides[String(act.node_id)];
-      if (
-        !savedOv ||
-        Math.abs(savedOv.leading_delta_pt - act.leading_delta_pt) > 1e-4 ||
-        Math.abs(savedOv.tracking_em - act.tracking_em) > 1e-5
-      ) {
-        return null;
-      }
-    }
-    return report;
-  }, [
-    inspectorNudgeState,
-    diagnostics,
-    projectGen,
-    activeVolumeId,
-    layoutSig,
-    shortTrailing.length,
-    trailingSig,
-    overrideSig,
-    maxLeading,
-    maxTracking,
-    chapterOverrides,
-  ]);
+  const nudge = useNudgePreview();
 
   // When first compile completes and replaces the state card, move focus to the first section head
   // only if focus was inside the state card or on document.body (never steal focus from Left Pane/Ribbon).
@@ -455,64 +354,50 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     }
   }, [isCompiled]);
 
-  // Reveal a requested section: scroll its head to the top of the body, focus it, and clear the one-shot request.
+  // A phone sheet takes initial focus on mount. Reveal the requested row after that,
+  // keeping the focused link and its warning clear of the sticky heading.
   useEffect(() => {
     if (!inspectorReveal) return;
-    const head = headRefs.current[inspectorReveal.section];
-    clearInspectorReveal();
-    if (!head) return;
-    head.scrollIntoView({ block: 'start', behavior: 'auto' });
-    head.focus({ preventScroll: true });
+    const frame = window.requestAnimationFrame(() => {
+      const { section, item } = inspectorReveal;
+      const head = headRefs.current[section];
+      const { page, nodeId, blockIndex, row, kind } = item ?? {};
+      const action = kind === 'text' ? 'edit' : 'page';
+      const owner = nodeId === undefined ? '' : `[data-inspector-node="${nodeId}"]`;
+      const block = blockIndex === undefined ? '' : `[data-inspector-block="${blockIndex}"]`;
+      const selector = section === 'widows' ? `[data-testid="widow-${action}-${row}"]`
+        : section === 'trailing' ? `[data-testid="trailing-${action}-${nodeId}"]`
+        : section === 'images' ? `[data-inspector-row="${row}"]`
+        : kind === 'text' ? `[data-testid="inspector-warning-text-${row}"]`
+        : `[data-inspector-page="${page}"]${owner}${block}`;
+      const link = item && head?.parentElement?.querySelector<HTMLElement>(selector);
+      const target = link || head;
+      clearInspectorReveal();
+      if (!target) return;
+      target.focus({ preventScroll: true });
+      target.scrollIntoView({ block: link ? 'nearest' : 'start', behavior: 'auto' });
+    });
+    return () => window.cancelAnimationFrame(frame);
   }, [inspectorReveal, clearInspectorReveal]);
 
   const handleRunNudge = useCallback(
     async (dryRun: boolean) => {
-      if (!diagnostics) return;
+      if (!nudge) return;
+      const { meta, report: preview } = nudge;
       setNudgeBusyMode(dryRun ? 'preview' : 'apply');
       try {
-        const expectedStateVersion =
-          !dryRun && nudgePreview?.dry_run ? nudgePreview.state_version : undefined;
         const report = await nudgeTrailingPages({
-          maxLeadingDeltaPt: maxLeading,
-          maxTrackingEm: maxTracking,
+          maxLeadingDeltaPt: meta.maxLeading,
+          maxTrackingEm: meta.maxTracking,
           dryRun,
-          expectedStateVersion,
+          expectedStateVersion: !dryRun && preview?.dry_run ? preview.state_version : undefined,
         });
-        if (report) {
-          setInspectorNudgeState({
-            report,
-            meta: {
-              projectGen,
-              volumeId: activeVolumeId,
-              layoutSig,
-              trailingSig,
-              overrideSig,
-              totalPages: diagnostics.total_pages,
-              shortCount: shortTrailing.length,
-              totalSheets: diagnostics.signature_plan.total_sheets,
-              maxLeading,
-              maxTracking,
-            },
-          });
-        }
+        if (report) setInspectorNudgeState({ report, meta });
       } finally {
         setNudgeBusyMode(null);
       }
     },
-    [
-      diagnostics,
-      nudgePreview,
-      nudgeTrailingPages,
-      maxLeading,
-      maxTracking,
-      setInspectorNudgeState,
-      projectGen,
-      activeVolumeId,
-      layoutSig,
-      trailingSig,
-      overrideSig,
-      shortTrailing.length,
-    ],
+    [nudge, nudgeTrailingPages, setInspectorNudgeState],
   );
 
   const handleTuneChapter = useCallback(
@@ -530,50 +415,64 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     [selectNode, seedInspectorOverride, openInspector],
   );
 
-  const openImageAction = (img: ImageDiagnostic) => {
-    switch (img.role) {
-      case 'title_page':
-      case 'end_page':
-        setPageDesignTarget({ kind: img.role });
-        return;
-      case 'divider_page':
-        if (img.node_id != null) {
-          setPageDesignTarget({
-            kind: 'divider_page',
-            nodeId: img.node_id,
-            title: nodeDisplayTitle(
-              findNodeSummary(structure?.tree ?? [], img.node_id) ?? { title: '' },
-            ),
-          });
-        }
-        return;
-      case 'added_page':
-        if (img.added_page_id) {
-          setPageDesignTarget({ kind: 'added_page', id: img.added_page_id });
-        } else {
-          setPageDesignTarget({ kind: 'title_page' });
-        }
-        return;
-      case 'chapter_heading_ornament':
-        setBookOptionsOpen(true);
-        return;
-      case 'scene_break':
-        setAssetsOpen(true);
-        return;
-      case 'drop_cap':
-        if (img.node_id != null) {
-          handleTuneChapter(img.node_id);
-        } else {
-          setAssetsOpen(true);
-        }
-        return;
-      default:
-        setImagesModalOpen(true, img.asset_id);
+  // A quick preview is paginated independently. Only a compiled book (or a source
+  // PDF) has stable page numbers that can be opened in the spread.
+  const warningPage = ({ uiKind, page }: InspectorWarning) =>
+    uiKind !== 'preview' && page && page > 0 && diagnostics && page <= diagnostics.total_pages ? page : null;
+  const warningPageLink = (warning: InspectorWarning) => {
+    const page = warningPage(warning);
+    if (!page) return null;
+    const nodeId = warningChapter(warning) ?? undefined;
+    const blockIndex = warning.source_block?.block_index;
+    return (
+      <button
+        type="button"
+        className={styles.rowLink}
+        data-testid="inspector-warning-page"
+        data-inspector-page={page}
+        data-inspector-node={nodeId}
+        data-inspector-block={blockIndex}
+        data-q-tip={t('images.showInSpread')}
+        onClick={() => {
+          jumpToSpreadPage(page, nodeId, blockIndex);
+          if (!phoneMode) return;
+          // Different chapters on the same printed page are distinct destinations.
+          const targets = new Map<string, InspectorPeekItem>();
+          for (const row of [...activeWarnings, ...infoNotes]) {
+            const p = warningPage(row);
+            if (p === null) continue;
+            const owner = warningChapter(row) ?? undefined;
+            const index = row.source_block?.block_index;
+            targets.set(`${p}:${owner}:${index}`, { kind: 'spread', page: p, nodeId: owner, blockIndex: index });
+          }
+          const items = [...targets.values()];
+          enterPhonePeek(items, items.findIndex((it) =>
+            it.page === page && it.nodeId === nodeId && it.blockIndex === blockIndex), 'warnings');
+        }}
+      >
+        {t('canvas.pageNum', { page })}
+      </button>
+    );
+  };
+
+  // Quick previews can link to their source, even though their pages are local to a chapter.
+  const showWarningSource = (row: number) => {
+    const source = activeWarnings[row].source_block;
+    if (!source) return;
+    void jumpToBlock(source.node_id, source.block_index);
+    if (!phoneMode) return;
+    const items: InspectorPeekItem[] = [];
+    for (const [i, warning] of activeWarnings.entries()) {
+      const target = warning.source_block;
+      if (target) {
+        items.push({ kind: 'text', nodeId: target.node_id, blockIndex: target.block_index, row: i });
+      }
     }
+    enterPhonePeek(items, items.findIndex((item) => item.row === row), 'warnings');
   };
 
   const openSet = new Set(inspectorOpenSections);
-  const spreadPageForCurrent = canvasView === 'spread' ? activeSpreadPage : null;
+  const spreadPageForCurrent = inspectorReveal?.item?.page ?? (canvasView === 'spread' ? activeSpreadPage : null);
   const resetKey = `${projectGen}:${activeVolumeId}`;
   const isClean =
     canTypeset &&
@@ -583,6 +482,9 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     imageWarnings.length === 0 &&
     warnCount === 0;
 
+  const imagesHeading = imageWarnings.some((i) => i.raster_overflow)
+    ? t('images.openGallery')
+    : t('inspector.tab.images');
   const hasCriticalImages = imageWarnings.some((i) => i.severity === 'critical');
   const creepAuto = volumeSettings?.imposition.creep_mode === 'auto';
 
@@ -617,7 +519,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
             data-testid={compileFailed ? 'inspector-compile-failed' : 'inspector-not-compiled'}
           >
             <span className={styles.stateCardIcon} aria-hidden="true">
-              <Ruler size={20} />
+              <Checklist size={20} />
             </span>
             {compileFailed ? (
               <QBadge tone="danger">{t('status.error')}</QBadge>
@@ -665,20 +567,20 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
             headTestId="inspector-tab-trailing"
             bodyTestId="inspector-section-trailing"
           >
-            {isCompiled && bounds && (
+            {nudge && bounds && (
               <InspectorTrailingSection
                 items={shortTrailing}
                 bounds={bounds.nudge}
-                maxLeading={maxLeading}
-                maxTracking={maxTracking}
+                maxLeading={nudge.meta.maxLeading}
+                maxTracking={nudge.meta.maxTracking}
                 onLimitsChange={(l, tr) => setInspectorNudgeLimits(l, tr)}
-                nudgePreview={nudgePreview}
+                nudgePreview={nudge.report}
                 busyMode={nudgeBusyMode}
                 held={structuralBusy || isCompiling}
                 holdTip={holdTip}
                 onRunNudge={handleRunNudge}
                 onTuneChapter={handleTuneChapter}
-                onPeek={phoneMode ? enterPhonePeek : undefined}
+                onPeek={phoneMode ? (items, index) => enterPhonePeek(items, index, 'trailing') : undefined}
                 activeSpreadPage={spreadPageForCurrent}
                 resetKey={resetKey}
               />
@@ -711,9 +613,9 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
               <CappedSectionList
                 items={widows}
                 activeIndex={
-                  spreadPageForCurrent !== null
+                  inspectorReveal?.item?.row ?? (spreadPageForCurrent !== null
                     ? widows.findIndex((w) => w.page === spreadPageForCurrent)
-                    : -1
+                    : -1)
                 }
                 resetKey={resetKey}
                 showMoreTestId="inspector-widows-show-more"
@@ -738,13 +640,17 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
                         <button
                           type="button"
                           className={styles.rowLink}
+                          data-testid={`widow-page-${idx}`}
                           data-q-tip={t('images.showInSpread')}
                           onClick={() => {
-                            setActiveSpreadPage(item.page);
-                            switchCanvasView('spread', { syncPosition: false });
+                            jumpToSpreadPage(item.page, item.node_id ?? undefined, item.block_index ?? undefined);
                             enterPhonePeek(
-                              widows.map((w) => ({ kind: 'spread', page: w.page })),
+                              widows.map((w, row) => ({
+                                kind: 'spread', page: w.page, nodeId: w.node_id ?? undefined,
+                                blockIndex: w.block_index ?? undefined, row,
+                              })),
                               idx,
+                              'widows',
                             );
                           }}
                         >
@@ -776,21 +682,18 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
                                 } else {
                                   void selectNode(nodeId, true);
                                 }
-                                const textItems: InspectorPeekItem[] = widows
-                                  .map((w) => {
-                                    const nid = w.node_id ?? chapterByPage.get(w.page)?.nodeId ?? null;
-                                    return nid !== null
-                                      ? { kind: 'text' as const, nodeId: nid, blockIndex: w.block_index ?? 0 }
-                                      : null;
-                                  })
-                                  .filter((x): x is NonNullable<typeof x> => x !== null);
-                                const peekIdx = Math.max(
-                                  0,
-                                  textItems.findIndex(
-                                    (it) => it.nodeId === nodeId && it.blockIndex === (item.block_index ?? 0),
-                                  ),
-                                );
-                                enterPhonePeek(textItems, peekIdx);
+                                if (!phoneMode) return;
+                                // One paragraph can span two findings. Keep the clicked row's position
+                                // even if both point to the same block or only the chapter is known.
+                                const textItems: InspectorPeekItem[] = [];
+                                let position = 0;
+                                for (const [i, w] of widows.entries()) {
+                                  const nid = w.node_id ?? chapterByPage.get(w.page)?.nodeId;
+                                  if (nid == null) continue;
+                                  if (i === idx) position = textItems.length;
+                                  textItems.push({ kind: 'text', row: i, nodeId: nid, blockIndex: w.block_index ?? undefined });
+                                }
+                                enterPhonePeek(textItems, position, 'widows');
                               }}
                             />
                           </>
@@ -808,9 +711,9 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
         {canTypeset && (
           <QCollapsibleSection
             id="images"
-            title={t('inspector.tab.images')}
+            title={imagesHeading}
             ariaLabel={headAria(
-              t('inspector.tab.images'),
+              imagesHeading,
               imageWarnings.length > 0 || isCompiled ? imageWarnings.length : null,
             )}
             open={openSet.has('images')}
@@ -829,125 +732,15 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
             {imageWarnings.length === 0 ? (
               <p className={styles.emptyHint}>{t('inspector.noImageWarnings')}</p>
             ) : (
-              <CappedSectionList
-                items={imageWarnings}
-                activeIndex={
-                  spreadPageForCurrent !== null
-                    ? imageWarnings.findIndex((img) => img.page === spreadPageForCurrent)
-                    : -1
-                }
+              <InspectorImagesSection
+                warnings={imageWarnings}
+                activePage={spreadPageForCurrent}
+                revealedRow={inspectorReveal?.section === 'images' ? inspectorReveal.item?.row : undefined}
+                chapterTitles={chapterTitleById}
+                activeNodes={activeVolNodeSet}
                 resetKey={resetKey}
-                showMoreTestId="inspector-images-show-more"
-                renderRow={(img) => {
-                  const displayName = shortAssetName(img.export_name ?? img.asset_id);
-                  const roleLabel = imageRoleLabel(img.role, t);
-                  const hint = imageWarningHint(img, t);
-                  const dpiLabel =
-                    img.effective_dpi != null
-                      ? t('images.dpiValue', { dpi: Math.floor(img.effective_dpi) })
-                      : t('images.dpiCritical');
-                  const targetNodeId =
-                    img.role === 'illustration'
-                      ? pickIllustrationTargetNodeId(img, activeVolNodeSet)
-                      : null;
-                  const targetChapterTitle =
-                    targetNodeId !== null ? chapterTitleById.get(targetNodeId) : undefined;
-
-                  const actionIcon =
-                    img.role === 'title_page' ||
-                    img.role === 'divider_page' ||
-                    img.role === 'end_page' ? (
-                      <PageFrame size={13} />
-                    ) : img.role === 'scene_break' || img.role === 'chapter_heading_ornament' ? (
-                      <Fleuron size={13} />
-                    ) : img.role === 'drop_cap' ? (
-                      <SlidersHorizontal size={13} />
-                    ) : (
-                      <ImageIcon size={13} />
-                    );
-                  const actionAria =
-                    img.role === 'title_page' ||
-                    img.role === 'divider_page' ||
-                    img.role === 'end_page'
-                      ? t('pageDesign.dialogTitle')
-                      : img.role === 'chapter_heading_ornament'
-                        ? t('typeset.bookOptions')
-                        : img.role === 'scene_break'
-                          ? t('inspector.actFontsOrnaments')
-                          : img.role === 'drop_cap'
-                            ? t('inspector.overrideTune')
-                            : t('images.openGallery');
-                  const actionTip =
-                    img.role === 'title_page' ||
-                    img.role === 'divider_page' ||
-                    img.role === 'end_page'
-                      ? t('tip.bookPages')
-                      : img.role === 'chapter_heading_ornament'
-                        ? t('tip.bookOptions')
-                        : actionAria;
-
-                  return (
-                    <InspectorRow
-                      key={`${img.role}:${img.node_id ?? ''}:${img.asset_id}`}
-                      title={displayName}
-                      capitalizeTitle
-                      current={
-                        spreadPageForCurrent !== null &&
-                        img.page != null &&
-                        img.page === spreadPageForCurrent
-                      }
-                      meta={
-                        <>
-                          {img.role === 'illustration' && targetNodeId !== null && targetChapterTitle ? (
-                            <button
-                              type="button"
-                              className={styles.rowLink}
-                              aria-label={`${targetChapterTitle} (${img.asset_id})`}
-                              data-q-tip={t('images.showInSpread')}
-                              onClick={() => {
-                                void showImageInView(img.asset_id, 'spread', targetNodeId, img.page);
-                                if (img.page != null) {
-                                  const pagedImages = imageWarnings.filter((i) => i.page != null);
-                                  const peekIdx = Math.max(
-                                    0,
-                                    pagedImages.findIndex(
-                                      (i) => i.asset_id === img.asset_id && i.page === img.page,
-                                    ),
-                                  );
-                                  enterPhonePeek(
-                                    pagedImages.map((i) => ({ kind: 'spread', page: i.page! })),
-                                    peekIdx,
-                                  );
-                                }
-                              }}
-                            >
-                              {targetChapterTitle}
-                            </button>
-                          ) : roleLabel ? (
-                            <QBadge tone="neutral">{roleLabel}</QBadge>
-                          ) : null}
-                          <QBadge
-                            tone={img.severity === 'critical' ? 'danger' : 'warn'}
-                            focusable
-                            title={hint || undefined}
-                          >
-                            {dpiLabel}
-                          </QBadge>
-                        </>
-                      }
-                      actions={
-                        <QButton
-                          variant="ghost"
-                          size="xs"
-                          icon={actionIcon}
-                          ariaLabel={actionAria}
-                          title={actionTip}
-                          onClick={() => openImageAction(img)}
-                        />
-                      }
-                    />
-                  );
-                }}
+                onTuneChapter={handleTuneChapter}
+                onPeek={phoneMode ? (items, index) => enterPhonePeek(items, index, 'images') : undefined}
               />
             )}
           </QCollapsibleSection>
@@ -961,7 +754,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
             ariaLabel={headAria(t('inspector.tab.overrides'), overrideCount)}
             open={openSet.has('overrides')}
             onToggle={() => toggleInspectorSection('overrides')}
-            countSlot={<QBadge tone="neutral">{formatBadgeCount(overrideCount, formatNumber)}</QBadge>}
+            countSlot={overrideCount !== null && renderCountBadge(overrideCount, 'neutral', true)}
             headRef={(el) => {
               headRefs.current.overrides = el;
             }}
@@ -972,7 +765,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
               bounds={bounds.chapter_override}
               chapterTitleById={chapterTitleById}
               openingLetterById={openingLetterById}
-              activeVolNodeSet={activeVolNodeSet}
+              scope={scope}
               held={structuralBusy || isCompiling}
               holdTip={holdTip}
               onTuneChapter={(nodeId) => handleTuneChapter(nodeId)}
@@ -1032,11 +825,24 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
           {activeWarnings.length > 0 && (
             <CappedSectionList
               items={activeWarnings}
+              activeIndex={inspectorReveal?.section === 'warnings' && inspectorReveal.item?.row !== undefined
+                ? inspectorReveal.item.row : spreadPageForCurrent === null
+                ? -1
+                : activeWarnings.reduce((index, warning, i) =>
+                  warningPage(warning) === spreadPageForCurrent ? i : index, -1)}
               resetKey={resetKey}
               showMoreTestId="inspector-warnings-show-more"
               renderRow={(warn, idx) => {
-                const parsed = warningActionsFor(warn, i18n, { creepAuto });
-                const isOversizeWarn = warn.uiKind === 'oversize';
+                const parsed = warningActionsFor(warn, i18n, {
+                  activeVolumeId,
+                  creepAuto,
+                  customSignatures: Boolean(volumeSettings?.imposition.custom_signatures?.length),
+                });
+                const pageLink = warningPageLink(warn);
+                const hasSource = Boolean(capabilities.can_edit_text && warn.source_block);
+                const switchToVolume = canTypeset ? parsed.switchToVolume : undefined;
+                const overrideNode = canTypeset ? overrideWarningNode(warn) : null;
+                const canSplit = warn.uiKind === 'oversize' || (canTypeset && warn.code === 'spine_thick');
                 const isExcludedWarn = warn.uiKind === 'excluded' && selectedNodeId !== null;
                 const visibleActions = canTypeset
                   ? parsed.actions
@@ -1054,16 +860,65 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
                     key={idx}
                     className={`${styles.row} ${styles.rowTextOnly}`}
                   >
+                    {warn.uiKind === 'preview' && (
+                      <span className={styles.rowWarningContext} data-q-tip={chapterPreview?.title}>
+                        {t('canvas.quickPreviewBadge')} · {chapterPreview?.title}
+                      </span>
+                    )}
+                    {warn.printTarget != null && (
+                      <span className={styles.rowWarningContext}>
+                        {warn.printTarget === 'zip' ? t('preflight.zip') : t('preflight.signature', { sig: warn.printTarget })}
+                      </span>
+                    )}
                     <span className={styles.rowWarningText}>{text}</span>
-                    {(visibleActions.length > 0 || isOversizeWarn || isExcludedWarn) && (
+                    {warn.code === 'missing_glyphs' && volumeSettings?.layout.font_family && (
+                      <span
+                        className={styles.rowWarningContext}
+                        data-q-tip={volumeSettings.layout.font_family}
+                      >
+                        {t('assets.usageBodyFont')} · {volumeSettings.layout.font_family}
+                      </span>
+                    )}
+                    {(pageLink || hasSource || overrideNode != null || switchToVolume != null ||
+                      visibleActions.length > 0 || canSplit || isExcludedWarn) && (
                       <div className={styles.rowGuidedActions}>
-                        {isOversizeWarn && (
+                        {pageLink}
+                        {hasSource && (
+                          <QButton
+                            variant="ghost"
+                            size="xs"
+                            icon={<Pencil size={13} />}
+                            ariaLabel={t('inspector.editText')}
+                            title={t('inspector.editText')}
+                            testId={`inspector-warning-text-${idx}`}
+                            onClick={() => showWarningSource(idx)}
+                          />
+                        )}
+                        {switchToVolume != null && (
+                          <QButton
+                            variant="secondary"
+                            size="xs"
+                            onClick={() => void selectVolume(switchToVolume)}
+                          >
+                            {t('pane.volBadge', { id: switchToVolume })}
+                          </QButton>
+                        )}
+                        {overrideNode != null && (
+                          <QButton
+                            variant="secondary"
+                            size="xs"
+                            onClick={() => handleTuneChapter(overrideNode)}
+                          >
+                            {t('inspector.tab.overrides')}
+                          </QButton>
+                        )}
+                        {canSplit && (
                           <QButton
                             variant="secondary"
                             size="xs"
                             held={structuralBusy}
                             title={structuralBusy ? t('busy.splits') : undefined}
-                            onClick={() => openSplitEditor(oversizeInfo?.target)}
+                            onClick={() => openSplitEditor(warn.uiKind === 'oversize' ? oversizeInfo?.target : undefined)}
                           >
                             {t('structure.editSplits')}
                           </QButton>
@@ -1085,25 +940,16 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
                             variant="secondary"
                             size="xs"
                             onClick={() => {
-                              setRibbonTab(act.tab);
-                              if (act.openAssets) {
-                                setAssetsOpen(true);
-                                window.setTimeout(
-                                  () => pulseSpotlight(act.selector, act.beaconLabel),
-                                  120,
-                                );
-                              } else if (act.openImposeOptions) {
-                                setImposeOptionsOpen(true);
-                                window.setTimeout(
-                                  () => pulseSpotlight(act.selector, act.beaconLabel),
-                                  120,
-                                );
+                              if (act.dialog === 'imposeOptions') {
+                                showImposeControl(act.selector, act.beaconLabel);
+                              } else if (act.dialog) {
+                                setRibbonTab(act.tab);
+                                if (act.dialog === 'signatures') setSignaturesDialogOpen(true);
+                                else if (act.dialog === 'bookOptions') setBookOptionsOpen(true);
+                                else setAssetsOpen(true);
+                                pulseSpotlight(act.selector, act.beaconLabel);
                               } else {
-                                if (phoneMode) setRibbonSheetOpen(true);
-                                window.setTimeout(
-                                  () => pulseSpotlight(act.selector, act.beaconLabel),
-                                  phoneMode ? 120 : 60,
-                                );
+                                showRibbonControl(act.tab, act.selector, act.beaconLabel);
                               }
                             }}
                           >
@@ -1120,10 +966,10 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
           {infoNotes.length > 0 && (
             <section
               className={styles.infoNotesSection}
-              aria-label={t('inspector.importNotesHeading')}
+              aria-label={t('inspector.notesHeading')}
               data-testid="inspector-info-notes"
             >
-              <h4 className={styles.infoNotesTitle}>{t('inspector.importNotesHeading')}</h4>
+              <h4 className={styles.infoNotesTitle}>{t('inspector.notesHeading')}</h4>
               <div className={styles.infoNotesList}>
                 {infoNotes.map((note, idx) => (
                   <div
@@ -1134,6 +980,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
                     <Info size={14} className={styles.infoNoteIcon} aria-hidden="true" />
                     <span className={styles.infoNoteText}>
                       {formatStructuredWarning(note, i18n)}
+                      {note.page && <> {warningPageLink(note)}</>}
                     </span>
                   </div>
                 ))}

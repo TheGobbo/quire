@@ -8,6 +8,7 @@ use crate::testkit::run_seeded;
 
 fn exact() -> ReplaceOptions {
     ReplaceOptions {
+        caption_placements: false,
         case_sensitive: true,
         include_titles: false,
         whole_word: false,
@@ -116,6 +117,109 @@ fn replace_matches_across_emphasis_and_linebreak_boundaries() {
         1
     );
     assert_eq!(lb_blk.plain_text(), "SERIES OF BOOKS");
+}
+
+#[test]
+fn insensitive_search_accepts_exact_and_lowercase_text_in_any_context() {
+    let opts = folded();
+    for letter in ('\0'..=char::MAX).filter(|c| c.is_uppercase()) {
+        let word = format!("A{letter}");
+        let lower = word.to_lowercase();
+        for suffix in ["", "a"] {
+            let source = format!("{word}{suffix}");
+            for needle in [&word, &lower] {
+                assert_eq!(
+                    find_match_char_ranges(&source, needle, false, false),
+                    [(0, 2)],
+                    "{needle:?} in {source:?}"
+                );
+                // Inline runs also go through a prefilter before allocating their leaf map.
+                let mut block = Block::paragraph(vec![Inline::Text(source.clone())]);
+                let matches = replace_in_block(
+                    &mut block,
+                    &mut BTreeMap::new(),
+                    &mut HashSet::new(),
+                    needle,
+                    "X",
+                    &opts,
+                    false,
+                );
+                assert_eq!(matches, 1, "{needle:?} in {source:?}");
+                assert_eq!(block.plain_text(), format!("X{suffix}"));
+            }
+        }
+    }
+}
+
+#[test]
+fn insensitive_search_keeps_original_scalar_boundaries_and_distinctions() {
+    for needle in ["ΟΣ", "οσ", "ος"] {
+        let text = "ΟΣ ος οσ ΚΟΣΜΟΣ";
+        assert_eq!(
+            find_match_char_ranges(text, needle, false, false),
+            [(0, 2), (3, 5), (6, 8), (10, 12), (13, 15)]
+        );
+        assert_eq!(
+            find_match_char_ranges(text, needle, false, true),
+            [(0, 2), (3, 5), (6, 8)]
+        );
+    }
+    for needle in ["İ", "i\u{307}"] {
+        assert_eq!(
+            find_match_char_ranges("İ i\u{307} i", needle, false, false),
+            [(0, 1), (2, 4)]
+        );
+    }
+    for (text, needle) in [
+        ("İ", "i"),
+        ("İ", "\u{307}"),
+        ("ı", "i"),
+        ("Straße", "strasse"),
+        ("á", "a\u{301}"),
+    ] {
+        assert!(find_match_char_ranges(text, needle, false, false).is_empty());
+    }
+}
+
+#[test]
+fn insensitive_review_preserves_utf16_offsets_across_titles_and_marked_leaves() {
+    use crate::importer::markdown::MarkdownImporter;
+    use crate::session::QuireSession;
+
+    let mut session = QuireSession::new();
+    let source = "# 📚 İΣ\n\n📚 İ**Σ**\n\n> 📚 İ**Σ**\n";
+    session
+        .import_source(&MarkdownImporter, source.as_bytes())
+        .unwrap();
+    let mut opts = ReplaceOptions {
+        include_titles: true,
+        whole_word: true,
+        ..exact()
+    };
+    let exact = session
+        .replace_text_with(None, "İΣ", "ink", &opts, true)
+        .unwrap();
+    assert_eq!(exact.replacements, 3);
+    opts.case_sensitive = false;
+    for needle in ["İΣ", "i\u{307}ς", "i\u{307}σ"] {
+        let report = session
+            .replace_text_with(None, needle, "ink", &opts, true)
+            .unwrap();
+        assert_eq!(report.samples.len(), exact.samples.len());
+        for (sample, expected) in report.samples.iter().zip(&exact.samples) {
+            assert_eq!(sample.segments, expected.segments);
+            let hit = sample
+                .segments
+                .iter()
+                .find(|s| s.ordinal == Some(0))
+                .unwrap();
+            assert_eq!((hit.plain_start, hit.plain_end), (Some(3), Some(5)));
+            assert_eq!(
+                hit.marks.len(),
+                if sample.block_index.is_some() { 2 } else { 1 }
+            );
+        }
+    }
 }
 
 #[test]
@@ -1879,6 +1983,7 @@ fn replace_handles_nested_footnotes_and_aligns_blockquote_and_caption_offsets() 
         "foo",
         "bar",
         &ReplaceOptions {
+            caption_placements: false,
             case_sensitive: true,
             include_titles: false,
             whole_word: false,
@@ -1917,6 +2022,7 @@ fn replace_handles_nested_footnotes_and_aligns_blockquote_and_caption_offsets() 
         "foo",
         "bar",
         &ReplaceOptions {
+            caption_placements: false,
             case_sensitive: true,
             include_titles: false,
             whole_word: false,
@@ -2388,6 +2494,7 @@ fn replace_text_rejects_empty_or_whitespace_only_chapter_titles_on_dry_run_and_a
     };
 
     let opts = ReplaceOptions {
+        caption_placements: false,
         case_sensitive: true,
         include_titles: true,
         whole_word: false,
@@ -2441,6 +2548,7 @@ fn replace_text_rejects_empty_or_whitespace_only_chapter_titles_on_dry_run_and_a
     // With include_titles: false, deleting the same word from body text is allowed.
     let mut body_only = make_work();
     let body_opts = ReplaceOptions {
+        caption_placements: false,
         case_sensitive: true,
         include_titles: false,
         whole_word: false,
@@ -2463,8 +2571,99 @@ fn replace_text_rejects_empty_or_whitespace_only_chapter_titles_on_dry_run_and_a
 }
 
 #[test]
+fn bulk_edits_bound_the_resulting_markup_and_allow_oversize_imports_to_shrink() {
+    // Keep an earlier match in scope to check that a failure leaves all blocks intact.
+    // Include an escaped character whose replacement grows plain text but shrinks markup.
+    for (seed, replacement, change) in [
+        ("a'b", Some(("'", "&", true)), 4isize),
+        ("a'b", Some(("'", "<", false)), 3),
+        ("a<b", Some(("<", "xyz", true)), -1),
+        ("a\"b", None, 2),
+        ("a  b", None, -1),
+    ] {
+        for after in [MAX_MARKUP_BYTES, MAX_MARKUP_BYTES + 1] {
+            let before = after.checked_add_signed(-change).unwrap();
+            let fill = before - format_inlines_markup(&[Inline::Text(seed.into())]).len();
+            let text = format!("{seed}{}{}", "&".repeat(fill / 5), "x".repeat(fill % 5));
+            let mut work = Work {
+                tree: vec![LiteraryNode {
+                    id: NodeId(1),
+                    kind: NodeKind::Chapter,
+                    title: "Chapter".into(),
+                    blocks: vec![
+                        Block::paragraph(vec![Inline::Text(seed.into())]),
+                        Block::paragraph(vec![Inline::Text(text)]),
+                    ],
+                    children: Vec::new(),
+                }],
+                ..Work::default()
+            };
+            let mut overrides = BTreeMap::new();
+            for dry in [true, false] {
+                let budget = EditBudget::manuscript(&work, &overrides);
+                let samples = SampleWindow {
+                    limit: 0,
+                    ..Default::default()
+                };
+                let result = if let Some((find, replace, case_sensitive)) = replacement {
+                    replace_text_with_budget(
+                        &mut work,
+                        &mut overrides,
+                        None,
+                        find,
+                        replace,
+                        &ReplaceOptions {
+                            samples,
+                            case_sensitive,
+                            ..exact()
+                        },
+                        dry,
+                        budget,
+                    )
+                    .map(|_| ())
+                } else {
+                    smarten::apply_smart_typography_with_budget(
+                        &mut work,
+                        &mut overrides,
+                        None,
+                        dry,
+                        &SmartTypographyOptions {
+                            samples,
+                            ..Default::default()
+                        },
+                        budget,
+                    )
+                    .map(|_| ())
+                };
+                let rejected = after > MAX_MARKUP_BYTES && change > 0;
+                if rejected {
+                    assert_eq!(
+                        result,
+                        Err(EditError::Markup(MarkupParseError::TooLarge {
+                            bytes: after,
+                            max_bytes: MAX_MARKUP_BYTES,
+                        }))
+                    );
+                } else {
+                    result.unwrap();
+                }
+                let blocks = &work.tree[0].blocks;
+                assert_eq!(blocks[0].plain_text() == seed, dry || rejected);
+                let Block::Paragraph { content, .. } = &blocks[1] else {
+                    unreachable!()
+                };
+                assert_eq!(
+                    format_inlines_markup(content).len(),
+                    if dry || rejected { before } else { after }
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn replace_text_enforces_whole_project_archive_growth_budget() {
-    use super::replace::replace_text_with_archive_overhead;
+    use super::replace::replace_text_with_budget;
     use crate::archive::export_project_archive;
     use crate::model::Project;
 
@@ -2489,6 +2688,7 @@ fn replace_text_enforces_whole_project_archive_growth_budget() {
     };
     let replacement = "y".repeat(500); // 1,000 * 500 = 500 KiB (< 512 KiB per-block cap)
     let opts = ReplaceOptions {
+        caption_placements: false,
         case_sensitive: true,
         include_titles: false,
         whole_word: false,
@@ -2530,7 +2730,7 @@ fn replace_text_enforces_whole_project_archive_growth_budget() {
         ..Work::default()
     };
     let tight_overhead = crate::policy::MAX_ARCHIVE_TOTAL_BYTES - 50_000;
-    let err = replace_text_with_archive_overhead(
+    let err = replace_text_with_budget(
         &mut small_work,
         &mut BTreeMap::new(),
         None,
@@ -2538,9 +2738,13 @@ fn replace_text_enforces_whole_project_archive_growth_budget() {
         &"b".repeat(100),
         &opts,
         false,
-        tight_overhead,
+        EditBudget {
+            capacity: crate::archive::EditCapacity::new(0, tight_overhead),
+            books: &[],
+        },
     )
-    .expect_err("growth exceeding remaining total archive budget must be rejected");
+    .expect_err("growth exceeding remaining total archive budget must be rejected")
+    .into_message();
     assert!(
         err.contains("project archive limit"),
         "expected project-archive-limit error, got: {err}"
@@ -2548,7 +2752,7 @@ fn replace_text_enforces_whole_project_archive_growth_budget() {
     assert!(small_work.tree[0].blocks[0].plain_text().starts_with("a "));
 
     // 3. Shrinking replacements still succeed even under tight binary overhead.
-    let shrunk = replace_text_with_archive_overhead(
+    let shrunk = replace_text_with_budget(
         &mut small_work,
         &mut BTreeMap::new(),
         None,
@@ -2556,7 +2760,10 @@ fn replace_text_enforces_whole_project_archive_growth_budget() {
         "z",
         &opts,
         false,
-        tight_overhead,
+        EditBudget {
+            capacity: crate::archive::EditCapacity::new(0, tight_overhead),
+            books: &[],
+        },
     )
     .expect("shrinking replacement must not be blocked by growth guard");
     assert_eq!(shrunk.replacements, 2_000);
@@ -2694,7 +2901,18 @@ fn markup_parse_errors_produce_typed_details_across_all_variants() {
             .expect_err(&format!("expected typed parse error for {input:?}"));
         let detail = err.to_detail();
         assert_eq!(&detail, expected_detail, "input={input:?}");
-        let structured = SessionError::InvalidMarkup(err).to_structured();
+        let explanation = err.to_string();
+        let session = SessionError::from(err);
+        let source = std::error::Error::source(&session).unwrap();
+        assert!(source.is::<MarkupParseError>());
+        let structured = session.to_structured();
+        assert_eq!(structured.causes, [explanation.as_str()]);
+        assert_eq!(
+            structured.message.matches(&explanation).count(),
+            1,
+            "{}",
+            structured.message
+        );
         assert_eq!(structured.code, ErrorCode::InvalidInput);
         assert_eq!(structured.reason, Some(ErrorReason::InvalidInlineMarkup));
         assert_eq!(structured.markup.as_ref(), Some(expected_detail));
@@ -2706,4 +2924,614 @@ fn markup_parse_errors_produce_typed_details_across_all_variants() {
         deep_err.to_detail(),
         MarkupErrorDetail::NestingTooDeep { max: 16 }
     );
+}
+
+fn shared_plate() -> (Work, AssetId, ImageSpec) {
+    let mut work = Work::default();
+    work.metadata.title = "Illustrated book".into();
+    let id = work.assets.insert("plate.png", "image/png", vec![1, 2, 3]);
+    let image = || Block::Image {
+        asset_id: id.clone(),
+        alt: String::new(),
+        caption: Some("Source...".into()),
+    };
+    let chapter = |i, blocks| LiteraryNode {
+        id: NodeId(i),
+        kind: NodeKind::Chapter,
+        title: format!("Chapter {i}"),
+        blocks,
+        children: Vec::new(),
+    };
+    work.tree = vec![
+        chapter(1, vec![image(), image()]),
+        chapter(
+            2,
+            vec![Block::BlockQuote(vec![
+                image(),
+                Block::paragraph(vec![Inline::Text("Prose...".into())]),
+            ])],
+        ),
+        chapter(3, vec![image()]),
+        chapter(4, vec![image()]),
+    ];
+    let spec = ImageSpec {
+        caption_override: Some("Shared...".into()),
+        occurrence_caption_overrides: BTreeMap::from([("4:0".into(), "Custom".into())]),
+        ..ImageSpec::default()
+    };
+    (work, id, spec)
+}
+
+#[test]
+fn shared_caption_scopes_preserve_unselected_placements_and_round_trip_history() {
+    use crate::archive::export_project_archive;
+    use crate::model::Project;
+    use crate::session::QuireSession;
+
+    let (work, id, spec) = shared_plate();
+    let mut project = Project::from_work(work);
+    project.image_overrides.insert(id.clone(), spec.clone());
+    let archive = export_project_archive(&project).unwrap();
+    let occurrence = |i| ChangeOccurrence {
+        node_id: NodeId(i),
+        block_index: Some(0),
+        ordinal: 0,
+    };
+
+    for smart in [false, true] {
+        for (ids, only, skip, expected, count) in [
+            (vec![1], None, None, vec!["1:0", "1:1"], 1),
+            (vec![2, 3], None, None, vec!["2:0.0", "3:0"], 2),
+            (vec![2, 3], None, Some(vec![occurrence(2)]), vec![], 1),
+            (vec![], Some(vec![occurrence(1)]), None, vec!["1:0"], 1),
+            // The shared caption belongs to chapter one. In chapter two
+            // ordinal zero therefore names the prose after the nested image.
+            (vec![], Some(vec![occurrence(2)]), None, vec![], 1),
+        ] {
+            let mut session = QuireSession::new();
+            session.load_project_archive(&archive).unwrap();
+            let ids = ids.into_iter().map(NodeId).collect::<Vec<_>>();
+            let scope = (!ids.is_empty()).then_some(ids.as_slice());
+            for dry in [true, false] {
+                let (changes, samples) = if smart {
+                    let options = SmartTypographyOptions {
+                        only: only.clone(),
+                        skip: skip.clone(),
+                        ..Default::default()
+                    };
+                    let report = session
+                        .apply_smart_typography_with(scope, dry, &options)
+                        .unwrap();
+                    (report.substitutions, report.samples)
+                } else {
+                    let options = ReplaceOptions {
+                        only: only.clone(),
+                        skip: skip.clone(),
+                        ..exact()
+                    };
+                    let report = session
+                        .replace_text_with(scope, "...", "…", &options, dry)
+                        .unwrap();
+                    (report.replacements, report.samples)
+                };
+                assert_eq!(changes, count);
+                assert_eq!(samples.iter().map(|s| s.count).sum::<usize>(), count);
+                if dry {
+                    assert_eq!(session.project().unwrap().image_overrides[&id], spec);
+                }
+            }
+            let mut after = spec.clone();
+            for key in expected {
+                after
+                    .occurrence_caption_overrides
+                    .insert(key.into(), "Shared…".into());
+            }
+            assert_eq!(session.project().unwrap().image_overrides[&id], after);
+            let prose = session.read_chapter(NodeId(2), 0, 1).unwrap().blocks[0]
+                .text
+                .clone();
+            assert!(prose.contains(
+                if ids.contains(&NodeId(2)) || only == Some(vec![occurrence(2)]) {
+                    "Prose…"
+                } else {
+                    "Prose..."
+                }
+            ));
+            session.undo().unwrap();
+            assert_eq!(session.project().unwrap().image_overrides[&id], spec);
+            session.redo().unwrap();
+            assert_eq!(session.project().unwrap().image_overrides[&id], after);
+        }
+    }
+}
+
+#[test]
+fn single_occurrence_history_names_only_the_reviewed_block_for_shared_captions() {
+    use crate::archive::export_project_archive;
+    use crate::model::Project;
+    use crate::session::QuireSession;
+
+    let (work, id, spec) = shared_plate();
+    let mut project = Project::from_work(work);
+    project.image_overrides.insert(id.clone(), spec.clone());
+    let archive = export_project_archive(&project).unwrap();
+
+    for smart in [false, true] {
+        for (caption_placements, node, block, key) in [
+            (false, 1, 0, "1:0"),
+            (true, 1, 1, "1:1"),
+            (true, 2, 0, "2:0.0"),
+        ] {
+            let mut session = QuireSession::new();
+            session.load_project_archive(&archive).unwrap();
+            let only = Some(vec![ChangeOccurrence {
+                node_id: NodeId(node),
+                block_index: Some(block),
+                ordinal: 0,
+            }]);
+            if smart {
+                let options = SmartTypographyOptions {
+                    caption_placements,
+                    only,
+                    ..Default::default()
+                };
+                session
+                    .apply_smart_typography_with(None, false, &options)
+                    .unwrap();
+            } else {
+                let options = ReplaceOptions {
+                    caption_placements,
+                    only,
+                    ..exact()
+                };
+                session
+                    .replace_text_with(None, "...", "…", &options, false)
+                    .unwrap();
+            }
+            let mut after = spec.clone();
+            after
+                .occurrence_caption_overrides
+                .insert(key.into(), "Shared…".into());
+            assert_eq!(session.project().unwrap().image_overrides[&id], after);
+            let undo = session.undo().unwrap();
+            assert_eq!(undo.scope.node_ids, Some(vec![NodeId(node)]));
+            assert_eq!(undo.scope.blocks, Some(vec![block]));
+            assert_eq!(session.project().unwrap().image_overrides[&id], spec);
+            assert_eq!(session.redo().unwrap().scope, undo.scope);
+            assert_eq!(session.project().unwrap().image_overrides[&id], after);
+        }
+    }
+}
+
+#[test]
+fn shared_caption_copies_check_capacity_and_archive_growth_before_any_edits() {
+    use super::smarten::apply_smart_typography_with_budget;
+    use crate::model::MAX_OCCURRENCE_CAPTION_OVERRIDES;
+
+    for smart in [true, false] {
+        for dry in [true, false] {
+            for overflow in [false, true] {
+                let (mut work, id, mut spec) = shared_plate();
+                if overflow {
+                    let image = work.tree[3].blocks[0].clone();
+                    work.tree[3]
+                        .blocks
+                        .resize(MAX_OCCURRENCE_CAPTION_OVERRIDES, image);
+                    for index in 1..MAX_OCCURRENCE_CAPTION_OVERRIDES {
+                        spec.occurrence_caption_overrides
+                            .insert(format!("4:{index}"), "Custom".into());
+                    }
+                }
+                let mut overrides = BTreeMap::from([(id.clone(), spec.clone())]);
+                let extra = if overflow {
+                    0
+                } else {
+                    crate::policy::MAX_ARCHIVE_TOTAL_BYTES - 1
+                };
+                let scope = Some(&[NodeId(2)][..]);
+                let err = if smart {
+                    apply_smart_typography_with_budget(
+                        &mut work,
+                        &mut overrides,
+                        scope,
+                        dry,
+                        &Default::default(),
+                        EditBudget {
+                            capacity: crate::archive::EditCapacity::new(0, extra),
+                            books: &[],
+                        },
+                    )
+                    .unwrap_err()
+                } else {
+                    replace_text_with_budget(
+                        &mut work,
+                        &mut overrides,
+                        scope,
+                        "...",
+                        "!",
+                        &exact(),
+                        dry,
+                        EditBudget {
+                            capacity: crate::archive::EditCapacity::new(0, extra),
+                            books: &[],
+                        },
+                    )
+                    .unwrap_err()
+                }
+                .into_message();
+                assert!(
+                    err.contains(if overflow {
+                        "per-occurrence"
+                    } else {
+                        "archive"
+                    }),
+                    "{err}"
+                );
+                assert_eq!(overrides[&id], spec);
+                assert!(work.tree[1].blocks[0].plain_text().contains("Prose..."));
+            }
+        }
+    }
+}
+
+#[test]
+fn caption_placements_select_only_the_reviewed_ordinals_and_round_trip_history() {
+    use crate::archive::export_project_archive;
+    use crate::model::Project;
+    use crate::session::QuireSession;
+
+    let (work, id, mut spec) = shared_plate();
+    spec.caption_override = Some("First... Last...".into());
+    let mut project = Project::from_work(work);
+    project.image_overrides.insert(id.clone(), spec.clone());
+    let archive = export_project_archive(&project).unwrap();
+    let at = |node, block, ordinal| ChangeOccurrence {
+        node_id: NodeId(node),
+        block_index: Some(block),
+        ordinal,
+    };
+    // A repeated image in one chapter, a nested copy and an untouched later copy.
+    let included = vec![at(1, 0, 1), at(1, 1, 0), at(2, 0, 1)];
+    let excluded = vec![
+        at(1, 0, 0),
+        at(1, 1, 1),
+        at(2, 0, 0),
+        at(2, 0, 2),
+        at(3, 0, 0),
+        at(3, 0, 1),
+    ];
+    let mut expected = spec.clone();
+    for (key, value) in [
+        ("1:0", "First... Last…"),
+        ("1:1", "First… Last..."),
+        ("2:0.0", "First... Last…"),
+    ] {
+        expected
+            .occurrence_caption_overrides
+            .insert(key.into(), value.into());
+    }
+    for smart in [false, true] {
+        for only_mode in [false, true] {
+            let mut session = QuireSession::new();
+            session.load_project_archive(&archive).unwrap();
+            for dry in [true, false] {
+                let only = only_mode.then(|| included.clone());
+                let skip = (!only_mode).then(|| excluded.clone());
+                let (count, samples) = if smart {
+                    let options = SmartTypographyOptions {
+                        caption_placements: true,
+                        only,
+                        skip,
+                        ..Default::default()
+                    };
+                    let r = session
+                        .apply_smart_typography_with(None, dry, &options)
+                        .unwrap();
+                    (r.substitutions, r.samples)
+                } else {
+                    let options = ReplaceOptions {
+                        caption_placements: true,
+                        only,
+                        skip,
+                        ..exact()
+                    };
+                    let r = session
+                        .replace_text_with(None, "...", "…", &options, dry)
+                        .unwrap();
+                    (r.replacements, r.samples)
+                };
+                assert_eq!(count, included.len());
+                let mut selected = Vec::new();
+                for sample in samples {
+                    for seg in sample.segments {
+                        if let Some(ordinal) = seg.ordinal {
+                            selected.push(at(
+                                sample.node_id.0,
+                                sample.block_index.unwrap(),
+                                ordinal,
+                            ));
+                        }
+                    }
+                }
+                assert_eq!(selected, included);
+                assert_eq!(
+                    &session.project().unwrap().image_overrides[&id],
+                    if dry { &spec } else { &expected }
+                );
+                assert!(
+                    session.read_chapter(NodeId(2), 0, 1).unwrap().blocks[0]
+                        .text
+                        .contains("Prose...")
+                );
+            }
+            session.undo().unwrap();
+            assert_eq!(session.project().unwrap().image_overrides[&id], spec);
+            session.redo().unwrap();
+            assert_eq!(session.project().unwrap().image_overrides[&id], expected);
+        }
+    }
+}
+
+#[test]
+fn caption_placements_keep_uniform_edits_compact_and_protect_a_skipped_copy() {
+    use crate::model::MAX_OCCURRENCE_CAPTION_OVERRIDES;
+
+    for smart in [true, false] {
+        for protect in [false, true] {
+            let (mut work, id, mut spec) = shared_plate();
+            let count = MAX_OCCURRENCE_CAPTION_OVERRIDES + 2;
+            work.tree.truncate(1);
+            let blocks = &mut work.tree[0].blocks;
+            blocks.resize(count, blocks[0].clone());
+            spec.occurrence_caption_overrides.clear();
+            let mut overrides = BTreeMap::from([(id.clone(), spec.clone())]);
+            for dry in [true, false] {
+                let skip = protect.then(|| {
+                    vec![ChangeOccurrence {
+                        node_id: NodeId(1),
+                        block_index: Some(1),
+                        ordinal: 0,
+                    }]
+                });
+                let changed = if smart {
+                    let options = SmartTypographyOptions {
+                        caption_placements: true,
+                        skip,
+                        ..Default::default()
+                    };
+                    apply_smart_typography(&mut work, &mut overrides, None, dry, &options)
+                        .unwrap()
+                        .substitutions
+                } else {
+                    let options = ReplaceOptions {
+                        caption_placements: true,
+                        skip,
+                        ..exact()
+                    };
+                    replace_text(&mut work, &mut overrides, None, "...", "…", &options, dry)
+                        .unwrap()
+                        .replacements
+                };
+                assert_eq!(changed, count - usize::from(protect));
+                if dry {
+                    assert_eq!(overrides[&id], spec);
+                }
+            }
+            let result = &overrides[&id];
+            assert_eq!(result.caption_override.as_deref(), Some("Shared…"));
+            assert_eq!(
+                result.occurrence_caption_overrides.len(),
+                usize::from(protect)
+            );
+            if protect {
+                assert_eq!(result.occurrence_caption_overrides["1:1"], "Shared...");
+            }
+        }
+    }
+}
+
+#[test]
+fn quote_match_offsets_follow_effective_captions_and_the_prose_after_each_image() {
+    let (mut work, id, mut spec) = shared_plate();
+    let image = work.tree[0].blocks[0].clone();
+    spec.caption_override = Some("🔖 Longer... shared...".into());
+    spec.occurrence_caption_overrides
+        .insert("1:0.2.0".into(), "Local...".into());
+    let text = || Block::paragraph(vec![Inline::Text("Next...".into())]);
+    work.tree.truncate(1);
+    work.tree[0].blocks = vec![Block::BlockQuote(vec![
+        image.clone(),
+        Block::SceneBreak,
+        Block::BlockQuote(vec![image.clone(), text()]),
+        image,
+        text(),
+    ])];
+    for placements in [false, true] {
+        let mut overrides = BTreeMap::from([(id.clone(), spec.clone())]);
+        let read = read_chapter(&work, &overrides, NodeId(1), 0, 1).unwrap();
+        let text = &read.blocks[0].text;
+        assert_eq!(text.matches("🔖 Longer... shared...").count(), 2);
+        assert!(text.contains("Local..."));
+        assert!(!text.contains("Source..."));
+        let replace = ReplaceOptions {
+            caption_placements: placements,
+            ..exact()
+        };
+        let smart = SmartTypographyOptions {
+            caption_placements: placements,
+            ..Default::default()
+        };
+        for report in [
+            replace_text(&mut work, &mut overrides, None, "...", "!", &replace, true)
+                .unwrap()
+                .samples,
+            apply_smart_typography(&mut work, &mut overrides, None, true, &smart)
+                .unwrap()
+                .samples,
+        ] {
+            let mut last = 0;
+            let mut count = 0;
+            for segment in &report[0].segments {
+                let (Some(start), Some(end)) = (segment.plain_start, segment.plain_end) else {
+                    continue;
+                };
+                assert!(start >= last);
+                let actual: Vec<_> = text.encode_utf16().skip(start).take(end - start).collect();
+                assert_eq!(String::from_utf16(&actual).unwrap(), segment.text);
+                last = end;
+                count += 1;
+            }
+            assert_eq!(count, if placements { 7 } else { 5 });
+        }
+    }
+}
+
+#[test]
+fn top_level_caption_offsets_follow_trimmed_text_and_keep_untrimmed_leaf_marks() {
+    let (mut work, id, mut spec) = shared_plate();
+    let raw = "   🏮 Caption... Repeat...  ";
+    spec.caption_override = Some(raw.into());
+    spec.occurrence_caption_overrides
+        .insert("1:1".into(), raw.into());
+    work.tree.truncate(1);
+    let mut overrides = BTreeMap::from([(id, spec)]);
+    let read = read_chapter(&work, &overrides, NodeId(1), 0, 2).unwrap();
+    let slice = |s: &str, start, end| {
+        String::from_utf16(&s.encode_utf16().collect::<Vec<_>>()[start..end]).unwrap()
+    };
+    for caption_placements in [false, true] {
+        let replace = ReplaceOptions {
+            caption_placements,
+            ..exact()
+        };
+        let smart = SmartTypographyOptions {
+            caption_placements,
+            ..Default::default()
+        };
+        for samples in [
+            replace_text(&mut work, &mut overrides, None, "...", "!", &replace, true)
+                .unwrap()
+                .samples,
+            apply_smart_typography(&mut work, &mut overrides, None, true, &smart)
+                .unwrap()
+                .samples,
+        ] {
+            assert_eq!(samples.len(), 2);
+            for sample in samples {
+                let text = &read.blocks[sample.block_index.unwrap()].text;
+                let mut count = 0;
+                for change in sample.segments.iter().filter(|s| s.after.is_some()) {
+                    let mark = &change.marks[0];
+                    assert_eq!(slice(raw, mark.start, mark.end), change.text);
+                    let shown = slice(text, change.plain_start.unwrap(), change.plain_end.unwrap());
+                    if change.text.trim().is_empty() {
+                        assert!(shown.is_empty());
+                    } else {
+                        assert_eq!(shown, change.text);
+                        count += 1;
+                    }
+                }
+                assert_eq!(count, 2);
+            }
+        }
+    }
+}
+
+#[test]
+fn repeated_nested_matches_have_distinct_leaf_paths_even_when_filtered() {
+    let (mut work, id, mut spec) = shared_plate();
+    let image = work.tree[0].blocks[0].clone();
+    spec.caption_override = Some("  🏮...  ".into());
+    let mut overrides = BTreeMap::from([(id, spec)]);
+    let inline = || vec![Inline::Text("🏮...".into())];
+    work.tree.truncate(1);
+    work.tree[0].blocks = vec![Block::BlockQuote(vec![
+        Block::paragraph(inline()),
+        Block::list(true, vec![inline(), vec![Inline::Emphasis(inline())]]),
+        Block::BlockQuote(vec![
+            image,
+            Block::Table {
+                headers: vec![inline(), inline()],
+                rows: vec![vec![inline(), inline()]],
+            },
+        ]),
+        Block::Table {
+            headers: Vec::new(),
+            rows: vec![vec![inline()]],
+        },
+    ])];
+    let paths: &[&[usize]] = &[
+        &[0, 0],
+        &[1, 0, 0],
+        &[1, 1, 0, 0],
+        &[2, 0],
+        &[2, 1, 0, 0, 0],
+        &[2, 1, 0, 1, 0],
+        &[2, 1, 1, 0, 0],
+        &[2, 1, 1, 1, 0],
+        &[3, 1, 0, 0],
+    ];
+    let text = read_chapter(&work, &overrides, NodeId(1), 0, 1)
+        .unwrap()
+        .blocks
+        .remove(0)
+        .text;
+    let positions: Vec<_> = text
+        .match_indices("...")
+        .map(|(i, _)| text[..i].encode_utf16().count())
+        .collect();
+    assert_eq!(positions.len(), paths.len());
+    let at = |ordinal| ChangeOccurrence {
+        node_id: NodeId(1),
+        block_index: Some(0),
+        ordinal,
+    };
+    let chosen = vec![at(2), at(3), at(6), at(8)];
+    for (only, skip) in [
+        (None, None),
+        (Some(chosen.clone()), None),
+        (None, Some(chosen.clone())),
+    ] {
+        let expected: Vec<_> = (0..paths.len())
+            .filter(|&i| {
+                (only.is_none() || chosen.contains(&at(i)))
+                    && (skip.is_none() || !chosen.contains(&at(i)))
+            })
+            .collect();
+        let replace = ReplaceOptions {
+            caption_placements: true,
+            only: only.clone(),
+            skip: skip.clone(),
+            ..exact()
+        };
+        let smart = SmartTypographyOptions {
+            caption_placements: true,
+            rules: Some(vec![SmartRule::Ellipsis]),
+            only,
+            skip,
+            ..Default::default()
+        };
+        for samples in [
+            replace_text(&mut work, &mut overrides, None, "...", "!", &replace, true)
+                .unwrap()
+                .samples,
+            apply_smart_typography(&mut work, &mut overrides, None, true, &smart)
+                .unwrap()
+                .samples,
+        ] {
+            let mut found = Vec::new();
+            for seg in &samples[0].segments {
+                let Some(i) = seg.ordinal else { continue };
+                found.push(i);
+                assert_eq!(seg.plain_start, Some(positions[i]));
+                assert_eq!(seg.plain_end, Some(positions[i] + 3));
+                assert_eq!(seg.marks.len(), 1);
+                let mark = &seg.marks[0];
+                assert_eq!(mark.leaf, paths[i]);
+                let start = if i == 3 { 4 } else { 2 };
+                assert_eq!((mark.start, mark.end), (start, start + 3));
+            }
+            assert_eq!(found, expected);
+        }
+    }
 }

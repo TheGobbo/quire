@@ -11,12 +11,13 @@ use crate::impose::{
     ImpositionSummary, MarkLineStyle, MarkTone, PagePositioning, ScalingMode, SewingMarkStyle,
     SewingMarksMode, SignaturePlan, SourceRotation,
 };
+pub use crate::model::layout::TocPatch;
 use crate::model::{
     AccentTargetsPatch, AddedPage, AssetId, ChapterHeadingOrnamentPosition, ChapterHeadingStyle,
     ChapterLabelMode, ChapterLabelWord, ChapterStart, ContractBounds, DropCapStyle, LayoutSpec,
     NodeId, NodeKind, OpeningLeadIn, OpeningLeadInStyle, PageArtworkFramingPatch, PageDirection,
     PageNumberPosition, PdfSourceInfo, ProjectCapabilities, RunningHeadRecto, SourceFormat,
-    SourceKind, SourceWritingMode, TextCase, TextDirection, TocConfig, TocStyle,
+    SourceKind, SourceWritingMode, TextCase, TextDirection, TocConfig,
 };
 use crate::structure::{BookPageEntry, TocPreviewEntry, VolumeEstimate};
 use crate::typeset::{EndPageLines, TitlePageLines};
@@ -92,6 +93,9 @@ pub struct StructureReport {
     pub source_writing_mode: Option<SourceWritingMode>,
     pub total_nodes: usize,
     pub chapter_count: usize,
+    /// Content nodes omitted from every book, independent of the requested tree window.
+    #[serde(default)]
+    pub excluded_node_count: usize,
     pub total_words: usize,
     pub asset_count: usize,
     pub asset_bytes: usize,
@@ -107,6 +111,10 @@ pub struct StructureReport {
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub redo_scope: Option<HistoryScope>,
     pub volumes: Vec<VolumeEstimate>,
+    /// First excluded chapter to restore before each book's printed opener, keyed by volume ID.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
+    pub excluded_openers: BTreeMap<u32, NodeId>,
     pub boilerplate_candidates: Vec<BoilerplateCandidate>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub import_warnings: Vec<String>,
@@ -125,6 +133,10 @@ pub struct StructureReport {
     /// Monotonic session state version at the time this structure report was built.
     #[serde(default)]
     pub state_version: u64,
+    /// Last revision that could have changed text review targets.
+    /// Only `state_version` is valid for guarding a write.
+    #[serde(default)]
+    pub review_version: u64,
     /// Authoritative numeric validation ranges and defaults (`ContractBounds`).
     #[serde(default)]
     pub bounds: ContractBounds,
@@ -174,6 +186,10 @@ pub struct VolumeSettingsView {
     /// ornament, drop-cap initials), available before a compile. Empty for PDF projects.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub artwork_diagnostics: Vec<ImageDiagnostic>,
+    /// Viewport units for assigned SVG pages without a printed occurrence in this volume.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
+    pub unprinted_page_svg_viewports: BTreeMap<AssetId, (f64, f64)>,
     /// Entries the volume's TOC lists at its depth, with each divider's and chapter's start page:
     /// exact once the volume is compiled, estimated before. Listed whether or not the TOC is
     /// enabled. Empty for PDF projects.
@@ -227,6 +243,10 @@ pub struct TypographyPreviewReport {
     pub estimated_spine_mm: f64,
     pub estimated_signature_plan: SignaturePlan,
     pub book_pages: Vec<BookPageEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub structured_warnings: Vec<StructuredWarning>,
 }
 
 /// Literary content one undo history step changes, in both directions, so a client knows which
@@ -298,20 +318,6 @@ pub struct RedoReport {
     pub warnings: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub structured_warnings: Vec<StructuredWarning>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
-#[serde(deny_unknown_fields)]
-pub struct TocPatch {
-    pub enabled: Option<bool>,
-    /// TOC heading (default: `'Contents'`).
-    #[cfg_attr(feature = "schemars", schemars(description = ""))]
-    pub title: Option<String>,
-    pub style: Option<TocStyle>,
-    #[cfg_attr(feature = "schemars", schemars(range(min = 1, max = 3)))]
-    pub depth: Option<u8>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -492,13 +498,10 @@ pub struct TypographyPatch {
     #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 0.3)))]
     pub running_head_tracking_em: Option<f64>,
     pub running_head_recto: Option<RunningHeadRecto>,
-    /// Shorthand for `toc.enabled`.
-    #[cfg_attr(
-        feature = "schemars",
-        schemars(description = "Shorthand for toc.enabled.")
-    )]
+    /// Shorthand for `toc.enabled`. Both values must agree.
+    #[cfg_attr(feature = "schemars", schemars(description = "= toc.enabled"))]
     pub include_toc: Option<bool>,
-    /// Full TOC customization (`enabled`, `title`, `style`, `depth`).
+    /// Partial TOC update. Omitted fields keep their current values.
     #[cfg_attr(feature = "schemars", schemars(description = ""))]
     pub toc: Option<TocPatch>,
     pub scene_break_glyph: Option<String>,
@@ -700,10 +703,10 @@ pub struct ImpositionPatch {
     )]
     pub sheets_per_signature: Option<usize>,
     pub balance_signatures: Option<bool>,
-    /// Pad the final signature with blank sheets so all signatures share the exact same sheet count.
+    /// Use the same sheet count for every signature. Added pages follow `blank_placement`.
     #[cfg_attr(
         feature = "schemars",
-        schemars(description = "Pad final signature to equal sheets.")
+        schemars(description = "Equal sheet count per signature.")
     )]
     pub uniform_signatures: Option<bool>,
     /// Explicit non-empty sheets-per-signature list (e.g. `[4, 4, 3]`); pass `null` to return to automatic signatures.
@@ -751,10 +754,13 @@ pub struct ImpositionPatch {
         schemars(range(min = -25.0, max = 25.0), description = "")
     )]
     pub back_offset_y_mm: Option<f64>,
-    /// Outer non-printing perimeter margin inset (mm) on the printer sheet (`0..=40`).
+    /// Page inset from the sheet edge (mm) before back registration. Marks can print in it.
     #[cfg_attr(
         feature = "schemars",
-        schemars(range(min = 0.0, max = 40.0), description = "Outer sheet margin mm.")
+        schemars(
+            range(min = 0.0, max = 40.0),
+            description = "Page inset mm. Marks may print here."
+        )
     )]
     pub sheet_margin_mm: Option<f64>,
     /// `'original'` prints 1:1 (shrinking only if oversized); `'fit'` scales proportionally to fill each cell.
@@ -806,13 +812,13 @@ pub struct ImpositionPatch {
         )
     )]
     pub back_flyleaves: Option<usize>,
-    /// Optional 1-based source page range filter (e.g. `'1-16'` or `'1-8, 25-32'`); pass `null` for all pages.
+    /// Rebuild signatures from a 1-based page selection. Pass `null` for all pages.
     #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
     #[cfg_attr(
         feature = "schemars",
         schemars(
             with = "Option<String>",
-            description = "1-based page range (e.g. '1-16, 25-32'; null = all)."
+            description = "Reimpose 1-based pages ('1-16, 25-32', null = all)."
         )
     )]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "string | null"))]

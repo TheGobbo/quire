@@ -7,6 +7,7 @@ const DESKTOP: PlacementInput = {
   beside: true,
   modal: false,
   inspectorOpen: false,
+  shortInspector: false,
   editReviewOpen: false,
   folded: false,
   bottomBusy: false,
@@ -39,10 +40,13 @@ describe('placeGuide', () => {
     });
   });
 
-  it('pins above the inspector at every desktop width, and keeps the rail beside Edit Review where it fits', () => {
+  it('pins above a tall inspector and keeps the rail beside Edit Review where it fits', () => {
     expect(placeGuide({ ...DESKTOP, inspectorOpen: true }).surface).toBe('pin');
     expect(placeGuide({ ...DESKTOP, inspectorOpen: true, modal: true }).surface).toBe('pin');
     expect(placeGuide({ ...DESKTOP, roomy: false, beside: false, inspectorOpen: true }).surface).toBe('pin');
+    const short = { ...DESKTOP, inspectorOpen: true, shortInspector: true };
+    expect(placeGuide(short).surface).toBe('strip');
+    expect(placeGuide({ ...short, modal: true })).toMatchObject({ surface: 'strip', stripLayer: true });
     expect(placeGuide({ ...DESKTOP, editReviewOpen: true }).surface).toBe('rail');
     expect(placeGuide({ ...DESKTOP, roomy: false, beside: false, editReviewOpen: true }).surface).toBe('strip');
   });

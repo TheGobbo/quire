@@ -1,6 +1,8 @@
 import type {
   ChangeOccurrence,
   DiffSegment,
+  HistoryScope,
+  ImageDiagnostic,
   NodeMatchCount,
   NodeSummary,
   NodeTypographyCount,
@@ -10,9 +12,46 @@ import type {
   SampleLocationKind,
   SmartRule,
   TypographyDiffSample,
+  StructureReport,
 } from '@/client/types';
-import type { EditTextMark } from '@/state/store/types';
-import { nodeDisplayTitle } from '@/state/structureTree';
+import type { EditTextMark, EditToolState, StudioState } from '@/state/store/types';
+import { collectLeafIds, findNodeSummary, nodeDisplayTitle } from '@/state/structureTree';
+
+/** A part heading has no chapter of its own. Scoping to it would search its children. */
+export function editChapterId({
+  activeChapter,
+  selectedNodeId,
+  structure,
+}: StudioState): number | null {
+  const id = activeChapter?.node_id ?? selectedNodeId;
+  if (id === null || activeChapter?.total_blocks) return id;
+  const node = findNodeSummary(structure?.tree ?? [], id);
+  return node && (node.block_count > 0 || !node.children.length) ? id : null;
+}
+
+/** Both clients treat an empty ID array as the whole manuscript. Never send an unavailable scope. */
+export function editScopeIds(
+  scope: EditToolState['scope'],
+  book: number[] | undefined,
+  chapter: number | null,
+): number[] | null | undefined {
+  if (scope === 'manuscript') return undefined;
+  if (scope === 'book') return book?.length ? book : null;
+  return chapter === null ? null : [chapter];
+}
+
+/** Pure divider titles have no assigned chapter ID, even when their chapters print. */
+export function excludedReviewNodes(groups: ReviewGroupRow[], structure: StructureReport | null) {
+  const excluded = new Set<number>();
+  if (!structure || !groups.length) return excluded;
+  const printed = new Set(structure.volumes.flatMap((v) => v.node_ids ?? []));
+  if (!printed.size) return excluded;
+  const leaves = new Set(collectLeafIds(structure.tree));
+  for (const { nodeId, isContainer } of groups) {
+    if (!printed.has(nodeId) && (!isContainer || leaves.has(nodeId))) excluded.add(nodeId);
+  }
+  return excluded;
+}
 
 /** Every Smart Typography rule, in the order the engine reports them. */
 export const SMART_RULES: readonly SmartRule[] = [
@@ -42,7 +81,6 @@ export interface SampleOccurrenceItem {
   blockIndex: number | null;
   ordinal: number;
   locationKind: SampleLocationKind;
-  rule?: SmartRule;
   leftContext: string;
   before: string;
   after: string;
@@ -53,6 +91,7 @@ export interface SampleOccurrenceItem {
 
 export interface ReviewGroupRow {
   nodeId: number;
+  isContainer: boolean;
   title: string;
   count: number;
 }
@@ -137,18 +176,6 @@ export function isGlyphChange(before: string, after: string): boolean {
   return false;
 }
 
-/** True when Case Sensitive has no effect on `query` (e.g. digits, spaces, punctuation only). */
-export function findNoEffectCase(query: string): boolean {
-  if (query.length === 0) return false;
-  return query.toLowerCase() === query.toUpperCase();
-}
-
-/** True when Whole Word has no effect on `query` (no word characters at all). */
-export function findNoEffectWholeWord(query: string): boolean {
-  if (query.length === 0) return false;
-  return !/[\p{L}\p{N}_]/u.test(query);
-}
-
 /** Maps `by_node` entries (including container subtree sums) to a fast lookup table. */
 export function buildNodeMatchCounts(
   entries: ReadonlyArray<NodeMatchCount | NodeTypographyCount>,
@@ -161,17 +188,21 @@ export function buildNodeMatchCounts(
   return out;
 }
 
-/** Filters `by_node` to leaf chapter rows only (excluding container aggregates) for review groups. */
+/** Review each edit once. The tree badges include descendants, the groups show direct edits. */
 export function buildReviewGroups(
   entries: ReadonlyArray<NodeMatchCount | NodeTypographyCount>,
 ): ReviewGroupRow[] {
   const rows: ReviewGroupRow[] = [];
   for (const entry of entries) {
-    if (entry.is_container) continue;
-    const count = 'substitutions' in entry ? entry.substitutions : entry.count;
+    const count = entry.is_container
+      ? (entry.own_count ?? 0)
+      : 'substitutions' in entry
+        ? entry.substitutions
+        : entry.count;
     if (count <= 0) continue;
     rows.push({
       nodeId: entry.node_id,
+      isContainer: entry.is_container,
       title: entry.title,
       count,
     });
@@ -215,48 +246,46 @@ export function extractSampleOccurrences(sample: TypographyDiffSample): SampleOc
 
     const key = occurrenceKey(sample.node_id, blockIndex, ordinal);
     const marks: EditTextMark[] = [];
-    if (blockIndex !== null) {
-      if (seg.marks && seg.marks.length > 0) {
-        // The leaves partition the change's text in order, so each leaf expects its own slice.
-        const leafTotal = seg.marks.reduce((sum, m) => sum + (m.end - m.start), 0);
-        let consumed = 0;
-        for (const [i, m] of seg.marks.entries()) {
-          const expect =
-            leafTotal === seg.text.length ? seg.text.slice(consumed, consumed + (m.end - m.start)) : undefined;
-          consumed += m.end - m.start;
-          marks.push({
-            key,
-            nodeId: sample.node_id,
-            blockIndex,
-            ordinal,
-            leaf: m.leaf,
-            start: m.start,
-            end: m.end,
-            plainStart: seg.plain_start,
-            plainEnd: seg.plain_end,
-            expect,
-            after: seg.after,
-            continuation: i > 0,
-            skipped: false,
-            current: false,
-          });
-        }
-      } else if (seg.plain_start != null && seg.plain_end != null) {
+    if (seg.marks && seg.marks.length > 0) {
+      // The leaves partition the change's text in order, so each leaf expects its own slice.
+      const leafTotal = seg.marks.reduce((sum, m) => sum + (m.end - m.start), 0);
+      let consumed = 0;
+      for (const [i, m] of seg.marks.entries()) {
+        const expect =
+          leafTotal === seg.text.length ? seg.text.slice(consumed, consumed + (m.end - m.start)) : undefined;
+        consumed += m.end - m.start;
         marks.push({
           key,
           nodeId: sample.node_id,
           blockIndex,
           ordinal,
-          start: seg.plain_start,
-          end: seg.plain_end,
+          leaf: m.leaf,
+          start: m.start,
+          end: m.end,
           plainStart: seg.plain_start,
           plainEnd: seg.plain_end,
-          expect: seg.text,
+          expect,
           after: seg.after,
+          continuation: i > 0,
           skipped: false,
           current: false,
         });
       }
+    } else if (seg.plain_start != null && seg.plain_end != null) {
+      marks.push({
+        key,
+        nodeId: sample.node_id,
+        blockIndex,
+        ordinal,
+        start: seg.plain_start,
+        end: seg.plain_end,
+        plainStart: seg.plain_start,
+        plainEnd: seg.plain_end,
+        expect: seg.text,
+        after: seg.after,
+        skipped: false,
+        current: false,
+      });
     }
 
     items.push({
@@ -265,7 +294,6 @@ export function extractSampleOccurrences(sample: TypographyDiffSample): SampleOc
       blockIndex,
       ordinal,
       locationKind: sample.location_kind,
-      rule: seg.rule,
       leftContext: trimContext(prevText, 'left'),
       before: seg.text,
       after: seg.after,
@@ -277,23 +305,22 @@ export function extractSampleOccurrences(sample: TypographyDiffSample): SampleOc
   return items;
 }
 
-/** Builds the active chapter's inline mark table keyed by block index for `InlineRuns`. */
+/** Builds the active chapter's title and block marks for Text view. */
 export function buildChapterMarks(
   samples: readonly TypographyDiffSample[],
   activeNodeId: number | null,
   currentOccurrenceKey: string | null,
   skippedSet: ReadonlySet<string>,
-): Record<number, EditTextMark[]> {
+): EditToolState['activeChapterMarks'] {
   if (activeNodeId === null || samples.length === 0) return {};
-  const out: Record<number, EditTextMark[]> = {};
+  const out: EditToolState['activeChapterMarks'] = {};
   for (const sample of samples) {
-    // Titles get no marks: Text view draws the title in its header, outside the marked blocks, so
-    // the result view does not show title changes.
-    if (sample.node_id !== activeNodeId || sample.block_index == null) continue;
+    if (sample.node_id !== activeNodeId) continue;
+    const index = sample.block_index ?? 'title';
     const occs = extractSampleOccurrences(sample);
     for (const occ of occs) {
       if (occ.marks.length === 0) continue;
-      const list = out[sample.block_index] ?? [];
+      const list = (out[index] ??= []);
       for (const m of occ.marks) {
         list.push({
           ...m,
@@ -301,7 +328,6 @@ export function buildChapterMarks(
           current: occ.key === currentOccurrenceKey,
         });
       }
-      out[sample.block_index] = list;
     }
   }
   return out;
@@ -327,15 +353,14 @@ export function formatRulePair(
   };
 }
 
-/** Maps each leaf node ID to its parent container breadcrumb (e.g. `Part I › Book 1`). */
+/** Maps each nested node to its parent container breadcrumb (e.g. `Part I › Book 1`). */
 export function buildContainerPathMap(tree: readonly NodeSummary[]): Map<number, string> {
   const out = new Map<number, string>();
   const walk = (nodes: readonly NodeSummary[], trail: string[]) => {
     for (const node of nodes) {
+      if (trail.length > 0) out.set(node.id, trail.join(' › '));
       if (node.children.length > 0) {
         walk(node.children, [...trail, nodeDisplayTitle(node)]);
-      } else if (trail.length > 0) {
-        out.set(node.id, trail.join(' › '));
       }
     }
   };
@@ -354,6 +379,37 @@ export function collectOccurrenceKeys(samples: readonly TypographyDiffSample[]):
   return keys;
 }
 
+/** A uniform update of a shared caption can fit even when a narrower edit
+ * would need too many overrides. Read every page against the same budget. */
+export function sharedCaptionNodes(
+  images: readonly Pick<ImageDiagnostic, 'caption_override' | 'used_in_node_ids'>[],
+): Set<number> {
+  const ids = new Set<number>();
+  for (const { caption_override, used_in_node_ids } of images) {
+    if (caption_override && used_in_node_ids && used_in_node_ids.length > 1) {
+      for (const id of used_in_node_ids) ids.add(id);
+    }
+  }
+  return ids;
+}
+
+/** Only an edited block can shift ordinals within it, including nested captions. */
+export function affectedReviewTargets(
+  scope?: Pick<HistoryScope, 'node_ids' | 'blocks'>,
+  only?: readonly ChangeOccurrence[],
+) {
+  const nodes = scope?.node_ids && new Set(scope.node_ids);
+  const blocks = scope?.blocks && nodes?.size === 1 ? new Set(scope.blocks) : null;
+  const selected = only && new Set(only.map((o) => `${o.node_id}:${o.block_index ?? 'title'}`));
+  return (key: string): number | null => {
+    const occ = parseOccurrenceKey(key);
+    if (!occ || (nodes && !nodes.has(occ.node_id))) return null;
+    if (blocks && (occ.block_index == null || !blocks.has(occ.block_index))) return null;
+    if (selected && !selected.has(`${occ.node_id}:${occ.block_index ?? 'title'}`)) return null;
+    return occ.node_id;
+  };
+}
+
 /** One page of a node's dry-run samples, with the node's sample total. */
 export interface SamplePage<T> {
   samples: T[];
@@ -369,19 +425,23 @@ export async function fetchAllSamplePages<T>(
   isCancelled: () => boolean = () => false,
 ): Promise<T[] | null> {
   const all: T[] = [];
+  let total: number | undefined;
   while (true) {
     const page = await fetchPage(all.length);
     if (isCancelled() || !page) return null;
+    total ??= page.total;
+    if (page.total !== total || all.length + page.samples.length > total) return null;
     all.push(...page.samples);
-    if (page.samples.length === 0 || all.length >= page.total) return all;
+    if (all.length === total) return all;
+    if (!page.samples.length) return null;
   }
 }
 
 /**
  * Quick Find's report with every match of the open chapter. The first read keeps the query's
- * scope, because it carries the scope-wide counts; later pages are scoped to the chapter alone, so
- * each costs one chapter, not the whole scope. A superseded run stops after its current page, and
- * a run that stops or fails keeps the first page.
+ * scope for counts. Keep the scope for shared captions on later pages too.
+ * Stepping back into a chapter needs its last
+ * match, so a failed page cannot turn the first page into the whole chapter.
  */
 export async function readChapterMatches(
   replaceText: (opts: ReplaceTextOptions) => Promise<ReplaceReport | null>,
@@ -389,6 +449,7 @@ export async function readChapterMatches(
   chapterId: number,
   pageSize: number,
   isCancelled: () => boolean,
+  keepScope = false,
 ): Promise<ReplaceReport | null> {
   const first = await replaceText({
     ...query,
@@ -397,34 +458,33 @@ export async function readChapterMatches(
   });
   if (!first) return null;
   const total = first.samples_total ?? first.samples.length;
-  if (first.samples.length === 0 || first.samples.length >= total || isCancelled()) return first;
+  if (first.samples.length === total || isCancelled()) return first;
+  if (!first.samples.length || first.samples.length > total) return null;
   const rest = await fetchAllSamplePages(async (offset) => {
     const page = await replaceText({
       ...query,
-      scopeNodeIds: [chapterId],
+      scopeNodeIds: keepScope ? query.scopeNodeIds : [chapterId],
       dryRun: true,
       samples: { node_id: chapterId, offset: first.samples.length + offset, limit: pageSize },
     });
-    return page ? { samples: page.samples, total: total - first.samples.length } : null;
+    return page && page.state_version === first.state_version && page.samples_total === total
+      ? { samples: page.samples, total: total - first.samples.length }
+      : null;
   }, isCancelled);
-  return rest ? { ...first, samples: [...first.samples, ...rest] } : first;
+  if (!rest) return isCancelled() ? first : null;
+  return { ...first, samples: [...first.samples, ...rest] };
 }
 
-/**
- * Counts applies. A chapter read that started before the latest apply read the text the apply
- * changed, so `guard()` taken when the read starts says it is stale once another apply lands.
- */
-export function createApplyEpoch(): { bump: () => void; guard: () => () => boolean } {
-  let epoch = 0;
-  return {
-    bump: () => {
-      epoch += 1;
-    },
-    guard: () => {
-      const startedAt = epoch;
-      return () => startedAt !== epoch;
-    },
-  };
+// A completed manuscript Apply may dismiss only the review the reader submitted.
+export function sameReviewSelection(before: StudioState, after: StudioState): boolean {
+  const a = before.editTool;
+  const b = after.editTool;
+  return before.projectGen === after.projectGen && before.rightToolPanel === after.rightToolPanel &&
+    before.selectedNodeId === after.selectedNodeId && before.activeVolumeId === after.activeVolumeId &&
+    a.rescanToken === b.rescanToken && a.scope === b.scope && a.enabledRules === b.enabledRules &&
+    a.findQuery === b.findQuery && a.replaceText === b.replaceText &&
+    a.caseSensitive === b.caseSensitive && a.wholeWord === b.wholeWord &&
+    a.includeTitles === b.includeTitles;
 }
 
 /**

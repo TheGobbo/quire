@@ -209,17 +209,21 @@ export function findSectionForSelector<V, TPart extends string, TView extends st
 /** Resolves the preview view requested by a field or section, clamped to available views. */
 export function resolveTargetView<V, TPart extends string, TView extends string>(
   values: V,
-  currentView: TView,
+  currentView: TView | null,
   section: OptionsSectionDef<V, TPart, TView> | undefined,
   field: OptionsFieldDef<V, TPart, TView> | null | undefined,
   availableViews: readonly TView[],
 ): TView | null {
-  const resolver: OptionsViewResolver<V, TView> | undefined =
-    field && field.view !== undefined ? field.view : section?.view;
-  if (!resolver) return null;
-  const resolved = typeof resolver === 'function' ? resolver(values, currentView) : resolver;
-  if (!resolved || !availableViews.includes(resolved)) return null;
-  return resolved;
+  const resolve = (resolver: OptionsViewResolver<V, TView> | undefined, from: TView) => {
+    const view = typeof resolver === 'function' ? resolver(values, from) : resolver;
+    return view && availableViews.includes(view) ? view : null;
+  };
+  const first = availableViews[0];
+  if (!first) return null;
+  if (currentView !== null) return resolve(field?.view ?? section?.view, currentView);
+  // A new spotlight has no chosen view to preserve. Start on the section's own drawing.
+  const initial = resolve(section?.view, first) ?? first;
+  return resolve(field?.view, initial) ?? initial;
 }
 
 export interface UseOptionsStateOptions<V, TPart extends string, TView extends string> {
@@ -330,7 +334,7 @@ export function useOptionsState<V, TPart extends string = string, TView extends 
             ? { ...revealed.field, view: revealed.chipView }
             : revealed.field
           : null;
-      return resolveTargetView(values, first, sec, revealField, availableViewIds) ?? first;
+      return resolveTargetView(values, null, sec, revealField, availableViewIds) ?? first;
     },
     [availableViewIds, sections, values, revealSelector],
   );
@@ -377,14 +381,7 @@ export function useOptionsState<V, TPart extends string = string, TView extends 
       setSectionIdState(targetSec.id);
     }
     if (controlledView === undefined && availableViewIds.length > 0) {
-      const revealField = revealed
-        ? revealed.chipView !== undefined
-          ? { ...revealed.field, view: revealed.chipView }
-          : revealed.field
-        : null;
-      const nextView =
-        resolveTargetView(values, availableViewIds[0], targetSec, revealField, availableViewIds) ??
-        availableViewIds[0];
+      const nextView = computeInitialView(targetSec);
       if (nextView !== viewState) setViewState(nextView);
     }
     if (hoveredPart !== null) setHoveredPart(null);
@@ -426,6 +423,7 @@ export function useOptionsState<V, TPart extends string = string, TView extends 
       viewOverride?: OptionsViewResolver<V, TView>,
     ) => {
       const parts = normalizeLinkParts(field.part);
+      setHoveredPart(null);
       setFocusedPart((prev) => {
         if (partOverride !== undefined) return partOverride;
         if (prev && parts.includes(prev)) return prev;
@@ -446,6 +444,12 @@ export function useOptionsState<V, TPart extends string = string, TView extends 
       field: OptionsFieldDef<V, TPart, TView>,
       section: OptionsSectionDef<V, TPart, TView>,
     ) => {
+      // Steppers and discrete choices can commit without a native input event. Keep the
+      // locator on switches so tiny features like a newly enabled fold mark are easy to find.
+      if (field.control !== 'switch' && field.control !== 'chips' && field.control !== 'button') {
+        setHoveredPart(null);
+        setFocusedPart(null);
+      }
       onChange(patch);
       const nextValues = { ...values, ...patch };
       const nextView = resolveTargetView(nextValues, activeView, section, field, availableViewIds);

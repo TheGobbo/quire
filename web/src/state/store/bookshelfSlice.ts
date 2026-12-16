@@ -1,6 +1,9 @@
 import { createBrowserShelf } from '@/client/draftStore';
+import { QuireError } from '@/client/types';
+import { matchesTutorialBook } from '@/features/tutorial/progress';
 import { commitTutorialProgress, forgetTutorialBook, slugFile } from './helpers';
 import type { RuntimeHelpers } from './runtimeHelpers';
+import { outcomeUnknown, unconfirmedWrite } from './writeRecovery';
 import type {
   SliceSet,
   StoreGet,
@@ -38,6 +41,7 @@ export function createBookshelfSlice(
       busyLabel: string;
       toastKey: 'toast.restoredDraft' | 'toast.shelfOpened' | 'toast.browserShelfOpenedCopy';
       checkpoint?: string;
+      bookKey?: string;
       asCopy?: boolean;
       markUnsavedAfter?: boolean;
       refreshMainShelf?: boolean;
@@ -48,6 +52,7 @@ export function createBookshelfSlice(
         async () => {
           const res = await opts.shelf.load(id, {
             checkpoint: opts.checkpoint,
+            bookKey: opts.bookKey,
             asCopy: opts.asCopy,
             isLatest,
           });
@@ -74,21 +79,15 @@ export function createBookshelfSlice(
           }
           set({ recoveredDraft: null, treeLimit: 200 });
           const isBrowserShelf = opts.shelf.kind === 'browser_storage';
-          const isPrimaryBrowserShelf = rt.shelf?.kind === 'browser_storage';
-          const hasUncommittedSnapshot = Boolean(
-            isPrimaryBrowserShelf && !opts.asCopy && res.hasUnsavedSnapshot,
-          );
-          const isUnsavedOpen = Boolean(
-            opts.asCopy || opts.markUnsavedAfter || hasUncommittedSnapshot,
-          );
+          const isUnsavedOpen = Boolean(opts.asCopy || opts.markUnsavedAfter);
           const synced = await internals.syncAfterProjectLoad(res.report, 1, {
             preserveDocId: isBrowserShelf ? res.id : undefined,
-            savedShelfId: isUnsavedOpen ? null : res.id,
+            savedShelfEntry: isUnsavedOpen ? null : { id: res.id, bookKey: opts.bookKey },
             skipInitialDraft: !opts.asCopy,
             markUnsaved: isUnsavedOpen,
           });
           if (!synced || !isLatest()) return false;
-          if (!opts.asCopy && id !== '' && get().tutorialProgress?.bookId === id) {
+          if (!opts.asCopy && matchesTutorialBook(get().tutorialProgress, id, opts.bookKey)) {
             set({ tutorialBookOpen: true });
           }
           if (opts.refreshMainShelf) {
@@ -99,10 +98,35 @@ export function createBookshelfSlice(
           return true;
         },
         opts.busyLabel,
-        'structural',
+        'open',
       );
       return ok === true;
     });
+
+  const retireSavePoint = () => {
+    rt.savedShelfEntry = null;
+    rt.savedRevision = -1;
+    rt.savedUndoDepth = null;
+    h.syncDirtyFlag(true);
+  };
+
+  const shelfWriteFailed = async (error: unknown, affectsOpenBook: boolean): Promise<never> => {
+    const uncertain = outcomeUnknown(error);
+    const code = error instanceof QuireError ? error.code : undefined;
+    if (rt.shelf?.kind === 'local_bookshelf' && (uncertain || code === 'io_error' || code === 'recovery_required')) {
+      // The archive may have changed before the failure. Undo must not mark
+      // the old depth clean until the library confirms another save.
+      const book = get().structure;
+      if (affectsOpenBook && book) {
+        const needsDraft = rt.editRevision === rt.savedRevision;
+        retireSavePoint();
+        if (needsDraft) h.scheduleDraftSnapshot(book.title, book.asset_bytes);
+      }
+      await h.refreshShelfState();
+      if (uncertain) throw unconfirmedWrite(error);
+    }
+    throw error ?? new Error(deps.i18n.t('toast.draftStorageUnavailable'));
+  };
 
   return {
     refreshBookshelf: async () => {
@@ -113,20 +137,24 @@ export function createBookshelfSlice(
 
     saveToBookshelf: async (projectId?: string, label?: string) => {
       const genAtStart = get().projectGen;
-      await h.waitForPendingPatches();
+      await h.waitForOutput();
       if (get().projectGen !== genAtStart) return false;
-      const saved = await h.runAction(async () => {
+      const saved = await h.runAction(async (client) => {
+        if (get().capabilities.can_typeset && client.checkLibrary) {
+          await client.checkLibrary();
+          if (rt.disposed || get().projectGen !== genAtStart) return false;
+        }
         const shelf = rt.shelf;
         const st = get().structure;
         if (!shelf || !st) return false;
         const revAtStart = rt.editRevision;
         const depthAtStart = st.undo_depth;
-        if (rt.draftTimer !== null) {
-          globalThis.clearTimeout(rt.draftTimer);
-          rt.draftTimer = null;
-        }
-        rt.draftPendingReschedule = null;
-        rt.draftWriteSeq += 1;
+        // A browser save replaces its own autosave. Native recovery is separate
+        // and stays live until the library accepts this revision.
+        if (shelf.kind === 'browser_storage') h.cancelDraftSnapshot();
+        const seq = rt.draftWriteSeq;
+        const current = () => !rt.disposed && get().projectGen === genAtStart &&
+          (shelf.kind !== 'browser_storage' || (seq === rt.draftWriteSeq && revAtStart === rt.editRevision));
         const targetId =
           projectId ??
           (shelf.kind === 'browser_storage'
@@ -137,12 +165,13 @@ export function createBookshelfSlice(
           title: st.title,
           label,
           sourceKind: st.source_kind,
-          isStillActive: () => get().projectGen === genAtStart && !rt.disposed,
+          isStillActive: current,
         });
-        if (get().projectGen !== genAtStart || rt.disposed) return false;
-        if (res.kind === 'locked_by_other_tab') {
+        if (!current()) return false;
+        if (shelf.kind === 'browser_storage' && res.kind !== 'saved') set({ browserSave: 'failed' });
+        if (res.kind === 'locked_by_other_tab' || res.kind === 'conflict') {
           await h.refreshShelfState();
-          h.pushToast('warn', deps.i18n.t('toast.draftOpenInAnotherTab'));
+          h.pushToast('warn', deps.i18n.t(res.kind === 'conflict' ? 'toast.browserSaveConflict' : 'toast.draftOpenInAnotherTab'));
           return false;
         }
         if (res.kind === 'full') {
@@ -153,24 +182,38 @@ export function createBookshelfSlice(
           );
           return false;
         }
-        if (res.kind === 'error') {
-          throw res.error ?? new Error(deps.i18n.t('toast.draftStorageUnavailable'));
+        if (res.kind === 'error') return shelfWriteFailed(res.error, true);
+        // Record the durable checkpoint before draft cleanup. A history step during
+        // cleanup must compare against this checkpoint, not the previous one.
+        if (shelf.kind === 'local_bookshelf' && revAtStart !== rt.editRevision) {
+          retireSavePoint();
+          await h.refreshShelfState();
+          return false;
         }
+        if (shelf.kind === 'local_bookshelf') h.cancelDraftSnapshot();
+        rt.draftBlockedByFull = false;
+        rt.shelfCapacityFreed = false;
+        rt.draftFullWarnedGen = null;
+        rt.savedShelfEntry = res.entry;
+        h.markSaved(revAtStart, depthAtStart);
         if (shelf.kind === 'local_bookshelf') {
           const activeDraft = deps.browserDraftStore.getActiveDocId() ?? get().activeShelfDocId;
           if (activeDraft) await deps.browserDraftStore.delete(activeDraft);
+          if (!current()) return false;
           // The library entry replaces the draft, so the tutorial record follows the book there.
           const progress = get().tutorialProgress;
-          if (progress && (get().tutorialBookOpen || (activeDraft && progress.bookId === activeDraft))) {
+          if (progress && (get().tutorialBookOpen || matchesTutorialBook(progress, activeDraft))) {
             commitTutorialProgress(deps.localStorage, set, {
               ...progress,
               bookId: res.entry.id,
+              bookKey: res.entry.bookKey,
               updatedAt: Date.now(),
             });
           }
           await h.refreshNativeRecoveryDraft();
+          if (!current()) return false;
         } else {
-          set({ activeShelfDocId: res.entry.id });
+          set({ activeShelfDocId: res.entry.id, browserSave: 'saved' });
           const progress = get().tutorialProgress;
           if (progress && get().tutorialBookOpen && progress.bookId !== res.entry.id) {
             commitTutorialProgress(deps.localStorage, set, {
@@ -180,26 +223,23 @@ export function createBookshelfSlice(
             });
           }
         }
-        rt.draftBlockedByFull = false;
-        rt.shelfCapacityFreed = false;
-        rt.draftFullWarnedGen = null;
-        rt.savedShelfId = res.entry.id;
         await h.refreshShelfState();
-        h.markSaved(revAtStart, depthAtStart);
-        h.pushToast(
-          'ok',
-          deps.i18n.t(
+        if (!current()) return false;
+        h.pushToast('ok', {
+          message: deps.i18n.t(
             shelf.kind === 'browser_storage' ? 'toast.browserShelfSaved' : 'toast.shelfSaved',
             { title: res.entry.title },
           ),
-        );
+          summary: { label: deps.i18n.t('toast.shelfSavedShort'), subject: res.entry.title },
+        });
         return true;
       });
       return saved === true;
     },
 
-    openFromBookshelf: (id: string, opts?: { checkpoint?: string; asCopy?: boolean }) => {
-      const label = get().bookshelf.find((b) => b.id === id)?.title ?? id;
+    openFromBookshelf: (id, opts) => {
+      const entry = get().bookshelf.find((b) => b.id === id);
+      const label = entry?.title ?? id;
       return internals.guardReplaceOrRun(label, () => {
         const shelf = rt.shelf;
         if (!shelf) return Promise.resolve(false);
@@ -208,18 +248,24 @@ export function createBookshelfSlice(
           busyLabel: deps.i18n.t('busy.openShelf'),
           toastKey: opts?.asCopy ? 'toast.browserShelfOpenedCopy' : 'toast.shelfOpened',
           checkpoint: opts?.checkpoint,
+          bookKey: opts?.bookKey ?? entry?.bookKey,
           asCopy: opts?.asCopy,
           refreshMainShelf: true,
         });
       });
     },
 
-    downloadFromBookshelf: async (id: string) => {
+    downloadFromBookshelf: async (id, bookKey) => {
+      // The row for the open book must include edits still waiting for autosave.
+      if (rt.shelf?.kind === 'browser_storage' && id === get().activeShelfDocId) {
+        return get().exportArchive();
+      }
       const downloaded = await h.runAction(async () => {
         const shelf = rt.shelf;
         if (!shelf || !shelf.capabilities.downloadEntry) return false;
-        const label = get().bookshelf.find((b) => b.id === id)?.title ?? 'project';
-        const res = await shelf.download(id);
+        const entry = get().bookshelf.find((b) => b.id === id);
+        const label = entry?.title ?? 'project';
+        const res = await shelf.download(id, bookKey ?? entry?.bookKey);
         if (res.kind === 'ok') {
           const fname = slugFile(res.title || label, 'project.quire');
           deps.triggerDownload(res.bytes, fname, 'application/octet-stream');
@@ -243,30 +289,36 @@ export function createBookshelfSlice(
       return downloaded === true;
     },
 
-    deleteFromBookshelf: async (projectId: string) => {
+    deleteFromBookshelf: async (projectId, bookKey) => {
       const deleted = await h.runAction(async () => {
         const shelf = rt.shelf;
         if (!shelf) return false;
-        const title = get().bookshelf.find((b) => b.id === projectId)?.title ?? projectId;
-        const res = await shelf.delete(projectId);
-        if (res.kind === 'locked_by_other_tab') {
+        const entry = get().bookshelf.find((b) => b.id === projectId);
+        const title = entry?.title ?? projectId;
+        const activeBrowserBook = shelf.kind === 'browser_storage' && get().activeShelfDocId === projectId;
+        const gen = get().projectGen;
+        // Invalidate the writer before its transaction can queue behind the delete.
+        if (activeBrowserBook) h.cancelDraftSnapshot();
+        const seq = rt.draftWriteSeq;
+        const targetKey = bookKey ?? entry?.bookKey;
+        const res = await shelf.delete(projectId, targetKey);
+        if (rt.disposed || get().projectGen !== gen) return false;
+        if (activeBrowserBook && res.kind !== 'deleted' && res.kind !== 'not_found' && get().browserSave === 'pending') {
+          const book = get().structure;
+          if (book) h.scheduleDraftSnapshot(book.title, book.asset_bytes);
+        }
+        if (res.kind === 'locked_by_other_tab' || res.kind === 'conflict') {
           await h.refreshShelfState();
-          h.pushToast('warn', deps.i18n.t('toast.draftOpenInAnotherTab'));
+          h.pushToast('warn', deps.i18n.t(res.kind === 'conflict' ? 'toast.browserSaveConflict' : 'toast.draftOpenInAnotherTab'));
           return false;
         }
-        if (res.kind === 'error') {
-          throw res.error ?? new Error(deps.i18n.t('toast.draftStorageUnavailable'));
-        }
         const open = get().structure;
-        const isOpenEntry =
-          rt.savedShelfId === projectId ||
-          (shelf.kind === 'browser_storage' && get().activeShelfDocId === projectId);
+        const isOpenEntry = activeBrowserBook ||
+          (rt.savedShelfEntry?.id === projectId && rt.savedShelfEntry.bookKey === targetKey);
+        if (res.kind === 'error') return shelfWriteFailed(res.error, isOpenEntry);
         if (isOpenEntry && open) {
-          rt.draftWriteSeq += 1;
-          rt.savedShelfId = null;
-          rt.savedRevision = -1;
-          rt.savedUndoDepth = null;
-          h.syncDirtyFlag(true);
+          if (activeBrowserBook && rt.draftWriteSeq === seq) set({ browserSave: 'deleted' });
+          retireSavePoint();
           if (shelf.kind === 'local_bookshelf') {
             h.scheduleDraftSnapshot(open.title, open.asset_bytes);
           }
@@ -275,14 +327,15 @@ export function createBookshelfSlice(
           rt.draftFullWarnedGen = null;
           rt.shelfCapacityFreed = true;
         }
-        set((cur) => ({
-          recoveredDraft: cur.recoveredDraft?.id === projectId ? null : cur.recoveredDraft,
-        }));
+        if (shelf.kind === 'browser_storage' && get().recoveredDraft?.id === projectId) {
+          set({ recoveredDraft: null });
+        }
         forgetTutorialBook(
           deps.localStorage,
           set,
           get().tutorialProgress,
           projectId,
+          targetKey,
           get().tutorialBookOpen,
         );
         await h.refreshShelfState();
@@ -304,12 +357,14 @@ export function createBookshelfSlice(
       }
       const client = get().client;
       if (!client) return false;
-      return openViaShelf(target.id, target.title, {
-        shelf: createBrowserShelf(client, deps.browserDraftStore),
-        busyLabel: deps.i18n.t('busy.restoreDraft'),
-        toastKey: 'toast.restoredDraft',
-        markUnsavedAfter: true,
-      });
+      return internals.guardReplaceOrRun(target.title, () =>
+        openViaShelf(target.id, target.title, {
+          shelf: createBrowserShelf(client, deps.browserDraftStore),
+          busyLabel: deps.i18n.t('busy.restoreDraft'),
+          toastKey: 'toast.restoredDraft',
+          markUnsavedAfter: true,
+        }),
+      );
     },
 
     discardDraft: async (draftId?: string) => {

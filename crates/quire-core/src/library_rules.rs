@@ -5,31 +5,41 @@
 //! checks second: craft uploads get a [`CraftUpload`] only after validation passes, and fonts are
 //! checked with [`font_upload_name`] and [`validate_font_upload`] before [`check_font_conflicts`].
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use unicode_normalization::UnicodeNormalization;
 
-use crate::error::ErrorCode;
+use crate::error::{ErrorCode, ErrorReason, SessionError};
 use crate::images::validate_and_decode_image_asset;
 use crate::policy::MAX_SAFE_FILENAME_LEN;
 use crate::typeset::{
-    FontAdmissionErrorCode, FontAdmissionRecord, FontZipExtraction, admit_font_bytes,
-    extract_fonts_from_zip,
+    FontAdmissionErrorCode, FontAdmissionRecord, FontDecision, FontZipExtraction,
+    QuarantinedFontEntry, admit_font_bytes, extract_fonts_from_zip,
 };
 
 /// Craft-image categories. One asset-ID namespace spans all three.
 pub const CRAFT_CATEGORIES: [&str; 3] = ["initials", "ornaments", "pages"];
 
+/// Bulk upload and stored initials use the same letter evidence as the typesetter.
+/// Omit ambiguous names so that the artist can assign them explicitly.
+pub fn initial_asset_letters(names: &[String]) -> BTreeMap<String, char> {
+    names
+        .iter()
+        .filter_map(|id| crate::model::initial_asset_letter(id).map(|ch| (id.clone(), ch)))
+        .collect()
+}
+
 /// Asset IDs and stored font filenames, in UTF-8 bytes.
 const MAX_ASSET_ID_BYTES: usize = 80;
 
 /// A broken library rule, with the stable wire code (`invalid_input` or `asset_exists`) and
-/// an optional typed font-admission rejection code when font validation failed.
+/// a typed cause for rejected images or fonts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LibraryRuleError {
     pub code: ErrorCode,
     pub message: String,
     pub font_admission_code: Option<FontAdmissionErrorCode>,
+    reason: Option<ErrorReason>,
 }
 
 impl LibraryRuleError {
@@ -38,23 +48,30 @@ impl LibraryRuleError {
             code: ErrorCode::InvalidInput,
             message: message.into(),
             font_admission_code: None,
+            reason: None,
         }
     }
 
     fn invalid_font(admission_code: FontAdmissionErrorCode, message: impl Into<String>) -> Self {
         Self {
-            code: ErrorCode::InvalidInput,
-            message: message.into(),
             font_admission_code: Some(admission_code),
+            ..Self::invalid(message)
         }
     }
 
     fn exists(message: String) -> Self {
         Self {
             code: ErrorCode::AssetExists,
-            message,
-            font_admission_code: None,
+            ..Self::invalid(message)
         }
+    }
+
+    /// Preserve the same cause and limits as a rejection while editing the book.
+    pub fn rejection(&self) -> Option<SessionError> {
+        self.reason.map(|reason| SessionError::Rejected {
+            reason,
+            message: self.message.clone(),
+        })
     }
 }
 
@@ -87,6 +104,26 @@ pub fn find_colliding_name<'a>(
         }
     }
     folded
+}
+
+/// A reviewed library can authorize a folded name only if its actual file
+/// is unambiguous. An exact stored spelling can still be reviewed directly.
+/// Browser libraries may contain legacy filenames with a different upload name.
+pub fn font_upload_targets<'a>(
+    stored: &'a [String],
+    aliases: &[String],
+) -> BTreeMap<String, Option<&'a str>> {
+    let mut targets = BTreeMap::new();
+    for (name, spelling) in stored.iter().zip(stored).chain(stored.iter().zip(aliases)) {
+        let file = Some(name.as_str());
+        let target = targets
+            .entry(normalized_asset_key(spelling))
+            .or_insert(file);
+        if *target != file {
+            *target = None;
+        }
+    }
+    targets
 }
 
 /// Returns `true` when the base stem of `segment` (before the first `.`, trailing spaces
@@ -310,6 +347,160 @@ pub fn validate_asset_id(asset_id: &str) -> Result<(), LibraryRuleError> {
     ))
 }
 
+fn validate_craft_id(id: &str) -> Result<(), LibraryRuleError> {
+    validate_asset_id(id)?;
+    if id.contains('.') {
+        return Err(LibraryRuleError::invalid(
+            "asset_id for initials/ornaments/pages should be an identifier without a file extension (e.g. 'fleuron', not 'fleuron.png')",
+        ));
+    }
+    Ok(())
+}
+
+/// A typed name keeps its spelling unless it matches a stored ornament. For an
+/// automatic name, preserve recognizable Latin stems and give unnamed art a free ID.
+pub fn ornament_upload_id(
+    filename: &str,
+    typed: &str,
+    existing: &[String],
+) -> Result<String, LibraryRuleError> {
+    let typed = typed.trim();
+    let id = if typed.is_empty() {
+        let base = filename.rsplit(['/', '\\']).next().unwrap_or_default();
+        let stem = base.rsplit_once('.').map_or(base, |(stem, _)| stem);
+        let mut slug = String::new();
+        let mut separator = false;
+        for ch in stem
+            .nfd()
+            .filter(|&c| !unicode_normalization::char::is_combining_mark(c))
+        {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-') {
+                if slug.is_empty() && !ch.is_ascii_alphanumeric() {
+                    continue;
+                }
+                if separator && !slug.is_empty() {
+                    slug.push('-');
+                }
+                separator = false;
+                slug.push(ch);
+                if slug.len() >= MAX_ASSET_ID_BYTES {
+                    break;
+                }
+            } else {
+                separator = true;
+            }
+        }
+        slug.truncate(MAX_ASSET_ID_BYTES);
+        let stem = slug.trim_end_matches(['_', '-']);
+        if validate_craft_id(stem).is_err() {
+            let taken: HashSet<_> = existing.iter().map(|id| normalized_asset_key(id)).collect();
+            let mut name = String::from("ornament");
+            for n in 2.. {
+                if !taken.contains(&name) {
+                    break;
+                }
+                name = format!("ornament-{n}");
+            }
+            return Ok(name);
+        }
+        stem.to_string()
+    } else {
+        validate_craft_id(typed)?;
+        typed.to_string()
+    };
+    Ok(find_colliding_name(existing.iter().map(String::as_str), &id).map_or(id, str::to_owned))
+}
+
+/// A content ID never falls back to a filename, even when absent from the library.
+fn font_digest_query(query: &str) -> Option<String> {
+    let digest = query.trim().to_ascii_lowercase();
+    FontDecision::valid_digest(&digest).then_some(digest)
+}
+
+pub(crate) fn reviewed_quarantined_font<'a>(
+    query: &str,
+    entries: &'a [QuarantinedFontEntry],
+) -> Result<Option<&'a QuarantinedFontEntry>, LibraryRuleError> {
+    let query = query.trim();
+    if query.is_empty() {
+        return Ok(None);
+    }
+    let key = font_digest_query(query)
+        .is_none()
+        .then(|| normalized_asset_key(query));
+    let mut matches = entries.iter().filter(|entry| {
+        entry.digest.eq_ignore_ascii_case(query)
+            || key
+                .as_ref()
+                .is_some_and(|key| normalized_asset_key(&entry.name) == *key)
+    });
+    let Some(entry) = matches.next() else {
+        return Ok(None);
+    };
+    if matches.any(|other| {
+        !other.digest.eq_ignore_ascii_case(&entry.digest)
+            || other.is_system_font != entry.is_system_font
+    }) {
+        return Err(LibraryRuleError::invalid(
+            "Ambiguous disabled font name. Specify the SHA-256 digest.",
+        ));
+    }
+    Ok(Some(entry))
+}
+
+#[derive(Default, serde::Serialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct FontRemovalTargets {
+    pub names: Vec<String>,
+    pub digests: Vec<String>,
+}
+
+/// Resolve storage names and book purges together. Only a reviewed digest
+/// can address every copy of the same bytes or remove an embedded face.
+pub fn font_removal_targets<'a, T>(
+    query: &str,
+    reviewed: &[String],
+    files: impl IntoIterator<Item = (&'a str, T)>,
+    digest_of: impl Fn(T) -> String,
+) -> Result<FontRemovalTargets, LibraryRuleError> {
+    if let Some(digest) = font_digest_query(query) {
+        if !reviewed.iter().any(|id| id.eq_ignore_ascii_case(&digest)) {
+            return Ok(Default::default());
+        }
+        let names = files
+            .into_iter()
+            .filter_map(|(name, file)| (digest_of(file) == digest).then(|| name.to_owned()))
+            .collect();
+        return Ok(FontRemovalTargets {
+            names,
+            digests: vec![digest],
+        });
+    }
+    let names: Vec<_> = files.into_iter().map(|(name, _)| name.to_owned()).collect();
+    let targets = font_upload_targets(&names, &[]);
+    let ambiguous = || LibraryRuleError::invalid("Ambiguous font filename.");
+    let lookup = |spelling: &str| match targets.get(&normalized_asset_key(spelling)) {
+        Some(None) => Err(ambiguous()),
+        target => Ok(target.copied().flatten()),
+    };
+    let mut target = lookup(query)?;
+    if target.is_none() && validate_asset_id(query).is_ok() {
+        // Older installs used both filename sanitizers. Neither alias can
+        // authorize choosing between two different files.
+        let nfc: String = query.nfc().collect();
+        let unicode = lookup(&sanitize_font_filename(&nfc))?;
+        let ascii = lookup(&sanitize_filename(&nfc))?;
+        if unicode.is_some() && ascii.is_some() && unicode != ascii {
+            return Err(ambiguous());
+        }
+        target = unicode.or(ascii);
+    }
+    Ok(FontRemovalTargets {
+        names: target.into_iter().map(str::to_owned).collect(),
+        digests: Vec::new(),
+    })
+}
+
 /// A craft-image upload whose category, ID, and bytes passed validation.
 #[derive(Debug)]
 pub struct CraftUpload<'a> {
@@ -331,15 +522,12 @@ pub fn validate_craft_upload<'a>(
             "category must be 'initials', 'ornaments', or 'pages'",
         ));
     }
-    validate_asset_id(asset_id)?;
-    if asset_id.contains('.') {
-        return Err(LibraryRuleError::invalid(
-            "asset_id for initials/ornaments/pages should be an identifier without a file extension (e.g. 'fleuron', not 'fleuron.png')",
-        ));
-    }
-    let (mime, _) = validate_and_decode_image_asset(mime_hint, bytes).map_err(|reason| {
-        LibraryRuleError::invalid(format!("invalid image asset '{asset_id}': {reason}"))
-    })?;
+    validate_craft_id(asset_id)?;
+    let (mime, _) =
+        validate_and_decode_image_asset(mime_hint, bytes).map_err(|err| LibraryRuleError {
+            reason: Some(err.reason()),
+            ..LibraryRuleError::invalid(format!("invalid image asset '{asset_id}': {err}"))
+        })?;
     Ok(CraftUpload {
         category,
         asset_id,
@@ -399,8 +587,15 @@ fn sniff_font_ext(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
+/// The file picker and the installer must agree on whether one approval
+/// covers a collection of entries or a single face file.
+pub fn is_font_zip_upload(filename: &str, bytes: &[u8]) -> bool {
+    crate::typeset::is_zip_bytes(bytes) || filename.to_ascii_lowercase().ends_with(".zip")
+}
+
 fn invalid_font_filename() -> LibraryRuleError {
-    LibraryRuleError::invalid(
+    LibraryRuleError::invalid_font(
+        FontAdmissionErrorCode::InvalidFilename,
         "invalid font filename: must include a non-empty name before the file extension",
     )
 }
@@ -439,7 +634,9 @@ pub fn font_upload_name(raw_filename: &str, bytes: &[u8]) -> Result<String, Libr
         return Err(invalid_font_filename());
     }
     let safe_name = format!("{stem}.{final_ext}");
-    validate_asset_id(&safe_name)?;
+    validate_asset_id(&safe_name).map_err(|err| {
+        LibraryRuleError::invalid_font(FontAdmissionErrorCode::InvalidFilename, err.message)
+    })?;
     Ok(safe_name)
 }
 
@@ -480,7 +677,9 @@ fn font_upload_names<'a>(
 /// Extracts the fonts of an uploaded `.zip` and names each one as [`font_upload_name`] names a
 /// single upload, so a font gets the same stored name alone or inside an archive.
 pub fn extract_font_upload_zip(zip_bytes: &[u8]) -> Result<FontZipExtraction, LibraryRuleError> {
-    let mut extracted = extract_fonts_from_zip(zip_bytes).map_err(LibraryRuleError::invalid)?;
+    let mut extracted = extract_fonts_from_zip(zip_bytes).map_err(|message| {
+        LibraryRuleError::invalid_font(FontAdmissionErrorCode::ZipRejected, message)
+    })?;
     let names = font_upload_names(
         extracted
             .fonts
@@ -532,6 +731,79 @@ mod tests {
     }
 
     #[test]
+    fn proposed_ornament_names_follow_craft_admission_and_stored_spelling() {
+        let taken = ["Ornament", "ornament-2", "Écume", "ΟΣ1"].map(String::from);
+        for (file, typed, expected) in [
+            ("Étoile.png", "", "Etoile"),
+            ("E\u{301}toile de nuit.webp", "", "Etoile-de-nuit"),
+            ("---fleuron_01---.png", "", "fleuron_01"),
+            ("花.png", "", "ornament-3"),
+            ("CON.png", "", "ornament-3"),
+            ("_.svg", "e\u{301}cume", "Écume"),
+            ("_.svg", "Ος1", "Ος1"),
+            ("_.svg", "Οσ1", "ΟΣ1"),
+        ] {
+            let id = ornament_upload_id(file, typed, &taken).unwrap();
+            assert_eq!(id, expected);
+            validate_craft_upload("ornaments", &id, "image/svg+xml", SVG).unwrap();
+        }
+        for invalid in [
+            "a.png",
+            "-edge",
+            "a/b",
+            "COM¹",
+            "a\u{85}b",
+            &"名".repeat(27),
+        ] {
+            assert!(ornament_upload_id("x.svg", invalid, &taken).is_err());
+            assert!(validate_craft_upload("ornaments", invalid, "image/svg+xml", SVG).is_err());
+        }
+        let long = "á".repeat(MAX_ASSET_ID_BYTES + 4);
+        assert_eq!(
+            ornament_upload_id(&long, "", &[]).unwrap(),
+            "a".repeat(MAX_ASSET_ID_BYTES)
+        );
+    }
+
+    #[test]
+    fn zip_selection_uses_the_installers_filename_or_signature_rule() {
+        for name in ["faces.ttf", "faces.zip", "FACES.ZIP", "book"] {
+            assert!(is_font_zip_upload(name, b"PK\x03\x04"));
+        }
+        for bytes in [b"OTTO".as_slice(), b"ttcf", b"\0\x01\0\0", b""] {
+            assert!(is_font_zip_upload("bundle.ZIP", bytes));
+            assert!(!is_font_zip_upload("broken.otf", bytes));
+        }
+    }
+
+    #[test]
+    fn ambiguous_replacements_never_depend_on_library_enumeration_order() {
+        for [a, b] in [
+            ["Name.ttf", "NAME.ttf"],
+            ["Résumé.ttf", "Re\u{301}sume\u{301}.ttf"],
+            ["ΟΣ2.ttf", "Οσ2.ttf"],
+        ] {
+            for order in [[a, b], [b, a]] {
+                let stored = order.map(String::from);
+                let actual = font_upload_targets(&stored, &[]);
+                assert_eq!(actual[&normalized_asset_key(a)], None);
+                for name in &stored {
+                    assert_eq!(
+                        find_colliding_name(stored.iter().map(String::as_str), name),
+                        Some(name.as_str())
+                    );
+                }
+            }
+        }
+        let names = ["Palm Leaf.ttf", "Palm_Leaf.ttf", "Stem Cap.ttf"].map(String::from);
+        let aliases = ["Palm_Leaf.ttf", "Palm_Leaf.ttf", "Stem_Cap.ttf"].map(String::from);
+        let map = font_upload_targets(&names, &aliases);
+        assert_eq!(map["palm_leaf.ttf"], None);
+        assert_eq!(map["palm leaf.ttf"], Some("Palm Leaf.ttf"));
+        assert_eq!(map["stem_cap.ttf"], Some("Stem Cap.ttf"));
+    }
+
+    #[test]
     fn normalized_asset_key_matches_shared_cross_runtime_fixture() {
         #[derive(serde::Deserialize)]
         struct Case {
@@ -576,7 +848,15 @@ mod tests {
         assert!(cases.len() >= 20);
         for case in cases {
             let bytes = signature(&case.magic);
-            let got = font_upload_name(&case.name, bytes).map_err(|e| e.code.as_str());
+            let got = font_upload_name(&case.name, bytes).map_err(|e| {
+                let expected = if case.magic == "none" {
+                    FontAdmissionErrorCode::InvalidContainer
+                } else {
+                    FontAdmissionErrorCode::InvalidFilename
+                };
+                assert_eq!(e.font_admission_code, Some(expected), "{:?}", case.name);
+                e.code.as_str()
+            });
             match (&case.stored, &case.code) {
                 (Some(stored), None) => {
                     assert_eq!(got.as_deref(), Ok(stored.as_str()), "{:?}", case.name);
@@ -798,6 +1078,48 @@ mod tests {
             Ok(None)
         );
         assert_eq!(upload.check_conflicts(false, false, stored(&[])), Ok(None));
+    }
+
+    #[test]
+    fn craft_uploads_and_book_edits_report_the_same_image_rejections() {
+        for bytes in [b"".as_slice(), b"broken", b"<svg"] {
+            let direct = validate_and_decode_image_asset("image/svg+xml", bytes).unwrap_err();
+            let expected = SessionError::from(direct).to_structured();
+            for category in CRAFT_CATEGORIES {
+                let err =
+                    validate_craft_upload(category, "rose", "image/svg+xml", bytes).unwrap_err();
+                let detail = err.rejection().unwrap().to_structured();
+                assert_eq!(detail.reason, expected.reason);
+                assert_eq!(detail.limit, expected.limit);
+                assert!(detail.message.contains("rose"));
+            }
+        }
+    }
+
+    #[test]
+    fn rejected_font_uploads_carry_a_wire_reason_for_the_failed_operation() {
+        // A complete table directory with no usable OpenType face.
+        let sparse = b"\x00\x01\x00\x00\x00\x01\0\0\0\0\0\0ZZZZ\0\0\0\0\0\0\0\0\0\0\0\0";
+        let empty = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()))
+            .finish()
+            .unwrap();
+        for (err, code) in [
+            (
+                validate_font_upload(sparse).unwrap_err(),
+                "open_type_parse_failed",
+            ),
+            (
+                extract_font_upload_zip(empty.get_ref()).unwrap_err(),
+                "zip_rejected",
+            ),
+            (
+                extract_font_upload_zip(b"broken").unwrap_err(),
+                "zip_rejected",
+            ),
+        ] {
+            assert_eq!(err.code, ErrorCode::InvalidInput);
+            assert_eq!(serde_json::to_value(err.font_admission_code).unwrap(), code);
+        }
     }
 
     #[test]

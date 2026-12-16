@@ -168,6 +168,57 @@ fn a5_pages(count: usize) -> Vec<SyntheticPage> {
 }
 
 #[test]
+fn print_samples_replace_source_job_settings_but_keep_reading_direction() -> lopdf::Result<()> {
+    let raw = build_synthetic_pdf(&SyntheticPdfOpts {
+        pages: a5_pages(12),
+        title: None,
+        title_utf16be: false,
+        author: None,
+        rtl_viewer: false,
+        indirect_contents_array: true,
+    });
+    for (indirect, direction) in [(false, "L2R"), (true, "R2L")] {
+        let mut source = Document::load_mem(&raw)?;
+        let mut prefs = Object::Dictionary(dictionary! {
+            "Direction" => direction,
+            "PrintScaling" => "AppDefault",
+            "NumCopies" => 4,
+            "PrintPageRange" => vec![3.into(), 8.into()],
+            "Duplex" => "DuplexFlipLongEdge",
+            "PickTrayByPDFSize" => true,
+        });
+        if indirect {
+            prefs = Object::Reference(source.add_object(prefs));
+        }
+        source.catalog_mut()?.set("ViewerPreferences", prefs);
+        let mut bytes = vec![];
+        source.save_to(&mut bytes)?;
+        let mut session = QuireSession::new();
+        session
+            .import_pdf(Some("press.pdf"), bytes.clone())
+            .unwrap();
+        for page in [1, 7, 12] {
+            let proof = session.export_test_print_pdf(1, None, page, false).unwrap();
+            let out = Document::load_mem(&proof)?;
+            let print = out.catalog()?.get(b"ViewerPreferences")?.as_dict()?;
+            for key in [
+                b"NumCopies".as_slice(),
+                b"PrintPageRange",
+                b"PickTrayByPDFSize",
+            ] {
+                assert!(!print.has(key));
+            }
+            assert_eq!(print.get(b"PrintScaling")?.as_name()?, b"None");
+            assert_eq!(print.get(b"Duplex")?.as_name()?, b"Simplex");
+            assert_eq!(print.get(b"Direction")?.as_name()?, direction.as_bytes());
+            assert_eq!(out.get_pages().len(), 1);
+        }
+        assert_eq!(session.compiled_pdf(1), Some(bytes.as_slice()));
+    }
+    Ok(())
+}
+
+#[test]
 fn import_pdf_imposes_roundtrips_archive_and_supports_undo_redo() {
     let pdf_bytes = build_synthetic_pdf(&SyntheticPdfOpts {
         pages: a5_pages(16),
@@ -736,10 +787,15 @@ fn pdf_import_qa_regressions_cover_utf8_dangling_refs_trimbox_annots_pdfdoc_deep
     s_ann.import_pdf(Some("annot.pdf"), annot_bytes).unwrap();
     let res_ann = s_ann.impose_volume(1).unwrap();
     assert!(
-        res_ann
-            .warnings
-            .iter()
-            .any(|w| w.contains("without an appearance stream")),
+        res_ann.structured_warnings.iter().any(|w| matches!(
+            w.detail,
+            Some(
+                quire_core::diagnostics::WarningDetail::SourcePdfUnflattenedAnnotations {
+                    page: 1,
+                    count: 1
+                }
+            )
+        )),
         "missing /AP printable annot should warn"
     );
     let ann_out = Document::load_mem(&res_ann.pdf_bytes).unwrap();
@@ -1135,10 +1191,11 @@ fn damaged_or_truncated_pdf_repairs_reading_pdf_while_keeping_intact_pdfs_verbat
         report.import_warnings
     );
 
-    // 2b. Saving the already-repaired project to `.quire` and reopening preserves the
-    // damaged-source warning (for both structure inspection and imposition) while keeping
-    // the repaired Reading PDF bytes intact.
+    // 2b. A save retains the damaged original. Reopening rebuilds a readable copy and
+    // preserves the source warning for both inspection and imposition.
     let saved_repaired_archive = session.export_project_archive().expect("export repaired");
+    let stored = import_project_archive(&saved_repaired_archive).unwrap();
+    assert!(stored.source_pdf_bytes() == Some(truncated.as_slice()));
     let mut reopened_repaired = QuireSession::new();
     let reopened_report = reopened_repaired
         .load_project_archive(&saved_repaired_archive)
@@ -1371,7 +1428,7 @@ fn text_only_pdf_warnings_from_older_archives_survive_reopen_once() {
         .expect("truncated PDF imports with recovery");
     let archive = session.export_project_archive().expect("export archive");
 
-    let rewrite = |source_pdf: Option<&[u8]>| {
+    let rewrite = |source_pdf: &[u8]| {
         let mut zr = zip::ZipArchive::new(std::io::Cursor::new(&archive)).unwrap();
         let mut manifest = Vec::new();
         std::io::Read::read_to_end(&mut zr.by_name("project.json").unwrap(), &mut manifest)
@@ -1380,27 +1437,29 @@ fn text_only_pdf_warnings_from_older_archives_survive_reopen_once() {
         let work = manifest["work"].as_object_mut().unwrap();
         assert!(work.remove("structured_import_warnings").is_some());
         assert!(work["import_warnings"].is_array());
-        let mut pdf = Vec::new();
-        std::io::Read::read_to_end(&mut zr.by_name("source.pdf").unwrap(), &mut pdf).unwrap();
         let mut out = Vec::new();
         let mut zw = zip::ZipWriter::new(std::io::Cursor::new(&mut out));
         let opts = zip::write::SimpleFileOptions::default();
         zw.start_file("project.json", opts).unwrap();
         std::io::Write::write_all(&mut zw, &serde_json::to_vec(&manifest).unwrap()).unwrap();
         zw.start_file("source.pdf", opts).unwrap();
-        std::io::Write::write_all(&mut zw, source_pdf.unwrap_or(&pdf)).unwrap();
+        std::io::Write::write_all(&mut zw, source_pdf).unwrap();
         zw.finish().unwrap();
         out
     };
 
-    // The saved PDF is already repaired, so re-inspection finds nothing; the text-only notice is
-    // the only record of the damage. With the damaged bytes, re-inspection regenerates the same
-    // text and the two collapse into one.
-    for source_pdf in [None, Some(truncated.as_slice())] {
+    // Some older archives contain only a repaired copy. Others still have the original.
+    // Neither may lose its surviving bytes or duplicate the notice on reinspection.
+    let repaired = session.compiled_pdf(1).unwrap();
+    assert!(repaired != truncated);
+    for source_pdf in [repaired, truncated.as_slice()] {
         let mut reopened = QuireSession::new();
         let report = reopened
             .load_project_archive(&rewrite(source_pdf))
             .expect("reopen text-only archive");
+        let saved = reopened.export_project_archive().unwrap();
+        let stored = import_project_archive(&saved).unwrap();
+        assert!(stored.source_pdf_bytes() == Some(source_pdf));
         let notices = report
             .import_warnings
             .iter()
@@ -1413,3 +1472,8 @@ fn text_only_pdf_warnings_from_older_archives_survive_reopen_once() {
         );
     }
 }
+
+mod annotations;
+mod damage;
+mod inheritance;
+mod streams;

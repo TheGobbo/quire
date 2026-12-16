@@ -6,14 +6,13 @@ import {
 import type {
   ExportManuscriptInput,
   ExportPresetArgs,
-  ManuscriptExportReport,
   PresetApplied,
   PresetExported,
 } from '@/client/types';
 import { slugFile } from './helpers';
 import type { RuntimeHelpers } from './runtimeHelpers';
 import type {
-  SliceSet,
+  ManuscriptDownload,
   StoreGet,
   StoreInternals,
   StudioActions,
@@ -31,7 +30,6 @@ export type ExportSliceActions = Pick<
 
 /** Downloads cut from the open book (archive, manuscript, preset) and applying a preset to it. */
 export function createExportSlice(
-  set: SliceSet,
   get: StoreGet,
   rt: StudioRuntime,
   deps: StudioDeps,
@@ -40,18 +38,17 @@ export function createExportSlice(
 ): ExportSliceActions {
   return {
     exportArchive: async () => {
-      // Save what the user sees: queued settings patches reach the engine before the archive is cut.
-      await h.waitForPendingPatches();
-      const revAtStart = rt.editRevision;
-      const depthAtStart = get().structure?.undo_depth ?? 0;
-      await h.runAction(
+      const gen = get().projectGen;
+      await h.waitForOutput();
+      if (get().projectGen !== gen) return false;
+      const downloaded = await h.runAction(
         async (client) => {
           const exported = await client.exportProjectArchiveWithReport();
+          if (get().projectGen !== gen || rt.disposed) return false;
           const fname = slugFile(get().structure?.title ?? 'project', 'project.quire');
           deps.triggerDownload(exported.bytes, fname, 'application/octet-stream');
-          // The downloaded file is at least as new as any shelf copy, so that copy can go.
-          rt.savedShelfId = null;
-          h.markSaved(revAtStart, depthAtStart);
+          // A link click cannot tell us whether the user saved or cancelled.
+          // Only a confirmed shelf write can move the saved revision.
           const notes = exported.structured_warnings
             .filter((w) => !isInformationalWarning(w))
             .map((w) => formatStructuredWarning(w, deps.i18n));
@@ -66,17 +63,19 @@ export function createExportSlice(
           } else {
             h.pushToast('ok', deps.i18n.t('toast.exportedArchive', { filename: fname }));
           }
+          return true;
         },
         deps.i18n.t('busy.exportArchive'),
         'structural',
       );
+      return downloaded === true;
     },
 
-    exportManuscript: async (args: ExportManuscriptInput): Promise<ManuscriptExportReport | null> => {
+    exportManuscript: async (args: ExportManuscriptInput): Promise<ManuscriptDownload | null> => {
       const genAtStart = get().projectGen;
-      await h.waitForPendingPatches();
+      await h.waitForOutput();
       if (get().projectGen !== genAtStart) return null;
-      let exportedReport: ManuscriptExportReport | null = null;
+      let exportedReport: ManuscriptDownload | null = null;
       await h.runAction(
         async (client) => {
           const exported = await client.exportManuscript(args);
@@ -98,12 +97,14 @@ export function createExportSlice(
                 : `manuscript.${exported.filename_ext}`;
           const fname = exported.filename ?? slugFile(baseTitle, suffix);
           deps.triggerDownload(exported.bytes, fname, exported.mime_type);
-          const { bytes, filename: _filename, ...rest } = exported;
-          void _filename;
-          const report: ManuscriptExportReport = { ...rest, bytes: bytes.byteLength };
+          const report: ManuscriptDownload = {
+            ...exported, bytes: exported.bytes.byteLength, filename: fname,
+          };
           exportedReport = report;
-          const noteCount = countReportWarnings(report);
-          if (noteCount > 0) {
+          const warningCount = countReportWarnings(report);
+          if (warningCount > 0) {
+            if (report.structured_warnings.length && get().activeModal?.kind === 'exportManuscript') return;
+            const noteCount = report.structured_warnings.length || warningCount;
             h.pushToast(
               'warn',
               deps.i18n.tp('toast.exportedManuscriptWithNotes', noteCount, {
@@ -123,7 +124,7 @@ export function createExportSlice(
 
     exportPreset: async (args?: Partial<ExportPresetArgs>): Promise<PresetExported | null> => {
       const genAtStart = get().projectGen;
-      await h.waitForPendingPatches();
+      await h.waitForOutput();
       if (get().projectGen !== genAtStart || !get().structure) return null;
       let exported: PresetExported | null = null;
       await h.runAction(
@@ -156,33 +157,15 @@ export function createExportSlice(
       await h.whileBooksChange(() =>
         h.runAction(
           async (client) => {
-            const res = await client.applyPreset(presetJson, opts);
+            const res = await h.writeBook(client, () => client.applyPreset(presetJson, opts));
             if (get().projectGen !== genAtStart) return;
             if (res.volumes_updated.length > 0) {
-              const refreshed = await internals.refreshStructureAndSettings(
-                opts?.volumeId ?? undefined,
-              );
+              const refreshed = await internals.refreshStructureAndSettings(opts?.volumeId ?? undefined);
               if (!refreshed || get().projectGen !== genAtStart) return;
-              h.scheduleDraftSnapshot(refreshed.report.title, refreshed.report.asset_bytes);
-              if (get().capabilities.can_typeset) {
-                await internals.invalidateCompiled(true);
-              } else {
-                rt.compiledByVol.clear();
-                const out = await client.compileBook(refreshed.volumeId);
-                if (
-                  get().projectGen !== genAtStart ||
-                  get().activeVolumeId !== refreshed.volumeId
-                ) {
-                  return;
-                }
-                set({
-                  diagnostics: out.diagnostics,
-                  compiledPdfBytes: out.pdfBytes,
-                  imposedOutput: null,
-                  reimposeOwed: false,
-                  compileState: 'ready',
-                });
+              if (get().capabilities.can_preview_chapter) {
+                await internals.refreshQuickPreview(get().activeVolumeId, get().selectedNodeId);
               }
+              if (get().projectGen !== genAtStart) return;
             }
             applied = res;
             const noteCount = countReportWarnings(res);

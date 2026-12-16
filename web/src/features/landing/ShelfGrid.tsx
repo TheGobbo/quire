@@ -1,4 +1,5 @@
 import type { TutorialProgress } from '@/features/tutorial/progress';
+import { filenameEdges } from '@/ui';
 import { ImportCell } from './ImportCards';
 import type { LandingModel } from './landingModel';
 import { BookCard, ShelfFullCell, TutorialCard, ViewAllCell } from './ShelfCards';
@@ -15,11 +16,12 @@ interface ShelfGridProps {
 
 /** One row of equal cells: books, the tutorial card, View all, then Import (or Shelf full). */
 export function ShelfGrid({ model, progress, maxEntries, onPick, dragActive }: ShelfGridProps) {
+  const labels = filenameEdges(model.books.map(({ entry }) => entry.title));
   return (
     <ul className={styles.grid} data-testid="welcome-shelf-card">
       {model.books.map((book) => (
         <li key={book.entry.id}>
-          <BookCard book={book} />
+          <BookCard book={book} labels={labels} />
         </li>
       ))}
       {model.tutorial === 'active' && progress && (

@@ -1,27 +1,27 @@
 import type { ProblemEntry } from '@/client/diagnosticReport';
+import { matchedSheetPresetId } from '@/client/sheetPresets';
 import type {
   ChapterOverride,
-  ChapterView,
   ImpositionPatch,
+  ImpositionSpec,
   MemoryProfile,
   PageArtworkFraming,
   PageArtworkFramingPatch,
-  PhysicalSplitSpec,
   ProjectCapabilities,
-  QuireClient,
   StructureReport,
   TypographyPatch,
-  VolumeEstimate,
   VolumeSettingsView,
 } from '@/client/types';
 import {
   clearTutorialProgress,
+  matchesTutorialBook,
   type TutorialProgress,
   writeTutorialProgress,
 } from '@/features/tutorial/progress';
 import type {
   CachedVolumeCompile,
   EditToolState,
+  ExportPreflightDelivery,
   PageDesignTarget,
   SliceSet,
   StorageLike,
@@ -31,14 +31,16 @@ import type {
 } from './types';
 import type { SmartRule } from '@/client/types';
 
-/** Preview window and canvas sharpness per memory profile; UI choices, not core limits. */
+export const LEFT_PANE_DRAWER_MAX_WIDTH = 720;
+
+/** Cap both PDF.js image decoding and the painted canvas at 16 or 64 MB of RGBA per buffer. */
 export const MEMORY_PROFILE_VIEW: Record<
   MemoryProfile,
-  { previewPages: number; maxCanvasDpr: number }
+  { previewPages: number; maxCanvasDpr: number; maxPdfPixels: number }
 > = {
-  low_memory: { previewPages: 2, maxCanvasDpr: 1 },
-  balanced: { previewPages: 6, maxCanvasDpr: 2 },
-  fast: { previewPages: 6, maxCanvasDpr: 2 },
+  low_memory: { previewPages: 2, maxCanvasDpr: 1, maxPdfPixels: 4_000_000 },
+  balanced: { previewPages: 6, maxCanvasDpr: 2, maxPdfPixels: 16_000_000 },
+  fast: { previewPages: 6, maxCanvasDpr: 2, maxPdfPixels: 16_000_000 },
 };
 
 export const ALL_SMART_RULES: readonly SmartRule[] = [
@@ -58,9 +60,8 @@ export function initialEditToolState(): EditToolState {
     caseSensitive: true,
     wholeWord: false,
     includeTitles: false,
-    currentChapterOnly: false,
+    scope: 'manuscript',
     enabledRules: [...ALL_SMART_RULES],
-    activeRuleFilter: 'all',
     skippedKeys: [],
     skipsResetChapter: null,
     currentOccurrenceKey: null,
@@ -167,18 +168,25 @@ export function isCompileCurrent(
   return s.diagnostics !== null && s.compileState === 'ready' && !s.typographyPending;
 }
 
+/** Keep the previous PDF on the canvas during a deferred re-impose.
+ * Its plan and warnings no longer describe the current settings. */
+export function selectCurrentSheets(
+  s: Pick<StudioState, 'imposedOutput' | 'reimposeOwed' | 'impositionPending'>,
+) {
+  return s.reimposeOwed || s.impositionPending ? null : s.imposedOutput;
+}
+
 /**
  * The Sheets view already shows sheets imposed from the current state, so imposing again would
  * show the same sheets. From another view, imposing also navigates to Sheets, so it stays useful.
  */
 export function isImposedViewCurrent(
-  s: Pick<StudioState, 'imposedOutput' | 'canvasView' | 'compileState' | 'reimposeOwed'>,
+  s: Pick<StudioState, 'imposedOutput' | 'canvasView' | 'compileState' | 'impositionPending' | 'reimposeOwed'>,
 ): boolean {
   return (
-    s.imposedOutput !== null &&
+    selectCurrentSheets(s) !== null &&
     s.canvasView === 'imposed' &&
-    s.compileState === 'ready' &&
-    !s.reimposeOwed
+    s.compileState === 'ready'
   );
 }
 
@@ -188,6 +196,16 @@ export function closeModalPatch(
   kind: StudioModalKind,
 ): Partial<Pick<StudioState, 'activeModal'>> {
   return s.activeModal?.kind === kind ? { activeModal: null } : {};
+}
+
+/** Late reads may neither undo a newer edit nor collapse an expanded chapter list. */
+export function currentReport(current: StructureReport | null, next: StructureReport): StructureReport | null {
+  if (!current || next.state_version > current.state_version) return next;
+  if (next.state_version < current.state_version) return null;
+  if (next.tree_truncated && current.tree.length > next.tree.length) {
+    return { ...next, tree: current.tree, tree_truncated: current.tree_truncated };
+  }
+  return next;
 }
 
 /** Keeps `structure`, `isPdfProject`, and `capabilities` strictly in lockstep on every write. */
@@ -316,14 +334,17 @@ export function forgetTutorialBook(
   set: SliceSet,
   progress: TutorialProgress | null,
   bookId: string | null,
+  bookKey?: string,
   keepActive = false,
 ) {
-  if (!progress || !bookId || progress.bookId !== bookId) return;
+  if (!progress || !matchesTutorialBook(progress, bookId, bookKey)) return;
   if (progress.status === 'active' && !keepActive) {
     clearTutorialProgress(storage);
     set({ tutorialProgress: null });
   } else {
-    commitTutorialProgress(storage, set, { ...progress, bookId: '', updatedAt: Date.now() });
+    commitTutorialProgress(storage, set, {
+      ...progress, bookId: '', bookKey: undefined, updatedAt: Date.now(),
+    });
   }
 }
 
@@ -344,34 +365,32 @@ export function triggerBrowserDownload(bytes: Uint8Array, filename: string, mime
 const UNSAFE_FILENAME_FORMAT_RE = /[\u061C\u200E\u200F\u2028-\u202E\u2066-\u2069]+/g;
 
 export function slugFile(title: string, suffix: string): string {
-  const slug = title
+  const normalized = title
     .normalize('NFKC')
     .toLowerCase()
     .replace(UNSAFE_FILENAME_FORMAT_RE, '')
     .replace(/[^\p{L}\p{N}]+/gu, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 48);
+    .replace(/^-+|-+$/g, '');
+  // Editions often differ only at the end. Reserve one separator within the title budget.
+  const limit = 48;
+  const letters = [...normalized];
+  let slug = normalized;
+  if (letters.length > limit) {
+    const head = letters.slice(0, Math.floor(limit / 2)).join('').replace(/-$/, '');
+    const tail = letters.slice(-Math.floor((limit - 1) / 2)).join('').replace(/^-/, '');
+    slug = `${head}-${tail}`;
+  }
   const cleanSuffix = suffix.replace(UNSAFE_FILENAME_FORMAT_RE, '');
   return `${slug || 'quire'}-${cleanSuffix}`;
 }
 
-// mirrors crates/quire-core/src/impose/plan.rs (sheet_size_slug)
 export function sheetSizeSlug(imp?: { sheet_width_mm: number; sheet_height_mm: number }): string {
   if (!imp) return 'a4';
   const w = imp.sheet_width_mm;
   const h = imp.sheet_height_mm;
-  const near = (a: number, b: number) => Math.abs(a - b) < 0.6;
-  if (near(w, 297) && near(h, 210)) return 'a4';
-  if (near(w, 210) && near(h, 297)) return 'a4-portrait';
-  if (near(w, 279.4) && near(h, 215.9)) return 'letter';
-  if (near(w, 215.9) && near(h, 279.4)) return 'letter-portrait';
-  if (near(w, 355.6) && near(h, 215.9)) return 'legal';
-  if (near(w, 215.9) && near(h, 355.6)) return 'legal-portrait';
-  if (near(w, 420) && near(h, 297)) return 'a3';
-  if (near(w, 297) && near(h, 420)) return 'a3-portrait';
-  if (near(w, 431.8) && near(h, 279.4)) return 'tabloid';
-  if (near(w, 279.4) && near(h, 431.8)) return 'tabloid-portrait';
-  return `${Math.round(w)}x${Math.round(h)}mm`;
+  const id = matchedSheetPresetId(imp);
+  if (id === 'custom') return `${w}x${h}mm`;
+  return h > w ? `${id}-portrait` : id;
 }
 
 /** Shared read_chapter options for Studio Text view: always fetch canonical markup + inline AST. */
@@ -379,26 +398,6 @@ export const STUDIO_READ_CHAPTER_OPTS = {
   format: 'markup' as const,
   includeInlines: true,
 };
-
-/** Reads a chapter's first `count` blocks in reads of at most 200, the engine's cap per read. */
-export async function readChapterBlocks(
-  client: QuireClient,
-  nodeId: number,
-  count: number,
-): Promise<ChapterView> {
-  let merged = await client.readChapter(nodeId, 0, Math.min(200, count), STUDIO_READ_CHAPTER_OPTS);
-  while (merged.blocks.length < count && merged.blocks.length < merged.total_blocks) {
-    const chunk = await client.readChapter(
-      nodeId,
-      merged.blocks.length,
-      Math.min(200, count - merged.blocks.length),
-      STUDIO_READ_CHAPTER_OPTS,
-    );
-    if (chunk.blocks.length === 0) break;
-    merged = { ...chunk, blocks: [...merged.blocks, ...chunk.blocks] };
-  }
-  return merged;
-}
 
 export function findFirstLeafNodeId(nodes: StructureReport['tree']): number | null {
   for (const n of nodes) {
@@ -415,44 +414,19 @@ export function isDownloadPathname(pathname: string): boolean {
 
 export function imposedFilenameSuffix(
   volumeId: number,
-  imp?: {
-    sheet_width_mm: number;
-    sheet_height_mm: number;
-    format?: string;
-    duplex_mode?: string;
-  },
+  imp?: Pick<ImpositionSpec, 'sheet_width_mm' | 'sheet_height_mm' | 'format' | 'duplex_mode'>,
+  delivery?: ExportPreflightDelivery,
 ): string {
-  const parts = [`vol${volumeId}`, 'imposed'];
-  if (imp?.format && imp.format !== 'folio') {
-    parts.push(imp.format);
+  const mode = imp?.duplex_mode;
+  const pass = mode && mode !== 'duplex' ? `-${mode.split('_', 1)[0]}` : '';
+  if (delivery?.type === 'signature') {
+    return `vol${volumeId}-sig${delivery.signatureIndex}${pass}.pdf`;
   }
-  if (imp?.duplex_mode && imp.duplex_mode !== 'duplex') {
-    const modeSlug =
-      imp.duplex_mode === 'manual_duplex'
-        ? 'manual'
-        : imp.duplex_mode === 'fronts_only'
-          ? 'fronts'
-          : imp.duplex_mode === 'backs_only'
-            ? 'backs'
-            : imp.duplex_mode;
-    parts.push(modeSlug);
+  if (delivery?.type === 'all_signatures_zip') {
+    return `vol${volumeId}-signatures${pass}.zip`;
   }
-  parts.push(sheetSizeSlug(imp));
-  return `${parts.join('-')}.pdf`;
-}
-
-/** A physical-book spec that keeps a volume's own title, subtitle and author line. */
-export function volumeSpec(
-  v: VolumeEstimate,
-  nodeIds: number[],
-  subtitleOverride?: string,
-): PhysicalSplitSpec {
-  return {
-    title: v.title,
-    subtitle: subtitleOverride ?? v.subtitle ?? undefined,
-    author_line: v.author_line ?? undefined,
-    node_ids: nodeIds,
-  };
+  const format = imp?.format && imp.format !== 'folio' ? `-${imp.format}` : '';
+  return `vol${volumeId}-imposed${format}${pass}-${sheetSizeSlug(imp)}.pdf`;
 }
 
 /** File input `accept` list for manuscript front-door imports (EPUB, Word .docx, Markdown, Plain Text, clean HTML). */
@@ -926,11 +900,7 @@ export function applyOptimisticImposition(
   if (patch.mark_line_style !== undefined) nextImp.mark_line_style = patch.mark_line_style;
   if (patch.sewing_marks) {
     nextImp.sewing_marks = {
-      mode: nextImp.sewing_marks?.mode ?? 'none',
-      stations: nextImp.sewing_marks?.stations ?? 5,
-      margin_mm: nextImp.sewing_marks?.margin_mm ?? 15,
-      tape_width_mm: nextImp.sewing_marks?.tape_width_mm ?? 0,
-      style: nextImp.sewing_marks?.style ?? 'crosshair',
+      ...nextImp.sewing_marks,
       ...patch.sewing_marks,
     };
   }
@@ -1011,7 +981,7 @@ export function impositionStateDiffers(a: VolumeSettingsView, b: VolumeSettingsV
   return pick(a) !== pick(b);
 }
 
-/** Caliper only changes the spine estimate, never the imposed PDF. */
+/** A paper thickness change also moves the pages when automatic creep is active. */
 export function isCaliperOnlyPatch(patch: ImpositionPatch): boolean {
   const keys = (Object.keys(patch) as Array<keyof ImpositionPatch>).filter(
     (k) => patch[k] !== undefined,

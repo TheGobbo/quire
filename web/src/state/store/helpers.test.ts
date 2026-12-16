@@ -40,6 +40,40 @@ describe('studioStore helpers', () => {
     ).toBe('vol2-imposed-sextodecimo-manual-a4.pdf');
   });
 
+  it('retains both ends and the export suffix at the Unicode filename limit', () => {
+    expect(slugFile('Atlas des îles du golfe / édition spéciale / annexe Est', 'project.quire')).toBe(
+      'atlas-des-îles-du-golfe-ion-spéciale-annexe-est-project.quire',
+    );
+    expect(slugFile('12345678901234567890123 // cropped // 1234567890123456789012', 'vol2-reading.pdf')).toBe(
+      '12345678901234567890123-1234567890123456789012-vol2-reading.pdf',
+    );
+    const suffixes = [
+      'project.quire', 'vol1-reading.pdf', 'illustrations.zip', 'quire-preset.json',
+      imposedFilenameSuffix(1),
+      imposedFilenameSuffix(1, undefined, { type: 'all_signatures_zip' }),
+    ];
+    for (const suffix of suffixes) {
+      for (let ascii = 0; ascii <= 49; ascii++) {
+        for (const wide of [1, 23, 48, 120]) {
+          const title = 'A'.repeat(ascii) + '𐐀'.repeat(wide);
+          const normalized = title.toLowerCase();
+          const name = slugFile(title, suffix);
+          if (ascii + wide <= 48) {
+            expect(name).toBe(normalized + '-' + suffix);
+          } else {
+            expect(name.endsWith('-' + suffix)).toBe(true);
+            const stem = name.slice(0, -suffix.length - 1);
+            const [head, tail] = stem.split('-');
+            expect([...stem]).toHaveLength(48);
+            expect([...head]).toHaveLength([...tail].length + 1);
+            expect(normalized.startsWith(head) && normalized.endsWith(tail)).toBe(true);
+          }
+        }
+      }
+      expect(slugFile(' .. E\u0301toile 📚 𐐀 ', suffix)).toBe('étoile-𐐨-' + suffix);
+    }
+  });
+
   it('sniffs dropped file kinds in lockstep with ImporterRegistry::sniff across all manuscript, PDF, archive, and rejected formats', () => {
     const enc = (s: string) => new TextEncoder().encode(s);
     const ole2 = new Uint8Array([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1]);

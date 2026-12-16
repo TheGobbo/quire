@@ -1,8 +1,12 @@
 import { expect, type Locator, type Page, test } from './test';
-import { buildSampleEpub } from './fixtures';
+import { buildSampleEpub, buildSamplePdf } from './fixtures';
 import {
+  dismissVisibleNotices,
   importEpubFromWelcome,
+  importPdfFromWelcome,
+  openOptionsSection,
   openStudio,
+  readDownloadBuffer,
   revealTreeRow,
   settleEdit,
   startTutorialFromWelcome,
@@ -63,7 +67,7 @@ async function expectCleanAudit(page: Page, where: string) {
 test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical Book folders', () => {
   test('the Ribbon exists only with a book; Close Book returns to the empty shell with and without unsaved changes', async ({
     page,
-  }) => {
+  }, testInfo) => {
     await openStudio(page, { width: 1366, height: 860 });
 
     // Before import the empty shell has no Ribbon at all.
@@ -86,29 +90,57 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     await expect(page.getByTestId('btn-close-book-home')).toHaveCount(0);
     await expect(page.getByTestId('ribbon-tab-file')).toHaveCount(0);
 
-    // Unsaved changes: the Quire home button asks first; Cancel keeps the book.
-    await importEpubFromWelcome(page, 'close.epub', SAMPLE_EPUB, 'The Close Book Test');
+    // Browser Storage keeps even a book closed immediately after import.
+    const native = testInfo.project.name === 'local-native';
+    const card = page.locator('[data-testid^="welcome-shelf-open-"]', { hasText: 'The Close Book Test' });
+    if (native) await importEpubFromWelcome(page, 'close.epub', SAMPLE_EPUB, 'The Close Book Test');
+    else await card.click();
     await page.getByTestId('view-mode-edit').click();
     await page.locator('[data-testid^="block-prose-"]').first().click();
     const firstBlock = page.locator('[data-testid^="block-editor-"]').first();
-    await firstBlock.fill((await firstBlock.inputValue()).replace('teh', 'the'));
+    const corrected = (await firstBlock.inputValue()).replace('teh', 'the');
+    await firstBlock.fill(corrected);
     await page.locator('[data-testid^="save-block-"]').first().click();
-    await expect(page.getByTestId('btn-undo')).toBeEnabled();
-
+    // Home in the browser can arrive while Save is still writing the block.
+    if (native) {
+      await expect(page.getByTestId('btn-undo')).toBeEnabled();
+      // The browser can block the download or the user can cancel the save prompt.
+      await page.evaluate(() => {
+        const blockArchive = (event: MouseEvent) => {
+          if (!(event.target instanceof HTMLAnchorElement) || !event.target.download.endsWith('.quire')) return;
+          event.preventDefault();
+          document.removeEventListener('click', blockArchive, true);
+          document.body.dataset.blockedArchive = event.target.download;
+        };
+        document.addEventListener('click', blockArchive, true);
+      });
+      await page.getByTestId('ribbon-tab-file').click();
+      await page.getByTestId('ribbon-export-archive').click();
+      await expect(page.locator('body')).toHaveAttribute('data-blocked-archive', /\.quire$/);
+      await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-busy', '');
+    }
     await page.getByTestId('btn-close-book-home').click();
-    const confirm = page.getByTestId('replace-book-confirm');
-    await expect(confirm).toBeVisible();
-    await expect(confirm).toContainText('Close current book?');
-    await confirm.getByRole('button', { name: 'Cancel' }).click();
-    await expect(confirm).toBeHidden();
-    await expect(page.getByTestId('project-title')).toHaveText('The Close Book Test');
+    if (native) {
+      const confirm = page.getByTestId('replace-book-confirm');
+      await expect(confirm).toBeVisible();
+      await expect(confirm).toContainText('Close current book?');
+      await confirm.getByRole('button', { name: 'Cancel' }).click();
+      await expect(confirm).toBeHidden();
+      await expect(page.getByTestId('project-title')).toHaveText('The Close Book Test');
 
-    await page.getByTestId('btn-close-book-home').click();
-    await page.getByTestId('confirm-close-book').click();
+      await page.getByTestId('btn-close-book-home').click();
+      await page.getByTestId('confirm-close-book').click();
+    }
     await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
     await expect(page.getByTestId('project-title')).toHaveCount(0);
     await expect(page.getByTestId('btn-close-book-home')).toHaveCount(0);
     await expect(page.getByTestId('ribbon-tab-file')).toHaveCount(0);
+    if (!native) {
+      await card.click();
+      await page.getByTestId('view-mode-edit').click();
+      await page.locator('[data-testid^="block-prose-"]').first().click();
+      await expect(firstBlock).toHaveValue(corrected);
+    }
   });
 
   test('ribbon tabs and the canvas view switcher drive each other, and Sheets waits on the impose card', async ({
@@ -184,7 +216,7 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     const imposeSheets = page.getByTestId('ribbon-impose-view');
     const download = page.getByTestId('ribbon-impose-download');
 
-    // Compile Book and Download PDF are the accent commands, before and after they run.
+    // Typeset Full Book and Print Sheets PDF are the accent commands, before and after they run.
     await page.getByTestId('ribbon-tab-typeset').click();
     await expect(compile).toHaveAttribute('data-q-variant', 'ribbonPrimary');
     await compile.click();
@@ -208,7 +240,7 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     await expect(download).toHaveAttribute('data-q-variant', 'ribbonPrimary');
   });
 
-  test('Compile Book and Impose Sheets disable only while running them would change nothing; Download PDF never does', async ({
+  test('Typeset Full Book and Impose Sheets disable only while running them would change nothing; Print Sheets PDF never does', async ({
     page,
   }) => {
     await openStudio(page, { width: 1366, height: 768 });
@@ -222,7 +254,7 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     await compile.click();
     await expectUpToDate(compile);
 
-    // Each layout change makes the compile stale, so Compile Book is available again.
+    // Each layout change makes the compile stale, so Typeset Full Book is available again.
     const edits = [
       ['input-font-size', '12.5'],
       ['input-margin-inner', '22'],
@@ -238,7 +270,7 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
       await expectUpToDate(compile);
     }
 
-    // Before any sheets exist, Download PDF already exports the imposed book.
+    // Before any sheets exist, Print Sheets PDF already exports the imposed book.
     await page.getByTestId('ribbon-tab-impose').click();
     await expect(page.getByTestId('imposed-empty-stage')).toBeVisible();
     await expect(download).toBeEnabled();
@@ -304,6 +336,92 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     }
   });
 
+  test('selected pages keep their source numbers from the estimated map through imposition', async ({ page }) => {
+    const id = (key: string) => page.getByTestId(key);
+    await openStudio(page);
+    await importEpubFromWelcome(page, 'range.epub', SAMPLE_EPUB, 'The Close Book Test');
+    const bookPages = await id('status-telemetry').getAttribute('data-quire-status-pages');
+    await id('ribbon-tab-impose').click();
+    await id('ribbon-impose-options').click();
+    await openOptionsSection(page, 'signatures', 'impose-options-dialog');
+    await id('input-page-range').fill('7-8, 3, 5-6');
+    await id('input-page-range').press('Enter');
+    await expect(id('impose-options-warnings')).toContainText('estimates until the book is typeset');
+    await id('impose-options-dialog').getByRole('button', { name: 'Close' }).click();
+
+    await id('ribbon-tab-edit').click();
+    await id('ribbon-book-pages').click();
+    await expect(id('book-pages-footer-metrics')).toContainText(`~${bookPages} pp`);
+    await id('book-pages-close').click();
+
+    const expectSourceOrder = async () => {
+      const row = id('sig-dialog-row-1');
+      await expect(row).toContainText('pp. 7–8, 3, 5–6');
+      const slots = row.locator('[data-q-tip^="Page "]');
+      for (const [index, source] of [7, 8, 3, 5, 6].entries()) {
+        await expect(slots.nth(index)).toHaveAttribute('data-q-tip', `Page ${source}`);
+      }
+    };
+    await id('view-mode-spread').click();
+    await id('btn-open-test-print').click();
+    await id('test-print-open-signatures-map').click();
+    await expect(id('sig-dialog-estimated-badge')).toBeVisible();
+    await expectSourceOrder();
+
+    await id('sig-dialog-jump-1').click();
+    await expect(id('imposed-sheet-stage')).toBeVisible({ timeout: 40_000 });
+    await id('status-open-signatures-map').click();
+    await expectSourceOrder();
+    await expect(id('sig-dialog-estimated-badge')).toHaveCount(0);
+  });
+
+  test('disjoint source ranges keep the whole signature, every page tip and both actions reachable', async ({ page }) => {
+    const id = (key: string) => page.getByTestId(key);
+    const pages = Array.from({ length: 46 }, (_, i) => 159 - 2 * i);
+    const range = pages.join(', ');
+    await openStudio(page);
+    await importPdfFromWelcome(page, 'pages.pdf', buildSamplePdf({ pages: 160, title: 'Pages' }), 'Pages');
+    await expect(id('imposed-sheet-stage')).toBeVisible();
+    await dismissVisibleNotices(page);
+    await id('select-impose-format').click();
+    await page.getByRole('option', { name: /Octavo/ }).click();
+    await id('ribbon-impose-options').click();
+    await openOptionsSection(page, 'signatures', 'impose-options-dialog');
+    await id('input-page-range').fill(range);
+    await id('input-page-range').press('Enter');
+    await id('impose-options-close').click();
+
+    const summary = id('pdf-sig-jump-1');
+    await expect(summary).toContainText(range);
+    await expect(id('pdf-sig-jump-2')).toHaveCount(0);
+    await expectCleanAudit(page, 'PDF sidebar with a long source range');
+    await id('ribbon-signatures-map').click();
+    const row = id('sig-dialog-row-1');
+    await expect(row).toContainText(range);
+    await expect(row.locator('[data-q-tip^="Page "]')).toHaveCount(pages.length);
+    for (const [width, height] of [[1366, 768], [1024, 768], [760, 700], [390, 844]]) {
+      await page.setViewportSize({ width, height });
+      await expect.poll(() => row.evaluate((element) => {
+        const targets = element.querySelectorAll('span[data-q-tip], button');
+        const slots = Array.from(element.querySelectorAll('span[data-q-tip]'));
+        const rowSizes = new Map<number, number>();
+        for (const slot of slots) {
+          const y = Math.round(slot.getBoundingClientRect().top);
+          rowSizes.set(y, (rowSizes.get(y) ?? 0) + 1);
+        }
+        if (new Set(rowSizes.values()).size !== 1 || element.scrollWidth > element.clientWidth) return false;
+        return Array.from(targets).every((target) => {
+          const box = target.getBoundingClientRect();
+          return target.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+        });
+      }), { message: `Page tips and actions at ${width}px` }).toBe(true);
+    }
+    await id('sig-dialog-jump-1').press('Tab');
+    await expect(id('sig-dialog-download-1')).toBeFocused();
+    await id('sig-dialog-jump-1').click();
+    await expect(id('imposed-sheet-stage')).toBeVisible();
+  });
+
   test('Signatures Map opens from the ribbon and from the Status Bar on Spread view; Guides hide non-printing guides', async ({
     page,
   }) => {
@@ -340,6 +458,10 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     await expect(guides).toHaveText('Guides');
     await expect(guides).toHaveAttribute('aria-pressed', 'true');
     await expect(page.getByTestId('sheet-fold-guides')).toHaveCount(1);
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    const canvasGuide = page.getByTestId('sheet-fold-guides').locator('line').first();
+    const motion = await canvasGuide.evaluate((line) => getComputedStyle(line).animationName);
+    expect(motion).not.toBe('none');
     await guides.click();
     await expect(guides).toHaveAttribute('aria-pressed', 'false');
     await expect(page.getByTestId('sheet-fold-guides')).toHaveCount(0);
@@ -351,8 +473,17 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     await expect(page.getByTestId('schematic-guides')).toHaveCount(0);
     await page.getByTestId('toggle-print-guides-dialog').click();
     await expect(page.getByTestId('schematic-guides')).toHaveCount(1);
+    const diagramGuide = page.getByTestId('schematic-guides').locator('line').first();
+    for (const tab of ['sheet', 'duplex', 'creep-tab']) {
+      await page.getByTestId(`impose-preview-${tab}`).click();
+      if (tab === 'creep-tab') await page.getByTestId('impose-preview-creep-view-sheet').click();
+      await expect(diagramGuide).toHaveCSS('animation-name', motion);
+    }
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await expect(diagramGuide).toHaveCSS('animation-name', 'none');
     await impDialog.getByRole('button', { name: 'Close' }).click();
     await expect(page.getByTestId('sheet-fold-guides')).toHaveCount(1);
+    await expect(canvasGuide).toHaveCSS('animation-name', 'none');
   });
 
   test('more than 200 chapters: Auto-Split twice keeps folders in step with the volumes and the last book is not empty', async ({
@@ -415,6 +546,67 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     await expect(splitsDialog).toBeHidden();
   });
 
+  test('a new Part spanning two books opens, edits and prints its first included chapter', async ({ page }) => {
+    await openStudio(page, { width: 1366, height: 860 });
+    const id = (name: string) => page.getByTestId(name);
+    const manuscript = ['Aster', 'Bluebell', 'Clover', 'Daisy']
+      .map((name, index) => `# Chapter ${index + 1}\n\n${name} in the garden.`)
+      .join('\n\n');
+    await id('input-import-file').setInputFiles({
+      name: 'Flowers.md', mimeType: 'text/markdown', buffer: Buffer.from(manuscript),
+    });
+    await id('ribbon-tab-structure').click();
+    await id('tree-node-3').click();
+    await id('ribbon-split-here').click();
+    await expect(id('tree-vol-divider-2')).toHaveAttribute('aria-current', 'true');
+
+    // From Book 2, group chapters 2 and 3 without clicking the new divider afterward.
+    await id('ribbon-group-nodes').click();
+    await id('group-member-2').click();
+    await id('group-kind-select').click();
+    await page.getByRole('option', { name: 'Part', exact: true }).click();
+    await id('group-title-input').fill('Wildflowers');
+    await id('confirm-group-nodes').click();
+    await expect(id('group-nodes-dialog')).toBeHidden();
+    await expect(id('tree-vol-divider-1')).toHaveAttribute('aria-current', 'true');
+    await expect(id('btn-divider-open-first-chapter')).toBeVisible();
+    await id('view-mode-edit').click();
+    await expect(id('block-prose-2-0')).toContainText('Bluebell');
+    await id('block-prose-2-0').click();
+    await id('block-editor-2-0').fill('Snowdrop in the garden.');
+    await id('save-block-2-0').click();
+    await id('ribbon-tab-file').click();
+    const [download] = await Promise.all([
+      page.waitForEvent('download'),
+      id('ribbon-export-reading-pdf').click(),
+    ]);
+    expect(download.suggestedFilename()).toMatch(/-vol1-reading\.pdf$/);
+    const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
+    const loading = getDocument({ data: new Uint8Array(await readDownloadBuffer(download)) });
+    try {
+      const pdf = await loading.promise;
+      let text = '';
+      for (let i = 1; i <= pdf.numPages; i++) {
+        const content = await (await pdf.getPage(i)).getTextContent();
+        text += content.items.map((item) => 'str' in item ? item.str : '').join('');
+      }
+      expect(text).toContain('Snowdrop');
+      expect(text).not.toMatch(/Bluebell|Clover/);
+    } finally {
+      await loading.destroy();
+    }
+
+    // The row stays selected when its first chapter moves out of print.
+    await id('ribbon-tab-structure').click();
+    await id('toggle-exclude-2').click();
+    await expect(id('tree-vol-divider-2')).toHaveAttribute('aria-current', 'true');
+    await expect(id('block-prose-3-0')).toContainText('Clover');
+    await id('view-mode-spread').click();
+    await id('book-tree-2').getByText('Wildflowers').click();
+    await id('btn-divider-open-first-chapter').click();
+    await expect(id('tree-node-3')).toHaveAttribute('aria-selected', 'true');
+  });
+
   test('a Part split across books shows "(cont.)" in the next Book folder and opens there; excluded chapters gather in their own section', async ({
     page,
   }) => {
@@ -445,10 +637,18 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     await page.getByTestId(`tree-node-${chapterIds[2]}`).click();
     await page.getByTestId('ribbon-split-here').click();
     await expect(page.getByTestId('book-folder-2')).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByTestId('tree-vol-divider-2')).toHaveAttribute('aria-current', 'true');
     const contRow = page.getByTestId('book-tree-2').getByTestId(`tree-node-${partId}-cont-2`);
     await expect(contRow).toBeVisible();
     await expect(contRow).toContainText('(cont.)');
     await expect(page.getByTestId('book-tree-1').getByTestId(`tree-node-${partId}`)).toBeVisible();
+
+    // A click on a chapter in another folder changes the print target as well as the text.
+    for (const [index, book] of [[1, 1], [3, 2]]) {
+      await page.getByTestId(`tree-node-${chapterIds[index]}`).click();
+      await expect(page.getByTestId(`tree-vol-divider-${book}`)).toHaveAttribute('aria-current', 'true');
+      await expect.poll(() => page.evaluate(() => window.__quireAgent.getCraftTelemetry().volumeId)).toBe(book);
+    }
 
     // Clicking the continued row opens Book 2, not the Part's start in Book 1.
     await page.getByTestId('tree-vol-divider-1').click();
@@ -478,7 +678,7 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     // Navigation and the guide's own controls only: no button does a step's task for the learner.
     const dockButtons = () =>
       dock.locator('button').evaluateAll((els) => els.map((el) => el.getAttribute('data-testid')));
-    expect(await dockButtons()).toEqual([
+    await expect.poll(dockButtons).toEqual([
       'tutorial-step-button',
       'tutorial-expand',
       'tutorial-close',

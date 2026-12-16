@@ -48,10 +48,19 @@ impl Asset {
         bytes: Vec<u8>,
         dims: Result<crate::images::ImageIntrinsicDims, String>,
     ) -> Self {
+        let mime = mime.into();
         let cell = OnceLock::new();
-        let _ = cell.set(dims);
+        // Importers may supply header-only dimensions. A cache hit must never
+        // let an oversized raster reach Typst without the same admission check.
+        let _ = cell.set(dims.and_then(|dims| {
+            dims.check_pixels().map_err(|e| e.to_string())?;
+            if matches!(dims, crate::images::ImageIntrinsicDims::Svg { .. }) {
+                crate::images::check_image_preview(&mime, &bytes).map_err(|e| e.to_string())?;
+            }
+            Ok(dims)
+        }));
         Self {
-            mime: mime.into(),
+            mime,
             bytes,
             intrinsic_dims: cell,
         }
@@ -82,10 +91,46 @@ impl Asset {
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct AssetStore {
+    /// Artwork declared as the cover by the manuscript, independent of printed front matter.
+    // Preserve an explicit null: only older work archives lack this field.
+    #[serde(default)]
+    pub cover: Option<AssetId>,
     pub items: BTreeMap<AssetId, Asset>,
 }
 
 impl AssetStore {
+    /// Only old book assets need cover recovery. An explicit null must stay empty even if
+    /// Replace Source retained a former cover's filename for an ordinary illustration.
+    pub(crate) fn deserialize_work<'de, D: serde::Deserializer<'de>>(
+        d: D,
+    ) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct SavedAssets {
+            #[serde(default, deserialize_with = "super::deserialize_double_option")]
+            cover: Option<Option<AssetId>>,
+            items: BTreeMap<AssetId, Asset>,
+        }
+        let SavedAssets { cover, items } = SavedAssets::deserialize(d)?;
+        let cover = cover.unwrap_or_else(|| {
+            let mut matches = items.keys().filter(|id| {
+                let Some((stem, _)) =
+                    id.0.rsplit('/')
+                        .next()
+                        .and_then(|name| name.rsplit_once('.'))
+                else {
+                    return false;
+                };
+                matches!(
+                    stem.to_ascii_lowercase().as_str(),
+                    "cover" | "cover-image" | "cover_image" | "front-cover" | "frontcover"
+                )
+            });
+            let one = matches.next()?;
+            matches.next().is_none().then(|| one.clone())
+        });
+        Ok(Self { cover, items })
+    }
+
     pub fn insert(
         &mut self,
         id: impl Into<String>,
@@ -148,6 +193,19 @@ pub enum NodeKind {
     Book,
     Chapter,
     BackMatter,
+}
+
+impl NodeKind {
+    const CONTAINERS: &[Self] = &[Self::Part, Self::Volume, Self::Book];
+
+    pub(crate) fn is_container(self) -> bool {
+        Self::CONTAINERS.contains(&self)
+    }
+
+    #[cfg(feature = "schemars")]
+    pub fn container_schema(_gen: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({ "type": "string", "enum": Self::CONTAINERS })
+    }
 }
 
 /// Returns `true` when a BCP-47 language tag's primary subtag is a right-to-left script language.
@@ -765,10 +823,19 @@ pub struct LiteraryNode {
 }
 
 impl LiteraryNode {
+    /// A container's own prose and its children can belong to different physical books.
+    pub(crate) fn own_word_count(&self) -> usize {
+        self.blocks.iter().map(Block::word_count).sum()
+    }
+
+    /// Total for this literary subtree, including all its descendants.
     pub fn word_count(&self) -> usize {
-        let own: usize = self.blocks.iter().map(Block::word_count).sum();
-        let nested: usize = self.children.iter().map(LiteraryNode::word_count).sum();
-        own + nested
+        self.own_word_count()
+            + self
+                .children
+                .iter()
+                .map(LiteraryNode::word_count)
+                .sum::<usize>()
     }
 }
 
@@ -792,6 +859,7 @@ pub enum SourceFormat {
 pub struct Work {
     pub metadata: WorkMetadata,
     pub tree: Vec<LiteraryNode>,
+    #[serde(deserialize_with = "AssetStore::deserialize_work")]
     pub assets: AssetStore,
     /// Origin literary format (`epub`, `docx`, `markdown`, `plain_text`, `html`, `combined`).
     /// Unknown future variants deserialize leniently as `None` for forward `.quire` compatibility.

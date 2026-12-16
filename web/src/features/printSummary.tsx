@@ -1,0 +1,122 @@
+import type {
+  BookDiagnostics,
+  ImpositionSpec,
+  ImpositionSummary,
+  LayoutSpec,
+  VolumeSettingsView,
+} from '@/client/types';
+import styles from '@/components/studio.module.css';
+import type { I18nContextValue, Translate } from '@/i18n';
+import type { ExportPreflightState } from '@/state/store/types';
+
+type PrintLabels = Pick<I18nContextValue, 't' | 'tp' | 'formatNumber'>;
+
+type FormatNumber = PrintLabels['formatNumber'];
+
+/** Keep a fourth decimal for a saved shift that would otherwise display as zero. */
+export function printMmPrecision(mm: number): number {
+  return mm !== 0 && Math.round(Math.abs(mm) * 1000) === 0 ? 4 : 3;
+}
+
+/** The field tip retains the full saved value when a dimension only fits approximately. */
+export function printMm(formatNumber: FormatNumber, mm: number, minDigits = 0): string {
+  const precision = printMmPrecision(mm);
+  const label = formatNumber(mm, precision, minDigits);
+  if (Number(mm.toFixed(precision)) === mm) return label;
+  const zero = formatNumber(0, precision, minDigits);
+  if (formatNumber(Math.abs(mm), precision, minDigits) === zero) return `${mm < 0 ? '<' : '>'}${zero}`;
+  return `≈${label}`;
+}
+
+/** Only the engine decides suppression. Keep short labels unless rounding hides the shortfall. */
+export function trimClearanceLabels(
+  formatNumber: FormatNumber,
+  { trim_clearance_mm: gap, trim_min_margin_mm: required }: Pick<
+    ImpositionSummary, 'trim_clearance_mm' | 'trim_min_margin_mm'
+  >,
+) {
+  const min = formatNumber(required, 17, 1);
+  const zero = formatNumber(0, 1, 1);
+  const precision = printMmPrecision(gap);
+  for (let digits = 1; digits <= precision; digits++) {
+    const shown = formatNumber(gap, digits, 1);
+    if (shown === formatNumber(required, digits, 1) || (gap > 0 && shown === zero)) continue;
+    return { gap: shown, min };
+  }
+  const bound = gap > 0 && formatNumber(gap, precision, 1) === zero
+    ? formatNumber(Math.min(required, 10 ** -precision), 17)
+    : min;
+  return { gap: `<${bound}`, min };
+}
+
+export function printSize({ t, formatNumber }: PrintLabels, paper: ImpositionSpec | LayoutSpec) {
+  const [width, height] = 'sheet_width_mm' in paper
+    ? [paper.sheet_width_mm, paper.sheet_height_mm]
+    : [paper.trim_width_mm, paper.trim_height_mm];
+  return t('pane.pdfSize', {
+    w: printMm(formatNumber, width),
+    h: printMm(formatNumber, height),
+  }).replaceAll(' ', '\u00a0');
+}
+
+export function flipInstruction(t: Translate, imp: Pick<ImpositionSpec, 'flip_edge'>) {
+  return t(imp.flip_edge === 'short_edge' ? 'print.flipShort' : 'print.flipLong');
+}
+
+export function printPass(t: Translate, mode?: ImpositionSpec['duplex_mode']) {
+  switch (mode) {
+    case 'manual_duplex': return t('impose.duplexManual');
+    case 'fronts_only': return t('impose.duplexFronts');
+    case 'backs_only': return t('impose.duplexBacks');
+    default: return null;
+  }
+}
+
+export function printMode(t: Translate, imp: Pick<ImpositionSpec, 'duplex_mode' | 'flip_edge'>) {
+  return printPass(t, imp.duplex_mode) ?? flipInstruction(t, imp);
+}
+
+/** A single signature is a subset of the plan. Its warnings still cover the book. */
+export function exportDetails(
+  i18n: PrintLabels,
+  { kind, delivery, imposed }: ExportPreflightState,
+  diagnostics: Pick<BookDiagnostics, 'total_pages' | 'signature_plan'> | null,
+  settings: VolumeSettingsView | null,
+  volumeCount: number,
+) {
+  const { t, tp, formatNumber } = i18n;
+  const volume = settings && volumeCount > 1
+    ? t('status.volumeOf', { id: settings.volume_id, total: volumeCount })
+    : null;
+  if (kind === 'reading') {
+    return [
+      t('file.exportReadingPdf'),
+      volume,
+      diagnostics && t('status.pages', { pages: formatNumber(diagnostics.total_pages, 0) }),
+      settings && printSize(i18n, settings.layout),
+    ];
+  }
+  const plan = imposed?.output.plan ?? diagnostics?.signature_plan;
+  const single = delivery?.type === 'signature';
+  const sheets = single ? plan?.sheets_per_sig[delivery.signatureIndex - 1] : plan?.total_sheets;
+  const target = single
+    ? t('preflight.signature', { sig: delivery.signatureIndex })
+    : delivery ? t('preflight.zip') : t('impose.downloadImposed');
+  const imp = settings?.imposition;
+  return [
+    target,
+    volume,
+    sheets != null ? tp('sig.sheetCount', sheets) : null,
+    imp && printSize(i18n, imp),
+    imp && printMode(t, imp),
+  ];
+}
+
+/** Keep dimensions, counts and printer instructions together when a narrow dialog wraps. */
+export function PrintDetails({ items }: { items: (string | null | undefined)[] }) {
+  return (
+    <span className={styles.printDetails}>
+      {items.map((item, i) => item && <span key={i}>{item} </span>)}
+    </span>
+  );
+}

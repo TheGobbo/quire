@@ -1,3 +1,4 @@
+import { MODAL_LAYER_QUERY, MODAL_QUERY } from './dialogFocus';
 import { PERSISTENT_OVERLAY_QUERY } from './QOverlays';
 import { isFixedContainingBlock } from './scroll';
 
@@ -24,8 +25,8 @@ export interface LayoutMeasurements {
     lines: number;
   })[];
   /**
-   * Toolbars, tab lists, and the document wider than their box. A ribbon track scrolls by design
-   * and is never listed (see `scrollsByDesign`).
+   * Plain dialog paragraphs, toolbars, tab lists, and the document wider than their box.
+   * A ribbon track scrolls by design and is never listed (see `scrollsByDesign`).
    */
   horizontalOverflows: (AuditTarget & { scrollWidth: number; clientWidth: number })[];
   /** Modal dialogs, then visible docked tool panels. */
@@ -96,9 +97,6 @@ const TOAST_QUERY = '[data-testid="toast-stack"] > *';
 const OVERLAY_QUERY = `${PERSISTENT_OVERLAY_QUERY}, [data-testid="hover-tooltip"], ${TOAST_QUERY}`;
 const OCCLUSION_QUERY = 'button, [role="button"], [role="tab"]';
 const FOOTER_CONTROL_QUERY = 'button, a, input, select, [role="button"]';
-const MODAL_QUERY = '[data-q-slot="dialog"]';
-/** Every modal layer in document order: dialogs, and the media lightbox that opens above one. */
-const MODAL_LAYER_QUERY = `${MODAL_QUERY}, [data-q-slot="lightbox"]`;
 const PANEL_QUERY =
   '[data-testid="find-replace-dialog"], [data-testid="smart-typography-dialog"], [data-testid="craft-inspector"]';
 const BAR_CONTROL_QUERY = 'button, [role="button"], [role="tab"], input, select';
@@ -358,6 +356,8 @@ export function findNonScrollableClipIndex(
   return -1;
 }
 
+const SUPPORTS_OPEN_POPOVER = typeof CSS !== 'undefined' && CSS.supports?.('selector(:popover-open)');
+
 /**
  * Walks ancestors that actually participate in CSS overflow clipping for `el`, stopping at
  * viewport-anchored `position: fixed` boundaries unless a further ancestor creates a fixed
@@ -365,10 +365,13 @@ export function findNonScrollableClipIndex(
  */
 function walkOverflowAncestors(
   el: Element,
-  visit: (node: Element, style: CSSStyleDeclaration) => void,
+  visit: (node: HTMLElement, style: CSSStyleDeclaration) => void,
 ): void {
   let fixedPending = getComputedStyle(el).position === 'fixed';
-  for (let node = el.parentElement; node && node !== document.documentElement; node = node.parentElement) {
+  // A native top-layer popover still clips its own contents, but escapes all outer clips.
+  const popover = SUPPORTS_OPEN_POPOVER ? el.closest(':popover-open') : null;
+  const boundary = popover?.parentElement ?? document.documentElement;
+  for (let node = el.parentElement; node && node !== boundary; node = node.parentElement) {
     const style = getComputedStyle(node);
     if (fixedPending) {
       if (!isFixedContainingBlock(style)) continue;
@@ -428,6 +431,24 @@ export function cutsItsContent(overflowX: string, scrollWidth: number, clientWid
 export const USER_TEXT_ATTR = 'data-q-user-text';
 const USER_TEXT_QUERY = `[${USER_TEXT_ATTR}]`;
 
+/** Only the decorative image may spill past a crop. The frame must still be filled. */
+function filledImageCrop(frame: HTMLElement): boolean {
+  if (!frame.hasAttribute('data-q-image-crop') || frame.textContent?.trim()) return false;
+  const image = frame.firstElementChild;
+  if (
+    !image?.matches('img:only-child[alt=""]:not([tabindex], [role], [aria-label], [aria-labelledby], [usemap])') ||
+    getComputedStyle(image).pointerEvents !== 'none'
+  ) {
+    return false;
+  }
+  const art = image.getBoundingClientRect();
+  const box = frame.getBoundingClientRect();
+  return (
+    art.left <= box.left + 1 && art.right >= box.right - 1 &&
+    art.top <= box.top + 1 && art.bottom >= box.bottom - 1
+  );
+}
+
 /**
  * The first shown element inside a control that cuts its content. Form fields scroll their text on
  * purpose, and user text (`USER_TEXT_ATTR`) may be cut by design.
@@ -436,7 +457,9 @@ function truncatedPart(control: Element): HTMLElement | null {
   for (const el of control.querySelectorAll<HTMLElement>('*')) {
     if (!(el instanceof HTMLElement) || el.matches('input, textarea, select') || !shown(el)) continue;
     if (el.closest(USER_TEXT_QUERY)) continue;
-    if (cutsItsContent(getComputedStyle(el).overflowX, el.scrollWidth, el.clientWidth)) return el;
+    if (cutsItsContent(getComputedStyle(el).overflowX, el.scrollWidth, el.clientWidth) && !filledImageCrop(el)) {
+      return el;
+    }
   }
   return null;
 }
@@ -548,7 +571,7 @@ function contrastIssues(topModal: HTMLElement | undefined): ContrastIssue[] {
 }
 
 function scrollsY(el: HTMLElement): boolean {
-  return el.scrollHeight > el.clientHeight + 1;
+  return isScrollableOverflow(getComputedStyle(el).overflowY) && el.scrollHeight > el.clientHeight + 1;
 }
 
 function clipsOverflow(el: Element): boolean {
@@ -595,14 +618,6 @@ function overlappingControls(): LayoutMeasurements['overlappingControls'] {
   return found;
 }
 
-/** Visible containers inside `root` that set `overflow-y: auto | scroll`. */
-function innerScrollers(root: HTMLElement): HTMLElement[] {
-  return [...root.querySelectorAll<HTMLElement>('*')].filter((el) => {
-    const overflowY = getComputedStyle(el).overflowY;
-    return (overflowY === 'auto' || overflowY === 'scroll') && shown(el);
-  });
-}
-
 export function containerName(el: HTMLElement): string | null {
   if (el.dataset.testid) return el.dataset.testid;
   if (el.hasAttribute('data-q-dialog-body')) return 'dialog-body';
@@ -627,16 +642,14 @@ function belowFoldControls(roots: HTMLElement[]): LayoutMeasurements['belowFoldC
       if (el.matches(DISABLED_QUERY) || !shown(el)) continue;
       let clip: HTMLElement | null = null;
       let clipBottom = innerHeight;
-      for (let node = el.parentElement; node; node = node.parentElement) {
-        if (clipsOverflow(node)) {
-          const bottom = node.getBoundingClientRect().bottom;
-          if (bottom < clipBottom) {
-            clip = node;
-            clipBottom = bottom;
-          }
+      walkOverflowAncestors(el, (node, style) => {
+        if (style.overflowY === 'visible') return;
+        const bottom = node.getBoundingClientRect().bottom;
+        if (bottom < clipBottom) {
+          clip = node;
+          clipBottom = bottom;
         }
-        if (node === root) break;
-      }
+      });
       const bottom = el.getBoundingClientRect().bottom;
       if (bottom > clipBottom + 1) {
         found.push({
@@ -716,8 +729,8 @@ function paintsItself(style: CSSStyleDeclaration): boolean {
  * The boxes a reader sees inside a control, each cut by the overflow that clips it: text (by its
  * glyph run, never a padded wrapper), icons and images, and boxes that paint their own background
  * or border (a spinner, a chip). Empty slots, hidden elements and absolutely placed corner badges
- * count for nothing. A ribbon label counts as its whole two-line slot, which keeps every first
- * line on one baseline across a tab.
+ * count for nothing. A ribbon label counts as its whole two-line slot, which keeps icons aligned
+ * while centring the words independently.
  */
 function visibleContent(control: HTMLElement, frame: Box): Box[] {
   const found: Box[] = [];
@@ -844,18 +857,39 @@ export function measureLayout(): LayoutMeasurements {
     }
   }
 
-  const dialogs = [...document.querySelectorAll<HTMLElement>(MODAL_QUERY)].filter(shown);
+  const layers = [...document.querySelectorAll<HTMLElement>(MODAL_LAYER_QUERY)].filter(shown);
+  const topLayer = topModalLayer(layers, (el) => !el.closest('[inert]'));
+  // Measure the formatted number in its own font. Even 1px can hide part of a digit.
+  // Editors can scroll while typing. Only check plain prose directly inside the dialog body.
+  const numbers = '[data-q-slot="number-input"] input:not(:focus, [type="hidden"])';
+  const scope = topLayer ? numbers + ', [data-q-dialog-body] > p' : numbers;
+  for (const el of (topLayer ?? document).querySelectorAll<HTMLElement>(scope)) {
+    const { scrollWidth, clientWidth } = el;
+    if (!clientWidth || scrollWidth <= clientWidth || !shown(el)) continue;
+    if (el.closest('[inert], [aria-hidden="true"], ' + USER_TEXT_QUERY)) continue;
+    const box = visibleBox(el);
+    if (!box || !intersection(box, { left: 0, top: 0, right: innerWidth, bottom: innerHeight })) continue;
+    if (el instanceof HTMLInputElement) {
+      clippedControls.push({ ...target(el), reason: 'content', lines: 1, scrollWidth, clientWidth });
+    } else {
+      if (el.childElementCount || el.isContentEditable || scrollWidth <= clientWidth + 1) continue;
+      const style = getComputedStyle(el);
+      if (isScrollableOverflow(style.overflowX) || style.textOverflow === 'ellipsis') continue;
+      horizontalOverflows.push({ ...target(el), scrollWidth, clientWidth });
+    }
+  }
+
+  const dialogs = layers.filter((el) => el.matches(MODAL_QUERY));
   const modalSet = new Set<Element>(dialogs);
   const panels = [...document.querySelectorAll<HTMLElement>(PANEL_QUERY)].filter(
     (el) => shown(el) && !modalSet.has(el) && !dialogs.some((d) => d.contains(el)),
   );
-  const topDialog = dialogs.at(-1);
   const openDialogs = [
     ...dialogs.map((el) => ['modal', el] as const),
     ...panels.map((el) => ['panel', el] as const),
   ].map(([kind, dialog]) => {
     const body = dialog.querySelector<HTMLElement>('[data-q-dialog-body]') ?? dialog;
-    const scroller = [body, ...innerScrollers(dialog)].find(scrollsY);
+    const scroller = [body, ...dialog.querySelectorAll<HTMLElement>('*')].find((el) => scrollsY(el) && shown(el));
     const footer = dialog.querySelector<HTMLElement>('[data-q-dialog-footer]');
     return {
       testId: dialog.dataset.testid ?? null,
@@ -879,11 +913,11 @@ export function measureLayout(): LayoutMeasurements {
 
   const overlayOverlaps: LayoutMeasurements['overlayOverlaps'] = [];
   const overlays = [...document.querySelectorAll<HTMLElement>(OVERLAY_QUERY)].filter(shown);
-  for (const dialog of dialogs) {
+  if (topLayer) {
     const targets = [
-      ['footer', dialog.querySelector('[data-q-dialog-footer]')],
-      ['dismiss', dialog.querySelector('[data-q-dialog-dismiss]')],
-      ...[...dialog.querySelectorAll('[data-agent-watch]')].map((el) => ['watch', el] as const),
+      ['footer', topLayer.querySelector('[data-q-dialog-footer]')],
+      ['dismiss', topLayer.querySelector('[data-q-dialog-dismiss]')],
+      ...[...topLayer.querySelectorAll('[data-agent-watch]')].map((el) => ['watch', el] as const),
     ] as const;
     for (const [kind, el] of targets) {
       if (!el || !shown(el)) continue;
@@ -900,7 +934,7 @@ export function measureLayout(): LayoutMeasurements {
           overlayOverlaps.push({
             overlay:
               overlay.dataset.testid ?? overlay.closest<HTMLElement>('[data-testid]')?.dataset.testid ?? null,
-            dialog: dialog.dataset.testid ?? null,
+            dialog: topLayer.dataset.testid ?? null,
             target: kind,
           });
         }
@@ -909,10 +943,6 @@ export function measureLayout(): LayoutMeasurements {
   }
 
   const occludedControls: LayoutMeasurements['occludedControls'] = [];
-  const topLayer = topModalLayer(
-    [...document.querySelectorAll<HTMLElement>(MODAL_LAYER_QUERY)],
-    shown,
-  );
   for (const el of (topLayer ?? document).querySelectorAll<HTMLElement>(OCCLUSION_QUERY)) {
     if (!shown(el) || el.matches(DISABLED_QUERY) || el.closest('[inert]')) continue;
     const r = el.getBoundingClientRect();
@@ -937,8 +967,8 @@ export function measureLayout(): LayoutMeasurements {
     clippedControls,
     horizontalOverflows,
     openDialogs,
-    belowFoldControls: belowFoldControls(topDialog ? [topDialog] : panels),
-    contrastIssues: contrastIssues(topDialog),
+    belowFoldControls: belowFoldControls(topLayer ? [topLayer] : panels),
+    contrastIssues: contrastIssues(topLayer),
     disabledParityIssues,
     overlayOverlaps,
     overlappingControls: overlappingControls(),

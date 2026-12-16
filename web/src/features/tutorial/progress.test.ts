@@ -32,18 +32,26 @@ const VALID: TutorialProgress = {
 const withField = (patch: Record<string, unknown>) => JSON.stringify({ ...VALID, ...patch });
 
 describe('tutorial progress persistence', () => {
-  it('round-trips a written record unchanged', () => {
+  it.each([undefined, 'native-book'])('round-trips progress with book key %s', (bookKey) => {
     const storage = memoryStorage();
-    writeTutorialProgress(storage, VALID);
-    expect(readTutorialProgress(storage)).toEqual(VALID);
+    const record = { ...VALID, bookKey };
+    writeTutorialProgress(storage, record);
+    expect(readTutorialProgress(storage)).toEqual(record);
   });
 
-  it('serialises exactly the six record fields', () => {
+  it('keeps the original record shape for browser and recovery drafts', () => {
     const storage = memoryStorage();
     writeTutorialProgress(storage, { ...VALID, extra: 1 } as TutorialProgress);
     expect(Object.keys(JSON.parse(storage.data.get(TUTORIAL_PROGRESS_KEY) ?? '{}')).sort()).toEqual(
       ['bookId', 'status', 'step', 'total', 'updatedAt', 'v'],
     );
+  });
+
+  it('never downgrades an invalid key to a legacy id-only record', () => {
+    for (const bookKey of ['', null, 42, []]) {
+      expect(readTutorialProgress(memoryStorage(withField({ bookKey })))).toBeNull();
+    }
+    expect(readTutorialProgress(memoryStorage(withField({ bookId: '', bookKey: 'native' })))).toBeNull();
   });
 
   it('reads null for empty, corrupt, or non-object storage content', () => {

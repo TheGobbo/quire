@@ -38,7 +38,8 @@ function renderMarkedText(
       start: Math.max(0, Math.min(text.length, s.start)),
       end: Math.max(0, Math.min(text.length, s.end)),
     }))
-    .filter((s) => s.end > s.start)
+    // A match wholly inside trimmed caption padding can insert visible text at the edge.
+    .filter((s) => s.end > s.start || (s.start === s.end && !s.skipped && s.after?.trim()))
     .sort((a, b) => a.start - b.start || a.end - b.end);
 
   if (sorted.length === 0) return text;
@@ -136,12 +137,26 @@ function marksHold(marks: readonly EditTextMark[], readAt: (m: EditTextMark) => 
   });
 }
 
-/** On the plain text, a change spanning several leaves is one span holding all their slices. */
-function plainExpect(m: EditTextMark, marks: readonly EditTextMark[]): string | undefined {
-  if (!m.leaf) return m.expect;
-  const leaves = marks.filter((other) => other.key === m.key && other.leaf);
-  if (leaves.some((leaf) => leaf.expect === undefined)) return undefined;
-  return leaves.map((leaf) => leaf.expect).join('');
+/** A plain projection needs one span per occurrence, including changes crossing inline leaves. */
+function plainMarks(marks: readonly EditTextMark[]): EditTextMark[] {
+  const placed = new Map<string, EditTextMark>();
+  for (const m of marks) {
+    if (m.plainStart == null || m.plainEnd == null) continue;
+    const first = placed.get(m.key);
+    if (first) {
+      first.expect = first.expect === undefined || m.expect === undefined
+        ? undefined
+        : first.expect + m.expect;
+    } else {
+      placed.set(m.key, { ...m, start: m.plainStart, end: m.plainEnd });
+    }
+  }
+  return [...placed.values()];
+}
+
+/** A stale child invalidates its whole enclosing block, including repeated sibling text. */
+export function plainMarksHold(text: string, marks: readonly EditTextMark[]): boolean {
+  return marksHold(plainMarks(marks), () => text);
 }
 
 /**
@@ -158,9 +173,8 @@ export function InlineRuns({
   onClickMark,
 }: InlineRunsProps) {
   if (!inlines || inlines.length === 0) {
-    const placed = (marks ?? [])
-      .filter((m) => m.plainStart != null && m.plainEnd != null)
-      .map((m) => ({ ...m, start: m.plainStart!, end: m.plainEnd!, expect: plainExpect(m, marks ?? []) }));
+    if (!marks?.length) return fallbackText;
+    const placed = plainMarks(marks);
     const plainSpans: TextMarkSpan[] = marksHold(placed, () => fallbackText)
       ? placed.map((m) => ({
           key: m.key,

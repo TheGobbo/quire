@@ -4,15 +4,14 @@ import { imageWarningHint } from '@/features/panels/inspectorWarnings';
 import { type I18nContextValue, useI18n } from '@/i18n';
 import { previewLinkAttrs, QBadge, type QBadgeTone, QSectionHeading, QSwitch } from '@/ui';
 import { TriangleAlert } from '@/ui/icons';
-import type { ImagePreviewLink, ImageSpecValues, LiveImageMetrics } from './illustrationsModel';
+import { widthReadout } from './illustrationsModel';
+import type {
+  ImagePreviewLink,
+  ImageReadoutFlags,
+  ImageSpecValues,
+  LiveImageMetrics,
+} from './illustrationsModel';
 import styles from './Illustrations.module.css';
-
-/** Which states leave the image without a meaningful resolution reading. */
-export interface ImageReadoutFlags {
-  isSvg: boolean;
-  isHidden: boolean;
-  isUnreadable: boolean;
-}
 
 export interface ImageDpiBadge {
   tone: QBadgeTone;
@@ -21,15 +20,15 @@ export interface ImageDpiBadge {
 
 /** Badge shown on the phone picker trigger, the phone readout strip, and the resolution block. */
 export function imageDpiBadge(
-  metrics: LiveImageMetrics,
-  { isSvg, isHidden, isUnreadable }: ImageReadoutFlags,
+  metrics: Pick<LiveImageMetrics, 'severity' | 'effectiveDpi'>,
+  { isSvg, isHidden, isUnreadable, oversized }: ImageReadoutFlags,
   t: I18nContextValue['t'],
 ): ImageDpiBadge {
-  const tone: QBadgeTone = isHidden
+  const tone: QBadgeTone = isHidden || (!isSvg && !isUnreadable && metrics.effectiveDpi == null)
     ? 'neutral'
     : isSvg
       ? 'ok'
-      : metrics.severity === 'critical'
+      : isUnreadable || metrics.severity === 'critical'
         ? 'danger'
         : metrics.severity === 'low'
           ? 'warn'
@@ -39,10 +38,10 @@ export function imageDpiBadge(
     : isSvg
       ? t('images.vector')
       : isUnreadable
-        ? t('images.dpiLow')
+        ? t(oversized ? 'images.statusTooLarge' : 'images.unreadable')
         : metrics.effectiveDpi != null
           ? t('images.dpiValue', { dpi: Math.floor(metrics.effectiveDpi) })
-          : t('images.dpiLow');
+          : t('images.dpiUnavailable');
   return { tone, text };
 }
 
@@ -106,9 +105,7 @@ export function PhoneReadoutStrip({
       <span className={`${styles.phoneReadoutWidth} q-mono`}>
         {isPlate
           ? t('images.placementPlateShort')
-          : metrics.heldBy !== 'none' && metrics.askedPct > metrics.printedPct + 0.4
-            ? `${t('images.widthPercent')} ${formatNumber(metrics.askedPct, 0)}% → ${formatNumber(metrics.printedPct, 0)}%`
-            : `${t('images.widthPercent')} ${formatNumber(metrics.printedPct, 0)}%`}
+          : `${t('common.width')} ${widthReadout(metrics, formatNumber)}`}
       </span>
       <span className={styles.phoneReadoutMeter} aria-hidden="true">
         <MeterFill metrics={metrics} flags={flags} />
@@ -134,7 +131,12 @@ export function imageDpiHint(
   values: ImageSpecValues,
   metrics: LiveImageMetrics,
   t: I18nContextValue['t'],
+  widthMin: number,
+  formatNumber: I18nContextValue['formatNumber'],
 ): string | null {
+  if (metrics.severity == null) {
+    return item.unreadable || item.raster_overflow ? imageWarningHint(item, t) : null;
+  }
   return imageWarningHint(
     {
       ...item,
@@ -147,7 +149,7 @@ export function imageDpiHint(
       cap_to_natural_size: values.capToNaturalSize,
     },
     t,
-    { widthPercent: values.widthPercent },
+    { widthPercent: values.widthPercent, heldBy: metrics.heldBy, widthMin, formatNumber },
   );
 }
 
@@ -181,7 +183,8 @@ export function StageDpiNotice({ hint, dpiBadge }: StageDpiNoticeProps) {
 }
 
 export interface ResolutionBlockProps {
-  item: ImageDiagnostic;
+  capDpi: number | null;
+  dpiHint: string | null;
   values: ImageSpecValues;
   metrics: LiveImageMetrics;
   flags: ImageReadoutFlags;
@@ -192,7 +195,8 @@ export interface ResolutionBlockProps {
 
 /** Resolution heading, DPI badge, DPI meter, and the natural-size cap switch. */
 export function ResolutionBlock({
-  item,
+  capDpi,
+  dpiHint,
   values,
   metrics,
   flags,
@@ -203,15 +207,8 @@ export function ResolutionBlock({
   const { t } = useI18n();
   const capReasonId = useId();
   const { isSvg, isHidden, isUnreadable } = flags;
-  const showReading = hasReading(flags);
-
-  const capDpi = metrics.capMark?.dpi ?? null;
-  const meterScale = meterScaleFor(metrics);
-  const meterMarks = [...metrics.marks].sort((a, b) => a.dpi - b.dpi);
-  const dpiBadgeTip = imageDpiHint(item, values, metrics, t);
-
-  const capDisabled = isPlate || isSvg || isHidden || isUnreadable;
-  const capReason = isPlate ? t('images.capInlineOnly') : isSvg ? t('images.vector') : null;
+  const capDisabled = isPlate || isHidden || isUnreadable;
+  const capReason = isPlate && capDpi !== null ? t('images.capInlineOnly', { dpi: capDpi }) : null;
 
   return (
     <div className={styles.resolutionBlock} {...previewLinkAttrs<ImagePreviewLink>('cap')}>
@@ -219,8 +216,8 @@ export function ResolutionBlock({
         <QSectionHeading>{t('images.resolution')}</QSectionHeading>
         <span
           role="note"
-          tabIndex={dpiBadgeTip ? 0 : undefined}
-          data-q-tip={dpiBadgeTip ?? undefined}
+          tabIndex={dpiHint ? 0 : undefined}
+          data-q-tip={dpiHint ?? undefined}
           data-q-tip-place="above"
           className={styles.dpiBadgeWrap}
           data-testid="image-dpi-badge"
@@ -229,88 +226,102 @@ export function ResolutionBlock({
         </span>
       </div>
 
-      {/* DPI meter drawn strictly from limits.dpi_marks */}
-      <div
-        className={styles.meterWrap}
-        role="img"
-        aria-label={t('images.resolution')}
-        data-empty={showReading ? undefined : ''}
-      >
-        <div className={styles.meterTrack}>
-          {meterMarks.length > 0 && meterScale !== null && meterScale > 0 && (
-            <>
-              <span
-                className={styles.meterZoneDanger}
-                style={{
-                  insetInlineStart: '0%',
-                  width: `${(meterMarks[0].dpi / meterScale) * 100}%`,
-                }}
-              />
-              {meterMarks.length > 1 && (
-                <span
-                  className={styles.meterZoneWarn}
-                  style={{
-                    insetInlineStart: `${(meterMarks[0].dpi / meterScale) * 100}%`,
-                    width: `${((meterMarks[meterMarks.length - 1].dpi - meterMarks[0].dpi) / meterScale) * 100}%`,
-                  }}
-                />
-              )}
-              <span
-                className={styles.meterZoneOk}
-                style={{
-                  insetInlineStart: `${(meterMarks[meterMarks.length - 1].dpi / meterScale) * 100}%`,
-                  width: `${Math.max(0, 100 - (meterMarks[meterMarks.length - 1].dpi / meterScale) * 100)}%`,
-                }}
-              />
-            </>
-          )}
-
-          <MeterFill metrics={metrics} flags={flags} />
-
-          {showReading &&
-            meterScale !== null &&
-            meterScale > 0 &&
-            meterMarks.map((m) => (
-              <span
-                key={m.dpi}
-                className={`${styles.meterTick} ${
-                  m.is_cap && metrics.heldBy === 'natural_dpi' ? styles.meterTickAccent : ''
-                }`}
-                style={{ insetInlineStart: `${(m.dpi / meterScale) * 100}%` }}
-              />
-            ))}
-        </div>
-        <div className={styles.meterNumerals} aria-hidden="true">
-          {showReading &&
-            meterScale !== null &&
-            meterScale > 0 &&
-            meterMarks.map((m) => (
-              <span
-                key={m.dpi}
-                className={`${styles.meterNumeral} q-mono`}
-                style={{ insetInlineStart: `${(m.dpi / meterScale) * 100}%` }}
-              >
-                {m.dpi}
+      {!isSvg && (
+        <>
+          <ResolutionMeter metrics={metrics} flags={flags} />
+          <div className={styles.capSwitchRow}>
+            <QSwitch
+              label={capDpi !== null ? t('images.capNatural', { dpi: capDpi }) : t('images.resolution')}
+              checked={values.capToNaturalSize}
+              disabled={capDisabled || capDpi === null}
+              title={capDpi !== null ? t('images.capNaturalTip', { dpi: capDpi }) : undefined}
+              ariaDescribedBy={capReason ? capReasonId : undefined}
+              testId="image-cap-natural-switch"
+              onChange={(cap_to_natural_size) => onCommit({ cap_to_natural_size })}
+            />
+            {capReason && (
+              <span id={capReasonId} className={styles.compactNote} role="note">
+                {capReason}
               </span>
-            ))}
-        </div>
-      </div>
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
 
-      <div className={styles.capSwitchRow}>
-        <QSwitch
-          label={capDpi !== null ? t('images.capNatural', { dpi: capDpi }) : t('images.resolution')}
-          checked={values.capToNaturalSize}
-          disabled={capDisabled || capDpi === null}
-          title={capDpi !== null ? t('images.capNaturalTip', { dpi: capDpi }) : undefined}
-          ariaDescribedBy={capReason ? capReasonId : undefined}
-          testId="image-cap-natural-switch"
-          onChange={(cap_to_natural_size) => onCommit({ cap_to_natural_size })}
-        />
-        {capReason && (
-          <span id={capReasonId} className={styles.compactNote} role="note">
-            {capReason}
-          </span>
+function ResolutionMeter({ metrics, flags }: Pick<ResolutionBlockProps, 'metrics' | 'flags'>) {
+  const { t } = useI18n();
+  const showReading = hasReading(flags) && metrics.severity != null;
+
+  const meterScale = meterScaleFor(metrics);
+  const meterMarks = [...metrics.marks].sort((a, b) => a.dpi - b.dpi);
+
+  return (
+    <div
+      className={styles.meterWrap}
+      role="img"
+      aria-label={t('images.resolution')}
+      data-empty={showReading ? undefined : ''}
+    >
+      <div className={styles.meterTrack}>
+        {meterMarks.length > 0 && meterScale !== null && meterScale > 0 && (
+          <>
+            <span
+              className={styles.meterZoneDanger}
+              style={{
+                insetInlineStart: '0%',
+                width: `${(meterMarks[0].dpi / meterScale) * 100}%`,
+              }}
+            />
+            {meterMarks.length > 1 && (
+              <span
+                className={styles.meterZoneWarn}
+                style={{
+                  insetInlineStart: `${(meterMarks[0].dpi / meterScale) * 100}%`,
+                  width: `${((meterMarks[meterMarks.length - 1].dpi - meterMarks[0].dpi) / meterScale) * 100}%`,
+                }}
+              />
+            )}
+            <span
+              className={styles.meterZoneOk}
+              style={{
+                insetInlineStart: `${(meterMarks[meterMarks.length - 1].dpi / meterScale) * 100}%`,
+                width: `${Math.max(0, 100 - (meterMarks[meterMarks.length - 1].dpi / meterScale) * 100)}%`,
+              }}
+            />
+          </>
         )}
+
+        <MeterFill metrics={metrics} flags={flags} />
+
+        {showReading &&
+          meterScale !== null &&
+          meterScale > 0 &&
+          meterMarks.map((m) => (
+            <span
+              key={m.dpi}
+              className={`${styles.meterTick} ${
+                m.is_cap && metrics.heldBy === 'natural_dpi' ? styles.meterTickAccent : ''
+              }`}
+              style={{ insetInlineStart: `${(m.dpi / meterScale) * 100}%` }}
+            />
+          ))}
+      </div>
+      <div className={styles.meterNumerals} aria-hidden="true">
+        {showReading &&
+          meterScale !== null &&
+          meterScale > 0 &&
+          meterMarks.map((m) => (
+            <span
+              key={m.dpi}
+              className={`${styles.meterNumeral} q-mono`}
+              style={{ insetInlineStart: `${(m.dpi / meterScale) * 100}%` }}
+            >
+              {m.dpi}
+            </span>
+          ))}
       </div>
     </div>
   );

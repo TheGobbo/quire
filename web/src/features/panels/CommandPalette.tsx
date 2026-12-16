@@ -1,6 +1,9 @@
 import { Search, X } from '@/ui/icons';
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useId, useMemo, useRef, useState } from 'react';
+import { hasInlineChapterGap } from '@/features/bookOptions/bookOptionsModel';
 import { resolveDefaultBookPagesTarget } from '@/features/bookPages/bookPagesModel';
+import { useImposeOptionsSpotlight, useRibbonSpotlight } from '@/features/ribbon/useRibbonSpotlight';
+import { printPass } from '@/features/printSummary';
 import { useI18n } from '@/i18n';
 import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import { useTheme } from '@/theme/ThemeProvider';
@@ -14,9 +17,11 @@ interface CommandItem {
   hint: string;
   /** English search synonyms; they stay untranslated so bindery terms match in every locale. */
   keywords: string;
+  opensFilePicker?: boolean;
   requiresBook?: boolean;
+  requiresPdf?: boolean;
   requiresCapability?: 'can_typeset' | 'can_edit_text' | 'can_edit_structure' | 'can_split_volumes';
-  run: () => void;
+  run: (terms: readonly string[]) => void;
 }
 
 /** Lowercases and folds diacritics/ligatures, so `imposicao` finds `Imposição` and `ausschiessen` finds `Ausschießen`. */
@@ -37,17 +42,22 @@ export function CommandPalette() {
   const { t } = useI18n();
   const { toggle: toggleTheme } = useTheme();
   const storeApi = useStudioStoreApi();
+  const goTab = useRibbonSpotlight();
+  const goImposeOpt = useImposeOptionsSpotlight();
   const {
     commandPaletteOpen,
+    structuralBusy,
     setCommandPaletteOpen,
     structure,
     capabilities,
     isLocalBookshelf,
+    customSignatures,
+    inlineChapterGap,
+    duplexMode,
     sewingEnabled,
     setRibbonTab,
     setCanvasView,
     setBookOptionsOpen,
-    setImposeOptionsOpen,
     setSignaturesDialogOpen,
     setRightToolPanel,
     openQuickFind,
@@ -69,10 +79,14 @@ export function CommandPalette() {
     pulseSpotlight,
   } = useStudioShallow((s) => ({
     commandPaletteOpen: s.activeModal?.kind === 'commandPalette',
+    structuralBusy: s.structuralBusy,
     setCommandPaletteOpen: s.setCommandPaletteOpen,
     structure: s.structure,
     capabilities: s.capabilities,
     isLocalBookshelf: s.runtime?.capabilities.bookshelf ?? false,
+    customSignatures: Boolean(s.volumeSettings?.imposition.custom_signatures?.length),
+    inlineChapterGap: s.volumeSettings && hasInlineChapterGap(s.volumeSettings.layout),
+    duplexMode: s.volumeSettings?.imposition.duplex_mode,
     sewingEnabled: Boolean(
       s.volumeSettings?.imposition.sewing_marks?.mode &&
         s.volumeSettings.imposition.sewing_marks.mode !== 'none',
@@ -80,7 +94,6 @@ export function CommandPalette() {
     setRibbonTab: s.setRibbonTab,
     setCanvasView: s.setCanvasView,
     setBookOptionsOpen: s.setBookOptionsOpen,
-    setImposeOptionsOpen: s.setImposeOptionsOpen,
     setSignaturesDialogOpen: s.setSignaturesDialogOpen,
     setRightToolPanel: s.setRightToolPanel,
     openQuickFind: s.openQuickFind,
@@ -105,38 +118,24 @@ export function CommandPalette() {
   const [query, setQuery] = useState('');
   const [activeIdx, setActiveIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
   const listId = useId();
   const optionId = (commandId: string) => `${listId}-${commandId}`;
 
-  useEffect(() => {
-    if (!commandPaletteOpen) return;
-    const frame = window.requestAnimationFrame(() => {
-      inputRef.current?.focus();
-    });
-    return () => window.cancelAnimationFrame(frame);
-  }, [commandPaletteOpen]);
-
   const hasBook = Boolean(structure);
+  const hasPdf = structure?.source_kind === 'pdf' && Boolean(structure.pdf_source);
   const canTypeset = capabilities.can_typeset;
 
   const commands = useMemo<CommandItem[]>(() => {
-    const goTab = (tab: 'file' | 'structure' | 'edit' | 'typeset' | 'impose', selector: string, label: string) => {
-      setRibbonTab(tab);
-      window.setTimeout(() => pulseSpotlight(selector, label), 60);
-    };
+    // Supply the selector on the first render so the dialog opens directly on its destination.
     const goBookOpt = (selector: string, label: string) => {
       setRibbonTab('typeset');
       setBookOptionsOpen(true);
-      window.setTimeout(() => pulseSpotlight(selector, label), 120);
-    };
-    const goImposeOpt = (selector: string, label: string) => {
-      setRibbonTab('impose');
-      setImposeOptionsOpen(true);
-      window.setTimeout(() => pulseSpotlight(selector, label), 120);
+      pulseSpotlight(selector, label);
     };
     const goSigMap = (selector: string, label: string) => {
       setSignaturesDialogOpen(true);
-      window.setTimeout(() => pulseSpotlight(selector, label), 120);
+      pulseSpotlight(selector, label);
     };
 
     const gBookOptions = t('palette.group.bookOptions');
@@ -150,6 +149,22 @@ export function CommandPalette() {
     const gDiagnostics = t('palette.group.diagnostics');
     const gHelp = t('palette.group.help');
     const gSettings = t('palette.group.settings');
+
+    const setting = (
+      tab: 'typeset' | 'impose',
+      selector: string,
+      item: Pick<CommandItem, 'id' | 'label' | 'hint' | 'keywords'>,
+    ): CommandItem => {
+      return {
+        ...item,
+        group: tab === 'typeset' ? gTypeset : gImpose,
+        requiresBook: true,
+        requiresCapability: tab === 'typeset' ? 'can_typeset' : undefined,
+        run: () => tab === 'typeset'
+          ? goTab(tab, selector, item.label)
+          : goImposeOpt(selector, item.label),
+      };
+    };
 
     return [
       // Book Options & Typography
@@ -228,25 +243,50 @@ export function CommandPalette() {
         requiresCapability: 'can_typeset',
         run: () => goTab('typeset', '[data-testid="switch-widow-control"]', t('palette.cmd.widowControl.beacon')),
       },
+      ...(inlineChapterGap ? [{
+        id: 'chapter-break-spacing',
+        label: `${t('palette.cmd.chapterSpacing.label')} · ${t('typeset.chapterBreakSpace')}`,
+        group: gBookOptions,
+        hint: t('bookOpt.chapterBreakSpaceHint'),
+        keywords: 'chapter break space inline gap vertical spacing mm',
+        requiresBook: true,
+        requiresCapability: 'can_typeset' as const,
+        run: () => goBookOpt('[data-testid="input-chapter-break-space"]', t('typeset.chapterBreakSpace')),
+      }] : []),
       {
         id: 'chapter-spacing',
-        label: t('palette.cmd.chapterSpacing.label'),
+        label: `${t('palette.cmd.chapterSpacing.label')} · ${t('typeset.chapterTopSpace')}`,
         group: gBookOptions,
-        hint: t('palette.cmd.chapterSpacing.hint'),
-        keywords: 'chapter top space break space sink vertical spacing mm',
+        hint: t('bookOpt.chapterTopSpaceHint'),
+        keywords: 'chapter top space sink vertical spacing mm',
         requiresBook: true,
         requiresCapability: 'can_typeset',
         run: () => goBookOpt('[data-testid="input-chapter-top-space"]', t('palette.cmd.chapterSpacing.beacon')),
       },
       {
         id: 'drop-cap',
-        label: t('palette.cmd.dropCap.label'),
+        label: t('typeset.dropCap'),
         group: gBookOptions,
-        hint: t('palette.cmd.dropCap.hint'),
-        keywords: 'drop cap woodcut initial scene break ornament fleuron lines gap',
+        hint: t('bookOpt.dropCapHint'),
+        keywords: 'drop caps woodcut initial lines gap',
         requiresBook: true,
         requiresCapability: 'can_typeset',
-        run: () => goBookOpt('[data-testid="select-drop-cap"]', t('palette.cmd.dropCap.beacon')),
+        run: () => goBookOpt('[data-testid="select-drop-cap"]', t('typeset.dropCap')),
+      },
+      {
+        id: 'scene-break',
+        label: t('typeset.sceneBreak'),
+        group: gBookOptions,
+        hint: t('bookOpt.sceneBreakHint'),
+        keywords: 'scene breaks divider glyph ornament fleuron',
+        requiresBook: true,
+        requiresCapability: 'can_typeset',
+        run: () => goBookOpt(
+          storeApi.getState().volumeSettings?.layout.scene_break_asset
+            ? '[data-testid="select-scene-break-ornament"]'
+            : '[data-testid="input-scene-break-glyph"]',
+          t('typeset.sceneBreak'),
+        ),
       },
       {
         id: 'trim',
@@ -302,23 +342,49 @@ export function CommandPalette() {
         run: () =>
           goTab('typeset', '[data-testid="input-margin-bottom"]', t('palette.cmd.marginBottom.beacon')),
       },
-      {
+      setting('typeset', '[data-testid="select-font-family"]', {
         id: 'font',
-        label: t('palette.cmd.font.label'),
-        group: gTypeset,
-        hint: t('palette.cmd.font.hint'),
-        keywords: 'font typeface size pt leading line spacing indent justify hyphenate',
-        requiresBook: true,
-        requiresCapability: 'can_typeset',
-        run: () => goTab('typeset', '[data-testid="select-font-family"]', t('palette.cmd.font.beacon')),
-      },
+        label: t('typeset.fontFamily'),
+        hint: t('tip.fontFamily'),
+        keywords: 'font family typeface',
+      }),
+      setting('typeset', '[data-testid="input-font-size"]', {
+        id: 'font-size',
+        label: t('errors.field.fontSize'),
+        hint: t('tip.fontSize'),
+        keywords: 'font size pt points',
+      }),
+      setting('typeset', '[data-testid="input-leading"]', {
+        id: 'leading',
+        label: t('errors.field.leading'),
+        hint: t('tip.leading'),
+        keywords: 'leading line spacing height pt',
+      }),
+      setting('typeset', '[data-testid="input-indent"]', {
+        id: 'indent',
+        label: t('errors.field.indent'),
+        hint: t('tip.indent'),
+        keywords: 'paragraph indent first line em',
+      }),
+      setting('typeset', '[data-testid="switch-justify"]', {
+        id: 'justify',
+        label: t('typeset.justify'),
+        hint: t('tip.justify'),
+        keywords: 'justify justification alignment',
+      }),
+      setting('typeset', '[data-testid="switch-hyphenate"]', {
+        id: 'hyphenate',
+        label: t('typeset.hyphenate'),
+        hint: t('tip.hyphenate'),
+        keywords: 'hyphenate hyphenation',
+      }),
       // Compile and Impose stay available here even when the ribbon disables them as up to date:
       // the palette is the manual way to force a fresh run.
       {
         id: 'compile',
-        label: t('palette.cmd.compile.label'),
+        label: t('typeset.compileBook'),
         group: gTypeset,
-        hint: t('palette.cmd.compile.hint'),
+        hint: t('tip.compileBook'),
         keywords: 'compile build render pdf book',
         requiresBook: true,
         requiresCapability: 'can_typeset',
@@ -326,40 +392,53 @@ export function CommandPalette() {
       },
 
       // Imposition
-      {
-        id: 'impose',
-        label: t('palette.cmd.impose.label'),
-        group: gImpose,
-        hint: t('palette.cmd.impose.hint'),
-        keywords: 'impose sheets signatures folio duplex a4 letter print',
-        requiresBook: true,
-        run: () => {
-          setRibbonTab('impose');
-          void imposeActiveVolume(false);
-        },
-      },
+      setting('impose', '[data-testid="select-sheet-preset-dialog"]', {
+        id: 'sheet-size',
+        label: t('impose.sheetPreset'),
+        hint: t('tip.sheetPreset'),
+        keywords: 'sheet size paper printer a4 letter a3 custom width height',
+      }),
       {
         id: 'sheet-orientation',
         label: t('palette.cmd.sheetOrientation.label'),
         group: gImpose,
         hint: t('palette.cmd.sheetOrientation.hint'),
-        keywords: 'rotate 90 landscape portrait orientation paper size sheet a4 letter a3',
+        keywords: 'rotate 90 landscape portrait orientation paper sheet',
         requiresBook: true,
         run: () =>
-          goTab(
-            'impose',
-            '[data-testid="sheet-orientation-control"]',
+          goImposeOpt(
+            '[data-testid="sheet-orientation-control-dialog"]',
             t('palette.cmd.sheetOrientation.beacon'),
           ),
       },
       {
-        id: 'signatures',
-        label: t('palette.cmd.signatures.label'),
+        id: 'impose-format',
+        label: t('palette.cmd.imposeFormat.label'),
         group: gImpose,
-        hint: t('palette.cmd.signatures.hint'),
-        keywords: 'signatures sheets per sig balance zip per signature files',
+        hint: t('palette.cmd.imposeFormat.hint'),
+        keywords: 'folio quarto octavo sextodecimo 16mo 2-up 4-up 8-up 16-up fold format bookbinder',
         requiresBook: true,
-        run: () => goImposeOpt('[data-testid="input-sheets-per-sig"]', t('palette.cmd.signatures.beacon')),
+        run: () => goImposeOpt('[data-testid="select-impose-format-dialog"]', t('palette.cmd.imposeFormat.beacon')),
+      },
+      {
+        id: 'signatures',
+        label: t('impose.sheetsPerSig'),
+        group: gImpose,
+        hint: customSignatures ? t('tip.sheetsPerSigCustom') : t('tip.sheetsPerSig'),
+        keywords: 'signatures sheets per sig',
+        requiresBook: true,
+        run: () => customSignatures
+          ? goImposeOpt('[data-testid="input-custom-signatures"]', t('impose.customSigs'))
+          : goImposeOpt('[data-testid="input-sheets-per-sig"]', t('impose.sheetsPerSig')),
+      },
+      {
+        id: 'signatures-map',
+        label: t('impose.signaturesMap'),
+        group: gImpose,
+        hint: t('tip.signaturesMap'),
+        keywords: `signatures map check page order reprint zip per signature pdf files download balance uniform ${t('impose.balanceSigs')} ${t('sig.uniform')}`,
+        requiresBook: true,
+        run: () => setSignaturesDialogOpen(true),
       },
       {
         id: 'blanks-flyleaves',
@@ -370,15 +449,33 @@ export function CommandPalette() {
         requiresBook: true,
         run: () => goSigMap('[data-testid="sig-map-blank-placement"]', t('palette.cmd.blanksFlyleaves.beacon')),
       },
+      setting('impose', '[data-testid="input-offset-x"]', {
+        id: 'back-offset-x',
+        label: t('impose.offsetX'),
+        hint: t('tip.offsetX'),
+        keywords: 'back offset delta x registration horizontal',
+      }),
+      setting('impose', '[data-testid="input-offset-y"]', {
+        id: 'back-offset-y',
+        label: t('impose.offsetY'),
+        hint: t('tip.offsetY'),
+        keywords: 'back offset delta y registration vertical',
+      }),
       {
         id: 'duplex',
         label: t('palette.cmd.duplex.label'),
         group: gImpose,
         hint: t('palette.cmd.duplex.hint'),
-        keywords: 'duplex flip short long edge offset alignment registration back',
+        keywords: 'duplex flip short long edge alignment back',
         requiresBook: true,
         run: () => goImposeOpt('[data-testid="select-flip-edge"]', t('palette.cmd.duplex.beacon')),
       },
+      setting('impose', '[data-testid="input-caliper"]', {
+        id: 'paper-caliper',
+        label: t('impose.caliper'),
+        hint: t('tip.caliper'),
+        keywords: 'paper caliper sheet thickness',
+      }),
       {
         id: 'fold-creep',
         label: t('palette.cmd.foldCreep.label'),
@@ -395,17 +492,38 @@ export function CommandPalette() {
         hint: t('palette.cmd.marks.hint'),
         keywords: 'fold marks trim marks collation marks bindery crop cut guides',
         requiresBook: true,
-        run: () => goTab('impose', '[data-testid="switch-trim-marks"]', t('palette.cmd.marks.beacon')),
+        run: (terms) => {
+          // Keep a single Bindery marks result, but aim it at the mark the user named.
+          const mark = (['fold', 'trim', 'collation'] as const).find((name) => {
+            const label = foldSearch(t(`impose.${name}Marks`));
+            return terms.some((term) => name.startsWith(term) || label.startsWith(term) || term.startsWith(label));
+          }) ?? 'trim';
+          const selectors = {
+            fold: '[data-testid="switch-fold-marks-dialog"]',
+            trim: '[data-testid="switch-trim-marks-dialog"]',
+            collation: '[data-testid="switch-collation-marks-dialog"]',
+          };
+          goImposeOpt(selectors[mark], t('palette.cmd.marks.beacon'));
+        },
       },
-      {
-        id: 'impose-format',
-        label: t('palette.cmd.imposeFormat.label'),
-        group: gImpose,
-        hint: t('palette.cmd.imposeFormat.hint'),
-        keywords: 'folio quarto octavo sextodecimo 16mo 2-up 4-up 8-up 16-up fold format bookbinder',
-        requiresBook: true,
-        run: () => goTab('impose', '[data-testid="select-impose-format"]', t('palette.cmd.imposeFormat.beacon')),
-      },
+      setting('impose', '[data-testid="switch-spine-bounds"]', {
+        id: 'spine-ticks',
+        label: t('impose.spineBoundsLabel'),
+        hint: t('impose.spineBoundsHint'),
+        keywords: 'spine ticks head tail bounds',
+      }),
+      setting('impose', '[data-testid="select-mark-tone"]', {
+        id: 'mark-tone',
+        label: t('impose.markTone'),
+        hint: t('impose.markToneHint'),
+        keywords: 'mark tone ink black gray grey',
+      }),
+      setting('impose', '[data-testid="select-mark-line-style"]', {
+        id: 'mark-line-style',
+        label: t('impose.markLineStyle'),
+        hint: t('impose.markLineStyleHelp'),
+        keywords: 'mark line style solid dotted dashed',
+      }),
       {
         id: 'sewing-marks',
         label: t('palette.cmd.sewingMarks.label'),
@@ -460,7 +578,7 @@ export function CommandPalette() {
         id: 'sheet-margin',
         label: t('palette.cmd.sheetMargin.label'),
         group: gImpose,
-        hint: t('palette.cmd.sheetMargin.hint'),
+        hint: t('impose.sheetMarginHint'),
         keywords: 'outer sheet margin border printer edge non-printable press mm',
         requiresBook: true,
         run: () =>
@@ -489,17 +607,29 @@ export function CommandPalette() {
         group: gImpose,
         hint: t('palette.cmd.sourceRotation.hint'),
         keywords: 'rotate source pages 90 calendar landscape top binding pdf',
-        requiresBook: true,
+        requiresPdf: true,
         run: () => goImposeOpt('[data-testid="select-source-rotation"]', t('palette.cmd.sourceRotation.beacon')),
       },
       {
         id: 'page-range',
-        label: t('palette.cmd.pageRange.label'),
+        label: t('impose.pageRange'),
         group: gImpose,
         hint: t('palette.cmd.pageRange.hint'),
-        keywords: 'page range subset test print reprint partial signature',
+        keywords: 'source page range subset partial layout',
         requiresBook: true,
         run: () => goImposeOpt('[data-testid="input-page-range"]', t('palette.cmd.pageRange.beacon')),
+      },
+      {
+        id: 'impose',
+        label: t('impose.imposeAndView'),
+        group: gImpose,
+        hint: t('tip.imposeView'),
+        keywords: 'impose sheets signatures folio duplex a4 letter print',
+        requiresBook: true,
+        run: () => {
+          setRibbonTab('impose');
+          void imposeActiveVolume();
+        },
       },
       {
         id: 'calibration',
@@ -513,7 +643,7 @@ export function CommandPalette() {
         id: 'download-sheets',
         label: t('palette.cmd.downloadSheets.label'),
         group: gImpose,
-        hint: t('palette.cmd.downloadSheets.hint'),
+        hint: printPass(t, duplexMode) ?? t('tip.imposeDownload'),
         keywords: 'download print imposed sheets pdf export',
         requiresBook: true,
         run: () => void requestExportPdf('imposed'),
@@ -626,6 +756,7 @@ export function CommandPalette() {
       // File, Assets & Studio
       {
         id: 'append-manuscript',
+        opensFilePicker: true,
         label: t('palette.cmd.appendManuscript.label'),
         group: gFile,
         hint: t('palette.cmd.appendManuscript.hint'),
@@ -641,7 +772,7 @@ export function CommandPalette() {
         id: 'reading-pdf',
         label: t('palette.cmd.readingPdf.label'),
         group: gFile,
-        hint: t('palette.cmd.readingPdf.hint'),
+        hint: t('tip.readingPdf'),
         keywords: 'reading pdf export download single page',
         requiresBook: true,
         requiresCapability: 'can_typeset',
@@ -740,10 +871,14 @@ export function CommandPalette() {
     t,
     canTypeset,
     isLocalBookshelf,
+    customSignatures,
+    inlineChapterGap,
+    duplexMode,
     sewingEnabled,
+    goTab,
+    goImposeOpt,
     setRibbonTab,
     setBookOptionsOpen,
-    setImposeOptionsOpen,
     setSignaturesDialogOpen,
     setRightToolPanel,
     openQuickFind,
@@ -770,28 +905,40 @@ export function CommandPalette() {
 
   const haystacks = useMemo(
     () =>
-      new Map(
-        commands.map((cmd) => [
-          cmd.id,
-          foldSearch(`${cmd.label} ${cmd.group} ${cmd.hint} ${cmd.keywords}`),
-        ]),
-      ),
+      commands.map((cmd) => ({
+        cmd,
+        label: foldSearch(cmd.label),
+        words: foldSearch(cmd.label).split(/[^\p{L}\p{N}]+/u),
+        text: foldSearch(`${cmd.label} ${cmd.group} ${cmd.hint} ${cmd.keywords}`),
+      })),
     [commands],
   );
 
+  const terms = useMemo(() => foldSearch(query.trim()).split(/\s+/).filter(Boolean), [query]);
   const filtered = useMemo(() => {
-    const terms = foldSearch(query.trim()).split(/\s+/).filter(Boolean);
-    return commands.filter((cmd) => {
-      if (cmd.requiresBook && !hasBook) return false;
-      if (cmd.requiresCapability && !capabilities[cmd.requiresCapability]) return false;
-      if (terms.length === 0) return true;
-      const hay = haystacks.get(cmd.id) ?? '';
-      return terms.every((term) => hay.includes(term));
-    });
-  }, [commands, haystacks, query, hasBook, capabilities]);
+    // A full word in the title wins over a partial match ("In-folio" vs "Folios" in French).
+    const exact: CommandItem[] = [];
+    const named: CommandItem[] = [];
+    const related: CommandItem[] = [];
+    for (const { cmd, label, words, text } of haystacks) {
+      if (cmd.requiresBook && !hasBook) continue;
+      if (cmd.requiresPdf && !hasPdf) continue;
+      if (cmd.requiresCapability && !capabilities[cmd.requiresCapability]) continue;
+      if (terms.every((term) => words.includes(term))) exact.push(cmd);
+      else if (terms.every((term) => label.includes(term))) named.push(cmd);
+      else if (terms.every((term) => text.includes(term))) related.push(cmd);
+    }
+    return exact.concat(named, related);
+  }, [haystacks, terms, hasBook, hasPdf, capabilities]);
 
   const clampedIdx = Math.min(activeIdx, Math.max(0, filtered.length - 1));
   const activeItem = filtered[clampedIdx];
+
+  const changeQuery = (value: string) => {
+    setQuery(value);
+    setActiveIdx(0);
+    listRef.current?.scrollTo(0, 0);
+  };
 
   /** Moves the keyboard highlight and keeps it inside the scrolling list. */
   const moveActive = (step: number) => {
@@ -801,10 +948,12 @@ export function CommandPalette() {
     if (item) document.getElementById(optionId(item.id))?.scrollIntoView({ block: 'nearest' });
   };
 
+  // A temporary hold keeps the same command under the pointer and the Enter key.
+  const held = (item: CommandItem) => item.opensFilePicker && structuralBusy;
   const runItem = (item: CommandItem | undefined) => {
-    if (!item) return;
+    if (!item || held(item)) return;
     setCommandPaletteOpen(false);
-    item.run();
+    item.run(terms);
   };
 
   return (
@@ -823,6 +972,7 @@ export function CommandPalette() {
           value={query}
           placeholder={t('palette.placeholder')}
           role="combobox"
+          data-autofocus=""
           aria-label={t('palette.placeholder')}
           aria-autocomplete="list"
           aria-expanded="true"
@@ -830,11 +980,9 @@ export function CommandPalette() {
           aria-activedescendant={activeItem ? optionId(activeItem.id) : undefined}
           data-testid="command-palette-input"
           className={styles.paletteInput}
-          onChange={(e) => {
-            setQuery(e.target.value);
-            setActiveIdx(0);
-          }}
+          onChange={(e) => changeQuery(e.target.value)}
           onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return;
             if (e.key === 'ArrowDown') {
               e.preventDefault();
               moveActive(1);
@@ -843,7 +991,7 @@ export function CommandPalette() {
               moveActive(-1);
             } else if (e.key === 'Enter') {
               e.preventDefault();
-              runItem(activeItem);
+              if (!e.repeat) runItem(activeItem);
             }
           }}
         />
@@ -854,8 +1002,7 @@ export function CommandPalette() {
             aria-label={t('common.reset')}
             data-testid="command-palette-clear"
             onClick={() => {
-              setQuery('');
-              setActiveIdx(0);
+              changeQuery('');
               inputRef.current?.focus();
             }}
           >
@@ -864,7 +1011,14 @@ export function CommandPalette() {
         )}
       </div>
 
-      <div id={listId} className={styles.paletteList} role="listbox" aria-label={t('palette.title')}>
+      <div
+        ref={listRef}
+        id={listId}
+        className={styles.paletteList}
+        role="listbox"
+        tabIndex={-1}
+        aria-label={t('palette.title')}
+      >
         {filtered.length === 0 ? (
           <div className={styles.paletteEmpty}>{t('palette.empty')}</div>
         ) : (
@@ -874,10 +1028,13 @@ export function CommandPalette() {
               id={optionId(item.id)}
               type="button"
               role="option"
+              tabIndex={-1}
               aria-selected={idx === clampedIdx}
+              aria-disabled={held(item) || undefined}
               data-testid={`palette-item-${item.id}`}
-              className={`${styles.paletteItem} ${idx === clampedIdx ? styles.paletteItemActive : ''}`}
-              onMouseEnter={() => setActiveIdx(idx)}
+              className={styles.paletteItem}
+              onMouseDown={(event) => event.preventDefault()}
+              onMouseMove={() => setActiveIdx(idx)}
               onClick={() => runItem(item)}
             >
               <div className={styles.paletteItemHead}>

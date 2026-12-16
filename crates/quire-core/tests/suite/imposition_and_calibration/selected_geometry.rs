@@ -1,0 +1,392 @@
+use super::{
+    Document, DuplexMode, ImpositionFormat, ImpositionPreviewQuery, ImpositionSpec, MM_TO_PT,
+    Object, ScalingMode, SourceRotation, impose_pdf_with_options, page_placements, placed_bbox,
+    preview_imposition, quarter_turn, synthetic_pdf_with_sizes, units::page_boxes,
+};
+use quire_core::command::{CoreCommand, CoreOutput, PreviewImpositionArgs};
+use quire_core::diagnostics::{StructuredWarning, WarningCode};
+use quire_core::impose::{ImpositionPreviewResult, PreviewSheetTarget};
+use quire_core::session::{ImpositionPatch, QuireSession};
+
+#[test]
+fn a_preview_draws_the_requested_sheet_or_reports_an_invalid_address() {
+    for sizes in [vec![1, 3, 2], vec![4, 1, 4], vec![2], vec![1, 1, 3, 5]] {
+        let spec = ImpositionSpec {
+            custom_signatures: Some(sizes.clone()),
+            ..Default::default()
+        };
+        let query = |sig_index, sheet_in_sig, sheet_target| {
+            preview_imposition(
+                &spec,
+                &ImpositionPreviewQuery {
+                    logical_pages: Some(
+                        sizes.iter().sum::<usize>() * spec.format.pages_per_sheet(),
+                    ),
+                    sig_index,
+                    sheet_in_sig,
+                    sheet_target,
+                    include_light_table: true,
+                    ..Default::default()
+                },
+            )
+        };
+        for (i, &sheets) in sizes.iter().enumerate() {
+            for j in 0..sheets {
+                let p = query(Some(i), Some(j), None).unwrap();
+                assert_eq!((p.sig_index, p.sheet_index), (i, j));
+            }
+            for j in [sheets, usize::MAX] {
+                assert!(query(Some(i), Some(j), None).is_err());
+            }
+            let last = query(Some(i), None, Some(PreviewSheetTarget::Innermost)).unwrap();
+            let exact = query(Some(i), Some(sheets - 1), None).unwrap();
+            assert_eq!(
+                serde_json::to_value(last).unwrap(),
+                serde_json::to_value(exact).unwrap()
+            );
+        }
+        for i in [sizes.len(), usize::MAX] {
+            assert!(query(Some(i), Some(0), None).is_err());
+            assert!(query(Some(i), None, Some(PreviewSheetTarget::Innermost)).is_err());
+        }
+        let largest = sizes
+            .iter()
+            .position(|n| n == sizes.iter().max().unwrap())
+            .unwrap();
+        let deepest = query(None, None, Some(PreviewSheetTarget::InnermostOfLargest)).unwrap();
+        assert_eq!(
+            (deepest.sig_index, deepest.sheet_index),
+            (largest, sizes[largest] - 1)
+        );
+        assert!(query(None, Some(0), Some(PreviewSheetTarget::Innermost)).is_err());
+        assert!(query(Some(0), None, Some(PreviewSheetTarget::InnermostOfLargest)).is_err());
+    }
+}
+
+pub(super) fn preview(
+    session: &mut QuireSession,
+    spec: &ImpositionSpec,
+    query: ImpositionPreviewQuery,
+) -> Box<ImpositionPreviewResult> {
+    let args = PreviewImpositionArgs {
+        spec: spec.clone(),
+        query,
+        source_volume_id: Some(1),
+    };
+    let CoreOutput::ImpositionPreview(result) = session
+        .execute(CoreCommand::PreviewImposition(Box::new(args)))
+        .unwrap()
+    else {
+        panic!("expected sheet preview")
+    };
+    result
+}
+
+fn near(actual: f64, expected: f64) {
+    assert!((actual - expected).abs() < 0.001, "{actual} vs {expected}");
+}
+
+#[test]
+fn selected_cells_and_light_table_match_the_page_matrices_in_a_reprint() {
+    let pages = [(140., 90.), (95., 190.)];
+    let pdf = synthetic_pdf_with_sizes(10, |i| if i < 8 { (100., 130.) } else { pages[i - 8] });
+    let mut session = QuireSession::new();
+    session.import_pdf(Some("mixed.pdf"), pdf.clone()).unwrap();
+    for scaling_mode in [ScalingMode::Original, ScalingMode::Fit] {
+        for source_rotation in [SourceRotation::None, SourceRotation::OddCwEvenCcw] {
+            for (range, sig, order) in [(None, 1, [0, 1]), (Some("10,9"), 0, [1, 0])] {
+                let spec = ImpositionSpec {
+                    format: ImpositionFormat::Quarto,
+                    sheets_per_signature: 1,
+                    page_range: range.map(str::to_owned),
+                    scaling_mode,
+                    source_rotation,
+                    ..Default::default()
+                };
+                let imposed = impose_pdf_with_options(&pdf, &spec, 0.1, Some(sig + 1)).unwrap();
+                let doc = Document::load_mem(&imposed.pdf_bytes).unwrap();
+                for (side, page) in order.into_iter().enumerate() {
+                    let query = ImpositionPreviewQuery {
+                        is_back: side == 1,
+                        sig_index: Some(sig),
+                        include_light_table: true,
+                        ..Default::default()
+                    };
+                    let preview = preview(&mut session, &spec, query);
+                    assert_eq!(preview.plan, imposed.plan);
+                    let cell = preview
+                        .sheet
+                        .cells
+                        .iter()
+                        .find(|c| c.label == side + 1)
+                        .unwrap();
+                    let table = preview.light_table.as_ref().unwrap();
+                    let placements = page_placements(&doc, side as u32 + 1);
+                    assert_eq!(cell.source_page, Some(9 + page));
+                    assert_eq!(
+                        preview
+                            .sheet
+                            .cells
+                            .iter()
+                            .filter(|slot| slot.source_page.is_some())
+                            .count(),
+                        placements.len()
+                    );
+                    assert_eq!(placements.len(), 1);
+                    let m = &placements[0].m;
+                    let (w, h) = pages[page];
+                    let [x, y, r, t] = placed_bbox(m, w * MM_TO_PT, h * MM_TO_PT);
+                    near(cell.x, x / MM_TO_PT);
+                    near(cell.y, y / MM_TO_PT);
+                    near(cell.w, (r - x) / MM_TO_PT);
+                    near(cell.h, (t - y) / MM_TO_PT);
+                    assert_eq!(cell.quarter_turn, quarter_turn(m));
+                    if side == 1 {
+                        let through = table.back.iter().find(|c| c.label == 2).unwrap();
+                        assert_eq!(through.source_page, cell.source_page);
+                        near(through.x, preview.sheet.sheet_w - r / MM_TO_PT);
+                        near(through.y, cell.y);
+                        near(through.w, cell.w);
+                        near(through.h, cell.h);
+                        assert_eq!(through.quarter_turn, -cell.quarter_turn);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn has(warnings: &[StructuredWarning], code: WarningCode) -> bool {
+    warnings.iter().any(|warning| warning.code == code)
+}
+
+#[test]
+fn turn_advice_and_registration_warnings_follow_only_the_printed_faces() {
+    let mut session = QuireSession::new();
+    let pdf = synthetic_pdf_with_sizes(10, |i| if i == 8 { (100., 200.) } else { (140., 90.) });
+    session.import_pdf(Some("mixed.pdf"), pdf).unwrap();
+    for (range, pass, scaled, clipped, turn) in [
+        ("9", DuplexMode::Duplex, true, false, true),
+        ("9,10", DuplexMode::ManualDuplex, true, true, false),
+        ("9,10", DuplexMode::FrontsOnly, true, false, true),
+        ("9,10", DuplexMode::BacksOnly, false, true, false),
+        ("10,9", DuplexMode::BacksOnly, true, false, true),
+        ("9", DuplexMode::BacksOnly, false, false, false),
+    ] {
+        let settings = session
+            .set_imposition(
+                1,
+                ImpositionPatch {
+                    format: Some(ImpositionFormat::Quarto),
+                    sheets_per_signature: Some(1),
+                    duplex_mode: Some(pass),
+                    back_offset_x_mm: Some(-15.),
+                    page_range: Some(Some(range.to_owned())),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let preview = preview(
+            &mut session,
+            &settings.imposition,
+            ImpositionPreviewQuery::default(),
+        );
+        let diag = session.compile_and_inspect(1).unwrap();
+        let out = session.impose_volume(1).unwrap();
+        for warnings in [
+            &settings.structured_warnings,
+            &preview.structured_warnings,
+            &diag.structured_warnings,
+            &out.structured_warnings,
+        ] {
+            let orientation = warnings
+                .iter()
+                .find(|w| w.code == WarningCode::SheetOrientationMismatch);
+            assert_eq!(orientation.map(|w| w.page.unwrap()), turn.then_some(9));
+            for (code, expected) in [
+                (WarningCode::PagesScaledDown, scaled),
+                (WarningCode::BackPageClipped, clipped),
+            ] {
+                assert_eq!(has(warnings, code), expected, "{range} {pass:?} {code:?}");
+            }
+        }
+        for summary in [&settings.imposition_summary, &preview.summary] {
+            assert_eq!(summary.source_turn_suggestion.is_some(), turn);
+            if let Some(suggestion) = summary.source_turn_suggestion {
+                near(suggestion.scale, out.scale_factor);
+                near(suggestion.turned_scale, 148.5 / 200.);
+            }
+        }
+    }
+}
+
+#[test]
+fn inspected_pdf_boxes_bypass_only_the_schematic_trim_bounds() {
+    for (span, unit) in [(1, 1), (14_400, 1), (14_400, 75_000)] {
+        let pdf = page_boxes([0, 0, span, span].map(Object::Integer), None, unit, 90);
+        let mut session = QuireSession::new();
+        session.import_pdf(Some("units.pdf"), pdf.clone()).unwrap();
+        let size = (span * unit) as f64 / MM_TO_PT;
+        for scaling_mode in [ScalingMode::Original, ScalingMode::Fit] {
+            let spec = ImpositionSpec {
+                scaling_mode,
+                ..Default::default()
+            };
+            let query = ImpositionPreviewQuery {
+                source_page_w_mm: Some(size),
+                source_page_h_mm: Some(size),
+                ..Default::default()
+            };
+            assert!(preview_imposition(&spec, &query).is_err());
+            let out = impose_pdf_with_options(&pdf, &spec, 0.1, None).unwrap();
+            let measured = preview(&mut session, &spec, ImpositionPreviewQuery::default());
+            assert_eq!(measured.plan, out.plan);
+            for cell in &measured.sheet.cells {
+                near(cell.w, size * out.scale_factor);
+                near(cell.h, size * out.scale_factor);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_turn_uses_the_new_limiting_page_and_never_promises_a_gain_on_a_tie() {
+    // The tall page limits the original scale. The square has exactly
+    // the same fit in both orientations and limits the rotated pair.
+    for (square_pt, improves) in [(646., true), (900., false)] {
+        let pdf = synthetic_pdf_with_sizes(2, |i| {
+            if i == 0 {
+                (420. / MM_TO_PT, 900. / MM_TO_PT)
+            } else {
+                (square_pt / MM_TO_PT, square_pt / MM_TO_PT)
+            }
+        });
+        let mut session = QuireSession::new();
+        session.import_pdf(Some("turn.pdf"), pdf.clone()).unwrap();
+        for range in ["1,2", "2,1"] {
+            let mut spec = ImpositionSpec {
+                format: ImpositionFormat::Quarto,
+                page_range: Some(range.into()),
+                ..Default::default()
+            };
+            let view = preview(&mut session, &spec, ImpositionPreviewQuery::default());
+            let original = impose_pdf_with_options(&pdf, &spec, 0.1, None).unwrap();
+            spec.source_rotation = SourceRotation::Cw90;
+            let rotated = impose_pdf_with_options(&pdf, &spec, 0.1, None).unwrap();
+            assert_eq!(rotated.scale_factor > original.scale_factor, improves);
+            assert_eq!(
+                has(
+                    &original.structured_warnings,
+                    WarningCode::SheetOrientationMismatch
+                ),
+                improves
+            );
+            assert_eq!(view.summary.source_turn_suggestion.is_some(), improves);
+            if let Some(offer) = view.summary.source_turn_suggestion {
+                assert_eq!(offer.scale, original.scale_factor);
+                assert_eq!(offer.turned_scale, rotated.scale_factor);
+            }
+        }
+    }
+}
+
+fn mixed_page(warnings: &[StructuredWarning]) -> Option<usize> {
+    let mut mixed = warnings
+        .iter()
+        .filter(|w| w.code == WarningCode::MixedPageSizes);
+    let page = mixed.next()?.page.unwrap();
+    assert!(mixed.next().is_none());
+    Some(page)
+}
+
+#[test]
+fn mixed_size_tolerance_is_independent_of_which_page_comes_first() {
+    for delta in [1., 2.] {
+        for vertical in [false, true] {
+            for first in 0..3 {
+                let pdf = synthetic_pdf_with_sizes(3, |i| {
+                    let v = [300., 300. - delta, 300. + delta][(i + first) % 3] / MM_TO_PT;
+                    if vertical { (120., v) } else { (v, 120.) }
+                });
+                let source = quire_core::impose::inspect_pdf(&pdf, None).unwrap();
+                let mixed = 2. * delta > MM_TO_PT;
+                assert_eq!(source.info.mixed_page_sizes, mixed);
+                assert_eq!(mixed_page(&source.warnings).is_some(), mixed);
+            }
+        }
+    }
+}
+
+#[test]
+fn mixed_size_examples_follow_the_printed_pages_across_passes_and_reprints() {
+    use quire_core::command::ImposePdfArgs;
+
+    let pdf = synthetic_pdf_with_sizes(8, |i| match i + 1 {
+        5 | 7 => (110., 194.),
+        6 => (132., 145.),
+        _ => (100., 150.),
+    });
+    let mut session = QuireSession::new();
+    let report = session.import_pdf(Some("mixed.pdf"), pdf).unwrap();
+    assert_eq!(mixed_page(&report.structured_import_warnings), Some(5));
+
+    for (range, pass, expected) in [
+        ("1-4", DuplexMode::Duplex, None),
+        ("7,1,2,5", DuplexMode::FrontsOnly, None),
+        ("7,1,2,5", DuplexMode::BacksOnly, None),
+        ("7,1,2,5", DuplexMode::ManualDuplex, Some(5)),
+        ("7,6,2,3", DuplexMode::FrontsOnly, Some(7)),
+        ("7,6,2,3", DuplexMode::BacksOnly, Some(6)),
+        ("7,6,2,3", DuplexMode::Duplex, Some(7)),
+        ("1-4,7,5,7,5", DuplexMode::Duplex, Some(5)),
+    ] {
+        let settings = session
+            .set_imposition(
+                1,
+                ImpositionPatch {
+                    page_range: Some(Some(range.into())),
+                    duplex_mode: Some(pass),
+                    sheets_per_signature: Some(1),
+                    source_rotation: Some(SourceRotation::OddCwEvenCcw),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let view = preview(
+            &mut session,
+            &settings.imposition,
+            ImpositionPreviewQuery::default(),
+        );
+        let diag = session.compile_and_inspect(1).unwrap();
+        let out = session.impose_volume(1).unwrap();
+        for warnings in [
+            &settings.structured_warnings,
+            settings.compiled_structured_warnings.as_ref().unwrap(),
+            &view.structured_warnings,
+            &diag.structured_warnings,
+            &out.structured_warnings,
+        ] {
+            assert_eq!(mixed_page(warnings), expected, "{range} {pass:?}");
+        }
+    }
+
+    // Neither gathering alone mixes sizes, but the combined print run does.
+    for index in [1, 2] {
+        let sig = session.impose_volume_signature(1, Some(index)).unwrap();
+        assert_eq!(mixed_page(&sig.structured_warnings), None);
+    }
+    let CoreOutput::ImposedSignaturesZip {
+        structured_warnings,
+        ..
+    } = session
+        .execute(CoreCommand::ImposePdf(ImposePdfArgs {
+            volume_id: 1,
+            signature_index: None,
+            all_signatures_zip: true,
+        }))
+        .unwrap()
+    else {
+        panic!("missing ZIP")
+    };
+    assert_eq!(mixed_page(&structured_warnings), Some(5));
+}

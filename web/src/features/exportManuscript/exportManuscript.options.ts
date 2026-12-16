@@ -91,10 +91,11 @@ export function buildExportManuscriptSections(
           off,
           get: (v) => String(v.volumeId),
           set: (next) => ({ volumeId: Number(next) }),
-          options: volumes.map((v) => ({
-            value: String(v.volume_id),
-            label: v.subtitle?.trim() ? `${v.title} (${v.subtitle})` : v.title,
-          })),
+          options: volumes.map((v) => {
+            const badge = t('pane.volBadge', { id: v.volume_id });
+            const parts = new Set([badge, v.title.trim(), v.subtitle?.trim()]);
+            return { value: String(v.volume_id), label: [...parts].filter(Boolean).join(' · ') };
+          }),
         },
         {
           kind: 'group',

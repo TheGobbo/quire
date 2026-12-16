@@ -1,10 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { expect, type Page, test } from './test';
+import { expect, type Locator, type Page, test } from './test';
 import { buildSampleEpub, buildSamplePdf, buildSamplePng, loadGrandChronicleEpub } from './fixtures';
 import {
   closeTutorialGuide,
+  dismissVisibleNotices,
   importEpubFromWelcome,
   importPdfFromWelcome,
   openOptionsSection,
@@ -62,6 +63,29 @@ async function expectNoTipWhile(page: Page, move: () => Promise<void>, ms = 1_00
   );
   expect(shown).toEqual([]);
   await expect(page.getByTestId('hover-tooltip')).toHaveCount(0);
+}
+
+async function expectClearTip(page: Page, control: Locator, protectedAreas: string) {
+  await control.hover();
+  const tip = page.getByTestId('hover-tooltip');
+  await expect(tip).toBeVisible();
+  await expect(tip).toHaveText((await control.getAttribute('data-q-tip'))!);
+  const collisions = await tip.evaluate((el, selectors) => {
+    const r = el.getBoundingClientRect();
+    const hits: string[] = [];
+    if (r.left < 0 || r.right > innerWidth || r.top < 0 || r.bottom > innerHeight) hits.push('viewport');
+    for (const node of document.querySelectorAll<HTMLElement>(selectors)) {
+      const box = node.getBoundingClientRect();
+      if (
+        Math.max(r.left, box.left) < Math.min(r.right, box.right) &&
+        Math.max(r.top, box.top) < Math.min(r.bottom, box.bottom)
+      ) {
+        hits.push(node.dataset.testid ?? node.tagName);
+      }
+    }
+    return hits;
+  }, protectedAreas);
+  expect(collisions, control.toString()).toEqual([]);
 }
 
 const BOILERPLATE_AND_SCENE_EPUB = buildSampleEpub({
@@ -293,15 +317,16 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
     await page.getByTestId('ribbon-smart-typography').click();
     const smart = page.getByTestId('smart-typography-dialog');
     await expect(smart.getByTestId('edit-totals')).toContainText(/changes/, { timeout: 30_000 });
-    const nestedGroup = smart.locator('[role="treeitem"][data-q-tip]').first();
-    await expect(nestedGroup).toHaveAttribute('data-q-tip', 'Book 1');
+    const nestedGroup = smart.getByTestId(/^edit-group-\d+$/).filter({ hasText: 'Chapter 1: The Guildhall Apprentice' });
+    const path = 'Book 1 › Chapter 1: The Guildhall Apprentice';
+    await expect(nestedGroup).toHaveAttribute('data-q-tip', path);
     if ((await nestedGroup.getAttribute('aria-expanded')) !== 'true') {
-      await nestedGroup.locator('[data-testid^="edit-group-"]').click();
+      await nestedGroup.click();
     }
     await expect(nestedGroup).toHaveAttribute('aria-expanded', 'true');
     await page.mouse.move(0, 0);
     await nestedGroup.hover();
-    await expect(page.getByTestId('hover-tooltip')).toHaveText('Book 1', { timeout: 2_000 });
+    await expect(page.getByTestId('hover-tooltip')).toHaveText(path, { timeout: 2_000 });
     await page.keyboard.press('Escape');
     await expect(smart).toBeHidden();
   });
@@ -431,7 +456,7 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
 
   test('natural-DPI cap survives Width % lowering, low-res Title artwork warns everywhere, and pre-compile/TOC estimates match compiled counts', async ({
     page,
-  }) => {
+  }, testInfo) => {
     await openStudio(page, { width: 1280, height: 800 });
     await importEpubFromWelcome(
       page,
@@ -511,7 +536,7 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
     // 3. Bundled sample book: pre-compile counts (~32 pp, no blanks), Signatures Map estimate cue,
     //    and Book Options TOC (~5, ~9, ~13) match compiled output exactly.
     await page.getByTestId('btn-close-book-home').click();
-    await page.getByTestId('confirm-close-book').click();
+    if (testInfo.project.name === 'local-native') await page.getByTestId('confirm-close-book').click();
     await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
     await importEpubFromWelcome(
       page,
@@ -634,6 +659,46 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
     await expect(preflight).toBeHidden();
   });
 
+  test('a theme reset keeps the file input locked across Settings visits', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== 'local-native', 'Custom theme.css is a Local Native feature');
+    const id = (name: string) => page.getByTestId(name);
+    const open = async () => {
+      await id('btn-settings').click();
+      await openOptionsSection(page, 'advanced', 'settings-dialog');
+    };
+    await openStudio(page);
+    await open();
+    const picker = id('settings-theme-file-input');
+    const reset = id('settings-reset-theme-css');
+    await picker.setInputFiles({
+      name: 'theme.css', mimeType: 'text/css', buffer: Buffer.from(':root { --q-accent: #1d4e89; }'),
+    });
+    await expect(reset).toBeEnabled();
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    await page.route('**/api/theme.css', async (route) => {
+      if (route.request().method() !== 'DELETE') return route.continue();
+      const response = await route.fetch();
+      await pending;
+      await route.fulfill({ response });
+    });
+    try {
+      await reset.click();
+      await expect(reset).toBeDisabled();
+      await page.keyboard.press('Escape');
+      await expect(id('settings-dialog')).toBeHidden();
+      await open();
+      await expect(picker).toBeDisabled();
+      await expect(reset).toHaveAttribute('aria-busy', 'true');
+      await expect(id('settings-upload-theme-css')).toBeDisabled();
+      await expect(id('settings-upload-theme-css')).not.toHaveAttribute('aria-busy', 'true');
+    } finally {
+      release();
+    }
+    await expect(reset).toBeHidden();
+    await expect(picker).toBeEnabled();
+  });
+
   test('Local Native custom theme.css overrides active accent preset in both Light and Dark modes', async ({
     page,
   }, testInfo) => {
@@ -658,10 +723,10 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
 
     // Activate a non-default bookcloth preset first so cascade specificity is truly tested.
     await page.getByTestId('settings-theme-control').getByRole('radio', { name: 'Light' }).click();
-    await page.getByTestId('settings-accent-forest').click();
+    await page.getByTestId('settings-accent-garnet').click();
     await expect
       .poll(() => page.evaluate(() => document.documentElement.dataset.accent ?? null))
-      .toBe('forest');
+      .toBe('garnet');
 
     const customCss = [
       ':root {',
@@ -686,7 +751,7 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
         timeout: 10_000,
       });
 
-      // Light mode: theme.css :root (0,1,0) must beat active :root:where([data-accent='forest']) (0,1,0).
+      // Light mode: theme.css :root (0,1,0) must beat active :root:where([data-accent='garnet']) (0,1,0).
       await expect.poll(async () => (await readResolvedAccent()).color).toBe('rgb(29, 78, 137)');
 
       // Dark mode: theme.css :root[data-theme='dark'] (0,2,0) must beat dark preset (0,2,0).
@@ -705,7 +770,7 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
         });
       }
       await openOptionsSection(page, 'appearance', 'settings-dialog');
-      await page.getByTestId('settings-accent-garnet').click().catch(() => {});
+      await page.getByTestId('settings-accent-forest').click().catch(() => {});
     }
   });
 
@@ -795,11 +860,7 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
 
     // 2. Impose Options: sections fit without a scroll cue, Signatures Map round-trip handoff, and 0 ms
     //    edit-to-Escape dirty guard.
-    // Dismiss any transient compile toast before opening the modal so it doesn't sit over the dialog footer.
-    const toastDismiss = page.locator('[data-testid^="toast-"] button');
-    while ((await toastDismiss.count()) > 0) {
-      await toastDismiss.first().click();
-    }
+    await dismissVisibleNotices(page);
     await page.getByTestId('ribbon-tab-impose').click();
     await page.getByTestId('ribbon-impose-options').click();
     const imposeDialog = page.getByTestId('impose-options-dialog');
@@ -867,6 +928,56 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
     await expect(captionInput).toHaveValue('Committed on Escape caption');
     await imgDialog.getByRole('button', { name: 'Close' }).click();
     await expect(imgDialog).toBeHidden();
+  });
+
+  test('phone spacing labels center in narrow bands and clear compressed bands', async ({
+    page,
+  }) => {
+    await openStudio(page, { width: 390, height: 844 });
+    await importEpubFromWelcome(page, 'spacing.epub', buildSampleEpub(), 'The Bindery Chronicles');
+    await page.keyboard.press('Control+k');
+    await page.getByTestId('palette-item-chapter-start').click();
+    await page.getByTestId('select-chapter-start').click();
+    await page.getByRole('option', { name: /Same page/i }).click();
+    await page.evaluate(() => document.fonts.ready);
+
+    for (const [field, part, value] of [
+      ['top', 'chapterSink', '120'],
+      ['top', 'chapterSink', '119.5'],
+      ['break', 'inlineGap', '99.5'],
+    ]) {
+      const input = page.getByTestId(`input-chapter-${field}-space`);
+      await input.fill(value);
+      await input.press('Enter');
+      const band = page.getByTestId('book-options-preview').locator(`[data-link="${part}"]`);
+      await band.click();
+      await expect(input).toBeFocused();
+      const label = band.locator('[data-dim] b');
+      await expect(label).toHaveText(`${value} mm`);
+      await expect(label).toBeVisible();
+      const box = (await band.boundingBox())!;
+      const text = (await label.boundingBox())!;
+      expect(text.x).toBeGreaterThan(box.x);
+      expect(text.x + text.width).toBeLessThan(box.x + box.width);
+      expect(Math.abs(text.x + text.width / 2 - (box.x + box.width / 2))).toBeLessThan(1);
+    }
+
+    // A tightly packed title can leave less vertical room than the label needs.
+    await page.getByTestId('select-chapter-label-mode').click();
+    await page.getByRole('option').nth(2).click();
+    const titleSize = page.getByTestId('input-chapter-title-size');
+    await titleSize.fill('30');
+    await titleSize.press('Enter');
+    const stage = page.getByTestId('book-options-preview');
+    const after = stage.locator('[data-link="chapterAfter"]');
+    await after.click();
+    const label = after.locator('[data-dim] b');
+    await expect(label).toBeVisible();
+    const band = (await after.boundingBox())!;
+    const text = (await label.boundingBox())!;
+    expect(band.height).toBeLessThan(text.height);
+    expect(text.x).toBeGreaterThan((await stage.boundingBox())!.x);
+    expect(text.x + text.width).toBeLessThan(band.x);
   });
 
   test('Book Options & Images preview links and Ctrl+wheel on select and number fields', async ({
@@ -1016,18 +1127,22 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
     expect(await dispatchWheel(topSpace, { deltaY: 120, ctrlKey: true })).toBe(true);
     await expect(topSpace).toHaveValue('0');
 
-    // Sink and inline gap share one slot: Same page swaps the sink for the inline gap, linked.
+    // A chapter can open a fresh page or follow text in the same book.
     await page.getByTestId('select-chapter-start').click();
     await page.getByRole('option', { name: /Same page/i }).click();
-    await expect(page.getByTestId('input-chapter-top-space')).toHaveCount(0);
-    await expect(page.getByTestId('input-chapter-break-space')).toBeEnabled();
-    await page.getByTestId('input-chapter-break-space').hover();
-    await expect(previewStage).toHaveAttribute('data-active-link', 'inlineGap');
-    await page
-      .locator('[data-testid="book-options-preview"] [data-link="inlineGap"]')
-      .first()
-      .click();
-    await expect(page.getByTestId('input-chapter-break-space')).toBeFocused();
+    const gap = page.getByTestId('input-chapter-break-space');
+    await expect(topSpace).toHaveValue('0');
+    await expect(gap).toBeEnabled();
+    await topSpace.fill('23');
+    await topSpace.press('Enter');
+    for (const [field, link] of [[gap, 'inlineGap'], [topSpace, 'chapterSink']] as const) {
+      await field.hover();
+      await expect(previewStage).toHaveAttribute('data-active-link', link);
+      const part = previewStage.locator(`[data-link="${link}"]`);
+      await expect(part).toHaveAttribute('data-linked', '');
+      await part.click();
+      await expect(field).toBeFocused();
+    }
 
     await bookDialog.getByRole('button', { name: 'Close Book Options' }).click();
     await expect(bookDialog).toBeHidden();
@@ -1079,6 +1194,53 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
     await imgDialog.getByRole('button', { name: 'Close' }).click();
     await expect(imgDialog).toBeHidden();
   });
+  test('tips clear footers, dismiss buttons and nearby previews even in short dialogs', async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('quire.locale', 'de'));
+    await openStudio(page, { width: 390, height: 780 });
+    await importEpubFromWelcome(page, 'canterville-ghost.epub', TUTORIAL_EPUB);
+    const id = (name: string) => page.getByTestId(name);
+    await expect(id('preview-svg-page-1')).toBeVisible();
+
+    const expectClear = (name: string) =>
+      expectClearTip(page, id(name), '[data-q-dialog-footer], [data-q-dialog-dismiss], [data-agent-watch]');
+
+    await id('ribbon-tab-edit').click();
+    await id('ribbon-book-pages').click();
+    await expectClear('book-pages-show-in-spread');
+    await id('book-pages-close').click();
+    await expect(id('hover-tooltip')).toBeHidden();
+
+    await id('ribbon-tab-edit').click();
+    await id('ribbon-open-images').click();
+    await expectClear('image-toggle-original');
+    await expectClear('image-width-note');
+    await page.keyboard.press('Escape');
+    await expect(id('images-dialog')).toBeHidden();
+    await expect(id('hover-tooltip')).toBeHidden();
+
+    await page.setViewportSize({ width: 390, height: 300 });
+    await id('ribbon-tab-typeset').click();
+    await id('btn-more-typeset-options').click();
+    await expectClear('book-options-preview-fidelity');
+  });
+
+  test('page and status hints keep each other and an open notice readable', async ({ page }) => {
+    await openStudio(page, { width: 390, height: 844 });
+    await importEpubFromWelcome(page, 'canterville-ghost.epub', TUTORIAL_EPUB);
+    const notice = page.getByTestId('toast-stack').locator('[data-q-persistent-overlay]').first();
+    // Hold the import notice open until both directions have been exercised.
+    await notice.focus();
+    const bars = '[data-q-toast-float], [data-testid="status-bar"], [data-q-persistent-overlay]';
+    for (const withNotice of [true, false]) {
+      await expectClearTip(page, page.getByTestId('spread-indicator'), bars);
+      await expectClearTip(page, page.getByTestId('status-telemetry').locator('[data-seg="pages"]'), bars);
+      if (withNotice) {
+        await expect(notice).toBeFocused();
+        await dismissVisibleNotices(page);
+      }
+    }
+  });
+
   test('hover tips show beside lists that sit in the layout and stay off while a menu floats open', async ({
     page,
   }) => {

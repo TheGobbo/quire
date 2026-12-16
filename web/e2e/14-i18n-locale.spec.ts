@@ -262,6 +262,207 @@ test.describe('Locale: unsupported browser language', () => {
 test.describe('Locale: Studio Settings and Command Palette', () => {
   test.use({ locale: 'en-US' });
 
+  test('the search shortcut toggles once per press and leaves composition alone', async ({ page }) => {
+    await openStudio(page);
+    const opener = page.getByTestId('btn-theme-toggle');
+    const input = page.getByTestId('command-palette-input');
+    await opener.focus();
+    for (const modifier of ['Control', 'Meta']) {
+      await page.keyboard.down(modifier);
+      try {
+        await page.keyboard.down('k');
+        await expect(input).toBeFocused();
+        await page.keyboard.down('k');
+        await expect(input).toBeFocused();
+        await page.keyboard.up('k');
+        await input.dispatchEvent('keydown', {
+          key: 'k', ctrlKey: modifier === 'Control', metaKey: modifier === 'Meta', isComposing: true,
+        });
+        await expect(input).toBeFocused();
+        await page.keyboard.down('k');
+        await expect(opener).toBeFocused();
+        await page.keyboard.down('k');
+        await expect(input).toBeHidden();
+      } finally {
+        await page.keyboard.up('k');
+        await page.keyboard.up(modifier);
+      }
+    }
+  });
+
+  test('command results share one selection across pointer, arrows and Tab', async ({ page }) => {
+    await openStudio(page);
+    await page.keyboard.press('Control+k');
+    const palette = page.getByTestId('command-palette');
+    const input = palette.getByRole('combobox');
+    const dismiss = palette.locator('[data-q-dialog-dismiss]');
+    const clear = page.getByTestId('command-palette-clear');
+    const options = palette.getByRole('option');
+    await expect(input).toBeFocused();
+    await options.nth(1).hover();
+    await page.mouse.down();
+    await options.first().hover();
+    await page.mouse.up();
+    await expect(input).toBeFocused();
+    await expect(options.first()).toHaveAttribute('aria-selected', 'true');
+    await page.keyboard.press('ArrowDown');
+    const selected = options.nth(1);
+    await expect(selected).toHaveAttribute('aria-selected', 'true');
+    await expect(input).toHaveAttribute('aria-activedescendant', await selected.evaluate((row) => row.id));
+    await page.keyboard.press('Tab');
+    await expect(dismiss).toBeFocused();
+    await page.keyboard.press('Shift+Tab');
+    await expect(input).toBeFocused();
+    await expect(selected).toHaveAttribute('aria-selected', 'true');
+    const fill = await selected.evaluate((row) => getComputedStyle(row).backgroundColor);
+    await expect(options.first()).not.toHaveCSS('background-color', fill);
+    for (const key of ['ArrowDown', 'ArrowUp', 'Enter']) {
+      await input.dispatchEvent('keydown', { key, isComposing: true });
+      await expect(selected).toHaveAttribute('aria-selected', 'true');
+    }
+
+    for (const query of ['a', 'unmatched-search-xyz']) {
+      await input.fill(query);
+      if (query === 'a') {
+        await expect(options.first()).toHaveAttribute('aria-selected', 'true');
+      } else {
+        await expect(options).toHaveCount(0);
+        await expect(input).not.toHaveAttribute('aria-activedescendant');
+        await page.keyboard.press('Enter');
+        await expect(input).toBeFocused();
+      }
+      await page.keyboard.press('Tab');
+      await expect(clear).toBeFocused();
+      await page.keyboard.press('Tab');
+      await expect(dismiss).toBeFocused();
+      await page.keyboard.press('Tab');
+      await expect(input).toBeFocused();
+    }
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Enter');
+    await expect(input).toBeFocused();
+    await expect(input).toHaveValue('');
+    await expect(options.first()).toHaveAttribute('aria-selected', 'true');
+  });
+
+  test('changing or clearing a search reveals the command Enter will run', async ({ page }) => {
+    await openStudio(page);
+    await page.clock.install();
+    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 60_000);
+    await importEpubFromWelcome(page, 'palette.epub', buildSampleEpub(), 'The Bindery Chronicles');
+    await page.keyboard.press('Control+k');
+    const input = page.getByTestId('command-palette-input');
+    const palette = page.getByTestId('command-palette');
+    const options = palette.getByRole('option');
+    await expect(input).toBeFocused();
+    await page.clock.runFor(32);
+    const notice = palette.getByTestId('toast-ok');
+    await expect(notice).toBeVisible();
+    await page.keyboard.press('Tab');
+    await expect(notice).toBeFocused();
+    await page.keyboard.press('Shift+Tab');
+    await expect(input).toBeFocused();
+    await page.clock.resume();
+    for (const query of ['a', '']) {
+      await options.last().scrollIntoViewIfNeeded();
+      await expect(options.first()).not.toBeInViewport();
+      if (query) await input.fill(query);
+      else await page.getByTestId('command-palette-clear').click();
+      await expect(input).toBeFocused();
+      await expect(options.first()).toHaveAttribute('aria-selected', 'true');
+      await expect(options.first()).toBeInViewport({ ratio: 1 });
+    }
+
+    const target = page.getByTestId('palette-item-margin-inner');
+    const targetId = await target.evaluate((row) => row.id);
+    await expect(target).not.toBeInViewport();
+    const steps = await options.evaluateAll((rows, id) => rows.findIndex((row) => row.id === id), targetId);
+    for (let i = 0; i < steps; i++) await page.keyboard.press('ArrowDown');
+    await expect(target).toBeInViewport({ ratio: 1 });
+    await expect(input).toHaveAttribute('aria-activedescendant', targetId);
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('input-margin-inner')).toBeFocused();
+  });
+
+  test('chapter spacing search focuses the visible field for each chapter start', async ({ page }) => {
+    await openStudio(page);
+    await importEpubFromWelcome(page, 'spacing.epub', buildSampleEpub(), 'The Bindery Chronicles');
+    await page.keyboard.press('Control+k');
+    await page.getByTestId('palette-item-chapter-start').click();
+    const start = page.getByTestId('select-chapter-start');
+    const top = page.getByTestId('input-chapter-top-space');
+    const gap = page.getByTestId('input-chapter-break-space');
+    const search = page.getByTestId('command-palette-input');
+    for (const key of ['typeset.chapterStartSame', 'typeset.chapterStartNext', 'typeset.chapterStartRecto']) {
+      await start.click();
+      await page.getByRole('option', { name: en[key], exact: true }).click();
+      await expect(start).toContainText(en[key]);
+      const same = key === 'typeset.chapterStartSame';
+      const targets = [
+        [en['palette.cmd.chapterSpacing.label'], same ? gap : top],
+        [en['typeset.chapterTopSpace'], top],
+        ...(same ? [[en['typeset.chapterBreakSpace'], gap] as const] : []),
+      ] as const;
+      for (const [query, field] of targets) {
+        await page.keyboard.press('Escape');
+        await expect(page.getByTestId('typeset-craft-dialog')).toBeHidden();
+        await page.keyboard.press('Control+k');
+        await search.fill(query);
+        const command = field === gap ? 'chapter-break-spacing' : 'chapter-spacing';
+        await expect(page.getByTestId(`palette-item-${command}`)).toHaveAttribute('aria-selected', 'true');
+        if (!same) await expect(page.getByTestId('palette-item-chapter-break-spacing')).toHaveCount(0);
+        await search.press('Enter');
+        await expect(field).toBeFocused();
+        await expect(start).toContainText(en[key]);
+        await expect(field).toBeInViewport({ ratio: 1 });
+        await expect(page.getByTestId('spotlight-beacon')).toBeVisible();
+      }
+    }
+  });
+
+  const switchInSettings = async (page: Page, label: string, code: string, catalog: Catalog) => {
+    await page.getByTestId('btn-settings').click();
+    const settings = page.getByTestId('settings-dialog');
+    await expect(settings).toBeVisible();
+    await openOptionsSection(page, 'appearance', 'settings-dialog');
+    await page.getByTestId('settings-locale-select').click();
+    await page.getByRole('option', { name: label, exact: true }).click();
+    await expect(page.locator('html')).toHaveAttribute('lang', code);
+    await expect(settings).toContainText(catalog['settings.title']);
+    expect(await savedLocale(page)).toBe(code);
+    await page.keyboard.press('Escape');
+    await expect(settings).toBeHidden();
+  };
+
+  test('Download follows locale changes during and after an update check without another request', async ({ page }) => {
+    let requests = 0;
+    let pending = Promise.resolve();
+    await page.route('**/release.json', async (route) => {
+      requests++;
+      await pending;
+      await route.fulfill({ json: {} });
+    });
+    await page.goto('/download');
+    const check = page.getByTestId('download-check-updates');
+    await expect(check).toBeEnabled();
+    const initial = requests;
+    const [during, after] = LOCALIZED_PAGES;
+    let release!: () => void;
+    pending = new Promise<void>((resolve) => { release = resolve; });
+    try {
+      await check.press('Enter');
+      await switchInSettings(page, during.label, during.code, during.studio);
+      await expect(check).toHaveText(during.studio['settings.checkingUpdates']);
+    } finally {
+      release();
+    }
+    const status = page.getByTestId('download-update-status');
+    await expect(status).toHaveText(during.studio['settings.updateOffline']);
+    await switchInSettings(page, after.label, after.code, after.studio);
+    await expect(status).toHaveText(after.studio['settings.updateOffline']);
+    expect(requests).toBe(initial + 1);
+  });
+
   test('switches Studio language live across all 5 locales with diacritic/umlaut-insensitive Command Palette search', async ({
     page,
   }, testInfo) => {
@@ -271,20 +472,6 @@ test.describe('Locale: Studio Settings and Command Palette', () => {
       : 'palette.cmd.browserShelf.label';
     await page.goto('/studio');
     await expectWelcomeIn(page, en, pt);
-
-    const switchInSettings = async (label: string, code: string, catalog: Catalog) => {
-      await page.getByTestId('btn-settings').click();
-      const settings = page.getByTestId('settings-dialog');
-      await expect(settings).toBeVisible();
-      await openOptionsSection(page, 'appearance', 'settings-dialog');
-      await page.getByTestId('settings-locale-select').click();
-      await page.getByRole('option', { name: label, exact: true }).click();
-      await expect(page.locator('html')).toHaveAttribute('lang', code);
-      await expect(settings).toContainText(catalog['settings.title']);
-      expect(await savedLocale(page)).toBe(code);
-      await page.keyboard.press('Escape');
-      await expect(settings).toBeHidden();
-    };
 
     const paletteChecks = [
       {
@@ -325,7 +512,7 @@ test.describe('Locale: Studio Settings and Command Palette', () => {
     const input = page.getByTestId('command-palette-input');
 
     for (const check of paletteChecks) {
-      await switchInSettings(check.label, check.code, check.catalog);
+      await switchInSettings(page, check.label, check.code, check.catalog);
       await expectWelcomeIn(page, check.catalog, en);
 
       // Diacritics/umlauts are optional, and English keywords still match in every locale.
@@ -353,14 +540,24 @@ test.describe('Locale: Studio Settings and Command Palette', () => {
     await page.keyboard.press('Control+k');
     await expect(palette).toBeVisible();
     await input.fill('ausschiessen');
-    await expect(page.getByTestId('palette-item-impose')).toContainText(de['palette.cmd.impose.label']);
+    await expect(page.getByTestId('palette-item-impose')).toContainText(de['impose.imposeAndView']);
     await input.fill('satzprufer');
     await expect(page.getByTestId('palette-item-inspector')).toContainText(de['palette.cmd.inspector.label']);
     await page.keyboard.press('Escape');
     await expect(palette).toBeHidden();
 
+    // The complete word in "In-folio" wins over a partial match in "Folios".
+    await switchInSettings(page, 'Français', 'fr', fr);
+    await page.keyboard.press('Control+k');
+    await input.fill('folio');
+    await expect(page.getByTestId('palette-item-impose-format')).toHaveAttribute('aria-selected', 'true');
+    await input.fill('folios');
+    await expect(page.getByTestId('palette-item-pageNumbers')).toHaveAttribute('aria-selected', 'true');
+    await page.keyboard.press('Escape');
+    await expect(palette).toBeHidden();
+
     // And back to English.
-    await switchInSettings('English', 'en', en);
+    await switchInSettings(page, 'English', 'en', en);
     await page.getByTestId('btn-command-palette').click();
     await input.fill('settings');
     await expect(page.getByTestId('palette-item-settings')).toContainText(en['palette.cmd.settings.label']);
@@ -488,78 +685,46 @@ test.describe('Locale: pt-BR Studio completeness and error framing', () => {
   });
 });
 
-/**
- * Impose & Sewing Options preview tabs in every locale and width: each tab shows its icon or its
- * label, never both or neither; once one tab folds to its icon, every unselected tab does and the
- * selected one keeps its text; the control row never scrolls; the selected tab stays in view.
- */
-const PREVIEW_TABS = [
-  'impose-preview-folding',
-  'impose-preview-sheet',
-  'impose-preview-duplex',
-  'impose-preview-creep-tab',
+const PREVIEW_SWITCHES = [
+  ['typeset', 'btn-more-typeset-options', 'book-preview-mode', 3],
+  ['impose', 'ribbon-impose-options', 'impose-preview-mode', 4],
 ] as const;
 
 for (const locale of ['en-US', 'pt-BR', 'es', 'fr', 'de'] as const) {
-  test.describe(`Locale: ${locale} Impose preview tabs`, () => {
+  test.describe(`Locale: ${locale} Book and Impose preview tabs`, () => {
     test.use({ locale });
 
-    test('preview tabs fold to icons only when needed and keep the selected tab in view', async ({ page }) => {
-      await page.setViewportSize({ width: 1366, height: 768 });
-      await page.goto('/studio');
-      await startTutorialFromWelcome(page);
-      await expect(page.getByTestId('project-title')).toHaveText('The Canterville Ghost');
-      await closeTutorialGuide(page);
-      await page.getByTestId('ribbon-tab-impose').click();
-      await page.getByTestId('ribbon-impose-options').click();
-      await expect(page.getByTestId('impose-options-dialog')).toBeVisible();
-      const pane = page.getByTestId('impose-options-preview');
-
-      for (const width of [390, 1024, 1366]) {
-        await page.setViewportSize({ width, height: width === 390 ? 844 : 768 });
-        for (const tab of PREVIEW_TABS) {
-          await page.getByTestId(tab).click();
-          await expect(page.getByTestId(tab)).toHaveAttribute('aria-checked', 'true');
-          await expect
-            .poll(() =>
-              pane.evaluate((el) => {
-                const problems: string[] = [];
-                const shown = (e: Element | null) =>
-                  !!e && getComputedStyle(e).display !== 'none' && e.getBoundingClientRect().width > 0;
-                const control = el.querySelector('[data-testid="impose-preview-mode"]')!;
-                const items = [...control.querySelectorAll<HTMLElement>('[data-q-slot="segmented-item"]')].map(
-                  (item) => ({
-                    id: item.dataset.testid ?? '?',
-                    selected: item.getAttribute('aria-checked') === 'true',
-                    icon: shown(item.querySelector('[data-q-slot="segmented-icon"]')),
-                    label: shown(item.querySelector('[data-q-slot="segmented-label"]')),
-                    box: item.getBoundingClientRect(),
-                  }),
-                );
-                for (const it of items) {
-                  if (it.icon === it.label) problems.push(`${it.id}: icon ${it.icon}, label ${it.label}`);
-                }
-                if (items.some((it) => it.icon && !it.label)) {
-                  for (const it of items) {
-                    if (it.selected && !it.label) problems.push(`${it.id}: selected tab without text`);
-                    if (!it.selected && it.label) problems.push(`${it.id}: unselected tab keeps text`);
-                  }
-                }
-                const row = el.firstElementChild as HTMLElement;
-                if (row.scrollWidth > row.clientWidth) {
-                  problems.push(`row scrolls: ${row.scrollWidth} > ${row.clientWidth}`);
-                }
-                const wrapper = control.parentElement!.getBoundingClientRect();
-                const sel = items.find((it) => it.selected)!.box;
-                if (sel.left < wrapper.left - 0.5 || sel.right > wrapper.right + 0.5) {
-                  problems.push(`selected tab outside its wrapper: ${sel.left}..${sel.right} vs ${wrapper.left}..${wrapper.right}`);
-                }
-                return problems;
-              }),
-              { message: `${locale} at ${width}px, ${tab} selected` },
-            )
-            .toEqual([]);
+    test('preview tabs keep every label visible and reachable as the active tools change', async ({ page }) => {
+      await openStudio(page, { width: 1366, height: 768 });
+      await importEpubFromWelcome(page, 'preview.epub', buildSampleEpub(), 'The Bindery Chronicles');
+      for (const [tab, open, switchId, count] of PREVIEW_SWITCHES) {
+        await page.getByTestId(`ribbon-tab-${tab}`).click();
+        await page.getByTestId(open).click();
+        const control = page.getByTestId(switchId);
+        const choices = control.getByRole('radio');
+        await expect(choices).toHaveCount(count);
+        for (const width of [390, 641, 760, 1024, 1366]) {
+          await page.setViewportSize({ width, height: width === 390 ? 844 : 768 });
+          await choices.first().click();
+          for (let i = 0; i < count; i++) {
+            if (i > 0) await choices.nth(i - 1).press('ArrowRight');
+            await expect(choices.nth(i)).toHaveAttribute('aria-checked', 'true');
+            await expect.poll(() => control.evaluate((el) => {
+              const row = el.closest('[data-q-slot="preview-row"]')!;
+              const bounds = el.getBoundingClientRect();
+              if (row.scrollWidth > row.clientWidth + 1 || el.scrollWidth > el.clientWidth + 1) return false;
+              return [...el.querySelectorAll('[role="radio"]')].every((item) => {
+                const label = item.querySelector('[data-q-slot="segmented-label"]')!;
+                const box = item.getBoundingClientRect();
+                return label.clientWidth > 0 && label.scrollWidth <= label.clientWidth + 1 &&
+                  box.left >= bounds.left - 0.5 && box.right <= bounds.right + 0.5 &&
+                  item.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+              });
+            }), `${locale} ${switchId} at ${width}px, mode ${i + 1}`).toBe(true);
+          }
         }
+        await page.keyboard.press('Escape');
+        await expect(control).toBeHidden();
       }
     });
   });
@@ -660,6 +825,53 @@ const reviewPanelMisfits = (page: Page, panelId: string) =>
     }
     return problems;
   }, panelId);
+
+test.describe('French chapter grouping', () => {
+  test.use({ locale: 'fr-FR' });
+
+  test('the picker inflects selection, group size and word counts independently', async ({ page }) => {
+    const id = (name: string) => page.getByTestId(name);
+    await openStudio(page);
+    await id('input-import-file').setInputFiles({
+      name: 'chapitres.md', mimeType: 'text/markdown',
+      buffer: Buffer.from('# A\n\nDébut\n\n# B\n\nSuite\n\n# C\n\n# D\n\nLa fin'),
+    });
+    await id('tree-node-1').click();
+    await id('ribbon-tab-structure').click();
+    await id('ribbon-group-nodes').click();
+    await id('confirm-group-nodes').click();
+    const dialog = id('group-nodes-dialog');
+    await expect(dialog).toBeHidden();
+    await id('ribbon-group-nodes').click();
+    for (const label of ['1 élément', '1 mot', '0 mot', '2 mots']) {
+      await expect(id('group-node-picker').getByText(label, { exact: true })).toBeVisible();
+    }
+    const selected = dialog.getByRole('checkbox', { checked: true });
+    await expect(dialog.getByText('1 sélectionné', { exact: true })).toBeVisible();
+    await selected.click();
+    await expect(dialog.getByText('0 sélectionné', { exact: true })).toBeVisible();
+    await id('group-member-2').click();
+    await id('group-member-3').click();
+    await expect(dialog.getByText('2 sélectionnés', { exact: true })).toBeVisible();
+  });
+});
+
+test.describe('German Smart Typography', () => {
+  test.use({ locale: 'de' });
+
+  test('compound rule names fit beside both fallback and manuscript examples', async ({ page }) => {
+    await openStudio(page, { width: 760, height: 700 });
+    await page.getByTestId('input-import-file').setInputFiles({
+      name: 'rules.md',
+      mimeType: 'text/markdown',
+      buffer: Buffer.from('# Erstes Kapitel\n\nEin Buch...'),
+    });
+    await page.getByTestId('ribbon-tab-edit').click();
+    await page.getByTestId('ribbon-smart-typography').click();
+    await expect(page.getByTestId('edit-totals')).toContainText('1');
+    await expect.poll(() => reviewPanelMisfits(page, 'edit-rules-pane')).toEqual([]);
+  });
+});
 
 for (const locale of ['en-US', 'pt-BR', 'es', 'fr', 'de'] as const) {
   test.describe(`Locale: ${locale} docked review panel`, () => {

@@ -3,17 +3,19 @@ use serde::{Deserialize, Serialize};
 use crate::diagnostics::StructuredWarning;
 use crate::model::{
     CreepMode, DEFAULT_PAPER_CALIPER_MM, ImpositionFormat, ImpositionSpec, MAX_CREEP_MM,
-    MAX_FLYLEAVES, MAX_PREVIEW_LOGICAL_PAGES, MAX_SEWING_STATIONS, MAX_SHEETS_PER_SIGNATURE,
-    PagePositioning, ScalingMode, SewingMarkStyle, SewingMarksMode, SignaturePlan, SourceRotation,
-    TRIM_MIN_MARGIN_MM,
+    MAX_PREVIEW_LOGICAL_PAGES, MAX_SEWING_STATIONS, PagePositioning, ScalingMode, SewingMarksMode,
+    SignaturePlan, SourceRotation, TRIM_MIN_MARGIN_MM,
 };
 
-use super::MM_TO_PT;
-use super::fold::{
-    bifolium_creeps, bifolium_index, build_side_cells_from_layout, cell_creep, creep_step,
-    primary_spine_fold_x,
+use super::fold::{CellPages, bifolium_creeps, bifolium_index, creep_step, primary_spine_fold_x};
+use super::plan::{
+    imposition_plan_structured_warnings, plan_signatures_for_document, plan_signatures_for_spec,
 };
-use super::plan::{parse_page_range, plan_signatures_for_document};
+use super::{MM_TO_PT, PageSource, SewingLayout};
+
+// PDF generators round nominally equal boxes differently. Use the same
+// half-point tolerance for 1:1 placement and for the common cut lines.
+pub(super) const PAGE_SIZE_TOLERANCE_PT: f64 = 0.5;
 
 pub(super) fn compute_placement_scale(
     src_w: f64,
@@ -24,7 +26,9 @@ pub(super) fn compute_placement_scale(
 ) -> f64 {
     match mode {
         ScalingMode::Original => {
-            if src_w <= avail_w + 0.5 && src_h <= avail_h + 0.5 {
+            if src_w <= avail_w + PAGE_SIZE_TOLERANCE_PT
+                && src_h <= avail_h + PAGE_SIZE_TOLERANCE_PT
+            {
                 1.0
             } else {
                 (avail_w / src_w).min(avail_h / src_h)
@@ -99,19 +103,17 @@ pub(super) fn cell_origin(
     (px0, py0)
 }
 
-/// Computes the sheet-clamped vertical `[bot_y, top_y]` bounds of a placed page in `row` for print marks.
-/// Works identically in points or millimetres as long as `cell_h`, `avail_h`, `margin`, and `placed_h`
-/// share the same unit.
+/// Vertical extent of the trimmed page in a row, clipped to the physical sheet (mm).
 pub(super) fn placed_row_vertical_span(
     spec: &ImpositionSpec,
     row: usize,
-    rows: usize,
-    cell_h: f64,
-    avail_h: f64,
-    margin: f64,
     placed_h: f64,
 ) -> (f64, f64) {
-    let sheet_h = cell_h * rows as f64;
+    let rows = spec.format.layout().rows;
+    let sheet_h = spec.sheet_height_mm;
+    let cell_h = sheet_h / rows as f64;
+    let margin = spec.sheet_margin_mm.max(0.0);
+    let (_, avail_h) = spec.cell_available_mm();
     let (_, raw_bot) = cell_origin(
         spec, 0, row, rows, 0.0, cell_h, 0.0, avail_h, margin, 0.0, placed_h, 0.0,
     );
@@ -186,6 +188,8 @@ pub struct PlacedCellGeometry {
     /// Nesting index of this page's bifolium in its signature (`0` = outermost). It indexes
     /// `ImpositionPreviewResult::bifolium_creep_mm`.
     pub bifolium: usize,
+    // One-based after range selection. Blank and schematic slots have no source.
+    pub source_page: Option<usize>,
 }
 
 /// Full sheet-side geometry returned to the Studio preview (exact mirror of what `impose_pdf` draws).
@@ -225,6 +229,8 @@ pub struct ThroughCellGeometry {
     pub y: f64,
     pub w: f64,
     pub h: f64,
+    // One-based, unchanged by the through-paper mirror.
+    pub source_page: Option<usize>,
 }
 
 /// A sheet held to the light: its front face and the other side's pages seen through the paper.
@@ -270,6 +276,7 @@ fn light_table_geometry(front: SheetGeometry, back: &SheetGeometry) -> LightTabl
             y: c.y,
             w: c.w,
             h: c.h,
+            source_page: c.source_page,
         })
         .collect();
     LightTableGeometry {
@@ -317,6 +324,20 @@ pub struct ImpositionSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub source_turn_suggestion: Option<SourceTurnSuggestion>,
+    // Absent when sewing marks are off or the requested holes cannot be printed distinctly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub sewing_layout: Option<SewingLayout>,
+}
+
+// A relative selection follows changes to the plan without guessing an index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum PreviewSheetTarget {
+    Innermost,
+    InnermostOfLargest,
 }
 
 /// Stateless query describing which sheet side and book context to preview. Nothing stores it,
@@ -329,12 +350,12 @@ pub struct ImpositionPreviewQuery {
     #[serde(default)]
     #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
     pub is_back: bool,
-    #[serde(default)]
-    #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
-    pub sheet_in_sig: usize,
-    #[serde(default)]
-    #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
-    pub sig_index: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional))]
+    pub sheet_in_sig: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional))]
+    pub sig_index: Option<usize>,
     #[serde(default)]
     #[cfg_attr(feature = "schemars", schemars(range(min = 0, max = 100_000)))]
     pub logical_pages: Option<usize>,
@@ -360,6 +381,45 @@ pub struct ImpositionPreviewQuery {
     #[serde(default)]
     #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
     pub include_light_table: bool,
+    // The outer edge faces the fold when a range exchanges recto and verso.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 0.0)))]
+    pub margin_outer_mm: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheet_target: Option<PreviewSheetTarget>,
+}
+
+impl ImpositionPreviewQuery {
+    // An omitted index defaults to zero. An explicit one must be honored, even if it is zero.
+    fn resolve_sheet(&self, sizes: &[usize], largest: usize) -> Result<(usize, usize), String> {
+        let signature = match (self.sheet_target, self.sig_index) {
+            (Some(PreviewSheetTarget::InnermostOfLargest), Some(_)) => {
+                return Err("innermost_of_largest cannot specify a signature index".into());
+            }
+            (Some(PreviewSheetTarget::InnermostOfLargest), None) => largest,
+            (_, index) => index.unwrap_or(0),
+        };
+        let Some(&sheets) = sizes.get(signature) else {
+            return Err(format!(
+                "signature index {signature} is out of range ({} signatures, zero-based)",
+                sizes.len()
+            ));
+        };
+        let sheet = match (self.sheet_target, self.sheet_in_sig) {
+            (Some(_), Some(_)) => {
+                return Err("a relative sheet target cannot specify a sheet index".into());
+            }
+            (Some(_), None) => sheets - 1,
+            (None, index) => index.unwrap_or(0),
+        };
+        if sheet >= sheets {
+            return Err(format!(
+                "sheet index {sheet} is out of range for signature index {signature} ({sheets} sheets, zero-based)"
+            ));
+        }
+        Ok((signature, sheet))
+    }
 }
 
 /// Single-source-of-truth imposition preview payload returned by Rust to the Studio UI.
@@ -377,17 +437,24 @@ pub struct ImpositionPreviewResult {
     pub summary: ImpositionSummary,
     /// Warnings for the previewed spec that the query gave enough context to judge.
     pub structured_warnings: Vec<StructuredWarning>,
+    // Zero-based position actually drawn, including for a relative selection.
+    pub sig_index: usize,
+    pub sheet_index: usize,
 }
 
 /// Creep (mm) that aligns the fore-edges of the largest signature: the innermost bifolium
 /// wraps `max_sheets_in_sig * spine_fold_layers - 1` outer layers of paper, pushing out by
-/// roughly one leaf caliper per wrapped layer. Capped at the `creep_mm` maximum.
-fn caliper_creep_mm(caliper_mm: f64, max_sheets_in_sig: usize, format: ImpositionFormat) -> f64 {
+/// roughly one leaf caliper per wrapped layer. Keep the uncapped value for preflight.
+pub(super) fn caliper_creep_mm(
+    caliper_mm: f64,
+    max_sheets_in_sig: usize,
+    format: ImpositionFormat,
+) -> f64 {
     let total_bifolia = max_sheets_in_sig * format.spine_fold_layers();
     if total_bifolia <= 1 || !caliper_mm.is_finite() || caliper_mm <= 0.0 {
         return 0.0;
     }
-    (caliper_mm * (total_bifolia - 1) as f64).min(MAX_CREEP_MM)
+    caliper_mm * (total_bifolia - 1) as f64
 }
 
 /// `caliper_creep_mm` rounded to 0.05 mm, offered as a starting value for manual `creep_mm`.
@@ -396,7 +463,8 @@ pub fn suggested_creep_mm(
     max_sheets_in_sig: usize,
     format: ImpositionFormat,
 ) -> f64 {
-    (caliper_creep_mm(caliper_mm, max_sheets_in_sig, format) * 20.0).round() / 20.0
+    (caliper_creep_mm(caliper_mm, max_sheets_in_sig, format).min(MAX_CREEP_MM) * 20.0).round()
+        / 20.0
 }
 
 /// Total creep (mm) the imposer applies for `spec` on a plan whose largest signature has
@@ -408,63 +476,28 @@ pub fn effective_creep_mm(spec: &ImpositionSpec, caliper_mm: f64, max_sheets_in_
     }
     match spec.creep_mode {
         CreepMode::Manual => spec.creep_mm,
-        CreepMode::Auto => caliper_creep_mm(caliper_mm, max_sheets_in_sig, spec.format),
+        CreepMode::Auto => {
+            caliper_creep_mm(caliper_mm, max_sheets_in_sig, spec.format).min(MAX_CREEP_MM)
+        }
     }
 }
 
-/// Structured `creep_excessive` warning when the creep applied to `plan` leaves less than 2 mm of
-/// the typeset inner margin. Imported PDFs carry no known margin, so callers skip it for them.
-pub(crate) fn creep_excessive_structured_warning(
+/// Quarto and Sextodecimo have square grids. Swapping the sheet axes
+/// changes the fit exactly as a quarter turn of every placed page would.
+pub(super) fn orientation_warning(
     spec: &ImpositionSpec,
-    caliper_mm: f64,
-    plan: &SignaturePlan,
-    margin_inner_mm: f64,
+    fit: SourceFit,
+    turned_scale: f64,
 ) -> Option<StructuredWarning> {
-    let max_sheets_in_sig = plan.sheets_per_sig.iter().copied().max().unwrap_or(1);
-    let creep = effective_creep_mm(spec, caliper_mm, max_sheets_in_sig);
-    (creep > 0.0 && creep >= margin_inner_mm - 2.0)
-        .then(|| StructuredWarning::creep_excessive(creep, margin_inner_mm))
-}
-
-/// Returns structured sheet-orientation guidance when Quarto (2×2) or Sextodecimo (4×4) runs on a
-/// landscape sheet with portrait placed pages that must shrink to fit, where switching the sheet
-/// to portrait yields a meaningfully larger placed page scale.
-pub(crate) fn sheet_orientation_mismatch_structured_warning(
-    spec: &ImpositionSpec,
-    source_page_mm: Option<(f64, f64)>,
-    upright_source: bool,
-) -> Option<StructuredWarning> {
+    let (page_w, page_h) = fit.source_mm;
     if !matches!(
         spec.format,
         ImpositionFormat::Quarto | ImpositionFormat::Sextodecimo
-    ) {
-        return None;
-    }
-    if spec.sheet_width_mm <= spec.sheet_height_mm + 0.5 {
-        return None;
-    }
-    let (raw_w, raw_h) = source_page_mm?;
-    let (page_w, page_h) = if upright_source {
-        (raw_w, raw_h)
-    } else {
-        spec.placed_source_dims(raw_w, raw_h)
-    };
-    if page_h <= page_w + 0.5 {
-        return None;
-    }
-    let (land_avail_w, land_avail_h) = spec.cell_available_mm();
-    let landscape_scale = (land_avail_w / page_w).min(land_avail_h / page_h).min(1.0);
-    if landscape_scale >= 0.999 {
-        return None;
-    }
-    let mut portrait_spec = spec.clone();
-    std::mem::swap(
-        &mut portrait_spec.sheet_width_mm,
-        &mut portrait_spec.sheet_height_mm,
-    );
-    let (port_avail_w, port_avail_h) = portrait_spec.cell_available_mm();
-    let portrait_scale = (port_avail_w / page_w).min(port_avail_h / page_h).min(1.0);
-    if portrait_scale <= landscape_scale + 0.01 {
+    ) || spec.sheet_width_mm <= spec.sheet_height_mm + 0.5
+        || page_h <= page_w + 0.5
+        || fit.scale >= 0.999
+        || turned_scale.min(1.0) <= fit.scale + 0.01
+    {
         return None;
     }
     Some(StructuredWarning::sheet_orientation_mismatch(
@@ -476,6 +509,73 @@ pub(crate) fn sheet_orientation_mismatch_structured_warning(
     ))
 }
 
+pub(crate) fn sheet_orientation_mismatch_structured_warning(
+    spec: &ImpositionSpec,
+    source_page_mm: Option<(f64, f64)>,
+    upright_source: bool,
+) -> Option<StructuredWarning> {
+    let fit = SourceFit::new(spec, Some(source_page_mm?), upright_source);
+    orientation_warning(spec, fit, fit.turned_scale(spec))
+}
+
+/// Keep the measured size after the source turn. Recovering it by dividing
+/// scaled lengths can make a square page appear to shrink when turned.
+#[derive(Clone, Copy)]
+pub(super) struct SourceFit {
+    pub source_mm: (f64, f64),
+    pub scale: f64,
+}
+
+impl SourceFit {
+    pub fn new(spec: &ImpositionSpec, source: Option<(f64, f64)>, upright: bool) -> Self {
+        let (w, h) = match source {
+            Some((w, h)) if !upright => spec.placed_source_dims(w, h),
+            Some(size) => size,
+            None => spec.cell_available_mm(),
+        };
+        Self {
+            source_mm: (w, h),
+            scale: Self::scale_mm(spec, w, h),
+        }
+    }
+
+    fn scale_mm(spec: &ImpositionSpec, w: f64, h: f64) -> f64 {
+        let (avail_w, avail_h) = spec.cell_available_mm();
+        compute_placement_scale(
+            w * MM_TO_PT,
+            h * MM_TO_PT,
+            avail_w * MM_TO_PT,
+            avail_h * MM_TO_PT,
+            spec.scaling_mode,
+        )
+    }
+
+    pub fn placed_mm(self) -> (f64, f64) {
+        (self.source_mm.0 * self.scale, self.source_mm.1 * self.scale)
+    }
+
+    pub fn turned_scale(self, spec: &ImpositionSpec) -> f64 {
+        Self::scale_mm(spec, self.source_mm.1, self.source_mm.0)
+    }
+
+    pub fn turn_suggestion(
+        self,
+        spec: &ImpositionSpec,
+        turned_scale: f64,
+    ) -> Option<SourceTurnSuggestion> {
+        let (avail_w, avail_h) = spec.cell_available_mm();
+        let (w, h) = self.source_mm;
+        (spec.source_rotation == SourceRotation::None
+            && (w > h) != (avail_w > avail_h)
+            && self.scale < 0.999
+            && turned_scale > self.scale + 0.005)
+            .then_some(SourceTurnSuggestion {
+                scale: self.scale,
+                turned_scale,
+            })
+    }
+}
+
 /// Computes `ImpositionSummary` for a volume or preview without generating a full PDF.
 pub fn compute_imposition_summary(
     spec: &ImpositionSpec,
@@ -485,62 +585,11 @@ pub fn compute_imposition_summary(
     max_sheets_in_sig: usize,
 ) -> ImpositionSummary {
     let layout = spec.format.layout();
-    let (avail_w, avail_h) = spec.cell_available_mm();
-    let (src_w, src_h) = match source_page_mm {
-        Some((w, h)) => {
-            if upright_source {
-                (w, h)
-            } else {
-                spec.placed_source_dims(w, h)
-            }
-        }
-        None => (avail_w, avail_h),
-    };
-    let scale = compute_placement_scale(
-        src_w * MM_TO_PT,
-        src_h * MM_TO_PT,
-        avail_w * MM_TO_PT,
-        avail_h * MM_TO_PT,
-        spec.scaling_mode,
-    );
-    let placed_w = src_w * scale;
-    let placed_h = src_h * scale;
-    let (_, _, _, _, trim_room, trim_clearance_mm) =
-        compute_trim_bounds_mm(spec, placed_w, placed_h);
-    let rows = layout.rows;
-    let sheet_h = spec.sheet_height_mm;
-    let (seg_bot, seg_top) = placed_row_vertical_span(
-        spec,
-        0,
-        rows,
-        sheet_h / rows as f64,
-        avail_h,
-        spec.sheet_margin_mm.max(0.0),
-        placed_h,
-    );
-
-    // Suggest a 90° source rotation for imported PDFs whose pages lie cross-grain against the cell.
-    let source_turn_suggestion = if !upright_source && spec.source_rotation == SourceRotation::None
-    {
-        source_page_mm.and_then(|(pw, ph)| {
-            let turned_scale = compute_placement_scale(
-                ph * MM_TO_PT,
-                pw * MM_TO_PT,
-                avail_w * MM_TO_PT,
-                avail_h * MM_TO_PT,
-                spec.scaling_mode,
-            );
-            let page_landscape = pw > ph;
-            let cell_landscape = avail_w > avail_h;
-            if page_landscape != cell_landscape && scale < 0.999 && turned_scale > scale + 0.005 {
-                Some(SourceTurnSuggestion {
-                    scale,
-                    turned_scale,
-                })
-            } else {
-                None
-            }
-        })
+    let fit = SourceFit::new(spec, source_page_mm, upright_source);
+    let (placed_w, placed_h) = fit.placed_mm();
+    let marks = PrintMarkVisibility::for_placed_page(spec, placed_w, placed_h);
+    let source_turn_suggestion = if !upright_source && source_page_mm.is_some() {
+        fit.turn_suggestion(spec, fit.turned_scale(spec))
     } else {
         None
     };
@@ -550,15 +599,15 @@ pub fn compute_imposition_summary(
         pages_per_sheet: layout.pages_per_sheet,
         spine_fold_layers: layout.spine_fold_layers,
         max_sewing_stations: MAX_SEWING_STATIONS,
+        sewing_layout: SewingLayout::for_sheet(spec, placed_h),
         back_needs_180: spec.back_needs_180_rotation(),
         centerfold_is_back: layout.centerfold_is_back,
         vertical_fold_fracs: layout.vertical_fold_fracs.to_vec(),
         horizontal_fold_fracs: layout.horizontal_fold_fracs.to_vec(),
-        trim_suppressed: !trim_room,
-        trim_clearance_mm,
+        trim_suppressed: marks.trim_suppressed,
+        trim_clearance_mm: marks.trim_clearance_mm,
         trim_min_margin_mm: TRIM_MIN_MARGIN_MM,
-        spine_bounds_suppressed: !spine_tick_fits(seg_bot, sheet_h)
-            && !spine_tick_fits(seg_top, sheet_h),
+        spine_bounds_suppressed: marks.spine_head_suppressed && marks.spine_tail_suppressed,
         suggested_creep_mm: suggested_creep_mm(caliper_mm, max_sheets_in_sig, spec.format),
         effective_creep_mm: total_creep,
         creep_step_mm: creep_step(total_creep, max_sheets_in_sig, spec.format),
@@ -566,53 +615,131 @@ pub fn compute_imposition_summary(
     }
 }
 
-/// Computes `(left_x, right_x, bot_y, top_y, has_trim_room, min_clearance_mm)` from placed page
-/// dimensions (mm) using `FoldLayout`. Shared identically by `compute_imposition_summary` and
-/// `compute_sheet_marks_mm`.
-pub(super) fn compute_trim_bounds_mm(
-    spec: &ImpositionSpec,
-    placed_w_mm: f64,
-    placed_h_mm: f64,
-) -> (f64, f64, f64, f64, bool, f64) {
-    let layout = spec.format.layout();
-    let sheet_w = spec.sheet_width_mm;
-    let sheet_h = spec.sheet_height_mm;
-    let rows = layout.rows;
-    let cell_h = sheet_h / rows as f64;
-    let margin = spec.sheet_margin_mm.max(0.0);
-    let (avail_w, avail_h) = spec.cell_available_mm();
+// PDF mark coordinates use thousandths of a point. A smaller round-trip
+// difference in nominally exact sheet margins must not change mark visibility.
+const MARK_PRECISION_MM: f64 = 0.001 / MM_TO_PT;
 
-    let (left_x, right_x) = match spec.page_positioning {
-        PagePositioning::SpineAligned => {
-            let left_fold = sheet_w * layout.spine_fold_fracs[0];
-            let right_fold = sheet_w * layout.spine_fold_fracs[layout.spine_fold_fracs.len() - 1];
-            (
-                (left_fold - placed_w_mm).max(0.0),
-                (right_fold + placed_w_mm).min(sheet_w),
-            )
-        }
-        PagePositioning::Centered => {
-            let pad = (avail_w - placed_w_mm) * 0.5;
-            (
-                (margin + pad).max(0.0),
-                (sheet_w - margin - pad).min(sheet_w),
-            )
-        }
-    };
-    let (bot_y, _) = placed_row_vertical_span(spec, 0, rows, cell_h, avail_h, margin, placed_h_mm);
-    let (_, top_y) =
-        placed_row_vertical_span(spec, rows - 1, rows, cell_h, avail_h, margin, placed_h_mm);
-    let clearance = left_x.min(bot_y).max(0.0);
-    let trim_room = left_x >= TRIM_MIN_MARGIN_MM && bot_y >= TRIM_MIN_MARGIN_MM;
-    (left_x, right_x, bot_y, top_y, trim_room, clearance)
+/// Space available for the requested marks, independent of the chosen print pass.
+pub(crate) struct PrintMarkVisibility {
+    pub trim_suppressed: bool,
+    pub trim_clearance_mm: f64,
+    pub spine_head_suppressed: bool,
+    pub spine_tail_suppressed: bool,
+    pub collation_capacity: usize,
+    pub(super) left_x: f64,
+    right_x: f64,
+    bot_y: f64,
+    top_y: f64,
+    spine_head_y: f64,
+    collation_top_y: f64,
+    collation_span_mm: f64,
 }
 
-/// A head or tail spine tick never prints this close to the sheet edge, where printers cannot.
-const SPINE_TICK_DEAD_ZONE_MM: f64 = 4.5;
+impl PrintMarkVisibility {
+    /// The remaining 28% separates adjacent bars. Below 1 mm we flag dense bars
+    /// but keep scaling them down so their printed positions stay distinct.
+    const BAR_FRACTION: f64 = 0.72;
+    const READABLE_BAR_MM: f64 = 1.0;
 
-/// Whether a head or tail spine tick at height `y` has room to print on a sheet `sheet_h` tall.
-fn spine_tick_fits(y: f64, sheet_h: f64) -> bool {
-    y >= SPINE_TICK_DEAD_ZONE_MM && y <= sheet_h - SPINE_TICK_DEAD_ZONE_MM
+    pub(crate) fn for_placed_page(
+        spec: &ImpositionSpec,
+        placed_w_mm: f64,
+        placed_h_mm: f64,
+    ) -> Self {
+        let layout = spec.format.layout();
+        let (avail_w, _) = spec.cell_available_mm();
+        let left_x = match spec.page_positioning {
+            PagePositioning::SpineAligned => {
+                spec.sheet_width_mm * layout.spine_fold_fracs[0] - placed_w_mm
+            }
+            PagePositioning::Centered => spec.sheet_margin_mm + (avail_w - placed_w_mm) * 0.5,
+        }
+        .max(0.0);
+        let (bot_y, spine_head_y) = placed_row_vertical_span(spec, 0, placed_h_mm);
+        let (_, top_y) = placed_row_vertical_span(spec, layout.rows - 1, placed_h_mm);
+        let trim_clearance_mm = left_x.min(bot_y);
+        const SPINE_TICK_DEAD_ZONE_MM: f64 = 4.5;
+        let tick_suppressed =
+            |y: f64| y.min(spec.sheet_height_mm - y) + MARK_PRECISION_MM < SPINE_TICK_DEAD_ZONE_MM;
+
+        let spine_height = spine_head_y - bot_y;
+        let pad = 22.0_f64.min(spine_height * 0.16);
+        let collation_span_mm = spine_height - 2.0 * pad;
+        let collation_capacity =
+            (collation_span_mm * Self::BAR_FRACTION / Self::READABLE_BAR_MM).floor() as usize;
+        Self {
+            trim_suppressed: trim_clearance_mm + MARK_PRECISION_MM < TRIM_MIN_MARGIN_MM,
+            trim_clearance_mm,
+            spine_head_suppressed: tick_suppressed(spine_head_y),
+            spine_tail_suppressed: tick_suppressed(bot_y),
+            collation_capacity,
+            left_x,
+            right_x: spec.sheet_width_mm - left_x,
+            bot_y,
+            top_y,
+            spine_head_y,
+            collation_top_y: spine_head_y - pad,
+            collation_span_mm,
+        }
+    }
+
+    fn collation_bar(&self, fold_x: f64, sig_index: usize, num_sigs: usize) -> MarkBox {
+        let count = num_sigs.max(1);
+        let pitch = self.collation_span_mm / count as f64;
+        let h = (pitch * Self::BAR_FRACTION).min(4.0);
+        let step = if count > 1 {
+            ((self.collation_span_mm - h) / (count - 1) as f64).min(6.0)
+        } else {
+            0.0
+        };
+        let w = 1.4;
+        MarkBox {
+            x: fold_x - w * 0.5,
+            y: self.collation_top_y - sig_index.min(count - 1) as f64 * step - h,
+            w,
+            h,
+        }
+    }
+
+    /// Only the outer front carries a collation step. Replay the cutouts at
+    /// its fold, using the same geometry as the printer, including tape pairs.
+    pub(super) fn obscured_collation_steps(
+        &self,
+        spec: &ImpositionSpec,
+        sewing: &SewingLayout,
+        count: usize,
+        reprint: Option<usize>,
+    ) -> Vec<usize> {
+        if !matches!(
+            spec.sewing_marks.mode,
+            SewingMarksMode::SpineOutside | SewingMarksMode::AllFolios
+        ) {
+            return Vec::new();
+        }
+        let mut obscured = Vec::new();
+        let mut ink = SheetMarksGeometry::default();
+        let x = primary_spine_fold_x(spec, spec.sheet_width_mm);
+        let signatures = reprint.map_or(1..=count, |n| n..=n);
+        for signature in signatures {
+            let bar = self.collation_bar(x, signature - 1, count);
+            // Count surviving ink at least as thick as one tick. If the
+            // original bar was already finer, density has its own warning.
+            let stroke = bar.h.min(super::sewing::TICK_PT / MM_TO_PT);
+            ink.collation.clear();
+            ink.sewing_lines.clear();
+            ink.sewing_dots.clear();
+            ink.collation.push(bar);
+            sewing.add_marks(&mut ink, spec.sewing_marks.style, x, self.bot_y);
+            if !ink
+                .collation
+                .iter()
+                .any(|b| b.w.min(b.h) + MARK_PRECISION_MM >= stroke)
+            {
+                obscured.push(signature);
+            }
+        }
+        obscured
+    }
 }
 
 /// Computes all vector print-mark primitives in sheet millimetres (PDF bottom-left origin).
@@ -627,14 +754,11 @@ pub(super) fn compute_sheet_marks_mm(
     num_sigs: usize,
     placed_w_mm: f64,
     placed_h_mm: f64,
-) -> (SheetMarksGeometry, bool, f64) {
+) -> SheetMarksGeometry {
     let layout = spec.format.layout();
     let sheet_w = spec.sheet_width_mm;
     let sheet_h = spec.sheet_height_mm;
     let rows = layout.rows;
-    let cell_h = sheet_h / rows as f64;
-    let margin = spec.sheet_margin_mm.max(0.0);
-    let (_avail_w, avail_h) = spec.cell_available_mm();
     let primary_fold_x = primary_spine_fold_x(spec, sheet_w);
 
     let line = |x1: f64, y1: f64, x2: f64, y2: f64, width_pt: f64, styled: bool| MarkLine {
@@ -691,10 +815,8 @@ pub(super) fn compute_sheet_marks_mm(
         }
     }
 
-    let (left_x, right_x, bot_y, top_y, trim_room, trim_clearance_mm) =
-        compute_trim_bounds_mm(spec, placed_w_mm, placed_h_mm);
-
-    if spec.trim_marks && trim_room {
+    let visibility = PrintMarkVisibility::for_placed_page(spec, placed_w_mm, placed_h_mm);
+    if spec.trim_marks && !visibility.trim_suppressed {
         let gap = 1.5;
         let len = 3.5;
         let mut draw_corner = |cx: f64, cy: f64, sx: f64, sy: f64| {
@@ -705,19 +827,17 @@ pub(super) fn compute_sheet_marks_mm(
             marks.trim.push(line(hx0, cy, hx1, cy, 0.25, true));
             marks.trim.push(line(cx, vy0, cx, vy1, 0.25, true));
         };
-        draw_corner(left_x, bot_y, -1.0, -1.0);
-        draw_corner(right_x, bot_y, 1.0, -1.0);
-        draw_corner(left_x, top_y, -1.0, 1.0);
-        draw_corner(right_x, top_y, 1.0, 1.0);
+        draw_corner(visibility.left_x, visibility.bot_y, -1.0, -1.0);
+        draw_corner(visibility.right_x, visibility.bot_y, 1.0, -1.0);
+        draw_corner(visibility.left_x, visibility.top_y, -1.0, 1.0);
+        draw_corner(visibility.right_x, visibility.top_y, 1.0, 1.0);
     }
 
     let outer_front = !is_back && sheet_in_sig == 0;
-    let (seg_bot, seg_top) =
-        placed_row_vertical_span(spec, 0, rows, cell_h, avail_h, margin, placed_h_mm);
-
     if spec.spine_bounds_marks && outer_front {
         let half_tick = 2.2;
-        if spine_tick_fits(seg_bot, sheet_h) {
+        let (seg_bot, seg_top) = (visibility.bot_y, visibility.spine_head_y);
+        if !visibility.spine_tail_suppressed {
             marks.spine_bounds.push(line(
                 primary_fold_x - half_tick,
                 seg_bot,
@@ -727,7 +847,7 @@ pub(super) fn compute_sheet_marks_mm(
                 true,
             ));
         }
-        if spine_tick_fits(seg_top, sheet_h) {
+        if !visibility.spine_head_suppressed {
             let hits_hfold = spec.fold_marks
                 && layout
                     .horizontal_fold_fracs
@@ -766,132 +886,85 @@ pub(super) fn compute_sheet_marks_mm(
     }
 
     if spec.collation_marks && outer_front {
-        let seg_h = (seg_top - seg_bot).max(12.0);
-        let mark_w = 1.4;
-        let pad = 22.0f64.min(seg_h * 0.16);
-        let total_span = (seg_h - 2.0 * pad).max(8.0);
-        let raw_step = if num_sigs > 1 {
-            (total_span / num_sigs as f64).min(6.0)
-        } else {
-            6.0
-        };
-        let mark_h = 4.0f64.min((raw_step * 0.72).max(1.0));
-        let usable = (total_span - mark_h).max(mark_h);
-        let step = if num_sigs > 1 {
-            (usable / (num_sigs - 1) as f64).min(6.0)
-        } else {
-            0.0
-        };
-        let y_top = seg_top - pad - (sig_index as f64) * step;
-        let y_bot = (y_top - mark_h).max(seg_bot + pad);
-        marks.collation.push(MarkBox {
-            x: primary_fold_x - mark_w * 0.5,
-            y: y_bot,
-            w: mark_w,
-            h: y_top - y_bot,
-        });
+        marks
+            .collation
+            .push(visibility.collation_bar(primary_fold_x, sig_index, num_sigs));
     }
 
-    if spec.sewing_marks.mode != SewingMarksMode::None {
-        let is_innermost = sheet_in_sig + 1 == sheets_in_sig;
-        let mut segments: Vec<(f64, f64, f64)> = Vec::new();
+    if let Some(sewing) = SewingLayout::for_sheet(spec, placed_h_mm) {
+        let mut add_row = |row, x| {
+            let (tail, _) = placed_row_vertical_span(spec, row, placed_h_mm);
+            sewing.add_marks(&mut marks, spec.sewing_marks.style, x, tail);
+        };
         match spec.sewing_marks.mode {
-            SewingMarksMode::None => {}
-            SewingMarksMode::SpineOutside => {
-                if outer_front {
-                    segments.push((primary_fold_x, seg_bot, seg_top));
-                }
+            SewingMarksMode::SpineOutside if outer_front => add_row(0, primary_fold_x),
+            SewingMarksMode::SignatureCenter
+                if is_back == layout.centerfold_is_back && sheet_in_sig + 1 == sheets_in_sig =>
+            {
+                add_row(layout.centerfold_row, primary_fold_x);
             }
-            SewingMarksMode::SignatureCenter => {
-                if is_back == layout.centerfold_is_back && is_innermost {
-                    let (b, t) = placed_row_vertical_span(
-                        spec,
-                        layout.centerfold_row,
-                        rows,
-                        cell_h,
-                        avail_h,
-                        margin,
-                        placed_h_mm,
-                    );
-                    segments.push((primary_fold_x, b, t));
-                }
-            }
-            SewingMarksMode::AllFolios => {
-                if !is_back {
-                    for r in 0..rows {
-                        let (b, t) = placed_row_vertical_span(
-                            spec,
-                            r,
-                            rows,
-                            cell_h,
-                            avail_h,
-                            margin,
-                            placed_h_mm,
-                        );
-                        for &frac in layout.spine_fold_fracs {
-                            segments.push((sheet_w * frac, b, t));
-                        }
+            SewingMarksMode::AllFolios if !is_back => {
+                for row in 0..rows {
+                    for &frac in layout.spine_fold_fracs {
+                        add_row(row, sheet_w * frac);
                     }
                 }
             }
-        }
-
-        let stations = spec.sewing_marks.stations.clamp(2, MAX_SEWING_STATIONS);
-        let pt_in_mm = 1.0 / MM_TO_PT;
-        for (fx, sbot, stop) in segments {
-            let seg_h = stop - sbot;
-            if seg_h < 8.0 {
-                continue;
-            }
-            let end_inset = spec.sewing_marks.margin_mm.min(seg_h * 0.35);
-            let span = (seg_h - 2.0 * end_inset).max(pt_in_mm);
-            let step = span / (stations - 1) as f64;
-            let half_tape = (spec.sewing_marks.tape_width_mm * 0.5).min(step * 0.40);
-
-            let mut ys = Vec::with_capacity(stations * 2);
-            for i in 0..stations {
-                let cy = sbot + end_inset + step * i as f64;
-                let is_kettle = i == 0 || i + 1 == stations;
-                if !is_kettle && half_tape > 0.4 * pt_in_mm {
-                    ys.push(cy - half_tape);
-                    ys.push(cy + half_tape);
-                } else {
-                    ys.push(cy);
-                }
-            }
-
-            for y in ys {
-                match spec.sewing_marks.style {
-                    SewingMarkStyle::Crosshair => {
-                        marks
-                            .sewing_lines
-                            .push(line(fx - 1.4, y, fx + 1.4, y, 0.35, false));
-                        marks.sewing_dots.push(MarkBox {
-                            x: fx - 0.42,
-                            y: y - 0.42,
-                            w: 0.84,
-                            h: 0.84,
-                        });
-                    }
-                    SewingMarkStyle::Tick => {
-                        marks
-                            .sewing_lines
-                            .push(line(fx - 1.15, y, fx + 1.15, y, 0.3, false));
-                    }
-                    SewingMarkStyle::MicroDot => {
-                        marks.sewing_dots.push(MarkBox {
-                            x: fx - 0.28,
-                            y: y - 0.28,
-                            w: 0.56,
-                            h: 0.56,
-                        });
-                    }
-                }
-            }
+            _ => {}
         }
     }
 
-    (marks, trim_room, trim_clearance_mm)
+    marks
+}
+
+#[derive(Default)]
+pub(crate) struct BackMarkOverhang {
+    pub fold: bool,
+    pub trim: bool,
+    pub sewing: bool,
+}
+
+/// Back registration is in upright sheet coordinates. Turning the whole back
+/// by 180° preserves whether a stroke crosses the paper edge.
+pub(crate) fn back_mark_overhang(
+    spec: &ImpositionSpec,
+    placed_w_mm: f64,
+    placed_h_mm: f64,
+) -> BackMarkOverhang {
+    let (dx, dy) = (spec.back_offset_x_mm, spec.back_offset_y_mm);
+    if !spec.duplex_mode.prints_side(true) || (dx == 0.0 && dy == 0.0) {
+        return BackMarkOverhang::default();
+    }
+
+    // The innermost sheet includes the centerfold stations when sewn on the back.
+    // All other back guides repeat on every sheet.
+    let marks = compute_sheet_marks_mm(spec, true, 0, 0, 1, 1, placed_w_mm, placed_h_mm);
+    let outside = |x: f64, y: f64| {
+        x + dx < -MARK_PRECISION_MM
+            || x + dx > spec.sheet_width_mm + MARK_PRECISION_MM
+            || y + dy < -MARK_PRECISION_MM
+            || y + dy > spec.sheet_height_mm + MARK_PRECISION_MM
+    };
+    let clipped = |line: &MarkLine| {
+        // PDF butt caps extend only across the stroke, never past its ends.
+        let half = line.width_pt * 0.5 / MM_TO_PT;
+        let (rx, ry) = if line.x1 == line.x2 {
+            (half, 0.)
+        } else {
+            (0., half)
+        };
+        outside(line.x1.min(line.x2) - rx, line.y1.min(line.y2) - ry)
+            || outside(line.x1.max(line.x2) + rx, line.y1.max(line.y2) + ry)
+    };
+    BackMarkOverhang {
+        fold: marks.fold.iter().any(clipped),
+        trim: marks.trim.iter().any(clipped),
+        sewing: marks.sewing_lines.iter().any(clipped)
+            || marks
+                .sewing_dots
+                .iter()
+                .any(|b| outside(b.x, b.y) || outside(b.x + b.w, b.y + b.h)),
+    }
 }
 
 /// Computes the exact `SheetGeometry` for a single sheet side in millimetres.
@@ -909,104 +982,98 @@ pub fn compute_sheet_geometry(
     upright_source: bool,
     source_page_of: Option<&dyn Fn(usize) -> Option<usize>>,
 ) -> SheetGeometry {
+    sheet_geometry(
+        spec,
+        is_back,
+        sheet_in_sig,
+        sheets_in_sig,
+        max_sheets_in_sig,
+        caliper_mm,
+        sig_index,
+        num_sigs,
+        PageSource {
+            nominal: source_page_mm,
+            upright: upright_source,
+            margins: None,
+            sizes: &[],
+            blank_pages: &[],
+        },
+        source_page_of,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sheet_geometry(
+    spec: &ImpositionSpec,
+    is_back: bool,
+    sheet_in_sig: usize,
+    sheets_in_sig: usize,
+    max_sheets_in_sig: usize,
+    caliper_mm: f64,
+    sig_index: usize,
+    num_sigs: usize,
+    source: PageSource<'_>,
+    source_page_of: Option<&dyn Fn(usize) -> Option<usize>>,
+) -> SheetGeometry {
     let layout = spec.format.layout();
     let sheet_w = spec.sheet_width_mm;
     let sheet_h = spec.sheet_height_mm;
     let cols = layout.cols;
     let rows = layout.rows;
-    let cell_w = sheet_w / cols as f64;
-    let cell_h = sheet_h / rows as f64;
     let margin = spec.sheet_margin_mm.max(0.0);
-    let (avail_w, avail_h) = spec.cell_available_mm();
-
-    let effective_rotation = if upright_source {
+    let effective_rotation = if source.upright {
         SourceRotation::None
     } else {
         spec.source_rotation
     };
-    let (src_w, src_h) = match source_page_mm {
-        Some((w, h)) => {
-            if effective_rotation == SourceRotation::None {
-                (w, h)
-            } else {
-                (h, w)
-            }
-        }
-        None => (avail_w, avail_h),
-    };
-    let scale = compute_placement_scale(
-        src_w * MM_TO_PT,
-        src_h * MM_TO_PT,
-        avail_w * MM_TO_PT,
-        avail_h * MM_TO_PT,
-        spec.scaling_mode,
-    );
-    let placed_w = src_w * scale;
-    let placed_h = src_h * scale;
+    let (placed_w, placed_h) = SourceFit::new(spec, source.nominal, source.upright).placed_mm();
 
     let sheets_in_sig = sheets_in_sig.max(1);
     let sheet_in_sig = sheet_in_sig.min(sheets_in_sig - 1);
     let max_sheets_in_sig = max_sheets_in_sig.max(sheets_in_sig);
-    let total_creep = effective_creep_mm(spec, caliper_mm, max_sheets_in_sig);
+    let grid = super::placement::PlacementGrid::new(spec, caliper_mm, max_sheets_in_sig);
 
     let sig_pages = sheets_in_sig * layout.pages_per_sheet;
-    let side_cells = build_side_cells_from_layout(
-        layout,
+    let side_cells = layout.side_cells(
+        is_back,
         spec.page_direction,
         sig_pages,
         sheet_in_sig,
-        is_back,
-        Some,
+        CellPages::Signature,
     );
 
     let cells = side_cells
         .into_iter()
         .map(|c| {
             let sig_page_1based = c.page.unwrap_or(0) + 1;
-            let creep = cell_creep(
-                total_creep,
-                sheet_in_sig,
-                c.leaf_depth,
-                max_sheets_in_sig,
-                spec.format,
-            );
-            let bifolium = bifolium_index(sheet_in_sig, c.leaf_depth, spec.format);
-            let (px0, py0) = cell_origin(
-                spec, c.col, c.row, rows, cell_w, cell_h, avail_w, avail_h, margin, placed_w,
-                placed_h, creep,
-            );
-            let (flat_x0, _) = cell_origin(
-                spec, c.col, c.row, rows, cell_w, cell_h, avail_w, avail_h, margin, placed_w,
-                placed_h, 0.0,
-            );
-            let clip_x0 = c.col as f64 * cell_w;
-            let clip_y0 = c.row as f64 * cell_h;
-            let x0 = px0.max(clip_x0);
-            let y0 = py0.max(clip_y0);
-            let x1 = (px0 + placed_w).min(clip_x0 + cell_w);
-            let y1 = (py0 + placed_h).min(clip_y0 + cell_h);
-            let src_page = source_page_of
-                .and_then(|f| f(sig_page_1based))
-                .unwrap_or(sig_page_1based);
+            let src_page = source_page_of.and_then(|resolve| resolve(sig_page_1based));
+            // Blank slots and print marks retain the book's reference trim.
+            let size = src_page
+                .and_then(|page| page.checked_sub(1))
+                .and_then(|index| source.sizes.get(index).copied())
+                .or(source.nominal);
+            let placed = grid.place(&c, sheet_in_sig, size, source.upright);
             PlacedCellGeometry {
                 col: c.col,
                 row: c.row,
                 rotate_180: c.rotate_180,
-                quarter_turn: effective_rotation.quarter_turns_for_page(src_page),
+                quarter_turn: effective_rotation
+                    .quarter_turns_for_page(src_page.unwrap_or(sig_page_1based)),
                 label: sig_page_1based,
-                x: x0,
-                y: y0,
-                w: (x1 - x0).max(0.0),
-                h: (y1 - y0).max(0.0),
-                page_x: px0,
-                page_w: placed_w,
-                creep_dx_mm: px0 - flat_x0,
-                bifolium,
+                x: placed.x,
+                y: placed.y,
+                w: placed.w,
+                h: placed.h,
+                page_x: placed.page_x,
+                page_w: placed.page_w,
+                creep_dx_mm: placed.creep_dx,
+                bifolium: bifolium_index(sheet_in_sig, c.leaf_depth, spec.format),
+                source_page: src_page,
             }
         })
         .collect();
 
-    let (marks, _, _) = compute_sheet_marks_mm(
+    let marks = compute_sheet_marks_mm(
         spec,
         is_back,
         sig_index,
@@ -1035,7 +1102,7 @@ pub fn compute_sheet_geometry(
         rows,
         margin,
         cells,
-        rotate_180: is_back && spec.back_needs_180_rotation(),
+        rotate_180: spec.side_needs_180_rotation(is_back),
         off_x: if is_back { spec.back_offset_x_mm } else { 0.0 },
         off_y: if is_back { spec.back_offset_y_mm } else { 0.0 },
         vertical_folds,
@@ -1050,6 +1117,40 @@ pub fn compute_sheet_geometry(
 pub fn preview_imposition(
     spec: &ImpositionSpec,
     query: &ImpositionPreviewQuery,
+) -> Result<ImpositionPreviewResult, String> {
+    let source = PageSource {
+        nominal: query.source_page_w_mm.zip(query.source_page_h_mm),
+        upright: query.upright_source,
+        margins: query
+            .margin_inner_mm
+            .map(|inner| (inner, query.margin_outer_mm.unwrap_or(inner))),
+        sizes: &[],
+        blank_pages: &[],
+    };
+    preview_with_source(spec, query, source)
+}
+
+/// Measured or compiled sources carry their own page count and geometry.
+/// An imported page can exceed the limits of a manually entered trim.
+pub(crate) fn preview_imposition_for_source(
+    spec: &ImpositionSpec,
+    query: &ImpositionPreviewQuery,
+    total_pages: usize,
+    source: PageSource<'_>,
+) -> Result<ImpositionPreviewResult, String> {
+    let measured = ImpositionPreviewQuery {
+        logical_pages: Some(total_pages),
+        source_page_w_mm: None,
+        source_page_h_mm: None,
+        ..query.clone()
+    };
+    preview_with_source(spec, &measured, source)
+}
+
+fn preview_with_source(
+    spec: &ImpositionSpec,
+    query: &ImpositionPreviewQuery,
+    source: PageSource<'_>,
 ) -> Result<ImpositionPreviewResult, String> {
     spec.validate()?;
 
@@ -1085,118 +1186,93 @@ pub fn preview_imposition(
         ));
     }
 
-    if let Some(m) = query.margin_inner_mm
-        && (!m.is_finite() || m < 0.0)
-    {
-        return Err(format!(
-            "margin_inner_mm must be finite and >= 0 (got {})",
-            crate::model::format_f64_compact(m)
-        ));
+    for (name, margin) in [
+        ("margin_inner_mm", query.margin_inner_mm),
+        ("margin_outer_mm", query.margin_outer_mm),
+    ] {
+        if let Some(m) = margin
+            && (!m.is_finite() || m < 0.0)
+        {
+            return Err(format!(
+                "{name} must be finite and >= 0 (got {})",
+                crate::model::format_f64_compact(m)
+            ));
+        }
     }
     let caliper = query.caliper_mm.unwrap_or(DEFAULT_PAPER_CALIPER_MM);
 
-    let source_page_mm = match (query.source_page_w_mm, query.source_page_h_mm) {
-        (Some(w), Some(h)) => Some((w, h)),
-        _ => None,
-    };
-
     let raw_pages = query.logical_pages;
-    let selected_pages = match (spec.page_range.as_deref(), raw_pages) {
-        (Some(raw), Some(total)) if !raw.trim().is_empty() && total > 0 => {
-            parse_page_range(raw, total).ok()
-        }
-        _ => None,
-    };
-
+    let mut structured_warnings = Vec::new();
     let plan = match raw_pages {
-        Some(total) if total > 0 => plan_signatures_for_document(total, spec),
-        _ => {
-            let fallback_sheets = spec.sheets_per_signature.clamp(1, MAX_SHEETS_PER_SIGNATURE);
-            let pps = spec.format.pages_per_sheet();
-            SignaturePlan {
-                logical_pages: 0,
-                padded_pages: fallback_sheets * pps,
-                blank_pages: fallback_sheets * pps,
-                pages_per_sheet: pps,
-                front_flyleaf_pages: spec.front_flyleaves.min(MAX_FLYLEAVES) * 2,
-                back_flyleaf_pages: spec.back_flyleaves.min(MAX_FLYLEAVES) * 2,
-                leading_blank_pages: 0,
-                trailing_blank_pages: fallback_sheets * pps,
-                total_sheets: fallback_sheets,
-                sheets_per_sig: vec![fallback_sheets],
-            }
+        Some(total) if total > 0 => {
+            let plan = plan_signatures_for_document(total, spec);
+            structured_warnings.extend(imposition_plan_structured_warnings(
+                total,
+                spec,
+                &plan,
+                source.blank_pages,
+            ));
+            plan
         }
+        // With no book, show the requested gathering at full depth. Reserve
+        // real flyleaves first, even when they need more than one gathering.
+        _ => plan_signatures_for_spec(
+            0,
+            &ImpositionSpec {
+                format: spec.format,
+                sheets_per_signature: spec.sheets_per_signature,
+                uniform_signatures: true,
+                front_flyleaves: spec.front_flyleaves,
+                back_flyleaves: spec.back_flyleaves,
+                blank_placement: spec.blank_placement,
+                ..Default::default()
+            },
+        ),
     };
 
-    let num_sigs = plan.sheets_per_sig.len().max(1);
-    let sig_index = query.sig_index.min(num_sigs - 1);
-    let sheets_in_sig = plan
-        .sheets_per_sig
-        .get(sig_index)
-        .copied()
-        .unwrap_or(1)
-        .max(1);
-    let max_sheets_in_sig = plan
+    let num_sigs = plan.sheets_per_sig.len();
+    // Prefer the first gathering on ties, as in reading order.
+    let (largest, &max_sheets_in_sig) = plan
         .sheets_per_sig
         .iter()
-        .copied()
-        .max()
-        .unwrap_or(1)
-        .max(1);
-    let sheet_in_sig = query.sheet_in_sig.min(sheets_in_sig - 1);
+        .enumerate()
+        .max_by_key(|(i, size)| (**size, std::cmp::Reverse(*i)))
+        .ok_or("the preview has no signatures")?;
+    let (sig_index, sheet_in_sig) = query.resolve_sheet(&plan.sheets_per_sig, largest)?;
+    let sheets_in_sig = plan.sheets_per_sig[sig_index];
 
-    let sig_page_offset: usize = plan.sheets_per_sig[..sig_index]
-        .iter()
-        .map(|&k| k * plan.pages_per_sheet)
-        .sum();
-    let content_start = plan.front_flyleaf_pages + plan.leading_blank_pages;
-    let content_end = content_start + plan.logical_pages;
-
-    let resolve_source_page = |sig_page_1based: usize| -> Option<usize> {
-        let global = sig_page_offset + sig_page_1based.saturating_sub(1);
-        if global < content_start || global >= content_end {
-            return None;
-        }
-        let logical_idx = global - content_start;
-        if let Some(ref sel) = selected_pages {
-            sel.get(logical_idx).map(|&idx| idx + 1)
-        } else {
-            Some(logical_idx + 1)
-        }
-    };
-
+    let (_, sig_page_offset) = super::packing::signature_window(
+        &plan.sheets_per_sig,
+        plan.pages_per_sheet,
+        Some(sig_index + 1),
+    );
+    let resolve_source_page =
+        |page| super::packing::preview_source_page(&plan, sig_page_offset, page);
     let source_fn: Option<&dyn Fn(usize) -> Option<usize>> = raw_pages
         .filter(|&p| p > 0)
         .map(|_| &resolve_source_page as _);
 
-    let sheet = compute_sheet_geometry(
-        spec,
-        query.is_back,
-        sheet_in_sig,
-        sheets_in_sig,
-        max_sheets_in_sig,
-        caliper,
-        sig_index,
-        num_sigs,
-        source_page_mm,
-        query.upright_source,
-        source_fn,
-    );
-
-    let light_table = query.include_light_table.then(|| {
-        let other = compute_sheet_geometry(
-            spec,
-            !query.is_back,
+    let (summary, placement, mark_spec) =
+        super::preflight::print_preflight(spec, caliper, &plan, source);
+    structured_warnings.extend(placement);
+    let side = |is_back| {
+        sheet_geometry(
+            &mark_spec,
+            is_back,
             sheet_in_sig,
             sheets_in_sig,
             max_sheets_in_sig,
             caliper,
             sig_index,
             num_sigs,
-            source_page_mm,
-            query.upright_source,
+            source,
             source_fn,
-        );
+        )
+    };
+    let sheet = side(query.is_back);
+
+    let light_table = query.include_light_table.then(|| {
+        let other = side(!query.is_back);
         if query.is_back {
             light_table_geometry(other, &sheet)
         } else {
@@ -1204,31 +1280,14 @@ pub fn preview_imposition(
         }
     });
 
-    let summary = compute_imposition_summary(
-        spec,
-        source_page_mm,
-        query.upright_source,
-        caliper,
-        max_sheets_in_sig,
-    );
     let bifolium_creep_mm = bifolium_creeps(
         effective_creep_mm(spec, caliper, max_sheets_in_sig),
         max_sheets_in_sig,
         spec.format,
     );
-    let mut structured_warnings = Vec::new();
-    if let Some(m) = query.margin_inner_mm
-        && let Some(w) = creep_excessive_structured_warning(spec, caliper, &plan, m)
-    {
-        structured_warnings.push(w);
-    }
-    if let Some(w) =
-        sheet_orientation_mismatch_structured_warning(spec, source_page_mm, query.upright_source)
-    {
-        structured_warnings.push(w);
-    }
-
     Ok(ImpositionPreviewResult {
+        sig_index,
+        sheet_index: sheet_in_sig,
         sheet,
         light_table,
         plan,

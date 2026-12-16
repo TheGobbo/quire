@@ -1,5 +1,7 @@
 import { createBrowserShelf } from '@/client/draftStore';
 import { createNativeShelf } from '@/client/shelf';
+import { QuireError } from '@/client/types';
+import { readMemoryProfile } from './helpers';
 import type { RuntimeHelpers } from './runtimeHelpers';
 import type {
   SliceSet,
@@ -53,10 +55,11 @@ export function createConnectionSlice(
   const handleFatalWorkerReset = (rawError: string, code?: string) => {
     const crashedDocId = deps.browserDraftStore.getActiveDocId() ?? get().activeShelfDocId;
     internals.resetWorkspaceState('error');
-    h.reportProblem(rawError, 'WASM engine');
+    const fatalCode = code === 'wasm_panic' || code === 'wasm_oom' ? code : undefined;
+    h.reportProblem(new QuireError(rawError, fatalCode), 'WASM engine');
     // Reloading the library respawns the engine, which settles the fonts in flight: a panic
     // quarantines them, and a second out-of-memory abort with the same fonts does too.
-    if (code === 'wasm_panic' || code === 'wasm_oom') refreshAssetsAfterReset();
+    if (fatalCode) refreshAssetsAfterReset();
     const isOom =
       code === 'wasm_oom' ||
       (code === undefined &&
@@ -74,12 +77,14 @@ export function createConnectionSlice(
     if (hadProject) {
       internals.resetWorkspaceState('error');
     }
-    h.reportProblem(rawError, 'Local Native server');
+    h.reportProblem(new QuireError(rawError, 'session_expired'), 'Local Native server');
     refreshAssetsAfterReset();
     if (hadProject && get().client?.info.capabilities.draftRecovery) {
       void h.refreshNativeRecoveryDraft(undefined, crashedDocId);
     }
   };
+
+  let shutdownRequest: Promise<boolean> | null = null;
 
   return {
     connectClient: async (isCancelled?: () => boolean) => {
@@ -100,13 +105,26 @@ export function createConnectionSlice(
           await client.dispose();
           return;
         }
+        rt.assetFailureUnsub?.();
+        rt.assetFailureUnsub = client.onAssetStorageFailure?.((reason) => {
+          h.pushToast('warn', deps.i18n.t(reason === 'quarantine'
+            ? 'errors.fontQuarantineStorage' : 'toast.assetStorageFailed'));
+        }) ?? null;
         rt.fatalUnsub?.();
         rt.fatalUnsub = client.onFatalReset?.(handleFatalWorkerReset) ?? null;
         rt.sessionLostUnsub?.();
         rt.sessionLostUnsub = client.onSessionLost?.(handleSessionLost) ?? null;
+        rt.libraryUnsub?.();
+        rt.libraryUnsub = client.onLibraryChange?.(internals.handleLibraryChange) ?? null;
+        // Settings is available during startup. Restore through the same ordered writes as
+        // later choices, starting from what the new session has actually accepted.
+        const { memoryProfile, maxCompilePagesOverride } = get();
+        const defaultProfile = readMemoryProfile(null);
         set({
           initError: null,
           client,
+          memoryProfile: defaultProfile,
+          maxCompilePagesOverride: null,
           detectedRuntimeMode: client.info.mode,
           runtime: client.info,
         });
@@ -115,8 +133,6 @@ export function createConnectionSlice(
           ? createNativeShelf(client)
           : createBrowserShelf(client, deps.browserDraftStore);
 
-        const profile = get().memoryProfile;
-        const override = get().maxCompilePagesOverride;
         const postInitTasks: Array<Promise<unknown>> = [
           client
             .listLocalAssets()
@@ -128,34 +144,11 @@ export function createConnectionSlice(
             }),
           h.refreshShelfState({ isCancelled }),
         ];
-        // Fresh engine sessions start in `balanced`; only send a non-default persisted profile.
-        if (profile !== 'balanced' && client.setMemoryProfile) {
-          postInitTasks.push(
-            client.setMemoryProfile(profile).catch(() => {
-              // Best-effort sync of persisted memory preference.
-            }),
-          );
+        if (memoryProfile !== defaultProfile && client.setMemoryProfile) {
+          postInitTasks.push(get().setMemoryProfile(memoryProfile));
         }
-        if (override !== null) {
-          postInitTasks.push(
-            (async () => {
-              // The effective limit is whatever the engine accepted.
-              let accepted = false;
-              if (client.setMaxCompilePagesOverride) {
-                try {
-                  await client.setMaxCompilePagesOverride(override);
-                  accepted = true;
-                } catch (err) {
-                  console.warn(
-                    `[quire] compile-limit override refused: ${err instanceof Error ? err.message : String(err)}`,
-                  );
-                }
-              }
-              if (!accepted && !isCancelled?.() && !rt.disposed) {
-                set({ maxCompilePagesOverride: null });
-              }
-            })(),
-          );
+        if (maxCompilePagesOverride !== null && client.setMaxCompilePagesOverride) {
+          postInitTasks.push(get().setMaxCompilePagesOverride(maxCompilePagesOverride));
         }
         if (client.info.capabilities.bookshelf && client.info.capabilities.draftRecovery) {
           postInitTasks.push(h.refreshNativeRecoveryDraft(isCancelled));
@@ -191,12 +184,22 @@ export function createConnectionSlice(
       }
     },
 
-    shutdownLocalServer: async () => {
-      await h.runAction(async (client) => {
-        if (!client.shutdownServer) return;
+    shutdownLocalServer: () => {
+      if (shutdownRequest) return shutdownRequest;
+      const { projectGen, serverStopped } = get();
+      if (serverStopped) return Promise.resolve(false);
+      shutdownRequest = h.runAction(async (client) => {
+        if (!client.info.capabilities.canShutdown || !client.shutdownServer) return false;
         await client.shutdownServer();
+        if (rt.disposed || get().client !== client || get().projectGen !== projectGen || get().openingProject) {
+          return false;
+        }
+        // Retire pending work and the unload guard without deleting the native recovery draft.
+        internals.resetWorkspaceState('idle');
         set({ serverStopped: true });
-      });
+        return true;
+      }).then((stopped) => stopped === true).finally(() => { shutdownRequest = null; });
+      return shutdownRequest;
     },
   };
 }

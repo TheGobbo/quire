@@ -11,6 +11,71 @@ use quire_core::typeset::{compile_document_with_library, new_library};
 use crate::common;
 
 #[test]
+fn rtl_books_report_each_direction_conflict_once_from_structure_through_print() {
+    use quire_core::diagnostics::WarningDetail;
+
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "Directions".into(),
+            language: Some("ar".into()),
+            ..Default::default()
+        },
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "واحد".into(),
+            blocks: vec![Block::paragraph(vec![Inline::Text("كتاب".into())])],
+            children: vec![],
+        }],
+        ..Default::default()
+    };
+    let Some(mut session) = common::make_session(work, true) else {
+        return;
+    };
+    for text in [TextDirection::Ltr, TextDirection::Rtl] {
+        for page in [PageDirection::Ltr, PageDirection::Rtl] {
+            session
+                .set_typography(
+                    1,
+                    TypographyPatch {
+                        text_direction: Some(text),
+                        page_direction: Some(page),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let text_rtl = text == TextDirection::Rtl;
+            let page_rtl = page == PageDirection::Rtl;
+            let expected =
+                (!text_rtl || !page_rtl).then_some(WarningDetail::BookRtlDirectionMismatch {
+                    lang: "ar".into(),
+                    volume_id: 1,
+                    text_rtl: Some(text_rtl),
+                    page_rtl: Some(page_rtl),
+                });
+            for warnings in [
+                session.inspect_structure(0, 0).unwrap().structured_warnings,
+                session.compile_and_inspect(1).unwrap().structured_warnings,
+            ] {
+                let directions = warnings
+                    .iter()
+                    .filter_map(|w| w.detail.as_ref())
+                    .filter(|d| {
+                        matches!(
+                            d,
+                            WarningDetail::BookRtlDirectionMismatch { .. }
+                                | WarningDetail::BookRtlTextDirectionMismatch { .. }
+                                | WarningDetail::TextPageDirectionMismatch { .. }
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(directions, expected.iter().collect::<Vec<_>>());
+            }
+        }
+    }
+}
+
+#[test]
 fn rtl_arabic_mirrored_folios_sync_warnings_and_japanese_ruby_layout() {
     let Some(mut fonts) = common::load_test_font() else {
         return;

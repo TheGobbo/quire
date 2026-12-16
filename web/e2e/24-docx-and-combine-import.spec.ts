@@ -169,6 +169,8 @@ test.describe('Word (.docx) importer & Multi-file CombineImportBody', () => {
 
     await page.getByTestId('welcome-format-guide-toggle').click();
     await expect(page.getByTestId('welcome-format-guide')).toContainText('.docx');
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('welcome-format-guide')).toHaveCount(0);
 
     const docx = buildSampleDocx('Pressroom Draft', [
       ['Chapter One', 'Type metal gleams along the composing stick.'],
@@ -197,6 +199,56 @@ test.describe('Word (.docx) importer & Multi-file CombineImportBody', () => {
     });
     expect(telemetry.compileState).toBe('ready');
     expect(telemetry.pages).toBeGreaterThanOrEqual(2);
+  });
+
+  test('keyboard focus follows the moved file or the nearest survivor after removal', async ({ page }) => {
+    await openStudio(page, { width: 390, height: 844 });
+    const control = (name: string) => page.getByTestId(`combine-${name}`);
+    const names = ['part-2.md', 'part-2.md', 'part-10.md', 'part-3.md', 'part-1.md'];
+    await page.getByTestId('input-import-file').setInputFiles(
+      names.map((name, i) => ({
+        name,
+        mimeType: 'text/markdown',
+        buffer: Buffer.from(`# Chapter ${i}`),
+      })),
+    );
+
+    // Start with identical names and sizes, then cross the scroll edge without refocusing.
+    await control('move-down-0').focus();
+    for (let i = 1; i < names.length; i++) {
+      await page.keyboard.down('Enter');
+      await expect(control(`move-down-${i}`)).toBeFocused();
+      await expect(control(`move-down-${i}`)).toBeInViewport({ ratio: 1 });
+      await expect(control(`file-row-${i}`)).toContainText(names[0]);
+    }
+    await page.keyboard.up('Enter');
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Space');
+    await expect(control('move-up-3')).toBeFocused();
+    await control('natural-sort').press('Enter');
+    await expect(control('natural-sort')).toBeFocused();
+    await expect(control('file-row-0')).toContainText('part-1.md');
+
+    let pickerOpened = false;
+    page.on('filechooser', () => { pickerOpened = true; });
+    const rows = control('file-list').getByRole('listitem');
+    for (const [i, remaining, target] of [
+      [1, 4, 'remove-1'],
+      [3, 3, 'remove-2'],
+      [2, 2, 'remove-1'],
+      [0, 1, 'remove-0'],
+      [0, 0, 'add-files'],
+    ] as const) {
+      await control(`remove-${i}`).focus();
+      await page.keyboard.down('Enter');
+      await expect(control(target)).toBeFocused();
+      // A held Move repeats on its own button. Remove must never repeat on the next file.
+      await page.keyboard.down('Enter');
+      await page.keyboard.up('Enter');
+      await expect(rows).toHaveCount(remaining);
+      await expect(control(target)).toBeFocused();
+    }
+    expect(pickerOpened).toBe(false);
   });
 
   test('opens CombineImportBody for multi-file picks, runs Natural Sort, audits Light/Dark on desktop and phone, and combines mixed .docx + .md files', async ({
@@ -347,8 +399,8 @@ test.describe('Word (.docx) importer & Multi-file CombineImportBody', () => {
 
   test('combines 9 loose files (> 8 Stored-ZIP batch threshold on HTTP) and appends a manuscript via ribbon-input-append', async ({
     page,
-  }) => {
-    await openStudio(page, { width: 1366, height: 768 });
+  }, testInfo) => {
+    const studio = await openStudio(page, { width: 1366, height: 768 });
 
     const nineFiles = Array.from({ length: 9 }, (_, i) => ({
       name: `episode-${i + 1}.md`,
@@ -367,6 +419,9 @@ test.describe('Word (.docx) importer & Multi-file CombineImportBody', () => {
       timeout: 30_000,
     });
 
+    // The title appears while the initial preview still owns the file inputs.
+    await expect(studio).toHaveAttribute('data-quire-busy', '', { timeout: 30_000 });
+
     // Append a 10th chapter into the open literary book without renumbering existing chapters.
     const extraDocx = buildSampleDocx('Episode Ten', [
       ['Episode 10', 'Appended seamlessly at the end.'],
@@ -378,11 +433,17 @@ test.describe('Word (.docx) importer & Multi-file CombineImportBody', () => {
     });
 
     await expect(page.getByTestId('left-pane')).toContainText('Episode 10', { timeout: 30_000 });
+    await expect(studio).toHaveAttribute('data-quire-busy', '', { timeout: 30_000 });
 
-    // With unsaved edits (from the append above), opening Combine, reordering files,
-    // editing the title, clicking Combine, and then Cancelling the Replace confirmation
-    // preserves the user's reordered file list and custom title.
-    await page.getByTestId('ribbon-input-epub').setInputFiles([
+    // The append is unsaved on Local Native. Browser Storage keeps it, so leave an open text draft.
+    if (testInfo.project.name === 'browser-wasm') {
+      await page.getByTestId('view-mode-edit').click();
+      await page.locator('[data-testid^="block-prose-"]').first().click();
+      await page.locator('[data-testid^="block-editor-"]').first().fill('Unapplied episode edit');
+    }
+
+    // Cancelling the Replace confirmation preserves the reordered file list and custom title.
+    await page.getByTestId('input-import-file').setInputFiles([
       { name: 'vol-2.md', mimeType: 'text/markdown', buffer: Buffer.from('# Vol 2\n\nTwo.\n') },
       { name: 'vol-1.md', mimeType: 'text/markdown', buffer: Buffer.from('# Vol 1\n\nOne.\n') },
     ]);

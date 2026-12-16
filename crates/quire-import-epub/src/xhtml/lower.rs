@@ -297,6 +297,8 @@ impl Table {
 /// An open figure: where its blocks start and, once met, where its caption's blocks lie.
 struct Figure {
     start: BlockPosition,
+    /// A quote collects blocks separately until its closing tag.
+    quote_start: Option<usize>,
     caption: Option<(usize, Option<usize>)>,
 }
 
@@ -328,6 +330,8 @@ struct Scope<'s> {
 enum Owned {
     None,
     List(List),
+    /// A local item run collects just the caption, separate from the surrounding item.
+    ListFigure(List),
     Table(Box<Table>),
     Figure(Figure),
     Ruby(OpenRuby),
@@ -346,7 +350,7 @@ impl Scope<'_> {
         };
         match owned {
             Owned::None => {}
-            Owned::List(l) => s.list = Some(l),
+            Owned::List(l) | Owned::ListFigure(l) => s.list = Some(l),
             Owned::Table(t) => s.table = Some(t),
             Owned::Figure(f) => s.figure = Some(f),
             Owned::Ruby(r) => s.ruby = Some(r),
@@ -801,9 +805,11 @@ impl Lowerer<'_, '_> {
         }
         if let Owned::Figure(fig) = owned {
             self.leave_figure(fig)?;
+        } else if let Owned::ListFigure(figure) = owned {
+            self.leave_list_figure(figure, sc)?;
         } else if open.caption_role {
             self.flush_text_block()?;
-            let end = self.out.position().len;
+            let end = self.figure_position(sc);
             if let Some((_, slot)) = sc.figure.as_deref_mut().and_then(|f| f.caption.as_mut()) {
                 *slot = Some(end);
             }
@@ -2302,9 +2308,11 @@ impl Lowerer<'_, '_> {
         if let Some(fig) = sc.figure.as_deref() {
             if fig.caption.is_none()
                 && (dom.marked(n, mark::FIGURE_CAPTION) || dom.tag(n) == Tag::H6)
+                && (fig.quote_start.is_none()
+                    || (dom.tag(n) == Tag::Figcaption && dom.closed_by_end_tag(n)))
             {
                 self.flush_text_block()?;
-                let start = self.out.position().len;
+                let start = self.figure_position(sc);
                 if let Some(fig) = sc.figure.as_deref_mut() {
                     fig.caption = Some((start, None));
                 }
@@ -2312,23 +2320,77 @@ impl Lowerer<'_, '_> {
             }
             return Ok(false);
         }
-        if self.quote.is_none() && !sc.has_list() && !sc.has_table() && dom.marked(n, mark::FIGURE)
-        {
+        if sc.has_table() || !dom.marked(n, mark::FIGURE) {
+            return Ok(false);
+        }
+        if (sc.has_list() || self.quote.is_some()) && !simple_nested_figure(dom, n) {
+            return Ok(false);
+        }
+        if let Some(list) = sc.list() {
+            if list.item.is_some() {
+                let mut figure = List::new(list.state);
+                figure.item = Some(Slot::default());
+                *owned = Owned::ListFigure(figure);
+            }
+        } else {
             self.flush_text_block()?;
             *owned = Owned::Figure(Figure {
                 start: self.out.position(),
+                quote_start: self.quote.as_ref().map(|q| q.blocks.len()),
                 caption: None,
             });
         }
         Ok(false)
     }
 
+    fn figure_position(&self, sc: &Scope<'_>) -> usize {
+        if sc.figure.as_ref().is_some_and(|f| f.quote_start.is_some())
+            && let Some(quote) = &self.quote
+        {
+            return quote.blocks.len();
+        }
+        self.out.position().len
+    }
+
     fn leave_figure(&mut self, fig: Figure) -> Result<(), ImportError> {
         self.flush_text_block()?;
-        if let Some((start, Some(end))) = fig.caption
-            && let Some((blocks, origins)) = self.out.blocks_since(fig.start)
+        if let Some((start, Some(end))) = fig.caption {
+            if let Some(first) = fig.quote_start {
+                if let Some(quote) = &mut self.quote {
+                    attach_figure_caption(&mut quote.blocks, &mut quote.origins, first, start..end);
+                }
+            } else if let Some((blocks, origins)) = self.out.blocks_since(fig.start) {
+                super::align::sync_origins(blocks, origins);
+                attach_figure_caption(blocks, origins, fig.start.len, start..end);
+            }
+        }
+        Ok(())
+    }
+
+    fn leave_list_figure(&mut self, figure: List, sc: &mut Scope<'_>) -> Result<(), ImportError> {
+        let Some(list) = sc.list() else { return Ok(()) };
+        let inlines = figure.item.map(Slot::cleaned).unwrap_or_default();
+        let mut blocks = figure.beside.blocks;
+        if let [(_, Block::Image { caption, .. }, _)] = blocks.as_mut_slice() {
+            let text = format_caption_blocks(&[Block::paragraph(inlines)]);
+            if !text.is_empty() {
+                *caption = Some(text);
+            }
+        } else if let Some(item) = list.item.as_mut()
+            && has_visible_inlines(&inlines)
         {
-            attach_figure_caption(blocks, origins, fig.start.len, start..end);
+            // An unresolved image must leave its words in their original list item.
+            list.beside.saw_text(item);
+            for inline in inlines {
+                match (item.inlines.last_mut(), inline) {
+                    (Some(Inline::Text(previous)), Inline::Text(text)) => previous.push_str(&text),
+                    (_, inline) => item.inlines.push(inline),
+                }
+            }
+            push_styled_text(&mut item.inlines, " ", TextStyle::default(), self.budget)?;
+        }
+        for (_, image, _) in blocks {
+            list.beside.push_image(list.item.as_mut(), image);
         }
         Ok(())
     }
@@ -2727,6 +2789,46 @@ fn ancestor_class_ids(dom: &Dom, n: NodeId, input: &SectionInput<'_>, head: &Hea
             )
         })
         .unwrap_or_default()
+}
+
+/// Only an explicit, closed pair can take words out of a list item or quote.
+/// Keep ordinary lowering for a group of images, extra prose, or complex content.
+fn simple_nested_figure(dom: &Dom, n: NodeId) -> bool {
+    fn content(dom: &Dom, n: NodeId, caption: bool, images: &mut usize) -> bool {
+        if dom.is_text(n) {
+            return caption || dom.text(n).trim().is_empty();
+        }
+        if !dom.is_element(n) {
+            return false;
+        }
+        let tag = dom.tag(n);
+        if matches!(tag, Tag::Img | Tag::Image) {
+            *images += 1;
+            return !caption && *images == 1 && dom.children_with_stray_ends(n).next().is_none();
+        }
+        (tag.is_phrasing() || matches!(tag, Tag::Div | Tag::P))
+            && dom
+                .children_with_stray_ends(n)
+                .all(|child| content(dom, child, caption, images))
+    }
+    if dom.tag(n) != Tag::Figure || !dom.closed_by_end_tag(n) {
+        return false;
+    }
+    let mut images = 0;
+    let mut caption = false;
+    let simple = dom.children_with_stray_ends(n).all(|child| {
+        if dom.is_element(child) && dom.tag(child) == Tag::Figcaption {
+            if caption || !dom.closed_by_end_tag(child) {
+                return false;
+            }
+            caption = true;
+            dom.children_with_stray_ends(child)
+                .all(|c| content(dom, c, true, &mut images))
+        } else {
+            content(dom, child, false, &mut images)
+        }
+    });
+    simple && caption && images == 1
 }
 
 /// The numbering a list element declares.

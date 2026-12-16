@@ -954,6 +954,525 @@ fn portable_font_fixtures() -> Option<&'static PortableFontFixtures> {
         .as_ref()
 }
 
+pub(super) fn portable_fallback_font() -> Vec<u8> {
+    // Only the bundled italic face covers U+F001. Give it a separate family so the
+    // test exercises an automatic fallback without depending on host fonts.
+    let italic = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../web/public/fonts/LiberationSerif-Italic.ttf"),
+    )
+    .expect("bundled italic");
+    synthesize_test_system_font(&italic, "PortSystem Serif", Some(0))
+}
+
+#[track_caller]
+fn assert_printed_fallback(recipient: &mut QuireSession, printed: bool) {
+    use quire_core::diagnostics::{WarningCode, WarningDetail};
+
+    let diag = recipient.compile_and_inspect(1).unwrap();
+    let mut notes = Vec::new();
+    for warning in &diag.structured_warnings {
+        assert_ne!(warning.code, WarningCode::MissingGlyphs, "{warning:?}");
+        if let Some(WarningDetail::FallbackFontUsed { family, sample }) = &warning.detail {
+            notes.push((
+                family.as_str(),
+                sample.as_str(),
+                warning.page,
+                warning.is_informational(),
+            ));
+        }
+    }
+    let expected = printed.then_some((
+        "PortSystem Serif",
+        "\u{f001}",
+        Some(diag.chapters[0].start_page),
+        true,
+    ));
+    assert_eq!(notes, expected.as_slice());
+}
+
+#[test]
+fn generated_glyphs_use_a_portable_font_only_when_printed() {
+    use quire_core::model::ChapterLabelMode;
+
+    let regular = common::load_test_font_bytes().expect("bundled regular");
+    let mut author = QuireSession::new();
+    author.add_font_bytes(regular.clone());
+    author.add_user_font_bytes("Fallback.ttf", portable_fallback_font());
+    let mut recipient = QuireSession::new();
+    recipient.add_font_bytes(regular);
+    let mut check = |project: Project, printed: bool| {
+        author
+            .load_project_archive(&export_project_archive(&project).unwrap())
+            .unwrap();
+        let refs = author.referenced_active_font_refs(Some(1), &[]);
+        assert_eq!(refs.len(), usize::from(printed));
+        let archive = author.export_project_archive().unwrap();
+        recipient.load_project_archive(&archive).unwrap();
+        assert_eq!(
+            recipient
+                .font_families()
+                .iter()
+                .any(|f| f == "PortSystem Serif"),
+            printed
+        );
+        assert_printed_fallback(&mut recipient, printed);
+    };
+
+    for (mode, title, printed) in [
+        (ChapterLabelMode::LabeledNumber, "The Storm", true),
+        (ChapterLabelMode::LabeledRoman, "The Storm", true),
+        (ChapterLabelMode::None, "The Storm", false),
+        (ChapterLabelMode::Number, "The Storm", false),
+        (ChapterLabelMode::Roman, "The Storm", false),
+        (ChapterLabelMode::LabeledNumber, "1. The Storm", false),
+        (ChapterLabelMode::LabeledRoman, "I. The Storm", false),
+    ] {
+        let mut work = portable_make_work();
+        work.tree[0].title = title.into();
+        let mut project = Project::from_work(work);
+        let layout = &mut project.volumes[0].layout;
+        layout.chapter_label_mode = mode;
+        layout.chapter_label_text = Some("Music \u{f001}".into());
+        check(project, printed);
+    }
+
+    for extra in [
+        None,
+        Some(Block::SceneBreak),
+        Some(Block::BlockQuote(vec![Block::SceneBreak])),
+    ] {
+        let mut work = portable_make_work();
+        let printed = extra.is_some();
+        work.tree[0].blocks.extend(extra);
+        let mut project = Project::from_work(work);
+        project.volumes[0].layout.scene_break_glyph = "\u{f001}".into();
+        check(project, printed);
+    }
+
+    for custom in [false, true] {
+        for (bytes, printed) in [(common::make_png(8, 8), false), (vec![1], true)] {
+            let mut work = portable_make_work();
+            work.tree[0].blocks.push(Block::SceneBreak);
+            let mut project = Project::from_work(work);
+            let store = if custom {
+                &mut project.custom_assets
+            } else {
+                &mut project.work_mut().unwrap().assets
+            };
+            let image = store.insert("ornament.png", "image/png", bytes);
+            let layout = &mut project.volumes[0].layout;
+            layout.scene_break_glyph = "\u{f001}".into();
+            layout.scene_break_asset = Some(image);
+            check(project, printed);
+        }
+    }
+}
+
+#[test]
+fn library_removal_keeps_fallback_ink_in_current_and_restorable_text() {
+    let regular = common::load_test_font_bytes().expect("bundled regular");
+    let fallback = portable_fallback_font();
+    let plain = export_project_archive(&Project::from_work(portable_make_work())).unwrap();
+    let marked = "A musical mark \u{f001}.".to_owned();
+    for (operation, whole_book) in [
+        ("live", false),
+        ("undo", false),
+        ("redo", false),
+        ("undo", true),
+        ("redo", true),
+    ] {
+        let mut author = QuireSession::new();
+        author.add_font_bytes(regular.clone());
+        author.load_project_archive(&plain).unwrap();
+        let change = |s: &mut QuireSession, previous: &str, value: &str| {
+            if whole_book {
+                s.replace_text(None, previous, value, true, false, false)
+                    .unwrap();
+            } else {
+                s.edit_block(NodeId(1), 0, value.to_owned()).unwrap();
+            }
+        };
+        change(&mut author, "Portable typography across systems.", &marked);
+        let file = "Script.ttf";
+        author.add_user_font_bytes(file, fallback.clone());
+        assert_printed_fallback(&mut author, true);
+        let printed = author.compiled_pdf(1).unwrap().to_vec();
+        let expected = author.archive_font_key();
+        assert_eq!(expected.len(), 1);
+        match operation {
+            "undo" => change(&mut author, &marked, "No symbols."),
+            "redo" => {
+                author.undo().unwrap();
+            }
+            _ => {}
+        }
+        let version = author.state_version();
+        let depths = (author.undo_depth(), author.redo_depth());
+        let key = author.archive_font_key();
+        let plan = author
+            .prepare_font_removal(&[file.into()], Some(version), None)
+            .unwrap();
+        assert_eq!(author.state_version(), version);
+        author.apply_font_removal(plan);
+        assert_eq!((author.undo_depth(), author.redo_depth()), depths);
+        assert_eq!(author.archive_font_key(), key);
+        if operation != "live" {
+            assert!(key.is_empty());
+            assert_printed_fallback(&mut author, false);
+            if operation == "undo" {
+                author.undo().unwrap();
+            } else {
+                author.redo().unwrap();
+            }
+        }
+        assert_eq!(author.archive_font_key(), expected);
+        assert_printed_fallback(&mut author, true);
+        assert!(author.compiled_pdf(1).unwrap() == printed);
+        let bytes = author.export_project_archive().unwrap();
+        let mut reader = QuireSession::new();
+        reader.add_font_bytes(regular.clone());
+        reader.load_project_archive(&bytes).unwrap();
+        assert_eq!(reader.archive_font_key(), expected);
+        assert_printed_fallback(&mut reader, true);
+        author.load_project_archive(&plain).unwrap();
+        assert_eq!(author.font_families(), vec!["Liberation Serif"]);
+    }
+}
+
+#[test]
+fn historical_fallbacks_follow_printed_captions_labels_and_scene_artwork() {
+    use quire_core::model::{ChapterLabelMode, ImagePlacement, ImageSpecPatch};
+
+    let regular = common::load_test_font_bytes().expect("bundled regular");
+    for source in ["caption", "label", "ornament", "unused"] {
+        let mut work = portable_make_work();
+        let figure = work.assets.insert("figure.png", "image/png", vec![1]);
+        work.tree[0].title = "First light".into();
+        work.tree[0].blocks.push(Block::BlockQuote(vec![
+            Block::Image {
+                asset_id: figure.clone(),
+                alt: String::new(),
+                caption: Some("Plate".into()),
+            },
+            Block::SceneBreak,
+        ]));
+        let mut project = Project::from_work(work);
+        let layout = &mut project.volumes[0].layout;
+        if source == "ornament" {
+            layout.scene_break_glyph = "\u{f001}".into();
+            layout.scene_break_asset = Some(figure.clone());
+        } else if source == "label" {
+            layout.chapter_label_mode = ChapterLabelMode::LabeledNumber;
+            layout.chapter_label_text = Some("Music \u{f001}".into());
+        } else {
+            let spec = project.image_overrides.entry(figure.clone()).or_default();
+            spec.caption_override = Some("Music \u{f001}".into());
+            if source == "unused" {
+                spec.placement = ImagePlacement::Hidden;
+            }
+        }
+        let mut s = QuireSession::new();
+        s.add_font_bytes(regular.clone());
+        s.add_user_font_bytes("Music.ttf", portable_fallback_font());
+        s.load_project_archive(&export_project_archive(&project).unwrap())
+            .unwrap();
+        let selected = s.archive_font_key();
+        assert_eq!(selected.is_empty(), source == "unused", "{source}");
+        match source {
+            "label" => s
+                .update_node(NodeId(1), Some("1. First light".into()), None, None)
+                .unwrap(),
+            "ornament" => {
+                s.replace_book_asset(&figure, "image/png", common::make_png(8, 8))
+                    .unwrap();
+            }
+            _ => {
+                s.configure_image(
+                    figure,
+                    ImageSpecPatch {
+                        caption_override: Some(Some("Plate".into())),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            }
+        }
+        s.set_typography(
+            1,
+            TypographyPatch {
+                title: Some("Plain".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(s.archive_font_key().is_empty());
+        let plan = s
+            .prepare_font_removal(&["Music.ttf".into()], None, None)
+            .unwrap();
+        s.apply_font_removal(plan);
+        assert_eq!(
+            s.font_families().iter().any(|f| f == "PortSystem Serif"),
+            source != "unused"
+        );
+        s.undo().unwrap();
+        assert!(s.archive_font_key().is_empty());
+        s.undo().unwrap();
+        assert_eq!(s.archive_font_key(), selected, "{source}");
+    }
+}
+
+#[test]
+fn automatic_fallback_order_survives_a_move_between_library_and_archive() {
+    let fixtures = portable_font_fixtures().expect("bundled faces");
+    let mut work = portable_make_work();
+    work.tree[0].blocks.push(Block::paragraph(vec![Inline::Text(
+        "Music \u{f001}.".into(),
+    )]));
+    let source = export_project_archive(&Project::from_work(work)).unwrap();
+    let chosen = portable_fallback_font();
+    let other = synthesize_test_system_font(&fixtures.italic_base, "RiverStone Serif", Some(0));
+    let collection = build_two_face_ttc(&other, &fixtures.restricted_ttf);
+    for (first, second, competitor) in [
+        ("alpha.ttf", "beta.ttf", &other),
+        ("~sys-old.ttf", "Ä.ttf", &other),
+        ("z.ttf", "a.ttc", &collection),
+    ] {
+        for remove in [first, second] {
+            let mut s = QuireSession::new();
+            s.add_font_bytes(fixtures.base_ttf.clone());
+            // The nearest style lacks this glyph. Typst may need to break
+            // the tie itself after exhausting the requested family stack.
+            s.add_system_font_bytes("Other.ttf", fixtures.system_bold_ttf.clone());
+            s.add_user_font_bytes(second, competitor.clone());
+            s.add_user_font_bytes(first, chosen.clone());
+            s.load_project_archive(&source).unwrap();
+            let selected = s.archive_font_key();
+            assert_eq!(selected.len(), 1);
+            assert_printed_fallback(&mut s, true);
+            let pdf = s.compiled_pdf(1).unwrap().to_vec();
+            let plan = s
+                .prepare_font_removal(&[remove.to_string()], None, None)
+                .unwrap();
+            s.apply_font_removal(plan);
+            assert_eq!(s.archive_font_key(), selected);
+            assert_eq!(
+                s.font_families().iter().any(|f| f == "RiverStone Serif"),
+                remove != second
+            );
+            assert_printed_fallback(&mut s, true);
+            assert!(s.compiled_pdf(1).unwrap() == pdf);
+            let book = s.export_project_archive().unwrap();
+            s.load_project_archive(&book).unwrap();
+            assert_eq!(s.archive_font_key(), selected);
+            assert_printed_fallback(&mut s, true);
+        }
+    }
+}
+
+#[test]
+fn automatic_fallback_survives_alias_removal_history_and_recipient_libraries() {
+    let fixtures = portable_font_fixtures().expect("bundled faces");
+    let plain = export_project_archive(&Project::from_work(portable_make_work())).unwrap();
+    let chosen = portable_fallback_font();
+    let other = synthesize_test_system_font(&fixtures.italic_base, "RiverStone Serif", Some(0));
+    let collection = build_two_face_ttc(&chosen, &fixtures.restricted_ttf);
+    let rival = build_two_face_ttc(&other, &fixtures.restricted_ttf);
+    for (first, middle, last, selected, competitor, state) in [
+        ("A.ttf", "B.ttf", "C.ttf", &chosen, &other, "live"),
+        ("~sys-X.ttf", "~sys-Y.ttf", "Ä.ttf", &chosen, &other, "undo"),
+        ("A.ttc", "B.ttc", "Z.ttc", &collection, &rival, "redo"),
+    ] {
+        let files = [(last, selected), (middle, competitor), (first, selected)];
+        let library = |indices: &[usize]| {
+            let mut session = QuireSession::new();
+            session.add_font_bytes(fixtures.base_ttf.clone());
+            for &i in indices {
+                let (name, bytes) = files[i];
+                assert!(session.add_user_font_bytes(name, bytes.clone()) > 0);
+            }
+            session
+        };
+        let mut s = library(&[0, 1, 2]);
+        s.load_project_archive(&plain).unwrap();
+        s.edit_block(NodeId(1), 0, "Music \u{f001}.".into())
+            .unwrap();
+        assert_printed_fallback(&mut s, true);
+        let printed = s.compiled_pdf(1).unwrap().to_vec();
+        let key = s.archive_font_key();
+        assert_eq!(key.len(), 1);
+        match state {
+            "undo" => {
+                s.edit_block(NodeId(1), 0, "Plain.".into()).unwrap();
+            }
+            "redo" => {
+                s.undo().unwrap();
+            }
+            _ => {}
+        }
+        let remove = |s: &mut QuireSession, name: &str| {
+            let plan = s.prepare_font_removal(&[name.into()], None, None).unwrap();
+            s.apply_font_removal(plan);
+        };
+        remove(&mut s, first);
+        if state != "live" {
+            assert!(s.archive_font_key().is_empty());
+            if state == "undo" {
+                s.undo().unwrap();
+            } else {
+                s.redo().unwrap();
+            }
+        }
+        assert_printed_fallback(&mut s, true);
+        assert!(s.compiled_pdf(1).unwrap() == printed);
+        assert_eq!(s.archive_font_key(), key);
+        let archive = s.export_project_archive().unwrap();
+        let fonts = import_project_archive(&archive).unwrap().custom_fonts;
+        assert_eq!(fonts.items.len(), 1);
+        assert!(fonts.items[&AssetId(key[0].0.clone())].bytes == *selected);
+        for aliases in [&[][..], &[1], &[0, 1], &[0, 1, 2]] {
+            let mut recipient = library(aliases);
+            recipient.load_project_archive(&archive).unwrap();
+            assert_printed_fallback(&mut recipient, true);
+            assert!(recipient.compiled_pdf(1).unwrap() == printed);
+            assert_eq!(recipient.archive_font_key(), key);
+        }
+        remove(&mut s, last);
+        assert_eq!(s.archive_font_key(), key);
+        assert_printed_fallback(&mut s, true);
+        assert!(s.compiled_pdf(1).unwrap() == printed);
+    }
+}
+
+#[test]
+fn archives_keep_font_fallbacks_only_when_the_book_uses_them() {
+    let regular = common::load_test_font_bytes().expect("bundled regular");
+    let fallback = portable_fallback_font();
+    let mut author = QuireSession::new();
+    author.add_font_bytes(regular.clone());
+    author.add_user_font_bytes("Fallback.ttf", fallback.clone());
+    let mut work = portable_make_work();
+    let seed = |work: Work| export_project_archive(&Project::from_work(work)).unwrap();
+    author.load_project_archive(&seed(work.clone())).unwrap();
+    let plain = author.export_project_archive_with_report().unwrap();
+    assert!(
+        import_project_archive(&plain.bytes)
+            .unwrap()
+            .custom_fonts
+            .items
+            .is_empty()
+    );
+
+    let mut recipient = QuireSession::new();
+    recipient.add_font_bytes(regular);
+    recipient.load_project_archive(&plain.bytes).unwrap();
+    assert_printed_fallback(&mut recipient, false);
+
+    let mut illustrated = work.clone();
+    illustrated.assets.insert("figure", "image/png", vec![1]);
+    let figure = AssetId("figure".into());
+    illustrated.tree[0]
+        .blocks
+        .push(Block::BlockQuote(vec![Block::Image {
+            asset_id: figure.clone(),
+            alt: "Illustration".into(),
+            caption: None,
+        }]));
+    let mut project = Project::from_work(illustrated);
+    let mut spec = quire_core::model::ImageSpec::default();
+    let key = quire_core::model::ImageSpec::occurrence_key_path(NodeId(1), &[1, 0]);
+    spec.occurrence_caption_overrides
+        .insert(key, "Music \u{f001}".into());
+    project.image_overrides.insert(figure.clone(), spec);
+    for (placement, count) in [
+        (quire_core::model::ImagePlacement::Inline, 1),
+        (quire_core::model::ImagePlacement::Hidden, 0),
+    ] {
+        project.image_overrides.get_mut(&figure).unwrap().placement = placement;
+        author
+            .load_project_archive(&export_project_archive(&project).unwrap())
+            .unwrap();
+        let archive = author.export_project_archive().unwrap();
+        assert_eq!(
+            import_project_archive(&archive)
+                .unwrap()
+                .custom_fonts
+                .items
+                .len(),
+            count
+        );
+    }
+
+    work.tree[0].blocks.push(Block::paragraph(vec![Inline::Text(
+        "Music \u{f001}".into(),
+    )]));
+    let source = seed(work);
+    author.load_project_archive(&source).unwrap();
+    recipient.load_project_archive(&source).unwrap();
+    assert_eq!(
+        recipient.project_archive_headroom_bytes().unwrap()
+            - author.project_archive_headroom_bytes().unwrap(),
+        fallback.len() as i64,
+    );
+    let headroom = author.project_archive_headroom_bytes().unwrap();
+    for bytes in [
+        author.export_project_archive().unwrap(),
+        author.export_project_archive_with_report().unwrap().bytes,
+    ] {
+        author.load_project_archive(&bytes).unwrap();
+        assert_eq!(author.project_archive_headroom_bytes().unwrap(), headroom);
+        recipient.load_project_archive(&bytes).unwrap();
+        assert!(
+            recipient
+                .font_families()
+                .iter()
+                .any(|f| f == "PortSystem Serif")
+        );
+        assert_printed_fallback(&mut recipient, true);
+        let saved = recipient.export_project_archive().unwrap();
+        assert_eq!(
+            import_project_archive(&saved)
+                .unwrap()
+                .custom_fonts
+                .items
+                .len(),
+            1
+        );
+    }
+
+    recipient.load_project_archive(&source).unwrap();
+    recipient.add_system_font_bytes("Fallback.ttf", fallback);
+    let draft = recipient.export_project_archive().unwrap();
+    assert!(
+        import_project_archive(&draft)
+            .unwrap()
+            .custom_fonts
+            .items
+            .is_empty()
+    );
+    let portable = recipient.export_project_archive_with_report().unwrap();
+    assert!(
+        import_project_archive(&portable.bytes)
+            .unwrap()
+            .custom_fonts
+            .is_empty(),
+        "an automatic OS fallback is not a request to package the host's font collection"
+    );
+
+    // A system face with the same family but another style must not ride along
+    // with a library fallback that the author actually supplied.
+    let sibling = synthesize_test_system_font(
+        &common::load_test_font_bytes().unwrap(),
+        "PortSystem Serif",
+        Some(0),
+    );
+    author.add_system_font_bytes("Regular.ttf", sibling);
+    let saved = author.export_project_archive_with_report().unwrap();
+    let fonts = import_project_archive(&saved.bytes).unwrap().custom_fonts;
+    assert_eq!(fonts.items.len(), 1);
+    assert!(fonts.get(&AssetId("Fallback.ttf".into())).is_some());
+}
+
 #[test]
 fn portable_system_fonts_embed_licensed_and_skip_bundled_restricted_or_local_draft() {
     use quire_core::diagnostics::{SystemFontSkipReason, WarningCode, WarningDetail};
@@ -1443,6 +1962,81 @@ fn portable_system_fonts_fail_closed_on_malformed_os2_and_ttc_tables() {
     assert!(reg_unicode.has_family("école test serif"));
     assert!(reg_unicode.family_has_bold("ÉCOLE TEST SERIF"));
     assert!(reg_unicode.family_has_bold("école test serif"));
+}
+
+#[test]
+fn deleting_library_overrides_preserves_exact_face_precedence_through_undo_and_reopen() {
+    use quire_core::session::TypographyPatch;
+
+    let Some(fx) = portable_font_fixtures() else {
+        return;
+    };
+    assert_ne!(fx.sender_pages, fx.wide_only_pages);
+    let shared = build_two_face_ttc(
+        &fx.wide_metrics_ttf,
+        &synthesize_test_system_font(&fx.base_ttf, "OtherFam   Serif", Some(0)),
+    );
+    for (name, bytes) in [
+        ("PortSystem-Regular.ttf", &fx.wide_metrics_ttf),
+        ("Zeta.ttf", &fx.wide_metrics_ttf),
+        ("~sys2-Mixed.ttc", &shared),
+        ("Ärger.ttc", &fx.wide_plus_bold_ttc),
+    ] {
+        let mut s = QuireSession::new();
+        s.add_font_bytes(fx.base_ttf.clone());
+        s.load_project_archive(&fx.portable_quire).unwrap();
+        assert_eq!(
+            s.compile_and_inspect(1).unwrap().total_pages,
+            fx.sender_pages
+        );
+        assert!(s.add_user_font_bytes(name, bytes.clone()) > 0);
+        let version = s.state_version();
+        let before = s.archive_font_key();
+        assert_eq!(before.len(), 1);
+        assert_eq!(
+            s.compile_and_inspect(1).unwrap().total_pages,
+            fx.wide_only_pages
+        );
+        let filenames = [name.to_owned()];
+        drop(
+            s.prepare_font_removal(&filenames, Some(version), None)
+                .unwrap(),
+        );
+        assert_eq!(s.state_version(), version);
+        assert_eq!(s.archive_font_key(), before);
+        let removal = s
+            .prepare_font_removal(&filenames, Some(version), None)
+            .unwrap();
+        s.apply_font_removal(removal);
+        assert_eq!(s.archive_font_key(), before, "{name}");
+        assert_eq!(
+            s.compile_and_inspect(1).unwrap().total_pages,
+            fx.wide_only_pages
+        );
+        s.set_typography(
+            1,
+            TypographyPatch {
+                font_family: Some("Liberation Serif".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            s.archive_font_key().is_empty(),
+            "{name}: {:?}",
+            s.archive_font_key()
+        );
+        s.undo().unwrap();
+        assert_eq!(s.archive_font_key(), before);
+        let archive = s.export_project_archive().unwrap();
+        let mut reopened = QuireSession::new();
+        reopened.load_project_archive(&archive).unwrap();
+        assert_eq!(reopened.archive_font_key(), before);
+        assert_eq!(
+            reopened.compile_and_inspect(1).unwrap().total_pages,
+            fx.wide_only_pages
+        );
+    }
 }
 
 #[test]

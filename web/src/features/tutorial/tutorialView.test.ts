@@ -73,7 +73,6 @@ describe('tutorial steps', () => {
       step.title,
       step.body,
       ...(step.bodyTouch ? [step.bodyTouch] : []),
-      step.task,
       ...step.rows.flatMap((row) => [row.label, ...Object.values(row.labelParams ?? {})]),
     ]);
     expect(used.filter((key) => !en.has(key))).toEqual([]);
@@ -198,27 +197,27 @@ describe('tutorial pieces', () => {
     }
   });
 
-  it('marks exactly the setting values a step asks for, in its task and in its rows', () => {
-    const valueText = (html: string) =>
-      [...html.matchAll(/<(strong|span) class="[^"]*value[^"]*">([^<]*)<\/\1>/g)].map((m) => m[2]);
+  it('marks each requested value once, including when the guide shows only the current action', () => {
+    const values = (html: string) =>
+      [...html.matchAll(/<span class="[^"]*value[^"]*">([^<]*)<\/span>/g)].map((m) => m[1]);
     STEPS.forEach((step, index) => {
-      const values = step.rows.flatMap((row) => (row.labelParams?.value ? [t(row.labelParams.value)] : []));
-      const html = render(createElement(GuideBody, { state: state(index, 0), actions: ACTIONS }));
-      const marked = valueText(html);
-      // Each value shows marked once in the task and once in its row, and nothing else is marked.
-      expect([...new Set(marked)].sort(), step.id).toEqual([...new Set(values)].sort());
-      for (const value of values) expect(marked.filter((m) => m === value).length, value).toBe(2);
+      const guide = render(createElement(GuideBody, { state: state(index, 0), actions: ACTIONS }));
+      expect(guide).toContain('aria-label="' + t('tutorial.yourTask') + '"');
+      expect(values(guide), step.id).toEqual(
+        step.rows.flatMap((row) => (row.labelParams?.value ? [t(row.labelParams.value)] : [])),
+      );
+      step.rows.forEach((row, latched) => {
+        const props = { state: state(index, latched), actions: ACTIONS };
+        const expected = row.labelParams?.value ? [t(row.labelParams.value)] : [];
+        expect(values(render(createElement(PinCard, props))), row.id).toEqual(expected);
+        for (const phone of [true, false]) {
+          const strip = render(
+            createElement(StripBar, { ...props, phone, expanded: false, onExpand: noop }),
+          );
+          expect(values(strip), row.id).toEqual(expected);
+        }
+      });
     });
-  });
-
-  it('renders plain task copy without a visible eyebrow or tinted task header', () => {
-    const html = render(
-      createElement(GuideBody, { state: state(0, 0), actions: ACTIONS, onFold: noop }),
-    );
-    expect(html).not.toContain('eyebrow');
-    expect(html).not.toContain('taskLabel');
-    expect(html).toContain(`<span class="q-sr-only">${t('tutorial.yourTask')}</span>`);
-    expect(html).not.toContain('nextReady');
   });
 
   it('keeps Ring target styling as a hugging border with no focus-state variant, natural-width Next, and clean done marks in Tutorial.module.css', () => {

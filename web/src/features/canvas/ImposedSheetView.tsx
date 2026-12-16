@@ -1,17 +1,20 @@
 import { ChevronLeft, ChevronRight, MoveHorizontal, Play, X } from '@/ui/icons';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { formatStructuredWarning } from '@/client/humanizeError';
+import { formatPrintScalePercent, formatStructuredWarning } from '@/client/humanizeError';
+import { FoldGuides } from '@/components/FoldGuides';
+import { useImposeOptionsSpotlight, useRibbonSpotlight } from '@/features/ribbon/useRibbonSpotlight';
 import { signatureOfSheet } from './signatureRuns';
+import { printPass } from '@/features/printSummary';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
-import { QBadge, QButton, QSheet, QSwitch, usePhoneLayout } from '@/ui';
+import { QBadge, QButton, QPendingSpinner, QSheet, QSwitch, useDelayedPending, usePhoneLayout } from '@/ui';
 import styles from '@/components/studio.module.css';
 import {
   STAGE_PAD,
   useElementSize,
   useFitZoom,
   usePageTurnKeys,
-  useSwipeTurn,
+  fitScale,
 } from './canvasHooks';
 import {
   CanvasPill,
@@ -22,8 +25,10 @@ import {
   usePillMoreSheet,
   ZoomControls,
 } from './CanvasPill';
+import { useCanvasGestures } from './useCanvasGestures';
 import { useOversizeInfo, useSourceTurnSuggestion } from './OversizeGuidance';
-import { PdfPageCanvas, usePdfDocument, usePdfPageSize } from './PdfPageCanvas';
+import { PdfDocumentError, PdfPageCanvas, usePdfDocument, usePdfPageSize } from './PdfPageCanvas';
+import { PdfPreviewNotice } from './PdfPreviewNotice';
 import { sheetSidePages, sheetSidesLayout, SHEET_SIDE_GAP, stepSheet } from './sheetSides';
 import { decodeOutputSide, encodeOutputSide } from './spreadMath';
 
@@ -64,6 +69,8 @@ export function ImposedSheetView() {
   const i18n = useI18n();
   const { t, formatNumber } = i18n;
   const isPhone = usePhoneLayout();
+  const showRibbonControl = useRibbonSpotlight();
+  const showImposeControl = useImposeOptionsSpotlight();
   const {
     structure,
     isPdfProject,
@@ -72,19 +79,18 @@ export function ImposedSheetView() {
     leftPaneOpen,
     volumeSettings,
     imposedOutput,
+    retained,
+    impositionPending,
     diagnostics,
     compileState,
     activeSheetIndex,
     setActiveSheetIndex,
     imposeActiveVolume,
-    setRibbonTab,
     imposeOptionsOpen,
-    setImposeOptionsOpen,
     signaturesDialogOpen,
     showPrintGuides,
     setShowPrintGuides,
     projectGen,
-    pulseSpotlight,
     updateImposition,
     lowMemory,
   } = useStudioShallow((s) => ({
@@ -95,19 +101,18 @@ export function ImposedSheetView() {
     leftPaneOpen: s.leftPaneOpen,
     volumeSettings: s.volumeSettings,
     imposedOutput: s.imposedOutput,
+    retained: !!s.imposedOutput && (s.impositionPending || s.reimposeOwed),
+    impositionPending: s.impositionPending,
     diagnostics: s.diagnostics,
     compileState: s.compileState,
     activeSheetIndex: s.activeSheetIndex,
     setActiveSheetIndex: s.setActiveSheetIndex,
     imposeActiveVolume: s.imposeActiveVolume,
-    setRibbonTab: s.setRibbonTab,
     imposeOptionsOpen: s.activeModal?.kind === 'imposeOptions',
-    setImposeOptionsOpen: s.setImposeOptionsOpen,
     signaturesDialogOpen: s.activeModal?.kind === 'signatures',
     showPrintGuides: s.showPrintGuides,
     setShowPrintGuides: s.setShowPrintGuides,
     projectGen: s.projectGen,
-    pulseSpotlight: s.pulseSpotlight,
     updateImposition: s.updateImposition,
     lowMemory: s.memoryProfile === 'low_memory',
   }));
@@ -118,16 +123,21 @@ export function ImposedSheetView() {
   const [moreOpen, setMoreOpen] = usePillMoreSheet(foldTools, ribbonSheetOpen, isPhone && leftPaneOpen);
   const oversize = useOversizeInfo() !== null;
   // A PDF whose pages would print larger turned 90°: this view's scale banner carries the action.
-  const turn = useSourceTurnSuggestion();
+  const refreshing = impositionPending || compileState === 'imposing' || compileState === 'compiling';
+  const updating = useDelayedPending(retained);
+  const showPrevious = updating || (retained && compileState === 'error');
+  const suggestion = useSourceTurnSuggestion();
+  const turn = retained ? null : suggestion;
   const reimposeRequested = useRef(false);
   const [dismissedScaleKey, setDismissedScaleKey] = useState<string | null>(null);
   const zoomState = useFitZoom();
   const scrollStageRef = useRef<HTMLDivElement | null>(null);
-  const { doc, numPages, error: pdfError } = usePdfDocument(imposedOutput?.pdfBytes ?? null);
+  const { doc, numPages, error: pdfError, skippedImagePages, missingResource, reload } =
+    usePdfDocument(imposedOutput?.pdfBytes ?? null);
   const sheetSize = usePdfPageSize(doc) ?? A4_LANDSCAPE_PT;
   const clampedIdx = Math.max(0, Math.min(numPages - 1, activeSheetIndex));
   const plan = imposedOutput?.plan ?? diagnostics?.signature_plan ?? null;
-  const imp = volumeSettings?.imposition;
+  const imp = imposedOutput?.imposition ?? volumeSettings?.imposition;
   const duplexMode = imp?.duplex_mode ?? 'duplex';
   const reverseManualBacks = imp?.reverse_manual_backs ?? true;
   const totalSheets = plan?.total_sheets ?? Math.max(1, Math.ceil(numPages / 2));
@@ -142,10 +152,8 @@ export function ImposedSheetView() {
     duplexMode,
   });
   // Front and back together whenever showing both costs neither side any scale.
-  const pair =
-    arrangement === 'single'
-      ? null
-      : sheetSidePages(clampedIdx, totalSheets, numPages, duplexMode, reverseManualBacks);
+  const sheetSides = sheetSidePages(clampedIdx, totalSheets, numPages, duplexMode, reverseManualBacks);
+  const pair = arrangement === 'single' ? null : sheetSides;
 
   // First show waits for the explicit Impose Sheets action. After the book has sheets once,
   // losing them (an invalidating setting, undo) re-imposes without asking again.
@@ -168,7 +176,7 @@ export function ImposedSheetView() {
       compileState !== 'error'
     ) {
       reimposeRequested.current = true;
-      void imposeActiveVolume(false);
+      void imposeActiveVolume();
     }
   }, [
     imposedOutput,
@@ -201,7 +209,13 @@ export function ImposedSheetView() {
     if (nextIdx !== null) setActiveSheetIndex(nextIdx);
   }, [nextIdx, setActiveSheetIndex]);
   usePageTurnKeys(Boolean(doc) && numPages > 0, 'ltr', goPrev, goNext);
-  useSwipeTurn(scrollStageRef, {
+  const base = fitScale(stage, sheetSize, STAGE_PAD, 1);
+  const relative = base > 0 ? scale / base : 1;
+  useCanvasGestures(scrollStageRef, {
+    zoom: zoomState,
+    relative,
+    ready: Boolean(doc) && numPages > 0,
+    onZoomPage: pair ? setActiveSheetIndex : undefined,
     enabled: Boolean(doc) && numPages > 1,
     dir: 'ltr',
     onPrev: goPrev,
@@ -209,12 +223,13 @@ export function ImposedSheetView() {
   });
 
   if (pdfError) {
+    return <PdfDocumentError error={pdfError} reload={reload} testId="imposed-pdf-error" />;
+  }
+
+  if (imposedOutput && !doc) {
     return (
-      <div className={styles.canvasStage} data-testid="imposed-pdf-error">
-        <div className={styles.emptyCard} data-q-empty-card="">
-          <h2 className={styles.emptyCardTitle}>{t('canvas.pdfViewerFailed')}</h2>
-          <p className={styles.emptyCardBody}>{pdfError}</p>
-        </div>
+      <div className={styles.bootLoadingStage} ref={stageRef} aria-busy="true">
+        <QPendingSpinner pending label={t('common.loading')} />
       </div>
     );
   }
@@ -224,7 +239,9 @@ export function ImposedSheetView() {
       <div className={styles.canvasStage} data-testid="imposed-empty-stage">
         <div className={styles.emptyCard} data-q-empty-card="">
           <h2 className={styles.emptyCardTitle}>{t('canvas.imposeTitle')}</h2>
-          <p className={styles.emptyCardBody}>{t('canvas.imposePrompt')}</p>
+          <p className={styles.emptyCardBody}>
+            {printPass(t, duplexMode) ?? t('canvas.imposePrompt')}
+          </p>
           <QButton
             variant="primary"
             size="md"
@@ -232,7 +249,7 @@ export function ImposedSheetView() {
             busy={compileState === 'imposing'}
             disabled={compileState === 'compiling'}
             testId="btn-impose-from-canvas"
-            onClick={() => void imposeActiveVolume(false)}
+            onClick={() => void imposeActiveVolume()}
           >
             {t('impose.imposeAndView')}
           </QButton>
@@ -241,8 +258,8 @@ export function ImposedSheetView() {
     );
   }
 
-  const verticalFoldFracs = volumeSettings?.imposition_summary?.vertical_fold_fracs ?? [0.5];
-  const horizontalFoldFracs = volumeSettings?.imposition_summary?.horizontal_fold_fracs ?? [];
+  const verticalFoldFracs = imposedOutput?.imposition_summary.vertical_fold_fracs ?? [0.5];
+  const horizontalFoldFracs = imposedOutput?.imposition_summary.horizontal_fold_fracs ?? [];
   const { sheetNum, side } = decodeOutputSide(
     clampedIdx,
     totalSheets,
@@ -271,16 +288,37 @@ export function ImposedSheetView() {
     .join(' ');
   const canSwitchSide = duplexMode === 'duplex' || duplexMode === 'manual_duplex';
   // The back shows as printed, the way the PDF holds it, never turned upright.
-  const shownSides: { side: 'front' | 'back'; idx: number }[] = pair
+  const sheetFaces: { side: 'front' | 'back'; idx: number }[] = sheetSides
     ? [
-        { side: 'front', idx: pair.front },
-        { side: 'back', idx: pair.back },
+        { side: 'front', idx: sheetSides.front },
+        { side: 'back', idx: sheetSides.back },
       ]
     : [{ side, idx: clampedIdx }];
+  const shownSides = pair ? sheetFaces : [{ side, idx: clampedIdx }];
+  // Scope the notice to the physical sheet. Its own height can change whether
+  // both sides fit, so tying it to the arrangement would make the stage flicker.
+  const skippedSides = sheetFaces
+    .filter(({ idx }) => skippedImagePages?.has(idx + 1))
+    .map((face) => t(face.side === 'front' ? 'canvas.sheetFront' : 'canvas.sheetBack'));
 
   return (
     <>
-      {showScaleBanner && (
+      <PdfPreviewNotice locations={skippedSides} missingResource={missingResource} />
+      {showPrevious && (
+        <div
+          className={`${styles.banner} ${styles.bannerWarn} ${styles.inlineBanner}`}
+          role="status"
+          data-testid="previous-sheets"
+        >
+          <span>{t('canvas.previousSheets')}</span>
+          {!refreshing && (
+            <QButton size="xs" variant="secondary" onClick={() => void imposeActiveVolume()}>
+              {t('impose.imposeAndView')}
+            </QButton>
+          )}
+        </div>
+      )}
+      {!showPrevious && showScaleBanner && (
         <div
           className={`${styles.banner} ${styles.bannerWarn} ${styles.inlineBanner}`}
           data-testid="imposed-warnings-banner"
@@ -302,25 +340,15 @@ export function ImposedSheetView() {
               size="xs"
               onClick={() => {
                 if (isPdfProject) {
-                  setRibbonTab('impose');
-                  setImposeOptionsOpen(true);
-                  window.setTimeout(
-                    () =>
-                      pulseSpotlight(
-                        '[data-testid="select-scaling-mode"]',
-                        t('inspector.beaconScalingMode'),
-                      ),
-                    120,
+                  showImposeControl(
+                    '[data-testid="select-scaling-mode"]',
+                    t('inspector.beaconScalingMode'),
                   );
                 } else {
-                  setRibbonTab('typeset');
-                  window.setTimeout(
-                    () =>
-                      pulseSpotlight(
-                        '[data-testid="select-trim-preset"]',
-                        t('inspector.beaconAdjustTrim'),
-                      ),
-                    60,
+                  showRibbonControl(
+                    'typeset',
+                    '[data-testid="select-trim-preset"]',
+                    t('inspector.beaconAdjustTrim'),
                   );
                 }
               }}
@@ -343,6 +371,7 @@ export function ImposedSheetView() {
           className={styles.spreadStage}
           ref={scrollStageRef}
           data-testid="imposed-sheet-stage"
+          aria-busy={retained && refreshing || undefined}
         >
           {scale > 0 && (
             <div
@@ -354,13 +383,14 @@ export function ImposedSheetView() {
                 <div
                   key={pair ? shownSide : 'single'}
                   className={styles.sheetFrame}
-                  role="img"
+                  role="group"
                   aria-label={t('canvas.imposedSheetAria', {
                     sheet: sheetNum,
                     total: totalSheets,
                     side:
                       shownSide === 'front' ? t('impose.preview.front') : t('impose.preview.back'),
                   })}
+                  data-canvas-page={idx}
                   data-testid={`imposed-side-${idx + 1}`}
                   style={{
                     width: Math.floor(sheetSize.width * scale),
@@ -372,13 +402,19 @@ export function ImposedSheetView() {
                       {shownSide === 'front' ? t('canvas.sheetFront') : t('canvas.sheetBack')}
                     </span>
                   )}
-                  <PdfPageCanvas doc={doc} pageNumber={idx + 1} scale={scale} fill />
+                  <PdfPageCanvas
+                    doc={doc}
+                    reload={reload}
+                    pageNumber={idx + 1}
+                    scale={scale}
+                    intent="print"
+                    fill
+                  />
                   {showPrintGuides && (
-                    // Keyed on the fold positions so the guides march again when they move.
                     <FoldGuides
-                      key={`${verticalFoldFracs.join()}|${horizontalFoldFracs.join()}`}
+                      testId="sheet-fold-guides"
                       vertical={verticalFoldFracs}
-                      horizontal={horizontalFoldFracs}
+                      horizontal={horizontalFoldFracs.map((f) => 1 - f)}
                     />
                   )}
                 </div>
@@ -470,9 +506,7 @@ export function ImposedSheetView() {
                   {t('canvas.sheetBack')}
                 </QButton>
               ) : (
-                <QBadge tone="neutral">
-                  {duplexMode === 'fronts_only' ? t('impose.duplexFronts') : t('impose.duplexBacks')}
-                </QBadge>
+                <QBadge tone="neutral">{printPass(t, duplexMode)}</QBadge>
               )}
               {!foldTools && duplexMode === 'manual_duplex' && (
                 <QBadge tone="neutral">
@@ -485,7 +519,7 @@ export function ImposedSheetView() {
             <>
               {pair && <PillDivider />}
               <QBadge tone="warn">
-                {t('canvas.scaleBadge', { pct: formatNumber(imposedOutput.scaleFactor * 100, 1, 1) })}
+                {t('canvas.scaleBadge', { pct: formatPrintScalePercent(imposedOutput.scaleFactor * 100, formatNumber) })}
               </QBadge>
             </>
           )}
@@ -497,7 +531,8 @@ export function ImposedSheetView() {
               <ZoomControls
                 zoomState={zoomState}
                 scale={scale}
-                relative={zoomState.zoom}
+                relative={relative}
+                fitWidth
                 fitLabel={t('canvas.zoomFitSheet')}
               />
             </>
@@ -529,7 +564,7 @@ export function ImposedSheetView() {
                 <ZoomControls
                   zoomState={zoomState}
                   scale={scale}
-                  relative={zoomState.zoom}
+                  relative={relative}
                   fitLabel={t('canvas.zoomFitSheet')}
                 />
               </div>
@@ -547,40 +582,5 @@ export function ImposedSheetView() {
         )}
       </div>
     </>
-  );
-}
-
-/**
- * Non-printing fold lines over one side of the sheet. The folds sit symmetrically, so the same
- * lines are true on the back as printed.
- */
-function FoldGuides({ vertical, horizontal }: { vertical: number[]; horizontal: number[] }) {
-  return (
-    <svg
-      className={styles.foldGuides}
-      data-testid="sheet-fold-guides"
-      aria-hidden="true"
-    >
-      {vertical.map((f) => (
-        <line
-          key={`v-${f}`}
-          className={styles.npGuide}
-          x1={`${f * 100}%`}
-          y1="0"
-          x2={`${f * 100}%`}
-          y2="100%"
-        />
-      ))}
-      {horizontal.map((f) => (
-        <line
-          key={`h-${f}`}
-          className={styles.npGuide}
-          x1="0"
-          y1={`${(1 - f) * 100}%`}
-          x2="100%"
-          y2={`${(1 - f) * 100}%`}
-        />
-      ))}
-    </svg>
   );
 }

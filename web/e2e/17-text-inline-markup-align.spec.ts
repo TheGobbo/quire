@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import type { Page } from '@playwright/test';
 import { expect, test } from './test';
-import { buildFormattedInlineEpub } from './fixtures';
+import { buildFormattedInlineEpub, extractZipEntries } from './fixtures';
 import { importEpubFromWelcome, openStudio } from './helpers';
 
 const FORMATTED_EPUB = buildFormattedInlineEpub();
@@ -20,7 +20,147 @@ async function auditLayout(page: Page): Promise<LayoutAudit> {
   );
 }
 
+// Pause one actual save at the transport. The next keystroke must still belong to the user.
+async function holdEdit(page: Page, native: boolean) {
+  if (native) {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    await page.route('**/mcp', async (route) => {
+      const req = route.request();
+      if (req.method() === 'POST' && req.postDataJSON()?.params?.name === 'edit_block') await gate;
+      await route.continue();
+    });
+    return release;
+  }
+  type Gate = Window & { releaseEdit?: () => void };
+  await page.evaluate(() => {
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
+      const msg = args[0] as { args?: Array<{ edit_text?: { edit_block?: unknown } }> };
+      const send = () => post.apply(this, args as Parameters<Worker['postMessage']>);
+      if (!msg?.args?.[0]?.edit_text?.edit_block) return send();
+      Worker.prototype.postMessage = post;
+      (window as Gate).releaseEdit = send;
+    };
+  });
+  return async () => {
+    await expect.poll(() => page.evaluate(() => Boolean((window as Gate).releaseEdit))).toBe(true);
+    await page.evaluate(() => (window as Gate).releaseEdit!());
+  };
+}
+
 test.describe('Text View Inline Formatting, Canonical Markup & Block Alignment', () => {
+  test('typing after Save preserves the old wording as a new draft and keeps focus', async ({ page }, info) => {
+    const id = (name: string) => page.getByTestId(name);
+    await openStudio(page);
+    await id('input-import-file').setInputFiles({
+      name: 'typing.md', mimeType: 'text/markdown', buffer: Buffer.from('# One\n\nFirst\n\nSecond\n'),
+    });
+    await id('tree-node-1').click();
+    await id('view-mode-edit').click();
+    await id('block-prose-1-0').click();
+    const first = id('block-editor-1-0');
+    const release = await holdEdit(page, info.project.name === 'local-native');
+    await first.fill('First!');
+    await first.press('Control+s');
+    await expect(id('save-block-1-0')).toBeDisabled();
+    await first.press('Backspace');
+    await first.press('Control+Enter');
+    await id('block-prose-1-1').click();
+    const second = id('block-editor-1-1');
+    await second.fill('Second!');
+    await release();
+    await expect(id('block-prose-1-0')).toHaveText('First');
+    await expect(second).toBeFocused();
+    await page.keyboard.type('?');
+    await expect(second).toHaveValue('Second!?');
+    await second.press('Control+s');
+    await expect(id('block-prose-1-1')).toHaveText('Second!?');
+    for (const expected of ['Second', 'First!', 'First']) {
+      await id('btn-undo').click();
+      await expect(id(expected === 'Second' ? 'block-prose-1-1' : 'block-prose-1-0')).toHaveText(expected);
+    }
+  });
+
+  test('a lost Save reply keeps both retry and restoring the old wording available', async ({
+    page, runtimeErrors,
+  }, info) => {
+    test.skip(info.project.name !== 'local-native', 'Drops the reply after a real MCP edit');
+    runtimeErrors.allow(/net::ERR_CONNECTION_RESET/);
+    const id = (key: string) => page.getByTestId(key);
+    await openStudio(page);
+    await id('input-import-file').setInputFiles({
+      name: 'review.md', mimeType: 'text/markdown', buffer: Buffer.from('# One\n\nFirst\n\nSecond\n'),
+    });
+    await id('tree-node-1').click();
+    await id('view-mode-edit').click();
+    let dropped = false;
+    await page.route('**/mcp', async (route) => {
+      const req = route.request();
+      if (dropped || req.method() !== 'POST' || req.postDataJSON().params?.name !== 'edit_block') {
+        return route.continue();
+      }
+      dropped = true;
+      const reply = await route.fetch();
+      expect((await reply.json()).result.isError).toBe(false);
+      await route.abort('connectionreset');
+    });
+    await id('block-prose-1-0').click();
+    const editor = id('block-editor-1-0');
+    await editor.fill('Replacement');
+    await editor.press('Control+s');
+    await expect.poll(() => page.evaluate(() => window.__quireAgent.getCraftTelemetry().lastError)).toBeTruthy();
+    await expect(id('save-block-1-0')).toBeEnabled();
+    await editor.press('Control+s');
+    await expect(id('block-error-1-0')).toBeVisible();
+    await expect(id('save-block-1-0')).toBeEnabled();
+    await editor.fill('First');
+    await editor.press('Control+s');
+    await expect(id('block-prose-1-0')).toHaveText('First');
+    await id('btn-undo').click();
+    await expect(id('block-prose-1-0')).toHaveText('Replacement');
+  });
+
+  test('Delete protects the selected draft and keeps its text when other blocks shift', async ({ page }) => {
+    const id = (s: string) => page.getByTestId(s);
+    await openStudio(page);
+    await id('input-import-file').setInputFiles({
+      name: 'drafts.md', mimeType: 'text/markdown',
+      buffer: Buffer.from('# One\n\nFirst\n\nSecond\n\nThird\n\nFourth\n'),
+    });
+    await id('tree-node-1').click();
+    await id('view-mode-edit').click();
+    const toggle = async (index: number) => {
+      const card = id(`block-card-1-${index}`);
+      await card.hover();
+      await card.getByRole('checkbox', { name: `Select block ${index + 1}`, exact: true }).click();
+    };
+    await toggle(0);
+    await toggle(1);
+    await id('block-prose-1-1').click();
+    const next = 'Keep this version of the second paragraph.';
+    await id('block-editor-1-1').fill(next);
+    await expect(id('block-editor-1-1')).toHaveAccessibleName('Block 2 (paragraph)');
+    for (const button of [id('delete-block-1-1'), id('btn-delete-selected-blocks')]) {
+      await expect(button).toBeDisabled();
+      await expect(button).toHaveAttribute('data-q-tip', /Save or discard/);
+    }
+    await toggle(1);
+    await toggle(2);
+    await id('btn-delete-selected-blocks').click();
+    await expect(id('block-editor-1-0')).toHaveValue(next);
+    await expect(id('block-editor-1-0')).toHaveAccessibleName('Block 1 (paragraph)');
+    await expect(id('save-block-1-0')).toHaveAccessibleName('Save block 1');
+    await expect(id('block-prose-1-1')).toHaveText('Fourth');
+    await id('save-block-1-0').click();
+    await expect(id('block-prose-1-0')).toHaveText(next);
+    await id('btn-undo').click();
+    await expect(id('block-prose-1-0')).toHaveText('Second');
+    await id('btn-undo').click();
+    await expect(id('block-prose-1-0')).toHaveText('First');
+    await expect(id('block-prose-1-1')).toHaveText('Second');
+  });
+
   test('renders inline runs, suppresses dominant body left-class, preserves spans on plain edit, validates canonical markup, and round-trips alignment via Typst and .quire', async ({
     page,
     runtimeErrors,
@@ -283,23 +423,22 @@ test.describe('Text View Inline Formatting, Canonical Markup & Block Alignment',
       page.waitForEvent('download'),
       page.getByTestId('ribbon-export-archive').click(),
     ]);
-    const archivePath = await download.path();
-    expect(archivePath).toBeTruthy();
-    const archiveBytes = await readFile(archivePath!);
+    const archivePath = test.info().outputPath('typesetter-proof.quire');
+    await download.saveAs(archivePath);
+    // Japanese ruby in a default-font book must not bundle the host's CJK collections.
+    const names = extractZipEntries(await readFile(archivePath)).map((entry) => entry.name);
+    expect(names.filter((name) => name.startsWith('custom_fonts/'))).toEqual([]);
 
     // Close and reload the saved .quire archive to verify markup + alignment persistence.
     await page.getByTestId('ribbon-close-book').click();
-    const confirmClose = page.getByTestId('replace-book-confirm');
-    if (await confirmClose.isVisible().catch(() => false)) {
+    if (telemetry.runtime !== 'browser_wasm') {
+      // Playwright verified the archive on disk. Studio cannot observe that save.
+      await expect(page.getByTestId('replace-book-confirm')).toBeVisible();
       await page.getByTestId('confirm-close-book').click();
     }
     await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
 
-    await page.getByTestId('input-import-file').setInputFiles({
-      name: 'typesetter-proof.quire',
-      mimeType: 'application/octet-stream',
-      buffer: archiveBytes,
-    });
+    await page.getByTestId('input-import-file').setInputFiles(archivePath);
     await expect(page.getByTestId('project-title')).toHaveText('Typesetter Proof', {
       timeout: 20_000,
     });

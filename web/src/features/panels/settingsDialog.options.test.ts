@@ -33,8 +33,7 @@ const CUSTOM_FIELDS = new Set([
   'customThemeCss',
   'mcpActions',
   'mcpSnippet',
-  'diagnosticsActions',
-  'diagnosticsLog',
+  'diagnostics',
   'runtime',
   'version',
 ]);
@@ -54,8 +53,7 @@ function makeSections(isNative: boolean) {
     renderCustomTheme: none,
     renderMcpActions: none,
     renderMcpSnippet: none,
-    renderDiagnosticsActions: none,
-    renderDiagnosticsLog: none,
+    renderDiagnostics: none,
     renderVersion: none,
   });
 }

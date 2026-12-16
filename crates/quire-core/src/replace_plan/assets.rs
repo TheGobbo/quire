@@ -220,6 +220,9 @@ fn apply_chrome_remapping(
     let mut cleared_ch = 0usize;
     l.chapter_overrides.retain(|_, ov| {
         remap_opt_slot(&mut ov.drop_cap_asset, None, promoted, cleared);
+        if ov.drop_cap_asset.is_none() {
+            ov.drop_cap_letter = None;
+        }
         let empty = ov.leading_delta_pt.abs() < 1e-9
             && ov.tracking_em.abs() < 1e-9
             && ov.drop_cap_asset.is_none();
@@ -498,6 +501,11 @@ pub(crate) fn plan_assets(
         )));
     }
     rewrite_tree_asset_ids(&mut incoming.tree, &ref_remap);
+    if let Some(id) = &mut incoming.assets.cover
+        && let Some(target) = ref_remap.get(id)
+    {
+        *id = target.clone();
+    }
 
     let custom_ref = project.referenced_custom_asset_ids();
     let custom_bytes: usize = project

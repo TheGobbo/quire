@@ -3,7 +3,6 @@ import {
   type ReactNode,
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -11,14 +10,15 @@ import {
 import { DEFAULT_FONT_FAMILY } from '@/client/fontSummary';
 import { CanvasViewSwitch, TopBarEnd, TopBarStart } from '@/components/TopBar';
 import styles from '@/components/studio.module.css';
+import { BookFileInput } from '@/features/BookFileInput';
 import { TutorialToggle } from '@/features/tutorial/TutorialToggle';
 import { type MessageKey, useI18n } from '@/i18n';
-import { suspendedModalOf } from '@/state/store/helpers';
+import { selectCurrentSheets, suspendedModalOf } from '@/state/store/helpers';
 import { type RibbonTabId, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
-import { ChevronUp, FolderOpen, FolderTree, Pencil, Printer, Type } from '@/ui/icons';
+import { ChevronDown, ChevronUp, FolderOpen, FolderTree, Pencil, Printer, Type } from '@/ui/icons';
 import {
   flushFocusedNumberInput,
-  LazySlot,
+  LazyDialogSlot,
   QPendingSpinner,
   QSheet,
   QTabs,
@@ -30,7 +30,7 @@ import {
   usePhoneLayout,
 } from '@/ui';
 import { EditTab } from './EditTab';
-import { FileImportInputs, type FileImportRefs, FileTab } from './FileTab';
+import { FileTab } from './FileTab';
 import { ImpositionTab } from './ImpositionTab';
 import {
   type GroupKind,
@@ -66,7 +66,7 @@ const TABS: { id: RibbonTabId; label: MessageKey; icon: ReactNode }[] = [
  * tapping a tab opens its bottom sheet with full-size labelled controls (`DA-10` shared tab JSX).
  */
 export function Ribbon() {
-  const { locale, t, tp, formatNumber } = useI18n();
+  const { t, tp, formatNumber } = useI18n();
   const store = useStudioStoreApi();
   const notifyLoadError = useCallback(() => {
     store.getState().pushToast('danger', t('errorBoundary.title'), {
@@ -80,7 +80,8 @@ export function Ribbon() {
     activeVolumeId,
     capabilities,
     ribbonTab,
-    ribbonCollapsed,
+    ribbonCollapsed: foldedByUser,
+    editing,
     ribbonSheetOpen,
     diagnostics,
     imposedOutput,
@@ -101,9 +102,10 @@ export function Ribbon() {
     capabilities: s.capabilities,
     ribbonTab: s.ribbonTab,
     ribbonCollapsed: s.ribbonCollapsed,
+    editing: s.canvasView === 'edit' && (s.editFindBarOpen || s.rightToolPanel !== null),
     ribbonSheetOpen: s.ribbonSheetOpen,
     diagnostics: s.diagnostics,
-    imposedOutput: s.imposedOutput,
+    imposedOutput: selectCurrentSheets(s),
     compileState: s.compileState,
     typographyPending: s.typographyPending,
     bookOptionsMounted:
@@ -126,16 +128,16 @@ export function Ribbon() {
   const phoneJustSwitched = useRef(false);
   const compactTabs = useMediaQuery('(max-width: 560px)');
   const isPhone = usePhoneLayout();
-  const ribbonPanelsRef = useRef<HTMLDivElement | null>(null);
+  // Leave room for both search rows and the manuscript in short landscape windows.
+  // A tab click can reveal the ribbon without saving this temporary fold as a preference.
+  const shortEditor = useMediaQuery('(max-height: 409px)') && editing;
+  const [revealed, setRevealed] = useState(false);
+  if (revealed && !shortEditor) setRevealed(false);
+  const ribbonCollapsed = foldedByUser || (shortEditor && !revealed);
 
   // Shell-mounted file inputs and Structure dialogs so closing a phone tab sheet never drops a pick or dialog.
-  const epubInputRef = useRef<HTMLInputElement | null>(null);
-  const pdfInputRef = useRef<HTMLInputElement | null>(null);
-  const archiveInputRef = useRef<HTMLInputElement | null>(null);
-  const fileImportRefs = useMemo<FileImportRefs>(
-    () => ({ epub: epubInputRef, pdf: pdfInputRef, archive: archiveInputRef }),
-    [],
-  );
+  const bookInputRef = useRef<HTMLInputElement | null>(null);
+  const openFile = () => bookInputRef.current?.click();
   const [groupOpen, setGroupOpen] = useState(false);
   const [renameOpen, setRenameOpen] = useState(false);
   const [lastGroupKind, setLastGroupKind] = useState<GroupKind>('volume');
@@ -165,64 +167,6 @@ export function Ribbon() {
       setRibbonSheetOpen(false);
     }
   }, [isPhone, ribbonSheetOpen, setRibbonSheetOpen]);
-
-  const typesetCompiling = ribbonTab === 'typeset' && compileState === 'compiling';
-
-  // Dynamic font-metrics guard: if any desktop ribbon command label still overflows two lines or
-  // its 82px box after static formatting, widen that command to --q-ribbon-btn-w-wide.
-  useLayoutEffect(() => {
-    if (isPhone || ribbonCollapsed) return;
-    const panels = ribbonPanelsRef.current;
-    if (!panels) return;
-
-    const fitRibbonLabels = () => {
-      const buttons = panels.querySelectorAll<HTMLElement>('[data-q-slot="button"]');
-      const candidates: Array<{ button: HTMLElement; label: HTMLElement }> = [];
-      // Pass 1 (pure DOM writes): clear dynamic width overrides before measuring.
-      for (const button of buttons) {
-        const label = button.querySelector<HTMLElement>('[data-q-slot="ribbon-label"]');
-        if (!label) continue;
-        if (button.hasAttribute('data-ribbon-wide')) {
-          button.removeAttribute('data-ribbon-wide');
-        }
-        if (!button.classList.contains(styles.ribbonBtnWide)) {
-          candidates.push({ button, label });
-        }
-      }
-      // Pass 2 (pure DOM reads): measure all candidates in one layout pass.
-      const needsWide: HTMLElement[] = [];
-      for (const { button, label } of candidates) {
-        if (!label.getClientRects().length) continue;
-        const style = getComputedStyle(label);
-        if (style.whiteSpace === 'nowrap') continue;
-        const lineHeight = parseFloat(style.lineHeight);
-        if (
-          (Number.isFinite(lineHeight) &&
-            lineHeight > 0 &&
-            label.scrollHeight > 2 * lineHeight + 1) ||
-          label.scrollWidth > label.clientWidth + 1
-        ) {
-          needsWide.push(button);
-        }
-      }
-      // Pass 3 (pure DOM writes): apply wide overrides without interleaving layout reads.
-      for (const button of needsWide) {
-        button.setAttribute('data-ribbon-wide', '');
-      }
-    };
-
-    fitRibbonLabels();
-    let cancelled = false;
-    const fonts = document.fonts;
-    if (fonts && typeof fonts.ready?.then === 'function') {
-      void fonts.ready.then(() => {
-        if (!cancelled) fitRibbonLabels();
-      });
-    }
-    return () => {
-      cancelled = true;
-    };
-  }, [isPhone, ribbonCollapsed, ribbonTab, locale, hasStructure, typesetCompiling]);
 
   const activeEstimate = structure?.volumes.find((v) => v.volume_id === activeVolumeId);
   const pages =
@@ -274,7 +218,7 @@ export function Ribbon() {
   const renderActiveSheetTab = () => {
     switch (ribbonTab) {
       case 'file':
-        return <FileTab importRefs={fileImportRefs} />;
+        return <FileTab onOpen={openFile} />;
       case 'structure':
         return <StructureTab dialogController={structureDialogActions} />;
       case 'edit':
@@ -288,11 +232,8 @@ export function Ribbon() {
 
   return (
     <>
-      <FileImportInputs
-        epubRef={epubInputRef}
-        pdfRef={pdfInputRef}
-        archiveRef={archiveInputRef}
-      />
+      <BookFileInput ref={bookInputRef} />
+      <BookFileInput append testId="ribbon-input-append" />
       {(groupOpen || renameOpen) && (
         <StructureDialogs
           groupOpen={groupOpen}
@@ -304,26 +245,24 @@ export function Ribbon() {
         />
       )}
       {bookOptionsMounted && (
-        <LazySlot
+        <LazyDialogSlot
           resetKey={bookOptionsMounted}
-          onError={() => {
-            store.getState().setBookOptionsOpen(false);
-            notifyLoadError();
-          }}
+          title={t('typeset.bookOptionsTitle')}
+          onClose={() => store.getState().setBookOptionsOpen(false)}
+          onError={notifyLoadError}
         >
           <BookOptionsDialog fontFamilies={fontFamilies} />
-        </LazySlot>
+        </LazyDialogSlot>
       )}
       {imposeOptionsMounted && (
-        <LazySlot
+        <LazyDialogSlot
           resetKey={imposeOptionsMounted}
-          onError={() => {
-            store.getState().setImposeOptionsOpen(false);
-            notifyLoadError();
-          }}
+          title={t('impose.optionsTitle')}
+          onClose={() => store.getState().setImposeOptionsOpen(false)}
+          onError={notifyLoadError}
         >
           <ImposeOptionsDialog />
-        </LazySlot>
+        </LazyDialogSlot>
       )}
 
       <QTabs<RibbonTabId>
@@ -366,6 +305,13 @@ export function Ribbon() {
               const disabled = noBook || capabilityDisabled;
               const labelText = t(tab.label);
               const isSelected = ribbonTab === tab.id;
+              const folded = !isPhone && ribbonCollapsed && isSelected;
+              let hint = compactTabs ? labelText : undefined;
+              if (capabilityDisabled && tab.id !== 'impose') {
+                hint = t('ribbon.pdfOnlyEpub');
+              } else if (!disabled && !isPhone && (folded || !compactTabs)) {
+                hint = ribbonCollapsed ? t('ribbon.expand') : t('ribbon.toggleHint');
+              }
               return (
                 <QTabsTab
                   key={tab.id}
@@ -373,26 +319,12 @@ export function Ribbon() {
                   icon={tab.icon}
                   ariaLabel={labelText}
                   disabled={disabled}
-                  ariaExpanded={isPhone ? ribbonSheetOpen && isSelected : undefined}
+                  ariaExpanded={isPhone ? ribbonSheetOpen && isSelected : isSelected ? !ribbonCollapsed : undefined}
                   ariaControls={
                     isPhone && ribbonSheetOpen && isSelected ? 'phone-ribbon-sheet' : undefined
                   }
                   testId={`ribbon-tab-${tab.id}`}
-                  title={
-                    noBook
-                      ? compactTabs
-                        ? labelText
-                        : undefined
-                      : capabilityDisabled
-                        ? tab.id === 'impose'
-                          ? compactTabs
-                            ? labelText
-                            : undefined
-                          : t('ribbon.pdfOnlyEpub')
-                        : compactTabs
-                          ? labelText
-                          : t('ribbon.toggleHint')
-                  }
+                  title={hint}
                   onClick={(clickCount) => {
                     if (disabled) return;
                     if (isPhone) {
@@ -407,7 +339,8 @@ export function Ribbon() {
                     }
                     if (clickCount > 1) return;
                     gestureExpanded.current = ribbonCollapsed;
-                    if (ribbonCollapsed) setRibbonCollapsed(false);
+                    if (shortEditor) setRevealed(true);
+                    if (foldedByUser) setRibbonCollapsed(false);
                   }}
                   onDoubleClick={() => {
                     if (disabled || isPhone) return;
@@ -418,7 +351,14 @@ export function Ribbon() {
                     setRibbonCollapsed(!ribbonCollapsed);
                   }}
                 >
-                  {labelText}
+                  {folded ? (
+                    <span className={styles.foldedTabLabel}>
+                      {labelText}
+                      <ChevronDown size={12} aria-hidden="true" />
+                    </span>
+                  ) : (
+                    labelText
+                  )}
                 </QTabsTab>
               );
             })}
@@ -429,9 +369,9 @@ export function Ribbon() {
         </header>
 
         {!isPhone && (
-          <div ref={ribbonPanelsRef} className={styles.ribbonPanels} hidden={ribbonCollapsed}>
+          <div className={styles.ribbonPanels} hidden={ribbonCollapsed}>
             <QTabsPanel value="file">
-              <FileTab importRefs={fileImportRefs} />
+              <FileTab onOpen={openFile} />
             </QTabsPanel>
             <QTabsPanel value="structure">
               <StructureTab dialogController={structureDialogActions} />
@@ -466,6 +406,7 @@ export function Ribbon() {
           size="auto"
           id="phone-ribbon-sheet"
           testId="phone-ribbon-sheet"
+          closeTestId="phone-ribbon-close"
           title={t(activeTabMeta.label)}
           icon={activeTabMeta.icon}
           reserveReadout

@@ -8,9 +8,12 @@ import {
 } from '@ui-sdk/react/dialog';
 import { Button } from '@ui-sdk/react/button';
 import { ArrowLeft, ChevronDown, X } from './icons';
+import { firstDialogTabStop, FOCUSABLE_QUERY, isUsableFocusTarget, useDialogOpener } from './dialogFocus';
 import { useUiLabels } from './labels';
+import { useBeforeUnloadGuard } from './useBeforeUnloadGuard';
 import { QButton } from './QButton';
 import { useBackDismiss } from './useBackDismiss';
+import { isEditableFocused } from './useKeyboardInset';
 import { useCoarsePointer, usePhoneLayout } from './useMediaQuery';
 import { useVerticalScrollEdges } from './useVerticalScrollEdges';
 import React from 'react';
@@ -74,12 +77,20 @@ function isEventInPersistentOverlay(event: Event | undefined): boolean {
   return target instanceof Element && target.closest(PERSISTENT_OVERLAY_QUERY) !== null;
 }
 
-function isUsableFocusTarget(el: HTMLElement | null | undefined): el is HTMLElement {
-  if (!el || !el.isConnected || el === document.body) return false;
-  if (el.closest('[inert]')) return false;
-  if ('disabled' in el && Boolean((el as HTMLButtonElement).disabled)) return false;
-  if (typeof el.checkVisibility === 'function' && !el.checkVisibility()) return false;
-  return true;
+/** Wait for the shell to become usable without taking focus from a newer interaction. */
+function restoreShellFocus(resolve: () => HTMLElement | null | undefined, options?: FocusOptions) {
+  const previous = document.activeElement;
+  window.requestAnimationFrame(() => {
+    if (modalDialogOpen() || (document.activeElement !== document.body && document.activeElement !== previous)) return;
+    resolve()?.focus(options);
+  });
+}
+
+export function restoreFocusAfterClose(opener: HTMLElement | null, ...fallbackSelectors: string[]) {
+  restoreShellFocus(() => {
+    const candidates = [opener, ...fallbackSelectors.map((selector) => document.querySelector<HTMLElement>(selector))];
+    return candidates.find(isUsableFocusTarget);
+  });
 }
 
 /**
@@ -92,6 +103,7 @@ function fallbackShellFocusTarget(): HTMLElement | null {
     document.querySelector<HTMLElement>('[data-testid^="ribbon-tab-"][aria-selected="true"]'),
     document.querySelector<HTMLElement>('[data-testid="ribbon-tab-file"]'),
     document.querySelector<HTMLElement>('[data-testid="toggle-left-pane"]'),
+    document.querySelector<HTMLElement>('[data-testid="btn-settings"]'),
   ];
   return candidates.find(isUsableFocusTarget) ?? null;
 }
@@ -151,18 +163,22 @@ export interface QDialogProps {
    * return it gets back its body scroll and the control that was focused when it left.
    */
   suspended?: boolean;
+  /** A cold import owns the modal before it needs a visible progress card. */
+  deferContent?: boolean;
   title: string;
-  description?: string;
+  description?: React.ReactNode;
   wide?: boolean;
   size?: QDialogSize;
-  /** `'scroll'` (default) scrolls the body vertically; `'fill'` gives children full clipped height. */
-  bodyLayout?: 'scroll' | 'fill';
+  /** `document` adds a tab stop to overflowing read-only text. `fill` leaves scrolling to children. */
+  bodyLayout?: 'scroll' | 'document' | 'fill';
   testId?: string;
   /**
    * Marks a confirmation: it asks before a destructive or replacing action. Window file drops
    * return early while one is open (`data-q-confirm`), so a dropped book never acts behind it.
    */
   confirm?: boolean;
+  /** Hold all dismissals while a confirmed action cannot be cancelled. */
+  dismissDisabled?: boolean;
   /** A render function gets `requestClose` so footer Close/Cancel buttons share every exit's rules. */
   footer?: React.ReactNode | ((actions: QDialogActions) => React.ReactNode);
   dirtyGuard?: QDialogDirtyGuard;
@@ -170,8 +186,6 @@ export interface QDialogProps {
   children: React.ReactNode | ((actions: QDialogActions) => React.ReactNode);
 }
 
-const FOCUSABLE_QUERY =
-  'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
 const FOCUS_KEY_ATTRS = ['data-testid', 'data-section-tab', 'data-side-tab', 'data-field'] as const;
 
 /** An attribute selector that finds `el` again after its dialog content remounts. */
@@ -183,6 +197,21 @@ function focusKeyOf(el: Element, root: Element): string | null {
     }
   }
   return null;
+}
+
+/** The discard bar replaces the footer. Find its initiating control again after Keep editing. */
+function guardReturnTarget(dialog: HTMLElement, origin: HTMLElement | null, body: HTMLElement | null) {
+  const usable = (el: HTMLElement | null) =>
+    isUsableFocusTarget(el) && dialog.contains(el) && !el.matches('[aria-disabled="true"]') &&
+    getComputedStyle(el).visibility !== 'hidden';
+  if (usable(origin)) return origin;
+  const key = origin && focusKeyOf(origin, dialog);
+  const replacement = key ? dialog.querySelector<HTMLElement>(key) : null;
+  if (replacement?.matches(FOCUSABLE_QUERY) && usable(replacement)) return replacement;
+  const exit = dialogExitButton(dialog);
+  if (origin?.hasAttribute('data-q-dialog-exit') && exit?.hasAttribute('data-q-dialog-exit')) return exit;
+  const field = body && firstDialogTabStop(body);
+  return field !== body && usable(field) ? field : exit;
 }
 
 /** How long a returning dialog waits for its content to grow tall enough for the saved scroll. */
@@ -296,6 +325,7 @@ export function QDialog({
   open: openProp,
   onOpenChange,
   suspended = false,
+  deferContent = false,
   title,
   description,
   wide = false,
@@ -303,6 +333,7 @@ export function QDialog({
   bodyLayout = 'scroll',
   testId,
   confirm = false,
+  dismissDisabled = false,
   footer,
   dirtyGuard,
   children,
@@ -313,28 +344,16 @@ export function QDialog({
   const alive = openProp || suspended;
   const [content, setContent] = React.useState<HTMLDivElement | null>(null);
   const [bodyEl, setBodyEl] = React.useState<HTMLDivElement | null>(null);
-  const bodyScroll = useVerticalScrollEdges(bodyEl, open && bodyLayout === 'scroll');
-  const openerRef = React.useRef<HTMLElement | null>(null);
-  const wasOpenRef = React.useRef(false);
+  const bodyScrollable = bodyLayout !== 'fill';
+  const bodyScroll = useVerticalScrollEdges(bodyEl, open && bodyScrollable);
+  const focusBody = bodyLayout === 'document' && (bodyScroll.canScrollTop || bodyScroll.canScrollBottom);
+  const { openerRef, onFocusCapture } = useDialogOpener(alive, content);
   const returnFocus = useSuspendedPlace(content, alive, suspended);
-
-  React.useLayoutEffect(() => {
-    if (alive && !wasOpenRef.current) {
-      const active = document.activeElement;
-      openerRef.current =
-        active instanceof HTMLElement &&
-        active !== document.body &&
-        !(content && content.contains(active))
-          ? active
-          : null;
-    }
-    wasOpenRef.current = alive;
-  }, [alive, content]);
 
   const resolveFinalFocus = React.useCallback((): HTMLElement | null => {
     if (isUsableFocusTarget(openerRef.current)) return openerRef.current;
     return fallbackShellFocusTarget();
-  }, []);
+  }, [openerRef]);
   // The element focused when the guard opened, or null while the guard is hidden.
   const [confirmingDiscard, setConfirmingDiscard] = React.useState<{
     returnFocus: HTMLElement | null;
@@ -342,8 +361,9 @@ export function QDialog({
     afterConfirm?: () => void;
   } | null>(null);
   const isDirtyNow = () => open && Boolean(dirtyGuard?.dirty || dirtyGuard?.isDirty?.());
+  useBeforeUnloadGuard(open && Boolean(dirtyGuard), isDirtyNow);
   const dirty = isDirtyNow();
-  if (confirmingDiscard && !dirty) setConfirmingDiscard(null);
+  if (confirmingDiscard && (!dirty || dismissDisabled)) setConfirmingDiscard(null);
   const showGuard = confirmingDiscard !== null && dirty;
 
   React.useEffect(() => {
@@ -369,27 +389,35 @@ export function QDialog({
       afterConfirm,
     });
   };
+  const keepFocus = React.useRef<{ owner: HTMLElement; origin: HTMLElement | null } | null>(null);
   const keepEditing = () => {
-    const back = confirmingDiscard?.returnFocus;
+    if (content && confirmingDiscard) {
+      keepFocus.current = { owner: content, origin: confirmingDiscard.returnFocus };
+    }
     setConfirmingDiscard(null);
-    if (back?.isConnected) back.focus();
   };
+  React.useLayoutEffect(() => {
+    const pending = keepFocus.current;
+    keepFocus.current = null;
+    if (!pending || !open || showGuard || dismissDisabled || pending.owner !== content) return;
+    if (!isUsableFocusTarget(content)) return;
+    if (document.activeElement !== document.body && document.activeElement !== content) return;
+    guardReturnTarget(content, pending.origin, bodyEl)?.focus();
+  });
   const closeClean = () => {
     flushFocusedNumberInput(content);
     onOpenChange(false);
   };
-  const requestClose = () => {
-    if (isDirtyNow()) askToDiscard(true, undefined);
-    else closeClean();
-  };
-  const requestCloseAnd = (afterClose: () => void) => {
+  const requestCloseAnd = (afterClose?: () => void) => {
+    if (dismissDisabled) return;
     if (isDirtyNow()) {
       askToDiscard(true, afterClose);
     } else {
       closeClean();
-      afterClose();
+      afterClose?.();
     }
   };
+  const requestClose = () => requestCloseAnd();
   const requestGuard = (action: () => void) => {
     if (isDirtyNow()) {
       askToDiscard(false, action);
@@ -434,8 +462,9 @@ export function QDialog({
     <Dialog
       open={open}
       persistentElements={DIALOG_PERSISTENT_ELEMENTS}
-      dismissible={!dirty}
+      dismissible={!dirty && !dismissDisabled}
       onDismissAttempt={(details) => {
+        if (dismissDisabled) return;
         if (details.reason === 'outside-press' && isEventInPersistentOverlay(details.event)) {
           return;
         }
@@ -453,7 +482,7 @@ export function QDialog({
           onOpenChange(true);
           return;
         }
-        if (details.reason === 'outside-press' && isEventInPersistentOverlay(details.event)) {
+        if (dismissDisabled || (details.reason === 'outside-press' && isEventInPersistentOverlay(details.event))) {
           details.cancel();
           return;
         }
@@ -468,41 +497,49 @@ export function QDialog({
       <DialogBackdrop className={styles.dialogBackdrop} />
       <DialogContent
         ref={setContent}
+        onFocusCapture={onFocusCapture}
         initialFocus={returnFocus}
         finalFocus={resolveFinalFocus}
         data-testid={testId}
         data-q-slot="dialog"
+        data-q-deferred={deferContent || undefined}
         data-q-confirm={confirm ? 'true' : undefined}
         data-q-dirty={dirty ? 'true' : undefined}
         className={`${styles.dialogContent} ${sizeClass}`}
       >
-        <div className={styles.dialogHeader}>
+        <div className={deferContent ? 'q-sr-only' : styles.dialogHeader}>
           <div className={styles.dialogHeaderText}>
             <DialogTitle className={styles.dialogTitle}>{title}</DialogTitle>
             {description && (
               <DialogDescription className={styles.dialogDesc}>{description}</DialogDescription>
             )}
           </div>
-          <Button
-            type="button"
-            aria-label={labels.dismissDialog}
-            data-q-dialog-dismiss=""
-            className={`${btnStyles.btn} ${btnStyles['btn-ghost']} ${btnStyles['btn-xs']} ${btnStyles['btn-iconOnly']}`}
-            onClick={requestClose}
-          >
-            <X size={15} aria-hidden="true" />
-          </Button>
+          {!deferContent && (
+            <Button
+              type="button"
+              aria-label={labels.dismissDialog}
+              data-q-dialog-dismiss=""
+              disabled={dismissDisabled}
+              className={`${btnStyles.btn} ${btnStyles['btn-ghost']} ${btnStyles['btn-xs']} ${btnStyles['btn-iconOnly']}`}
+              onClick={requestClose}
+            >
+              <X size={15} aria-hidden="true" />
+            </Button>
+          )}
         </div>
         <div className={styles.dialogBodyWrap}>
           <div
             ref={setBodyEl}
             className={`${styles.dialogBody} ${bodyLayout === 'fill' ? styles.dialogBodyFill : ''}`}
+            role={focusBody ? 'region' : undefined}
+            aria-label={focusBody ? title : undefined}
+            tabIndex={focusBody ? 0 : undefined}
             data-q-dialog-body=""
             data-q-keep-scroll="body"
           >
             {bodyContent}
           </div>
-          {bodyLayout === 'scroll' && <QScrollCue visible={bodyScroll.canScrollBottom} />}
+          {bodyScrollable && <QScrollCue visible={bodyScroll.canScrollBottom} />}
         </div>
         {(footerContent || showGuard) && (
           <div
@@ -639,64 +676,29 @@ export function QSheet({
   const [sheetEl, setSheetEl] = React.useState<HTMLElement | null>(null);
   const [bodyEl, setBodyEl] = React.useState<HTMLDivElement | null>(null);
   const bodyScroll = useVerticalScrollEdges(bodyEl, open && bodyScrollable);
-  const openerRef = React.useRef<HTMLElement | null>(null);
-  const wasOpenRef = React.useRef(false);
+  const { openerRef, onFocusCapture } = useDialogOpener(open, sheetEl);
   const [catcherTop, setCatcherTop] = React.useState<number>(83);
   const useModalDialog = size === 'full' || layer === 'modal';
 
-  const restoreFocus = React.useCallback(() => {
-    const resolved =
-      typeof returnFocusTo === 'function' ? returnFocusTo() : (returnFocusTo ?? openerRef.current);
-    if (resolved && resolved.isConnected) {
-      window.requestAnimationFrame(() => {
-        if (resolved.isConnected) resolved.focus({ preventScroll: true });
-      });
-    }
-  }, [returnFocusTo]);
+  const resolveFinalFocus = React.useCallback((): HTMLElement | null => {
+    const explicit = typeof returnFocusTo === 'function' ? returnFocusTo() : returnFocusTo;
+    if (isUsableFocusTarget(explicit)) return explicit;
+    if (isUsableFocusTarget(openerRef.current)) return openerRef.current;
+    return fallbackShellFocusTarget();
+  }, [openerRef, returnFocusTo]);
 
-  const closeSheet = React.useCallback(() => {
+  const closeSheet = React.useCallback((onClose?: () => void) => {
     flushFocusedNumberInput(sheetEl);
-    onOpenChange(false);
-    if (!useModalDialog) restoreFocus();
-  }, [sheetEl, onOpenChange, useModalDialog, restoreFocus]);
-
-  const handleCloseButtonClick = React.useCallback(() => {
-    flushFocusedNumberInput(sheetEl);
-    if (onCloseClick) {
-      onCloseClick();
-      if (!useModalDialog) restoreFocus();
-    } else {
-      onOpenChange(false);
-      if (!useModalDialog) restoreFocus();
-    }
-  }, [sheetEl, onCloseClick, onOpenChange, useModalDialog, restoreFocus]);
+    if (onClose) onClose();
+    else onOpenChange(false);
+    if (!useModalDialog) restoreShellFocus(resolveFinalFocus, { preventScroll: true });
+  }, [sheetEl, onOpenChange, useModalDialog, resolveFinalFocus]);
 
   // System Back dismisses one level at a time (`onBack` when nested, else closes sheet).
   useBackDismiss(open, () => {
     if (onBack) onBack();
     else closeSheet();
   });
-
-  const resolveModalFinalFocus = React.useCallback((): HTMLElement | null => {
-    const explicit = typeof returnFocusTo === 'function' ? returnFocusTo() : returnFocusTo;
-    if (isUsableFocusTarget(explicit)) return explicit;
-    if (isUsableFocusTarget(openerRef.current)) return openerRef.current;
-    return fallbackShellFocusTarget();
-  }, [returnFocusTo]);
-
-  // Capture opener once per `closed -> open` transition (for both modal and non-modal sheets).
-  React.useLayoutEffect(() => {
-    if (open && !wasOpenRef.current) {
-      const active = document.activeElement;
-      openerRef.current =
-        active instanceof HTMLElement &&
-        active !== document.body &&
-        !(sheetEl && sheetEl.contains(active))
-          ? active
-          : null;
-    }
-    wasOpenRef.current = open;
-  }, [open, sheetEl]);
 
   // Inert covered shell inner wrappers while a non-modal shell auto sheet is open.
   React.useEffect(() => {
@@ -775,7 +777,7 @@ export function QSheet({
         data-q-dialog-dismiss=""
         data-testid={closeTestId}
         className={`${btnStyles.btn} ${btnStyles['btn-ghost']} ${btnStyles['btn-sm']} ${btnStyles['btn-iconOnly']} ${styles.sheetHeaderBtn}`}
-        onClick={handleCloseButtonClick}
+        onClick={() => closeSheet(onCloseClick)}
       >
         <X size={16} aria-hidden="true" />
       </Button>
@@ -831,7 +833,8 @@ export function QSheet({
         {size === 'auto' && <DialogBackdrop className={styles.sheetCatcherModal} />}
         <DialogContent
           ref={setSheetEl}
-          finalFocus={resolveModalFinalFocus}
+          onFocusCapture={onFocusCapture}
+          finalFocus={resolveFinalFocus}
           id={id}
           data-testid={testId}
           data-q-slot="dialog"
@@ -860,7 +863,7 @@ export function QSheet({
         data-q-sheet-catcher=""
         data-testid={testId ? `${testId}-catcher` : 'sheet-catcher'}
         aria-hidden="true"
-        onClick={closeSheet}
+        onClick={() => closeSheet()}
       />
       <section
         ref={setSheetEl}
@@ -957,15 +960,52 @@ const MODAL_DIALOG_QUERY = '[role="dialog"], [role="alertdialog"]';
 const modalOpenAtKeydown = new WeakSet<KeyboardEvent>();
 
 if (typeof window !== 'undefined') {
+  // A held key belongs to the confirmation, dialog or workspace that received its first press.
+  // Focus can move before the key is released, including when a dialog unmounts.
+  const heldKeys = new Map<string, { owner: WeakRef<Node>; button?: WeakRef<HTMLButtonElement> }>();
+  window.addEventListener('keyup', (event) => heldKeys.delete(event.key), true);
+  window.addEventListener('blur', () => heldKeys.clear());
+
   // Window capture runs before every other listener for the press. This module loads before any
   // component mounts, so the listener also precedes the capture listeners components add.
   window.addEventListener(
     'keydown',
     (event) => {
-      if (document.querySelector(MODAL_DIALOG_QUERY) !== null) modalOpenAtKeydown.add(event);
+      if (!event.isComposing && (event.key === 'Enter' || event.key === 'Escape')) {
+        const owner = event.target instanceof Element
+          ? event.target.closest(`[data-q-confirm="true"], ${MODAL_DIALOG_QUERY}`) ?? document
+          : document;
+        // Enter may repeat a move on the same button, never a removal on its successor.
+        const button = event.key === 'Enter' && event.target instanceof HTMLButtonElement ? event.target : undefined;
+        const first = heldKeys.get(event.key);
+        if (!event.repeat || !first) {
+          heldKeys.set(event.key, { owner: new WeakRef(owner), button: button && new WeakRef(button) });
+        } else if (first.owner.deref() !== owner || first.button?.deref() !== button) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          return;
+        }
+      }
+      if (document.querySelector(MODAL_DIALOG_QUERY) === null) return;
+      modalOpenAtKeydown.add(event);
+      // WebKit can route Undo from a dialog button to the last edited field behind it.
+      // Stop the shortcut before it consumes that field's undo entry.
+      if (event.isComposing || event.altKey || !(event.ctrlKey || event.metaKey)) return;
+      if (/^[zy]$/i.test(event.key) && !isEditableFocused()) event.preventDefault();
     },
     true,
   );
+
+  // A field inside a dialog can run out of local edits and reach an inert editor too.
+  window.addEventListener('beforeinput', (event) => {
+    if (
+      event.cancelable &&
+      (event.inputType === 'historyUndo' || event.inputType === 'historyRedo') &&
+      event.target instanceof Element && event.target.closest('[inert]') && modalDialogOpen()
+    ) {
+      event.preventDefault();
+    }
+  });
 }
 
 /**

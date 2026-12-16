@@ -1,16 +1,16 @@
 import { useMemo, useRef, useState } from 'react';
-import type { PresetApplied } from '@/client/types';
+import { humanizeError } from '@/client/humanizeError';
+import { QuireError, type PresetApplied } from '@/client/types';
 import { useI18n } from '@/i18n';
 import { useDirtyForm, useDirtyGuard, useDirtyState } from '@/features/useDirtyGuard';
 import { DEFAULT_IMPORT_BOUNDS } from '@/state/store/helpers';
-import { useStudioShallow } from '@/state/studioStore';
+import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import { QButton, QDialog, usePhoneLayout } from '@/ui';
 import { Check, Download } from '@/ui/icons';
 import styles from './Preset.module.css';
 import {
   buildApplyPresetOptions,
   buildExportPresetArgs,
-  parsePresetPreview,
   PresetBody,
   type PresetApplyFormState,
   type PresetDialogMode,
@@ -30,6 +30,7 @@ export function exportTextDiffers(values: PresetExportFormState, initial: Preset
 
 export function PresetDialog() {
   const { t } = useI18n();
+  const store = useStudioStoreApi();
   const isPhone = usePhoneLayout();
   const {
     open,
@@ -82,7 +83,6 @@ export function PresetDialog() {
   );
   const [applyState, setApplyState] = useState<PresetApplyFormState>(() => ({
     filename: '',
-    rawJson: '',
     scope: 'all',
     volumeId: initialVolumeId,
     applyDirection: false,
@@ -120,49 +120,46 @@ export function PresetDialog() {
 
   const handleClose = () => {
     if (submitting) return;
-    setAppliedEntry(null);
+    fileReadSeqRef.current += 1;
     setPresetDialogOpen(false);
   };
 
-  const handleLoadFile = (file: File) => {
+  const handleLoadFile = async (file: File) => {
+    if (submitting) return;
     const seq = ++fileReadSeqRef.current;
+    const current = () => {
+      const state = store.getState();
+      return seq === fileReadSeqRef.current && state.projectGen === projectGen && state.activeModal?.kind === 'preset';
+    };
+    // Revoke the previous recipe as soon as the user selects its replacement.
     setAppliedEntry(null);
+    setParsedPreset(null);
+    setApplyDirty(false);
+    setApplyState((prev) => ({ ...prev, filename: file.name, applyDirection: false }));
     if (file.size > maxPresetJsonBytes) {
-      setApplyState((prev) => ({
-        ...prev,
-        filename: file.name,
-        rawJson: '',
-        applyDirection: false,
-      }));
-      setParsedPreset({ ok: false, reason: 'too_large' });
-      setApplyDirty(false);
+      setParsedPreset({ ok: false, message: t('preset.errorTooLarge') });
       return;
     }
-    void file
-      .text()
-      .then((rawJson) => {
-        if (seq !== fileReadSeqRef.current) return;
-        const parsed = parsePresetPreview(rawJson, maxPresetJsonBytes);
-        setApplyState((prev) => ({
-          ...prev,
-          filename: file.name,
-          rawJson,
-          applyDirection: false,
-        }));
-        setParsedPreset(parsed);
-        setApplyDirty(parsed.ok);
-      })
-      .catch(() => {
-        if (seq !== fileReadSeqRef.current) return;
-        setApplyState((prev) => ({
-          ...prev,
-          filename: file.name,
-          rawJson: '',
-          applyDirection: false,
-        }));
-        setParsedPreset({ ok: false, reason: 'invalid_json' });
-        setApplyDirty(false);
-      });
+    try {
+      const rawJson = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
+      if (!current()) return;
+      const client = store.getState().client;
+      if (!client) {
+        setParsedPreset({ ok: false, message: t('preset.errorRead') });
+        return;
+      }
+      const inspection = await client.inspectPreset(rawJson);
+      if (!current()) return;
+      setParsedPreset({ ok: true, rawJson, inspection });
+      setApplyDirty(true);
+    } catch (err) {
+      if (!current()) return;
+      const error = humanizeError(err, t);
+      const message = err instanceof QuireError && err.code === 'invalid_input'
+        ? t('preset.errorInvalidPreset')
+        : error.localized ? error.message : t('preset.errorRead');
+      setParsedPreset({ ok: false, message });
+    }
   };
 
   const handleExport = async () => {
@@ -186,9 +183,9 @@ export function PresetDialog() {
       const opts = buildApplyPresetOptions(
         currentApplyState,
         multiVolume,
-        parsedPreset.summary.hasDirection,
+        Boolean(parsedPreset.inspection.preset.direction),
       );
-      const res = await applyPreset(currentApplyState.rawJson, opts);
+      const res = await applyPreset(parsedPreset.rawJson, opts);
       if (!res) return;
       setApplyDirty(false);
       const hasNotes = res.structured_warnings.length > 0 || res.warnings.length > 0;
@@ -214,7 +211,8 @@ export function PresetDialog() {
       title={t('preset.title')}
       size={isPhone ? 'xl' : 'md'}
       testId="preset-dialog"
-      dirtyGuard={submitting ? undefined : dirtyGuard}
+      dismissDisabled={submitting}
+      dirtyGuard={dirtyGuard}
       footer={({ requestClose }) => (
         <div className={styles.footerActions}>
           <QButton
@@ -239,7 +237,7 @@ export function PresetDialog() {
               testId="preset-export-submit"
               onClick={() => void handleExport()}
             >
-              {t('preset.exportSubmit')}
+              {t('common.download')}
             </QButton>
           ) : (
             <QButton
@@ -251,7 +249,7 @@ export function PresetDialog() {
               testId="preset-apply-submit"
               onClick={() => void handleApply()}
             >
-              {t('preset.applySubmit')}
+              {t('common.apply')}
             </QButton>
           )}
         </div>
@@ -273,7 +271,7 @@ export function PresetDialog() {
           setAppliedEntry(null);
         }}
         parsedPreset={parsedPreset}
-        onLoadFile={handleLoadFile}
+        onLoadFile={(file) => void handleLoadFile(file)}
         lastApplied={lastApplied}
         onCopyFailed={() => pushToast('warn', t('settings.clipboardUnavailable'))}
         disabled={submitting}

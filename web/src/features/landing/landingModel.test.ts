@@ -49,11 +49,29 @@ describe('deriveLanding mode', () => {
 });
 
 describe('deriveLanding tutorial', () => {
+  it('identifies the tutorial card and cover by native library identity, including legacy entries', () => {
+    for (const bookKey of [undefined, 'original']) {
+      for (const listedKey of [undefined, 'original', 'replacement']) {
+        const listed = { ...entry('same-title'), bookKey: listedKey };
+        const landing = (status: 'active' | 'done') => deriveLanding(input({
+          native: true,
+          entries: [listed],
+          progress: { ...progress(status, listed.id), bookKey },
+        }));
+        const same = listedKey === bookKey;
+        expect(ids(landing('active'))).toEqual(same ? [] : [listed.id]);
+        expect(landing('done').books[0].cover).toBe(same ? 'tutorial' : 'leaf');
+      }
+    }
+  });
+
   it('hides the active tutorial book behind its card', () => {
     const m = deriveLanding(input({ entries: entries(3), progress: progress('active', 'b2') }));
     expect(m.tutorial).toBe('active');
     expect(ids(m)).toEqual(['b1', 'b3']);
-    expect(m.head).toEqual({ formatGuide: false, tutorial: false, manage: false });
+    expect(m.head).toEqual({ formatGuide: false, tutorial: false, manage: true });
+    const alone = deriveLanding(input({ entries: entries(1), progress: progress('active', 'b1') }));
+    expect(alone.head.manage).toBe(false);
   });
 
   it('keeps showing the card when the tutorial book is not on the shelf', () => {

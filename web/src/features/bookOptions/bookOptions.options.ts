@@ -7,8 +7,8 @@ import type {
   ContractBounds,
   ImageDiagnostic,
   TocConfig,
+  TypographyPatch,
 } from '@/client/types';
-import { inferInitialLetter } from '@/features/panels/inspectorWarnings';
 import type { useI18n } from '@/i18n';
 import type {
   OptionsFieldDef,
@@ -30,6 +30,7 @@ import {
   type BookOptionsFormValues,
   type BookPreviewLink,
   type BookPreviewTab,
+  hasInlineChapterGap,
   headingStackHasGap,
   ornamentPositionPatch,
 } from './bookOptionsModel';
@@ -42,6 +43,28 @@ import {
 
 export type Translate = ReturnType<typeof useI18n>['t'];
 export type TranslatePlural = ReturnType<typeof useI18n>['tp'];
+
+function changedMembers<T extends object>(before: T, after: T): Partial<T> | null {
+  const changed: Partial<T> = {};
+  for (const key in after) {
+    if (after[key] !== before[key]) changed[key] = after[key];
+  }
+  return Object.keys(changed).length ? changed : null;
+}
+
+// QOptionsDialog shallow-merges complete groups for its preview. Only send the
+// members changed from that same render, so a pending heading cannot travel with a style edit.
+export function toTypographyPatch(
+  values: BookOptionsFormValues,
+  { toc, accent_targets, ...fields }: Partial<BookOptionsFormValues>,
+): TypographyPatch | null {
+  const patch: TypographyPatch = fields;
+  const contents = toc && changedMembers(values.toc, toc);
+  const targets = accent_targets && changedMembers(values.accent_targets, accent_targets);
+  if (contents) patch.toc = contents;
+  if (targets) patch.accent_targets = targets;
+  return Object.keys(patch).length ? patch : null;
+}
 
 /** Sentinel option value for "no font set" (the body font prints). */
 export const MATCH_BODY = '__body__';
@@ -111,9 +134,10 @@ const TARGET_CHIPS: ReadonlyArray<{
 
 export interface BookOptionsBuilderContext {
   bounds: ContractBounds['layout'];
+  effectiveChapterBreakSpaceMm?: number;
   fontFamilies: readonly string[];
   ornaments: readonly string[];
-  initials: readonly string[];
+  initialsByLetter: Readonly<Record<string, string>>;
   artworkDiagnostics: readonly ImageDiagnostic[];
   defaultChapterLabel: ChapterLabelWord;
   bookHasGroups: boolean;
@@ -151,9 +175,10 @@ export function buildBookOptionsSections(
 ): readonly BookOptionsSection[] {
   const {
     bounds,
+    effectiveChapterBreakSpaceMm,
     fontFamilies,
     ornaments,
-    initials,
+    initialsByLetter,
     artworkDiagnostics,
     defaultChapterLabel,
     bookHasGroups,
@@ -233,7 +258,6 @@ export function buildBookOptionsSections(
           part: 'chapterSink',
           partTarget: true,
           testId: 'input-chapter-top-space',
-          show: (v) => v.chapter_start !== 'same_page',
         },
         {
           id: 'chapter_break_space_mm',
@@ -245,7 +269,18 @@ export function buildBookOptionsSections(
           part: 'inlineGap',
           partTarget: true,
           testId: 'input-chapter-break-space',
-          show: (v) => v.chapter_start === 'same_page',
+          show: hasInlineChapterGap,
+          note: (v) =>
+            effectiveChapterBreakSpaceMm !== undefined &&
+            effectiveChapterBreakSpaceMm !== v.chapter_break_space_mm
+              ? {
+                  text: t('bookOpt.chapterBreakEffective', {
+                    value: effectiveChapterBreakSpaceMm,
+                    unit: t('unit.mm'),
+                  }),
+                  testId: 'book-opt-reason-chapter-break',
+                }
+              : null,
         },
         {
           id: 'chapter_heading_style',
@@ -332,7 +367,6 @@ export function buildBookOptionsSections(
                   ariaLabel: t('bookOpt.labelText'),
                   title: t('bookOpt.labelTextHint'),
                   placeholder: labelPlaceholder,
-                  maxLength: bounds.chapter_label_max_chars,
                   disabled,
                   testId: 'input-chapter-label-text',
                   errorTestId: 'chapter-label-text-error',
@@ -734,16 +768,11 @@ export function buildBookOptionsSections(
                 : 'none',
           set: (next, v) => {
             if (next === 'woodcut') {
-              const byLetter: Record<string, string> =
-                v.drop_cap.mode === 'woodcut_images' ? { ...v.drop_cap.assets_by_letter } : {};
-              for (const id of initials) {
-                const letter = inferInitialLetter(id);
-                if (letter) byLetter[letter] = id;
-              }
+              const saved = v.drop_cap.mode === 'woodcut_images' ? v.drop_cap.assets_by_letter : {};
               return {
                 drop_cap: {
                   mode: 'woodcut_images',
-                  assets_by_letter: byLetter,
+                  assets_by_letter: { ...initialsByLetter, ...saved },
                   lines: bounds.drop_cap_lines.default,
                   gap_mm: bounds.drop_cap_gap_mm.default,
                 },
@@ -763,7 +792,7 @@ export function buildBookOptionsSections(
           options: (v) => [
             { value: 'none', label: t('typeset.dropCapNone') },
             { value: 'typographic', label: t('typeset.dropCapTypographic') },
-            ...(initials.length > 0 || v.drop_cap.mode === 'woodcut_images'
+            ...(Object.keys(initialsByLetter).length > 0 || v.drop_cap.mode === 'woodcut_images'
               ? [{ value: 'woodcut', label: t('typeset.dropCapWoodcut') }]
               : []),
           ],

@@ -40,6 +40,8 @@ describe('parseTypedNumber', () => {
     expect(decimalsOfStep(0.0001)).toBe(4);
     expect(displayMaxFractionDigits(1, false)).toBe(3);
     expect(displayMaxFractionDigits(0.005, false)).toBe(3);
+    expect(displayMaxFractionDigits(0.005, false, 4)).toBe(4);
+    expect(displayMaxFractionDigits(0.005, true, 4)).toBe(0);
     expect(displayMaxFractionDigits(0.0001, false)).toBe(4);
     expect(displayMaxFractionDigits(0.5, true)).toBe(0);
 
@@ -52,6 +54,22 @@ describe('parseTypedNumber', () => {
     expect(parseTypedNumber('148.3', { min: 50, max: 500, maxFractionDigits: 3 })).toBe(148.3);
     expect(parseTypedNumber('0.107', { min: 0.04, max: 0.4, maxFractionDigits: 3 })).toBe(0.107);
     expect(Object.is(parseTypedNumber('-0.0001', { min: -5, max: 5, maxFractionDigits: 3 }), 0)).toBe(true);
+  });
+
+  it('preserves an exact re-entry, but still rounds edits and enforces the field bounds', () => {
+    for (const locale of ['en', 'de', 'fr', 'es', 'pt-BR']) {
+      for (const currentValue of [301.0011, 104.9976, -0.000018, 0.123456789]) {
+        const opts = { locale, currentValue, min: -25, max: 1000, maxFractionDigits: 3 };
+        const format = (digits: number) =>
+          currentValue.toLocaleString(locale, { maximumFractionDigits: digits, useGrouping: false });
+        expect(parseTypedNumber(format(12), opts)).toBe(currentValue);
+        expect(parseTypedNumber(format(3), opts)).toBe(Number(currentValue.toFixed(3)) || 0);
+        expect(parseTypedNumber('1.2346', opts)).toBe(1.235);
+      }
+    }
+    expect(parseTypedNumber('1,200', { locale: 'en', currentValue: 1.2, max: 1200 })).toBe(1200);
+    expect(parseTypedNumber('1.7', { currentValue: 1.7, integer: true })).toBe(2);
+    expect(parseTypedNumber('1.2345', { currentValue: 1.2345, max: 1, maxFractionDigits: 3 })).toBe(1);
   });
 
   it('handles signs, unicode minus, full-width digits, and normalizes -0', () => {
@@ -90,6 +108,22 @@ describe('parseTypedNumber', () => {
     expect(parseTypedNumber('0,108', { min: 0.04, max: 0.4, locale: 'de' })).toBe(0.108);
     expect(parseTypedNumber('1.200', { min: 24, max: 1200, integer: true, locale: 'de' })).toBe(1200);
     expect(parseTypedNumber("1'200.25", { locale: 'de-CH' })).toBe(1200.25);
+  });
+
+  it('accepts the only in-range decimal reading while preserving grouped and integer input', () => {
+    for (const locale of ['en', 'de', 'es', 'fr', 'pt-BR']) {
+      const other = locale === 'en' ? ',' : '.';
+      const sheet = { min: 100, max: 1000, locale };
+      for (const separator of ['.', ',']) {
+        expect(parseTypedNumber(`297${separator}125`, sheet)).toBe(297.125);
+        expect(parseTypedNumber(`100${separator}000`, sheet)).toBe(100);
+      }
+      expect(parseTypedNumber(`1${other}000`, sheet)).toBe(1000);
+      const both = { min: 0, max: 1200, locale };
+      expect(parseTypedNumber(`1${other}125`, both)).toBe(1125);
+      expect(parseTypedNumber(`1${other}125`, { ...sheet, integer: true })).toBe(1000);
+      expect(parseTypedNumber(`-12${other}875`, { ...both, min: -20 })).toBe(-12.875);
+    }
   });
 
   it('rejects empty and malformed strings', () => {

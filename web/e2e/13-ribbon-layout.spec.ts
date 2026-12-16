@@ -1,11 +1,21 @@
 import { readFileSync } from 'node:fs';
-import { expect, type Page, test } from './test';
-import { closeTutorialGuide, openOptionsSection, openStudio, startTutorialFromWelcome } from './helpers';
+import { SUPPORTED_LOCALES } from '../src/i18n/registry';
+import { expect, type Locator, type Page, test } from './test';
+import { buildSampleEpub, buildZip, extractZipEntries } from './fixtures';
+import {
+  closeTutorialGuide,
+  dismissVisibleNotices,
+  importEpubFromWelcome,
+  openOptionsSection,
+  openStudio,
+  readDownloadBuffer,
+  startTutorialFromWelcome,
+} from './helpers';
 
 /**
  * The ribbon grammar (web/src/ui/QToolbar.tsx), measured on every tab with a book open:
  * uniform-width commands (`--q-ribbon-btn-w` or `--q-ribbon-btn-w-wide`) with up to two-line
- * labels, one icon row and one first-line top + label baseline for every command in every tab,
+ * labels, one icon row and a shared text centre for one- and two-line commands in every tab,
  * one group-label baseline, equal clear space on both sides of each separator (measured both box
  * to box and ink to ink: a plain command's ink is its icon and label, a field's or a segmented
  * control's is its box),
@@ -27,7 +37,8 @@ interface TabMetrics {
     id: string;
     width: number;
     iconTop: number;
-    firstLineTop: number;
+    textCenter: number;
+    textOffset: number;
     labelBottom: number;
     lines: number;
     clipped: boolean;
@@ -69,14 +80,16 @@ function measureTab(page: Page, tab: string): Promise<TabMetrics> {
       range.selectNodeContents(label);
       const clientRects = [...range.getClientRects()].filter((r) => r.width > 0 && r.height > 0);
       const lineTops = new Set(clientRects.map((r) => Math.round(r.top)));
-      const firstLineTop =
-        clientRects.length > 0 ? Math.min(...clientRects.map((r) => r.top)) : rect(label).top;
+      const text = range.getBoundingClientRect();
+      const textCenter = (text.top + text.bottom) / 2;
+      const slot = rect(label);
       return {
         id: btn.dataset.testid ?? label.textContent ?? '',
         width: rect(btn).width,
         iconTop: rect(icon).top,
-        firstLineTop,
-        labelBottom: rect(label).bottom,
+        textCenter,
+        textOffset: textCenter - (slot.top + slot.bottom) / 2,
+        labelBottom: slot.bottom,
         lines: lineTops.size,
         clipped: label.scrollWidth > label.clientWidth + 1 || btn.scrollWidth > btn.clientWidth + 1,
       };
@@ -190,7 +203,7 @@ for (const viewport of [
 
     let reference: {
       iconTop: number;
-      firstLineTop: number;
+      textCenter: number;
       labelBottom: number;
       groupLabelBottom: number;
       body: { top: number; height: number };
@@ -220,6 +233,7 @@ for (const viewport of [
         expect(c.lines, `${tab}/${c.id}: label at least one line`).toBeGreaterThanOrEqual(1);
         expect(c.lines, `${tab}/${c.id}: label within two lines`).toBeLessThanOrEqual(2);
         expect(c.clipped, `${tab}/${c.id}: label not clipped`).toBe(false);
+        expect(Math.abs(c.textOffset), `${tab}/${c.id}: visible words centred in label`).toBeLessThanOrEqual(1);
         const matchesTokenWidth =
           Math.abs(c.width - m.btnW) <= 1 || Math.abs(c.width - m.btnWWide) <= 1;
         expect(
@@ -229,7 +243,7 @@ for (const viewport of [
       }
       reference ??= {
         iconTop: m.commands[0].iconTop,
-        firstLineTop: m.commands[0].firstLineTop,
+        textCenter: m.commands[0].textCenter,
         labelBottom: m.commands[0].labelBottom,
         groupLabelBottom: m.groupLabelBottoms[0],
         body: m.bodies[0],
@@ -240,10 +254,10 @@ for (const viewport of [
       for (const c of m.commands) {
         expect(Math.abs(c.iconTop - reference.iconTop), `${tab}/${c.id}: icon row`).toBeLessThanOrEqual(1);
         expect(
-          Math.abs(c.firstLineTop - reference.firstLineTop),
-          `${tab}/${c.id}: first label line top`,
+          Math.abs(c.textCenter - reference.textCenter),
+          `${tab}/${c.id}: visible text centre`,
         ).toBeLessThanOrEqual(1);
-        expect(Math.abs(c.labelBottom - reference.labelBottom), `${tab}/${c.id}: label baseline`).toBeLessThanOrEqual(1);
+        expect(Math.abs(c.labelBottom - reference.labelBottom), `${tab}/${c.id}: label slot bottom`).toBeLessThanOrEqual(1);
       }
       for (const bottom of m.groupLabelBottoms) {
         expect(Math.abs(bottom - reference.groupLabelBottom), `${tab}: group label baseline`).toBeLessThanOrEqual(1);
@@ -321,6 +335,78 @@ for (const viewport of [
   });
 }
 
+test('reopened fractional values fit each ribbon and survive leaving the fields', async ({ page }) => {
+  const id = (name: string) => page.getByTestId(name);
+  const expectNumbersFit = async (surface: Locator, fieldId: string, where: string) => {
+    const widths = await surface.locator('[data-q-slot="number-input"] input').evaluateAll(
+      (fields) => fields.map((el) => ({
+        id: el.dataset.testid,
+        overflow: el.scrollWidth - el.clientWidth,
+      })),
+    );
+    expect(widths.map((field) => field.id), where).toContain(fieldId);
+    expect(widths.filter((field) => field.overflow > 0), where).toEqual([]);
+  };
+  const exportBook = async () => {
+    await id('ribbon-tab-file').click();
+    const [download] = await Promise.all([
+      page.waitForEvent('download'), id('ribbon-export-archive').click(),
+    ]);
+    const entries = extractZipEntries(await readDownloadBuffer(download));
+    return { entries, manifest: entries.find((entry) => entry.name === 'project.json')! };
+  };
+  await openStudio(page);
+  const title = 'Fractional sizes';
+  await importEpubFromWelcome(page, 'book.epub', buildSampleEpub({ title, chapters: 1 }), title);
+  const { entries, manifest } = await exportBook();
+  const project = JSON.parse(manifest.data.toString());
+  const volume = project.volumes[0];
+  Object.assign(volume.layout, {
+    trim_width_mm: 130.37525, trim_height_mm: 202.375, margin_inner_mm: 18.375,
+    font_size_pt: 11.25, leading_pt: 13.75, indent_em: 1.125,
+  });
+  Object.assign(volume.imposition, { sheet_width_mm: 297.625, sheet_height_mm: 210.125 });
+  manifest.data = Buffer.from(JSON.stringify(project));
+  await id('ribbon-close-book').click();
+  await expect(id('welcome-dropzone')).toBeVisible();
+  await id('input-import-file').setInputFiles({
+    name: 'fractions.quire', mimeType: 'application/zip', buffer: buildZip(entries),
+  });
+  await expect(id('project-title')).toHaveText(title);
+  for (const width of [1366, 1241, 1200, 1024]) {
+    await page.setViewportSize({ width, height: 768 });
+    for (const tab of ['typeset', 'impose'] as const) {
+      await id(`ribbon-tab-${tab}`).click();
+      const panel = id(`ribbon-panel-${tab}`);
+      const typeset = tab === 'typeset';
+      const fieldId = typeset ? 'input-trim-width' : 'input-sheet-width';
+      const field = id(fieldId);
+      await expect(field).toHaveValue(typeset ? '130.375' : '297.625');
+      await page.evaluate(() => document.fonts.ready);
+      await expectNumbersFit(panel, fieldId, `${width}px ${tab} fractional values`);
+      expect((await measureTab(page, tab)).overflow, `${width}px ${tab} track`).toBe(0);
+      await field.focus();
+      if (typeset) {
+        await field.hover();
+        await expect(id('hover-tooltip')).toContainText('130.37525');
+      }
+      await field.press('Tab');
+    }
+    await id('ribbon-impose-options').click();
+    await openOptionsSection(page, 'layout', 'impose-options-dialog');
+    await expect(id('input-sheet-width-dialog')).toHaveValue('297.625');
+    await expectNumbersFit(id('impose-options-dialog'), 'input-sheet-width-dialog', `${width}px sheet dialog`);
+    await id('impose-options-close').click();
+    await expect(id('impose-options-dialog')).toBeHidden();
+  }
+  await id('ribbon-tab-typeset').click();
+  await id('input-trim-width').fill(String(volume.layout.trim_width_mm));
+  await id('input-trim-width').press('Enter');
+  const saved = JSON.parse((await exportBook()).manifest.data.toString()).volumes[0];
+  expect(saved.layout).toEqual(volume.layout);
+  expect(saved.imposition).toEqual(volume.imposition);
+});
+
 /**
  * Custom sheet: the size select over the fold select, W over H beside them, the orientation pair
  * beside W. Every control is one field tall and each row keeps one top edge. Returns the measured
@@ -365,14 +451,10 @@ async function expectCustomSheetRow(page: Page, customLabel: string) {
 type Catalog = Record<string, string>;
 const readCatalog = (rel: string): Catalog =>
   JSON.parse(readFileSync(new URL(rel, import.meta.url), 'utf8')) as Catalog;
-const CATALOGS = {
-  en: readCatalog('../src/i18n/locales/en.json'),
-  'pt-BR': readCatalog('../src/i18n/locales/pt-BR.json'),
-  es: readCatalog('../src/i18n/locales/es.json'),
-  fr: readCatalog('../src/i18n/locales/fr.json'),
-  de: readCatalog('../src/i18n/locales/de.json'),
-};
-const ALL_LOCALES = ['en', 'pt-BR', 'es', 'fr', 'de'] as const;
+const ALL_LOCALES = SUPPORTED_LOCALES.map(({ code }) => code);
+const CATALOGS = Object.fromEntries(
+  ALL_LOCALES.map((locale) => [locale, readCatalog(`../src/i18n/locales/${locale}.json`)]),
+);
 
 /** Tutorial book open, tutorial closed: its rail would take the right of the workspace. */
 async function openTutorial(page: Page, viewport: { width: number; height: number }) {
@@ -387,6 +469,7 @@ interface BarAudit {
   overlappingControls: unknown[];
   occludedControls: unknown[];
   clippedControls: unknown[];
+  offCentreControls: unknown[];
 }
 const auditLayout = (page: Page) =>
   page.evaluate(() =>
@@ -412,6 +495,155 @@ async function pinnedClearOfTrack(page: Page, tab: string) {
   });
 }
 
+const settleRibbon = (page: Page) => page.evaluate(() => new Promise<void>((resolve) =>
+  requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+));
+
+for (const locale of ALL_LOCALES) {
+  test.describe(`touch ribbon with larger text in ${locale}`, () => {
+    test.use({ locale, hasTouch: true });
+
+    test('history stays clickable and every command keeps its two-line slot as the font changes', async ({ page }) => {
+      const id = (key: string) => page.getByTestId(key);
+      const title = 'The making of an illustrated edition and its companion volume';
+      await openStudio(page, { width: 1024, height: 768 });
+      await importEpubFromWelcome(page, 'book.epub', buildSampleEpub({ title, chapters: 3 }), title);
+      await id('toggle-exclude-2').tap();
+      await expect(id('excluded-badge-2')).toBeVisible();
+      await page.keyboard.press('Control+z');
+      await expect(id('btn-redo')).toBeEnabled();
+      await id('ribbon-tab-structure').tap();
+      const initial = (await id('top-bar').boundingBox())!.height;
+      // Resize the active tab after load. A browser text preference can change with no window resize.
+      await page.evaluate(async () => {
+        await document.fonts.ready;
+        document.documentElement.style.fontSize = '20px';
+      });
+      await settleRibbon(page);
+      const redo = (await id('btn-redo').boundingBox())!;
+      await page.touchscreen.tap(redo.x + redo.width / 2, redo.y + redo.height / 2);
+      await expect(id('excluded-badge-2')).toBeVisible();
+      await dismissVisibleNotices(page);
+
+      const icons: number[] = [];
+      const labels: number[] = [];
+      const captions: number[] = [];
+      for (const tab of TABS) {
+        await id(`ribbon-tab-${tab}`).tap();
+        await expect(id(`ribbon-panel-${tab}`)).toBeVisible();
+        await settleRibbon(page);
+        const m = await measureTab(page, tab);
+        await expectCleanBars(page, tab);
+        for (const c of m.commands) {
+          expect(c.clipped, c.id).toBe(false);
+          expect(c.lines, c.id).toBeLessThanOrEqual(2);
+          expect(Math.abs(c.textOffset), c.id).toBeLessThanOrEqual(1);
+          icons.push(c.iconTop);
+          labels.push(c.textCenter);
+        }
+        captions.push(...m.groupLabelBottoms);
+        for (const stack of m.switchStacks) {
+          expect(Math.min(stack.top, stack.bottom), `${tab} switch hit areas`).toBeGreaterThanOrEqual(-0.5);
+        }
+      }
+      for (const row of [icons, labels, captions]) {
+        expect(Math.max(...row) - Math.min(...row), 'aligned across tabs').toBeLessThanOrEqual(1);
+      }
+      await page.evaluate(() => document.documentElement.style.removeProperty('font-size'));
+      await expect.poll(async () => (await id('top-bar').boundingBox())!.height).toBe(initial);
+    });
+  });
+}
+
+test.describe('focus in the touch ribbon', () => {
+  test.use({ hasTouch: true });
+
+  test('Tab and Shift+Tab reveal whole command labels through both ends of a scrolling ribbon', async ({ page }) => {
+    await openTutorial(page, { width: 641, height: 768 });
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+      document.documentElement.style.fontSize = '17.5px';
+    });
+    const panel = page.getByTestId('ribbon-panel-impose');
+    await page.getByTestId('ribbon-tab-impose').tap();
+    await expect(panel).toBeVisible();
+    await settleRibbon(page);
+    const commands = await panel.locator('button').filter({
+      has: page.locator('[data-q-slot="ribbon-label"]'),
+    }).all();
+    await expect(panel.locator('[data-q-slot="ribbon-scroll-next"]')).toBeVisible();
+    await commands[0].focus();
+    for (const key of ['Tab', 'Shift+Tab']) {
+      for (const command of commands.slice(1)) {
+        await page.keyboard.press(key);
+        await expect(command).toBeFocused();
+        await expect(command.locator('[data-q-slot="ribbon-label"]')).toBeInViewport({ ratio: 1 });
+      }
+      commands.reverse();
+    }
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('impose-options-dialog')).toBeVisible();
+  });
+
+  test('tapping a number field at the track edge leaves its caret under the pointer', async ({ page }) => {
+    await openTutorial(page, { width: 880, height: 768 });
+    await page.getByTestId('ribbon-tab-typeset').tap();
+    const field = page.getByTestId('input-font-size');
+    await field.evaluate(el => el.scrollIntoView({ block: 'nearest', inline: 'end' }));
+    await settleRibbon(page);
+    const box = (await field.boundingBox())!;
+    await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+    await expect(field).toBeFocused();
+    await settleRibbon(page);
+    expect((await field.boundingBox())!.x).toBe(box.x);
+  });
+
+  test('a switch at the edge of the track stays under the pointer for a second tap', async ({ page }) => {
+    await openTutorial(page, { width: 880, height: 768 });
+    await page.getByTestId('ribbon-tab-typeset').tap();
+    const toggle = page.getByTestId('switch-justify');
+    await toggle.evaluate((el) => el.scrollIntoView({ block: 'nearest', inline: 'end' }));
+    await settleRibbon(page);
+    const initial = await toggle.getAttribute('aria-checked');
+    const box = (await toggle.boundingBox())!;
+    for (const checked of [initial !== 'true', initial === 'true']) {
+      await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+      await expect(toggle).toHaveAttribute('aria-checked', String(checked));
+      await settleRibbon(page);
+      expect(Math.abs((await toggle.boundingBox())!.x - box.x)).toBeLessThanOrEqual(1);
+    }
+  });
+
+  test('moving output into and out of the track preserves focus and the current field draft', async ({ page }) => {
+    const id = (key: string) => page.getByTestId(key);
+    const wide = { width: 1366, height: 768 };
+    const narrow = { width: 480, height: 415 };
+    await openTutorial(page, wide);
+    await page.evaluate(() => { document.documentElement.style.fontSize = '20px'; });
+    const inTrack = page.locator('[data-q-slot="ribbon-track"] [data-q-pinned]');
+    const resizeWithFocus = async (control: Locator, box = control) => {
+      for (const viewport of [narrow, wide]) {
+        await page.setViewportSize(viewport);
+        await expect(inTrack).toHaveCount(viewport === narrow ? 1 : 0);
+        await expect(control).toBeFocused();
+        await expect(box).toBeInViewport({ ratio: 0.99 });
+      }
+    };
+
+    await id('ribbon-tab-impose').tap();
+    await id('ribbon-impose-view').focus();
+    await page.keyboard.press('Tab');
+    await expect(id('ribbon-impose-download')).toBeFocused();
+    await resizeWithFocus(id('ribbon-impose-download'));
+
+    await id('ribbon-tab-typeset').tap();
+    const field = id('input-font-size');
+    await field.fill('11.25');
+    await resizeWithFocus(field, page.locator('[data-q-slot="number-input"]').filter({ has: field }));
+    await expect(field).toHaveValue('11.25');
+  });
+});
+
 // auditLayout does not list a ribbon that scrolls by its own arrows, so desktop fit is held here:
 // at 1366 no tab scrolls, in any locale.
 for (const locale of ALL_LOCALES) {
@@ -424,6 +656,12 @@ for (const locale of ALL_LOCALES) {
         await page.getByTestId(`ribbon-tab-${tab}`).click();
         const panel = page.getByTestId(`ribbon-panel-${tab}`);
         await expect(panel).toBeVisible();
+        const { commands, btnW } = await measureTab(page, tab);
+        for (const command of commands) {
+          expect(command.width, `${locale} ${command.id}: standard width`).toBe(btnW);
+          expect(command.lines, `${locale} ${command.id}: label height`).toBeLessThanOrEqual(2);
+          expect(Math.abs(command.textOffset), `${locale} ${command.id}: centred text`).toBeLessThanOrEqual(1);
+        }
         const overflow = await panel
           .locator('[data-q-slot="ribbon-track"]')
           .evaluate((track) => track.scrollWidth - track.clientWidth);
@@ -556,6 +794,33 @@ for (const locale of ALL_LOCALES) {
   });
 }
 
+test('search frames the whole ribbon field and centers its label clear of other commands', async ({ page }) => {
+  await openTutorial(page, { width: 1366, height: 768 });
+  await page.getByTestId('ribbon-collapse').click();
+  for (const [query, target] of [
+    ['inner margin', 'input-margin-inner'],
+    ['font size', 'input-font-size'],
+    ['indent', 'input-indent'],
+  ]) {
+    await page.keyboard.press('Control+k');
+    const search = page.getByTestId('command-palette-input');
+    await search.fill(query);
+    await search.press('Enter');
+    const control = page.getByTestId(target);
+    await expect(control).toBeFocused();
+    await expect(page.getByTestId('spotlight-beacon')).toBeVisible();
+    await expect.poll(() => control.evaluate((el) => {
+      const field = el.closest('[data-q-slot="number-input"]')!.getBoundingClientRect();
+      const ribbon = el.closest('[data-q-slot="ribbon-toolbar"]')!.getBoundingClientRect();
+      const frame = document.querySelector('[data-testid="spotlight-beacon"] > div')!.getBoundingClientRect();
+      const tag = document.querySelector('[data-testid="spotlight-beacon"] > span')!.getBoundingClientRect();
+      return frame.left <= field.left && frame.right >= field.right && tag.top >= ribbon.bottom &&
+        Math.abs((tag.left + tag.width / 2) - (field.left + field.width / 2)) <= 1;
+    }), query).toBe(true);
+    await page.keyboard.press('Tab');
+  }
+});
+
 test.describe('sheet orientation pair', () => {
   const viewport = { width: 1366, height: 768 };
   const sheetSelect = (page: Page) => page.getByTestId('select-sheet-preset');
@@ -611,4 +876,190 @@ test.describe('sheet orientation pair', () => {
     await expect(height).toHaveValue('300');
     await expect(page.getByTestId('sheet-orientation-portrait')).toHaveAttribute('aria-checked', 'true');
   });
+
+  test('a fractional sheet stays editable in both controls until a preset is selected', async ({ page }) => {
+    await openTutorial(page, viewport);
+    await page.getByTestId('ribbon-tab-impose').click();
+    await sheetSelect(page).click();
+    await page.getByRole('option', { name: 'Custom (mm)' }).click();
+    const width = page.getByTestId('input-sheet-width');
+    await width.fill('297.4');
+    await width.press('Enter');
+    await expect(width).toHaveValue('297.4');
+
+    await page.getByTestId('ribbon-impose-options').click();
+    await openOptionsSection(page, 'layout', 'impose-options-dialog');
+    await expect(page.getByTestId('input-sheet-width-dialog')).toHaveValue('297.4');
+    const height = page.getByTestId('input-sheet-height-dialog');
+    await height.fill('209.8');
+    await height.press('Enter');
+    await expect(height).toHaveValue('209.8');
+    await page.getByTestId('impose-options-close').click();
+    await expect(page.getByTestId('input-sheet-height')).toHaveValue('209.8');
+    const download = page.waitForEvent('download');
+    await page.getByTestId('ribbon-calibration-btn').click();
+    expect((await download).suggestedFilename()).toBe('quire-calibration-297.4x209.8mm.pdf');
+
+    await page.getByTestId('ribbon-impose-options').click();
+    await openOptionsSection(page, 'layout', 'impose-options-dialog');
+    await page.getByTestId('select-sheet-preset-dialog').click();
+    await page.getByRole('option', { name: /^A4 / }).click();
+    await page.getByTestId('impose-options-close').click();
+    await expect(sheetSelect(page)).toContainText('297 × 210 mm');
+    await expect(width).toBeHidden();
+  });
+});
+
+for (const locale of ALL_LOCALES) {
+  test.describe(`compact header with a long title in ${locale}`, () => {
+    test.use({ locale });
+
+    test('the book title yields space without pushing controls under tabs or off screen', async ({ page }) => {
+      await openStudio(page, { width: 1024, height: 768 });
+      const title = 'The Palatine Press and its illustrations in the nineteenth century';
+      await page.getByTestId('input-import-file').setInputFiles({
+        name: `${title}.md`,
+        mimeType: 'text/markdown',
+        buffer: Buffer.from('# Paper and thread\n\nA gathering of folded sheets.'),
+      });
+      await expect(page.getByTestId('project-title')).toHaveText(title);
+      await page.evaluate(() => document.fonts.ready);
+      for (const width of [1024, 961, 1201, 1366]) {
+        await page.setViewportSize({ width, height: 768 });
+        await expect.poll(() => page.getByTestId('top-bar').evaluate((bar) => {
+          const box = (id: string) => bar.querySelector(`[data-testid="${id}"]`)!.getBoundingClientRect();
+          return {
+            titleLegible: box('project-title').width >= 80,
+            tabsClear: box('btn-redo').right <= box('ribbon-tab-file').left,
+            controlsFit: bar.scrollWidth <= bar.clientWidth,
+          };
+        }), { message: `${locale} header at ${width}px` }).toEqual({
+          titleLegible: true, tabsClear: true, controlsFit: true,
+        });
+        const positions: number[] = [];
+        for (const tab of ['typeset', 'edit', 'impose']) {
+          await page.getByTestId(`ribbon-tab-${tab}`).click();
+          await expect(page.getByTestId(`ribbon-panel-${tab}`)).toBeVisible();
+          positions.push((await page.getByTestId('ribbon-tab-file').boundingBox())!.x);
+        }
+        expect(Math.max(...positions) - Math.min(...positions), `${locale} tab movement at ${width}px`).toBeLessThanOrEqual(0.5);
+      }
+    });
+  });
+}
+
+for (const locale of ['de', 'fr']) {
+  test.describe(`narrow phone header in ${locale}`, () => {
+    test.use({ locale, hasTouch: true });
+
+    test('every active workflow label fits beside the view switch without shrinking touch targets', async ({ page }) => {
+      await openTutorial(page, { width: 320, height: 680 });
+      const bar = page.getByTestId('top-bar');
+      const sheet = page.getByTestId('phone-ribbon-sheet');
+      for (const tab of TABS) {
+        const button = page.getByTestId(`ribbon-tab-${tab}`);
+        await button.tap();
+        await expect(sheet).toBeVisible();
+        await expect(button).toHaveAttribute('aria-selected', 'true');
+        const fits = await bar.evaluate((header) => {
+          const tabs = header.querySelector('[data-q-slot="tabs-list"]')!;
+          const targets = header.querySelectorAll('[role="tab"], [data-q-slot="segmented-item"]');
+          return tabs.scrollWidth <= tabs.clientWidth && [...targets].every((target) => {
+            const box = target.getBoundingClientRect();
+            return box.width >= (target.getAttribute('role') === 'tab' ? 32 : 30) && box.height >= 32;
+          });
+        });
+        expect(fits, `${locale} header with ${tab} selected`).toBe(true);
+        await page.keyboard.press('Escape');
+        await expect(sheet).toBeHidden();
+      }
+    });
+  });
+}
+
+test('phone ribbon footers centre paired commands and keep a single command inline', async ({ page }) => {
+  await openTutorial(page, { width: 320, height: 680 });
+  const sheet = page.getByTestId('phone-ribbon-sheet');
+  const actions = sheet.locator('[data-q-sheet-footer-actions] > button');
+  for (const [tab, count] of [['typeset', 1], ['impose', 2]] as const) {
+    await page.getByTestId(`ribbon-tab-${tab}`).click();
+    await expect(actions).toHaveCount(count);
+    for (const width of [320, 390]) {
+      await page.setViewportSize({ width, height: 680 });
+      expect((await auditLayout(page)).offCentreControls).toEqual([]);
+      const commands = await actions.evaluateAll((buttons) => buttons.map((button) => {
+        const box = button.getBoundingClientRect();
+        const icon = button.firstElementChild!.getBoundingClientRect();
+        const label = button.lastElementChild!.getBoundingClientRect();
+        return {
+          height: box.height,
+          inline: icon.right <= label.left,
+          iconOffset: Math.abs(icon.left + icon.width / 2 - box.left - box.width / 2),
+        };
+      }));
+      for (const command of commands) {
+        expect(command.height).toBeGreaterThanOrEqual(44);
+        expect(command.height).toBe(commands[0].height);
+        if (count === 1) expect(command.inline).toBe(true);
+        else expect(command.iconOffset).toBeLessThanOrEqual(1);
+      }
+    }
+    if (count === 2) {
+      // Keep the wrap exercise independent of future translations.
+      await actions.first().evaluate((button) => {
+        const label = button.lastElementChild!;
+        label.textContent = [label.textContent, label.textContent, label.textContent].join(' ');
+      });
+      const audit = await auditLayout(page);
+      expect(audit.offCentreControls).toEqual([]);
+      expect(audit.clippedControls).toEqual([]);
+    }
+    await page.keyboard.press('Escape');
+    await expect(sheet).toBeHidden();
+  }
+});
+
+test('view labels fit without adding a header row when crossing the phone breakpoint', async ({ page }) => {
+  await openTutorial(page, { width: 760, height: 768 });
+  await page.evaluate(() => document.fonts.ready);
+  const errors = await page.evaluateHandle(() => {
+    const messages: string[] = [];
+    window.addEventListener('error', (event) => messages.push(event.message));
+    return messages;
+  });
+  const labels = page.getByTestId('canvas-view-switch').locator('[data-q-slot="segmented-label"]:visible');
+  for (const width of [390, 641, 760, 641, 390]) {
+    await page.setViewportSize({ width, height: 768 });
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    if (width === 390) {
+      await expect(labels).toHaveCount(0);
+    } else {
+      const redo = (await page.getByTestId('btn-redo').boundingBox())!;
+      const settings = (await page.getByTestId('btn-settings').boundingBox())!;
+      expect(Math.abs(settings.y - redo.y), `settings stay on the first row at ${width}px`).toBeLessThan(redo.height);
+      if (width === 760) await expect(labels).toHaveCount(3);
+    }
+  }
+  expect(await errors.jsonValue()).toEqual([]);
+});
+
+test('returning to a fitting width releases the ribbon scroll buttons', async ({ page }) => {
+  await openTutorial(page, { width: 1024, height: 768 });
+  for (const tab of ['file', 'structure']) {
+    await page.getByTestId(`ribbon-tab-${tab}`).click();
+    const panel = page.getByTestId(`ribbon-panel-${tab}`);
+    const arrows = panel.locator('[data-q-slot^="ribbon-scroll-"]');
+    const track = panel.locator('[data-q-slot="ribbon-track"]');
+    await expect(arrows).toHaveCount(0);
+    const slack = await panel.evaluate((el) => {
+      const row = el.querySelector('[data-q-slot="ribbon-track"]')!;
+      return el.clientWidth - row.scrollWidth;
+    });
+    await page.setViewportSize({ width: 680, height: 768 });
+    await expect(panel.locator('[data-q-slot="ribbon-scroll-next"]')).toBeVisible();
+    await page.setViewportSize({ width: tab === 'file' ? 1024 : 1024 - slack + 17, height: 768 });
+    await expect(arrows).toHaveCount(0);
+    expect(await track.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+    await page.setViewportSize({ width: 1024, height: 768 });
+  }
 });

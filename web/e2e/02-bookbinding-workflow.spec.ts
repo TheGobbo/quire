@@ -180,7 +180,7 @@ test.describe('Craft Bookbinding Workflow (Dual Runtime)', () => {
     await expect(page.getByTestId('export-preflight-dialog')).toBeVisible();
     await page.getByTestId('preflight-download-anyway').click();
     const sigDownload = await sigDownloadPromise;
-    expect(sigDownload.suggestedFilename()).toMatch(/-sig1\.pdf$/);
+    expect(sigDownload.suggestedFilename()).toMatch(/-sig1-manual\.pdf$/);
     const sigBytes = await readFile((await sigDownload.path())!);
     expect(sigBytes.subarray(0, 5).toString('ascii')).toBe('%PDF-');
     await sigMap.getByRole('button', { name: 'Close' }).last().click();
@@ -268,6 +268,43 @@ function noticeOverlaps(page: Page, applyTestId: string) {
 }
 
 test.describe('Notices beside docked panels', () => {
+  test('notices track the canvas toolbar as panels open, close and resize', async ({ page }) => {
+    await openStudio(page, { width: 1024, height: 768 });
+    await page.getByTestId('input-import-file').setInputFiles({
+      name: 'long-title.epub',
+      mimeType: 'application/epub+zip',
+      buffer: buildSampleEpub({ title: 'Bindery'.repeat(12) }),
+    });
+    const stack = page.getByTestId('toast-stack');
+    const checkPlacement = async () => {
+      // Focus pauses dismissal while the canvas resizes around the same notification.
+      await stack.getByRole('status').first().focus();
+      await expect.poll(() => stack.evaluate((el) => {
+        const canvas = document.querySelector('[data-testid="canvas-area"]')?.getBoundingClientRect();
+        const bar = document.querySelector('[data-testid="preview-toolbar"]')?.getBoundingClientRect();
+        if (!canvas || !bar) return null;
+        const box = el.getBoundingClientRect();
+        return {
+          centred: Math.abs(box.left + box.width / 2 - bar.left - bar.width / 2) <= 1,
+          clearsBar: box.bottom < bar.top,
+          inside: box.left >= canvas.left && box.right <= canvas.right && el.scrollWidth <= el.clientWidth,
+        };
+      })).toEqual({ centred: true, clearsBar: true, inside: true });
+    };
+    await checkPlacement();
+    await page.getByTestId('toggle-left-pane').click();
+    await checkPlacement();
+    await page.getByTestId('toggle-left-pane').click();
+    await page.getByTestId('status-inspector-toggle').click();
+    await expect(page.getByTestId('craft-inspector')).toBeVisible();
+    await checkPlacement();
+    await page.setViewportSize({ width: 920, height: 720 });
+    await checkPlacement();
+    await page.getByTestId('status-inspector-toggle').click();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await checkPlacement();
+  });
+
   for (const viewport of [
     { width: 1024, height: 768 },
     { width: 1366, height: 768 },

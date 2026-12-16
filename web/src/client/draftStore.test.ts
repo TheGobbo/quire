@@ -45,7 +45,7 @@ describe('createBrowserDraftStore: read and list outcomes', () => {
     browser.idb.seedRaw('drafts', { id: 'doc-empty', title: 'Empty', savedAtUnix: 1, bytes: bytes() });
 
     const ok = await store.read('doc-ok');
-    expect(ok).toEqual({ kind: 'ok', id: 'doc-ok', title: 'Good Book', bytes: bytes(0x50, 0x4b, 0x03, 0x04) });
+    expect(ok).toEqual({ kind: 'ok', revision: 1_700_000_000, id: 'doc-ok', title: 'Good Book', bytes: bytes(0x50, 0x4b, 0x03, 0x04) });
     expect((await store.read('doc-bad-header')).kind).toBe('corrupt');
     expect((await store.read('doc-empty')).kind).toBe('corrupt');
     expect((await store.read('doc-none')).kind).toBe('missing');
@@ -125,34 +125,87 @@ describe('createBrowserDraftStore: read and list outcomes', () => {
     expect(browser.idb.ids('drafts')).toEqual(['doc-orphan-live']);
   });
 
-  it('preserves a committed snapshot on autosave, restores it on discard, and preserves pdf sourceKind', async () => {
+  it('orders books by their latest edit even when saves share a whole second', async () => {
     const browser = createVirtualBrowser();
-    const a = openTab(browser, 'a');
-    await a.store.tryLockDoc('doc-pdf');
-    a.store.activateDoc('doc-pdf');
+    const { store, env } = openTab(browser, 'a');
+    delete env.nowUnix;
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_110);
+    await store.save('doc-z', 'Original', bytes(1));
+    now.mockReturnValue(1_700_000_000_220);
+    await store.save('doc-a', 'Second', bytes(2));
+    now.mockReturnValue(1_700_000_000_330);
+    await store.save('doc-z', 'Edited', bytes(3));
 
-    // Explicit save commits V1 with sourceKind 'pdf'.
-    expect((await a.store.save('doc-pdf', 'Scanned Book', bytes(1, 2, 3), 'pdf')).kind).toBe('saved');
-    // Autosave writes V2 into drafts while backing up V1 into draft_snapshots.
-    expect((await a.store.save('doc-pdf', 'Scanned Book (edited)', bytes(9, 9), 'pdf', { autosave: true })).kind).toBe('saved');
-    expect(await a.store.read('doc-pdf')).toMatchObject({ kind: 'ok', title: 'Scanned Book (edited)', bytes: bytes(9, 9) });
+    const listed = await store.list();
+    expect(listed.kind === 'ok' && listed.entries.map((e) => [e.title, e.savedAtUnix])).toEqual([
+      ['Edited', 1_700_000_000.33],
+      ['Second', 1_700_000_000.22],
+    ]);
+  });
 
-    // Second autosave does not clobber the original committed V1 snapshot.
-    expect((await a.store.save('doc-pdf', 'Scanned Book (v3)', bytes(8), 'pdf', { autosave: true })).kind).toBe('saved');
-    expect(await a.store.discardUnsaved('doc-pdf')).toEqual({ kind: 'restored' });
-    expect(await a.store.read('doc-pdf')).toMatchObject({ kind: 'ok', title: 'Scanned Book', bytes: bytes(1, 2, 3) });
-    const listed = await a.store.list();
-    expect(listed.kind === 'ok' && listed.entries[0]).toMatchObject({
-      id: 'doc-pdf',
-      sourceKind: 'pdf',
-      sizeBytes: 3,
+  it('keeps an orphan repaired by a concurrent save while the shelf is querying locks', async () => {
+    const browser = createVirtualBrowser();
+    const { env, store } = openTab(browser, 'a');
+    const peer = openTab(browser, 'b');
+    browser.idb.seedRaw('drafts', { id: 'doc-book', title: 'Old', savedAtUnix: 1, bytes: bytes(1) });
+    vi.spyOn(env.locks!, 'query').mockImplementationOnce(async () => {
+      await peer.store.save('doc-book', 'Repaired', bytes(2));
+      return { held: [] };
     });
-    expect(browser.idb.ids('draft_snapshots')).toEqual([]);
+    expect((await store.list()).kind).toBe('ok');
+    expect(await store.read('doc-book')).toMatchObject({ kind: 'ok', title: 'Repaired', bytes: bytes(2) });
+  });
 
-    // An ephemeral autosave that was never explicitly saved is deleted on discard.
-    expect((await a.store.save('doc-ephemeral', 'Scratch', bytes(4, 5), 'epub', { autosave: true })).kind).toBe('saved');
-    expect(await a.store.discardUnsaved('doc-ephemeral')).toEqual({ kind: 'deleted' });
-    expect(await a.store.read('doc-ephemeral')).toEqual({ kind: 'missing' });
+  it('abandons a write invalidated while queued behind a deletion', async () => {
+    const browser = createVirtualBrowser();
+    const { store } = openTab(browser, 'a');
+    await store.tryLockDoc('doc-book');
+    store.activateDoc('doc-book');
+    await store.save('doc-book', 'Original', bytes(1));
+
+    const deleting = store.delete('doc-book');
+    let current = true;
+    const saving = store.save('doc-book', 'Stale', bytes(2), 'epub', () => current);
+    queueMicrotask(() => { current = false; });
+    expect(await deleting).toEqual({ kind: 'deleted' });
+    expect((await saving).kind).toBe('error');
+    expect(await store.read('doc-book')).toEqual({ kind: 'missing' });
+    expect(browser.idb.ids()).toEqual([]);
+  });
+
+  it.each(['save', 'delete'] as const)('opens the latest v3 archive and retires the backup only on successful %s', async (action) => {
+    const browser = createVirtualBrowser();
+    const { store } = openTab(browser, 'a');
+    browser.idb.seedEntry('doc-pdf', 'Edited', bytes(2, 3), 2, 'pdf');
+    browser.idb.seedRaw('draft_snapshots', { id: 'doc-pdf', title: 'Old', savedAtUnix: 1, bytes: bytes(1) });
+    const report = makeEpubReport({ title: 'Edited', source_kind: 'pdf' });
+    const client = createMockClient({ loadProjectArchive: vi.fn(async () => report) });
+    const shelf = createBrowserShelf(client, store);
+
+    expect(await shelf.load('doc-pdf')).toEqual({ kind: 'ok', id: 'doc-pdf', report });
+    expect(client.loadProjectArchive).toHaveBeenCalledWith('draft.quire', bytes(2, 3));
+    const change = () => action === 'delete'
+      ? store.delete('doc-pdf')
+      : store.save('doc-pdf', 'New revision', bytes(4), 'pdf');
+
+    browser.idb.failNext('delete', 'error');
+    expect((await change()).kind).toBe('error');
+    expect(await store.read('doc-pdf')).toEqual({ kind: 'ok', revision: 2, id: 'doc-pdf', title: 'Edited', bytes: bytes(2, 3) });
+    expect(browser.idb.rows('draft_snapshots').get('doc-pdf')?.bytes).toEqual(bytes(1));
+    expect(browser.idb.rows('draft_meta').get('doc-pdf')).toMatchObject({ title: 'Edited', sourceKind: 'pdf', sizeBytes: 2 });
+
+    expect((await change()).kind).toBe(action === 'delete' ? 'deleted' : 'saved');
+    expect(browser.idb.ids('draft_snapshots')).toEqual([]);
+    store.releaseActiveDoc();
+    const next = openTab(browser, 'b');
+    if (action === 'delete') {
+      expect(await next.store.read('doc-pdf')).toEqual({ kind: 'missing' });
+      expect(browser.idb.ids()).toEqual([]);
+    } else {
+      expect(await next.store.read('doc-pdf')).toMatchObject({ kind: 'ok', title: 'New revision', bytes: bytes(4) });
+      const listed = await next.store.list();
+      expect(listed.kind === 'ok' && listed.entries[0]).toMatchObject({ id: 'doc-pdf', sourceKind: 'pdf', sizeBytes: 1 });
+    }
   });
 
   it('reuses one cached IndexedDB connection per factory and reopens cleanly on close, versionchange, or InvalidStateError', async () => {
@@ -306,8 +359,8 @@ describe('createBrowserDraftStore: per-document Web Locks', () => {
     // Simulate the browser breaking Tab A's held lock while frozen, then Tab B claiming doc-1.
     browser.locks.dropOwner('a');
     await settle();
-    expect(await b.store.tryLockDoc('doc-1')).toBe('acquired');
-    b.store.activateDoc('doc-1');
+    const peerShelf = createBrowserShelf(createMockClient(), b.store);
+    expect((await peerShelf.load('doc-1')).kind).toBe('ok');
     expect((await b.store.save('doc-1', 'Tab B Book', bytes(9, 9))).kind).toBe('saved');
 
     // Before pageshow fires, Tab A must not overwrite Tab B and must report doc-1 as other_tab.
@@ -324,6 +377,51 @@ describe('createBrowserDraftStore: per-document Web Locks', () => {
     expect(browser.locks.holder(docLockName('doc-rotated'))).toBe('a');
     expect(browser.locks.holder(docLockName('doc-1'))).toBe('b');
   });
+
+  it.each(['lost', 'absent', 'denied'] as const)(
+    'never changes a newer revision after a peer saves and closes with %s Web Locks',
+    async (mode) => {
+      const browser = createVirtualBrowser();
+      const a = openTab(browser, 'a');
+      const b = openTab(browser, 'b');
+      for (const tab of [a, b]) {
+        // Timestamps, sizes and titles alone cannot distinguish the two edits.
+        tab.env.nowUnix = () => 1234;
+        if (mode === 'absent') tab.env.locks = undefined;
+        if (mode === 'denied') tab.env.locks = { request: async () => { throw new Error('Denied'); } };
+      }
+      const client = createMockClient();
+      const first = createBrowserShelf(client, a.store);
+      const second = createBrowserShelf(client, b.store);
+      browser.idb.seedEntry('shared', 'Book', bytes(1), 1234);
+      expect((await first.load('shared')).kind).toBe('ok');
+      expect((await a.store.save('shared', 'Book', bytes(2))).kind).toBe('saved');
+      if (mode === 'lost') {
+        browser.locks.dropOwner('a');
+        await settle();
+      }
+      expect((await second.load('shared')).kind).toBe('ok');
+      expect((await b.store.save('shared', 'Book', bytes(3))).kind).toBe('saved');
+      b.store.releaseActiveDoc();
+      await settle();
+      if (mode === 'lost') {
+        a.env.window.dispatch('pageshow', { persisted: true });
+        await settle();
+      }
+      // Refreshing the shelf or downloading an archive does not reload the stale editor.
+      await first.list();
+      expect(await first.download('shared')).toMatchObject({ bytes: bytes(3) });
+      expect((await a.store.save('shared', 'Book', bytes(4))).kind).toBe('conflict');
+      expect((await a.store.delete('shared')).kind).toBe('conflict');
+      expect(await second.download('shared')).toMatchObject({ bytes: bytes(3) });
+
+      // Explicitly reopening the current version allows subsequent saves and deletes.
+      expect((await first.load('shared')).kind).toBe('ok');
+      expect((await a.store.save('shared', 'Book', bytes(5))).kind).toBe('saved');
+      expect((await a.store.delete('shared')).kind).toBe('deleted');
+      expect((await a.store.save('shared', 'Book', bytes(6))).kind).toBe('saved');
+    },
+  );
 
   it('activating one document releases every other lock the tab held, and releaseLock never drops the active one', async () => {
     const browser = createVirtualBrowser();
@@ -641,7 +739,7 @@ describe('createNativeShelf', () => {
 
   it('saves, loads, downloads, and deletes through the native client', async () => {
     const archiveBytes = bytes(0x50, 0x4b, 0x03, 0x04);
-    const listBookshelf = vi.fn(async () => [nativeEntry('p1', 10)]);
+    const listBookshelf = vi.fn(async () => [{ ...nativeEntry('p1', 10), book_key: 'original' }]);
     const saveToBookshelf = vi.fn(async () => nativeEntry('p1', 10));
     const openFromBookshelf = vi.fn(async () => makeEpubReport({ title: 'Native Book' }));
     const downloadBookshelfArchive = vi.fn(async (id: string) => {
@@ -658,7 +756,10 @@ describe('createNativeShelf', () => {
       deleteFromBookshelf,
     });
     const shelf = createNativeShelf(client);
-    await shelf.list();
+    const listed = await shelf.list();
+    if (listed.kind !== 'ok') throw new Error('Native list failed');
+    const bookKey = listed.entries[0]!.bookKey;
+    expect(bookKey).toBe('original');
 
     expect(await shelf.save({ id: 'p1', title: 'Native Book', label: 'proof' })).toMatchObject({
       kind: 'saved',
@@ -666,20 +767,22 @@ describe('createNativeShelf', () => {
     });
     expect(saveToBookshelf).toHaveBeenCalledWith('p1', 'proof');
 
-    expect(await shelf.load('p1', { checkpoint: 'cp.quire' })).toMatchObject({ kind: 'ok', id: 'p1' });
-    expect(openFromBookshelf).toHaveBeenCalledWith('p1', 'cp.quire');
+    expect(await shelf.load('p1', { checkpoint: 'cp.quire', bookKey })).toMatchObject({ kind: 'ok', id: 'p1' });
+    expect(openFromBookshelf).toHaveBeenCalledWith('p1', 'cp.quire', 'original');
     expect(await shelf.load('p1', { isLatest: () => false })).toEqual({ kind: 'cancelled' });
 
-    expect(await shelf.download('p1')).toEqual({
+    expect(await shelf.download('p1', bookKey)).toEqual({
       kind: 'ok',
       id: 'p1',
       title: 'Title p1',
       bytes: archiveBytes,
     });
+    expect(downloadBookshelfArchive).toHaveBeenCalledWith('p1', undefined, 'original');
     expect(await shelf.download('p-missing')).toEqual({ kind: 'missing' });
     expect((await shelf.download('p-err')).kind).toBe('transient_error');
 
-    expect(await shelf.delete('p1')).toEqual({ kind: 'deleted' });
+    expect(await shelf.delete('p1', bookKey)).toEqual({ kind: 'deleted' });
+    expect(deleteFromBookshelf).toHaveBeenCalledWith('p1', 'original');
     expect(await shelf.delete('p9')).toEqual({ kind: 'not_found' });
 
     const shelfWithoutDownload = createNativeShelf(createMockClient());

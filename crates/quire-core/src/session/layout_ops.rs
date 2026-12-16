@@ -1,15 +1,16 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use crate::diagnostics::{
     BookDiagnostics, StructuredWarning, analyze_pdf_document, refresh_imposition_diagnostics,
 };
 use crate::error::RangeUnit;
 use crate::error::{ErrorReason, SessionError};
-use crate::impose::{ImpositionSpec, parse_page_range, plan_signatures_for_document};
+use crate::impose::{plan::checked_page_range, plan_signatures_for_document};
 use crate::model::bounds::{BOUNDS, IntBound, MAX_PAGE_SUBTITLE_CHARS, MAX_PAGE_TITLE_CHARS};
 use crate::model::{
-    AddedPagePosition, AssetId, Block, ChapterStart, CreepMode, DropCapStyle, NodeId,
-    PageArtworkFraming, PhysicalBook, ProjectSource, format_f64_compact, normalize_hex_color,
+    AddedPagePosition, AssetId, Block, CreepMode, DropCapStyle, NodeId, PageArtworkFraming,
+    PhysicalBook, ProjectSource, Work, format_f64_compact, normalize_hex_color,
+    validate_text_field,
 };
 use crate::structure::{
     build_book_pages_sequence, estimate_volume_pagination,
@@ -23,16 +24,25 @@ use crate::typeset::{
 };
 
 use super::{
-    CachedNudgePreview, ImpositionPatch, NudgeAction, NudgeReport, Project, QuireSession,
-    TypographyPatch, TypographyPreviewReport, VolumeSettingsView,
+    ChapterOverridePatch, ImpositionPatch, Project, QuireSession, TypographyPatch,
+    TypographyPreviewReport, VolumeSettingsView,
 };
 
-fn normalized_f64_bits(v: f64) -> u64 {
-    if v == 0.0 {
-        0.0_f64.to_bits()
-    } else {
-        v.to_bits()
+fn optional_title_line(
+    text: Option<String>,
+    field: &str,
+    max_chars: usize,
+) -> Result<Option<String>, SessionError> {
+    let cleaned = text.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    if let Some(line) = &cleaned {
+        validate_text_field(line, field, max_chars)?;
+        if line.chars().any(char::is_control) {
+            return Err(SessionError::InvalidInput(format!(
+                "{field} must not contain control characters"
+            )));
+        }
     }
+    Ok(cleaned)
 }
 
 /// Applies `patch` to a cloned candidate of `vol` and validates every constraint before
@@ -69,26 +79,11 @@ fn apply_typography_patch(
         next.title = trimmed;
     }
     if let Some(v) = patch.subtitle {
-        let cleaned = v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-        if let Some(ref s) = cleaned
-            && (s.chars().count() > MAX_PAGE_SUBTITLE_CHARS || s.chars().any(|c| c.is_control()))
-        {
-            return Err(SessionError::InvalidInput(format!(
-                "volume subtitle must be <= {MAX_PAGE_SUBTITLE_CHARS} non-control characters"
-            )));
-        }
-        next.subtitle = cleaned;
+        next.subtitle = optional_title_line(v, "volume subtitle", MAX_PAGE_SUBTITLE_CHARS)?;
+        next.subtitle_pattern = None;
     }
     if let Some(v) = patch.author_line {
-        let cleaned = v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-        if let Some(ref s) = cleaned
-            && (s.chars().count() > MAX_PAGE_TITLE_CHARS || s.chars().any(|c| c.is_control()))
-        {
-            return Err(SessionError::InvalidInput(format!(
-                "volume author_line must be <= {MAX_PAGE_TITLE_CHARS} non-control characters"
-            )));
-        }
-        next.author_line = cleaned;
+        next.author_line = optional_title_line(v, "volume author_line", MAX_PAGE_TITLE_CHARS)?;
     }
 
     if let Some(v) = patch.trim_width_mm {
@@ -238,23 +233,6 @@ fn apply_typography_patch(
     }
     if let Some(v) = patch.running_head_recto {
         next.layout.running_head_recto = v;
-    }
-    if let Some(v) = patch.include_toc {
-        next.toc.enabled = v;
-    }
-    if let Some(tp) = patch.toc {
-        if let Some(e) = tp.enabled {
-            next.toc.enabled = e;
-        }
-        if let Some(t) = tp.title {
-            next.toc.title = t;
-        }
-        if let Some(s) = tp.style {
-            next.toc.style = s;
-        }
-        if let Some(d) = tp.depth {
-            next.toc.depth = d;
-        }
     }
     if let Some(v) = patch.scene_break_glyph {
         next.layout.scene_break_glyph = v;
@@ -438,18 +416,44 @@ fn apply_typography_patch(
     if patch.clear_chapter_overrides == Some(true) {
         next.layout.chapter_overrides.clear();
     }
-    for (nid, maybe_ov) in patch.chapter_overrides {
-        if work.find_node(nid).is_none() {
+    apply_node_overrides(
+        project,
+        work,
+        &mut next,
+        patch.chapter_overrides,
+        patch.keep_with_next_blocks,
+    )?;
+
+    // Validate candidate settings strictly BEFORE mutating live volume.
+    next.toc = next.toc.with_patch(patch.include_toc, patch.toc)?;
+    next.layout
+        .validate(Some(&work.assets), Some(&project.custom_assets))
+        .map_err(SessionError::from)?;
+
+    let will_change = next != *vol;
+    Ok((next, will_change))
+}
+
+fn apply_node_overrides(
+    project: &Project,
+    work: &Work,
+    next: &mut PhysicalBook,
+    chapter_overrides: BTreeMap<NodeId, Option<ChapterOverridePatch>>,
+    keep_with_next_blocks: BTreeMap<NodeId, Option<Vec<usize>>>,
+) -> Result<(), SessionError> {
+    if chapter_overrides.is_empty() && keep_with_next_blocks.is_empty() {
+        return Ok(());
+    }
+    let nodes = work.node_map();
+    let mut new_targets = HashSet::new();
+    for (nid, maybe_ov) in chapter_overrides {
+        if !nodes.contains_key(&nid) {
             return Err(SessionError::NodeNotFound(nid.0));
         }
         match maybe_ov {
             Some(ov_patch) => {
-                let mut merged = next
-                    .layout
-                    .chapter_overrides
-                    .get(&nid)
-                    .cloned()
-                    .unwrap_or_default();
+                let prior = next.layout.chapter_overrides.get(&nid);
+                let mut merged = prior.cloned().unwrap_or_default();
                 if let Some(ld) = ov_patch.leading_delta_pt {
                     merged.leading_delta_pt = ld;
                 }
@@ -457,6 +461,16 @@ fn apply_typography_patch(
                     merged.tracking_em = tr;
                 }
                 if let Some(dc) = ov_patch.drop_cap_asset {
+                    if dc != merged.drop_cap_asset || merged.drop_cap_letter.is_none() {
+                        merged.drop_cap_letter = dc.as_ref().and_then(|asset| {
+                            crate::model::initial_asset_letter(&asset.0).or_else(|| {
+                                crate::typeset::markup::opening_letter(
+                                    nodes[&nid],
+                                    &project.image_overrides,
+                                )
+                            })
+                        });
+                    }
                     merged.drop_cap_asset = dc;
                 }
                 let is_noop = merged.leading_delta_pt.abs() < 1e-9
@@ -465,6 +479,15 @@ fn apply_typography_patch(
                 if is_noop {
                     next.layout.chapter_overrides.remove(&nid);
                 } else {
+                    if prior.is_none_or(|old| {
+                        (merged.leading_delta_pt != 0.0
+                            && merged.leading_delta_pt != old.leading_delta_pt)
+                            || (merged.tracking_em != 0.0 && merged.tracking_em != old.tracking_em)
+                            || (merged.drop_cap_asset.is_some()
+                                && merged.drop_cap_asset != old.drop_cap_asset)
+                    }) {
+                        new_targets.insert(nid);
+                    }
                     next.layout.chapter_overrides.insert(nid, merged);
                 }
             }
@@ -473,8 +496,8 @@ fn apply_typography_patch(
             }
         }
     }
-    for (nid, maybe_indices) in patch.keep_with_next_blocks {
-        let Some(node) = work.find_node(nid) else {
+    for (nid, maybe_indices) in keep_with_next_blocks {
+        let Some(node) = nodes.get(&nid) else {
             return Err(SessionError::NodeNotFound(nid.0));
         };
         match maybe_indices {
@@ -503,6 +526,10 @@ fn apply_typography_patch(
                     }
                     set.insert(idx);
                 }
+                let prior = next.layout.keep_with_next_blocks.get(&nid);
+                if prior.is_none_or(|old| !set.is_subset(old)) {
+                    new_targets.insert(nid);
+                }
                 next.layout.keep_with_next_blocks.insert(nid, set);
             }
             _ => {
@@ -511,14 +538,21 @@ fn apply_typography_patch(
         }
     }
 
-    // Validate candidate settings strictly BEFORE mutating live volume.
-    next.toc.validate().map_err(SessionError::from)?;
-    next.layout
-        .validate(Some(&work.assets), Some(&project.custom_assets))
-        .map_err(SessionError::from)?;
-
-    let will_change = next != *vol;
-    Ok((next, will_change))
+    // Splits can leave dormant overrides behind. Allow cleanup and keep excluded
+    // chapters editable, but direct new settings to the book that prints them.
+    if !new_targets.is_empty() {
+        for other in project.volumes.iter().filter(|v| v.id != next.id) {
+            let leaves = Work::expand_node_ids_with_map(&other.node_ids, &nodes)
+                .map_err(SessionError::InvalidInput)?;
+            if let Some(id) = leaves.into_iter().find(|id| new_targets.contains(id)) {
+                return Err(SessionError::InvalidInput(format!(
+                    "node {} belongs to volume {}. Apply its overrides to that volume.",
+                    id.0, other.id
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 impl QuireSession {
@@ -538,49 +572,23 @@ impl QuireSession {
         expected_state_version: Option<u64>,
     ) -> Result<VolumeSettingsView, SessionError> {
         let sw = Stopwatch::start();
-        let mut snap = None;
-        let mut changed = false;
         let res = (|| {
             self.require_editable_work("set_typography")?;
             self.check_expected_state_version(expected_state_version)?;
-            {
-                let project = self.project_mut()?;
-                let (next_vol, will_change) = {
-                    let vol = project
-                        .volume(volume_id)
-                        .ok_or(SessionError::VolumeNotFound(volume_id))?;
-                    apply_typography_patch(project, vol, patch)?
-                };
-                if will_change {
-                    snap = Some(super::ProjectSnapshot {
-                        action: "set_typography".into(),
-                        scope: super::HistoryScope::default(),
-                        tree: super::TreeSnapshot::Unchanged,
-                        volumes: project.volumes.clone(),
-                        image_overrides: project.image_overrides.clone(),
-                        work_meta: None,
-                        asset_delta: super::AssetDeltaSnapshot::default(),
-                        replaced_asset_ids_delta: Vec::new(),
-                    });
-                    let vol_mut = project
-                        .volume_mut(volume_id)
-                        .ok_or(SessionError::VolumeNotFound(volume_id))?;
-                    *vol_mut = next_vol;
-                    changed = true;
-                }
-            }
-
+            let project = self.project()?;
+            let book = project
+                .volume(volume_id)
+                .ok_or(SessionError::VolumeNotFound(volume_id))?;
+            let (candidate, changed) = apply_typography_patch(project, book, patch)?;
             if changed {
-                self.invalidate_compiled_volume(volume_id);
+                self.commit_book(
+                    "set_typography",
+                    candidate,
+                    Self::invalidate_compiled_volume,
+                )?;
             }
             self.get_volume_settings(volume_id)
         })();
-        if res.is_ok()
-            && changed
-            && let Some(s) = snap
-        {
-            self.push_snapshot(s);
-        }
         self.record_result("set_typography", &sw, res, |v| {
             format!(
                 "vol={} size={}pt leading={}pt",
@@ -615,7 +623,10 @@ impl QuireSession {
         let before_sheets = before_plan.total_sheets;
         let before_blanks = before_plan.blank_pages;
 
-        let (candidate, _) = apply_typography_patch(project, vol, patch)?;
+        let (candidate, changed) = apply_typography_patch(project, vol, patch)?;
+        if changed {
+            self.book_edit_capacity(&candidate)?;
+        }
 
         let after_est = estimate_volume_pagination(work, &candidate, 1.0, &continued);
         let after_plan =
@@ -637,6 +648,11 @@ impl QuireSession {
             after_pages,
         );
 
+        let structured_warnings: Vec<_> = after_est
+            .expanded_ids
+            .iter()
+            .filter_map(|&id| crate::typeset::chapter_leading_warning(&candidate.layout, id))
+            .collect();
         Ok(TypographyPreviewReport {
             volume_id,
             state_version: self.state_version,
@@ -651,6 +667,11 @@ impl QuireSession {
             estimated_spine_mm,
             estimated_signature_plan: after_plan,
             book_pages,
+            warnings: structured_warnings
+                .iter()
+                .map(|w| w.message.clone())
+                .collect(),
+            structured_warnings,
         })
     }
 
@@ -660,11 +681,7 @@ impl QuireSession {
         patch: ImpositionPatch,
     ) -> Result<VolumeSettingsView, SessionError> {
         let sw = Stopwatch::start();
-        let mut snap = None;
-        let mut changed = false;
-        let mut invalidate_pdf = false;
         let res = (|| {
-            let mut updated_imposition: Option<(ImpositionSpec, f64)> = None;
             let compiled_total_pages = self
                 .project
                 .as_ref()
@@ -674,8 +691,8 @@ impl QuireSession {
                         .get(&volume_id)
                         .map(|c| c.diagnostics.total_pages)
                 });
-            {
-                let project = self.project_mut()?;
+            let (candidate, invalidate_pdf) = {
+                let project = self.project()?;
                 let vol = project
                     .volume(volume_id)
                     .ok_or(SessionError::VolumeNotFound(volume_id))?;
@@ -780,6 +797,7 @@ impl QuireSession {
                 if let Some(v) = patch.back_flyleaves {
                     next_imp.back_flyleaves = v;
                 }
+                let check_range = patch.page_range.is_some() || compiled_total_pages.is_some();
                 if let Some(v) = patch.page_range {
                     next_imp.page_range = v.and_then(|s| {
                         let t = s.trim().to_string();
@@ -798,78 +816,52 @@ impl QuireSession {
                     next_caliper = v;
                 }
 
-                next_imp.validate().map_err(SessionError::from)?;
-                if let (Some(raw_range), Some(total_pages)) =
-                    (next_imp.page_range.as_deref(), compiled_total_pages)
+                if let Some(segments) = next_imp.validate_and_parse_range()?
+                    && check_range
                 {
-                    parse_page_range(raw_range, total_pages).map_err(SessionError::InvalidInput)?;
+                    checked_page_range(&segments, compiled_total_pages)?;
                 }
 
-                let is_pdf = project.is_pdf();
-                let (will_change, layout_dir_sync) = {
-                    let vol_ref = project
-                        .volume(volume_id)
-                        .ok_or(SessionError::VolumeNotFound(volume_id))?;
-                    let dir_sync = patch.page_direction.is_some()
-                        && vol_ref.layout.page_direction != next_imp.page_direction;
-                    let differs = vol_ref.imposition != next_imp
-                        || (vol_ref.paper_caliper_mm - next_caliper).abs() > 1e-9
-                        || dir_sync;
-                    (differs, dir_sync)
-                };
-                if will_change {
-                    snap = Some(super::ProjectSnapshot {
-                        action: "set_imposition".into(),
-                        scope: super::HistoryScope::default(),
-                        tree: super::TreeSnapshot::Unchanged,
-                        volumes: project.volumes.clone(),
-                        image_overrides: project.image_overrides.clone(),
-                        work_meta: None,
-                        asset_delta: super::AssetDeltaSnapshot::default(),
-                        replaced_asset_ids_delta: Vec::new(),
-                    });
-                    let vol_mut = project
-                        .volume_mut(volume_id)
-                        .ok_or(SessionError::VolumeNotFound(volume_id))?;
-                    if patch.page_direction.is_some() {
-                        vol_mut.layout.page_direction = next_imp.page_direction;
-                    }
-                    vol_mut.imposition = next_imp.clone();
-                    vol_mut.paper_caliper_mm = next_caliper;
-                    changed = true;
-                    invalidate_pdf = layout_dir_sync && !is_pdf;
-                    updated_imposition = Some((next_imp, next_caliper));
+                let dir_sync = patch.page_direction.is_some()
+                    && vol.layout.page_direction != next_imp.page_direction;
+                if vol.imposition == next_imp
+                    && (vol.paper_caliper_mm - next_caliper).abs() <= 1e-9
+                    && !dir_sync
+                {
+                    return self.get_volume_settings(volume_id);
                 }
-            }
-
-            if changed {
+                let mut candidate = vol.clone();
+                if patch.page_direction.is_some() {
+                    candidate.layout.page_direction = next_imp.page_direction;
+                }
+                candidate.imposition = next_imp;
+                candidate.paper_caliper_mm = next_caliper;
+                (candidate, dir_sync && !project.is_pdf())
+            };
+            self.commit_book(
+                "set_imposition",
+                candidate,
                 if invalidate_pdf {
-                    self.invalidate_compiled_volume(volume_id);
+                    Self::invalidate_compiled_volume
                 } else {
-                    self.invalidate_nudge_volume(volume_id);
-                    if let (Some(cached), Some((imp, caliper))) =
-                        (self.compiled_cache.get_mut(&volume_id), updated_imposition)
-                        && let Some(project) = self.project.as_ref()
-                        && let Some(vol) = project.volume(volume_id)
-                    {
-                        refresh_imposition_diagnostics(
-                            &mut cached.diagnostics,
-                            &vol.layout,
-                            project.pdf_source(),
-                            &imp,
-                            caliper,
-                        );
-                    }
-                }
+                    Self::invalidate_nudge_volume
+                },
+            )?;
+            if !invalidate_pdf
+                && let Some(cached) = self.compiled_cache.get_mut(&volume_id)
+                && let Some(project) = self.project.as_ref()
+                && let Some(vol) = project.volume(volume_id)
+            {
+                refresh_imposition_diagnostics(
+                    &mut cached.diagnostics,
+                    &vol.layout,
+                    project.pdf_source(),
+                    &vol.imposition,
+                    vol.paper_caliper_mm,
+                );
             }
             self.get_volume_settings(volume_id)
         })();
-        if res.is_ok()
-            && changed
-            && let Some(s) = snap
-        {
-            self.push_snapshot(s);
-        }
         self.record_result("set_imposition", &sw, res, |v| {
             let mode = match v.imposition.creep_mode {
                 CreepMode::Manual => "manual",
@@ -881,384 +873,6 @@ impl QuireSession {
                 v.imposition.sheets_per_signature,
                 format_f64_compact(v.imposition_summary.effective_creep_mm),
                 mode
-            )
-        })
-    }
-
-    /// Explicit, reversible helper that applies subtle per-chapter `leading_delta_pt` / `tracking_em`
-    /// overrides strictly to chapters flagged with 1–4 line trailing pages, re-compiles to verify
-    /// exact impact, keeps ONLY overrides that actually resolved their chapter, and leaves live
-    /// state completely untouched on `dry_run = true` or compile error.
-    pub fn nudge_trailing_pages(
-        &mut self,
-        volume_id: u32,
-        max_leading_delta_pt: f64,
-        max_tracking_em: f64,
-        dry_run: bool,
-    ) -> Result<NudgeReport, SessionError> {
-        self.nudge_trailing_pages_with_version(
-            volume_id,
-            max_leading_delta_pt,
-            max_tracking_em,
-            dry_run,
-            None,
-        )
-    }
-
-    pub fn nudge_trailing_pages_with_version(
-        &mut self,
-        volume_id: u32,
-        max_leading_delta_pt: f64,
-        max_tracking_em: f64,
-        dry_run: bool,
-        expected_state_version: Option<u64>,
-    ) -> Result<NudgeReport, SessionError> {
-        let sw = Stopwatch::start();
-        let mut snap = None;
-        let mut committed_any = false;
-        let res = (|| {
-            self.require_editable_work("nudge_trailing_pages")?;
-            self.check_expected_state_version(expected_state_version)?;
-            BOUNDS.nudge.max_leading_delta_pt.check(
-                "max_leading_delta_pt",
-                max_leading_delta_pt,
-                None,
-            )?;
-            BOUNDS
-                .nudge
-                .max_tracking_em
-                .check("max_tracking_em", max_tracking_em, None)?;
-            let max_leading_bits = normalized_f64_bits(max_leading_delta_pt);
-            let max_tracking_bits = normalized_f64_bits(max_tracking_em);
-            let cache_matches = self.nudge_cache.as_ref().is_some_and(|c| {
-                c.volume_id == volume_id
-                    && c.state_version == self.state_version
-                    && c.max_leading_bits == max_leading_bits
-                    && c.max_tracking_bits == max_tracking_bits
-            });
-            if dry_run && cache_matches {
-                let mut report = self
-                    .nudge_cache
-                    .as_ref()
-                    .expect("checked cache_matches")
-                    .report
-                    .clone();
-                report.dry_run = true;
-                return Ok(report);
-            }
-            if !dry_run && cache_matches {
-                let cached = self.nudge_cache.take().expect("checked cache_matches");
-                if cached.resolved_overrides.is_empty() {
-                    return Ok(NudgeReport {
-                        dry_run: false,
-                        after_pages: cached.report.before_pages,
-                        after_short_trailing: cached.report.before_short_trailing,
-                        after_sheets: cached.report.before_sheets,
-                        ..cached.report
-                    });
-                }
-                snap = self.capture_meta_snapshot("nudge_trailing_pages");
-                {
-                    let project = self.project_mut()?;
-                    let vol = project
-                        .volume_mut(volume_id)
-                        .ok_or(SessionError::VolumeNotFound(volume_id))?;
-                    for &(nid, ld, td) in &cached.resolved_overrides {
-                        let entry = vol.layout.chapter_overrides.entry(nid).or_default();
-                        entry.leading_delta_pt = ld;
-                        entry.tracking_em = td;
-                    }
-                }
-                committed_any = true;
-                if let Some(compiled_book) = cached.compiled_final {
-                    self.bump_state_version();
-                    self.insert_compiled_book(volume_id, compiled_book);
-                    return Ok(NudgeReport {
-                        dry_run: false,
-                        state_version: self.state_version,
-                        ..cached.report
-                    });
-                }
-                self.invalidate_compiled_volume(volume_id);
-                let final_after = self.compile_and_inspect(volume_id)?;
-                return Ok(NudgeReport {
-                    dry_run: false,
-                    after_pages: final_after.total_pages,
-                    after_short_trailing: final_after.short_trailing_pages.len(),
-                    after_sheets: final_after.signature_plan.total_sheets,
-                    state_version: self.state_version,
-                    ..cached.report
-                });
-            }
-
-            let before = self.compile_and_inspect(volume_id)?;
-            let is_same_page = self
-                .project()?
-                .volume(volume_id)
-                .ok_or(SessionError::VolumeNotFound(volume_id))?
-                .layout
-                .chapter_start
-                == ChapterStart::SamePage;
-
-            // Validated range equals used range (zero silent clamp).
-            let max_lead = max_leading_delta_pt;
-            let max_track = max_tracking_em;
-
-            // Look up chapter page lengths so long chapters receive a proportionally gentler nudge.
-            let pages_by_chapter: BTreeMap<NodeId, usize> = before
-                .chapters
-                .iter()
-                .map(|c| (c.node_id, c.end_page.saturating_sub(c.start_page) + 1))
-                .collect();
-
-            let mut planned: Vec<(NodeId, String, usize, f64, f64)> = Vec::new();
-            if max_lead > 1e-6 || max_track > 1e-6 {
-                for stp in &before.short_trailing_pages {
-                    let ch_pages = pages_by_chapter
-                        .get(&stp.node_id)
-                        .copied()
-                        .unwrap_or(4)
-                        .max(2) as f64;
-                    let raw_lead = (stp.trailing_lines as f64 * 0.65) / ch_pages;
-                    let (lead_delta, frac) = if max_lead > 1e-6 {
-                        let min_lead = 0.12_f64.min(max_lead);
-                        let needed_lead = raw_lead.clamp(min_lead, max_lead);
-                        let f = (needed_lead / max_lead).clamp(0.25, 1.0);
-                        (-((needed_lead * 100.0).round() / 100.0), f)
-                    } else {
-                        (0.0, (raw_lead / 0.5).clamp(0.25, 1.0))
-                    };
-                    let track_delta = -((max_track * frac * 10000.0).round() / 10000.0);
-                    if lead_delta.abs() > 1e-6 || track_delta.abs() > 1e-6 {
-                        planned.push((
-                            stp.node_id,
-                            stp.title.clone(),
-                            stp.trailing_lines,
-                            lead_delta,
-                            track_delta,
-                        ));
-                    }
-                }
-            }
-
-            if planned.is_empty() {
-                let report = NudgeReport {
-                    dry_run,
-                    volume_id,
-                    before_pages: before.total_pages,
-                    after_pages: before.total_pages,
-                    before_short_trailing: before.short_trailing_pages.len(),
-                    after_short_trailing: before.short_trailing_pages.len(),
-                    before_sheets: before.signature_plan.total_sheets,
-                    after_sheets: before.signature_plan.total_sheets,
-                    actions: Vec::new(),
-                    warnings: Vec::new(),
-                    structured_warnings: Vec::new(),
-                    state_version: self.state_version,
-                };
-                if dry_run {
-                    self.nudge_cache = Some(CachedNudgePreview {
-                        volume_id,
-                        state_version: self.state_version,
-                        max_leading_bits,
-                        max_tracking_bits,
-                        report: report.clone(),
-                        resolved_overrides: Vec::new(),
-                        compiled_final: None,
-                    });
-                }
-                return Ok(report);
-            }
-
-            let compiled_candidate = {
-                let project = self.project()?;
-                let mut candidate_vol = project
-                    .volume(volume_id)
-                    .ok_or(SessionError::VolumeNotFound(volume_id))?
-                    .clone();
-                for &(nid, _, _, ld, td) in &planned {
-                    let entry = candidate_vol
-                        .layout
-                        .chapter_overrides
-                        .entry(nid)
-                        .or_default();
-                    entry.leading_delta_pt = ld;
-                    entry.tracking_em = td;
-                }
-                let (_, _, max_actual_pages_override) = self.effective_compile_limits();
-                let project = self.project.as_ref().ok_or(SessionError::NoProject)?;
-                let work = project
-                    .work()
-                    .ok_or(SessionError::UnsupportedForPdf("nudge_trailing_pages"))?;
-                let continued = project.containers_continued_in(volume_id);
-                let mut compiled = compile_book_with_cache(
-                    work,
-                    &candidate_vol,
-                    &self.fonts,
-                    &project.custom_assets,
-                    &project.image_overrides,
-                    &candidate_vol.imposition,
-                    &CompileOptions {
-                        library: shared_library(),
-                        memory_profile: self.memory_profile,
-                        max_actual_pages_override,
-                        continued_containers: &continued,
-                    },
-                    Some(&mut self.prepared_asset_cache),
-                )?;
-                append_unassigned_chapter_warning(
-                    project,
-                    &self.excluded_node_ids,
-                    &mut compiled.diagnostics,
-                );
-                compiled
-            };
-
-            let after_pass1 = compiled_candidate.diagnostics.clone();
-            let remaining_ids: std::collections::HashSet<NodeId> = after_pass1
-                .short_trailing_pages
-                .iter()
-                .map(|s| s.node_id)
-                .collect();
-
-            let mut actions: Vec<NudgeAction> = planned
-                .iter()
-                .map(|(nid, title, lines, ld, td)| NudgeAction {
-                    node_id: *nid,
-                    title: title.clone(),
-                    before_trailing_lines: *lines,
-                    leading_delta_pt: *ld,
-                    tracking_em: *td,
-                    resolved: !remaining_ids.contains(nid),
-                })
-                .collect();
-
-            let mut structured_warnings = Vec::new();
-            // Under `chapter_start = same_page`, tightening earlier chapters reflows downstream chapters
-            // and can create as many new short pages as it removes. Guard against non-improving churn.
-            let same_page_no_net_gain = is_same_page
-                && after_pass1.short_trailing_pages.len() >= before.short_trailing_pages.len();
-            if same_page_no_net_gain {
-                structured_warnings.push(StructuredWarning::nudge_same_page_skipped(
-                    before.short_trailing_pages.len(),
-                    after_pass1.short_trailing_pages.len(),
-                ));
-                for act in &mut actions {
-                    act.resolved = false;
-                }
-            }
-
-            let resolved_overrides: Vec<(NodeId, f64, f64)> = actions
-                .iter()
-                .filter(|a| a.resolved)
-                .map(|a| (a.node_id, a.leading_delta_pt, a.tracking_em))
-                .collect();
-            let had_unresolved = resolved_overrides.len() < actions.len();
-
-            let warnings = structured_warnings
-                .iter()
-                .map(|w| w.message.clone())
-                .collect();
-            if dry_run {
-                let final_after = if same_page_no_net_gain || resolved_overrides.is_empty() {
-                    before.clone()
-                } else {
-                    after_pass1
-                };
-                let report = NudgeReport {
-                    dry_run: true,
-                    volume_id,
-                    before_pages: before.total_pages,
-                    after_pages: final_after.total_pages,
-                    before_short_trailing: before.short_trailing_pages.len(),
-                    after_short_trailing: final_after.short_trailing_pages.len(),
-                    before_sheets: before.signature_plan.total_sheets,
-                    after_sheets: final_after.signature_plan.total_sheets,
-                    actions,
-                    warnings,
-                    structured_warnings,
-                    state_version: self.state_version,
-                };
-                let compiled_final = if !had_unresolved
-                    && !resolved_overrides.is_empty()
-                    && self.memory_profile != MemoryProfile::LowMemory
-                {
-                    Some(compiled_candidate)
-                } else {
-                    None
-                };
-                self.nudge_cache = Some(CachedNudgePreview {
-                    volume_id,
-                    state_version: self.state_version,
-                    max_leading_bits,
-                    max_tracking_bits,
-                    report: report.clone(),
-                    resolved_overrides,
-                    compiled_final,
-                });
-                return Ok(report);
-            }
-
-            // Commit ONLY overrides that actually resolved a short trailing page (never leave useless no-op overrides).
-            let final_after = if !resolved_overrides.is_empty() {
-                snap = self.capture_meta_snapshot("nudge_trailing_pages");
-                {
-                    let project = self.project_mut()?;
-                    let vol = project
-                        .volume_mut(volume_id)
-                        .ok_or(SessionError::VolumeNotFound(volume_id))?;
-                    for &(nid, ld, td) in &resolved_overrides {
-                        let entry = vol.layout.chapter_overrides.entry(nid).or_default();
-                        entry.leading_delta_pt = ld;
-                        entry.tracking_em = td;
-                    }
-                }
-                committed_any = true;
-                if had_unresolved {
-                    self.invalidate_compiled_volume(volume_id);
-                    self.compile_and_inspect(volume_id)?
-                } else {
-                    self.invalidate_nudge_volume(volume_id);
-                    self.insert_compiled_book(volume_id, compiled_candidate);
-                    after_pass1
-                }
-            } else {
-                before.clone()
-            };
-
-            Ok(NudgeReport {
-                dry_run: false,
-                volume_id,
-                before_pages: before.total_pages,
-                after_pages: final_after.total_pages,
-                before_short_trailing: before.short_trailing_pages.len(),
-                after_short_trailing: final_after.short_trailing_pages.len(),
-                before_sheets: before.signature_plan.total_sheets,
-                after_sheets: final_after.signature_plan.total_sheets,
-                actions,
-                warnings,
-                structured_warnings,
-                state_version: self.state_version,
-            })
-        })();
-        if res.is_ok() {
-            if !dry_run
-                && committed_any
-                && let Some(s) = snap
-            {
-                self.push_snapshot(s);
-            }
-        } else if committed_any
-            && let Some(s) = snap
-            && let Some(project) = self.project.as_mut()
-        {
-            project.volumes = s.volumes;
-            self.invalidate_compiled_volume(volume_id);
-        }
-        self.record_result("nudge_trailing_pages", &sw, res, |r| {
-            format!(
-                "vol={volume_id} dry_run={dry_run} pages={}->{} short={}->{}",
-                r.before_pages, r.after_pages, r.before_short_trailing, r.after_short_trailing
             )
         })
     }
@@ -1383,6 +997,7 @@ impl QuireSession {
                         &project.custom_assets,
                         &project.image_overrides,
                         format,
+                        max_pages,
                         self.memory_profile,
                         Some(&mut self.prepared_asset_cache),
                     )?)
@@ -1420,6 +1035,7 @@ impl QuireSession {
                         &project.custom_assets,
                         &project.image_overrides,
                         format,
+                        max_pages,
                         self.memory_profile,
                         Some(&mut self.prepared_asset_cache),
                     )?)
@@ -1472,6 +1088,7 @@ impl QuireSession {
                         &project.custom_assets,
                         &project.image_overrides,
                         format,
+                        max_pages,
                         self.memory_profile,
                         Some(&mut self.prepared_asset_cache),
                     )?)
@@ -1550,6 +1167,7 @@ impl QuireSession {
                         &project.custom_assets,
                         &project.image_overrides,
                         format,
+                        max_pages,
                         self.memory_profile,
                         Some(&mut self.prepared_asset_cache),
                     )?;
@@ -1736,7 +1354,7 @@ impl QuireSession {
 
             append_unassigned_chapter_warning(
                 project,
-                &self.excluded_node_ids,
+                &self.exclusions.ids,
                 &mut compiled.diagnostics,
             );
 
@@ -1758,7 +1376,7 @@ impl QuireSession {
     }
 }
 
-fn append_unassigned_chapter_warning(
+pub(super) fn append_unassigned_chapter_warning(
     project: &Project,
     excluded: &BTreeSet<NodeId>,
     diagnostics: &mut BookDiagnostics,

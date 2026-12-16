@@ -1,26 +1,59 @@
 import { expect, type Page, test } from './test';
 import { buildSampleEpub } from './fixtures';
 import {
+  closeTutorialGuide,
   failNextWorkerCallWithOom,
   importEpubFromWelcome,
   installWorkerOomInjector,
   openStudio,
   readDownloadBuffer,
+  readDraftMetas,
   seedBrowserShelfEntries,
+  settleEdit,
   waitForDraftSaved,
 } from './helpers';
 
+const FIRST_TITLE = 'Bindery Shelf First Book';
+const SECOND_TITLE = 'Bindery Shelf Second Book';
 const FIRST_EPUB = buildSampleEpub({
-  title: 'Bindery Shelf First Book',
+  title: FIRST_TITLE,
   chapters: 2,
   paragraphsPerChapter: 4,
 });
+
+const SECOND_EPUB = buildSampleEpub({ title: SECOND_TITLE, chapters: 2, paragraphsPerChapter: 4 });
 
 const OVERFLOW_EPUB = buildSampleEpub({
   title: 'Thirteenth Shelf Monograph',
   chapters: 2,
   paragraphsPerChapter: 4,
 });
+
+async function changeSize(page: Page, size: string) {
+  await page.getByTestId('ribbon-tab-typeset').click();
+  const input = page.getByTestId('input-font-size');
+  await input.fill(size);
+  await input.press('Enter');
+  await expect(input).toHaveValue(size);
+}
+
+async function expectOpenSize(page: Page, title: string, size: string) {
+  await expect(page.getByTestId('project-title')).toHaveText(title);
+  await page.getByTestId('ribbon-tab-typeset').click();
+  await expect(page.getByTestId('input-font-size')).toHaveValue(size);
+}
+
+async function expectCleanBook(page: Page) {
+  await expect
+    .poll(() => page.evaluate(() => window.__quireAgent.getCraftTelemetry().hasUnsavedChanges))
+    .toBe(false);
+  const armed = await page.evaluate(() => {
+    const event = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(event);
+    return event.defaultPrevented;
+  });
+  expect(armed).toBe(false);
+}
 
 interface AuditReport {
   viewport: { width: number; height: number };
@@ -60,6 +93,41 @@ async function expectCleanDialogAudit(page: Page, viewportWidth: number) {
   expect(report.disabledParityIssues, 'disabled parity issues').toEqual([]);
   expect(report.runtimeErrors, 'runtime errors').toEqual([]);
 }
+
+test('a pending checkpoint accepts no edits to its submitted label', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'local-native', 'Only local saves have checkpoint labels');
+  await openStudio(page);
+  await importEpubFromWelcome(page, 'first.epub', FIRST_EPUB, FIRST_TITLE);
+  await page.getByTestId('ribbon-tab-file').click();
+  await page.getByTestId('ribbon-open-bookshelf').click();
+  const label = page.getByTestId('bookshelf-label-input');
+  const save = page.getByTestId('bookshelf-save-btn');
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => { release = resolve; });
+  await page.route('**/mcp', async (route) => {
+    const request = route.request();
+    if (request.method() !== 'POST' || request.postDataJSON()?.params?.name !== 'save_to_bookshelf') {
+      return route.continue();
+    }
+    const response = await route.fetch();
+    await pending;
+    await route.fulfill({ response });
+  });
+  try {
+    await label.fill('proof');
+    await save.click();
+    await expect(save).toBeDisabled();
+    await label.click();
+    await page.keyboard.type('!');
+    await expect(label).toHaveValue('proof');
+    await expect(label).not.toBeEditable();
+  } finally {
+    release();
+  }
+  await expect(label).toBeEditable();
+  await expect(label).toHaveValue('');
+  await expect(page.locator('[data-testid^="bookshelf-entry-"]').first()).toContainText('proof');
+});
 
 test.describe('Unified Browser Shelf, Multi-Tab Locks & Full-Storage Recovery', () => {
   test('opens Browser Storage from File ribbon, Command Palette, Welcome, and full-storage toast without closing the active book', async ({
@@ -116,6 +184,8 @@ test.describe('Unified Browser Shelf, Multi-Tab Locks & Full-Storage Recovery', 
     await expect(page.getByTestId('replace-book-confirm')).toBeVisible();
     await page.getByTestId('confirm-close-book').click();
     await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
+
+    expect(await readDraftMetas(page), 'Close must not recreate a deleted book').toEqual([]);
 
     await seedBrowserShelfEntries(page, 12, Array.from(quireBuf));
 
@@ -212,48 +282,106 @@ test.describe('Unified Browser Shelf, Multi-Tab Locks & Full-Storage Recovery', 
     }
   });
 
-  test('Discard & Close restores the last saved Browser Storage snapshot even after autosave runs', async ({
+  test('Browser Storage keeps quick imports and promotes applied edits across reload, Home and reopen', async ({
     page,
   }, testInfo) => {
-    test.skip(testInfo.project.name !== 'browser-wasm', 'Browser Storage discard rollback check');
-
+    test.skip(testInfo.project.name !== 'browser-wasm', 'Browser shelf autosave');
     await openStudio(page, { width: 1366, height: 768 });
-    await importEpubFromWelcome(page, 'discard.epub', FIRST_EPUB, 'Bindery Shelf First Book');
+    const cards = page.locator('[data-testid^="welcome-shelf-open-"]');
+    for (const [title, book] of [[FIRST_TITLE, FIRST_EPUB], [SECOND_TITLE, SECOND_EPUB]] as const) {
+      await importEpubFromWelcome(page, title + '.epub', book, title);
+      // Close without waiting for the initial snapshot timer.
+      await page.getByTestId('ribbon-tab-file').click();
+      await page.getByTestId('ribbon-close-book').click();
+      await expect(cards.first()).toHaveText(title);
+    }
+    await expect(cards).toHaveText([SECOND_TITLE, FIRST_TITLE]);
+    const unedited = await readDraftMetas(page);
+    await cards.last().click();
+    await expect(page.getByTestId('project-title')).toHaveText(FIRST_TITLE);
+    await page.getByTestId('btn-close-book-home').click();
+    await expect(cards).toHaveText([SECOND_TITLE, FIRST_TITLE]);
+    expect(await readDraftMetas(page), 'Opening a book is not an edit').toEqual(unedited);
 
-    // Set font size to 11.5 and explicitly save to Browser Storage.
-    await page.getByTestId('ribbon-tab-typeset').click();
-    const fontSize = page.getByTestId('input-font-size');
-    await fontSize.fill('11.5');
-    await fontSize.press('Enter');
-    await expect(fontSize).toHaveValue('11.5');
+    await cards.last().click();
+    await expect(page.getByTestId('project-title')).toHaveText(FIRST_TITLE);
+    await settleEdit(page, FIRST_TITLE, () => changeSize(page, '14'));
+    await expectCleanBook(page);
 
+    await page.reload();
+    for (const step of ['after reload', 'after Home']) {
+      await expect(cards, step).toHaveText([FIRST_TITLE, SECOND_TITLE]);
+      await cards.first().click();
+      await expectOpenSize(page, FIRST_TITLE, '14');
+      await expectCleanBook(page);
+      await page.getByTestId('btn-close-book-home').click();
+      await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
+    }
+  });
+
+  test('switching by file, shelf or Tutorial immediately keeps the previous browser book', async ({
+    page,
+  }, testInfo) => {
+    test.skip(testInfo.project.name !== 'browser-wasm', 'Browser shelf autosave');
+    await openStudio(page, { width: 1366, height: 768 });
+    await importEpubFromWelcome(page, 'first.epub', FIRST_EPUB, FIRST_TITLE);
+    await changeSize(page, '12');
+    await page.getByTestId('input-import-file').setInputFiles({
+      name: 'second.epub',
+      mimeType: 'application/epub+zip',
+      buffer: SECOND_EPUB,
+    });
+    await expect(page.getByTestId('project-title')).toHaveText(SECOND_TITLE);
+    await changeSize(page, '13');
+
+    // Exporting a backup must not cancel a pending shelf write.
     await page.getByTestId('ribbon-tab-file').click();
+    const download = page.waitForEvent('download');
+    await page.getByTestId('ribbon-export-archive').click();
+    await download;
     await page.getByTestId('ribbon-open-bookshelf').click();
-    const dialog = page.getByTestId('bookshelf-dialog');
-    await expect(dialog).toBeVisible();
-    await page.getByTestId('bookshelf-save-btn').click();
-    await expect(page.getByTestId('bookshelf-usage')).toContainText('1 / 12');
-    await dialog.getByRole('button', { name: 'Close' }).click();
+    const row = page.locator('[data-testid^="bookshelf-entry-"]', { hasText: FIRST_TITLE });
+    await row.locator('[data-testid^="bookshelf-open-"]').click();
+    await expectOpenSize(page, FIRST_TITLE, '12');
 
-    // Edit font size to 14 and wait for the background autosave to write a newer timestamp.
-    const savedAt = Math.floor(Date.now() / 1000);
-    await page.getByTestId('ribbon-tab-typeset').click();
-    await fontSize.fill('14');
-    await fontSize.press('Enter');
-    await waitForDraftSaved(page, 'Bindery Shelf First Book', savedAt + 1);
-
-    // Close -> Discard & Close must preserve the saved book AND restore 11.5pt.
+    await changeSize(page, '14');
     await page.getByTestId('ribbon-tab-file').click();
-    await page.getByTestId('ribbon-close-book').click();
-    await expect(page.getByTestId('replace-book-confirm')).toBeVisible();
-    await page.getByTestId('confirm-close-book').click();
-    await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
-    await expect(page.getByTestId('welcome-shelf-card')).toContainText('Bindery Shelf First Book');
+    await page.getByTestId('ribbon-tutorial-book').click();
+    await expect(page.getByTestId('tutorial-dock')).toBeVisible({ timeout: 30_000 });
+    await closeTutorialGuide(page);
+    await page.getByTestId('btn-close-book-home').click();
+    for (const [title, size] of [[FIRST_TITLE, '14'], [SECOND_TITLE, '13']] as const) {
+      await page.locator('[data-testid^="welcome-shelf-open-"]', { hasText: title }).click();
+      await expectOpenSize(page, title, size);
+      await page.getByTestId('btn-close-book-home').click();
+    }
+  });
 
-    await page.locator('[data-testid^="welcome-shelf-open-"]').first().click();
-    await expect(page.getByTestId('project-title')).toHaveText('Bindery Shelf First Book');
-    await page.getByTestId('ribbon-tab-typeset').click();
-    await expect(page.getByTestId('input-font-size')).toHaveValue('11.5');
+  test('discarding an unapplied text draft leaves the applied browser settings intact', async ({
+    page,
+  }, testInfo) => {
+    test.skip(testInfo.project.name !== 'browser-wasm', 'Browser shelf autosave');
+    await openStudio(page, { width: 1366, height: 768 });
+    await importEpubFromWelcome(page, 'first.epub', FIRST_EPUB, FIRST_TITLE);
+    await changeSize(page, '14');
+    await page.getByTestId('view-mode-edit').click();
+    const block = page.locator('[data-testid^="block-prose-"]').first();
+    const editor = page.locator('[data-testid^="block-editor-"]').first();
+    await block.click();
+    const original = await editor.inputValue();
+    await editor.fill('Unapplied paragraph');
+    await page.getByTestId('btn-close-book-home').click();
+    const confirm = page.getByTestId('replace-book-confirm');
+    await confirm.getByRole('button', { name: 'Cancel' }).click();
+    await expect(editor).toHaveValue('Unapplied paragraph');
+    await page.getByTestId('btn-close-book-home').click();
+    await page.getByTestId('confirm-close-book').click();
+
+    await page.locator('[data-testid^="welcome-shelf-open-"]', { hasText: FIRST_TITLE }).click();
+    await expectOpenSize(page, FIRST_TITLE, '14');
+    await page.getByTestId('view-mode-edit').click();
+    await block.click();
+    await expect(editor).toHaveValue(original);
   });
 
   test('an out-of-memory crash offers its book once, links Settings, and Dismiss keeps the book on the shelf', async ({

@@ -1,16 +1,13 @@
+import { selectCurrentSheets } from '@/state/store/helpers';
 import { Book, Check, ChevronRight, EyeOff, FileText, FolderTree, Layers, X } from '@/ui/icons';
-import { lazy, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { NodeSummary, StructureReport, VolumeEstimate } from '@/client/types';
 import { buildSignatureRuns } from '@/features/canvas/signatureRuns';
-import { encodeOutputSide, resolveSelectedPages } from '@/features/canvas/spreadMath';
+import { revealCurrentSignature, useActiveSignature } from '@/features/canvas/useActiveSignature';
 import { pageRefFormatter, useI18n } from '@/i18n';
-import {
-  findAncestorIds,
-  isBareBookNumber,
-  nodeDisplayTitle,
-} from '@/state/structureTree';
+import { findAncestorIds, nodeDisplayTitle } from '@/state/structureTree';
 import { type LeftPaneTab, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
-import { LazySlot, QBadge, QButton, QSegmentedControl, QTree, QTreeItem } from '@/ui';
+import { LazySlot, QBadge, QButton, QPendingSpinner, QSegmentedControl, QTree, QTreeItem } from '@/ui';
 import styles from './LeftPane.module.css';
 
 const EditRulesPane = lazy(() =>
@@ -71,7 +68,7 @@ interface Shelves {
   excluded: Array<{ node: NodeSummary; key: string }>;
   locate: Map<number, ShelfLocation>;
   /** Folder rows by tree value, so a click on a continued container knows which book it is in. */
-  byKey: Map<string, { sn: ShelfNode; volId: number }>;
+  byKey: Map<string, ShelfNode>;
 }
 
 /**
@@ -161,7 +158,7 @@ function buildShelves(tree: NodeSummary[], volumes: VolumeEstimate[]): Shelves {
             children: [],
           };
           local.set(id, sn);
-          byKey.set(sn.key, { sn, volId: vol.volume_id });
+          byKey.set(sn.key, sn);
           siblings.push(sn);
           if (isContainer) containerKeys.push(sn.key);
           if (!locate.has(id)) locate.set(id, { volId: vol.volume_id, trail: [...trail], key: sn.key });
@@ -194,14 +191,20 @@ function firstShelfLeaf(sn: ShelfNode): number {
   return sn.children.length === 0 ? sn.node.id : firstShelfLeaf(sn.children[0]);
 }
 
-/** The literary tree as tree data, one item per node. */
-function treeItems(nodes: NodeSummary[]): ChapterItem[] {
-  return nodes.map((node) => ({
-    value: String(node.id),
-    label: nodeDisplayTitle(node),
-    node,
-    ...(node.children.length > 0 ? { children: treeItems(node.children) } : {}),
-  }));
+/** Count every loaded node while building the rows. The window limit applies only to roots. */
+function treeItems(nodes: NodeSummary[]) {
+  let count = 0;
+  const rows = (list: NodeSummary[]): ChapterItem[] => {
+    count += list.length;
+    return list.map((node) => ({
+      value: String(node.id),
+      label: nodeDisplayTitle(node),
+      node,
+      ...(node.children.length > 0 ? { children: rows(node.children) } : {}),
+    }));
+  };
+  const items = rows(nodes);
+  return { items, count };
 }
 
 /** A Book folder's rows as tree data; continued containers keep their per-book value. */
@@ -223,14 +226,9 @@ function rowTestId(node: NodeSummary, key: string): string {
   return suffix === 'x' ? `tree-node-${node.id}-excluded` : `tree-node-${node.id}-cont-${suffix}`;
 }
 
-/**
- * The printed subtitle only when it says more than the folder's own "Book N". A bare numbering
- * ("Book 2", "Vol 2") adds nothing, and after a later split it can even disagree with the order.
- */
-function folderSubtitle(vol: VolumeEstimate): string | null {
-  const sub = vol.subtitle?.trim();
-  if (!sub || isBareBookNumber(sub)) return null;
-  return sub;
+function bookSubtitle(vol: VolumeEstimate, badge: string): string | null {
+  const subtitle = vol.subtitle?.trim();
+  return subtitle && subtitle !== badge.trim() ? subtitle : null;
 }
 
 type BookFolders = ReturnType<typeof useBookFolders>;
@@ -279,7 +277,9 @@ function useBookFolders(structure: StructureReport | null) {
     overrides[volId] ??
     ((volumes?.length ?? 0) <= BOOK_FOLDERS_OPEN_LIMIT || volId === activeVolumeId);
 
-  const revealKey = `${selectedNodeId ?? ''}:${structure?.total_nodes ?? 0}:${layoutKey}:${structure?.tree_truncated ?? false}`;
+  // The selected chapter can move without changing its id. Reveal the new group only on a move.
+  const selectedVolId = selectedNodeId === null ? undefined : shelves?.locate.get(selectedNodeId)?.volId;
+  const revealKey = `${selectedNodeId ?? ''}:${selectedVolId}:${structure?.total_nodes ?? 0}:${layoutKey}:${structure?.tree_truncated ?? false}`;
   const groupedToken = lastGroupedNode?.token ?? 0;
   if (structure && projectGen === prevGen && (revealKey !== prevRevealKey || groupedToken !== prevGroupedToken)) {
     const isFreshGroup = groupedToken !== prevGroupedToken && lastGroupedNode !== null;
@@ -318,7 +318,7 @@ function useBookFolders(structure: StructureReport | null) {
     [],
   );
 
-  return { shelves, expandedIds, setExpandedIds, isBookOpen, toggleBook, excludedOpen, setExcludedOpen };
+  return { shelves, selectedVolId, expandedIds, setExpandedIds, isBookOpen, toggleBook, excludedOpen, setExcludedOpen };
 }
 
 export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {}) {
@@ -329,7 +329,6 @@ export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {
     isPdfProject,
     diagnostics,
     imposedOutput,
-    volumeSettings,
     canvasView,
     leftPaneTab,
     activeVolumeId,
@@ -338,14 +337,13 @@ export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {
     rightToolPanel,
     setLeftPaneTab,
     setActiveSpreadPage,
-    setActiveSheetIndex,
+    jumpToSignature,
     selectVolume,
   } = useStudioShallow((s) => ({
     structure: s.structure,
     isPdfProject: s.isPdfProject,
     diagnostics: s.diagnostics,
-    imposedOutput: s.imposedOutput,
-    volumeSettings: s.volumeSettings,
+    imposedOutput: s.canvasView === 'imposed' ? s.imposedOutput : selectCurrentSheets(s),
     canvasView: s.canvasView,
     leftPaneTab: s.leftPaneTab,
     activeVolumeId: s.activeVolumeId,
@@ -354,7 +352,7 @@ export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {
     rightToolPanel: s.rightToolPanel,
     setLeftPaneTab: s.setLeftPaneTab,
     setActiveSpreadPage: s.setActiveSpreadPage,
-    setActiveSheetIndex: s.setActiveSheetIndex,
+    jumpToSignature: s.jumpToSignature,
     selectVolume: s.selectVolume,
   }));
   const folders = useBookFolders(structure);
@@ -371,36 +369,25 @@ export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {
     diagnostics?.signature_plan ??
     structure?.volumes[0]?.estimated_signature_plan ??
     null;
+  const activeSig = useActiveSignature(isPdfProject ? pdfSigPlan : null);
+  const sigItems = useMemo(() => {
+    if (!isPdfProject || !pdfSigPlan?.logical_pages) return [];
+    return buildSignatureRuns(pdfSigPlan, {
+      emptyLabel: pdfSigPlan.blank_pages ? t('sig.rowBlanksOnly') : t('pane.pdfSigFlyleaves'),
+      pageRef: pageRefFormatter(t),
+    });
+  }, [isPdfProject, pdfSigPlan, t]);
 
   if (isPdfProject && structure?.pdf_source) {
     const info = structure.pdf_source;
-    const imp = volumeSettings?.imposition;
-    const duplexMode = imp?.duplex_mode ?? 'duplex';
-    const reverseBacks = imp?.reverse_manual_backs ?? true;
-    const selectedSourcePages = resolveSelectedPages(imp?.page_range, info.page_count);
-    const totalLogical = Math.min(
-      pdfSigPlan?.logical_pages ?? selectedSourcePages.length,
-      selectedSourcePages.length,
-    );
-    const sigItems =
-      pdfSigPlan && totalLogical > 0
-        ? buildSignatureRuns(pdfSigPlan, {
-            sourcePages: selectedSourcePages,
-            emptyLabel: t('pane.pdfSigFlyleaves'),
-            pageRef: pageRefFormatter(t),
-            clampToSourcePages: true,
-          })
-        : [];
-
     return (
       <aside className={styles.leftPane} aria-label={t('pane.pdfSource')} data-testid="left-pane">
-        <div className={styles.leftPaneHeader}>
+        <div className={styles.leftPaneHeader} data-q-slot="pane-header">
           <div className={styles.leftPaneHeaderRow}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-              <FileText size={14} aria-hidden="true" />
-              <strong style={{ fontSize: 'var(--q-text-xs)' }}>{t('pane.pdfSource')}</strong>
-              <QBadge tone="accent">PDF</QBadge>
-            </div>
+            <h2 className={styles.pdfTitle}>
+              <FileText size={16} aria-hidden="true" />
+              {t('pane.pdfSource')}
+            </h2>
             {onRequestClose && (
               <QButton
                 variant="ghost"
@@ -417,7 +404,7 @@ export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {
 
         <div className={styles.leftPaneScroll}>
           <div className={styles.volumeList} data-testid="pdf-sidebar-info">
-            <div className={styles.volumeCard} style={{ cursor: 'default' }}>
+            <div className={styles.volumeCard}>
               <span className={styles.volumeCardTitle}>{structure.title}</span>
               {structure.authors.length > 0 && (
                 <span className={styles.volumeCardSub}>{structure.authors.join(', ')}</span>
@@ -455,38 +442,24 @@ export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {
                   <button
                     key={item.sig}
                     type="button"
-                    className={styles.volumeCard}
+                    ref={item.sig === activeSig ? revealCurrentSignature : undefined}
+                    aria-current={item.sig === activeSig || undefined}
+                    className={`${styles.volumeCard} ${item.sig === activeSig ? styles.volumeCardActive : ''}`}
+                    disabled={canvasView === 'spread' && item.startPage === null}
                     data-testid={`pdf-sig-jump-${item.sig}`}
                     onClick={() => {
                       if (canvasView === 'spread') {
                         if (item.startPage !== null) {
                           setActiveSpreadPage(item.startPage);
                         }
-                      } else if (pdfSigPlan) {
-                        const targetSide = encodeOutputSide(
-                          item.firstSheet + 1,
-                          duplexMode === 'backs_only' ? 'back' : 'front',
-                          pdfSigPlan.total_sheets,
-                          duplexMode,
-                          reverseBacks,
-                        );
-                        setActiveSheetIndex(targetSide);
+                      } else {
+                        void jumpToSignature(item.sig);
                       }
                       onRequestClose?.();
                     }}
                   >
-                    <div
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: 6,
-                      }}
-                    >
-                      <span
-                        className={styles.volumeCardTitle}
-                        style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
-                      >
+                    <div className={styles.signatureSummary}>
+                      <span className={styles.volumeCardTitle}>
                         <Layers size={12} aria-hidden="true" />
                         {t('pane.pdfSigItem', { sig: item.sig })}
                       </span>
@@ -518,7 +491,7 @@ export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {
 
   return (
     <aside className={styles.leftPane} aria-label={t('pane.navAria')} data-testid="left-pane">
-      <div className={styles.leftPaneHeader}>
+      <div className={styles.leftPaneHeader} data-q-slot="pane-header">
         <div className={styles.leftPaneHeaderRow}>
           <QSegmentedControl<LeftPaneTab>
             ariaLabel={t('pane.navModeAria')}
@@ -590,11 +563,9 @@ export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {
                     {t('pane.volBadge', { id: vol.volume_id })} · {vol.title}
                   </span>
                 </div>
-                {vol.subtitle &&
-                  !isBareBookNumber(vol.subtitle) &&
-                  vol.subtitle.trim() !== t('pane.volBadge', { id: vol.volume_id }).trim() && (
-                    <span className={styles.volumeCardSub}>{vol.subtitle}</span>
-                  )}
+                {bookSubtitle(vol, t('pane.volBadge', { id: vol.volume_id })) && (
+                  <span className={styles.volumeCardSub}>{vol.subtitle}</span>
+                )}
                 {vol.literary_containers.length > 0 && (
                   <span className={styles.volumeCardSub}>
                     {vol.literary_containers.join(' › ')}
@@ -617,6 +588,56 @@ export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {
       </div>
     </aside>
   );
+}
+
+/** A move between trees replaces the row. Capture focus only as its old control detaches. */
+function useMovedChapterFocus(shelves: Shelves | null) {
+  const previous = useRef(shelves);
+  const departed = useRef<{
+    pane: HTMLElement;
+    id: number;
+    checkbox: boolean;
+    preventScroll: boolean;
+  } | null>(null);
+  const observe = useCallback((button: HTMLButtonElement | null) => {
+    if (!button) return;
+    return () => {
+      const active = document.activeElement;
+      if (active !== button && !(active?.matches('[role="treeitem"]') && active.contains(button))) return;
+      const pane = button.closest<HTMLElement>(`.${styles.leftPaneScroll}`);
+      if (!pane) return;
+      const view = pane.getBoundingClientRect();
+      const box = button.getBoundingClientRect();
+      departed.current = {
+        pane,
+        id: Number(button.value),
+        checkbox: active === button,
+        // Scrolling away during the write takes precedence over revealing the moved row.
+        preventScroll: box.bottom <= view.top || box.top >= view.bottom,
+      };
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    const old = previous.current;
+    previous.current = shelves;
+    const lost = departed.current;
+    departed.current = null;
+    if (!lost || document.activeElement !== document.body) return;
+    const { pane, id, checkbox, preventScroll } = lost;
+    const volume = shelves?.locate.get(id)?.volId;
+    if (volume === old?.locate.get(id)?.volId) return;
+
+    const button = pane.querySelector<HTMLButtonElement>(`[role="checkbox"][value="${id}"]`);
+    const target = checkbox ? button : button?.closest<HTMLElement>('[role="treeitem"]');
+    // An unselected row can move into a collapsed or virtualized group.
+    if (target) target.focus({ preventScroll });
+    else if (volume !== undefined) {
+      const panel = volume === null ? 'excluded-section-panel' : `book-folder-panel-${volume}`;
+      pane.querySelector<HTMLButtonElement>(`[aria-controls="${panel}"]`)?.focus({ preventScroll });
+    }
+  });
+  return observe;
 }
 
 /**
@@ -661,7 +682,7 @@ function ChaptersView({
   }));
   const showMatchBadges = editFindBarOpen || rightToolPanel !== null;
   const hasAnyMatchCounts = showMatchBadges && Object.keys(nodeMatchCounts).length > 0;
-  const { shelves, expandedIds, setExpandedIds, isBookOpen, toggleBook, excludedOpen, setExcludedOpen } =
+  const { shelves, selectedVolId, expandedIds, setExpandedIds, isBookOpen, toggleBook, excludedOpen, setExcludedOpen } =
     folders;
 
   // Folders need every printed chapter's metadata, or books past the tree window render empty.
@@ -679,6 +700,7 @@ function ChaptersView({
     if (needsFullTree) loadFullTree();
   }, [needsFullTree, loadFullTree]);
 
+  const toggleRef = useMovedChapterFocus(shelves);
   const [pendingExclude, setPendingExclude] = useState<ReadonlySet<number>>(() => new Set());
   const pendingExcludeRef = useRef(new Set<number>());
 
@@ -734,6 +756,7 @@ function ChaptersView({
         pending={pendingExclude.has(node.id)}
         matchCount={showMatchBadges ? (nodeMatchCounts[node.id] ?? 0) : null}
         muteZeroMatch={hasAnyMatchCounts && (nodeMatchCounts[node.id] ?? 0) === 0}
+        toggleRef={toggleRef}
         onToggleExclude={toggleExcluded}
       />
     ),
@@ -744,11 +767,12 @@ function ChaptersView({
       showMatchBadges,
       nodeMatchCounts,
       hasAnyMatchCounts,
+      toggleRef,
       toggleExcluded,
     ],
   );
 
-  const literaryItems = useMemo(() => treeItems(structure.tree), [structure.tree]);
+  const literaryTree = useMemo(() => treeItems(structure.tree), [structure.tree]);
   const shelfItems = useMemo(() => shelves?.books.map((b) => shelfTreeItems(b.roots)) ?? [], [shelves]);
   const excludedItems = useMemo(
     () =>
@@ -787,30 +811,19 @@ function ChaptersView({
     [renderRow],
   );
 
+  // Only the folder that shows the selection gets it. Other trees can reuse their rows.
   const selectedValue = selectedNodeId !== null ? String(selectedNodeId) : null;
-  // Only the folder that shows the selection gets it: a tree whose value does not change does
-  // not re-render its rows, so a click re-renders one or two folders instead of all of them.
-  const selectedVolId =
-    selectedNodeId !== null ? shelves?.locate.get(selectedNodeId)?.volId : undefined;
   const activateRow = useCallback(
     (val: string) => {
       // A "(cont.)" row ("<id>~<volId>") opens the container's first chapter in the book it sits in.
       const row = shelves?.byKey.get(val);
-      if (row?.sn.cont) {
-        void (async () => {
-          if (row.volId !== activeVolumeId) await selectVolume(row.volId);
-          void selectNode(firstShelfLeaf(row.sn));
-          onSelectItem?.();
-        })();
-        return;
-      }
-      const id = Number.parseInt(val, 10);
+      const id = row?.cont ? firstShelfLeaf(row) : Number.parseInt(val, 10);
       if (Number.isFinite(id)) {
         void selectNode(id);
         onSelectItem?.();
       }
     },
-    [shelves, activeVolumeId, selectVolume, selectNode, onSelectItem],
+    [shelves, selectNode, onSelectItem],
   );
 
   const bookExpandedHandlers = useMemo(
@@ -830,7 +843,7 @@ function ChaptersView({
     return (
       <>
         <QTree
-          items={literaryItems}
+          items={literaryTree.items}
           renderItem={renderLiteraryItem}
           ariaLabel={t('pane.literary')}
           value={selectedValue}
@@ -849,7 +862,7 @@ function ChaptersView({
               onClick={loadMoreTreeNodes}
             >
               {t('pane.loadMore', {
-                shown: structure.tree.length,
+                shown: literaryTree.count,
                 total: structure.total_nodes,
               })}
             </QButton>
@@ -867,7 +880,7 @@ function ChaptersView({
         const active = id === activeVolumeId;
         const pending = id === pendingVolumeId;
         const label = t('pane.volBadge', { id });
-        const subtitle = folderSubtitle(vol);
+        const subtitle = bookSubtitle(vol, label);
         const titleId = `book-folder-title-${id}`;
         const panelId = `book-folder-panel-${id}`;
         return (
@@ -933,7 +946,7 @@ function ChaptersView({
                 />
               )}
               {open && missing > 0 && (
-                <div className={styles.bookFolderNote} role="status">
+                <div className={styles.bookFolderNote} role={fullTreeFailed ? 'status' : undefined}>
                   {fullTreeFailed ? (
                     <>
                       {t('pane.loadChaptersFailed')}{' '}
@@ -950,7 +963,7 @@ function ChaptersView({
                       </QButton>
                     </>
                   ) : (
-                    t('pane.loadingChapters')
+                    <QPendingSpinner pending variant="inline" label={t('pane.loadingChapters')} />
                   )}
                 </div>
               )}
@@ -1013,6 +1026,7 @@ interface ChapterRowProps {
   pending: boolean;
   matchCount: number | null;
   muteZeroMatch: boolean;
+  toggleRef: ReturnType<typeof useMovedChapterFocus>;
   onToggleExclude: (nodeId: number, exclude: boolean) => Promise<void>;
 }
 
@@ -1032,6 +1046,7 @@ const ChapterRow = memo(function ChapterRow({
   pending,
   matchCount,
   muteZeroMatch,
+  toggleRef,
   onToggleExclude,
 }: ChapterRowProps) {
   const { t, formatNumber } = useI18n();
@@ -1083,13 +1098,15 @@ const ChapterRow = memo(function ChapterRow({
           )}
           {!isContainer && (
             <button
+              ref={toggleRef}
               type="button"
+              value={node.id}
               role="checkbox"
               aria-checked={!excluded}
               className={`${styles.treeExcludeBtn} ${!excluded ? styles.treeExcludeBtnChecked : ''}`}
               aria-label={t('pane.includeChapterAria', { title: nodeDisplayTitle(node) })}
               aria-busy={pending ? true : undefined}
-              disabled={pending}
+              aria-disabled={pending || undefined}
               data-q-tip={excluded ? t('pane.includeChapterTip') : t('pane.excludeChapterTip')}
               data-testid={`toggle-exclude-${node.id}`}
               onPointerDown={(e) => e.stopPropagation()}
@@ -1105,7 +1122,9 @@ const ChapterRow = memo(function ChapterRow({
                 void onToggleExclude(node.id, !excluded);
               }}
             >
-              <Check size={12} aria-hidden="true" className={styles.treeExcludeMark} />
+              <span className={styles.treeExcludeBox}>
+                <Check size={12} aria-hidden="true" className={styles.treeExcludeMark} />
+              </span>
             </button>
           )}
         </span>

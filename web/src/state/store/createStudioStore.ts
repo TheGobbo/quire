@@ -12,6 +12,7 @@ import {
   EMPTY_CAPABILITIES,
   initialEditToolState,
   isDownloadPathname,
+  LEFT_PANE_DRAWER_MAX_WIDTH,
   readCompileLimitOverride,
   readMemoryProfile,
   readRibbonCollapsed,
@@ -43,6 +44,7 @@ export interface StudioStoreHandle {
   setI18n: (i18n: I18nBridge) => void;
   setThemeBridge: (theme: ThemeBridge) => void;
   hasPendingPatches: () => boolean;
+  flushBrowserSave: () => Promise<boolean>;
   activate: () => void;
   dispose: () => void;
 }
@@ -99,16 +101,13 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
     toastPaused: false,
     problemSeq: initialProblems.reduce((max, p) => Math.max(max, p.id), 0) + 1,
     shelf: null,
-    draftTimer: null,
-    draftInFlight: false,
-    draftPendingReschedule: null,
     draftBlockedByFull: false,
     shelfCapacityFreed: false,
     draftFullWarnedGen: null,
     draftWriteSeq: 0,
+    editorWrites: new Set(),
     shelfRefreshSeq: 0,
     nativeRecoveryRefreshSeq: 0,
-    pendingDiscard: null,
     imposeTimer: null,
     imposeSeq: 0,
     exportRequestSeq: 0,
@@ -125,7 +124,6 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
     impInFlightGen: null,
     impWaiters: [],
     compiledByVol: new Map(),
-    historyChain: Promise.resolve(),
     importSeq: 0,
     spreadNavSeq: 0,
     lastSyncedSpreadSeq: 0,
@@ -136,6 +134,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
     textReadingBlockByNode: new Map(),
     textDraftBases: new Map(),
     importQueue: Promise.resolve(),
+    opening: null,
     pendingReplace: null,
     lastProblem: null,
     togglingExclude: new Set(),
@@ -146,38 +145,44 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
     savedRevision: 0,
     savedUndoDepth: 0,
     lastUndoDepth: null,
-    savedShelfId: null,
+    savedShelfEntry: null,
     structuralBusyStack: [],
     bookChanges: 0,
     bookChangeWaiters: [],
     previewBusyStack: [],
     unlabeledStructuralCount: 0,
+    assetFailureUnsub: null,
     fatalUnsub: null,
     sessionLostUnsub: null,
+    libraryUnsub: null,
     disposed: false,
   };
 
   let clearTimersFn: () => void = () => {};
   let clearPendingPatchesFn: () => void = () => {};
+  let flushBrowserSave!: () => Promise<boolean>;
   let hasPendingPatchesFn: () => boolean = () => false;
   let onDocRotatedFn: (newDocId: string) => void = () => {};
 
   const store = createStore<StudioStore>()((set, get) => {
     const sliceSet: SliceSet = set;
     const selection = createSelectionController(set, get);
-    const h = createRuntimeHelpers(sliceSet, get, rt, deps, selection);
+    // Cross-slice internal calls populated synchronously before any action can run.
+    const internals = {} as StoreInternals;
+    const h = createRuntimeHelpers(sliceSet, get, rt, deps, selection, internals);
     clearTimersFn = h.clearTimers;
     clearPendingPatchesFn = h.clearPendingPatches;
+    flushBrowserSave = h.flushBrowserSave;
     hasPendingPatchesFn = h.hasPendingPatches;
     onDocRotatedFn = (newDocId: string) => {
       if (rt.disposed) return;
-      rt.draftWriteSeq += 1;
+      h.cancelDraftSnapshot();
       rt.draftBlockedByFull = false;
       rt.draftFullWarnedGen = null;
       sliceSet({ activeShelfDocId: newDocId });
       const st = get().structure;
       if (rt.shelf?.kind === 'browser_storage') {
-        rt.savedShelfId = null;
+        rt.savedShelfEntry = null;
         if (st) {
           h.markUnsaved();
           h.scheduleDraftSnapshot(st.title, st.asset_bytes);
@@ -186,9 +191,6 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
         h.scheduleDraftSnapshot(st.title, st.asset_bytes);
       }
     };
-
-    // Cross-slice internal calls populated synchronously before any action can run.
-    const internals = {} as StoreInternals;
 
     const render = createRenderSlice(sliceSet, get, rt, deps, h, internals, selection);
     internals.refreshQuickPreview = render.refreshQuickPreview;
@@ -201,15 +203,20 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
     internals.resetWorkspaceState = project.resetWorkspaceState;
     internals.syncAfterProjectLoad = project.syncAfterProjectLoad;
     internals.refreshStructureAndSettings = project.refreshStructureAndSettings;
+    internals.ensureBookSelection = project.ensureBookSelection;
+    internals.switchBookForNode = project.switchBookForNode;
     internals.enqueueImport = project.enqueueImport;
     internals.guardReplaceOrRun = project.guardReplaceOrRun;
     const connection = createConnectionSlice(sliceSet, get, rt, deps, h, internals);
-    const assets = createAssetsSlice(sliceSet, get, rt, deps, h, internals);
+    const { handleLibraryChange, ...assets } = createAssetsSlice(sliceSet, get, rt, deps, h, internals);
+    internals.handleLibraryChange = handleLibraryChange;
     const bookshelf = createBookshelfSlice(sliceSet, get, rt, deps, h, internals);
-    const exports = createExportSlice(sliceSet, get, rt, deps, h, internals);
+    const exports = createExportSlice(get, rt, deps, h, internals);
 
     const layout = createLayoutSlice(sliceSet, get, rt, deps, h, internals);
-    internals.rollbackVolumeSettings = layout.rollbackVolumeSettings;
+    internals.requireLayoutRead = layout.requireLayoutRead;
+    internals.ensureLayoutSettings = layout.ensureLayoutSettings;
+    internals.flushImposition = layout.flushImposition;
 
     const editor = createEditorSlice(sliceSet, get, rt, deps, h, internals, selection);
     internals.refreshLoadedChapter = editor.refreshLoadedChapter;
@@ -219,6 +226,33 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
     const ui = createUiSlice(sliceSet, get, rt, deps, h, internals);
     const structure = createStructureSlice(sliceSet, get, rt, deps, h, internals, selection);
 
+    // A submitted edit can still be awaiting the engine when the user heads Home.
+    // Keep the original promise so callers can clear the draft before the exit check.
+    const trackEdit = <Args extends unknown[], T>(
+      action: (...args: Args) => Promise<T>,
+      options?: {
+        preview?: (...args: Args) => boolean;
+        accepted?: (result: T, ...args: Args) => boolean;
+      },
+    ) =>
+      (...args: Args) => {
+        const gen = get().projectGen;
+        const submitted = !options?.preview?.(...args);
+        if (submitted) h.invalidatePrintRequests();
+        const write = action(...args);
+        rt.editorWrites.add(write);
+        const release = (accepted: boolean) => {
+          rt.editorWrites.delete(write);
+          if (submitted && !accepted && gen === get().projectGen) h.invalidatePrintRequests();
+        };
+        void write.then(
+          (result) => release(options?.accepted?.(result, ...args) ?? (result !== false && result !== null)),
+          () => release(false),
+        );
+        return write;
+      };
+
+    const wide = deps.getViewportWidth() > LEFT_PANE_DRAWER_MAX_WIDTH;
     const initialState: StudioState = {
       ready: false,
       bootProgress: null,
@@ -236,7 +270,8 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       ribbonSheetOpen: false,
       canvasView: 'spread',
       leftPaneTab: 'literary',
-      leftPaneOpen: deps.getViewportWidth() > 720,
+      leftPaneOpen: wide,
+      leftPaneBeforeNarrowing: wide ? null : false,
       inspectorOpen: false,
       inspectorPeek: null,
       inspectorScrollTop: 0,
@@ -245,14 +280,17 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       inspectorOpenSections: [],
       inspectorHasOpened: false,
       inspectorReveal: null,
+      inspectorPrintReport: null,
       inspectorNudgeMaxLeading: null,
       inspectorNudgeMaxTracking: null,
       inspectorNudgeState: null,
       inspectorSeedOverride: null,
       inspectorOverrideDrafts: {},
       typographyPending: false,
+      impositionPending: false,
       activeModal: null,
       settingsOpen: false,
+      themeWrite: null,
       bookshelfOpen: false,
       rightToolPanel: null,
       editFindBarOpen: false,
@@ -264,6 +302,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       exportedImposedPdfCount: 0,
       showPrintGuides: readShowPrintGuides(deps.localStorage),
       projectGen: 0,
+      openingProject: false,
       assetVersion: 0,
 
       ...INITIAL_SELECTION,
@@ -275,6 +314,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       volumeSettings: null,
       images: [],
       localAssets: null,
+      pendingAssetWrites: { fonts: 0, initials: 0, ornaments: 0, pages: 0 },
       bookshelf: [],
       shelfUsage: null,
       activeShelfDocId: null,
@@ -304,8 +344,10 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       tutorialBookOpen: false,
       focusedBlock: null,
       pendingTextScrollBlock: null,
-      textScrollTops: {},
+      textScrollPositions: {},
       textSelection: null,
+      textRewrite: null,
+      savingText: {},
       pendingCombineFiles: null,
       pendingReplace: null,
       problemLog: initialProblems,
@@ -315,8 +357,10 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       memoryProfile: readMemoryProfile(deps.localStorage),
       maxCompilePagesOverride: readCompileLimitOverride(deps.localStorage),
       lastGroupedNode: null,
+      browserSave: null,
       hasUnsavedChanges: false,
       textDrafts: {},
+      detachedTextDrafts: [],
       textEditFormat: 'plain',
       textBlockErrors: {},
     };
@@ -327,11 +371,44 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       ...project.actions,
       ...connection,
       ...assets,
+      registerUserFont: trackEdit(assets.registerUserFont, {
+        accepted: (outcome) => outcome?.status === 'ok' && !outcome.result.skippedCorruptCount,
+      }),
+      reenableQuarantinedFont: trackEdit(assets.reenableQuarantinedFont),
+      removeQuarantinedFont: trackEdit(assets.removeQuarantinedFont),
+      removeLocalAssets: trackEdit(assets.removeLocalAssets),
+      registerCraftAsset: trackEdit(assets.registerCraftAsset),
+      registerCraftAssetsBatch: trackEdit(assets.registerCraftAssetsBatch, {
+        accepted: (uploaded, _category, items) => uploaded.length === items.length,
+      }),
       ...bookshelf,
       ...exports,
       ...structure,
+      appendManuscript: trackEdit(project.actions.appendManuscript),
       ...editor.actions,
+      editBlock: trackEdit(h.textWrites.order(editor.actions.editBlock)),
+      deleteBlock: trackEdit(editor.actions.deleteBlock),
+      deleteBlocks: trackEdit(editor.actions.deleteBlocks),
+      replaceText: trackEdit(
+        (opts) => opts.dryRun
+          ? editor.actions.replaceText(opts)
+          : h.textWrites.rewrite('all', () => editor.actions.replaceText(opts)),
+        { preview: (opts) => !!opts.dryRun },
+      ),
+      applySmartTypography: trackEdit(
+        (opts) => opts.dryRun
+          ? editor.actions.applySmartTypography(opts)
+          : h.textWrites.rewrite('all', () => editor.actions.applySmartTypography(opts)),
+        { preview: (opts) => !!opts.dryRun },
+      ),
+      configureImage: trackEdit(editor.actions.configureImage),
+      setImageDpiCaps: trackEdit(editor.actions.setImageDpiCaps),
+      replaceBookAsset: trackEdit(editor.actions.replaceBookAsset),
+      applyBookAssetBatch: trackEdit(editor.actions.applyBookAssetBatch, {
+        accepted: (result) => result.ok,
+      }),
       ...layout.actions,
+      nudgeTrailingPages: trackEdit(layout.actions.nudgeTrailingPages, { preview: (opts) => opts.dryRun }),
       ...render.actions,
     };
   });
@@ -352,7 +429,8 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
     setThemeBridge: (theme: ThemeBridge) => {
       deps.theme = theme;
     },
-    hasPendingPatches: () => hasPendingPatchesFn(),
+    flushBrowserSave,
+    hasPendingPatches: () => hasPendingPatchesFn() || rt.editorWrites.size > 0 || rt.bookChanges > 0,
     activate: () => {
       rt.disposed = false;
       attachDocRotation();
@@ -363,10 +441,14 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       unsubDocRotation = null;
       clearTimersFn();
       clearPendingPatchesFn();
+      rt.assetFailureUnsub?.();
+      rt.assetFailureUnsub = null;
       rt.fatalUnsub?.();
       rt.fatalUnsub = null;
       rt.sessionLostUnsub?.();
       rt.sessionLostUnsub = null;
+      rt.libraryUnsub?.();
+      rt.libraryUnsub = null;
       rt.shelf = null;
       if (ownsBrowserDraftStore) {
         deps.browserDraftStore.dispose();

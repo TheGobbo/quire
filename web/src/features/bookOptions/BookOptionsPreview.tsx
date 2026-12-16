@@ -43,6 +43,7 @@ import {
   type BookPreviewLink,
   type BookPreviewTab,
   cutText,
+  hasInlineChapterGap,
   viewForBookLink,
 } from './bookOptionsModel';
 import {
@@ -61,10 +62,14 @@ import styles from './BookOptions.module.css';
 type Translate = ReturnType<typeof useI18n>['t'];
 type Locale = ReturnType<typeof useI18n>['locale'];
 
-export type BookPreviewNoteKey = 'openerFull' | 'titleWide' | 'headWide';
+export type BookPreviewNoteKey = 'openerFull' | 'inlineFull' | 'titleWide' | 'headWide';
 
 /** Canonical height of one schematic book page in drawing units. */
 const PAGE_H = 210;
+/** The lines of preceding text in the inline sample, in both measurement and drawing. */
+const INLINE_CONTEXT_LINES = 2;
+/** Space for a millimetre label and its rule in the ornament gap. */
+const DIMENSION_BAND_PX = 80;
 
 export interface BookScaleSpecs {
   readonly sink: DiagramScaleSpec;
@@ -149,6 +154,7 @@ export interface BookPreviewTexts {
   readonly authorLine: string;
   readonly versoHead: string;
   readonly chapterTitle: string;
+  readonly inlineTitle: string;
   readonly partTitle: string | null;
   readonly labelWord: ChapterLabelWord;
   readonly sampleDropLetter: string;
@@ -162,7 +168,11 @@ export function resolveBookPreviewTexts(
   defaultChapterLabel: ChapterLabelWord,
   t: Translate,
 ): BookPreviewTexts {
-  const chapter = tocPreview.find((e) => !e.is_divider && !e.added_page_id);
+  const isChapter = (entry: TocPreviewEntry) => !entry.is_divider && !entry.added_page_id;
+  const chapter = tocPreview.find(isChapter);
+  const following = hasInlineChapterGap(layout)
+    ? tocPreview.find((entry) => entry !== chapter && isChapter(entry))
+    : undefined;
   const part = tocPreview.find((e) => e.is_divider);
   const bookTitle = titlePageLines?.title?.trim() || t('bookOpt.previewBookTitle');
   const authorLine = titlePageLines?.author?.trim() || '';
@@ -173,6 +183,7 @@ export function resolveBookPreviewTexts(
     authorLine,
     versoHead: authorLine || bookTitle,
     chapterTitle: cutText(chapter?.title || t('bookOpt.previewChapterHeading'), 60),
+    inlineTitle: cutText(following?.title || t('bookOpt.previewChapter'), 60),
     partTitle: part ? cutText(part.title, 40) : null,
     labelWord: labelWordFor(layout.chapter_label_text, defaultChapterLabel),
     sampleDropLetter,
@@ -193,7 +204,7 @@ function runningHeadText(layout: LayoutSpec, texts: BookPreviewTexts, side: 'ver
 }
 
 /**
- * Evaluates true-millimetre consequence notes (`titleWide`, `openerFull`, `headWide`) measured in
+ * Evaluates chapter and running-head fit using true page dimensions, measured in
  * the preview serif against the real trim size, never from schematic pixel sizes.
  * // mirrors crates/quire-core/src/typeset/markup/mod.rs (build_heading_rules, quire-fit-head)
  */
@@ -233,10 +244,10 @@ export function computeBookPreviewNotes(
   }
 
   // Chapter view consequences measured in true mm using the preview serif.
-  const titleText = applyTextCase(texts.chapterTitle, layout.chapter_title_case);
+  const same = hasInlineChapterGap(layout);
   const titleTrack = rtlText ? 0 : layout.chapter_title_tracking_em;
-  const trueTitle = packMeasuredText(
-    titleText,
+  const packTitle = (text: string) => packMeasuredText(
+    applyTextCase(text, layout.chapter_title_case),
     layout.chapter_title_size_pt * PT_MM,
     trueBlockW,
     {
@@ -245,9 +256,10 @@ export function computeBookPreviewNotes(
     },
     measure,
   );
-  if (trueTitle.wide) notes.push('titleWide');
+  const fresh = packTitle(texts.chapterTitle);
+  const inline = same ? packTitle(texts.inlineTitle) : null;
+  if (fresh.wide || inline?.wide) notes.push('titleWide');
 
-  const same = layout.chapter_start === 'same_page';
   const hasLabel = layout.chapter_label_mode !== 'none';
   const hasArt = Boolean(layout.chapter_heading_ornament_asset);
   const behind = hasArt && layout.chapter_heading_ornament_position === 'behind';
@@ -255,23 +267,26 @@ export function computeBookPreviewNotes(
     layout.chapter_heading_style === 'ornamental' &&
     !(hasArt && layout.chapter_heading_ornament_position === 'below');
   const labelInfo = labelLineType(layout, bounds.chapter_title_tracking_em.max);
-  const leadingMm = Math.max(layout.leading_pt * PT_MM, 4);
-  const inlineGapMm =
-    layout.chapter_break_space_mm > 0 ? layout.chapter_break_space_mm : effectiveChapterBreakSpaceMm;
-
-  const trueStack =
-    (same ? 4 * leadingMm + inlineGapMm : layout.chapter_top_space_mm) +
+  const leadingMm = layout.leading_pt * PT_MM;
+  const headingHeight = (lines: number) =>
     (hasLabel ? labelInfo.sizePt * PT_MM * 1.4 + layout.chapter_ornament_gap_mm : 0) +
-    trueTitle.lines * layout.chapter_title_size_pt * PT_MM * 1.25 +
+    lines * layout.chapter_title_size_pt * PT_MM * 1.25 +
     (hasArt && !behind ? layout.chapter_heading_ornament_height_mm + layout.chapter_ornament_gap_mm : 0) +
     (hasRule ? 3 : 0) +
     layout.chapter_after_space_mm;
 
-  if (trueStack > trueBlockH - 10) notes.push('openerFull');
+  // An opening needs room for its heading and the first line of body text.
+  const roomBeforeText = trueBlockH - leadingMm;
+  if (layout.chapter_top_space_mm + headingHeight(fresh.lines) > roomBeforeText) {
+    notes.push('openerFull');
+  }
+  if (inline) {
+    const preceding = INLINE_CONTEXT_LINES * leadingMm + effectiveChapterBreakSpaceMm;
+    if (preceding + headingHeight(inline.lines) > roomBeforeText) notes.push('inlineFull');
+  }
 
-  const showsRectoHead = same;
-  const showsVersoHead = layout.chapter_start !== 'recto' && !singlePage;
-  if ((showsRectoHead && isHeadWide('recto')) || (showsVersoHead && isHeadWide('verso'))) {
+  const showsVersoHead = layout.chapter_start === 'next_page' && !singlePage;
+  if ((same && isHeadWide('recto')) || (showsVersoHead && isHeadWide('verso'))) {
     notes.push('headWide');
   }
 
@@ -395,6 +410,33 @@ function buildSpreadGeometry(
   };
 }
 
+function outerEdge(g: SpreadGeometry, side: 'verso' | 'recto'): 'start' | 'end' {
+  const atStart = g.rtlBook ? side === 'recto' : side === 'verso';
+  return atStart ? 'start' : 'end';
+}
+
+/** Compressed bands and small ornaments can use the outside margin, clear of the other page. */
+function makeVerticalDimension(
+  box: DiagramStageBox,
+  scale: DiagramScale,
+  g: SpreadGeometry,
+  side: 'verso' | 'recto',
+) {
+  const width = scale.u(DIMENSION_BAND_PX);
+  const spread = g.single ? g.PW : 2 * g.PW;
+  const margin = (scale.u(box.w) - spread) / 2 + g.outer;
+  const anchor = outerEdge(g, side);
+  return (h: number, placement: 'start' | 'end' | 'out', artWidth?: number) => {
+    const clipped = h < scale.u(DIAGRAM_LABEL_PX) || (artWidth !== undefined && artWidth < width);
+    const outside = placement === 'out' || (clipped && margin >= width);
+    return {
+      dim: 'v',
+      dimPlacement: outside ? 'out' : placement,
+      dimAnchor: outside ? anchor : undefined,
+    } as const;
+  };
+}
+
 function isInked(layout: LayoutSpec, target: keyof AccentTargets): boolean {
   return Boolean(layout.accent_color) && layout.accent_targets[target];
 }
@@ -464,8 +506,7 @@ function renderFolio(
       : layout.page_number_position;
   const top = pos === 'top_outer';
   const outer = pos !== 'bottom_center';
-  const outerIsStart = g.rtlBook ? side === 'recto' : side === 'verso';
-  const align = outer ? (outerIsStart ? 'start' : 'end') : 'center';
+  const align = outer ? outerEdge(g, side) : 'center';
   return (
     <DiagramWord
       key={key}
@@ -497,11 +538,10 @@ function renderFolioPart(
       : layout.page_number_position;
   const top = pos === 'top_outer';
   const w = scale.u(26);
-  const outerIsStart = g.rtlBook ? side === 'recto' : side === 'verso';
   const l =
     pos === 'bottom_center'
       ? x + g.BW / 2 - w / 2
-      : outerIsStart
+      : outerEdge(g, side) === 'start'
         ? x - scale.u(4)
         : x + g.BW - w + scale.u(4);
   return (
@@ -574,28 +614,87 @@ interface RenderChapterArgs {
   locale: Locale;
 }
 
+/** The continued chapter shows how its gap separates the heading from the preceding text. */
+function renderInlineChapter(
+  { ctx, bounds, specs, effectiveChapterBreakSpaceMm, texts, scale, g, notes, t, locale }: RenderChapterArgs,
+  align: 'start' | 'end' | 'center',
+  titlePx: number,
+): ReactNode {
+  const layout = ctx.values;
+  const rtl = layout.text_direction === 'rtl';
+  const { rectoX: x, BW } = g;
+  const gapY = g.top + INLINE_CONTEXT_LINES * DIAGRAM_PITCH;
+  const gap = scale.scaled(specs.inlineGap, effectiveChapterBreakSpaceMm);
+  const titleY = gapY + gap;
+  const titleH = scale.u(Math.round(titlePx * 1.25) + 4);
+  const bodyY = titleY + titleH + scale.scaled(specs.after, layout.chapter_after_space_mm);
+  return (
+    <>
+      {renderRunningHead(
+        'recto-head', layout, bounds, texts, scale, g, 'recto', x,
+        g.rtlBook ? 'book-preview-running-header-left' : 'book-preview-running-header-right',
+      )}
+      <DiagramBars
+        l={x}
+        t={g.top}
+        w={BW}
+        lines={INLINE_CONTEXT_LINES}
+        paras={[INLINE_CONTEXT_LINES]}
+        noIndentFirst
+        rtl={rtl}
+      />
+      <DiagramPart
+        part="inlineGap chapterStart"
+        l={x}
+        t={gapY}
+        w={BW}
+        h={gap}
+        linked={ctx.isLinked(['inlineGap', 'chapterStart'])}
+        dim="v"
+        dimPlacement="start"
+        dimValue={formatMm(effectiveChapterBreakSpaceMm, t('unit.mm'), locale)}
+        onClick={() => ctx.onPartClick('inlineGap')}
+      />
+      <DiagramWordOrBars
+        scale={scale}
+        text={texts.inlineTitle}
+        l={x}
+        t={titleY}
+        w={BW}
+        h={titleH}
+        maxPx={titlePx}
+        align={align}
+        caps={layout.chapter_title_case}
+        trackEm={rtl ? 0 : layout.chapter_title_tracking_em}
+        inked={isInked(layout, 'headings')}
+        testId="book-preview-inline-title"
+      />
+      {!notes.includes('inlineFull') && (
+        <DiagramBars
+          l={x}
+          t={bodyY}
+          w={BW}
+          lines={Math.max(0, Math.floor((g.BOTTOM - bodyY) / DIAGRAM_PITCH))}
+          paras={[6, 7, 6]}
+          noIndentFirst
+          rtl={rtl}
+        />
+      )}
+      {renderFolio('recto-folio', layout, g, 'recto', x, 13, false)}
+    </>
+  );
+}
+
 /**
  * Chapter opener diagram (`Chapter` view): mirrors core's chapter stack (sink/inline gap, label,
  * title, ornament above/below/behind, ornamental rule, space below, drop cap, lead-in, folios).
  * // mirrors crates/quire-core/src/typeset/markup/mod.rs (build_heading_rules chapter stack)
  */
-function renderChapterDiagram({
-  ctx,
-  bounds,
-  specs,
-  effectiveChapterBreakSpaceMm,
-  texts,
-  scale,
-  g,
-  headingArtUrl,
-  headingAspect,
-  notes,
-  t,
-  locale,
-}: RenderChapterArgs): ReactNode {
+function renderChapterDiagram(args: RenderChapterArgs): ReactNode {
+  const { ctx, bounds, specs, texts, scale, g, headingArtUrl, headingAspect, notes, t, locale } = args;
   const layout = ctx.values;
   const rtlText = layout.text_direction === 'rtl';
-  const same = layout.chapter_start === 'same_page';
+  const same = hasInlineChapterGap(layout);
   const leftHeading = layout.chapter_heading_style === 'left';
   const headingAlign: 'center' | 'start' | 'end' = leftHeading ? (rtlText ? 'end' : 'start') : 'center';
   const hasArt = Boolean(layout.chapter_heading_ornament_asset);
@@ -603,13 +702,17 @@ function renderChapterDiagram({
   const behind = hasArt && artPos === 'behind';
   const hasLabel = layout.chapter_label_mode !== 'none';
   const hasRule = layout.chapter_heading_style === 'ornamental' && !(hasArt && artPos === 'below');
-  const beforeLines = same ? (ctx.phone ? 2 : 4) : 0;
   const unitMm = t('unit.mm');
 
   const inkLinks = (target: keyof AccentTargets, base: readonly BookPreviewLink[]): readonly BookPreviewLink[] =>
     layout.accent_targets[target] ? [...base, 'accentInk'] : base;
 
-  const { BW, rectoX: RX, versoX: VX } = g;
+  const { BW } = g;
+  // Same page shows both openings in reading order, even on the compact sheet.
+  const openerX = same ? g.versoX : g.rectoX;
+  const openerSide = same ? 'verso' : 'recto';
+  const dimension = makeVerticalDimension(ctx.box, scale, g, openerSide);
+  const gapWidth = scale.u(DIMENSION_BAND_PX);
   const P = DIAGRAM_PITCH;
 
   // Title typography: readable floor -> ceiling, preserving true-page wrapping behavior.
@@ -647,12 +750,8 @@ function renderChapterDiagram({
   const labelH = hasLabel ? scale.u(18) : 0;
   const ruleH = hasRule ? scale.u(10) : 0;
 
-  const inlineGapMm =
-    layout.chapter_break_space_mm > 0 ? layout.chapter_break_space_mm : effectiveChapterBreakSpaceMm;
-  const sinkRaw = same
-    ? scale.scaled(specs.inlineGap, inlineGapMm)
-    : scale.scaled(specs.sink, layout.chapter_top_space_mm);
-  const sinkLo = scale.u(same ? specs.inlineGap.lo : specs.sink.lo);
+  const sinkRaw = scale.scaled(specs.sink, layout.chapter_top_space_mm);
+  const sinkLo = scale.u(specs.sink.lo);
   const artRaw = hasArt ? scale.scaled(specs.art, layout.chapter_heading_ornament_height_mm) : 0;
   const gap1Raw = hasLabel ? scale.scaled(specs.gap, layout.chapter_ornament_gap_mm) : 0;
   const gap2Raw = hasArt && !behind ? scale.scaled(specs.gap, layout.chapter_ornament_gap_mm) : 0;
@@ -660,7 +759,7 @@ function renderChapterDiagram({
 
   const capLines = layout.drop_cap.mode === 'none' ? 0 : layout.drop_cap.lines;
   const minLines = Math.max(ctx.phone ? 3 : 5, capLines + 1);
-  const fixed = beforeLines * P + labelH + titleH + ruleH;
+  const fixed = labelH + titleH + ruleH;
 
   const budgeted = budgetSchematic(
     [
@@ -689,15 +788,13 @@ function renderChapterDiagram({
   const elements: ReactNode[] = [];
   const parts: ReactNode[] = [];
 
-  // Facing verso page (omitted when single-page phone zoom is active).
-  const vLines = Math.floor(g.BH / P);
-  if (!g.single) {
+  if (!same && !g.single) {
     if (layout.chapter_start === 'recto') {
       elements.push(
         <DiagramTag
           key="blank-verso"
           text={t('bookOpt.previewBlankVerso')}
-          l={VX}
+          l={g.versoX}
           t={PAGE_H / 2 - scale.u(8)}
           w={BW}
           h={scale.u(16)}
@@ -706,75 +803,25 @@ function renderChapterDiagram({
     } else {
       elements.push(
         renderRunningHead(
-          'verso-head',
-          layout,
-          bounds,
-          texts,
-          scale,
-          g,
-          'verso',
-          VX,
+          'verso-head', layout, bounds, texts, scale, g, 'verso', g.versoX,
           g.rtlBook ? 'book-preview-running-header-right' : 'book-preview-running-header-left',
         ),
         <DiagramBars
           key="verso-bars"
-          l={VX}
+          l={g.versoX}
           t={g.top}
           w={BW}
-          lines={same ? vLines : Math.min(8, vLines)}
-          paras={same ? [6, 7, 6] : [5, 3]}
+          lines={Math.min(8, Math.floor(g.BH / P))}
+          paras={[5, 3]}
           rtl={rtlText}
         />,
-        renderFolio('verso-folio', layout, g, 'verso', VX, 12, false),
+        renderFolio('verso-folio', layout, g, 'verso', g.versoX, 12, false),
       );
     }
   }
 
-  let y = g.top;
-  if (same) {
-    elements.push(
-      renderRunningHead(
-        'recto-head',
-        layout,
-        bounds,
-        texts,
-        scale,
-        g,
-        'recto',
-        RX,
-        g.rtlBook ? 'book-preview-running-header-left' : 'book-preview-running-header-right',
-      ),
-      <DiagramBars
-        key="same-before"
-        l={RX}
-        t={y}
-        w={BW}
-        lines={beforeLines}
-        paras={[beforeLines]}
-        noIndentFirst
-        rtl={rtlText}
-      />,
-    );
-    y += beforeLines * P;
-    if (sinkD > 0) {
-      parts.push(
-        <DiagramPart
-          key="part-inline-gap"
-          part="inlineGap chapterStart"
-          l={RX}
-          t={y}
-          w={BW}
-          h={sinkD}
-          linked={ctx.isLinked(['inlineGap', 'chapterStart'])}
-          dim="v"
-          dimPlacement={nextDimSide()}
-          dimValue={formatMm(inlineGapMm, unitMm, locale)}
-          onClick={() => ctx.onPartClick('inlineGap')}
-        />,
-      );
-    }
-  } else {
-    const rectoPageX = g.single ? 0 : g.rtlBook ? 0 : g.PW;
+  if (!same) {
+    const rectoPageX = g.single || g.rtlBook ? 0 : g.PW;
     parts.push(
       <DiagramPart
         key="part-chapter-start"
@@ -787,32 +834,32 @@ function renderChapterDiagram({
         onClick={() => ctx.onPartClick('chapterStart')}
       />,
     );
-    if (sinkD > 0) {
-      parts.push(
-        <DiagramPart
-          key="part-sink"
-          part="chapterSink"
-          l={RX}
-          t={y}
-          w={BW}
-          h={sinkD}
-          linked={ctx.isLinked('chapterSink')}
-          dim="v"
-          dimPlacement={nextDimSide()}
-          dimValue={formatMm(layout.chapter_top_space_mm, unitMm, locale)}
-          onClick={() => ctx.onPartClick('chapterSink')}
-        />,
-      );
-    }
   }
-  y += sinkD;
+
+  if (sinkD > 0) {
+    parts.push(
+      <DiagramPart
+        key="part-sink"
+        part="chapterSink"
+        l={openerX}
+        t={g.top}
+        w={BW}
+        h={sinkD}
+        linked={ctx.isLinked('chapterSink')}
+        {...dimension(sinkD, nextDimSide())}
+        dimValue={formatMm(layout.chapter_top_space_mm, unitMm, locale)}
+        onClick={() => ctx.onPartClick('chapterSink')}
+      />,
+    );
+  }
+  let y = g.top + sinkD;
 
   // Heading stack: optional art above, label line, chapter title, optional ornamental rule / art below, or art behind.
   const artAspect = headingAspect ?? 3;
   const aw = Math.min(BW, artD * artAspect);
   const artAlign: 'center' | 'start' | 'end' = behind ? 'center' : headingAlign;
   const ax =
-    artAlign === 'start' ? RX : artAlign === 'end' ? RX + BW - aw : RX + (BW - aw) / 2;
+    artAlign === 'start' ? openerX : artAlign === 'end' ? openerX + BW - aw : openerX + (BW - aw) / 2;
   const headingTop = y;
   const artLinked = ctx.isLinked(inkLinks('rules', ['chapterHeadingOrnament', 'accentRules']));
 
@@ -826,8 +873,7 @@ function renderChapterDiagram({
         w={aw}
         h={artD}
         linked={artLinked}
-        dim="v"
-        dimPlacement={isBehind ? 'out' : nextDimSide()}
+        {...dimension(artD, isBehind ? 'out' : nextDimSide(), aw)}
         dimValue={formatMm(layout.chapter_heading_ornament_height_mm, unitMm, locale)}
         onClick={() => ctx.onPartClick('chapterHeadingOrnament')}
       />,
@@ -843,13 +889,12 @@ function renderChapterDiagram({
         <DiagramPart
           key="part-gap-above"
           part="chapterGap"
-          l={RX + BW / 2 - scale.u(40)}
+          l={openerX + (BW - gapWidth) / 2}
           t={y}
-          w={scale.u(80)}
+          w={gapWidth}
           h={gap2D}
           linked={ctx.isLinked('chapterGap')}
-          dim="v"
-          dimPlacement={nextDimSide()}
+          {...dimension(gap2D, nextDimSide())}
           dimValue={formatMm(layout.chapter_ornament_gap_mm, unitMm, locale)}
           onClick={() => ctx.onPartClick('chapterGap')}
         />,
@@ -862,10 +907,10 @@ function renderChapterDiagram({
   const boxW = Math.min(BW, scale.u(ctx.phone ? 84 : 110));
   const boxX =
     headingAlign === 'start'
-      ? RX - scale.u(3)
+      ? openerX - scale.u(3)
       : headingAlign === 'end'
-        ? RX + BW - boxW + scale.u(3)
-        : RX + BW / 2 - boxW / 2;
+        ? openerX + BW - boxW + scale.u(3)
+        : openerX + BW / 2 - boxW / 2;
   const headingsInked = isInked(layout, 'headings');
   const headingElements: ReactNode[] = [];
 
@@ -878,7 +923,7 @@ function renderChapterDiagram({
       <DiagramWord
         key="chapter-label"
         text={displayLabel}
-        l={RX}
+        l={openerX}
         t={y}
         w={BW}
         h={labelH}
@@ -910,13 +955,12 @@ function renderChapterDiagram({
         <DiagramPart
           key="part-gap-label"
           part="chapterGap"
-          l={RX + BW / 2 - scale.u(40)}
+          l={openerX + (BW - gapWidth) / 2}
           t={y}
-          w={scale.u(80)}
+          w={gapWidth}
           h={gap1D}
           linked={ctx.isLinked('chapterGap')}
-          dim="v"
-          dimPlacement={nextDimSide()}
+          {...dimension(gap1D, nextDimSide())}
           dimValue={formatMm(layout.chapter_ornament_gap_mm, unitMm, locale)}
           onClick={() => ctx.onPartClick('chapterGap')}
         />,
@@ -928,16 +972,16 @@ function renderChapterDiagram({
   const tw = drawnTitleLines > 1 ? BW : Math.min(BW, Math.max(boxW, scale.u(tm.need) + scale.u(20)));
   const tx =
     headingAlign === 'start'
-      ? RX - scale.u(3)
+      ? openerX - scale.u(3)
       : headingAlign === 'end'
-        ? RX + BW - tw + scale.u(3)
-        : RX + BW / 2 - tw / 2;
+        ? openerX + BW - tw + scale.u(3)
+        : openerX + BW / 2 - tw / 2;
 
   headingElements.push(
     <DiagramWord
       key="chapter-title"
       text={titleDisplay}
-      l={RX}
+      l={openerX}
       t={y}
       w={BW}
       h={titleH}
@@ -977,7 +1021,7 @@ function renderChapterDiagram({
   elements.push(
     <DiagramBox
       key="chapter-heading-box"
-      l={RX}
+      l={openerX}
       t={textStackTop}
       w={BW}
       h={Math.max(1, textStackBottom - textStackTop)}
@@ -990,7 +1034,7 @@ function renderChapterDiagram({
     elements.push(
       <DiagramRule
         key="heading-rule"
-        l={RX + BW / 2 - 16}
+        l={openerX + BW / 2 - 16}
         t={y + ruleH / 2}
         w={32}
         tone={isInked(layout, 'rules') ? 'inked' : 'default'}
@@ -1006,13 +1050,12 @@ function renderChapterDiagram({
         <DiagramPart
           key="part-gap-below"
           part="chapterGap"
-          l={RX + BW / 2 - scale.u(40)}
+          l={openerX + (BW - gapWidth) / 2}
           t={y}
-          w={scale.u(80)}
+          w={gapWidth}
           h={gap2D}
           linked={ctx.isLinked('chapterGap')}
-          dim="v"
-          dimPlacement={nextDimSide()}
+          {...dimension(gap2D, nextDimSide())}
           dimValue={formatMm(layout.chapter_ornament_gap_mm, unitMm, locale)}
           onClick={() => ctx.onPartClick('chapterGap')}
         />,
@@ -1035,7 +1078,7 @@ function renderChapterDiagram({
     <DiagramPart
       key="part-heading"
       part="chapterHeading"
-      l={RX - scale.u(3)}
+      l={openerX - scale.u(3)}
       t={headingTop - scale.u(2)}
       w={BW + scale.u(6)}
       h={Math.max(1, y - headingTop + scale.u(4))}
@@ -1049,13 +1092,12 @@ function renderChapterDiagram({
       <DiagramPart
         key="part-after"
         part="chapterAfter"
-        l={RX}
+        l={openerX}
         t={y}
         w={BW}
         h={afterD}
         linked={ctx.isLinked('chapterAfter')}
-        dim="v"
-        dimPlacement="end"
+        {...dimension(afterD, 'end')}
         dimValue={formatMm(layout.chapter_after_space_mm, unitMm, locale)}
         onClick={() => ctx.onPartClick('chapterAfter')}
       />,
@@ -1078,7 +1120,7 @@ function renderChapterDiagram({
       capW = Math.min(BW * 0.36, capH * 0.94);
       gapW = scale.scaled(specs.dropGap, layout.drop_cap.gap_mm);
       const cy = y + (P - DIAGRAM_BAR) / 2;
-      const capX = rtlText ? RX + BW - capW : RX;
+      const capX = rtlText ? openerX + BW - capW : openerX;
       skip = { lines: shownCap, width: capW + gapW };
       const dropInked = isInked(layout, 'drop_cap');
 
@@ -1163,7 +1205,7 @@ function renderChapterDiagram({
               ? 4
               : DIAGRAM_BAR,
       };
-      const lx = rtlText ? RX + BW - capW - gapW - lw : RX + capW + gapW;
+      const lx = rtlText ? openerX + BW - capW - gapW - lw : openerX + capW + gapW;
       parts.push(
         <DiagramPart
           key="part-lead-in"
@@ -1187,7 +1229,7 @@ function renderChapterDiagram({
     openingChildren.push(
       <DiagramBars
         key="opening-bars"
-        l={RX}
+        l={openerX}
         t={y}
         w={BW}
         lines={openLines}
@@ -1211,16 +1253,16 @@ function renderChapterDiagram({
     );
   }
 
-  elements.push(renderFolio('recto-folio', layout, g, 'recto', RX, same ? 13 : 1, !same));
+  elements.push(renderFolio('opener-folio', layout, g, openerSide, openerX, same ? 12 : 1, true));
   parts.push(
     renderFolioPart(
-      'part-recto-folio',
+      'part-opener-folio',
       layout,
       scale,
       g,
-      'recto',
-      RX,
-      !same,
+      openerSide,
+      openerX,
+      true,
       ctx.isLinked('pageNumbers'),
       () => ctx.onPartClick('pageNumbers'),
     ),
@@ -1228,6 +1270,7 @@ function renderChapterDiagram({
 
   return (
     <>
+      {same && renderInlineChapter(args, headingAlign, tpx)}
       {elements}
       {parts}
     </>
@@ -1320,6 +1363,7 @@ function renderBodyDiagram({
       />
     );
   } else {
+    const dimension = makeVerticalDimension(ctx.box, scale, g, 'recto');
     const sw = Math.min(BW, sceneH * (sceneAspect ?? 3));
     const sy = by + (breakH - sceneH) / 2;
     sceneEl = (
@@ -1345,7 +1389,7 @@ function renderBodyDiagram({
         w={sw}
         h={sceneH}
         linked={sceneLinked}
-        dim="v"
+        {...dimension(sceneH, 'start', sw)}
         dimValue={formatMm(
           layout.scene_break_height_mm ?? bounds.scene_break_height_mm.default,
           unitMm,
@@ -1789,7 +1833,10 @@ export function renderBookOptionsPreview({
 
   const box: DiagramStageBox = ctx.box;
   const single =
-    ctx.view === 'chapter' && ctx.phone && PW * 2 * box.h > PAGE_H * box.w * 1.15;
+    ctx.view === 'chapter' &&
+    !hasInlineChapterGap(layout) &&
+    ctx.phone &&
+    PW * 2 * box.h > PAGE_H * box.w * 1.15;
   const W = single ? PW : PW * 2;
   const scale = createDiagramScale(box, W, PAGE_H);
   const g = buildSpreadGeometry(layout, scale, PW, single);
@@ -1805,6 +1852,7 @@ export function renderBookOptionsPreview({
 
   const noteLabels: Record<BookPreviewNoteKey, string> = {
     openerFull: t('bookOpt.previewNoteOpenerFull'),
+    inlineFull: t('bookOpt.previewNoteInlineFull'),
     titleWide: t('bookOpt.previewNoteTitleWide'),
     headWide: t('bookOpt.previewNoteHeadWide'),
   };

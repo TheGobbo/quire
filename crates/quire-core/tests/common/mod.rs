@@ -199,3 +199,28 @@ fn collect_spans(
         }
     }
 }
+
+/// Check actual PDF text and positioning when Poppler is installed.
+pub fn pdftotext(pdf: &[u8], flags: &[&str]) -> Option<String> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let mut child = match Command::new("pdftotext")
+        .args(flags)
+        .args(["-", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
+        child => child.expect("start pdftotext"),
+    };
+    child.stdin.take().unwrap().write_all(pdf).unwrap();
+    let out = child.wait_with_output().expect("wait pdftotext");
+    assert!(
+        out.status.success(),
+        "pdftotext {flags:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    Some(String::from_utf8(out.stdout).expect("PDF text is UTF-8"))
+}

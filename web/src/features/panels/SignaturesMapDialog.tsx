@@ -1,5 +1,5 @@
 import { Download, Package } from '@/ui/icons';
-import { useCallback, useMemo, useState } from 'react';
+import { type CSSProperties, useCallback, useId, useMemo, useState } from 'react';
 import type {
   BlankPlacement,
   ImpositionFormat,
@@ -8,7 +8,7 @@ import type {
   SignaturePlan,
 } from '@/client/types';
 import { pageRefFormatter, useI18n, type Translate } from '@/i18n';
-import { selectTextDraftCount } from '@/state/store/helpers';
+import { selectCurrentSheets, selectTextDraftCount } from '@/state/store/helpers';
 import { useStudioShallow } from '@/state/studioStore';
 import {
   type OptionsSectionDef,
@@ -21,44 +21,12 @@ import {
 } from '@/ui';
 import studioStyles from '@/components/studio.module.css';
 import styles from './SignaturesMapDialog.module.css';
-import {
-  buildSignatureRuns,
-  signatureOfSheet,
-  type SignatureSlot,
-} from '@/features/canvas/signatureRuns';
-import {
-  decodeOutputSide,
-  encodeOutputSide,
-  type PageRefFormatter,
-  resolveSelectedPages,
-} from '@/features/canvas/spreadMath';
+import { buildSignatureRuns, signatureSlot } from '@/features/canvas/signatureRuns';
+import { revealCurrentSignature, useActiveSignature } from '@/features/canvas/useActiveSignature';
+import { gatheringMode, hasCustomSignatures } from '@/features/imposeOptions/imposeOptionsModel';
+import { printPass } from '@/features/printSummary';
 
 export { signatureOfSheet } from '@/features/canvas/signatureRuns';
-
-type SlotKind = 'flyleaf' | 'blank' | 'text';
-
-interface SigSlot {
-  kind: SlotKind;
-  tip: string;
-}
-
-interface SigRow {
-  sig: number;
-  sheets: number;
-  firstSheet: number;
-  pageLabel: string;
-  leftSlots: SigSlot[];
-  rightSlots: SigSlot[];
-}
-
-interface SlotLabels {
-  frontFlyleaf: string;
-  backFlyleaf: string;
-  blank: string;
-  blanksOnly: string;
-  page: (page: number) => string;
-  pageRef: PageRefFormatter;
-}
 
 const FORMAT_BADGE_KEY = {
   folio: 'impose.preview.formatFolio',
@@ -90,31 +58,31 @@ export function buildSignaturesMapSettingsSections(
         kind: 'group',
         id: 'gatherings',
         label: t('sig.groupGatherings'),
-        off: (v) => (v.custom_signatures?.length ? t('sig.customSizesActive') : false),
+        off: (v) => (hasCustomSignatures(v) ? t('sig.customSizesActive') : false),
         fields: [
           {
             id: 'uniform_signatures',
             label: t('sig.uniform'),
             title: (v) =>
-              v.custom_signatures?.length ? t('sig.customSizesActive') : t('sig.uniformTip'),
+              hasCustomSignatures(v) ? t('sig.customSizesActive') : t('sig.uniformTip'),
             control: 'switch',
             testId: 'sig-dialog-uniform-sigs',
-            get: (v) => Boolean(v.uniform_signatures),
+            get: (v) => gatheringMode(v) === 'uniform',
             set: (next) => ({ uniform_signatures: Boolean(next) }),
           },
           {
             id: 'balance_signatures',
             label: t('impose.balanceSigs'),
             title: (v) =>
-              v.custom_signatures?.length
+              hasCustomSignatures(v)
                 ? t('sig.customSizesActive')
                 : v.uniform_signatures
                   ? t('sig.balanceOffUniform')
                   : t('sig.balanceTip'),
             control: 'switch',
             testId: 'sig-dialog-balance-sigs',
-            off: (v) => (v.uniform_signatures ? t('sig.balanceOffUniform') : false),
-            get: (v) => !v.uniform_signatures && (v.balance_signatures ?? true),
+            off: (v) => (gatheringMode(v) === 'uniform' ? t('sig.balanceOffUniform') : false),
+            get: (v) => gatheringMode(v) === 'balanced',
             set: (next) => ({ balance_signatures: Boolean(next) }),
           },
         ],
@@ -173,42 +141,31 @@ export function buildSignaturesMapSettingsSections(
   return [gatheringsSection, blanksSection];
 }
 
-function formatSlot(slot: SignatureSlot, labels: SlotLabels): SigSlot {
-  if (slot.kind === 'front_flyleaf') return { kind: 'flyleaf', tip: labels.frontFlyleaf };
-  if (slot.kind === 'back_flyleaf') return { kind: 'flyleaf', tip: labels.backFlyleaf };
-  if (slot.kind === 'text' && slot.sourcePage !== null) {
-    return { kind: 'text', tip: labels.page(slot.sourcePage) };
-  }
-  return { kind: 'blank', tip: labels.blank };
-}
+const SLOT_TIP = {
+  blank: 'sig.slotBlank',
+  front_flyleaf: 'sig.slotFrontFlyleaf',
+  back_flyleaf: 'sig.slotBackFlyleaf',
+} as const;
 
-function buildSigRows(plan: SignaturePlan, labels: SlotLabels, sourcePages?: number[]): SigRow[] {
-  return buildSignatureRuns(plan, {
-    sourcePages,
-    emptyLabel: labels.blanksOnly,
-    pageRef: labels.pageRef,
-  }).map((run) => ({
-    sig: run.sig,
-    sheets: run.sheets,
-    firstSheet: run.firstSheet,
-    pageLabel: run.rangeLabel,
-    leftSlots: run.leftSlots.map((slot) => formatSlot(slot, labels)),
-    rightSlots: run.rightSlots.map((slot) => formatSlot(slot, labels)),
-  }));
-}
-
-function slotClass(kind: SlotKind): string {
-  return `${styles.sigSq} ${
-    kind === 'flyleaf' ? styles.sigSqFlyleaf : kind === 'blank' ? styles.sigSqBlank : styles.sigSqText
-  }`;
-}
-
-function SlotHalf({ slots }: { slots: SigSlot[] }) {
+function SlotHalf({
+  plan,
+  start,
+  count,
+}: {
+  plan: SignaturePlan;
+  start: number;
+  count: number;
+}) {
+  const { t } = useI18n();
   return (
     <span className={styles.sigMapHalf}>
-      {slots.map((slot, i) => (
-        <span key={i} data-q-tip={slot.tip} className={slotClass(slot.kind)} />
-      ))}
+      {Array.from({ length: count }, (_, i) => {
+        const slot = signatureSlot(plan, start + i);
+        const kind = typeof slot === 'number' ? styles.sigSqText
+          : slot === 'blank' ? styles.sigSqBlank : styles.sigSqFlyleaf;
+        const tip = typeof slot === 'number' ? t('sig.slotPage', { page: slot }) : t(SLOT_TIP[slot]);
+        return <span key={i} data-q-tip={tip} className={`${styles.sigSq} ${kind}`} />;
+      })}
     </span>
   );
 }
@@ -220,19 +177,19 @@ function SlotHalf({ slots }: { slots: SigSlot[] }) {
  */
 export function SignaturesMapDialog() {
   const { t, tp } = useI18n();
+  const passId = useId();
   const {
     structure,
     isPdfProject,
     activeVolumeId,
     volumeSettings,
     imposedOutput,
+    impositionPending,
     diagnostics,
     compileState,
     canvasView,
-    activeSheetIndex,
-    setActiveSheetIndex,
+    jumpToSignature,
     switchCanvasView,
-    imposeActiveVolume,
     downloadSignaturePdf,
     downloadAllSignaturesZip,
     updateImposition,
@@ -244,14 +201,13 @@ export function SignaturesMapDialog() {
     isPdfProject: s.isPdfProject,
     activeVolumeId: s.activeVolumeId,
     volumeSettings: s.volumeSettings,
-    imposedOutput: s.imposedOutput,
+    imposedOutput: selectCurrentSheets(s),
+    impositionPending: s.impositionPending,
     diagnostics: s.diagnostics,
     compileState: s.compileState,
     canvasView: s.canvasView,
-    activeSheetIndex: s.activeSheetIndex,
-    setActiveSheetIndex: s.setActiveSheetIndex,
+    jumpToSignature: s.jumpToSignature,
     switchCanvasView: s.switchCanvasView,
-    imposeActiveVolume: s.imposeActiveVolume,
     downloadSignaturePdf: s.downloadSignaturePdf,
     downloadAllSignaturesZip: s.downloadAllSignaturesZip,
     updateImposition: s.updateImposition,
@@ -271,29 +227,14 @@ export function SignaturesMapDialog() {
     activeVolEst?.estimated_signature_plan ??
     imposedOutput?.plan ??
     null;
+  const activeSig = useActiveSignature(plan);
   // An uncompiled EPUB volume's plan comes from the core page estimate.
   const isEstimated = !isPdfProject && !diagnostics && !imposedOutput;
-  const totalSourcePages =
-    diagnostics?.total_pages ?? structure?.pdf_source?.page_count ?? plan?.logical_pages ?? 0;
-  const pageRange = volumeSettings?.imposition?.page_range;
-  const sourcePages = useMemo(
-    () => (totalSourcePages > 0 ? resolveSelectedPages(pageRange, totalSourcePages) : undefined),
-    [pageRange, totalSourcePages],
-  );
-  const labels = useMemo<SlotLabels>(
-    () => ({
-      frontFlyleaf: t('sig.slotFrontFlyleaf'),
-      backFlyleaf: t('sig.slotBackFlyleaf'),
-      blank: t('sig.slotBlank'),
-      blanksOnly: t('sig.rowBlanksOnly'),
-      page: (page) => t('sig.slotPage', { page }),
-      pageRef: pageRefFormatter(t),
-    }),
-    [t],
-  );
   const sigRows = useMemo(
-    () => (plan ? buildSigRows(plan, labels, sourcePages) : []),
-    [plan, labels, sourcePages],
+    () => plan && signaturesDialogOpen
+      ? buildSignatureRuns(plan, { emptyLabel: t('sig.rowBlanksOnly'), pageRef: pageRefFormatter(t) })
+      : [],
+    [plan, signaturesDialogOpen, t],
   );
   const settingsSections = useMemo(() => buildSignaturesMapSettingsSections(t), [t]);
   const handleSettingsChange = useCallback(
@@ -319,46 +260,15 @@ export function SignaturesMapDialog() {
   const impBounds = volumeSettings?.bounds.imposition;
   const format = imp?.format ?? 'folio';
   const duplexMode = imp?.duplex_mode ?? 'duplex';
-  const reverseManualBacks = imp?.reverse_manual_backs ?? true;
+  const pass = printPass(t, duplexMode);
   const totalSheets = plan.total_sheets;
-  const busy = compileState === 'imposing' || compileState === 'compiling';
+  const busy = impositionPending || compileState === 'imposing' || compileState === 'compiling';
   const flyleafPages = (plan.front_flyleaf_pages ?? 0) + (plan.back_flyleaf_pages ?? 0);
 
-  // The highlighted row follows the sheet on the canvas once the book has been imposed.
-  const activeSig =
-    imposedOutput && canvasView === 'imposed'
-      ? signatureOfSheet(
-          plan,
-          decodeOutputSide(activeSheetIndex, totalSheets, duplexMode, reverseManualBacks).sheetNum,
-        )
-      : 0;
-
-  const jumpToSignature = async (row: SigRow) => {
+  const viewSignature = (signature: number) => {
     setSignaturesDialogOpen(false, { returnToImposeOptions: false });
     if (canvasView !== 'imposed') switchCanvasView('imposed');
-    let outputPages = imposedOutput?.outputPdfPages;
-    let firstSheet = row.firstSheet;
-    let sheetsTotal = totalSheets;
-    if (!imposedOutput) {
-      const imposed = await imposeActiveVolume(false);
-      if (!imposed) return;
-      outputPages = imposed.outputPdfPages;
-      // The row came from the estimate; the real compile may size the signatures differently.
-      if (imposed.plan) {
-        const perSig = imposed.plan.sheets_per_sig;
-        const sigIdx = Math.min(row.sig, perSig.length) - 1;
-        firstSheet = perSig.slice(0, Math.max(sigIdx, 0)).reduce((sum, n) => sum + n, 0);
-        sheetsTotal = imposed.plan.total_sheets;
-      }
-    }
-    const idx = encodeOutputSide(
-      firstSheet + 1,
-      duplexMode === 'backs_only' ? 'back' : 'front',
-      sheetsTotal,
-      duplexMode,
-      reverseManualBacks,
-    );
-    setActiveSheetIndex(outputPages ? Math.min(outputPages - 1, idx) : idx);
+    void jumpToSignature(signature);
   };
 
   return (
@@ -375,6 +285,7 @@ export function SignaturesMapDialog() {
             size="sm"
             icon={<Package size={13} />}
             title={t('sig.downloadAllZipTip')}
+            ariaDescribedBy={pass ? passId : undefined}
             disabled={zipExporting || busy}
             testId="btn-download-all-sigs-zip"
             onClick={() => void handleDownloadAllZip()}
@@ -429,6 +340,12 @@ export function SignaturesMapDialog() {
             {t('sig.legendFlyleaf')} ({flyleafPages})
           </span>
           <QBadge tone="accent">{t(FORMAT_BADGE_KEY[format])}</QBadge>
+          {pass && (
+            <QBadge tone={duplexMode === 'manual_duplex' ? 'neutral' : 'warn'} testId="sig-dialog-pass">
+              <Download size={12} aria-hidden="true" />
+              <span id={passId}>{pass}</span>
+            </QBadge>
+          )}
           {isEstimated && (
             <QBadge tone="neutral" testId="sig-dialog-estimated-badge" title={t('sig.estimatedTip')}>
               {t('sig.estimated')}
@@ -442,23 +359,31 @@ export function SignaturesMapDialog() {
             <div
               key={row.sig}
               role="listitem"
+              ref={row.sig === activeSig ? revealCurrentSignature : undefined}
+              aria-current={row.sig === activeSig || undefined}
               className={`${styles.sigDialogRow} ${row.sig === activeSig ? styles.sigDialogRowActive : ''}`}
               data-testid={`sig-dialog-row-${row.sig}`}
             >
               <div className={styles.sigDialogRowMain}>
-                <QBadge
-                  tone={row.sig === activeSig ? 'accent' : 'neutral'}
-                  className={styles.sigDialogSigBadge}
-                >
-                  {t('sig.badge', { sig: row.sig })}
-                </QBadge>
-                <span className={styles.sigDialogPages}>{row.pageLabel}</span>
-                <span className={styles.sigMapStrip}>
-                  <SlotHalf slots={row.leftSlots} />
-                  <span className={styles.sigMapFold} aria-hidden="true" />
-                  <SlotHalf slots={row.rightSlots} />
+                <span className={styles.sigDialogRange}>
+                  <QBadge
+                    tone={row.sig === activeSig ? 'accent' : 'neutral'}
+                    className={styles.sigDialogSigBadge}
+                  >
+                    {t('sig.badge', { sig: row.sig })}
+                  </QBadge>
+                  <span className={styles.sigDialogPages}>{row.rangeLabel}</span>
                 </span>
-                <span className={styles.sigMapSheets}>{tp('sig.sheetCount', row.sheets)}</span>
+                <span className={styles.sigDialogPlan}>
+                  <span
+                    className={styles.sigMapStrip}
+                    style={{ '--half-slots': row.pageCount / 2 } as CSSProperties}
+                  >
+                    <SlotHalf plan={plan} start={row.pageOffset} count={row.pageCount / 2} />
+                    <SlotHalf plan={plan} start={row.pageOffset + row.pageCount / 2} count={row.pageCount / 2} />
+                  </span>
+                  <span className={styles.sigMapSheets}>{tp('sig.sheetCount', row.sheets)}</span>
+                </span>
               </div>
 
               <div className={styles.sigDialogRowActions}>
@@ -467,7 +392,7 @@ export function SignaturesMapDialog() {
                   size="xs"
                   disabled={busy}
                   testId={`sig-dialog-jump-${row.sig}`}
-                  onClick={() => void jumpToSignature(row)}
+                  onClick={() => viewSignature(row.sig)}
                 >
                   {t('sig.jumpToSheet')}
                 </QButton>
@@ -477,6 +402,7 @@ export function SignaturesMapDialog() {
                   icon={<Download size={12} />}
                   title={t('sig.downloadSingle', { sig: row.sig })}
                   ariaLabel={t('sig.downloadSingle', { sig: row.sig })}
+                  ariaDescribedBy={pass ? passId : undefined}
                   disabled={busy}
                   testId={`sig-dialog-download-${row.sig}`}
                   onClick={() => void downloadSignaturePdf(row.sig)}

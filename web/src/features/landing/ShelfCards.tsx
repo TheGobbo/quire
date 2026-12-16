@@ -1,16 +1,44 @@
-import type { CSSProperties } from 'react';
+import { type CSSProperties, useEffect, useState } from 'react';
+import { scheduleRevokeObjectUrl } from '@/features/useAssetObjectUrl';
 import { useI18n } from '@/i18n';
-import { TUTORIAL_BOOK_COVER_URL, useStudioShallow } from '@/state/studioStore';
+import { TUTORIAL_BOOK_COVER_URL, useStudioSelector, useStudioShallow } from '@/state/studioStore';
 import type { TutorialProgress } from '@/features/tutorial/progress';
-import { QButton } from '@/ui';
+import { QButton, QFilename, type filenameEdges } from '@/ui';
 import { ArrowRight, BookMarked, RotateCcw } from '@/ui/icons';
 import { entryFact, joinMeta } from './entryMeta';
 import type { GridBook } from './landingModel';
 import styles from './StudioLanding.module.css';
 import { TitleLeaf } from './TitleLeaf';
 
+/** Read only visible covers. A missing or unreadable cover leaves the title in place. */
+function SavedCover({ entry }: { entry: GridBook['entry'] }) {
+  const client = useStudioSelector((s) => s.client);
+  const [src, setSrc] = useState<string | null>(null);
+  useEffect(() => {
+    if (entry.sourceKind === 'pdf' || !client?.getBookshelfCover) return;
+    const controller = new AbortController();
+    let url: string | undefined;
+    void client.getBookshelfCover(entry.id, controller.signal, entry.bookKey).then((bytes) => {
+      if (controller.signal.aborted || !bytes?.byteLength) return;
+      url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: 'image/png' }));
+      setSrc(url);
+    }).catch(() => {
+      // A thumbnail failure must not block opening the saved book.
+    });
+    return () => {
+      controller.abort();
+      if (url) scheduleRevokeObjectUrl(url);
+    };
+  }, [client, entry.id, entry.sourceKind, entry.bookKey]);
+  return src ? (
+    <img className={styles.savedCover} src={src} alt="" onError={() => setSrc(null)} />
+  ) : (
+    <TitleLeaf entry={entry} />
+  );
+}
+
 /** One book on the shelf: cover frame, then a two-line foot whose title button covers the card. */
-export function BookCard({ book }: { book: GridBook }) {
+export function BookCard({ book, labels }: { book: GridBook; labels: ReturnType<typeof filenameEdges> }) {
   const { t, formatNumber, formatAge } = useI18n();
   const openFromBookshelf = useStudioShallow((s) => s.openFromBookshelf);
   const { entry } = book;
@@ -24,7 +52,7 @@ export function BookCard({ book }: { book: GridBook }) {
         {book.cover === 'tutorial' ? (
           <img src={TUTORIAL_BOOK_COVER_URL} alt="" width={450} height={574} />
         ) : (
-          <TitleLeaf entry={entry} />
+          <SavedCover key={`${entry.bookKey ?? entry.id}:${entry.savedAtUnix}:${entry.sizeBytes}`} entry={entry} />
         )}
       </div>
       <div className={styles.foot}>
@@ -32,12 +60,12 @@ export function BookCard({ book }: { book: GridBook }) {
           <button
             type="button"
             className={`${styles.stretch} ${styles.bookTitle}`}
-            title={entry.title}
+            data-q-tip-from-label=""
             data-q-user-text=""
             data-testid={`welcome-shelf-open-${entry.id}`}
-            onClick={() => void openFromBookshelf(entry.id, elsewhere ? { asCopy: true } : undefined)}
+            onClick={() => void openFromBookshelf(entry.id, { asCopy: elsewhere, bookKey: entry.bookKey })}
           >
-            {entry.title}
+            <QFilename name={entry.title} fixed edges={labels} />
           </button>
         </div>
         <p className={`${styles.meta} ${elsewhere ? styles.metaWarn : ''}`}>{meta}</p>

@@ -74,6 +74,48 @@ pub const MAX_REOPENED_FORMATTING_PER_NAME: usize = 3;
 /// >6x headroom while bounding stack and ancestor-tracking memory.
 pub const MAX_NESTING_DEPTH: usize = 256;
 
+/// Maximum PDF dictionaries visited per inherited page attribute, including the leaf.
+/// The subset copier needs the same ancestors. A deeper tree can still supply all keys locally.
+///
+/// Calibration: 16,073 pages in 1,906 PDFs needed at most 2 levels. 256 leaves 128x
+/// headroom while bounding each ancestor walk and its cycle detector.
+pub(crate) const PAGE_TREE_DEPTH: usize = 256;
+
+/// Renumber a working PDF before adding objects once its highest ID reaches
+/// this value. This bounds sparse cross-reference output without rejecting files.
+///
+/// Calibration: the highest object ID across 1,906 source PDFs was 141. The
+/// existing threshold leaves over 7,000x headroom for large and incremental PDFs.
+pub(crate) const PDF_RENUMBER_AT_ID: u32 = 1_000_000;
+
+/// Total decoded bytes when joining a PDF page's content streams into one form.
+/// Each filter must fit the remaining budget. Charge completed streams at their
+/// final size and failed streams at the largest decoded output observed before failure.
+///
+/// Calibration: the same corpus peaked at 26,568 decoded bytes per page (single streams).
+/// 16 MiB leaves over 600x headroom for multi-stream pages while bounding expansion on WASM.
+pub(crate) const MAX_PAGE_CONTENT_DECOMPRESS_BYTES: usize = 16 * 1024 * 1024;
+
+/// Share one source PDF's byte allowance across distinct pass-through Flate members,
+/// independent of preview order or selection. This bounds optional verification only.
+/// Hitting it leaves the payload unverified and never changes or rejects the export.
+///
+/// Calibration: 512 distinct streams get 256 KiB each, over 9x the corpus peak of
+/// 26,568 bytes. Repeated references and blank pages consume no additional share.
+pub(crate) fn preserved_flate_budget(members: usize) -> usize {
+    MAX_PAGE_CONTENT_DECOMPRESS_BYTES.min(crate::model::MAX_SOURCE_PDF_BYTES / members.max(1))
+}
+
+/// Nested SVG documents loaded through image data URLs, excluding the outer document.
+/// The bundled book and proof fixtures use none. Eight levels allow repeated artwork
+/// wrappers while bounding the recursive SVG parser stack on WASM.
+pub const MAX_EMBEDDED_SVG_DEPTH: usize = 8;
+
+/// Entries retained for stale library approvals and per-digest crash decisions.
+/// Calibration: the existing native budget of 4,096 covers eight full
+/// font ZIPs (MAX_FONT_ZIP_ENTRIES). A digest, a revision and a decision fit in about 100 JSON bytes.
+pub const MAX_ASSET_HISTORY_ENTRIES: usize = 4096;
+
 /// Maximum length of a sanitized file name or stem written to disk or into an archive.
 ///
 /// Calibration: real book and font file names stay under 60 characters. 80 leaves room for a

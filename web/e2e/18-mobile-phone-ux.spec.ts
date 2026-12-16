@@ -1,15 +1,81 @@
 import { expect, type Page, test } from './test';
+import { buildSampleEpub, buildSamplePdf } from './fixtures';
 import {
   closeTutorialGuide,
   dismissVisibleNotices,
   expectRingOn,
   expectTutorialStepDone,
+  importEpubFromWelcome,
+  importPdfFromWelcome,
   openOptionsSection,
   openStudio,
   startTutorialFromWelcome,
   TUTORIAL_GUIDE_SURFACES,
   TUTORIAL_STEP_COUNT,
 } from './helpers';
+
+test('Inspector text navigation follows the chosen finding until an edit invalidates the layout', async ({ page }) => {
+  const id = (name: string) => page.getByTestId(name);
+  await openStudio(page, { width: 390, height: 844 });
+  const paragraphs = Array.from({ length: 120 }, (_, i) =>
+    'Here is a paragraph. ' + 'The binders arranged sheets carefully before pressing the books. '.repeat(1 + i * 5 % 7)
+    + 'This is the last sentence of this book.',
+  );
+  await id('input-import-file').setInputFiles({
+    name: 'repeated.md', mimeType: 'text/markdown',
+    buffer: Buffer.from(['# Narrative', ...paragraphs].join('\n\n')),
+  });
+  await id('preview-svg-page-1').waitFor();
+  await id('ribbon-tab-typeset').click();
+  await id('switch-widow-control').click();
+  await id('ribbon-compile-book').click();
+  await expect(id('spread-toolbar')).toBeVisible();
+  await id('status-inspector-toggle').click();
+  const actions = page.locator('[data-testid^="widow-edit-"]');
+  await expect(actions.nth(1)).toBeVisible();
+  const total = await actions.count();
+  await actions.last().click();
+  await id('phone-return-back').click();
+  await expect(actions.last()).toBeFocused();
+  await actions.last().click();
+  await expect(id('phone-return-pos')).toHaveText(`${total} of ${total}`);
+  await id('phone-return-next').click();
+  await expect(id('phone-return-pos')).toHaveText(`1 of ${total}`);
+  await id('block-prose-1-0').click();
+  await id('delete-block-1-0').click();
+  await expect(id('block-prose-1-0')).toHaveText(paragraphs[1]!);
+  await expect(id('phone-return-next')).toHaveCount(0);
+  await id('phone-return-back').click();
+  await expect(id('inspector-compile-btn')).toBeVisible();
+});
+
+test('Inspector returns to the last visited page or text action beyond the first list page', async ({ page }) => {
+  const id = (name: string) => page.getByTestId(name);
+  await openStudio(page, { width: 390, height: 844 });
+  await id('input-import-file').setInputFiles({
+    name: 'short-ends.epub', mimeType: 'application/epub+zip',
+    buffer: buildSampleEpub({ chapters: 58, paragraphsPerChapter: 8 }),
+  });
+  await id('preview-svg-page-1').waitFor();
+  await id('ribbon-tab-typeset').click();
+  await id('ribbon-compile-book').click();
+  await expect(id('spread-toolbar')).toBeVisible();
+  await id('status-inspector-toggle').click();
+  await id('inspector-trailing-show-more').click();
+  for (const action of ['edit', 'page']) {
+    const rows = page.locator(`[data-testid^="trailing-${action}-"]`);
+    const total = await rows.count();
+    expect(total).toBeGreaterThan(50);
+    await rows.first().click();
+    await id('phone-return-prev').click();
+    await expect(id('phone-return-pos')).toHaveText(`${total} of ${total}`);
+    await id('phone-return-back').click();
+    const target = rows.nth(total - 1);
+    await expect(target).toBeFocused();
+    await expect(target).toBeInViewport({ ratio: 1 });
+    await target.click({ trial: true });
+  }
+});
 
 interface AuditReport {
   clippedControls: Array<{ testId: string | null; reason: string; text: string }>;
@@ -35,6 +101,35 @@ async function expectNoticesCoverNothing(page: Page, where: string): Promise<voi
   await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
   const audit = await auditLayout(page);
   expect([...audit.occludedControls, ...audit.overlayOverlaps], where).toEqual([]);
+}
+
+/** The phone strip must spell out the setting value even while its dialog is open. */
+async function expectStripInstruction(page: Page, value: string) {
+  const strip = page.getByTestId('tutorial-strip');
+  await expect(strip).toContainText(value);
+  const clipped = await strip.evaluate((el) =>
+    [...el.querySelectorAll('span')]
+      .filter((s) => s.clientWidth && (s.scrollWidth > s.clientWidth + 1 || s.scrollHeight > s.clientHeight + 1))
+      .map((s) => s.textContent),
+  );
+  expect(clipped).toEqual([]);
+}
+
+/** A drawn ring can still be underneath an opaque scroll cue or an earlier success message. */
+async function expectGuidedField(page: Page, id: string) {
+  await expectRingOn(page, id);
+  await expectReachableField(page, id);
+}
+
+async function expectReachableField(page: Page, id: string) {
+  const field = page.getByTestId(id);
+  const clear = await field.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    const cue = el.closest('[data-q-slot="dialog"]')?.querySelector('[data-testid="dialog-scroll-cue"]');
+    return (!cue || r.bottom <= cue.getBoundingClientRect().top) &&
+      [r.top + 2, r.bottom - 2].every((y) => el.contains(document.elementFromPoint(r.left + r.width / 2, y)));
+  });
+  expect(clear, `${id} visible and tappable through its full height`).toBe(true);
 }
 
 /** Tutorial book open, tutorial closed, Impose & Sewing Options open on its default tab. */
@@ -118,8 +213,8 @@ test.describe('Mobile & phone UX invariants', () => {
     const stepButtonBox = (await page.getByTestId('tutorial-step-button').boundingBox())!;
     const closeBox = (await page.getByTestId('tutorial-close').boundingBox())!;
     expect(Math.abs(stepButtonBox.y - closeBox.y)).toBeLessThan(16);
-    // Notices rise above the bottom dock and the canvas pill riding on it, so the import notice
-    // covers nothing.
+    // The guide confirms that the sample opened without a notice covering the page.
+    await expect(page.getByTestId('toast-ok')).toHaveCount(0);
     await expectNoticesCoverNothing(page, 'step 1 phone dock');
 
     // Single-page Spread default on the narrow phone stage. Folded to its strip, the guide leaves
@@ -140,8 +235,7 @@ test.describe('Mobile & phone UX invariants', () => {
     await expect(page.getByTestId('preview-svg-page-2')).toBeVisible();
     await page.getByTestId('tutorial-next').click();
 
-    // Step 2: Text view usable width; while the block editor's key bar owns the bottom slot the
-    // guide and its ring step aside.
+    // Step 2: the phone key bar takes the dock's slot, keeping the ring on Save.
     await step(2);
     await expectRingOn(page, 'view-mode-edit');
     await page.getByTestId('view-mode-edit').click();
@@ -155,8 +249,10 @@ test.describe('Mobile & phone UX invariants', () => {
     await textarea.fill(oldText.replace(/\s*REMOVE ME\s*/g, ' ').trim());
     // On portrait phones, Save/Discard live in the portaled 36px phone key bar.
     await expect(page.getByTestId('phone-key-bar')).toBeVisible();
-    await expect(page.locator(TUTORIAL_GUIDE_SURFACES)).toHaveCount(0);
-    await page.locator('[data-testid="phone-key-bar"] [data-testid^="save-block-"]').click();
+    const save = page.getByTestId('phone-key-bar').locator('[data-testid^="save-block-"]');
+    await expectRingOn(page, (await save.getAttribute('data-testid'))!);
+    await expect(page.locator(TUTORIAL_GUIDE_SURFACES)).toHaveCount(1);
+    await save.click();
     await expect(dock).toBeVisible();
     await expect.poll(rows).toEqual(['done', 'current']);
 
@@ -235,7 +331,8 @@ test.describe('Mobile & phone UX invariants', () => {
 
     await expectRingOn(page, 'options-section-heads');
     await page.getByTestId('options-section-heads').click();
-    await expectRingOn(page, 'select-page-number-position');
+    await expectStripInstruction(page, 'Bottom outer');
+    await expectGuidedField(page, 'select-page-number-position');
     await page.getByTestId('select-page-number-position').click();
     await page.getByRole('option', { name: 'Bottom outer', exact: true }).click();
     await expectRingOn(page, 'book-options-close');
@@ -263,6 +360,7 @@ test.describe('Mobile & phone UX invariants', () => {
     const shortPageId = (await shortPage.getAttribute('data-testid'))!;
     await expectRingOn(page, shortPageId);
     await shortPage.click();
+    await expectRingOn(page, 'phone-return-back');
     await page.getByTestId('phone-return-back').click();
     await expect(page.getByTestId('craft-inspector')).toBeVisible();
     await expectRingOn(page, 'inspector-nudge-preview');
@@ -296,7 +394,8 @@ test.describe('Mobile & phone UX invariants', () => {
     await imposeOptBtn.click();
     await expect(page.getByTestId('impose-options-dialog')).toBeVisible();
     await expect(strip).toBeVisible();
-    await expectRingOn(page, 'select-sewing-mode');
+    await expectStripInstruction(page, 'Signature centerfold');
+    await expectGuidedField(page, 'select-sewing-mode');
     await page.getByTestId('select-sewing-mode').click();
     await page.getByRole('option', { name: 'Signature centerfold', exact: true }).click();
     await expectRingOn(page, 'impose-options-close');
@@ -388,9 +487,15 @@ test.describe('Mobile & phone UX invariants', () => {
     await page.getByTestId('command-palette-input').fill('trim');
     await expectRingOn(page, 'palette-item-trim');
     await page.getByTestId('palette-item-trim').click();
-    // The finish card opens by itself once step 7 is complete, with search closed.
+    const sheet = page.getByTestId('phone-ribbon-sheet');
+    await expect(sheet.getByTestId('select-trim-preset')).toBeInViewport();
+    await expect(page.getByTestId('spotlight-beacon')).toBeVisible();
+    // The guide stays at the sheet's foot until the learner leaves the search result.
     await step(8);
     await expect(page.getByTestId('command-palette')).toHaveCount(0);
+    await expect(strip.getByTestId('tutorial-finish-done')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(sheet).toBeHidden();
     await expect(page.getByTestId('tutorial-finish')).toBeVisible();
     await expectNoticesCoverNothing(page, 'finish card');
 
@@ -402,7 +507,98 @@ test.describe('Mobile & phone UX invariants', () => {
     expect(dockBottom).toBe('');
   });
 
-  test('360x740 German fits all five ribbon tabs, Settings wraps cleanly, 1p/2p toggle & Sheets swipe work, and long-press opens tooltip without click', async ({
+  test('palette jumps reveal ribbon controls in the phone sheet and dialog controls in their own dialog', async ({
+    page,
+  }) => {
+    await openStudio(page, { width: 390, height: 844 });
+    await startTutorialFromWelcome(page);
+    await closeTutorialGuide(page);
+    const sheet = page.getByTestId('phone-ribbon-sheet');
+    for (const [query, target] of [
+      ['rename', 'ribbon-rename-node'],
+      ['inner margin', 'input-margin-inner'],
+      ['font size', 'input-font-size'],
+      ['line spacing', 'input-leading'],
+      ['indent', 'input-indent'],
+      ['justify', 'switch-justify'],
+      ['hyphenate', 'switch-hyphenate'],
+    ] as const) {
+      await page.getByTestId('btn-command-palette').click();
+      const search = page.getByTestId('command-palette-input');
+      await search.fill(query);
+      await search.press('Enter');
+      const control = sheet.getByTestId(target);
+      await expect(control).toBeInViewport();
+      await expect(control).toBeFocused();
+      await expect(page.getByTestId('spotlight-beacon')).toBeVisible();
+      await expect(page.getByTestId('spotlight-beacon')).toHaveText('');
+      await expect
+        .poll(() =>
+          control.evaluate((el) => {
+            const cue = el.closest('[data-q-sheet]')?.querySelector('[data-testid="dialog-scroll-cue"]');
+            return !cue || el.getBoundingClientRect().bottom <= cue.getBoundingClientRect().top;
+          }),
+        )
+        .toBe(true);
+      await page.keyboard.press('Escape');
+      await expect(sheet).toBeHidden();
+    }
+    // A setting shared with the ribbon opens in context, even when a synonym in another
+    // command also matches (e.g. "folio" in Page numbers).
+    const options = page.getByTestId('impose-options-dialog');
+    for (const [query, target, view] of [
+      ['folio', 'select-impose-format-dialog', 'sheet'],
+      ['rotate', 'sheet-orientation-control-dialog', 'sheet'],
+      ['sheet size', 'select-sheet-preset-dialog', 'sheet'],
+      ['trim marks', 'switch-trim-marks-dialog', 'sheet'],
+      ['fold marks', 'switch-fold-marks-dialog', 'sheet'],
+      ['collation marks', 'switch-collation-marks-dialog', 'sheet'],
+      ['spine ticks', 'switch-spine-bounds', 'sheet'],
+      ['mark tone', 'select-mark-tone', 'sheet'],
+      ['line style', 'select-mark-line-style', 'sheet'],
+      ['Back ΔX', 'input-offset-x', 'duplex'],
+      ['back offset y', 'input-offset-y', 'duplex'],
+      ['caliper', 'input-caliper', 'creep-tab'],
+    ] as const) {
+      await page.getByTestId('btn-command-palette').click();
+      const search = page.getByTestId('command-palette-input');
+      await expect(page.getByTestId('palette-item-source-rotation')).toHaveCount(0);
+      await search.fill(query);
+      await search.press('Enter');
+      const control = options.getByTestId(target);
+      await expect(control).toBeInViewport();
+      const focusTarget = query === 'rotate' ? control.getByRole('radio', { checked: true }) : control;
+      await expect(focusTarget).toBeFocused();
+      await expect(options.getByTestId(`impose-preview-${view}`)).toHaveAttribute('aria-checked', 'true');
+      await expect(sheet).toBeHidden();
+      const beacon = page.getByTestId('spotlight-beacon');
+      await expect(beacon).toBeVisible();
+      await expect(beacon).toHaveText('');
+      await page.keyboard.press('Tab');
+      await expect(beacon).toBeHidden();
+      await page.keyboard.press('Escape');
+      await expect(options).toBeHidden();
+    }
+    for (const [query, target, view] of [
+      ['scene break', 'input-scene-break-glyph', 'body'],
+      ['drop cap', 'select-drop-cap', 'chapter'],
+    ] as const) {
+      await page.getByTestId('btn-command-palette').click();
+      const search = page.getByTestId('command-palette-input');
+      await search.fill(query);
+      await search.press('Enter');
+      await expect(page.getByTestId(target)).toBeFocused();
+      await expect(page.getByTestId(`book-preview-${view}`)).toHaveAttribute('aria-checked', 'true');
+      await page.keyboard.press('Escape');
+      await expect(page.getByTestId('typeset-craft-dialog')).toBeHidden();
+    }
+    await page.getByTestId('btn-command-palette').click();
+    await page.getByTestId('palette-item-toc').click();
+    await expect(page.getByTestId('switch-toc-enabled')).toBeInViewport();
+    await expect(sheet).toBeHidden();
+  });
+
+  test('360x740 German fits all five ribbon tabs, Settings wraps cleanly, 1p/2p toggle & Sheets swipe work', async ({
     page,
   }) => {
     await page.addInitScript(() => {
@@ -475,39 +671,6 @@ test.describe('Mobile & phone UX invariants', () => {
     await page.getByTestId('toggle-spread-layout').click();
     await expect(book).toHaveAttribute('data-layout-mode', 'single');
 
-    // Long-press touch tooltip on an icon-only button shows tooltip without triggering click.
-    await expect(page.getByTestId('btn-zoom-in')).toBeVisible();
-    const zoomBefore = await page.getByTestId('zoom-readout').textContent();
-    await page.evaluate(() => {
-      const btn = document.querySelector('[data-testid="btn-zoom-in"]')!;
-      const r = btn.getBoundingClientRect();
-      btn.dispatchEvent(
-        new PointerEvent('pointerdown', {
-          bubbles: true,
-          pointerId: 7,
-          pointerType: 'touch',
-          clientX: r.left + r.width / 2,
-          clientY: r.top + r.height / 2,
-        }),
-      );
-    });
-    await expect(page.getByTestId('hover-tooltip')).toBeVisible({ timeout: 2_000 });
-    await page.evaluate(() => {
-      const btn = document.querySelector('[data-testid="btn-zoom-in"]')!;
-      const r = btn.getBoundingClientRect();
-      btn.dispatchEvent(
-        new PointerEvent('pointerup', {
-          bubbles: true,
-          pointerId: 7,
-          pointerType: 'touch',
-          clientX: r.left + r.width / 2,
-          clientY: r.top + r.height / 2,
-        }),
-      );
-      btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
-    });
-    expect(await page.getByTestId('zoom-readout').textContent()).toBe(zoomBefore);
-
     // Sheets swipe turns from Front to Back.
     await page.getByTestId('ribbon-tab-impose').click();
     await page.getByTestId('ribbon-impose-view').click();
@@ -524,8 +687,7 @@ test.describe('Mobile & phone UX invariants', () => {
     await startTutorialFromWelcome(page);
     await expect(page.getByTestId('preview-svg-page-1')).toBeVisible({ timeout: 30_000 });
 
-    // The guide stands in its rail on the right edge, above the status bar; the toast clears
-    // the CanvasPill.
+    // The guide stands in its rail on the right edge, above the status bar.
     const studio = page.locator('[data-quire-studio]');
     const guide = page.getByTestId('tutorial-dock');
     await expect(guide).toBeVisible();
@@ -533,12 +695,7 @@ test.describe('Mobile & phone UX invariants', () => {
     const landscapeStatus = (await page.getByTestId('status-bar').boundingBox())!;
     expect(guideBox.y + guideBox.height).toBeLessThanOrEqual(landscapeStatus.y + 1);
     expect(guideBox.x + guideBox.width).toBeLessThanOrEqual(845);
-    const toast = page.getByTestId('toast-ok');
-    if (await toast.isVisible()) {
-      const tBox = (await toast.boundingBox())!;
-      const pBox = (await page.getByTestId('preview-toolbar').boundingBox())!;
-      expect(tBox.y + tBox.height).toBeLessThanOrEqual(pBox.y + 1);
-    }
+    await expect(page.getByTestId('toast-ok')).toHaveCount(0);
 
     // Escape closes a docked tool panel without ending the tutorial.
     await page.getByTestId('tutorial-next').click();
@@ -632,6 +789,72 @@ test.describe('Mobile & phone UX invariants', () => {
       .locator('[data-testid="ribbon-tab-file"] [data-q-slot="tabs-tab-icon"]')
       .evaluate((el) => getComputedStyle(el).display);
     expect(desktopTabIconDisplay).toBe('none');
+  });
+
+  test.describe('Narrow touch screen', () => {
+    test.use({ hasTouch: true, locale: 'pt-BR' });
+
+    test('holding a tip blocks only that touch, even after the tip disappears', async ({ page }) => {
+      await openStudio(page, { width: 1366, height: 768 });
+      await startTutorialFromWelcome(page);
+      await expect(page.getByTestId('preview-svg-page-1')).toBeVisible({ timeout: 30_000 });
+      await closeTutorialGuide(page);
+      // Leave the mouse outside the resized viewport. Opening the tip can cause a
+      // mouse crossing under the still pointer while the finger is down.
+      await page.mouse.move(1000, 420);
+      await page.setViewportSize({ width: 360, height: 740 });
+      await page.clock.install();
+      const cdp = await page.context().newCDPSession(page);
+      const zoom = page.getByTestId('btn-zoom-in');
+      const readout = page.getByTestId('zoom-readout');
+      const tip = page.getByTestId('hover-tooltip');
+      await expect(zoom).toBeInViewport();
+      for (const afterDismissal of [false, true]) {
+        const before = (await readout.innerText()).trim();
+        const box = (await zoom.boundingBox())!;
+        await cdp.send('Input.dispatchTouchEvent', {
+          type: 'touchStart',
+          touchPoints: [{ x: box.x + box.width / 2, y: box.y + box.height / 2 }],
+        });
+        await expect(tip).toBeVisible();
+        await page.clock.runFor(64);
+        await expect(tip).toBeVisible();
+        if (afterDismissal) {
+          await page.clock.fastForward(3_000);
+          await expect(tip).toBeHidden();
+        }
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        await expect(readout).toHaveText(before);
+        if (afterDismissal) await zoom.press('Enter');
+        else await zoom.tap();
+        await expect(readout).not.toHaveText(before);
+      }
+    });
+
+    test('320px peek keeps both arrows and a long return label inside the phone bar', async ({ page }) => {
+      await openStudio(page, { width: 320, height: 680 });
+      await startTutorialFromWelcome(page);
+      await expect(page.getByTestId('preview-svg-page-1')).toBeVisible({ timeout: 30_000 });
+      await page.getByTestId('tutorial-step-button').tap();
+      await page.getByTestId('tutorial-step-list').getByRole('option').nth(3).tap();
+      await expectRingOn(page, 'status-inspector-toggle');
+      await page.getByTestId('status-inspector-toggle').tap();
+      await page.getByTestId('inspector-tab-trailing').tap();
+      await page.locator('[data-testid^="trailing-page-"]').first().tap();
+      await expectRingOn(page, 'phone-return-back');
+
+      const bar = page.getByTestId('phone-return-bar');
+      expect(await bar.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+      expect((await auditLayout(page)).clippedControls.filter((c) => c.testId?.startsWith('phone-return-'))).toEqual([]);
+      const position = page.getByTestId('phone-return-pos');
+      const first = await position.innerText();
+      await page.getByTestId('phone-return-next').tap();
+      await expect(position).not.toHaveText(first);
+      await page.getByTestId('phone-return-prev').tap();
+      await expect(position).toHaveText(first);
+      await page.getByTestId('phone-return-back').tap();
+      await expect(page.getByTestId('craft-inspector')).toBeVisible();
+    });
   });
 
   test('coarse touch context enforces 16px input font floor, larger touch targets, clean 360px header/palette, and touch tutorial copy', async ({
@@ -804,7 +1027,7 @@ test.describe('Mobile & phone UX invariants', () => {
     expect(audit.horizontalOverflows.filter((o) => o.testId === 'document')).toEqual([]);
   });
 
-  test('390x844 Impose sheet leads with Download PDF, and a portrait Quarto sheet shows one side at a time', async ({
+  test('390x844 Impose sheet leads with Print Sheets PDF, and a portrait Quarto sheet shows one side at a time', async ({
     page,
   }) => {
     await openStudio(page, { width: 390, height: 844 });
@@ -816,7 +1039,7 @@ test.describe('Mobile & phone UX invariants', () => {
     const download = footer.getByTestId('ribbon-impose-download');
     const imposeSheets = footer.getByTestId('ribbon-impose-view');
 
-    // The footer keeps the ribbon's accent: Download PDF is the primary command, before any
+    // The footer keeps the ribbon's accent: Print Sheets PDF is the primary command, before any
     // sheets exist.
     await page.getByTestId('ribbon-tab-impose').click();
     await expect(sheet).toBeVisible();
@@ -859,11 +1082,10 @@ test.describe('Mobile & phone UX invariants', () => {
 
   test('390x844 Settings toast stays clear of footer buttons and body controls', async ({ page }) => {
     await openStudio(page, { width: 390, height: 844 });
-    // Loading the tutorial book queues an import toast; opening Settings and triggering Copy Report
-    // raises a second toast so the phone modal toast cap and footer-lane placement are both exercised.
-    await startTutorialFromWelcome(page);
-    await expect(page.getByTestId('preview-svg-page-1')).toBeVisible({ timeout: 30_000 });
-    await closeTutorialGuide(page);
+    // A user import and Copy Report exercise the phone's single visible notice slot.
+    const sample = buildSampleEpub({ title: 'Settings notices', chapters: 2, paragraphsPerChapter: 2 });
+    await importEpubFromWelcome(page, 'settings.epub', sample, 'Settings notices');
+    await expect(page.getByTestId('toast-ok')).toBeVisible();
 
     await page.getByTestId('btn-settings').click();
     const settingsDialog = page.getByTestId('settings-dialog');
@@ -912,7 +1134,6 @@ test.describe('Mobile & phone UX invariants', () => {
     expect(applyBox.y + applyBox.height).toBeLessThanOrEqual(stripBox.y + 1);
     expect(applyBox.y + applyBox.height).toBeLessThanOrEqual(668);
 
-    // Toast lifted clear of the phone footer; dismiss any transient import toast before body occlusion check.
     // The sheet may still be finishing its slide-in, so the audit is read until it settles.
     await expect.poll(async () => (await auditLayout(page)).overlayOverlaps).toEqual([]);
     await dismissVisibleNotices(page);
@@ -932,8 +1153,9 @@ test.describe('Mobile & phone UX invariants', () => {
     await expect(firstMatchJump).toBeVisible();
     await firstMatchJump.click();
     await expect(page.getByTestId('phone-return-bar')).toBeVisible();
-    // The Return bar owns the bottom slot while peeking, so the guide and its ring step aside.
-    await expect(page.locator(TUTORIAL_GUIDE_SURFACES)).toHaveCount(0);
+    // Peeking hides the guide and keeps its ring on the way back to the sheet.
+    await expectRingOn(page, 'phone-return-back');
+    await expect(page.locator(TUTORIAL_GUIDE_SURFACES)).toHaveCount(1);
     await page.goBack();
     await expect(smartSheet).toBeVisible();
     await expect(page.getByTestId('phone-return-bar')).toHaveCount(0);
@@ -1172,5 +1394,263 @@ test.describe('Mobile & phone UX invariants', () => {
     await stripExpand.click();
     await expect(stripExpand).toHaveAttribute('aria-expanded', 'true');
     await expect(strip.getByTestId('tutorial-dock')).toBeVisible();
+  });
+});
+
+test.describe('French on a narrow touch screen', () => {
+  test.use({ locale: 'fr', hasTouch: true });
+
+  test('preview links reveal the focused setting above the scroll cue with print warnings', async ({ page }) => {
+    const id = (name: string) => page.getByTestId(name);
+    const small = { width: 320, height: 568 };
+    await openStudio(page, small);
+    const pdf = buildSamplePdf({ widthMm: 220, heightMm: 310 });
+    await importPdfFromWelcome(page, 'large.pdf', pdf);
+    await expect(id('imposed-sheet-stage')).toBeVisible();
+    await dismissVisibleNotices(page);
+    await page.keyboard.press('Control+k');
+    await id('command-palette-input').fill('offset x');
+    await id('palette-item-back-offset-x').tap();
+    await expect(id('impose-options-warnings')).toBeVisible();
+    await expect(id('input-offset-x')).toBeFocused();
+    await expectReachableField(page, 'input-offset-x');
+
+    const table = id('impose-preview-light-table');
+    const registration = table.locator('[data-part="registration"]');
+    for (const size of [small, { width: 844, height: 390 }, { width: 390, height: 844 }]) {
+      await page.setViewportSize(size);
+      if (size.width > size.height) {
+        await expect(id('impose-options-preview')).toHaveAttribute('data-collapsed', 'true');
+        await id('btn-toggle-options-preview').tap();
+      }
+      await id('impose-preview-turn-edge').tap();
+      await expect(id('select-flip-edge').locator(':focus')).toHaveCount(1);
+      await expectReachableField(page, 'select-flip-edge');
+      await registration.tap();
+      await expect(id('input-offset-x')).toBeFocused();
+      await expectReachableField(page, 'input-offset-x');
+    }
+
+    // A highlighted page must leave the fold available, just as registration leaves the turn edge.
+    await page.setViewportSize(small);
+    await openOptionsSection(page, 'layout', 'impose-options-dialog');
+    const sheet = id('impose-preview-sheet-face');
+    await sheet.locator('[data-part="cells"]').tap();
+    await expect(id('select-scaling-mode')).toBeFocused();
+    await sheet.locator('[data-part="format"]').tap();
+    await expect(id('select-impose-format-dialog')).toBeFocused();
+
+    await id('select-impose-format-dialog').tap();
+    await page.getByRole('option', { name: /octavo/i }).tap();
+    await expect(id('impose-preview-page-block')).toHaveCount(8);
+    await openOptionsSection(page, 'duplex', 'impose-options-dialog');
+    await id('btn-rotate-preview').tap();
+    await expect(table).toHaveAttribute('data-rotated', 'true');
+    await registration.tap();
+    await expect(id('input-offset-x')).toBeFocused();
+    await id('impose-preview-turn-edge').tap();
+    await expect(id('select-flip-edge').locator(':focus')).toHaveCount(1);
+  });
+
+  test('dense folds keep page numbers separate or make both sides available on focus', async ({ page }) => {
+    const id = (name: string) => page.getByTestId(name);
+    await openStudio(page, { width: 320, height: 568 });
+    const pdf = buildSamplePdf({ pages: 64, widthMm: 220, heightMm: 310 });
+    await importPdfFromWelcome(page, 'dense.pdf', pdf);
+    await expect(id('imposed-sheet-stage')).toBeVisible();
+    await dismissVisibleNotices(page);
+    await page.keyboard.press('Control+k');
+    await id('command-palette-input').fill('offset x');
+    await id('palette-item-back-offset-x').tap();
+    const setFold = async (name: RegExp, cells: number) => {
+      await openOptionsSection(page, 'layout', 'impose-options-dialog');
+      await id('select-impose-format-dialog').tap();
+      await page.getByRole('option', { name }).tap();
+      await expect(id('impose-preview-page-block')).toHaveCount(cells);
+    };
+    const readNumbers = async (view: string) => {
+      const numbers = id(view).locator('[data-page-label]');
+      await expect(numbers).toHaveCount(16);
+      const overlaps = await numbers.evaluateAll((nodes) => {
+        const boxes = nodes.map((n) => n.getBoundingClientRect());
+        return boxes.some((r, i) => boxes.slice(i + 1).some((q) =>
+          r.left < q.right && q.left < r.right && r.top < q.bottom && q.top < r.bottom));
+      });
+      expect(overlaps, view).toBe(false);
+      return numbers.allTextContents();
+    };
+
+    await setFold(/octavo/i, 8);
+    await openOptionsSection(page, 'duplex', 'impose-options-dialog');
+    const table = 'impose-preview-light-table';
+    const pages = await readNumbers(table);
+    const rotate = id('btn-rotate-preview');
+    await rotate.tap();
+    await expect(id(table)).toHaveAttribute('data-rotated', 'true');
+    await expect(id(table).locator('[data-page-label]')).toHaveCount(0);
+    await rotate.press('Tab');
+    await expect(id(table).getByRole('img')).toBeFocused();
+    const tip = page.getByRole('tooltip');
+    await expect(tip).toBeVisible();
+    expect((await tip.innerText()).match(/\d+/g)).toEqual(pages);
+
+    await setFold(/seize/i, 16);
+    const sheet = 'impose-preview-sheet-face';
+    await expect(id(sheet)).toHaveAttribute('data-rotated', 'true');
+    await readNumbers(sheet);
+    await id('impose-preview-side').tap();
+    await expect(id(sheet)).toHaveAttribute('data-side', 'back');
+    await readNumbers(sheet);
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openOptionsSection(page, 'creep', 'impose-options-dialog');
+    await id('impose-preview-creep-view-sheet').tap();
+    const creep = 'impose-preview-creep-sheet';
+    await expect(id(creep)).toHaveAttribute('data-rotated', 'true');
+    await rotate.tap();
+    const inner = await readNumbers(creep);
+    await rotate.tap();
+    await expect(id(creep).locator('[data-page-label]')).toHaveCount(0);
+    await rotate.press('Tab');
+    await expect(id(creep).getByRole('img')).toBeFocused();
+    await expect(tip).toBeVisible();
+    expect((await tip.innerText()).match(/\d+/g)).toEqual(inner);
+  });
+
+  test('the chapter preview keeps page turns, zoom and fit visible above the tutorial', async ({ page }) => {
+    await openStudio(page, { width: 390, height: 844 });
+    await startTutorialFromWelcome(page);
+    const paper = page.getByTestId('preview-svg-page-1');
+    const toolbar = page.getByTestId('preview-toolbar');
+    await expect(paper).toBeVisible();
+    for (const width of [390, 360, 320]) {
+      await page.setViewportSize({ width, height: width === 320 ? 568 : 844 });
+      await expect.poll(() => toolbar.evaluate((el) => {
+        const track = el.firstElementChild!;
+        const page = document.querySelector('[data-testid="preview-svg-page-1"]')!;
+        return el.getBoundingClientRect().top >= page.getBoundingClientRect().bottom + 3 &&
+          track.scrollWidth <= track.clientWidth;
+      })).toBe(true);
+      await expect(page.getByTestId('btn-zoom-fit')).toBeInViewport({ ratio: 1 });
+    }
+  });
+
+  test('every step shows one action above the footer with most of the screen left for the book', async ({
+    page,
+  }) => {
+    await openStudio(page, { width: 320, height: 568 });
+    await startTutorialFromWelcome(page);
+    const dock = page.getByTestId('tutorial-dock');
+    const next = dock.getByTestId('tutorial-next');
+    for (let i = 1; i <= TUTORIAL_STEP_COUNT; i++) {
+      await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-tutorial-step', String(i));
+      const visible = dock.locator('[data-testid^="tutorial-row-"]:visible');
+      await expect(visible).toHaveCount(1);
+      await expect(visible).toHaveAttribute('aria-current', 'step');
+      await expect(visible).toBeInViewport({ ratio: 1 });
+      const rect = (await dock.boundingBox())!;
+      expect(rect.height).toBeLessThan(568 * 0.4);
+      const heading = (await dock.getByTestId('tutorial-title').boundingBox())!;
+      const picker = (await dock.getByTestId('tutorial-step-button').boundingBox())!;
+      expect(heading.y + heading.height / 2).toBeCloseTo(picker.y + picker.height / 2, 0);
+      const action = (await visible.boundingBox())!;
+      expect(action.y + action.height).toBeLessThanOrEqual((await next.boundingBox())!.y);
+      if (i < TUTORIAL_STEP_COUNT) await next.tap();
+    }
+  });
+
+  test('options keep the selected tab in view on rotation and the centre label clear of the blocks', async ({
+    page,
+  }) => {
+    const portrait = { width: 390, height: 844 };
+    await openImposeOptions(page, portrait);
+    for (const section of ['creep', 'marks']) {
+      await openOptionsSection(page, section, 'impose-options-dialog');
+      const selected = page.locator(`[data-section-tab="${section}"][aria-selected="true"]`);
+      await expect(selected).toBeInViewport({ ratio: 1 });
+      await page.setViewportSize({ width: portrait.height, height: portrait.width });
+      await expect(selected).toBeInViewport({ ratio: 1 });
+      for (const size of [portrait, { width: 320, height: 568 }]) {
+        await page.setViewportSize(size);
+        await expect(selected).toBeInViewport({ ratio: 1 });
+        if (section === 'creep') {
+          const figure = page.getByTestId('impose-preview-creep-stacked');
+          const label = figure.getByText('feuille centrale', { exact: true });
+          await expect(label).toBeVisible();
+          const blocks = figure.getByTestId('impose-preview-creep-block');
+          await expect(blocks).toHaveCount(2);
+          const bottom = await blocks.evaluateAll((nodes) =>
+            Math.max(...nodes.map((node) => node.getBoundingClientRect().bottom)),
+          );
+          expect((await label.boundingBox())!.y).toBeGreaterThan(bottom);
+        }
+      }
+    }
+
+    // Browsing earlier tabs and focusing one must leave the selected section unchanged.
+    const rail = page.locator('[data-q-slot="options-section-rail"]');
+    await rail.evaluate((el) => el.scrollTo({ left: 0 }));
+    await expect(rail).not.toHaveAttribute('data-scroll-start', '');
+    const first = rail.getByRole('tab').first();
+    await first.focus();
+    await expect(first).toBeFocused();
+    await expect(rail.getByRole('tab', { selected: true })).toHaveAttribute('data-section-tab', 'marks');
+    expect(await rail.evaluate((el) => el.scrollLeft)).toBe(0);
+  });
+
+  test('exaggerated creep leaves a gutter between the printed blocks on both previews', async ({
+    page,
+  }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await openImposeOptions(page, { width: 320, height: 568 });
+    await openOptionsSection(page, 'creep', 'impose-options-dialog');
+    const input = page.getByTestId('input-creep-mm');
+    await input.fill('2');
+    await input.press('Enter');
+    for (const view of ['stacked', 'sheet']) {
+      await page.getByTestId(`impose-preview-creep-view-${view}`).click();
+      const figure = page.getByTestId(`impose-preview-creep-${view}`);
+      await expect(figure).not.toHaveAttribute('data-shift-drawn', '1.00');
+      const blocks = figure.getByTestId('impose-preview-creep-block');
+      await expect(blocks).toHaveCount(2);
+      const gap = await blocks.evaluateAll(([left, right]) =>
+        right.getBoundingClientRect().left - left.getBoundingClientRect().right,
+      );
+      expect(gap, view).toBeGreaterThan(0);
+    }
+  });
+
+  test('the marker stays together and the focused paragraph clears the tools and guide', async ({ page }) => {
+    await openStudio(page, { width: 320, height: 680 });
+    await startTutorialFromWelcome(page);
+    await page.getByTestId('tutorial-step-button').tap();
+    await page.getByTestId('tutorial-step-list').getByRole('option').nth(1).tap();
+    await expectRingOn(page, 'view-mode-edit');
+    await page.getByTestId('view-mode-edit').tap();
+    const card = page.locator('[data-testid^="block-card-"]').first();
+    await expect(card).toBeVisible();
+    await dismissVisibleNotices(page);
+    await page.evaluate(() => document.fonts.ready);
+
+    await card.tap({ position: { x: 160, y: 55 } });
+    const field = card.locator('textarea');
+    await expect(field).toBeFocused();
+    const markerLines = await card.locator('strong').first().evaluate((marker) => {
+      const range = document.createRange();
+      range.selectNodeContents(marker);
+      return range.getClientRects().length;
+    });
+    expect(markerLines).toBe(1);
+
+    const { right, secondLineBottom } = await field.evaluate((el) => {
+      const rect = el.getBoundingClientRect();
+      const style = getComputedStyle(el);
+      const top = rect.top + el.clientTop + parseFloat(style.paddingTop);
+      return { right: rect.right, secondLineBottom: top + 2 * parseFloat(style.lineHeight) };
+    });
+    const remove = (await card.locator('[data-testid^="delete-block-"]').boundingBox())!;
+    const dock = (await page.getByTestId('tutorial-dock').boundingBox())!;
+    expect(remove.x - right).toBeGreaterThanOrEqual(4);
+    expect(secondLineBottom).toBeLessThanOrEqual(dock.y);
   });
 });

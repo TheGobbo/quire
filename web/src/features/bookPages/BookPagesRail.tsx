@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { humanizeError } from '@/client/humanizeError';
 import type {
   AddedPage,
   AddedPageKind,
@@ -45,9 +46,10 @@ export interface UseBookPagesRailParams {
   activeTitle: string;
   addPopoverOpen: boolean;
   onAddPopoverOpenChange: (open: boolean) => void;
+  onOpenPicker: () => void;
   onSelectTarget: (target: PageDesignTarget) => void;
   onOpenBookOptions: () => void;
-  onAddPage: (page: AddedPage) => Promise<void>;
+  onAddPage: (page: AddedPage) => Promise<boolean>;
   isPhone: boolean;
 }
 
@@ -73,6 +75,7 @@ export function useBookPagesRail({
   activeTitle,
   addPopoverOpen,
   onAddPopoverOpenChange,
+  onOpenPicker,
   onSelectTarget,
   onOpenBookOptions,
   onAddPage,
@@ -163,6 +166,10 @@ export function useBookPagesRail({
 
   useEffect(() => {
     if (!addPopoverOpen) {
+      dryRun.reset();
+      return;
+    }
+    if (adding) {
       dryRun.cancel();
       return;
     }
@@ -175,7 +182,7 @@ export function useBookPagesRail({
     });
     dryRun.run([...addedPages, candidate]);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [addPopoverOpen, draftKind, draftPos, addedPages, activeVolumeId]);
+  }, [addPopoverOpen, adding, draftKind, draftPos, addedPages, activeVolumeId]);
 
   const positionOptions = useMemo<QSelectOption<string>[]>(
     () => buildAddedPagePositionOptions({ bookPages, activeTarget, t }),
@@ -253,14 +260,13 @@ export function useBookPagesRail({
         name: t(ADDED_KIND_LABEL_KEYS[draftKind]),
         position: draftPos,
       });
-      await onAddPage(page);
-      closeAddPopover(false);
+      if (await onAddPage(page)) closeAddPopover(false);
     } finally {
       setAdding(false);
     }
   };
 
-  const impact = dryRun.data;
+  const impact = dryRun.error == null ? dryRun.data : null;
   const formatDelta = (n: number) => (n > 0 ? `+${n}` : String(n));
 
   const addPageFormContent = (
@@ -301,7 +307,9 @@ export function useBookPagesRail({
         aria-busy={dryRun.pending ? true : undefined}
         data-testid="book-pages-add-impact"
       >
-        {impact ? (
+        {dryRun.error != null && !dryRun.pending ? (
+          <span role="alert">{humanizeError(dryRun.error, t).message}</span>
+        ) : impact ? (
           <span>
             {t('pageDesign.addImpact', {
               pages: t('status.pages', { pages: formatDelta(impact.delta_pages) }),
@@ -548,7 +556,10 @@ export function useBookPagesRail({
           type="button"
           className={styles.phonePickerTrigger}
           data-testid="book-pages-phone-picker-trigger"
-          onClick={() => setPhonePickerOpen(true)}
+          onClick={() => {
+            onOpenPicker();
+            setPhonePickerOpen(true);
+          }}
         >
           <span className={styles.phonePickerTitle}>
             {activeTitle || t('pageDesign.slotTitle')}

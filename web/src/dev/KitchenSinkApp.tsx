@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useI18n } from '@/i18n';
-import { ACCENT_PRESETS, type AccentPresetId, customAccentHex, makeCustomAccent } from '@/theme/accents';
+import {
+  ACCENT_PRESETS,
+  type AccentPresetId,
+  customAccentHex,
+  DEFAULT_ACCENT_PRESET,
+  makeCustomAccent,
+} from '@/theme/accents';
 import { type ThemePreference, useTheme } from '@/theme/ThemeProvider';
 import {
   HoverTipLayer,
@@ -16,16 +22,21 @@ import {
 import { FigureSwatchSection } from './FigureSwatchSection';
 import { IconDictionarySection } from './IconDictionarySection';
 import styles from './KitchenSink.module.css';
+import { kitchenPath, type KitchenCase } from './kitchenCase';
 import { PatternsAndBehaviorSection } from './PatternsAndBehaviorSection';
 import { SharedKitSection } from './SharedKitSection';
 import { TokenMatrixSection } from './TokenMatrixSection';
 
-export function KitchenSinkApp() {
+export function KitchenSinkApp({ replay }: { replay?: KitchenCase }) {
   const { t, locale, locales, setLocale } = useI18n();
   const { preference, resolved, setPreference, accent, setAccent } = useTheme();
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
   const toastIdRef = useRef(1);
   const toastTimersRef = useRef(new Map<number, number>());
+
+  useEffect(() => {
+    if (replay) document.getElementById(replay.sample)?.scrollIntoView({ block: 'center', inline: 'center' });
+  }, [replay]);
 
   const clearToastTimer = useCallback((id: number) => {
     const timer = toastTimersRef.current.get(id);
@@ -88,6 +99,7 @@ export function KitchenSinkApp() {
       back: t('common.back'),
       close: t('common.close'),
       dismissDialog: t('common.dismissDialog'),
+      loading: t('common.loading'),
       dismissNotice: t('common.dismissNotice'),
       increaseValue: (label) => t('common.increaseValue', { label }),
       decreaseValue: (label) => t('common.decreaseValue', { label }),
@@ -145,7 +157,7 @@ export function KitchenSinkApp() {
               onSelect={(id) => setAccent(id as AccentPresetId)}
               custom={{
                 value: customHex,
-                seed: resolved === 'dark' ? ACCENT_PRESETS[0].darkFill : ACCENT_PRESETS[0].lightFill,
+                seed: resolved === 'dark' ? DEFAULT_ACCENT_PRESET.darkFill : DEFAULT_ACCENT_PRESET.lightFill,
                 label: t('settings.accentCustomTip'),
                 testId: 'ks-accent-custom',
                 onInput: (hex) => setAccent(makeCustomAccent(hex)),
@@ -175,14 +187,17 @@ export function KitchenSinkApp() {
               value={locale}
               testId="ks-locale-select"
               options={locales.map((l) => ({ value: l.code, label: l.label }))}
-              onChange={(code) => void setLocale(code)}
+              onChange={(code) => {
+                if (replay) location.assign(kitchenPath({ ...replay, locale: code }));
+                else void setLocale(code);
+              }}
             />
           </div>
         </header>
 
         <main className={styles.main}>
-          <TokenMatrixSection />
-          <PatternsAndBehaviorSection onRaiseToast={raiseToast} />
+          <TokenMatrixSection replay={replay?.sample === 'commands' ? replay : undefined} />
+          <PatternsAndBehaviorSection onRaiseToast={raiseToast} replay={replay} />
           <SharedKitSection />
           <IconDictionarySection />
           <FigureSwatchSection />

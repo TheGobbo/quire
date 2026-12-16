@@ -1,8 +1,8 @@
 import { type ReactNode, useCallback, useEffect, useRef } from 'react';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
-import { modalDialogOpen, QButton, QSheet, useBackDismiss, usePhoneLayout } from '@/ui';
-import { Ruler, X } from '@/ui/icons';
+import { modalDialogOpen, QButton, QSheet, restoreFocusAfterClose, useBackDismiss, usePhoneLayout } from '@/ui';
+import { Checklist, X } from '@/ui/icons';
 import { InspectorBody } from './InspectorBody';
 import styles from './Inspector.module.css';
 
@@ -19,6 +19,7 @@ export function CraftInspectorDock({ topSlot }: { topSlot?: ReactNode }) {
     structure,
     inspectorOpen,
     inspectorPeek,
+    imagesOpen,
     compileState,
     structuralBusy,
     setInspectorOpen,
@@ -27,6 +28,7 @@ export function CraftInspectorDock({ topSlot }: { topSlot?: ReactNode }) {
     structure: s.structure,
     inspectorOpen: s.inspectorOpen,
     inspectorPeek: s.inspectorPeek,
+    imagesOpen: s.activeModal?.kind === 'images',
     compileState: s.compileState,
     structuralBusy: s.structuralBusy,
     setInspectorOpen: s.setInspectorOpen,
@@ -45,14 +47,7 @@ export function CraftInspectorDock({ topSlot }: { topSlot?: ReactNode }) {
 
   const closeDock = useCallback(() => {
     setInspectorOpen(false);
-    window.requestAnimationFrame(() => {
-      const target = openerRef.current;
-      if (target && target.isConnected && target.getClientRects().length > 0) {
-        target.focus();
-      } else {
-        document.querySelector<HTMLElement>('[data-testid="status-inspector-toggle"]')?.focus();
-      }
-    });
+    restoreFocusAfterClose(openerRef.current, '[data-testid="status-inspector-toggle"]');
   }, [setInspectorOpen]);
 
   // Desktop Escape order: yields to popups, drags, modal dialogs, mobile left drawer, block editor.
@@ -98,13 +93,13 @@ export function CraftInspectorDock({ topSlot }: { topSlot?: ReactNode }) {
   if (isPhone) {
     return (
       <QSheet
-        open={inspectorPeek === null}
+        open={inspectorPeek === null && !imagesOpen}
         size="full"
         onOpenChange={(open) => {
           if (!open) closeDock();
         }}
         title={t('status.inspectorToggle')}
-        icon={<Ruler size={16} aria-hidden="true" />}
+        icon={<Checklist size={16} aria-hidden="true" />}
         closeAriaLabel={t('inspector.closeAria')}
         closeTestId="craft-inspector-close"
         testId="craft-inspector"
@@ -123,9 +118,9 @@ export function CraftInspectorDock({ topSlot }: { topSlot?: ReactNode }) {
       aria-busy={isBusy ? true : undefined}
     >
       {topSlot}
-      <div className={styles.dockHeader}>
+      <div className={styles.dockHeader} data-q-slot="pane-header">
         <div className={styles.dockHeaderTitle}>
-          <Ruler size={16} aria-hidden="true" />
+          <Checklist size={16} aria-hidden="true" />
           <h2 className={styles.dockTitle}>{t('status.inspectorToggle')}</h2>
         </div>
         <QButton

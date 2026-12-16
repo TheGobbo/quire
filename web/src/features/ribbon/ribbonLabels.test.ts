@@ -19,9 +19,7 @@ const CATALOGS: ReadonlyArray<readonly [string, Record<string, string>]> = [
 ];
 
 const RIBBON_KEYS = [
-  'file.importEpub',
-  'file.importPdf',
-  'file.openArchive',
+  'file.openFile',
   'file.tutorialBook',
   'file.exportArchive',
   'file.replaceSource',
@@ -37,7 +35,7 @@ const RIBBON_KEYS = [
   'structure.groupSelected',
   'structure.ungroupSelected',
   'structure.mergePrevious',
-  'structure.renameNode',
+  'structure.renameTitle',
   'edit.findReplace',
   'edit.smartTypography',
   'edit.openIllustrations',
@@ -71,7 +69,6 @@ describe('ribbon two-line label formatting', () => {
   });
 
   it('inserts compound-seam soft hyphens for long German ribbon compounds', () => {
-    expect(formatRibbonLabel(deMessages['structure.renameNode'], 'de').text).toBe('Um\u00ADbenennen');
     expect(formatRibbonLabel(deMessages['structure.mergePrevious'], 'de').text).toBe(
       'Zusammen\u00ADführen',
     );
@@ -84,11 +81,6 @@ describe('ribbon two-line label formatting', () => {
     expect(formatRibbonLabel(deMessages['impose.optionsButton'], 'de').text).toBe(
       'Ausschieß\u00ADoptionen',
     );
-
-    const download = formatRibbonLabel(deMessages['impose.downloadImposed'], 'de');
-    expect(download.text).toBe('PDF herunter\u00ADladen');
-    expect(download.wide).toBe(true);
-    expect(download.ariaLabel).toBe('PDF herunterladen');
   });
 
   it('binds short function words to their following noun across locales', () => {
@@ -99,8 +91,8 @@ describe('ribbon two-line label formatting', () => {
     expect(formatRibbonLabel(esMessages['impose.optionsButton'], 'es').text).toBe(
       'Opciones de\u00A0imposición',
     );
-    expect(formatRibbonLabel(frMessages['file.importEpub'], 'fr').text).toBe(
-      'Ouvrir un\u00A0manuscrit',
+    expect(formatRibbonLabel(frMessages['file.openFile'], 'fr').text).toBe(
+      'Ouvrir un\u00A0fichier',
     );
     expect(formatRibbonLabel(frMessages['edit.findReplace'], 'fr').text).toBe(
       'Rechercher et\u00A0remplacer',
@@ -116,19 +108,16 @@ describe('ribbon two-line label formatting', () => {
     expect(formatRibbonLabel('Modo de substituir', 'pt-BR').text).toBe('Modo de substituir');
   });
 
-  it('marks wide commands and preserves explicit ariaLabel overrides', () => {
+  it('preserves explicit ariaLabel overrides', () => {
     const ptBoilerplate = ribbonCmdProps(
       ptBrMessages['structure.excludeBoilerplate'],
       'pt-BR',
-      'wide-cls',
-      'Excluir páginas acessórias (2 candidatas)',
+      'Omitir seções acessórias (2 candidatas)',
     );
-    expect(ptBoilerplate.className).toBe('wide-cls');
-    expect(ptBoilerplate.ariaLabel).toBe('Excluir páginas acessórias (2 candidatas)');
+    expect(ptBoilerplate.ariaLabel).toBe('Omitir seções acessórias (2 candidatas)');
 
-    const enCompile = ribbonCmdProps(enMessages['typeset.compileBook'], 'en', 'wide-cls');
-    expect(enCompile.className).toBeUndefined();
+    const enCompile = ribbonCmdProps(enMessages['typeset.compileBook'], 'en');
     expect(enCompile.ariaLabel).toBeUndefined();
-    expect(enCompile.children).toBe('Compile Book');
+    expect(enCompile.children).toBe('Typeset Full Book');
   });
 });

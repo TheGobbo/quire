@@ -9,9 +9,12 @@ import {
   QCheckbox,
   QCollapsibleSection,
   QInput,
+  QFilename,
   QOptionsDialog,
   QOptionsSheet,
+  QBusyCard,
   QPreviewStage,
+  QPreviewError,
   QSectionHeading,
   QSegmentedControl,
   QSheet,
@@ -52,6 +55,7 @@ const OPTIONS_DEMO_DEFAULTS: OptionsDemoValues = {
 export function SharedKitSection() {
   const [stageTab, setStageTab] = useState<StageTab>('chapter');
   const [stagePending, setStagePending] = useState(false);
+  const [stageError, setStageError] = useState(false);
   const [stageExtra, setStageExtra] = useState(true);
   const [labelSeg, setLabelSeg] = useState<'a' | 'b' | 'c'>('a');
   const [sectionOpen, setSectionOpen] = useState(true);
@@ -311,6 +315,9 @@ export function SharedKitSection() {
             <QBadge tone="neutral" testId="ks-dry-run-state">
               {dryRun.data ? `v${dryRun.stateVersion}` : 'idle'}
             </QBadge>
+            <QButton variant="secondary" size="xs" onClick={() => setStageError(true)}>
+              Simulate failed preview
+            </QButton>
           </div>
 
           <QPreviewStage
@@ -352,10 +359,15 @@ export function SharedKitSection() {
               </span>
             }
           >
-            <div style={{ padding: '24px 20px', textAlign: 'center', color: 'var(--q-paper-ink)' }}>
-              Fixed-height stage body ({stageTab}). Uniform cream paper on lit bench; contrast stays 100% while pending.
-            </div>
+            {stageError ? (
+              <QPreviewError message="Preview unavailable" retryLabel="Refresh" onRetry={() => setStageError(false)} />
+            ) : (
+              <div style={{ padding: '24px 20px', textAlign: 'center', color: 'var(--q-paper-ink)' }}>
+                Fixed-height stage body ({stageTab}). Uniform cream paper on lit bench; contrast stays 100% while pending.
+              </div>
+            )}
           </QPreviewStage>
+          <QBusyCard label="Loading chapters…" />
         </div>
 
         <div className={styles.patternBox}>
@@ -376,6 +388,7 @@ export function SharedKitSection() {
             title="Hover, Tab focus, or long-press to inspect this segmented control tip."
             value={labelSeg}
             onChange={setLabelSeg}
+            held={stagePending || dryRun.pending}
             testId="ks-labelled-segmented"
             options={[
               { value: 'a', label: 'Balanced' },
@@ -432,6 +445,8 @@ export function SharedKitSection() {
           <span className="q-mono" data-testid="ks-drag-status">
             {dragStatus}
           </span>
+
+          <QFilename name="Garamond-Old-Style-Optical-Print-Italic-Original-Cut-Edition-2026-v4.3.2.ttf" />
 
           <QCollapsibleSection
             id="ks-demo"
@@ -581,7 +596,7 @@ export function SharedKitSection() {
             values={optValues}
             bounds={OPTIONS_DEMO_BOUNDS}
             onChange={(patch) => setOptValues((prev) => ({ ...prev, ...patch }))}
-            sideTop={
+            sideNotice={
               optionsRailMode === 'subjects' ? (
                 <QBadge tone="neutral">Editing subject: {demoSubjectId}</QBadge>
               ) : undefined

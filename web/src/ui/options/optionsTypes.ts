@@ -145,10 +145,11 @@ export interface OptionsFieldDef<
   labelId?: string;
   /** Numeric or slider UI step (`min` and `max` always come from `bounds[boundKey ?? id]`). */
   step?: number;
+  /** Fraction digits for the current number, independent of the arrow step. */
+  precision?: (value: number) => number;
   integer?: boolean;
   unit?: string;
   placeholder?: string;
-  maxLength?: number;
   displayValue?: (value: number, values: V) => string;
   /** For `control: 'select'`, maps `null` / `undefined` spec values to this sentinel option value. */
   nullOptionValue?: string;
@@ -263,6 +264,8 @@ export interface OptionsPreviewRenderContext<
   TView extends string = string,
 > {
   view: TView;
+  /** The settings section in view, independent of the selected drawing. */
+  sectionId: string;
   values: V;
   /** Measured content box of the preview figure in CSS pixels. */
   box: { w: number; h: number };
@@ -323,14 +326,13 @@ export interface OptionsPreviewConfig<
 
 export interface OptionsSubjectItem {
   id?: string;
-  label?: string;
+  label?: ReactNode;
+  tip?: string;
   ariaLabel?: string;
   meta?: ReactNode;
   group?: string;
   off?: boolean;
   indented?: boolean;
-  /** Marks `label` as user-supplied text (such as a filename) that truncates cleanly with ellipsis. */
-  userText?: boolean;
   testId?: string;
   /** Non-selectable custom row rendered inline in physical order (outside ARIA listbox ownership). */
   customRow?: ReactNode;
@@ -403,11 +405,12 @@ export interface OptionsDialogConfig<
   subjects?: OptionsSubjectsConfig<V>;
   footer?: OptionsFooterConfig;
   labels?: OptionsDialogLabels;
+  dismissDisabled?: boolean;
   dirtyGuard?: QDialogDirtyGuard;
   /** Optional floating content anchored inside the dialog body (e.g. Book Pages Add popover). */
   float?: ReactNode;
-  /** Optional content rendered at the top of the settings scroller above the active section. */
-  sideTop?: ReactNode;
+  /** Keep live notices below the scroller so they cannot push a field out from under the pointer. */
+  sideNotice?: ReactNode;
   /** Optional content rendered immediately after the preview stage (e.g. phone readout strip). */
   stageAfter?: ReactNode;
   /** Optional `data-testid` placed on the dialog body wrapper. */

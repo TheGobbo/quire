@@ -3,8 +3,6 @@ import type {
   ImpositionPatch,
   ImpositionSpec,
   IntBound,
-  SewingMarkStyle,
-  SewingMarksMode,
 } from '@/client/types';
 import type { I18nContextValue } from '@/i18n';
 import type { ImposePreviewLink, ImposePreviewTab } from './imposePreviewStage';
@@ -23,17 +21,23 @@ export type ImposeOptionsFormValues = ImpositionSpec & {
   paper_caliper_mm: number;
 };
 
-/** Non-numeric sewing defaults (numeric defaults come from `ContractBounds['imposition']`). */
-// mirrors crates/quire-core/src/model/imposition.rs (SewingMarksSpec::default)
-export const IMPOSE_SEWING_ENUM_DEFAULTS = {
-  mode: 'none' as SewingMarksMode,
-  style: 'crosshair' as SewingMarkStyle,
-} as const;
+// These controls are independently bounded and the live geometry reports their effects.
+// Sheet fit, page ranges and signature plans need validation against the rest of the book.
+const PREVIEW_FIELDS = new Set<string>([
+  'creep_mm', 'creep_mode', 'paper_caliper_mm',
+  'back_offset_x_mm', 'back_offset_y_mm', 'flip_edge', 'duplex_mode', 'reverse_manual_backs',
+  'fold_marks', 'trim_marks', 'collation_marks', 'spine_bounds_marks',
+  'mark_tone', 'mark_line_style', 'sewing_marks', 'page_positioning',
+] satisfies (keyof ImpositionPatch)[]);
 
-/** Builds full default sewing settings combining enum defaults with core `ContractBounds`. */
+export function canStageImposition(patch: ImpositionPatch): boolean {
+  return Object.keys(patch).every((field) => PREVIEW_FIELDS.has(field));
+}
+
 export function buildDefaultSewing(bounds: ContractBounds['imposition']) {
   return {
-    ...IMPOSE_SEWING_ENUM_DEFAULTS,
+    mode: bounds.default_sewing_mode,
+    style: bounds.default_sewing_style,
     stations: bounds.sewing_stations.default,
     margin_mm: bounds.sewing_margin_mm.default,
     tape_width_mm: bounds.sewing_tape_width_mm.default,
@@ -134,10 +138,21 @@ export function hasCustomSignatures(imp: Pick<ImpositionSpec, 'custom_signatures
   return Boolean(imp.custom_signatures && imp.custom_signatures.length > 0);
 }
 
+export type GatheringMode = 'custom' | 'uniform' | 'balanced' | 'fixed';
+
+/** Inactive switches keep their saved preference, but only the active mode is shown. */
+export function gatheringMode(
+  imp: Pick<ImpositionSpec, 'custom_signatures' | 'uniform_signatures' | 'balance_signatures'>,
+): GatheringMode {
+  if (hasCustomSignatures(imp)) return 'custom';
+  if (imp.uniform_signatures) return 'uniform';
+  return imp.balance_signatures ? 'balanced' : 'fixed';
+}
+
 /** Resolves the named gathering preset matching the current signature settings. */
 export function resolveSigPreset(
   imp: Pick<ImpositionSpec, 'custom_signatures' | 'sheets_per_signature'>,
-  totalSheets: number,
+  minimumSheets: number,
   previewFresh: boolean,
   sheetsMax: number,
 ): {
@@ -146,14 +161,9 @@ export function resolveSigPreset(
   bookletDisabled: boolean;
 } {
   const hasCustom = hasCustomSignatures(imp);
-  const bookletUnsupported = totalSheets > sheetsMax;
-  const bookletDisabled = !previewFresh || bookletUnsupported;
-  const isBooklet =
-    previewFresh &&
-    !hasCustom &&
-    !bookletUnsupported &&
-    totalSheets > 1 &&
-    imp.sheets_per_signature >= totalSheets;
+  const bookletUnsupported = minimumSheets > sheetsMax;
+  const bookletDisabled = !previewFresh || minimumSheets < 1 || bookletUnsupported;
+  const isBooklet = !bookletDisabled && !hasCustom && imp.sheets_per_signature === minimumSheets;
   const isStandard = !hasCustom && imp.sheets_per_signature === PRESET_STANDARD_SHEETS && !isBooklet;
   const isPerfect = !hasCustom && imp.sheets_per_signature === PRESET_PERFECT_SHEETS && !isBooklet;
   const activePreset: SigPresetId = isStandard
@@ -191,76 +201,6 @@ export function parseCustomSigDraft(
   return { list: out.length > 0 ? out : null, error: null };
 }
 
-/** Validates a 1-based source page range expression against the compiled page count. */
-export function validatePageRangeDraft(
-  raw: string,
-  maxPages: number | null,
-  t: Translate,
-): { normalized: string | null; error: string | null } {
-  const trimmed = raw.trim();
-  if (!trimmed) return { normalized: null, error: null };
-
-  const segments = trimmed.split(',');
-  for (const rawSeg of segments) {
-    const seg = rawSeg.trim();
-    if (!seg) {
-      return { normalized: null, error: t('impose.pageRangeError.empty') };
-    }
-    if (seg.includes('-')) {
-      const bounds = seg.split('-');
-      if (bounds.length !== 2) {
-        return { normalized: null, error: t('impose.pageRangeError.invalidRange', { seg }) };
-      }
-      const startStr = bounds[0].trim();
-      const endStr = bounds[1].trim();
-      if (!/^\d+$/.test(startStr)) {
-        return { normalized: null, error: t('impose.pageRangeError.invalidStart', { seg }) };
-      }
-      const start = Number(startStr);
-      if (start < 1) {
-        return { normalized: null, error: t('impose.pageRangeError.startAtOne') };
-      }
-      if (endStr === '') {
-        if (maxPages !== null && start > maxPages) {
-          return {
-            normalized: null,
-            error: t('impose.pageRangeError.exceeds', { page: start, total: maxPages }),
-          };
-        }
-        continue;
-      }
-      if (!/^\d+$/.test(endStr)) {
-        return { normalized: null, error: t('impose.pageRangeError.invalidEnd', { seg }) };
-      }
-      const end = Number(endStr);
-      if (end < start) {
-        return { normalized: null, error: t('impose.pageRangeError.reversed', { seg }) };
-      }
-      if (maxPages !== null && end > maxPages) {
-        return {
-          normalized: null,
-          error: t('impose.pageRangeError.exceeds', { page: end, total: maxPages }),
-        };
-      }
-    } else {
-      if (!/^\d+$/.test(seg)) {
-        return { normalized: null, error: t('impose.pageRangeError.invalidPage', { seg }) };
-      }
-      const n = Number(seg);
-      if (n < 1) {
-        return { normalized: null, error: t('impose.pageRangeError.startAtOne') };
-      }
-      if (maxPages !== null && n > maxPages) {
-        return {
-          normalized: null,
-          error: t('impose.pageRangeError.exceeds', { page: n, total: maxPages }),
-        };
-      }
-    }
-  }
-  return { normalized: trimmed, error: null };
-}
-
 /**
  * Resolves the preview view that owns `link` when a control is hovered off-view, or `null` when
  * `link` is already drawn on `currentView`.
@@ -296,18 +236,4 @@ export function viewForImposeLink(
 export function snapCreepMm(mm: number): number {
   const micro = Math.round(Math.abs(mm) * 1e6);
   return Math.sign(mm) * (Math.round(micro / 1000) / 1000);
-}
-
-/**
- * Leaves Impose Options once its text drafts have flushed, unless it closed meanwhile (Escape or
- * Close while a commit was still out): leaving then would open the Map, whose return reopens the
- * dialog the user had just closed.
- */
-export async function leaveAfterFlush(
-  flush: () => Promise<boolean | void>,
-  stillOpen: () => boolean,
-  leave: () => void,
-): Promise<void> {
-  await flush();
-  if (stillOpen()) leave();
 }

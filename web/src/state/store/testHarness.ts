@@ -32,6 +32,7 @@ export function makeEpubReport(overrides?: Partial<StructureReport>): StructureR
     authors: ['Jane Binder'],
     total_nodes: 2,
     chapter_count: 2,
+    excluded_node_count: 0,
     total_words: 1200,
     asset_count: 0,
     asset_bytes: 0,
@@ -39,6 +40,7 @@ export function makeEpubReport(overrides?: Partial<StructureReport>): StructureR
     undo_depth: 0,
     redo_depth: 0,
     state_version: 0,
+    review_version: overrides?.state_version ?? 0,
     bounds: TEST_CONTRACT_BOUNDS,
     volumes: [
       {
@@ -109,6 +111,22 @@ export function makePreview(nodeId: number): ChapterPreview {
     svgs: ['<svg></svg>'],
     warnings: [],
   };
+}
+
+/** A confirmed save point for undo and navigation tests, independent of browser downloads. */
+export function createShelfClient(overrides?: Partial<QuireClient>) {
+  const entry = {
+    project_id: 'book', title: 'Book', authors: [], volume_count: 1, total_words: 100,
+    archive_bytes: 2048, saved_at_unix: 1_700_000_000, checkpoints: [],
+  };
+  const client = createMockClient({
+    listBookshelf: async () => [entry],
+    saveToBookshelf: async () => entry,
+    ...overrides,
+  });
+  client.info.mode = 'local_native';
+  client.info.capabilities.bookshelf = true;
+  return client;
 }
 
 export function createMockClient(
@@ -195,6 +213,9 @@ export function createMockClient(
       warnings: [],
       structured_warnings: [],
     }),
+    inspectPreset: async () => {
+      throw new Error('Provide a preset inspection fixture');
+    },
     applyPreset: async (_presetJson, applyOpts) => ({
       preset_name: 'Craft Preset',
       volumes_updated: applyOpts?.volumeId ? [applyOpts.volumeId] : [1],
@@ -346,7 +367,8 @@ export function createMockClient(
     }),
     setImposition: async () => currentSettings,
     inspectImages: async () => [],
-    configureImage: async () => undefined,
+    configureImage: async () => ({ ...makeTestImageDiagnostic(), caption_override: null }),
+    setImageDpiCaps: async () => ({ eligible: 0, changed: 0 }),
     replaceBookAsset: async (assetId: string) => makeTestImageDiagnostic({ asset_id: assetId }),
     stageBookAssetBatchZip: async (_filename, _bytes, volId = 1) => ({
       batch_id: 'batch-1',
@@ -382,6 +404,12 @@ export function createMockClient(
       over_limit_bytes: 0,
       rows: [],
     }),
+    previewBookAssetBatch: async (batchId, selection) => ({
+      batch_id: batchId,
+      state_version: selection.expectedStateVersion,
+      projected_delta_bytes: 0,
+      over_limit_bytes: 0,
+    }),
     applyBookAssetBatch: async () => ({
       replaced_count: 0,
       replaced_asset_ids: [],
@@ -391,6 +419,7 @@ export function createMockClient(
     discardBookAssetBatch: async () => true,
     exportBookAssetsZip: async () => new Uint8Array([0x50, 0x4b, 0x03, 0x04]),
     getAssetBytes: async () => ({ mime: 'image/png', bytes: new Uint8Array([1]) }),
+    getAssetPreview: async () => ({ mime: 'image/png', bytes: new Uint8Array([1]) }),
     previewChapterSvg: async (_volId, nodeId) => makePreview(nodeId ?? 1),
     compileBook: async (_volId, compileOpts) => ({
       diagnostics: {
@@ -414,6 +443,8 @@ export function createMockClient(
       plan: BASE_SIGNATURE_PLAN,
     }),
     previewImposition: async () => ({
+      sig_index: 0,
+      sheet_index: 0,
       sheet: {
         sheet_w: 297,
         sheet_h: 210,
@@ -455,8 +486,11 @@ export function createMockClient(
       },
       structured_warnings: [],
     }),
-    exportAllSignaturesZip: async () => new Uint8Array([0x50, 0x4b]),
-    exportTestPrintPdf: async () => new Uint8Array([0x25, 0x50, 0x44, 0x46]),
+    exportAllSignaturesZip: async () => ({ bytes: new Uint8Array([0x50, 0x4b]), structured_warnings: [] }),
+    exportTestPrintPdf: async () => ({
+      bytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
+      structured_warnings: [],
+    }),
     calibrationSheetPdf: async () => new Uint8Array([0x25, 0x50, 0x44, 0x46]),
     nudgeTrailingPages: async () => ({
       dry_run: true,
@@ -470,6 +504,8 @@ export function createMockClient(
       actions: [],
       state_version: 0,
     }),
+    identifyInitials: async () => ({}),
+    ornamentUploadId: async (_, typed) => typed,
     listLocalAssets: async () => ({
       fonts: [],
       initials: [],
@@ -478,13 +514,13 @@ export function createMockClient(
       loaded_font_families: ['EB Garamond'],
       quarantined_fonts: [],
     }),
-    reenableQuarantinedFont: async () => true,
+    reenableQuarantinedFont: async () => ({ changed: true }),
     registerUserFont: async (filename: string) => ({
       families: ['EB Garamond'],
       filenames: [filename],
       skippedVariableCount: 0,
     }),
-    registerCraftAsset: async () => undefined,
+    registerCraftAsset: async () => ({ project_changed: false }),
     getTraces: async () => [],
     dispose: async () => undefined,
   };
@@ -501,6 +537,14 @@ export function createMockClient(
   }
 
   return overrides ? { ...defaults, ...overrides } : defaults;
+}
+
+/** Dispatch a browser edit through the native setter so React observes it. */
+export function setInputValue(input: HTMLInputElement, value: string) {
+  const proto = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+  proto?.set?.call(input, value);
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  input.dispatchEvent(new Event('change', { bubbles: true }));
 }
 
 export function makeFile(name: string, bytes: number[] | string): File {

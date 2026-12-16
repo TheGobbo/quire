@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  bookAssetDownloadFilename,
+  assetLabels,
   pickIllustrationTargetNodeId,
   shortAssetName,
 } from './assetNames';
@@ -11,17 +11,20 @@ describe('assetNames helpers', () => {
     expect(shortAssetName('OEBPS/ch2/01.jpg')).toBe('ch2 / 01');
   });
 
-  it('produces clean, traversal-safe download filenames matching the canonical MIME extension', () => {
-    expect(bookAssetDownloadFilename('OEBPS/images/fig-1.jpeg', 'image/png')).toBe('fig-1.png');
-    expect(bookAssetDownloadFilename('../evil/../../plate 01.png', 'image/jpeg')).toBe(
-      'plate-01.jpg',
-    );
-    expect(bookAssetDownloadFilename('cover', 'image/webp')).toBe('cover.webp');
-    expect(bookAssetDownloadFilename('OEBPS/art/emblem.png', 'image/svg+xml')).toBe('emblem.svg');
-    expect(bookAssetDownloadFilename('...', 'image/png')).toBe('illustration.png');
-    expect(bookAssetDownloadFilename('images/raw.tiff', 'application/octet-stream')).toBe(
-      'raw.tiff',
-    );
+  it('keeps readable names unless distinct files would share a label', () => {
+    const items = [
+      { asset_id: 'a.png', export_name: 'chart-2.png' },
+      { asset_id: 'b.png', export_name: 'chart_2.png' },
+      { asset_id: 'draft.webp', export_name: 'Chart-2.webp' },
+      { asset_id: 'unique', export_name: 'book-map.jpg' },
+      { asset_id: 'library/front-leaf' }, { asset_id: 'library/front_leaf' },
+    ];
+    for (const order of [items, [...items].reverse()]) {
+      const names = assetLabels(order);
+      expect([...names.values()].sort()).toEqual([
+        'chart-2.png', 'chart_2.png', 'Chart-2.webp', 'book map', 'library/front-leaf', 'library/front_leaf',
+      ].sort());
+    }
   });
 
   it('prefers an illustration reference inside the active volume before falling back', () => {

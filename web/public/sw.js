@@ -23,11 +23,15 @@ const PRECACHE_URLS = [
   '/fonts/LiberationSerif-BoldItalic.ttf',
   /* __QUIRE_PRECACHE_ASSETS__ */
 ];
+const STUDIO_LOCALES = /* __QUIRE_STUDIO_LOCALES__ */ {};
 const STUDIO_WARM_URLS = [
+  '/samples/canterville-ghost-cover.jpg',
+  '/samples/canterville-ghost.epub',
   /* __QUIRE_STUDIO_WARM_ASSETS__ */
 ];
+const OFFLINE_STUDIO = '/studio?offline-ready';
 const WARM_CONCURRENCY = 4;
-let studioWarmPromise = null;
+let warmQueue = Promise.resolve();
 
 function isCacheableAssetResponse(pathname, resp) {
   if (!resp.ok || resp.redirected) return false;
@@ -35,6 +39,8 @@ function isCacheableAssetResponse(pathname, resp) {
   if (pathname.endsWith('.wasm')) {
     return ct.includes('application/wasm');
   }
+  if (/\.m?js$/.test(pathname)) return /(?:java|ecma)script/.test(ct);
+  if (pathname.endsWith('.css')) return ct.includes('text/css');
   return !ct.includes('text/html');
 }
 
@@ -45,75 +51,158 @@ function putInCache(key, resp) {
     .catch(() => {});
 }
 
-async function warmStudioAssets() {
-  if (STUDIO_WARM_URLS.length === 0) return;
+function isStudioRoute(pathname) {
+  return /^\/(?:studio|download)(?:\/|$)/.test(pathname);
+}
+
+async function isUsableEntry(url, resp) {
+  if (!resp.ok || resp.redirected) return false;
+  if (!isStudioRoute(url)) return url === '/' || isCacheableAssetResponse(url, resp);
+  if (!resp.headers.get('content-type')?.toLowerCase().includes('text/html')) return false;
+  const html = await resp.clone().text();
+  return /<html\b[^>]*\sdata-quire-build\s*=\s*["']?([^\s"'>]+)/i.exec(html)?.[1] === CACHE_NAME;
+}
+
+async function cacheEntry(cache, url, { repair = false, previous } = {}) {
+  if (repair) {
+    const existing = await cache.match(url);
+    if (existing && await isUsableEntry(url, existing)) return;
+    if (existing) await cache.delete(url);
+  }
+  // Only the content-hashed assets are immutable across releases.
+  const hashed = url.startsWith('/assets/');
+  const prior = hashed && await previous?.match(url);
+  const reusable = hashed || !PRECACHE_URLS.includes(url) ||
+    (url.startsWith('/fonts/') && !self.registration.active);
+  const resp = prior && isCacheableAssetResponse(url, prior)
+    ? prior
+    : await fetch(url, { cache: reusable ? 'default' : 'reload' });
+  if (!await isUsableEntry(url, resp)) {
+    // Unread error bodies can stall other install requests. This response belongs only to the cache.
+    await resp.body?.cancel();
+    throw new Error('Missing offline entry');
+  }
+  await cache.put(url, resp);
+}
+
+async function cachedStudioShell(cache) {
+  return await cache.match('/studio') ?? cache.match('/download');
+}
+
+async function warmStudioAssets({ full, locales, previous }) {
+  // A first install can activate partway through a transfer. Revisit missing entry files
+  // on the same bounded queue as the requested chunks, which include some entry assets.
+  const assets = full ? STUDIO_WARM_URLS : downloadAssets();
+  const urls = [...new Set([...PRECACHE_URLS, ...assets, ...locales])];
   const cache = await caches.open(CACHE_NAME);
   let cursor = 0;
+  let complete = true;
   const worker = async () => {
-    while (cursor < STUDIO_WARM_URLS.length) {
-      const url = STUDIO_WARM_URLS[cursor++];
+    while (cursor < urls.length) {
+      const url = urls[cursor++];
       try {
-        const existing = await cache.match(url);
-        if (existing && isCacheableAssetResponse(url, existing)) continue;
-        const resp = await fetch(url, { cache: 'default' });
-        if (isCacheableAssetResponse(url, resp)) {
-          await cache.put(url, resp);
-        }
+        await cacheEntry(cache, url, { repair: true, previous });
       } catch {
-        // Best-effort offline warming; continue with remaining assets.
+        // Both app routes serve the same shell. Either can cover a failed transfer.
+        if (!isStudioRoute(url)) complete = false;
       }
     }
   };
   const workers = Array.from(
-    { length: Math.min(WARM_CONCURRENCY, STUDIO_WARM_URLS.length) },
+    { length: Math.min(WARM_CONCURRENCY, urls.length) },
     () => worker(),
   );
   await Promise.all(workers);
+  // Publish the shell only after its worker, WASM and lazy modules are all available.
+  // A download-only installation can still control other tabs while this build waits.
+  if (full && complete && !await cache.match(OFFLINE_STUDIO)) {
+    const shell = await cachedStudioShell(cache);
+    if (!shell) return false;
+    await cache.put(OFFLINE_STUDIO, shell);
+  }
+  return complete;
+}
+
+function isPreviousBuild(key) {
+  return key.startsWith('quire-pwa-') && key !== CACHE_NAME;
+}
+
+// The first visit after a deploy can be a landing or download page. Neither requests a full
+// warm-up. Carry an existing offline Studio and its used languages forward before activation.
+async function upgradeOfflineStudio(previous) {
+  const files = (await previous.keys()).map((request) => new URL(request.url).pathname);
+  const full = files.some((file) => file.startsWith('/assets/quire_wasm_bg-'));
+  const locales = [];
+  for (const [locale, url] of Object.entries(STUDIO_LOCALES)) {
+    if (files.some((file) => file.startsWith('/assets/' + locale + '-'))) locales.push(url);
+  }
+  if (!await warmStudioAssets({ full, locales, previous })) throw new Error('Incomplete offline update');
+}
+
+function downloadAssets() {
+  return STUDIO_WARM_URLS.filter((url) => url.startsWith('/assets/DownloadView-'));
+}
+
+async function installBuild() {
+  const old = (await caches.keys()).find(isPreviousBuild);
+  const cache = await caches.open(CACHE_NAME);
+  // Let all writes settle before deleting an incomplete replacement. The active worker
+  // keeps serving its own cache until the replacement is ready, even on quota failure.
+  const entries = await Promise.allSettled(PRECACHE_URLS.map((url) => cacheEntry(cache, url)));
+  if (old) {
+    try {
+      const failure = entries.find((item) => item.status === 'rejected');
+      if (failure) throw failure.reason;
+      await upgradeOfflineStudio(await caches.open(old));
+    } catch (error) {
+      await caches.delete(CACHE_NAME);
+      throw error;
+    }
+  }
+  // Let the browser activate updates after the last controlled tab closes. An open book
+  // can request an older, content-hashed preview module at any point in its lifetime.
 }
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) =>
-      Promise.allSettled(
-        PRECACHE_URLS.map(async (url) => {
-          // Content-hashed Vite entry assets are immutable, so reuse the browser HTTP cache
-          // instead of downloading them a second time on first visit.
-          const isStaticAsset = url.startsWith('/assets/') || url.startsWith('/fonts/');
-          const resp = await fetch(url, {
-            cache: url.startsWith('/assets/') ? 'default' : 'reload',
-          });
-          const cacheable = isStaticAsset
-            ? isCacheableAssetResponse(url, resp)
-            : resp.ok && !resp.redirected;
-          if (cacheable) {
-            await cache.put(url, resp);
-          }
-        }),
-      ),
-    ),
-  );
-  self.skipWaiting();
+  event.waitUntil(installBuild());
 });
+
+// A tab running this build can load another language while the previous worker still
+// controls its requests. Keep only this build's exact catalog hashes before retiring it.
+async function retireBuild(key) {
+  const previous = await caches.open(key);
+  for (const url of Object.values(STUDIO_LOCALES)) {
+    const catalog = await previous.match(url);
+    if (catalog && isCacheableAssetResponse(url, catalog) && !await caches.match(url, { cacheName: CACHE_NAME })) {
+      await putInCache(url, catalog);
+    }
+  }
+  await caches.delete(key);
+}
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))),
-    ),
+      Promise.all(keys.filter(isPreviousBuild).map(retireBuild)),
+    ).then(() => self.clients.claim()),
   );
-  self.clients.claim();
 });
 
 self.addEventListener('message', (event) => {
-  if (event.data && event.data.type === 'QUIRE_WARM_STUDIO') {
-    if (!studioWarmPromise) {
-      studioWarmPromise = warmStudioAssets()
-        .catch(() => {})
-        .finally(() => {
-          studioWarmPromise = null;
-        });
-    }
-    event.waitUntil(studioWarmPromise);
+  const downloadOnly = event.data?.type === 'QUIRE_WARM_DOWNLOAD';
+  if (downloadOnly || event.data?.type === 'QUIRE_WARM_STUDIO') {
+    // The first catalog can load before the worker controls the page. Only cache
+    // languages used by Studio, and only URLs from this build.
+    const { locale } = event.data;
+    const locales = typeof locale === 'string' && Object.hasOwn(STUDIO_LOCALES, locale)
+      ? [STUDIO_LOCALES[locale]]
+      : [];
+    // A reconnect or a second tab's locale can arrive during a failed transfer.
+    // Queue the next pass so both use the same concurrency bound and cache hits.
+    warmQueue = warmQueue
+      .then(() => warmStudioAssets({ full: !downloadOnly, locales }))
+      .catch(() => {});
+    event.waitUntil(warmQueue);
   }
 });
 
@@ -140,13 +229,24 @@ self.addEventListener('fetch', (event) => {
     url.pathname.startsWith('/samples/')
   ) {
     let pendingWrite;
-    const responsePromise = caches.match(request).then((cached) => {
+    // Use the same URL key as install and warm-up. Module and font requests can carry
+    // Origin, which otherwise misses a precached response served with Vary: Origin.
+    // A new HTML page may already reference modules staged by the waiting worker. Only
+    // content-addressed files can be shared between the installed and waiting releases.
+    const scope = url.pathname.startsWith('/assets/') ? undefined : { cacheName: CACHE_NAME };
+    const responsePromise = caches.match(request.url, scope).then((cached) => {
       if (cached && isCacheableAssetResponse(url.pathname, cached)) {
         return cached;
       }
       return fetch(request).then((resp) => {
         if (isCacheableAssetResponse(url.pathname, resp)) {
-          pendingWrite = putInCache(request, resp.clone());
+          pendingWrite = putInCache(request.url, resp.clone());
+          // An older tab can select a catalog whose hash changed in the waiting build.
+          const waiting = self.registration.waiting;
+          if (waiting) {
+            const locale = Object.keys(STUDIO_LOCALES).find((code) => STUDIO_LOCALES[code] === url.pathname);
+            if (locale) waiting.postMessage({ type: 'QUIRE_WARM_DOWNLOAD', locale });
+          }
         }
         return resp;
       });
@@ -162,27 +262,39 @@ self.addEventListener('fetch', (event) => {
     const responsePromise = fetch(request)
       .then((resp) => {
         if (resp.ok && !resp.redirected) {
-          pendingWrite = putInCache(url.pathname, resp.clone());
+          // The network can already be serving the next release. Never replace the installed
+          // HTML with one referencing modules that may not be available offline yet.
+          const copy = resp.clone();
+          pendingWrite = caches.match(url.pathname, { cacheName: CACHE_NAME })
+            .then(async (installed) => {
+              if (installed || (isStudioRoute(url.pathname) && !await isUsableEntry(url.pathname, copy))) return;
+              await putInCache(url.pathname, copy);
+            });
         }
         return resp;
       })
       .catch(async () => {
-        const isAppRoute =
-          url.pathname === '/studio' ||
-          url.pathname.startsWith('/studio/') ||
-          url.pathname === '/download' ||
-          url.pathname.startsWith('/download/');
-        const fallback = isAppRoute ? '/studio' : '/';
-        const exact = await caches.match(url.pathname);
+        const isAppRoute = isStudioRoute(url.pathname);
+        if (isAppRoute) {
+          // CacheStorage looks in creation order: prefer this build if it is complete,
+          // otherwise a fully warmed waiting build can serve this new navigation.
+          const ready = await caches.match(OFFLINE_STUDIO);
+          if (ready) return ready;
+        }
+        const cache = await caches.open(CACHE_NAME);
+        const exact = await cache.match(url.pathname);
         if (exact && !exact.redirected) return exact;
-        const fb = await caches.match(fallback);
-        if (fb && !fb.redirected) return fb;
+        const fallback = isAppRoute ? await cachedStudioShell(cache) : await cache.match('/');
+        if (fallback && !fallback.redirected) return fallback;
         return self.Response.error();
       });
     event.respondWith(responsePromise);
     event.waitUntil(responsePromise.then(() => pendingWrite).catch(() => {}));
     return;
   }
+
+  // A non-navigation GET must never populate an app shell or its readiness key.
+  if (isStudioRoute(url.pathname)) return;
 
   // Other same-origin GETs (icons, manifest, screenshots): network-first, cache fallback without HTML.
   let pendingWrite;
@@ -193,7 +305,7 @@ self.addEventListener('fetch', (event) => {
       }
       return resp;
     })
-    .catch(async () => (await caches.match(request)) ?? self.Response.error());
+    .catch(async () => (await caches.match(request, { cacheName: CACHE_NAME })) ?? self.Response.error());
   event.respondWith(responsePromise);
   event.waitUntil(responsePromise.then(() => pendingWrite).catch(() => {}));
 });

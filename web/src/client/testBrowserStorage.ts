@@ -107,8 +107,10 @@ class VirtualTransaction {
       put: (value: Row) => {
         writable();
         return issue('put', () => {
-          rows().set(value.id, structuredClone(value));
-          return value.id;
+          const key = value[this.idb.keyPaths.get(name) ?? 'id'];
+          if (typeof key !== 'string') throw new DOMException('Invalid key', 'DataError');
+          rows().set(key, structuredClone(value));
+          return key;
         });
       },
       delete: (key: string) => {
@@ -133,7 +135,7 @@ class VirtualTransaction {
     });
   }
 
-  private abort(error: DOMException): void {
+  abort(error = new DOMException('Transaction aborted', 'AbortError')): void {
     if (this.finished) return;
     this.finished = true;
     this.error = error;
@@ -145,6 +147,7 @@ class VirtualTransaction {
 
 /** Shared in-memory IndexedDB with the subset of `IDBFactory` the draft store uses. */
 export class VirtualIndexedDb {
+  readonly keyPaths = new Map<string, string>();
   private readonly stores = new Map<string, Map<string, Row>>();
   private version = 0;
   private readonly faults: Array<{ op: IdbFaultOp; mode: IdbFaultMode }> = [];
@@ -220,7 +223,8 @@ export class VirtualIndexedDb {
         const db = {
           onversionchange: null as Handler,
           objectStoreNames: { contains: (n: string) => this.stores.has(n) },
-          createObjectStore: (n: string) => {
+          createObjectStore: (n: string, options: { keyPath: string }) => {
+            this.keyPaths.set(n, options.keyPath);
             if (!this.stores.has(n)) this.stores.set(n, new Map());
             return {};
           },

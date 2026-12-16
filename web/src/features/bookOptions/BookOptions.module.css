@@ -8,19 +8,6 @@
   min-width: 0;
 }
 
-.textCommitWrap {
-  display: flex;
-  flex-direction: column;
-  gap: var(--q-space-1);
-  flex: 1 1 100%;
-  min-width: 0;
-}
-
-.textCommitWrap > [data-q-slot='input'] {
-  width: 100%;
-  min-width: 0;
-}
-
 .fieldError {
   font-size: var(--q-text-xs);
   line-height: var(--q-leading-xs);

@@ -263,6 +263,7 @@ fn smart_typography_reports_rules_nodes_and_pages_samples_by_chapter() {
 fn replace_reports_per_node_counts_whole_words_and_pages() {
     let mut session = common::make_session(many_chapter_work(30, 25), false).unwrap();
     let opts = |whole_word: bool, samples: SampleWindow| ReplaceOptions {
+        caption_placements: false,
         case_sensitive: true,
         include_titles: false,
         whole_word,

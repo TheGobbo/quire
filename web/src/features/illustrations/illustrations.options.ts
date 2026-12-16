@@ -17,14 +17,17 @@ import { type OptionsFieldDef, type OptionsSectionDef, QButton } from '@/ui';
 import { RotateCcw, RotateCw } from '@/ui/icons';
 import {
   computeCropRect,
+  cropDefaults,
+  isCropModified,
   cropPixelDimensions,
   type ImageDrafts,
   type ImagePreviewLink,
+  type ImageReadoutFlags,
   type ImageSpecValues,
   type ImageStageView,
+  type LiveImageMetrics,
 } from './illustrationsModel';
 import { IllustrationsCaptionField } from './IllustrationsCaptionField';
-import type { ImageReadoutFlags } from './IllustrationsResolution';
 import type { IllustrationCaptions } from './useIllustrationCaptions';
 import styles from './Illustrations.module.css';
 
@@ -33,10 +36,11 @@ export interface IllustrationsOptionsContext {
   values: ImageSpecValues;
   imageBounds: ImageBounds;
   layout: ImagePreviewLayout;
+  plateFrame?: LiveImageMetrics['plateFrame'];
   flags: ImageReadoutFlags;
   /** The last crop drag or step tried to shrink the frame past the largest zoom. */
   cropHitMax: boolean;
-  /** Live effective print DPI at the current crop/width (falls back to `item.effective_dpi`). */
+  /** Live DPI at the current crop/width. An explicit null means this use has no reading. */
   effectiveDpi?: number | null;
   captions: IllustrationCaptions;
   t: Translate;
@@ -102,7 +106,7 @@ export function buildIllustrationsSections(
   // marks it, so Page dims without a sentence; the Crop and Tone groups say why.
   const layoutOff = isHidden || isUnreadable;
   const offReason = isUnreadable
-    ? t('images.unreadable')
+    ? t(item.raster_overflow ? 'images.statusTooLarge' : 'images.unreadable')
     : isHidden
       ? t('images.hiddenLabel')
       : null;
@@ -111,20 +115,18 @@ export function buildIllustrationsSections(
     placement: values.placement,
     plateFit: values.plateFit,
     rotation: values.rotation,
-    srcW: item.width_px ?? 4,
-    srcH: item.height_px ?? 3,
-    frameW: 100,
-    frameH: (100 * layout.trim_height_mm) / Math.max(10, layout.trim_width_mm),
+    srcW: item.width_px ?? item.limits?.svg_viewport?.[0] ?? 4,
+    srcH: item.height_px ?? item.limits?.svg_viewport?.[1] ?? 3,
+    layout,
+    plateFrame: ctx.plateFrame,
+    caption: captions.stageCaption,
     zoom: values.zoom,
     offsetX: values.offsetX,
     offsetY: values.offsetY,
     minZoom: zoomBounds.min,
   });
   const cropPx = cropPixelDimensions(item, values.rotation, cropRect);
-  const cropModified =
-    Math.abs(values.zoom - zoomBounds.default) > 0.01 ||
-    Math.abs(values.offsetX) > 0.01 ||
-    Math.abs(values.offsetY) > 0.01;
+  const cropModified = isCropModified(values, imageBounds);
   const atSmallestCrop = cropHitMax || values.zoom >= zoomBounds.max - 1e-4;
   const toneReason = offReason ?? (isSvg ? t('images.toneVector') : null);
   const cropOff = () => layoutOff;
@@ -300,7 +302,7 @@ export function buildIllustrationsSections(
               onClick: () => {
                 onFollowView('image');
                 onCropHitMaxChange(false);
-                onCommit({ zoom: zoomBounds.default, offset_x: 0, offset_y: 0 });
+                onCommit(cropDefaults(imageBounds));
               },
             },
             t('common.reset'),
@@ -367,7 +369,7 @@ export function buildIllustrationsSections(
 
   const [placement, plateFit, alignment, caption] = pageFields;
   const [rotation, cropBase] = cropFields;
-  const cropDpi = effectiveDpi ?? item.effective_dpi ?? null;
+  const cropDpi = effectiveDpi === undefined ? item.effective_dpi : effectiveDpi;
   // Cropping to the smallest frame is allowed, so it is a note on the crop row, not an off state.
   const crop: IllustrationsField = {
     ...cropBase,
@@ -402,6 +404,7 @@ export function buildIllustrationsSections(
           ariaLabel: t('images.resolution'),
           control: 'custom',
           part: 'cap',
+          show: () => !item.raster_overflow,
           wide: true,
           render: () => resolution,
         },

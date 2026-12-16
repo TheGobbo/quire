@@ -28,7 +28,7 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
-import { createPortal } from 'react-dom';
+import { createPortal, flushSync } from 'react-dom';
 import type {
   BlockAlignPatch,
   EditBlockOptions,
@@ -40,8 +40,10 @@ import type {
 } from '@/client/types';
 import { QuickFindBar } from '@/features/editReview/QuickFindBar';
 import { SAMPLE_MANIFEST } from '@/features/tutorial/manifest';
-import { type MessageKey, type Translate, useI18n } from '@/i18n';
+import { type MessageKey, numberFormat, type Translate, useI18n } from '@/i18n';
+import { blockEnd, firstBlock } from '@/state/store/chapterWindow';
 import { remapDeletedBlockKey } from '@/state/store/runtimeHelpers';
+import { draftLostTarget } from '@/state/store/textWrites';
 import type { EditTextMark, TextDraft } from '@/state/store/types';
 import { findNodeSummary, nodeDisplayTitle } from '@/state/structureTree';
 import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
@@ -54,19 +56,21 @@ import {
   usePhoneLayout,
 } from '@/ui';
 import studioStyles from '@/components/studio.module.css';
+import { DraftRecovery } from './DraftRecovery';
 import { InlineRuns } from './InlineRuns';
+import { parseDraftKey } from './readingSync';
 import {
   getPhoneKeyBarHostSnapshot,
   setPhoneKeyBarHostEl,
   subscribePhoneKeyBarHost,
 } from './phoneKeyBarHost';
 import { preformattedEditFormat, preformattedEditorText } from './preformattedText';
-import { alignAttr, headingClass, ReadOnlyBlockContent } from './ReadOnlyBlockContent';
+import { alignAttr, CaptionRuns, headingClass, ReadOnlyBlockContent } from './ReadOnlyBlockContent';
 import {
   chapterHasCjk,
   findRichInlineKinds,
   findTouchedPlainSpans,
-  shouldShowBrowserCjkHint,
+  browserCjkHintSignature,
 } from './textViewCues';
 import styles from './TextEditView.module.css';
 
@@ -223,6 +227,8 @@ interface BlockCardProps {
   nodeId: number;
   block: ReadableBlock;
   draft: TextDraft | undefined;
+  detached: boolean;
+  saving: TextDraft | undefined;
   blockError: string | null;
   isExplicitlyActive: boolean;
   formatOverride: TextFormat | undefined;
@@ -256,7 +262,7 @@ interface BlockCardProps {
   onToggleKeepWithNext: (nodeId: number, blockIndex: number) => Promise<void>;
   onSplitAtHeading: (nodeId: number, blockIndex: number) => Promise<void>;
   onDeleteBlock: (nodeId: number, blockIndex: number) => void;
-  onOpenImages: (open: boolean, focusAssetId?: string | null) => void;
+  onOpenImages: (open: boolean, focusAssetId?: string | null, focusOccurrenceKey?: string) => void;
   onMarkClick: (key: string) => void;
   onSetTextDraft: (key: string, draft: TextDraft | string | null) => void;
   onClearBlockError: (key: string) => void;
@@ -276,6 +282,8 @@ const BlockCard = memo(function BlockCard({
   nodeId,
   block,
   draft,
+  detached,
+  saving,
   blockError,
   isExplicitlyActive,
   formatOverride,
@@ -321,7 +329,8 @@ const BlockCard = memo(function BlockCard({
   onSetMobileFormatOpenKey,
 }: BlockCardProps) {
   const draftKey = `${nodeId}:${block.index}`;
-  const isEditable = EDITABLE_KINDS.has(block.kind);
+  const blockNumber = numberFormat(locale, 0).format(block.index + 1);
+  const isEditable = !detached && EDITABLE_KINDS.has(block.kind);
   // The core keeps no alignment for preformatted text, so its editor has no format
   // or alignment switches.
   const isPreformatted = block.kind === 'preformatted';
@@ -331,7 +340,10 @@ const BlockCard = memo(function BlockCard({
     baseline,
   } = blockEditBaseline(block, draft?.format ?? formatOverride, defaultFormat);
   const draftValue = draft ? draft.value : baseline;
-  const isDirty = draft !== undefined && draft.value !== baseline;
+  // A refreshed paragraph can equal an unacknowledged draft. Keep Save and Discard
+  // available until the user resolves it, just as the navigation guard does.
+  const isDirty = draft !== undefined;
+  const submitted = saving?.value === draftValue && saving.format === effectiveFormat;
   const hasRemoveMe = tutorialActive && draftValue.includes(SAMPLE_MANIFEST.markerText);
   const isActive =
     isEditable &&
@@ -360,9 +372,10 @@ const BlockCard = memo(function BlockCard({
   const keptWithNext = isKeptWithNext && keepWithNextBlockedTip === null;
   const splitTip = hasAnyDraft ? t('structure.saveDraftsFirst') : t('edit.splitChapterTip');
 
-  const restoreEditFocus = () => {
+  const restoreEditFocus = (previous: Element) => {
     const blockIdx = block.index;
     window.requestAnimationFrame(() => {
+      if (document.activeElement !== document.body && document.activeElement !== previous) return;
       const editBtn = stageRef.current?.querySelector<HTMLButtonElement>(
         `[data-testid="edit-block-${nodeId}-${blockIdx}"]`,
       );
@@ -382,10 +395,10 @@ const BlockCard = memo(function BlockCard({
       `[data-testid="block-card-${nodeId}-${block.index}"]`,
     );
     const host = getPhoneKeyBarHostSnapshot();
-    const hadFocusInside = Boolean(
-      (card && card.contains(document.activeElement)) ||
-        (host && host.contains(document.activeElement)),
-    );
+    const focused = document.activeElement;
+    const hadFocusInside = card?.contains(focused) ||
+      (host?.contains(focused) &&
+        host.querySelector(`[data-testid="save-block-${nodeId}-${block.index}"]`));
     if (discardDraft) {
       onSetTextDraft(draftKey, null);
     }
@@ -398,45 +411,27 @@ const BlockCard = memo(function BlockCard({
       return copy;
     });
     onSetActiveBlockKey((cur) => (cur === draftKey ? null : cur));
-    if (hadFocusInside) {
-      restoreEditFocus();
+    if (hadFocusInside && focused) {
+      restoreEditFocus(focused);
     }
   };
 
   const commitDraft = async () => {
-    if (!isDirty) return;
-    const card = stageRef.current?.querySelector<HTMLElement>(
-      `[data-testid="block-card-${nodeId}-${block.index}"]`,
-    );
-    const host = getPhoneKeyBarHostSnapshot();
-    const hadFocusInside = Boolean(
-      (card && card.contains(document.activeElement)) ||
-        (host && host.contains(document.activeElement)),
-    );
-    const submittedValue = draftValue;
-    const submittedFormat = effectiveFormat;
+    if (!isDirty || submitted) return;
+    const gen = storeApi.getState().projectGen;
     const res = await onEditBlock(nodeId, block.index, {
-      newText: submittedValue,
-      format: submittedFormat,
+      newText: draftValue,
+      format: effectiveFormat,
     });
-    const latestDraft = storeApi.getState().textDrafts[draftKey];
+    const current = storeApi.getState();
     if (
       res !== null &&
-      latestDraft?.value === submittedValue &&
-      latestDraft?.format === submittedFormat
+      current.projectGen === gen &&
+      !current.savingText[draftKey] &&
+      current.textDrafts[draftKey]?.value === draftValue &&
+      current.textDrafts[draftKey]?.format === effectiveFormat
     ) {
-      onSetTextDraft(draftKey, null);
-      onSetPlainEnterErrorKey((cur) => (cur === draftKey ? null : cur));
-      onSetBlockFormatOverrides((prev) => {
-        if (!(draftKey in prev)) return prev;
-        const copy = { ...prev };
-        delete copy[draftKey];
-        return copy;
-      });
-      onSetActiveBlockKey((cur) => (cur === draftKey ? null : cur));
-      if (hadFocusInside) {
-        restoreEditFocus();
-      }
+      closeEditor(true);
     }
   };
 
@@ -485,24 +480,24 @@ const BlockCard = memo(function BlockCard({
     const synced =
       inserted &&
       el.value === expected &&
-      (expected === markupBaseline
+      (expected === markupBaseline && !saving
         ? storeApi.getState().textDrafts[draftKey] === undefined
         : storeApi.getState().textDrafts[draftKey]?.value === expected);
     if (!synced) {
       onSetTextDraft(
         draftKey,
-        expected === markupBaseline ? null : { value: expected, format: 'markup' },
+        expected === markupBaseline && !saving ? null : { value: expected, format: 'markup' },
       );
     }
     if (el.value === expected) {
       el.setSelectionRange(nextSelStart, nextSelEnd);
+    } else {
+      window.requestAnimationFrame(() => {
+        if (document.activeElement === el && el.value === expected) {
+          el.setSelectionRange(nextSelStart, nextSelEnd);
+        }
+      });
     }
-    window.requestAnimationFrame(() => {
-      el.focus();
-      if (el.value === expected) {
-        el.setSelectionRange(nextSelStart, nextSelEnd);
-      }
-    });
   };
 
   const triggerMarkupTool = (tool: MarkupToolId) => {
@@ -514,20 +509,20 @@ const BlockCard = memo(function BlockCard({
       const selStart = ta?.selectionStart ?? 0;
       const selEnd = ta?.selectionEnd ?? selStart;
       const canWrapImmediately = markupBaseline === block.text;
-      switchBlockFormat('markup');
-      window.requestAnimationFrame(() => {
-        const nextTa = stageRef.current?.querySelector<HTMLTextAreaElement>(
-          `[data-testid="block-editor-${nodeId}-${block.index}"]`,
-        );
-        if (!nextTa) return;
-        nextTa.focus();
-        if (canWrapImmediately) {
-          nextTa.setSelectionRange(selStart, selEnd);
-          if (tool !== 'ruby' || selEnd > selStart) {
-            applyMarkupTool(nextTa, tool);
-          }
+      // The selection belongs to this click. Commit the format change before
+      // wrapping it, so a later key cannot change the selection or its owner.
+      flushSync(() => switchBlockFormat('markup'));
+      const nextTa = stageRef.current?.querySelector<HTMLTextAreaElement>(
+        `[data-testid="block-editor-${nodeId}-${block.index}"]`,
+      );
+      if (!nextTa) return;
+      nextTa.focus();
+      if (canWrapImmediately) {
+        nextTa.setSelectionRange(selStart, selEnd);
+        if (tool !== 'ruby' || selEnd > selStart) {
+          applyMarkupTool(nextTa, tool);
         }
-      });
+      }
       return;
     }
     if (ta) applyMarkupTool(ta, tool);
@@ -656,7 +651,7 @@ const BlockCard = memo(function BlockCard({
     >
       <div className={styles.msGutter}>
         <QCheckbox
-          label={t('edit.selectBlockAria', { index: block.index })}
+          label={t('edit.selectBlockAria', { index: blockNumber })}
           hideLabel
           checked={isSelected}
           onChange={(c) => onToggleSelect(nodeId, block.index, c)}
@@ -668,7 +663,7 @@ const BlockCard = memo(function BlockCard({
             variant="ghost"
             size="xs"
             icon={<Pencil size={13} />}
-            ariaLabel={t('edit.editBlockAria', { index: block.index })}
+            ariaLabel={t('edit.editBlockAria', { index: blockNumber })}
             title={t('edit.editBlockTip')}
             testId={`edit-block-${nodeId}-${block.index}`}
             onClick={() => onOpenEditor(nodeId, block.index)}
@@ -680,7 +675,7 @@ const BlockCard = memo(function BlockCard({
             size="xs"
             pressed={keptWithNext}
             icon={<Link2 size={13} />}
-            ariaLabel={t('edit.keepWithNextAria', { index: block.index })}
+            ariaLabel={t('edit.keepWithNextAria', { index: blockNumber })}
             title={
               keepWithNextBlockedTip ??
               (keptWithNext ? t('edit.keepWithNextOnTip') : t('edit.keepWithNextOffTip'))
@@ -695,7 +690,7 @@ const BlockCard = memo(function BlockCard({
             variant="ghost"
             size="xs"
             icon={<Scissors size={13} />}
-            ariaLabel={t('edit.splitChapterAria', { index: block.index })}
+            ariaLabel={t('edit.splitChapterAria', { index: blockNumber })}
             title={
               block.can_split_chapter === true
                 ? splitTip
@@ -714,9 +709,9 @@ const BlockCard = memo(function BlockCard({
           variant="ghost"
           size="xs"
           icon={<Trash2 size={13} />}
-          ariaLabel={t('edit.deleteBlockAria', { index: block.index })}
-          title={t('common.delete')}
-          disabled={deleting}
+          ariaLabel={t('edit.deleteBlockAria', { index: blockNumber })}
+          title={draft ? t('toast.deleteBlockedByDrafts') : t('common.delete')}
+          held={deleting || Boolean(draft)}
           testId={`delete-block-${nodeId}-${block.index}`}
           onClick={() => onDeleteBlock(nodeId, block.index)}
         />
@@ -740,14 +735,22 @@ const BlockCard = memo(function BlockCard({
               variant="secondary"
               size="xs"
               testId={`open-image-block-${nodeId}-${block.index}`}
-              onClick={() => onOpenImages(true, parsedImage.assetId)}
+              onClick={() => onOpenImages(true, parsedImage.assetId, imageOcc?.occurrence_key)}
             >
               {t('images.openGallery')}
             </QButton>
           </div>
           {parsedImage.caption && (
             <div className={styles.msImageCaption} dir={bookDir}>
-              {parsedImage.caption}
+              {block.caption ? (
+                <CaptionRuns
+                  block={block}
+                  marks={blockMarks}
+                  footnoteLabel={footnoteLabel}
+                  showAfter={showResult}
+                  onClickMark={onMarkClick}
+                />
+              ) : parsedImage.caption}
             </div>
           )}
         </div>
@@ -804,7 +807,7 @@ const BlockCard = memo(function BlockCard({
                   }
                   dir={bookDir}
                   ariaLabel={t('edit.blockEditorAria', {
-                    index: block.index,
+                    index: blockNumber,
                     kind: BLOCK_KIND_KEYS[block.kind] ? t(BLOCK_KIND_KEYS[block.kind]) : block.kind,
                   })}
                   testId={`block-editor-${nodeId}-${block.index}`}
@@ -828,7 +831,7 @@ const BlockCard = memo(function BlockCard({
                     }
                     onSetTextDraft(
                       draftKey,
-                      next === baseline ? null : { value: next, format: effectiveFormat },
+                      next === baseline && !saving ? null : { value: next, format: effectiveFormat },
                     );
                   }}
                 />
@@ -967,7 +970,8 @@ const BlockCard = memo(function BlockCard({
                     size="xs"
                     icon={<Check size={13} />}
                     disabled={!isDirty}
-                    ariaLabel={t('edit.saveBlockAria', { index: block.index })}
+                    held={submitted}
+                    ariaLabel={t('edit.saveBlockAria', { index: blockNumber })}
                     title={isDirty ? t('edit.saveBlockTip') : t('edit.tip.nothingToSave')}
                     testId={`save-block-${nodeId}-${block.index}`}
                     onClick={commitDraft}
@@ -1043,7 +1047,8 @@ const BlockCard = memo(function BlockCard({
                       size="xs"
                       icon={<Check size={14} />}
                       disabled={!isDirty}
-                      ariaLabel={t('edit.saveBlockAria', { index: block.index })}
+                      held={submitted}
+                      ariaLabel={t('edit.saveBlockAria', { index: blockNumber })}
                       title={isDirty ? t('edit.saveBlockTip') : t('edit.tip.nothingToSave')}
                       testId={`save-block-${nodeId}-${block.index}`}
                       onClick={commitDraft}
@@ -1094,6 +1099,9 @@ const BlockCard = memo(function BlockCard({
           bookDir={bookDir}
           sceneBreakGlyph={sceneBreakGlyph}
           footnoteLabel={footnoteLabel}
+          marks={blockMarks}
+          showAfter={showResult}
+          onClickMark={onMarkClick}
         />
       )}
     </div>
@@ -1107,7 +1115,7 @@ export function TextEditView({
   dismissedCjkHintKey?: string | null;
   onDismissCjkHint?: (key: string) => void;
 } = {}) {
-  const { t, locale, formatNumber } = useI18n();
+  const { t, tp, locale, formatNumber } = useI18n();
   const storeApi = useStudioStoreApi();
   const {
     runtime,
@@ -1121,6 +1129,9 @@ export function TextEditView({
     focusedBlock,
     pendingTextScrollBlock,
     projectGen,
+    openingProject,
+    textRewrite,
+    savingText,
     textSelection,
     textDrafts,
     textEditFormat,
@@ -1163,6 +1174,9 @@ export function TextEditView({
     focusedBlock: s.focusedBlock,
     pendingTextScrollBlock: s.pendingTextScrollBlock,
     projectGen: s.projectGen,
+    openingProject: s.openingProject,
+    textRewrite: s.textRewrite,
+    savingText: s.savingText,
     textSelection: s.textSelection,
     textDrafts: s.textDrafts,
     textEditFormat: s.textEditFormat,
@@ -1219,6 +1233,7 @@ export function TextEditView({
   }, [structure, selectedNodeId]);
 
   const chapterNodeId = activeChapter?.node_id ?? null;
+  const chapterStart = activeChapter ? firstBlock(activeChapter) : 0;
   const selectedIndices = useMemo(
     () =>
       new Set(textSelection && textSelection.nodeId === chapterNodeId ? textSelection.indices : []),
@@ -1234,13 +1249,9 @@ export function TextEditView({
   const [mobileFormatOpenKey, setMobileFormatOpenKey] = useState<string | null>(null);
   const activeChapterHasCjk = useMemo(() => chapterHasCjk(activeChapter), [activeChapter]);
 
-  const [deleting, setDeleting] = useState(false);
-  const deletingRef = useRef(false);
-  const pendingDeleteRemapRef = useRef<{
-    nodeId: number;
-    deletedIndices: number[];
-    prevChapter: typeof activeChapter;
-  } | null>(null);
+  const deleting = textRewrite !== null;
+  const editorInert = openingProject || textRewrite === 'all' || (deleting && textRewrite === chapterNodeId);
+  const selectedDraft = Array.from(selectedIndices).some((i) => textDrafts[`${chapterNodeId}:${i}`]);
 
   const applyDeleteRemap = useCallback((deletedNodeId: number, deletedIndices: number[]) => {
     const deletedSet = new Set(deletedIndices);
@@ -1260,19 +1271,6 @@ export function TextEditView({
     });
   }, []);
 
-  useLayoutEffect(() => {
-    const pending = pendingDeleteRemapRef.current;
-    if (
-      !pending ||
-      activeChapter === pending.prevChapter ||
-      activeChapter?.node_id !== pending.nodeId
-    ) {
-      return;
-    }
-    pendingDeleteRemapRef.current = null;
-    applyDeleteRemap(pending.nodeId, pending.deletedIndices);
-  }, [activeChapter, applyDeleteRemap]);
-
   const splittingRef = useRef(false);
   const hasAnyDraft = Object.keys(textDrafts).length > 0;
   const runSplitAtHeading = useCallback(
@@ -1290,53 +1288,30 @@ export function TextEditView({
   );
 
   const runDelete = useCallback(
-    async (deletedIndices: number[], remove: () => Promise<unknown>) => {
-      if (deletingRef.current) return;
-      deletingRef.current = true;
-      setDeleting(true);
-      const liveChapter = storeApi.getState().activeChapter;
-      const deletedNodeId = liveChapter?.node_id ?? null;
-      if (deletedNodeId !== null) {
-        pendingDeleteRemapRef.current = {
-          nodeId: deletedNodeId,
-          deletedIndices,
-          prevChapter: liveChapter,
-        };
-      }
-      try {
-        await remove();
-        if (deletedNodeId === null) {
-          setActiveBlockKey(null);
-        }
-      } finally {
-        pendingDeleteRemapRef.current = null;
-        deletingRef.current = false;
-        setDeleting(false);
-      }
+    async (nodeId: number, indices: number[], batch: boolean) => {
+      const removed = batch ? await deleteBlocks(nodeId, indices) : await deleteBlock(nodeId, indices[0]);
+      if (!removed || storeApi.getState().projectGen !== projectGen) return;
+      applyDeleteRemap(nodeId, indices);
     },
-    [storeApi],
+    [deleteBlocks, deleteBlock, storeApi, projectGen, applyDeleteRemap],
   );
 
   const deleteSingleBlock = useCallback(
-    (nodeId: number, blockIndex: number) => {
-      void runDelete([blockIndex], () => deleteBlock(nodeId, blockIndex));
-    },
-    [runDelete, deleteBlock],
+    (nodeId: number, blockIndex: number) => void runDelete(nodeId, [blockIndex], false),
+    [runDelete],
   );
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const sheetRef = useRef<HTMLDivElement | null>(null);
 
   const openBlockEditor = useCallback((nodeId: number, blockIndex: number) => {
-    const key = `${nodeId}:${blockIndex}`;
-    setActiveBlockKey(key);
-    setPlainEnterErrorKey(null);
-    window.requestAnimationFrame(() => {
-      const ta = stageRef.current?.querySelector<HTMLTextAreaElement>(
-        `[data-testid="block-editor-${nodeId}-${blockIndex}"]`,
-      );
-      ta?.focus();
+    flushSync(() => {
+      setActiveBlockKey(`${nodeId}:${blockIndex}`);
+      setPlainEnterErrorKey(null);
     });
+    stageRef.current?.querySelector<HTMLTextAreaElement>(
+      `[data-testid="block-editor-${nodeId}-${blockIndex}"]`,
+    )?.focus();
   }, []);
 
   const scrollTopRef = useRef(0);
@@ -1477,13 +1452,15 @@ export function TextEditView({
         clearPendingTextScroll(pending.token);
       }
     } else {
-      const saved = state.textScrollTops[chapterNodeId] ?? 0;
-      if (stageRef.current) setStageScrollProgrammatic(stageRef.current, saved);
-      else scrollTopRef.current = saved;
+      const saved = state.textScrollPositions[chapterNodeId];
+      const top = saved?.first === chapterStart ? saved.top : 0;
+      if (stageRef.current) setStageScrollProgrammatic(stageRef.current, top);
+      else scrollTopRef.current = top;
     }
-    return () => setTextScrollTop(projectGen, chapterNodeId, scrollTopRef.current);
+    return () => setTextScrollTop(projectGen, chapterNodeId, scrollTopRef.current, chapterStart);
   }, [
     chapterNodeId,
+    chapterStart,
     projectGen,
     storeApi,
     setTextScrollTop,
@@ -1528,8 +1505,9 @@ export function TextEditView({
       return;
     }
     const id = window.requestAnimationFrame(() => {
+      const target = `${focusedBlock.nodeId}-${focusedBlock.blockIndex}`;
       const el = document.querySelector(
-        `[data-testid="block-card-${focusedBlock.nodeId}-${focusedBlock.blockIndex}"]`,
+        `[data-testid="moved-draft-${target}"], [data-testid="block-card-${target}"]`,
       );
       if (el) {
         scrollElementIntoContainer(el, {
@@ -1550,9 +1528,20 @@ export function TextEditView({
     [patchEditTool],
   );
 
+  const detached = useMemo(() => {
+    const keys = new Set<string>();
+    if (!activeChapter) return keys;
+    for (const [key, draft] of Object.entries(textDrafts)) {
+      const target = parseDraftKey(key);
+      if (target?.nodeId === activeChapter.node_id &&
+        draftLostTarget(draft, activeChapter, target.blockIndex)) keys.add(key);
+    }
+    return keys;
+  }, [activeChapter, textDrafts]);
+
   const phoneKeyBarKey = useMemo(() => {
-    if (!isPhone || !activeChapter) return null;
-    if (activeBlockKey) {
+    if (!isPhone || !activeChapter || editorInert) return null;
+    if (activeBlockKey && !detached.has(activeBlockKey)) {
       const matched = activeChapter.blocks.find(
         (b) => EDITABLE_KINDS.has(b.kind) && `${activeChapter.node_id}:${b.index}` === activeBlockKey,
       );
@@ -1564,26 +1553,20 @@ export function TextEditView({
     for (const block of activeChapter.blocks) {
       if (!EDITABLE_KINDS.has(block.kind)) continue;
       const key = `${activeChapter.node_id}:${block.index}`;
-      const draft = textDrafts[key];
-      const { baseline: base } = blockEditBaseline(
-        block,
-        draft?.format ?? blockFormatOverrides[key],
-        textEditFormat,
-      );
-      const dirty = draft !== undefined && draft.value !== base;
+      if (detached.has(key)) continue;
       const hasErr = (textBlockErrors[key] ?? null) !== null || plainEnterErrorKey === key;
-      if (dirty || hasErr) return key;
+      if (textDrafts[key] || hasErr) return key;
     }
     return null;
   }, [
     isPhone,
     activeChapter,
+    editorInert,
+    detached,
     activeBlockKey,
     editPeeking,
     inspectorPeekActive,
     textDrafts,
-    blockFormatOverrides,
-    textEditFormat,
     textBlockErrors,
     plainEnterErrorKey,
   ]);
@@ -1609,36 +1592,18 @@ export function TextEditView({
   const footnoteLabel = t('edit.footnoteBadge');
   const tutorialActive = tutorialStep !== null;
 
-  const chapterPreviewWarnings =
-    chapterPreview && chapterPreview.node_id === activeChapter.node_id
-      ? chapterPreview.structured_warnings
-      : null;
-  const compiledWarnings = diagnostics?.structured_warnings ?? null;
-  const volumePreviewWarnings = chapterPreview?.structured_warnings ?? null;
-  const cjkWarningSignature = (
-    chapterPreviewWarnings ??
-    compiledWarnings ??
-    volumePreviewWarnings ??
-    []
-  )
-    .filter((w) => w.code === 'missing_glyphs')
-    .map((w) =>
-      w.detail?.kind === 'missing_glyphs'
-        ? `${w.detail.distinct_count}:${w.detail.samples}`
-        : w.message,
-    )
-    .join('|');
+  const ownPreview = chapterPreview?.node_id === activeChapter.node_id ? chapterPreview : null;
+  const cjkWarningSignature = browserCjkHintSignature({
+    runtimeMode: runtime?.mode,
+    canTypeset,
+    chapterHasCjk: activeChapterHasCjk,
+    chapterPreviewWarnings: ownPreview?.structured_warnings,
+    partialPreview: Boolean(ownPreview && (ownPreview.truncated || ownPreview.page_offset > 0)),
+    compiledWarnings: diagnostics?.structured_warnings,
+    volumePreviewWarnings: chapterPreview?.structured_warnings,
+  });
   const cjkHintKey = `${projectGen}:${cjkWarningSignature}`;
-  const showCjkFallbackHint =
-    dismissedCjkHintKey !== cjkHintKey &&
-    shouldShowBrowserCjkHint({
-      runtimeMode: runtime?.mode,
-      canTypeset,
-      chapterHasCjk: activeChapterHasCjk,
-      chapterPreviewWarnings,
-      compiledWarnings,
-      volumePreviewWarnings,
-    });
+  const showCjkFallbackHint = cjkWarningSignature !== null && dismissedCjkHintKey !== cjkHintKey;
 
   const toggleHeaderMarkupMode = () => {
     const next: TextFormat = textEditFormat === 'markup' ? 'plain' : 'markup';
@@ -1647,9 +1612,22 @@ export function TextEditView({
     setPlainEnterErrorKey(null);
   };
 
+  const titleHit = reviewPanel === null && activeChapterMarks.title?.some((mark) => mark.current);
+  const chapterMeta = tp('edit.chapterMeta', activeChapter.word_count, {
+    id: activeChapter.node_id,
+    kind: NODE_KIND_KEYS[activeChapter.kind]
+      ? t(NODE_KIND_KEYS[activeChapter.kind])
+      : activeChapter.kind,
+    count: formatNumber(activeChapter.word_count, 0),
+  });
+
   return (
-    <div className={styles.textViewShell} data-testid="text-edit-view">
-      <div className={styles.edTextHead}>
+    <div
+      className={`${styles.textViewShell} ${reviewPanel !== null ? styles.edReview : ''}`}
+      data-testid="text-edit-view"
+      inert={editorInert}
+    >
+      <div className={styles.edTextHead} data-q-slot="pane-header">
         <div className={styles.editorContainer}>
           {selectedContainer && (
             <div className={`${studioStyles.banner} ${studioStyles.inlineBanner}`}>
@@ -1675,18 +1653,30 @@ export function TextEditView({
           )}
 
           <div className={styles.editorHeader} data-sticky-header="">
-            <h2 className={styles.editorTitle} title={nodeDisplayTitle(activeChapter)}>
-              {nodeDisplayTitle(activeChapter)}
-            </h2>
-            <span className={styles.editorMeta}>
-              {t('edit.chapterMeta', {
-                id: activeChapter.node_id,
-                kind: NODE_KIND_KEYS[activeChapter.kind]
-                  ? t(NODE_KIND_KEYS[activeChapter.kind])
-                  : activeChapter.kind,
-                words: formatNumber(activeChapter.word_count, 0),
-              })}
-            </span>
+            <div className={styles.editorIdentity}>
+              <h2
+                className={styles.editorTitle}
+                data-find-hit={titleHit || undefined}
+                ref={(heading) => {
+                  if (!heading) return;
+                  heading.title = heading.textContent ?? '';
+                  const hit = titleHit && heading.querySelector('mark[aria-current=true]');
+                  if (hit) scrollElementIntoContainer(hit, { container: heading, inline: 'nearest' });
+                  else heading.scrollLeft = 0;
+                }}
+              >
+                <InlineRuns
+                  fallbackText={activeChapterMarks.title ? activeChapter.title : nodeDisplayTitle(activeChapter)}
+                  footnoteLabel={footnoteLabel}
+                  marks={activeChapterMarks.title}
+                  showAfter={showResult}
+                  onClickMark={handleMarkClick}
+                />
+              </h2>
+              <span className={styles.editorMeta} title={chapterMeta}>
+                {chapterMeta}
+              </span>
+            </div>
 
             <div className={styles.editorHeaderActions}>
               {reviewPanel !== null && (
@@ -1708,11 +1698,12 @@ export function TextEditView({
                 size="xs"
                 pressed={textEditFormat === 'markup'}
                 icon={<Code2 size={13} />}
+                ariaLabel={t('edit.markupMode')}
                 title={t('edit.markupModeTip')}
                 testId="btn-toggle-markup-mode"
                 onClick={toggleHeaderMarkupMode}
               >
-                {t('edit.markupMode')}
+                <span className={styles.editorMarkupLabel}>{t('edit.markupMode')}</span>
               </QButton>
 
               {selectedIndices.size > 0 && (
@@ -1720,11 +1711,12 @@ export function TextEditView({
                   variant="danger"
                   size="xs"
                   icon={<Trash2 size={13} />}
-                  disabled={deleting}
+                  held={deleting || selectedDraft}
+                  title={selectedDraft ? t('toast.deleteBlockedByDrafts') : undefined}
                   testId="btn-delete-selected-blocks"
                   onClick={() => {
                     const indices = Array.from(selectedIndices);
-                    void runDelete(indices, () => deleteBlocks(activeChapter.node_id, indices));
+                    void runDelete(activeChapter.node_id, indices, true);
                   }}
                 >
                   {t('edit.deleteSelectedBlocks')} ({selectedIndices.size})
@@ -1760,7 +1752,7 @@ export function TextEditView({
             </div>
           )}
 
-          <QuickFindBar />
+          <QuickFindBar stageRef={stageRef} activeBlockKey={activeBlockKey} editorInert={editorInert} />
         </div>
       </div>
 
@@ -1771,10 +1763,18 @@ export function TextEditView({
         onScroll={handleStageScroll}
       >
         <div className={styles.editorContainer} data-testid="manuscript-column">
+          {chapterStart > 0 && (
+            <QButton variant="secondary" size="sm" testId="btn-load-earlier-blocks" onClick={() => void loadMoreBlocks('before')}>
+              {t('edit.loadEarlierBlocks')} ({formatNumber(chapterStart, 0)})
+            </QButton>
+          )}
           <div
             ref={sheetRef}
-            className={`${styles.manuscriptSheet} ${reviewPanel !== null ? styles.edReview : ''}`}
+            className={styles.manuscriptSheet}
           >
+            {Array.from(detached, (key) => (
+              <DraftRecovery key={key} draftKey={key} text={textDrafts[key].value} />
+            ))}
             {activeChapter.blocks.map((block) => {
               const draftKey = `${activeChapter.node_id}:${block.index}`;
               const assetId = block.kind === 'image' ? block.asset_id?.trim() || null : null;
@@ -1785,6 +1785,8 @@ export function TextEditView({
                   nodeId={activeChapter.node_id}
                   block={block}
                   draft={textDrafts[draftKey]}
+                  detached={detached.has(draftKey)}
+                  saving={savingText[draftKey]}
                   blockError={textBlockErrors[draftKey] ?? null}
                   isExplicitlyActive={activeBlockKey === draftKey}
                   formatOverride={blockFormatOverrides[draftKey]}
@@ -1837,9 +1839,9 @@ export function TextEditView({
             })}
           </div>
 
-          {activeChapter.blocks.length < activeChapter.total_blocks && (
-            <QButton variant="secondary" size="sm" testId="btn-load-more-blocks" onClick={loadMoreBlocks}>
-              {t('edit.loadMoreBlocks')} ({activeChapter.blocks.length}/{activeChapter.total_blocks})
+          {blockEnd(activeChapter) < activeChapter.total_blocks && (
+            <QButton variant="secondary" size="sm" testId="btn-load-more-blocks" onClick={() => void loadMoreBlocks()}>
+              {t('edit.loadMoreBlocks')} ({formatNumber(blockEnd(activeChapter), 0)}/{formatNumber(activeChapter.total_blocks, 0)})
             </QButton>
           )}
         </div>

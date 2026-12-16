@@ -1,8 +1,9 @@
 import { Download, Layers, Play, Ruler, SlidersHorizontal } from '@/ui/icons';
+import { printPass } from '@/features/printSummary';
 import { useI18n } from '@/i18n';
 import { isImposedViewCurrent } from '@/state/store/helpers';
 import { useStudioShallow } from '@/state/studioStore';
-import { QButton, QToolbar, QToolbarGroup, QToolbarSeparator } from '@/ui';
+import { QButton, QToolbar, QToolbarGroup, QToolbarSeparator, useToolbarContext } from '@/ui';
 import styles from '@/components/studio.module.css';
 import { MarkSwitches } from './MarkSwitches';
 import { ribbonCmdProps } from './ribbonLabels';
@@ -16,7 +17,8 @@ import { SheetControls } from './SheetControls';
  */
 export function ImpositionTab() {
   const { locale, t } = useI18n();
-  const cmdLabel = (label: string) => ribbonCmdProps(label, locale, styles.ribbonBtnWide);
+  const { variant } = useToolbarContext();
+  const cmdLabel = (label: string, ariaLabel?: string) => ribbonCmdProps(label, locale, ariaLabel);
   const {
     volumeSettings,
     compileState,
@@ -42,6 +44,9 @@ export function ImpositionTab() {
   }));
   const imp = volumeSettings?.imposition;
   const disabled = !imp;
+  const pass = printPass(t, imp?.duplex_mode);
+  const download = t('impose.downloadImposed');
+  const sheet = t('impose.group.sheet');
   // Busy covers structural work (an auto-split, a regroup) whose end discards compiled output, so
   // an output command clicked meanwhile would be lost.
   const working = compileState === 'imposing' || compileState === 'compiling' || busyLabel !== null;
@@ -53,7 +58,7 @@ export function ImpositionTab() {
       scrollLeftLabel={t('ribbon.scrollLeft')}
       scrollRightLabel={t('ribbon.scrollRight')}
     >
-        <QToolbarGroup label={t('impose.group.sheet')} disabled={disabled}>
+        <QToolbarGroup label={variant === 'sheet' && pass ? `${sheet} · ${pass}` : sheet} disabled={disabled}>
           <SheetControls
             variant="ribbon"
             imp={imp}
@@ -114,19 +119,19 @@ export function ImpositionTab() {
             title={sheetsCurrent ? t('common.upToDate') : t('tip.imposeView')}
             disabled={disabled || working || sheetsCurrent}
             testId="ribbon-impose-view"
-            onClick={() => void imposeActiveVolume(false)}
+            onClick={() => void imposeActiveVolume()}
             {...cmdLabel(t('impose.imposeAndView'))}
           />
-          {/* Download PDF never disables for being current: it is the one-click export. */}
+          {/* Print Sheets PDF never disables for being current: it is the one-click export. */}
           <QButton
             variant="ribbonPrimary"
             sheetFooter
             icon={<Download />}
-            title={t('tip.imposeDownload')}
+            title={pass ?? t('tip.imposeDownload')}
             disabled={disabled || working}
             testId="ribbon-impose-download"
             onClick={() => void requestExportPdf('imposed')}
-            {...cmdLabel(t('impose.downloadImposed'))}
+            {...cmdLabel(download, pass ? `${download} · ${pass}` : undefined)}
           />
         </QToolbarGroup>
       </QToolbar>

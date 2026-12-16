@@ -1,8 +1,10 @@
+mod binding;
 pub mod bounds;
 pub mod imposition;
 pub mod layout;
 mod lenient;
 pub mod lines;
+mod page_range;
 pub mod work;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -34,8 +36,8 @@ pub use layout::{
     ImageSpecPatch, LayoutSpec, MAX_IMAGE_CAPTION_CHARS, MAX_OCCURRENCE_CAPTION_OVERRIDES,
     OpeningLeadIn, OpeningLeadInStyle, PageArtworkFit, PageArtworkFraming, PageArtworkFramingPatch,
     PageDirection, PageNumberPosition, RunningHeadRecto, SourceWritingMode, TextCase,
-    TextDirection, TocConfig, TocStyle, format_f64_compact, normalize_hex_color,
-    validate_text_field,
+    TextDirection, TocConfig, TocStyle, format_f64_compact, initial_asset_letter,
+    normalize_hex_color, validate_text_field,
 };
 pub use lines::{
     LastLineMeasure, TAB_STOP_COLUMNS, code_language_hint, display_columns, expand_tabs,
@@ -43,6 +45,7 @@ pub use lines::{
     normalize_preformatted, plain_lines, preformatted_inlines, preformatted_plain_text,
     split_inline_lines, trim_blank_edge_lines,
 };
+pub(crate) use page_range::{PageRangeSegment, RangeLimit, expand_page_range};
 pub use work::{
     Asset, AssetId, AssetStore, Block, Caption, ChapterLabelWord, Inline, LiteraryNode,
     MAX_TREE_DEPTH, NodeId, NodeKind, OrderedListStyle, PlainInlineSpan, PlainSpanKind,
@@ -70,6 +73,10 @@ pub struct PhysicalBook {
     pub id: u32,
     pub title: String,
     pub subtitle: Option<String>,
+    /// Only generated lines carry their source. A subtitle without a pattern is literal,
+    /// including in older archives that only stored the printed line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtitle_pattern: Option<String>,
     pub author_line: Option<String>,
     pub node_ids: Vec<NodeId>,
     #[serde(default)]
@@ -161,6 +168,10 @@ pub struct PdfSourceInfo {
     pub max_page_height_mm: Option<f64>,
     #[serde(default)]
     pub mixed_page_sizes: bool,
+    /// Rebuilt from the source PDF on open. Uniform books need no table.
+    #[serde(skip)]
+    #[cfg_attr(feature = "ts-rs", ts(skip))]
+    pub(crate) page_sizes_mm: std::sync::Arc<[(f64, f64)]>,
 }
 
 impl PdfSourceInfo {
@@ -235,6 +246,60 @@ impl ProjectSource {
             Self::Literary(w) => w.source_page_direction,
             Self::PreTypesetPdf(p) => p.source_page_direction,
         }
+    }
+}
+
+/// A deliberate exclusion remains distinct from a gap in a split plan. A surviving
+/// chapter identifies its book even if removing an earlier book renumbers the volumes.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(crate) struct ChapterExclusions {
+    pub(crate) ids: BTreeSet<NodeId>,
+    pub(crate) anchors: BTreeMap<NodeId, NodeId>,
+}
+
+impl ChapterExclusions {
+    pub(crate) fn exclude(&mut self, id: NodeId, anchor: Option<NodeId>) {
+        self.ids.insert(id);
+        self.redirect_anchor(id, anchor);
+        if let Some(anchor) = anchor {
+            self.anchors.insert(id, anchor);
+        }
+    }
+
+    pub(crate) fn remove(&mut self, id: &NodeId) {
+        self.ids.remove(id);
+        self.anchors.remove(id);
+    }
+
+    pub(crate) fn redirect_anchor(&mut self, old: NodeId, replacement: Option<NodeId>) {
+        self.anchors.retain(|_, anchor| {
+            if *anchor == old {
+                let Some(new) = replacement else {
+                    return false;
+                };
+                *anchor = new;
+            }
+            true
+        });
+    }
+
+    pub(crate) fn prune(&mut self, project: &Project, nodes: &HashMap<NodeId, &LiteraryNode>) {
+        self.ids.retain(|id| {
+            nodes
+                .get(id)
+                .is_some_and(|n| n.children.is_empty() || !n.blocks.is_empty())
+        });
+        if self.ids.is_empty() {
+            self.anchors.clear();
+            return;
+        }
+        self.retain_unassigned(&project.included_leaf_set_with_map(nodes));
+    }
+
+    pub(crate) fn retain_unassigned(&mut self, assigned: &HashSet<NodeId>) {
+        self.ids.retain(|id| !assigned.contains(id));
+        self.anchors
+            .retain(|id, anchor| self.ids.contains(id) && assigned.contains(anchor));
     }
 }
 
@@ -319,6 +384,7 @@ impl Project {
             id: 1,
             title: work.metadata.title.clone(),
             subtitle: None,
+            subtitle_pattern: None,
             author_line: work.metadata.authors.first().cloned(),
             node_ids,
             toc: TocConfig::default(),
@@ -358,6 +424,7 @@ impl Project {
             id: 1,
             title: title.clone(),
             subtitle: None,
+            subtitle_pattern: None,
             author_line: authors.first().cloned(),
             node_ids: Vec::new(),
             toc: TocConfig::default(),
@@ -434,6 +501,13 @@ impl Project {
     /// Returns the set of `AssetId`s actually referenced by this project's volumes, blocks,
     /// or `image_overrides` so `.quire` archive export omits unused local library assets.
     pub fn referenced_custom_asset_ids(&self) -> HashSet<AssetId> {
+        self.referenced_custom_asset_ids_for(&self.volumes)
+    }
+
+    pub(crate) fn referenced_custom_asset_ids_for(
+        &self,
+        volumes: &[PhysicalBook],
+    ) -> HashSet<AssetId> {
         fn collect_block_images(blocks: &[Block], out: &mut HashSet<AssetId>) {
             for b in blocks {
                 match b {
@@ -461,7 +535,7 @@ impl Project {
                 refs.insert(aid.clone());
             }
         }
-        for vol in &self.volumes {
+        for vol in volumes {
             for aid in vol.layout.layout_artwork_assets() {
                 refs.insert(aid.clone());
             }
@@ -472,34 +546,16 @@ impl Project {
     /// Returns the lowercased set of font families referenced by any volume's body typography,
     /// chapter heading font, or typographic drop cap.
     pub fn referenced_font_families(&self) -> HashSet<String> {
+        self.referenced_font_families_for(&self.volumes)
+    }
+
+    pub(crate) fn referenced_font_families_for(&self, volumes: &[PhysicalBook]) -> HashSet<String> {
         let mut fams = HashSet::new();
         if self.is_pdf() {
             return fams;
         }
-        for vol in &self.volumes {
-            let body = vol.layout.font_family.trim();
-            if !body.is_empty() {
-                fams.insert(body.to_lowercase());
-            }
-            for font in [&vol.layout.chapter_heading_font, &vol.layout.monospace_font]
-                .into_iter()
-                .flatten()
-            {
-                let trimmed = font.trim();
-                if !trimmed.is_empty() {
-                    fams.insert(trimmed.to_lowercase());
-                }
-            }
-            if let DropCapStyle::Typographic {
-                font_family: Some(ref dc_font),
-                ..
-            } = vol.layout.drop_cap
-            {
-                let trimmed = dc_font.trim();
-                if !trimmed.is_empty() {
-                    fams.insert(trimmed.to_lowercase());
-                }
-            }
+        for vol in volumes {
+            fams.extend(vol.layout.selected_fonts().map(str::to_lowercase));
         }
         fams
     }
@@ -821,7 +877,7 @@ impl Project {
             .collect()
     }
 
-    fn included_leaf_set_with_map(
+    pub(crate) fn included_leaf_set_with_map(
         &self,
         node_map: &HashMap<NodeId, &LiteraryNode>,
     ) -> HashSet<NodeId> {
@@ -854,9 +910,24 @@ impl Project {
         work: &Work,
         node_map: &HashMap<NodeId, &LiteraryNode>,
     ) -> HashMap<u32, BTreeSet<NodeId>> {
-        let mut in_books: Vec<HashSet<NodeId>> = Vec::with_capacity(self.volumes.len());
+        Self::containers_continued_for(work, &self.volumes, node_map)
+    }
+
+    /// Resolve divider ownership from the first included leaf in either draft or applied books.
+    pub(crate) fn containers_continued_for(
+        work: &Work,
+        volumes: &[PhysicalBook],
+        node_map: &HashMap<NodeId, &LiteraryNode>,
+    ) -> HashMap<u32, BTreeSet<NodeId>> {
+        if work.tree.iter().all(|node| node.children.is_empty()) {
+            return volumes
+                .iter()
+                .map(|vol| (vol.id, BTreeSet::new()))
+                .collect();
+        }
+        let mut in_books: Vec<HashSet<NodeId>> = Vec::with_capacity(volumes.len());
         let mut leaf_to_volumes: HashMap<NodeId, Vec<usize>> = HashMap::new();
-        for (vol_idx, vol) in self.volumes.iter().enumerate() {
+        for (vol_idx, vol) in volumes.iter().enumerate() {
             let expanded = Work::expand_node_ids_with_map(&vol.node_ids, node_map)
                 .unwrap_or_else(|_| vol.node_ids.clone());
             let mut set = HashSet::with_capacity(expanded.len());
@@ -868,7 +939,7 @@ impl Project {
             in_books.push(set);
         }
 
-        let mut continued_by_idx: Vec<BTreeSet<NodeId>> = vec![BTreeSet::new(); self.volumes.len()];
+        let mut continued_by_idx: Vec<BTreeSet<NodeId>> = vec![BTreeSet::new(); volumes.len()];
         let mut first_leaf: HashMap<NodeId, NodeId> = HashMap::new();
 
         fn walk(
@@ -916,7 +987,7 @@ impl Project {
             &mut continued_by_idx,
         );
 
-        self.volumes
+        volumes
             .iter()
             .zip(continued_by_idx)
             .map(|(vol, set)| (vol.id, set))
@@ -1127,6 +1198,7 @@ mod tests {
                 page_width_mm: 148.0,
                 page_height_mm: 210.0,
                 mixed_page_sizes: false,
+                page_sizes_mm: Default::default(),
                 max_page_width_mm: None,
                 max_page_height_mm: None,
             },

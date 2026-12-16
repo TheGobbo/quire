@@ -1,4 +1,5 @@
 import type { CSSProperties, ReactNode } from 'react';
+import { FoldGuides } from '@/components/FoldGuides';
 import { DiagramBook } from '@/ui/diagram';
 import type { SheetDiagramGeo } from './imposeDiagramGeometry';
 import type { ImposePreviewTab } from './imposeOptionsModel';
@@ -6,6 +7,33 @@ import styles from './ImposeOptions.module.css';
 
 type CssVars = CSSProperties & Record<`--${string}`, string | number | undefined>;
 type DataAttrs = Record<`data-${string}`, string | number | undefined>;
+
+/** Shared by the light table and creep diagrams. Padding has no page number. */
+export function SheetNumber({ label, angle }: { label: number | null; angle: number }) {
+  if (label === null) return null;
+  return (
+    <span
+      className={styles.dgBlockNumber}
+      data-page-label={label}
+      style={{ transform: `rotate(${angle}deg)` }}
+    >
+      {label}
+      {angle !== 0 && (
+        <i className={styles.dgCellBaseline} data-testid="impose-preview-turned-baseline" />
+      )}
+    </span>
+  );
+}
+
+export function SheetGuides({ g }: { g: SheetDiagramGeo }) {
+  return (
+    <FoldGuides
+      testId="schematic-guides"
+      vertical={g.vFolds.map((x) => x / g.W)}
+      horizontal={g.hFolds.map((y) => y / g.H)}
+    />
+  );
+}
 
 export interface ImposeFigureProps {
   /** The preview view this figure draws (`data-tab`). */
@@ -33,6 +61,7 @@ export interface ImposeSheetFigureProps extends Omit<ImposeFigureProps, 'childre
   g: SheetDiagramGeo;
   rotated: boolean;
   ariaLabel: string;
+  tip?: string;
   children: ReactNode;
 }
 
@@ -41,7 +70,7 @@ export interface ImposeSheetFigureProps extends Omit<ImposeFigureProps, 'childre
  * Rotate view turns the drawing a quarter and swaps the frame. `data-frame` is the drawn frame,
  * width then height, in drawing units.
  */
-export function ImposeSheetFigure({ g, rotated, ariaLabel, data, children, ...figure }: ImposeSheetFigureProps) {
+export function ImposeSheetFigure({ g, rotated, ariaLabel, tip, data, children, ...figure }: ImposeSheetFigureProps) {
   const w = rotated ? g.H : g.W;
   const h = rotated ? g.W : g.H;
   return (
@@ -54,7 +83,7 @@ export function ImposeSheetFigure({ g, rotated, ariaLabel, data, children, ...fi
         ...data,
       }}
     >
-      <DiagramBook scale={g.scale} w={w} h={h} ariaLabel={ariaLabel}>
+      <DiagramBook scale={g.scale} w={w} h={h} ariaLabel={ariaLabel} tip={tip}>
         <div
           className={rotated ? `${styles.rot} ${styles.rotOn}` : styles.rot}
           style={{ '--x-w': g.W, '--x-h': g.H } as CssVars}
