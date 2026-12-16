@@ -484,7 +484,7 @@ export function ImposeOptionsDialog() {
   const atDefaults = !hasTextDraft && isImposeOptionsAtDefaults(imp, caliperMm, bounds);
 
   const format = imp.format ?? 'folio';
-  const defaultCreepView: CreepView = format === 'folio' ? 'stacked' : 'sheet';
+  const defaultCreepView: CreepView = format === 'folio' ? 'edge' : 'sheet';
   const creepView = creepPick && creepPick.format === format ? creepPick.view : defaultCreepView;
 
   // When the guided tutorial asks the user to configure Sewing Marks inside Impose Options,

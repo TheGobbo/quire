@@ -1662,6 +1662,10 @@ test.describe('French on a narrow touch screen', () => {
     await openImposeOptions(page, portrait);
     for (const section of ['creep', 'marks']) {
       await openOptionsSection(page, section, 'impose-options-dialog');
+      if (section === 'creep') {
+        await expect(page.getByTestId('impose-preview-creep')).toHaveAttribute('data-view', 'edge');
+        await page.getByTestId('impose-preview-creep-view-stacked').click();
+      }
       const selected = page.locator(`[data-section-tab="${section}"][aria-selected="true"]`);
       await expect(selected).toBeInViewport({ ratio: 1 });
       await page.setViewportSize({ width: portrait.height, height: portrait.width });
