@@ -195,6 +195,7 @@ export type {
   PresetExported,
   PresetInspection,
   PresetImpositionSpec,
+  PresetKeptSettings,
   PresetLayoutSpec,
   PresetPageArtworkFraming,
   PresetTocConfig,

@@ -169,6 +169,60 @@ test.describe('Style & Imposition Presets and Staged Replace Manuscript Source',
     await expect(id('select-impose-format')).toContainText('Folio');
   });
 
+  test('a preset names the print settings a book keeps before and after Apply', async ({ page }) => {
+    await openStudio(page, { width: 1366, height: 768 });
+    const title = 'Kept press proof';
+    await importPdfFromWelcome(page, 'kept.pdf', buildSamplePdf({ title, pages: 16 }), title);
+    const id = (name: string) => page.getByTestId(name);
+    const options = async () => {
+      await id('ribbon-tab-impose').click();
+      await id('ribbon-impose-options').click();
+      await openOptionsSection(page, 'signatures', 'impose-options-dialog');
+    };
+    const load = async () => {
+      await id('ribbon-tab-file').click();
+      await id('ribbon-style-presets').click();
+      await id('preset-tab-apply').click();
+      await id('preset-apply-input').setInputFiles({
+        name: 'four.json',
+        mimeType: 'application/json',
+        buffer: Buffer.from('{"schema_version":1,"name":"Four","imposition":{"sheets_per_signature":4}}'),
+      });
+    };
+
+    // A book without settings of its own takes the preset whole.
+    await load();
+    await expect(id('preset-apply-summary')).toContainText('4 sh/sig');
+    await expect(id('preset-kept')).toHaveCount(0);
+    await id('preset-dialog-close').click();
+    await page.getByRole('button', { name: 'Discard', exact: true }).click();
+
+    await options();
+    const range = id('input-page-range');
+    const schedule = id('input-custom-signatures');
+    await range.fill('1-12');
+    await range.press('Enter');
+    await schedule.fill('2, 1');
+    await schedule.press('Enter');
+    await id('impose-options-close').click();
+    await dismissVisibleNotices(page);
+
+    await load();
+    const kept = id('preset-kept');
+    await expect(kept).toContainText('2, 1');
+    await expect(kept).toContainText('1-12');
+    await expect(id('preset-apply-summary')).not.toContainText('sh/sig');
+    await id('preset-apply-submit').click();
+    await expect(id('preset-dialog-close')).toHaveText('Close');
+    await expect(kept).toContainText('2, 1');
+    await expect(kept).toContainText('1-12');
+    expectCleanAudit(await auditLayout(page), 'preset with kept settings');
+    await id('preset-dialog-close').click();
+    await options();
+    await expect(range).toHaveValue('1-12');
+    await expect(schedule).toHaveValue(/^2,\s*1$/);
+  });
+
   test('exports and applies .quire-preset.json across literary RTL and pre-typeset PDF books with Preset Report', async ({
     page,
     context,

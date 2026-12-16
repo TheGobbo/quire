@@ -4,11 +4,14 @@ import type {
   ExportPresetArgs,
   PresetInspection,
   PresetApplied,
+  PresetKeptSettings,
   VolumeEstimate,
 } from '@/client/types';
 import { copyTextToClipboard } from '@/ui/clipboard';
 import { useI18n, type I18nContextValue } from '@/i18n';
 import { printMode } from '@/features/printSummary';
+import { cutText } from '@/features/bookOptions/bookOptionsModel';
+import { SOURCE_ROTATION_LABELS } from '@/features/imposeOptions/imposeOptionsModel';
 import {
   QBadge,
   QButton,
@@ -80,6 +83,37 @@ export function formatPresetReportText(
   const lines = localizePresetReportLines(report, i18n);
   const header = i18n.t('preset.reportCopyHeader', { name: report.preset_name });
   return [header, ...lines.map((line) => `- ${line}`)].join('\n');
+}
+
+/** The books the current target covers that keep settings of their own over the preset. */
+export function keptForTarget(
+  kept: readonly PresetKeptSettings[],
+  volumeId: number | null,
+): readonly PresetKeptSettings[] {
+  return volumeId === null ? kept : kept.filter((book) => book.volume_id === volumeId);
+}
+
+/** Longest schedule or page range shown whole; the rest stays in Impose & Sewing Options. */
+const KEPT_VALUE_CHARS = 48;
+
+/** What one book keeps, named the way Impose & Sewing Options and Book Pages name it. */
+export function keptFacts(
+  book: PresetKeptSettings,
+  { t, formatNumber }: Pick<I18nContextValue, 't' | 'formatNumber'>,
+): string[] {
+  const facts: string[] = [];
+  if (book.custom_signatures) {
+    const sheets = book.custom_signatures.map((n) => formatNumber(n, 0)).join(', ');
+    facts.push(`${t('impose.customSigs')}: ${cutText(sheets, KEPT_VALUE_CHARS)}`);
+  }
+  if (book.page_range) {
+    facts.push(`${t('impose.pageRange')}: ${cutText(book.page_range, KEPT_VALUE_CHARS)}`);
+  }
+  if (book.source_rotation) {
+    facts.push(`${t('impose.sourceRotation')}: ${t(SOURCE_ROTATION_LABELS[book.source_rotation])}`);
+  }
+  if (book.artwork_framing) facts.push(t('preset.keptFraming'));
+  return facts;
 }
 
 export interface PresetBodyProps {
@@ -212,6 +246,11 @@ export function PresetBody({
   const inspection = parsedPreset?.ok ? parsedPreset.inspection : null;
   const summary = inspection?.preset;
   const checking = Boolean(applyState.filename && !parsedPreset);
+  const targetVolumeId = multiVolume && applyState.scope === 'volume' ? applyState.volumeId : null;
+  const kept = lastApplied?.kept ?? keptForTarget(inspection?.kept ?? [], targetVolumeId);
+  const targetCount = targetVolumeId === null ? volumes.length : 1;
+  // The preset's sheet count prints nowhere when every target book has its own schedule.
+  const countPrints = kept.filter((book) => book.custom_signatures).length < targetCount;
 
   return (
     <div className={styles.body} data-testid="preset-body">
@@ -369,10 +408,12 @@ export function PresetBody({
                     </>
                   )}
                   <QBadge tone="neutral">
-                    {t('preset.factImpose', {
-                      format: formatImpositionFormatName(summary.imposition.format, t),
-                      sheets: formatNumber(summary.imposition.sheets_per_signature, 0),
-                    })}
+                    {countPrints
+                      ? t('preset.factImpose', {
+                          format: formatImpositionFormatName(summary.imposition.format, t),
+                          sheets: formatNumber(summary.imposition.sheets_per_signature, 0),
+                        })
+                      : formatImpositionFormatName(summary.imposition.format, t)}
                   </QBadge>
                   <QBadge tone="neutral">
                     {t('preset.factSheet', {
@@ -406,6 +447,23 @@ export function PresetBody({
                     </>
                   )}
                 </div>
+                {kept.length > 0 && (
+                  <div className={styles.kept} role="status" data-testid="preset-kept">
+                    <span className={styles.keptTitle}>{t('preset.keptHeading')}</span>
+                    <ul className={styles.reportList}>
+                      {kept.map((book) => (
+                        <li key={book.volume_id} data-testid={`preset-kept-${book.volume_id}`}>
+                          {multiVolume && (
+                            <strong>
+                              {volumeOptions.find((v) => v.value === String(book.volume_id))?.label}:{' '}
+                            </strong>
+                          )}
+                          {keptFacts(book, i18n).join(' · ')}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
                 {!lastApplied && inspection.structured_warnings.length > 0 && (
                   <div className={styles.reportCard} role="status">
                     <ul className={styles.reportList}>

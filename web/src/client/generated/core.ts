@@ -1780,7 +1780,25 @@ include_direction?: boolean, };
 
 export type InspectPresetArgs = { preset_json: string, };
 
-export type PresetInspection = { preset: CraftPreset, structured_warnings: Array<StructuredWarning>, };
+export type PresetInspection = { preset: CraftPreset, 
+/**
+ * Settings each book of the open project would keep, for the books that keep any.
+ */
+kept: Array<PresetKeptSettings>, structured_warnings: Array<StructuredWarning>, };
+
+export type PresetKeptSettings = { volume_id: number, 
+/**
+ * Sheets in each signature, which print instead of the preset's `sheets_per_signature`.
+ */
+custom_signatures?: Array<number> | null, page_range?: string | null, 
+/**
+ * Turn of the source pages, for PDF projects only.
+ */
+source_rotation?: SourceRotation | null, 
+/**
+ * Whether Title, End or divider artwork keeps a framing the preset does not replace.
+ */
+artwork_framing: boolean, };
 
 export type ApplyPresetArgs = { 
 /**
@@ -1803,7 +1821,11 @@ export type PresetApplied = { preset_name: string,
  * Volumes whose settings changed. Empty when the preset already matched, in which case the
  * apply leaves history and `state_version` untouched.
  */
-volumes_updated: Array<number>, direction_applied: boolean, pdf_imposition_only: boolean, state_version: number, warnings: Array<string>, structured_warnings: Array<StructuredWarning>, };
+volumes_updated: Array<number>, 
+/**
+ * Settings the target books kept, for the books that keep any.
+ */
+kept: Array<PresetKeptSettings>, direction_applied: boolean, pdf_imposition_only: boolean, state_version: number, warnings: Array<string>, structured_warnings: Array<StructuredWarning>, };
 
 export type ReplaceImageConflictPolicy = "preserve_quire_replaced" | "overwrite_with_incoming";
 
