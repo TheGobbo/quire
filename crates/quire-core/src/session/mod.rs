@@ -2151,6 +2151,7 @@ fn summarize_siblings(
     preceding_sibling: Option<&LiteraryNode>,
     owner_volumes: &HashMap<NodeId, usize>,
     resolved_titles: &HashMap<NodeId, String>,
+    own_words: &HashMap<NodeId, usize>,
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
 ) -> Vec<NodeSummary> {
     nodes
@@ -2172,23 +2173,26 @@ fn summarize_siblings(
                 .is_empty()
                 .then(|| resolved_titles.get(&node.id).cloned())
                 .flatten();
+            let children = summarize_siblings(
+                &node.children,
+                None,
+                owner_volumes,
+                resolved_titles,
+                own_words,
+                image_overrides,
+            );
             NodeSummary {
                 id: node.id,
                 kind: node.kind,
                 title: node.title.clone(),
                 display_title,
-                word_count: node.word_count(),
+                word_count: own_words.get(&node.id).copied().unwrap_or(0)
+                    + children.iter().map(|child| child.word_count).sum::<usize>(),
                 block_count: node.blocks.len(),
                 opening_letter: crate::typeset::markup::opening_letter(node, image_overrides)
                     .map(|ch| ch.to_string()),
                 can_merge_with_previous: can_merge,
-                children: summarize_siblings(
-                    &node.children,
-                    None,
-                    owner_volumes,
-                    resolved_titles,
-                    image_overrides,
-                ),
+                children,
             }
         })
         .collect()
@@ -2255,6 +2259,68 @@ mod tests {
         let mut session = QuireSession::new();
         session.load_project_archive(&archive).unwrap();
         session
+    }
+
+    /// One reading of the text feeds the book total, the volume estimates and the tree.
+    #[test]
+    fn structure_report_word_counts_match_the_manuscript() {
+        let chapter = |id: u32, words: usize, children: Vec<LiteraryNode>| LiteraryNode {
+            id: NodeId(id),
+            kind: NodeKind::Chapter,
+            title: format!("Chapter {id}"),
+            blocks: vec![Block::paragraph(vec![Inline::Text("word ".repeat(words))])],
+            children,
+        };
+        let work = Work {
+            tree: vec![
+                chapter(
+                    1,
+                    40,
+                    vec![chapter(2, 30, Vec::new()), chapter(3, 7, Vec::new())],
+                ),
+                chapter(4, 25, Vec::new()),
+            ],
+            ..Default::default()
+        };
+        let mut session = QuireSession::new();
+        session.replace_project(Project::from_work(work), AssetStore::default());
+        session
+            .set_physical_splits(
+                [vec![NodeId(1), NodeId(2), NodeId(3)], vec![NodeId(4)]]
+                    .into_iter()
+                    .map(|node_ids| crate::structure::PhysicalSplitSpec {
+                        title: "Book".into(),
+                        subtitle: None,
+                        author_line: None,
+                        node_ids,
+                        include_toc: None,
+                        toc: None,
+                    })
+                    .collect(),
+            )
+            .unwrap();
+
+        for words in [25usize, 60] {
+            if words != 25 {
+                session
+                    .edit_block(NodeId(4), 0, "word ".repeat(words))
+                    .unwrap();
+            }
+            let report = session.inspect_structure(0, 10).unwrap();
+            let work = session.project().unwrap().work().unwrap();
+            assert_eq!(report.total_words, 77 + words);
+            assert_eq!(report.total_words, work.total_words());
+            let tree: Vec<_> = report.tree.iter().map(|n| n.word_count).collect();
+            assert_eq!(tree, [77, words]);
+            let children: Vec<_> = report.tree[0]
+                .children
+                .iter()
+                .map(|n| n.word_count)
+                .collect();
+            assert_eq!(children, [30, 7]);
+            let volumes: Vec<_> = report.volumes.iter().map(|v| v.word_count).collect();
+            assert_eq!(volumes, [77, words]);
+        }
     }
 
     #[test]
