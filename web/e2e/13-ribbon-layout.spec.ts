@@ -58,17 +58,19 @@ function measureTab(page: Page, tab: string): Promise<TabMetrics> {
   return page.evaluate((tabId) => {
     const toolbar = document.querySelector<HTMLElement>(`[data-testid="ribbon-panel-${tabId}"]`)!;
     const rect = (el: Element) => el.getBoundingClientRect();
-    const toolbarStyle = getComputedStyle(toolbar);
+    const rootStyle = getComputedStyle(document.documentElement);
     const readTokenPx = (name: string) => {
-      const raw = toolbarStyle.getPropertyValue(name).trim();
+      const raw = rootStyle.getPropertyValue(name).trim();
       const px = Number.parseFloat(raw);
       if (!Number.isFinite(px) || px <= 0) {
         throw new Error(`Missing or invalid ribbon CSS token ${name}: ${JSON.stringify(raw)}`);
       }
       return px;
     };
-    const btnW = readTokenPx('--q-ribbon-btn-w');
-    const btnWWide = readTokenPx('--q-ribbon-btn-w-wide');
+    // Only File uses compact widths. A tab's own CSS cannot redefine its expected width.
+    const compactFile = tabId === 'file' && matchMedia('(max-width: 1180px)').matches;
+    const btnW = readTokenPx(compactFile ? '--q-ribbon-btn-w-compact' : '--q-ribbon-btn-w');
+    const btnWWide = readTokenPx(compactFile ? '--q-ribbon-btn-w-compact-wide' : '--q-ribbon-btn-w-wide');
     const commands = [
       ...toolbar.querySelectorAll<HTMLElement>(
         '[data-q-slot="button"][data-q-variant="ribbon"], [data-q-slot="button"][data-q-variant="ribbonPrimary"]',

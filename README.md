@@ -35,8 +35,10 @@ quire calibrate --out calibration-a4.pdf --flip short  # one A4 duplex sheet to 
 
 ## Save and reopen a book
 
-Choose **File > Save** or press **Ctrl+S** (**Cmd+S** on Mac). In Text, Save first applies
-the paragraph you’re editing. Use **Apply** or **Ctrl/Cmd+Enter** to apply just that paragraph.
+Choose **File > Save** or press **Ctrl+S** (**Cmd+S** on Mac) in the book or ribbon.
+The shortcut is inactive in dialogs and in other tools’ text fields, such as Find.
+In Text, Save first applies the paragraph you’re editing. Use **Apply** or
+**Ctrl/Cmd+Enter** to apply just that paragraph.
 If other drafts remain or a paragraph needs correction, choose **Review drafts**.
 
 - **Browser Mode** automatically saves applied changes in this browser. Save confirms the latest
