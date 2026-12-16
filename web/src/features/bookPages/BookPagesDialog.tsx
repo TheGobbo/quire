@@ -43,6 +43,7 @@ import {
   type BookPagesView,
   framingForBookPageTarget,
   framingPatchForTarget,
+  isArtworkOnAnotherPage,
   keyToRailId,
   moveAddedPage,
   pageArtworkMinZoom,
@@ -1036,7 +1037,10 @@ export function BookPagesDialog() {
               })}
             </p>
             {!isDefaultPageFraming(currentFraming) && <p>{t('pageDesign.overwriteReset')}</p>}
-            <p>{t('pageDesign.overwriteOthers')}</p>
+            {/* Another book's pages are not loaded here, so with several books the line always shows. */}
+            {(multiBook || (layout && isArtworkOnAnotherPage(layout, activeTarget, pendingOverwrite.assetId))) && (
+              <p>{t('pageDesign.overwriteOthers')}</p>
+            )}
           </div>
         )}
       </QDialog>
