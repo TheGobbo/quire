@@ -60,7 +60,7 @@ it.each([false, true])('reveals saved tutorial changes once without disturbing a
     const rows = marked();
     expect(rows.map((el) => el.dataset.testid)).toEqual([`override-row-${first}`, `override-row-${first + 2}`]);
     expect(reveal).toHaveBeenCalledExactlyOnceWith(rows[0], {
-      block: 'center', container: host.querySelector('[data-testid="craft-inspector-body"]'),
+      block: 'center', centerThrough: rows.at(-1), container: host.querySelector('[data-testid="craft-inspector-body"]'),
     });
     expect(document.activeElement).toBe(editor);
     expect(store.getState().selectedNodeId).toBe(1);
