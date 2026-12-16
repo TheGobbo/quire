@@ -340,7 +340,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
   const overrideCount = volumeSettings ? scope.printedCount : null;
   const bounds = volumeSettings?.bounds ?? structure?.bounds;
   const nudge = useNudgePreview();
-  const { changedChapters, onSpacingApplied } = useTutorialSpacing();
+  const { changedChapters, onSpacingApplied, onTuneOverride } = useTutorialSpacing();
 
   // When first compile completes and replaces the state card, move focus to the first section head
   // only if focus was inside the state card or on document.body (never steal focus from Left Pane/Ribbon).
@@ -794,6 +794,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
               onTuneChapter={(nodeId) => {
                 void selectNode(nodeId);
                 openInspector({ addSections: ['overrides'] });
+                onTuneOverride?.(nodeId);
               }}
               resetKey={resetKey}
             />

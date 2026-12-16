@@ -30,12 +30,17 @@ it('compares each accepted spacing edit with the chapters just before it, even a
     const compiled = await client.compileBook(1);
     const layout = (ids: number[]) => ({
       ...compiled.diagnostics,
+      chapters: [1, 2].map((node_id) => ({
+        node_id, title: 'Chapter ' + node_id, start_page: 4 * node_id - 3, end_page: 4 * node_id,
+        page_span: 4, trailing_lines: 2, trailing_fill_ratio: 0.1,
+      })),
       short_trailing_pages: ids.map((node_id) => ({
         node_id, title: 'Chapter ' + node_id, page: 2 * node_id, trailing_lines: 2, trailing_fill_ratio: 0.1,
       })),
     });
     store.setState({
       structure, capabilities: structure.capabilities, activeVolumeId: 1, volumeSettings: settings, compileState: 'ready',
+      selectedNodeId: 1, compiledPdfBytes: compiled.pdfBytes, canvasView: 'spread',
       tutorialStep: STEPS.findIndex((s) => s.id === 'endings'), tutorialBookOpen: true,
       inspectorOpen: true, inspectorOpenSections: ['trailing'], diagnostics: layout([1]),
     });
@@ -53,7 +58,7 @@ it('compares each accepted spacing edit with the chapters just before it, even a
     ]) {
       const remaining = before.filter((id) => !resolved.includes(id));
       act(() => store.setState({
-        volumeSettings: settings, diagnostics: layout(before), inspectorOpenSections: ['trailing'], inspectorReveal: null,
+        selectedNodeId: 1, volumeSettings: settings, diagnostics: layout(before), inspectorOpenSections: ['trailing'], inspectorReveal: null,
       }));
       const actions = before.map((node_id) => ({
         node_id, title: 'Chapter ' + node_id, before_trailing_lines: 2, resolved: resolved.includes(node_id),
@@ -73,7 +78,27 @@ it('compares each accepted spacing edit with the chapters just before it, even a
       expect([...host.querySelectorAll<HTMLElement>('[data-tutorial-change]')].map((el) => el.dataset.testid))
         .toEqual(resolved.map((id) => 'override-row-' + id));
       expect(store.getState().inspectorOpenSections).toContain('overrides');
+      const target = resolved.includes(2) ? 2 : 1;
+      const result = () => host.querySelector('[data-testid="tutorial-result"]')!.textContent;
+      expect(result()).toContain('Chapter ' + target);
+      const tune = host.querySelector<HTMLButtonElement>(`[data-tutorial-target="override-tune-${target}"]`)!;
+      const saved = store.getState().volumeSettings;
+      await act(async () => tune.click());
+      expect(store.getState().selectedNodeId).toBe(target);
+      expect(store.getState().volumeSettings).toBe(saved);
+      expect(result()).toContain('only to this chapter');
     }
+    // After Back the saved adjustments are still readable, without claiming a new edit.
+    await act(async () => store.setState({ tutorialStep: null, inspectorOpen: false, inspectorOpenSections: [] }));
+    await act(async () => store.setState({ tutorialStep: STEPS.findIndex((s) => s.id === 'endings') }));
+    expect(store.getState().inspectorOpen).toBe(false);
+    const replay = host.querySelector<HTMLButtonElement>('[data-testid="tutorial-show-overrides"]')!;
+    await act(async () => replay.click());
+    expect(store.getState().inspectorOpenSections).toContain('overrides');
+    expect(host.querySelectorAll('[data-tutorial-change]')).toHaveLength(2);
+    const result = host.querySelector('[data-testid="tutorial-result"]')!.textContent;
+    expect(result).toContain('Tune');
+    expect(result).not.toContain('→');
   } finally {
     act(() => root.unmount());
     handle.dispose();

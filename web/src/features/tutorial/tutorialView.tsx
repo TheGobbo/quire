@@ -1,5 +1,5 @@
 import { type ReactNode, type Ref, useLayoutEffect, useRef } from 'react';
-import type { WidowOrphanIssue } from '@/client/types';
+import type { ChapterMetrics, WidowOrphanIssue } from '@/client/types';
 import { type MessageKey, type Translate, useI18n } from '@/i18n';
 import { QButton, type TrackedBox } from '@/ui';
 import {
@@ -77,6 +77,8 @@ export interface GuideState {
   breaks?: readonly WidowOrphanIssue[];
   sewingSide?: number | null;
   endings?: ReturnType<typeof changedEndings>;
+  tuneChapter?: Pick<ChapterMetrics, 'node_id' | 'title'>;
+  spacingSeen?: boolean;
   practice?: ParagraphPractice['phase'];
   /** Title of the chapter to return to, while another one is open in Text. */
   firstChapter?: string;
@@ -105,6 +107,7 @@ export interface GuideActions {
   next: () => void;
   locate: () => void;
   showLines?: () => void;
+  showOverrides?: () => void;
   close: () => void;
   toggleList: () => void;
   jump: (index: number) => void;
@@ -233,16 +236,19 @@ function LessonContext({ step, state }: { step: TutorialStep; state: GuideState 
   return <p className={styles.text}>{stepBody(t, step, state)}</p>;
 }
 
-function LessonResult({ state, compact = false, strip = false, showLines }: {
+function LessonResult({ state, compact = false, strip = false, actions }: {
   state: GuideState;
   compact?: boolean;
   strip?: boolean;
-  showLines?: () => void;
+  actions: GuideActions;
 }) {
   const { t } = useI18n();
   const { result, quotes, breaks } = state;
   if (!result) return null;
-  const endings = result === 'tutorial.result.endings' && state.endings;
+  const spacing = result === 'tutorial.result.endings';
+  const { endings, tuneChapter, spacingSeen } = state;
+  const replay = spacing ? actions.showOverrides : result === 'tutorial.result.break' ? actions.showLines : undefined;
+  const replayLabel = spacing ? t('inspector.tab.overrides') : t('tutorial.showLines');
   const changedQuotes = result === 'tutorial.result.edit' && quotes;
   const lines = result === 'tutorial.result.break' && breaks;
   const widow = lines && lines.find((issue) => issue.kind === 'widow');
@@ -255,20 +261,25 @@ function LessonResult({ state, compact = false, strip = false, showLines }: {
     <Container role="status" data-testid="tutorial-result" className={styles.result}>
       {widow && <span><strong>{t('tutorial.widow', { page: widow.page })}</strong> {t('tutorial.widowLine')}</span>}
       {orphan && <span><strong>{t('tutorial.orphan', { page: orphan.page })}</strong> {t('tutorial.orphanLine')}</span>}
-      {endings && (
+      {spacing && (
         <>
-          <span><strong>{t('tutorial.endings.count', { before: endings.before, after: endings.after })}</strong></span>
-          <span>{t('tutorial.endings.applied', { section: t('inspector.tab.overrides') })}</span>
+          {endings ? <span><strong>{t('tutorial.endings.count', { before: endings.before, after: endings.after })}</strong></span>
+            : <span>{summary}</span>}
+          {tuneChapter && <span>{t('tutorial.endings.tune', {
+            action: t('inspector.overrideTune'), chapter: t('tutorial.literal', { text: tuneChapter.title }),
+          })}</span>}
+          {spacingSeen && <span>{t('tutorial.endings.applied')}</span>}
         </>
       )}
-      {!endings && !widow && !orphan && summary}
+      {!spacing && !widow && !orphan && summary}
       {!compact && state.sample !== null && result === 'tutorial.result.saved' && <MarkerExcerpt sample={state.sample} saved />}
       {!compact && changedQuotes && <QuoteExcerpt quote={quotes} applied />}
-      {lines && showLines && (
-        <QButton variant="ghost" size="xs" icon={<Eye size={14} />} testId="tutorial-show-lines"
-          ariaLabel={strip ? t('tutorial.showLines') : undefined} title={strip ? t('tutorial.showLines') : undefined}
-          className={styles.replay} onClick={showLines}>
-          {strip ? undefined : t('tutorial.showLines')}
+      {replay && (
+        <QButton variant="ghost" size="xs" icon={<Eye size={14} />}
+          testId={spacing ? 'tutorial-show-overrides' : 'tutorial-show-lines'}
+          ariaLabel={strip ? replayLabel : undefined} title={strip ? replayLabel : undefined}
+          className={styles.replay} onClick={replay}>
+          {strip ? undefined : replayLabel}
         </QButton>
       )}
     </Container>
@@ -347,7 +358,7 @@ function CurrentTask({ step, state, actions, expanded, pin }: {
   const { t } = useI18n();
   // The raised guide already owns the instruction or result, including any replay action.
   if (expanded) return <>{t(step.title)}</>;
-  if (state.result) return <LessonResult state={state} compact strip={!pin} showLines={actions.showLines} />;
+  if (state.result) return <LessonResult state={state} compact strip={!pin} actions={actions} />;
   const row = step.rows[state.latched];
   if (!row) return <>{t(step.title)}</>;
   return <Instruction row={row} state={state} locate={actions.locate} compact />;
@@ -580,7 +591,7 @@ export function GuideBody({
             ) : (
               <>
                 {state.result ? (
-                  <LessonResult state={state} showLines={actions.showLines} />
+                  <LessonResult state={state} actions={actions} />
                 ) : (
                   <LessonContext step={step} state={state} />
                 )}

@@ -1140,6 +1140,12 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
         before: shortTrailing, after: 1, chapters: chapters.filter((id) => id !== remaining.node_id),
       });
       expect(tightenRow.done(partial, ctx)).toBe(true);
+      const different = {
+        ...partial,
+        diagnostics: { ...partial.diagnostics, short_trailing_pages: [{ ...remaining, node_id: Math.max(...chapters) + 1 }] },
+      };
+      expect(changedEndings(starter, different)).toBeUndefined();
+      expect(tightenRow.done(different, ctx)).toBe(false);
       const unchanged = { ...partial, volumeSettings: starter.volumeSettings };
       expect(tightenRow.done(unchanged, ctx)).toBe(false);
       expect(changedEndings(starter, unchanged)).toBeUndefined();
