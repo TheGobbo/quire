@@ -144,7 +144,9 @@ When your diff touches an area below, verify every listed lens before reporting 
   em-dashes. Comments explain invariants the code cannot show. Colors come from
   `web/src/styles/tokens.css`. Every user-facing string (including units, `aria-label`, `title`,
   and shown core diagnostics) goes through all 5 catalogs in `web/src/i18n/locales/` (`en`,
-  `pt-BR`, `es`, `fr`, `de`). Every new layer, dependency, control, or string must justify itself;
+  `pt-BR`, `es`, `fr`, `de`); consult [web/src/i18n/glossary.json](web/src/i18n/glossary.json)
+  before adding or editing strings to match each locale's register and craft terms (enforced by
+  `locales.test.ts`). Every new layer, dependency, control, or string must justify itself;
   defer extras to [TODO.md](TODO.md).
 - **Cohesion-first modularization (L2).** Split a file or function when it bundles distinct
   responsibilities that hurt reading or maintenance, never to reach a line or byte count. Keep a

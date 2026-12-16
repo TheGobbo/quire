@@ -296,6 +296,201 @@ describe('copy guardrails in web/src/', () => {
   });
 });
 
+interface GlossaryRule {
+  pattern: string;
+  match?: 'word' | 'wordRegex' | 'regex';
+  caseSensitive?: boolean;
+  reason: string;
+  allowKeys?: string[];
+}
+
+interface GlossaryLocalePolicy {
+  label: string;
+  address: string;
+  imperativeStyle: string;
+  quotes: string;
+  punctuationNotes: string;
+  rationale: string;
+  registerChecks: GlossaryRule[];
+}
+
+interface GlossaryTerm {
+  id: string;
+  term: string;
+  domain: 'bookbinding' | 'imposition' | 'typography' | 'studio';
+  partOfSpeech: 'noun' | 'verb' | 'adjective' | 'phrase';
+  description: string;
+  preferred: Record<string, string[]>;
+  forbidden?: Record<string, GlossaryRule[]>;
+  notes?: string;
+}
+
+interface SemanticGlossary {
+  version: number;
+  description: string;
+  locales: Record<string, GlossaryLocalePolicy>;
+  terms: GlossaryTerm[];
+}
+
+const VALID_DOMAINS = new Set(['bookbinding', 'imposition', 'typography', 'studio']);
+const VALID_POS = new Set(['noun', 'verb', 'adjective', 'phrase']);
+const VALID_MATCH_MODES = new Set(['word', 'wordRegex', 'regex']);
+
+function compileGlossaryRule(rule: GlossaryRule): RegExp {
+  const flags = rule.caseSensitive ? 'u' : 'iu';
+  if (rule.match === 'regex') {
+    return new RegExp(rule.pattern, flags);
+  }
+  if (rule.match === 'wordRegex') {
+    return new RegExp(`(?<![\\p{L}\\p{N}])(?:${rule.pattern})(?![\\p{L}\\p{N}])`, flags);
+  }
+  const escaped = rule.pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, flags);
+}
+
+function scanGlossaryViolations(
+  locale: string,
+  catalog: Record<string, string>,
+  glossary: SemanticGlossary,
+): string[] {
+  const violations: string[] = [];
+  const checkRules = (scope: string, rules: readonly GlossaryRule[]) => {
+    for (const rule of rules) {
+      const re = compileGlossaryRule(rule);
+      const allowed = new Set(rule.allowKeys ?? []);
+      for (const [key, value] of Object.entries(catalog)) {
+        if (allowed.has(key)) continue;
+        // Strip `{placeholder}` tokens so variable names such as `{signature}` never trigger false hits.
+        const prose = value.replace(PLACEHOLDER_RE, '');
+        if (re.test(prose)) {
+          violations.push(`${key} [${scope}]: matched "${rule.pattern}" (${rule.reason})`);
+        }
+      }
+    }
+  };
+  checkRules('register', glossary.locales[locale]?.registerChecks ?? []);
+  for (const term of glossary.terms) {
+    checkRules(term.id, term.forbidden?.[locale] ?? []);
+  }
+  return violations;
+}
+
+describe('semantic bookbinding & typography glossary', () => {
+  const rawGlossary = readFileSync(new URL('./glossary.json', import.meta.url), 'utf8');
+  const glossary = JSON.parse(rawGlossary) as SemanticGlossary;
+  const supportedCodes = SUPPORTED_LOCALES.map((l) => l.code).sort();
+  const landingCatalogs = catalogsByCode(landingModules);
+
+  it('has a valid schema covering every supported locale without em-dashes', () => {
+    expect(glossary.version).toBe(1);
+    expect(glossary.description.trim().length).toBeGreaterThan(0);
+    expect(rawGlossary).not.toContain('—');
+    expect(Object.keys(glossary.locales).sort()).toEqual(supportedCodes);
+
+    for (const code of supportedCodes) {
+      const policy = glossary.locales[code];
+      expect(policy.label.trim(), `${code}.label`).not.toBe('');
+      expect(policy.address.trim(), `${code}.address`).not.toBe('');
+      expect(policy.imperativeStyle.trim(), `${code}.imperativeStyle`).not.toBe('');
+      expect(policy.quotes.trim(), `${code}.quotes`).not.toBe('');
+      expect(policy.rationale.trim(), `${code}.rationale`).not.toBe('');
+      expect(Array.isArray(policy.registerChecks), `${code}.registerChecks`).toBe(true);
+      for (const rule of policy.registerChecks) {
+        expect(rule.pattern.trim()).not.toBe('');
+        expect(rule.reason.trim()).not.toBe('');
+        if (rule.match !== undefined) {
+          expect(VALID_MATCH_MODES.has(rule.match), `${code}.registerChecks.match`).toBe(true);
+        }
+        expect(() => compileGlossaryRule(rule)).not.toThrow();
+      }
+    }
+
+    expect(glossary.terms.length).toBeGreaterThanOrEqual(60);
+    const seenIds = new Set<string>();
+    for (const term of glossary.terms) {
+      expect(seenIds.has(term.id), `duplicate glossary id "${term.id}"`).toBe(false);
+      seenIds.add(term.id);
+      expect(term.term.trim(), `${term.id}.term`).not.toBe('');
+      expect(VALID_DOMAINS.has(term.domain), `${term.id}.domain`).toBe(true);
+      expect(VALID_POS.has(term.partOfSpeech), `${term.id}.partOfSpeech`).toBe(true);
+      expect(term.description.trim(), `${term.id}.description`).not.toBe('');
+      expect(Object.keys(term.preferred).sort(), `${term.id}.preferred locales`).toEqual(supportedCodes);
+      for (const code of supportedCodes) {
+        expect(term.preferred[code].length, `${term.id}.preferred.${code}`).toBeGreaterThan(0);
+        for (const pref of term.preferred[code]) {
+          expect(pref.trim(), `${term.id}.preferred.${code} non-empty`).not.toBe('');
+        }
+      }
+      if (term.forbidden) {
+        for (const [code, rules] of Object.entries(term.forbidden)) {
+          expect(supportedCodes, `${term.id}.forbidden locale "${code}"`).toContain(code);
+          for (const rule of rules) {
+            expect(rule.pattern.trim()).not.toBe('');
+            expect(rule.reason.trim()).not.toBe('');
+            if (rule.match !== undefined) {
+              expect(VALID_MATCH_MODES.has(rule.match), `${term.id}.forbidden.${code}.match`).toBe(
+                true,
+              );
+            }
+            expect(() => compileGlossaryRule(rule)).not.toThrow();
+          }
+        }
+      }
+    }
+  });
+
+  it('keeps every glossary allowKeys entry live and matching its rule (no dead allowlists)', () => {
+    const stale: string[] = [];
+    for (const code of supportedCodes) {
+      const studioCat = studio.get(code) as Record<string, string>;
+      const landingCat = flatten(landingCatalogs.get(code)) as Record<string, string>;
+      const allRules: Array<[string, GlossaryRule]> = [
+        ...glossary.locales[code].registerChecks.map((r): [string, GlossaryRule] => ['register', r]),
+        ...glossary.terms.flatMap((t) =>
+          (t.forbidden?.[code] ?? []).map((r): [string, GlossaryRule] => [t.id, r]),
+        ),
+      ];
+      for (const [scope, rule] of allRules) {
+        const re = compileGlossaryRule(rule);
+        for (const key of rule.allowKeys ?? []) {
+          const text = studioCat[key] ?? landingCat[key];
+          if (typeof text !== 'string') {
+            stale.push(`${code}:${scope}:${key} (key does not exist)`);
+          } else if (!re.test(text.replace(PLACEHOLDER_RE, ''))) {
+            stale.push(`${code}:${scope}:${key} (text no longer matches "${rule.pattern}")`);
+          }
+        }
+      }
+    }
+    expect(stale).toEqual([]);
+  });
+
+  for (const code of supportedCodes) {
+    it(`locales/${code}.json and landing/${code}.json obey the semantic glossary and register policy`, () => {
+      const studioCat = studio.get(code) as Record<string, string>;
+      const landingCat = flatten(landingCatalogs.get(code)) as Record<string, string>;
+      expect(
+        scanGlossaryViolations(code, studioCat, glossary),
+        `locales/${code}.json glossary/register violations`,
+      ).toEqual([]);
+      expect(
+        scanGlossaryViolations(code, landingCat, glossary),
+        `landing/${code}.json glossary/register violations`,
+      ).toEqual([]);
+    });
+  }
+
+  it('catches register clashes and false friends (ratchet is non-vacuous)', () => {
+    expect(scanGlossaryViolations('de', { k: 'Wählen Sie eine Datei für Ihr Buch.' }, glossary)).not.toEqual([]);
+    expect(scanGlossaryViolations('de', { k: 'Die Verdrängung verschiebt Bögen.' }, glossary).length).toBeGreaterThanOrEqual(2);
+    expect(scanGlossaryViolations('fr', { k: 'Choisis ton cahier « test ».' }, glossary).length).toBeGreaterThanOrEqual(2);
+    expect(scanGlossaryViolations('fr', { k: 'Activer le sommaire et la collation.' }, glossary).length).toBeGreaterThanOrEqual(2);
+    expect(scanGlossaryViolations('es', { k: 'Elija usted el tracking en vista de Pliegos.' }, glossary).length).toBeGreaterThanOrEqual(3);
+    expect(scanGlossaryViolations('pt-BR', { k: 'Veja a pré-visualização da assinatura na goteira.' }, glossary).length).toBeGreaterThanOrEqual(3);
+    expect(scanGlossaryViolations('en', { k: 'Load more nodes' }, glossary)).not.toEqual([]);
+  });
+});
+
 describe('CommandPalette foldSearch', () => {
   it('folds diacritics, German ß, and French œ case-insensitively', () => {
     expect(foldSearch('Configurações')).toBe('configuracoes');
