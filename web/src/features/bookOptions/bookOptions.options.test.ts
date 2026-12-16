@@ -11,6 +11,7 @@ import {
   verifyOptionsBounds,
   verifyOptionsEnumSets,
   verifyOptionsFields,
+  verifyOptionsHelp,
   verifyOptionsParts,
   verifyOptionsRevealSelectors,
   verifyOptionsStructure,
@@ -107,6 +108,19 @@ describe('Book Options definition contract', () => {
     expect(res.boundKeys.length).toBeGreaterThanOrEqual(14);
   });
 
+  it('explains every built-in control and keeps body type on the Typeset tab', () => {
+    const { sections, values } = makeBookSections();
+    expect(verifyOptionsHelp(sections, values)).toEqual([]);
+    const ids = new Set<string>();
+    walkShownFields(sections, values, ({ field }) => ids.add(field.id));
+    for (const id of [
+      'trim_width_mm', 'trim_height_mm', 'font_family', 'font_size_pt', 'leading_pt', 'indent_em',
+      'justify', 'hyphenate', 'widow_orphan_control',
+    ]) {
+      expect(ids.has(id), id).toBe(false);
+    }
+  });
+
   it('references only valid typed BookPreviewLink keys across fields and chips', () => {
     const { sections, values } = makeBookSections();
     const res = verifyOptionsParts(sections, values, BOOK_PREVIEW_LINKS);
@@ -193,6 +207,10 @@ describe('Book Options definition contract', () => {
         ['[data-testid="input-chapter-break-space"]', 'opener', 'chapter'],
         ['[data-testid="select-page-number-position"]', 'heads', 'body'],
         ['[data-testid="switch-headers"]', 'heads', 'body'],
+        ['[data-testid="input-margin-inner-dialog"]', 'margins', 'body'],
+        ['[data-testid="input-margin-outer-dialog"]', 'margins', 'body'],
+        ['[data-testid="input-margin-top-dialog"]', 'margins', 'body'],
+        ['[data-testid="input-margin-bottom-dialog"]', 'margins', 'body'],
         ['[data-testid="select-drop-cap"]', 'openings', 'chapter'],
         ['[data-testid="input-scene-break-glyph"]', 'openings', 'body'],
         ['[data-testid="select-page-direction"]', 'pages', 'pages'],

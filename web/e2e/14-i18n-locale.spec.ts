@@ -381,7 +381,7 @@ test.describe('Locale: Studio Settings and Command Palette', () => {
     await expect(target).toBeInViewport({ ratio: 1 });
     await expect(input).toHaveAttribute('aria-activedescendant', targetId);
     await page.keyboard.press('Enter');
-    await expect(page.getByTestId('input-margin-inner')).toBeFocused();
+    await expect(page.getByTestId('input-margin-inner-dialog')).toBeFocused();
   });
 
   test('chapter spacing search focuses the visible field for each chapter start', async ({ page }) => {

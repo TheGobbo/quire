@@ -127,6 +127,46 @@ export function verifyOptionsStructure<
   return violations;
 }
 
+/** Controls that hold a setting and have no built-in choice tips (`case` buttons name their case). */
+const HELP_CONTROLS: ReadonlySet<string> = new Set([
+  'number', 'slider', 'select', 'segment', 'switch', 'text', 'chips',
+]);
+
+/**
+ * Verifies every setting drawn by a built-in control explains itself: a `title` tip on the field,
+ * or on each of its choices. A `custom` control draws its own help, which a definition cannot show.
+ * `selfEvident` lists the ids whose label alone says it all; listing a field that has a tip is a
+ * violation too.
+ */
+export function verifyOptionsHelp<
+  V,
+  TPart extends string = string,
+  TView extends string = string,
+>(
+  sections: readonly OptionsSectionDef<V, TPart, TView>[],
+  values: V,
+  selfEvident: readonly string[] = [],
+): string[] {
+  const exempt = new Set(selfEvident);
+  const violations: string[] = [];
+  const explained = ({ id }: { id: string }) => {
+    if (exempt.has(id)) violations.push(`field "${id}" has a help tip and needs no exemption`);
+  };
+  walkSectionFields(sections, ({ field }) => {
+    if (!HELP_CONTROLS.has(field.control)) return;
+    const title = typeof field.title === 'function' ? field.title(values, false) : field.title;
+    if (title?.trim()) return explained(field);
+    const chips = typeof field.chips === 'function' ? field.chips(values) : field.chips;
+    const options = typeof field.options === 'function' ? field.options(values) : field.options;
+    const choices: readonly object[] = chips ?? options ?? [];
+    if (choices.length > 0 && choices.every((choice) => 'title' in choice && choice.title)) {
+      return explained(field);
+    }
+    if (!exempt.has(field.id)) violations.push(`field "${field.id}" has no help tip`);
+  });
+  return violations;
+}
+
 /**
  * Extracts top-level property names from an exported object type alias in generated `core.ts`.
  */

@@ -5,6 +5,7 @@ import { createTranslator } from '@/i18n';
 import type { PageDesignTarget } from '@/state/store/types';
 import {
   verifyOptionsBounds,
+  verifyOptionsHelp,
   verifyOptionsStructure,
 } from '@/ui/options/definitionContract';
 import {
@@ -121,6 +122,9 @@ describe('Book Pages options definition contracts', () => {
     for (const target of targets) {
       const { sections, values } = makeSections(target, true);
       expect(verifyOptionsStructure(sections, values)).toEqual([]);
+      expect(verifyOptionsHelp(sections, values, [
+        'addedKind', 'addedPosition', 'addedListInContents',
+      ])).toEqual([]);
       const boundsCheck = verifyOptionsBounds(sections, SAMPLE_BOUNDS.page_artwork);
       expect(boundsCheck.violations).toEqual([]);
       expect(boundsCheck.boundKeys).toEqual(['zoom', 'offset_x', 'offset_y']);
