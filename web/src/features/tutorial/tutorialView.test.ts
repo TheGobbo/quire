@@ -251,6 +251,37 @@ describe('tutorial pieces', () => {
     });
   });
 
+  it.each(locales)('names the action the ring asks for while a row is off its path in $locale', ({ locale, messages }) => {
+    const { t } = createTranslator(locale, messages);
+    const literal = (key: string) => t('tutorial.literal', { text: key });
+    const asks = (id: string, extra: Partial<GuideState>) => {
+      const index = STEPS.findIndex((s) => s.rows.some((r) => r.id === id));
+      const latched = STEPS[index].rows.findIndex((r) => r.id === id);
+      const props = { state: { ...state(index, latched), ...extra }, actions: ACTIONS };
+      for (const surface of [createElement(GuideBody, props), createElement(PinCard, props)]) {
+        const html = renderToStaticMarkup(
+          createElement(I18nProvider, { initialLocale: locale, initialMessages: messages, children: surface }),
+        );
+        const button = html.match(/<button[^>]*data-testid="tutorial-locate"[^>]*>(.*?)<\/button>/)![1];
+        expect(text(button)).not.toMatch(/[{}]/);
+        seen.push(text(button).replace(t('tutorial.locate'), ''));
+      }
+      const [guide, pin] = seen.splice(0);
+      expect(pin).toBe(guide);
+      return guide;
+    };
+    const seen: string[] = [];
+    const fix = 'edit.fixParagraph';
+    expect(asks(fix, { practice: 'open' })).toBe(t('tutorial.row.openText', { marker: literal('PIZZA') }));
+    expect(asks(fix, { practice: 'chapter', firstChapter: 'Chapter I' }))
+      .toBe(t('tutorial.row.openChapter', { chapter: literal('Chapter I') }));
+    expect(asks(fix, { practice: 'wrong' })).toBe(t('tutorial.wrongEdit', { marker: literal('PIZZA') }));
+    expect(asks(fix, { practice: 'undo' })).toBe(t('topbar.undo'));
+    expect(asks(fix, { practice: 'lost' })).toBe(t('tutorial.paragraphLost'));
+    expect(asks('export.downloadAnyway', { reopen: 'impose.downloadImposed' })).toBe(t('impose.downloadImposed'));
+    expect(asks('search.chooseTrim', { reopen: 'tutorial.row.openSearch' })).toBe(t('tutorial.row.openSearch'));
+  });
+
   it('shows the source sentence before editing and a single deletion after saving', () => {
     const edit = STEPS.findIndex((s) => s.id === 'edit');
     const guide = (s: GuideState) => render(createElement(GuideBody, { state: s, actions: ACTIONS }));
