@@ -398,7 +398,7 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
       ? findNodeSummary(s.structure.tree, firstChapterId(s)) : null;
     return node ? nodeDisplayTitle(node) : '';
   });
-  // A phone bar replaces the guide, but Save and Return are still the learner's next targets.
+  // A phone bar replaces the guide, but Apply and Return are still the learner's next targets.
   const returnToSheet = placement.surface === 'none' && peekActive;
   const savingMarker = phoneKeyBarActive && step?.rows[latched]?.id === 'edit.fixParagraph';
   // A raised guide covers the action beneath it. A top-layer ring would frame the guide's own controls.
