@@ -913,7 +913,9 @@ test.describe('Mobile & phone UX invariants', () => {
       await closeTutorialGuide(page);
       // The export step left the Sheets view open; the checks below read the Spread pill.
       await page.getByTestId('view-mode-spread').click();
-      await expect(page.getByTestId('btn-next-spread')).toBeVisible();
+      // Finishing a compile replaces the preview's button with the typeset book's button.
+      const nextSpread = page.getByTestId('btn-next-spread');
+      await expect.poll(async () => (await nextSpread.boundingBox())?.height).toBeGreaterThanOrEqual(36);
 
       // Row 1 controls (Undo, Redo, Search, Settings, and Native Quit) stay inside 360px on coarse pointers.
       const row1Right = await page.evaluate(() => {
@@ -929,10 +931,6 @@ test.describe('Mobile & phone UX invariants', () => {
       });
       expect(row1Right).toBeLessThanOrEqual(360.5);
       expect((await page.getByTestId('top-bar').boundingBox())!.height).toBeLessThanOrEqual(92);
-
-      // Touch target heights scale up on coarse pointers.
-      const nextBtnBox = (await page.getByTestId('btn-next-spread').boundingBox())!;
-      expect(nextBtnBox.height).toBeGreaterThanOrEqual(36);
 
       // Command palette enforces >= 16px font floor and zero overlapping rows on coarse.
       await page.getByTestId('btn-command-palette').click();
