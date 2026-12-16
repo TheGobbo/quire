@@ -125,6 +125,7 @@ export function buildExportManuscriptSections(
             {
               id: 'bundleImages',
               label: t('exportManuscript.bundleImages'),
+              title: t('exportManuscript.bundleImagesTip'),
               control: 'switch',
               testId: 'export-opt-bundle-images',
               show: (v) => v.format === 'markdown',

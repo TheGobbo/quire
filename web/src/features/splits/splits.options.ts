@@ -59,6 +59,7 @@ export function buildSplitsSections(ctx: SplitsOptionsContext): readonly SplitsS
         {
           id: 'targetPages',
           label: t('structure.targetPages'),
+          title: t('structure.targetPagesTip'),
           control: 'number',
           boundKey: 'split_target_pages',
           step: 16,
