@@ -58,7 +58,7 @@
           ]
         },
         {
-          "pattern": "(?:^|[.!?]\\s+|[¡¿«]\\s*|:\\s+|,\\s+)(?:Abra|Ábra|Elija|Elíja|Seleccione|Haga|Use|Úse|Utilice|Guarde|Guárde|Cierre|Ciérre|Pulse|Púlse|Arrastre|Pruebe|Pruébe|Compruebe|Verifique|Revise|Revíse|Añada|Agregue|Elimine|Quite|Quíte|Cambie|Cámbie|Modifique|Aumente|Reduzca|Disminuya|Active|Desactive|Descargue|Importe|Exporte|Aplique|Aplíque|Copie|Cópie|Pegue|Pégue|Busque|Búsque|Escriba|Escríba|Introduzca|Ingrese|Mantenga|Deje|Déje|Vuelva|Intente|Inténte|Edite|Edíte|Cree|Mueva|Muéva|Recargue|Actualice|Configure|Establezca|Consulte|Reemplace|Combine|Divida|Separe)(?:l[oa]s?|les?|se)?(?![\\p{L}\\p{N}])",
+          "pattern": "(?:^|[.!?;:]\\s+|[¡¿«(]\\s*|,\\s+|(?<![\\p{L}\\p{N}])(?:no|y|o)\\s+)(?:Abra|Ábra|Elija|Elíja|Seleccione|Haga|Use|Úse|Utilice|Guarde|Guárde|Cierre|Ciérre|Pulse|Púlse|Arrastre|Pruebe|Pruébe|Compruebe|Verifique|Revise|Revíse|Añada|Agregue|Elimine|Quite|Quíte|Cambie|Cámbie|Modifique|Aumente|Reduzca|Disminuya|Active|Desactive|Descargue|Importe|Exporte|Aplique|Aplíque|Copie|Cópie|Pegue|Pégue|Busque|Búsque|Escriba|Escríba|Introduzca|Ingrese|Mantenga|Deje|Déje|Vuelva|Intente|Inténte|Edite|Edíte|Cree|Mueva|Muéva|Recargue|Actualice|Configure|Establezca|Consulte|Reemplace|Combine|Divida|Separe|Suba|Confirme|Imprima|Espere)(?:l[oa]s?|les?|se)?(?![\\p{L}\\p{N}])",
           "match": "regex",
           "reason": "Use informal tú imperatives (abre, elige, guarda, usa), not formal usted imperatives.",
           "rejects": [
@@ -67,7 +67,10 @@
             "Error: revise el archivo",
             "Para continuar, elija otro formato",
             "Inténtelo de nuevo",
-            "Seleccione un cuadernillo"
+            "No use ese valor",
+            "Ajusta el margen y imprima",
+            "Guardar; confirme primero",
+            "(Use un archivo EPUB)"
           ]
         },
         {
@@ -103,21 +106,16 @@
           ]
         },
         {
-          "pattern": "(?:^|[.!?]\\s+|:\\s+)(?:Choisis|Saisis|Définis|Réduis|Agrandis|Écris|Fais|Mets|Prends|Vois|Lis|Suis|Viens|Sors|Pars|Tiens|Reviens|Obtiens|Fournis|Convertis|Rétablis|Remplis|Essaie|Va|Vérifie|Clique|Enregistre|Utilise|Modifie|Active|Désactive|Télécharge|Exporte|Applique|Copie|Colle|Cherche|Tape|Entre|Déplace|Recharge|Actualise|Configure|Consulte|Combine|Divise|Sépare)(?![\\p{L}\\p{N}])",
+          "pattern": "(?:^|[.!?;:]\\s+)(?:Choisis|Saisis|Définis|Réduis|Agrandis|Écris|Fais|Mets|Prends|Vois|Lis|Suis|Viens|Sors|Pars|Tiens|Reviens|Obtiens|Fournis|Convertis|Rétablis|Remplis|Sers|Va)(?![\\p{L}\\p{N}])",
           "match": "regex",
           "caseSensitive": true,
-          "reason": "Use formal vous imperatives (choisissez, vérifiez, utilisez), not informal tu imperatives.",
+          "reason": "Use formal vous imperatives (choisissez, saisissez, définissez), not unambiguous 2nd-person singular tu imperatives.",
           "rejects": [
             "Choisis une police",
-            "Vérifie la marge",
-            "Enregistre le fichier",
-            "Erreur : Essaie encore"
-          ],
-          "allowPhrases": {
-            "toast.browserShelfOpenedCopy": [
-              "Copie de "
-            ]
-          }
+            "Saisis une valeur",
+            "Réduis la marge",
+            "Fais un essai"
+          ]
         },
         {
           "pattern": "« | »",
@@ -640,11 +638,12 @@
       "description": "The linking lock-stitch made near the head and tail ends of the spine when sewing signatures together by hand.",
       "preferred": {
         "en": [
-          "kettle stitch"
+          "kettle stitch",
+          "kettle stitches",
+          "kettle-stitch"
         ],
         "pt-BR": [
-          "ponto correntinha",
-          "pontos das pontas"
+          "ponto correntinha"
         ],
         "es": [
           "punto de cadeneta",
@@ -655,8 +654,7 @@
           "chaînette"
         ],
         "de": [
-          "Kettenstich",
-          "Endstation"
+          "Kettenstich"
         ]
       },
       "forbidden": {
@@ -867,10 +865,12 @@
             ]
           },
           {
-            "pattern": "guía de doblez",
-            "reason": "Use 'guía de pliegue' consistently rather than 'guía de doblez'.",
+            "pattern": "guías?\\s+de\\s+doblez",
+            "match": "wordRegex",
+            "reason": "Use 'guía(s) de pliegue' consistently rather than 'guía(s) de doblez'.",
             "rejects": [
-              "Guía de doblez"
+              "Guía de doblez",
+              "Guías de doblez"
             ]
           }
         ],
@@ -925,10 +925,12 @@
       "forbidden": {
         "fr": [
           {
-            "pattern": "Repères de coupe",
-            "reason": "Use 'Traits de coupe' consistently across French UI copy.",
+            "pattern": "repères?\\s+de\\s+coupe",
+            "match": "wordRegex",
+            "reason": "Use 'trait(s) de coupe' consistently across French UI copy.",
             "rejects": [
-              "Repères de coupe omis"
+              "Repères de coupe omis",
+              "Afficher le repère de coupe"
             ]
           }
         ],
@@ -2594,6 +2596,16 @@
               "2 kurze Endseiten",
               "1 Endseite"
             ]
+          },
+          {
+            "pattern": "kurze[nr]?\\s+(?:Kapitel-)?Schlussseiten?",
+            "match": "wordRegex",
+            "reason": "'Schlussseite' is the End-of-Book page; use 'kurzes Kapitelende' / 'kurze Kapitelenden' for short trailing chapter pages.",
+            "rejects": [
+              "Kurze Schlussseiten",
+              "Keine kurzen Kapitel-Schlussseiten",
+              "1 kurze Schlussseite"
+            ]
           }
         ]
       }
@@ -2721,7 +2733,7 @@
       "term": "half-title",
       "domain": "bookbinding",
       "partOfSpeech": "noun",
-      "description": "Minimal recto leaf before the full title page carrying only the title of the book (or a part/volume opening).",
+      "description": "Front-matter leaf printed with only the book's title before the full title page (kept distinct from a part/volume divider page).",
       "preferred": {
         "en": [
           "half-title"
@@ -2789,6 +2801,15 @@
             "rejects": [
               "títulos de capítulo, divisores e Sumário"
             ]
+          },
+          {
+            "pattern": "divisórias?\\s+de\\s+falso-rosto",
+            "match": "wordRegex",
+            "reason": "Keep 'falso-rosto' strictly for front-matter half-title pages; part/volume dividers are 'página divisória' / 'divisória'.",
+            "rejects": [
+              "Página divisória de falso-rosto",
+              "divisórias de falso-rosto"
+            ]
           }
         ],
         "es": [
@@ -2831,12 +2852,13 @@
         ],
         "de": [
           {
-            "pattern": "Trennbl[äa]tt(?:er|s)?",
+            "pattern": "\\p{L}*trennbl[äa]tt(?:ern?|e?s)?",
             "match": "wordRegex",
-            "reason": "Use 'Trennseite' consistently rather than 'Trennblatt'.",
+            "reason": "Use 'Trennseite' consistently rather than 'Trennblatt' compounds or inflections.",
             "rejects": [
               "Nach diesem Trennblatt",
-              "Trennblätter erscheinen",
+              "Bandtrennblätter",
+              "Trennblättern",
               "dieses Trennblatts"
             ]
           },
@@ -2890,24 +2912,19 @@
       "description": "A production note, usually at the end of a book, naming the typeface, paper, binding, or printer (distinct from the front-matter copyright/credits page).",
       "preferred": {
         "en": [
-          "colophon",
-          "Credits & copyright"
+          "colophon"
         ],
         "pt-BR": [
-          "colofão",
-          "Créditos e direitos"
+          "colofão"
         ],
         "es": [
-          "colofón",
-          "Créditos y derechos"
+          "colofón"
         ],
         "fr": [
-          "colophon",
-          "Crédits et mentions"
+          "colophon"
         ],
         "de": [
-          "Kolophon",
-          "Impressum"
+          "Kolophon"
         ]
       }
     },
@@ -3036,12 +3053,14 @@
       "forbidden": {
         "pt-BR": [
           {
-            "pattern": "(?:imagens?|ilustraç(?:ão|ões)|marcaç(?:ão|ões))\\s+em\\s+linha",
+            "pattern": "em\\s+linha",
             "match": "wordRegex",
-            "reason": "Literal calque: 'em linha' reads as online/in-a-row; use 'imagens no texto' or 'marcação'.",
+            "reason": "Literal calque: 'em linha' reads as online/in-a-row; use 'no texto' for inline images and omit for inline markup/footnotes.",
             "rejects": [
+              "Imagem em linha",
               "Imagens em linha",
-              "Marcação em linha inválida"
+              "Marcação em linha inválida",
+              "Formatação em linha"
             ]
           }
         ],
@@ -3620,10 +3639,12 @@
       "forbidden": {
         "es": [
           {
-            "pattern": "ajuste preestablecido",
-            "reason": "Use 'preajuste' consistently across Spanish UI copy.",
+            "pattern": "ajustes?\\s+preestablecidos?",
+            "match": "wordRegex",
+            "reason": "Use 'preajuste' / 'preajustes' consistently across Spanish UI copy.",
             "rejects": [
-              "campo del ajuste preestablecido"
+              "campo del ajuste preestablecido",
+              "Guardar ajustes preestablecidos"
             ]
           },
           {
@@ -3688,11 +3709,13 @@
             ]
           },
           {
-            "pattern": "Bogenplän(?:e|en)?",
+            "pattern": "Bogenpl(?:an|äne?n?)",
             "match": "wordRegex",
-            "reason": "Use 'Lagenfolgen' consistently for custom signature schedules.",
+            "reason": "Use 'Lagenfolge' / 'Lagenfolgen' consistently for custom signature schedules.",
             "rejects": [
-              "benutzerdefinierte Bogenpläne"
+              "Bogenplan bearbeiten",
+              "benutzerdefinierte Bogenpläne",
+              "mit eigenen Bogenplänen"
             ]
           }
         ]
@@ -3826,11 +3849,12 @@
       "forbidden": {
         "pt-BR": [
           {
-            "pattern": "(?:fonte\\s+do\\s+manuscrito|Trocar\\s+fonte|Exportar\\s+fonte|Fonte\\s+Typst|linha\\s+de\\s+fonte|fonte\\s+literária)",
+            "pattern": "(?:fonte\\s+do\\s+manuscrito|substituir\\s+a\\s+fonte|Trocar\\s+fonte|Exportar\\s+fonte|Fonte\\s+Typst|linha\\s+de\\s+fonte|fonte\\s+literária)",
             "match": "wordRegex",
-            "reason": "False friend in a typesetting app: 'fonte' reads as 'font'; use 'manuscrito de origem', 'origem', 'código Typst', or 'atribuição'.",
+            "reason": "False friend in a typesetting app: 'fonte' reads as 'font'; for manuscript/Typst source or epigraph attribution use 'manuscrito de origem', 'origem', 'código Typst', or 'atribuição'. (If a genuine font-switching control is added later, exempt that key explicitly.)",
             "rejects": [
               "Substituir fonte do manuscrito",
+              "não podem substituir a fonte",
               "Trocar fonte",
               "Exportar fonte",
               "Fonte Typst",
@@ -3840,11 +3864,12 @@
         ],
         "es": [
           {
-            "pattern": "(?:fuente\\s+del\\s+manuscrito|Cambiar\\s+fuente|Exportar\\s+fuente|Fuente\\s+Typst|línea\\s+de\\s+fuente|fuente\\s+literaria)",
+            "pattern": "(?:fuente\\s+del\\s+manuscrito|sustituir\\s+la\\s+fuente|Cambiar\\s+fuente|Exportar\\s+fuente|Fuente\\s+Typst|línea\\s+de\\s+fuente|fuente\\s+literaria)",
             "match": "wordRegex",
-            "reason": "False friend in a typesetting app: 'fuente' reads as 'font'; use 'manuscrito de origen', 'origen', 'código Typst', or 'atribución'.",
+            "reason": "False friend in a typesetting app: 'fuente' reads as 'font'; for manuscript/Typst source or epigraph attribution use 'manuscrito de origen', 'origen', 'código Typst', or 'atribución'. (If a genuine font-switching control is added later, exempt that key explicitly.)",
             "rejects": [
               "Reemplazar fuente del manuscrito",
+              "no pueden sustituir la fuente",
               "Cambiar fuente",
               "Exportar fuente",
               "Fuente Typst",
@@ -3886,28 +3911,32 @@
       "term": "end station / kettle inset",
       "domain": "bookbinding",
       "partOfSpeech": "noun",
-      "description": "The outermost sewing hole near the head or tail edge of a signature fold where the kettle stitch is anchored (a position along the spine, distinct from the stitch itself).",
+      "description": "The outermost sewing hole near the head or tail edge of a signature fold where the kettle stitch is anchored, together with its inset distance from the head and tail trim edges.",
       "preferred": {
         "en": [
-          "kettle inset",
-          "end station"
+          "end station",
+          "end station inset",
+          "kettle inset"
         ],
         "pt-BR": [
-          "recuo do ponto correntinha",
-          "pontos externos"
+          "recuo das pontas",
+          "pontos das pontas",
+          "recuo do ponto correntinha"
         ],
         "es": [
-          "margen de cadeneta",
-          "estaciones de cadeneta"
+          "margen de extremos",
+          "estaciones de cadeneta",
+          "margen de cadeneta"
         ],
         "fr": [
-          "retrait chaînette",
           "retrait des extrémités",
+          "retrait chaînette",
           "trous d'extrémité"
         ],
         "de": [
-          "Endabstand",
-          "Kettenstich-Heftstationen"
+          "Endstation",
+          "Endstationen-Abstand",
+          "Endabstand"
         ]
       }
     },
@@ -3956,6 +3985,7 @@
           "centro del cuadernillo"
         ],
         "fr": [
+          "fond de cahier",
           "pli central",
           "centre du cahier"
         ],
@@ -3970,7 +4000,7 @@
       "term": "gathering schedule (uniform / balanced / fixed / custom)",
       "domain": "imposition",
       "partOfSpeech": "noun",
-      "description": "How Quire distributes sheets across sewn signatures: Uniform keeps every signature equal (adding blank padding), Balanced evens out the tail signatures, Fixed holds a constant sheet count with a smaller last gathering, and Custom takes an explicit sheet-count list.",
+      "description": "How Quire distributes sheets across sewn signatures: Uniform keeps every signature equal (adding blank padding), Balanced spreads sheets across all signatures so signature sizes differ by at most one sheet, Fixed holds a constant sheet count with a smaller last gathering, and Custom takes an explicit sheet-count list.",
       "preferred": {
         "en": [
           "uniform",
@@ -4025,6 +4055,7 @@
         ],
         "fr": [
           "partie",
+          "tome",
           "volume"
         ],
         "de": [

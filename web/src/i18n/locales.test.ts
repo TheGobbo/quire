@@ -360,7 +360,7 @@ function stripAllowedPhrases(text: string, phrases: readonly string[] | undefine
   if (!phrases || phrases.length === 0) return text;
   let out = text;
   for (const phrase of phrases) {
-    out = out.split(phrase).join('');
+    out = out.split(phrase).join('{}');
   }
   return out;
 }
@@ -466,11 +466,12 @@ describe('semantic bookbinding & typography glossary', () => {
     for (const code of supportedCodes) {
       const studioCat = studio.get(code) as Record<string, string>;
       const landingCat = flatten(landingCatalogs.get(code)) as Record<string, string>;
-      const corpus = [...Object.values(studioCat), ...Object.values(landingCat)]
-        .join('\n')
-        .toLowerCase();
+      const corpus = [...Object.values(studioCat), ...Object.values(landingCat)].join('\n');
       for (const term of glossary.terms) {
-        const hit = term.preferred[code].some((pref) => corpus.includes(pref.toLowerCase()));
+        const hit = term.preferred[code].some((pref) => {
+          const escaped = pref.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          return new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, 'iu').test(corpus);
+        });
         if (!hit) {
           ungrounded.push(`${code}:${term.id} (${term.preferred[code].join(', ')})`);
         }
@@ -514,6 +515,8 @@ describe('semantic bookbinding & typography glossary', () => {
           for (const phrase of phrases) {
             if (!prose.includes(phrase)) {
               stale.push(`${code}:${scope}:${key} (allowPhrase "${phrase}" not found in text)`);
+            } else if (!re.test(stripGlossaryPlaceholders(phrase))) {
+              stale.push(`${code}:${scope}:${key} (allowPhrase "${phrase}" does not match "${rule.pattern}")`);
             }
           }
         }
