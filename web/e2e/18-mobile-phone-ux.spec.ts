@@ -79,6 +79,7 @@ test('Inspector returns to the last visited page or text action beyond the first
 });
 
 interface AuditReport {
+  offCentreControls: Array<{ testId: string | null; dx: number; dy: number }>;
   clippedControls: Array<{ testId: string | null; reason: string; text: string }>;
   horizontalOverflows: Array<{ testId: string | null; scrollWidth: number; clientWidth: number }>;
   overlayOverlaps: Array<{ overlay: string | null; target: string; targetTestId: string | null }>;
@@ -1410,6 +1411,54 @@ test.describe('Mobile & phone UX invariants', () => {
   });
 });
 
+for (const locale of ['fr', 'de']) {
+  test.describe(`Tutorial on a narrow touch screen (${locale})`, () => {
+    test.use({ locale, hasTouch: true });
+
+    test('every step shows one action above the footer with most of the screen left for the book', async ({
+      page,
+    }) => {
+      await openStudio(page, { width: 320, height: 568 });
+      await startTutorialFromWelcome(page);
+      const dock = page.getByTestId('tutorial-dock');
+      const next = dock.getByTestId('tutorial-next');
+      for (let i = 1; i <= TUTORIAL_STEP_COUNT; i++) {
+        await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-tutorial-step', String(i));
+        const visible = dock.locator('[data-testid^="tutorial-row-"]:visible');
+        await expect(visible).toHaveCount(1);
+        await expect(visible).toHaveAttribute('aria-current', 'step');
+        await expect(visible).toBeInViewport({ ratio: 1 });
+        const title = dock.getByTestId('tutorial-title');
+        await expect(title).toBeInViewport({ ratio: 1 });
+        const brokenWords = await title.evaluate((heading) => {
+          const text = heading.firstChild!;
+          const range = document.createRange();
+          const split: string[] = [];
+          for (const match of text.textContent!.matchAll(/\S+/gu)) {
+            range.setStart(text, match.index);
+            range.setEnd(text, match.index + match[0].length);
+            const lines = new Set([...range.getClientRects()].map((box) => box.top));
+            if (lines.size > 1) split.push(match[0]);
+          }
+          return split;
+        });
+        expect(brokenWords, `step ${i}`).toEqual([]);
+        const { offCentreControls } = await auditLayout(page);
+        expect(offCentreControls.filter((item) => item.testId === 'tutorial-locate')).toEqual([]);
+        if (i === 2) await expect(dock.locator('blockquote mark')).toBeInViewport({ ratio: 1 });
+        const rect = (await dock.boundingBox())!;
+        expect(rect.height).toBeLessThan(568 * 0.4);
+        const heading = (await title.boundingBox())!;
+        const picker = (await dock.getByTestId('tutorial-step-button').boundingBox())!;
+        expect(heading.y + heading.height / 2).toBeCloseTo(picker.y + picker.height / 2, 0);
+        const action = (await visible.boundingBox())!;
+        expect(action.y + action.height).toBeLessThanOrEqual((await next.boundingBox())!.y);
+        if (i < TUTORIAL_STEP_COUNT) await next.tap();
+      }
+    });
+  });
+}
+
 test.describe('French on a narrow touch screen', () => {
   test.use({ locale: 'fr', hasTouch: true });
 
@@ -1545,32 +1594,6 @@ test.describe('French on a narrow touch screen', () => {
           track.scrollWidth <= track.clientWidth;
       })).toBe(true);
       await expect(page.getByTestId('btn-zoom-fit')).toBeInViewport({ ratio: 1 });
-    }
-  });
-
-  test('every step shows one action above the footer with most of the screen left for the book', async ({
-    page,
-  }) => {
-    await openStudio(page, { width: 320, height: 568 });
-    await startTutorialFromWelcome(page);
-    const dock = page.getByTestId('tutorial-dock');
-    const next = dock.getByTestId('tutorial-next');
-    for (let i = 1; i <= TUTORIAL_STEP_COUNT; i++) {
-      await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-tutorial-step', String(i));
-      const visible = dock.locator('[data-testid^="tutorial-row-"]:visible');
-      await expect(visible).toHaveCount(1);
-      await expect(visible).toHaveAttribute('aria-current', 'step');
-      await expect(visible).toBeInViewport({ ratio: 1 });
-      await expect(dock.getByTestId('tutorial-title')).toBeInViewport({ ratio: 1 });
-      if (i === 2) await expect(dock.locator('blockquote mark')).toBeInViewport({ ratio: 1 });
-      const rect = (await dock.boundingBox())!;
-      expect(rect.height).toBeLessThan(568 * 0.4);
-      const heading = (await dock.getByTestId('tutorial-title').boundingBox())!;
-      const picker = (await dock.getByTestId('tutorial-step-button').boundingBox())!;
-      expect(heading.y + heading.height / 2).toBeCloseTo(picker.y + picker.height / 2, 0);
-      const action = (await visible.boundingBox())!;
-      expect(action.y + action.height).toBeLessThanOrEqual((await next.boundingBox())!.y);
-      if (i < TUTORIAL_STEP_COUNT) await next.tap();
     }
   });
 

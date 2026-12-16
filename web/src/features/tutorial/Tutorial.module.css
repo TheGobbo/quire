@@ -111,6 +111,18 @@
   gap: var(--q-space-1);
 }
 
+/* Give translated headings the same width as an instruction, including the
+   space on either side of the text. Keep the full touch targets at both ends. */
+.phoneDock .head {
+  margin-inline: calc(-1 * var(--q-space-2));
+  gap: var(--q-space-1);
+}
+
+.phoneDock .head .stepButton {
+  margin-inline-start: 0;
+  padding-inline: var(--q-space-1);
+}
+
 .phoneDock .head .title {
   flex: 1;
   min-width: 0;
@@ -499,6 +511,7 @@
 .phoneDock .show {
   flex-direction: column;
   max-width: 35%;
+  line-height: var(--q-leading-sm);
 }
 
 .checks[data-review] {
