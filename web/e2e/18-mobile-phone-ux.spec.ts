@@ -1,6 +1,7 @@
 import { expect, type Locator, type Page, test } from './test';
 import { buildSampleEpub, buildSamplePdf } from './fixtures';
 import {
+  applyPreviewedEndings,
   closeTutorialGuide,
   dismissVisibleNotices,
   exerciseWidows,
@@ -239,7 +240,7 @@ test.describe('Mobile & phone UX invariants', () => {
     await expect(page.getByTestId('preview-svg-page-2')).toBeVisible();
     await expectTutorialStepDone(page, 1);
 
-    // Step 2: the phone key bar takes the dock's slot, keeping the ring on Save.
+    // Step 2: the phone key bar takes the dock's slot, keeping the ring on Apply.
     await step(2);
     await expectRingOn(page, 'view-mode-edit');
     await page.getByTestId('view-mode-edit').click();
@@ -256,12 +257,13 @@ test.describe('Mobile & phone UX invariants', () => {
     expect(selection).toBe('PIZZA ');
     await page.keyboard.press('Backspace');
     await expect(textarea).toHaveValue(original.replace('PIZZA ', ''));
-    // On portrait phones, Save/Discard live in the portaled 36px phone key bar.
+    // On portrait phones, Apply/Discard live in the portaled 36px phone key bar.
     await expect(page.getByTestId('phone-key-bar')).toBeVisible();
-    const save = page.getByTestId('phone-key-bar').locator('[data-testid^="save-block-"]');
-    await expectRingOn(page, (await save.getAttribute('data-testid'))!);
+    const applyBlock = page.getByTestId('phone-key-bar').locator('[data-testid^="save-block-"]');
+    await expect(applyBlock).toHaveAccessibleName(/^Apply block /);
+    await expectRingOn(page, (await applyBlock.getAttribute('data-testid'))!);
     await expect(page.locator(TUTORIAL_GUIDE_SURFACES)).toHaveCount(1);
-    await save.click();
+    await applyBlock.click();
     await expect(dock).toBeVisible();
     await expect.poll(rows).toEqual(['done', 'current', 'upcoming']);
     await expectRingOn(page, 'tutorial-next');
@@ -360,6 +362,7 @@ test.describe('Mobile & phone UX invariants', () => {
     // The Craft Inspector is a full sheet with the strip at its foot.
     await step(4);
     await exerciseWidows(page);
+    await step(5);
     await expect(page.getByTestId('craft-inspector')).toBeVisible();
     await expect(strip).toBeVisible();
     await expect(page.getByTestId('inspector-tab-warnings')).toBeVisible();
@@ -375,9 +378,7 @@ test.describe('Mobile & phone UX invariants', () => {
     await expect(page.getByTestId('craft-inspector')).toBeVisible();
     await expectRingOn(page, 'inspector-nudge-preview');
     await page.getByTestId('inspector-nudge-preview').click();
-    await expectRingOn(page, 'inspector-nudge-apply-previewed');
-    await page.getByTestId('inspector-nudge-apply-previewed').click();
-    await expect(studio).toHaveAttribute('data-quire-short-trailing', '0');
+    await applyPreviewedEndings(page);
     // The Tighten spacing notice sits above the strip at the sheet's foot, never on it.
     const tightenNotice = page.locator('[data-testid="toast-ok"]:visible').last();
     await expect(tightenNotice).toBeVisible();
@@ -387,11 +388,11 @@ test.describe('Mobile & phone UX invariants', () => {
         return n && s ? Math.round(n.y + n.height - s.y) : null;
       })
       .toBeLessThanOrEqual(0);
-    await expectNoticesCoverNothing(page, 'step 4 inspector sheet');
-    await expectTutorialStepDone(page, 4);
+    await expectNoticesCoverNothing(page, 'step 5 inspector sheet');
+    await expectTutorialStepDone(page, 5);
 
     // Advancing closes the inspector sheet and brings the dock back.
-    await step(5);
+    await step(6);
     await expect(page.getByTestId('craft-inspector')).toHaveCount(0);
     await expect(dock).toBeVisible();
     await expectRingOn(page, 'ribbon-tab-impose');
@@ -416,10 +417,10 @@ test.describe('Mobile & phone UX invariants', () => {
     await expectRingOn(page, 'ribbon-impose-view');
     await page.getByTestId('ribbon-impose-view').click();
     await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible({ timeout: 30_000 });
-    await expectTutorialStepDone(page, 5);
+    await expectTutorialStepDone(page, 6);
 
     // The export lesson starts on the back of the centre-fold sheet.
-    await step(6);
+    await step(7);
     const sheetBar = page.getByTestId('imposed-toolbar');
     await expect(sheetBar).toHaveAttribute('data-quire-sheet-index', '4', { timeout: 30_000 });
     await expect(sheetBar).toHaveAttribute('data-quire-sheet-side', 'back');
@@ -474,39 +475,37 @@ test.describe('Mobile & phone UX invariants', () => {
       expect(wBox.height).toBeLessThanOrEqual(28);
     }
 
-    // Step 6: the download notice covers nothing.
-    await expectNoticesCoverNothing(page, 'step 6 sheets');
-    await expectRingOn(page, 'ribbon-tab-impose');
-    await page.getByTestId('ribbon-tab-impose').click();
-    await expectRingOn(page, 'ribbon-impose-download');
-    await page.getByTestId('ribbon-impose-download').click();
-    await expect(page.getByTestId('export-preflight-dialog')).toBeVisible();
-    const download = page.waitForEvent('download');
-    await page.getByTestId('preflight-download-anyway').click();
-    await expectTutorialStepDone(page, 6);
-    await download;
-    await expectNoticesCoverNothing(page, 'step 6 downloaded');
-
-    // Search is also available without a keyboard shortcut.
-    await step(7);
-    await expect(page.getByTestId('tutorial-finish-burst')).toHaveCount(0);
+    // Step 7 uses the magnifying glass to find Print Sheets PDF without a keyboard shortcut.
+    await expectNoticesCoverNothing(page, 'step 7 sheets');
     await expectRingOn(page, 'btn-command-palette');
     await page.getByTestId('btn-command-palette').click();
     await expect(page.getByTestId('command-palette')).toBeVisible();
-    await page.getByTestId('command-palette-input').fill('trim');
-    await expectRingOn(page, 'palette-item-trim');
-    await page.getByTestId('palette-item-trim').click();
-    const sheet = page.getByTestId('phone-ribbon-sheet');
-    await expect(sheet.getByTestId('select-trim-preset')).toBeInViewport();
-    await expect(page.getByTestId('spotlight-beacon')).toBeVisible();
-    // The guide stays at the sheet's foot until the learner leaves the search result.
+    await expectRingOn(page, 'command-palette-input');
+    await expectStripInstruction(page, 'PDF');
+    await page.getByTestId('command-palette-input').fill('PDF');
+    await expectGuidedField(page, 'palette-item-download-sheets');
+    await page.getByTestId('palette-item-download-sheets').click();
+    await expect(page.getByTestId('command-palette')).toHaveCount(0);
+    await expect(page.getByTestId('export-preflight-dialog')).toBeVisible();
+    await expectRingOn(page, 'preflight-download-anyway');
+    const download = page.waitForEvent('download');
+    await page.getByTestId('preflight-download-anyway').click();
+    await download;
+    await expect(page.getByTestId('export-preflight-dialog')).toHaveCount(0);
+    await expect(dock.getByTestId('tutorial-result')).toContainText('PDF');
+    await expectNoticesCoverNothing(page, 'step 7 downloaded');
+    await expect(page.getByTestId('tutorial-finish-burst')).toHaveCount(0);
     await expectTutorialStepDone(page, 7);
     await step(8);
-    await expect(page.getByTestId('command-palette')).toHaveCount(0);
+    await expect(page.locator('[role="dialog"]:visible, [role="alertdialog"]:visible')).toHaveCount(0);
+    await expect(dock.getByTestId('tutorial-finish-shelf')).toBeVisible();
+    await expect(dock.getByTestId('tutorial-finish-explore')).toBeVisible();
+    // The same exits remain reachable when a ribbon sheet folds the finish card into the strip.
+    await page.getByTestId('ribbon-tab-impose').click();
     await expect(strip.getByTestId('tutorial-finish-shelf')).toBeVisible();
     await expect(strip.getByTestId('tutorial-finish-explore')).toBeVisible();
     await page.keyboard.press('Escape');
-    await expect(sheet).toBeHidden();
+    await expect(page.getByTestId('phone-ribbon-sheet')).toBeHidden();
     await expect(page.getByTestId('tutorial-finish')).toBeVisible();
     await expectNoticesCoverNothing(page, 'finish card');
     await page.setViewportSize({ width: 320, height: 568 });
@@ -531,6 +530,7 @@ test.describe('Mobile & phone UX invariants', () => {
     const sheet = page.getByTestId('phone-ribbon-sheet');
     for (const [query, target] of [
       ['rename', 'ribbon-rename-node'],
+      ['trim', 'select-trim-preset'],
       ['inner margin', 'input-margin-inner'],
       ['font size', 'input-font-size'],
       ['line spacing', 'input-leading'],
@@ -1463,7 +1463,7 @@ for (const locale of ['fr', 'de']) {
         const action = (await visible.boundingBox())!;
         expect(action.y + action.height).toBeLessThanOrEqual((await next.boundingBox())!.y);
         // Opening a ribbon sheet replaces the dock with a narrower instruction beside Skip.
-        if (i === 4 || i === 5) {
+        if (i === 4 || i === 6) {
           const tab = i === 4 ? 'ribbon-tab-typeset' : 'ribbon-tab-impose';
           await expectRingOn(page, tab);
           await page.getByTestId(tab).tap();

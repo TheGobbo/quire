@@ -145,7 +145,7 @@ async function writeTutorialRecord(
     ({ key, record, total }) =>
       window.localStorage.setItem(
         key,
-        JSON.stringify({ v: 1, total, updatedAt: Date.now(), ...record }),
+        JSON.stringify({ v: 2, total, updatedAt: Date.now(), ...record }),
       ),
     { key: TUTORIAL_KEY, record: { ...record, bookKey }, total: TUTORIAL_STEPS },
   );
