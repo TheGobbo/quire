@@ -1,5 +1,6 @@
 import {
   clearTutorialProgress,
+  currentTutorialProgress,
   matchesTutorialBook,
   readTutorialProgress,
   type TutorialProgress,
@@ -9,12 +10,12 @@ import type { ShelfEntry } from '@/client/shelf';
 import { closeModalPatch } from './helpers';
 import type { SliceSet, StorageLike, StoreGet } from './types';
 
-type SavedProgress = TutorialProgress | null;
+type SavedProgress = ReturnType<typeof readTutorialProgress>;
 
 // Only a new run or a change to the saved record invalidates this tab's view. Compare
 // the actual fields as two presses, including the last step and Finish, can share a timestamp.
 function sameRecord(a: SavedProgress, b: SavedProgress): boolean {
-  return a === b || (!!a && !!b && a.bookId === b.bookId && a.bookKey === b.bookKey &&
+  return a === b || (!!a && !!b && a.v === b.v && a.bookId === b.bookId && a.bookKey === b.bookKey &&
     a.status === b.status && a.step === b.step && a.updatedAt === b.updatedAt);
 }
 
@@ -24,16 +25,18 @@ function sameRecord(a: SavedProgress, b: SavedProgress): boolean {
 export function createTutorialSession(
   set: SliceSet, get: StoreGet, storage: StorageLike | null, notifyChanged: () => void,
 ) {
-  const initial = readTutorialProgress(storage);
-  let persisted = initial;
+  // Compare the record as written. Two distinct old steps can map to the same new lesson.
+  let persisted = readTutorialProgress(storage);
+  const initial = currentTutorialProgress(persisted);
 
   // Also checked inside the draft's exclusive delete transaction, without mutating the store.
   const current = () => sameRecord(persisted, readTutorialProgress(storage));
 
   const sync = (notify = true) => {
-    const live = readTutorialProgress(storage);
-    if (sameRecord(persisted, live)) return true;
-    persisted = live;
+    const stored = readTutorialProgress(storage);
+    if (sameRecord(persisted, stored)) return true;
+    persisted = stored;
+    const live = currentTutorialProgress(stored);
     set((s) => ({
       tutorialProgress: live, tutorialStep: null,
       // Another reader advancing the lesson invalidates the step, not the open book's identity.

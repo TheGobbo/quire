@@ -853,7 +853,7 @@ export function createProjectLifecycleSlice(
           }
           if (rt.disposed || get().projectGen !== gen) return;
           if (!h.tutorial.update({
-            v: 1,
+            v: 2,
             bookId,
             step: 1,
             total: TUTORIAL_STEP_COUNT,
