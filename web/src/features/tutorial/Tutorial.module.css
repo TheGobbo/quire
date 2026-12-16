@@ -719,8 +719,18 @@
 .strip[data-phone] {
   height: auto;
   min-height: 48px;
-  gap: 8px;
-  padding: 3px 4px 3px 12px;
+  gap: var(--q-space-1);
+  padding-block: 3px;
+  padding-inline: var(--q-space-2) var(--q-space-1);
+}
+
+/* Leave room for whole words between the count, the locator and Skip. */
+.strip[data-phone] .stripTask .locate {
+  gap: var(--q-space-1);
+}
+
+.strip[data-phone] .stripNav .next {
+  padding-inline: var(--q-space-2);
 }
 
 .strip[data-phone] .stripTask {

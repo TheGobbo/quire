@@ -1,9 +1,10 @@
-import { expect, type Page, test } from './test';
+import { expect, type Locator, type Page, test } from './test';
 import { buildSampleEpub, buildSamplePdf } from './fixtures';
 import {
   closeTutorialGuide,
   dismissVisibleNotices,
   exerciseWidows,
+  expectBackLayerReleased,
   expectRingOn,
   expectTutorialStepDone,
   importEpubFromWelcome,
@@ -1411,6 +1412,25 @@ test.describe('Mobile & phone UX invariants', () => {
   });
 });
 
+/** A translated instruction can include distinct text nodes around a setting name. */
+async function expectWholeWords(label: Locator) {
+  const broken = await label.evaluate((el) => {
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    const range = document.createRange();
+    const split: string[] = [];
+    for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+      for (const match of text.textContent!.matchAll(/\S+/gu)) {
+        range.setStart(text, match.index);
+        range.setEnd(text, match.index + match[0].length);
+        const lines = new Set([...range.getClientRects()].map((box) => box.top));
+        if (lines.size > 1) split.push(match[0]);
+      }
+    }
+    return split;
+  });
+  expect(broken, label.toString()).toEqual([]);
+}
+
 for (const locale of ['fr', 'de']) {
   test.describe(`Tutorial on a narrow touch screen (${locale})`, () => {
     test.use({ locale, hasTouch: true });
@@ -1430,19 +1450,7 @@ for (const locale of ['fr', 'de']) {
         await expect(visible).toBeInViewport({ ratio: 1 });
         const title = dock.getByTestId('tutorial-title');
         await expect(title).toBeInViewport({ ratio: 1 });
-        const brokenWords = await title.evaluate((heading) => {
-          const text = heading.firstChild!;
-          const range = document.createRange();
-          const split: string[] = [];
-          for (const match of text.textContent!.matchAll(/\S+/gu)) {
-            range.setStart(text, match.index);
-            range.setEnd(text, match.index + match[0].length);
-            const lines = new Set([...range.getClientRects()].map((box) => box.top));
-            if (lines.size > 1) split.push(match[0]);
-          }
-          return split;
-        });
-        expect(brokenWords, `step ${i}`).toEqual([]);
+        await expectWholeWords(title);
         const { offCentreControls } = await auditLayout(page);
         expect(offCentreControls.filter((item) => item.testId === 'tutorial-locate')).toEqual([]);
         if (i === 2) await expect(dock.locator('blockquote mark')).toBeInViewport({ ratio: 1 });
@@ -1453,6 +1461,20 @@ for (const locale of ['fr', 'de']) {
         expect(heading.y + heading.height / 2).toBeCloseTo(picker.y + picker.height / 2, 0);
         const action = (await visible.boundingBox())!;
         expect(action.y + action.height).toBeLessThanOrEqual((await next.boundingBox())!.y);
+        // Opening a ribbon sheet replaces the dock with a narrower instruction beside Skip.
+        if (i === 4 || i === 5) {
+          const tab = i === 4 ? 'ribbon-tab-typeset' : 'ribbon-tab-impose';
+          await expectRingOn(page, tab);
+          await page.getByTestId(tab).tap();
+          await expectRingOn(page, i === 4 ? 'switch-widow-control' : 'ribbon-impose-options');
+          const strip = page.getByTestId('tutorial-strip');
+          const instruction = strip.getByTestId('tutorial-locate').locator(':scope > span').first();
+          await expect(instruction).toBeInViewport({ ratio: 1 });
+          await expectWholeWords(instruction);
+          await page.getByTestId(tab).tap();
+          await expect(dock).toBeVisible();
+          await expectBackLayerReleased(page);
+        }
         if (i < TUTORIAL_STEP_COUNT) await next.tap();
       }
     });
