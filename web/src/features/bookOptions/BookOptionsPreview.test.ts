@@ -216,6 +216,8 @@ describe('BookOptionsPreview schematic diagram', () => {
     { w: 320, h: 220, phone: true },
     { w: 334, h: 138, phone: true },
     { w: 368, h: 138, phone: true },
+    { w: 349, h: 116, phone: true },
+    { w: 334, h: 116, phone: true },
   ])('keeps text under the chapter heading for the lead-in to point at in $w x $h', (box) => {
     const html = renderHtml(
       renderBookOptionsPreview({
