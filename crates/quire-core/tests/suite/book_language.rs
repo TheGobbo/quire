@@ -341,6 +341,57 @@ fn a_chosen_cjk_language_asks_for_its_fonts() {
 }
 
 #[test]
+fn a_book_added_by_append_is_set_in_its_own_language_until_one_is_chosen() {
+    use quire_core::importer::{AppendOptions, ImporterRegistry};
+    use quire_core::diagnostics::WarningDetail;
+    let registry = ImporterRegistry::new().with_builtin_text_importers();
+    for as_new_book in [true, false] {
+        let mut session = two_books(Some("pt"), None);
+        for id in [1, 2] {
+            set_language(&mut session, id, Some("pt-BR")).unwrap();
+        }
+        session
+            .append_manuscript_with_registry(
+                &registry,
+                Some("lettre.md"),
+                b"---\ntitle: Lettre\nlang: fr\n---\n\n# Lettre\n\nBonjour le monde.\n".to_vec(),
+                AppendOptions {
+                    new_volume_title: as_new_book.then(|| "Lettre".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let chosen: Vec<_> = session
+            .project()
+            .unwrap()
+            .volumes
+            .iter()
+            .map(|book| book.layout.language.clone())
+            .collect();
+        let pt = Some("pt-BR".to_string());
+        let expected = if as_new_book {
+            vec![pt.clone(), pt, None]
+        } else {
+            vec![pt.clone(), pt]
+        };
+        assert_eq!(chosen, expected);
+        // Languages that differ stay reported while any book still follows the manuscript.
+        let reported = session
+            .inspect_structure(0, 10)
+            .unwrap()
+            .structured_import_warnings
+            .iter()
+            .any(|w| {
+                matches!(
+                    w.detail,
+                    Some(WarningDetail::CombineLanguageMismatch { .. })
+                )
+            });
+        assert_eq!(reported, as_new_book);
+    }
+}
+
+#[test]
 fn direction_warnings_use_the_language_each_book_is_set_in() {
     let mut session = two_books(Some("en"), None);
     let rtl_books = |session: &QuireSession| {

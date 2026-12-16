@@ -80,6 +80,10 @@ const OTHER_RTL_ALIASES: &[(&str, &[&str])] = &[
 /// Traditional Chinese, the one script choice that picks a different font.
 const TRADITIONAL_CHINESE: &str = "zh-Hant";
 
+/// ISO 639-2 codes for text in no single known language. EPUB requires a language, so a file without
+/// one says `und`.
+const NO_LANGUAGE: &[&str] = &["und", "mul", "mis", "zxx"];
+
 /// Longest tag kept, the minimum buffer RFC 5646 section 4.4.1 asks parsers to support.
 const MAX_LANGUAGE_TAG_BYTES: usize = 35;
 
@@ -116,16 +120,22 @@ pub fn is_cjk_traditionally_vertical_language(lang: &str) -> bool {
     matches!(primary_lang_subtag(lang).as_str(), "ja" | "zh")
 }
 
+/// Whether a primary subtag names a language Typst can set.
+fn names_language(primary: &str) -> bool {
+    !NO_LANGUAGE.contains(&primary) && primary.parse::<typst::text::Lang>().is_ok()
+}
+
 /// A binder's language tag in canonical form (`pt_br` and `por-BR` are `pt-BR`), or `None` when it
-/// is not a language tag Typst accepts, such as a spelled-out name.
+/// names no language Typst accepts, such as a spelled-out name or `und`.
 pub fn normalize_language_tag(raw: &str) -> Option<String> {
     let raw = raw.trim();
     if raw.len() > MAX_LANGUAGE_TAG_BYTES {
         return None;
     }
-    let primary = primary_lang_subtag(raw);
-    primary.parse::<typst::text::Lang>().ok()?;
-    let mut tag = primary;
+    let mut tag = primary_lang_subtag(raw);
+    if !names_language(&tag) {
+        return None;
+    }
     for subtag in raw.split(['-', '_']).skip(1) {
         if !(1..=8).contains(&subtag.len()) || !subtag.bytes().all(|b| b.is_ascii_alphanumeric()) {
             return None;
@@ -147,7 +157,7 @@ pub fn normalize_language_tag(raw: &str) -> Option<String> {
 /// `pt-BR` uses the Portuguese patterns.
 pub(crate) fn typst_lang(lang: Option<&str>) -> String {
     let code = lang.map(primary_lang_subtag).unwrap_or_default();
-    if code.parse::<typst::text::Lang>().is_ok() {
+    if names_language(&code) {
         code
     } else {
         UNNAMED_LANGUAGE.to_string()
@@ -275,6 +285,8 @@ mod tests {
             "pt--BR",
             "pt-\"x",
             "pt-BR\0",
+            "und",
+            "mul-Latn",
             "中文",
             "pt-aaaaaaaaa",
             "en-aaaaaaaa-aaaaaaaa-aaaaaaaa-aaaaaaaa",
@@ -288,6 +300,8 @@ mod tests {
         for (source, chosen, automatic, detected, typeset, hyphenates) in [
             (None, None, "en", false, "en", true),
             (Some("Portuguese"), None, "en", false, "en", true),
+            (Some("und"), None, "en", false, "en", true),
+            (Some("zxx"), Some("pt"), "en", false, "pt", true),
             (Some("por_br"), None, "pt-BR", true, "pt", true),
             (Some("vi"), None, "vi", true, "vi", false),
             (Some("vi"), Some("pt-BR"), "vi", true, "pt", true),
