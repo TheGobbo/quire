@@ -1415,6 +1415,10 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
       expect(notice.x + notice.width).toBeLessThanOrEqual(close.x);
       expect(notice.x + notice.width).toBeLessThanOrEqual(viewport.width);
       expect(await assetsDialog.boundingBox()).toEqual(dialogBefore);
+      // Resting on the notice opens its tip over the footer. Audit the notice without it.
+      await page.mouse.move(0, 0);
+      await expect(page.getByTestId('hover-tooltip')).toHaveCount(0);
+      await expect(alert).toBeVisible();
       const overlaps = await page.evaluate(
         () =>
           (
