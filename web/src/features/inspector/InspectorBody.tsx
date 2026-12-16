@@ -341,7 +341,6 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
   const bounds = volumeSettings?.bounds ?? structure?.bounds;
   const nudge = useNudgePreview();
   const changedChapters = useTutorialChanges();
-  const revealedChanges = useRef<readonly number[] | undefined>(undefined);
 
   // When first compile completes and replaces the state card, move focus to the first section head
   // only if focus was inside the state card or on document.body (never steal focus from Left Pane/Ribbon).
@@ -362,16 +361,14 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
   // A phone sheet takes initial focus on mount. Reveal the requested row after that,
   // keeping the focused link and its warning clear of the sticky heading.
   useEffect(() => {
-    if (!changedChapters) revealedChanges.current = undefined;
     if (!inspectorReveal) return;
     const frame = window.requestAnimationFrame(() => {
       const { section, item } = inspectorReveal;
       const head = headRefs.current[section];
       // The lesson points out saved values without focusing the editor or selecting a chapter.
-      if (section === 'overrides' && changedChapters?.length && revealedChanges.current !== changedChapters) {
+      if (section === 'overrides' && inspectorReveal.changedOverrides && changedChapters?.length) {
         const change = head?.parentElement?.querySelector('[data-tutorial-change]');
         if (change) {
-          revealedChanges.current = changedChapters;
           clearInspectorReveal();
           scrollElementIntoContainer(change, { block: 'center', container: scrollerRef.current });
           return;

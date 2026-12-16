@@ -43,8 +43,8 @@ it.each([false, true])('reveals saved tutorial changes once without disturbing a
       </I18nProvider>,
     );
     const marked = () => Array.from(host.querySelectorAll<HTMLElement>('[data-tutorial-change]'));
-    const showOverrides = async () => {
-      act(() => { store.getState().openInspector({ addSections: ['overrides'] }); });
+    const showOverrides = async (changedOverrides?: true) => {
+      act(() => { store.getState().openInspector({ addSections: ['overrides'], changedOverrides }); });
       await act(async () => { await new Promise((resolve) => window.requestAnimationFrame(resolve)); });
     };
     act(mount);
@@ -56,7 +56,7 @@ it.each([false, true])('reveals saved tutorial changes once without disturbing a
     // A missing change and a reversed report still point to the first real row in Inspector order.
     const first = INSPECTOR_PAGE_STEP + 1;
     changes = [ids.length + 1, first + 2, first];
-    await showOverrides();
+    await showOverrides(true);
     const rows = marked();
     expect(rows.map((el) => el.dataset.testid)).toEqual([`override-row-${first}`, `override-row-${first + 2}`]);
     expect(reveal).toHaveBeenCalledExactlyOnceWith(rows[0], {
@@ -67,7 +67,10 @@ it.each([false, true])('reveals saved tutorial changes once without disturbing a
     expect(store.getState().inspectorOverrideDrafts).toBe(draft);
     expect(store.getState().inspectorReveal).toBeNull();
 
-    // A subsequent explicit navigation belongs to the reader, even while the result is visible.
+    // A recompile withdraws and then restores the highlights. Tune still targets the editor.
+    changes = undefined;
+    act(mount);
+    changes = [first];
     await showOverrides();
     expect(document.activeElement).toBe(host.querySelector('[data-testid="inspector-tab-overrides"]'));
     changes = undefined;
