@@ -61,6 +61,31 @@ test('File Save and the ribbon shortcut update the same working copy and leave U
   await reopenOnlyBook(page, 'Second correction');
 });
 
+test('Save includes a focused ribbon measurement before or after Enter', async ({ page }) => {
+  const id = (name: string) => page.getByTestId(name);
+  await openStudio(page);
+  await importEpubFromWelcome(page, 'proof.epub', book, title);
+  for (const [field, value, pressEnter, shortcut] of [
+    ['input-margin-inner', '22', true, 'Control+s'],
+    ['input-font-size', '12.5', false, 'Meta+s'],
+  ] as const) {
+    await id('ribbon-tab-typeset').click();
+    await id(field).fill(value);
+    if (pressEnter) await id(field).press('Enter');
+    await expect(id(field)).toBeFocused();
+    await id(field).press(shortcut);
+    await expect(id('toast-stack')).toContainText(confirmation);
+    await expect(id(field)).toBeFocused();
+    await id('btn-close-book-home').click();
+    const entry = page.locator('[data-testid^="welcome-shelf-open-"]');
+    await expect(entry).toHaveText([title]);
+    await entry.click();
+    await id('ribbon-tab-typeset').click();
+    await expect(id(field)).toHaveValue(value);
+    await dismissVisibleNotices(page);
+  }
+});
+
 test('only a fresh unmodified Save shortcut in the book may apply text', async ({ page }) => {
   const id = (name: string) => page.getByTestId(name);
   const editor = await openText(page);
@@ -144,6 +169,7 @@ test('Save keeps rejected and other drafts available for review before leaving',
   await id('replace-book-review').click();
   await expect(dialog).toBeHidden();
   await expect(first).toHaveValue(invalid);
+  await expect(first).toBeFocused();
   await first.fill('Corrected');
   await first.press('Control+s');
   await expect(id('toast-stack')).toContainText(confirmation);

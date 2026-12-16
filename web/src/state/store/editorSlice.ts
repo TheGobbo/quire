@@ -874,6 +874,26 @@ export function createEditorSlice(
     }
   };
 
+  const revealTextBlock = async (nodeId: number, blockIndex: number, reviewDraft = false) => {
+    const switching = internals.switchBookForNode(nodeId);
+    const pick = switching ? await switching : selection.pick({ nodeId, extra: { pendingTextScrollBlock: null } });
+    if (!pick || !selection.isPickCurrent(pick)) return;
+    rt.textReadingBlockByNode.set(nodeId, Math.max(0, blockIndex));
+    rt.textNavSeq += 1;
+    rt.lastNavSource = 'text';
+    get().switchCanvasView('edit', { syncPosition: false });
+    await h.runAction(async (client) => {
+      const active = get().activeChapter;
+      const ch = active?.node_id === nodeId && containsBlock(active, blockIndex)
+        ? await rereadChapter(client, nodeId, active)
+        : await readChapterAt(client, nodeId, blockIndex);
+      selection.showForPick(pick, {
+        chapter: ch,
+        extra: { focusedBlock: { nodeId, blockIndex, token: Date.now(), scrolled: false, reviewDraft } },
+      });
+    });
+  };
+
   const actions: EditorSliceActions = {
     setTextDraft: (key: string, draft: TextDraft | string | null) => {
       if (get().openingProject) return;
@@ -1004,7 +1024,7 @@ export function createEditorSlice(
         visibleRange: visible && { start: firstBlock(visible), end: blockEnd(visible) },
       });
       if (!target) return;
-      await get().jumpToBlock(target.nodeId, target.blockIndex);
+      await revealTextBlock(target.nodeId, target.blockIndex, true);
     },
 
     setTextSelection: (selection) => set({ textSelection: selection }),
@@ -1249,23 +1269,7 @@ export function createEditorSlice(
         });
         return;
       }
-      const switching = internals.switchBookForNode(nodeId);
-      const pick = switching ? await switching : selection.pick({ nodeId, extra: { pendingTextScrollBlock: null } });
-      if (!pick || !selection.isPickCurrent(pick)) return;
-      rt.textReadingBlockByNode.set(nodeId, Math.max(0, blockIndex));
-      rt.textNavSeq += 1;
-      rt.lastNavSource = 'text';
-      get().switchCanvasView('edit', { syncPosition: false });
-      await h.runAction(async (client) => {
-        const active = get().activeChapter;
-        const ch = active?.node_id === nodeId && containsBlock(active, blockIndex)
-          ? await rereadChapter(client, nodeId, active)
-          : await readChapterAt(client, nodeId, blockIndex);
-        selection.showForPick(pick, {
-          chapter: ch,
-          extra: { focusedBlock: { nodeId, blockIndex, token: Date.now(), scrolled: false } },
-        });
-      });
+      await revealTextBlock(nodeId, blockIndex);
     },
 
     loadMoreBlocks: async (edge = 'after') => {
