@@ -19,7 +19,6 @@ import {
   warningChapter,
 } from '@/features/panels/inspectorWarnings';
 import { useImposeOptionsSpotlight, useRibbonSpotlight } from '@/features/ribbon/useRibbonSpotlight';
-import { comparingPageBreaks } from '@/features/tutorial/steps';
 import { useI18n } from '@/i18n';
 import { nodeDisplayTitle } from '@/state/structureTree';
 import { type InspectorPeekItem, type InspectorTabId, useStudioShallow } from '@/state/studioStore';
@@ -105,7 +104,6 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     setInspectorNudgeState,
     seedInspectorOverride,
     compileActiveVolume,
-    preservePage,
     nudgeTrailingPages,
     selectNode,
     jumpToBlock,
@@ -151,7 +149,6 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     setInspectorNudgeState: s.setInspectorNudgeState,
     seedInspectorOverride: s.seedInspectorOverride,
     compileActiveVolume: s.compileActiveVolume,
-    preservePage: comparingPageBreaks(s.tutorialStep),
     nudgeTrailingPages: s.nudgeTrailingPages,
     selectNode: s.selectNode,
     jumpToBlock: s.jumpToBlock,
@@ -540,7 +537,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
               title={!isCompiling && structuralBusy ? holdTip : undefined}
               tutorialTarget="inspector-compile-btn"
               testId="inspector-compile-btn"
-              onClick={() => void compileActiveVolume({ preservePage })}
+              onClick={() => void compileActiveVolume()}
             >
               {t('typeset.compileBook')}
             </QButton>

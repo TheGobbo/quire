@@ -39,9 +39,12 @@ it('retires the mark on every way off the spread and never revives it on return'
     [{ canvasView: 'edit' }, { canvasView: 'spread' }],
     [{ canvasView: 'imposed' }, { canvasView: 'spread' }],
     [{ selectedNodeId: 2 }, { selectedNodeId: 1 }],
-    // A stale layout, a fresh compile, and a cached book all swap this object.
+    // A stale layout, a fresh compile, and a cached book all swap this list, even for an equal one.
     [{ diagnostics: null }, { diagnostics: compiled }],
-    [{ diagnostics: { ...compiled } }, { diagnostics: compiled }],
+    [
+      { diagnostics: { ...compiled, widows_and_orphans: [...compiled.widows_and_orphans] } },
+      { diagnostics: compiled },
+    ],
   ];
   let token = 0;
   for (const [away, back] of leave) {
@@ -55,6 +58,20 @@ it('retires the mark on every way off the spread and never revives it on return'
     set(back);
     expect(state().breakCue).toBeNull();
   }
+});
+
+it('keeps the mark when only the imposition facts around the same list change', () => {
+  state().showBreakLines();
+  const cue = state().breakCue;
+  expect(cue).not.toBeNull();
+  set({
+    diagnostics: {
+      ...compiled,
+      signature_plan: { ...compiled.signature_plan },
+      estimated_spine_mm: compiled.estimated_spine_mm + 1,
+    },
+  });
+  expect(state().breakCue).toBe(cue);
 });
 
 it('marks nothing without a compiled spread on screen', () => {
@@ -90,19 +107,26 @@ it('washes only measured lines, once their own page is painted, and replays on r
     };
     set({ diagnostics });
     state().showBreakLines();
-    await act(async () => root.render(
+    const overlay = vi.fn(BreakWash);
+    const reload = vi.fn();
+    const render = () => act(async () => root.render(
       <I18nProvider initialLocale="en">
         <StudioStoreContext.Provider value={handle.store}>
           {[4, 5].map((page) => (
-            <PdfPageCanvas key={page} doc={doc} pageNumber={page} scale={1} reload={vi.fn()}
-              overlay={<BreakWash page={page} />} />
+            <PdfPageCanvas key={page} doc={doc} pageNumber={page} scale={1} reload={reload} overlay={overlay} />
           ))}
         </StudioStoreContext.Provider>
       </I18nProvider>,
     ));
+    await render();
     expect(kinds()).toEqual(['orphan']);
+    expect(overlay.mock.calls.every(([props]) => props.page === 5)).toBe(true);
     await act(async () => paint());
     expect(kinds()).toEqual(['widow', 'orphan']);
+    // The spread around the pages renders often. Neither page nor its mark follows.
+    overlay.mockClear();
+    await render();
+    expect(overlay).not.toHaveBeenCalled();
     const first = marks()[0];
     expect(first.style).toMatchObject({ left: '25%', top: '50%', width: '12.5%', height: '6.25%' });
     expect(first.getAttribute('aria-hidden')).toBe('true');

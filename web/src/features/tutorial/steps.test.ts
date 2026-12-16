@@ -544,6 +544,38 @@ function begin(w: Walk, id: StepId): TutorialSlice {
   return w.s;
 }
 
+it('keeps the spread through a compile only while page breaks are compared, unless the caller says otherwise', async () => {
+  const handle = createStudioStore({
+    createClient: async () => createMockClient(),
+    localStorage: null,
+    sessionStorage: null,
+    triggerDownload: vi.fn(),
+  });
+  const state = () => handle.store.getState();
+  try {
+    await state().connectClient();
+    await state().importManuscript(
+      new File([new Uint8Array([0x50, 0x4b, 0x03, 0x04])], 'book.epub', { type: 'application/epub+zip' }),
+    );
+    const pageAfterCompile = async (opts?: { preservePage?: boolean }) => {
+      state().setActiveSpreadPage(4);
+      expect(await state().compileActiveVolume(opts)).not.toBeNull();
+      return state().activeSpreadPage;
+    };
+    // No tutorial, every lesson, then the finish card past the last one.
+    for (const index of [null, ...STEPS.keys(), STEPS.length]) {
+      const id = index === null ? 'no tutorial' : STEPS[index]?.id ?? 'finish card';
+      state().setTutorialStep(index);
+      expect(await pageAfterCompile(), id).toBe(id === 'inspect' ? 4 : 1);
+      expect(await pageAfterCompile({}), id).toBe(id === 'inspect' ? 4 : 1);
+      expect(await pageAfterCompile({ preservePage: true }), id).toBe(4);
+      expect(await pageAfterCompile({ preservePage: false }), id).toBe(1);
+    }
+  } finally {
+    handle.dispose();
+  }
+});
+
 describe('tutorial steps on the real engine and the bundled sample', () => {
   let book: SampleBook;
   let w: Walk;
