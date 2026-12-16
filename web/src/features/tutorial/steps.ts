@@ -88,8 +88,8 @@ export interface TutorialRow {
     earned: (id: string) => boolean,
   ) => boolean);
   /**
-   * `data-testid`s of the control the learner can touch now, best first. The ring takes the first
-   * visible, enabled one; a control behind an open modal falls back to that modal's exit.
+   * Target names in order of preference. The ring waits when a visible control is busy.
+   * For a control behind an open modal it points at the modal's exit.
    */
   ring: (s: TutorialSlice, env: RingEnv) => readonly string[];
   /** The last row may bypass actions made impossible by its result, after this required row. */
@@ -365,7 +365,7 @@ export const STEPS: readonly TutorialStep[] = [
             case 'wrong': return ['tutorial-restore-paragraph'];
             case 'save': return [`save-block-${suffix}`];
             case 'undo': return ['btn-undo'];
-            case 'lost': return ['tutorial-next'];
+            case 'lost': return ['skip'];
             default: return [];
           }
         },

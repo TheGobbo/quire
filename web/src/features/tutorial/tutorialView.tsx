@@ -440,7 +440,7 @@ function NextButton({ state, actions }: { state: GuideState; actions: GuideActio
       size="sm"
       className={styles.next}
       testId="tutorial-next"
-      tutorialTarget={ready ? 'next' : undefined}
+      tutorialTarget={ready ? 'next' : 'skip'}
       disabled={!!state.changingBook && ready}
       onClick={actions.next}
     >
