@@ -578,8 +578,37 @@ test('zooming an illustration scrolls it under its tools and never changes the p
     }
   }
 
-  // The same zoomed picture: dragging a corner crops, dragging the crop moves it, neither scrolls.
+  // Every side handle can scroll clear of the page thumbnail, and the thumbnail of the scrollbar.
   await id('image-tab-image').click();
+  const inset = id('image-page-inset');
+  const east = id('image-crop-handle-e');
+  while (await pill.getByTestId('btn-zoom-in').isEnabled()) {
+    await pill.getByTestId('btn-zoom-in').click();
+    await viewport.evaluate((el) => { el.scrollLeft = el.scrollWidth; });
+    const [handle, thumb, clip] = [await east.boundingBox(), await inset.boundingBox(), await viewport.boundingBox()];
+    expect(handle!.x + handle!.width).toBeLessThanOrEqual(thumb!.x);
+    expect(thumb!.x + thumb!.width).toBeLessThanOrEqual(clip!.x + clip!.width - 7);
+  }
+
+  // Turning the picture while zoomed keeps its middle in the middle.
+  const offCentre = () => viewport.evaluate((el) => [
+    el.scrollLeft - (el.scrollWidth - el.clientWidth) / 2, el.scrollTop - (el.scrollHeight - el.clientHeight) / 2,
+  ]);
+  const turned = async () => {
+    const box = (await id('image-crop-frame').boundingBox())!;
+    return box.width < box.height;
+  };
+  await pill.getByTestId('btn-zoom-fit').click();
+  for (let i = 0; i < 4; i++) await pill.getByTestId('btn-zoom-in').click();
+  await page.getByRole('button', { name: 'Rotate 90° right' }).click();
+  await expect.poll(turned).toBe(true);
+  for (const off of await offCentre()) expect(Math.abs(off)).toBeLessThanOrEqual(2);
+  await page.getByRole('button', { name: 'Rotate 90° left' }).click();
+  await expect.poll(turned).toBe(false);
+  for (const off of await offCentre()) expect(Math.abs(off)).toBeLessThanOrEqual(2);
+  await pill.getByTestId('btn-zoom-fit').click();
+
+  // The same zoomed picture: dragging a corner crops, dragging the crop moves it, neither scrolls.
   await pill.getByTestId('btn-zoom-in').click();
   await pill.getByTestId('btn-zoom-in').click();
   const scroll = () => viewport.evaluate((el) => [el.scrollLeft, el.scrollTop]);

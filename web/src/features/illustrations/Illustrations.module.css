@@ -395,6 +395,11 @@
   overflow: hidden;
 }
 
+/* Leaves the viewport's scrollbar uncovered. */
+.viewport[data-can-pan] ~ .pageInsetBtn {
+  inset-inline-end: var(--q-space-2);
+}
+
 .pageInsetBtn:focus-visible {
   outline: var(--q-focus-w) solid var(--q-focus-ring);
   outline-offset: var(--q-focus-offset);
