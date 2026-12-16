@@ -127,11 +127,13 @@ export function createDraftPersistence(
   // still be waiting for its first shelf transaction, even with no dirty edits.
   const flushBrowserSave = async (): Promise<boolean> => {
     if (!browserAutosaves()) return true;
+    if (rt.explicitSave) return rt.explicitSave;
     const gen = get().projectGen;
     const live = () => !rt.disposed && get().projectGen === gen;
     while (live()) {
       await h.waitForOutput();
       if (writing) await writing;
+      if (rt.explicitSave) return rt.explicitSave;
       if (!live() || !get().structure || get().browserSave === 'deleted') return false;
       const revision = rt.editRevision;
       if (get().browserSave !== 'saved' || revision !== rt.savedRevision) {

@@ -138,6 +138,8 @@ export function createProjectLifecycleSlice(
     savedUndoDepth: number;
   }) => {
     h.cancelDraftSnapshot();
+    rt.explicitSave = null;
+    rt.pendingReplace = null;
     for (const toast of get().toasts) {
       if (toast.tone === 'ok') h.dismissToast(toast.id);
     }
@@ -211,7 +213,9 @@ export function createProjectLifecycleSlice(
     report: StructureReport | null,
   ): SliceStatePatch => ({
     assetVersion: s.assetVersion + 1,
+    savingProject: false,
     browserSave: null,
+    pendingReplace: null,
     ...closeProjectDialogsPatch(),
     selectedImageAssetId: null,
     tutorialStep: null,
@@ -610,11 +614,21 @@ export function createProjectLifecycleSlice(
 
   // Home, Close and every way of opening a book cross the same save boundary.
   // Only unapplied text, an explicit deletion or a failed save can lose browser work.
-  const guardReplaceOrRun = async (
-    incomingName: string | undefined,
-    changeBook: () => Promise<boolean>,
-    stillRequested: () => boolean = () => true,
+  const guardReplaceOrRun: StoreInternals['guardReplaceOrRun'] = async (
+    incomingName,
+    changeBook,
+    { stillRequested = () => true, checkpointBookId } = {},
   ): Promise<boolean> => {
+    // A delayed Home or Open cannot dismiss a newer task, including the
+    // unsaved file list and settings of another Combine dialog.
+    const { projectGen, activeModal, pendingCombineFiles, bookshelfOpen, settingsOpen, exportPreflight, route } = get();
+    const current = () => {
+      const now = get();
+      return !rt.disposed && now.projectGen === projectGen && now.route === route && !now.serverStopped &&
+        now.activeModal === activeModal && now.pendingCombineFiles === pendingCombineFiles &&
+        now.bookshelfOpen === bookshelfOpen && now.settingsOpen === settingsOpen &&
+        now.exportPreflight === exportPreflight;
+    };
     // Once the engine has accepted a replacement, it must publish the matching
     // shelf id before another drop can run, even if that next file is invalid.
     if (rt.opening) {
@@ -622,50 +636,75 @@ export function createProjectLifecycleSlice(
       // Home is available as soon as the book appears, before its first preview finishes.
       await rt.opening;
     }
-    if (rt.disposed || get().pendingReplace) return false;
+    if (!current() || get().pendingReplace) return false;
     const action = () => {
       if (rt.opening) return Promise.resolve(false);
       return incomingName === undefined ? changeBook() : startOpening(changeBook);
     };
-    const { structure, projectGen } = get();
+    const { structure } = get();
     if (!structure) return action();
-    const current = () => !rt.disposed && get().projectGen === projectGen;
-    const ask = (
-      browserReason?: NonNullable<StudioStore['pendingReplace']>['browserReason'],
-      proceed = action,
-    ) => {
-      rt.pendingReplace = async () => {
-        if (current()) await proceed();
+    // A prompt owns one continuation. A late reply must never accept a new
+    // request, even when it names the same file and the book hasn't changed.
+    const ask = (browserReason?: NonNullable<StudioStore['pendingReplace']>['browserReason']) => {
+      // Saving can prune the very checkpoint the user wants to restore. After an
+      // uncertain save we may no longer know which library entry owns the book.
+      const restoringCheckpoint = checkpointBookId !== undefined &&
+        (!rt.savedShelfEntry || checkpointBookId === rt.savedShelfEntry.id);
+      const request: NonNullable<StudioStore['pendingReplace']> = {
+        kind: incomingName === undefined ? 'close' : 'replace',
+        title: structure.title || deps.i18n.t('app.untitled'),
+        incomingName,
+        browserReason,
+        restoringCheckpoint,
       };
-      set({
-        pendingReplace: {
-          kind: incomingName === undefined ? 'close' : 'replace',
-          title: structure.title || deps.i18n.t('app.untitled'),
-          incomingName,
-          browserReason,
-        },
-      });
+      const ownsPrompt = () => current() && get().pendingReplace === request;
+      rt.pendingReplace = async (choice) => {
+        if (!ownsPrompt() || rt.explicitSave || rt.opening) return false;
+        const drafts = get().textDrafts;
+        const unchanged = h.captureWriteRequest();
+        if (choice === 'save') {
+          if (restoringCheckpoint || Object.keys(drafts).length || !(await get().saveToBookshelf())) return false;
+          if (hasUnsavedWork() || rt.savedRevision !== rt.editRevision) return false;
+        } else if (browserReason === 'text') {
+          // Discard applies only to the paragraphs. Preserve the applied edits
+          // or ask separately before losing them too.
+          const saved = await flushWorkingCopy();
+          if (!ownsPrompt() || drafts !== get().textDrafts) return false;
+          if (!saved) return get().browserSave === 'failed' ? ask('storage') : false;
+        }
+        if (!ownsPrompt() || !unchanged() || drafts !== get().textDrafts ||
+            rt.explicitSave || h.pendingBookWrites()) return false;
+        get().cancelPendingReplace();
+        return action();
+      };
+      set({ pendingReplace: request });
       return false;
     };
-    // A just-clicked Save Block can still be applying the draft in the engine.
-    // Let its caller clear the submitted draft before deciding what would be lost.
+    const flushWorkingCopy = () => {
+      if (get().browserSave === 'saved' && !h.hasPendingPatches() && rt.editRevision === rt.savedRevision) {
+        return true;
+      }
+      return h.withBusy(deps.i18n.t('busy.browserSave'), h.flushBrowserSave, 'structural');
+    };
+
+    // Wait for already submitted edits and a Save immediately followed by Home.
+    const saving = rt.explicitSave;
     const pending = h.pendingBookWrites();
     if (pending) await pending;
-    if (!current() || rt.opening || get().pendingReplace || !stillRequested()) return false;
-    if (!h.browserAutosaves()) return hasUnsavedWork() ? ask() : action();
-
+    const confirmed = !saving || await saving;
+    if (!current() || rt.opening || rt.explicitSave || get().pendingReplace || !stillRequested()) return false;
+    if (!h.browserAutosaves()) return !confirmed || hasUnsavedWork() ? ask() : action();
     if (get().browserSave === 'deleted' && !h.hasPendingPatches()) return ask('deleted');
-
-    const saveAndLeave = async (): Promise<boolean> => {
-      const { browserSave, textDrafts } = get();
-      if (browserSave !== 'saved' || h.hasPendingPatches() || rt.editRevision !== rt.savedRevision) {
-        const saved = await h.withBusy(deps.i18n.t('busy.browserSave'), h.flushBrowserSave, 'structural');
-        if (!current() || textDrafts !== get().textDrafts || !stillRequested()) return false;
-        if (!saved) return get().browserSave === 'failed' ? ask('storage') : false;
-      }
-      return action();
-    };
-    return Object.keys(get().textDrafts).length ? ask('text', saveAndLeave) : saveAndLeave();
+    const drafts = get().textDrafts;
+    if (Object.keys(drafts).length) return ask('text');
+    if (!confirmed) return ask('storage');
+    const saved = flushWorkingCopy();
+    if (saved === true) return action();
+    const ok = await saved;
+    if (!current() || rt.opening || rt.explicitSave || get().pendingReplace ||
+        drafts !== get().textDrafts || !stillRequested()) return false;
+    if (!ok) return get().browserSave === 'failed' ? ask('storage') : false;
+    return hasUnsavedWork() || h.pendingBookWrites() ? false : action();
   };
 
   const announceImportedReport = (report: StructureReport) => {
@@ -877,11 +916,17 @@ export function createProjectLifecycleSlice(
       });
     },
 
-    confirmPendingReplace: async () => {
-      const fn = rt.pendingReplace;
+    confirmPendingReplace: async (choice) => {
+      const confirm = rt.pendingReplace;
+      const request = get().pendingReplace;
+      if (!confirm || !request) return false;
       rt.pendingReplace = null;
-      set({ pendingReplace: null });
-      if (fn) await fn();
+      try {
+        return await confirm(choice);
+      } finally {
+        // Only the same, still open prompt may retry.
+        if (get().pendingReplace === request) rt.pendingReplace = confirm;
+      }
     },
 
     cancelPendingReplace: () => {
@@ -980,7 +1025,7 @@ export function createProjectLifecycleSlice(
         if (kind === 'archive') return loadArchiveDirect(file);
         if (kind === 'pdf') return importPdfDirect(file);
         return importManuscriptDirect(file, 'file');
-      }, current);
+      }, { stillRequested: current });
     },
 
     stageReplaceManuscript: async (
@@ -1138,11 +1183,7 @@ export function createProjectLifecycleSlice(
 
     startTutorial: async () => {
       set({ ...closeProjectDialogsPatch(), settingsOpen: false });
-      if (h.browserAutosaves()) {
-        await guardReplaceOrRun(deps.i18n.t('bookshelf.tutorialTitle'), launchTutorial);
-      } else {
-        await startOpening(launchTutorial);
-      }
+      await guardReplaceOrRun(deps.i18n.t('bookshelf.tutorialTitle'), launchTutorial);
     },
 
     resumeTutorial: async () => {

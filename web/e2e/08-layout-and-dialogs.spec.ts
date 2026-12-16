@@ -451,7 +451,7 @@ test.describe('Layout Invariants, Dialog Geometry & Unsaved-Work Guards', () => 
     }
   });
 
-  test('unsaved-work red paths: beforeunload arms on edits, Cancel preserves book, Save .quire First exports archive, Replace proceeds', async ({
+  test('a draft guards replacement through Cancel and portable download until explicit discard', async ({
     page,
   }) => {
     await openStudio(page, { width: 1280, height: 800 });
@@ -520,7 +520,6 @@ test.describe('Layout Invariants, Dialog Geometry & Unsaved-Work Guards', () => 
     await expect(confirmDialog).not.toContainText('dropped-over-replace.pdf');
     await expect(page.getByTestId('project-title')).toHaveText('The Grand Bindery Chronicle');
 
-    // Red path A: Cancel keeps current project untouched
     await confirmDialog.getByRole('button', { name: 'Cancel' }).click();
     await expect(confirmDialog).toBeHidden();
     await expect(page.getByTestId('project-title')).toHaveText('The Grand Bindery Chronicle');
@@ -538,7 +537,7 @@ test.describe('Layout Invariants, Dialog Geometry & Unsaved-Work Guards', () => 
     await confirmDialog.getByRole('button', { name: 'Cancel' }).click();
     await expect(confirmDialog).toBeHidden();
 
-    // Red path B: Re-trigger replace -> "Save .quire First" downloads valid archive, then confirm replaces cleanly
+    // A download never resolves a draft or accepts the pending replacement.
     await page.getByTestId('input-import-file').setInputFiles({
       name: 'replacement.pdf',
       mimeType: 'application/pdf',
@@ -547,12 +546,15 @@ test.describe('Layout Invariants, Dialog Geometry & Unsaved-Work Guards', () => 
     await expect(confirmDialog).toBeVisible();
     const [quireDl] = await Promise.all([
       page.waitForEvent('download'),
-      page.getByTestId('save-before-replace-book').click(),
+      page.getByTestId('replace-book-download').click(),
     ]);
     expect(quireDl.suggestedFilename()).toMatch(/\.quire$/);
     const quireBuf = await readDownloadBuffer(quireDl);
     expect(quireBuf.subarray(0, 2).toString('ascii')).toBe('PK');
 
+    await expect(confirmDialog).toBeVisible();
+    await expect(page.getByTestId('replace-book-review')).toBeEnabled();
+    expect(await page.evaluate(() => window.__quireAgent.getCraftTelemetry().textDraftCount)).toBe(1);
     await page.getByTestId('confirm-replace-book').click();
     await expect(page.getByTestId('project-title')).toHaveText('Replacement Monograph', {
       timeout: 30_000,

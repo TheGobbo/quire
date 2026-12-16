@@ -13,7 +13,7 @@ test.beforeEach(async ({ page }) => {
   await importEpubFromWelcome(page, 'folios.epub', book, title);
 });
 
-test('Save First disables dismissal only while the archive is pending', async ({ page }) => {
+test('a backup disables dismissal only while the archive is pending', async ({ page }) => {
   const id = (name: string) => page.getByTestId(name);
   await waitForDraftSaved(page, 'Folio study');
   await id('view-mode-edit').click();
@@ -24,7 +24,7 @@ test('Save First disables dismissal only while the archive is pending', async ({
   const dialog = id('replace-book-confirm');
   const close = dialog.locator('[data-q-dialog-dismiss]');
   const download = page.waitForEvent('download');
-  await whilePending(page, 'archive', () => id('save-before-close-book').click(), async () => {
+  await whilePending(page, 'archive', () => id('replace-book-download').click(), async () => {
     await expect(close).toBeDisabled();
     await page.keyboard.press('Escape');
     await expect(dialog).toBeVisible();

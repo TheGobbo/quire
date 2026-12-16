@@ -248,7 +248,10 @@ example top bar tabs over the title at narrow widths. Look at the screenshot for
   import never resolves it. On timeout it returns the current telemetry without throwing.
   It can also resolve too early: a setting change that re-imposes after a short debounce leaves
   the earlier `ready` in place until the timer fires.
-- In the Text view, `setValue` creates a draft only. Press `Ctrl+S` or Save to apply it.
+- In the Text view, `setValue` creates a draft only. Press `Ctrl/Cmd+Enter` or Apply for the
+  paragraph alone. File > Save and `Ctrl/Cmd+S` apply a valid focused paragraph and save the
+  book to Browser Storage or the Local Bookshelf. Reopen it and verify the changed text.
+  A requested `.quire` download leaves the save point unchanged.
 - `setValue` on the structure tree (`QTree`) is a known gap. Click
   `getByRole('treeitem')` instead.
 

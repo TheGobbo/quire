@@ -712,7 +712,7 @@ describe('text writes and chapter refreshes', () => {
       if (lost) vi.mocked(client.importManuscript).mockRejectedValueOnce(new SyntaxError('Lost reply'));
       await state().importManuscript(makeFile('incoming.md', '# Incoming'));
       expect(state().pendingReplace).not.toBeNull();
-      await state().confirmPendingReplace();
+      await state().confirmPendingReplace('discard');
       expect(state().structure === null).toBe(lost);
       expect(state().textDrafts).toEqual({});
       expect(state().detachedTextDrafts.map((draft) => draft.value)).toEqual(lost ? ['Outgoing'] : []);

@@ -39,18 +39,20 @@ export function foldSearch(s: string): string {
  * by plain-language synonyms and jumps directly there with the shared spotlight beacon.
  */
 export function CommandPalette() {
-  const { t } = useI18n();
+  const { t, tp } = useI18n();
   const { toggle: toggleTheme } = useTheme();
   const storeApi = useStudioStoreApi();
   const goTab = useRibbonSpotlight();
   const goImposeOpt = useImposeOptionsSpotlight();
   const {
     commandPaletteOpen,
+    savingProject,
     structuralBusy,
     setCommandPaletteOpen,
     structure,
     capabilities,
     isLocalBookshelf,
+    draftCount,
     customSignatures,
     inlineChapterGap,
     duplexMode,
@@ -84,6 +86,8 @@ export function CommandPalette() {
     structure: s.structure,
     capabilities: s.capabilities,
     isLocalBookshelf: s.runtime?.capabilities.bookshelf ?? false,
+    draftCount: Object.keys(s.textDrafts).length,
+    savingProject: s.savingProject,
     customSignatures: Boolean(s.volumeSettings?.imposition.custom_signatures?.length),
     inlineChapterGap: s.volumeSettings && hasInlineChapterGap(s.volumeSettings.layout),
     duplexMode: s.volumeSettings?.imposition.duplex_mode,
@@ -826,6 +830,24 @@ export function CommandPalette() {
         run: () => openInspector({ addSections: ['overrides'], reveal: 'overrides' }),
       },
       {
+        id: 'save',
+        label: t('common.save'),
+        group: gFile,
+        hint: t(isLocalBookshelf ? 'tip.saveNative' : 'tip.saveBrowser'),
+        keywords: 'save project ctrl+s cmd+s',
+        requiresBook: true,
+        run: () => void storeApi.getState().saveProject(),
+      },
+      {
+        id: 'download-copy',
+        label: t('file.exportArchive'),
+        group: gFile,
+        hint: draftCount ? tp('edit.unsavedDraftsExcluded', draftCount) : t('tip.exportArchive'),
+        keywords: 'download copy .quire backup archive',
+        requiresBook: true,
+        run: () => void storeApi.getState().exportArchive(),
+      },
+      {
         id: 'bookshelf',
         label: t(isLocalBookshelf ? 'palette.cmd.bookshelf.label' : 'palette.cmd.browserShelf.label'),
         group: gFile,
@@ -868,9 +890,10 @@ export function CommandPalette() {
       },
     ];
   }, [
-    t,
+    t, tp,
     canTypeset,
     isLocalBookshelf,
+    draftCount,
     customSignatures,
     inlineChapterGap,
     duplexMode,
@@ -949,7 +972,8 @@ export function CommandPalette() {
   };
 
   // A temporary hold keeps the same command under the pointer and the Enter key.
-  const held = (item: CommandItem) => item.opensFilePicker && structuralBusy;
+  const held = (item: CommandItem) =>
+    (item.opensFilePicker && structuralBusy) || (item.id === 'save' && (structuralBusy || savingProject));
   const runItem = (item: CommandItem | undefined) => {
     if (!item || held(item)) return;
     setCommandPaletteOpen(false);
