@@ -1409,6 +1409,9 @@ pub fn unassigned_non_boilerplate_nodes_excluding(
 /// ideographs at ~2.2x average proportional serif width (~1.0em vs 0.44em) so CJK books
 /// do not systematically underestimate page counts.
 pub(crate) fn visual_char_units(text: &str) -> f64 {
+    if text.is_ascii() {
+        return text.len() as f64;
+    }
     let mut units = 0.0f64;
     for ch in text.chars() {
         units += if is_wide_cjk_char(ch) { 2.2 } else { 1.0 };
@@ -2146,6 +2149,7 @@ pub fn estimate_volume_pagination(
         &node_map,
         &resolved_titles,
         &ancestors_map,
+        LiteraryNode::own_word_count,
     )
 }
 
@@ -2462,6 +2466,7 @@ fn estimate_volume_pagination_indexed<'a>(
     node_map: &HashMap<NodeId, &'a LiteraryNode>,
     resolved_titles: &'a HashMap<NodeId, String>,
     ancestors_map: &'a HashMap<NodeId, Vec<(NodeId, &'a str)>>,
+    own_words: impl Fn(&LiteraryNode) -> usize,
 ) -> VolumePaginationEstimate {
     let layout = &vol.layout;
     let expanded = Work::expand_node_ids_with_map(&vol.node_ids, node_map)
@@ -2474,7 +2479,7 @@ fn estimate_volume_pagination_indexed<'a>(
     let mut seen_containers: HashSet<&str> = HashSet::new();
     let mut leaves = Vec::with_capacity(nodes.len());
     for (node, trail) in &nodes {
-        words = words.saturating_add(node.own_word_count());
+        words = words.saturating_add(own_words(node));
         for (_, title) in *trail {
             if seen_containers.insert(*title) {
                 containers.push((*title).to_string());
@@ -3573,6 +3578,19 @@ pub fn summarize_volumes(project: &Project) -> Vec<VolumeEstimate> {
 }
 
 pub fn summarize_volumes_with_scale(project: &Project, scale: f64) -> Vec<VolumeEstimate> {
+    let own_words = project
+        .work()
+        .map(Work::own_word_counts)
+        .unwrap_or_default();
+    summarize_volumes_counted(project, scale, &own_words)
+}
+
+/// [`summarize_volumes_with_scale`] for a caller that already holds [`Work::own_word_counts`].
+pub(crate) fn summarize_volumes_counted(
+    project: &Project,
+    scale: f64,
+    own_words: &HashMap<NodeId, usize>,
+) -> Vec<VolumeEstimate> {
     match &project.source {
         crate::model::ProjectSource::PreTypesetPdf(pdf) => project
             .volumes
@@ -3638,6 +3656,7 @@ pub fn summarize_volumes_with_scale(project: &Project, scale: f64) -> Vec<Volume
                         &node_map,
                         &resolved_titles,
                         &ancestors_map,
+                        |node| own_words.get(&node.id).copied().unwrap_or(0),
                     );
                     let est_sig_plan = plan_signatures_for_document(est_pages, &vol.imposition);
                     let spine_mm = estimate_spine_thickness_mm(
