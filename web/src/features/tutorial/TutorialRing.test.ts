@@ -157,6 +157,9 @@ describe('a control that is on its way is waited for, never replaced by a detour
         const working = compileState === 'compiling' || compileState === 'imposing';
         const slice = { ribbonTab, ribbonSheetOpen: false, compileState, activeModal: null } as TutorialSlice;
         expect(commandRunning(row(id), slice, { phone: true }), `${id} ${compileState}`).toBe(working);
+        const preparing = { ...slice, printPreparations: 1 };
+        expect(commandRunning(row(id), preparing, { phone: true })).toBe(true);
+        expect(commandRunning(row('impose.openImposeOptions'), preparing, { phone: true })).toBe(false);
         // The open sheet and the desktop ribbon show the command itself.
         expect(commandRunning(row(id), { ...slice, ribbonSheetOpen: true }, { phone: true })).toBe(false);
         expect(commandRunning(row(id), slice, { phone: false })).toBe(false);

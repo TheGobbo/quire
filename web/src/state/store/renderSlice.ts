@@ -178,7 +178,19 @@ export function createRenderSlice(
     return () => current() && !h.hasPendingPatches();
   };
 
+  // A command can leave the ribbon before the first engine call. Keep that
+  // interval observable without changing the status of the current printed pages.
   const waitForPrint = async (current: () => boolean = () => true) => {
+    const { projectGen } = get();
+    set((s) => ({ printPreparations: s.printPreparations + 1 }));
+    try {
+      return await preparePrint(current);
+    } finally {
+      if (get().projectGen === projectGen) set((s) => ({ printPreparations: s.printPreparations - 1 }));
+    }
+  };
+
+  const preparePrint = async (current: () => boolean) => {
     await h.waitForOutput();
     if (!current() || !(await internals.ensureBookSelection()) || !current()) return false;
     // A cached reading PDF or held preflight could otherwise bypass the native

@@ -320,6 +320,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       shelfUsage: null,
       activeShelfDocId: null,
 
+      printPreparations: 0,
       compileState: 'idle',
       lastError: null,
       lastOversizeError: null,

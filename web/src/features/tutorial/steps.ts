@@ -45,6 +45,7 @@ export type TutorialSlice = Pick<
   | 'ribbonSheetOpen'
   | 'activeModal'
   | 'volumeSettings'
+  | 'printPreparations'
   | 'compileState'
   | 'diagnostics'
   | 'typographyPending'

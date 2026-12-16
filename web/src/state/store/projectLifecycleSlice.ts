@@ -222,6 +222,7 @@ export function createProjectLifecycleSlice(
     tutorialBookOpen: false,
     dismissedOversize: null,
     dryRunSummary: null,
+    printPreparations: 0,
     exportedImposedPdfCount: 0,
     smartTypographyCount: 0,
     lastGroupedNode: null,
@@ -835,6 +836,7 @@ export function createProjectLifecycleSlice(
         set((s) => ({
           ...closeProjectDialogsPatch(),
           settingsOpen: false,
+          printPreparations: 0,
           projectGen: s.projectGen + 1,
         }));
         // switchCanvasView also leaves the Impose tab before import so ImposedSheetView
