@@ -22,12 +22,21 @@
         {
           "pattern": "(?:tu|teu|tua|teus|tuas|contigo)",
           "match": "wordRegex",
-          "reason": "Use 'você' / 'seu' / 'sua' consistently in pt-BR; never mix 'tu' / 'teu' / 'tua'."
+          "reason": "Use Brazilian Portuguese você/seu/sua register, not tu/teu/tua.",
+          "rejects": [
+            "Escolha o teu formato",
+            "Use tua fonte",
+            "Fala contigo"
+          ]
         },
         {
           "pattern": "[«»]",
           "match": "regex",
-          "reason": "Use double quotes rather than French/Spanish guillemets («») in pt-BR."
+          "reason": "Use “…” or \"…\" quotes in Brazilian Portuguese, not European «…» guillemets.",
+          "rejects": [
+            "Abra «Opções»",
+            "Usar «auto»"
+          ]
         }
       ]
     },
@@ -42,13 +51,33 @@
         {
           "pattern": "(?:usted|ustedes)",
           "match": "wordRegex",
-          "reason": "Use informal 'tú' consistently in Spanish; never mix 'usted' / 'ustedes'."
+          "reason": "Use informal tú register across Spanish UI copy, not usted/ustedes.",
+          "rejects": [
+            "Elija usted el formato",
+            "Ustedes pueden imprimir"
+          ]
         },
         {
-          "pattern": "(?:^|[.!?]\\s+)(?:Abra|Elija|Seleccione|Haga|Utilice|Guarde|Cierre|Pulse|Arrastre|Pruebe|Compruebe|Verifique|Revise|Añada|Agregue|Elimine|Quite|Cambie|Modifique|Aumente|Reduzca|Disminuya|Active|Desactive|Descargue|Importe|Exporte|Aplique|Copie|Pegue|Busque|Escriba|Introduzca|Ingrese|Mantenga|Deje|Vuelva|Intente|Edite|Cree|Mueva|Recargue|Actualice|Configure|Establezca|Consulte|Reemplace|Combine|Divida|Separe)(?![\\p{L}\\p{N}])",
+          "pattern": "(?:^|[.!?]\\s+|[¡¿«]\\s*|:\\s+|,\\s+)(?:Abra|Ábra|Elija|Elíja|Seleccione|Haga|Use|Úse|Utilice|Guarde|Guárde|Cierre|Ciérre|Pulse|Púlse|Arrastre|Pruebe|Pruébe|Compruebe|Verifique|Revise|Revíse|Añada|Agregue|Elimine|Quite|Quíte|Cambie|Cámbie|Modifique|Aumente|Reduzca|Disminuya|Active|Desactive|Descargue|Importe|Exporte|Aplique|Aplíque|Copie|Cópie|Pegue|Pégue|Busque|Búsque|Escriba|Escríba|Introduzca|Ingrese|Mantenga|Deje|Déje|Vuelva|Intente|Inténte|Edite|Edíte|Cree|Mueva|Muéva|Recargue|Actualice|Configure|Establezca|Consulte|Reemplace|Combine|Divida|Separe)(?:l[oa]s?|les?|se)?(?![\\p{L}\\p{N}])",
           "match": "regex",
-          "caseSensitive": true,
-          "reason": "Use informal 'tú' imperatives (Abre, Elige, Guarda, Usa) rather than formal 'usted' imperatives in Spanish."
+          "reason": "Use informal tú imperatives (abre, elige, guarda, usa), not formal usted imperatives.",
+          "rejects": [
+            "Use otra fuente",
+            "¡Guarde ahora!",
+            "Error: revise el archivo",
+            "Para continuar, elija otro formato",
+            "Inténtelo de nuevo",
+            "Seleccione un cuadernillo"
+          ]
+        },
+        {
+          "pattern": "(?<![0-9}])\"",
+          "match": "regex",
+          "reason": "Use Spanish «…» guillemets for quoted UI text (straight \" is reserved for inch dimensions like 6×9\").",
+          "rejects": [
+            "Abrir \"archivo\"",
+            "Usa \"auto\" para el deslizamiento"
+          ]
         }
       ]
     },
@@ -63,15 +92,50 @@
         {
           "pattern": "(?:tu|toi|ton|ta|tes)",
           "match": "wordRegex",
-          "reason": "Use 'vous' / 'votre' / 'vos' consistently in French; never mix 'tu' / 'ton' / 'ta' / 'tes'.",
+          "reason": "Use formal vous/votre/vos register across French UI copy, not tu/ton/ta/tes.",
           "allowKeys": [
             "images.tabTone"
+          ],
+          "rejects": [
+            "Choisis ton cahier",
+            "Ouvre ta page",
+            "Pour toi"
           ]
+        },
+        {
+          "pattern": "(?:^|[.!?]\\s+|:\\s+)(?:Choisis|Saisis|Définis|Réduis|Agrandis|Écris|Fais|Mets|Prends|Vois|Lis|Suis|Viens|Sors|Pars|Tiens|Reviens|Obtiens|Fournis|Convertis|Rétablis|Remplis|Essaie|Va|Vérifie|Clique|Enregistre|Utilise|Modifie|Active|Désactive|Télécharge|Exporte|Applique|Copie|Colle|Cherche|Tape|Entre|Déplace|Recharge|Actualise|Configure|Consulte|Combine|Divise|Sépare)(?![\\p{L}\\p{N}])",
+          "match": "regex",
+          "caseSensitive": true,
+          "reason": "Use formal vous imperatives (choisissez, vérifiez, utilisez), not informal tu imperatives.",
+          "rejects": [
+            "Choisis une police",
+            "Vérifie la marge",
+            "Enregistre le fichier",
+            "Erreur : Essaie encore"
+          ],
+          "allowPhrases": {
+            "toast.browserShelfOpenedCopy": [
+              "Copie de "
+            ]
+          }
         },
         {
           "pattern": "« | »",
           "match": "regex",
-          "reason": "Use non-breaking spaces (\\u00a0) inside French guillemets («\\u00a0…\\u00a0»)."
+          "reason": "Use non-breaking spaces (U+00A0) inside French guillemets («\\u00a0…\\u00a0»).",
+          "rejects": [
+            "Ouvrir « fichier »",
+            "Mode « auto »"
+          ]
+        },
+        {
+          "pattern": "(?<![0-9}])\"",
+          "match": "regex",
+          "reason": "Use French «\\u00a0…\\u00a0» guillemets for quoted UI text (straight \" is reserved for inch dimensions like 6×9\").",
+          "rejects": [
+            "Ouvrir \"fichier\"",
+            "Utilisez \"auto\""
+          ]
         }
       ]
     },
@@ -80,18 +144,48 @@
       "address": "informal second person du (du / dir / dich / dein / deine / deinem / deinen / deiner / deines)",
       "imperativeStyle": "Infinitive for short button, menu, and concise UI hints (Datei öffnen, Buch setzen, Bogenrand vergrößern); du-imperative (Öffne, Wähle, Speichere, Prüfe, Nutze, Entferne) for full-sentence guidance, warnings, and errors.",
       "quotes": "German typographic quotation marks („…“); avoid raw ASCII quotes in prose.",
-      "punctuationNotes": "Zero em-dashes. Follow authentic Buchbinderei and Typografie terminology, including the trade plural 'die Bogen' (not 'Bögen').",
+      "punctuationNotes": "Use standard German „…“ quotation marks and sentence-case nouns (all nouns capitalized). House style uses the bookbinding plural 'die Bogen' rather than the regional variant 'Bögen'.",
       "rationale": "Selected 'du' because web/src/i18n/landing/de.json is 100% 'du', the core Studio surfaces (tutorial, topbar, bookshelf, assets, images, impose, canvas, toast) already used 'du', and informal direct address matches modern craft studios as well as pt-BR ('você') and es ('tú').",
       "registerChecks": [
         {
           "pattern": "(?:Sie|Ihnen|Ihr(?:e[mnrs]?)?)",
           "match": "wordRegex",
           "caseSensitive": true,
-          "reason": "Use informal 'du' / 'dein' consistently in German; never mix formal 'Sie' / 'Ihr' / 'Ihnen'.",
-          "allowKeys": [
-            "bookOpt.previewSampleText",
-            "warn.monospaceFontMissingGlyphs.other",
-            "warn.monospaceFontMissingGlyphsGeneric.other"
+          "reason": "Use informal du/dir/dein register across German UI copy, not formal Sie/Ihnen/Ihr.",
+          "allowPhrases": {
+            "bookOpt.previewSampleText": [
+              "Sie trug es zum Küchentisch"
+            ],
+            "warn.monospaceFontMissingGlyphs.other": [
+              "Sie können in einer anderen Schrift erscheinen"
+            ],
+            "warn.monospaceFontMissingGlyphsGeneric.other": [
+              "Sie können in einer anderen Schrift erscheinen"
+            ]
+          },
+          "rejects": [
+            "Wählen Sie eine Datei",
+            "Für Ihr Buch",
+            "Wir zeigen Ihnen die Vorschau"
+          ]
+        },
+        {
+          "pattern": "(?:euch|euer|eure[mnrs]?)",
+          "match": "wordRegex",
+          "reason": "Use singular informal du/dein register across German UI copy, not plural ihr/euer/euch.",
+          "rejects": [
+            "Wählt euer Format",
+            "Speichert euch die Datei",
+            "Eure Änderungen"
+          ]
+        },
+        {
+          "pattern": "(?<![0-9}])\"",
+          "match": "regex",
+          "reason": "Use German „…“ quotation marks for quoted UI text (straight \" is reserved for inch dimensions like 6×9\").",
+          "rejects": [
+            "Öffne \"Datei\"",
+            "Nutze \"auto\""
           ]
         }
       ]
@@ -127,9 +221,15 @@
           {
             "pattern": "assinaturas?",
             "match": "wordRegex",
-            "reason": "False friend: 'assinatura' means handwritten/cryptographic signature or subscription; use 'caderno' for a bookbinding signature.",
-            "allowKeys": [
-              "download.firstRunTitle"
+            "reason": "False friend: 'assinatura' means autograph or subscription; use 'caderno' for a bookbinding signature.",
+            "allowPhrases": {
+              "download.firstRunTitle": [
+                "sem assinatura"
+              ]
+            },
+            "rejects": [
+              "4 folhas por assinatura",
+              "Assinaturas do livro"
             ]
           }
         ],
@@ -137,22 +237,33 @@
           {
             "pattern": "signaturas?",
             "match": "wordRegex",
-            "reason": "Use 'cuadernillo' for a sewn gathering rather than 'signatura' (which denotes the printed gathering mark).",
-            "allowKeys": []
+            "reason": "In Spanish bindery terminology, 'signatura' is the collation mark/number printed on a gathering; use 'cuadernillo' for the folded signature itself.",
+            "rejects": [
+              "4 pliegos por signatura",
+              "Signaturas del libro"
+            ]
           }
         ],
         "fr": [
           {
             "pattern": "signatures?",
             "match": "wordRegex",
-            "reason": "Use 'cahier' for a sewn gathering; 'signature' denotes the printed gathering letter/number or cryptographic signature."
+            "reason": "False friend: in French reliure, 'signature' is the printed gathering mark; use 'cahier' for the folded signature.",
+            "rejects": [
+              "4 feuilles par signature",
+              "Signatures du livre"
+            ]
           }
         ],
         "de": [
           {
-            "pattern": "Signaturen?",
+            "pattern": "Signatur(?:en)?",
             "match": "wordRegex",
-            "reason": "Use 'Lage' (pl. 'Lagen') for a bookbinding gathering; 'Signatur' means printed signature mark or digital signature."
+            "reason": "False friend: in German Buchbinderei, 'Signatur' is the printed gathering number; use 'Lage' / 'Lagen' for the folded signature.",
+            "rejects": [
+              "4 Bogen je Signatur",
+              "Signaturen des Buches"
+            ]
           }
         ]
       }
@@ -172,8 +283,8 @@
           "Deslizamento (creep)"
         ],
         "es": [
-          "desmedro",
-          "Desmedro (creep)"
+          "deslizamiento",
+          "Deslizamiento (creep)"
         ],
         "fr": [
           "chasse",
@@ -188,51 +299,91 @@
         "pt-BR": [
           {
             "pattern": "creep",
-            "reason": "Use 'deslizamento' in Brazilian Portuguese copy; '(creep)' is allowed only in the primary label, tooltip, and Command Palette search entry.",
+            "reason": "Use 'deslizamento' in Brazilian Portuguese UI copy (parenthetical '(creep)' allowed only on the primary impose.creep label).",
             "allowKeys": [
-              "impose.creep",
-              "palette.placeholder",
-              "palette.cmd.foldCreep.label",
-              "tip.creep"
+              "impose.creep"
+            ],
+            "rejects": [
+              "Ajustar creep",
+              "Creep excessivo"
+            ]
+          },
+          {
+            "pattern": "compensaç(?:ão|ões) de dobra",
+            "match": "wordRegex",
+            "reason": "Use 'deslizamento' instead of vague 'compensação de dobra'.",
+            "rejects": [
+              "Compensação de dobra"
             ]
           }
         ],
         "es": [
           {
             "pattern": "creep",
-            "reason": "Use 'desmedro' in Spanish copy; '(creep)' is allowed only in the primary label, tooltip, and Command Palette search entry.",
+            "reason": "Use 'deslizamiento' in Spanish UI copy (parenthetical '(creep)' allowed only on the primary impose.creep label).",
             "allowKeys": [
-              "impose.creep",
-              "palette.placeholder",
-              "palette.cmd.foldCreep.label",
-              "tip.creep"
+              "impose.creep"
+            ],
+            "rejects": [
+              "Ajustar creep",
+              "Creep excesivo"
+            ]
+          },
+          {
+            "pattern": "desmedros?",
+            "match": "wordRegex",
+            "reason": "'Desmedro' means harm/detriment in ordinary Spanish and is unattested in prepress; use 'deslizamiento'.",
+            "rejects": [
+              "Desmedro excesivo",
+              "Ajustar desmedro"
+            ]
+          },
+          {
+            "pattern": "compensaci(?:ón|ones) de plegado",
+            "match": "wordRegex",
+            "reason": "Use 'deslizamiento' instead of vague 'compensación de plegado'.",
+            "rejects": [
+              "Compensación de plegado"
             ]
           }
         ],
         "fr": [
           {
             "pattern": "creep",
-            "reason": "Use 'chasse' in French copy; '(creep)' is allowed only in the primary field label.",
+            "reason": "Use 'chasse' in French UI copy (parenthetical '(creep)' allowed only on the primary impose.creep label).",
             "allowKeys": [
               "impose.creep"
+            ],
+            "rejects": [
+              "Ajuster le creep",
+              "Creep excessif"
             ]
           }
         ],
         "de": [
           {
-            "pattern": "Verdrängung",
-            "reason": "Use 'Bundzuwachs' consistently instead of bare 'Verdrängung'."
-          },
-          {
             "pattern": "creep",
-            "reason": "Use 'Bundzuwachs' in German copy; '(Creep)' is allowed only in the primary field label.",
+            "reason": "Use 'Bundzuwachs' in German UI copy (parenthetical '(Creep)' allowed only on the primary impose.creep label).",
             "allowKeys": [
               "impose.creep"
+            ],
+            "rejects": [
+              "Creep anpassen",
+              "Starker Creep"
+            ]
+          },
+          {
+            "pattern": "Verdrängung\\p{L}*",
+            "match": "wordRegex",
+            "reason": "Use the standard German bookbinding term 'Bundzuwachs' rather than 'Verdrängung'.",
+            "rejects": [
+              "Verdrängung anpassen",
+              "Verdrängungswert prüfen"
             ]
           }
         ]
       },
-      "notes": "Keep '(creep)' in the primary field label and Command Palette search entry so binders who learned the English term still find it immediately; use the localized term in tabs, warnings, and prose."
+      "notes": "Keep '(creep)' only on the primary impose.creep field label as an English-tutorial bridge (Command Palette already indexes English keywords directly). In French, note that 'chasse' also denotes cover squares and character width in other contexts; in imposition it specifically means shingling/creep compensation."
     },
     {
       "id": "inner-margin",
@@ -303,7 +454,19 @@
         "pt-BR": [
           {
             "pattern": "goteira",
-            "reason": "False friend / mistranslation of 'gutter'/'gouttière': 'goteira' means a roof leak. Use 'corte dianteiro' for the fore-edge."
+            "reason": "'Goteira' is the concave fore-edge of a rounded book and is also used for 'gutter' in some sources; use the unambiguous 'corte dianteiro'.",
+            "rejects": [
+              "Margem na goteira"
+            ]
+          }
+        ],
+        "es": [
+          {
+            "pattern": "borde delantero",
+            "reason": "Use the standard Spanish bookbinding term 'corte delantero' rather than 'borde delantero'.",
+            "rejects": [
+              "Margen en el borde delantero"
+            ]
           }
         ]
       }
@@ -477,8 +640,7 @@
       "description": "The linking lock-stitch made near the head and tail ends of the spine when sewing signatures together by hand.",
       "preferred": {
         "en": [
-          "kettle stitch",
-          "end station"
+          "kettle stitch"
         ],
         "pt-BR": [
           "ponto correntinha",
@@ -502,11 +664,18 @@
           {
             "pattern": "pontos? de cadeia",
             "match": "wordRegex",
-            "reason": "Avoid literal 'ponto de cadeia' ('cadeia' suggests prison in Brazilian Portuguese); use 'ponto correntinha'."
+            "reason": "House style standardizes on 'ponto correntinha' across Quire rather than mixing 'ponto de cadeia'.",
+            "rejects": [
+              "Pontos de cadeia",
+              "Ponto de cadeia"
+            ]
           },
           {
-            "pattern": "recuo da cadeia",
-            "reason": "Avoid 'recuo da cadeia'; use 'recuo do ponto correntinha'."
+            "pattern": "Recuo da cadeia",
+            "reason": "Use 'Recuo do ponto correntinha' rather than 'Recuo da cadeia'.",
+            "rejects": [
+              "Recuo da cadeia"
+            ]
           }
         ]
       },
@@ -537,7 +706,9 @@
         ],
         "de": [
           "Heftstation",
-          "Station"
+          "Heftstationen",
+          "Heftmarken",
+          "Stationen"
         ]
       },
       "forbidden": {
@@ -545,7 +716,31 @@
           {
             "pattern": "estaç(?:ão|ões)",
             "match": "wordRegex",
-            "reason": "Use 'ponto' / 'pontos' (matching impose.sewingStations) rather than literal 'estação' / 'estações'."
+            "reason": "Literal calque of 'station'; use 'ponto(s) de costura' or 'pontos' in Brazilian Portuguese.",
+            "rejects": [
+              "4 estações de costura",
+              "Cada estação"
+            ]
+          }
+        ],
+        "de": [
+          {
+            "pattern": "Heftstich-Marken?",
+            "match": "wordRegex",
+            "reason": "Use 'Heftmarken' consistently rather than mixing 'Heftstich-Marken'.",
+            "rejects": [
+              "Heftstich-Marken aktivieren",
+              "Heftstich-Marke"
+            ]
+          },
+          {
+            "pattern": "Heftstellen?",
+            "match": "wordRegex",
+            "reason": "Use 'Heftstationen' consistently rather than 'Heftstellen'.",
+            "rejects": [
+              "Bei zwei Heftstellen",
+              "Jede Heftstelle"
+            ]
           }
         ]
       }
@@ -611,12 +806,20 @@
         "fr": [
           {
             "pattern": "collation",
-            "reason": "False friend: bare 'collation' means a light snack in French. Use 'collationnement' or 'indices de collationnement'."
+            "reason": "False friend: bare 'collation' means a light snack in French; use 'collationnement' or 'indices de collationnement'.",
+            "rejects": [
+              "Activer la collation",
+              "Collation au dos"
+            ]
           },
           {
             "pattern": "témoins? de collation",
             "match": "wordRegex",
-            "reason": "Use 'indices de collationnement' consistently across all French UI and warning strings."
+            "reason": "Use 'indices de collationnement' rather than 'témoin(s) de collation'.",
+            "rejects": [
+              "Témoin de collation",
+              "Témoins de collation"
+            ]
           }
         ]
       }
@@ -653,6 +856,42 @@
           "Falz",
           "Falzlinien"
         ]
+      },
+      "forbidden": {
+        "es": [
+          {
+            "pattern": "guías punteadas",
+            "reason": "Fold guides in Quire are dashed, not dotted; use 'guías discontinuas'.",
+            "rejects": [
+              "dobla por las guías punteadas"
+            ]
+          },
+          {
+            "pattern": "guía de doblez",
+            "reason": "Use 'guía de pliegue' consistently rather than 'guía de doblez'.",
+            "rejects": [
+              "Guía de doblez"
+            ]
+          }
+        ],
+        "fr": [
+          {
+            "pattern": "repères pointillés",
+            "reason": "Fold guides in Quire are dashed, not dotted; use 'repères en tirets'.",
+            "rejects": [
+              "plier selon les repères pointillés"
+            ]
+          }
+        ],
+        "de": [
+          {
+            "pattern": "die äußerste Falz",
+            "reason": "'Der Falz' is masculine in German; use 'den äußersten Falz'.",
+            "rejects": [
+              "markiert nur die äußerste Falz"
+            ]
+          }
+        ]
       }
     },
     {
@@ -684,14 +923,24 @@
         ]
       },
       "forbidden": {
+        "fr": [
+          {
+            "pattern": "Repères de coupe",
+            "reason": "Use 'Traits de coupe' consistently across French UI copy.",
+            "rejects": [
+              "Repères de coupe omis"
+            ]
+          }
+        ],
         "de": [
           {
-            "pattern": "Schnittmarken",
-            "reason": "Use 'Beschnittmarken' consistently (matching impose.trimMarks and inspector.actTrimMarks)."
-          },
-          {
-            "pattern": "Schnitt- und Rückenmarken",
-            "reason": "Use 'Beschnitt- und Rückenmarken' consistently."
+            "pattern": "Schnittmarken?",
+            "match": "wordRegex",
+            "reason": "House style standardizes on 'Beschnittmarken' across Quire rather than mixing 'Schnittmarken'.",
+            "rejects": [
+              "Schnittmarken aktivieren",
+              "Schnittmarke"
+            ]
           }
         ]
       }
@@ -801,12 +1050,18 @@
       "forbidden": {
         "de": [
           {
-            "pattern": "Bögen",
-            "reason": "In German printing and bookbinding trade usage (Duden), the plural of Bogen/Druckbogen is 'die Bogen', not 'Bögen'."
+            "pattern": "\\p{L}*bögen",
+            "match": "wordRegex",
+            "reason": "House style uses the bookbinding plural 'die Bogen' (and compounds like 'Druckbogen'), not 'Bögen'.",
+            "rejects": [
+              "4 Bögen je Lage",
+              "Druckbögen exportieren",
+              "Innenbögen verschieben"
+            ]
           }
         ]
       },
-      "notes": "In Spanish, use 'pliego' for an imposed printer sheet and reserve 'hoja' for a single book leaf ('hoja en blanco', 'hoja de guarda') or counting individual paper sheets in a ream stack."
+      "notes": "House style in German uses the bookbinding plural 'die Bogen' rather than the regional variant 'Bögen'. In Spanish, keep 'pliego' for imposed printer sheets and never reuse it for a two-page spread."
     },
     {
       "id": "leaf",
@@ -863,6 +1118,17 @@
         "de": [
           "Doppelblatt",
           "Doppelblätter"
+        ]
+      },
+      "forbidden": {
+        "fr": [
+          {
+            "pattern": "plis de feuillet",
+            "reason": "A 'feuillet' is a single leaf; folded sewing sheets are 'bifeuillets' (use 'Tous les plis de bifeuillets').",
+            "rejects": [
+              "Tous les plis de feuillet"
+            ]
+          }
         ]
       }
     },
@@ -969,16 +1235,45 @@
           "Dezesseis-avos"
         ],
         "es": [
-          "Dieciseisavo (16/pliego)",
-          "Dieciseisavo"
+          "dieciseisavo",
+          "16/pliego"
         ],
         "fr": [
-          "In-seize (16/feuille)",
-          "In-seize"
+          "in-seize",
+          "16/feuille"
         ],
         "de": [
-          "Sedez (16-fach)",
-          "Sedez"
+          "Sedez",
+          "16-fach"
+        ]
+      },
+      "forbidden": {
+        "es": [
+          {
+            "pattern": "16mo",
+            "reason": "Use 'Dieciseisavo (16/pliego)' rather than untranslated English '16mo'.",
+            "rejects": [
+              "Dieciseisavo (16mo)"
+            ]
+          }
+        ],
+        "fr": [
+          {
+            "pattern": "16mo",
+            "reason": "Use 'In-seize (16/feuille)' rather than untranslated English '16mo'.",
+            "rejects": [
+              "In-seize (16mo)"
+            ]
+          }
+        ],
+        "de": [
+          {
+            "pattern": "16mo",
+            "reason": "Use 'Sedez (16-fach)' rather than untranslated English '16mo'.",
+            "rejects": [
+              "Sedez (16mo)"
+            ]
+          }
         ]
       }
     },
@@ -1140,29 +1435,26 @@
       "term": "bookblock / text block",
       "domain": "bookbinding",
       "partOfSpeech": "noun",
-      "description": "The assembled stack of sewn signatures before casing-in; also 'text block' for the printed area inside a page's margins.",
+      "description": "The sewn and trimmed stack of folded signatures forming the interior body of a book before casing-in (distinct from the printed type area on a single page).",
       "preferred": {
         "en": [
           "bookblock",
-          "text block"
+          "book block"
         ],
         "pt-BR": [
-          "miolo",
-          "mancha gráfica",
-          "mancha"
+          "miolo"
         ],
         "es": [
           "cuerpo del libro",
-          "caja de texto"
+          "tripa",
+          "bloque del libro"
         ],
         "fr": [
           "corps d'ouvrage",
-          "justification",
-          "bloc de texte"
+          "bloc-livre"
         ],
         "de": [
-          "Buchblock",
-          "Satzspiegel"
+          "Buchblock"
         ]
       }
     },
@@ -1193,8 +1485,13 @@
       "forbidden": {
         "de": [
           {
-            "pattern": "Papierstärke",
-            "reason": "Use 'Papierdicke' consistently (matching impose.caliper and impose.creepModeHint)."
+            "pattern": "Papierstärken?",
+            "match": "wordRegex",
+            "reason": "Use 'Papierdicke' consistently (matching impose.caliper and impose.creepModeHint).",
+            "rejects": [
+              "Papierstärke messen",
+              "Unterschiedliche Papierstärken"
+            ]
           }
         ]
       }
@@ -1252,7 +1549,7 @@
       "term": "uncut bolt",
       "domain": "bookbinding",
       "partOfSpeech": "noun",
-      "description": "A closed folded edge (head or fore-edge) created by Quarto, Octavo, or Sextodecimo folding that is slit or trimmed open during binding.",
+      "description": "An unopened fold at the head or fore-edge of a quarto, octavo, or sextodecimo signature that must be slit open with a bone folder or trimmed off after sewing (distinct from an untrimmed edge).",
       "preferred": {
         "en": [
           "uncut bolt",
@@ -1267,12 +1564,38 @@
           "pliegues sin cortar"
         ],
         "fr": [
-          "pli non rogné",
-          "plis non rognés"
+          "pli non coupé",
+          "plis non coupés",
+          "pli de tête non coupé"
         ],
         "de": [
-          "unbeschnittener Falz",
-          "unbeschnittene Falze"
+          "unaufgeschnittener Falz",
+          "unaufgeschnittene Falze",
+          "unaufgeschnittener Kopffalz"
+        ]
+      },
+      "forbidden": {
+        "fr": [
+          {
+            "pattern": "plis?(?:\\s+de\\s+tête)?\\s+non\\s+rognés?",
+            "match": "wordRegex",
+            "reason": "'Non rogné' means untrimmed; an unopened fold in a folded signature is 'pli non coupé'.",
+            "rejects": [
+              "plis non rognés",
+              "pli de tête non rogné"
+            ]
+          }
+        ],
+        "de": [
+          {
+            "pattern": "unbeschnittene[rn]?\\s+(?:Kopffalz|Falze?)",
+            "match": "wordRegex",
+            "reason": "'Unbeschnitten' means untrimmed; an unopened signature fold is 'unaufgeschnittener Falz'.",
+            "rejects": [
+              "unbeschnittene Falze",
+              "unbeschnittener Kopffalz"
+            ]
+          }
         ]
       }
     },
@@ -1397,8 +1720,13 @@
       "forbidden": {
         "de": [
           {
-            "pattern": "Buchformat",
-            "reason": "Use 'Endformat' consistently for finished trim size (matching typeset.trimPreset and errors.field.trimWidth)."
+            "pattern": "Buchformat(?:e[ns]?)?",
+            "match": "wordRegex",
+            "reason": "Use 'Endformat' for the finished trimmed page size.",
+            "rejects": [
+              "Buchformat wählen",
+              "Verschiedene Buchformate"
+            ]
           }
         ]
       }
@@ -1413,27 +1741,23 @@
         "en": [
           "bleed",
           "edge to edge",
-          "Fill page"
+          "full-bleed"
         ],
         "pt-BR": [
           "sangria",
-          "de borda a borda",
-          "Preencher"
+          "borda a borda"
         ],
         "es": [
           "sangrado",
-          "de borde a borde",
-          "Rellenar"
+          "borde a borde"
         ],
         "fr": [
           "fond perdu",
-          "bord à bord",
-          "Remplir"
+          "bord à bord"
         ],
         "de": [
           "Anschnitt",
-          "randlos",
-          "Füllen"
+          "randlos"
         ]
       }
     },
@@ -1497,6 +1821,17 @@
           "Satz",
           "Buchsatz"
         ]
+      },
+      "forbidden": {
+        "es": [
+          {
+            "pattern": "componer",
+            "reason": "Use 'maquetar' consistently for typesetting a book in Spanish UI copy.",
+            "rejects": [
+              "falló al componer el libro"
+            ]
+          }
+        ]
       }
     },
     {
@@ -1527,10 +1862,48 @@
         ]
       },
       "forbidden": {
+        "pt-BR": [
+          {
+            "pattern": "visualização(?:\\s+de)?\\s+(?:Páginas|Dupla|Texto)",
+            "match": "wordRegex",
+            "reason": "Use 'vista Dupla' / 'vista Texto' matching the canvas view switcher tabs.",
+            "rejects": [
+              "na visualização Dupla",
+              "na visualização de Texto",
+              "visualização de Páginas"
+            ]
+          }
+        ],
         "es": [
           {
             "pattern": "vista de Pliegos",
-            "reason": "Spread view is 'vista Doble' (facing pages); 'pliego' means imposed printer sheet."
+            "reason": "'Pliego' is an imposed printer sheet, not a two-page spread; use 'vista Doble'.",
+            "rejects": [
+              "en la vista de Pliegos"
+            ]
+          },
+          {
+            "pattern": "en el pliego actual",
+            "reason": "Use 'en la página doble actual' for the on-screen spread.",
+            "rejects": [
+              "en el pliego actual"
+            ]
+          },
+          {
+            "pattern": "vista de Texto",
+            "reason": "Use 'vista Texto' matching the canvas view switcher tab.",
+            "rejects": [
+              "en la vista de Texto"
+            ]
+          }
+        ],
+        "fr": [
+          {
+            "pattern": "vue Doubles pages",
+            "reason": "Use 'vue Double' matching the canvas view switcher tab.",
+            "rejects": [
+              "dans la vue Doubles pages"
+            ]
           }
         ]
       }
@@ -1563,7 +1936,11 @@
           {
             "pattern": "interlignes?",
             "match": "wordRegex",
-            "reason": "Use 'interlignage' consistently (matching typeset.leading and errors.field.leading) instead of drifting to 'interligne'."
+            "reason": "Use 'interlignage' consistently across French typography UI copy.",
+            "rejects": [
+              "Modifier l'interligne",
+              "Interlignes trop serrés"
+            ]
           }
         ]
       },
@@ -1596,26 +1973,55 @@
         "pt-BR": [
           {
             "pattern": "espacejamento",
-            "reason": "In Brazilian typography, 'espacejamento' denotes word spacing; use 'tracking' consistently for uniform letter-spacing."
+            "reason": "'Espacejamento' is ambiguous (used for both word spacing and letterspacing); Quire standardizes on 'tracking'.",
+            "rejects": [
+              "Ajustar espacejamento"
+            ]
+          },
+          {
+            "pattern": "espaçamento extra",
+            "reason": "Use 'tracking extra' consistently in Brazilian Portuguese typography hints.",
+            "rejects": [
+              "mantêm espaçamento extra zero"
+            ]
           }
         ],
         "es": [
           {
             "pattern": "tracking",
-            "reason": "Use 'interletraje' consistently in Spanish instead of untranslated 'tracking'."
+            "reason": "Use the authentic Spanish typographic term 'interletraje' instead of untranslated 'tracking'.",
+            "rejects": [
+              "Ajustar tracking",
+              "Tracking máximo"
+            ]
+          },
+          {
+            "pattern": "espaciado extra",
+            "reason": "Use 'interletraje extra' consistently in Spanish typography hints.",
+            "rejects": [
+              "mantienen espaciado extra cero"
+            ]
           }
         ],
         "fr": [
           {
             "pattern": "interlettrage",
-            "reason": "Use 'approche' consistently in French (matching inspector.overrideTracking and PAO conventions) instead of drifting to 'interlettrage'."
+            "reason": "Use the standard French typographic term 'approche' consistently.",
+            "rejects": [
+              "Modifier l'interlettrage"
+            ]
           }
         ],
         "de": [
           {
-            "pattern": "(?:Zusatz)?sperrung",
+            "pattern": "(?:Zusatz)?sperrung(?:en)?",
             "match": "wordRegex",
-            "reason": "Use 'Laufweite' consistently for bidirectional tracking; 'Sperrung' specifically refers to positive letter-spacing emphasis."
+            "reason": "Use 'Laufweite' for tracking (proportional letter-spacing), reserving 'Sperrung' for historical Fraktur/emphasis spacing.",
+            "rejects": [
+              "Sperrung erhöhen",
+              "Zusatzsperrung",
+              "Sperrungen vermeiden"
+            ]
           }
         ]
       }
@@ -1707,13 +2113,21 @@
         "pt-BR": [
           {
             "pattern": "na serifa da prévia",
-            "reason": "Calque: 'serifa' is the stroke on a letter, not the typeface. Use 'na fonte serifada da prévia'."
+            "reason": "Literal calque: 'serif' means a serif typeface, not a single serif stroke; use 'na fonte serifada da prévia'.",
+            "rejects": [
+              "mostrado na serifa da prévia"
+            ]
           }
         ],
         "fr": [
           {
-            "pattern": "l’empattement de l’aperçu",
-            "reason": "Calque: 'empattement' is the serif stroke, not a typeface. Use 'la police à empattements de l’aperçu'."
+            "pattern": "l['’]empattement de l['’]aperçu",
+            "match": "wordRegex",
+            "reason": "Literal calque: 'empattement' is an individual serif stroke; use 'la police à empattements de l’aperçu'.",
+            "rejects": [
+              "dans l’empattement de l’aperçu",
+              "dans l'empattement de l'aperçu"
+            ]
           }
         ]
       }
@@ -1774,9 +2188,14 @@
       "forbidden": {
         "de": [
           {
-            "pattern": "(?:das|ein)\\s+(?:Holzschnitt-)?Initial",
+            "pattern": "(?:das|ein|des|eines)\\s+(?:Holzschnitt-)?Initials?",
             "match": "wordRegex",
-            "reason": "Use feminine 'die Initiale' / 'die Holzschnitt-Initiale' consistently across German copy."
+            "reason": "In typography, 'die Initiale' (feminine) is standard; avoid neuter 'das/des Initial(s)'.",
+            "rejects": [
+              "Das Holzschnitt-Initial",
+              "Größe des Initials",
+              "ein Initial einfügen"
+            ]
           }
         ]
       }
@@ -1843,14 +2262,22 @@
           {
             "pattern": "adornos?",
             "match": "wordRegex",
-            "reason": "Use 'ornamento' consistently in Spanish instead of drifting to 'adorno'."
+            "reason": "Use 'ornamento' consistently across Spanish UI copy.",
+            "rejects": [
+              "Elegir un adorno",
+              "Adornos personalizados"
+            ]
           }
         ],
         "fr": [
           {
             "pattern": "vignettes?",
             "match": "wordRegex",
-            "reason": "Use 'fleuron' consistently in French for scene-break ornaments instead of drifting to 'vignette'."
+            "reason": "Use 'fleuron' or 'ornement' rather than 'vignette' (which means thumbnail in UI French).",
+            "rejects": [
+              "Choisir une vignette",
+              "Vignettes personnalisées"
+            ]
           }
         ]
       }
@@ -1886,7 +2313,11 @@
           {
             "pattern": "fios?",
             "match": "wordRegex",
-            "reason": "Use 'filete' / 'filetes' for typographic rules so it never collides with sewing thread ('fio')."
+            "reason": "In Brazilian typography, a printed rule is 'filete', not 'fio' (which reads as wire/thread).",
+            "rejects": [
+              "Cor do fio",
+              "Fios decorativos"
+            ]
           }
         ]
       }
@@ -1922,8 +2353,13 @@
       "forbidden": {
         "fr": [
           {
-            "pattern": "en-tête courant",
-            "reason": "Use authentic French 'titre courant' rather than calqued 'en-tête courant'."
+            "pattern": "en-têtes? courants?",
+            "match": "wordRegex",
+            "reason": "Use the standard French typographic term 'titre courant' consistently.",
+            "rejects": [
+              "Activer l'en-tête courant",
+              "En-têtes courants"
+            ]
           }
         ]
       },
@@ -1993,7 +2429,7 @@
       "term": "small caps",
       "domain": "typography",
       "partOfSpeech": "noun",
-      "description": "Uppercase letterforms scaled to x-height, used for running heads, chapter lead-ins, and titles.",
+      "description": "Uppercase letterforms drawn at about x-height with balanced stroke weights, used for running heads, lead-ins, or acronyms (distinct from mechanically scaled capitals).",
       "preferred": {
         "en": [
           "Small caps"
@@ -2143,8 +2579,9 @@
           "fin courte"
         ],
         "de": [
-          "kurze Schlussseite",
-          "kurzes Ende"
+          "kurzes Kapitelende",
+          "kurze Kapitelenden",
+          "knappe Enden"
         ]
       },
       "forbidden": {
@@ -2152,7 +2589,11 @@
           {
             "pattern": "Endseiten?",
             "match": "wordRegex",
-            "reason": "Use 'Schlussseite' / 'kurzes Ende' consistently rather than 'Endseite'."
+            "reason": "Use 'kurzes Kapitelende' / 'kurze Kapitelenden' for short trailing chapter pages (distinct from the End-of-Book 'Schlussseite').",
+            "rejects": [
+              "2 kurze Endseiten",
+              "1 Endseite"
+            ]
           }
         ]
       }
@@ -2228,6 +2669,26 @@
         "de": [
           "Feintypografie"
         ]
+      },
+      "forbidden": {
+        "fr": [
+          {
+            "pattern": "Typographie intelligente",
+            "reason": "Use 'typographie fine' consistently across French UI copy.",
+            "rejects": [
+              "avant d'appliquer la Typographie intelligente"
+            ]
+          }
+        ],
+        "de": [
+          {
+            "pattern": "Intelligente Typografie",
+            "reason": "Use 'Feintypografie' consistently across German UI copy.",
+            "rejects": [
+              "bevor du Intelligente Typografie anwendest"
+            ]
+          }
+        ]
       }
     },
     {
@@ -2263,16 +2724,16 @@
       "description": "Minimal recto leaf before the full title page carrying only the title of the book (or a part/volume opening).",
       "preferred": {
         "en": [
-          "Half-title"
+          "half-title"
         ],
         "pt-BR": [
-          "Falso-rosto"
+          "falso-rosto"
         ],
         "es": [
-          "Portadilla"
+          "portadilla"
         ],
         "fr": [
-          "Faux-titre"
+          "faux-titre"
         ],
         "de": [
           "Schmutztitel"
@@ -2283,7 +2744,11 @@
           {
             "pattern": "mei[oa]-título",
             "match": "wordRegex",
-            "reason": "Literal English calque of 'half-title'; use authentic Portuguese 'falso-rosto'."
+            "reason": "Literal calque of 'half-title'; the Brazilian bookbinding term is 'falso-rosto'.",
+            "rejects": [
+              "Página de meio-título",
+              "Meia-título"
+            ]
           }
         ]
       }
@@ -2293,45 +2758,101 @@
       "term": "divider page",
       "domain": "bookbinding",
       "partOfSpeech": "noun",
-      "description": "Part or literary-volume opening page separating major divisions inside a bound book.",
+      "description": "A standalone part or volume opening page separating major book divisions (kept distinct from the front-matter half-title page).",
       "preferred": {
         "en": [
-          "Divider",
+          "divider",
           "divider page"
         ],
         "pt-BR": [
-          "Divisória",
+          "divisória",
           "página divisória"
         ],
         "es": [
-          "Portadilla",
-          "divisora"
+          "divisora",
+          "página divisora"
         ],
         "fr": [
-          "Faux-titre"
+          "page de partie",
+          "pages de partie"
         ],
         "de": [
-          "Trennseite"
+          "Trennseite",
+          "Trennseiten"
         ]
       },
       "forbidden": {
-        "fr": [
+        "pt-BR": [
           {
-            "pattern": "séparateurs?",
-            "match": "wordRegex",
-            "reason": "Use 'faux-titre' consistently for part/volume divider pages in French."
-          },
-          {
-            "pattern": "intercalaires?",
-            "match": "wordRegex",
-            "reason": "Use 'faux-titre' consistently for part/volume divider pages in French."
+            "pattern": "divisores",
+            "reason": "Use feminine 'divisórias' consistently for divider pages.",
+            "rejects": [
+              "títulos de capítulo, divisores e Sumário"
+            ]
           }
         ],
         "es": [
           {
-            "pattern": "separadores?",
+            "pattern": "separador(?:es)?",
             "match": "wordRegex",
-            "reason": "Use 'divisora' or 'portadilla' consistently for part/volume divider pages in Spanish."
+            "reason": "Use 'divisora' / 'divisoras' consistently across Spanish UI copy.",
+            "rejects": [
+              "1 separador descartado",
+              "Separadores de parte"
+            ]
+          },
+          {
+            "pattern": "divisores",
+            "reason": "Use feminine 'divisoras' consistently for divider pages.",
+            "rejects": [
+              "títulos de capítulo, divisores e Índice"
+            ]
+          }
+        ],
+        "fr": [
+          {
+            "pattern": "séparateurs?",
+            "match": "wordRegex",
+            "reason": "Use 'page de partie' / 'pages de partie' for part/volume divider pages.",
+            "rejects": [
+              "1 séparateur ignoré",
+              "Séparateurs conservés"
+            ]
+          },
+          {
+            "pattern": "intercalaires?",
+            "match": "wordRegex",
+            "reason": "Use 'page de partie' / 'pages de partie' for part/volume divider pages.",
+            "rejects": [
+              "Intercalaires de partie",
+              "1 intercalaire"
+            ]
+          }
+        ],
+        "de": [
+          {
+            "pattern": "Trennbl[äa]tt(?:er|s)?",
+            "match": "wordRegex",
+            "reason": "Use 'Trennseite' consistently rather than 'Trennblatt'.",
+            "rejects": [
+              "Nach diesem Trennblatt",
+              "Trennblätter erscheinen",
+              "dieses Trennblatts"
+            ]
+          },
+          {
+            "pattern": "Fortgesetzter Trenner",
+            "reason": "Use 'Fortgesetzte Trennseite' consistently.",
+            "rejects": [
+              "Fortgesetzter Trenner"
+            ]
+          },
+          {
+            "pattern": "Zwischentitel-Trennseite",
+            "reason": "Use 'Trennseite' consistently.",
+            "rejects": [
+              "Zwischentitel-Trennseite"
+            ]
           }
         ]
       }
@@ -2366,7 +2887,7 @@
       "term": "colophon",
       "domain": "bookbinding",
       "partOfSpeech": "noun",
-      "description": "Edition, credits, copyright, or bindery production note printed on the title verso or end of a book.",
+      "description": "A production note, usually at the end of a book, naming the typeface, paper, binding, or printer (distinct from the front-matter copyright/credits page).",
       "preferred": {
         "en": [
           "colophon",
@@ -2393,7 +2914,7 @@
     {
       "id": "table-of-contents",
       "term": "Table of Contents",
-      "domain": "bookbinding",
+      "domain": "typography",
       "partOfSpeech": "noun",
       "description": "Auto-numbered list of books, parts, and chapters printed in the front matter.",
       "preferred": {
@@ -2419,8 +2940,13 @@
       "forbidden": {
         "fr": [
           {
-            "pattern": "sommaire",
-            "reason": "Use 'Table des matières' (short 'table') consistently in French rather than drifting to 'Sommaire'."
+            "pattern": "sommaires?",
+            "match": "wordRegex",
+            "reason": "In French publishing, 'sommaire' is a brief front outline; Quire generates a full 'Table des matières' (short: 'table').",
+            "rejects": [
+              "Inclure le sommaire",
+              "Sommaires automatiques"
+            ]
           }
         ]
       }
@@ -2510,23 +3036,37 @@
       "forbidden": {
         "pt-BR": [
           {
-            "pattern": "(?:imagens?|ilustraç(?:ão|ões))\\s+em\\s+linha",
+            "pattern": "(?:imagens?|ilustraç(?:ão|ões)|marcaç(?:ão|ões))\\s+em\\s+linha",
             "match": "wordRegex",
-            "reason": "Calque of 'inline images': use 'imagens no texto' / 'ilustrações no texto'."
+            "reason": "Literal calque: 'em linha' reads as online/in-a-row; use 'imagens no texto' or 'marcação'.",
+            "rejects": [
+              "Imagens em linha",
+              "Marcação em linha inválida"
+            ]
           }
         ],
         "es": [
           {
-            "pattern": "(?:imágenes|imagen|ilustraciones|ilustración)\\s+en\\s+línea",
+            "pattern": "en\\s+línea",
             "match": "wordRegex",
-            "reason": "False friend ('online'): use 'imágenes en el texto' / 'ilustraciones en el texto'."
+            "reason": "Literal calque: 'en línea' reads as 'online' in Spanish; use 'en el texto' for inline images and omit for inline markup/footnotes.",
+            "rejects": [
+              "Imágenes en línea",
+              "Etiquetas en línea",
+              "Formato en línea"
+            ]
           }
         ],
         "fr": [
           {
-            "pattern": "(?:images?|illustrations?)\\s+en\\s+ligne",
+            "pattern": "en\\s+ligne",
             "match": "wordRegex",
-            "reason": "False friend ('online'): use 'images dans le texte' / 'illustrations dans le texte'."
+            "reason": "Literal calque: 'en ligne' reads as 'online' in French; use 'dans le texte' for inline images and omit for inline markup/footnotes.",
+            "rejects": [
+              "Images en ligne",
+              "Balisage en ligne",
+              "Mise en forme en ligne"
+            ]
           }
         ]
       }
@@ -2671,7 +3211,10 @@
         "pt-BR": [
           {
             "pattern": "ateliê",
-            "reason": "Use 'Studio' (proper workspace name) or 'estúdio' consistently in pt-BR instead of drifting to 'ateliê'."
+            "reason": "Use the product name 'Studio' consistently rather than translating it to 'ateliê'.",
+            "rejects": [
+              "Abrir no ateliê"
+            ]
           }
         ]
       }
@@ -2704,12 +3247,20 @@
       "forbidden": {
         "de": [
           {
-            "pattern": "Bücherregal",
-            "reason": "Use 'Buchregal' consistently (matching file.bookshelfOpen and bookshelf.title) instead of drifting to 'Bücherregal'."
+            "pattern": "Bücherregal(?:e[ns]?)?",
+            "match": "wordRegex",
+            "reason": "House style standardizes on 'Buchregal' across Quire rather than mixing 'Bücherregal'.",
+            "rejects": [
+              "Im Bücherregal speichern",
+              "Bücherregale öffnen"
+            ]
           },
           {
             "pattern": "Browser-Regal",
-            "reason": "Use 'Browser-Buchregal' or 'Buchregal im Browser' consistently."
+            "reason": "Use 'Browser-Buchregal' consistently.",
+            "rejects": [
+              "Browser-Regal öffnen"
+            ]
           }
         ]
       },
@@ -2801,21 +3352,33 @@
           {
             "pattern": "pré-visualizaç(?:ão|ões)",
             "match": "wordRegex",
-            "reason": "Use 'prévia' consistently in pt-BR instead of drifting to 'pré-visualização'."
+            "reason": "Use 'prévia' consistently across Brazilian Portuguese UI copy.",
+            "rejects": [
+              "Abrir pré-visualização",
+              "Pré-visualizações"
+            ]
           }
         ],
         "es": [
           {
             "pattern": "previsualizaci(?:ón|ones)",
             "match": "wordRegex",
-            "reason": "Use 'vista previa' consistently in Spanish for the noun."
+            "reason": "Use 'vista previa' consistently across Spanish UI copy.",
+            "rejects": [
+              "Abrir previsualización",
+              "Previsualizaciones"
+            ]
           }
         ],
         "fr": [
           {
             "pattern": "prévisualisations?",
             "match": "wordRegex",
-            "reason": "Use 'aperçu' consistently in French for the noun."
+            "reason": "Use 'aperçu' consistently across French UI copy.",
+            "rejects": [
+              "Ouvrir la prévisualisation",
+              "Prévisualisations"
+            ]
           }
         ]
       }
@@ -2877,34 +3440,44 @@
           {
             "pattern": "nodes?",
             "match": "wordRegex",
-            "reason": "Avoid internal AST jargon 'node' in user-facing UI copy; use 'section' or 'chapter'."
+            "reason": "Internal AST jargon; use 'section' / 'sections' in user-facing copy.",
+            "rejects": [
+              "Load more nodes",
+              "Grouped 1 node"
+            ]
           }
         ],
         "pt-BR": [
           {
             "pattern": "nós?",
             "match": "wordRegex",
-            "reason": "Avoid internal AST jargon 'nó' / 'nós' in UI copy; use 'seção' / 'seções'."
+            "reason": "Internal AST jargon (and homonym of 'we'/'knot'); use 'seção' / 'seções'.",
+            "rejects": [
+              "Carregar mais nós",
+              "Agrupado 1 nó"
+            ]
           }
         ],
         "es": [
           {
             "pattern": "nodos?",
             "match": "wordRegex",
-            "reason": "Avoid internal AST jargon 'nodo' / 'nodos' in UI copy; use 'sección' / 'secciones'."
+            "reason": "Internal AST jargon; use 'sección' / 'secciones' in user-facing copy.",
+            "rejects": [
+              "Cargar más nodos",
+              "Agrupado 1 nodo"
+            ]
           }
         ],
         "fr": [
           {
             "pattern": "nœuds?",
             "match": "wordRegex",
-            "reason": "Avoid internal AST jargon 'nœud' / 'nœuds' in UI copy; use 'section' / 'sections'."
-          }
-        ],
-        "de": [
-          {
-            "pattern": "Knoten",
-            "reason": "Avoid internal AST jargon 'Knoten' in UI copy; use 'Abschnitt' / 'Abschnitte'."
+            "reason": "Internal AST jargon (and means 'knot'); use 'section' / 'sections'.",
+            "rejects": [
+              "Charger plus de nœuds",
+              "1 nœud regroupé"
+            ]
           }
         ]
       }
@@ -3043,6 +3616,25 @@
           "Vorlagen",
           "Vorlage"
         ]
+      },
+      "forbidden": {
+        "es": [
+          {
+            "pattern": "ajuste preestablecido",
+            "reason": "Use 'preajuste' consistently across Spanish UI copy.",
+            "rejects": [
+              "campo del ajuste preestablecido"
+            ]
+          },
+          {
+            "pattern": "hj/cuad",
+            "match": "regex",
+            "reason": "Use 'pl./cuad.' (pliegos por cuadernillo) rather than 'hj/cuad'.",
+            "rejects": [
+              "Cuarto, 4 hj/cuad"
+            ]
+          }
+        ]
       }
     },
     {
@@ -3072,6 +3664,38 @@
           "Kapitel-Abweichungen",
           "Abweichung"
         ]
+      },
+      "forbidden": {
+        "fr": [
+          {
+            "pattern": "retouches? de chapitre",
+            "match": "wordRegex",
+            "reason": "Use 'réglage(s) de chapitre' consistently across French UI copy.",
+            "rejects": [
+              "1 retouche de chapitre ignorée",
+              "2 retouches de chapitre conservées"
+            ]
+          }
+        ],
+        "de": [
+          {
+            "pattern": "Kapitelanpassung(?:en)?",
+            "match": "wordRegex",
+            "reason": "Use 'Kapitel-Abweichung(en)' consistently across German UI copy.",
+            "rejects": [
+              "1 Kapitelanpassung erhalten",
+              "2 Kapitelanpassungen verworfen"
+            ]
+          },
+          {
+            "pattern": "Bogenplän(?:e|en)?",
+            "match": "wordRegex",
+            "reason": "Use 'Lagenfolgen' consistently for custom signature schedules.",
+            "rejects": [
+              "benutzerdefinierte Bogenpläne"
+            ]
+          }
+        ]
       }
     },
     {
@@ -3100,6 +3724,17 @@
         "de": [
           "Auszeichnung",
           "Modus Auszeichnung"
+        ]
+      },
+      "forbidden": {
+        "es": [
+          {
+            "pattern": "modo de marcas",
+            "reason": "Use 'modo Marcado' matching the editor mode tab label.",
+            "rejects": [
+              "Cambia al modo de marcas"
+            ]
+          }
         ]
       }
     },
@@ -3151,6 +3786,328 @@
         "de": [
           "Einstellungen",
           "Studio-Einstellungen"
+        ]
+      }
+    },
+    {
+      "id": "manuscript-source",
+      "term": "manuscript source / attribution",
+      "domain": "studio",
+      "partOfSpeech": "noun",
+      "description": "The original input manuscript file (EPUB, DOCX, Markdown, HTML), exported Typst source package, or epigraph attribution. In Portuguese and Spanish, avoid bare 'fonte'/'fuente' because those words mean 'font' everywhere else in Quire.",
+      "preferred": {
+        "en": [
+          "source",
+          "manuscript source"
+        ],
+        "pt-BR": [
+          "manuscrito de origem",
+          "origem",
+          "código Typst",
+          "atribuição"
+        ],
+        "es": [
+          "manuscrito de origen",
+          "origen",
+          "código Typst",
+          "atribución"
+        ],
+        "fr": [
+          "source du manuscrit",
+          "source",
+          "attribution"
+        ],
+        "de": [
+          "Manuskriptquelle",
+          "Quelle",
+          "Quellenangabe"
+        ]
+      },
+      "forbidden": {
+        "pt-BR": [
+          {
+            "pattern": "(?:fonte\\s+do\\s+manuscrito|Trocar\\s+fonte|Exportar\\s+fonte|Fonte\\s+Typst|linha\\s+de\\s+fonte|fonte\\s+literária)",
+            "match": "wordRegex",
+            "reason": "False friend in a typesetting app: 'fonte' reads as 'font'; use 'manuscrito de origem', 'origem', 'código Typst', or 'atribuição'.",
+            "rejects": [
+              "Substituir fonte do manuscrito",
+              "Trocar fonte",
+              "Exportar fonte",
+              "Fonte Typst",
+              "A linha de fonte"
+            ]
+          }
+        ],
+        "es": [
+          {
+            "pattern": "(?:fuente\\s+del\\s+manuscrito|Cambiar\\s+fuente|Exportar\\s+fuente|Fuente\\s+Typst|línea\\s+de\\s+fuente|fuente\\s+literaria)",
+            "match": "wordRegex",
+            "reason": "False friend in a typesetting app: 'fuente' reads as 'font'; use 'manuscrito de origen', 'origen', 'código Typst', or 'atribución'.",
+            "rejects": [
+              "Reemplazar fuente del manuscrito",
+              "Cambiar fuente",
+              "Exportar fuente",
+              "Fuente Typst",
+              "La línea de fuente"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "type-area",
+      "term": "type area / text block",
+      "domain": "typography",
+      "partOfSpeech": "noun",
+      "description": "The rectangular area on a page occupied by the main body text inside the four margins (distinct from the physical sewn bookblock).",
+      "preferred": {
+        "en": [
+          "type area",
+          "text block"
+        ],
+        "pt-BR": [
+          "mancha",
+          "bloco de texto"
+        ],
+        "es": [
+          "caja de texto"
+        ],
+        "fr": [
+          "empagement",
+          "bloc de texte"
+        ],
+        "de": [
+          "Satzspiegel"
+        ]
+      }
+    },
+    {
+      "id": "end-station",
+      "term": "end station / kettle inset",
+      "domain": "bookbinding",
+      "partOfSpeech": "noun",
+      "description": "The outermost sewing hole near the head or tail edge of a signature fold where the kettle stitch is anchored (a position along the spine, distinct from the stitch itself).",
+      "preferred": {
+        "en": [
+          "kettle inset",
+          "end station"
+        ],
+        "pt-BR": [
+          "recuo do ponto correntinha",
+          "pontos externos"
+        ],
+        "es": [
+          "margen de cadeneta",
+          "estaciones de cadeneta"
+        ],
+        "fr": [
+          "retrait chaînette",
+          "retrait des extrémités",
+          "trous d'extrémité"
+        ],
+        "de": [
+          "Endabstand",
+          "Kettenstich-Heftstationen"
+        ]
+      }
+    },
+    {
+      "id": "copyright-page",
+      "term": "copyright / credits page",
+      "domain": "bookbinding",
+      "partOfSpeech": "noun",
+      "description": "Front-matter verso page listing author/edition credits, publication year, rights, or cataloging details (distinct from a printer's colophon at the back).",
+      "preferred": {
+        "en": [
+          "credits",
+          "copyright"
+        ],
+        "pt-BR": [
+          "créditos"
+        ],
+        "es": [
+          "créditos"
+        ],
+        "fr": [
+          "crédits"
+        ],
+        "de": [
+          "Impressum"
+        ]
+      }
+    },
+    {
+      "id": "centerfold",
+      "term": "centerfold",
+      "domain": "bookbinding",
+      "partOfSpeech": "noun",
+      "description": "The innermost spread of a nested signature where the sewing thread runs along the inside of the fold.",
+      "preferred": {
+        "en": [
+          "centerfold",
+          "centre fold"
+        ],
+        "pt-BR": [
+          "dobra central",
+          "centro do caderno"
+        ],
+        "es": [
+          "pliegue central",
+          "centro del cuadernillo"
+        ],
+        "fr": [
+          "pli central",
+          "centre du cahier"
+        ],
+        "de": [
+          "Lagenmitte",
+          "Mittelfalz"
+        ]
+      }
+    },
+    {
+      "id": "gathering-mode",
+      "term": "gathering schedule (uniform / balanced / fixed / custom)",
+      "domain": "imposition",
+      "partOfSpeech": "noun",
+      "description": "How Quire distributes sheets across sewn signatures: Uniform keeps every signature equal (adding blank padding), Balanced evens out the tail signatures, Fixed holds a constant sheet count with a smaller last gathering, and Custom takes an explicit sheet-count list.",
+      "preferred": {
+        "en": [
+          "uniform",
+          "balanced",
+          "fixed",
+          "custom"
+        ],
+        "pt-BR": [
+          "uniforme",
+          "equilibrado",
+          "fixo",
+          "personalizado"
+        ],
+        "es": [
+          "uniforme",
+          "equilibrado",
+          "fijo",
+          "personalizado"
+        ],
+        "fr": [
+          "uniforme",
+          "équilibré",
+          "fixe",
+          "personnalisé"
+        ],
+        "de": [
+          "einheitlich",
+          "ausgeglichen",
+          "fest",
+          "benutzerdefiniert"
+        ]
+      }
+    },
+    {
+      "id": "part-volume",
+      "term": "part / volume (literary vs. physical book)",
+      "domain": "studio",
+      "partOfSpeech": "noun",
+      "description": "A literary Part or Volume division inside a manuscript (introducing a divider page), distinct from a split physical Book bound as its own separate codex.",
+      "preferred": {
+        "en": [
+          "part",
+          "volume"
+        ],
+        "pt-BR": [
+          "parte",
+          "volume"
+        ],
+        "es": [
+          "parte",
+          "volumen"
+        ],
+        "fr": [
+          "partie",
+          "volume"
+        ],
+        "de": [
+          "Teil",
+          "Band"
+        ]
+      }
+    },
+    {
+      "id": "sheet-margin",
+      "term": "sheet margin",
+      "domain": "imposition",
+      "partOfSpeech": "noun",
+      "description": "The unprinted border around the outer edge of the printer's physical sheet where trim marks, fold marks, and printer non-printable margins sit (distinct from page margins inside each trimmed book page).",
+      "preferred": {
+        "en": [
+          "sheet margin"
+        ],
+        "pt-BR": [
+          "margem da folha"
+        ],
+        "es": [
+          "margen del pliego"
+        ],
+        "fr": [
+          "marge de la feuille"
+        ],
+        "de": [
+          "Bogenrand"
+        ]
+      }
+    },
+    {
+      "id": "justification-hyphenation",
+      "term": "justification & hyphenation",
+      "domain": "typography",
+      "partOfSpeech": "noun",
+      "description": "Aligning body text flush to both left and right margins (justification) and breaking words across line endings with hyphens (hyphenation) to keep even word spacing.",
+      "preferred": {
+        "en": [
+          "justify",
+          "hyphenation"
+        ],
+        "pt-BR": [
+          "justificado",
+          "hifenização"
+        ],
+        "es": [
+          "justificar",
+          "guiones",
+          "división silábica"
+        ],
+        "fr": [
+          "justifié",
+          "césure"
+        ],
+        "de": [
+          "Blocksatz",
+          "Silbentrennung"
+        ]
+      }
+    },
+    {
+      "id": "epigraph",
+      "term": "epigraph",
+      "domain": "bookbinding",
+      "partOfSpeech": "noun",
+      "description": "A short opening quotation placed on its own front-matter page with an optional attribution line beneath it.",
+      "preferred": {
+        "en": [
+          "epigraph"
+        ],
+        "pt-BR": [
+          "epígrafe"
+        ],
+        "es": [
+          "epígrafe"
+        ],
+        "fr": [
+          "épigraphe"
+        ],
+        "de": [
+          "Motto"
         ]
       }
     }

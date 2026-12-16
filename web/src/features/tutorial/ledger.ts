@@ -125,7 +125,7 @@ export const CONCEPT_LEXICON: Record<ConceptKey, Record<LocaleCode, RegExp>> = {
   },
   sewing_marks: {
     en: word('sewing'),
-    de: word('Heftstich\\p{L}*|Heftung|geheftet'),
+    de: word('Heftmarke\\p{L}*|Heftstich\\p{L}*|Heftung|geheftet'),
     'pt-BR': word('costura'),
     es: word('costura'),
     fr: word('couture'),
