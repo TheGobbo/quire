@@ -1482,6 +1482,24 @@ fn stranded_lines_follow_the_printed_paragraph_with_or_without_front_pages() {
                     }
                 }
                 .unwrap();
+                let size = doc.pages()[issue.page - 1].frame.size();
+                let (page_w, page_h) = (size.x.to_pt(), size.y.to_pt());
+                let bounds = issue.bounds.expect("a stranded line has a printed extent");
+                let (top, bottom) = (bounds.top * page_h, (bounds.top + bounds.height) * page_h);
+                assert!((bounds.left * page_w - line.min_x_pt).abs() < 0.01);
+                assert!(((bounds.left + bounds.width) * page_w - line.max_x_pt).abs() < 0.01);
+                assert!(
+                    top < line.y_pt - book.layout.font_size_pt * 0.5 && bottom > line.y_pt,
+                    "{bounds:?} must hold the letters standing on {line:?}"
+                );
+                // One line only: no neighbouring baseline falls inside.
+                assert!(
+                    lines
+                        .iter()
+                        .filter(|l| (top..bottom).contains(&l.y_pt))
+                        .count()
+                        == 1
+                );
                 early |= issue.page <= 2;
                 clipped |= issue.snippet.ends_with('…');
                 assert!(

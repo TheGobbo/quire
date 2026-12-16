@@ -66,6 +66,16 @@ pub enum BreakIssueKind {
     Orphan,
 }
 
+/// Printed extent of one text line, as fractions of its page from the top left corner.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct LineBounds {
+    pub left: f64,
+    pub top: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct WidowOrphanIssue {
@@ -80,6 +90,9 @@ pub struct WidowOrphanIssue {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub block_index: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub bounds: Option<LineBounds>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1109,6 +1122,9 @@ fn collect_heading_texts(blocks: &[Block], out: &mut std::collections::HashSet<S
 struct LineBox<'a> {
     run: &'a typst::text::TextItem,
     y: f64,
+    /// Furthest ascender and descender of the printed runs. `y` is their baseline.
+    top: f64,
+    bottom: f64,
     min_x: f64,
     max_x: f64,
     left_clipped: bool,
@@ -1127,6 +1143,20 @@ impl LineBox<'_> {
                 .is_some_and(|text| !text.trim().is_empty())
         })?;
         sources.locate(run, glyph)
+    }
+
+    /// `None` when the line prints entirely outside the page.
+    fn bounds(&self, page_w: f64, page_h: f64) -> Option<LineBounds> {
+        let left = (self.min_x / page_w).clamp(0.0, 1.0);
+        let top = (self.top / page_h).clamp(0.0, 1.0);
+        let width = (self.max_x / page_w).clamp(0.0, 1.0) - left;
+        let height = (self.bottom / page_h).clamp(0.0, 1.0) - top;
+        (width > 0.0 && height > 0.0).then_some(LineBounds {
+            left,
+            top,
+            width,
+            height,
+        })
     }
 }
 
@@ -1151,6 +1181,7 @@ fn detect_widows_and_orphans_from_summaries(
     let indent_pt = layout.indent_em * layout.font_size_pt;
     let indent_thresh = (indent_pt * 0.5).max(3.5);
     let trim_w_pt = layout.trim_width_mm * MM_TO_PT;
+    let trim_h_pt = layout.trim_height_mm * MM_TO_PT;
     let offset = |line: &LineBox<'_>, page_num: usize| -> f64 {
         let (left_m, right_m) = page_horizontal_margins_pt(page_num, layout);
         if layout.text_direction == TextDirection::Rtl {
@@ -1217,6 +1248,7 @@ fn detect_widows_and_orphans_from_summaries(
                     snippet: truncate_snippet(&line.text, 64),
                     node_id: Some(ch.node_id),
                     block_index,
+                    bounds: line.bounds(trim_w_pt, trim_h_pt),
                 });
             };
             if orphan {
@@ -1400,9 +1432,14 @@ fn group_spans_into_lines(mut spans: Vec<BodySpan<'_>>) -> Vec<LineBox<'_>> {
     } in spans
     {
         let text = run.text.as_str();
+        let metrics = run.font.metrics();
+        let top = y - metrics.ascender.at(run.size).to_pt();
+        let bottom = y - metrics.descender.at(run.size).to_pt();
         if let Some(prev) = lines.last_mut()
             && (y - prev.y).abs() <= 2.5
         {
+            prev.top = prev.top.min(top);
+            prev.bottom = prev.bottom.max(bottom);
             if x0 < prev.min_x {
                 prev.min_x = x0;
                 prev.left_clipped = clipped;
@@ -1419,6 +1456,8 @@ fn group_spans_into_lines(mut spans: Vec<BodySpan<'_>>) -> Vec<LineBox<'_>> {
             lines.push(LineBox {
                 run,
                 y,
+                top,
+                bottom,
                 min_x: x0,
                 max_x: x1,
                 left_clipped: clipped,
