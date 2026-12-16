@@ -851,7 +851,7 @@ export function IllustrationsStage({
                       role="group"
                       tabIndex={cropDisabled ? -1 : 0}
                       aria-label={t('images.cropFrame')}
-                      data-q-tip={t('images.cropFrameTip')}
+                      data-q-tip={t(isCoarse ? 'images.cropFrameTouchTip' : 'images.cropFrameTip')}
                       data-testid="image-crop-frame"
                       data-refused={showAtMaxOutline ? '' : undefined}
                       data-link-accent={isPreviewLinkActive(linked, 'crop') ? '' : undefined}

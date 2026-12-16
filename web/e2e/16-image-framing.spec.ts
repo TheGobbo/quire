@@ -663,6 +663,58 @@ test.describe('Illustrations on a short touch screen', () => {
     }
   });
 
+  test('two fingers move the zoomed view where one finger moves the crop', async ({ page }) => {
+    const id = (name: string) => page.getByTestId(name);
+    await openStudio(page, { width: 390, height: 844 });
+    await importEpubFromWelcome(page, 'plate.epub', buildSampleEpub({
+      illustration: buildSamplePng(900, 700), chapters: 1, paragraphsPerChapter: 2,
+    }));
+    await id('ribbon-tab-edit').click();
+    await id('ribbon-open-images').click();
+    await id('image-tab-image').click();
+    const frame = id('image-crop-frame');
+    const viewport = id('image-viewport');
+    await frame.press('-');
+    await frame.press('-');
+    const zoomIn = id('image-preview-zoom-pill').getByTestId('btn-zoom-in');
+    for (let i = 0; i < 5; i++) await zoomIn.click();
+    await expect(viewport).toHaveAttribute('data-can-pan', '');
+
+    const scroll = () => viewport.evaluate((el) => ({ x: el.scrollLeft, y: el.scrollTop }));
+    // Where the crop sits on the picture, whatever part of it is in view.
+    const crop = () => frame.evaluate((el) => [el.style.left, el.style.top, el.style.width, el.style.height]);
+    const cdp = await page.context().newCDPSession(page);
+    type Finger = { x: number; y: number; id: number };
+    const touch = (type: 'touchStart' | 'touchMove' | 'touchEnd', touchPoints: Finger[]) =>
+      cdp.send('Input.dispatchTouchEvent', { type, touchPoints });
+    const port = (await viewport.boundingBox())!;
+    const one = { x: port.x + port.width / 2 - 20, y: port.y + port.height / 2, id: 1 };
+    const two = { ...one, x: one.x + 45, id: 2 };
+    const by = (finger: Finger, dx: number, dy: number) => ({ ...finger, x: finger.x + dx, y: finger.y + dy });
+    const [scrolled, cropped] = [await scroll(), await crop()];
+
+    // The first finger has begun to move the crop when the second lands. That move is undone.
+    await touch('touchStart', [one]);
+    await touch('touchMove', [by(one, 12, 0)]);
+    await expect.poll(crop).not.toEqual(cropped);
+    await touch('touchStart', [by(one, 12, 0), two]);
+    await expect.poll(crop).toEqual(cropped);
+    await touch('touchMove', [by(one, 42, -20), by(two, 30, -20)]);
+    await expect.poll(scroll).toEqual({ x: scrolled.x - 30, y: scrolled.y + 20 });
+    // Either finger alone does nothing more until both have lifted.
+    await touch('touchEnd', [by(two, 30, -20)]);
+    await touch('touchMove', [by(two, 60, -40)]);
+    await touch('touchEnd', []);
+    expect(await scroll()).toEqual({ x: scrolled.x - 30, y: scrolled.y + 20 });
+    expect(await crop()).toEqual(cropped);
+
+    await touch('touchStart', [one]);
+    await touch('touchMove', [by(one, 12, 0)]);
+    await touch('touchEnd', []);
+    await expect.poll(crop).not.toEqual(cropped);
+    expect(await scroll()).toEqual({ x: scrolled.x - 30, y: scrolled.y + 20 });
+  });
+
   test('both grips and the pan target stay reachable at either end of a narrow crop', async ({ page }) => {
     const id = (name: string) => page.getByTestId(name);
     await openStudio(page, { width: 320, height: 700 });

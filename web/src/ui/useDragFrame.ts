@@ -192,14 +192,8 @@ export function useDragFrame(options: UseDragFrameOptions): UseDragFrameResult {
     if (opts.disabled) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
 
-    const existing = sessionRef.current;
-    if (existing) {
-      // Second finger during an active or pending touch press cancels cleanly.
-      if (e.pointerType === 'touch' && e.pointerId !== existing.pointerId) {
-        finishSession(true);
-      }
-      return;
-    }
+    // The window listener has cancelled any drag this finger joined. It starts none of its own.
+    if (sessionRef.current || (e.pointerType === 'touch' && !e.isPrimary)) return;
 
     const slop = e.pointerType === 'touch' ? (opts.touchSlopPx ?? 4) : 0;
     const target = e.currentTarget;
@@ -233,7 +227,7 @@ export function useDragFrame(options: UseDragFrameOptions): UseDragFrameResult {
         startY: e.clientY,
       });
     }
-  }, [attachWindowListeners, finishSession]);
+  }, [attachWindowListeners]);
 
   const onPointerMove = useCallback((e: React.PointerEvent<HTMLElement | SVGElement>) => {
     const session = sessionRef.current;

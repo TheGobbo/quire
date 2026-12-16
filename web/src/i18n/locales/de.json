@@ -2084,6 +2084,7 @@
   "images.colStatus": "Status",
   "images.cropFrame": "Zuschnittrahmen",
   "images.cropFrameTip": "Ecken zum Zoomen oder das Rahmeninnere zum Verschieben ziehen",
+  "images.cropFrameTouchTip": "Ecken zum Zoomen oder das Rahmeninnere zum Verschieben ziehen. Mit zwei Fingern die Ansicht verschieben.",
   "images.cropMin": "Kleinster Zuschnitt ({dpi} DPI)",
   "images.cropResetTip": "Zuschnitt und Ausrichtung auf das volle Bild zurücksetzen",
   "images.cropValue": "{pct} % erhalten",

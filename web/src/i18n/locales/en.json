@@ -2084,6 +2084,7 @@
   "images.colStatus": "Status",
   "images.cropFrame": "Crop frame",
   "images.cropFrameTip": "Drag corners to zoom or drag inside the frame to pan",
+  "images.cropFrameTouchTip": "Drag corners to zoom or drag inside the frame to pan. Use two fingers to move the view.",
   "images.cropMin": "Minimum crop size ({dpi} DPI)",
   "images.cropResetTip": "Reset crop and framing to the full image",
   "images.cropValue": "{pct}% kept",

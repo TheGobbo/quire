@@ -2084,6 +2084,7 @@
   "images.colStatus": "Estado",
   "images.cropFrame": "Marco de recorte",
   "images.cropFrameTip": "Arrastra las esquinas para ampliar o arrastra dentro del marco para encuadrar",
+  "images.cropFrameTouchTip": "Arrastra las esquinas para ampliar o arrastra dentro del marco para encuadrar. Usa dos dedos para mover la vista.",
   "images.cropMin": "Recorte mínimo ({dpi} DPI)",
   "images.cropResetTip": "Restablecer recorte y encuadre a la imagen completa",
   "images.cropValue": "{pct}% conservado",
