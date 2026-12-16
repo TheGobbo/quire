@@ -1282,7 +1282,13 @@ export function createProjectLifecycleSlice(
     },
 
     removeTutorial: async () => {
-      const { tutorialProgress: progress, projectGen, tutorialRunId, structure } = get();
+      const { projectGen, tutorialRunId } = get();
+      // Save can move this lesson from a recovery draft to the library. Let it publish
+      // the entry before checking ownership, and never transfer a removal to a new visit.
+      const saving = rt.explicitSave;
+      if (saving && (!await saving || rt.disposed || get().savingProject ||
+          get().projectGen !== projectGen || get().tutorialRunId !== tutorialRunId)) return false;
+      const { tutorialProgress: progress, structure } = get();
       if (progress?.status !== 'active' || (structure && !get().tutorialBookOpen)) return false;
       const sameRun = () => !rt.disposed && get().projectGen === projectGen &&
         get().tutorialRunId === tutorialRunId && get().tutorialProgress === progress &&

@@ -232,6 +232,8 @@ export function createBookshelfSlice(
       // revision. A later applied edit or history move invalidates its undo depth.
       if (shelf.kind === 'local_bookshelf' && revAtStart !== rt.editRevision) {
         retireSavePoint(res.entry);
+        // A later edit keeps the working copy dirty, but the library accepted the sample.
+        h.tutorial.saved(res.entry);
         await h.refreshShelfState();
         return superseded();
       }
