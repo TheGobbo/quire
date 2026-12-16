@@ -1044,7 +1044,9 @@ test('view labels fit without adding a header row when crossing the phone breakp
 });
 
 test('returning to a fitting width releases the ribbon scroll buttons', async ({ page }) => {
-  await openTutorial(page, { width: 1024, height: 768 });
+  // Start near the top of the compact range. File has separate Save and Download commands.
+  const width = 1160;
+  await openTutorial(page, { width, height: 768 });
   for (const tab of ['file', 'structure']) {
     await page.getByTestId(`ribbon-tab-${tab}`).click();
     const panel = page.getByTestId(`ribbon-panel-${tab}`);
@@ -1057,9 +1059,9 @@ test('returning to a fitting width releases the ribbon scroll buttons', async ({
     });
     await page.setViewportSize({ width: 680, height: 768 });
     await expect(panel.locator('[data-q-slot="ribbon-scroll-next"]')).toBeVisible();
-    await page.setViewportSize({ width: tab === 'file' ? 1024 : 1024 - slack + 17, height: 768 });
+    await page.setViewportSize({ width: width - slack + 17, height: 768 });
     await expect(arrows).toHaveCount(0);
     expect(await track.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
-    await page.setViewportSize({ width: 1024, height: 768 });
+    await page.setViewportSize({ width, height: 768 });
   }
 });

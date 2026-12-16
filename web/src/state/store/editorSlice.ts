@@ -158,6 +158,7 @@ export type EditorSliceActions = Pick<
   | 'setTextReadingBlock'
   | 'clearPendingTextScroll'
   | 'jumpToTextDraft'
+  | 'applyTextDraft'
   | 'setTextSelection'
   | 'markFocusedBlockScrolled'
   | 'selectNode'
@@ -974,6 +975,22 @@ export function createEditorSlice(
       set((s) =>
         s.pendingTextScrollBlock?.token === token ? { pendingTextScrollBlock: null } : s,
       );
+    },
+
+    applyTextDraft: async (key) => {
+      const { projectGen, textDrafts, editBlock } = get();
+      const draft = textDrafts[key];
+      const target = parseDraftKey(key);
+      if (!draft || !target) return false;
+      const result = await editBlock(target.nodeId, target.blockIndex, {
+        newText: draft.value, format: draft.format,
+      });
+      const state = get();
+      // Even identical text may have been discarded and retyped while the write was pending.
+      if (!result || rt.disposed || state.projectGen !== projectGen || state.openingProject ||
+          state.savingText[key] || state.textDrafts[key] !== draft) return false;
+      state.setTextDraft(key, null);
+      return true;
     },
 
     jumpToTextDraft: async () => {

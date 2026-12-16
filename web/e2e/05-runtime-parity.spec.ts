@@ -502,7 +502,7 @@ test.describe('Dual-Runtime Parity (Browser WASM vs Local Native)', () => {
       await id(`block-editor-1-${index}`).fill(values[index]!);
     }
     expect((await page.request.delete('/mcp', { headers: { 'Mcp-Session-Id': sid } })).ok()).toBe(true);
-    await id('block-editor-1-0').press('Control+s');
+    await id('block-editor-1-0').press('Control+Enter');
     await id('recover-text').click();
     const dialog = id('recover-text-dialog');
     const fields = dialog.locator('textarea');

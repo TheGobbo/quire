@@ -50,7 +50,7 @@ async function holdEdit(page: Page, native: boolean) {
 }
 
 test.describe('Text View Inline Formatting, Canonical Markup & Block Alignment', () => {
-  test('typing after Save preserves the old wording as a new draft and keeps focus', async ({ page }, info) => {
+  test('typing after applying a block preserves the old wording as a new draft and keeps focus', async ({ page }, info) => {
     const id = (name: string) => page.getByTestId(name);
     await openStudio(page);
     await id('input-import-file').setInputFiles({
@@ -62,7 +62,7 @@ test.describe('Text View Inline Formatting, Canonical Markup & Block Alignment',
     const first = id('block-editor-1-0');
     const release = await holdEdit(page, info.project.name === 'local-native');
     await first.fill('First!');
-    await first.press('Control+s');
+    await first.press('Control+Enter');
     await expect(id('save-block-1-0')).toBeDisabled();
     await first.press('Backspace');
     await first.press('Control+Enter');
@@ -74,7 +74,7 @@ test.describe('Text View Inline Formatting, Canonical Markup & Block Alignment',
     await expect(second).toBeFocused();
     await page.keyboard.type('?');
     await expect(second).toHaveValue('Second!?');
-    await second.press('Control+s');
+    await second.press('Control+Enter');
     await expect(id('block-prose-1-1')).toHaveText('Second!?');
     for (const expected of ['Second', 'First!', 'First']) {
       await id('btn-undo').click();
@@ -82,7 +82,7 @@ test.describe('Text View Inline Formatting, Canonical Markup & Block Alignment',
     }
   });
 
-  test('a lost Save reply keeps both retry and restoring the old wording available', async ({
+  test('a lost block edit reply keeps both retry and restoring the old wording available', async ({
     page, runtimeErrors,
   }, info) => {
     test.skip(info.project.name !== 'local-native', 'Drops the reply after a real MCP edit');
@@ -108,14 +108,14 @@ test.describe('Text View Inline Formatting, Canonical Markup & Block Alignment',
     await id('block-prose-1-0').click();
     const editor = id('block-editor-1-0');
     await editor.fill('Replacement');
-    await editor.press('Control+s');
+    await editor.press('Control+Enter');
     await expect.poll(() => page.evaluate(() => window.__quireAgent.getCraftTelemetry().lastError)).toBeTruthy();
     await expect(id('save-block-1-0')).toBeEnabled();
-    await editor.press('Control+s');
+    await editor.press('Control+Enter');
     await expect(id('block-error-1-0')).toBeVisible();
     await expect(id('save-block-1-0')).toBeEnabled();
     await editor.fill('First');
-    await editor.press('Control+s');
+    await editor.press('Control+Enter');
     await expect(id('block-prose-1-0')).toHaveText('First');
     await id('btn-undo').click();
     await expect(id('block-prose-1-0')).toHaveText('Replacement');
@@ -143,14 +143,14 @@ test.describe('Text View Inline Formatting, Canonical Markup & Block Alignment',
     await expect(id('block-editor-1-1')).toHaveAccessibleName('Block 2 (paragraph)');
     for (const button of [id('delete-block-1-1'), id('btn-delete-selected-blocks')]) {
       await expect(button).toBeDisabled();
-      await expect(button).toHaveAttribute('data-q-tip', /Save or discard/);
+      await expect(button).toHaveAttribute('data-q-tip', /Apply or discard/);
     }
     await toggle(1);
     await toggle(2);
     await id('btn-delete-selected-blocks').click();
     await expect(id('block-editor-1-0')).toHaveValue(next);
     await expect(id('block-editor-1-0')).toHaveAccessibleName('Block 1 (paragraph)');
-    await expect(id('save-block-1-0')).toHaveAccessibleName('Save block 1');
+    await expect(id('save-block-1-0')).toHaveAccessibleName('Apply block 1');
     await expect(id('block-prose-1-1')).toHaveText('Fourth');
     await id('save-block-1-0').click();
     await expect(id('block-prose-1-0')).toHaveText(next);

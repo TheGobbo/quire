@@ -864,7 +864,7 @@ describe('createStudioStore (layout, compile & dialog handoffs)', () => {
         await vi.waitFor(() => expect(calls).toHaveBeenCalledTimes(2));
         if (whilePending === 'new book') {
           await state().importManuscript(makeFile('second.epub', [0x50, 0x4b]));
-          await state().confirmPendingReplace();
+          await state().confirmPendingReplace('discard');
         }
         const next = whilePending === 'export'
           ? state().requestExportPdf('reading')
@@ -1164,7 +1164,7 @@ describe('createStudioStore (layout, compile & dialog handoffs)', () => {
     // pauses for confirmation, and confirming proceeds to load Book B (bumping projectGen to B).
     await store.getState().importManuscript(makeFile('book-b.epub', [0x50, 0x4b, 0x03, 0x04]));
     expect(store.getState().pendingReplace?.kind).toBe('replace');
-    await store.getState().confirmPendingReplace();
+    await store.getState().confirmPendingReplace('discard');
 
     // Queue a patch belonging to Book B before Book A's in-flight RPC settles.
     const freshPromise = store.getState().updateTypography({ font_size_pt: 14 }, false);

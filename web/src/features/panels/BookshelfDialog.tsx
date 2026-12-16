@@ -162,6 +162,8 @@ export function BookshelfDialog() {
     shelfUsage,
     refreshBookshelf,
     saveToBookshelf,
+    saving,
+    jumpToTextDraft,
     openFromBookshelf,
     downloadFromBookshelf,
     deleteFromBookshelf,
@@ -177,6 +179,8 @@ export function BookshelfDialog() {
     shelfUsage: s.shelfUsage,
     refreshBookshelf: s.refreshBookshelf,
     saveToBookshelf: s.saveToBookshelf,
+    saving: s.savingProject,
+    jumpToTextDraft: s.jumpToTextDraft,
     openFromBookshelf: s.openFromBookshelf,
     downloadFromBookshelf: s.downloadFromBookshelf,
     deleteFromBookshelf: s.deleteFromBookshelf,
@@ -199,26 +203,14 @@ export function BookshelfDialog() {
     () => isLocalBookshelf && isLabelDirty(),
   );
   const [pendingDelete, setPendingDelete] = useState<ShelfEntry | null>(null);
-  const [saving, setSaving] = useState(false);
-  const savingRef = useRef(false);
 
   useEffect(() => {
     if (bookshelfOpen) void refreshBookshelf();
   }, [bookshelfOpen, refreshBookshelf]);
 
   const handleSave = async () => {
-    if (savingRef.current) return;
-    savingRef.current = true;
-    setSaving(true);
-    try {
-      const ok = await saveToBookshelf(undefined, isLocalBookshelf ? label.trim() || undefined : undefined);
-      if (ok && isLocalBookshelf) setLabel('');
-      // Only an explicit save may trigger the browser's storage permission prompt.
-      if (ok && !isLocalBookshelf) void navigator.storage?.persist?.().catch(() => false);
-    } finally {
-      savingRef.current = false;
-      setSaving(false);
-    }
+    const ok = await saveToBookshelf(undefined, isLocalBookshelf ? label.trim() || undefined : undefined);
+    if (ok && isLocalBookshelf) setLabel('');
   };
 
   const usage = resolveShelfUsage(shelfUsage, bookshelf);
@@ -232,6 +224,7 @@ export function BookshelfDialog() {
         wide
         testId="bookshelf-dialog"
         dirtyGuard={dirtyGuard}
+        dismissDisabled={saving}
         footer={({ requestClose }) => (
           <>
             <QButton
@@ -244,7 +237,7 @@ export function BookshelfDialog() {
             >
               {!phone && t('common.refresh')}
             </QButton>
-            <QButton variant="secondary" size="sm" dialogDismiss onClick={requestClose}>
+            <QButton variant="secondary" size="sm" dialogDismiss disabled={saving} onClick={requestClose}>
               {t('common.close')}
             </QButton>
           </>
@@ -273,6 +266,7 @@ export function BookshelfDialog() {
                   <QButton
                     variant="ghost"
                     size="xs"
+                    disabled={saving}
                     testId="bookshelf-get-native"
                     onClick={() => { setBookshelfOpen(false); setRoute('download'); }}
                   >
@@ -302,21 +296,32 @@ export function BookshelfDialog() {
                     </div>
                   )}
                   <div style={wrapRow}>
-                    <QButton
-                      variant="primary"
-                      size="sm"
-                      icon={<Save size={14} />}
-                      testId="bookshelf-save-btn"
-                      disabled={saving}
-                      onClick={() => void handleSave()}
-                    >
-                      {t(isLocalBookshelf ? 'bookshelf.saveButton' : 'bookshelf.saveBrowserButton')}
-                    </QButton>
+                    {textDraftCount ? (
+                      <QButton variant="primary" testId="bookshelf-review-drafts"
+                        onClick={() => requestGuard(() => {
+                          setBookshelfOpen(false);
+                          void jumpToTextDraft();
+                        })}>
+                        {t('replace.reviewDrafts')}
+                      </QButton>
+                    ) : (
+                      <QButton
+                        variant="primary"
+                        size="sm"
+                        icon={<Save size={14} />}
+                        testId="bookshelf-save-btn"
+                        disabled={saving}
+                        onClick={() => void handleSave()}
+                      >
+                        {t(isLocalBookshelf ? 'bookshelf.saveButton' : 'bookshelf.saveBrowserButton')}
+                      </QButton>
+                    )}
                     {!isLocalBookshelf && (
                       <QButton
                         variant="secondary"
                         size="sm"
                         icon={<Download size={14} />}
+                        disabled={saving}
                         testId="bookshelf-export-archive"
                         onClick={() => void exportArchive()}
                       >
@@ -414,7 +419,7 @@ export function BookshelfDialog() {
                             size="xs"
                             icon={lockedOther ? <Copy size={13} /> : <FolderOpen size={13} />}
                             testId={`bookshelf-open-${entry.id}`}
-                            disabled={isThisTab}
+                            disabled={saving || isThisTab}
                             title={isThisTab ? t('bookshelf.alreadyOpenThisTab') : undefined}
                             onClick={() =>
                               requestGuard(() => void openFromBookshelf(entry.id, { asCopy: lockedOther, bookKey: entry.bookKey }))
@@ -426,6 +431,7 @@ export function BookshelfDialog() {
                             variant="secondary"
                             size="xs"
                             icon={<Download size={13} />}
+                            disabled={saving}
                             testId={`bookshelf-download-${entry.id}`}
                             ariaLabel={t('bookshelf.downloadQuire')}
                             title={compactDownload ? t('bookshelf.downloadQuire') : undefined}
@@ -439,7 +445,7 @@ export function BookshelfDialog() {
                             size="xs"
                             icon={<Trash2 size={13} />}
                             testId={`bookshelf-delete-${entry.id}`}
-                            disabled={lockedOther}
+                            disabled={saving || lockedOther}
                             ariaLabel={t('common.delete')}
                             title={lockedOther ? t('bookshelf.deleteDisabledOtherTab') : phone ? t('common.delete') : undefined}
                             agentConfirm={deleteAgent}
@@ -462,6 +468,7 @@ export function BookshelfDialog() {
                                 key={cp}
                                 variant="ghost"
                                 size="xs"
+                                disabled={saving}
                                 title={cp}
                                 onClick={() => requestGuard(() => void openFromBookshelf(entry.id, { checkpoint: cp, bookKey: entry.bookKey }))}
                               >
