@@ -882,8 +882,9 @@ export function createProjectLifecycleSlice(
   // never passes through it. An unavailable listing is not proof that a saved copy is gone.
   const deleteTutorialDraft = async (id: string, current: () => boolean): Promise<boolean> => {
     const res = await deps.browserDraftStore.delete(id, current);
-    if (rt.disposed) return false;
     if (res.kind === 'deleted' || res.kind === 'not_found') return true;
+    // Losing the lesson also vetoes the delete. The session explains that change once.
+    if (!current()) return false;
     if (res.kind !== 'error') {
       h.pushToast('warn', deps.i18n.t(
         res.kind === 'conflict' ? 'toast.browserSaveConflict' : 'toast.draftOpenInAnotherTab',
@@ -891,7 +892,7 @@ export function createProjectLifecycleSlice(
       return false;
     }
     const listed = await deps.browserDraftStore.list();
-    if (rt.disposed) return false;
+    if (!current()) return false;
     if (listed.kind === 'ok' && !listed.entries.some((e) => e.id === id)) return true;
     // A fresh, memory-only sample still needs an exit if storage is completely unavailable.
     const s = get();
