@@ -407,7 +407,12 @@ for (const width of [390, 1366]) {
     await page.keyboard.press('Escape');
     await expect(id('typeset-craft-dialog')).toBeHidden();
     await warnings.getByRole('button', { name: 'Bottom margin', exact: true }).click();
-    await expect(bottom).toBeFocused();
-    await expect(bottom).toBeInViewport();
+    await expect(id('input-margin-bottom-dialog')).toBeFocused();
+    await expect(id('input-margin-bottom-dialog')).toBeInViewport();
+    await page.keyboard.press('Escape');
+    await expect(id('typeset-craft-dialog')).toBeHidden();
+    await warnings.getByRole('button', { name: 'Font size', exact: true }).click();
+    await expect(id('input-font-size')).toBeFocused();
+    await expect(id('input-font-size')).toBeInViewport();
   });
 }
