@@ -53,7 +53,7 @@ use quire_core::impose::{
 use quire_core::library_rules::FontRemovalTargets;
 use quire_core::model::{
     AccentTargets, AccentTargetsPatch, AddedPage, AddedPageKind, AddedPagePosition, AddedPageStart,
-    AssetId, ChapterHeadingOrnamentPosition, ChapterHeadingStyle, ChapterLabelMode,
+    AssetId, BookLanguage, ChapterHeadingOrnamentPosition, ChapterHeadingStyle, ChapterLabelMode,
     ChapterLabelWord, ChapterOverride, ChapterOverrideBounds, ChapterStart, CompileBounds,
     CompileLimits, ContractBounds, DropCapStyle, EditBounds, ImageAlignment, ImageBounds,
     ImagePlacement, ImageRotation, ImageSpec, ImageSpecPatch, ImportBounds, ImpositionBounds,
@@ -134,6 +134,7 @@ fn render_core_ts() -> String {
     export_decl::<TitlePageLines>(&cfg, &mut out);
     export_decl::<EndPageLines>(&cfg, &mut out);
     export_decl::<ChapterLabelWord>(&cfg, &mut out);
+    export_decl::<BookLanguage>(&cfg, &mut out);
 
     // Layout & typography specs
     export_decl::<PageDirection>(&cfg, &mut out);

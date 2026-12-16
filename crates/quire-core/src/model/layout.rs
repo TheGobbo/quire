@@ -15,9 +15,8 @@ use super::bounds::{
     OPENING_LEAD_IN_WORDS_DEFAULT, RUNNING_HEAD_SIZE_DEFAULT_PT, SCENE_BREAK_HEIGHT_DEFAULT_MM,
     TOC_DEPTH_DEFAULT, TRIM_HEIGHT_DEFAULT_MM, TRIM_WIDTH_DEFAULT_MM,
 };
-use super::work::{
-    AssetId, AssetStore, Block, Caption, NodeId, image_source_caption, primary_lang_subtag,
-};
+use super::language::{normalize_language_tag, primary_lang_subtag};
+use super::work::{AssetId, AssetStore, Block, Caption, NodeId, image_source_caption};
 use crate::error::{RangeUnit, SpecError};
 
 /// Default bundled serif family name shipped with Quire.
@@ -30,19 +29,19 @@ pub const DEFAULT_TOC_TITLE: &str = "Contents";
 pub fn default_toc_title_for_language(lang: Option<&str>) -> &'static str {
     let primary = lang.map(primary_lang_subtag).unwrap_or_default();
     match primary.as_str() {
-        "pt" | "por" => "Sumário",
-        "es" | "spa" => "Índice",
-        "fr" | "fra" | "fre" => "Table des matières",
-        "de" | "deu" | "ger" => "Inhalt",
-        "it" | "ita" => "Indice",
-        "nl" | "nld" | "dut" => "Inhoud",
-        "ru" | "rus" => "Содержание",
-        "pl" | "pol" => "Spis treści",
-        "ar" | "ara" => "المحتويات",
-        "he" | "heb" | "iw" => "תוכן העניינים",
-        "ja" | "jpn" => "目次",
-        "zh" | "zho" | "chi" => "目录",
-        "ko" | "kor" => "목차",
+        "pt" => "Sumário",
+        "es" => "Índice",
+        "fr" => "Table des matières",
+        "de" => "Inhalt",
+        "it" => "Indice",
+        "nl" => "Inhoud",
+        "ru" => "Содержание",
+        "pl" => "Spis treści",
+        "ar" => "المحتويات",
+        "he" => "תוכן העניינים",
+        "ja" => "目次",
+        "zh" => "目录",
+        "ko" => "목차",
         _ => DEFAULT_TOC_TITLE,
     }
 }
@@ -395,6 +394,13 @@ pub fn validate_text_field(value: &str, field: &str, max_chars: usize) -> Result
         default: 0,
     };
     length.check(field, value.chars().count(), Some(RangeUnit::Characters))
+}
+
+/// Canonical form of a book language override.
+pub(crate) fn checked_language_tag(raw: &str) -> Result<String, SpecError> {
+    normalize_language_tag(raw).ok_or_else(|| {
+        SpecError::Settings("language must be a BCP-47 tag such as pt-BR, en or de".into())
+    })
 }
 
 /// Formats a floating-point value compactly for validation errors, using scientific notation for
@@ -1522,6 +1528,11 @@ pub struct LayoutSpec {
     pub leading_pt: f64,
     #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 10.0)))]
     pub indent_em: f64,
+    /// Book language the binder set, as a BCP-47 tag: hyphenation, quotes, chapter labels and the
+    /// titles Quire writes follow it. `None` uses the manuscript's own language.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub language: Option<String>,
     #[serde(default)]
     pub text_direction: TextDirection,
     #[serde(default)]
@@ -1714,6 +1725,14 @@ impl LayoutSpec {
             .filter(|s| !s.is_empty())
     }
 
+    /// The binder's language override when one is set and not blank.
+    pub fn language(&self) -> Option<&str> {
+        self.language
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+
     /// The accent ink when one is set, as canonical `#RRGGBB`.
     pub fn accent_color(&self) -> Option<String> {
         self.accent_color.as_deref().and_then(normalize_hex_color)
@@ -1828,6 +1847,9 @@ impl LayoutSpec {
         }
         if let Some(ref mono) = self.monospace_font {
             validate_text_field(mono, "monospace_font", 160)?;
+        }
+        if let Some(lang) = self.language() {
+            checked_language_tag(lang)?;
         }
         b.chapter_heading_ornament_height_mm.check(
             "chapter_heading_ornament_height_mm",
@@ -2061,6 +2083,7 @@ impl Default for LayoutSpec {
             chapter_heading_style: ChapterHeadingStyle::Centered,
             chapter_heading_font: None,
             monospace_font: None,
+            language: None,
             chapter_title_size_pt: default_chapter_title_size_pt(),
             chapter_title_case: TextCase::AsWritten,
             chapter_title_tracking_em: default_chapter_title_tracking_em(),

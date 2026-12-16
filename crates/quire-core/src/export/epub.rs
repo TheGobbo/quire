@@ -972,7 +972,7 @@ fn export_epub_with_budget(
         selection.title
     };
     let lang_opt = work
-        .effective_language()
+        .language_for(selection.layout)
         .map(str::trim)
         .filter(|s| !s.is_empty());
     let lang = lang_opt.unwrap_or("und");
@@ -992,7 +992,7 @@ fn export_epub_with_budget(
     let mut ctx = EpubBuildCtx {
         work,
         project,
-        resolved_titles: work.resolved_titles(),
+        resolved_titles: work.resolved_titles_across(&project.volumes),
         include_hidden_images: args.include_hidden_images,
         lang,
         dir,

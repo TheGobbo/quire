@@ -5,6 +5,7 @@ import { inchesFromMm } from '@/client/sheetPresets';
 import type { NumericBound } from '@/client/types';
 import styles from '@/components/studio.module.css';
 import { useI18n } from '@/i18n';
+import { languageName } from '@/i18n/languageName';
 import { isCompileCurrent } from '@/state/store/helpers';
 import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import {
@@ -37,6 +38,7 @@ export function TypesetTab({ fontFamilies }: { fontFamilies: string[] }) {
     projectGen,
     volumeId,
     layout,
+    language,
     bounds,
     compileState,
     compileCurrent,
@@ -48,6 +50,7 @@ export function TypesetTab({ fontFamilies }: { fontFamilies: string[] }) {
     projectGen: s.projectGen,
     volumeId: s.activeVolumeId,
     layout: s.volumeSettings?.layout,
+    language: s.volumeSettings?.language,
     bounds: s.volumeSettings?.bounds.layout,
     compileState: s.compileState,
     compileCurrent: isCompileCurrent(s),
@@ -320,7 +323,13 @@ export function TypesetTab({ fontFamilies }: { fontFamilies: string[] }) {
             />
             <QSwitch
               label={t('typeset.hyphenate')}
-              title={t('tip.hyphenate')}
+              title={
+                language && !language.hyphenates
+                  ? t('bookOpt.languageNoHyphensTip', {
+                      language: languageName(language.typeset, locale),
+                    })
+                  : t('tip.hyphenate')
+              }
               checked={layout?.hyphenate ?? true}
               disabled={disabled}
               testId="switch-hyphenate"

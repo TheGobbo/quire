@@ -749,6 +749,7 @@ describe('quire-core mirror parity', () => {
       inlineTitle: 'The Garden',
       partTitle: null,
       labelWord: { before: 'Chapter ', after: '' },
+      tocHeading: 'Contents',
       sampleDropLetter: 'T',
     };
     const bodyHeadFit = computeBookPreviewNotes(
@@ -893,6 +894,9 @@ describe('quire-core mirror parity', () => {
       initialsByLetter: { A: 'A' },
       artworkDiagnostics: [],
       defaultChapterLabel: { before: 'Chapter ', after: '' },
+      defaultTocTitle: 'Contents',
+      language: null,
+      locale: 'en',
       bookHasGroups: false,
       maxTocLevel: 2,
       customPageCount: 0,

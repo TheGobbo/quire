@@ -120,6 +120,29 @@ default_subtitle?: string | null, };
 
 export type ChapterLabelWord = { before: string, after: string, };
 
+export type BookLanguage = { 
+/**
+ * Tag used when `LayoutSpec.language` is not set.
+ */
+automatic: string, 
+/**
+ * Whether `automatic` comes from the manuscript. `false` when the manuscript names no
+ * language Quire can use, so the volume is set as English until one is chosen.
+ */
+detected: boolean, 
+/**
+ * Language code the volume is typeset in.
+ */
+typeset: string, 
+/**
+ * Whether hyphenation patterns exist for `typeset`.
+ */
+hyphenates: boolean, 
+/**
+ * Tags offered for `LayoutSpec.language`. Any other valid BCP-47 tag is accepted too.
+ */
+choices: Array<string>, };
+
 export type PageDirection = "ltr" | "rtl";
 
 export type TextDirection = "ltr" | "rtl";
@@ -335,7 +358,12 @@ export type AddedPage = {
  */
 id: string, kind: AddedPageKind, position: AddedPagePosition, starts_on: AddedPageStart, name: string, heading?: string | null, text?: string | null, source?: string | null, asset_id?: AssetId | null, framing: PageArtworkFraming, list_in_contents: boolean, enabled: boolean, };
 
-export type LayoutSpec = { trim_width_mm: number, trim_height_mm: number, margin_inner_mm: number, margin_outer_mm: number, margin_top_mm: number, margin_bottom_mm: number, font_family: string, font_size_pt: number, leading_pt: number, indent_em: number, text_direction: TextDirection, page_direction: PageDirection, chapter_start: ChapterStart, chapter_break_space_mm: number, chapter_top_space_mm: number, chapter_heading_style: ChapterHeadingStyle, 
+export type LayoutSpec = { trim_width_mm: number, trim_height_mm: number, margin_inner_mm: number, margin_outer_mm: number, margin_top_mm: number, margin_bottom_mm: number, font_family: string, font_size_pt: number, leading_pt: number, indent_em: number, 
+/**
+ * Book language the binder set, as a BCP-47 tag: hyphenation, quotes, chapter labels and the
+ * titles Quire writes follow it. `None` uses the manuscript's own language.
+ */
+language?: string | null, text_direction: TextDirection, page_direction: PageDirection, chapter_start: ChapterStart, chapter_break_space_mm: number, chapter_top_space_mm: number, chapter_heading_style: ChapterHeadingStyle, 
 /**
  * Optional display font family for chapter headings, dividers, and Contents title;
  * `None` uses `font_family`.
@@ -1285,6 +1313,10 @@ margin_bottom_mm?: number, font_family?: string, font_size_pt?: number,
  */
 leading_pt?: number, indent_em?: number, 
 /**
+ * Book language as a BCP-47 tag (`null` uses the manuscript's own language).
+ */
+language?: string | null, 
+/**
  * Base horizontal text direction (`"ltr"` or `"rtl"`).
  */
 text_direction?: TextDirection, 
@@ -1569,10 +1601,18 @@ title_page_lines?: TitlePageLines | null,
  */
 end_page_lines?: EndPageLines | null, 
 /**
+ * What sets this volume's language. Absent for PDF projects.
+ */
+language?: BookLanguage | null, 
+/**
  * The words the chapter label line prints around its numeral when no label text is set,
  * in the book's language.
  */
 default_chapter_label: ChapterLabelWord, 
+/**
+ * Contents heading printed while `toc.title` is the default, in the book's language.
+ */
+default_toc_title: string, 
 /**
  * Ordered sequence of book pages (front blanks, title, contents, dividers, added pages, end,
  * trailing blanks) in physical book order. Empty for PDF projects.

@@ -1515,6 +1515,7 @@ dependencies = [
  "comemo",
  "data-url",
  "flate2",
+ "hypher",
  "image",
  "lopdf",
  "png",

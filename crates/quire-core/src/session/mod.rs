@@ -228,7 +228,7 @@ fn extend_archive_fallbacks(
     families: &mut HashSet<String>,
 ) {
     let node_map = work.node_map();
-    let titles = work.resolved_titles();
+    let titles = work.resolved_titles_across(volumes);
     let text = crate::typeset::FontScanText::new(work, &titles, overrides, true, artwork);
     for book in volumes {
         let nodes = volume_font_nodes(book, &node_map);
@@ -947,7 +947,7 @@ impl QuireSession {
 
         let mut needed: HashSet<String> = HashSet::new();
         let node_map = work.node_map();
-        let titles = work.resolved_titles();
+        let titles = work.resolved_titles_across(&project.volumes);
         let text = crate::typeset::FontScanText::new(
             work,
             &titles,

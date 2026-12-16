@@ -288,7 +288,7 @@ pub fn read_chapter_with(
         .title
         .trim()
         .is_empty()
-        .then(|| work.resolved_node_title(node.id));
+        .then(|| work.resolved_node_title(node.id, work.effective_language()));
     Some(ChapterView {
         state_version: None,
         node_id: node.id,

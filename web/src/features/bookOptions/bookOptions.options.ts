@@ -1,6 +1,7 @@
 import { createElement } from 'react';
 import type {
   AccentTargets,
+  BookLanguage,
   ChapterHeadingOrnamentPosition,
   ChapterLabelMode,
   ChapterLabelWord,
@@ -10,6 +11,7 @@ import type {
   TypographyPatch,
 } from '@/client/types';
 import type { useI18n } from '@/i18n';
+import { languageName } from '@/i18n/languageName';
 import type {
   OptionsFieldDef,
   OptionsSectionDef,
@@ -33,6 +35,7 @@ import {
   hasInlineChapterGap,
   headingStackHasGap,
   ornamentPositionPatch,
+  usesDefaultTocTitle,
 } from './bookOptionsModel';
 import {
   chapterLabelText,
@@ -80,6 +83,86 @@ export function fontOptions(
     ...fontFamilies.map((f) => ({ value: f, label: f })),
     ...(current && !fontFamilies.includes(current) ? [{ value: current, label: current }] : []),
   ];
+}
+
+/** Sentinel option value for "no language chosen" (the manuscript's own language prints). */
+export const AUTO_LANGUAGE = '__auto__';
+
+/** Language choices led by Auto, keeping a stored tag outside the offered list. */
+export function languageOptions(
+  language: BookLanguage,
+  current: string | null | undefined,
+  locale: string,
+  t: Translate,
+): QSelectOption[] {
+  const tags = new Set([...language.choices, ...(current ? [current] : [])]);
+  const named = [...tags].map((value) => {
+    const name = languageName(value, locale);
+    return { value, label: name.charAt(0).toLocaleUpperCase(locale) + name.slice(1) };
+  });
+  return [
+    {
+      value: AUTO_LANGUAGE,
+      label: t('bookOpt.languageAuto', { language: languageName(language.automatic, locale) }),
+    },
+    ...named.sort((a, b) => a.label.localeCompare(b.label, locale)),
+  ];
+}
+
+function bookLanguageField(language: BookLanguage, locale: string, t: Translate): BookOptionsField {
+  const labelFollows = (v: BookOptionsFormValues) =>
+    labelModeUsesWord(v.chapter_label_mode) && !v.chapter_label_text;
+  const contentsFollows = (v: BookOptionsFormValues) =>
+    v.toc.enabled && usesDefaultTocTitle(v.toc.title);
+  const typeset = languageName(language.typeset, locale);
+  return {
+    id: 'language',
+    label: t('bookOpt.language'),
+    title: t('bookOpt.languageHint'),
+    control: 'select',
+    part: ['chapterLabel', 'tocTitle'],
+    view: (v, cur) => {
+      const views: BookPreviewTab[] = [];
+      if (labelFollows(v)) views.push('chapter');
+      if (contentsFollows(v)) views.push('pages');
+      return views.includes(cur) ? null : (views[0] ?? null);
+    },
+    testId: 'select-book-language',
+    nullOptionValue: AUTO_LANGUAGE,
+    options: (v) => languageOptions(language, v.language, locale, t),
+    notePlacement: 'below',
+    note: (v) => [
+      ...(!v.language && !language.detected
+        ? [
+            {
+              text: t('bookOpt.languageUnnamed'),
+              tip: t('bookOpt.languageUnnamedTip', { language: typeset }),
+              tone: 'warn' as const,
+              testId: 'book-opt-reason-language-unnamed',
+            },
+          ]
+        : []),
+      ...(v.hyphenate && !language.hyphenates
+        ? [
+            {
+              text: t('bookOpt.languageNoHyphens'),
+              tip: t('bookOpt.languageNoHyphensTip', { language: typeset }),
+              tone: 'warn' as const,
+              testId: 'book-opt-reason-language-hyphens',
+            },
+          ]
+        : []),
+      ...(labelFollows(v) || contentsFollows(v)
+        ? []
+        : [
+            {
+              text: t('bookOpt.notInPreview'),
+              tip: t('bookOpt.languageNoPreviewTip'),
+              testId: 'book-opt-reason-language-preview',
+            },
+          ]),
+    ],
+  };
 }
 
 const TARGET_CHIPS: ReadonlyArray<{
@@ -140,6 +223,10 @@ export interface BookOptionsBuilderContext {
   initialsByLetter: Readonly<Record<string, string>>;
   artworkDiagnostics: readonly ImageDiagnostic[];
   defaultChapterLabel: ChapterLabelWord;
+  /** Contents heading the book prints while its title is the default. */
+  defaultTocTitle: string;
+  language: BookLanguage | null;
+  locale: string;
   bookHasGroups: boolean;
   maxTocLevel: number;
   customPageCount: number;
@@ -181,6 +268,9 @@ export function buildBookOptionsSections(
     initialsByLetter,
     artworkDiagnostics,
     defaultChapterLabel,
+    defaultTocTitle,
+    language,
+    locale,
     bookHasGroups,
     maxTocLevel,
     customPageCount,
@@ -1055,6 +1145,7 @@ export function buildBookOptionsSections(
             { value: 'rtl', label: t('typeset.textRtl') },
           ],
         },
+        ...(language ? [bookLanguageField(language, locale, t)] : []),
         {
           id: 'include_title_page',
           label: t('typeset.titlePage'),
@@ -1099,7 +1190,7 @@ export function buildBookOptionsSections(
                   committedValue: values.toc.title,
                   ariaLabel: t('typeset.tocTitle'),
                   title: t('bookOpt.tocTitleHint'),
-                  placeholder: t('bookOpt.previewTocHeading'),
+                  placeholder: defaultTocTitle,
                   disabled,
                   testId: 'input-toc-title',
                   errorTestId: 'toc-title-error',

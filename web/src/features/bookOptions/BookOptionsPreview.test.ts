@@ -32,7 +32,6 @@ function fakeT(key: string): string {
     'bookOpt.previewSampleText': 'There is a quiet room at the top of the stairs.',
     'bookOpt.previewBlankVerso': 'Blank',
     'bookOpt.previewChapter': 'Chapter',
-    'bookOpt.previewTocHeading': 'Contents',
     'bookOpt.endPageLabel': 'End Page',
     'bookOpt.previewLabel': 'Book Options Preview',
     'bookOpt.previewSchematicTip': 'Schematic diagram.',
@@ -62,9 +61,20 @@ describe('BookOptionsPreview schematic diagram', () => {
     expect(specs.dropGap.max).toBe(bounds.drop_cap_gap_mm.max);
   });
 
+  it('prints the Contents heading of the book language only while the title is the default', () => {
+    const heading = (title: string) => {
+      const v = baseValues();
+      const toc = { ...v.toc, enabled: true, title };
+      return resolveBookPreviewTexts({ ...v, toc }, [], null, { before: '', after: '' }, 'Sumário', fakeT)
+        .tocHeading;
+    };
+    for (const standard of ['Contents', '', '  ']) expect(heading(standard)).toBe('Sumário');
+    expect(heading('Stories')).toBe('Stories');
+  });
+
   it('computes real-value consequence notes in true millimetres regardless of schematic drawing', () => {
     const v = baseValues();
-    const normalTexts = resolveBookPreviewTexts(v, [], null, { before: 'Chapter ', after: '' }, fakeT);
+    const normalTexts = resolveBookPreviewTexts(v, [], null, { before: 'Chapter ', after: '' }, 'Contents', fakeT);
     expect(computeBookPreviewNotes('chapter', v, bounds, 12, normalTexts, false)).toEqual([]);
     expect(computeBookPreviewNotes('pages', v, bounds, 12, normalTexts, false)).toEqual([]);
 
@@ -104,7 +114,7 @@ describe('BookOptionsPreview schematic diagram', () => {
       ...baseValues(), trim_height_mm: 140, margin_top_mm: 20, margin_bottom_mm: 20,
       chapter_top_space_mm: 8, chapter_break_space_mm: 6,
     };
-    const texts = resolveBookPreviewTexts(v, [], null, { before: 'Chapter ', after: '' }, fakeT);
+    const texts = resolveBookPreviewTexts(v, [], null, { before: 'Chapter ', after: '' }, 'Contents', fakeT);
     for (const chapter_start of ['same_page', 'next_page', 'recto'] as const) {
       for (const singlePage of [false, true]) {
         const notes = (top: number, gap: number) => computeBookPreviewNotes(
@@ -164,6 +174,7 @@ describe('BookOptionsPreview schematic diagram', () => {
         bounds,
         effectiveChapterBreakSpaceMm,
         defaultChapterLabel: { before: 'Chapter ', after: '' },
+        defaultTocTitle: 'Contents',
         titlePageLines: null,
         tocPreview: [],
         headingArtUrl: headingArtUrl ?? null,
@@ -232,6 +243,7 @@ describe('BookOptionsPreview schematic diagram', () => {
       bounds,
       effectiveChapterBreakSpaceMm: 12,
       defaultChapterLabel: { before: 'Chapter ', after: '' },
+      defaultTocTitle: 'Contents',
       titlePageLines: null,
       tocPreview: [],
       headingArtUrl: null,
