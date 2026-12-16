@@ -33,6 +33,27 @@ quire calibrate --out calibration-a4.pdf --flip short  # one A4 duplex sheet to 
 - **Windows:** if SmartScreen prompts on `quire.exe`, click **More info -> Run anyway**. `SHA256SUMS.txt` lists the checksums.
 - **Linux:** extract the tarball and run `./quire` (glibc 2.39+, Ubuntu 24.04 or newer). The tarball includes `quire.desktop` and `quire.svg` for your app menu.
 
+## Save and reopen a book
+
+Choose **File > Save** or press **Ctrl+S** (**Cmd+S** on Mac) in the book or ribbon.
+The shortcut is inactive in dialogs and in other tools’ text fields, such as Find.
+In Text, Save first applies the paragraph you’re editing. Use **Apply** or
+**Ctrl/Cmd+Enter** to apply just that paragraph.
+If other drafts remain or a paragraph needs correction, choose **Review drafts**.
+
+- **Browser Mode** automatically saves applied changes in this browser. Save confirms the latest
+  copy in Browser Storage. Clearing site data can remove these books.
+- **Local Native** saves to the Local Bookshelf on this computer. An unsaved recovery draft
+  is temporary. Use **File > Bookshelf** to label a checkpoint. Quire keeps up to eight
+  labelled checkpoints per book. Saving identical content under the same label reuses its
+  checkpoint. A ninth labelled checkpoint replaces the oldest one. Automatic backups use
+  the remaining slots, with room for one backup even when all eight labels are in use.
+  If you restore a checkpoint and save, you can still reopen the version you replaced.
+
+Reopen saved books from the start screen or Bookshelf. **File > Download .quire** makes a
+portable backup of the applied changes. It leaves the bookshelf and recovery draft unchanged.
+If the book changed in another tab, download your copy before discarding any edits.
+
 ## What Quire is not
 
 Quire follows the [No AI Slop Manifesto](https://www.slopmanifesto.com/). The reasons for each

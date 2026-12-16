@@ -67,8 +67,9 @@ export interface RuntimeHelpers extends ReturnType<typeof createWriteRecovery> {
   booksSettled: () => Promise<void> | null;
   pendingBookWrites: () => Promise<void> | null;
   waitForOutput: () => Promise<void>;
+  captureWriteRequest: () => () => boolean;
   capturePrintRequest: () => { active: () => boolean; current: () => boolean };
-  invalidatePrintRequests: () => void;
+  invalidateWriteRequests: () => void;
   captureOutput: () => () => boolean;
   invalidateOutput: (volId?: number) => void;
   retireInspectorPages: () => void;
@@ -173,7 +174,7 @@ export function createRuntimeHelpers(
    * The work must not pick a book itself: it would wait for its own end.
    */
   const whileBooksChange = async <T>(fn: () => Promise<T>): Promise<T> => {
-    invalidatePrintRequests();
+    invalidateWriteRequests();
     rt.bookChanges += 1;
     try {
       return await fn();
@@ -620,17 +621,22 @@ export function createRuntimeHelpers(
     return shown;
   };
 
-  // A download can wait for edits already submitted at the click. A new write
-  // or a failed acknowledgement changes what that click would deliver.
-  let printRevision = 0;
-  const invalidatePrintRequests = () => { printRevision += 1; };
+  // Saves and downloads may wait for edits already submitted at the click.
+  // A new submission or a failed acknowledgement changes what that click would deliver.
+  let writeRevision = 0;
+  const invalidateWriteRequests = () => { writeRevision += 1; };
+  const captureWriteRequest = () => {
+    const revision = writeRevision;
+    const gen = get().projectGen;
+    return () => !rt.disposed && !get().openingProject && get().projectGen === gen && revision === writeRevision;
+  };
   const capturePrintRequest = () => {
     const pick = selection.snapshot();
-    const revision = printRevision;
+    const unchanged = captureWriteRequest();
     // Until a structural write settles, even the same volume number can name another book.
     const stable = !rt.bookChanges && !get().openingProject;
     const active = () => !rt.disposed && !get().openingProject && selection.isVolumePickCurrent(pick);
-    return { active, current: () => stable && active() && revision === printRevision };
+    return { active, current: () => stable && active() && unchanged() };
   };
 
   // A selection can leave and return to the same volume. An undo can return to
@@ -725,8 +731,9 @@ export function createRuntimeHelpers(
     clearPendingPatches,
     withQueuedOptimistic,
     isStillActive,
+    captureWriteRequest,
     capturePrintRequest,
-    invalidatePrintRequests,
+    invalidateWriteRequests,
     captureOutput,
     invalidateOutput,
     retireInspectorPages,

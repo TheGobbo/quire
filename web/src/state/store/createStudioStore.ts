@@ -135,6 +135,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
     textDraftBases: new Map(),
     importQueue: Promise.resolve(),
     opening: null,
+    explicitSave: null,
     pendingReplace: null,
     lastProblem: null,
     togglingExclude: new Set(),
@@ -238,12 +239,12 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       (...args: Args) => {
         const gen = get().projectGen;
         const submitted = !options?.preview?.(...args);
-        if (submitted) h.invalidatePrintRequests();
+        if (submitted) h.invalidateWriteRequests();
         const write = action(...args);
         rt.editorWrites.add(write);
         const release = (accepted: boolean) => {
           rt.editorWrites.delete(write);
-          if (submitted && !accepted && gen === get().projectGen) h.invalidatePrintRequests();
+          if (submitted && !accepted && gen === get().projectGen) h.invalidateWriteRequests();
         };
         void write.then(
           (result) => release(options?.accepted?.(result, ...args) ?? (result !== false && result !== null)),
@@ -357,6 +358,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       memoryProfile: readMemoryProfile(deps.localStorage),
       maxCompilePagesOverride: readCompileLimitOverride(deps.localStorage),
       lastGroupedNode: null,
+      savingProject: false,
       browserSave: null,
       hasUnsavedChanges: false,
       textDrafts: {},
@@ -430,7 +432,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       deps.theme = theme;
     },
     flushBrowserSave,
-    hasPendingPatches: () => hasPendingPatchesFn() || rt.editorWrites.size > 0 || rt.bookChanges > 0,
+    hasPendingPatches: () => !!rt.explicitSave || hasPendingPatchesFn() || rt.editorWrites.size > 0 || rt.bookChanges > 0,
     activate: () => {
       rt.disposed = false;
       attachDocRotation();

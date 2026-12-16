@@ -216,16 +216,17 @@ describe('text writes and chapter refreshes', () => {
       await started;
       await state().jumpToBlock(1, 4700);
       expect(state().textSelection).toBeNull();
+      expect(state().focusedBlock?.reviewDraft).toBeFalsy();
       release();
       expect((await write)?.changed).toBe(true);
       expect(state().activeChapter?.blocks.some((b) => b.index === 4700)).toBe(true);
       state().setTextDraft('1:5', null);
       state().setTextDraft('1:4700', 'Later draft');
       await state().jumpToTextDraft();
-      expect(state().focusedBlock?.blockIndex).toBe(3);
+      expect(state().focusedBlock).toMatchObject({ blockIndex: 3, reviewDraft: true });
       expect(state().activeChapter?.blocks[5].text).toBe('Saved');
       await state().jumpToTextDraft();
-      expect(state().focusedBlock?.blockIndex).toBe(4700);
+      expect(state().focusedBlock).toMatchObject({ blockIndex: 4700, reviewDraft: true });
       expect(state().textDrafts['1:4700'].value).toBe('Later draft');
       await state().selectNode(2);
       await state().selectNode(1);
@@ -712,7 +713,7 @@ describe('text writes and chapter refreshes', () => {
       if (lost) vi.mocked(client.importManuscript).mockRejectedValueOnce(new SyntaxError('Lost reply'));
       await state().importManuscript(makeFile('incoming.md', '# Incoming'));
       expect(state().pendingReplace).not.toBeNull();
-      await state().confirmPendingReplace();
+      await state().confirmPendingReplace('discard');
       expect(state().structure === null).toBe(lost);
       expect(state().textDrafts).toEqual({});
       expect(state().detachedTextDrafts.map((draft) => draft.value)).toEqual(lost ? ['Outgoing'] : []);

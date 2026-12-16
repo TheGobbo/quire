@@ -369,7 +369,7 @@ describe('createStudioStore (chapter boundaries)', () => {
     expect(client.splitLiteraryAtHeading).not.toHaveBeenCalled();
     expect(store.getState().textDrafts).toEqual({ '2:0': expect.anything() });
     expect(store.getState().lastToast).toBe(
-      'Save or discard unsaved text drafts before changing chapter boundaries',
+      'Apply or discard text drafts before changing chapter boundaries',
     );
     handle.dispose();
   });

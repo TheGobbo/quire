@@ -1423,7 +1423,7 @@ test('Quick Find waits for a locked editor and yields to newer focus or dismissa
   await paragraph.click();
   const editor = id('block-editor-1-0');
   await editor.fill('Second');
-  await editor.press('Control+s');
+  await editor.press('Control+Enter');
   await expect(paragraph).toHaveText('Second');
   const find = id('input-find-text');
   const text = id('text-edit-view');

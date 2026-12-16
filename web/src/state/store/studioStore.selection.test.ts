@@ -596,6 +596,14 @@ const WORKS: Work[] = [
     run: (s) => s.jumpToBlock(2, 0),
   },
   {
+    name: 'reviewing a paragraph draft',
+    covers: ['editorSlice.ts:revealTextBlock'],
+    run: (s) => {
+      s.setTextDraft('2:0', 'Unapplied text');
+      return s.jumpToTextDraft();
+    },
+  },
+  {
     name: 'showing an illustration in Text',
     covers: ['editorSlice.ts:showImageInView', 'renderSlice.ts:renderPreview'],
     before: async (store, queue) => {

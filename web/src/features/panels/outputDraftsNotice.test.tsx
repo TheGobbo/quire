@@ -133,6 +133,8 @@ const SURFACES: Record<string, Surface> = {
   'Bookshelf save': async ({ store, render, byTestId }, withDraft) => {
     act(() => store.getState().setBookshelfOpen(true));
     render(<BookshelfDialog />);
+    expect(Boolean(byTestId('bookshelf-review-drafts'))).toBe(withDraft);
+    expect(Boolean(byTestId('bookshelf-save-btn'))).toBe(!withDraft);
     const note = byTestId('bookshelf-unsaved-drafts-note');
     if (withDraft) expect(note?.textContent).toContain(NOTE);
     else expect(note).toBeNull();
@@ -159,6 +161,7 @@ const OUTPUT_ACTIONS: Record<string, { surfaces: string[] } | { reason: string }
   downloadTestPrint: { surfaces: ['Test Print'] },
   exportManuscript: { surfaces: ['Export Manuscript'] },
   exportArchive: { surfaces: ['.quire export'] },
+  saveProject: { reason: 'applies the active paragraph and refuses to save with unresolved drafts' },
   saveToBookshelf: { surfaces: ['Bookshelf save'] },
   downloadSignaturePdf: { surfaces: ['Signatures map: one signature PDF'] },
   downloadAllSignaturesZip: { surfaces: ['Signatures map: all signatures ZIP'] },
@@ -212,7 +215,7 @@ function discoverStructuralOutputActions(): string[] {
               directSink = true;
             }
             if (
-              (obj === 'browserShelf' || obj.endsWith('browserDraftStore')) &&
+              (obj === 'shelf' || obj === 'browserShelf' || obj.endsWith('browserDraftStore')) &&
               (prop === 'save' || prop === 'download')
             ) {
               directSink = true;

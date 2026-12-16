@@ -48,7 +48,7 @@ function ReadOnlyDraft({ id, label, text, copy, onDiscard }: {
         </QButton>
         <QButton size="xs" variant="ghost" icon={<X size={13} />}
           testId={`cancel-block-${id}`} onClick={onDiscard}>
-          {t('edit.discardBlock')}
+          {t('common.discard')}
         </QButton>
       </div>
     </div>

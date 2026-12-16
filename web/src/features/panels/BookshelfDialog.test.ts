@@ -39,6 +39,7 @@ describe('formatCheckpointLabels', () => {
         'cp-1700000000-0002-draft-9.quire',
         'cp-1700000000-0001-auto.quire',
         'cp-1700000060-proof.quire',
+        'cp-1700000120-0001-_auto.quire',
       ],
       UTC,
     );
@@ -46,6 +47,7 @@ describe('formatCheckpointLabels', () => {
       'draft-9 (14 Nov 2023, 22:13)',
       '14 Nov 2023, 22:13',
       'proof (14 Nov 2023, 22:14)',
+      'auto (14 Nov 2023, 22:15)',
     ]);
   });
 

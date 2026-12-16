@@ -191,6 +191,46 @@ describe('en.json', () => {
 });
 
 describe('translated Studio catalogs', () => {
+  it('names the paragraph actions in accessible labels, tips, conflicts and guided edits', () => {
+    for (const [code, raw] of studio) {
+      const catalog = raw as Record<string, string>;
+      for (const [button, keys] of [
+        ['common.apply', [
+          'edit.saveBlockAria', 'edit.saveBlockTip', 'errors.draftConflict',
+          'tutorial.row.fixParagraph', 'edit.removeMeHint',
+        ]],
+        ['common.discard', ['edit.discardBlockTip', 'errors.draftConflict']],
+      ] as const) {
+        for (const key of keys) {
+          expect(catalog[key].toLocaleLowerCase(code), `${code} ${key}`).toContain(catalog[button].toLocaleLowerCase(code));
+        }
+      }
+    }
+  });
+
+  it('uses Apply and Discard consistently when drafts block another action', () => {
+    // Allow imperatives, participles and attached pronouns in the translated instructions.
+    const verbs: Record<string, [RegExp, RegExp]> = {
+      en: [/appl(y|ied)/i, /discard/i],
+      'pt-BR': [/apli(c|qu)/i, /descart/i],
+      es: [/apl[ií]c/i, /desc[aá]rt/i],
+      fr: [/appliqu/i, /abandonn/i],
+      de: [/an(ge)?wend/i, /verwerf/i],
+    };
+    for (const [code, raw] of studio) {
+      const catalog = raw as Record<string, string>;
+      for (const key of [
+        'toast.undoBlockedByDrafts', 'toast.redoBlockedByDrafts', 'toast.deleteBlockedByDrafts',
+        'toast.replaceBlockedByDrafts', 'toast.smartTypographyBlockedByDrafts',
+        'structure.saveDraftsFirst', 'edit.formatSwitchDirtyTip',
+        'edit.unsavedDraftsExcluded.one', 'edit.unsavedDraftsExcluded.other',
+        'replace.browserDrafts', 'close.browserDrafts',
+      ]) {
+        for (const verb of verbs[code]) expect(catalog[key], `${code} ${key}`).toMatch(verb);
+      }
+    }
+  });
+
   it('match SUPPORTED_LOCALES one-to-one', () => {
     const registered = SUPPORTED_LOCALES.map((l) => l.code).filter((c) => c !== 'en').sort();
     const files = translatedStudio.map(([code]) => code).sort();
