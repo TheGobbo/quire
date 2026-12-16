@@ -60,7 +60,7 @@ export interface ImposeOptionsBuilderContext {
   customSheetForced: boolean;
   stackSheets: number;
   stackMm: number;
-  stackRangeError: string | null;
+  stackNote: { text: string; error: boolean } | null;
   customSigsField: TextCommitField;
   pageRangeField: TextCommitField;
   t: Translate;
@@ -104,7 +104,7 @@ export function buildImposeOptionsSections(
     customSheetForced,
     stackSheets,
     stackMm,
-    stackRangeError,
+    stackNote,
     customSigsField,
     pageRangeField,
     t,
@@ -545,7 +545,7 @@ export function buildImposeOptionsSections(
                 ariaLabel: t('impose.caliperStackHeight'),
                 title: t('impose.caliperFromStackHint'),
                 unit: t('unit.mm'),
-                rangeError: stackRangeError,
+                note: stackNote,
                 onChange: (mm) => onEditStack(mm, stackSheets),
               }),
           },

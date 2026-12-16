@@ -690,6 +690,12 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
         creep: f1(detail.creep_mm),
         margin: f1(detail.margin_inner_mm),
       });
+    case 'caliper_preview_only':
+      return t('warn.caliperPreviewOnly', {
+        mm: fmt(detail.caliper_mm, 3, 2),
+        min: fmt(detail.min_mm, 2, 2),
+        max: fmt(detail.max_mm, 2, 2),
+      });
     case 'page_range_selection':
       if (detail.only_blank) return t('warn.pageRangeBlank');
       return t(detail.reordered ? 'warn.pageRangeReordered' : 'warn.pageRangeSelected', {

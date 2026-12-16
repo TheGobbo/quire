@@ -746,6 +746,7 @@ describe('humanizeError', () => {
       { kind: 'unreadable_layout_asset', role: 'chapter_heading_ornament', asset_id: 'ch-orn.png' },
       { kind: 'unreadable_layout_asset', role: 'drop_cap', asset_id: 'init-a.png', letter: 'A' },
       { kind: 'creep_excessive', creep_mm: 4.2, margin_inner_mm: 6.0 },
+      { kind: 'caliper_preview_only', caliper_mm: 0.6, min_mm: 0.04, max_mm: 0.4 },
       { kind: 'page_range_selection', selected_pages: 7, total_pages: 13, reordered: false, only_blank: false },
       { kind: 'page_range_selection', selected_pages: 13, total_pages: 13, reordered: true, only_blank: false },
       { kind: 'page_range_selection', selected_pages: 2, total_pages: 13, reordered: true, only_blank: true },

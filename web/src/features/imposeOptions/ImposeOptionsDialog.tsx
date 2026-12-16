@@ -20,6 +20,7 @@ import { QOptionsDialog, type QDialogActions, useBlurCommitField } from '@/ui';
 import { RotateCcw } from '@/ui/icons';
 import {
   caliperFromStack,
+  caliperStackNote,
   DEFAULT_PAPER_CALIPER_MM,
   DEFAULT_STACK_SHEETS,
   stackHeightForCaliper,
@@ -159,11 +160,15 @@ export function ImposeOptionsDialog() {
     }
     if (
       reset ||
-      caliperFromStack(stackMm, sheets, bounds.paper_caliper_mm)?.caliperMm !== caliperMm
+      caliperFromStack(stackMm, sheets, bounds)?.caliperMm !== caliperMm
     ) {
       setStackMm(stackHeightForCaliper(caliperMm, sheets, defaultCaliperMm));
     }
   }
+
+  // The creep figure can try out stock that a book cannot save. Every other view keeps the saved one.
+  const stackCalc = bounds ? caliperFromStack(stackMm, stackSheets, bounds) : null;
+  const trialCaliperMm = stackCalc?.range === 'preview' ? stackCalc.caliperMm : null;
 
   // Dirty guard intercepts close/Escape when either blur-commit field holds an invalid or refused
   // draft (valid drafts commit automatically on blur, Enter, section switch, and close).
@@ -264,7 +269,7 @@ export function ImposeOptionsDialog() {
       source_page_w_mm: sourcePage?.trim_width_mm ?? null,
       source_page_h_mm: sourcePage?.trim_height_mm ?? null,
       upright_source: uprightSource,
-      caliper_mm: caliperMm,
+      caliper_mm: isCreep && trialCaliperMm !== null ? trialCaliperMm : caliperMm,
       margin_inner_mm: marginInnerMm,
       margin_outer_mm: capabilities.can_typeset && layout ? layout.margin_outer_mm : null,
       is_back: !isCreep && side === 'back',
@@ -395,8 +400,8 @@ export function ImposeOptionsDialog() {
       setStackMm(mm);
       setStackSheets(sheets);
       if (!bounds) return;
-      const calc = caliperFromStack(mm, sheets, bounds.paper_caliper_mm);
-      if (calc?.inRange && calc.caliperMm !== caliperMm) {
+      const calc = caliperFromStack(mm, sheets, bounds);
+      if (calc?.range === 'saved' && calc.caliperMm !== caliperMm) {
         stageImposition({ paper_caliper_mm: calc.caliperMm });
       }
     },
@@ -424,15 +429,7 @@ export function ImposeOptionsDialog() {
 
   const customSheetForced = editedPreset !== null && editedPreset === sheetPreset;
 
-  const stackCalc = caliperFromStack(stackMm, stackSheets, bounds.paper_caliper_mm);
-  const stackRangeError =
-    stackCalc && !stackCalc.inRange
-      ? t('impose.caliperStackRange', {
-          mm: formatNumber(stackCalc.caliperMm, 3, 3),
-          min: formatNumber(bounds.paper_caliper_mm.min, 2, 2),
-          max: formatNumber(bounds.paper_caliper_mm.max, 2, 2),
-        })
-      : null;
+  const stackNote = stackCalc && stackCalc.range !== 'saved' ? caliperStackNote(stackCalc, bounds, i18n) : null;
 
   const maxSewingStations = summary?.max_sewing_stations ?? bounds.sewing_stations.max;
   const effectiveBounds = {
@@ -459,7 +456,7 @@ export function ImposeOptionsDialog() {
     customSheetForced,
     stackSheets,
     stackMm,
-    stackRangeError,
+    stackNote,
     customSigsField,
     pageRangeField,
     t,
@@ -573,6 +570,9 @@ export function ImposeOptionsDialog() {
             summary,
             sheetsPerSig,
             caliperMm,
+            trialCaliper: trialCaliperMm !== null && stackNote
+              ? { mm: trialCaliperMm, tip: stackNote.text }
+              : null,
             side,
             onSideChange: setSide,
             innerSheet,
