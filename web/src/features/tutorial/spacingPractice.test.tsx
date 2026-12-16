@@ -96,9 +96,27 @@ it('compares each accepted spacing edit with the chapters just before it, even a
     await act(async () => replay.click());
     expect(store.getState().inspectorOpenSections).toContain('overrides');
     expect(host.querySelectorAll('[data-tutorial-change]')).toHaveLength(2);
-    const result = host.querySelector('[data-testid="tutorial-result"]')!.textContent;
-    expect(result).toContain('Tune');
-    expect(result).not.toContain('→');
+    const result = () => host.querySelector('[data-testid="tutorial-result"]')!.textContent;
+    expect(result()).toContain('Tune');
+    expect(result()).not.toContain('→');
+
+    // The outline is another route to the same editor. Explain only the selected
+    // chapter's saved spacing, never an unapplied draft or a removed override.
+    await act(async () => store.getState().selectNode(1));
+    expect(result()).toContain('only to this chapter');
+    expect(result()).not.toContain('Tune');
+    act(() => store.getState().setInspectorOverrideDraft(1, { tracking_em: 0.025 }));
+    expect(result()).not.toContain('only to this chapter');
+    const drafts = store.getState().inspectorOverrideDrafts;
+    expect(drafts[1].tracking_em).toEqual({ tracking_em: 0.025 });
+    act(() => store.getState().clearInspectorOverrideDrafts(drafts, 1));
+    expect(result()).toContain('only to this chapter');
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-tutorial-target="override-tune-1"]')!.click());
+    const saved = store.getState().volumeSettings!;
+    act(() => store.setState({
+      volumeSettings: { ...saved, layout: { ...saved.layout, chapter_overrides: { 2: saved.layout.chapter_overrides![2] } } },
+    }));
+    expect(result()).not.toContain('only to this chapter');
   } finally {
     act(() => root.unmount());
     handle.dispose();
