@@ -441,9 +441,21 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
     });
   }, [endings, layout]);
   const inspecting = layout?.overridesOpen && !!(endings || current?.spacing);
-  const reviewingSpacing = inspecting && current?.spacing !== 'seen';
+  // Selecting another adjusted chapter in the outline shows the same editor as Tune.
+  // Its draft takes precedence over the saved values, so only explain a clean selection.
+  const { selected, draft } = useStudioShallow((s) => {
+    const selected = inspecting ? s.selectedNodeId : null;
+    const fields = selected === null ? undefined : s.inspectorOverrideDrafts[selected];
+    return {
+      selected,
+      draft: !!(fields?.leading_delta_pt || fields?.tracking_em || s.inspectorSeedOverride?.nodeId === selected),
+    };
+  });
+  const selectedOverride = selected !== null && !!spacingChapters?.includes(selected);
+  const viewed = current?.spacing === 'seen' || (selectedOverride && selected !== starter?.selectedNodeId);
+  const reviewingSpacing = inspecting && !viewed;
   const tuneId = reviewingSpacing && spacingChapters
-    ? spacingChapters.find((id) => id !== starter?.selectedNodeId) ?? spacingChapters[0]
+    ? spacingChapters.find((id) => id !== selected) ?? spacingChapters[0]
     : undefined;
   const tuneChapter = tuneId === undefined ? undefined
     : layout?.diagnostics?.chapters.find((chapter) => chapter.node_id === tuneId);
@@ -668,7 +680,7 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
     practice,
     state: {
       index, latched, skipped, listOpen, coarse, mac, orientation, result, breaks, endings, sewingSide,
-      tuneChapter, spacingSeen: inspecting && current?.spacing === 'seen',
+      tuneChapter, spacingSeen: viewed && selectedOverride && !draft,
       practice: practice.phase, changingBook, firstChapter, reopen, quotes, sample, hasMarker, reviewing, options, exported,
     },
     actions,
