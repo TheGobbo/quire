@@ -1301,10 +1301,14 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await expect(applyPreviewed).toBeVisible();
     await expect(page.getByTestId('inspector-nudge-apply')).toHaveCount(0);
 
-    // Clicking Tune on a trailing row seeds the Chapter Override editor with its suggested delta.
+    // Clicking Tune on a trailing row seeds the Chapter Override editor with its suggested delta
+    // and leaves focus on the first seeded field, so Tab continues from there.
     await page.locator('[data-testid^="trailing-tune-"]').first().click();
     const seededLeading = await page.getByTestId('override-leading-input').inputValue();
     expect(Number(seededLeading)).toBeLessThan(0);
+    await expect(page.getByTestId('override-leading-input')).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(page.getByTestId('override-tracking-input')).toBeFocused();
 
     // Applying a manual override on a compiled book keeps the book compiled instead of dropping back to Preview.
     await page.getByTestId('override-apply-btn').click();
