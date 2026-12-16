@@ -1800,7 +1800,6 @@
   "edit.discardDraftConfirm": "¿Descartar este borrador?",
   "edit.copyAllDrafts": "Copiar todo",
   "edit.copyDraft": "Copiar borrador",
-  "edit.discardBlock": "Descartar",
   "edit.discardBlockTip": "Descartar los cambios sin guardar de este bloque",
   "edit.closeBlockTip": "Cerrar editor (Esc)",
   "edit.richInline.footnote": "notas al pie",

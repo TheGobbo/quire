@@ -191,12 +191,16 @@ describe('en.json', () => {
 });
 
 describe('translated Studio catalogs', () => {
-  it('names the paragraph Apply button consistently in its accessible name, tip and conflict message', () => {
+  it('uses the paragraph action names in accessible labels, tips and conflict messages', () => {
     for (const [code, raw] of studio) {
       const catalog = raw as Record<string, string>;
-      const apply = catalog['common.apply'].toLocaleLowerCase(code);
-      for (const key of ['edit.saveBlockAria', 'edit.saveBlockTip', 'errors.draftConflict']) {
-        expect(catalog[key].toLocaleLowerCase(code), `${code} ${key}`).toContain(apply);
+      for (const [button, keys] of [
+        ['common.apply', ['edit.saveBlockAria', 'edit.saveBlockTip', 'errors.draftConflict']],
+        ['common.discard', ['edit.discardBlockTip', 'errors.draftConflict']],
+      ] as const) {
+        for (const key of keys) {
+          expect(catalog[key].toLocaleLowerCase(code), `${code} ${key}`).toContain(catalog[button].toLocaleLowerCase(code));
+        }
       }
     }
   });
