@@ -191,6 +191,16 @@ describe('en.json', () => {
 });
 
 describe('translated Studio catalogs', () => {
+  it('names the paragraph Apply button consistently in its accessible name, tip and conflict message', () => {
+    for (const [code, raw] of studio) {
+      const catalog = raw as Record<string, string>;
+      const apply = catalog['common.apply'].toLocaleLowerCase(code);
+      for (const key of ['edit.saveBlockAria', 'edit.saveBlockTip', 'errors.draftConflict']) {
+        expect(catalog[key].toLocaleLowerCase(code), `${code} ${key}`).toContain(apply);
+      }
+    }
+  });
+
   it('match SUPPORTED_LOCALES one-to-one', () => {
     const registered = SUPPORTED_LOCALES.map((l) => l.code).filter((c) => c !== 'en').sort();
     const files = translatedStudio.map(([code]) => code).sort();
