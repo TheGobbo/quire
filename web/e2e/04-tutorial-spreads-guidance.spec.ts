@@ -920,6 +920,13 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expectRingOn(page, 'btn-command-palette');
     await page.keyboard.press('Control+k');
     await query.fill('PDF');
+    await page.getByTestId('palette-item-reading-pdf').click();
+    await expectRingOn(page, 'preflight-dismiss');
+    await expect(page.getByTestId('tutorial-locate')).toContainText('Close this review');
+    await page.getByTestId('export-preflight-dialog').locator('[data-q-dialog-dismiss]').click();
+    await expectRingOn(page, 'btn-command-palette');
+    await page.keyboard.press('Control+k');
+    await query.fill('PDF');
     await expectRingOn(page, 'palette-item-download-sheets');
     await query.press('Enter');
     await expectRingOn(page, 'preflight-download-anyway');

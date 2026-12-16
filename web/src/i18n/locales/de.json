@@ -1401,6 +1401,7 @@
   "tutorial.row.openImposeOptions": "Öffne die Ausschießoptionen.",
   "tutorial.row.setSewingMarks": "Wähle für {field} die Option {value}.",
   "tutorial.row.openSearch": "Öffne die Suche.",
+  "tutorial.row.closeOtherReview": "Schließe diese Prüfung, um {command} zu wählen.",
   "tutorial.row.chooseCommand": "Gib {value} ein. Wähle {command}.",
   "tutorial.row.downloadAnyway": "Lies die Hinweise. Wähle für den Probedruck {command}.",
   "tutorial.rowDone": "Erledigt",

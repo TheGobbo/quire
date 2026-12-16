@@ -274,6 +274,8 @@ describe('tutorial pieces', () => {
       return guide;
     };
     const seen: string[] = [];
+    expect(asks('export.open', { reopen: 'tutorial.row.closeOtherReview' }))
+      .toBe(t('tutorial.row.closeOtherReview', { command: literal(t('palette.cmd.downloadSheets.label')) }));
     const fix = 'edit.fixParagraph';
     expect(asks(fix, { practice: 'open' })).toBe(t('tutorial.row.openText', { marker: literal('PIZZA') }));
     expect(asks(fix, { practice: 'chapter', firstChapter: 'Chapter I' }))
