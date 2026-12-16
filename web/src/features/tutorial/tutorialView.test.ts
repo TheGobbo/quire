@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { createElement, type ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { createTranslator, I18nProvider } from '@/i18n';
+import { createTranslator, I18nProvider, type LocaleMessages } from '@/i18n';
 import enMessages from '@/i18n/locales/en.json';
 import { TUTORIAL_STEP_COUNT } from './progress';
 import { STEPS } from './steps';
@@ -215,19 +215,28 @@ describe('tutorial pieces', () => {
     }
   });
 
-  it('marks the literal input and the selected value once in every guide placement', () => {
+  const catalogs = import.meta.glob<{ default: LocaleMessages }>('../../i18n/locales/*.json', { eager: true });
+  const locales = Object.entries(catalogs).map(([path, catalog]) => ({
+    locale: path.split('/').at(-1)!.replace('.json', ''), messages: catalog.default,
+  }));
+  it.each(locales)('quotes the requested text and setting exactly once in $locale', ({ locale, messages }) => {
+    const { t } = createTranslator(locale, messages);
+    const render = (children: ReactElement) => renderToStaticMarkup(
+      createElement(I18nProvider, { initialLocale: locale, initialMessages: messages, children }),
+    );
+    expect(t('palette.cmd.trim.label').toLocaleLowerCase(locale)).toContain(t('tutorial.trim'));
     const values = (html: string) =>
       [...html.matchAll(/<strong class="[^"]*value[^"]*">([^<]*)<\/strong>/g)].map((m) => m[1]);
     const targets: Record<string, string[]> = {
       'edit.fixParagraph': ['PIZZA'],
       'typeset.setPageNumbers': [t('typeset.pageNumberBottomOuter')],
       'impose.setSewingMarks': [t('impose.sewingCenter')],
-      'search.chooseTrim': ['trim', t('palette.cmd.trim.label')],
+      'search.chooseTrim': [t('tutorial.trim'), t('palette.cmd.trim.label')],
     };
     STEPS.forEach((step, index) => {
       const guide = render(createElement(GuideBody, { state: state(index, 0), actions: ACTIONS }));
       expect(guide).toContain('aria-label="' + t('tutorial.yourTask') + '"');
-      const expected = step.rows.map((row) => (targets[row.id] ?? []).map((v) => `“${v}”`));
+      const expected = step.rows.map((row) => (targets[row.id] ?? []).map((text) => t('tutorial.literal', { text })));
       expect(values(guide), step.id).toEqual(expected.flat());
       step.rows.forEach((row, latched) => {
         const props = { state: state(index, latched), actions: ACTIONS };
