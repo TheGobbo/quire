@@ -23,7 +23,10 @@ interface Anchor {
   clientY: number;
 }
 
-/** A page can move or remount as the blank spacer or second sheet side disappears. */
+/**
+ * Wheel zoom at the pointer, mouse panning and touch page turns for one scrolling stage. An object
+ * on the paper that moves by dragging carries `data-canvas-drag`, so pressing it never pans.
+ */
 export function useCanvasGestures(
   stageRef: RefObject<HTMLElement | null>,
   options: CanvasGestures,
@@ -51,7 +54,8 @@ export function useCanvasGestures(
     else zoom.zoomOut(relative);
   });
 
-  // Apply only to wheel steps, after the normal button/page-turn framing has run.
+  // Apply only to wheel steps, after the normal button/page-turn framing has run. Find the page
+  // again: it can move or remount as the blank spacer or second sheet side disappears.
   useLayoutEffect(() => {
     const stage = stageRef.current;
     const point = anchor.current;
@@ -70,7 +74,7 @@ export function useCanvasGestures(
     const wheel = createWheelNotchAccumulator(undefined, undefined, undefined, verticalWheelDirection);
     const onWheel = (event: WheelEvent) => {
       if (event.defaultPrevented || event.ctrlKey === event.metaKey || event.altKey || event.shiftKey) return;
-      if (!verticalWheelDirection(event) || (event.target as Element).closest(INTERACTIVE) || hasVisibleOverlay()) return;
+      if (!verticalWheelDirection(event) || (event.target as Element).closest(INTERACTIVE) || hasVisibleOverlay(stage)) return;
       event.preventDefault();
       const step = wheel.push(event);
       if (step) zoomAt(event, step);
@@ -93,7 +97,7 @@ function bindMousePan(stage: HTMLElement) {
   const down = (event: PointerEvent) => {
     if (event.pointerType !== 'mouse' || event.button !== 0 || event.defaultPrevented || !stage.hasAttribute('data-can-pan')) return;
     const target = event.target as Element;
-    if (target.closest(INTERACTIVE) || hasVisibleOverlay()) return;
+    if (target.closest(INTERACTIVE) || target.closest('[data-canvas-drag]') || hasVisibleOverlay(stage)) return;
     const bounds = stage.getBoundingClientRect();
     if (event.clientX >= bounds.left + stage.clientWidth || event.clientY >= bounds.top + stage.clientHeight) return;
     drag = { id: event.pointerId, x: event.clientX, y: event.clientY, left: stage.scrollLeft, top: stage.scrollTop };

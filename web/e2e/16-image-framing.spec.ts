@@ -488,6 +488,120 @@ test('a narrow plate crop moves in opposite directions on the source and the pri
   expect(await savedOffset()).toMatchObject({ offset_x: 0, offset_y: -1 });
 });
 
+test('zooming an illustration scrolls it under its tools and never changes the printed crop', async ({ page }) => {
+  const id = (name: string) => page.getByTestId(name);
+  await openStudio(page, { width: 1366, height: 768 });
+  await importEpubFromWelcome(page, 'zoom.epub', buildSampleEpub({
+    illustration: buildSamplePng(900, 700),
+  }), 'The Bindery Chronicles');
+  await id('ribbon-tab-edit').click();
+  await id('ribbon-open-images').click();
+  await dismissVisibleNotices(page);
+  const viewport = id('image-viewport');
+  const pill = id('image-preview-zoom-pill');
+  const readout = pill.getByTestId('zoom-readout');
+  const crop = id('image-crop-px');
+  // Each tool around the figure must receive a press at its centre, whatever the artwork does.
+  const coveredTools = () => id('image-stage-surface').evaluate((figure) => {
+    const stage = figure.closest('[data-q-slot="options-stage"]')!;
+    return Array.from(stage.querySelectorAll<HTMLElement>('button')).filter((tool) => {
+      const r = tool.getBoundingClientRect();
+      if (!r.width) return false;
+      const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+      return !tool.contains(hit);
+    }).map((tool) => tool.getAttribute('aria-label') ?? tool.innerText);
+  });
+
+  for (const view of ['image', 'page'] as const) {
+    await id(`image-tab-${view}`).click();
+    const art = id(view === 'image' ? 'image-crop-frame' : 'image-page-preview');
+    await expect(readout).toHaveText('100%');
+    await expect(viewport).not.toHaveAttribute('data-can-pan');
+    const printed = view === 'image' ? await crop.innerText() : null;
+
+    // Ctrl + wheel keeps the point under the pointer, as on the Spread and Sheets canvases.
+    const fitted = (await art.boundingBox())!;
+    const x = Math.round(fitted.x + fitted.width * 0.4);
+    const y = Math.round(fitted.y + fitted.height * 0.45);
+    await page.mouse.move(x, y);
+    await page.keyboard.down('Control');
+    for (let i = 0; i < 4; i++) {
+      const before = await readout.innerText();
+      await page.mouse.wheel(0, -120);
+      await expect(readout).not.toHaveText(before);
+    }
+    await page.keyboard.up('Control');
+    await expect(viewport).toHaveAttribute('data-can-pan', '');
+    const zoomed = (await art.boundingBox())!;
+    expect((x - zoomed.x) / zoomed.width).toBeCloseTo(0.4, 1);
+    expect((y - zoomed.y) / zoomed.height).toBeCloseTo(0.45, 1);
+    expect(await coveredTools()).toEqual([]);
+
+    // A drag on paper, or on a crop with nowhere to go, moves the viewport and nothing else.
+    const free = view === 'image' ? { x, y } : await art.evaluate((paper) => {
+      const clip = paper.closest('[data-testid="image-viewport"]')!.getBoundingClientRect();
+      const p = paper.getBoundingClientRect();
+      for (let y = clip.top + 40; y < clip.bottom - 70; y += 6) {
+        for (let x = Math.max(clip.left, p.left) + 60; x < Math.min(clip.right, p.right) - 60; x += 6) {
+          const hit = document.elementFromPoint(x, y);
+          if (hit && paper.contains(hit) && !hit.closest('[data-link="crop"]')) return { x, y };
+        }
+      }
+      throw new Error('no bare paper in view');
+    });
+    await page.mouse.move(free.x, free.y);
+    await page.mouse.down();
+    await page.mouse.move(free.x + 24, free.y + 18, { steps: 4 });
+    await expect(viewport).toHaveAttribute('data-panning', '');
+    await page.mouse.up();
+    const panned = (await art.boundingBox())!;
+    expect(panned.x - zoomed.x).toBeCloseTo(24, 0);
+    expect(panned.y - zoomed.y).toBeCloseTo(18, 0);
+    if (printed !== null) await expect(crop).toHaveText(printed);
+
+    // The buttons zoom about the middle and stop at the largest step.
+    while (await pill.getByTestId('btn-zoom-in').isEnabled()) await pill.getByTestId('btn-zoom-in').click();
+    expect(await coveredTools()).toEqual([]);
+    await pill.getByTestId('btn-zoom-width').click();
+    expect(await viewport.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    await pill.getByTestId('btn-zoom-fit').click();
+    await expect(viewport).not.toHaveAttribute('data-can-pan');
+    const refitted = (await art.boundingBox())!;
+    for (const side of ['x', 'y', 'width', 'height'] as const) {
+      expect(refitted[side]).toBeCloseTo(fitted[side], 0);
+    }
+  }
+
+  // The same zoomed picture: dragging a corner crops, dragging the crop moves it, neither scrolls.
+  await id('image-tab-image').click();
+  await pill.getByTestId('btn-zoom-in').click();
+  await pill.getByTestId('btn-zoom-in').click();
+  const scroll = () => viewport.evaluate((el) => [el.scrollLeft, el.scrollTop]);
+  await viewport.evaluate((el) => { el.scrollTo(el.scrollWidth, el.scrollHeight); });
+  const atCorner = await scroll();
+  const corner = (await id('image-crop-handle-se').boundingBox())!;
+  const full = await crop.innerText();
+  await page.mouse.move(corner.x + corner.width / 2, corner.y + corner.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(corner.x - 80, corner.y - 60, { steps: 5 });
+  await page.mouse.up();
+  await expect(crop).not.toHaveText(full);
+  expect(await scroll()).toEqual(atCorner);
+  const size = await crop.innerText();
+  const frame = (await id('image-crop-frame').boundingBox())!;
+  const inside = (await viewport.boundingBox())!;
+  const grab = { x: inside.x + inside.width / 2, y: inside.y + inside.height / 2 };
+  await page.mouse.move(grab.x, grab.y);
+  await page.mouse.down();
+  await page.mouse.move(grab.x + 20, grab.y + 15, { steps: 4 });
+  await page.mouse.up();
+  const moved = (await id('image-crop-frame').boundingBox())!;
+  expect(moved.x - frame.x).toBeGreaterThan(10);
+  expect(moved.y - frame.y).toBeGreaterThan(5);
+  await expect(crop).toHaveText(size);
+  expect(await scroll()).toEqual(atCorner);
+});
+
 test.describe('Illustrations on a short touch screen', () => {
   test.use({ hasTouch: true });
 

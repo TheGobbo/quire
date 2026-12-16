@@ -172,37 +172,30 @@
   position: relative;
   width: 100%;
   height: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  touch-action: none;
   user-select: none;
 }
 
-.stageInner[data-image-view] {
-  display: grid;
-  grid-template-columns: var(--inset-width) minmax(0, 1fr) var(--inset-width);
-  grid-template-rows: minmax(0, 1fr) auto;
-  gap: var(--q-space-2);
-  padding-block-start: var(--q-space-8);
-}
-
-.stageInner[data-image-view][data-side-tools] {
-  grid-template-columns: auto minmax(0, 1fr) var(--inset-width);
-  grid-template-rows: minmax(0, 1fr);
-  gap: var(--q-space-1);
-  padding-block-start: 0;
-}
-
-.imageViewWrap {
-  grid-area: 1 / 2;
-  overflow: clip;
-  position: relative;
-  width: 100%;
-  height: 100%;
+/* The zoomed figure scrolls in its own layer, below the zoom bar, page inset and stage notices. */
+.viewport {
+  position: absolute;
+  inset: 0;
+  isolation: isolate;
+  overflow: auto;
   display: flex;
-  align-items: center;
-  justify-content: center;
+  align-items: safe center;
+  justify-content: safe center;
+}
+
+.viewport[data-can-pan] {
+  cursor: grab;
+}
+
+.viewport[data-panning] {
+  cursor: grabbing;
+}
+
+.viewportContent {
+  flex: none;
 }
 
 .imageCropCanvas {
@@ -283,6 +276,7 @@
 }
 
 .cropFrameMovable {
+  touch-action: none;
   cursor: grab;
 }
 
@@ -319,6 +313,7 @@
 }
 
 .cropHandleHit {
+  touch-action: none;
   --room: calc((var(--crop-hit) - var(--grip-size)) / 2);
   position: absolute;
   width: var(--crop-hit);
@@ -388,8 +383,8 @@
 
 /* Live Page Inset button in Image view */
 .pageInsetBtn {
-  grid-area: 1 / 3;
-  position: relative;
+  position: absolute;
+  inset-inline-end: 0;
   padding: 0;
   background: var(--q-bg-paper);
   border: 0;
@@ -451,13 +446,6 @@
 }
 
 /* Page View */
-.pageViewWrap {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
 .mockPaper {
   position: relative;
   background: var(--q-bg-paper);
@@ -549,6 +537,7 @@
 }
 
 .pageImagePannable {
+  touch-action: none;
   cursor: grab;
 }
 
@@ -623,69 +612,6 @@
   font-size: var(--q-text-sm);
   text-align: center;
   text-wrap: balance;
-}
-
-/* Zoom Pill */
-.zoomPill {
-  position: absolute;
-  inset-block-end: 10px;
-  inset-inline-start: 50%;
-  transform: translateX(-50%);
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px var(--q-space-1);
-  height: var(--q-canvas-pill-h);
-  border-radius: var(--q-radius-md);
-  background-color: var(--q-bg-chrome);
-  background-image: var(--q-grad-bar);
-  border: var(--q-border-w) solid var(--q-border-subtle);
-  z-index: 6;
-}
-
-.stageInner[data-side-tools] .zoomPill {
-  inset-inline-start: 0;
-  inset-block-end: 50%;
-  transform: translateY(50%);
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  height: auto;
-  padding: 3px;
-}
-
-.stageInner[data-side-tools] .zoomReadout {
-  grid-column: span 2;
-  grid-row: 1;
-}
-
-.stageInner[data-side-tools] .pillDivider {
-  display: none;
-}
-
-.stageInner[data-image-view] .zoomPill {
-  position: relative;
-  inset: auto;
-  transform: none;
-  grid-area: 2 / 1 / 3 / -1;
-  justify-self: center;
-}
-
-.stageInner[data-image-view][data-side-tools] .zoomPill {
-  grid-area: 1 / 1;
-}
-
-.zoomReadout {
-  min-width: 40px;
-  text-align: center;
-  font-size: var(--q-text-xs);
-  color: var(--q-ink-secondary);
-}
-
-.pillDivider {
-  width: 1px;
-  height: 14px;
-  background: var(--q-border-subtle);
-  margin-inline: 2px;
 }
 
 .identityRow {
