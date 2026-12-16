@@ -130,6 +130,7 @@ describe('tutorial pieces', () => {
           const html = render(surface);
           expect(html.match(/data-testid="tutorial-locate"/g) ?? []).toHaveLength(result ? 0 : 1);
           expect(html.includes('data-tutorial-target="next"')).toBe(!!result);
+          expect(html.includes('data-tutorial-target="skip"')).toBe(!result);
           expect(text(html)).toContain(t(result ? 'tour.next' : 'tutorial.skip'));
         }
       }

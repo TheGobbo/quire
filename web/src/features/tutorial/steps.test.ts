@@ -674,7 +674,7 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
     };
     const restore = ['wrong', ['tutorial-restore-paragraph']];
     const undo = ['undo', ['btn-undo']];
-    const skip = ['lost', ['tutorial-next']];
+    const skip = ['lost', ['skip']];
 
     // One fewer, the same and one more: deleting and splitting paragraphs after the marked one.
     const half = others[0].length / 2;
@@ -726,7 +726,7 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
     ]) {
       const s = { ...w.s, structure: { ...w.s.structure!, undo_scope } };
       expect(paragraphPhase(s, M)).toBe('lost');
-      expect(row('edit.fixParagraph').ring(s, { phone: false })).toEqual(['tutorial-next']);
+      expect(row('edit.fixParagraph').ring(s, { phone: false })).toEqual(['skip']);
     }
     // In the same session and after reopening, Undo would now revert page numbers.
     const reopened = new SampleBook(w.book.session.export_project_archive());
