@@ -179,6 +179,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       h.cancelDraftSnapshot();
       rt.draftBlockedByFull = false;
       rt.draftFullWarnedGen = null;
+      h.tutorial.releaseDraft();
       sliceSet({ activeShelfDocId: newDocId });
       const st = get().structure;
       if (rt.shelf?.kind === 'browser_storage') {

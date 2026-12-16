@@ -3679,6 +3679,81 @@ describe('createStudioStore (guided tutorial progress)', () => {
       );
     }
 
+    for (const native of [false, true]) {
+      it.each(['directly', 'after warning'])(
+        `replacing the same ${native ? 'library book' : 'browser book'} retires a peer's newer step %s`,
+        async (when) => {
+          const storage = memoryStorage();
+          const id = native ? SLUG : 'sample';
+          const key = native ? { bookKey: 'tutorial' } : {};
+          storage.setItem(TUTORIAL_PROGRESS_KEY, record(id, key));
+          const { browser, browserDraftStore } = browserStorage();
+          const library = native ? nativeTutorialStore(storage, browserDraftStore) : null;
+          if (library) await library.client.saveToBookshelf!();
+          else browser.idb.seedEntry(id, 'Tutorial Book', new Uint8Array([1]), 1_700_000_000);
+          const handle = library?.handle ?? tutorialStore(storage, browserDraftStore);
+          const state = handle.store.getState;
+          try {
+            await state().connectClient();
+            expect(await state().resumeTutorial()).toBe(true);
+            // A second native reader or a thawed tab can publish progress on this same book.
+            storage.setItem(TUTORIAL_PROGRESS_KEY, record(id, { ...key, step: 5 }));
+            if (when === 'after warning') {
+              state().setTutorialStep(2);
+              expect(state().tutorialStep).toBeNull();
+              expect(state().toasts.at(-1)?.tone).toBe('warn');
+              expect(readTutorialProgress(storage)?.step).toBe(5);
+            }
+            expect((await state().applyReplaceManuscript(replacement)).ok).toBe(true);
+            expect(readTutorialProgress(storage)).toBeNull();
+            expect(state().tutorialBookOpen).toBe(false);
+            expect(await (native ? state().saveToBookshelf(id) : handle.flushBrowserSave())).toBe(true);
+            await state().closeProject();
+            expect(await state().removeTutorial()).toBe(false);
+            expect(await state().resumeTutorial()).toBe(false);
+            await state().startTutorial();
+            expect(state().bookshelf.map((b) => b.id)).toContain(id);
+          } finally {
+            handle.dispose();
+          }
+        },
+      );
+    }
+
+    it('a thawed copy cannot change progress or replace the source of the original lesson', async () => {
+      const { storage, browser } = seeded({ step: 3 });
+      const env = browser.tabEnv('frozen', { ids: () => 'rotated' });
+      const frozen = createBrowserDraftStore(env);
+      draftStores.push(frozen);
+      const first = tutorialStore(storage, frozen);
+      const second = tutorialStore(storage, peerTab(browser));
+      const a = first.store.getState;
+      const b = second.store.getState;
+      try {
+        await a().connectClient();
+        await b().connectClient();
+        expect(await a().resumeTutorial()).toBe(true);
+        browser.locks.dropOwner('frozen');
+        await settle();
+        expect(await b().resumeTutorial()).toBe(true);
+        env.window.dispatch('pageshow', { persisted: true });
+        await settle();
+        expect(a().activeShelfDocId).toBe('rotated');
+        expect(a().tutorialBookOpen).toBe(false);
+        expect(a().tutorialStep).toBeNull();
+        expect((await a().applyReplaceManuscript(replacement)).ok).toBe(true);
+        expect(await first.flushBrowserSave()).toBe(true);
+        expect(readTutorialProgress(storage)).toMatchObject({ bookId: 'sample', step: 3 });
+        b().setTutorialStep(4);
+        expect(readTutorialProgress(storage)).toMatchObject({ bookId: 'sample', step: 5 });
+        expect(await b().removeTutorial()).toBe(true);
+        expect(browser.idb.ids().sort()).toEqual(['mine', 'rotated']);
+      } finally {
+        first.dispose();
+        second.dispose();
+      }
+    });
+
     it.each(['remove', 'restart', 'advance'])('a stale shelf cannot reclaim a personal manuscript via %s', async (action) => {
       const { storage, browser, browserDraftStore } = seeded();
       const first = tutorialStore(storage, browserDraftStore);
@@ -3744,6 +3819,52 @@ describe('createStudioStore (guided tutorial progress)', () => {
         expect(state().tutorialProgress?.bookId).toBe('new-sample');
         expect(state().tutorialBookOpen).toBe(false);
         expect(state().toasts.at(-1)?.tone).toBe('warn');
+      } finally {
+        handle.dispose();
+      }
+    });
+
+    it.each(['unlisted', 'resaved'])('closing a saved %s sample keeps its progress', async (scenario) => {
+      const storage = memoryStorage();
+      const { browser, browserDraftStore } = browserStorage();
+      const listing = vi.spyOn(browserDraftStore, 'list');
+      if (scenario === 'unlisted') listing.mockResolvedValue({ kind: 'transient_error' });
+      const handle = tutorialStore(storage, browserDraftStore);
+      const state = handle.store.getState;
+      try {
+        await state().connectClient();
+        await state().startTutorial();
+        state().setTutorialStep(4);
+        const bookId = state().activeShelfDocId!;
+        expect(await handle.flushBrowserSave()).toBe(true);
+        if (scenario === 'resaved') {
+          expect(await state().deleteFromBookshelf(bookId)).toBe(true);
+          expect(state().tutorialProgress?.bookId).toBe('');
+          await state().updateTypography({ font_size_pt: 13 }, false);
+          expect(await handle.flushBrowserSave()).toBe(true);
+        }
+        await state().closeProject();
+        expect(browser.idb.ids()).toContain(bookId);
+        expect(readTutorialProgress(storage)).toMatchObject({ bookId, step: 5 });
+        listing.mockRestore();
+        expect(await state().resumeTutorial()).toBe(true);
+        expect(state().tutorialStep).toBe(4);
+      } finally {
+        handle.dispose();
+      }
+    });
+
+    it.each([true, false])('Continue preserves the lesson when a peer holds its copy (native %s)', async (native) => {
+      const { storage, browser, browserDraftStore } = seeded({ step: 3 });
+      expect(await peerTab(browser).tryLockDoc('sample')).toBe('acquired');
+      const handle = native ? nativeTutorialStore(storage, browserDraftStore).handle : tutorialStore(storage, browserDraftStore);
+      const state = handle.store.getState;
+      try {
+        await state().connectClient();
+        expect(await state().resumeTutorial()).toBe(false);
+        expect(state().structure).toBeNull();
+        expect(state().toasts.at(-1)?.tone).toBe('warn');
+        expect(readTutorialProgress(storage)).toMatchObject({ bookId: 'sample', step: 3 });
       } finally {
         handle.dispose();
       }

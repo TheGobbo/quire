@@ -3,7 +3,7 @@ import type { RuntimeHelpers } from './runtimeHelpers';
 import type { SliceSet, StoreGet, StudioDeps, StudioRuntime } from './types';
 
 type PersistenceHelpers = Pick<RuntimeHelpers,
-  'markSaved' | 'refreshShelfState' | 'notifyDraftStorageFull' | 'pushToast' |
+  'tutorial' | 'markSaved' | 'refreshShelfState' | 'notifyDraftStorageFull' | 'pushToast' |
   'waitForOutput' | 'hasPendingPatches' | 'pendingBookWrites'
 >;
 
@@ -74,6 +74,8 @@ export function createDraftPersistence(
 
       rt.savedShelfEntry = result.entry;
       h.markSaved(rev, structure.undo_depth);
+      // An edit can put a deleted working copy back on the shelf.
+      if (get().tutorialProgress?.bookId === '') h.tutorial.saved(result.entry);
       set({ browserSave: 'saved' });
       if (get().shelfUsage === null || rt.shelfRefreshSeq !== shelfSeq) {
         await h.refreshShelfState({ isCancelled: () => !current() });

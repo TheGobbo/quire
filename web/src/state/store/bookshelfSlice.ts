@@ -245,28 +245,12 @@ export function createBookshelfSlice(
         const activeDraft = deps.browserDraftStore.getActiveDocId() ?? get().activeShelfDocId;
         if (activeDraft) await deps.browserDraftStore.delete(activeDraft);
         if (!current()) return false;
-        // The library entry replaces the draft, so the tutorial record follows the book there.
-        const progress = get().tutorialProgress;
-        if (progress && get().tutorialBookOpen) {
-          h.tutorial.update({
-            ...progress,
-            bookId: res.entry.id,
-            bookKey: res.entry.bookKey,
-            updatedAt: Date.now(),
-          });
-        }
+        h.tutorial.saved(res.entry);
         await h.refreshNativeRecoveryDraft();
         if (!current()) return false;
       } else {
         set({ activeShelfDocId: res.entry.id, browserSave: 'saved' });
-        const progress = get().tutorialProgress;
-        if (progress && get().tutorialBookOpen && progress.bookId !== res.entry.id) {
-          h.tutorial.update({
-            ...progress,
-            bookId: res.entry.id,
-            updatedAt: Date.now(),
-          });
-        }
+        h.tutorial.saved(res.entry);
       }
       await h.refreshShelfState();
       if (!current() || !ready() || rt.savedShelfEntry !== res.entry || rt.savedRevision !== revAtStart) return superseded();

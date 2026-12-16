@@ -939,8 +939,8 @@ export function createProjectLifecycleSlice(
       if (rt.disposed) return;
       // A native recovery draft is removed on close. Browser books stay on the shelf.
       if (rt.shelf?.kind === 'browser_storage') {
-        await h.refreshShelfState();
-        forgetTutorialBookIfGone(closedBrowserDocId, wasTutorialBookOpen);
+        // A failed listing says nothing about whether the last save survived.
+        if (await h.refreshShelfState()) forgetTutorialBookIfGone(closedBrowserDocId, wasTutorialBookOpen);
       } else if (prevNativeDraftId) {
         await deps.browserDraftStore.delete(prevNativeDraftId);
         await h.refreshNativeRecoveryDraft();
@@ -1118,7 +1118,7 @@ export function createProjectLifecycleSlice(
               // The engine can accept a new manuscript even when the reply is lost.
               // Retire before recovery reads publish it or schedule another autosave.
               const retireSample = () => {
-                if (!rt.disposed && get().projectGen === genAtStart && get().tutorialBookOpen) h.tutorial.retire();
+                if (!rt.disposed && get().projectGen === genAtStart) h.tutorial.sourceReplaced();
               };
               report = await h.writeBook(client, async () => {
                 try {
@@ -1256,11 +1256,11 @@ export function createProjectLifecycleSlice(
       if (progress.bookId && !findEntry() && !fromDraft()) {
         const listed = await h.refreshShelfState();
         if (!current()) return false;
-        const recovered = h.browserAutosaves() || !!findEntry() ||
-          await h.refreshNativeRecoveryDraft(undefined, progress.bookId);
+        const recovery = h.browserAutosaves() || findEntry() ? 'ready'
+          : await h.refreshNativeRecoveryDraft(undefined, progress.bookId);
         if (!current() || !h.tutorial.sync()) return false;
-        if (!listed || !recovered) {
-          h.pushToast('warn', deps.i18n.t('toast.draftStorageUnavailable'));
+        if (!listed || recovery !== 'ready') {
+          h.pushToast('warn', deps.i18n.t(recovery === 'locked' ? 'toast.draftOpenInAnotherTab' : 'toast.draftStorageUnavailable'));
           return false;
         }
       }
