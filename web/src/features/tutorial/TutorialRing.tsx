@@ -1,4 +1,4 @@
-import { type RefObject, useEffect, useLayoutEffect, useRef } from 'react';
+import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { type StudioStore, useStudioShallow } from '@/state/studioStore';
 import {
   dialogExitButton,
@@ -12,6 +12,7 @@ import { fitRing, useRingRepeat } from './ringFit';
 import type { TutorialSlice } from './steps';
 import { useTutorial } from './TutorialRuntime';
 import { RingFrame } from './tutorialView';
+import styles from './Tutorial.module.css';
 
 function ringSlice(s: StudioStore): TutorialSlice {
   return {
@@ -21,6 +22,7 @@ function ringSlice(s: StudioStore): TutorialSlice {
     canvasView: s.canvasView,
     activeChapter: s.activeChapter,
     textDrafts: s.textDrafts,
+    savingText: s.savingText,
     smartTypographyCount: s.smartTypographyCount,
     rightToolPanel: s.rightToolPanel,
     ribbonTab: s.ribbonTab,
@@ -68,9 +70,11 @@ export function chooseRing<E>(target: E | null, modal: RingModal<E> | null): E |
   return modal.confirmation ? null : modal.exit();
 }
 
-function firstShown(testIds: readonly string[]): HTMLElement | null {
-  for (const id of testIds) {
-    for (const el of document.querySelectorAll(`[data-testid="${CSS.escape(id)}"]`)) {
+function firstShown(targets: readonly string[]): HTMLElement | null {
+  for (const id of targets) {
+    const named = document.querySelectorAll(`[data-tutorial-target="${CSS.escape(id)}"]`);
+    const candidates = named.length ? named : document.querySelectorAll(`[data-testid="${CSS.escape(id)}"]`);
+    for (const el of candidates) {
       // In a combobox, Enter runs the selected option. Keep guiding the learner to
       // the search field until the requested command is the one Enter would run.
       if (el.matches('[role="option"][aria-selected="false"]')) continue;
@@ -80,22 +84,23 @@ function firstShown(testIds: readonly string[]): HTMLElement | null {
   return null;
 }
 
-/** The first shown, enabled control among `testIds`, placed by `chooseRing`. */
-export function resolveRingTarget(testIds: readonly string[]): HTMLElement | null {
-  const target = firstShown(testIds);
+/** The first shown, enabled control among `targets`, placed by `chooseRing`. */
+export function resolveRingTarget(targets: readonly string[]): HTMLElement | null {
+  const target = firstShown(targets);
   // The phone ribbon leaves the header interactive, but its scrim intercepts
   // the canvas. The navigation drawer likewise covers a page turn.
   const dialog = topModalDialog() ??
     document.querySelector<HTMLElement>('[data-testid="left-pane-drawer"]') ??
     (target?.closest('[data-testid="top-bar"]') ? null : document.getElementById('phone-ribbon-sheet'));
-  return chooseRing(
-    target,
-    dialog && {
-      contains: (el) => dialog.contains(el),
-      confirmation: dialog.matches('[role="alertdialog"], [data-q-confirm="true"]'),
-      exit: () => dialogExitButton(dialog) ?? dialog.querySelector<HTMLElement>('[data-testid="left-pane-close"]'),
-    },
-  );
+  if (!dialog) return target;
+  const confirmation = dialog.matches('[role="alertdialog"], [data-q-confirm="true"]');
+  return chooseRing(target, {
+    // The guide stays accessible beside a dialog, but never takes precedence over confirmation.
+    contains: (el) => dialog.contains(el) ||
+      (!confirmation && !!el.closest('[data-tutorial-guide][data-q-persistent-overlay]')),
+    confirmation,
+    exit: () => dialogExitButton(dialog) ?? dialog.querySelector<HTMLElement>('[data-testid="left-pane-close"]'),
+  });
 }
 
 const GLIDE_MS = 320;
@@ -113,7 +118,7 @@ export function useRingGlide(
   rowKey: string | null,
   targetRef: RefObject<Element | null>,
 ) {
-  const last = useRef<{ key: string; box: TrackedBox; leftAt: number | null } | null>(null);
+  const last = useRef<{ rowKey: string; target: Element | null; box: TrackedBox; leftAt: number | null } | null>(null);
   useLayoutEffect(() => {
     const el = ringRef.current;
     if (!box || rowKey === null || !el) {
@@ -121,10 +126,10 @@ export function useRingGlide(
       return;
     }
     // A row can move the guide from a section tab to a field or from search to its result.
-    const key = `${rowKey}:${targetRef.current?.getAttribute('data-testid')}`;
+    const target = targetRef.current;
     const prev = last.current;
-    last.current = { key, box, leftAt: null };
-    if (!prev || prev.key === key) return;
+    last.current = { rowKey, target, box, leftAt: null };
+    if (!prev || (prev.rowKey === rowKey && prev.target === target)) return;
     if (prev.leftAt !== null && performance.now() - prev.leftAt > GLIDE_WINDOW_MS) return;
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     const frame = (b: TrackedBox) => ({
@@ -230,7 +235,7 @@ function useRingShape(
       cs.borderBottomRightRadius,
       cs.borderBottomLeftRadius,
     ]);
-    // Keep keyboard focus intact. When it already draws the frame, only play the guide's ping.
+    // Let keyboard focus provide the sharp edge. Keep the halo even with motion off.
     const syncFocus = () => {
       ring.toggleAttribute('data-focus-frame', target.matches(':focus-visible') && cs.outlineStyle === 'solid');
     };
@@ -244,16 +249,81 @@ function useRingShape(
   }, [ringRef, targetRef, box]);
 }
 
+/** A request stays with this instruction, including when the learner repeats it before it fades. */
+const LOCATE_MS = 2120;
+
+function useLocate(locate: number, key: string | null) {
+  const [request, setRequest] = useState({ locate, key: null as string | null });
+  if (request.locate !== locate) setRequest({ locate, key });
+  else if (request.key && request.key !== key) setRequest({ locate, key: null });
+
+  useEffect(() => {
+    if (!request.key) return;
+    const timer = window.setTimeout(() => setRequest({ locate: request.locate, key: null }), LOCATE_MS);
+    return () => window.clearTimeout(timer);
+  }, [request]);
+  return request.key !== null;
+}
+
+/** One hole for the guide itself, one for the control. No changes to the control's stacking or focus. */
+function TutorialShade({ mode, target, locate }: {
+  mode: 'intro' | 'map' | 'locate';
+  target: TrackedBox | null;
+  locate: number;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const guide = useTrackedRect('guide', () => document.querySelector('[data-tutorial-guide]'), {
+    ignore: ref,
+    measure: (el) => {
+      const { left, top, width, height } = el.getBoundingClientRect();
+      return { left, top, width, height };
+    },
+  });
+  // Measure during the introduction so the dimmer never drops between orientation screens.
+  const views = useTrackedRect(
+    mode === 'locate' ? null : 'map',
+    () => document.querySelector('[data-tutorial-views] [data-q-slot="segmented-control"]'),
+    { ignore: ref },
+  );
+  const hole = mode === 'map' ? views : mode === 'locate' ? target : null;
+  const visible = !!guide && (mode === 'intro' || !!hole);
+  useTopLayer(ref, visible, 0.5);
+  if (!visible) return null;
+  return (
+    <div
+      ref={ref}
+      className={styles.shade}
+      data-mode={mode}
+      data-testid="tutorial-shade"
+      aria-hidden="true"
+      style={{
+        maskPosition: `0 0, ${guide.left}px ${guide.top}px`,
+        maskSize: `100% 100%, ${guide.width}px ${guide.height}px`,
+      }}
+    >
+      {hole && (
+        <div
+          key={locate}
+          className={styles.window}
+          data-testid="tutorial-window"
+          style={{ ...hole, animationDuration: mode === 'locate' ? `${LOCATE_MS}ms` : undefined }}
+        />
+      )}
+    </div>
+  );
+}
+
 /**
  * Rings the control the current row asks for. It has no content, takes no clicks, and sits in
  * the top layer, so it shows on controls inside dialogs and full-screen sheets too.
  */
 export function TutorialRing() {
-  const { step, state, ringOn, returnToSheet, phone, arrivalKey } = useTutorial();
+  const { step, state, ringOn, returnToSheet, phone, arrivalKey, orientation, nextCue, locate } = useTutorial();
   const slice = useStudioShallow(ringSlice);
   const row = ringOn && step ? (step.rows[state.latched] ?? null) : null;
-  const testIds = returnToSheet ? ['phone-return-back'] : row?.ring(slice, { phone }) ?? [];
-  const key = row && testIds.length > 0 ? `${arrivalKey}:${row.id}:${testIds.join(' ')}` : null;
+  const targets = returnToSheet ? ['phone-return-back'] : nextCue ? ['next'] : row?.ring(slice, { phone }) ?? [];
+  const key = ringOn && targets.length ? `${arrivalKey}:${orientation ?? state.latched}:${targets.join(' ')}` : null;
+  const locating = useLocate(locate, key);
   const ringRef = useRef<HTMLDivElement | null>(null);
   const targetRef = useRef<Element | null>(null);
   // The ring keeps its target scrolled into view inside its own scroller (a dialog that opens
@@ -275,17 +345,18 @@ export function TutorialRing() {
     return () => {
       for (const type of events) window.removeEventListener(type, own, { capture: true });
     };
-  }, [key]);
+  }, [key, locate]);
   const shown = useTrackedRect(
     key,
     () => {
-      const target = resolveRingTarget(testIds);
+      const target = resolveRingTarget(targets);
       targetRef.current = target;
       return target;
     },
     {
       ignore: ringRef,
-      measure: fitRing,
+      // A selected word is already visible. Ring the editor only on an explicit request.
+      measure: (el) => el.matches('textarea') && !locating ? null : fitRing(el),
       onResolve: (el) => {
         targetRef.current = el;
         if (ownedRef.current !== el) scrollElementIntoContainer(el, { block: 'nearest', inline: 'nearest' });
@@ -295,6 +366,12 @@ export function TutorialRing() {
   useTopLayer(ringRef, shown !== null, 1);
   useRingGlide(ringRef, shown, key, targetRef);
   useRingShape(ringRef, targetRef, shown);
-  useRingRepeat(ringRef, targetRef, key, shown !== null);
-  return shown ? <RingFrame ref={ringRef} box={shown} /> : null;
+  useRingRepeat(ringRef, targetRef, key, shown !== null, locate);
+  const mode = orientation ?? (locating ? 'locate' : null);
+  return (
+    <>
+      {mode && <TutorialShade locate={locate} mode={mode} target={shown} />}
+      {shown && <RingFrame ref={ringRef} box={shown} />}
+    </>
+  );
 }

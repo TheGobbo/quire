@@ -986,7 +986,14 @@ if (typeof window !== 'undefined') {
           return;
         }
       }
-      if (document.querySelector(MODAL_DIALOG_QUERY) === null) return;
+      // An in-place guide can own shortcuts while the shell is inert. Its own
+      // Escape handler still needs to dismiss it, just like an open menu.
+      if (document.querySelector(MODAL_DIALOG_QUERY) === null) {
+        if (event.key !== 'Escape' && document.querySelector('[data-q-modal-shortcuts]')) {
+          modalOpenAtKeydown.add(event);
+        }
+        return;
+      }
       modalOpenAtKeydown.add(event);
       // WebKit can route Undo from a dialog button to the last edited field behind it.
       // Stop the shortcut before it consumes that field's undo entry.

@@ -3,6 +3,7 @@ import { buildSampleEpub, buildSamplePdf } from './fixtures';
 import {
   closeTutorialGuide,
   dismissVisibleNotices,
+  exerciseWidows,
   expectRingOn,
   expectTutorialStepDone,
   importEpubFromWelcome,
@@ -108,7 +109,7 @@ async function expectStripInstruction(page: Page, value: string) {
   const strip = page.getByTestId('tutorial-strip');
   await expect(strip).toContainText(value);
   const clipped = await strip.evaluate((el) =>
-    [...el.querySelectorAll('span')]
+    [...el.querySelectorAll('span:not(.q-sr-only)')]
       .filter((s) => s.clientWidth && (s.scrollWidth > s.clientWidth + 1 || s.scrollHeight > s.clientHeight + 1))
       .map((s) => s.textContent),
   );
@@ -233,7 +234,7 @@ test.describe('Mobile & phone UX invariants', () => {
     // Swipe left turns to page 2.
     await swipeTouch(page, '[data-testid="svg-preview-stage"]', -100, 4);
     await expect(page.getByTestId('preview-svg-page-2')).toBeVisible();
-    await page.getByTestId('tutorial-next').click();
+    await expectTutorialStepDone(page, 1);
 
     // Step 2: the phone key bar takes the dock's slot, keeping the ring on Save.
     await step(2);
@@ -245,8 +246,13 @@ test.describe('Mobile & phone UX invariants', () => {
     const taBox = (await textarea.boundingBox())!;
     expect(taBox.width).toBeGreaterThanOrEqual(280);
 
-    const oldText = await textarea.inputValue();
-    await textarea.fill(oldText.replace(/\s*REMOVE ME\s*/g, ' ').trim());
+    await expect(textarea).toBeFocused();
+    const original = await textarea.inputValue();
+    const selection = await textarea.evaluate((el: HTMLTextAreaElement) =>
+      el.value.slice(el.selectionStart, el.selectionEnd));
+    expect(selection).toBe('PIZZA ');
+    await page.keyboard.press('Backspace');
+    await expect(textarea).toHaveValue(original.replace('PIZZA ', ''));
     // On portrait phones, Save/Discard live in the portaled 36px phone key bar.
     await expect(page.getByTestId('phone-key-bar')).toBeVisible();
     const save = page.getByTestId('phone-key-bar').locator('[data-testid^="save-block-"]');
@@ -254,7 +260,9 @@ test.describe('Mobile & phone UX invariants', () => {
     await expect(page.locator(TUTORIAL_GUIDE_SURFACES)).toHaveCount(1);
     await save.click();
     await expect(dock).toBeVisible();
-    await expect.poll(rows).toEqual(['done', 'current']);
+    await expect.poll(rows).toEqual(['done', 'current', 'upcoming']);
+    await expectRingOn(page, 'tutorial-next');
+    await page.getByTestId('tutorial-next').click();
 
     // Smart Typography: a phone ribbon command rings its tab until the tab's sheet shows it; the
     // full-screen review sheet keeps the strip at its foot and Apply above the strip.
@@ -276,9 +284,10 @@ test.describe('Mobile & phone UX invariants', () => {
     expect(applyBox.y + applyBox.height).toBeLessThanOrEqual(stripBox.y + 1);
     await applyBtn.click();
     await expect(dock).toBeVisible();
+    await expectRingOn(page, 'view-mode-spread');
+    await page.getByTestId('view-mode-spread').click();
     await expectTutorialStepDone(page, 2);
 
-    // Step 2 is complete, so step 3 opens by itself meanwhile; its starter changes nothing.
     // The sidebar opens as an overlay drawer that keeps the canvas wide; picking a chapter closes
     // it, and the Structure tab sheet renames that chapter.
     await page.getByTestId('toggle-left-pane').click();
@@ -345,11 +354,9 @@ test.describe('Mobile & phone UX invariants', () => {
     await expect(dock).toBeVisible({ timeout: 30_000 });
     await expectTutorialStepDone(page, 3);
 
-    // Step 4 opens by itself once step 3 is complete. The Craft Inspector is a full sheet with
-    // the strip at its foot.
+    // The Craft Inspector is a full sheet with the strip at its foot.
     await step(4);
-    await expectRingOn(page, 'status-inspector-toggle');
-    await page.getByTestId('status-inspector-toggle').click();
+    await exerciseWidows(page);
     await expect(page.getByTestId('craft-inspector')).toBeVisible();
     await expect(strip).toBeVisible();
     await expect(page.getByTestId('inspector-tab-warnings')).toBeVisible();
@@ -378,9 +385,9 @@ test.describe('Mobile & phone UX invariants', () => {
       })
       .toBeLessThanOrEqual(0);
     await expectNoticesCoverNothing(page, 'step 4 inspector sheet');
+    await expectTutorialStepDone(page, 4);
 
-    // Step 5 opens by itself once step 4 is complete: its starter closes the inspector sheet and
-    // the dock comes back. The Impose tab sheet carries its readout; Impose Options is a full sheet.
+    // Advancing closes the inspector sheet and brings the dock back.
     await step(5);
     await expect(page.getByTestId('craft-inspector')).toHaveCount(0);
     await expect(dock).toBeVisible();
@@ -408,8 +415,7 @@ test.describe('Mobile & phone UX invariants', () => {
     await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible({ timeout: 30_000 });
     await expectTutorialStepDone(page, 5);
 
-    // Step 6 opens by itself once step 5 is complete: its starter turns to the back of the
-    // centre-fold sheet.
+    // The export lesson starts on the back of the centre-fold sheet.
     await step(6);
     const sheetBar = page.getByTestId('imposed-toolbar');
     await expect(sheetBar).toHaveAttribute('data-quire-sheet-index', '4', { timeout: 30_000 });
@@ -478,7 +484,7 @@ test.describe('Mobile & phone UX invariants', () => {
     await download;
     await expectNoticesCoverNothing(page, 'step 6 downloaded');
 
-    // Step 7 opens by itself and needs no shortcut: the top bar's search button opens search.
+    // Search is also available without a keyboard shortcut.
     await step(7);
     await expect(page.getByTestId('tutorial-finish-burst')).toHaveCount(0);
     await expectRingOn(page, 'btn-command-palette');
@@ -491,6 +497,7 @@ test.describe('Mobile & phone UX invariants', () => {
     await expect(sheet.getByTestId('select-trim-preset')).toBeInViewport();
     await expect(page.getByTestId('spotlight-beacon')).toBeVisible();
     // The guide stays at the sheet's foot until the learner leaves the search result.
+    await expectTutorialStepDone(page, 7);
     await step(8);
     await expect(page.getByTestId('command-palette')).toHaveCount(0);
     await expect(strip.getByTestId('tutorial-finish-done')).toBeVisible();
@@ -837,8 +844,7 @@ test.describe('Mobile & phone UX invariants', () => {
       await expect(page.getByTestId('preview-svg-page-1')).toBeVisible({ timeout: 30_000 });
       await page.getByTestId('tutorial-step-button').tap();
       await page.getByTestId('tutorial-step-list').getByRole('option').nth(3).tap();
-      await expectRingOn(page, 'status-inspector-toggle');
-      await page.getByTestId('status-inspector-toggle').tap();
+      await exerciseWidows(page);
       await page.getByTestId('inspector-tab-trailing').tap();
       await page.locator('[data-testid^="trailing-page-"]').first().tap();
       await expectRingOn(page, 'phone-return-back');
@@ -1632,9 +1638,11 @@ test.describe('French on a narrow touch screen', () => {
     await dismissVisibleNotices(page);
     await page.evaluate(() => document.fonts.ready);
 
-    await card.tap({ position: { x: 160, y: 55 } });
     const field = card.locator('textarea');
     await expect(field).toBeFocused();
+    const selected = () => field.evaluate((el: HTMLTextAreaElement) =>
+      el.value.slice(el.selectionStart, el.selectionEnd));
+    expect(await selected()).toBe('PIZZA ');
     const markerLines = await card.locator('strong').first().evaluate((marker) => {
       const range = document.createRange();
       range.selectNodeContents(marker);
@@ -1652,5 +1660,17 @@ test.describe('French on a narrow touch screen', () => {
     const dock = (await page.getByTestId('tutorial-dock').boundingBox())!;
     expect(remove.x - right).toBeGreaterThanOrEqual(4);
     expect(secondLineBottom).toBeLessThanOrEqual(dock.y);
+
+    // The keyboard toolbar takes the guide's place. Recovery stays beside the paragraph.
+    const original = await field.inputValue();
+    await field.fill(original.slice(original.indexOf('Indeed')));
+    await expect(page.getByTestId('phone-key-bar')).toBeVisible();
+    await expectRingOn(page, 'tutorial-restore-paragraph');
+    const restore = page.getByTestId('tutorial-restore-paragraph');
+    await expect(restore).toBeInViewport({ ratio: 1 });
+    await restore.tap();
+    await expect(field).toHaveValue(original);
+    await expect(field).toBeFocused();
+    expect(await selected()).toBe('PIZZA ');
   });
 });

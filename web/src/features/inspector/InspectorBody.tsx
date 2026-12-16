@@ -19,6 +19,7 @@ import {
   warningChapter,
 } from '@/features/panels/inspectorWarnings';
 import { useImposeOptionsSpotlight, useRibbonSpotlight } from '@/features/ribbon/useRibbonSpotlight';
+import { comparingPageBreaks } from '@/features/tutorial/steps';
 import { useI18n } from '@/i18n';
 import { nodeDisplayTitle } from '@/state/structureTree';
 import { type InspectorPeekItem, type InspectorTabId, useStudioShallow } from '@/state/studioStore';
@@ -104,6 +105,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     setInspectorNudgeState,
     seedInspectorOverride,
     compileActiveVolume,
+    preservePage,
     nudgeTrailingPages,
     selectNode,
     jumpToBlock,
@@ -148,6 +150,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     setInspectorNudgeState: s.setInspectorNudgeState,
     seedInspectorOverride: s.seedInspectorOverride,
     compileActiveVolume: s.compileActiveVolume,
+    preservePage: comparingPageBreaks(s.tutorialStep),
     nudgeTrailingPages: s.nudgeTrailingPages,
     selectNode: s.selectNode,
     jumpToBlock: s.jumpToBlock,
@@ -533,8 +536,9 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
               busy={isCompiling}
               held={!isCompiling && structuralBusy}
               title={!isCompiling && structuralBusy ? holdTip : undefined}
+              tutorialTarget="inspector-compile-btn"
               testId="inspector-compile-btn"
-              onClick={() => void compileActiveVolume()}
+              onClick={() => void compileActiveVolume({ preservePage })}
             >
               {t('typeset.compileBook')}
             </QButton>
@@ -564,6 +568,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
             headRef={(el) => {
               headRefs.current.trailing = el;
             }}
+            tutorialTarget="inspector-tab-trailing"
             headTestId="inspector-tab-trailing"
             bodyTestId="inspector-section-trailing"
           >
@@ -604,6 +609,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
             headRef={(el) => {
               headRefs.current.widows = el;
             }}
+            tutorialTarget="inspector-tab-widows"
             headTestId="inspector-tab-widows"
             bodyTestId="inspector-section-widows"
           >
@@ -640,6 +646,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
                         <button
                           type="button"
                           className={styles.rowLink}
+                          data-tutorial-target={`widow-page-${idx}`}
                           data-testid={`widow-page-${idx}`}
                           data-q-tip={t('images.showInSpread')}
                           onClick={() => {

@@ -110,6 +110,7 @@ export interface QCollapsibleSectionProps {
   countSlot?: React.ReactNode;
   headRef?: React.Ref<HTMLButtonElement>;
   headTestId?: string;
+  tutorialTarget?: string;
   bodyTestId?: string;
   className?: string;
   children: React.ReactNode;
@@ -130,6 +131,7 @@ export function QCollapsibleSection({
   countSlot,
   headRef,
   headTestId,
+  tutorialTarget,
   bodyTestId,
   className,
   children,
@@ -147,6 +149,7 @@ export function QCollapsibleSection({
         aria-label={ariaLabel ?? title}
         data-q-tip={tip || undefined}
         data-testid={headTestId}
+        data-tutorial-target={tutorialTarget}
         data-q-slot="panel-section-head"
         onClick={() => {
           if (!disabled) onToggle();

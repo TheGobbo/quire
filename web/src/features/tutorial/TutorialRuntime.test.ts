@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { type PlacementInput, placeGuide, shouldAdvance } from './TutorialRuntime';
+import { type PlacementInput, placeGuide } from './TutorialRuntime';
+
+import { lessonResult } from './lessonResults';
+import { STEPS } from './steps';
 
 const DESKTOP: PlacementInput = {
   phone: false,
@@ -79,14 +82,42 @@ describe('placeGuide', () => {
   });
 });
 
-describe('shouldAdvance', () => {
-  it('moves on only once every row latched on a visit that began with an open row', () => {
-    for (let rows = 1; rows <= 3; rows += 1) {
-      for (let latched = 0; latched <= rows; latched += 1) {
-        expect(shouldAdvance(rows, { latched, armed: true })).toBe(latched === rows);
-        // A step already complete on arrival waits for Next, so Back never bounces forward.
-        expect(shouldAdvance(rows, { latched, armed: false })).toBe(false);
+describe('lesson results', () => {
+  it('holds every finished step and never repeats a partial result on reentry or reversal', () => {
+    for (const step of STEPS) {
+      const end = step.rows.length;
+      for (let latched = 0; latched <= end; latched++) {
+        const progress = { latched, skipped: [] };
+        expect(!!lessonResult(step, progress)).toBe(latched === end);
+        const checkpoint = ['edit.fixParagraph', 'inspect.showBreak', 'inspect.compileRestored']
+          .includes(step.rows[latched - 1]?.id);
+        const reviewed = Math.max(0, latched - 1);
+        expect(!!lessonResult(step, progress, reviewed)).toBe(latched === end || checkpoint);
+        if (checkpoint) {
+          expect(lessonResult(step, { latched, skipped: [latched - 1] }, reviewed)).toBeNull();
+        }
       }
     }
+  });
+
+  it('does not replay a saved paragraph when Smart Typography reloads its chapter', () => {
+    const edit = STEPS.find((s) => s.id === 'edit')!;
+    const saved = edit.rows.findIndex((row) => row.id === 'edit.fixParagraph') + 1;
+    expect(lessonResult(edit, { latched: saved, skipped: [] }, 0)).toBe('tutorial.result.saved');
+    for (const latched of [0, saved, saved + 1]) {
+      expect(lessonResult(edit, { latched, skipped: [] }, saved)).toBeNull();
+    }
+  });
+
+  it('retains a comparison when another action was already done, until acknowledged or undone', () => {
+    const step = STEPS.find((s) => s.id === 'inspect')!;
+    const compile = step.rows.findIndex((row) => row.id === 'inspect.compileRestored');
+    const progress = { latched: compile + 2, skipped: [] };
+    const result = lessonResult(step, progress, compile);
+    expect(result).toBe('tutorial.result.restored');
+    const next = { ...progress, latched: progress.latched + 1 };
+    expect(lessonResult(step, next, compile)).toBe(result);
+    expect(lessonResult(step, next, progress.latched)).toBeNull();
+    expect(lessonResult(step, { ...progress, latched: compile }, compile)).toBeNull();
   });
 });

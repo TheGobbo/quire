@@ -2,7 +2,8 @@ import { isCompileCurrent, isImposedViewCurrent, selectCurrentSheets } from '@/s
 import { encodeOutputSide, spreadStart } from '@/features/canvas/spreadMath';
 import type { MessageKey } from '@/i18n';
 import type { RibbonTabId, StudioStore } from '@/state/studioStore';
-import type { SampleManifest } from './manifest';
+import { draftLostTarget } from '@/state/store/textWrites';
+import { SAMPLE_MANIFEST, type SampleManifest } from './manifest';
 
 /** Ideas the tutorial teaches, in order. The ledger proves no step names one before it is taught. */
 export type ConceptKey =
@@ -35,6 +36,7 @@ export type TutorialSlice = Pick<
   | 'canvasView'
   | 'activeChapter'
   | 'textDrafts'
+  | 'savingText'
   | 'smartTypographyCount'
   | 'rightToolPanel'
   | 'ribbonTab'
@@ -76,17 +78,18 @@ export interface TutorialRow {
   /** Reads store state only, never click counts. */
   done: (s: TutorialSlice, ctx: CheckContext) => boolean;
   /** Events stay earned. A required result must still pass while the lesson is open. */
-  recheck?: true | ((s: TutorialSlice, previous: TutorialSlice) => boolean);
+  recheck?: true | ((
+    s: TutorialSlice,
+    previous: TutorialSlice,
+    earned: (id: string) => boolean,
+  ) => boolean);
   /**
    * `data-testid`s of the control the learner can touch now, best first. The ring takes the first
    * visible, enabled one; a control behind an open modal falls back to that modal's exit.
    */
   ring: (s: TutorialSlice, env: RingEnv) => readonly string[];
-  /**
-   * On a step's last row only: its `done` completes the step even when rows before it never
-   * passed, because the learner reached the step's goal another way. Those rows stay unticked.
-   */
-  completesStep?: boolean;
+  /** The last row may bypass actions made impossible by its result, after this required row. */
+  completesAfter?: string;
 }
 
 export interface TutorialStep {
@@ -113,15 +116,34 @@ export function firstChapterId(s: Pick<StudioStore, 'structure'>): number | null
   return s.structure?.volumes[0]?.first_node ?? s.structure?.tree[0]?.id ?? null;
 }
 
-/** The marked paragraph is saved without the marker, and no unsaved draft is left on it. */
-export function markerRemoved(s: TutorialSlice, m: SampleManifest): boolean {
+export type ParagraphPhase = 'open' | 'remove' | 'wrong' | 'save' | 'saving' | 'saved' | 'undo';
+
+/** The guide, editor and ring agree on the current draft and the last confirmed paragraph. */
+export function paragraphPhase(s: TutorialSlice, m: SampleManifest): ParagraphPhase {
   const first = firstChapterId(s);
   const chapter = s.activeChapter;
-  if (first === null || chapter?.node_id !== first) return false;
+  if (first === null || chapter?.node_id !== first) return 'open';
+  const key = `${first}:${m.targets.markerBlock}`;
+  if (s.savingText[key]) return 'saving';
+  if (chapter.state_version !== undefined && chapter.state_version < (s.structure?.review_version ?? 0)) {
+    return 'open';
+  }
   const block = chapter.blocks.find((b) => b.index === m.targets.markerBlock);
-  if (!block || block.text.includes(m.markerText)) return false;
-  if (chapter.state_version !== undefined && chapter.state_version < (s.structure?.review_version ?? 0)) return false;
-  return s.textDrafts[`${first}:${m.targets.markerBlock}`] === undefined;
+  const draft = s.textDrafts[key];
+  // Deleting the paragraph moves the next one into its slot. Never restore over that text.
+  if (block?.kind !== 'paragraph' || draftLostTarget(draft, chapter, m.targets.markerBlock)) return 'undo';
+  const text = draft?.value ?? block.text;
+  if (text === m.markerParagraph) return 'remove';
+  // Deleting just the word leaves two spaces. Smart Typography can collapse them to one.
+  if (
+    text === m.markerParagraph.replace(`${m.markerText} `, '') ||
+    text === m.markerParagraph.replace(m.markerText, '')
+  ) return draft ? 'save' : 'saved';
+  return chapter.total_blocks === m.markerChapterBlocks ? 'wrong' : 'undo';
+}
+
+export function markerRemoved(s: TutorialSlice, m: SampleManifest): boolean {
+  return paragraphPhase(s, m) === 'saved';
 }
 
 /** A ribbon command, or its tab until the tab (on a phone, the tab's sheet) shows it. */
@@ -142,10 +164,6 @@ function shortTrailingCount(s: TutorialSlice): number | null {
   return s.diagnostics ? s.diagnostics.short_trailing_pages.length : null;
 }
 
-function overrideCount(s: TutorialSlice): number {
-  return Object.keys(s.volumeSettings?.layout.chapter_overrides ?? {}).length;
-}
-
 /**
  * Steps 5 to 7 and the finish card need the full guide, which the Craft Inspector folds into a
  * card pinned above it.
@@ -162,20 +180,32 @@ async function ensureCompiled(get: () => StudioStore) {
   }
 }
 
-/** The inspector's ring chain: open it, expand Short Trailing Pages, then `testIds`. */
-function trailingRing(s: TutorialSlice, testIds: readonly string[]): readonly string[] {
+function inspectorRing(
+  s: TutorialSlice,
+  section: 'trailing' | 'widows',
+  target?: string,
+): readonly string[] {
   if (!s.inspectorOpen) return ['status-inspector-toggle'];
   if (!s.diagnostics) return ['inspector-compile-btn'];
-  if (!s.inspectorOpenSections.includes('trailing')) return ['inspector-tab-trailing'];
-  return testIds;
+  if (!target || !s.inspectorOpenSections.includes(section)) return [`inspector-tab-${section}`];
+  return [target];
 }
 
-/** The canvas shows, as a spread, a page listed short when the step began. */
-function showsShortPage(s: TutorialSlice, starter: TutorialSlice): boolean {
-  const total = s.diagnostics?.total_pages;
-  if (s.canvasView !== 'spread' || total === undefined) return false;
+function showsFinding(s: TutorialSlice, findings: readonly { page: number }[]): boolean {
+  if (s.canvasView !== 'spread' || !s.diagnostics || !isCompileCurrent(s)) return false;
+  const total = s.diagnostics.total_pages;
   const shown = spreadStart(s.activeSpreadPage, total);
-  return (starter.diagnostics?.short_trailing_pages ?? []).some((p) => spreadStart(p.page, total) === shown);
+  return findings.some((p) => spreadStart(p.page, total) === shown);
+}
+
+/** Keep the affected spread in view across both compiles of the page-break comparison. */
+export function comparingPageBreaks(tutorialStep: number | null): boolean {
+  return tutorialStep !== null && STEPS[tutorialStep]?.id === 'inspect';
+}
+
+function guardRing(s: TutorialSlice, env: RingEnv, enabled: boolean): readonly string[] {
+  const ready = s.volumeSettings?.layout.widow_orphan_control === enabled;
+  return ribbonCommand(s, env, 'typeset', ready ? 'ribbon-compile-book' : 'switch-widow-control');
 }
 
 export const STEPS: readonly TutorialStep[] = [
@@ -201,18 +231,6 @@ export const STEPS: readonly TutorialStep[] = [
           s.activeSpreadPage !== starter.activeSpreadPage ||
           s.previewSpreadPage !== starter.previewSpreadPage,
         ring: (s) => (s.canvasView === 'spread' ? ['btn-next-spread'] : ['view-mode-spread']),
-      },
-      {
-        id: 'spreads.openText',
-        label: 'tutorial.row.openText',
-        done: (s) => s.canvasView === 'edit',
-        ring: () => ['view-mode-edit'],
-      },
-      {
-        id: 'spreads.backToSpread',
-        label: 'tutorial.row.backToSpread',
-        done: (s) => s.canvasView === 'spread',
-        ring: () => ['view-mode-spread'],
       },
     ],
   },
@@ -244,7 +262,14 @@ export const STEPS: readonly TutorialStep[] = [
           if (s.activeChapter && s.activeChapter.node_id !== first) {
             return [`tree-node-${first}`, 'left-tab-literary', 'toggle-left-pane'];
           }
-          return [`save-block-${first}-0`, `block-card-${first}-0`];
+          const suffix = `${first}-${SAMPLE_MANIFEST.targets.markerBlock}`;
+          switch (paragraphPhase(s, SAMPLE_MANIFEST)) {
+            case 'remove': return [`block-editor-${suffix}`];
+            case 'wrong': return ['tutorial-restore-paragraph'];
+            case 'save': return [`save-block-${suffix}`];
+            case 'undo': return ['btn-undo'];
+            default: return [];
+          }
         },
       },
       {
@@ -255,6 +280,12 @@ export const STEPS: readonly TutorialStep[] = [
           s.rightToolPanel === 'smart' && s.canvasView === 'edit'
             ? ['btn-smart-apply']
             : ribbonCommand(s, env, 'edit', 'ribbon-smart-typography'),
+      },
+      {
+        id: 'edit.backToSpread',
+        label: 'tutorial.row.backToSpread',
+        done: (s) => s.canvasView === 'spread',
+        ring: () => ['view-mode-spread'],
       },
     ],
   },
@@ -302,21 +333,38 @@ export const STEPS: readonly TutorialStep[] = [
     id: 'inspect',
     title: 'tutorial.step.inspect.title',
     body: 'tutorial.step.inspect.body',
-    teaches: ['craft_inspector', 'short_trailing_page', 'tighten_spacing'],
+    teaches: ['craft_inspector', 'widows_orphans', 'short_trailing_page', 'tighten_spacing'],
     requires: ['compile'],
     starter: async (get) => {
-      // Without this the first open expands every section with findings, Short Trailing Pages
-      // included, and row 2 would tick with no action.
-      if (get().inspectorOpen) get().setInspectorOpen(false);
+      closeInspector(get);
+      // Keep findings collapsed on first open so the learner can locate each section.
       get().setInspectorSections([]);
-      // The canvas starts away from the short pages, so seeing one is the learner's own click.
       if (get().canvasView !== 'spread') get().switchCanvasView('spread');
       get().setActiveSpreadPage(1);
       await ensureCompiled(get);
     },
-    // See the problem page, see what would change, then change it: the book never changes out
-    // of sight.
     rows: [
+      {
+        id: 'inspect.disableWidowControl',
+        // Turning protection back on is the goal only after inspecting the unguarded spread.
+        recheck: (s, _previous, earned) => !earned('inspect.showBreak') &&
+          s.volumeSettings?.layout.widow_orphan_control === true && !s.diagnostics,
+        label: 'tutorial.row.disableWidowControl',
+        labelParams: { field: 'typeset.widowControl' },
+        // The switch moves optimistically before the write retires the old diagnostics.
+        done: (s, { starter }) =>
+          s.volumeSettings?.layout.widow_orphan_control === false &&
+          (!s.diagnostics || (starter.volumeSettings?.layout.widow_orphan_control === false &&
+            s.diagnostics === starter.diagnostics)),
+        ring: (s, env) => guardRing(s, env, false),
+      },
+      {
+        id: 'inspect.compileBreaks',
+        recheck: (_s, _previous, earned) => !earned('inspect.showBreak'),
+        label: 'typeset.compileBook',
+        done: (s) => s.volumeSettings?.layout.widow_orphan_control === false && isCompileCurrent(s),
+        ring: (s, env) => guardRing(s, env, false),
+      },
       {
         id: 'inspect.openInspector',
         label: 'tutorial.row.openInspector',
@@ -324,19 +372,53 @@ export const STEPS: readonly TutorialStep[] = [
         ring: () => ['status-inspector-toggle'],
       },
       {
+        id: 'inspect.expandWidows',
+        label: 'tutorial.row.expandTrailing',
+        labelParams: { section: 'inspector.tab.widows' },
+        done: (s) => s.inspectorOpen && s.inspectorOpenSections.includes('widows'),
+        ring: (s) => inspectorRing(s, 'widows'),
+      },
+      {
+        id: 'inspect.showBreak',
+        label: 'tutorial.row.showBreak',
+        done: (s) => {
+          const issues = s.diagnostics?.widows_and_orphans;
+          // A different font or prior edits can leave this list empty even with the guard off.
+          return s.volumeSettings?.layout.widow_orphan_control === false && isCompileCurrent(s) &&
+            !!issues && (!issues.length || showsFinding(s, issues));
+        },
+        ring: (s, env) => s.volumeSettings?.layout.widow_orphan_control
+          ? guardRing(s, env, false)
+          : inspectorRing(s, 'widows', 'widow-page-0'),
+      },
+      {
+        id: 'inspect.enableWidowControl',
+        recheck: (s) => s.volumeSettings?.layout.widow_orphan_control === false && !s.diagnostics,
+        label: 'tutorial.row.enableWidowControl',
+        labelParams: { field: 'typeset.widowControl' },
+        done: (s) => s.volumeSettings?.layout.widow_orphan_control === true && !s.diagnostics,
+        ring: (s, env) => guardRing(s, env, true),
+      },
+      {
+        id: 'inspect.compileRestored',
+        label: 'typeset.compileBook',
+        done: (s) => s.volumeSettings?.layout.widow_orphan_control === true && isCompileCurrent(s),
+        ring: (s, env) => guardRing(s, env, true),
+      },
+      {
         id: 'inspect.expandTrailing',
         label: 'tutorial.row.expandTrailing',
         labelParams: { section: 'inspector.tab.trailing' },
-        done: (s) => s.inspectorOpenSections.includes('trailing'),
-        ring: (s) => trailingRing(s, ['inspector-tab-trailing']),
+        done: (s) => s.inspectorOpen && s.inspectorOpenSections.includes('trailing'),
+        ring: (s) => inspectorRing(s, 'trailing'),
       },
       {
         id: 'inspect.showShortPage',
         label: 'tutorial.row.showShortPage',
-        done: (s, { starter }) => showsShortPage(s, starter),
+        done: (s) => showsFinding(s, s.diagnostics?.short_trailing_pages ?? []),
         ring: (s) => {
           const first = s.diagnostics?.short_trailing_pages[0];
-          return trailingRing(s, first ? [`trailing-page-${first.node_id}`] : []);
+          return inspectorRing(s, 'trailing', first && `trailing-page-${first.node_id}`);
         },
       },
       {
@@ -352,7 +434,7 @@ export const STEPS: readonly TutorialStep[] = [
             report.actions.some((a) => a.resolved)
           );
         },
-        ring: (s) => trailingRing(s, ['inspector-nudge-preview']),
+        ring: (s) => inspectorRing(s, 'trailing', 'inspector-nudge-preview'),
       },
       {
         id: 'inspect.tightenSpacing',
@@ -360,19 +442,19 @@ export const STEPS: readonly TutorialStep[] = [
         label: 'inspector.nudgeApply',
         done: (s, { starter }) => {
           const now = shortTrailingCount(s);
+          if (!isCompileCurrent(s) || now === null || !s.volumeSettings?.layout.widow_orphan_control) return false;
+          // A revisit can already be clear. An existing override can also be tightened further.
+          if (now === 0) return true;
           const before = shortTrailingCount(starter);
-          return (
-            isCompileCurrent(s) &&
-            now !== null &&
-            before !== null &&
-            now < before &&
-            overrideCount(s) > overrideCount(starter)
-          );
+          const prior = starter.volumeSettings?.layout.chapter_overrides;
+          return before !== null && now < before &&
+            Object.entries(s.volumeSettings.layout.chapter_overrides ?? {}).some(([id, change]) =>
+              change.leading_delta_pt !== (prior?.[id]?.leading_delta_pt ?? 0) ||
+              change.tracking_em !== (prior?.[id]?.tracking_em ?? 0));
         },
-        ring: (s) => trailingRing(s, ['inspector-nudge-apply-previewed']),
-        // Tighten spacing is enabled before any preview, and once it ran no short page is left
-        // to see or preview: the rows before it can no longer pass.
-        completesStep: true,
+        ring: (s) => inspectorRing(s, 'trailing', 'inspector-nudge-apply-previewed'),
+        // Tightening directly can remove the pages to inspect, but cannot teach the guard.
+        completesAfter: 'inspect.compileRestored',
       },
     ],
   },
@@ -436,17 +518,13 @@ export const STEPS: readonly TutorialStep[] = [
       const plan = imposed?.plan;
       const spec = imposed?.imposition;
       if (!plan || !spec) return;
-      if (get().canvasView !== 'imposed') get().switchCanvasView('imposed');
-      // View only: the sewing marks print on the back of signature 1's centre sheet.
-      get().setActiveSheetIndex(
-        encodeOutputSide(
-          m.expected.centerfoldSheet,
-          'back',
-          plan.total_sheets,
-          spec.duplex_mode,
-          spec.reverse_manual_backs,
-        ),
-      );
+      // Only move to the centre sheet if its back actually shows the sewing marks.
+      const center = plan.sheets_per_sig[0];
+      const showMarks = center && spec.duplex_mode !== 'fronts_only' && spec.sewing_marks.mode === m.expected.sewingMode;
+      if (get().canvasView !== 'imposed') get().switchCanvasView('imposed', { syncPosition: !showMarks });
+      if (!showMarks) return;
+      const side = encodeOutputSide(center, 'back', plan.total_sheets, spec.duplex_mode, spec.reverse_manual_backs);
+      if (side !== get().activeSheetIndex) get().setActiveSheetIndex(side);
     },
     rows: [
       {
@@ -517,10 +595,12 @@ export function checkRows(
   ctx: CheckContext,
   previous: TutorialSlice = s,
 ): RowProgress {
+  const earned = (id: string) => step.rows.some((row, i) => row.id === id &&
+    i < progress.latched && !progress.skipped.includes(i));
   let from = progress.latched;
   for (let i = 0; i < from; i += 1) {
     const row = step.rows[i];
-    if ((row.recheck === true || row.recheck?.(s, previous)) && !row.done(s, ctx)) {
+    if ((row.recheck === true || row.recheck?.(s, previous, earned)) && !row.done(s, ctx)) {
       from = Math.min(i, progress.skipped[0] ?? i);
       break;
     }
@@ -532,7 +612,7 @@ export function checkRows(
 
 /**
  * Rows latch in order: from `latched` on, each row that passes ticks, and the first one that
- * does not stops the walk, unless the last row is `completesStep` and passes, which completes
+ * does not stops the walk, unless the last row passes after its required action and completes
  * the step. Returns the new latched count, never lower than `latched`.
  */
 export function latchRows(
@@ -542,11 +622,11 @@ export function latchRows(
   ctx: CheckContext,
 ): number {
   const n = walkRows(step, latched, s, ctx);
-  return n < step.rows.length && completedBy(step, s, ctx) ? step.rows.length : n;
+  return n < step.rows.length && completedBy(step, n, s, ctx) ? step.rows.length : n;
 }
 
 /**
- * The rows a `completesStep` row passed over when it completed the step from `latched`: those
+ * The rows a `completesAfter` row passed over when it completed the step from `latched`: those
  * that never passed. Empty when the rows passed in order.
  */
 export function rowsSkipped(
@@ -556,7 +636,7 @@ export function rowsSkipped(
   ctx: CheckContext,
 ): number[] {
   const n = walkRows(step, latched, s, ctx);
-  if (n >= step.rows.length || !completedBy(step, s, ctx)) return [];
+  if (n >= step.rows.length || !completedBy(step, n, s, ctx)) return [];
   const skipped: number[] = [];
   for (let i = n; i < step.rows.length - 1; i += 1) if (!step.rows[i].done(s, ctx)) skipped.push(i);
   return skipped;
@@ -568,7 +648,9 @@ function walkRows(step: TutorialStep, latched: number, s: TutorialSlice, ctx: Ch
   return n;
 }
 
-function completedBy(step: TutorialStep, s: TutorialSlice, ctx: CheckContext): boolean {
+function completedBy(step: TutorialStep, latched: number, s: TutorialSlice, ctx: CheckContext): boolean {
   const last = step.rows[step.rows.length - 1];
-  return last?.completesStep === true && last.done(s, ctx);
+  if (!last?.completesAfter) return false;
+  const required = step.rows.findIndex((row) => row.id === last.completesAfter);
+  return required >= 0 && latched > required && last.done(s, ctx);
 }

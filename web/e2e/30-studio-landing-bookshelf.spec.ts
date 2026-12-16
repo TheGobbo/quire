@@ -1,6 +1,7 @@
 import { expect, nativeLibraryEntries, type Page, test } from './test';
 import { buildSampleEpub } from './fixtures';
 import {
+  beginFirstLesson,
   closeTutorialGuide,
   openStudio,
   readDownloadBuffer,
@@ -166,6 +167,7 @@ async function closeBookToShelf(page: Page) {
  */
 async function keepTutorialBook(page: Page, projectName: string, savedCopies = 1) {
   await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-tutorial-step', '1');
+  await beginFirstLesson(page);
   if (!isNative(projectName)) {
     await waitForDraftSaved(page, TUTORIAL_TITLE);
     return;
@@ -792,6 +794,7 @@ test.describe('Studio landing bookshelf', () => {
     await expect(page.getByTestId('project-title')).toHaveText(TUTORIAL_TITLE, { timeout: 30_000 });
     const studio = page.locator('[data-quire-studio]');
     await expect(studio).toHaveAttribute('data-quire-tutorial-step', '1');
+    await beginFirstLesson(page);
     await page.getByTestId('tutorial-next').click();
     await expect(studio).toHaveAttribute('data-quire-tutorial-step', '2');
     await page.getByTestId('tutorial-next').click();

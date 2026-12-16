@@ -156,7 +156,7 @@ export const pageTurnFocus = {
 };
 
 /** Open overlays whose own arrow navigation should win while visible. */
-const OPEN_OVERLAY_SELECTOR = '[role="dialog"], [role="alertdialog"], [role="listbox"], [role="menu"]';
+const OPEN_OVERLAY_SELECTOR = '[role="dialog"], [role="alertdialog"], [data-q-modal-shortcuts], [role="listbox"], [role="menu"]';
 
 /**
  * Returns true only when an overlay matching `OPEN_OVERLAY_SELECTOR` is actually visible on screen.

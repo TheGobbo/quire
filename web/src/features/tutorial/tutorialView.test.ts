@@ -26,6 +26,7 @@ const noop = () => {};
 const ACTIONS: GuideActions = {
   back: noop,
   next: noop,
+  locate: noop,
   close: noop,
   toggleList: noop,
   jump: noop,
@@ -46,7 +47,7 @@ function text(html: string): string {
 }
 
 function state(index: number, latched: number, listOpen = false): GuideState {
-  return { index, latched, skipped: [], listOpen, coarse: false, mac: false };
+  return { index, latched, skipped: [], orientation: null, result: null, listOpen, coarse: false, mac: false };
 }
 
 function flatKeys(obj: Record<string, unknown>, prefix = ''): Set<string> {
@@ -89,7 +90,7 @@ describe('tutorial marks', () => {
   it('keeps row checklists, pips and the strip free of numerals at every latched count', () => {
     STEPS.forEach((step, index) => {
       for (let latched = 0; latched <= step.rows.length; latched += 1) {
-        const rows = render(createElement(RowChecklist, { step, latched }));
+        const rows = render(createElement(RowChecklist, { step, state: state(index, latched), actions: ACTIONS }));
         expect(text(rows), `${step.id} rows, ${latched} latched`).not.toMatch(NUMERAL);
         const current = rows.match(/aria-current="step"/g) ?? [];
         expect(current.length).toBe(latched < step.rows.length ? 1 : 0);
@@ -116,6 +117,25 @@ describe('tutorial marks', () => {
 });
 
 describe('tutorial pieces', () => {
+  it('offers one locator while acting and highlights Next only while reviewing a result', () => {
+    for (const [index, step] of STEPS.entries()) {
+      for (const result of [null, 'tutorial.result.spreads'] as const) {
+        const props = { state: { ...state(index, result ? step.rows.length : 0), result }, actions: ACTIONS };
+        const surfaces = [
+          createElement(GuideBody, props),
+          createElement(PinCard, props),
+          createElement(StripBar, { ...props, phone: true, expanded: false, onExpand: noop }),
+        ];
+        for (const surface of surfaces) {
+          const html = render(surface);
+          expect(html.match(/data-testid="tutorial-locate"/g) ?? []).toHaveLength(result ? 0 : 1);
+          expect(html.includes('data-tutorial-target="next"')).toBe(!!result);
+          expect(text(html)).toContain(t(result ? 'tour.next' : 'tutorial.skip'));
+        }
+      }
+    }
+  });
+
   it('renders the ring as an empty, hidden frame', () => {
     const html = render(
       createElement(RingFrame, { box: { top: 10, left: 20, width: 120, height: 32 } }),
@@ -229,7 +249,7 @@ describe('tutorial pieces', () => {
     // The line is the box's own border, so the fitted box is the line's outer edge.
     expect(ringBlock).toContain('border: var(--q-border-w-strong) solid var(--q-target-ring)');
     expect(ringBlock).toContain('outline: none');
-    expect(ringBlock).toContain('box-shadow: var(--q-target-shadow)');
+    expect(ringBlock).toContain('box-shadow: var(--ring-halo)');
     expect(css).not.toContain('data-target-focused');
     expect(css).not.toContain('tutorial-breathe');
 

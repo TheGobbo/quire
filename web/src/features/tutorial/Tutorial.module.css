@@ -86,7 +86,7 @@
   box-shadow: var(--q-shadow-lg);
 }
 
-/* Keep the current action beside the book. The last check stays visible during advancement. */
+/* Keep the current action beside the book. */
 .phoneDock .scroll {
   gap: var(--q-space-1);
   padding-block: var(--q-space-1) var(--q-space-2);
@@ -100,7 +100,7 @@
   line-height: var(--q-leading-md);
 }
 
-/* The current instruction is a label. Reserve the larger touch targets for its controls. */
+/* On phones the current instruction and its locator share one touch target. */
 .phoneDock .check {
   min-height: calc(var(--q-leading-sm) + var(--q-space-3));
 }
@@ -331,19 +331,143 @@
   color: var(--q-ok);
 }
 
-.check[data-state='current'] {
-  background-color: var(--q-selected-bg);
-  color: var(--q-ink-primary);
+.views,
+.diff {
+  display: grid;
+  margin: 0;
+  gap: var(--q-space-3);
+}
+
+.views dt,
+.diff dt {
+  display: flex;
+  align-items: center;
+  gap: var(--q-space-2);
   font-weight: var(--q-weight-strong);
 }
 
-.check[data-state='current']::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border: var(--q-border-w) solid var(--q-selected-edge);
-  border-radius: inherit;
-  pointer-events: none;
+.views svg,
+.show {
+  color: var(--q-accent);
+}
+
+.views svg {
+  width: 1rem;
+  height: 1rem;
+}
+
+.views dd {
+  margin: var(--q-space-1) 0 0 calc(1rem + var(--q-space-2));
+  color: var(--q-ink-secondary);
+  font-size: var(--q-text-md);
+}
+
+.phoneDock .views {
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: center;
+  gap: var(--q-space-2) var(--q-space-3);
+}
+
+.phoneDock .views div {
+  display: contents;
+}
+
+.phoneDock .views dd {
+  margin: 0;
+}
+
+.result {
+  color: var(--q-ink-primary);
+  line-height: var(--q-leading-md);
+  font-size: var(--q-text-md);
+}
+
+.diff {
+  margin-top: var(--q-space-2);
+  gap: var(--q-space-1);
+}
+
+.diff dt {
+  font-size: var(--q-text-sm);
+  color: var(--q-ink-secondary);
+}
+
+.diff dd {
+  margin: 0;
+  font-family: var(--q-font-display);
+  font-size: var(--q-text-lg);
+}
+
+.diff del {
+  color: var(--q-danger);
+}
+
+.check[aria-current] {
+  padding: 0;
+}
+
+.check .locate,
+.stripTask .locate,
+.pinTask .locate {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  gap: var(--q-space-2);
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--q-space-1) var(--q-space-2);
+  text-align: start;
+  white-space: normal;
+  font-size: inherit;
+  font-weight: var(--q-weight-regular);
+  color: var(--q-ink-primary);
+  line-height: var(--q-leading-sm);
+}
+
+.check .locate {
+  flex-direction: column;
+  align-items: start;
+  padding-block: var(--q-space-2);
+  font-size: var(--q-text-md);
+  background-color: var(--q-selected-bg);
+  border-color: var(--q-selected-edge);
+}
+
+.check .locate:hover:not(:disabled) {
+  background-color: var(--q-accent-active-subtle);
+}
+
+.show {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--q-space-1);
+  flex-shrink: 0;
+  font-size: var(--q-text-sm);
+  font-weight: var(--q-weight-strong);
+}
+
+.phoneDock .locate {
+  flex-direction: row;
+  align-items: center;
+}
+
+.phoneDock .show {
+  flex-direction: column;
+}
+
+.phoneDock .checks[data-review] {
+  display: none;
+}
+
+.stripTask .locate,
+.pinTask .locate {
+  color: var(--q-accent);
+  font-weight: var(--q-weight-strong);
+  padding-inline: var(--q-space-1);
+}
+
+.strip .pips:has(> :nth-child(8)) {
+  display: none;
 }
 
 .checkLabel {
@@ -647,9 +771,56 @@
   max-height: clamp(45dvh, 100dvh - 360px, 58dvh);
 }
 
-/* Ring tutorial target: a crisp 2px solid --q-accent line, zero halo wash. The ring's box is the
-   outer edge. The fitted corners and paired edges follow the target without crossing neighbours. */
+/* Keep the guide cut out of the shade whether it sits in the layout or above a dialog. */
+.shade {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  pointer-events: none;
+  overflow: hidden;
+  background: transparent;
+  mask-image: linear-gradient(currentColor 0 0), linear-gradient(currentColor 0 0);
+  mask-repeat: no-repeat;
+  mask-composite: exclude;
+}
+
+.shade::backdrop {
+  display: none;
+}
+
+.shade[data-mode='intro'] {
+  background: var(--q-bg-backdrop);
+  backdrop-filter: blur(2px);
+}
+
+.window {
+  position: absolute;
+  border-radius: var(--q-radius-md);
+  box-shadow: 0 0 0 var(--q-border-w-strong) var(--q-target-ring), 0 0 0 100vmax var(--q-bg-backdrop);
+}
+
+/* Only the cutout is feathered. The book, control and guide remain sharp. */
+.shade[data-mode='locate'] .window {
+  box-shadow: none;
+}
+
+.shade[data-mode='locate'] .window::before {
+  content: '';
+  position: absolute;
+  inset: calc(-1 * var(--q-space-3));
+  border-radius: var(--q-radius-lg);
+  box-shadow: 0 0 0 100vmax var(--q-bg-backdrop);
+  filter: blur(var(--q-space-3));
+}
+
+/* The fitted line follows the target. The soft halo remains with motion off. */
 .ring {
+  --ring-halo: 0 0 3px 1px var(--q-bg-surface),
+    0 0 14px 4px color-mix(in oklch, var(--q-accent-fill) 48%, transparent);
   position: fixed;
   inset: auto;
   box-sizing: border-box;
@@ -661,66 +832,57 @@
   pointer-events: none;
   border-radius: var(--q-radius-md);
   outline: none;
-  box-shadow: var(--q-target-shadow);
+  box-shadow: var(--ring-halo);
 }
 
-/* Separate the accent frame from a matching button fill, even with motion off. */
 .ring[data-filled] {
-  box-shadow: inset 0 0 0 var(--q-border-w-strong) var(--q-ink-on-accent);
+  box-shadow: var(--ring-halo), inset 0 0 0 var(--q-border-w-strong) var(--q-ink-on-accent);
 }
 
 .ring[data-focus-frame] {
   border-color: transparent;
-  box-shadow: none;
-}
-
-/* An outward ping when the ring lands on a new target, after its glide (--ring-ping-delay), and
-   again every few seconds while the row waits (data-ping-cycle flips between 1 and 2, and each
-   flip swaps between two copies of the ping, which restarts it). */
-.ring::after {
-  content: '';
-  position: absolute;
-  inset: calc(-1 * var(--q-border-w-strong));
-  border-radius: inherit;
-  border: var(--q-border-w-strong) solid var(--q-target-ring);
-  opacity: 0;
-  pointer-events: none;
+  box-shadow: var(--ring-halo);
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .ring::after {
-    animation: ringPing 900ms var(--q-ease) var(--ring-ping-delay, 0ms) 1 both;
+  .shade[data-mode='locate'] .window {
+    animation-name: shadeFade;
+    animation-timing-function: var(--q-ease);
+    animation-fill-mode: forwards;
   }
 
+  .ring::after {
+    content: '';
+    position: absolute;
+    border-radius: inherit;
+    border: var(--q-border-w-strong) solid var(--q-target-ring);
+    pointer-events: none;
+    animation: ringPing 1.5s ease-out var(--ring-ping-delay, 0ms) 2 both;
+  }
+
+  /* Switching animation names restarts the pair without stacking pulses. */
   .ring[data-ping-cycle='1']::after {
-    animation: ringPingAgain 900ms var(--q-ease) 0ms 1 both;
+    animation: ringPingAgain 1.5s ease-out 2 both;
   }
 
   .ring[data-ping-cycle='2']::after {
-    animation: ringPing 900ms var(--q-ease) 0ms 1 both;
+    animation: ringPing 1.5s ease-out 2 both;
   }
+}
+
+@keyframes shadeFade {
+  85% { opacity: 1; }
+  to { opacity: 0; }
 }
 
 @keyframes ringPing {
-  from {
-    inset: calc(-1 * var(--q-border-w-strong));
-    opacity: 0.85;
-  }
-  to {
-    inset: -14px;
-    opacity: 0;
-  }
+  from { inset: calc(-1 * var(--q-border-w-strong)); opacity: 1; }
+  80%, to { inset: -38px; opacity: 0; }
 }
 
 @keyframes ringPingAgain {
-  from {
-    inset: calc(-1 * var(--q-border-w-strong));
-    opacity: 0.85;
-  }
-  to {
-    inset: -14px;
-    opacity: 0;
-  }
+  from { inset: calc(-1 * var(--q-border-w-strong)); opacity: 1; }
+  80%, to { inset: -38px; opacity: 0; }
 }
 
 @media (prefers-reduced-motion: no-preference) {
