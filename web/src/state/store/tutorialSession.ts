@@ -5,6 +5,7 @@ import {
   type TutorialProgress,
   writeTutorialProgress,
 } from '@/features/tutorial/progress';
+import type { ShelfEntry } from '@/client/shelf';
 import { closeModalPatch } from './helpers';
 import type { SliceSet, StorageLike, StoreGet } from './types';
 
@@ -34,11 +35,23 @@ export function createTutorialSession(
     if (sameRecord(persisted, live)) return true;
     persisted = live;
     set((s) => ({
-      tutorialProgress: live, tutorialStep: null, tutorialBookOpen: false,
+      tutorialProgress: live, tutorialStep: null,
+      // Another reader advancing the lesson invalidates the step, not the open book's identity.
+      tutorialBookOpen: s.tutorialBookOpen && matchesTutorialBook(live, s.tutorialProgress?.bookId, s.tutorialProgress?.bookKey),
       ...closeModalPatch(s, 'tutorialRemove'),
     }));
     if (notify) notifyChanged();
     return false;
+  };
+
+  // When a frozen tab loses its lock it gets a separate working copy. The lesson
+  // stays with the original. A native library identity is independent of its draft.
+  const releaseDraft = () => {
+    const s = get();
+    if (!s.tutorialBookOpen || !matchesTutorialBook(s.tutorialProgress, s.activeShelfDocId)) return;
+    set({ tutorialBookOpen: false, tutorialStep: null, ...closeModalPatch(s, 'tutorialRemove') });
+    sync(false);
+    notifyChanged();
   };
 
   const update = (progress: TutorialProgress) => {
@@ -48,12 +61,30 @@ export function createTutorialSession(
     return true;
   };
 
-  const retire = () => {
-    if (!sync()) return false;
+  const saved = (entry: ShelfEntry) => {
+    const { tutorialBookOpen, tutorialProgress: progress } = get();
+    if (!tutorialBookOpen || !progress || matchesTutorialBook(progress, entry.id, entry.bookKey)) return;
+    update({ ...progress, bookId: entry.id, bookKey: entry.bookKey, updatedAt: Date.now() });
+  };
+
+  const clear = () => {
     clearTutorialProgress(storage);
     persisted = null;
     set({ tutorialProgress: null, tutorialBookOpen: false, tutorialStep: null });
+  };
+
+  const retire = () => {
+    if (!sync()) return false;
+    clear();
     return true;
+  };
+
+  // Replacing a source ends every step on that book, even a newer step from another tab.
+  // A newer run attached to a different book has its own lifetime.
+  const sourceReplaced = () => {
+    if (!get().tutorialBookOpen) return;
+    sync(false);
+    if (get().tutorialBookOpen) clear();
   };
 
   // A detached open sample can still be saved. A finished record survives deletion
@@ -65,5 +96,5 @@ export function createTutorialSession(
     else update({ ...progress, bookId: '', bookKey: undefined, updatedAt: Date.now() });
   };
 
-  return { initial, current, sync, update, retire, forget };
+  return { initial, current, sync, update, saved, retire, sourceReplaced, releaseDraft, forget };
 }

@@ -58,6 +58,8 @@ export function remapDeletedBlockKey(
   return `${nodeId}:${idx - shift}`;
 }
 
+type RecoveryState = 'ready' | 'locked' | 'unavailable';
+
 type NoticeContent = string | Pick<ToastNotice, 'message' | 'summary'>;
 
 export interface RuntimeHelpers extends ReturnType<typeof createWriteRecovery> {
@@ -113,7 +115,7 @@ export interface RuntimeHelpers extends ReturnType<typeof createWriteRecovery> {
   refreshNativeRecoveryDraft: (
     isCancelled?: () => boolean,
     preferredDocId?: string | null,
-  ) => Promise<boolean>;
+  ) => Promise<RecoveryState>;
   hasPendingPatches: () => boolean;
   waitForPendingPatches: (options?: { releaseStaged?: boolean }) => Promise<void>;
   clearPendingPatches: () => void;
@@ -525,7 +527,7 @@ export function createRuntimeHelpers(
   const refreshNativeRecoveryDraft = async (
     isCancelled?: () => boolean,
     preferredDocId?: string | null,
-  ): Promise<boolean> => {
+  ): Promise<RecoveryState> => {
     const seq = ++rt.nativeRecoveryRefreshSeq;
     const res = await deps.browserDraftStore.list();
     if (
@@ -534,14 +536,13 @@ export function createRuntimeHelpers(
       isCancelled?.() ||
       seq !== rt.nativeRecoveryRefreshSeq
     ) {
-      return false;
+      return 'unavailable';
     }
-    const preferred = preferredDocId
-      ? res.entries.find((e) => e.id === preferredDocId && e.lockState !== 'other_tab')
-      : undefined;
-    const candidate = preferred ?? res.entries.find((e) => e.lockState !== 'other_tab') ?? null;
-    set({ recoveredDraft: candidate });
-    return true;
+    const preferred = preferredDocId ? res.entries.find((e) => e.id === preferredDocId) : undefined;
+    const locked = preferred?.lockState === 'other_tab';
+    const candidate = preferred && !locked ? preferred : res.entries.find((e) => e.lockState !== 'other_tab');
+    set({ recoveredDraft: candidate ?? null });
+    return locked ? 'locked' : 'ready';
   };
 
   const notifyDraftStorageFull = (maxEntries: number, includeManageAction = true) => {
@@ -679,8 +680,10 @@ export function createRuntimeHelpers(
   const isStillActive = (gen: number, volId: number) =>
     get().projectGen === gen && get().activeVolumeId === volId;
 
+  const tutorial = createTutorialSession(set, get, deps.localStorage, () =>
+    pushToast('warn', deps.i18n.t('bookshelf.tutorialChanged')));
   const persistence = createDraftPersistence(set, get, rt, deps, {
-    markSaved, refreshShelfState, notifyDraftStorageFull, pushToast, waitForOutput,
+    tutorial, markSaved, refreshShelfState, notifyDraftStorageFull, pushToast, waitForOutput,
     hasPendingPatches, pendingBookWrites,
   });
 
@@ -707,8 +710,7 @@ export function createRuntimeHelpers(
 
   return {
     ...createWriteRecovery(set, get, rt, internals, deps, reportProblem),
-    tutorial: createTutorialSession(set, get, deps.localStorage, () =>
-      pushToast('warn', deps.i18n.t('bookshelf.tutorialChanged'))),
+    tutorial,
     textWrites: createTextWrites(set, get, rt),
     withBusy,
     withStructuralLock,
