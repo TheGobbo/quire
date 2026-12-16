@@ -128,7 +128,8 @@ async function expectReachableField(page: Page, id: string) {
   const field = page.getByTestId(id);
   const clear = await field.evaluate((el) => {
     const r = el.getBoundingClientRect();
-    const cue = el.closest('[data-q-slot="dialog"]')?.querySelector('[data-testid="dialog-scroll-cue"]');
+    const panel = el.closest('[data-q-slot="sheet-toolbar"], [data-q-slot="dialog"]');
+    const cue = panel?.querySelector('[data-testid="dialog-scroll-cue"]');
     return (!cue || r.bottom <= cue.getBoundingClientRect().top) &&
       [r.top + 2, r.bottom - 2].every((y) => el.contains(document.elementFromPoint(r.left + r.width / 2, y)));
   });
@@ -320,7 +321,7 @@ test.describe('Mobile & phone UX invariants', () => {
     await expect(page.getByTestId('phone-ribbon-sheet')).toBeVisible();
     const moreBtn = page.getByTestId('btn-more-typeset-options');
     await expect(moreBtn).toBeInViewport();
-    await expectRingOn(page, 'btn-more-typeset-options');
+    await expectGuidedField(page, 'btn-more-typeset-options');
     await moreBtn.click();
     await expect(page.getByTestId('typeset-craft-dialog')).toBeVisible();
     await expect(strip).toBeVisible();
@@ -399,7 +400,7 @@ test.describe('Mobile & phone UX invariants', () => {
     await expect(page.getByTestId('phone-ribbon-readout')).toBeVisible();
     const imposeOptBtn = page.getByTestId('ribbon-impose-options');
     await expect(imposeOptBtn).toBeInViewport();
-    await expectRingOn(page, 'ribbon-impose-options');
+    await expectGuidedField(page, 'ribbon-impose-options');
     await imposeOptBtn.click();
     await expect(page.getByTestId('impose-options-dialog')).toBeVisible();
     await expect(strip).toBeVisible();
@@ -1466,7 +1467,7 @@ for (const locale of ['fr', 'de']) {
           const tab = i === 4 ? 'ribbon-tab-typeset' : 'ribbon-tab-impose';
           await expectRingOn(page, tab);
           await page.getByTestId(tab).tap();
-          await expectRingOn(page, i === 4 ? 'switch-widow-control' : 'ribbon-impose-options');
+          await expectGuidedField(page, i === 4 ? 'switch-widow-control' : 'ribbon-impose-options');
           const strip = page.getByTestId('tutorial-strip');
           const instruction = strip.getByTestId('tutorial-locate').locator(':scope > span').first();
           await expect(instruction).toBeInViewport({ ratio: 1 });
