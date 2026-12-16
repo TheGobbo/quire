@@ -332,6 +332,7 @@ export function TypesetTab({ fontFamilies }: { fontFamilies: string[] }) {
               checked={layout?.widow_orphan_control ?? true}
               disabled={disabled}
               testId="switch-widow-control"
+              tutorialTarget="switch-widow-control"
               onChange={(widow_orphan_control) => void updateTypography({ widow_orphan_control })}
             />
           </div>

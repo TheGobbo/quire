@@ -161,6 +161,7 @@ export function InspectorTrailingSection({
             busy={isPreviewBusy}
             held={!isPreviewBusy && (isApplyBusy || held)}
             title={isApplyBusy || held ? holdTip : t('inspector.nudgePreviewTip')}
+            tutorialTarget="inspector-nudge-preview"
             testId="inspector-nudge-preview"
             onClick={() => void onRunNudge(true)}
           >
@@ -181,6 +182,7 @@ export function InspectorTrailingSection({
                   ? holdTip
                   : t('inspector.nudgeApplyTip')
             }
+            tutorialTarget={previewed ? 'inspector-nudge-apply-previewed' : undefined}
             testId={previewed ? 'inspector-nudge-apply-previewed' : 'inspector-nudge-apply'}
             onClick={() => void onRunNudge(false)}
           >
@@ -242,6 +244,7 @@ export function InspectorTrailingSection({
                   <button
                     type="button"
                     className={styles.rowLink}
+                    data-tutorial-target={`trailing-page-${item.node_id}`}
                     data-testid={`trailing-page-${item.node_id}`}
                     data-q-tip={t('images.showInSpread')}
                     onClick={() => {

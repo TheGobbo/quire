@@ -1,5 +1,4 @@
-import { type RefObject, useEffect, useLayoutEffect, useRef } from 'react';
-import { BookFileInput } from '@/features/BookFileInput';
+import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { useI18n } from '@/i18n';
 import { useTopLayer } from '@/ui';
 import { TutorialBurst } from './TutorialBurst';
@@ -14,19 +13,29 @@ import styles from './Tutorial.module.css';
  * sheets end above it.
  */
 function usePublishedDockBottom(ref: RefObject<HTMLElement | null>, on: boolean) {
+  const publish = useCallback(() => {
+    const el = ref.current;
+    if (!on || !el) return;
+    const style = document.documentElement.style;
+    const height = `${el.offsetHeight}px`;
+    if (style.getPropertyValue('--q-guide-dock-bottom') !== height) {
+      style.setProperty('--q-guide-dock-bottom', height);
+    }
+  }, [ref, on]);
+
+  // A result can wrap onto more lines. Reserve its space before the sheet scrolls to
+  // the changed rows next frame. ResizeObserver runs after that scroll.
+  useLayoutEffect(publish);
   useLayoutEffect(() => {
     const el = ref.current;
     if (!on || !el) return;
-    const root = document.documentElement;
-    const publish = () => root.style.setProperty('--q-guide-dock-bottom', `${el.offsetHeight}px`);
-    publish();
     const observer = new ResizeObserver(publish);
     observer.observe(el);
     return () => {
       observer.disconnect();
-      root.style.removeProperty('--q-guide-dock-bottom');
+      document.documentElement.style.removeProperty('--q-guide-dock-bottom');
     };
-  }, [ref, on]);
+  }, [ref, on, publish]);
 }
 
 /**
@@ -50,6 +59,8 @@ function TutorialStrip({ layered }: { layered: boolean }) {
       data-phone={phone ? '' : undefined}
       role="region"
       aria-label={t('file.tutorialBook')}
+      data-tutorial-guide=""
+      data-tutorial-strip=""
       data-testid="tutorial-strip"
       data-q-persistent-overlay={layered ? '' : undefined}
       data-q-toast-clear=""
@@ -62,7 +73,7 @@ function TutorialStrip({ layered }: { layered: boolean }) {
         onExpand={expand}
         sheet={
           expanded ? (
-            <div className={styles.sheet} data-testid="tutorial-dock">
+            <div className={styles.sheet} data-tutorial-guide="" data-tutorial-dock="" data-testid="tutorial-dock">
               <GuideBody state={state} actions={actions} />
             </div>
           ) : undefined
@@ -88,11 +99,10 @@ export function TutorialBottom() {
 
 /**
  * Hosted inside the always-mounted `tutorial-layer-host` container so open dialogs keep it usable:
- * the ring, the strip at a dialog's foot, the finish celebration, and the Finish card's file
- * picker, which must outlive the tutorial it closes.
+ * the ring, the strip at a dialog's foot and the finish celebration.
  */
 export function TutorialLayer() {
-  const { placement, pickerRef, burst, endBurst, notifySurfaceMount } = useTutorial();
+  const { placement, burst, endBurst, notifySurfaceMount } = useTutorial();
   useEffect(() => {
     notifySurfaceMount();
   }, [notifySurfaceMount]);
@@ -101,7 +111,6 @@ export function TutorialLayer() {
       <TutorialRing />
       {burst !== null && <TutorialBurst key={burst} onDone={endBurst} />}
       {placement.surface === 'strip' && placement.stripLayer && <TutorialStrip layered />}
-      <BookFileInput ref={pickerRef} testId="tutorial-input-file" />
     </>
   );
 }

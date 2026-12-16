@@ -1,4 +1,4 @@
-import { type RefObject, useEffect } from 'react';
+import { type RefObject, useEffect, useRef } from 'react';
 import { clipRectToScrollAncestors, type TrackedBox } from '@/ui';
 
 /** The ring's line width: `--q-border-w-strong`. */
@@ -71,13 +71,21 @@ export function useRingRepeat(
   targetRef: RefObject<Element | null>,
   key: string | null,
   shown: boolean,
+  locate = 0,
 ) {
+  const lastRequest = useRef(locate);
   useEffect(() => {
     const el = ringRef.current;
+    const replay = lastRequest.current !== locate;
+    lastRequest.current = locate;
     if (!el || key === null || !shown) return;
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     let last = performance.now();
-    let cycle = 0;
+    const ping = () => {
+      el.dataset.pingCycle = el.dataset.pingCycle === '1' ? '2' : '1';
+      last = performance.now();
+    };
+    if (replay) ping();
     let pressed: Element | null = null;
     const input = (event: Event) => {
       last = performance.now();
@@ -90,14 +98,11 @@ export function useRingRepeat(
     for (const type of events) window.addEventListener(type, input, { capture: true, passive: true });
     const timer = window.setInterval(() => {
       if ((pressed && pressed === targetRef.current) || performance.now() - last < RING_REPEAT_MS) return;
-      cycle = cycle === 1 ? 2 : 1;
-      el.dataset.pingCycle = String(cycle);
-      last = performance.now();
+      ping();
     }, 250);
     return () => {
       window.clearInterval(timer);
       for (const type of events) window.removeEventListener(type, input, { capture: true });
-      delete el.dataset.pingCycle;
     };
-  }, [ringRef, targetRef, key, shown]);
+  }, [ringRef, targetRef, key, shown, locate]);
 }

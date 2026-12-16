@@ -185,6 +185,31 @@
   border-color: var(--q-selected-edge);
 }
 
+/* Keep the wash behind both ink and controls, without replacing the current chapter's edge. */
+.row[data-tutorial-change] {
+  isolation: isolate;
+}
+
+.row[data-tutorial-change]::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--q-figure-accent) 14%, transparent);
+  box-shadow: inset 0 0 0 var(--q-border-w) color-mix(in srgb, var(--q-figure-accent) 50%, transparent);
+}
+
+@keyframes change-wash {
+  0%, 100% { opacity: 0; }
+  9%, 70% { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .row[data-tutorial-change]::after { animation: change-wash 3.2s ease-out both; }
+}
+
 .rowTextOnly {
   grid-template-columns: minmax(0, 1fr);
   row-gap: 6px;

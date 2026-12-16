@@ -26,6 +26,7 @@ export interface InspectorRowProps {
   quote?: string;
   actions?: React.ReactNode;
   current?: boolean;
+  tutorialChange?: boolean;
   testId?: string;
 }
 
@@ -39,12 +40,14 @@ export function InspectorRow({
   quote,
   actions,
   current = false,
+  tutorialChange,
   testId,
 }: InspectorRowProps) {
   return (
     <div
       className={styles.row}
       aria-current={current ? 'true' : undefined}
+      data-tutorial-change={tutorialChange ? '' : undefined}
       data-testid={testId}
     >
       <div className={styles.rowMain}>

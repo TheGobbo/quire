@@ -228,7 +228,11 @@
 }
 
 .msMarkerTag {
-  display: inline-block;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--q-space-1);
   text-align: center;
   text-wrap: balance;
   margin: var(--q-space-1);

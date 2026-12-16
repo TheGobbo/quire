@@ -1,4 +1,4 @@
-import { memo, useEffect, useId, useRef, useState } from 'react';
+import { type ComponentType, memo, useEffect, useId, useRef, useState } from 'react';
 import type { PDFDocumentLoadingTask, PDFDocumentProxy, PDFWorker } from 'pdfjs-dist';
 import dingbatsUrl from 'pdfjs-dist/standard_fonts/FoxitDingbats.pfb?url';
 import symbolUrl from 'pdfjs-dist/standard_fonts/FoxitSymbol.pfb?url';
@@ -214,6 +214,11 @@ interface PageProps {
   maxWidth?: number;
   maxHeight?: number;
   reload: () => void;
+  /**
+   * Screen-only layer, mounted once the page itself is painted. A component rather than an
+   * element, so the same prop on every render lets `memo` skip the page.
+   */
+  overlay?: ComponentType<{ page: number }>;
 }
 
 // Retire the previous bitmap synchronously on every page turn, including a document retry.
@@ -222,7 +227,7 @@ export const PdfPageCanvas = memo(function PdfPageCanvas(props: PageProps) {
 });
 
 function PageBitmap({
-  doc, pageNumber, scale, intent = 'display', testId, fill = false, maxWidth, maxHeight, reload,
+  doc, pageNumber, scale, intent = 'display', testId, fill = false, maxWidth, maxHeight, reload, overlay: Overlay,
 }: PageProps) {
   const { t } = useI18n();
   const [paint, setPaint] = useState<'pending' | 'ready' | 'error'>('pending');
@@ -327,6 +332,7 @@ function PageBitmap({
             : { display: 'block' }
         }
       />
+      {paint === 'ready' && Overlay && <Overlay page={pageNumber} />}
       {paint === 'pending' && (
         <div className={styles.pdfPaintStatus} aria-busy="true">
           <QPendingSpinner pending label={t('common.loading')} testId="pdf-paint-pending" />

@@ -18,6 +18,7 @@ const OPEN: Record<StudioModalKind, (s: StudioStore) => void> = {
   splitBooks: (s) => s.openSplitEditor(),
   commandPalette: (s) => s.setCommandPaletteOpen(true),
   tutorialConfirm: (s) => s.setTutorialConfirmOpen(true),
+  tutorialRemove: (s) => s.setTutorialRemoveOpen(true),
 };
 
 const CLOSE: Record<StudioModalKind, (s: StudioStore) => void> = {
@@ -33,6 +34,7 @@ const CLOSE: Record<StudioModalKind, (s: StudioStore) => void> = {
   splitBooks: (s) => s.closeSplitEditor(),
   commandPalette: (s) => s.setCommandPaletteOpen(false),
   tutorialConfirm: (s) => s.setTutorialConfirmOpen(false),
+  tutorialRemove: (s) => s.setTutorialRemoveOpen(false),
 };
 
 const KINDS = Object.keys(OPEN) as StudioModalKind[];

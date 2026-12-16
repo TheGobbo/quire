@@ -87,6 +87,8 @@ export function TutorialRail() {
           data-lit={lit ? '' : undefined}
           role="region"
           aria-label={t('file.tutorialBook')}
+          data-tutorial-guide=""
+          data-tutorial-dock=""
           data-testid="tutorial-dock"
           data-q-persistent-overlay=""
         >
@@ -110,6 +112,8 @@ export function TutorialPhoneDock() {
     <section
       className={styles.phoneDock}
       aria-label={t('file.tutorialBook')}
+      data-tutorial-guide=""
+      data-tutorial-dock=""
       data-testid="tutorial-dock"
       data-q-toast-clear=""
     >
@@ -146,7 +150,7 @@ export function TutorialPin() {
   }, [shown, notifySurfaceMount]);
   if (!shown) return null;
   return (
-    <section ref={pinRef} className={styles.pin} aria-label={t('file.tutorialBook')} data-testid="tutorial-pin">
+    <section ref={pinRef} className={styles.pin} aria-label={t('file.tutorialBook')} data-tutorial-guide="" data-testid="tutorial-pin">
       <PinCard state={state} actions={actions} />
     </section>
   );

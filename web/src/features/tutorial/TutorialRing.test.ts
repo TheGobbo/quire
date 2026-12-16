@@ -1,9 +1,45 @@
-import { describe, expect, it } from 'vitest';
-import { chooseRing, ringRadius, type RingModal } from './TutorialRing';
+// @vitest-environment happy-dom
+import { act, createElement, lazy, type ReactNode, useRef } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { LazyDialogSlot, QButton, QDialog, type TrackedBox } from '@/ui';
+import { STEPS, type TutorialSlice } from './steps';
+import {
+  chooseRing,
+  commandRunning,
+  resolveRingTarget,
+  type RingModal,
+  ringRadius,
+  useRingGlide,
+} from './TutorialRing';
 
-const modal = (inside: readonly string[], confirmation: boolean): RingModal<string> => ({
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+/** Mounts into the page, where every element without `hidden` has a box. */
+function mount() {
+  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+    return this.closest('[hidden]') ? new DOMRect() : new DOMRect(0, 0, 80, 32);
+  });
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  onTestFinished(() => {
+    act(() => root.unmount());
+    host.remove();
+  });
+  return (node: ReactNode) => act(() => root.render(node));
+}
+
+const byId = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+
+const modal = (inside: readonly string[], confirmation: boolean, loading = false): RingModal<string> => ({
   contains: (el) => inside.includes(el),
   confirmation,
+  loading,
   exit: () => 'modal-primary',
 });
 
@@ -27,6 +63,239 @@ describe('chooseRing', () => {
     // A row that asks for a control inside the confirmation still gets it.
     expect(chooseRing('modal-cancel', confirm)).toBe('modal-cancel');
   });
+
+  it('offers no exit from a modal that is still loading, and keeps the guide beside it', () => {
+    const loading = modal(['modal-primary', 'guide-next'], false, true);
+    expect(chooseRing('row-target', loading)).toBeNull();
+    expect(chooseRing(null, loading)).toBeNull();
+    expect(chooseRing('guide-next', loading)).toBe('guide-next');
+  });
+});
+
+describe('a control that is on its way is waited for, never replaced by a detour', () => {
+  it('rings nothing in a cold dialog, then goes straight to its control', async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const render = mount();
+    let arrive!: (module: { default: () => ReactNode }) => void;
+    const Options = lazy(() => new Promise<{ default: () => ReactNode }>((resolve) => { arrive = resolve; }));
+    const onClose = vi.fn();
+    render(createElement(LazyDialogSlot, { title: 'Options', onClose, children: createElement(Options) }));
+    const ring = () => resolveRingTarget(['field', 'section']);
+
+    expect(byId('loading-dialog')).not.toBeNull();
+    expect(ring()).toBeNull();
+    // A slow load shows the dialog's header with its close button.
+    act(() => vi.advanceTimersByTime(5000));
+    expect(byId('loading-dialog')!.querySelector('[data-q-dialog-dismiss]')).not.toBeNull();
+    expect(ring()).toBeNull();
+
+    await act(async () => arrive({
+      default: () => createElement(QDialog, {
+        open: true, onOpenChange: onClose, title: 'Options', children: createElement('button', { 'data-testid': 'section' }),
+      }),
+    }));
+    expect(byId('loading-dialog')).toBeNull();
+    expect(ring()).toBe(byId('section'));
+    // A dialog that has loaded without the control is a detour again.
+    expect(resolveRingTarget(['elsewhere'])).toBe(document.querySelector('[data-q-dialog-dismiss]'));
+  });
+
+  it.each(['busy', 'held', 'disabled'] as const)('waits on a shown %s command and returns when it is free', (state) => {
+    const render = mount();
+    const ribbon = (blocked: boolean, hidden = false) => render(createElement('div', null,
+      createElement('button', { 'data-testid': 'tab' }),
+      createElement('div', { hidden }, createElement(QButton, { testId: 'command', [state]: blocked, children: 'Run' }))));
+    const ring = () => resolveRingTarget(['command', 'tab']);
+
+    ribbon(false);
+    expect(ring()).toBe(byId('command'));
+    ribbon(true);
+    expect(ring()).toBeNull();
+    ribbon(false);
+    expect(ring()).toBe(byId('command'));
+    // Collapsed or never mounted, the command is absent and its tab reveals it.
+    ribbon(true, true);
+    expect(ring()).toBe(byId('tab'));
+    expect(resolveRingTarget(['unmounted', 'tab'])).toBe(byId('tab'));
+  });
+
+  it('prefers a free copy of a control over a waiting one', () => {
+    const render = mount();
+    render(createElement('div', null,
+      createElement(QButton, { testId: 'save', busy: true, children: 'Save' }),
+      createElement(QButton, { testId: 'save', children: 'Save' })));
+    expect(resolveRingTarget(['save'])).toBe(document.querySelectorAll('[data-testid="save"]')[1]);
+  });
+
+  it('offers the exit of a dialog over a waiting control, but not of the dialog it waits in', () => {
+    const render = mount();
+    const page = (inside: boolean) => {
+      const command = createElement(QButton, { key: 'command', testId: 'command', busy: true, children: 'Run' });
+      render(createElement('div', null, !inside && command, createElement(QDialog, {
+        open: true, onOpenChange: () => {}, title: 'Dialog', children: inside ? command : 'Text',
+      })));
+    };
+    page(false);
+    expect(resolveRingTarget(['command'])).toBe(document.querySelector('[data-q-dialog-dismiss]'));
+    expect(resolveRingTarget(['command'], true)).toBe(document.querySelector('[data-q-dialog-dismiss]'));
+    page(true);
+    expect(resolveRingTarget(['command'])).toBeNull();
+  });
+
+  it('waits for an export from search to finish preparing before offering search again', () => {
+    const row = STEPS.find((step) => step.id === 'export')!.rows[0];
+    const idle = { compileState: 'ready', activeModal: null } as TutorialSlice;
+    for (const phone of [true, false]) {
+      expect(commandRunning(row, idle, { phone })).toBe(false);
+      expect(commandRunning(row, { ...idle, printPreparations: 1 }, { phone })).toBe(true);
+      expect(commandRunning(row, { ...idle, compileState: 'imposing' }, { phone })).toBe(true);
+    }
+  });
+
+  it('does not send a phone back to the tab of a command that closed its sheet and is still running', () => {
+    const row = (id: string) => STEPS.flatMap((step) => step.rows).find((r) => r.id === id)!;
+    const cases = [
+      ['typeset.compile', 'typeset'],
+      ['impose.imposeSheets', 'impose'],
+    ] as const;
+    for (const [id, ribbonTab] of cases) {
+      for (const compileState of ['idle', 'compiling', 'imposing', 'ready', 'error'] as const) {
+        const working = compileState === 'compiling' || compileState === 'imposing';
+        const slice = { ribbonTab, ribbonSheetOpen: false, compileState, activeModal: null } as TutorialSlice;
+        expect(commandRunning(row(id), slice, { phone: true }), `${id} ${compileState}`).toBe(working);
+        const preparing = { ...slice, printPreparations: 1 };
+        expect(commandRunning(row(id), preparing, { phone: true })).toBe(true);
+        expect(commandRunning(row('impose.openImposeOptions'), preparing, { phone: true })).toBe(false);
+        // The open sheet and the desktop ribbon show the command itself.
+        expect(commandRunning(row(id), { ...slice, ribbonSheetOpen: true }, { phone: true })).toBe(false);
+        expect(commandRunning(row(id), slice, { phone: false })).toBe(false);
+        // Another tab is a real detour, and a command that works meanwhile keeps its path.
+        expect(commandRunning(row(id), { ...slice, ribbonTab: 'file' }, { phone: true })).toBe(false);
+        expect(commandRunning(row('impose.openImposeOptions'), { ...slice, ribbonTab: 'impose' }, { phone: true })).toBe(false);
+      }
+    }
+    const render = mount();
+    render(createElement('button', { 'data-testid': 'tab' }));
+    expect(resolveRingTarget(['tab'], true)).toBeNull();
+    expect(resolveRingTarget(['tab'])).toBe(byId('tab'));
+  });
+});
+
+describe('useRingGlide', () => {
+  const box = (left: number): TrackedBox => ({ top: 10, left, width: 100, height: 30 });
+
+  function setup() {
+    const render = mount();
+    const glides: { frames: Keyframe[]; progress: number | null; cancel: () => void }[] = [];
+    Element.prototype.animate = function (frames) {
+      const glide = { frames: frames as Keyframe[], progress: 0 as number | null, cancel: vi.fn() };
+      glides.push(glide);
+      return {
+        cancel: glide.cancel,
+        effect: { getComputedTiming: () => ({ progress: glide.progress }) },
+      } as unknown as Animation;
+    };
+    onTestFinished(() => {
+      delete (Element.prototype as Partial<Element>).animate;
+    });
+    const targets = new Map<string, Element>();
+    function Ring({ at, target }: { at: TrackedBox | null; target: string }) {
+      const ring = useRef<HTMLDivElement>(null);
+      if (!targets.has(target)) targets.set(target, document.createElement('button'));
+      useRingGlide(ring, at, at && target, { current: targets.get(target)! });
+      return at && createElement('div', { ref: ring });
+    }
+    const show = (target: string, at: TrackedBox | null) => render(createElement(Ring, { at, target }));
+    return { glides, show };
+  }
+
+  it('starts where the ring is drawn and leaves its end to the live box', () => {
+    const { glides, show } = setup();
+    show('a', box(0));
+    expect(glides).toHaveLength(0);
+    show('b', box(200));
+    // Only a first frame: an end frame would freeze the box a moving target has already left.
+    expect(glides[0].frames).toEqual([{ offset: 0, top: '10px', left: '0px', width: '100px', height: '30px' }]);
+
+    // The target moves mid-glide: the same glide goes on.
+    glides[0].progress = 0.5;
+    show('b', box(300));
+    expect(glides).toHaveLength(1);
+    expect(glides[0].cancel).not.toHaveBeenCalled();
+
+    // A new target mid-glide turns the ring halfway between 0 and the moved target.
+    show('c', box(500));
+    expect(glides).toHaveLength(2);
+    expect(glides[0].cancel).toHaveBeenCalledOnce();
+    expect(glides[1].frames[0].left).toBe('150px');
+
+    // At rest, the next glide starts from the resting box.
+    glides[1].progress = null;
+    show('d', box(700));
+    expect(glides[2].frames[0].left).toBe('500px');
+  });
+
+  it('resumes from where a ring left mid-glide, and starts fresh after a long wait', () => {
+    const now = vi.spyOn(performance, 'now').mockReturnValue(1000);
+    const { glides, show } = setup();
+    show('a', box(0));
+    show('b', box(200));
+    glides[0].progress = 0.25;
+    show('b', null);
+    glides[0].progress = 1;
+    now.mockReturnValue(1500);
+    show('c', box(400));
+    expect(glides[1].frames[0].left).toBe('50px');
+    glides[1].progress = null;
+    show('c', null);
+    now.mockReturnValue(9000);
+    show('d', box(600));
+    expect(glides).toHaveLength(2);
+  });
+
+  it('jumps under reduced motion', () => {
+    const { glides, show } = setup();
+    vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: true } as MediaQueryList);
+    show('a', box(0));
+    show('b', box(200));
+    expect(glides).toHaveLength(0);
+  });
+});
+
+it('keeps guide actions accessible beside a modal and yields to every confirmation', () => {
+  const host = document.createElement('div');
+  host.innerHTML = `
+    <section data-tutorial-guide data-q-persistent-overlay>
+      <button data-tutorial-target="next"></button>
+    </section>
+    <button data-tutorial-target="behind"></button>
+    <div role="dialog">
+      <button data-q-dialog-dismiss></button>
+      <button data-tutorial-target="requested"></button>
+    </div>
+  `;
+  for (const el of host.querySelectorAll<HTMLElement>('*')) {
+    el.getBoundingClientRect = () => new DOMRect(0, 0, 80, 32);
+  }
+  document.body.appendChild(host);
+  try {
+    const dialog = host.querySelector('[role="dialog"]')!;
+    const close = dialog.querySelector('[data-q-dialog-dismiss]');
+    expect(resolveRingTarget(['next'])).toBe(host.querySelector('section button'));
+    expect(resolveRingTarget(['behind'])).toBe(close);
+    for (const [attribute, value] of [['role', 'alertdialog'], ['data-q-confirm', 'true']]) {
+      dialog.setAttribute(attribute, value);
+      expect(resolveRingTarget(['next'])).toBeNull();
+      expect(resolveRingTarget(['behind'])).toBeNull();
+      expect(resolveRingTarget(['requested'])).toBe(dialog.lastElementChild);
+      dialog.setAttribute('role', 'dialog');
+    }
+  } finally {
+    host.remove();
+  }
 });
 
 /** Parses `ringRadius` output back to [x, y] per corner, in CSS order. */

@@ -60,6 +60,16 @@ export async function startTutorialFromWelcome(page: Page) {
   await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-tutorial-step', '1', {
     timeout: 40_000,
   });
+  await beginFirstLesson(page);
+}
+
+export async function beginFirstLesson(page: Page) {
+  const opening = page.getByTestId('tutorial-orientation');
+  for (const stage of ['intro', 'map']) {
+    await expect(opening).toHaveAttribute('data-stage', stage);
+    await page.getByTestId('tutorial-next').click();
+  }
+  await expect(opening).toHaveCount(0);
 }
 
 /** Every surface the tutorial guide can show on: the rail or phone dock, the pinned card, the strip, the ring. */
@@ -87,7 +97,7 @@ export async function expectRingOn(page: Page, testId: string) {
           if (ring.childElementCount !== 0 || ring.textContent !== '') return 'ring has content';
           const r = ring.getBoundingClientRect();
           // The ring stays inside the window, so it frames the part of the control on screen.
-          const shown = Array.from(document.querySelectorAll(`[data-testid="${id}"]`))
+          const shown = Array.from(document.querySelectorAll(`[data-testid="${id}"], [data-tutorial-target="${id}"]`))
             .map((el) => el.getBoundingClientRect())
             .filter((b) => b.width > 0 && b.height > 0)
             .map((b) => ({
@@ -460,31 +470,22 @@ export async function failNextWorkerCallWithOom(page: Page, method: string) {
 }
 
 /**
- * Tutorial step `step` (1-based) is complete: on that step every checklist row or pip is done and
- * the ring has nothing left to point at, or the tutorial has already moved past it, which it does
- * only once every row is done. A completed step opens the next one after about a second, so the
- * done marks show only that long; this holds however slow the actions around it are.
+ * A completed step waits for the learner. The pinned card shows its result without row marks.
  */
 export async function expectTutorialStepDone(page: Page, step: number) {
-  await expect
-    .poll(
-      () =>
-        page.evaluate((n) => {
-          const now = Number(document.querySelector('[data-quire-studio]')?.getAttribute('data-quire-tutorial-step'));
-          if (now > n) return 'done';
-          if (now !== n) return `on step ${now}`;
-          const marks = Array.from(
-            document.querySelectorAll(
-              '[data-testid="tutorial-dock"] [data-testid^="tutorial-row-"], [data-testid="tutorial-pips"] [data-state]',
-            ),
-          ).map((el) => el.getAttribute('data-state'));
-          if (marks.length === 0) return 'no rows shown';
-          if (marks.some((state) => state !== 'done')) return marks.join(',');
-          return document.querySelector('[data-testid="tutorial-ring"]') ? 'ring still shown' : 'done';
-        }, step),
-      { message: `tutorial step ${step} done`, timeout: 30_000 },
-    )
-    .toBe('done');
+  const studio = page.locator('[data-quire-studio]');
+  await expect(studio).toHaveAttribute('data-quire-tutorial-step', String(step));
+  const marks = page.locator(
+    '[data-testid="tutorial-dock"] [data-testid^="tutorial-row-"], [data-testid="tutorial-pips"] [data-state]',
+  );
+  const pinned = page.getByTestId('tutorial-pin').getByTestId('tutorial-result');
+  await expect.poll(async () => (await pinned.isVisible()) || marks.evaluateAll((nodes) =>
+    nodes.length > 0 && nodes.every((el) => el.getAttribute('data-state') === 'done'),
+  ), { timeout: 30_000 }).toBe(true);
+  await expectRingOn(page, 'tutorial-next');
+  await expect(studio).toHaveAttribute('data-quire-tutorial-step', String(step));
+  await page.getByTestId('tutorial-next').click();
+  await expect(studio).toHaveAttribute('data-quire-tutorial-step', String(step + 1));
 }
 
 /**
@@ -518,4 +519,111 @@ export async function expectBackLayerReleased(page: Page) {
       ),
     )
     .toBeNull();
+}
+
+function activeSpreadPage(page: Page) {
+  return page.evaluate(() => {
+    const { __quireAgent } = window as unknown as { __quireAgent: { getCraftTelemetry(): { activeSpreadPage: number | null } } };
+    return __quireAgent.getCraftTelemetry().activeSpreadPage;
+  });
+}
+
+/** Compare both page breaks, accept the repair, then start the separate chapter endings lesson. */
+export async function exerciseWidows(page: Page, expectedPages?: readonly [number, number]) {
+  const id = (name: string) => page.getByTestId(name);
+  const studio = page.locator('[data-quire-studio]');
+  const follow = async (name: string) => {
+    await expectRingOn(page, name);
+    await id(name).click();
+  };
+  await expect(studio).toHaveAttribute('data-quire-tutorial-step', '4');
+  await expect(studio).toHaveAttribute('data-quire-compile-state', 'ready', { timeout: 40_000 });
+  if (!(await id('switch-widow-control').isVisible())) await follow('ribbon-tab-typeset');
+  const phone = await id('phone-ribbon-sheet').isVisible();
+  await follow('switch-widow-control');
+  await follow('ribbon-compile-book');
+  await expect(studio).toHaveAttribute('data-quire-widows', /^[1-9]\d*$/, { timeout: 40_000 });
+  await follow('status-inspector-toggle');
+  await follow('inspector-tab-widows');
+  if (expectedPages) {
+    await expect(studio).toHaveAttribute('data-quire-widows', String(expectedPages.length));
+    for (const [i, expected] of expectedPages.entries()) {
+      await expect(id(`widow-page-${i}`)).toContainText(String(expected));
+    }
+  }
+  // The unedited sample has earlier isolated lines. The guided pair is the same on a direct jump.
+  const example = page.getByTestId(/^widow-page-/).filter({ hasText: /\b26\b/ });
+  await expect(example).toHaveCount(1);
+  await follow((await example.getAttribute('data-testid'))!);
+  await expect(studio).toHaveAttribute('data-quire-canvas-view', 'spread');
+  const spreadPage = () => activeSpreadPage(page);
+  const affected = await spreadPage();
+  expect(affected).toBeGreaterThan(1);
+  if (expectedPages) {
+    for (const kind of ['widow', 'orphan']) {
+      await expect(page.locator(`[data-break-wash="${kind}"]`)).toHaveCount(1);
+    }
+    await id('tutorial-show-lines').click();
+    await expect.poll(spreadPage).toBe(affected);
+  }
+  if (phone) await follow('phone-return-back');
+  await follow('tutorial-next');
+  if (phone) {
+    await follow('craft-inspector-close');
+    await follow('ribbon-tab-typeset');
+  }
+  await follow('switch-widow-control');
+  await follow('ribbon-compile-book');
+  await expect(studio).toHaveAttribute('data-quire-widows', '0', { timeout: 40_000 });
+  await expect.poll(spreadPage).toBe(affected);
+  await expect(page.locator('[data-break-wash]')).toHaveCount(0);
+  await expect(id('tutorial-result')).toBeVisible();
+  await expectTutorialStepDone(page, 4);
+  if (phone) await follow('status-inspector-toggle');
+  await expectRingOn(page, 'inspector-tab-trailing');
+}
+
+/** The sample's preview names the chapters and spacing changes that should appear after applying. */
+export async function applyPreviewedEndings(page: Page) {
+  const apply = page.getByTestId('inspector-nudge-apply-previewed');
+  await expectRingOn(page, 'inspector-nudge-apply-previewed');
+  const preview = await page.getByTestId(/^trailing-row-/).evaluateAll((rows) => rows.map((row) => ({
+    id: row.getAttribute('data-testid')!.replace('trailing-row-', 'override-row-'),
+    deltas: row.textContent?.match(/−[\d.]+ (?:pt|em)/g) ?? [],
+  })));
+  expect(preview.length).toBeGreaterThan(0);
+  for (const row of preview) expect(row.deltas.length, row.id).toBeGreaterThan(0);
+  await apply.click();
+  await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-short-trailing', '0', {
+    timeout: 40_000,
+  });
+  await expect(page.getByTestId('inspector-tab-overrides')).toHaveAttribute('aria-expanded', 'true');
+  const changes = page.locator('[data-testid^="override-row-"][data-tutorial-change]');
+  await expect(changes).toHaveCount(preview.length);
+  await expect(changes.first()).toBeInViewport({ ratio: 1 });
+  for (const { id, deltas } of preview) {
+    const row = page.getByTestId(id);
+    await expect(row).toHaveAttribute('data-tutorial-change', '');
+    for (const delta of deltas) await expect(row).toContainText(delta);
+  }
+  const result = page.getByTestId('tutorial-result');
+  await expect(result).toContainText(`Short chapter endings · ${preview.length} → 0`);
+  await expect(result).toContainText('Chapter VI');
+  await expectRingOn(page, 'override-tune-6');
+}
+
+/** From the short ending in Chapter II, inspect VI without applying a second edit. */
+export async function inspectOtherChapter(page: Page) {
+  const previous = await activeSpreadPage(page);
+  await expectRingOn(page, 'override-tune-6');
+  const row = page.getByTestId('override-row-6');
+  const values = (await row.innerText()).match(/−[\d.]+/g)!.map((v) => -Number(v.slice(1)));
+  await row.getByRole('button', { name: /Tune.*Chapter VI/ }).click();
+  await expect(page.getByTestId('override-editor-6')).toBeInViewport();
+  await expect.poll(() => activeSpreadPage(page)).toBeGreaterThan(previous!);
+  for (const [i, key] of ['leading', 'tracking'].entries()) {
+    await expect.poll(async () => Number(await page.getByTestId(`override-${key}-input`).inputValue())).toBe(values[i]);
+  }
+  await expect(page.getByTestId('tutorial-result')).toContainText('only to this chapter');
+  await expectRingOn(page, 'tutorial-next');
 }

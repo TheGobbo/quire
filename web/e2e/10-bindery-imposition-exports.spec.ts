@@ -439,9 +439,12 @@ test.describe('Bindery Marks, Test Print, Signatures Map Dialog & Batch ZIP', ()
     await dialog.getByRole('button', { name: 'Close' }).click();
     await expect(dialog).toBeHidden();
 
-    // Folio opens the Creep tab on Stacked: one layer per nested bifolium, 4 sheets = 4 layers.
+    // Folio starts on Edge. Both Edge and Stacked show all four nested bifolia.
     await setFormat(/Folio/, '4');
     await page.getByTestId('impose-preview-creep-tab').click();
+    await expect(creep).toHaveAttribute('data-view', 'edge');
+    await expect(creep).toHaveAttribute('data-drawn-bifolia', '4');
+    await page.getByTestId('impose-preview-creep-view-stacked').click();
     await expect(page.getByTestId('impose-preview-creep-stacked')).toHaveAttribute('data-layers', '4');
     await dialog.getByRole('button', { name: 'Close' }).click();
   });
@@ -935,6 +938,8 @@ test('Creep follows the innermost sheet when the largest signature moves or ties
   await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible();
   await dismissVisibleNotices(page);
   await page.getByTestId('ribbon-impose-options').click();
+  await openOptionsSection(page, 'creep', 'impose-options-dialog');
+  await page.getByTestId('impose-preview-creep-view-stacked').click();
   const stacked = page.getByTestId('impose-preview-creep-stacked');
   for (const [sizes, pages] of [
     ['1, 2, 1', ['10', '7']],
@@ -951,7 +956,6 @@ test('Creep follows the innermost sheet when the largest signature moves or ties
 test('Creep draws from one live geometry request per step and saves the last setting on close', async ({ page }) => {
   await openTutorialImpose(page, { width: 1366, height: 800 });
   await openOptionsSection(page, 'creep', 'impose-options-dialog');
-  await page.getByTestId('impose-preview-creep-view-edge').click();
   const edge = page.getByTestId('impose-preview-creep-edge-block').last();
   await expect(edge).toBeVisible();
   await expect(page.getByTestId('impose-preview-stage')).not.toHaveAttribute('aria-busy', 'true');
@@ -1704,16 +1708,16 @@ test.describe('Impose & Sewing Options figures', () => {
     );
     await expectHoverOutlines(sheetFace, cellsPart);
 
-    // Creep (Stacked, Sheet, Edge): the creep part outlines under the pointer.
+    // The creep part outlines under the pointer in all three views.
     await page.getByTestId('impose-preview-creep-tab').click();
+    const creepEdge = page.getByTestId('impose-preview-creep');
+    await expectHoverOutlines(creepEdge, creepEdge.locator('[data-part="creep"]'));
+    await page.getByTestId('impose-preview-creep-view-stacked').click();
     const creepStacked = page.getByTestId('impose-preview-creep-stacked');
     await expectHoverOutlines(creepStacked, creepStacked.locator('[data-part="creep"]'));
     await page.getByTestId('impose-preview-creep-view-sheet').click();
     const creepSheet = page.getByTestId('impose-preview-creep-sheet');
     await expectHoverOutlines(creepSheet, creepSheet.locator('[data-part="creep"]'));
-    await page.getByTestId('impose-preview-creep-view-edge').click();
-    const creepEdge = page.getByTestId('impose-preview-creep');
-    await expectHoverOutlines(creepEdge, creepEdge.locator('[data-part="creep"]'));
 
     // Signatures: hovering empty canvas does not highlight; hovering or clicking the drawn
     // signature itself highlights it and focuses Sheets per signature.

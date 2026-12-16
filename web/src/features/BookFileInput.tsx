@@ -3,9 +3,9 @@ import { useI18n } from '@/i18n';
 import { IMPORT_ACCEPT, MANUSCRIPT_ACCEPT } from '@/state/store/helpers';
 import { type StudioState, useStudioSelector, useStudioStoreApi } from '@/state/studioStore';
 
-export type BookFileSurface = 'studio' | 'options' | null;
+type BookFileSurface = 'studio' | 'options' | null;
 
-export function bookFileSurface(): BookFileSurface {
+function bookFileSurface(): BookFileSurface {
   const dialogs = document.querySelectorAll('[role="dialog"], [role="alertdialog"]');
   if (!dialogs.length) return 'studio';
   // A loading shell, a dirty form or a second layer still owns the interaction.
@@ -15,7 +15,7 @@ export function bookFileSurface(): BookFileSurface {
     ? 'options' : null;
 }
 
-export function bookFilesAllowed(state: StudioState, surface: BookFileSurface, reading = false): boolean {
+function bookFilesAllowed(state: StudioState, surface: BookFileSurface, reading = false): boolean {
   if (state.route !== 'studio' || state.serverStopped || (state.structuralBusy && !reading)) return false;
   if (state.settingsOpen || state.bookshelfOpen || state.pendingReplace || state.pendingCombineFiles || state.exportPreflight) {
     return false;

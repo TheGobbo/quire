@@ -12,18 +12,11 @@ import type {
   TypographyPatch,
   VolumeSettingsView,
 } from '@/client/types';
-import {
-  clearTutorialProgress,
-  matchesTutorialBook,
-  type TutorialProgress,
-  writeTutorialProgress,
-} from '@/features/tutorial/progress';
 import type {
   CachedVolumeCompile,
   EditToolState,
   ExportPreflightDelivery,
   PageDesignTarget,
-  SliceSet,
   StorageLike,
   StudioModal,
   StudioModalKind,
@@ -310,41 +303,6 @@ export function writeRibbonCollapsed(storage: StorageLike | null, collapsed: boo
     storage?.setItem(RIBBON_COLLAPSED_KEY, collapsed ? '1' : '0');
   } catch {
     // Storage unavailable (private mode, blocked site data): keep in-memory state only.
-  }
-}
-
-/** Persists the tutorial record and mirrors it into state so the landing re-renders. */
-export function commitTutorialProgress(
-  storage: StorageLike | null,
-  set: SliceSet,
-  progress: TutorialProgress,
-) {
-  writeTutorialProgress(storage, progress);
-  set({ tutorialProgress: progress });
-}
-
-/**
- * Call when the book `bookId` no longer exists on the shelf. An active tutorial record on a closed
- * book would offer Continue on nothing, so it goes. While the tutorial book itself is still open
- * (`keepActive: true`), or when the record is already done, keep the record and detach the deleted
- * id so tutorial stepping still works and a later book reusing the id is never touched.
- */
-export function forgetTutorialBook(
-  storage: StorageLike | null,
-  set: SliceSet,
-  progress: TutorialProgress | null,
-  bookId: string | null,
-  bookKey?: string,
-  keepActive = false,
-) {
-  if (!progress || !matchesTutorialBook(progress, bookId, bookKey)) return;
-  if (progress.status === 'active' && !keepActive) {
-    clearTutorialProgress(storage);
-    set({ tutorialProgress: null });
-  } else {
-    commitTutorialProgress(storage, set, {
-      ...progress, bookId: '', bookKey: undefined, updatedAt: Date.now(),
-    });
   }
 }
 

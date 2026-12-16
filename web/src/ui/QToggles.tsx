@@ -23,6 +23,7 @@ export interface QSwitchProps {
   title?: string;
   ariaDescribedBy?: string;
   testId?: string;
+  tutorialTarget?: string;
   /** Mark the row with a warn bar (the tip says why); takes no layout space. */
   warn?: boolean;
   /** Keep the label for assistive tech and agents but do not draw it beside the track. */
@@ -37,6 +38,7 @@ export function QSwitch({
   title,
   ariaDescribedBy,
   testId,
+  tutorialTarget,
   warn = false,
   hideLabel = false,
 }: QSwitchProps) {
@@ -54,6 +56,7 @@ export function QSwitch({
         aria-label={label}
         aria-describedby={ariaDescribedBy}
         data-testid={testId}
+        data-tutorial-target={tutorialTarget}
         className={styles.switchRoot}
         onCheckedChange={(next) => onChange(Boolean(next))}
       >

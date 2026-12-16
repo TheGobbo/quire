@@ -119,6 +119,9 @@ const TutorialConfirmDialog = lazy(() =>
     default: m.TutorialConfirmDialog,
   })),
 );
+const TutorialRemovalDialog = lazy(() =>
+  import('@/features/landing/TutorialRemovalDialog').then((m) => ({ default: m.TutorialRemovalDialog })),
+);
 const TutorialRail = lazy(() =>
   import('@/features/tutorial/TutorialDock').then((m) => ({ default: m.TutorialRail })),
 );
@@ -224,6 +227,7 @@ function MissingGlyphNotice({ samples }: { samples: string | null }) {
 
 /** Center canvas column: oversize guidance, missing-glyph banner, the active view, side-by-side edit proofing, and busy card. */
 function CanvasArea() {
+  const { practice, state: guide } = useTutorial();
   const { t } = useI18n();
   const { store, notifyLoadError, handleTutorialChunkError } = useChunkLoadRecovery();
   const isPhone = usePhoneLayout();
@@ -264,16 +268,17 @@ function CanvasArea() {
       {canvasView === 'edit' && canEditText ? (
         <LazySlot resetKey={canvasView} onError={handleCanvasViewError}>
           <TextEditView
+            practice={practice}
             dismissedCjkHintKey={dismissedCjkHintKey}
             onDismissCjkHint={setDismissedCjkHintKey}
           />
         </LazySlot>
       ) : canvasView === 'imposed' ? (
         <LazySlot resetKey={canvasView} onError={handleCanvasViewError}>
-          <ImposedSheetView />
+          <ImposedSheetView sewingSide={guide.sewingSide} />
         </LazySlot>
       ) : (
-        <SpreadView />
+        <SpreadView markBreaks={guide.result === 'tutorial.result.break'} />
       )}
       <BusyOverlay />
     </div>
@@ -353,6 +358,7 @@ function PhoneReturnBar() {
     selectNode,
     jumpToBlock,
     jumpToSpreadPage,
+    showBreakLines,
   } = useStudioShallow((s) => ({
     rightToolPanel: s.rightToolPanel,
     editTool: s.editTool,
@@ -363,6 +369,7 @@ function PhoneReturnBar() {
     selectNode: s.selectNode,
     jumpToBlock: s.jumpToBlock,
     jumpToSpreadPage: s.jumpToSpreadPage,
+    showBreakLines: s.showBreakLines,
   }));
 
   let config: {
@@ -411,6 +418,7 @@ function PhoneReturnBar() {
         setInspectorPeek({ ...inspectorPeek, index: next });
         if (item.kind === 'spread' && item.page !== undefined) {
           jumpToSpreadPage(item.page, item.nodeId, item.blockIndex);
+          if (inspectorPeek.section === 'widows') showBreakLines();
         } else if (item.kind === 'text' && item.nodeId !== undefined) {
           if (item.blockIndex === undefined) void selectNode(item.nodeId, true);
           else void jumpToBlock(item.nodeId, item.blockIndex);
@@ -667,10 +675,8 @@ function StudioOverlays() {
     burst: tutorialBurst,
     endBurst,
   } = useTutorial();
-  // Keep TutorialLayer mounted once opened in a session so the Finish card's file picker
-  // and confetti burst outlive finishTutorial().
-  const showTutorialLayer =
-    tutorialActive || tutorialBurst !== null || !tutorialArrivalKey.startsWith('0:0:');
+  // Let the celebration finish even if the reader immediately closes the guide.
+  const showTutorialLayer = tutorialActive || tutorialBurst !== null;
 
   const handleTutorialLayerError = useCallback(() => {
     endBurst();
@@ -815,6 +821,16 @@ function StudioOverlays() {
           onError={notifyLoadError}
         >
           <TutorialConfirmDialog />
+        </LazyDialogSlot>
+      )}
+      {activeModal === 'tutorialRemove' && (
+        <LazyDialogSlot
+          resetKey={activeModal}
+          title={t('bookshelf.tutorialRemove')}
+          onClose={() => store.getState().setTutorialRemoveOpen(false)}
+          onError={notifyLoadError}
+        >
+          <TutorialRemovalDialog />
         </LazyDialogSlot>
       )}
       {combineImportOpen && (

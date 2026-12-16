@@ -78,7 +78,7 @@
   display: flex;
   flex-direction: column;
   /* Leave the chapter heading, marker and editable opening lines visible on short phones. */
-  max-height: clamp(45dvh, 100dvh - 360px, 58dvh);
+  max-height: clamp(39dvh, 100dvh - 360px, 58dvh);
   color: var(--q-ink-primary);
   background: var(--q-bg-surface);
   border-block-start: var(--q-border-w) solid var(--q-border-strong);
@@ -86,10 +86,41 @@
   box-shadow: var(--q-shadow-lg);
 }
 
-/* Keep the current action beside the book. The last check stays visible during advancement. */
+/* The intro and finish address the reader directly. While comparing quotes,
+   leave at least half of a short screen for the book. */
+.phoneDock:has(.excerpt[data-quote]) {
+  max-height: clamp(49dvh, 100dvh - 360px, 58dvh);
+}
+
+.phoneDock:has([data-stage], .finish) {
+  max-height: 58dvh;
+}
+
 .phoneDock .scroll {
   gap: var(--q-space-1);
-  padding-block: var(--q-space-1) var(--q-space-2);
+  padding-block: var(--q-space-1);
+}
+
+.phoneDock .excerpt {
+  padding: 0 var(--q-space-2);
+  line-height: var(--q-leading-md);
+}
+
+.phoneDock .finish {
+  padding: var(--q-space-2) 0;
+  gap: var(--q-space-1);
+}
+
+/* Give translated headings the same width as an instruction, including the
+   space on either side of the text. Keep the full touch targets at both ends. */
+.phoneDock .head {
+  margin-inline: calc(-1 * var(--q-space-2));
+  gap: var(--q-space-1);
+}
+
+.phoneDock .head .stepButton {
+  margin-inline-start: 0;
+  padding-inline: var(--q-space-1);
 }
 
 .phoneDock .head .title {
@@ -100,13 +131,13 @@
   line-height: var(--q-leading-md);
 }
 
-/* The current instruction is a label. Reserve the larger touch targets for its controls. */
+/* On phones the current instruction and its locator share one touch target. */
 .phoneDock .check {
   min-height: calc(var(--q-leading-sm) + var(--q-space-3));
 }
 
 .phoneDock .foot {
-  padding-block: 6px;
+  padding-block: var(--q-space-1);
 }
 
 .phoneDock .check[data-state='upcoming'],
@@ -152,6 +183,7 @@
 
 /* The rail shares its header centre with the editor and review panes. */
 .rail .scroll {
+  flex: 0 1 auto;
   padding-block-start: var(--q-space-2);
 }
 
@@ -258,8 +290,7 @@
   margin-block: var(--q-space-1);
 }
 
-.phoneDock .progress,
-.pin .progress {
+.phoneDock .progress {
   margin: 0;
 }
 
@@ -289,7 +320,8 @@
   box-shadow: none;
 }
 
-.text {
+.text,
+.excerptLead {
   margin: 0;
   font-size: var(--q-text-md);
   line-height: var(--q-leading-md);
@@ -298,7 +330,8 @@
 
 /* Emphasise the setting value wherever its row appears. */
 .value {
-  color: var(--q-accent);
+  color: var(--q-ink-primary);
+  font-size: var(--q-text-md);
   font-weight: var(--q-weight-strong);
 }
 
@@ -331,19 +364,168 @@
   color: var(--q-ok);
 }
 
-.check[data-state='current'] {
-  background-color: var(--q-selected-bg);
-  color: var(--q-ink-primary);
+.views {
+  display: grid;
+  margin: 0;
+  gap: var(--q-space-3);
+}
+
+.views dt {
+  display: flex;
+  align-items: center;
+  gap: var(--q-space-2);
   font-weight: var(--q-weight-strong);
 }
 
-.check[data-state='current']::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border: var(--q-border-w) solid var(--q-selected-edge);
-  border-radius: inherit;
-  pointer-events: none;
+.views svg,
+.show {
+  color: var(--q-accent);
+}
+
+.views svg {
+  width: 1rem;
+  height: 1rem;
+}
+
+.views dd {
+  margin: var(--q-space-1) 0 0 calc(1rem + var(--q-space-2));
+  color: var(--q-ink-secondary);
+  font-size: var(--q-text-md);
+}
+
+.phoneDock .views {
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: center;
+  gap: var(--q-space-2) var(--q-space-3);
+}
+
+.phoneDock .views div {
+  display: contents;
+}
+
+.phoneDock .views dd {
+  margin: 0;
+}
+
+.result {
+  display: grid;
+  gap: var(--q-space-2);
+  color: var(--q-ink-primary);
+  line-height: var(--q-leading-md);
+  font-size: var(--q-text-md);
+  font-weight: var(--q-weight-regular);
+}
+
+.result .replay {
+  justify-self: start;
+  color: var(--q-accent);
+}
+
+.phoneDock :is(.excerptLead, .excerptTail) {
+  display: none;
+}
+
+.result strong {
+  font-weight: var(--q-weight-strong);
+}
+
+.excerpt {
+  margin: 0;
+  border-inline-start: var(--q-border-w-strong) solid var(--q-accent);
+  padding: var(--q-space-1) var(--q-space-3);
+  font-family: var(--q-font-display);
+  font-size: var(--q-text-lg);
+  line-height: var(--q-leading-lg);
+  color: var(--q-ink-primary);
+}
+
+.excerpt mark {
+  background: var(--q-selected-bg);
+  color: var(--q-ink-primary);
+  font-weight: var(--q-weight-strong);
+  box-shadow: 0 var(--q-border-w) 0 var(--q-accent);
+}
+
+.excerpt del {
+  color: var(--q-danger);
+}
+
+.glyphs {
+  display: flex;
+  align-items: center;
+  gap: var(--q-space-4);
+  font-size: var(--q-text-display);
+  line-height: var(--q-leading-display);
+}
+
+.check[aria-current] {
+  padding: 0;
+}
+
+.check .locate,
+.stripTask .locate,
+.pinTask .locate {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  gap: var(--q-space-2);
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--q-space-1) var(--q-space-2);
+  text-align: start;
+  white-space: normal;
+  font-size: var(--q-text-md);
+  font-weight: var(--q-weight-regular);
+  color: var(--q-ink-primary);
+  line-height: var(--q-leading-md);
+}
+
+.check .locate {
+  flex-direction: column;
+  align-items: start;
+  padding-block: var(--q-space-2);
+  border-color: var(--q-border-subtle);
+}
+
+.check .locate:hover:not(:disabled) {
+  background-color: var(--q-bg-hover);
+}
+
+.show {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--q-space-1);
+  flex-shrink: 0;
+  font-size: var(--q-text-sm);
+  font-weight: var(--q-weight-strong);
+}
+
+.phoneDock .locate {
+  flex-direction: row;
+  align-items: center;
+  gap: var(--q-space-1);
+  padding-block: var(--q-space-1);
+  min-height: var(--q-action-h);
+}
+
+.phoneDock .show {
+  flex-direction: column;
+  max-width: 35%;
+  line-height: var(--q-leading-sm);
+}
+
+.checks[data-review] {
+  display: none;
+}
+
+.stripTask .locate,
+.pinTask .locate {
+  padding-inline: var(--q-space-1);
+}
+
+.strip .pips:has(> :nth-child(8)),
+.strip[data-phone] .pips {
+  display: none;
 }
 
 .checkLabel {
@@ -410,6 +592,15 @@
   border-block-start: var(--q-border-w) solid var(--q-border-subtle);
 }
 
+/* Keep both controls inside the rail when translated labels need another line. */
+.foot:not([data-finish]) {
+  flex-wrap: wrap;
+}
+
+.foot[data-intro] > * {
+  padding-inline: var(--q-space-2);
+}
+
 /* Rail next (Natural): natural button width with --q-btn-min-w floor, aligned to the end of the row. */
 .next {
   flex: none;
@@ -459,10 +650,11 @@
   margin-inline-start: 0;
 }
 
-/* The finish footer wraps: when both labels do not fit the rail they stack full width. */
+/* Keep the two exit choices readable even in a translated, narrow dock. */
 .foot[data-finish],
 .pinFoot[data-finish] {
-  flex-wrap: wrap;
+  flex-direction: column;
+  align-items: stretch;
 }
 
 .foot[data-finish] > *,
@@ -494,35 +686,6 @@
   color: var(--q-accent);
 }
 
-.tipLine {
-  margin: 0;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  justify-content: center;
-  font-size: var(--q-text-sm);
-  color: var(--q-ink-secondary);
-}
-
-.tipIcon {
-  flex: none;
-  color: var(--q-ink-secondary);
-}
-
-.kbd {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 6px;
-  border: 1px solid var(--q-border-strong);
-  border-bottom-width: 2px;
-  border-radius: var(--q-radius-sm);
-  font-family: var(--q-font-mono);
-  font-size: var(--q-text-xs);
-  color: var(--q-ink-primary);
-  background: var(--q-bg-surface);
-}
-
 /* Strip */
 
 .strip {
@@ -533,7 +696,7 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  height: 42px;
+  min-height: 42px;
   min-width: 0;
   margin: 0;
   padding: 0 6px 0 14px;
@@ -556,8 +719,18 @@
 .strip[data-phone] {
   height: auto;
   min-height: 48px;
-  gap: 8px;
-  padding: 3px 4px 3px 12px;
+  gap: var(--q-space-1);
+  padding-block: 3px;
+  padding-inline: var(--q-space-2) var(--q-space-1);
+}
+
+/* Leave room for whole words between the count, the locator and Skip. */
+.strip[data-phone] .stripTask .locate {
+  gap: var(--q-space-1);
+}
+
+.strip[data-phone] .stripNav .next {
+  padding-inline: var(--q-space-2);
 }
 
 .strip[data-phone] .stripTask {
@@ -565,12 +738,6 @@
   text-wrap: balance;
   line-height: var(--q-leading-sm);
   overflow-wrap: anywhere;
-}
-
-@media (max-width: 360px) {
-  .strip[data-phone] .pips {
-    display: none;
-  }
 }
 
 .stripSpacer {
@@ -603,8 +770,8 @@
 .stripTask {
   flex: 1;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
+  overflow-wrap: anywhere;
   font-size: var(--q-text-sm);
   font-weight: var(--q-weight-strong);
   color: var(--q-ink-primary);
@@ -615,6 +782,35 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
+}
+
+.stripTask .result {
+  display: block;
+}
+
+.stripTask .replay {
+  vertical-align: middle;
+  margin-inline-start: var(--q-space-1);
+}
+
+.stripTask .result > span + span::before {
+  content: ' ';
+}
+
+.strip[data-phone]:has(.stripNav[data-finish]) :is(.stripStep, .stripTask) {
+  display: none;
+}
+
+.strip[data-phone] .stripNav[data-finish] {
+  flex: 1;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.stripNav[data-finish] > * {
+  flex: 1 1 auto;
+  white-space: normal;
+  justify-content: center;
 }
 
 .stripNav .next {
@@ -644,12 +840,59 @@
   inset-inline-start: 0;
   width: auto;
   /* Leave the chapter heading, marker and editable opening lines visible on short phones. */
-  max-height: clamp(45dvh, 100dvh - 360px, 58dvh);
+  max-height: clamp(39dvh, 100dvh - 360px, 58dvh);
 }
 
-/* Ring tutorial target: a crisp 2px solid --q-accent line, zero halo wash. The ring's box is the
-   outer edge. The fitted corners and paired edges follow the target without crossing neighbours. */
+/* Keep the guide cut out of the shade whether it sits in the layout or above a dialog. */
+.shade {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  pointer-events: none;
+  overflow: hidden;
+  background: transparent;
+  mask-image: linear-gradient(currentColor 0 0), linear-gradient(currentColor 0 0);
+  mask-repeat: no-repeat;
+  mask-composite: exclude;
+}
+
+.shade::backdrop {
+  display: none;
+}
+
+.shade[data-mode='intro'] {
+  background: var(--q-bg-backdrop);
+  backdrop-filter: blur(2px);
+}
+
+.window {
+  position: absolute;
+  border-radius: var(--q-radius-md);
+  box-shadow: 0 0 0 var(--q-border-w-strong) var(--q-target-ring), 0 0 0 100vmax var(--q-bg-backdrop);
+}
+
+/* Only the cutout is feathered. The book, control and guide remain sharp. */
+.shade[data-mode='locate'] .window {
+  box-shadow: none;
+}
+
+.shade[data-mode='locate'] .window::before {
+  content: '';
+  position: absolute;
+  inset: calc(-1 * var(--q-space-3));
+  border-radius: var(--q-radius-lg);
+  box-shadow: 0 0 0 100vmax var(--q-bg-backdrop);
+  filter: blur(var(--q-space-3));
+}
+
+/* The fitted line follows the target. The soft halo remains with motion off. */
 .ring {
+  --ring-halo: 0 0 3px 1px var(--q-bg-surface),
+    0 0 14px 4px color-mix(in oklch, var(--q-accent-fill) 48%, transparent);
   position: fixed;
   inset: auto;
   box-sizing: border-box;
@@ -661,66 +904,57 @@
   pointer-events: none;
   border-radius: var(--q-radius-md);
   outline: none;
-  box-shadow: var(--q-target-shadow);
+  box-shadow: var(--ring-halo);
 }
 
-/* Separate the accent frame from a matching button fill, even with motion off. */
 .ring[data-filled] {
-  box-shadow: inset 0 0 0 var(--q-border-w-strong) var(--q-ink-on-accent);
+  box-shadow: var(--ring-halo), inset 0 0 0 var(--q-border-w-strong) var(--q-ink-on-accent);
 }
 
 .ring[data-focus-frame] {
   border-color: transparent;
-  box-shadow: none;
-}
-
-/* An outward ping when the ring lands on a new target, after its glide (--ring-ping-delay), and
-   again every few seconds while the row waits (data-ping-cycle flips between 1 and 2, and each
-   flip swaps between two copies of the ping, which restarts it). */
-.ring::after {
-  content: '';
-  position: absolute;
-  inset: calc(-1 * var(--q-border-w-strong));
-  border-radius: inherit;
-  border: var(--q-border-w-strong) solid var(--q-target-ring);
-  opacity: 0;
-  pointer-events: none;
+  box-shadow: var(--ring-halo);
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .ring::after {
-    animation: ringPing 900ms var(--q-ease) var(--ring-ping-delay, 0ms) 1 both;
+  .shade[data-mode='locate'] .window {
+    animation-name: shadeFade;
+    animation-timing-function: var(--q-ease);
+    animation-fill-mode: forwards;
   }
 
+  .ring::after {
+    content: '';
+    position: absolute;
+    border-radius: inherit;
+    border: var(--q-border-w-strong) solid var(--q-target-ring);
+    pointer-events: none;
+    animation: ringPing 1.5s ease-out var(--ring-ping-delay, 0ms) 2 both;
+  }
+
+  /* Switching animation names restarts the pair without stacking pulses. */
   .ring[data-ping-cycle='1']::after {
-    animation: ringPingAgain 900ms var(--q-ease) 0ms 1 both;
+    animation: ringPingAgain 1.5s ease-out 2 both;
   }
 
   .ring[data-ping-cycle='2']::after {
-    animation: ringPing 900ms var(--q-ease) 0ms 1 both;
+    animation: ringPing 1.5s ease-out 2 both;
   }
+}
+
+@keyframes shadeFade {
+  85% { opacity: 1; }
+  to { opacity: 0; }
 }
 
 @keyframes ringPing {
-  from {
-    inset: calc(-1 * var(--q-border-w-strong));
-    opacity: 0.85;
-  }
-  to {
-    inset: -14px;
-    opacity: 0;
-  }
+  from { inset: calc(-1 * var(--q-border-w-strong)); opacity: 1; }
+  80%, to { inset: -38px; opacity: 0; }
 }
 
 @keyframes ringPingAgain {
-  from {
-    inset: calc(-1 * var(--q-border-w-strong));
-    opacity: 0.85;
-  }
-  to {
-    inset: -14px;
-    opacity: 0;
-  }
+  from { inset: calc(-1 * var(--q-border-w-strong)); opacity: 1; }
+  80%, to { inset: -38px; opacity: 0; }
 }
 
 @media (prefers-reduced-motion: no-preference) {

@@ -14,6 +14,7 @@ export interface InspectorOverridesSectionProps {
   chapterTitleById: ReadonlyMap<number, string>;
   openingLetterById: ReadonlyMap<number, string>;
   scope: ReturnType<typeof overrideScope>;
+  changedChapters?: readonly number[];
   held: boolean;
   holdTip: string;
   onTuneChapter: (nodeId: number) => void;
@@ -31,6 +32,7 @@ export function InspectorOverridesSection({
   chapterTitleById,
   openingLetterById,
   scope,
+  changedChapters,
   held,
   holdTip,
   onTuneChapter,
@@ -247,6 +249,8 @@ export function InspectorOverridesSection({
     ];
   }, [initials, initialLetters, selectedAssetId, openingLetter, t]);
 
+  const changes = useMemo(() => changedChapters && new Set(changedChapters), [changedChapters]);
+  const firstChange = changes ? overrideEntries.findIndex(({ nodeId }) => changes.has(nodeId)) : -1;
   const activeListIndex =
     activeNodeId !== null ? overrideEntries.findIndex((e) => e.nodeId === activeNodeId) : -1;
 
@@ -365,7 +369,7 @@ export function InspectorOverridesSection({
 
       <CappedSectionList
         items={overrideEntries}
-        activeIndex={activeListIndex}
+        activeIndex={Math.max(activeListIndex, firstChange)}
         resetKey={resetKey}
         showMoreTestId="inspector-overrides-show-more"
         renderRow={({ nodeId, override, printedBy }) => {
@@ -402,6 +406,7 @@ export function InspectorOverridesSection({
               key={nodeId}
               title={title}
               current={activeNodeId === nodeId}
+              tutorialChange={changes?.has(nodeId)}
               outcomeSlot={status && <QBadge tone="neutral">{status}</QBadge>}
               testId={`override-row-${nodeId}`}
               meta={<span>{parts.join(' · ')}</span>}
@@ -411,6 +416,7 @@ export function InspectorOverridesSection({
                     variant={foreign ? 'secondary' : 'ghost'}
                     size="xs"
                     icon={foreign ? undefined : <SlidersHorizontal size={13} />}
+                    tutorialTarget={`override-tune-${nodeId}`}
                     ariaLabel={tune}
                     title={tune}
                     onClick={() => onTuneChapter(nodeId)}

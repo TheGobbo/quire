@@ -106,6 +106,8 @@ export function scrollElementIntoContainer(
     inline?: 'center' | 'start' | 'nearest';
     behavior?: ScrollBehavior;
     container?: HTMLElement | null;
+    /** Center a group of rows through this one if they fit, otherwise keep the first in view. */
+    centerThrough?: Element;
     /** A fragment to center when the full target is taller than the visible scroll area. */
     fallbackRect?: ScrollRectLike;
   } = {},
@@ -141,13 +143,16 @@ export function scrollElementIntoContainer(
     let nextTop: number | null = null;
     if (block === 'center') {
       const availH = Math.max(1, height - padTop - padBottom);
-      let offset = padTop + Math.max(0, availH - tRect.height) / 2;
+      const span = opts.centerThrough ? opts.centerThrough.getBoundingClientRect().bottom - tRect.top : tRect.height;
+      const focusHeight = span > tRect.height && span <= availH ? span : tRect.height;
+      let offset = padTop + Math.max(0, availH - focusHeight) / 2;
       // A nested scroller can extend beyond its parent. Give up padding before clipping a fitting target.
       const clip = clipRectToScrollAncestors(yContainer, cRect);
       if (clip) {
         const top = Math.max(stickyBottom, clip.top - cRect.top);
         const bottom = Math.min(height, clip.bottom - cRect.top);
-        const rect = opts.fallbackRect && tRect.height > bottom - top ? opts.fallbackRect : tRect;
+        const fallback = opts.fallbackRect && tRect.height > bottom - top ? opts.fallbackRect : tRect;
+        const rect = focusHeight <= bottom - top ? { top: tRect.top, height: focusHeight } : fallback;
         const start = offset + rect.top - tRect.top;
         if (rect.height <= bottom - top && (start < top || start + rect.height > bottom)) {
           offset += top + (bottom - top - rect.height) / 2 - start;
