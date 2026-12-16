@@ -234,8 +234,10 @@ function ParagraphHint({ practice }: { practice: ParagraphPractice }) {
   return (
     <div className={styles.msMarkerTag} id="tutorial-edit-hint">
       <span role="status">
-        {withStrong(t(wrong ? 'tutorial.wrongEdit' : 'edit.removeMeHint'), 'marker',
-          t('tutorial.literal', { text: practice.marker }))}
+        {practice.marker
+          ? withStrong(t(wrong ? 'tutorial.wrongEdit' : 'edit.removeMeHint'), 'marker',
+              t('tutorial.literal', { text: practice.marker }))
+          : t(wrong ? 'tutorial.step.edit.title' : 'common.apply')}
         {!touch && <> {t('tutorial.editUndo', { shortcut })}</>}
       </span>
       {wrong && (

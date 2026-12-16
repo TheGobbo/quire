@@ -2,7 +2,7 @@ import { useCallback, useMemo, useRef } from 'react';
 import { flushSync } from 'react-dom';
 import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import { modalDialogOpen } from '@/ui';
-import { SAMPLE_MANIFEST } from './manifest';
+import { SAMPLE_MANIFEST, type SampleManifest } from './manifest';
 import { firstChapterId, paragraphPhase, savedParagraphSound, type ParagraphPhase } from './steps';
 
 /** Phases in which the lesson keeps the paragraph's editor open. */
@@ -11,7 +11,8 @@ const EDITING: ReadonlySet<ParagraphPhase> = new Set(['remove', 'wrong', 'save',
 export type ParagraphPractice = ReturnType<typeof useParagraphPractice>;
 
 /** The lesson owns one paragraph. Opening the guide on another step never activates an editor. */
-export function useParagraphPractice(active: boolean, sample = SAMPLE_MANIFEST) {
+export function useParagraphPractice(active: boolean, edition: SampleManifest | null = SAMPLE_MANIFEST) {
+  const sample = edition ?? SAMPLE_MANIFEST;
   const store = useStudioStoreApi();
   const { phase, key, visit } = useStudioShallow((s) => {
     const phase: ParagraphPhase = active && s.tutorialBookOpen && s.canvasView === 'edit'
@@ -49,11 +50,14 @@ export function useParagraphPractice(active: boolean, sample = SAMPLE_MANIFEST) 
       // A new draft inherits the target of the one it replaces, so drop a misplaced draft first.
       s.setTextDraft(key, null);
       // Recovery from a saved mistake is an editable draft. Only the learner's Apply writes the book.
-      if (!sound) s.setTextDraft(key, { value: sample.markerParagraph, format: 'plain' });
+      if (!sound) {
+        const value = edition?.markerParagraph ?? sample.markerParagraph.replace(`${sample.markerText} `, '');
+        s.setTextDraft(key, { value, format: 'plain' });
+      }
     });
     selectMarker();
-  }, [key, sample, selectMarker, store, visit]);
+  }, [edition, key, sample, selectMarker, store, visit]);
 
-  return useMemo(() => ({ phase, key, marker: sample.markerText, restore, selectMarker, inputRef }),
-    [phase, key, sample, restore, selectMarker, inputRef]);
+  return useMemo(() => ({ phase, key, marker: edition?.markerText, restore, selectMarker, inputRef }),
+    [phase, key, edition, restore, selectMarker, inputRef]);
 }

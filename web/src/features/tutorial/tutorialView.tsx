@@ -36,16 +36,21 @@ export function markStates(count: number, current: number, skipped: readonly num
 
 // Translate the sentence as a whole. Only the requested choices and literal text get quotes.
 function RowText({ row, label = row.label, chapter, sample = SAMPLE_MANIFEST }: {
-  sample?: SampleManifest;
+  sample?: SampleManifest | null;
   row: TutorialRow;
   label?: MessageKey;
   chapter?: string;
 }) {
   const { t } = useI18n();
+  if (row.id === 'edit.fixParagraph' && sample === null) {
+    if (label === 'tutorial.row.openText') return t('topbar.viewEdit');
+    if (label === 'tutorial.wrongEdit') return t('tutorial.restoreParagraph');
+    if (label === row.label) return t('tutorial.step.edit.title');
+  }
   return t(label).split(/\{(\w+)\}/u).map((part, i) => {
     if (i % 2 === 0) return part;
     const key = row.labelParams?.[part];
-    const text = part === 'marker' ? sample.markerText : part === 'chapter' ? chapter : key && t(key);
+    const text = part === 'marker' ? sample?.markerText : part === 'chapter' ? chapter : key && t(key);
     if (!text) return `{${part}}`;
     return part === 'value' || part === 'command' || part === 'marker' || part === 'chapter'
       ? <strong key={i} className={styles.value}>{t('tutorial.literal', { text })}</strong>
@@ -77,7 +82,7 @@ export interface GuideState {
   /** What opens the dialog the current row works in, while that dialog is closed. */
   reopen?: MessageKey | null;
   quotes?: QuoteExample;
-  sample?: SampleManifest;
+  sample?: SampleManifest | null;
   hasMarker?: boolean;
   reviewing?: boolean;
   options?: NonNullable<TutorialSlice['activeModal']>['kind'];
@@ -210,7 +215,7 @@ function LessonContext({ step, state }: { step: TutorialStep; state: GuideState 
   if (step.id === 'inspect' && state.latched > 0) return null;
   if (step.id === 'export' && state.latched > 0) return null;
   if (step.id === 'edit') {
-    if (state.practice === 'open' && !state.latched && state.hasMarker) return (
+    if (state.practice === 'open' && !state.latched && state.hasMarker && state.sample !== null) return (
       <>
         <p className={styles.excerptLead}>{t('tutorial.strayWord')}</p>
         <MarkerExcerpt sample={state.sample} />
@@ -255,7 +260,7 @@ function LessonResult({ state, compact = false, strip = false, showLines }: {
         </>
       )}
       {!endings && !widow && !orphan && summary}
-      {!compact && result === 'tutorial.result.saved' && <MarkerExcerpt sample={state.sample} saved />}
+      {!compact && state.sample !== null && result === 'tutorial.result.saved' && <MarkerExcerpt sample={state.sample} saved />}
       {!compact && changedQuotes && <QuoteExcerpt quote={quotes} applied />}
       {lines && showLines && (
         <QButton variant="ghost" size="xs" icon={<Eye size={14} />} testId="tutorial-show-lines"

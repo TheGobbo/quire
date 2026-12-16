@@ -8,13 +8,15 @@ import { createStudioStore, StudioStoreContext, useStudioSelector } from '@/stat
 import { makeChapter, makeEpubReport } from '@/state/store/testHarness';
 import { PHONE_LAYOUT_MEDIA_QUERY } from '@/ui';
 import { SAMPLE_MANIFEST as sample, sampleFor } from './manifest';
+import { TutorialProvider, useTutorial } from './TutorialRuntime';
+import { GuideBody } from './tutorialView';
 import { useParagraphPractice } from './useParagraphPractice';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 function Lesson({ active }: { active: boolean }) {
   const manifest = useStudioSelector((s) => sampleFor(s.activeChapter));
-  const practice = useParagraphPractice(active, manifest);
+  const practice = useParagraphPractice(active, manifest ?? sample);
   return <TextEditView practice={practice} />;
 }
 
@@ -43,16 +45,94 @@ function mountLesson() {
     host.remove();
     handle.dispose();
   });
-  return { host, render, store, chapter };
+  const guide = async () => {
+    await act(async () => root.render(
+      <I18nProvider initialLocale="en">
+        <StudioStoreContext.Provider value={store}>
+          <TutorialProvider><GuidedEdit /></TutorialProvider>
+        </StudioStoreContext.Provider>
+      </I18nProvider>,
+    ));
+  };
+  return { host, render, store, chapter, guide };
+}
+
+function GuidedEdit() {
+  const { step, state, actions, practice } = useTutorial();
+  const slice = useStudioSelector((s) => s);
+  const target = step?.rows[state.latched]?.ring(slice, { phone: false, practice: state.practice })[0];
+  return (
+    <div data-target={target}>
+      <GuideBody state={state} actions={actions} />
+      <TextEditView practice={practice} />
+    </div>
+  );
 }
 
 describe('tutorial paragraph editor', () => {
+  it('offers a clean draft without inventing a phrase after a damaged paragraph is reopened', async () => {
+    const { host, store, chapter, guide } = mountLesson();
+    const damaged = sample.markerParagraph.replace('PIZZA', 'REMOVE');
+    chapter.blocks[0].text = damaged;
+    await guide();
+    const row = () => host.querySelector('[data-testid="tutorial-row-edit.fixParagraph"]')!.textContent!;
+    expect(row()).not.toMatch(/PIZZA|REMOVE ME/);
+    await act(async () => store.setState({ canvasView: 'edit' }));
+    expect(row()).toContain('Restore paragraph');
+    expect(host.querySelector('#tutorial-edit-hint')?.textContent).not.toMatch(/PIZZA|REMOVE ME/);
+    act(() => host.querySelector<HTMLButtonElement>('[data-tutorial-target="tutorial-restore-paragraph"]')!.click());
+    expect(store.getState().textDrafts['1:0']?.value).toBe(sample.markerParagraph.replace('PIZZA ', ''));
+    expect(store.getState().activeChapter?.blocks[0].text).toBe(damaged);
+    expect(row()).toContain('Apply');
+    expect(host.querySelector('[data-target]')?.getAttribute('data-target')).toBe('save-block-1-0');
+  });
+
+  it.each(['PIZZA', 'REMOVE ME'])('remembers %s across Apply, Back and Undo, but never across books', async (marker) => {
+    const { host, store, chapter, guide } = mountLesson();
+    const original = sample.markerParagraph.replace(sample.markerText, marker);
+    const corrected = original.replace(marker + ' ', '');
+    const withText = (text: string) => ({ ...chapter, blocks: [{ ...chapter.blocks[0], text }, chapter.blocks[1]] });
+    const lesson = () => host.querySelector('[data-testid="tutorial-row-edit.fixParagraph"]')!.textContent!;
+    const target = () => host.querySelector('[data-target]')?.getAttribute('data-target');
+    const selected = () => {
+      const field = host.querySelector('textarea')!;
+      return field.value.slice(field.selectionStart, field.selectionEnd);
+    };
+    store.setState({ activeChapter: withText(original) });
+    await guide();
+    expect(lesson()).toContain(marker);
+    await act(async () => store.setState({ canvasView: 'edit', activeChapter: withText(corrected) }));
+    expect(host.querySelector('del')?.textContent).toBe(marker);
+    await act(async () => store.setState({ tutorialStep: 2 }));
+    await act(async () => store.setState({ tutorialStep: 1 }));
+    expect(lesson()).toContain(marker);
+    await act(async () => store.setState({ activeChapter: withText(original), canvasView: 'edit' }));
+    expect(selected()).toBe(marker + ' ');
+    expect(target()).toBe('block-editor-1-0');
+    act(() => store.setState({ activeChapter: withText(original.slice(24)) }));
+    expect(target()).toBe('tutorial-restore-paragraph');
+    act(() => host.querySelector<HTMLButtonElement>('[data-tutorial-target="tutorial-restore-paragraph"]')!.click());
+    expect(target()).toBe('block-editor-1-0');
+    expect(selected()).toBe(marker + ' ');
+
+    // A saved correction cannot identify its edition on a fresh run. Undo can.
+    await act(async () => store.setState({
+      tutorialRunId: 2, activeChapter: withText(corrected), textDrafts: {}, projectGen: 2,
+    }));
+    expect(lesson()).not.toMatch(/PIZZA|REMOVE ME/);
+    await act(async () => store.setState({ canvasView: 'edit', activeChapter: withText(original) }));
+    expect(selected()).toBe(marker + ' ');
+    expect(lesson()).toContain(marker);
+    expect(target()).toBe('block-editor-1-0');
+  });
+
+
   it('guides an earlier edition by the actual planted phrase without rewriting the saved paragraph', () => {
     const { host, render, store, chapter } = mountLesson();
     const original = sample.markerParagraph.replace(sample.markerText, 'REMOVE ME');
     chapter.blocks[0].text = original;
     const other = { ...chapter, blocks: [{ ...chapter.blocks[0], text: 'REMOVE ME in a different sentence' }] };
-    expect(sampleFor(other)).toBe(sample);
+    expect(sampleFor(other)).toBeNull();
     render(true);
     const field = host.querySelector('textarea')!;
     expect(field.value.slice(field.selectionStart, field.selectionEnd)).toBe('REMOVE ME ');
