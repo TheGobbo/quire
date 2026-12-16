@@ -876,6 +876,25 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expectPinnedTask(page, 'Tighten spacing');
   });
 
+  test('Tune keeps the editor and Next reachable and follows the chapter from empty Sheets', async ({ page }) => {
+    await openTutorialBook(page, { width: 1366, height: 768 });
+    await jumpToStep(page, 5);
+    await expectRingOn(page, 'status-inspector-toggle');
+    await page.getByTestId('status-inspector-toggle').click();
+    // Opening the Inspector here leaves the image findings expanded above Chapter Overrides.
+    await expectRingOn(page, 'trailing-page-2');
+    await page.getByTestId('trailing-page-2').click();
+    await page.getByTestId('inspector-nudge-apply').click();
+    await expectRingOn(page, 'override-tune-6');
+    await page.getByTestId('view-mode-imposed').click();
+    await expect(page.getByTestId('imposed-empty-stage')).toBeVisible();
+    await inspectOtherChapter(page);
+    await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-canvas-view', 'spread');
+    await expect(page.getByTestId('craft-inspector-close')).toBeInViewport({ ratio: 1 });
+    await page.getByTestId('tutorial-next').click();
+    await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-tutorial-step', '6');
+  });
+
   test('Tighten spacing before seeing or previewing completes step 5 and leaves those two rows unticked', async ({
     page,
   }) => {

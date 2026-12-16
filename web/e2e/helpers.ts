@@ -612,18 +612,38 @@ export async function applyPreviewedEndings(page: Page) {
   await expectRingOn(page, 'override-tune-6');
 }
 
+/** Playwright's actionability scroll can rescue a button hidden behind the ribbon. Check it in place. */
+export async function expectOverrideInReach(page: Page) {
+  await expectRingOn(page, 'tutorial-next');
+  const inspector = page.getByTestId('craft-inspector');
+  await expect(inspector).toHaveJSProperty('scrollTop', 0);
+  for (const control of [
+    inspector.locator('[data-testid^="override-editor-"] > strong'),
+    inspector.getByTestId('override-leading-input'),
+    inspector.getByTestId('override-tracking-input'),
+    page.getByTestId('tutorial-next'),
+  ]) {
+    const hit = await control.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+    });
+    expect(hit, `${control} is clear of sticky headings and the ribbon`).toBe(true);
+  }
+}
+
 /** From the short ending in Chapter II, inspect VI without applying a second edit. */
 export async function inspectOtherChapter(page: Page) {
   const previous = await activeSpreadPage(page);
   await expectRingOn(page, 'override-tune-6');
   const row = page.getByTestId('override-row-6');
   const values = (await row.innerText()).match(/−[\d.]+/g)!.map((v) => -Number(v.slice(1)));
-  await row.getByRole('button', { name: /Tune.*Chapter VI/ }).click();
-  await expect(page.getByTestId('override-editor-6')).toBeInViewport();
+  const tune = (await row.getByRole('button', { name: /Tune.*Chapter VI/ }).boundingBox())!;
+  await page.mouse.click(tune.x + tune.width / 2, tune.y + tune.height / 2);
+  await expect(page.getByTestId('override-editor-6')).toBeVisible();
   await expect.poll(() => activeSpreadPage(page)).toBeGreaterThan(previous!);
   for (const [i, key] of ['leading', 'tracking'].entries()) {
     await expect.poll(async () => Number(await page.getByTestId(`override-${key}-input`).inputValue())).toBe(values[i]);
   }
   await expect(page.getByTestId('tutorial-result')).toContainText('only to this chapter');
-  await expectRingOn(page, 'tutorial-next');
+  await expectOverrideInReach(page);
 }

@@ -390,7 +390,14 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
       clearInspectorReveal();
       if (!target) return;
       target.focus({ preventScroll: true });
-      target.scrollIntoView({ block: link ? 'nearest' : 'start', behavior: 'auto' });
+      // A pinned heading no longer marks the start of its section. Only scroll the
+      // Inspector body, never the clipped dock that also holds the tutorial controls.
+      const container = scrollerRef.current;
+      if (link) {
+        scrollElementIntoContainer(link, { container, stickyHeader: head, block: 'nearest' });
+      } else if (target.parentElement) {
+        scrollElementIntoContainer(target.parentElement, { container, block: 'start' });
+      }
     });
     return () => window.cancelAnimationFrame(frame);
   }, [inspectorReveal, clearInspectorReveal, changedChapters]);

@@ -7,6 +7,7 @@ import {
   dismissVisibleNotices,
   exerciseWidows,
   expectBackLayerReleased,
+  expectOverrideInReach,
   expectRingOn,
   expectTutorialStepDone,
   importEpubFromWelcome,
@@ -1460,9 +1461,7 @@ for (const locale of ['de', 'es']) {
       await expectRingOn(page, (await tune.getAttribute('data-tutorial-target'))!);
       await expectSpacingChangesClear(page);
       await tune.tap();
-      await expect(page.getByTestId('override-leading-input')).toBeInViewport();
-      await expect(page.getByTestId('override-tracking-input')).toBeInViewport();
-      await expectRingOn(page, 'tutorial-next');
+      await expectOverrideInReach(page);
     });
   });
 }

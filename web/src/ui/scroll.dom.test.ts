@@ -4,6 +4,30 @@ import { scrollElementIntoContainer } from './scroll';
 
 afterEach(() => document.body.replaceChildren());
 
+it('reveals a link below its own section heading without moving the outer panel', () => {
+  const panel = document.body.appendChild(document.createElement('aside'));
+  panel.style.overflow = 'hidden';
+  const stage = panel.appendChild(document.createElement('div'));
+  const head = stage.appendChild(document.createElement('button'));
+  const link = stage.appendChild(document.createElement('a'));
+  Object.defineProperties(stage, { clientHeight: { value: 200 }, scrollHeight: { value: 1000 } });
+  stage.getBoundingClientRect = () => new DOMRect(0, 50, 200, 200);
+  stage.scrollTo = (options) => { stage.scrollTop = (options as ScrollToOptions).top!; };
+  link.getBoundingClientRect = () => new DOMRect(0, 450 - stage.scrollTop, 100, 24);
+
+  for (const height of [32, 44]) {
+    head.style.position = 'sticky';
+    head.getBoundingClientRect = () => new DOMRect(0, 50, 200, height);
+    for (const from of [0, 375, 750]) {
+      stage.scrollTop = from;
+      scrollElementIntoContainer(link, { container: stage, stickyHeader: head });
+      expect(link.getBoundingClientRect().top).toBeGreaterThanOrEqual(head.getBoundingClientRect().bottom);
+      expect(link.getBoundingClientRect().bottom).toBeLessThanOrEqual(stage.getBoundingClientRect().bottom);
+      expect(panel.scrollTop).toBe(0);
+    }
+  }
+});
+
 it('centers a fitting target in the visible space only when padding would clip it', () => {
   const outer = document.createElement('div');
   const stage = document.createElement('div');

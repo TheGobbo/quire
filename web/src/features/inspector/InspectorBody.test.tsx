@@ -72,11 +72,15 @@ it.each([false, true])('reveals saved tutorial changes once without disturbing a
     act(mount);
     changes = [first];
     await showOverrides();
-    expect(document.activeElement).toBe(host.querySelector('[data-testid="inspector-tab-overrides"]'));
+    const head = host.querySelector('[data-testid="inspector-tab-overrides"]')!;
+    expect(document.activeElement).toBe(head);
+    expect(reveal).toHaveBeenLastCalledWith(head.parentElement, {
+      block: 'start', container: host.querySelector('[data-testid="craft-inspector-body"]'),
+    });
     changes = undefined;
     act(mount);
     expect(marked()).toEqual([]);
-    expect(reveal).toHaveBeenCalledTimes(1);
+    expect(reveal).toHaveBeenCalledTimes(2);
   } finally {
     act(() => root.unmount());
     handle.dispose();
