@@ -2175,6 +2175,8 @@
   "pageDesign.reasonEndReplaced": "A arte substitui o texto tipográfico nesta página",
   "pageDesign.reasonEpigraphOnly": "A linha de atribuição está disponível apenas para páginas de epígrafe",
   "pageDesign.reasonFixedPlace": "As páginas padrão têm posição fixa no livro",
+  "pageDesign.overwriteReset": "O enquadramento desta página volta ao padrão, mesmo com a mesma imagem. Desfazer restaura o enquadramento e mantém a imagem nova.",
+  "pageDesign.overwriteOthers": "As outras páginas com esta imagem mantêm o próprio enquadramento.",
   "pageDesign.reasonLeafBothSides": "Uma folha em branco imprime frente e verso",
   "pageDesign.reasonNeverListed": "Esta página nunca é listada no Sumário",
   "pageDesign.reasonNoArtwork": "Escolha uma imagem de arte primeiro",

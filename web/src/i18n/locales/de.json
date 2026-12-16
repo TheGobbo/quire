@@ -2175,6 +2175,8 @@
   "pageDesign.reasonEndReplaced": "Die Grafik ersetzt den gesetzten Text auf dieser Seite",
   "pageDesign.reasonEpigraphOnly": "Die Quellenzeile ist nur für Motto-Seiten verfügbar",
   "pageDesign.reasonFixedPlace": "Standardseiten haben feste Positionen im Buch",
+  "pageDesign.overwriteReset": "Der Ausschnitt dieser Seite wird zurückgesetzt, auch bei identischem Bild. Rückgängig stellt den Ausschnitt wieder her und behält das neue Bild.",
+  "pageDesign.overwriteOthers": "Andere Seiten mit diesem Bild behalten ihren Ausschnitt.",
   "pageDesign.reasonLeafBothSides": "Ein leeres Blatt belegt Vorder- und Rückseite",
   "pageDesign.reasonNeverListed": "Diese Seite wird nicht im Inhalt aufgeführt",
   "pageDesign.reasonNoArtwork": "Wähle zuerst eine Grafik aus",

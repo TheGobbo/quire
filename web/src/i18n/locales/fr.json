@@ -2175,6 +2175,8 @@
   "pageDesign.reasonEndReplaced": "L'illustration remplace le texte typographique sur cette page",
   "pageDesign.reasonEpigraphOnly": "La mention de source n'est disponible que pour les épigraphes",
   "pageDesign.reasonFixedPlace": "Les pages intégrées ont une position fixe dans le livre",
+  "pageDesign.overwriteReset": "Le cadrage de cette page est réinitialisé, même pour une image identique. Annuler rétablit le cadrage et conserve la nouvelle image.",
+  "pageDesign.overwriteOthers": "Les autres pages avec cette image conservent leur cadrage.",
   "pageDesign.reasonLeafBothSides": "Un feuillet blanc imprime recto et verso",
   "pageDesign.reasonNeverListed": "Cette page ne figure jamais dans la table des matières",
   "pageDesign.reasonNoArtwork": "Choisissez d'abord une illustration",

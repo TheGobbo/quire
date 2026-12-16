@@ -358,6 +358,51 @@ test('a drag belongs to the artwork in view even if a peer replaces it before co
   await peer.close();
 });
 
+test('replacing artwork two pages share says which framing resets, and Undo brings it back', async ({ page }) => {
+  const id = (name: string) => page.getByTestId(name);
+  const framings = async () => {
+    await id('book-pages-close').click();
+    await id('ribbon-tab-file').click();
+    const [archive] = await Promise.all([page.waitForEvent('download'), id('ribbon-export-archive').click()]);
+    const files = extractZipEntries(await readDownloadBuffer(archive));
+    const { title_page_framing, end_page_framing } =
+      JSON.parse(files.find((f) => f.name === 'project.json')!.data.toString()).volumes[0].layout;
+    return { title: title_page_framing?.zoom ?? 1, end: end_page_framing?.zoom ?? 1 };
+  };
+  const openPages = async (card: 'title' | 'end') => {
+    await id('ribbon-tab-edit').click();
+    await id('ribbon-book-pages').click();
+    await id(`book-pages-card-${card}`).click();
+    await id('book-pages-tab-artwork').click();
+  };
+  const plate = { name: 'shared.png', mimeType: 'image/png', buffer: buildSamplePng(640, 320) };
+  const scale = id('page-design-scale-input');
+  const prompt = id('page-design-overwrite-confirm');
+
+  await openStudio(page);
+  await importEpubFromWelcome(page, 'shared.epub', buildSampleEpub({ title: 'Shared plate' }), 'Shared plate');
+  await openPages('title');
+  await id('page-design-file-input').setInputFiles(plate);
+  await scale.fill('150');
+  await scale.press('Enter');
+  await id('book-pages-card-end').click();
+  await id('page-design-artwork-select').click();
+  await page.getByRole('option', { name: /shared/ }).click();
+  await scale.fill('130');
+  await scale.press('Enter');
+  expect(await framings()).toEqual({ title: 1.5, end: 1.3 });
+
+  await openPages('title');
+  await id('page-design-file-input').setInputFiles(plate);
+  await expect(prompt).toContainText('This page\'s framing resets, even for the same image.');
+  await expect(prompt).toContainText('Other pages with this image keep their framing.');
+  await id('confirm-page-design-overwrite').click();
+  await expect(scale).toHaveValue('100');
+  expect(await framings()).toEqual({ title: 1, end: 1.3 });
+  await id('btn-undo').click();
+  expect(await (async () => { await openPages('title'); return framings(); })()).toEqual({ title: 1.5, end: 1.3 });
+});
+
 test('page artwork uses the printed SVG ratio for fields, frame and drag at every preview scale', async ({ page }) => {
   const id = (name: string) => page.getByTestId(name);
   await openStudio(page);

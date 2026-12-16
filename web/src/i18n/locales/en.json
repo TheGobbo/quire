@@ -2175,6 +2175,8 @@
   "pageDesign.reasonEndReplaced": "Artwork replaces the typographic text on this page",
   "pageDesign.reasonEpigraphOnly": "Source line is available only for epigraph pages",
   "pageDesign.reasonFixedPlace": "Built-in pages have fixed positions in the book",
+  "pageDesign.overwriteReset": "This page's framing resets, even for the same image. Undo restores the framing and keeps the new image.",
+  "pageDesign.overwriteOthers": "Other pages with this image keep their framing.",
   "pageDesign.reasonLeafBothSides": "A blank leaf prints both recto and verso sides",
   "pageDesign.reasonNeverListed": "This page is never listed in Contents",
   "pageDesign.reasonNoArtwork": "Choose an artwork image first",

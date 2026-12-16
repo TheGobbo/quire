@@ -2175,6 +2175,8 @@
   "pageDesign.reasonEndReplaced": "El arte reemplaza el texto tipográfico en esta página",
   "pageDesign.reasonEpigraphOnly": "La línea de atribución solo está disponible en páginas de epígrafe",
   "pageDesign.reasonFixedPlace": "Las páginas integradas tienen posición fija en el libro",
+  "pageDesign.overwriteReset": "El encuadre de esta página se restablece, incluso con la misma imagen. Deshacer recupera el encuadre y conserva la imagen nueva.",
+  "pageDesign.overwriteOthers": "Las demás páginas con esta imagen conservan su encuadre.",
   "pageDesign.reasonLeafBothSides": "Una hoja en blanco imprime ambas caras",
   "pageDesign.reasonNeverListed": "Esta página nunca se incluye en el Índice",
   "pageDesign.reasonNoArtwork": "Elige primero una imagen de arte",
