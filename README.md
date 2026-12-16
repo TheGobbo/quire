@@ -41,8 +41,10 @@ If other drafts remain or a paragraph needs correction, choose **Review drafts**
 
 - **Browser Mode** automatically saves applied changes in this browser. Save confirms the latest
   copy in Browser Storage. Clearing site data can remove these books.
-- **Local Native** saves to the Local Bookshelf on this computer. Use **File > Bookshelf** to
-  label a checkpoint. An unsaved recovery draft is temporary.
+- **Local Native** saves to the Local Bookshelf on this computer. An unsaved recovery draft
+  is temporary. Use **File > Bookshelf** to label a checkpoint. Quire keeps up to eight
+  checkpoints per book. Labelled checkpoints take priority, and automatic backups use the
+  remaining slots. A ninth labelled checkpoint replaces the oldest labelled one.
 
 Reopen saved books from the start screen or Bookshelf. **File > Download .quire** makes a
 portable backup of the applied changes. It leaves the bookshelf and recovery draft unchanged.

@@ -16,6 +16,7 @@ use crate::host::{HostOpError, PendingFile};
 mod save;
 
 const MAX_CHECKPOINTS: usize = 8;
+const AUTO_TAG: &str = "auto";
 static SLUG_FALLBACK_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -351,7 +352,7 @@ fn commit_bookshelf_save_at(
         && !unchanged
         && !latest_checkpoint_matches(&cp_dir, previous, None)
     {
-        save.checkpoint(now_unix, "auto", |path| {
+        save.checkpoint(now_unix, AUTO_TAG, |path| {
             PendingFile::copy(&current_path, path)
         })?;
     }
@@ -566,13 +567,34 @@ fn list_checkpoints(cp_dir: &Path) -> Vec<String> {
     names
 }
 
-/// Deletes the oldest checkpoints beyond the `keep` newest.
-fn prune_old_checkpoints(cp_dir: &Path, keep: usize) {
-    let mut names = list_checkpoints(cp_dir);
-    if names.len() <= keep {
-        return;
+/// Plan metadata and cleanup together. Labels have first claim on the eight
+/// slots, but the restore list stays newest first across both kinds of save.
+fn checkpoint_retention(names: Vec<String>) -> (Vec<String>, Vec<String>) {
+    if names.len() <= MAX_CHECKPOINTS {
+        return (names, Vec::new());
     }
-    for old in names.drain(keep..) {
+    let mut labeled = names
+        .iter()
+        .filter(|name| !checkpoint_has_tag(name, AUTO_TAG))
+        .count()
+        .min(MAX_CHECKPOINTS);
+    let mut automatic = MAX_CHECKPOINTS - labeled;
+    names.into_iter().partition(|name| {
+        let slots = if checkpoint_has_tag(name, AUTO_TAG) {
+            &mut automatic
+        } else {
+            &mut labeled
+        };
+        if *slots == 0 {
+            return false;
+        }
+        *slots -= 1;
+        true
+    })
+}
+
+fn prune_old_checkpoints(cp_dir: &Path, obsolete: Vec<String>) {
+    for old in obsolete {
         let _ = fs::remove_file(cp_dir.join(old));
     }
 }
@@ -650,6 +672,9 @@ fn sanitize_checkpoint_tag(raw: &str) -> Option<String> {
     let clean = quire_core::slugify_ascii(trimmed, 48);
     if clean.is_empty() {
         Some("tagged".to_string())
+    } else if clean == AUTO_TAG {
+        // A user label must never enter rolling history. Slugs cannot contain '_'.
+        Some("_auto".to_string())
     } else {
         Some(clean)
     }
@@ -911,7 +936,8 @@ mod tests {
         for i in 1..=MAX_CHECKPOINTS * 2 {
             let name = unique_checkpoint_name(&tmp, 800 - i as u64, "draft").unwrap();
             fs::write(tmp.join(&name), i.to_string()).unwrap();
-            prune_old_checkpoints(&tmp, MAX_CHECKPOINTS);
+            let (_, obsolete) = checkpoint_retention(list_checkpoints(&tmp));
+            prune_old_checkpoints(&tmp, obsolete);
             assert_eq!(list_checkpoints(&tmp)[0], name);
         }
         let _ = fs::remove_dir_all(tmp);
@@ -1004,7 +1030,8 @@ mod tests {
         assert_eq!(entry.checkpoints, newest_first);
 
         // Pruning to eight drops the four oldest (`0001`..`0004`).
-        prune_old_checkpoints(&cp_dir, MAX_CHECKPOINTS);
+        let (_, obsolete) = checkpoint_retention(list_checkpoints(&cp_dir));
+        prune_old_checkpoints(&cp_dir, obsolete);
         assert_eq!(list_checkpoints(&cp_dir), newest_first[..MAX_CHECKPOINTS]);
         for dropped in &written[..4] {
             assert!(!cp_dir.join(dropped).exists(), "{dropped} should be pruned");
@@ -1068,6 +1095,67 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn routine_saves_preserve_labels_and_use_remaining_slots_for_recent_revisions() {
+        let root = std::env::temp_dir().join(format!("quire-shelf-labels-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for labels in 1..=MAX_CHECKPOINTS {
+            let id = format!("book-{labels}");
+            let dir = root.join(&id);
+            let write = |revision: usize, label: Option<&str>| {
+                commit_bookshelf_save_at(
+                    &root,
+                    SourceKind::default(),
+                    None,
+                    "Book".into(),
+                    Vec::new(),
+                    1,
+                    0,
+                    &ShelfArchive::new(&[revision as u8]),
+                    id.clone(),
+                    label,
+                    100,
+                    None,
+                )
+                .unwrap()
+            };
+            let mut named = Vec::new();
+            for i in 0..labels {
+                let label = ["proof", "auto", "not-auto", "auto-2"][i % 4];
+                named.push(write(i, Some(label)).checkpoints[0].clone());
+            }
+            named.reverse();
+            for revision in labels..labels + MAX_CHECKPOINTS + 3 {
+                let entry = write(revision, None);
+                let names = entry.checkpoints;
+                assert_eq!(names, read_entry(&dir).unwrap().unwrap().checkpoints);
+                assert_eq!(names, list_checkpoints(&dir.join("checkpoints")));
+                assert!(
+                    names.ends_with(&named),
+                    "lost a label on save {revision}: {names:?}"
+                );
+                let automatic = (revision - labels).min(MAX_CHECKPOINTS - labels);
+                assert_eq!(names.len(), labels + automatic);
+                let versions: Vec<_> = names
+                    .iter()
+                    .map(|name| {
+                        read_bookshelf_archive_in(&root, &id, Some(name)).unwrap()[0] as usize
+                    })
+                    .collect();
+                let expected: Vec<_> = (revision - automatic..revision)
+                    .rev()
+                    .chain((0..labels).rev())
+                    .collect();
+                assert_eq!(versions, expected);
+                assert_eq!(
+                    read_bookshelf_archive_in(&root, &id, None).unwrap(),
+                    [revision as u8]
+                );
+            }
+        }
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
