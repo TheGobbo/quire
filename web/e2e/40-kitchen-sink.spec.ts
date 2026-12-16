@@ -4,6 +4,7 @@ import type { ViteDevServer } from 'vite';
 import { kitchenPath, sampleText, type KitchenCase } from '../src/dev/kitchenCase';
 import { SUPPORTED_LOCALES } from '../src/i18n/registry';
 import type { LayoutAudit } from '../src/ui/agent';
+import { segmentedChoiceFaults } from './helpers';
 import { expect, test, type Locator, type Page } from './test';
 
 // The Kitchen Sink lives only on the dev server. Share one isolated instance across input modes.
@@ -173,6 +174,37 @@ for (const hasTouch of [false, true]) {
     });
   });
 }
+
+test('Property-sheet choices stay whole and reachable as language, width and text size change', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.goto(new URL('kitchen-sink', server.resolvedUrls!.local[0]).href);
+  const choices = page.getByTestId('ks-opt-client').getByRole('radio');
+  await expect(choices).toHaveCount(4);
+  const rootSize = await page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize));
+  for (const { code, label } of SUPPORTED_LOCALES) {
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
+    await page.getByTestId('ks-locale-select').click();
+    await page.getByRole('option', { name: label, exact: true }).click();
+    await expect(page.locator('html')).toHaveAttribute('lang', code);
+    for (const width of [320, 360, 390, 401]) {
+      for (const scale of [1, 1.25, 1.5]) {
+        await page.setViewportSize({ width, height: 844 });
+        await page.evaluate(async (px) => {
+          document.documentElement.style.fontSize = `${px}px`;
+          await document.fonts.ready;
+        }, rootSize * scale);
+        const where = `${code} at ${width}px, ${scale * 100}% text`;
+        expect(await segmentedChoiceFaults(choices), where).toEqual([]);
+        // Arrowing to the last choice shows its focus ring.
+        await choices.first().click();
+        for (let step = 1; step < 4; step++) await page.keyboard.press('ArrowRight');
+        await expect(choices.last()).toBeFocused();
+        expect(await choices.last().evaluate((el) => getComputedStyle(el).outlineStyle), where).not.toBe('none');
+      }
+    }
+  }
+});
 
 function catalog(locale: string): Record<string, string> {
   return JSON.parse(readFileSync(new URL(`../src/i18n/locales/${locale}.json`, import.meta.url), 'utf8'));

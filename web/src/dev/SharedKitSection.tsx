@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useI18n } from '@/i18n';
 import {
   DRAG_HIT_TARGET_PX,
   type OptionsBoundsMap,
@@ -37,6 +38,7 @@ interface OptionsDemoValues {
   headCase: 'as_written' | 'small_caps';
   ornamentGlyph: string;
   accentTargets: { headings: boolean; rules: boolean };
+  client: 'codex' | 'antigravity' | 'claude' | 'json';
 }
 
 const OPTIONS_DEMO_BOUNDS: OptionsBoundsMap<OptionsDemoValues> = {
@@ -50,9 +52,11 @@ const OPTIONS_DEMO_DEFAULTS: OptionsDemoValues = {
   headCase: 'small_caps',
   ornamentGlyph: '* * *',
   accentTargets: { headings: true, rules: false },
+  client: 'codex',
 };
 
 export function SharedKitSection() {
+  const { t } = useI18n();
   const [stageTab, setStageTab] = useState<StageTab>('chapter');
   const [stagePending, setStagePending] = useState(false);
   const [stageError, setStageError] = useState(false);
@@ -193,6 +197,18 @@ export function SharedKitSection() {
           },
         ],
       },
+      {
+        id: 'client',
+        label: t('settings.mcpClient'),
+        control: 'segment',
+        testId: 'ks-opt-client',
+        options: [
+          { value: 'codex', label: t('settings.mcpProviderCodex') },
+          { value: 'antigravity', label: t('settings.mcpProviderAntigravity') },
+          { value: 'claude', label: t('settings.mcpProviderClaude') },
+          { value: 'json', label: t('settings.mcpProviderJson') },
+        ],
+      },
     ],
   };
 
@@ -221,7 +237,8 @@ export function SharedKitSection() {
     optValues.headCase === OPTIONS_DEMO_DEFAULTS.headCase &&
     optValues.ornamentGlyph === OPTIONS_DEMO_DEFAULTS.ornamentGlyph &&
     optValues.accentTargets.headings === OPTIONS_DEMO_DEFAULTS.accentTargets.headings &&
-    optValues.accentTargets.rules === OPTIONS_DEMO_DEFAULTS.accentTargets.rules;
+    optValues.accentTargets.rules === OPTIONS_DEMO_DEFAULTS.accentTargets.rules &&
+    optValues.client === OPTIONS_DEMO_DEFAULTS.client;
 
   const dryRun = useSingleFlightDryRun<number, { value: number; state_version: number }>({
     execute: (n) =>
