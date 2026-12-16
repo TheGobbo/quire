@@ -22,7 +22,7 @@ import { useImposeOptionsSpotlight, useRibbonSpotlight } from '@/features/ribbon
 import { useTutorialSpacing } from '@/features/tutorial/TutorialRuntime';
 import { useI18n } from '@/i18n';
 import { nodeDisplayTitle } from '@/state/structureTree';
-import { type InspectorPeekItem, type InspectorTabId, useStudioShallow } from '@/state/studioStore';
+import { type InspectorPeekItem, type InspectorTabId, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import {
   QBadge,
   QButton,
@@ -373,8 +373,10 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
 
   // A phone sheet takes initial focus on mount. Reveal the requested row after that,
   // keeping the focused link and its warning clear of the sticky heading.
+  const storeApi = useStudioStoreApi();
   useEffect(() => {
     if (!inspectorReveal) return;
+    const seeding = storeApi.getState().inspectorSeedOverride !== null;
     const frame = window.requestAnimationFrame(() => {
       const { section, item } = inspectorReveal;
       const head = headRefs.current[section];
@@ -405,7 +407,10 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
       const target = link || head;
       clearInspectorReveal();
       if (!target) return;
-      target.focus({ preventScroll: true });
+      // A seeded Tune has already focused the first field it filled in.
+      if (link || !seeding || !head?.parentElement?.contains(document.activeElement)) {
+        target.focus({ preventScroll: true });
+      }
       // A pinned heading no longer marks the start of its section. Only scroll the
       // Inspector body, never the clipped dock that also holds the tutorial controls.
       const container = scrollerRef.current;
@@ -416,7 +421,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
       }
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [inspectorReveal, clearInspectorReveal, changedChapters, holdInView]);
+  }, [inspectorReveal, clearInspectorReveal, changedChapters, holdInView, storeApi]);
 
   const handleRunNudge = useCallback(
     async (dryRun: boolean) => {
