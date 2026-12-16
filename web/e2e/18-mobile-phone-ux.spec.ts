@@ -541,7 +541,6 @@ test.describe('Mobile & phone UX invariants', () => {
     for (const [query, target] of [
       ['rename', 'ribbon-rename-node'],
       ['trim', 'select-trim-preset'],
-      ['inner margin', 'input-margin-inner'],
       ['font size', 'input-font-size'],
       ['line spacing', 'input-leading'],
       ['indent', 'input-indent'],
@@ -605,6 +604,8 @@ test.describe('Mobile & phone UX invariants', () => {
       await expect(options).toBeHidden();
     }
     for (const [query, target, view] of [
+      ['inner margin', 'input-margin-inner-dialog', 'body'],
+      ['bottom margin', 'input-margin-bottom-dialog', 'body'],
       ['scene break', 'input-scene-break-glyph', 'body'],
       ['drop cap', 'select-drop-cap', 'chapter'],
     ] as const) {

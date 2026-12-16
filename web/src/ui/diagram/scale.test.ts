@@ -9,6 +9,7 @@ import {
   fitWordInBox,
   letterWidth,
   mapSchematic,
+  softClamp,
   packText,
 } from './scale';
 
@@ -73,6 +74,24 @@ describe('schematic diagram scale invariants', () => {
     const quarter = mapSchematic(25, spec);
     const linearQuarter = spec.lo + (spec.hi - spec.lo) * 0.25;
     expect(quarter).toBeGreaterThan(linearQuarter);
+  });
+
+  it('softClamp stays inside its limits without a flat end', () => {
+    expect(softClamp(0, 10, 60)).toBe(10);
+    expect(softClamp(-5, 10, 60)).toBe(10);
+    expect(softClamp(Number.NaN, 10, 60)).toBe(10);
+    let prev = 10;
+    for (const value of [0.5, 2, 8, 20, 40, 60, 120, 500]) {
+      const drawn = softClamp(value, 10, 60);
+      expect(drawn, String(value)).toBeGreaterThan(prev);
+      expect(drawn, String(value)).toBeLessThan(60);
+      prev = drawn;
+    }
+    // A floor above the ceiling still leaves every step visible, as it does in `mapSchematic`.
+    expect(softClamp(0, 30, 20)).toBe(30);
+    expect(softClamp(20, 30, 20)).toBeGreaterThan(32);
+    expect(softClamp(40, 30, 20)).toBeGreaterThan(softClamp(20, 30, 20));
+    expect(softClamp(500, 30, 20)).toBeLessThan(42);
   });
 
   it('budgets shared room without breaking ordering or floors', () => {
