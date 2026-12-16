@@ -3,6 +3,7 @@ import {
   extractCoreStructKeys,
   verifyOptionsBounds,
   verifyOptionsEnumSets,
+  verifyOptionsHelp,
   verifyOptionsParts,
   verifyOptionsRevealSelectors,
   verifyOptionsStructure,
@@ -125,6 +126,27 @@ describe('Options definition contract verifier (ui/options layer-pure)', () => {
     expect(verifyOptionsParts(broken, DEMO_VALUES, ['margin']).violations).toHaveLength(1);
     expect(verifyOptionsStructure(broken, DEMO_VALUES).length).toBeGreaterThanOrEqual(2);
     expect(verifyOptionsEnumSets(DEMO_SECTIONS, DEMO_VALUES, { mode: ['a', 'c'] })).toHaveLength(1);
+
+    const explained: readonly OptionsSectionDef<DemoSpec, string, DemoView>[] = [
+      {
+        id: 's1',
+        label: 'One',
+        items: [
+          { id: 'tip', label: 'Tip', control: 'number', title: 'What it does' },
+          {
+            id: 'choices',
+            label: 'Choices',
+            control: 'select',
+            options: [{ value: 'a', label: 'A', title: 'What A does' }],
+            sub: [{ id: 'bare', label: 'Bare', control: 'switch' }],
+          },
+          { id: 'action', label: 'Action', control: 'button' },
+        ],
+      },
+    ];
+    expect(verifyOptionsHelp(explained, DEMO_VALUES)).toEqual(['field "bare" has no help tip']);
+    expect(verifyOptionsHelp(explained, DEMO_VALUES, ['bare'])).toEqual([]);
+    expect(verifyOptionsHelp(explained, DEMO_VALUES, ['bare', 'tip'])).toHaveLength(1);
 
     const sampleCore = `
       export type SampleStruct = {

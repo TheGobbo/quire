@@ -1317,6 +1317,129 @@ fn font_attribution_covers_body_script_fallback_even_when_heading_font_covers_sa
     assert!(after_digests.contains(&fallback_digest.as_str()));
 }
 
+/// A preview typesets one chapter, so its crash record names that chapter's fonts. Anything that
+/// is not a chapter with text keeps the whole volume's fonts.
+#[test]
+fn preview_font_attribution_follows_the_previewed_chapter() {
+    use quire_core::archive::export_project_archive;
+    use quire_core::model::{
+        Block, Inline, LiteraryNode, NodeId, NodeKind, Project, Work, WorkMetadata,
+    };
+    use quire_core::session::QuireSession;
+    use quire_core::typeset::font_bytes_digest;
+
+    let base = common::load_test_font_bytes().expect("bundled Liberation Serif");
+    let thai = rename_liberation_family_16(&with_thai_sample_cmap(&base), "Noto Looped Thai");
+    let thai_digest = font_bytes_digest(&thai);
+    let chapter = |id: u32, text: &str| LiteraryNode {
+        id: NodeId(id),
+        kind: NodeKind::Chapter,
+        title: format!("Chapter {id}"),
+        blocks: vec![Block::paragraph(vec![Inline::Text(text.into())])],
+        children: Vec::new(),
+    };
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "Two scripts".into(),
+            language: Some("en".into()),
+            ..Default::default()
+        },
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Part,
+            title: "Part".into(),
+            blocks: Vec::new(),
+            children: vec![chapter(2, "Plain English."), chapter(3, "ก")],
+        }],
+        ..Default::default()
+    };
+    let mut project = Project::from_work(work);
+    project.volumes[0].layout.font_family = "Liberation Serif".into();
+    let mut session = QuireSession::new();
+    session.add_font_bytes(base);
+    assert!(session.add_user_font_bytes("NotoLoopedThai.ttf", thai) > 0);
+    session
+        .load_project_archive(&export_project_archive(&project).unwrap())
+        .unwrap();
+
+    let names_thai = |session: &QuireSession, node: Option<u32>| {
+        session
+            .preview_active_font_refs(1, node.map(NodeId))
+            .iter()
+            .any(|font| font.digest == thai_digest)
+    };
+    // Asked twice in alternation, so one chapter's answer is never served for another.
+    for _ in 0..2 {
+        assert!(!names_thai(&session, Some(2)));
+        assert!(names_thai(&session, Some(3)));
+        assert!(names_thai(&session, None));
+        assert!(names_thai(&session, Some(1)));
+        assert_eq!(
+            session.preview_active_font_refs(1, Some(NodeId(1))),
+            session.referenced_active_font_refs(Some(1), &[])
+        );
+    }
+
+    session
+        .edit_block(NodeId(2), 0, "Now with ก.".into())
+        .unwrap();
+    assert!(names_thai(&session, Some(2)));
+}
+
+/// A chapter with sub-chapters opens a divider page in the printed book, where it has no label. Its
+/// preview prints the label, so the label's font belongs in the crash record.
+#[test]
+fn preview_font_attribution_includes_the_label_of_a_chapter_with_subchapters() {
+    use quire_core::archive::export_project_archive;
+    use quire_core::model::{
+        Block, ChapterLabelMode, Inline, LiteraryNode, NodeId, NodeKind, Project, Work,
+        WorkMetadata,
+    };
+    use quire_core::session::QuireSession;
+    use quire_core::typeset::font_bytes_digest;
+
+    let base = common::load_test_font_bytes().expect("bundled Liberation Serif");
+    let thai = rename_liberation_family_16(&with_thai_sample_cmap(&base), "Noto Looped Thai");
+    let thai_digest = font_bytes_digest(&thai);
+    let chapter = |id: u32, children: Vec<LiteraryNode>| LiteraryNode {
+        id: NodeId(id),
+        kind: NodeKind::Chapter,
+        title: "Opening".into(),
+        blocks: vec![Block::paragraph(vec![Inline::Text(
+            "Plain English.".into(),
+        )])],
+        children,
+    };
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "Labels".into(),
+            language: Some("en".into()),
+            ..Default::default()
+        },
+        tree: vec![chapter(1, vec![chapter(2, Vec::new())])],
+        ..Default::default()
+    };
+    let mut project = Project::from_work(work);
+    let layout = &mut project.volumes[0].layout;
+    layout.font_family = "Liberation Serif".into();
+    layout.chapter_label_mode = ChapterLabelMode::LabeledNumber;
+    layout.chapter_label_text = Some("ก".into());
+    let mut session = QuireSession::new();
+    session.add_font_bytes(base);
+    assert!(session.add_user_font_bytes("NotoLoopedThai.ttf", thai) > 0);
+    session
+        .load_project_archive(&export_project_archive(&project).unwrap())
+        .unwrap();
+
+    for id in [1, 2] {
+        let refs = session.preview_active_font_refs(1, Some(NodeId(id)));
+        assert!(
+            refs.iter().any(|font| font.digest == thai_digest),
+            "chapter {id}: {refs:?}"
+        );
+    }
+}
+
 #[test]
 fn quarantined_archive_font_survives_save_without_parsing_and_restores_on_reenable() {
     use std::collections::HashSet;

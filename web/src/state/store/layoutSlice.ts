@@ -448,7 +448,8 @@ export function createLayoutSlice(
       const tail = queue[queue.length - 1];
       const intent = { patch, resolvers: [resolveResult] };
       // A conditional edit must not accept or roll back unrelated queued changes.
-      if (tail && !tail.guard && !opts?.guard && canCoalesceTypographyPatch(tail.patch, patch)) {
+      const conditional = tail?.guard || tail?.fallback || opts?.guard || opts?.fallback;
+      if (tail && !conditional && canCoalesceTypographyPatch(tail.patch, patch)) {
         tail.patch = mergeTypographyPatch(tail.patch, patch);
         if (preview !== 'off') tail.preview = preview;
         tail.recompile ||= wantsRecompile;
@@ -457,6 +458,7 @@ export function createLayoutSlice(
         queue.push({
           gen: callGen,
           guard: opts?.guard,
+          fallback: opts?.fallback,
           patch,
           preview,
           recompile: wantsRecompile,

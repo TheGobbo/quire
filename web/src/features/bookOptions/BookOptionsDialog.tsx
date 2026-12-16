@@ -18,6 +18,7 @@ import {
   hasBookContainers,
   highestTocLevel,
   isBookOptionsAtDefaults,
+  withoutMargins,
 } from './bookOptionsModel';
 import { renderBookOptionsPreview, resolveBookOffView } from './BookOptionsPreview';
 
@@ -59,6 +60,7 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
     setAssetsOpen,
     setPageDesignTarget,
     updateTypography,
+    pushToast,
   } = useStudioShallow((s) => ({
     structure: s.structure,
     volumeSettings: s.volumeSettings,
@@ -71,6 +73,7 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
     setAssetsOpen: s.setAssetsOpen,
     setPageDesignTarget: s.setPageDesignTarget,
     updateTypography: s.updateTypography,
+    pushToast: s.pushToast,
   }));
 
   const layout = volumeSettings?.layout;
@@ -257,6 +260,23 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
     toc: tocDraft !== null ? { ...toc, title: tocDraft } : toc,
   };
 
+  // Only core knows whether the default margins fit this page size. If it refuses them, reset
+  // everything else rather than nothing.
+  const resetToDefaults = async () => {
+    cancelPendingTextDrafts();
+    const patch = buildBookOptionsResetPatch(bounds, bookHasGroups);
+    let marginsRefused = false;
+    const saved = await updateTypography(patch, true, {
+      fallback: {
+        patch: withoutMargins(patch),
+        onRefused: () => {
+          marginsRefused = true;
+        },
+      },
+    });
+    if (saved && marginsRefused) pushToast('warn', t('bookOpt.marginsKept'));
+  };
+
   const hasTextDraft = [sceneBreakField, tocTitleField, labelTextField, inkField].some(
     (f) => f.draft !== null,
   );
@@ -335,10 +355,7 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
           icon: <RotateCcw size={13} />,
           atDefaults,
           testId: 'book-options-reset',
-          onReset: () => {
-            cancelPendingTextDrafts();
-            void updateTypography(buildBookOptionsResetPatch(bounds, bookHasGroups));
-          },
+          onReset: () => void resetToDefaults(),
         },
         closeLabel: t('common.close'),
         closeAriaLabel: t('bookOpt.closeAria'),

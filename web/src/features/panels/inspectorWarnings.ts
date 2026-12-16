@@ -94,9 +94,9 @@ export function warningActionsFor(
   switch (warn.code) {
     case 'outer_margins_narrow': {
       const edges = [
-        ['outer_mm', 'palette.cmd.marginOuter.beacon', 'input-margin-outer'],
-        ['top_mm', 'palette.cmd.marginTop.beacon', 'input-margin-top'],
-        ['bottom_mm', 'palette.cmd.marginBottom.beacon', 'input-margin-bottom'],
+        ['outer_mm', 'palette.cmd.marginOuter.beacon', 'input-margin-outer-dialog'],
+        ['top_mm', 'palette.cmd.marginTop.beacon', 'input-margin-top-dialog'],
+        ['bottom_mm', 'palette.cmd.marginBottom.beacon', 'input-margin-bottom-dialog'],
       ] as const;
       const { detail } = warn;
       const narrow = detail?.kind === 'outer_margins_narrow'
@@ -104,7 +104,7 @@ export function warningActionsFor(
         : [];
       // Older reports may round a narrow edge up to the minimum.
       const targets = narrow.length ? narrow : edges;
-      return guided(...targets.map(([, label, field]) => typesetControl(t(label), field)));
+      return guided(...targets.map(([, label, field]) => bookOption(t(label), field)));
     }
     case 'mixed_page_sizes':
       return guided(imposeOption(t('impose.scalingMode'), 'select-scaling-mode'));
@@ -199,8 +199,11 @@ export function warningActionsFor(
           {
             label: outer ? t('palette.cmd.marginOuter.beacon') : t('inspector.actInnerMargin'),
             tab: 'typeset',
-            selector: outer ? '[data-testid="input-margin-outer"]' : '[data-testid="input-margin-inner"]',
+            selector: outer
+              ? '[data-testid="input-margin-outer-dialog"]'
+              : '[data-testid="input-margin-inner-dialog"]',
             beaconLabel: outer ? t('palette.cmd.marginOuter.beacon') : t('inspector.beaconInnerMargin'),
+            dialog: 'bookOptions',
           },
           ...(printed
             ? [imposeOption(t('impose.scalingMode'), 'select-scaling-mode')]

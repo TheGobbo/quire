@@ -9,6 +9,7 @@ import {
   verifyOptionsEnumSets,
   verifyOptionsFields,
   verifyOptionsParts,
+  verifyOptionsHelp,
   verifyOptionsStructure,
 } from '@/ui/options/definitionContract';
 import { buildIllustrationsSections } from './illustrations.options';
@@ -127,6 +128,7 @@ describe('Illustrations options definition contracts', () => {
       const { sections, values } = makeSections(placement);
       expect(sections.map((s) => s.id)).toEqual(['page', 'image']);
       expect(verifyOptionsStructure(sections, values)).toEqual([]);
+      expect(verifyOptionsHelp(sections, values, ['alignment'])).toEqual([]);
       const boundsCheck = verifyOptionsBounds(sections, TEST_CONTRACT_BOUNDS.image);
       expect(boundsCheck.violations).toEqual([]);
       expect(boundsCheck.boundKeys).toEqual(['contrast', 'brightness']);

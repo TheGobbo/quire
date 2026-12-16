@@ -8,7 +8,9 @@ import styles from './overlays.module.css';
 const SHOW_DELAY_MS = 380;
 const LONG_PRESS_MS = 450;
 const TOUCH_MOVE_SLOP_PX = 10;
-const TOUCH_AUTO_DISMISS_MS = 2200;
+/** A touch tip has no pointer to keep it open, so it stays long enough to read (20 letters a second). */
+const TOUCH_MIN_MS = 2200;
+const TOUCH_MS_PER_LETTER = 50;
 /** Height kept clear below the pointer for a `data-q-tip-place="pointer"` tip: the cursor itself. */
 const POINTER_CLEARANCE = 20;
 
@@ -219,7 +221,10 @@ export function HoverTipLayer() {
       setAnchor({ text, ...tipSpace(el, rect), preferAbove: fromTouch || shouldPreferAbove(el), fromTouch });
       if (fromTouch) {
         if (autoDismissTimer !== null) window.clearTimeout(autoDismissTimer);
-        autoDismissTimer = window.setTimeout(() => clear(), TOUCH_AUTO_DISMISS_MS);
+        autoDismissTimer = window.setTimeout(
+          () => clear(),
+          Math.max(TOUCH_MIN_MS, text.length * TOUCH_MS_PER_LETTER),
+        );
       }
     };
 

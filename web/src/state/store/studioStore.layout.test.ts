@@ -54,6 +54,44 @@ async function openTypographyQueue(refuse: (patch: TypographyPatch) => boolean |
 }
 
 describe('Output tracks the accepted book revision', () => {
+  it('a refused patch with a fallback keeps its place between earlier and later edits', async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const { handle, state, applied, edit, saved } = await openTypographyQueue(async (patch) => {
+      await held;
+      return 'margin_inner_mm' in patch && 'chapter_top_space_mm' in patch;
+    });
+    try {
+      const onRefused = vi.fn();
+      const first = edit({ margin_outer_mm: 9 });
+      const before = edit({ margin_inner_mm: 8 });
+      const reset = state().updateTypography(
+        { margin_inner_mm: 18, chapter_top_space_mm: 14, chapter_after_space_mm: 6 },
+        false,
+        { fallback: { patch: { chapter_top_space_mm: 14, chapter_after_space_mm: 6 }, onRefused } },
+      );
+      const after = edit({ chapter_top_space_mm: 42 });
+      release();
+      expect(await Promise.all([first, before, reset, after])).toEqual([true, true, true, true]);
+      expect(onRefused).toHaveBeenCalledOnce();
+      expect(applied).toEqual([
+        { margin_outer_mm: 9 },
+        { margin_inner_mm: 8 },
+        { chapter_top_space_mm: 14, chapter_after_space_mm: 6 },
+        { chapter_top_space_mm: 42 },
+      ]);
+      const expected = {
+        margin_outer_mm: 9, margin_inner_mm: 8, chapter_top_space_mm: 42, chapter_after_space_mm: 6,
+      };
+      expect(saved().layout).toMatchObject(expected);
+      expect(state().volumeSettings!.layout).toMatchObject(expected);
+      expect(state().toasts.filter(({ tone }) => tone === 'danger')).toEqual([]);
+      expect(state().lastError).toBeNull();
+    } finally {
+      handle.dispose();
+    }
+  });
+
   it.each([1, undefined])('only retires submitted override fields when clearing %s', async (nodeId) => {
     const { handle, state } = await openImposeOptions();
     try {

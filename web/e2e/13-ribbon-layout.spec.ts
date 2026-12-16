@@ -809,7 +809,7 @@ test('search frames the whole ribbon field and centers its label clear of other 
   await openTutorial(page, { width: 1366, height: 768 });
   await page.getByTestId('ribbon-collapse').click();
   for (const [query, target] of [
-    ['inner margin', 'input-margin-inner'],
+    ['line spacing', 'input-leading'],
     ['font size', 'input-font-size'],
     ['indent', 'input-indent'],
   ]) {

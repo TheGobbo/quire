@@ -38,6 +38,10 @@ describe('Reset Defaults', () => {
       'running_head_size_pt',
       'running_head_tracking_em',
       'scene_break_height_mm',
+      'margin_inner_mm',
+      'margin_outer_mm',
+      'margin_top_mm',
+      'margin_bottom_mm',
     ] as const;
     for (const field of numericFields) {
       expect(patch[field], field).toBe(bounds[field].default);
@@ -60,16 +64,12 @@ describe('Reset Defaults', () => {
     expect(patch.running_head_recto).toBe('chapter');
   });
 
-  it('resets every field the Book Options fixture layout carries besides page geometry and art', () => {
+  it('resets every field the Book Options fixture layout carries besides trim, body type, and art', () => {
     const patch = buildBookOptionsResetPatch(bounds, false);
     const notReset = new Set([
-      // Page geometry, body type, and paragraph settings live on the Typeset tab.
+      // Trim size, body type, and paragraph settings live only on the Typeset tab.
       'trim_width_mm',
       'trim_height_mm',
-      'margin_inner_mm',
-      'margin_outer_mm',
-      'margin_top_mm',
-      'margin_bottom_mm',
       'font_family',
       'font_size_pt',
       'leading_pt',

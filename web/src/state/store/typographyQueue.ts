@@ -15,10 +15,17 @@ export function settleTypography(entry: PendingTypography, ok: boolean, message?
 }
 
 /**
- * Only a confirmed refusal reaches here. Preserve individual calls, but keep
+ * Only a confirmed refusal reaches here. A fallback takes the refused entry's place, so edits
+ * queued after it still win. Otherwise preserve individual calls, but keep
  * overlapping writes together so a cleared or superseded value never reaches Undo.
  */
 export function splitRefusedTypography(entry: PendingTypography): PendingTypography[] {
+  const { fallback } = entry;
+  if (fallback) {
+    fallback.onRefused();
+    const intents = entry.intents.map((intent) => ({ ...intent, patch: fallback.patch }));
+    return [{ ...entry, patch: fallback.patch, fallback: undefined, intents }];
+  }
   if (entry.guard || entry.intents.length < 2) return [];
   const groups: Intent[] = [];
   for (const intent of entry.intents) {

@@ -9,6 +9,7 @@ import {
   resolveTargetView,
   walkSectionFields,
 } from '@/ui';
+import { verifyOptionsHelp } from '@/ui/options/definitionContract';
 import { creepMmText } from './ImposeCreepFigures';
 import { formatDimMm } from './imposeDiagramGeometry';
 import { buildImposeOptionsSections } from './imposeOptions.options';
@@ -236,6 +237,8 @@ describe('Impose Options presets, snapping, and section contracts', () => {
       ...defaultSpec(),
       paper_caliper_mm: bounds.paper_caliper_mm.default,
     };
+
+    expect(verifyOptionsHelp(sections, values, ['sheet_orientation', 'source_rotation'])).toEqual([]);
 
     const usedParts = new Set<string>();
     walkSectionFields(sections, ({ field }) => {

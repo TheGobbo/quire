@@ -655,16 +655,21 @@ export async function expectOverrideInReach(page: Page) {
 }
 
 /** From the short ending in Chapter II, inspect VI without applying a second edit. */
-export async function inspectOtherChapter(page: Page) {
+export async function inspectOtherChapter(page: Page, from: 'spread' | 'emptySheets' = 'spread') {
+  // Only Spread reports a page. Capture the actual starting point before leaving it.
   const previous = await activeSpreadPage(page);
+  if (previous === null) throw new Error('Expected the starting spread before inspecting Chapter VI');
+  if (from === 'emptySheets') {
+    await page.getByTestId('view-mode-imposed').click();
+    await expect(page.getByTestId('imposed-empty-stage')).toBeVisible();
+  }
   await expectRingOn(page, 'override-tune-6');
   const row = page.getByTestId('override-row-6');
   const values = (await row.innerText()).match(/−[\d.]+/g)!.map((v) => -Number(v.slice(1)));
   const tune = (await row.getByRole('button', { name: /Tune.*Chapter VI/ }).boundingBox())!;
   await page.mouse.click(tune.x + tune.width / 2, tune.y + tune.height / 2);
   await expect(page.getByTestId('override-editor-6')).toBeVisible();
-  // Sheets shows no Spread page, so any page after Tune is a move to the chapter.
-  await expect.poll(() => activeSpreadPage(page)).toBeGreaterThan(previous ?? 0);
+  await expect.poll(() => activeSpreadPage(page)).toBeGreaterThan(previous);
   for (const [i, key] of ['leading', 'tracking'].entries()) {
     await expect.poll(async () => Number(await page.getByTestId(`override-${key}-input`).inputValue())).toBe(values[i]);
   }

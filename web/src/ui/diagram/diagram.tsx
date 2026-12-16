@@ -572,7 +572,8 @@ export interface DiagramPartProps {
   linked?: boolean;
   dim?: 'v' | 'h';
   dimValue?: string;
-  dimPlacement?: 'start' | 'end' | 'out' | 'in' | 'under';
+  /** `in` and `base` keep an `h` line at the top or foot of the part; `under` drops it below. */
+  dimPlacement?: 'start' | 'end' | 'out' | 'in' | 'under' | 'base';
   dimAnchor?: 'start' | 'end';
   alwaysShowDim?: boolean;
   onClick?: () => void;
@@ -617,7 +618,9 @@ export function DiagramPart({
               ? styles.dgDimIn
               : dimPlacement === 'under'
                 ? styles.dgDimUnder
-                : '',
+                : dimPlacement === 'base'
+                  ? styles.dgDimBase
+                  : '',
         dimAnchor === 'start'
           ? styles.dgDimFromStart
           : dimAnchor === 'end'

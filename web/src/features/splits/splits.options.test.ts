@@ -6,6 +6,7 @@ import {
   verifyOptionsBounds,
   verifyOptionsFields,
   verifyOptionsParts,
+  verifyOptionsHelp,
   verifyOptionsStructure,
 } from '@/ui/options/definitionContract';
 import {
@@ -46,6 +47,7 @@ describe('Split into Books options definition contracts', () => {
   it('passes structure, ContractBounds and preview-part invariants', () => {
     const sections = makeSections();
     expect(verifyOptionsStructure(sections, VALUES)).toEqual([]);
+    expect(verifyOptionsHelp(sections, VALUES)).toEqual([]);
 
     const bounds = verifyOptionsBounds(sections, TEST_CONTRACT_BOUNDS);
     expect(bounds.violations).toEqual([]);

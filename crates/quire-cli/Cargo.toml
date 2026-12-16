@@ -10,6 +10,11 @@ homepage.workspace = true
 name = "quire"
 path = "src/main.rs"
 
+# Timing harness for `make bench`. A bench target is never part of the released binary.
+[[bench]]
+name = "hot_paths"
+harness = false
+
 [dependencies]
 base64.workspace = true
 ctrlc = { version = "3.5.3", features = ["termination"] }

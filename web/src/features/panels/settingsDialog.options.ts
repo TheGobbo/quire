@@ -140,6 +140,7 @@ export function buildSettingsDialogSections(ctx: SettingsDialogBuilderContext): 
         {
           id: 'compileLimit',
           label: t('settings.compileLimitTitle'),
+          title: t('settings.compileLimitTip'),
           control: 'select',
           testId: 'settings-compile-limit',
           options: (v) => [
