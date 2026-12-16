@@ -739,6 +739,30 @@ test.describe('Studio landing bookshelf', () => {
     expect(await page.evaluate((key) => window.localStorage.getItem(key), TUTORIAL_KEY)).toBeNull();
   });
 
+  test('a stale removal explains the conflict and keeps a tutorial finished in another tab', async ({ page }, testInfo) => {
+    await openStudio(page, DESKTOP);
+    const [bookId] = await seedShelf(page, testInfo.project.name, 1);
+    await writeTutorialRecord(page, { bookId, step: 2, status: 'active' });
+    await page.getByTestId('welcome-tutorial-remove').click();
+    const confirm = page.getByTestId('confirm-remove-tutorial');
+    await expect(confirm).toBeVisible();
+
+    const other = await page.context().newPage();
+    try {
+      await other.goto(page.url());
+      await writeTutorialRecord(other, { bookId, step: TUTORIAL_STEPS, status: 'done' });
+    } finally {
+      await other.close();
+    }
+    await confirm.click();
+    await expect(page.getByTestId('toast-stack')).toContainText('tutorial changed in another tab');
+    await expect(page.getByTestId('tutorial-remove-dialog')).toHaveCount(0);
+    await expect(page.getByTestId(`welcome-shelf-open-${bookId}`)).toBeVisible();
+    await page.reload();
+    await expect(page.getByTestId(`welcome-shelf-open-${bookId}`)).toBeVisible();
+    await expect(page.getByTestId('welcome-tutorial-card')).toHaveCount(0);
+  });
+
   test('Continue reopens the tutorial where it stopped', async ({ page }, testInfo) => {
     await openStudio(page, DESKTOP);
     const ids = await seedShelf(page, testInfo.project.name, 1);
