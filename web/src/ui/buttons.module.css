@@ -167,7 +167,7 @@
   gap: var(--q-space-1);
   /* Ten cap heights approximate the 92px command at 13px. cap follows the
      browser's minimum font size even when rem stays unchanged. */
-  --command-width: max(var(--q-ribbon-btn-w), 10cap);
+  --command-width: max(var(--q-ribbon-btn-w), var(--q-ribbon-btn-min, 10cap));
   width: var(--command-width);
   min-width: 0;
   padding-block: 3px;

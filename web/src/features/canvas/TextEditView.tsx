@@ -1505,6 +1505,12 @@ export function TextEditView({
         `[data-testid="moved-draft-${target}"], [data-testid="block-card-${target}"]`,
       );
       if (el) {
+        // Only an explicit draft review moves the caret. A delayed chapter
+        // read must leave a newly focused field or modal alone.
+        if (focusedBlock.reviewDraft && !modalDialogOpen() &&
+            !document.activeElement?.matches('input, textarea, select, [contenteditable="true"]')) {
+          el.querySelector<HTMLTextAreaElement>('textarea')?.focus({ preventScroll: true });
+        }
         scrollElementIntoContainer(el, {
           block: 'center',
           behavior: 'smooth',

@@ -212,6 +212,15 @@
   min-width: 0;
 }
 
+/* File keeps Save and Download in view together at compact desktop widths. */
+@media (max-width: 1180px) {
+  .fileCommands {
+    --q-ribbon-btn-w: var(--q-ribbon-btn-w-compact);
+    --q-ribbon-btn-w-wide: var(--q-ribbon-btn-w-compact-wide);
+    --q-ribbon-btn-min: 9cap;
+  }
+}
+
 .ribbonCollapse {
   flex: none;
   align-self: flex-end;

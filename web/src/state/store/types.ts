@@ -480,7 +480,7 @@ export interface StudioState {
    */
   tutorialBookOpen: boolean;
   /** One-shot block highlight from diff jumps; `scrolled` prevents re-scrolling on remount. */
-  focusedBlock: { nodeId: number; blockIndex: number; token: number; scrolled: boolean } | null;
+  focusedBlock: { nodeId: number; blockIndex: number; token: number; scrolled: boolean; reviewDraft?: boolean } | null;
   /** One-shot reading-position scroll target when syncing Spread -> Text (no diff-highlight ring). */
   pendingTextScrollBlock: { nodeId: number; blockIndex: number; token: number } | null;
   textScrollPositions: Record<number, { top: number; first: number }>;

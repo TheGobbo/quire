@@ -20,7 +20,7 @@ import { printPass } from '@/features/printSummary';
 import { landingHrefFor, useI18n } from '@/i18n';
 import { type CanvasViewMode, useStudioShallow } from '@/state/studioStore';
 import { useTheme } from '@/theme/ThemeProvider';
-import { BrandMark, modalDialogOpen, QButton, QDialog, QFilename, QSegmentedControl } from '@/ui';
+import { BrandMark, flushFocusedNumberInput, modalDialogOpen, QButton, QDialog, QFilename, QSegmentedControl } from '@/ui';
 import styles from './studio.module.css';
 
 const SAVE_STATES = {
@@ -92,7 +92,14 @@ export function TopBarStart({ bare = false }: { bare?: boolean }) {
         e.preventDefault();
         if (e.repeat || modalDialogOpen(e)) return;
         const key = target?.closest<HTMLElement>('[data-q-draft-key]')?.dataset.qDraftKey;
-        if (!key && (target?.isContentEditable || target?.closest('input, textarea, select, [role="textbox"]'))) return;
+        const measurement = target?.closest('[data-q-slot="ribbon-toolbar"] [data-q-slot="number-input"]');
+        if (measurement && target instanceof HTMLInputElement && target === document.activeElement) {
+          // Commit through the field's normal blur handler before Save waits for layout edits.
+          flushFocusedNumberInput(measurement);
+          if (document.activeElement === document.body) target.focus({ preventScroll: true });
+        } else if (!key && (target?.isContentEditable || target?.closest('input, textarea, select, [role="textbox"]'))) {
+          return;
+        }
         void saveProject(key);
         return;
       }
