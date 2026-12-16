@@ -794,7 +794,11 @@ export function createProjectLifecycleSlice(
       (report) => h.pushToast('ok', deps.i18n.t('toast.loadedArchive', { title: report.title })),
     );
 
-  const launchTutorial = async () => {
+  const tutorialDraftToReplace = ({ tutorialProgress, recoveredDraft }: StudioState) =>
+    h.browserAutosaves() || matchesTutorialBook(tutorialProgress, recoveredDraft?.id)
+      ? tutorialProgress?.bookId : undefined;
+
+  const launchTutorial = async (replacedDraftId?: string) => {
     // One busy span covers download + import so the canvas card does not blink between them.
     await h.withBusy(
       deps.i18n.t('busy.tutorial'),
@@ -810,11 +814,6 @@ export function createProjectLifecycleSlice(
           );
           return;
         }
-        // Restart retires the working draft. A native library save belongs to the user.
-        const previous = get().tutorialProgress;
-        const replacedDraftId =
-          h.browserAutosaves() || matchesTutorialBook(previous, get().recoveredDraft?.id)
-            ? previous?.bookId : null;
         // Only cancel in-flight work and bump projectGen once the tutorial bytes are ready
         // to import, so a failed download leaves the currently open book intact.
         rt.imposeSeq += 1;
@@ -1185,8 +1184,11 @@ export function createProjectLifecycleSlice(
     },
 
     startTutorial: async () => {
+      // Save & Open may discover another recovery draft. Only retire the
+      // working copy covered by the original restart confirmation.
+      const draftId = tutorialDraftToReplace(get());
       set({ ...closeProjectDialogsPatch(), settingsOpen: false });
-      await guardReplaceOrRun(deps.i18n.t('bookshelf.tutorialTitle'), launchTutorial);
+      await guardReplaceOrRun(deps.i18n.t('bookshelf.tutorialTitle'), () => launchTutorial(draftId));
     },
 
     resumeTutorial: async () => {
@@ -1225,14 +1227,16 @@ export function createProjectLifecycleSlice(
     },
 
     requestTutorial: () => {
-      // For the edited native sample, the save/discard prompt already confirms
-      // its replacement. An earlier, separate copy needs its own confirmation.
-      const nativeBook = get().structure && !h.browserAutosaves();
-      const replacingOpenSample = nativeBook && onTutorialBook(get()) && hasUnsavedWork();
-      if (!replacingOpenSample && (nativeBook || get().tutorialProgress?.bookId)) {
-        get().setTutorialConfirmOpen(true);
+      // Save & Open already confirms replacing an edited native book. Only a
+      // separate recovery draft can also be lost. Library copies stay put.
+      const state = get();
+      const nativeBook = state.structure && !h.browserAutosaves();
+      const separateDraft = !onTutorialBook(state) && tutorialDraftToReplace(state);
+      const willConfirm = nativeBook && hasUnsavedWork() && !separateDraft;
+      if (!willConfirm && (nativeBook || state.tutorialProgress?.bookId)) {
+        state.setTutorialConfirmOpen(true);
       } else {
-        void get().startTutorial();
+        void state.startTutorial();
       }
     },
   };
