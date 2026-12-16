@@ -31,6 +31,7 @@ import {
   breakExamples,
   changedEndings,
   checkRows,
+  endingBaseline,
   firstChapterId,
   latchRows,
   rowsSkipped,
@@ -1140,6 +1141,18 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
         before: shortTrailing, after: 1, chapters: chapters.filter((id) => id !== remaining.node_id),
       });
       expect(tightenRow.done(partial, ctx)).toBe(true);
+      // Reopen a repaired book and reset the overrides. A new Check can fix one or both.
+      const revisit = w.s;
+      expect(endingBaseline(revisit, { ...starter, typographyPending: true })).toBe(revisit);
+      expect(endingBaseline(revisit, { ...starter, compileState: 'compiling' })).toBe(revisit);
+      const reset = endingBaseline(revisit, starter);
+      expect(reset).toBe(starter);
+      for (const next of [partial, w.s]) {
+        const baseline = endingBaseline(reset, next);
+        expect(baseline).toBe(reset);
+        expect(tightenRow.done(next, w.ctx(baseline))).toBe(true);
+        expect(changedEndings(baseline, next)).toEqual(changedEndings(starter, next));
+      }
       const unchanged = { ...partial, volumeSettings: starter.volumeSettings };
       expect(tightenRow.done(unchanged, ctx)).toBe(false);
       expect(changedEndings(starter, unchanged)).toBeUndefined();

@@ -22,7 +22,7 @@ import { quoteExample } from './editEvidence';
 import { lessonResult } from './lessonResults';
 import { useParagraphPractice, type ParagraphPractice } from './useParagraphPractice';
 import { SAMPLE_MANIFEST, sampleFor, type SampleManifest } from './manifest';
-import { breakExamples, changedEndings, checkRows, firstChapterId, type RowProgress, sewingExample, showSewingMarks, STEPS, type TutorialStep } from './steps';
+import { breakExamples, changedEndings, checkRows, endingBaseline, firstChapterId, type RowProgress, sewingExample, showSewingMarks, STEPS, type TutorialStep } from './steps';
 import type { Orientation } from './Orientation';
 import type { GuideActions, GuideState } from './tutorialView';
 
@@ -122,7 +122,7 @@ export function arrivalGuard(store: StoreApi<StudioStore>, index: number) {
 
 interface Arrival extends RowProgress {
   key: string;
-  /** The store once the step's starter finished. */
+  /** The initial snapshot, refreshed if a reset brings back short chapter endings. */
   starter: StudioStore;
   sample: SampleManifest | null;
   /** A direct download can finish the lesson without opening Search. */
@@ -375,7 +375,9 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
         if (!prev || prev.key !== currentKey) return prev;
         const sample = s.activeChapter === previous.activeChapter && s.textDrafts === previous.textDrafts
           ? prev.sample : visitSample(s, prev);
-        const visit = sample === prev.sample ? prev : { ...prev, sample };
+        const starter = step.id === 'endings' && sameVisit(s, prev.starter)
+          ? endingBaseline(prev.starter, s) : prev.starter;
+        const visit = sample === prev.sample && starter === prev.starter ? prev : { ...prev, sample, starter };
         const progress = checkRows(step, visit, s, evidence(visit), previous);
         if (progress === visit) return visit;
         const searched = visit.searched || s.activeModal?.kind === 'commandPalette';
@@ -403,13 +405,14 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
   const starter = current?.starter;
   const endings = useMemo(() => layout && starter ? changedEndings(starter, layout) : undefined,
     [starter, layout]);
-  // Reveal once, without pulling the reader back if they adjust a value or close the Inspector.
-  const revealed = useRef<string | null>(null);
+  // Reveal each comparison once. Recompiling or closing the Inspector must not pull the reader back.
+  const revealed = useRef(false);
+  useLayoutEffect(() => { revealed.current = false; }, [starter, arrivalKey]);
   useLayoutEffect(() => {
-    if (!endings || revealed.current === arrivalKey) return;
+    if (!endings || revealed.current) return;
     const s = store.getState();
     if (s.tutorialStep !== index || s.tutorialRunId !== tutorialRunId) return;
-    revealed.current = arrivalKey;
+    revealed.current = true;
     if (s.inspectorOpen) s.openInspector({ addSections: ['overrides'], changedOverrides: true });
   }, [endings, arrivalKey, store, index, tutorialRunId]);
 
