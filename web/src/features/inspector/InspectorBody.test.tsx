@@ -14,7 +14,7 @@ import { INSPECTOR_PAGE_STEP } from './InspectorRow';
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 let changes: readonly number[] | undefined;
-vi.mock('@/features/tutorial/TutorialRuntime', () => ({ useTutorialChanges: () => changes }));
+vi.mock('@/features/tutorial/TutorialRuntime', () => ({ useTutorialSpacing: () => ({ changedChapters: changes }) }));
 
 it.each([false, true])('reveals saved tutorial changes once without disturbing a draft (phone %s)', async (phoneMode) => {
   const host = document.body.appendChild(document.createElement('div'));

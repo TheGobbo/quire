@@ -838,7 +838,7 @@ export interface StudioActions {
     maxTrackingEm: number;
     dryRun: boolean;
     expectedStateVersion?: number;
-  }) => Promise<NudgeReport | null>;
+  }, onApplied?: (before: StudioStore) => void) => Promise<NudgeReport | null>;
 
   refreshAssets: () => Promise<void>;
   normalizeFontFilename: (file: File) => Promise<FontUploadName | null>;

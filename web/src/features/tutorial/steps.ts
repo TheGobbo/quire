@@ -209,14 +209,6 @@ function ribbonCommand(
   return shown ? [testId, `ribbon-tab-${tab}`] : [`ribbon-tab-${tab}`];
 }
 
-/** Undo or a reset can bring back short pages after a clear visit. Compare the next
- * adjustment with that new layout, keeping the original evidence through partial fixes. */
-export function endingBaseline<T extends TutorialSlice>(starter: T, live: T): T {
-  const before = starter.diagnostics?.short_trailing_pages.length ?? 0;
-  return isCompileCurrent(live) && (live.diagnostics?.short_trailing_pages.length ?? 0) > before
-    ? live : starter;
-}
-
 /** Compare the two compiled layouts. A Check preview, a pending reflow, or an unrelated
  * override must never light up a chapter. A revisit with no short pages has no changes. */
 export function changedEndings(

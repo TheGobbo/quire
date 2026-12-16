@@ -1,7 +1,7 @@
 import { humanizeError, toStructuredList } from '@/client/humanizeError';
 import { BeforeCommandError, QuireError } from '@/client/types';
 import { isPrintedBindingWarning } from '@/features/panels/inspectorWarnings';
-import { changedEndings, STEPS } from '@/features/tutorial/steps';
+import { changedEndings } from '@/features/tutorial/steps';
 import type {
   ImpositionPatch,
   QuireClient,
@@ -716,10 +716,9 @@ export function createLayoutSlice(
       maxTrackingEm: number;
       dryRun: boolean;
       expectedStateVersion?: number;
-    }) => {
+    }, onApplied) => {
       const { projectGen: gen, activeVolumeId: volId, tutorialStep } = get();
-      const lesson = !opts.dryRun && tutorialStep !== null && STEPS[tutorialStep]?.id === 'endings'
-        ? get() : null;
+      const lesson = !opts.dryRun && onApplied ? get() : null;
       const checked = h.captureOutput();
       await h.waitForPendingPatches();
       if (!checked()) return null;
@@ -736,6 +735,7 @@ export function createLayoutSlice(
             set({ dryRunSummary: null });
             // The core commits only the overrides that resolve a short page.
             if (!report.actions.some((action) => action.resolved)) return report;
+            if (lesson) onApplied?.(lesson);
             retireLayoutOutput(volId, 'compiling');
             const inspected = await inspectAfterWrite(client, gen);
             if (gen !== get().projectGen) return null;
