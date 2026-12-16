@@ -839,16 +839,14 @@ fn preformatted_and_verse_emit_one_unjustified_unhyphenated_paragraph_per_line()
     let src = typst_source_for(&work, |_| {});
     let nb = '\u{00A0}';
     let turnover = "#let quire-turnover(indent, unbroken: (), lead: \"\", lead-piece: \"\", body) = context { let col = ";
-    let code_open = format!(
-        "breakable: true)[#set text(hyphenate: false, ligatures: false)\n#set par(first-line-indent: 0pt, justify: false, hanging-indent: 2em)\n\n{turnover}"
-    );
+    let code_open = "breakable: true)[#set text(hyphenate: false, ligatures: false)\n#set par(first-line-indent: 0pt, justify: false, hanging-indent: 2em)\n\n#show par:";
     let code_lines = format!(
         "if ind-fits {{ indent }} else if keep > 0 {{ \"\\u{{00A0}}\" * keep }}; body }}\n\n#\"class Teal:\";\n\n#quire-turnover(\"{}\", unbroken: (\"self):\",), lead: \"def\")[#\"def run(\";#box(width: 0pt)#\"self):\";]\n\n~\n\n#quire-turnover(\"{}\", unbroken: (\"x{nb}\",), lead: \"x{nb}\")[#\"x{nb} = 1\";]\n\n]",
         nb.to_string().repeat(4),
         nb.to_string().repeat(8)
     );
     assert_eq!(
-        src.matches(&code_open).count(),
+        src.matches(code_open).count(),
         2,
         "code at top level and inside a blockquote: {src}"
     );
@@ -1748,7 +1746,6 @@ fn preformatted_wrapping_preserves_styled_indent_deep_line_one_ellipses_medium_s
         lines[styled_idx]
     );
 
-    // Preflight must report that preformatted lines exceed the measure.
     assert!(
         diag.structured_warnings.iter().any(|w| matches!(
             w.detail,
@@ -1760,7 +1757,7 @@ fn preformatted_wrapping_preserves_styled_indent_deep_line_one_ellipses_medium_s
 }
 
 #[test]
-fn preflight_reports_missing_code_font_glyphs_and_non_fixed_pitch_monospace_pick() {
+fn printed_code_reports_missing_code_font_glyphs_and_non_fixed_pitch_monospace_pick() {
     use quire_core::diagnostics::WarningDetail;
     use quire_core::session::TypographyPatch;
 

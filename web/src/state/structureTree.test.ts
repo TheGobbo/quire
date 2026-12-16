@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { NodeSummary } from '@/client/types';
+import { makeEpubReport } from './store/testHarness';
 import {
   adjacentReadingNodeId,
+  chapterLocation,
   collectLeafIds,
   collectLeafNodes,
   collectSiblingGroups,
@@ -9,10 +11,23 @@ import {
   findNodeDisplayTitle,
   findNodeSummary,
   findParentId,
-  firstLeafIdOf,
-  isBareBookNumber,
   nodeDisplayTitle,
 } from './structureTree';
+
+it('locates a divider by its first printed descendant and a leaf beyond the loaded tree by book membership', () => {
+  const structure = makeEpubReport();
+  structure.tree = [node(10, 'Part', [node(1, 'Excluded'), node(2, 'Opening'), node(3, 'End')])];
+  structure.tree_truncated = true;
+  const [book] = structure.volumes;
+  structure.volumes = [
+    { ...book, volume_id: 1, node_ids: [20] },
+    { ...book, volume_id: 2, node_ids: [2] },
+    { ...book, volume_id: 3, node_ids: [3, 4] },
+  ];
+  expect(chapterLocation(structure, 10)).toMatchObject({ volumeId: 2, leafId: 2, container: true });
+  expect(chapterLocation(structure, 1)).toMatchObject({ volumeId: null, leafId: 1 });
+  expect(chapterLocation(structure, 4)).toMatchObject({ volumeId: 3, leafId: 4, container: false });
+});
 
 function node(id: number, title: string, children: NodeSummary[] = [], blockCount = 5): NodeSummary {
   return {
@@ -50,10 +65,11 @@ describe('structureTree', () => {
 
   it('collects leaves, breadcrumbs, first leaf, and sibling groups in reading order', () => {
     expect(collectLeafIds(TREE)).toEqual([1, 3, 5, 6, 7]);
-    expect(firstLeafIdOf(TREE, 2)).toBe(3);
-    expect(firstLeafIdOf(TREE, 4)).toBe(5);
-    expect(firstLeafIdOf(TREE, 7)).toBe(7);
-    expect(firstLeafIdOf(TREE, 42)).toBeNull();
+    const structure = makeEpubReport({ tree: TREE, volumes: [] });
+    expect(chapterLocation(structure, 2).leafId).toBe(3);
+    expect(chapterLocation(structure, 4).leafId).toBe(5);
+    expect(chapterLocation(structure, 7).leafId).toBe(7);
+    expect(chapterLocation(structure, 42).summary).toBeNull();
 
     const leaves = collectLeafNodes(TREE);
     expect(leaves.map((l) => [l.node.id, l.ancestors])).toEqual([
@@ -97,16 +113,6 @@ describe('structureTree', () => {
     expect(prev(book2, 4)).toBeNull();
     expect(next(book1, 42)).toBeNull();
     expect(next([], 1)).toBeNull();
-  });
-
-  it('detects bare numbered book/volume subtitles', () => {
-    expect(isBareBookNumber('Book 2')).toBe(true);
-    expect(isBareBookNumber('Vol. 3')).toBe(true);
-    expect(isBareBookNumber('Volume 10')).toBe(true);
-    expect(isBareBookNumber('Part 1')).toBe(true);
-    expect(isBareBookNumber('Book 2: The Return')).toBe(false);
-    expect(isBareBookNumber('')).toBe(false);
-    expect(isBareBookNumber(null)).toBe(false);
   });
 
   it('labels an untitled node with its numbered display title everywhere a title is shown', () => {

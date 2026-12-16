@@ -8,18 +8,18 @@ export interface IllustrationsFooterStartProps {
   onNextLowDpi: () => void;
 }
 
-/** Low-resolution count; selects the next image below the recommended resolution. */
+/** Selects the next image that needs attention. */
 export function IllustrationsFooterStart({ lowDpiCount, onNextLowDpi }: IllustrationsFooterStartProps) {
   const { t, tp, formatNumber } = useI18n();
   const isPhone = usePhoneLayout();
   if (lowDpiCount === 0) return null;
-  const label = tp('images.lowDpiCount', lowDpiCount);
+  const label = tp('images.warningCount', lowDpiCount);
   return (
     <button
       type="button"
       className={styles.statusWarnLink}
       aria-label={label}
-      data-q-tip={t('images.nextLowTip')}
+      data-q-tip={t('images.nextWarning')}
       data-testid="images-next-low-dpi"
       onClick={onNextLowDpi}
     >
@@ -38,7 +38,7 @@ export function IllustrationsFooterStart({ lowDpiCount, onNextLowDpi }: Illustra
 export interface IllustrationsFooterEndProps {
   canShowInBook: boolean;
   isModified: boolean;
-  /** A structural edit or Replace All batch is running: Reset and Close wait for it. */
+  /** Reset and all exits wait for the current edit or replacement batch. */
   busy: boolean;
   busyLabel: string | null;
   onShowInView: (view: 'edit' | 'spread') => void;
@@ -66,6 +66,7 @@ export function IllustrationsFooterEnd({
         icon={<FileText size={14} />}
         ariaLabel={isPhone ? t('images.showInText') : undefined}
         disabled={!canShowInBook}
+        held={busy}
         title={canShowInBook ? t('images.showInTextTip') : t('images.unusedTip')}
         testId="image-show-in-text"
         onClick={() => onShowInView('edit')}
@@ -78,6 +79,7 @@ export function IllustrationsFooterEnd({
         icon={<BookOpen size={14} />}
         ariaLabel={isPhone ? t('images.showInSpread') : undefined}
         disabled={!canShowInBook}
+        held={busy}
         title={canShowInBook ? t('images.showInSpreadTip') : t('images.unusedTip')}
         testId="image-show-in-spread"
         onClick={() => onShowInView('spread')}
@@ -99,7 +101,7 @@ export function IllustrationsFooterEnd({
         {isPhone ? undefined : t('images.resetImage')}
       </QButton>
       <QButton
-        variant="primary"
+        variant="secondary"
         size="sm"
         held={busy}
         dialogDismiss

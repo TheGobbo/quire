@@ -1,7 +1,9 @@
 use serde::{Deserialize, Serialize};
 
 use crate::images::ImageRole;
-use crate::model::{ImpositionFormat, SourceFormat};
+use crate::model::{
+    ImpositionFormat, PageDirection, PhysicalBook, SourceFormat, TextDirection, is_rtl_language,
+};
 
 /// Machine-readable warning classification emitted alongside human-readable warning strings
 /// so the Studio UI and MCP agents can route fixes and i18n without fragile English regexes.
@@ -10,6 +12,15 @@ use crate::model::{ImpositionFormat, SourceFormat};
 #[serde(rename_all = "snake_case")]
 pub enum WarningCode {
     TrimMarksSuppressed,
+    MixedSizeMarksSuppressed,
+    SpineBoundsSuppressed,
+    BackMarksClipped,
+    SewingTapeIgnored,
+    PageSidesSwapped,
+    CreepLimited,
+    CreepClipsPage,
+    BackPageClipped,
+    SewingMarksSuppressed,
     PagesScaledDown,
     InnerGutterNarrow,
     OuterMarginsNarrow,
@@ -18,12 +29,17 @@ pub enum WarningCode {
     PageRangeApplied,
     PageRangeInvalid,
     CustomSignaturesMismatch,
+    UniformSignaturePadding,
+    EmptySignaturePass,
     SheetOrientationMismatch,
     SpineThick,
     CollationMarksDense,
+    CollationMarksObscured,
     VerticalWritingFallback,
     StaticIndexPages,
     LineOverflow,
+    TextOutsideTrim,
+    ChapterFolioOverlap,
     SourcePdfDamaged,
     MixedPageSizes,
     DroppedContent,
@@ -88,6 +104,17 @@ pub enum ImportSplitRule {
     EpubSpineFiles,
 }
 
+/// The tightest printed fold on one affected signature. Page and signature are one-based.
+/// `uses_outer` indicates that the page selection put the original fore-edge against the fold.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct SignatureMargin {
+    pub signature: usize,
+    pub page: usize,
+    pub inner_mm: f64,
+    pub uses_outer: bool,
+}
+
 /// Structured payload attached to a [`StructuredWarning`] so adapters and the Studio UI can
 /// render localized messages with locale-formatted numbers without parsing English prose.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -95,6 +122,35 @@ pub enum ImportSplitRule {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum WarningDetail {
     TrimMarksSuppressed,
+    MixedSizeMarksSuppressed {
+        trim: bool,
+        spine: bool,
+    },
+    SpineBoundsSuppressed {
+        head: bool,
+        tail: bool,
+    },
+    BackPageClipped {
+        horizontal: bool,
+        vertical: bool,
+        hidden_signatures: Vec<usize>,
+    },
+    CreepClipsPage {
+        loss_mm: f64,
+        hidden_signatures: Vec<usize>,
+    },
+    CreepLimited {
+        required_mm: f64,
+        applied_mm: f64,
+    },
+    PageSidesSwapped,
+    SewingTapeIgnored,
+    BackMarksClipped {
+        fold: bool,
+        trim: bool,
+        sewing: bool,
+    },
+    SewingMarksSuppressed,
     PagesScaledDown {
         page_w_mm: f64,
         page_h_mm: f64,
@@ -112,6 +168,12 @@ pub enum WarningDetail {
         spine_mm: f64,
         recommended_mm: f64,
     },
+    PrintedGutterNarrow {
+        inner_mm: f64,
+        spine_mm: f64,
+        recommended_mm: f64,
+        signature_margins: Vec<SignatureMargin>,
+    },
     OuterMarginsNarrow {
         outer_mm: f64,
         top_mm: f64,
@@ -121,6 +183,10 @@ pub enum WarningDetail {
     MissingGlyphs {
         distinct_count: usize,
         samples: String,
+    },
+    FallbackFontUsed {
+        family: String,
+        sample: String,
     },
     FontFallback {
         requested_font: String,
@@ -156,6 +222,10 @@ pub enum WarningDetail {
         count: usize,
         widest_mm: f64,
         measure_mm: f64,
+        /// Text from the widest affected line on the reported page.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+        sample: Option<String>,
     },
     RunningHeadTruncated {
         count: usize,
@@ -170,12 +240,21 @@ pub enum WarningDetail {
         title_height_mm: f64,
         sink_mm: f64,
     },
+    ChapterLeadingLimited {
+        node_id: u32,
+        requested_pt: f64,
+        effective_pt: f64,
+    },
     HeadingOrnamentNotFaded {
         asset_id: String,
     },
     PresetUnknownEnumValue {
         field: String,
         value: String,
+    },
+    DropCapSkipped {
+        node_id: u32,
+        asset_id: String,
     },
     DropCapCursiveSkipped,
     VerseParagraphsSet {
@@ -200,6 +279,13 @@ pub enum WarningDetail {
         duplicate_count: usize,
         sample_pages: Vec<usize>,
     },
+    PageRangeSelection {
+        selected_pages: usize,
+        total_pages: usize,
+        reordered: bool,
+        #[serde(default)]
+        only_blank: bool,
+    },
     PageRangeInvalid {
         reason: PageRangeErrorKind,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -216,6 +302,20 @@ pub enum WarningDetail {
         extra_blank_pages: usize,
         needed_sheets: usize,
     },
+    UniformSignaturePadding {
+        extra_sheets: usize,
+        extra_blank_pages: usize,
+    },
+    EmptySignaturePass {
+        signature: usize,
+        backs_only: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
+        additional_signatures: Vec<usize>,
+    },
+    BlankSignatureSelection {
+        signatures: Vec<usize>,
+    },
     SheetOrientationMismatch {
         format: ImpositionFormat,
         sheet_w_mm: f64,
@@ -228,9 +328,17 @@ pub enum WarningDetail {
         limit_mm: f64,
         is_pdf: bool,
     },
+    PrintedSpineThick {
+        spine_mm: f64,
+        limit_mm: f64,
+        is_pdf: bool,
+    },
     CollationMarksDense {
         signatures: usize,
         threshold: usize,
+    },
+    CollationMarksObscured {
+        signatures: Vec<usize>,
     },
     VerticalWritingFallback {
         right_bound: bool,
@@ -246,6 +354,16 @@ pub enum WarningDetail {
         side: OverflowSide,
         snippet: String,
     },
+    TextOutsideTrim {
+        sample: String,
+        #[serde(default)]
+        signatures: Vec<usize>,
+    },
+    ChapterFolioOverlap {
+        sample: String,
+        #[serde(default)]
+        signatures: Vec<usize>,
+    },
     LineOverflowSummary {
         additional_pages: usize,
     },
@@ -258,6 +376,17 @@ pub enum WarningDetail {
         missing_pages: Option<usize>,
     },
     SourcePdfUnflattenedAnnotations {
+        page: usize,
+        count: usize,
+    },
+    SourcePdfFormAppearance {
+        page: usize,
+        count: usize,
+    },
+    SourcePdfUnknownFilter {
+        page: usize,
+    },
+    SourcePdfRecoveredStreams {
         page: usize,
         count: usize,
     },
@@ -510,7 +639,14 @@ pub enum WarningDetail {
     BookRtlDirectionMismatch {
         lang: String,
         volume_id: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+        text_rtl: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+        page_rtl: Option<bool>,
     },
+    /// Older compile reports warned separately about text flow.
     BookRtlTextDirectionMismatch {
         lang: String,
     },
@@ -542,6 +678,7 @@ pub enum WarningDetail {
         before_count: usize,
         after_count: usize,
     },
+    FallbackFontsNotEmbedded,
     SystemFontNotEmbedded {
         family: String,
         reason: SystemFontSkipReason,
@@ -556,6 +693,16 @@ pub enum WarningDetail {
         volume_id: u32,
         estimated_pages: usize,
         target_pages: usize,
+    },
+    /// Draft-wide change in printed copies of user-added book pages.
+    SplitAddedPagesChanged {
+        removed: usize,
+        added: usize,
+    },
+    BookPrintSelectionReset {
+        volume_id: u32,
+        page_range: bool,
+        custom_signatures: bool,
     },
     SplitCompileLimitExceeded {
         volume_id: u32,
@@ -572,7 +719,8 @@ impl WarningDetail {
     /// warnings. The match names every kind, so a new kind needs a decision here.
     pub fn is_informational(&self) -> bool {
         match self {
-            Self::EpubNavigationListsSkipped
+            Self::FallbackFontUsed { .. }
+            | Self::EpubNavigationListsSkipped
             | Self::DocxMacrosIgnored
             | Self::ExportWebpTranscodedToPng { .. }
             | Self::ImportStructureSummary { .. }
@@ -580,8 +728,18 @@ impl WarningDetail {
             | Self::PreformattedWithoutMonospaceFont
             | Self::DrawnSmallCaps { .. } => true,
             Self::TrimMarksSuppressed
+            | Self::MixedSizeMarksSuppressed { .. }
+            | Self::SpineBoundsSuppressed { .. }
+            | Self::BackPageClipped { .. }
+            | Self::CreepClipsPage { .. }
+            | Self::CreepLimited { .. }
+            | Self::PageSidesSwapped
+            | Self::SewingTapeIgnored
+            | Self::BackMarksClipped { .. }
+            | Self::SewingMarksSuppressed
             | Self::PagesScaledDown { .. }
             | Self::InnerGutterNarrow { .. }
+            | Self::PrintedGutterNarrow { .. }
             | Self::OuterMarginsNarrow { .. }
             | Self::MissingGlyphs { .. }
             | Self::FontFallback { .. }
@@ -595,25 +753,38 @@ impl WarningDetail {
             | Self::PreformattedLinesExceedMeasure { .. }
             | Self::RunningHeadTruncated { .. }
             | Self::ChapterTitleExceedsSink { .. }
+            | Self::ChapterLeadingLimited { .. }
             | Self::HeadingOrnamentNotFaded { .. }
             | Self::PresetUnknownEnumValue { .. }
+            | Self::DropCapSkipped { .. }
             | Self::DropCapCursiveSkipped
             | Self::FontMissingStyleFace { .. }
             | Self::UnreadableLayoutAsset { .. }
             | Self::CreepExcessive { .. }
             | Self::PageRangeDuplicates { .. }
+            | Self::PageRangeSelection { .. }
             | Self::PageRangeInvalid { .. }
             | Self::CustomSignaturesShort { .. }
             | Self::CustomSignaturesExtra { .. }
+            | Self::UniformSignaturePadding { .. }
+            | Self::EmptySignaturePass { .. }
+            | Self::BlankSignatureSelection { .. }
             | Self::SheetOrientationMismatch { .. }
             | Self::SpineThick { .. }
+            | Self::PrintedSpineThick { .. }
             | Self::CollationMarksDense { .. }
+            | Self::CollationMarksObscured { .. }
             | Self::VerticalWritingFallback { .. }
             | Self::StaticIndexPages { .. }
             | Self::LineOverflow { .. }
+            | Self::TextOutsideTrim { .. }
+            | Self::ChapterFolioOverlap { .. }
             | Self::LineOverflowSummary { .. }
             | Self::SourcePdfDamaged { .. }
             | Self::SourcePdfUnflattenedAnnotations { .. }
+            | Self::SourcePdfFormAppearance { .. }
+            | Self::SourcePdfUnknownFilter { .. }
+            | Self::SourcePdfRecoveredStreams { .. }
             | Self::SourcePdfUndecodableStreams { .. }
             | Self::MixedPageSizes { .. }
             | Self::DroppedContent { .. }
@@ -701,12 +872,23 @@ impl WarningDetail {
             | Self::SvgIgnoresRasterSettings { .. }
             | Self::UnassignedChapters { .. }
             | Self::NudgeSamePageSkipped { .. }
+            | Self::FallbackFontsNotEmbedded
             | Self::SystemFontNotEmbedded { .. }
             | Self::SplitContainerExceeded { .. }
             | Self::SplitVolumeOvershoot { .. }
+            | Self::SplitAddedPagesChanged { .. }
+            | Self::BookPrintSelectionReset { .. }
             | Self::SplitCompileLimitExceeded { .. } => false,
         }
     }
+}
+
+/// A top-level manuscript block, numbered from zero in the full chapter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct SourceBlock {
+    pub node_id: crate::model::NodeId,
+    pub block_index: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -725,6 +907,14 @@ pub struct StructuredWarning {
     /// of `detail`: set by every constructor and recomputed when a warning is read back, so a
     /// stored value never decides it.
     informational: bool,
+    // One-based page of the reported sample or first affected occurrence, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub page: Option<usize>,
+    // The block that produced the printed sample, when its source is unambiguous.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub source_block: Option<SourceBlock>,
 }
 
 /// The fields a stored warning is read from; the informational flag is derived, not read.
@@ -736,11 +926,18 @@ struct StoredStructuredWarning {
     detail: Option<WarningDetail>,
     #[serde(default)]
     source_file: Option<String>,
+    #[serde(default)]
+    page: Option<usize>,
+    #[serde(default)]
+    source_block: Option<SourceBlock>,
 }
 
 impl From<StoredStructuredWarning> for StructuredWarning {
     fn from(stored: StoredStructuredWarning) -> Self {
-        Self::new(stored.code, stored.message, stored.detail).with_source_file(stored.source_file)
+        Self::new(stored.code, stored.message, stored.detail)
+            .with_source_file(stored.source_file)
+            .on_page(stored.page)
+            .with_source_block(stored.source_block)
     }
 }
 
@@ -754,22 +951,76 @@ fn round2(v: f64) -> f64 {
     if r == 0.0 { 0.0 } else { r }
 }
 
+// Keep a narrow margin visibly below the recommendation at the displayed precision.
+fn gutter_measurements(inner: f64, spine: f64, recommended: f64) -> (f64, f64, f64) {
+    let minimum = (recommended * 10.0 - 1e-9).ceil() / 10.0;
+    // A PDF MediaBox has less precision than the layout. Ignore sub-micron noise at
+    // half-tenths so the same fold rounds identically in the preview and the file.
+    let shown = round1((inner * 10_000.0).round() / 10_000.0);
+    let available = if inner < recommended && shown >= minimum {
+        round1(minimum - 0.1)
+    } else {
+        shown
+    };
+    (available, round1(spine), minimum)
+}
+
 /// Constructors for core-emitted structured warnings: each producer builds the code, the
 /// English message, and the typed detail together at the source.
 impl StructuredWarning {
     pub fn new(code: WarningCode, message: String, detail: Option<WarningDetail>) -> Self {
+        let page = match &detail {
+            Some(
+                WarningDetail::LineOverflow { page, .. }
+                | WarningDetail::SourcePdfUnflattenedAnnotations { page, .. }
+                | WarningDetail::SourcePdfFormAppearance { page, .. }
+                | WarningDetail::SourcePdfUnknownFilter { page }
+                | WarningDetail::SourcePdfRecoveredStreams { page, .. }
+                | WarningDetail::SourcePdfUndecodableStreams { page, .. },
+            ) => Some(*page),
+            Some(WarningDetail::SourcePdfDamaged { page, .. }) => *page,
+            _ => None,
+        };
         Self {
             code,
             message,
+            page: page.filter(|p| *p > 0),
             informational: detail.as_ref().is_some_and(WarningDetail::is_informational),
             detail,
             source_file: None,
+            source_block: None,
         }
     }
 
     /// The warning only records a decision; see [`WarningDetail::is_informational`].
     pub fn is_informational(&self) -> bool {
         self.informational
+    }
+
+    /// One-based signatures where a whole source page falls outside the
+    /// printed area. Other signatures can still be reprinted independently.
+    pub fn hidden_page_signatures(&self) -> &[usize] {
+        match &self.detail {
+            Some(
+                WarningDetail::BackPageClipped {
+                    hidden_signatures, ..
+                }
+                | WarningDetail::CreepClipsPage {
+                    hidden_signatures, ..
+                },
+            ) => hidden_signatures,
+            _ => &[],
+        }
+    }
+
+    pub(crate) fn on_page(mut self, page: Option<usize>) -> Self {
+        self.page = self.page.or(page).filter(|p| *p > 0);
+        self
+    }
+
+    pub(crate) fn with_source_block(mut self, block: Option<SourceBlock>) -> Self {
+        self.source_block = block;
+        self
     }
 
     pub fn with_source_file(mut self, source_file: Option<String>) -> Self {
@@ -779,6 +1030,139 @@ impl StructuredWarning {
 
     pub fn general(message: String) -> Self {
         Self::new(WarningCode::General, message, None)
+    }
+
+    pub(crate) fn mixed_size_marks_suppressed(page: usize, trim: bool, spine: bool) -> Self {
+        let marks = if trim && spine {
+            "Trim marks and spine ticks"
+        } else if trim {
+            "Trim marks"
+        } else {
+            "Spine ticks"
+        };
+        Self::new(
+            WarningCode::MixedSizeMarksSuppressed,
+            format!(
+                "{marks} omitted. Page {page} extends beyond the book's reference trim. Check the cut on a proof before trimming the stack."
+            ),
+            Some(WarningDetail::MixedSizeMarksSuppressed { trim, spine }),
+        )
+        .on_page(Some(page))
+    }
+
+    pub(crate) fn spine_bounds_suppressed(head: bool, tail: bool) -> Self {
+        let missing = if head && tail {
+            "either spine tick"
+        } else if head {
+            "the head spine tick"
+        } else {
+            "the tail spine tick"
+        };
+        Self::new(
+            WarningCode::SpineBoundsSuppressed,
+            format!("No room for {missing}. Increase the sheet margin or sheet size."),
+            Some(WarningDetail::SpineBoundsSuppressed { head, tail }),
+        )
+    }
+
+    pub(crate) fn back_marks_clipped(fold: bool, trim: bool, sewing: bool) -> Self {
+        let marks = [(fold, "fold"), (trim, "trim"), (sewing, "sewing")]
+            .into_iter()
+            .filter_map(|(clipped, name)| clipped.then_some(name))
+            .collect::<Vec<_>>()
+            .join(", ");
+        Self::new(
+            WarningCode::BackMarksClipped,
+            format!("Back offset clips print marks ({marks}). Reduce the offset."),
+            Some(WarningDetail::BackMarksClipped { fold, trim, sewing }),
+        )
+    }
+
+    pub(crate) fn back_page_clipped(
+        horizontal: bool,
+        vertical: bool,
+        hidden_signatures: Vec<usize>,
+    ) -> Self {
+        let axis = match (horizontal, vertical) {
+            (true, true) => "X and Y",
+            (true, _) => "X",
+            _ => "Y",
+        };
+        let effect = if !hidden_signatures.is_empty() {
+            "hides an entire page"
+        } else {
+            "clips a page"
+        };
+        Self::new(
+            WarningCode::BackPageClipped,
+            format!("Back offset {effect}. Reduce the {axis} offset."),
+            Some(WarningDetail::BackPageClipped {
+                horizontal,
+                vertical,
+                hidden_signatures,
+            }),
+        )
+    }
+
+    pub(crate) fn creep_clips_page(loss_mm: f64, hidden_signatures: Vec<usize>) -> Self {
+        let rounded = round2(loss_mm);
+        // Four decimals keep losses above the 0.001 pt edge tolerance visible in mm.
+        let (loss_mm, shown) = if rounded == 0.0 {
+            let small = (loss_mm * 10_000.0).round() / 10_000.0;
+            (small, small.to_string())
+        } else {
+            (rounded, format!("{rounded:.2}"))
+        };
+        Self::new(
+            WarningCode::CreepClipsPage,
+            if !hidden_signatures.is_empty() {
+                "Creep hides an entire page. Reduce creep or use a larger sheet.".into()
+            } else {
+                format!("Creep cuts {shown} mm from a page at the fold. Check the gutter.")
+            },
+            Some(WarningDetail::CreepClipsPage {
+                loss_mm,
+                hidden_signatures,
+            }),
+        )
+    }
+
+    pub(crate) fn creep_limited(required_mm: f64, applied_mm: f64) -> Self {
+        let required_mm = round2(required_mm);
+        Self::new(
+            WarningCode::CreepLimited,
+            format!(
+                "Automatic creep needs {required_mm:.2} mm but stops at {applied_mm} mm. Use fewer sheets per signature."
+            ),
+            Some(WarningDetail::CreepLimited {
+                required_mm,
+                applied_mm,
+            }),
+        )
+    }
+
+    pub(crate) fn page_sides_swapped() -> Self {
+        Self::new(
+            WarningCode::PageSidesSwapped,
+            "The page range puts outside margins at the fold. Check odd and even pages.".into(),
+            Some(WarningDetail::PageSidesSwapped),
+        )
+    }
+
+    pub(crate) fn sewing_tape_ignored() -> Self {
+        Self::new(
+            WarningCode::SewingTapeIgnored,
+            "Two sewing stations leave no space for tapes. Use at least three stations or set tape width to zero.".into(),
+            Some(WarningDetail::SewingTapeIgnored),
+        )
+    }
+
+    pub(crate) fn sewing_marks_suppressed() -> Self {
+        Self::new(
+            WarningCode::SewingMarksSuppressed,
+            "Sewing marks omitted because the holes would overlap. Adjust the end inset, station count or tape width.".into(),
+            Some(WarningDetail::SewingMarksSuppressed),
+        )
     }
 
     pub(crate) fn trim_marks_suppressed() -> Self {
@@ -1504,18 +1888,22 @@ impl StructuredWarning {
         format: ImpositionFormat,
         scale_percent: f64,
     ) -> Self {
-        let (page_w_mm, page_h_mm, cell_w_mm, cell_h_mm, scale_percent) = (
+        let (page_w_mm, page_h_mm, cell_w_mm, cell_h_mm) = (
             round1(page_w_mm),
             round1(page_h_mm),
             round1(cell_w_mm),
             round1(cell_h_mm),
-            round2(scale_percent),
         );
+        let percent = if scale_percent < 0.01 {
+            "<0.01".to_owned()
+        } else {
+            format!("{scale_percent:.2}")
+        };
         let cell_desc = format.layout().cell_desc_short;
         Self::new(
             WarningCode::PagesScaledDown,
             format!(
-                "source pages ({page_w_mm:.1}×{page_h_mm:.1} mm) exceed {cell_desc} ({cell_w_mm:.1}×{cell_h_mm:.1} mm) and were scaled down to {scale_percent:.2}%; adjust trim, sheet size, or switch Scaling to Fit"
+                "source pages ({page_w_mm:.1}×{page_h_mm:.1} mm) exceed {cell_desc} ({cell_w_mm:.1}×{cell_h_mm:.1} mm) and were scaled down to {percent}%. Adjust trim or sheet size"
             ),
             Some(WarningDetail::PagesScaledDown {
                 page_w_mm,
@@ -1530,16 +1918,44 @@ impl StructuredWarning {
 
     pub(crate) fn inner_gutter_narrow(inner_mm: f64, spine_mm: f64, recommended_mm: f64) -> Self {
         let (inner_mm, spine_mm, recommended_mm) =
-            (round1(inner_mm), round1(spine_mm), round1(recommended_mm));
+            gutter_measurements(inner_mm, spine_mm, recommended_mm);
         Self::new(
             WarningCode::InnerGutterNarrow,
             format!(
-                "inner gutter margin ({inner_mm:.1} mm) is narrow for a {spine_mm:.1} mm spine (>= {recommended_mm:.1} mm recommended so text stays legible near the fold)"
+                "Reading pages leave {inner_mm:.1} mm at the fold. Allow at least {recommended_mm:.1} mm for a {spine_mm:.1} mm spine."
             ),
             Some(WarningDetail::InnerGutterNarrow {
                 inner_mm,
                 spine_mm,
                 recommended_mm,
+            }),
+        )
+    }
+
+    pub(crate) fn printed_gutter_narrow(
+        inner_mm: f64,
+        spine_mm: f64,
+        recommended_mm: f64,
+        margins: impl Iterator<Item = SignatureMargin>,
+    ) -> Self {
+        let signature_margins = margins
+            .map(|margin| SignatureMargin {
+                inner_mm: gutter_measurements(margin.inner_mm.max(0.0), spine_mm, recommended_mm).0,
+                ..margin
+            })
+            .collect();
+        let (inner_mm, spine_mm, recommended_mm) =
+            gutter_measurements(inner_mm.max(0.0), spine_mm, recommended_mm);
+        Self::new(
+            WarningCode::InnerGutterNarrow,
+            format!(
+                "Printed sheets leave as little as {inner_mm:.1} mm at the fold. Allow at least {recommended_mm:.1} mm for a {spine_mm:.1} mm spine."
+            ),
+            Some(WarningDetail::PrintedGutterNarrow {
+                inner_mm,
+                spine_mm,
+                recommended_mm,
+                signature_margins,
             }),
         )
     }
@@ -1550,16 +1966,12 @@ impl StructuredWarning {
         bottom_mm: f64,
         min_mm: f64,
     ) -> Self {
-        let (outer_mm, top_mm, bottom_mm, min_mm) = (
-            round1(outer_mm),
-            round1(top_mm),
-            round1(bottom_mm),
-            round1(min_mm),
-        );
+        // Keep the configured values. Callers identify the affected edges by comparing
+        // them with the minimum, including an edge less than half a tenth below it.
         Self::new(
             WarningCode::OuterMarginsNarrow,
             format!(
-                "outer/top/bottom margins ({outer_mm:.1}/{top_mm:.1}/{bottom_mm:.1} mm) are below {min_mm:.1} mm; text may reach the trim edge or unprintable printer dead zone"
+                "Margins below {min_mm} mm risk clipping. Outer {outer_mm} mm, top {top_mm} mm, bottom {bottom_mm} mm."
             ),
             Some(WarningDetail::OuterMarginsNarrow {
                 outer_mm,
@@ -1581,6 +1993,15 @@ impl StructuredWarning {
                 samples,
             }),
         )
+    }
+
+    pub(crate) fn fallback_font_used(family: String, sample: String, page: usize) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!("Page {page} uses fallback font {family} for “{sample}”."),
+            Some(WarningDetail::FallbackFontUsed { family, sample }),
+        )
+        .on_page(Some(page))
     }
 
     pub(crate) fn font_fallback(requested_font: String, loaded_fonts: String) -> Self {
@@ -1638,7 +2059,7 @@ impl StructuredWarning {
         Self::new(
             WarningCode::General,
             format!(
-                "requested monospace font '{requested_font}' is not loaded; preformatted text uses the body font"
+                "requested monospace font '{requested_font}' is not loaded. Preformatted text uses the body font"
             ),
             Some(WarningDetail::MonospaceFontFallback { requested_font }),
         )
@@ -1652,7 +2073,7 @@ impl StructuredWarning {
         Self::new(
             WarningCode::General,
             format!(
-                "monospace font '{font_family}' lacks {count} distinct character(s) used in preformatted blocks (e.g. {samples}); those glyphs fall back to the body font"
+                "monospace font '{font_family}' lacks {count} distinct character(s) used in preformatted text ({samples}). These characters may print in another font or be missing"
             ),
             Some(WarningDetail::MonospaceFontMissingGlyphs {
                 font_family,
@@ -1666,7 +2087,7 @@ impl StructuredWarning {
         Self::new(
             WarningCode::General,
             format!(
-                "selected monospace font '{font_family}' is proportional rather than fixed-pitch; aligned columns in preformatted text will not line up"
+                "selected monospace font '{font_family}' is proportional. Columns in preformatted text may be misaligned"
             ),
             Some(WarningDetail::MonospaceFontNotFixedPitch { font_family }),
         )
@@ -1675,7 +2096,7 @@ impl StructuredWarning {
     pub(crate) fn preformatted_without_monospace_font() -> Self {
         Self::new(
             WarningCode::General,
-            "preformatted text is set in the body font because no monospace font is chosen; columns align only in a monospace font".into(),
+            "preformatted text uses the body font. Choose a fixed-pitch font to keep columns aligned".into(),
             Some(WarningDetail::PreformattedWithoutMonospaceFont),
         )
     }
@@ -1684,18 +2105,27 @@ impl StructuredWarning {
         count: usize,
         widest_mm: f64,
         measure_mm: f64,
+        sample: String,
     ) -> Self {
-        let widest_mm = round1(widest_mm);
-        let measure_mm = round1(measure_mm);
+        // If the two would display as equal, round outwards to show which one is wider.
+        let (widest_mm, measure_mm) = if round1(widest_mm) == round1(measure_mm) {
+            (
+                (widest_mm * 10.0).ceil() / 10.0,
+                (measure_mm * 10.0).floor() / 10.0,
+            )
+        } else {
+            (round1(widest_mm), round1(measure_mm))
+        };
         Self::new(
             WarningCode::General,
             format!(
-                "{count} preformatted line(s) exceed the text measure (widest {widest_mm:.1} mm vs {measure_mm:.1} mm) and will wrap"
+                "{count} preformatted line(s) exceed the text column. The widest (“{sample}”) measures {widest_mm:.1} mm in a {measure_mm:.1} mm column"
             ),
             Some(WarningDetail::PreformattedLinesExceedMeasure {
                 count,
                 widest_mm,
                 measure_mm,
+                sample: Some(sample),
             }),
         )
     }
@@ -1742,6 +2172,24 @@ impl StructuredWarning {
         )
     }
 
+    pub(crate) fn chapter_leading_limited(
+        node_id: u32,
+        requested_pt: f64,
+        effective_pt: f64,
+    ) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!(
+                "chapter node {node_id} requested {requested_pt:.3} pt leading. The body type sets a minimum of {effective_pt:.3} pt. Reduce the chapter adjustment or increase the book's leading."
+            ),
+            Some(WarningDetail::ChapterLeadingLimited {
+                node_id,
+                requested_pt,
+                effective_pt,
+            }),
+        )
+    }
+
     pub(crate) fn heading_ornament_not_faded(asset_id: String) -> Self {
         Self::new(
             WarningCode::General,
@@ -1769,6 +2217,16 @@ impl StructuredWarning {
                 "requested drop-cap font '{requested_font}' is not loaded; Typst fell back to another font"
             ),
             Some(WarningDetail::DropCapFontFallback { requested_font }),
+        )
+    }
+
+    pub(crate) fn drop_cap_skipped(node_id: u32, asset_id: String) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!(
+                "Could not apply initial '{asset_id}' in chapter {node_id}. Check the opening paragraph and the letter on the artwork."
+            ),
+            Some(WarningDetail::DropCapSkipped { node_id, asset_id }),
         )
     }
 
@@ -1851,7 +2309,7 @@ impl StructuredWarning {
         Self::new(
             WarningCode::CreepExcessive,
             format!(
-                "creep ({creep_mm:.2} mm) approaches or exceeds margin_inner_mm ({margin_inner_mm:.1} mm); innermost sheets are clipped at the spine fold and text near the gutter may clip"
+                "Creep ({creep_mm:.2} mm) leaves less than 2 mm of the printed gutter ({margin_inner_mm:.1} mm). Text may be clipped at the fold."
             ),
             Some(WarningDetail::CreepExcessive {
                 creep_mm,
@@ -1865,12 +2323,42 @@ impl StructuredWarning {
         Self::new(
             WarningCode::PageRangeApplied,
             format!(
-                "page_range selects {duplicate_count} duplicate page(s) (e.g. {}) which will print more than once",
+                "{duplicate_count} duplicate page selection(s) in the requested range (e.g. {})",
                 sample.join(", ")
             ),
             Some(WarningDetail::PageRangeDuplicates {
                 duplicate_count,
                 sample_pages,
+            }),
+        )
+    }
+
+    pub(crate) fn page_range_selection(
+        selected_pages: usize,
+        total_pages: usize,
+        reordered: bool,
+        only_blank: bool,
+    ) -> Self {
+        let order = if reordered {
+            " in a different order"
+        } else {
+            ""
+        };
+        let message = if only_blank {
+            "the range selects only blank pages. Change or clear the range".into()
+        } else {
+            format!(
+                "page range selects {selected_pages} of {total_pages} source pages{order}. Clear the range to include all pages in order"
+            )
+        };
+        Self::new(
+            WarningCode::PageRangeApplied,
+            message,
+            Some(WarningDetail::PageRangeSelection {
+                selected_pages,
+                total_pages,
+                reordered,
+                only_blank,
             }),
         )
     }
@@ -1909,7 +2397,7 @@ impl StructuredWarning {
         Self::new(
             WarningCode::CustomSignaturesMismatch,
             format!(
-                "custom_signatures sums to {requested_sheets} sheet(s), adding {extra_sheets} extra blank sheet(s) ({extra_blank_pages} extra blank pages) beyond the {needed_sheets} sheet(s) needed"
+                "custom_signatures requests {requested_sheets} sheet(s), {needed_sheets} needed. The {extra_sheets} extra sheet(s) add {extra_blank_pages} blank pages."
             ),
             Some(WarningDetail::CustomSignaturesExtra {
                 requested_sheets,
@@ -1917,6 +2405,60 @@ impl StructuredWarning {
                 extra_blank_pages,
                 needed_sheets,
             }),
+        )
+    }
+
+    pub(crate) fn uniform_signature_padding(extra_sheets: usize, extra_blank_pages: usize) -> Self {
+        Self::new(
+            WarningCode::UniformSignaturePadding,
+            format!(
+                "Uniform signatures add {extra_sheets} extra sheet(s) to the book ({extra_blank_pages} blank pages)."
+            ),
+            Some(WarningDetail::UniformSignaturePadding {
+                extra_sheets,
+                extra_blank_pages,
+            }),
+        )
+    }
+
+    pub(crate) fn empty_signature_pass(
+        signature: usize,
+        backs_only: bool,
+        additional_signatures: Vec<usize>,
+    ) -> Self {
+        let pass = if backs_only {
+            "Backs only"
+        } else {
+            "Fronts only"
+        };
+        let target = if additional_signatures.is_empty() {
+            format!("signature {signature}")
+        } else {
+            format!(
+                "{} signatures, starting with {signature}",
+                additional_signatures.len() + 1
+            )
+        };
+        Self::new(
+            WarningCode::EmptySignaturePass,
+            format!("{pass} prints no book content for {target}. Keep blank sides for alignment."),
+            Some(WarningDetail::EmptySignaturePass {
+                signature,
+                backs_only,
+                additional_signatures,
+            }),
+        )
+    }
+
+    pub(crate) fn blank_signature_selection(signatures: Vec<usize>) -> Self {
+        let subject = match signatures.as_slice() {
+            [signature] => format!("Signature {signature} contains"),
+            _ => format!("{} signatures contain", signatures.len()),
+        };
+        Self::new(
+            WarningCode::EmptySignaturePass,
+            format!("{subject} only blank book pages. Check the selected pages before printing."),
+            Some(WarningDetail::BlankSignatureSelection { signatures }),
         )
     }
 
@@ -1954,20 +2496,32 @@ impl StructuredWarning {
         )
     }
 
-    pub(crate) fn spine_thick(spine_mm: f64, limit_mm: f64, is_pdf: bool) -> Self {
-        let (spine_mm, limit_mm) = (round1(spine_mm), round1(limit_mm));
+    pub(crate) fn reading_spine_thick(spine_mm: f64, limit_mm: f64) -> Self {
+        Self::new(
+            WarningCode::SpineThick,
+            format!(
+                "Reading pages alone make a {spine_mm:.1} mm spine, above the {limit_mm:.0} mm hand-binding comfort limit. Consider splitting the book."
+            ),
+            Some(WarningDetail::SpineThick {
+                spine_mm,
+                limit_mm,
+                is_pdf: false,
+            }),
+        )
+    }
+
+    pub(crate) fn printed_spine_thick(spine_mm: f64, limit_mm: f64, is_pdf: bool) -> Self {
         let advice = if is_pdf {
-            "use a page range to bind in smaller volumes"
+            "Use a page range to bind smaller volumes."
         } else {
-            "consider splitting into smaller physical volumes"
+            "Consider splitting the book."
         };
         Self::new(
             WarningCode::SpineThick,
             format!(
-                "estimated spine thickness ({spine_mm:.1} mm) exceeds {} mm hand-binding comfort limit; {advice}",
-                limit_mm.round() as u32
+                "The printed spine is {spine_mm:.1} mm, above the {limit_mm:.0} mm hand-binding comfort limit. {advice}"
             ),
-            Some(WarningDetail::SpineThick {
+            Some(WarningDetail::PrintedSpineThick {
                 spine_mm,
                 limit_mm,
                 is_pdf,
@@ -1985,6 +2539,20 @@ impl StructuredWarning {
                 signatures,
                 threshold,
             }),
+        )
+    }
+
+    pub(crate) fn collation_marks_obscured(signatures: Vec<usize>) -> Self {
+        let affected = match signatures.as_slice() {
+            [n] => format!("signature {n}"),
+            many => format!("{} signatures", many.len()),
+        };
+        Self::new(
+            WarningCode::CollationMarksObscured,
+            format!(
+                "Sewing marks obscure the collation bar on {affected}. Move the sewing marks to the centerfold or space the stations farther apart."
+            ),
+            Some(WarningDetail::CollationMarksObscured { signatures }),
         )
     }
 
@@ -2028,6 +2596,22 @@ impl StructuredWarning {
                 snippet,
             }),
         )
+    }
+
+    pub(crate) fn text_outside_trim(page: usize, sample: String) -> Self {
+        Self::new(
+            WarningCode::TextOutsideTrim,
+            format!("text on page {page} extends past the trim edge ({sample}). Shorten the text or adjust the layout"),
+            Some(WarningDetail::TextOutsideTrim { sample, signatures: Vec::new() }),
+        ).on_page(Some(page))
+    }
+
+    pub(crate) fn chapter_folio_overlap(page: usize, sample: String) -> Self {
+        Self::new(
+            WarningCode::ChapterFolioOverlap,
+            format!("a heading on page {page} overlaps the page number ({sample}). Reduce the heading size or chapter offset"),
+            Some(WarningDetail::ChapterFolioOverlap { sample, signatures: Vec::new() }),
+        ).on_page(Some(page))
     }
 
     pub(crate) fn line_overflow_summary(additional_pages: usize, max_reported: usize) -> Self {
@@ -2085,9 +2669,37 @@ impl StructuredWarning {
         Self::new(
             WarningCode::General,
             format!(
-                "source PDF page {page} has {count} printable annotation(s) without an appearance stream (/AP /N) that could not be flattened"
+                "page {page} is missing {count} printable annotation(s) without a usable appearance stream (/AP /N). Flatten annotations in the source PDF and try again"
             ),
             Some(WarningDetail::SourcePdfUnflattenedAnnotations { page, count }),
+        )
+    }
+
+    pub(crate) fn source_pdf_form_appearance(page: usize, count: usize) -> Self {
+        Self::new(
+            WarningCode::DroppedContent,
+            format!(
+                "page {page} has {count} form field(s) that may print blank or show an old value. Check the values and flatten the form in the source PDF before importing it again"
+            ),
+            Some(WarningDetail::SourcePdfFormAppearance { page, count }),
+        )
+    }
+
+    pub(crate) fn source_pdf_unknown_filter(page: usize) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!("Quire couldn’t verify source page {page}. Check it before printing"),
+            Some(WarningDetail::SourcePdfUnknownFilter { page }),
+        )
+    }
+
+    pub(crate) fn source_pdf_recovered_streams(page: usize, count: usize) -> Self {
+        Self::new(
+            WarningCode::SourcePdfDamaged,
+            format!(
+                "recovered content on source PDF page {page} despite a checksum error. Check the page before printing"
+            ),
+            Some(WarningDetail::SourcePdfRecoveredStreams { page, count }),
         )
     }
 
@@ -2095,37 +2707,38 @@ impl StructuredWarning {
         Self::new(
             WarningCode::SourcePdfDamaged,
             format!(
-                "source PDF page {page} contained {count} undecodable content stream(s) that were skipped"
+                "source PDF page {page} may be incomplete. Could not decode {count} content stream(s) for imposition. Export a fresh PDF and import it again before printing"
             ),
             Some(WarningDetail::SourcePdfUndecodableStreams { page, count }),
         )
     }
 
-    pub(crate) fn book_rtl_direction_mismatch(
-        lang: String,
-        volume_id: u32,
-        text_rtl: bool,
-        page_rtl: bool,
-    ) -> Self {
-        Self::new(
+    pub(crate) fn book_rtl_direction_mismatch(lang: &str, book: &PhysicalBook) -> Option<Self> {
+        let text_rtl = book.layout.text_direction == TextDirection::Rtl;
+        let page_rtl = book.layout.page_direction == PageDirection::Rtl;
+        if (text_rtl && page_rtl) || !is_rtl_language(lang) {
+            return None;
+        }
+        let directions = if text_rtl {
+            "text_direction is 'rtl' while page_direction is 'ltr'"
+        } else if page_rtl {
+            "text_direction is 'ltr' while page_direction is 'rtl'"
+        } else {
+            "both text_direction and page_direction are 'ltr'"
+        };
+        Some(Self::new(
             WarningCode::General,
             format!(
-                "book language '{lang}' is right-to-left, but volume {volume_id} is set to text_direction='{}', page_direction='{}'; update typography settings if loaded from an older archive",
-                if text_rtl { "rtl" } else { "ltr" },
-                if page_rtl { "rtl" } else { "ltr" },
+                "The book language '{lang}' is right-to-left. In volume {}, {directions}. Check these settings if loading an older archive.",
+                book.id,
             ),
-            Some(WarningDetail::BookRtlDirectionMismatch { lang, volume_id }),
-        )
-    }
-
-    pub(crate) fn book_rtl_text_direction_mismatch(lang: String) -> Self {
-        Self::new(
-            WarningCode::General,
-            format!(
-                "book language '{lang}' is right-to-left, but text_direction is set to 'ltr'; set text_direction: 'rtl' and page_direction: 'rtl' for proper shaping and right-bound binding"
-            ),
-            Some(WarningDetail::BookRtlTextDirectionMismatch { lang }),
-        )
+            Some(WarningDetail::BookRtlDirectionMismatch {
+                lang: lang.into(),
+                volume_id: book.id,
+                text_rtl: Some(text_rtl),
+                page_rtl: Some(page_rtl),
+            }),
+        ))
     }
 
     pub(crate) fn body_script_direction_mismatch(
@@ -2450,6 +3063,44 @@ impl StructuredWarning {
         )
     }
 
+    pub(crate) fn book_print_selection_reset(book: &crate::model::PhysicalBook) -> Option<Self> {
+        let volume_id = book.id;
+        let spec = &book.imposition;
+        let page_range = spec
+            .page_range
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+        let custom_signatures = spec
+            .custom_signatures
+            .as_deref()
+            .is_some_and(|s| !s.is_empty());
+        let fields = match (page_range, custom_signatures) {
+            (true, true) => "page range and custom signatures",
+            (true, false) => "page range",
+            (false, true) => "custom signatures",
+            (false, false) => return None,
+        };
+        Some(Self::new(
+            WarningCode::General,
+            format!("Book {volume_id} changed. Previous {fields} cleared."),
+            Some(WarningDetail::BookPrintSelectionReset {
+                volume_id,
+                page_range,
+                custom_signatures,
+            }),
+        ))
+    }
+
+    pub(crate) fn split_added_pages_changed(removed: usize, added: usize) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!(
+                "this split changes which copies of added pages print ({removed} removed, {added} added). Review the inserts in each book"
+            ),
+            Some(WarningDetail::SplitAddedPagesChanged { removed, added }),
+        )
+    }
+
     pub(crate) fn split_compile_limit_exceeded(
         volume_id: u32,
         estimated_pages: usize,
@@ -2477,8 +3128,8 @@ impl StructuredWarning {
 mod tests {
     use super::*;
     use crate::impose::{
-        ImpositionSpec, creep_excessive_structured_warning, imposition_plan_structured_warnings,
-        plan_signatures_for_document, sheet_orientation_mismatch_structured_warning,
+        ImpositionSpec, imposition_plan_structured_warnings,
+        sheet_orientation_mismatch_structured_warning,
     };
 
     /// Builds a sample of `kind` from serde's own errors: each missing field is added and its
@@ -2535,16 +3186,21 @@ mod tests {
             ("book_rtl_text_direction_mismatch", false),
             ("chapter_heading_font_fallback", false),
             ("chapter_heading_font_missing_glyphs", false),
+            ("chapter_leading_limited", false),
             ("chapter_title_exceeds_sink", false),
             ("monospace_font_fallback", false),
             ("monospace_font_missing_glyphs", false),
             ("monospace_font_not_fixed_pitch", false),
             ("collation_marks_dense", false),
+            ("collation_marks_obscured", false),
             ("combine_direction_mismatch", false),
             ("combine_language_mismatch", false),
             ("creep_excessive", false),
             ("custom_signatures_extra", false),
             ("custom_signatures_short", false),
+            ("empty_signature_pass", false),
+            ("blank_signature_selection", false),
+            ("uniform_signature_padding", false),
             ("docx_bidi_overrides_flattened", false),
             ("docx_comments_omitted", false),
             ("docx_complex_tables_simplified", false),
@@ -2567,6 +3223,7 @@ mod tests {
             ("docx_track_changes_resolved", false),
             ("docx_unsupported_media", false),
             ("drawn_small_caps", true),
+            ("drop_cap_skipped", false),
             ("drop_cap_cursive_skipped", false),
             ("drop_cap_font_fallback", false),
             ("dropped_content", false),
@@ -2600,6 +3257,7 @@ mod tests {
             ("export_markdown_images_omitted", false),
             ("export_markdown_preformatted_flattened", false),
             ("export_webp_transcoded_to_png", true),
+            ("fallback_font_used", true),
             ("font_fallback", false),
             ("font_missing_style_face", false),
             ("heading_ornament_not_faded", false),
@@ -2611,7 +3269,10 @@ mod tests {
             ("import_structure_summary", true),
             ("import_untitled_headings", false),
             ("inner_gutter_narrow", false),
+            ("printed_gutter_narrow", false),
             ("line_overflow", false),
+            ("text_outside_trim", false),
+            ("chapter_folio_overlap", false),
             ("line_overflow_summary", false),
             ("markdown_code_blocks_flattened", false),
             ("markdown_complex_table_truncated", false),
@@ -2626,6 +3287,7 @@ mod tests {
             ("nudge_same_page_skipped", false),
             ("outer_margins_narrow", false),
             ("page_range_duplicates", false),
+            ("page_range_selection", false),
             ("page_range_invalid", false),
             ("pages_scaled_down", false),
             ("plate_caption_long", false),
@@ -2642,17 +3304,33 @@ mod tests {
             ("running_head_truncated", false),
             ("sheet_orientation_mismatch", false),
             ("source_pdf_damaged", false),
+            ("source_pdf_form_appearance", false),
+            ("source_pdf_unknown_filter", false),
+            ("source_pdf_recovered_streams", false),
             ("source_pdf_undecodable_streams", false),
             ("source_pdf_unflattened_annotations", false),
             ("spine_thick", false),
+            ("printed_spine_thick", false),
+            ("split_added_pages_changed", false),
+            ("book_print_selection_reset", false),
             ("split_compile_limit_exceeded", false),
             ("split_container_exceeded", false),
             ("split_volume_overshoot", false),
             ("static_index_pages", false),
             ("svg_ignores_raster_settings", false),
+            ("fallback_fonts_not_embedded", false),
             ("system_font_not_embedded", false),
             ("text_page_direction_mismatch", false),
             ("trim_marks_suppressed", false),
+            ("mixed_size_marks_suppressed", false),
+            ("spine_bounds_suppressed", false),
+            ("back_page_clipped", false),
+            ("creep_clips_page", false),
+            ("creep_limited", false),
+            ("page_sides_swapped", false),
+            ("sewing_tape_ignored", false),
+            ("back_marks_clipped", false),
+            ("sewing_marks_suppressed", false),
             ("typst_bundle_font_skipped", false),
             ("unassigned_chapters", false),
             ("undo_budget_exceeded", false),
@@ -2717,6 +3395,7 @@ mod tests {
         // Notes a compile records on demand are never stored, so no reader meets them.
         const COMPILE_NOTES: &[&str] = &[
             "drawn_small_caps",
+            "fallback_font_used",
             "preformatted_without_monospace_font",
             "verse_paragraphs_set",
         ];
@@ -2739,7 +3418,8 @@ mod tests {
             custom_signatures: Some(vec![1]),
             ..Default::default()
         };
-        let dup_warns = imposition_plan_structured_warnings(20, &dup_spec);
+        let plan = crate::impose::plan_signatures_for_document(20, &dup_spec);
+        let dup_warns = imposition_plan_structured_warnings(20, &dup_spec, &plan, &[]);
         assert_eq!(dup_warns[0].code, WarningCode::PageRangeApplied);
         assert_eq!(
             dup_warns[0].detail,
@@ -2748,21 +3428,22 @@ mod tests {
                 sample_pages: vec![3, 4],
             })
         );
-        assert_eq!(dup_warns[1].code, WarningCode::CustomSignaturesMismatch);
         assert_eq!(
             dup_warns[1].detail,
+            Some(WarningDetail::PageRangeSelection {
+                selected_pages: 6,
+                total_pages: 20,
+                reordered: false,
+                only_blank: false,
+            })
+        );
+        assert_eq!(dup_warns[2].code, WarningCode::CustomSignaturesMismatch);
+        assert_eq!(
+            dup_warns[2].detail,
             Some(WarningDetail::CustomSignaturesShort {
                 requested_sheets: 1,
                 needed_sheets: 2,
             })
-        );
-
-        let three_sheet_plan = plan_signatures_for_document(
-            9,
-            &ImpositionSpec {
-                custom_signatures: Some(vec![3]),
-                ..Default::default()
-            },
         );
 
         let quarto_land = ImpositionSpec {
@@ -2798,12 +3479,7 @@ mod tests {
             "landscape sheet where pages already fit 1:1 must not warn"
         );
 
-        let creep_spec = ImpositionSpec {
-            creep_mm: 6.5,
-            ..Default::default()
-        };
-        let creep = creep_excessive_structured_warning(&creep_spec, 0.105, &three_sheet_plan, 8.0)
-            .expect("excessive creep");
+        let creep = StructuredWarning::creep_excessive(6.5, 8.0);
         assert_eq!(
             creep.detail,
             Some(WarningDetail::CreepExcessive {
@@ -2819,6 +3495,28 @@ mod tests {
             "negative zero leaked into message: {}",
             neg_zero.message
         );
+    }
+
+    #[test]
+    fn narrow_margin_details_identify_exactly_the_edges_below_the_minimum() {
+        for n in [4.94, 4.96, 4.999_99] {
+            for mask in 1..8 {
+                let edges = [1, 2, 4].map(|bit| if mask & bit != 0 { n } else { 5.0 });
+                let [outer, top, bottom] = edges;
+                let warning = StructuredWarning::outer_margins_narrow(outer, top, bottom, 5.0);
+                let Some(WarningDetail::OuterMarginsNarrow {
+                    outer_mm,
+                    top_mm,
+                    bottom_mm,
+                    min_mm,
+                }) = warning.detail
+                else {
+                    panic!("missing margin measurements");
+                };
+                assert_eq!([outer_mm, top_mm, bottom_mm], edges);
+                assert_eq!(min_mm, 5.0);
+            }
+        }
     }
 
     #[test]
@@ -3037,15 +3735,21 @@ mod tests {
             "book_rtl_text_direction_mismatch",
             "chapter_heading_font_fallback",
             "chapter_heading_font_missing_glyphs",
+            "chapter_leading_limited",
             "chapter_title_exceeds_sink",
             "monospace_font_fallback",
             "monospace_font_missing_glyphs",
             "monospace_font_not_fixed_pitch",
             "collation_marks_dense",
+            "collation_marks_obscured",
             "creep_excessive",
             "custom_signatures_extra",
             "custom_signatures_short",
+            "empty_signature_pass",
+            "blank_signature_selection",
+            "uniform_signature_padding",
             "drawn_small_caps",
+            "drop_cap_skipped",
             "drop_cap_cursive_skipped",
             "drop_cap_font_fallback",
             "dropped_content",
@@ -3055,17 +3759,22 @@ mod tests {
             "edit_lost_footnotes",
             "edit_lost_formatting",
             "edit_lost_ruby",
+            "fallback_font_used",
             "font_fallback",
             "font_missing_style_face",
             "heading_ornament_not_faded",
             "inner_gutter_narrow",
+            "printed_gutter_narrow",
             "line_overflow",
+            "text_outside_trim",
+            "chapter_folio_overlap",
             "line_overflow_summary",
             "missing_glyphs",
             "mixed_page_sizes",
             "nudge_same_page_skipped",
             "outer_margins_narrow",
             "page_range_duplicates",
+            "page_range_selection",
             "page_range_invalid",
             "pages_scaled_down",
             "plate_caption_long",
@@ -3074,17 +3783,33 @@ mod tests {
             "preset_unknown_enum_value",
             "running_head_truncated",
             "sheet_orientation_mismatch",
+            "source_pdf_form_appearance",
+            "source_pdf_unknown_filter",
+            "source_pdf_recovered_streams",
             "source_pdf_undecodable_streams",
             "source_pdf_unflattened_annotations",
             "spine_thick",
+            "printed_spine_thick",
+            "split_added_pages_changed",
+            "book_print_selection_reset",
             "split_compile_limit_exceeded",
             "split_container_exceeded",
             "split_volume_overshoot",
             "static_index_pages",
             "svg_ignores_raster_settings",
+            "fallback_fonts_not_embedded",
             "system_font_not_embedded",
             "text_page_direction_mismatch",
             "trim_marks_suppressed",
+            "mixed_size_marks_suppressed",
+            "spine_bounds_suppressed",
+            "back_page_clipped",
+            "creep_clips_page",
+            "creep_limited",
+            "page_sides_swapped",
+            "sewing_tape_ignored",
+            "back_marks_clipped",
+            "sewing_marks_suppressed",
             "unassigned_chapters",
             "unreadable_image",
             "unreadable_layout_asset",

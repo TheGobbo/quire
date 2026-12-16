@@ -1,7 +1,7 @@
-import { FileText, Type } from '@/ui/icons';
+import { Type } from '@/ui/icons';
 import { useI18n } from '@/i18n';
+import { QButton } from '@/ui';
 import { useStudioShallow } from '@/state/studioStore';
-import { findNoEffectCase, findNoEffectWholeWord } from './editReviewModel';
 import styles from './EditReview.module.css';
 
 export interface FindOptionsBarProps {
@@ -10,39 +10,28 @@ export interface FindOptionsBarProps {
 }
 
 /**
- * Shared Find & Replace option toggles (`Aa`, `ab`, `T`, current chapter) mounted in both
+ * Shared Find & Replace option toggles (`Aa`, `ab`, `T`) mounted in both
  * `QuickFindBar` and `EditRulesPane` so option toggles and skip-reset rules never diverge.
  */
 export function FindOptionsBar({ onOptionChange }: FindOptionsBarProps) {
   const { t } = useI18n();
   const {
-    findQuery,
     caseSensitive,
     wholeWord,
     includeTitles,
-    currentChapterOnly,
-    selectedNodeId,
     patchEditTool,
   } = useStudioShallow((s) => ({
-    findQuery: s.editTool.findQuery,
     caseSensitive: s.editTool.caseSensitive,
     wholeWord: s.editTool.wholeWord,
     includeTitles: s.editTool.includeTitles,
-    currentChapterOnly: s.editTool.currentChapterOnly,
-    selectedNodeId: s.selectedNodeId,
     patchEditTool: s.patchEditTool,
   }));
-
-  const noCaseEffect = findNoEffectCase(findQuery);
-  const noWholeWordEffect = findNoEffectWholeWord(findQuery);
-  const noChapterSelected = selectedNodeId === null;
 
   const toggle = (
     patch: Partial<{
       caseSensitive: boolean;
       wholeWord: boolean;
       includeTitles: boolean;
-      currentChapterOnly: boolean;
     }>,
   ) => {
     patchEditTool({
@@ -55,64 +44,38 @@ export function FindOptionsBar({ onOptionChange }: FindOptionsBarProps) {
 
   return (
     <div className={styles.findToggleBar} role="group" aria-label={t('edit.findOptionsAria')}>
-      <button
-        type="button"
-        className={styles.findToggleBtn}
-        aria-label={t('edit.caseSensitive')}
-        aria-pressed={caseSensitive}
-        aria-disabled={noCaseEffect ? 'true' : undefined}
-        data-q-tip={noCaseEffect ? t('edit.tip.noEffectCase') : t('edit.caseSensitive')}
-        data-testid="find-case-sensitive"
-        onClick={() => {
-          if (noCaseEffect) return;
-          toggle({ caseSensitive: !caseSensitive });
-        }}
+      <QButton
+        variant="secondary"
+        size="xs"
+        ariaLabel={t('edit.caseSensitive')}
+        pressed={caseSensitive}
+        title={t('edit.caseSensitive')}
+        testId="find-case-sensitive"
+        onClick={() => toggle({ caseSensitive: !caseSensitive })}
       >
         Aa
-      </button>
-      <button
-        type="button"
-        className={styles.findToggleBtn}
-        aria-label={t('edit.wholeWord')}
-        aria-pressed={wholeWord}
-        aria-disabled={noWholeWordEffect ? 'true' : undefined}
-        data-q-tip={noWholeWordEffect ? t('edit.tip.noEffectWholeWord') : t('edit.wholeWord')}
-        data-testid="find-whole-word"
-        onClick={() => {
-          if (noWholeWordEffect) return;
-          toggle({ wholeWord: !wholeWord });
-        }}
+      </QButton>
+      <QButton
+        variant="secondary"
+        size="xs"
+        ariaLabel={t('edit.wholeWord')}
+        pressed={wholeWord}
+        title={t('edit.wholeWord')}
+        testId="find-whole-word"
+        onClick={() => toggle({ wholeWord: !wholeWord })}
       >
         ab
-      </button>
-      <button
-        type="button"
-        className={styles.findToggleBtn}
-        aria-label={t('edit.includeTitles')}
-        aria-pressed={includeTitles}
-        data-q-tip={t('edit.includeTitles')}
-        data-testid="find-include-titles"
+      </QButton>
+      <QButton
+        variant="secondary"
+        size="xs"
+        ariaLabel={t('edit.includeTitles')}
+        icon={<Type aria-hidden="true" />}
+        pressed={includeTitles}
+        title={t('edit.includeTitles')}
+        testId="find-include-titles"
         onClick={() => toggle({ includeTitles: !includeTitles })}
-      >
-        <Type size={13} aria-hidden="true" />
-      </button>
-      <button
-        type="button"
-        className={styles.findToggleBtn}
-        aria-label={t('edit.scopeCurrentChapter')}
-        aria-pressed={currentChapterOnly}
-        aria-disabled={noChapterSelected ? 'true' : undefined}
-        data-q-tip={
-          noChapterSelected ? t('edit.tip.pickChapterFirst') : t('edit.scopeCurrentChapter')
-        }
-        data-testid="find-scope-current"
-        onClick={() => {
-          if (noChapterSelected) return;
-          toggle({ currentChapterOnly: !currentChapterOnly });
-        }}
-      >
-        <FileText size={13} aria-hidden="true" />
-      </button>
+      />
     </div>
   );
 }

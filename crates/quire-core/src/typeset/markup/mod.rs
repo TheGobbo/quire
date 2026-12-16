@@ -5,7 +5,12 @@ mod inlines;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
+use std::ops::Range;
 
+use typst::syntax::{Source, ast};
+use typst::text::{Glyph, TextItem};
+
+use crate::diagnostics::{SourceBlock, StructuredWarning};
 use crate::images::{
     body_width_mm, compute_framed_geometry, effective_inline_box_f64, fit_contain_f64,
     plate_frame_mm_with_caption,
@@ -21,10 +26,10 @@ use crate::model::{
     AddedPage, AddedPageKind, AddedPagePosition, AddedPageStart, AssetId, Block, Caption,
     ChapterHeadingOrnamentPosition, ChapterHeadingStyle, ChapterLabelMode, ChapterStart,
     DropCapStyle, ImageAlignment, ImagePlacement, ImageRotation, ImageSpec, Inline, LayoutSpec,
-    LiteraryNode, MM_TO_PT, NodeId, NodeKind, OpeningLeadIn, OpeningLeadInStyle, PageArtworkFit,
+    LiteraryNode, MM_TO_PT, NodeId, OpeningLeadIn, OpeningLeadInStyle, PageArtworkFit,
     PageArtworkFraming, PageDirection, PageNumberPosition, PhysicalBook, RunningHeadRecto,
-    TextAlign, TextCase, TextDirection, TocStyle, Work, has_visible_text, image_source_caption,
-    is_verse_paragraph, primary_lang_subtag, split_inline_lines, trim_blank_edge_lines,
+    TextAlign, TextCase, TextDirection, TocStyle, Work, has_visible_text, is_verse_paragraph,
+    primary_lang_subtag, split_inline_lines, trim_blank_edge_lines,
 };
 
 use super::fonts::FontRegistry;
@@ -45,7 +50,8 @@ use craft::{
 };
 pub(super) use craft::{chapter_label, chapter_ordinals};
 pub use drop_cap::chapter_opening_letter;
-use drop_cap::{try_emit_drop_cap_paragraph, try_emit_lead_in_paragraph};
+use drop_cap::render_opening;
+pub(crate) use drop_cap::{opening_letter, printed_initial};
 
 /// Label of the metadata that records the innermost container a recto running head names.
 const PART_TITLE_LABEL: &str = "quire-part-title";
@@ -261,8 +267,63 @@ pub fn generate_typst_source(
 /// The Typst source of a volume and the typesetting decisions made while writing it.
 pub(crate) struct VolumeSource {
     pub(crate) markup: String,
+    pub(crate) warnings: Vec<StructuredWarning>,
+    pub(crate) blocks: PrintedBlocks,
+}
+
+/// Facts collected as blocks are emitted. Byte ranges are disjoint and in source order.
+#[derive(Default)]
+pub(crate) struct PrintedBlocks {
     /// Paragraphs set line by line as verse (`model::is_verse_paragraph`).
     pub(crate) verse_paragraphs: usize,
+    ranges: Vec<(Range<usize>, SourceBlock)>,
+}
+
+impl PrintedBlocks {
+    fn record(&mut self, range: Range<usize>, block: &Block, node_id: NodeId, block_index: usize) {
+        // Quoted text is recorded by its children. Images can consume a neighbouring
+        // caption or print an override, and scene ornaments come from the layout.
+        if !range.is_empty()
+            && !matches!(
+                block,
+                Block::BlockQuote(_) | Block::Image { .. } | Block::SceneBreak
+            )
+        {
+            self.ranges.push((
+                range,
+                SourceBlock {
+                    node_id,
+                    block_index,
+                },
+            ));
+        }
+    }
+}
+
+pub(crate) struct GlyphSources<'a> {
+    pub(crate) source: &'a Source,
+    pub(crate) blocks: &'a PrintedBlocks,
+    pub(crate) block_base: usize,
+}
+
+impl GlyphSources<'_> {
+    pub(crate) fn locate(&self, run: &TextItem, glyph: &Glyph) -> Option<SourceBlock> {
+        // The span identifies a single literal even when Typst's u16 offset
+        // within it overflows. Never search other literals for a matching glyph.
+        let token = self.source.find(glyph.span.0)?;
+        let literal = token.cast::<ast::Str>()?.get();
+        if !literal.contains(run.text.get(glyph.range())?) {
+            return None;
+        }
+        let text = token.range();
+        let ranges = &self.blocks.ranges;
+        let index = ranges.partition_point(|(range, _)| range.end <= text.start);
+        let (range, block) = ranges.get(index)?;
+        (range.start <= text.start && text.end <= range.end).then(|| SourceBlock {
+            node_id: block.node_id,
+            block_index: self.block_base + block.block_index,
+        })
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -277,20 +338,6 @@ pub(crate) fn generate_typst_source_with_options(
     continued_containers: &BTreeSet<NodeId>,
     zero_heading_tracking: bool,
 ) -> VolumeSource {
-    let font_stack = resolve_volume_font_stack(work, book, nodes, fonts, &[]);
-    let l: &LayoutSpec = &font_stack.printed_layout;
-    let mut out = String::with_capacity(64 * 1024);
-
-    let header_left = book
-        .author_line
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .or_else(|| work.metadata.authors.first().map(String::as_str))
-        .unwrap_or(&book.title);
-
-    let min_numbered_page: usize = if l.include_title_page { 3 } else { 1 };
-    let cost_pct = if l.widow_orphan_control { "100%" } else { "0%" };
-
     // Determine whether this book spans literary containers (Volume / Part / Book).
     // When containers exist, they print as divider pages at heading level 1..depth,
     // and each chapter prints at its own `ancestor_depth + 1` so uneven nesting stays accurate.
@@ -304,18 +351,25 @@ pub(crate) fn generate_typst_source_with_options(
     } else {
         HashMap::new()
     };
-    let ancestors_map =
-        emit_dividers.then(|| work.resolved_ancestor_containers_map(&resolved_titles));
-    let max_container_depth = if let Some(ref map) = ancestors_map {
-        nodes
-            .iter()
-            .map(|n| map.get(&n.id).map_or(0, Vec::len) + usize::from(!n.children.is_empty()))
-            .max()
-            .unwrap_or(0)
-            .min(2)
-    } else {
-        0
-    };
+    let text = super::FontScanText::new(
+        work,
+        &resolved_titles,
+        image_overrides,
+        emit_dividers,
+        super::SceneArtwork::Prepared(prepared_assets),
+    );
+    let font_stack = resolve_volume_font_stack(&text, book, nodes, fonts, &[]);
+    let l: &LayoutSpec = &font_stack.printed_layout;
+    let mut out = String::with_capacity(64 * 1024);
+
+    let header_left = book
+        .author_line
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .or_else(|| work.metadata.authors.first().map(String::as_str))
+        .unwrap_or(&book.title);
+
+    let cost_pct = if l.widow_orphan_control { "100%" } else { "0%" };
 
     // Small capitals are the font's own where it has them, drawn from capitals otherwise.
     let body_small_caps = SmallCaps::for_family(fonts, &l.font_family);
@@ -341,7 +395,7 @@ pub(crate) fn generate_typst_source_with_options(
     // Explicit `top-edge: 0.72em, bottom-edge: -0.28em` locks Typst's line box height to
     // EXACTLY 1.00em (`font_size_pt`), so `par.leading = leading_pt - font_size_pt` produces
     // true baseline-to-baseline pitch equal to `leading_pt` regardless of font metrics.
-    let leading_gap = (l.leading_pt - l.font_size_pt).max(0.0);
+    let leading_gap = body_leading_gap_pt(l);
     let binding_str = match l.page_direction {
         PageDirection::Ltr => "left",
         PageDirection::Rtl => "right",
@@ -409,21 +463,13 @@ pub(crate) fn generate_typst_source_with_options(
     let _ = writeln!(
         out,
         r#"#set document(title: "{title}")
-// Binary-search helpers over document-ordered, comemo-cached `query(<label>)` arrays
-// (eliminating per-page `.before(here())` / `.after(here())` cache misses in chapter-dense books).
-#let quire-has-on-page(items, target) = {{
-  let lo = 0
-  let hi = items.len()
-  while lo < hi {{
-    let mid = calc.quo(lo + hi, 2)
-    let mp = items.at(mid).location().page()
-    if mp == target {{ return true }}
-    if mp < target {{ lo = mid + 1 }} else {{ hi = mid }}
-  }}
-  false
-}}
+// Cache the query by selector. Passing an entire chapter array into a
+// page-specific function makes Typst hash every entry for every page.
+#let quire-items(sel) = query(sel)
 
-#let quire-last-before-page(items, target) = {{
+// Last item before this page and first item on or after it, in document order.
+#let quire-page-boundary(sel, target) = {{
+  let items = quire-items(sel)
   let lo = 0
   let hi = items.len()
   while lo < hi {{
@@ -434,25 +480,29 @@ pub(crate) fn generate_typst_source_with_options(
       hi = mid
     }}
   }}
-  lo - 1
+  let previous = if lo > 0 {{ items.at(lo - 1) }}
+  (previous, items.at(lo, default: none))
+}}
+
+#let quire-first-on-page(sel, target) = {{
+  let (_, first) = quire-page-boundary(sel, target)
+  if first != none and first.location().page() == target {{ first }}
 }}
 
 // Helper: returns true strictly on empty verso pages inserted by `#pagebreak(to: "odd")`.
 #let quire-is-blank-page(target) = {{
-  let items = query(<quire-bg>)
-  let idx = quire-last-before-page(items, target)
+  let (previous, next) = quire-page-boundary(<quire-bg>, target)
   (
-    idx >= 0
-    and items.at(idx).value == "start"
-    and idx + 1 < items.len()
-    and items.at(idx + 1).location().page() > target
+    previous != none and previous.value == "start"
+    and next != none and next.location().page() > target
   )
 }}
 
-#let quire-is-toc-page(target) = {{
-  let starts = query(<quire-toc-start>)
+// Title text and contents can each span several pages on small trims.
+#let quire-in-page-range(target, start-label, end-label) = {{
+  let starts = query(start-label)
   if starts.len() == 0 {{ return false }}
-  let ends = query(<quire-toc-end>)
+  let ends = query(end-label)
   (
     ends.len() > 0
     and starts.first().location().page() <= target
@@ -460,15 +510,22 @@ pub(crate) fn generate_typst_source_with_options(
   )
 }}
 
-#let quire-is-plate-page(target) = quire-has-on-page(query(<quire-plate>), target)
+#let quire-unnumbered-page(target) = (
+  quire-is-blank-page(target)
+  or quire-in-page-range(target, <quire-title-start>, <quire-title-end>)
+  or quire-first-on-page(<quire-plate>, target) != none
+  or quire-first-on-page(<quire-added-page>, target) != none
+  or quire-first-on-page(<quire-divider-page>, target) != none
+)
 
-#let quire-is-title-page(target) = quire-has-on-page(query(<quire-title-page>), target)
-
-#let quire-is-added-page(target) = quire-has-on-page(query(<quire-added-page>), target)
-
-#let quire-is-divider-page(target) = quire-has-on-page(query(<quire-divider-page>), target)
-
-#let quire-is-chapter-open-page(target) = quire-has-on-page(query(<quire-chapter-top>), target)
+// Contents pages and chapter openers suppress the running head and move
+// top-outer folios to the footer. A continuation above a flowing heading
+// places the preceding chapter's end marker before that heading.
+#let quire-footer-only-page(target) = {{
+  if quire-in-page-range(target, <quire-toc-start>, <quire-toc-end>) {{ return true }}
+  let first = quire-first-on-page(<quire-marker>, target)
+  first != none and first.value.kind == "chapter-start"
+}}
 
 #let quire-is-part-intro-page(target) = {{
   let starts = query(<quire-part-intro-start>)
@@ -552,13 +609,13 @@ pub(crate) fn generate_typst_source_with_options(
   header: context {{
     let p = counter(page).get().first()
     let pg = here().page()
-    if p < {min_p} or quire-is-blank-page(pg) or quire-is-plate-page(pg) or quire-is-title-page(pg) or quire-is-added-page(pg) or quire-is-divider-page(pg) or quire-is-toc-page(pg) or quire-is-chapter-open-page(pg) {{ return }}
+    if quire-unnumbered-page(pg) or quire-footer-only-page(pg) {{ return }}
     {header_body}
   }},
   footer: context {{
     let p = counter(page).get().first()
     let pg = here().page()
-    if p < {min_p} or quire-is-blank-page(pg) or quire-is-plate-page(pg) or quire-is-title-page(pg) or quire-is-added-page(pg) or quire-is-divider-page(pg) {{ return }}
+    if quire-unnumbered-page(pg) {{ return }}
     {footer_body}
   }},
 )
@@ -601,7 +658,7 @@ pub(crate) fn generate_typst_source_with_options(
 // Each line is filled token by token to the narrowed measure, so lines never rewrap beside the
 // cap. `lead` styles the first `lead-words` tokens, or the first line when `lead-words` is 0.
 // Each token is `(plain, [markup], space-before, [footnote])`.
-#let quire-dropcap(cap, lines: 3, gap: 2mm, lead: none, lead-words: 0, tokens) = layout(avail => {{
+#let quire-dropcap(cap, lines: 3, gap: 2mm, lead: none, lead-words: 0, marker: none, tokens) = layout(avail => {{
   let span = {leading}pt * (lines - 1)
   let cap-box = if type(cap) == dictionary {{
     let body-cap = measure(text(top-edge: "bounds", bottom-edge: "baseline")[H]).height
@@ -651,7 +708,7 @@ pub(crate) fn generate_typst_source_with_options(
   }}
   let has-rest = idx < tokens.len()
   block(above: 0pt, below: {leading_gap:.3}pt)[
-    #grid(
+    #marker#grid(
       columns: (cap-w, gap, 1fr),
       align: (top + start, top, top + start),
       cap-box,
@@ -748,7 +805,6 @@ pub(crate) fn generate_typst_source_with_options(
         mo = l.margin_outer_mm,
         mt = l.margin_top_mm,
         mb = l.margin_bottom_mm,
-        min_p = min_numbered_page,
         header_body = header_body,
         footer_body = footer_body,
         font_expr = font_expr,
@@ -819,13 +875,16 @@ pub(crate) fn generate_typst_source_with_options(
             emit_recto_break(&mut out);
         }
         out.push_str("#metadata(true) <quire-toc-start>\n");
-        out.push_str("#metadata(true) <quire-chapter-top>\n");
         let _ = writeln!(
             out,
             "#metadata((kind: \"contents-page\", title: \"{}\")) <quire-marker>",
             escape_typst_string(toc_title),
         );
-        emit_toc(&mut out, &book.toc, toc_title, max_container_depth > 0);
+        let has_containers = emit_dividers
+            && nodes
+                .iter()
+                .any(|node| !node.children.is_empty() || !text.dividers(node.id).is_empty());
+        emit_toc(&mut out, &book.toc, toc_title, has_containers);
         out.push_str("#metadata(true) <quire-toc-end>\n");
         emitted_any_body = true;
     }
@@ -838,35 +897,17 @@ pub(crate) fn generate_typst_source_with_options(
 
     let mut active_ancestors: Vec<(NodeId, &str)> = Vec::new();
     let mut prev_ended_with_plate = false;
-    let mut verse_paragraphs = 0usize;
-    let ordinals = if l.chapter_label_mode == ChapterLabelMode::None {
-        HashMap::new()
-    } else {
-        chapter_ordinals(work)
-    };
+    let mut printed_blocks = PrintedBlocks::default();
+    let mut warnings = Vec::new();
     // The innermost container a recto running head names, recorded whenever it changes.
     let tracks_parts =
         l.running_headers && l.running_head_recto == RunningHeadRecto::PartAndChapter;
     let mut marked_part: Option<Option<&str>> = None;
 
     for (idx, node) in nodes.iter().enumerate() {
-        let mut ancestors: Vec<(NodeId, &str)> = if let Some(ref map) = ancestors_map {
-            map.get(&node.id)
-                .map(|v| v[..v.len().min(max_container_depth)].to_vec())
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-        // A container carrying its own intro prose (e.g. a Part with intro blocks before child
-        // chapters) opens its own divider page ONCE before its intro prose, suppresses the
-        // redundant chapter heading, and stays in `active_ancestors` so its first child does not
-        // emit a duplicate second divider.
-        let is_self_container =
-            emit_dividers && !node.children.is_empty() && ancestors.len() < max_container_depth;
-        let node_display_title = resolved_titles
-            .get(&node.id)
-            .map(String::as_str)
-            .unwrap_or(node.title.as_str());
+        let mut ancestors = text.dividers(node.id).to_vec();
+        let is_self_container = text.opens_divider(node);
+        let node_display_title = text.title(node);
         if is_self_container {
             ancestors.push((node.id, node_display_title));
         }
@@ -932,11 +973,16 @@ pub(crate) fn generate_typst_source_with_options(
             prelude.push_str("#metadata(true) <quire-part-intro-start>\n");
         }
         active_ancestors = ancestors;
-        let label = (node.kind == NodeKind::Chapter && !is_self_container)
-            .then(|| ordinals.get(&node.id))
-            .flatten()
-            .and_then(|&n| chapter_label(l, work.effective_language(), n, node_display_title));
+        let label = text.chapter_label(l, node);
 
+        let opener = render_opening(
+            node,
+            l,
+            image_overrides,
+            prepared_assets,
+            &opening,
+            &mut warnings,
+        );
         prev_ended_with_plate = emit_chapter(
             &mut out,
             node,
@@ -950,8 +996,8 @@ pub(crate) fn generate_typst_source_with_options(
             prepared_assets,
             image_overrides,
             &prelude,
-            &mut verse_paragraphs,
-            &opening,
+            &mut printed_blocks,
+            opener,
             label.as_deref(),
         );
         if is_self_container {
@@ -972,7 +1018,8 @@ pub(crate) fn generate_typst_source_with_options(
 
     VolumeSource {
         markup: out,
-        verse_paragraphs,
+        warnings,
+        blocks: printed_blocks,
     }
 }
 
@@ -983,13 +1030,14 @@ pub(super) fn emit_title_page(
     prepared_assets: &HashMap<AssetId, PreparedAsset>,
 ) {
     let l = &book.layout;
+    out.push_str("#metadata((kind: \"title-page\")) <quire-marker>\n");
     if let Some(ref tp_id) = l.title_page_asset
         && let Some(pa) = prepared_assets.get(tp_id)
     {
         let (content, bleed) = format_page_art_content(pa, l, &l.title_page_framing);
         let _ = writeln!(
             out,
-            "#metadata(true) <quire-title-page>\n#metadata(true) <quire-plate>\n#metadata((kind: \"title-page\")) <quire-marker>\n#quire-full-page-art([{content}], bleed: {bleed})\n",
+            "#metadata(true) <quire-plate>\n#quire-full-page-art([{content}], bleed: {bleed})\n",
         );
     } else {
         let lines = resolve_title_page_lines(work, book);
@@ -1019,13 +1067,13 @@ pub(super) fn emit_title_page(
             .unwrap_or_default();
         let _ = writeln!(
             out,
-            r#"#metadata(true) <quire-title-page>
-#metadata((kind: "title-page")) <quire-marker>
+            r#"#metadata(true) <quire-title-start>
 #align(center + horizon)[
   #set text(hyphenate: false)
   #set par(justify: false, first-line-indent: 0pt)
   #text(size: 20pt)[{title}]{subtitle}{author}
 ]
+#metadata(true) <quire-title-end>
 "#,
             title = escape_typst_markup(&lines.title),
         );
@@ -1049,7 +1097,6 @@ pub(super) fn emit_divider_page(
         emit_recto_break(out);
     }
     out.push_str("#metadata(true) <quire-divider-page>\n");
-    out.push_str("#metadata(true) <quire-chapter-top>\n");
     out.push_str(page_prelude);
     let _ = writeln!(
         out,
@@ -1106,7 +1153,6 @@ pub(super) fn emit_added_page(
         }
     }
     out.push_str("#metadata(true) <quire-added-page>\n");
-    out.push_str("#metadata(true) <quire-chapter-top>\n");
     let _ = writeln!(
         out,
         "#metadata((kind: \"added-page\", added_id: \"{}\", title: \"{}\")) <quire-marker>",
@@ -1290,7 +1336,6 @@ pub(super) fn emit_end_page(
     let end_title = resolved.title;
     let end_sub = resolved.subtitle;
     out.push_str("#metadata(true) <quire-divider-page>\n");
-    out.push_str("#metadata(true) <quire-chapter-top>\n");
     let _ = writeln!(
         out,
         "#metadata((kind: \"end-page\", title: \"{}\")) <quire-marker>",
@@ -1472,20 +1517,17 @@ fn build_header_snippet(
     let recto_title = match l.running_head_recto {
         RunningHeadRecto::Book => format!("let title = [{right_txt}]"),
         RunningHeadRecto::Chapter => format!(
-            "let ch = query(selector(<quire-chapter-heading>).or(selector(<quire-chapter-heading-flow>)))
-      let ci = quire-last-before-page(ch, pg)
-      let title = if ci >= 0 {{ ch.at(ci).body }} else {{ [{right_txt}] }}"
+            "let (ch, _) = quire-page-boundary(selector(<quire-chapter-heading>).or(selector(<quire-chapter-heading-flow>)), pg)
+      let title = if ch != none {{ ch.body }} else {{ [{right_txt}] }}"
         ),
         RunningHeadRecto::PartAndChapter => format!(
-            "let ch = query(selector(<quire-chapter-heading>).or(selector(<quire-chapter-heading-flow>)))
-      let ci = quire-last-before-page(ch, pg)
-      let parts = query(<{PART_TITLE_LABEL}>)
-      let pi = quire-last-before-page(parts, pg)
-      let part = if pi >= 0 {{ parts.at(pi).value }} else {{ none }}
-      let title = if ci < 0 {{ [{right_txt}] }} else if part == none {{ ch.at(ci).body }} else {{ [#part · #ch.at(ci).body] }}"
+            "let (ch, _) = quire-page-boundary(selector(<quire-chapter-heading>).or(selector(<quire-chapter-heading-flow>)), pg)
+      let (part, _) = quire-page-boundary(<{PART_TITLE_LABEL}>, pg)
+      let title = if ch == none {{ [{right_txt}] }} else if part == none or part.value == none {{ ch.body }} else {{ [#part.value · #ch.body] }}"
         ),
     };
-    let suppress_part_intro_guard = if l.running_head_recto == RunningHeadRecto::PartAndChapter {
+    // A part introduction has no chapter heading. A lookup there would find the previous chapter.
+    let suppress_part_intro_guard = if l.running_head_recto != RunningHeadRecto::Book {
         if l.page_number_position == PageNumberPosition::TopOuter {
             format!(
                 "if quire-is-part-intro-page(pg) {{ set text(size: 8.5pt); if calc.even(p) {{ align({even_outer})[#p] }} else {{ align({odd_outer})[#p] }}; return }}\n    "
@@ -1547,7 +1589,7 @@ pub(super) fn build_footer_snippet(l: &LayoutSpec) -> String {
             "set text(size: 8.5pt)\n    if calc.even(p) {{ align({even_outer})[#p] }} else {{ align({odd_outer})[#p] }}"
         ),
         PageNumberPosition::TopOuter => {
-            "if not quire-is-chapter-open-page(pg) { return }\n    set text(size: 8.5pt)\n    align(center)[#p]"
+            "if not quire-footer-only-page(pg) { return }\n    set text(size: 8.5pt)\n    align(center)[#p]"
                 .to_string()
         }
     }
@@ -1594,7 +1636,7 @@ fn build_heading_rules(
             // line's descender room, which would print as extra space beside the heading gap.
             (
                 format!(
-                    "#block(image(\"{escaped}\", width: {draw_w_mm:.3}mm, height: {draw_h_mm:.3}mm, fit: \"contain\"))"
+                    "#metadata((kind: \"heading-ornament\")) <quire-marker>#block(image(\"{escaped}\", width: {draw_w_mm}mm, height: {draw_h_mm}mm, fit: \"contain\"))"
                 ),
                 draw_h_mm,
             )
@@ -1695,7 +1737,7 @@ fn build_heading_rules(
         // The ornament is centered behind the label and title in a box as tall as the taller of
         // the two, so it never reaches the running head above or the opening text below.
         Some((ref orn, draw_h_mm)) if behind => format!(
-            "#layout(region => {{\n        let stack = align({align_kw})[\n        #set par(spacing: 0pt)\n        #set block(spacing: 0pt)\n        {stack}\n        ]\n        block(width: 100%, height: calc.max(measure(block(width: region.width, stack)).height, {draw_h_mm:.3}mm))[\n          #place(center + horizon)[{orn}]\n          #align(horizon)[#stack]\n        ]\n      }})"
+            "#layout(region => {{\n        let stack = align({align_kw})[\n        #set par(spacing: 0pt)\n        #set block(spacing: 0pt)\n        {stack}\n        ]\n        block(width: 100%, height: calc.max(measure(block(width: region.width, stack)).height, {draw_h_mm}mm))[\n          #place(center + horizon)[{orn}]\n          #align(horizon)[#stack]\n        ]\n      }})"
         ),
         _ if multi_part => format!(
             "#align({align_kw})[\n        #set par(spacing: 0pt)\n        #set block(spacing: 0pt)\n        {stack}\n      ]"
@@ -1792,8 +1834,8 @@ fn emit_chapter(
     prepared_assets: &HashMap<AssetId, PreparedAsset>,
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
     page_prelude: &str,
-    verse_paragraphs: &mut usize,
-    opening: &Opening,
+    printed_blocks: &mut PrintedBlocks,
+    opener: Option<(usize, String)>,
     label: Option<&str>,
 ) -> bool {
     let starts_fresh_page = match layout.chapter_start {
@@ -1801,34 +1843,31 @@ fn emit_chapter(
             if after_preceding_content {
                 emit_recto_break(out);
             }
-            out.push_str("#metadata(true) <quire-chapter-top>\n");
             true
         }
         ChapterStart::NextPage => {
             if after_preceding_content {
                 out.push_str("#pagebreak(weak: true)\n");
             }
-            out.push_str("#metadata(true) <quire-chapter-top>\n");
             true
         }
         ChapterStart::SamePage => {
             if after_preceding_content && !same_page_continuation {
                 emit_recto_break(out);
-                out.push_str("#metadata(true) <quire-chapter-top>\n");
                 true
             } else if same_page_continuation && prev_ended_with_plate {
                 out.push_str("#pagebreak(weak: true)\n");
-                out.push_str("#metadata(true) <quire-chapter-top>\n");
                 true
             } else if same_page_continuation {
+                // Typst attaches pending metadata to the next frame. Anchor the preceding
+                // chapter and part-intro ends here before a sticky heading can move them.
                 let _ = writeln!(
                     out,
-                    "#v({:.2}mm, weak: true)",
+                    "#place[]\n#v({:.2}mm, weak: true)",
                     effective_chapter_break_space_mm(layout)
                 );
                 false
             } else {
-                out.push_str("#metadata(true) <quire-chapter-top>\n");
                 true
             }
         }
@@ -1837,6 +1876,7 @@ fn emit_chapter(
     out.push_str(page_prelude);
 
     let override_cfg = layout.chapter_overrides.get(&node.id);
+    let eff_par_gap = chapter_par_gap(layout, node.id);
     let has_override = override_cfg
         .map(|o| o.leading_delta_pt.abs() > 1e-6 || o.tracking_em.abs() > 1e-6)
         .unwrap_or(false);
@@ -1845,8 +1885,10 @@ fn emit_chapter(
         out.push_str("#[\n");
         if let Some(ov) = override_cfg {
             if ov.leading_delta_pt.abs() > 1e-6 {
-                let gap = (layout.leading_pt + ov.leading_delta_pt - layout.font_size_pt).max(0.0);
-                let _ = writeln!(out, "#set par(leading: {gap:.3}pt, spacing: {gap:.3}pt)");
+                let _ = writeln!(
+                    out,
+                    "#set par(leading: {eff_par_gap:.3}pt, spacing: {eff_par_gap:.3}pt)"
+                );
             }
             if ov.tracking_em.abs() > 1e-6 {
                 let _ = writeln!(out, "#set text(tracking: {:.4}em)", ov.tracking_em);
@@ -1881,60 +1923,40 @@ fn emit_chapter(
     }
 
     let kwn_set = layout.keep_with_next_blocks.get(&node.id);
-    let eff_par_gap = chapter_par_gap(layout, node.id);
-    let mut drop_cap_applied = false;
     let mut suppress_next_indent = true;
     let mut after_plate = false;
     let mut bi = 0usize;
     while bi < node.blocks.len() {
+        let start = out.len();
         let block = &node.blocks[bi];
         let keep_with_next = kwn_set.is_some_and(|s| s.contains(&bi));
-        if !drop_cap_applied
-            && let Block::Paragraph {
-                content: inlines,
-                align: None,
-            } = block
+        if let Some((index, markup)) = &opener
+            && bi == *index
         {
-            let mut drop_buf = String::new();
-            if try_emit_drop_cap_paragraph(
-                &mut drop_buf,
-                inlines,
-                layout,
-                override_cfg,
-                prepared_assets,
-                opening,
-            ) || try_emit_lead_in_paragraph(&mut drop_buf, inlines, layout, opening)
-            {
-                finish_plate_before_content(out, &mut after_plate);
-                if keep_with_next {
-                    let breakable = block.word_count() > 40;
-                    let _ = writeln!(
-                        out,
-                        "#block(sticky: true, breakable: {breakable}, width: 100%, above: {eff_par_gap:.3}pt, below: {eff_par_gap:.3}pt)["
-                    );
-                    out.push_str(&drop_buf);
-                    out.push_str("]\n\n");
-                } else {
-                    out.push_str(&drop_buf);
-                }
-                drop_cap_applied = true;
-                suppress_next_indent = false;
-                bi += 1;
-                continue;
+            finish_plate_before_content(out, &mut after_plate);
+            if keep_with_next {
+                let breakable = block.word_count() > 40;
+                let _ = writeln!(
+                    out,
+                    "#block(sticky: true, breakable: {breakable}, width: 100%, above: {eff_par_gap:.3}pt, below: {eff_par_gap:.3}pt)["
+                );
             }
-            drop_cap_applied = true;
+            out.push_str(markup);
+            if keep_with_next {
+                out.push_str("]\n\n");
+            }
+            suppress_next_indent = false;
+            printed_blocks.record(start..out.len(), block, node.id, bi);
+            bi += 1;
+            continue;
         }
 
-        // Consume a paired "Fig. N" paragraph when the image is visible (including overridden
-        // captions so they never print twice). Hiding an image leaves a heuristically paired
-        // prose paragraph untouched.
         if let Block::Image { asset_id, alt, .. } = block {
             let spec = image_overrides
                 .get(asset_id)
                 .unwrap_or(ImageSpec::default_ref());
-            let source = image_source_caption(&node.blocks, bi);
-            let consumed_caption = spec.placement != ImagePlacement::Hidden
-                && matches!(source, Some(Caption::Paired(_)));
+            let (printed, consumed_caption) =
+                spec.printed_caption_at(node.id, &[], &node.blocks, bi);
             // A consumed caption prints inside the image block, so a keep-with-next flag set on
             // the caption paragraph belongs to that block too.
             let sticky = keep_with_next
@@ -1947,8 +1969,9 @@ fn emit_chapter(
             if emit_image_block(
                 out,
                 asset_id,
+                &ImageSpec::occurrence_key(node.id, bi),
                 alt,
-                spec.resolve_caption_for_occurrence(node.id, bi, source),
+                printed,
                 spec,
                 layout,
                 prepared_assets,
@@ -1984,7 +2007,7 @@ fn emit_chapter(
                         follows_verse_paragraph(&node.blocks, bi),
                         0,
                     );
-                    *verse_paragraphs += 1;
+                    printed_blocks.verse_paragraphs += 1;
                 } else if keep_with_next {
                     let breakable = block.word_count() > 40;
                     let _ = writeln!(
@@ -2046,7 +2069,7 @@ fn emit_chapter(
                     &mut open_pads,
                     1,
                     &mut after_plate,
-                    verse_paragraphs,
+                    printed_blocks,
                 );
                 close_quote_pads(out, &mut open_pads, 0);
                 suppress_next_indent = false;
@@ -2072,6 +2095,7 @@ fn emit_chapter(
             }
             Block::Image { .. } => unreachable!("handled above"),
         }
+        printed_blocks.record(start..out.len(), block, node.id, bi);
         bi += 1;
     }
 
@@ -2152,17 +2176,30 @@ fn emit_paragraph(
     }
 }
 
+/// Each fragment of a split code block retains its label.
+pub(super) const CODE_BLOCK_LABEL: &str = "quire-code";
+
 /// Typst binding the preamble defines for the monospace font stack when `monospace_font` is set.
 const MONOSPACE_FONT_BINDING: &str = "quire-monospace-font";
 
-/// Paragraph spacing inside a chapter: the gap between line boxes, with the chapter's leading
-/// override applied.
-fn chapter_par_gap(layout: &LayoutSpec, node_id: NodeId) -> f64 {
+/// The space available to tighten the book's default line boxes before they touch.
+pub(crate) fn body_leading_gap_pt(layout: &LayoutSpec) -> f64 {
+    (layout.leading_pt - layout.font_size_pt).max(0.0)
+}
+
+/// The requested and effective baseline pitches. A line box occupies one em even at solid leading.
+pub(super) fn chapter_leading_pt(layout: &LayoutSpec, node_id: NodeId) -> (f64, f64) {
     let delta = layout
         .chapter_overrides
         .get(&node_id)
         .map_or(0.0, |o| o.leading_delta_pt);
-    (layout.leading_pt + delta - layout.font_size_pt).max(0.0)
+    let requested = layout.leading_pt + delta;
+    (requested, requested.max(layout.font_size_pt))
+}
+
+fn chapter_par_gap(layout: &LayoutSpec, node_id: NodeId) -> f64 {
+    let (_, effective) = chapter_leading_pt(layout, node_id);
+    effective - layout.font_size_pt
 }
 
 fn has_preformatted_text(content: &[Inline]) -> bool {
@@ -2299,6 +2336,14 @@ fn emit_line_block(
         out,
         "#block(above: {above:.3}pt, below: {separation:.3}pt, breakable: true{sticky})[{text_rule}\n#set par(first-line-indent: 0pt, justify: false, hanging-indent: {hanging})\n"
     );
+    if kind == LineSet::Preformatted {
+        // A paragraph is one source line. Measure it before wrapping can remove
+        // the advances of break spaces and expanded tabs.
+        let _ = writeln!(
+            out,
+            "#show par: it => {{ let col = {column_pt}pt; let w = measure(it.body).width; if w > col {{ metadata((width: w, measure: col)) }}; it }}\n"
+        );
+    }
     if checks_fit {
         let _ = writeln!(
             out,
@@ -2319,7 +2364,11 @@ fn emit_line_block(
         );
     }
     out.push_str(&lines);
-    out.push_str("]\n\n");
+    if kind == LineSet::Preformatted {
+        let _ = writeln!(out, "] <{CODE_BLOCK_LABEL}>\n");
+    } else {
+        out.push_str("]\n\n");
+    }
 }
 
 /// Size of preformatted text set in the monospace font, relative to the body text.
@@ -2338,7 +2387,7 @@ const QUOTE_PAD_START_MM: f64 = 8.0;
 const QUOTE_PAD_END_MM: f64 = 4.0;
 
 /// Width of the text column `quote_depth` blockquotes deep.
-pub(super) fn line_column_pt(layout: &LayoutSpec, quote_depth: usize) -> f64 {
+fn line_column_pt(layout: &LayoutSpec, quote_depth: usize) -> f64 {
     let column_mm =
         body_width_mm(layout) - (QUOTE_PAD_START_MM + QUOTE_PAD_END_MM) * quote_depth as f64;
     column_mm.max(10.0) * MM_TO_PT
@@ -2439,6 +2488,7 @@ fn space_preserving_line(line: &[Inline], keep_inner_runs: bool) -> Vec<Inline> 
 fn emit_image_block(
     out: &mut String,
     asset_id: &AssetId,
+    occurrence_key: &str,
     alt: &str,
     caption: Option<Caption<'_>>,
     spec: &ImageSpec,
@@ -2452,6 +2502,10 @@ fn emit_image_block(
     // Keep-with-next only means something for an image in the text flow: a full-page plate
     // sits between its own page breaks.
     let sticky = sticky && spec.placement == ImagePlacement::Inline;
+    let img_marker = format!(
+        "#metadata((kind: \"image\", asset: \"{}\", occurrence: \"{occurrence_key}\")) <quire-marker>",
+        escape_typst_string(&asset_id.0)
+    );
     let body_w_mm =
         (layout.trim_width_mm - layout.margin_inner_mm - layout.margin_outer_mm).max(20.0);
     let body_h_mm =
@@ -2516,11 +2570,13 @@ fn emit_image_block(
                     );
                     format_framed_image_box(&pa.vpath, geom)
                 } else {
+                    // Keep the short edge of rules and panoramas. Even at the
+                    // default width it can round to zero at display precision.
                     let h_expr = target_h_mm
-                        .map(|h| format!("{h:.2}mm"))
+                        .map(|h| format!("{h}mm"))
                         .unwrap_or_else(|| "auto".to_string());
                     let inner = format!(
-                        "#image(\"{}\", width: {:.2}mm, height: {h_expr}, fit: \"contain\")",
+                        "#image(\"{}\", width: {}mm, height: {h_expr}, fit: \"contain\")",
                         escape_typst_string(&pa.vpath),
                         target_w_mm
                     );
@@ -2531,10 +2587,6 @@ fn emit_image_block(
                     format!("#box(height: auto)[{rotated}]")
                 };
 
-                let img_marker = format!(
-                    "#metadata((kind: \"image\", asset: \"{}\")) <quire-marker>",
-                    escape_typst_string(&asset_id.0)
-                );
                 if spec.alignment == ImageAlignment::Center {
                     let _ = writeln!(
                         out,
@@ -2550,7 +2602,7 @@ fn emit_image_block(
                 } else {
                     let _ = writeln!(
                         out,
-                        "#block(breakable: false, sticky: {sticky}, width: 100%, above: 3mm, below: 3mm)[#align({align_str})[#box(width: {target_w_mm:.2}mm)[#align(center)[\n  {img_markup}\n  {img_marker}",
+                        "#block(breakable: false, sticky: {sticky}, width: 100%, above: 3mm, below: 3mm)[#align({align_str})[#box(width: {target_w_mm}mm)[#align(center)[\n  {img_markup}\n  {img_marker}",
                     );
                     if let Some(cap) = caption_markup {
                         let _ = writeln!(
@@ -2564,11 +2616,7 @@ fn emit_image_block(
             ImagePlacement::FullPagePlate => {
                 out.push_str("#pagebreak(weak: true)\n");
                 out.push_str("#metadata(true) <quire-plate>\n");
-                let _ = writeln!(
-                    out,
-                    "#metadata((kind: \"image\", asset: \"{}\")) <quire-marker>",
-                    escape_typst_string(&asset_id.0)
-                );
+                let _ = writeln!(out, "{img_marker}");
                 let ((frame_w, frame_h), _) =
                     plate_frame_mm_with_caption(layout, spec.plate_fit, caption_plain.as_deref());
                 let framed = if let Some((src_w, src_h)) = pa.aspect_dims() {
@@ -2636,9 +2684,16 @@ fn emit_image_block(
         };
         let _ = writeln!(
             out,
-            "#block(breakable: false, sticky: {sticky}, width: 100%, above: 2.5mm, below: 2.5mm, inset: 2.5mm, stroke: 0.4pt + luma(160))[#align(center)[#text(size: 8.5pt, style: \"italic\")[{}]]]\n",
+            "#block(breakable: false, sticky: {sticky}, width: 100%, above: 2.5mm, below: 2.5mm, inset: 2.5mm, stroke: 0.4pt + luma(160))[#align(center)[\n  {img_marker}\n  #set par(first-line-indent: 0pt, justify: false)\n  #text(size: 8.5pt, style: \"italic\")[{}]",
             escape_typst_markup(&label)
         );
+        if let Some(caption) = caption_markup {
+            let _ = writeln!(
+                out,
+                "  #v(1.8mm)\n  #text(size: 8.5pt, style: \"italic\")[{caption}]"
+            );
+        }
+        out.push_str("]]\n\n");
     }
     false
 }
@@ -2678,23 +2733,18 @@ fn emit_blockquote_blocks(
     open_pads: &mut usize,
     target_pads: usize,
     after_plate: &mut bool,
-    verse_paragraphs: &mut usize,
+    printed_blocks: &mut PrintedBlocks,
 ) {
     let mut idx = 0usize;
     while idx < blocks.len() {
+        let start = out.len();
         match &blocks[idx] {
             Block::Image { asset_id, alt, .. } => {
                 let spec = image_overrides
                     .get(asset_id)
                     .unwrap_or(ImageSpec::default_ref());
-                let source = image_source_caption(blocks, idx);
-                let mut path = Vec::with_capacity(path_prefix.len() + 1);
-                path.extend_from_slice(path_prefix);
-                path.push(idx);
-                let occ_key = ImageSpec::occurrence_key_path(node_id, &path);
-                let resolved_caption = spec.resolve_caption_for_key(&occ_key, source);
-                let consumed_caption = spec.placement != ImagePlacement::Hidden
-                    && matches!(source, Some(Caption::Paired(_)));
+                let (resolved_caption, consumed_caption) =
+                    spec.printed_caption_at(node_id, path_prefix, blocks, idx);
                 match spec.placement {
                     ImagePlacement::Hidden => {}
                     ImagePlacement::FullPagePlate => {
@@ -2705,6 +2755,7 @@ fn emit_blockquote_blocks(
                         if emit_image_block(
                             out,
                             asset_id,
+                            &ImageSpec::occurrence_key_at(node_id, path_prefix, idx),
                             alt,
                             resolved_caption,
                             spec,
@@ -2721,6 +2772,7 @@ fn emit_blockquote_blocks(
                         emit_image_block(
                             out,
                             asset_id,
+                            &ImageSpec::occurrence_key_at(node_id, path_prefix, idx),
                             alt,
                             resolved_caption,
                             spec,
@@ -2749,7 +2801,7 @@ fn emit_blockquote_blocks(
                     open_pads,
                     target_pads + 1,
                     after_plate,
-                    verse_paragraphs,
+                    printed_blocks,
                 );
                 close_quote_pads(out, open_pads, target_pads);
             }
@@ -2776,7 +2828,7 @@ fn emit_blockquote_blocks(
                         stanza_break,
                         target_pads,
                     );
-                    *verse_paragraphs += 1;
+                    printed_blocks.verse_paragraphs += 1;
                 } else {
                     emit_paragraph(out, inlines, *align, false);
                 }
@@ -2836,6 +2888,7 @@ fn emit_blockquote_blocks(
                 }
             }
         }
+        printed_blocks.record(start..out.len(), &blocks[idx], node_id, path_prefix[0]);
         idx += 1;
     }
 }
@@ -2921,7 +2974,7 @@ fn emit_scene_break(
     // Lock scene-break vertical rhythm to an exact multiple of `leading_pt` so
     // body lines following the break stay aligned to the facing page's baseline grid.
     let lead = layout.leading_pt.max(4.0);
-    let gap = (layout.leading_pt - layout.font_size_pt).max(0.0);
+    let gap = body_leading_gap_pt(layout);
     let pad = lead + gap;
     if let Some(orn_id) = &layout.scene_break_asset
         && let Some(pa) = prepared_assets.get(orn_id)
@@ -2930,7 +2983,7 @@ fn emit_scene_break(
         let slot_h = (height_pt / lead).ceil().max(1.0) * lead;
         let _ = writeln!(
             out,
-            "#block(breakable: false, sticky: {sticky}, width: 100%, height: {slot_h:.3}pt, above: {pad:.3}pt, below: {pad:.3}pt)[#align(center + horizon)[#image(\"{}\", width: 100%, height: {height_pt:.2}pt, fit: \"contain\")]]\n",
+            "#block(breakable: false, sticky: {sticky}, width: 100%, height: {slot_h:.3}pt, above: {pad:.3}pt, below: {pad:.3}pt)[#metadata((kind: \"scene-ornament\")) <quire-marker>#align(center + horizon)[#image(\"{}\", width: 100%, height: {height_pt:.2}pt, fit: \"contain\")]]\n",
             escape_typst_string(&pa.vpath),
         );
     } else {

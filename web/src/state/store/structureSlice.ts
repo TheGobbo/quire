@@ -1,14 +1,22 @@
-import type { NodeKind, PhysicalSplitSpec, QuireClient, VolumeEstimate } from '@/client/types';
-import { pruneSkippedKeysForNodes } from '@/features/editReview/editReviewModel';
+import { formatBookChanges } from '@/client/humanizeError';
 import {
+  BeforeCommandError,
+  QuireError,
+  type NodeKind,
+  type PhysicalSplitSpec,
+  type QuireClient,
+  type StructureReport,
+  type VolumeEstimate,
+} from '@/client/types';
+import { pruneSkippedKeysForNodes } from '@/features/editReview/editReviewModel';
+import { currentBookSpecs, splitImpact } from '@/features/splits/splitsModel';
+import {
+  chapterLocation,
   collectLeafIds,
   findNodeDisplayTitle,
   findNodeSummary,
-  firstLeafIdOf,
-  isBareBookNumber,
   nodeDisplayTitle,
 } from '@/state/structureTree';
-import { readChapterBlocks, volumeSpec } from './helpers';
 import type { RuntimeHelpers } from './runtimeHelpers';
 import type { SelectionController } from './selection';
 import type {
@@ -22,6 +30,7 @@ import type {
 
 export type StructureSliceActions = Pick<
   StudioActions,
+  | 'checkSplitSource'
   | 'setPhysicalSplits'
   | 'splitVolumeAtNode'
   | 'excludeBoilerplate'
@@ -34,7 +43,7 @@ export type StructureSliceActions = Pick<
 >;
 
 export function createStructureSlice(
-  _set: SliceSet,
+  set: SliceSet,
   get: StoreGet,
   rt: StudioRuntime,
   deps: StudioDeps,
@@ -42,6 +51,54 @@ export function createStructureSlice(
   internals: StoreInternals,
   selection: SelectionController,
 ): StructureSliceActions {
+  const reportPartition = (books: VolumeEstimate[], message: string) => {
+    const impact = splitImpact(books);
+    if (impact.length) {
+      h.pushToast('warn', formatBookChanges(impact, deps.i18n));
+    } else {
+      h.pushToast('ok', message);
+    }
+  };
+
+  // A fresh dry run can still describe a partition built from an older tree.
+  // Both the tree and its preview must match the book when the engine applies it.
+  const writePartition = (
+    client: QuireClient,
+    specs: PhysicalSplitSpec[],
+    treeVersion: number,
+    opts?: Parameters<QuireClient['setPhysicalSplits']>[1],
+  ) => h.writeBook(client, () => {
+    if ((opts?.expectedStateVersion !== undefined && opts.expectedStateVersion !== treeVersion) ||
+        (get().structure?.state_version ?? 0) > treeVersion) {
+      throw new QuireError('Book changed while previewing splits', 'stale_preview');
+    }
+    return client.setPhysicalSplits(specs, { ...opts, expectedStateVersion: treeVersion });
+  });
+
+  // The ribbon edits the partition shown in the sidebar, without a preview.
+  // A newer layout is fine. A different set of printed chapters or titles
+  // would turn this shortcut into an overwrite of someone else's changes.
+  const readPartition = async (
+    client: QuireClient, shown: StructureReport, gen: number, target: number | 'boilerplate',
+  ) => {
+    if (h.hasPendingPatches()) await h.waitForPendingPatches();
+    if (rt.disposed || get().projectGen !== gen) return null;
+    const container = target !== 'boilerplate' && !shown.volumes.some((v) => v.node_ids?.includes(target));
+    const live = await client.inspectStructure(0, container ? shown.total_nodes + 1 : 0);
+    if (rt.disposed || get().projectGen !== gen) return null;
+    if (live.state_version !== shown.state_version) {
+      const sameBooks = JSON.stringify(currentBookSpecs(shown.volumes)) === JSON.stringify(currentBookSpecs(live.volumes));
+      const sameTarget = target === 'boilerplate'
+        ? JSON.stringify(shown.boilerplate_candidates) === JSON.stringify(live.boilerplate_candidates)
+        : !container || chapterLocation(shown, target).leafId === chapterLocation(live, target).leafId;
+      if (!sameBooks || !sameTarget) {
+        await h.reconcileUnconfirmedWrite(client, gen, shown.state_version);
+        throw new QuireError('Chapter list changed', 'stale_preview');
+      }
+    }
+    return live;
+  };
+
   /**
    * Runs a merge or split that moves blocks between chapters, then selects the resulting chapter
    * (unless the user picked another chapter meanwhile) and re-reads its text. Text drafts are
@@ -49,6 +106,7 @@ export function createStructureSlice(
    * leave drafts pointing at moved blocks.
    */
   const changeChapterBoundary = async <R>(
+    sourceId: number,
     run: (client: QuireClient) => Promise<R>,
     describe: (res: R) => {
       nodeIds: number[];
@@ -57,90 +115,81 @@ export function createStructureSlice(
     },
   ): Promise<boolean> => {
     const state = get();
-    if (!state.structure || !state.capabilities.can_typeset) return false;
+    if (!state.structure || !state.capabilities.can_typeset || state.textRewrite !== null) return false;
     if (Object.keys(state.textDrafts).length > 0) {
       h.pushToast('warn', deps.i18n.t('structure.saveDraftsFirst'));
       return false;
     }
+    const startPick = selection.snapshot();
+    const editingSource = startPick.nodeId !== null &&
+      chapterLocation(state.structure, startPick.nodeId).leafId === sourceId;
     const ok = await h.whileBooksChange(() =>
-      h.withStructuralLock(() =>
+      h.textWrites.rewrite('all', () => h.withStructuralLock(() =>
         h.runAction(async (client) => {
-          const startPick = selection.snapshot();
           await h.waitForPendingPatches();
           if (startPick.gen !== get().projectGen) return false;
-          const outcome = describe(await run(client));
+          const outcome = describe(await h.writeBook(client, () => run(client)));
           if (startPick.gen !== get().projectGen) return false;
           const refreshed = await internals.refreshStructureAndSettings(undefined, undefined, {
+            selectResult: editingSource ? { started: startPick, nodeId: outcome.selectId } : undefined,
+            changedChapters: outcome.nodeIds,
             fallbackNodeId: outcome.selectId,
           });
           if (!refreshed || startPick.gen !== get().projectGen) return false;
-          const selectId = outcome.selectId;
-          const noPickSinceStart = selection.isUserPickCurrent(startPick);
-          const fellBackToResult = refreshed.nodeReplaced && get().selectedNodeId === selectId;
-          if (noPickSinceStart || fellBackToResult) {
-            const resultPick = noPickSinceStart
-              ? selection.refreshInPlace({
-                  expectedGen: startPick.gen,
-                  nodeId: selectId,
-                  bumpNode: true,
-                }).pick
-              : selection.snapshot();
-            if (get().canvasView === 'edit' || get().activeChapter !== null) {
-              const prevLoaded = get().activeChapter;
-              const needed =
-                prevLoaded && prevLoaded.node_id === selectId
-                  ? Math.max(80, prevLoaded.blocks.length)
-                  : 80;
-              const ch = await readChapterBlocks(client, selectId, needed);
-              if (startPick.gen !== get().projectGen) return false;
-              selection.showForPick(resultPick, { chapter: ch });
+          await internals.invalidateCompiled(true);
+          const cur = get();
+          if (cur.editTool.skippedKeys.length > 0) {
+            const invalidByNode = new Map<number, ReadonlySet<string> | null>();
+            for (const nid of outcome.nodeIds) invalidByNode.set(nid, null);
+            const { nextSkipped, prunedCount, prunedNodeIds } = pruneSkippedKeysForNodes(
+              cur.editTool.skippedKeys,
+              invalidByNode,
+            );
+            if (prunedCount > 0) {
+              const firstPruned = prunedNodeIds[0];
+              const chapterTitle = cur.structure
+                ? (findNodeDisplayTitle(cur.structure.tree, firstPruned) ??
+                  findNodeDisplayTitle(cur.structure.tree, outcome.selectId))
+                : null;
+              cur.patchEditTool({
+                skippedKeys: nextSkipped,
+                skipsResetChapter: chapterTitle,
+              });
             }
           }
-          await internals.invalidateCompiled(true);
-        const cur = get();
-        if (cur.editTool.skippedKeys.length > 0) {
-          const invalidByNode = new Map<number, ReadonlySet<string> | null>();
-          for (const nid of outcome.nodeIds) invalidByNode.set(nid, null);
-          const { nextSkipped, prunedCount, prunedNodeIds } = pruneSkippedKeysForNodes(
-            cur.editTool.skippedKeys,
-            invalidByNode,
-          );
-          if (prunedCount > 0) {
-            const firstPruned = prunedNodeIds[0];
-            const chapterTitle = cur.structure
-              ? (findNodeDisplayTitle(cur.structure.tree, firstPruned) ??
-                findNodeDisplayTitle(cur.structure.tree, selectId))
-              : null;
-            cur.patchEditTool({
-              skippedKeys: nextSkipped,
-              skipsResetChapter: chapterTitle,
-            });
+          if (cur.rightToolPanel !== null || cur.editFindBarOpen) {
+            cur.triggerEditToolRescan(null);
           }
-        }
-        if (cur.rightToolPanel !== null || cur.editFindBarOpen) {
-          cur.triggerEditToolRescan(null);
-        }
-        h.pushToast('ok', outcome.toast);
-        return true;
-      }),
-    ));
+          h.pushToast('ok', outcome.toast);
+          return true;
+        }),
+      )),
+    );
     return ok === true;
   };
 
   return {
+    checkSplitSource: async (sourceVersion) => {
+      const { client, projectGen, structure } = get();
+      if (!client || !structure || structure.state_version > sourceVersion) return;
+      await h.reconcileUnconfirmedWrite(client, projectGen, sourceVersion, undefined, 'split');
+    },
+
     setPhysicalSplits: async (
       specs: PhysicalSplitSpec[],
-      opts?: { subtitlePattern?: string; expectedStateVersion?: number },
+      opts?: Parameters<QuireClient['setPhysicalSplits']>[1],
+      sourceVersion?: number,
     ): Promise<boolean> => {
       const ok = await h.whileBooksChange(() => h.runAction(
         async (client) => {
-          const gen = get().projectGen;
-          const vols = await client.setPhysicalSplits(specs, opts);
+          const { projectGen: gen, structure } = get();
+          if (!structure?.capabilities.can_split_volumes) return false;
+          const vols = await writePartition(client, specs, sourceVersion ?? structure.state_version, opts);
           if (gen !== get().projectGen) return false;
           const refreshed = await internals.refreshStructureAndSettings(vols[0]?.volume_id ?? 1);
           if (!refreshed) return false;
           await internals.invalidateCompiled(true);
-          h.pushToast('ok', deps.i18n.tp('toast.booksUpdated', vols.length));
+          reportPartition(vols, deps.i18n.tp('toast.booksUpdated', vols.length));
           return true;
         },
         deps.i18n.t('busy.splits'),
@@ -151,53 +200,27 @@ export function createStructureSlice(
 
     splitVolumeAtNode: async (nodeId: number): Promise<boolean> => {
       const state = get();
-      const cur = state.structure;
-      if (!cur || !state.capabilities.can_split_volumes) return false;
+      const shown = state.structure;
+      if (!shown || !state.capabilities.can_split_volumes) return false;
       const ok = await h.whileBooksChange(() => h.runAction(
         async (client) => {
-          const gen = get().projectGen;
-          const inVolume = (id: number) => cur.volumes.some((v) => (v.node_ids ?? []).includes(id));
-          let leafId = nodeId;
-          if (!inVolume(nodeId)) {
-            // A container (or a node beyond the tree window): split at its first printed leaf.
-            let summary = findNodeSummary(cur.tree, nodeId);
-            if (!summary && cur.tree_truncated) {
-              const full = await client.inspectStructure(0, cur.total_nodes + 1);
-              if (gen !== get().projectGen) return false;
-              summary = findNodeSummary(full.tree, nodeId);
-            }
-            const firstLeaf = summary ? collectLeafIds([summary]).find(inVolume) : undefined;
-            if (firstLeaf === undefined) return false;
-            leafId = firstLeaf;
-          }
+          const gen = state.projectGen;
+          const cur = await readPartition(client, shown, gen, nodeId);
+          if (!cur) return false;
+          const { leafId } = chapterLocation(cur, nodeId);
           const volIdx = cur.volumes.findIndex((v) => (v.node_ids ?? []).includes(leafId));
           if (volIdx < 0) return false;
           const target = cur.volumes[volIdx];
           const ids = target.node_ids ?? [];
           const at = ids.indexOf(leafId);
           if (at <= 0) return false;
-          // The new second half is numbered by position, as is any book whose subtitle is only its
-          // old sequence number, so a printed "Book N" always matches the book's place after the split.
-          const parts: { v: VolumeEstimate; ids: number[]; numbered: boolean }[] = [];
-          cur.volumes.forEach((v, idx) => {
-            const bare = !v.subtitle?.trim() ? cur.volumes.length === 1 : isBareBookNumber(v.subtitle);
-            if (idx !== volIdx) {
-              parts.push({ v, ids: v.node_ids ?? [], numbered: bare });
-              return;
-            }
-            parts.push({ v, ids: ids.slice(0, at), numbered: bare });
-            parts.push({ v, ids: ids.slice(at), numbered: true });
-          });
-          // Renumbering keeps the user's wording ("Volume 2" stays a "Volume"); only a book with no
-          // numbered subtitle to follow gets the default "Book N".
-          const numberedSubtitle = (v: VolumeEstimate, n: number) =>
-            isBareBookNumber(v.subtitle)
-              ? v.subtitle!.trim().replace(/\d+$/, String(n))
-              : deps.i18n.t('structure.splitBookSubtitle', { n });
-          const specs: PhysicalSplitSpec[] = parts.map((p, pos) =>
-            volumeSpec(p.v, p.ids, p.numbered ? numberedSubtitle(p.v, pos + 1) : undefined),
+          const { specs, subtitlePattern } = currentBookSpecs(
+            cur.volumes,
+            deps.i18n.t('structure.subtitlePatternDefault'),
           );
-          await client.setPhysicalSplits(specs);
+          specs[volIdx].node_ids = ids.slice(0, at);
+          specs.splice(volIdx + 1, 0, { ...specs[volIdx], subtitle: undefined, node_ids: ids.slice(at) });
+          const vols = await writePartition(client, specs, cur.state_version, { subtitlePattern });
           if (gen !== get().projectGen) return false;
           // Keep the reader on the same book: volumes after the split shift up by one.
           const activeIdx = cur.volumes.findIndex((v) => v.volume_id === get().activeVolumeId);
@@ -205,7 +228,7 @@ export function createStructureSlice(
           const refreshed = await internals.refreshStructureAndSettings(nextVol);
           if (!refreshed) return false;
           await internals.invalidateCompiled(true);
-          h.pushToast('ok', deps.i18n.tp('toast.booksUpdated', specs.length));
+          reportPartition(vols, deps.i18n.tp('toast.booksUpdated', specs.length));
           return true;
         },
         deps.i18n.t('busy.splits'),
@@ -223,31 +246,31 @@ export function createStructureSlice(
       const bp = new Set(cur.boilerplate_candidates.map((b) => b.node_id));
       // Work from each volume's complete node_ids, never the (possibly truncated) tree, so chapters
       // beyond the tree window, manual exclusions and volume titles all survive.
-      const activeIdx = cur.volumes.findIndex((v) => v.volume_id === state.activeVolumeId);
       let removed = 0;
-      const kept: Array<{ spec: PhysicalSplitSpec; fromIdx: number }> = [];
-      cur.volumes.forEach((v, idx) => {
-        const ids = v.node_ids ?? [];
-        const keep = ids.filter((id) => !bp.has(id));
-        removed += ids.length - keep.length;
-        if (keep.length > 0) kept.push({ spec: volumeSpec(v, keep), fromIdx: idx });
-      });
+      const { specs, subtitlePattern } = currentBookSpecs(cur.volumes);
+      for (const spec of specs) {
+        const ids = spec.node_ids;
+        spec.node_ids = ids.filter((id) => !bp.has(id));
+        removed += ids.length - spec.node_ids.length;
+      }
       if (removed === 0) return;
-      if (kept.length === 0) {
-        h.pushToast('warn', deps.i18n.t('toast.cannotExcludeAll'));
+      // Omitting an emptied book from the split request would discard
+      // that book's own pages and print settings without asking.
+      if (specs.some((s) => s.node_ids.length === 0)) {
+        h.pushToast('warn', deps.i18n.t('errors.wouldEmptyBook', { dialog: deps.i18n.t('structure.explicitTitle') }));
         return;
       }
       await h.whileBooksChange(() => h.runAction(
         async (client) => {
-          const gen = get().projectGen;
-          await client.setPhysicalSplits(kept.map((k) => k.spec));
+          const gen = state.projectGen;
+          const live = await readPartition(client, cur, gen, 'boilerplate');
+          if (!live) return;
+          const vols = await writePartition(client, specs, live.state_version, { subtitlePattern });
           if (gen !== get().projectGen) return;
-          const keptActive = kept.findIndex((k) => k.fromIdx >= activeIdx);
-          const nextVol = (keptActive >= 0 ? keptActive : kept.length - 1) + 1;
-          const refreshed = await internals.refreshStructureAndSettings(nextVol);
+          const refreshed = await internals.refreshStructureAndSettings();
           if (!refreshed) return;
           await internals.invalidateCompiled(true);
-          h.pushToast('ok', deps.i18n.tp('toast.excludedBoilerplate', removed));
+          reportPartition(vols, deps.i18n.tp('toast.excludedBoilerplate', removed));
         },
         deps.i18n.t('busy.splits'),
         'structural',
@@ -267,17 +290,12 @@ export function createStructureSlice(
       try {
         const ok = await h.whileBooksChange(() => h.runAction(
           async (client) => {
-            const startPick = selection.snapshot();
-            const excluded = await client.setNodeExcluded(nodeId, exclude);
-            if (startPick.gen !== get().projectGen) return false;
+            const gen = get().projectGen;
+            const excluded = await h.writeBook(client, () => client.setNodeExcluded(nodeId, exclude));
+            if (gen !== get().projectGen) return false;
             const refreshed = await internals.refreshStructureAndSettings();
             if (!refreshed) return false;
-            // An included chapter shows its preview unless the user picked another one meanwhile.
-            await internals.invalidateCompiled(
-              true,
-              get().activeVolumeId,
-              excluded || !selection.isUserPickCurrent(startPick) ? get().selectedNodeId : nodeId,
-            );
+            await internals.invalidateCompiled(true);
             h.pushToast(
               excluded ? 'neutral' : 'ok',
               deps.i18n.t(excluded ? 'toast.excludedNode' : 'toast.includedNode', {
@@ -300,19 +318,19 @@ export function createStructureSlice(
       title: string,
       memberIds: number[],
     ): Promise<boolean> => {
+      const started = selection.snapshot();
       const ok = await h.whileBooksChange(() => h.withStructuralLock(() =>
         h.runAction(async (client) => {
-          const gen = get().projectGen;
-          const createdId = await client.organizeLiteraryGroup(kind, title, memberIds);
-          if (gen !== get().projectGen) return false;
-          const refreshed = await internals.refreshStructureAndSettings();
-          if (!refreshed || gen !== get().projectGen) return false;
-          selection.refreshInPlace({
-            expectedGen: gen,
-            nodeId: createdId,
-            extra: { lastGroupedNode: { id: createdId, token: Date.now() } },
+          const createdId = await h.writeBook(client, () =>
+            client.organizeLiteraryGroup(kind, title, memberIds),
+          );
+          if (started.gen !== get().projectGen) return false;
+          const refreshed = await internals.refreshStructureAndSettings(undefined, undefined, {
+            selectResult: { started, nodeId: createdId },
           });
-          await internals.invalidateCompiled(false);
+          if (!refreshed || started.gen !== get().projectGen) return false;
+          set({ lastGroupedNode: { id: createdId, token: Date.now() } });
+          await internals.invalidateCompiled(true);
           h.pushToast('ok', deps.i18n.tp('toast.groupedNodes', memberIds.length, { title }));
           return true;
         }),
@@ -321,26 +339,25 @@ export function createStructureSlice(
     },
 
     ungroupLiterary: async (containerId: number) => {
-      await h.withStructuralLock(() =>
+      await h.whileBooksChange(() => h.withStructuralLock(() =>
         h.runAction(async (client) => {
           const gen = get().projectGen;
           // Resolve where the selection lands before the container disappears from the tree.
-          const before = get().structure;
-          const container = before ? findNodeSummary(before.tree, containerId) : null;
-          const fallbackId =
-            container?.children[0]?.id ??
-            (before ? firstLeafIdOf(before.tree, containerId) : null);
-          await client.ungroupLiterary(containerId);
+          const { summary, leafId } = chapterLocation(get().structure, containerId);
+          const fallbackId = summary?.children.find((child) =>
+            collectLeafIds([child]).includes(leafId),
+          )?.id;
+          await h.writeBook(client, () => client.ungroupLiterary(containerId));
           if (gen !== get().projectGen) return;
           const refreshed = await internals.refreshStructureAndSettings(undefined, undefined, {
             fallbackNodeId: fallbackId,
             removedNodeId: containerId,
           });
           if (!refreshed) return;
-          await internals.invalidateCompiled(false);
+          await internals.invalidateCompiled(true);
           h.pushToast('ok', deps.i18n.t('toast.ungrouped'));
         }),
-      );
+      ));
     },
 
     updateNode: async (
@@ -348,6 +365,7 @@ export function createStructureSlice(
       title?: string,
       kind?: NodeKind,
       excluded?: boolean,
+      onInvalid?: Parameters<StudioActions['updateNode']>[4],
     ): Promise<boolean> => {
       // An exclusion change shares setNodeExcluded's re-entry guard and its toast wording.
       const togglesExclusion = excluded !== undefined;
@@ -357,35 +375,25 @@ export function createStructureSlice(
       }
       const ok = await h.whileBooksChange(() => h.withStructuralLock(() =>
         h.runAction(async (client) => {
-          const startPick = selection.snapshot();
-          const gen = startPick.gen;
-          await client.updateNode(nodeId, title, kind, excluded);
-          if (gen !== get().projectGen) return false;
-          const refreshed = await internals.refreshStructureAndSettings();
-          if (!refreshed || gen !== get().projectGen) return false;
-          // Text view shows a leaf chapter; re-read it only when that is what was renamed.
-          const node = findNodeSummary(refreshed.report.tree, nodeId);
-          const isLeaf = Boolean(node && (node.block_count > 0 || node.children.length === 0));
-          if (isLeaf && get().selectedNodeId === nodeId) {
-            const prevLoaded = get().activeChapter;
-            const needed =
-              prevLoaded && prevLoaded.node_id === nodeId
-                ? Math.max(80, prevLoaded.blocks.length)
-                : 80;
-            const ch = await readChapterBlocks(client, nodeId, needed);
-            if (gen !== get().projectGen) return false;
-            selection.refreshInPlace({
-              expectedGen: gen,
-              chapter: ch,
-              onlyIfSelectedNode: nodeId,
-            });
+          const gen = get().projectGen;
+          try {
+            await h.writeBook(client, () => client.updateNode(nodeId, title, kind, excluded));
+          } catch (error) {
+            if (onInvalid && gen === get().projectGen && error instanceof QuireError &&
+                !(error instanceof BeforeCommandError) && error.code === 'invalid_input') {
+              h.reportFieldRefusal(error, onInvalid);
+              return false;
+            }
+            throw error;
           }
-          await internals.invalidateCompiled(
-            true,
-            get().activeVolumeId,
-            excluded || !selection.isUserPickCurrent(startPick) ? get().selectedNodeId : nodeId,
-          );
+          if (gen !== get().projectGen) return false;
+          const refreshed = await internals.refreshStructureAndSettings(undefined, undefined, {
+            changedChapters: [nodeId],
+          });
+          if (!refreshed || gen !== get().projectGen) return false;
+          await internals.invalidateCompiled(true);
           if (togglesExclusion) {
+            const node = findNodeSummary(refreshed.tree, nodeId);
             const nodeTitle =
               (node && nodeDisplayTitle(node)) ||
               deps.i18n.t('structure.sectionFallback', { id: nodeId });
@@ -408,6 +416,7 @@ export function createStructureSlice(
 
     mergeNodeWithPrevious: (nodeId: number) =>
       changeChapterBoundary(
+        nodeId,
         (client) => client.mergeLiteraryWithPrevious(nodeId),
         (res) => ({
           nodeIds: [res.target_node_id, res.merged_node_id],
@@ -423,6 +432,7 @@ export function createStructureSlice(
 
     splitChapterAtHeading: (nodeId: number, blockIndex: number) =>
       changeChapterBoundary(
+        nodeId,
         (client) => client.splitLiteraryAtHeading(nodeId, blockIndex),
         (res) => ({
           nodeIds: [res.original_node_id, res.created_node_id],

@@ -4,34 +4,31 @@
 .rulesPane {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 10px 10px 10px;
-  border-block-end: 1px solid var(--q-border-subtle);
+  gap: var(--q-space-2);
+  padding: var(--q-bar-gutter);
+  border-block-end: var(--q-border-w) solid var(--q-border-subtle);
   background: var(--q-bg-chrome);
   flex-shrink: 0;
 }
 
 .rulesScroll {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  max-height: 224px;
-  overflow-y: auto;
-  padding-inline-end: 2px;
+  container: rule-list / inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: var(--q-space-05) var(--q-space-1);
+  flex-shrink: 0;
 }
 
 .ruleRow {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
   align-items: center;
-  gap: 6px;
-  min-height: 26px;
-  /* A row grows to a two-line rule name instead of shrinking under it in the scrolling list. */
-  flex-shrink: 0;
-  padding: 2px 6px;
-  border-radius: var(--q-radius-xs);
-  cursor: pointer;
-  transition: background-color 110ms ease;
+  gap: var(--q-space-1);
+  min-height: var(--q-action-h-compact);
+  padding: var(--q-space-05) var(--q-space-1);
+  border-radius: var(--q-radius-sm);
+  transition: background-color var(--q-dur-out) var(--q-ease);
 }
 
 .ruleRow:hover {
@@ -39,8 +36,8 @@
 }
 
 .ruleRowActive {
-  background: var(--q-accent-subtle);
-  box-shadow: inset 2px 0 0 var(--q-accent);
+  background: var(--q-selected-bg);
+  box-shadow: inset 0 0 0 var(--q-border-w) var(--q-selected-edge);
 }
 
 .ruleRowMuted {
@@ -50,26 +47,30 @@
 .ruleCheckWrap {
   display: inline-flex;
   align-items: center;
+  gap: var(--q-space-2);
   min-width: 0;
 }
 
 .ruleFilterBtn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
   border: 0;
   padding: 0;
   background: transparent;
   color: inherit;
   font: inherit;
-  font-size: var(--q-text-xs);
-  line-height: var(--q-leading-xs);
+  font-size: var(--q-text-sm);
+  line-height: var(--q-leading-sm);
   text-align: start;
   cursor: pointer;
   min-width: 0;
-  /* A rule name wraps onto a second line rather than losing its end. */
+  flex: 1;
+  /* Long compound words must shrink with the flex item beside the example. */
   white-space: normal;
-  overflow-wrap: break-word;
+  hyphens: auto;
+  overflow-wrap: anywhere;
+}
+
+.ruleFilterBtn:hover {
+  text-decoration: underline;
 }
 
 .ruleFilterBtn:focus-visible {
@@ -79,30 +80,80 @@
   border-radius: var(--q-radius-xs);
 }
 
-/* A rule's example uses the change list's glyph chips, so both read the same. */
+/* Keep the arrows on one axis, including rules with wide fallback examples. */
 .rulePair {
-  display: inline-flex;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
   align-items: center;
-  gap: 4px;
-  white-space: nowrap;
-  flex-shrink: 0;
+  justify-items: center;
+  max-width: var(--q-space-24);
+  gap: var(--q-space-05);
+}
+
+.rulePair > :is(.glyphBoxBefore, .glyphBoxAfter) {
+  padding-inline: var(--q-space-05);
+}
+
+.ruleRowMuted .rulePair > :is(.glyphBoxBefore, .glyphBoxAfter) {
+  padding-inline: 0;
+  font-size: var(--q-text-md);
+  color: var(--q-ink-muted);
+  background: transparent;
 }
 
 .ruleCount {
-  font-family: var(--q-font-mono);
   font-size: var(--q-text-xs);
   font-variant-numeric: tabular-nums;
   color: var(--q-ink-secondary);
   text-align: end;
-  min-width: 24px;
+  min-width: var(--q-space-6);
 }
 
-.rulesFooter {
+.ruleRow > .ruleCount {
+  grid-row: 1;
+  grid-column: -2;
+}
+
+.ruleRow:not(:has(.rulePair)) > .ruleCount {
+  grid-column: 2 / -1;
+}
+
+/* A narrowed chapter pane must still leave room for a checkbox and a readable name. */
+@container rule-list (max-width: 224px) {
+  .ruleRow {
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: var(--q-space-1);
+    padding-block: var(--q-space-1);
+  }
+
+  .rulePair {
+    grid-column: 1 / -1;
+    justify-self: center;
+  }
+}
+
+.scopeRow {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  padding-block-start: 6px;
-  border-block-start: 1px solid var(--q-border-subtle);
+  gap: var(--q-space-2);
+}
+
+.reviewBody > .scopeRow {
+  padding: var(--q-space-2) var(--q-space-3);
+  border-block-end: var(--q-border-w) solid var(--q-border-subtle);
+}
+
+.excludedNote {
+  grid-column: 1 / -1;
+  font-size: var(--q-text-xs);
+  color: var(--q-ink-secondary);
+}
+
+@media (pointer: coarse) {
+  .ruleFilterBtn {
+    min-height: var(--q-action-h-compact);
+  }
 }
 
 /* Find & Replace Rule Card inside LeftPane */
@@ -116,13 +167,8 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 6px 8px;
-  min-height: 36px;
-  padding: 6px 8px;
-  border-radius: var(--q-radius-sm);
-  background: var(--q-bg-surface);
-  border: 1px solid var(--q-border-subtle);
+  gap: var(--q-space-2);
+  min-height: var(--q-action-h-lg);
   font-size: var(--q-text-xs);
 }
 
@@ -169,54 +215,13 @@
 .findToggleBar {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: var(--q-space-1);
   flex-wrap: wrap;
 }
 
-.findToggleBtn {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 28px;
-  height: 26px;
-  padding: 0 6px;
-  border: 1px solid var(--q-border-subtle);
-  border-radius: var(--q-radius-xs);
-  background: var(--q-bg-surface);
-  color: var(--q-ink-secondary);
-  font-family: var(--q-font-mono);
-  font-size: var(--q-text-xs);
-  font-weight: 600;
-  cursor: pointer;
-  transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease;
-}
-
-.findToggleBtn:hover:not([aria-disabled='true']) {
-  background: var(--q-bg-hover);
-  color: var(--q-ink-primary);
-}
-
-.findToggleBtn:focus-visible {
-  outline: var(--q-focus-w) solid var(--q-focus-ring);
-  outline-offset: var(--q-focus-offset);
-  box-shadow: var(--q-focus-shadow);
-}
-
-.findToggleBtn[aria-pressed='true'] {
-  background: var(--q-accent-subtle);
-  border-color: var(--q-accent);
-  color: var(--q-accent);
-  box-shadow: inset 0 -2px 0 var(--q-accent);
-}
-
-.findToggleBtn[aria-pressed='true']:focus-visible {
-  box-shadow: inset 0 -2px 0 var(--q-accent), var(--q-focus-shadow);
-}
-
-.findToggleBtn[aria-disabled='true'] {
-  opacity: 0.48;
-  cursor: not-allowed;
+.findToggleBar > button {
+  width: var(--q-action-h-compact);
+  padding-inline: 0;
 }
 
 /* 2. Quick Find Bar inside TextEditView fixed head */
@@ -228,36 +233,40 @@
 
 .quickFindBar {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 6px 8px;
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+  gap: 6px var(--q-space-2);
   align-items: center;
-  padding: 8px 12px;
+  padding: var(--q-space-2) var(--q-space-3);
   border-radius: var(--q-radius-md);
   background: var(--q-bg-surface);
   border: 1px solid var(--q-border-strong);
   box-shadow: var(--q-shadow-sm);
 }
 
+/* Give the query and replacement the same column, even as result counts change. */
 .quickFindRow1,
 .quickFindRow2 {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  flex-wrap: nowrap;
-}
-
-.quickFindRow1 {
-  grid-column: 1 / -1;
-}
-
-.quickFindRow2 {
-  grid-column: 1 / -1;
+  display: contents;
 }
 
 .quickFindInputWrap {
-  flex: 1 1 140px;
-  min-width: 100px;
+  grid-column: 1;
+  min-width: 0;
+}
+
+.quickFindInputWrap > [data-q-slot='input-field'] {
+  width: 100%;
+}
+
+.quickFindBar > [data-q-slot='segmented-control'] {
+  grid-row: 2;
+  grid-column: 2 / 4;
+  justify-self: center;
+}
+
+.quickFindBar > .reviewDraftsBtn {
+  grid-column: 1 / -1;
+  justify-self: start;
 }
 
 .quickFindInputNoMatch input {
@@ -265,8 +274,7 @@
 }
 
 .quickFindReadout {
-  font-family: var(--q-font-mono);
-  font-size: var(--q-text-xs);
+  font-size: var(--q-text-sm);
   font-variant-numeric: tabular-nums;
   color: var(--q-ink-secondary);
   white-space: nowrap;
@@ -294,29 +302,85 @@
   margin-inline-start: auto;
 }
 
-@container quick-find (max-width: 560px) {
-  .quickFindRow1,
-  .quickFindRow2 {
-    flex-wrap: wrap;
+@container text-view (max-height: 220px) {
+  .quickFindBar {
+    padding: var(--q-space-1) 0;
+    row-gap: var(--q-space-1);
+    background: transparent;
+    border: none;
+    box-shadow: none;
+  }
+}
+
+@container quick-find (max-width: 520px) {
+  .quickFindBar {
+    /* Changing the match count must not move either field while typing. */
+    grid-template-columns: minmax(0, 1fr) minmax(0, max(224px, 58%));
   }
 
-  .quickFindInputWrap {
-    flex: 1 1 160px;
+  .quickFindBar > [data-q-slot='segmented-control'] {
+    grid-row: 1;
+    grid-column: 1 / -1;
+    justify-self: start;
   }
 
-  .quickFindActions {
-    margin-inline-start: 0;
+  .quickFindRow2 .quickFindActions {
+    grid-column: 2;
+    max-width: 100%;
+    align-items: stretch;
+  }
+
+  .quickFindRow2 .quickFindActions button {
+    white-space: normal;
+  }
+
+  .quickFindOptionsSlot {
+    justify-self: end;
+  }
+
+  .quickFindReadout {
+    grid-column: 1;
+    text-align: start;
+  }
+}
+
+@container quick-find (max-width: 350px) {
+  .quickFindBar {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .quickFindInputWrap,
+  .quickFindRow1 .quickFindActions,
+  .quickFindRow2 .quickFindActions {
+    grid-column: 1 / -1;
+  }
+
+  .quickFindReadout {
+    grid-column: 2;
+  }
+
+  .quickFindOptionsSlot {
+    justify-self: start;
   }
 }
 
 /* Phone Quick Find keyboard-open collapse (0px text shift via fixed bottom margin spacer) */
+.quickFindWrap[data-kb-collapse] .reviewDraftsBtn,
 .quickFindWrap[data-kb-collapse] .quickFindOptionsSlot,
 .quickFindWrap[data-kb-collapse] .quickFindReviewWrap {
   display: none;
 }
 
-.quickFindWrap[data-kb-collapse] .quickFindRow1 {
-  flex-wrap: nowrap;
+.quickFindWrap[data-kb-collapse] .quickFindRow1,
+.quickFindWrap[data-kb-collapse] .quickFindRow2 {
+  display: flex;
+  grid-column: 1 / -1;
+  align-items: center;
+  gap: var(--q-space-1);
+}
+
+.quickFindWrap[data-kb-collapse] .quickFindInputWrap {
+  flex: 1;
 }
 
 .quickFindWrap[data-kb-collapse='query'] .quickFindRow2 {
@@ -340,11 +404,11 @@
   min-height: 0;
   background: var(--q-bg-chrome);
   border-inline-end: 1px solid var(--q-border-subtle);
-  container-type: inline-size;
-  container-name: edit-review;
+  container: edit-review / size;
 }
 
 .reviewBody {
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -366,11 +430,6 @@
 
 .reviewRulesHost .rulesPane {
   border-block-end: 0;
-}
-
-.reviewRulesHost .rulesScroll {
-  max-height: none;
-  overflow-y: visible;
 }
 
 .reviewRuleLineBtn {
@@ -417,22 +476,24 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 9px 12px;
-  border-block-end: 1px solid var(--q-border-subtle);
+  min-height: var(--q-pane-header-h);
+  padding-inline: var(--q-space-3);
+  border-block-end: var(--q-border-w) solid var(--q-border-subtle);
   flex-shrink: 0;
 }
 
 .reviewHeaderTitle {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: var(--q-space-2);
   min-width: 0;
 }
 
 .reviewTitle {
   margin: 0;
-  font-size: var(--q-text-sm);
-  font-weight: 650;
+  font-size: var(--q-text-md);
+  line-height: var(--q-leading-md);
+  font-weight: var(--q-weight-strong);
   color: var(--q-ink-primary);
   white-space: nowrap;
   overflow: hidden;
@@ -447,17 +508,9 @@
 }
 
 .reviewRuleLine {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 28px;
-  padding: 3px 10px;
-  background: var(--q-bg-surface-subtle);
-  border-block-end: 1px solid var(--q-border-subtle);
-  font-size: var(--q-text-xs);
-  color: var(--q-ink-secondary);
-  flex-shrink: 0;
-  overflow: hidden;
+  flex: 1 1 6rem;
+  text-align: end;
+  color: var(--q-ink-muted);
 }
 
 .reviewRuleSummary {
@@ -465,6 +518,10 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.reviewTotalsRow:empty {
+  display: none;
 }
 
 .reviewTotalsRow {
@@ -484,32 +541,18 @@
   font-weight: 500;
 }
 
-.reviewDraftsBtn {
-  border: 0;
-  padding: 1px 6px;
-  border-radius: var(--q-radius-xs);
-  background: var(--q-warn-subtle);
-  color: var(--q-warn);
-  font: inherit;
+.reviewDraftsBtn[data-q-slot='button'] {
   font-size: var(--q-text-xs);
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.reviewDraftsBtn:hover {
-  text-decoration: underline;
-}
-
-.reviewDraftsBtn:focus-visible {
-  outline: var(--q-focus-w) solid var(--q-focus-ring);
-  outline-offset: var(--q-focus-offset);
-  box-shadow: var(--q-focus-shadow);
+  color: var(--q-warn);
+  background: var(--q-warn-subtle);
+  white-space: normal;
 }
 
 .reviewListHost {
+  --group-h: 38px;
   position: relative;
   flex: 1 1 0;
-  min-height: 0;
+  min-height: 76px;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -523,13 +566,17 @@
 }
 
 .reviewStickyHead {
-  position: absolute;
-  inset-block-start: 0;
-  inset-inline: 0;
-  z-index: 2;
-  background: var(--q-bg-surface);
-  border-block-end: 1px solid var(--q-border-subtle);
-  box-shadow: var(--q-shadow-sm);
+  flex-shrink: 0;
+}
+
+/* Pin the chapter outside the scrolling viewport so it cannot cover a focused change.
+   Offset the list spacer by the same height to preserve the rows' scroll positions. */
+.reviewStickyHead + .reviewTree {
+  overflow-anchor: none;
+}
+
+.reviewStickyHead + .reviewTree > div {
+  margin-block-start: calc(-1 * var(--group-h));
 }
 
 .reviewEmpty {
@@ -544,7 +591,7 @@
   display: flex;
   align-items: center;
   gap: 4px;
-  height: 38px;
+  height: var(--group-h);
   padding: 0 8px;
   background: var(--q-bg-surface);
   border-block-end: 1px solid var(--q-border-subtle);
@@ -593,14 +640,9 @@
 }
 
 .groupCount {
-  font-family: var(--q-font-mono);
-  font-size: 0.7rem;
-  font-weight: 600;
   font-variant-numeric: tabular-nums;
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: var(--q-accent-subtle);
-  color: var(--q-accent);
+  font-weight: var(--q-weight-medium);
+  color: var(--q-ink-secondary);
   flex-shrink: 0;
 }
 
@@ -611,8 +653,7 @@
   align-items: center;
   gap: 6px;
   height: 36px;
-  padding: 0 8px 0 14px;
-  border-block-end: 1px solid var(--q-border-subtle);
+  padding: 0 var(--q-space-2) 0 var(--q-space-3);
   background: var(--q-bg-chrome);
   box-sizing: border-box;
   transition: background-color 100ms ease;
@@ -623,8 +664,8 @@
 }
 
 .changeRowCurrent {
-  background: var(--q-accent-subtle);
-  box-shadow: inset 2px 0 0 var(--q-accent);
+  background: var(--q-selected-bg);
+  box-shadow: inset var(--q-border-w-strong) 0 0 var(--q-accent);
 }
 
 .changeRowSkipped {
@@ -679,17 +720,15 @@
   text-align: end;
 }
 
-/* The change takes the room it needs before the surrounding book text, which gives way with an
-   ellipsis. A fixed share of the row would cut the pair once the row's action label grows with the
-   locale. */
+/* Give the change priority over context. Equal tracks keep the arrow centred, even
+   at paragraph boundaries. A virtual row never grows to hold a long replacement. */
 .changePairCell {
-  display: inline-flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: var(--q-space-1);
   align-items: center;
-  align-content: center;
-  flex-wrap: wrap;
-  gap: 2px 4px;
   flex: 0 1 auto;
-  min-width: 0;
+  min-width: min(68px, 100%);
   max-width: 100%;
 }
 
@@ -697,36 +736,35 @@
    at a glance. */
 .glyphBoxBefore,
 .glyphBoxAfter {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 24px;
-  height: 24px;
+  min-width: var(--q-space-6);
+  height: var(--q-space-6);
   box-sizing: border-box;
-  padding: 0 6px;
+  padding-inline: var(--q-space-1);
   border-radius: var(--q-radius-xs);
   font-family: var(--q-font-serif);
   font-size: var(--q-text-lg);
-  line-height: 1;
+  line-height: var(--q-space-6);
+  text-align: center;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .glyphBoxBefore {
   background: var(--q-danger-subtle);
   color: var(--q-danger);
-  border: 1px solid color-mix(in oklch, var(--q-danger) 35%, transparent);
 }
 
 .glyphBoxAfter {
   background: var(--q-ok-subtle);
   color: var(--q-ok);
-  border: 1px solid color-mix(in oklch, var(--q-ok) 40%, transparent);
 }
 
 .glyphBoxSkipped {
   background: transparent;
   color: var(--q-ink-muted);
-  border: 1px dashed var(--q-border-strong);
+  outline: var(--q-border-w) dashed var(--q-border-strong);
+  outline-offset: calc(-1 * var(--q-border-w));
 }
 
 .changeArrow {
@@ -735,29 +773,38 @@
   flex-shrink: 0;
 }
 
+.wordDel,
+.wordIns {
+  max-width: 100%;
+  min-width: 0;
+  padding-inline: 3px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: var(--q-leading-xs);
+}
+
 .wordDel {
+  justify-self: end;
   color: var(--q-danger);
   text-decoration: line-through;
   background: var(--q-danger-subtle);
-  padding: 0 3px;
   border-radius: var(--q-radius-xs);
-  white-space: normal;
-  overflow-wrap: anywhere;
-  max-width: 100%;
-  line-height: 1.2;
 }
 
 .wordIns {
+  justify-self: start;
   color: var(--q-ink-primary);
   text-decoration: none;
   border-block-end: 2px solid var(--q-ok);
   background: var(--q-ok-subtle);
-  padding: 0 3px;
   border-radius: var(--q-radius-xs) var(--q-radius-xs) 0 0;
-  white-space: normal;
-  overflow-wrap: anywhere;
-  max-width: 100%;
-  line-height: 1.2;
+}
+
+.changeRowSkipped :is(.wordDel, .wordIns) {
+  color: var(--q-ink-muted);
+  background: transparent;
+  border-color: currentColor;
 }
 
 .changeRowAction {
@@ -784,11 +831,11 @@
 
 .reviewFooter {
   display: flex;
-  align-items: center;
+  align-items: stretch;
   justify-content: space-between;
   gap: 8px;
-  padding: 10px 12px;
-  border-block-start: 1px solid var(--q-border-subtle);
+  padding: var(--q-pane-footer-pad) var(--q-space-3);
+  border-block-start: var(--q-border-w) solid var(--q-border-subtle);
   background: var(--q-bg-chrome);
   flex-shrink: 0;
 }
@@ -804,10 +851,42 @@
   .changeRowAction {
     opacity: 1;
   }
+}
 
-  .findToggleBtn {
-    min-width: 34px;
-    height: 34px;
+/* A short dock has room for a row or two. Do not pin a second copy of the group over them. */
+@container edit-review (max-height: 280px) {
+  .reviewStickyHead,
+  .reviewRuleLine {
+    display: none;
+  }
+
+  .reviewTotalsRow {
+    padding: var(--q-space-05) var(--q-space-2);
+  }
+
+  .reviewStickyHead + .reviewTree > div {
+    margin-block-start: 0;
+  }
+
+  .reviewListHost {
+    min-height: 40px;
+  }
+
+  .reviewHeader {
+    min-height: var(--q-action-h);
+  }
+
+  .reviewBody > .scopeRow,
+  .reviewFooter {
+    padding: var(--q-space-05) var(--q-space-2);
+    row-gap: 0;
+  }
+}
+
+/* Apply and the chapter rows already show the selected counts. Keep warnings and drafts. */
+@container edit-review (max-height: 225px) {
+  .reviewTotalsRow:not(:has(.reviewStatusNote, .reviewDraftsBtn)) {
+    display: none;
   }
 }
 

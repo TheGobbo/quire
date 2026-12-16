@@ -9,7 +9,7 @@
   padding-inline: 12px 6px;
   background-color: var(--q-bg-chrome);
   background-image: var(--q-grad-bar);
-  border-block-start: var(--q-border-w) solid var(--q-border-subtle);
+  box-shadow: inset 0 var(--q-border-w) var(--q-border-subtle);
   font-size: var(--q-text-sm);
   color: var(--q-ink-secondary);
   flex-shrink: 0;
@@ -73,19 +73,6 @@
   }
 }
 
-.statusLinkWarn {
-  color: var(--q-warn);
-}
-
-/* A readout figure that opens its detail (N sigs -> Signatures Map) keeps a faint dotted rule. */
-.statusLinkOpen {
-  text-decoration-color: var(--q-border-strong);
-}
-
-.statusLinkOpen:hover {
-  color: var(--q-ink-primary);
-}
-
 .statusSep {
   color: var(--q-ink-muted);
 }
@@ -93,8 +80,9 @@
 .statusLink {
   background: transparent;
   border: 0;
-  padding: 2px 4px;
-  margin-inline: -4px;
+  min-height: var(--q-action-h-compact);
+  padding: 0 var(--q-space-1);
+  margin-inline: calc(-1 * var(--q-space-1));
   border-radius: var(--q-radius-xs);
   font: inherit;
   color: inherit;
@@ -104,6 +92,14 @@
   transition-property: color, text-decoration-color, background-color;
   transition-duration: var(--q-dur-out);
   transition-timing-function: var(--q-ease);
+}
+
+.statusLinkWarn {
+  color: var(--q-warn);
+}
+
+.statusLinkOpen:hover {
+  color: var(--q-ink-primary);
 }
 
 .statusLink:hover {
@@ -123,44 +119,6 @@
   flex-shrink: 0;
 }
 
-/* Calm ghost actions in primary ink with a small semantic cue, replacing filled pills. */
-.statusWarnings,
-.statusDrafts {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--q-space-1);
-  flex-shrink: 0;
-  white-space: nowrap;
-  height: var(--q-control-h-sm);
-  padding-block: 0;
-  padding-inline: var(--q-space-2);
-  border: 0;
-  border-radius: var(--q-radius-sm);
-  background-color: transparent;
-  color: var(--q-ink-primary);
-  font: inherit;
-  font-size: var(--q-text-sm);
-  line-height: var(--q-leading-sm);
-  font-weight: var(--q-weight-medium);
-  cursor: pointer;
-  transition-property: background-color, color, transform;
-  transition-duration: var(--q-dur-out);
-  transition-timing-function: var(--q-ease);
-}
-
-.statusWarnings:hover,
-.statusDrafts:hover {
-  background-color: var(--q-bg-hover);
-  transition-duration: var(--q-dur-in);
-}
-
-.statusWarnings:active,
-.statusDrafts:active {
-  background-color: var(--q-bg-active);
-  transform: translateY(var(--q-press-shift));
-  transition-duration: var(--q-dur-press);
-}
-
 .statusWarnDot {
   display: inline-block;
   width: var(--q-space-2);
@@ -170,9 +128,12 @@
   flex-shrink: 0;
 }
 
-.statusDrafts svg {
+.statusActions .statusDrafts svg {
   color: var(--q-accent);
-  flex-shrink: 0;
+}
+
+.statusActions .statusOversize svg {
+  color: var(--q-warn);
 }
 
 .statusBusy {
@@ -220,31 +181,13 @@
   .statusSegClean {
     display: none;
   }
-
-  .statusWarnings,
-  .statusDrafts {
-    padding-inline: 6px;
-    gap: 4px;
-  }
-}
-
-@media (pointer: coarse) {
-  .statusWarnings,
-  .statusDrafts {
-    min-height: 26px;
-    padding-inline: 10px;
-  }
-
-  .statusLink {
-    padding-block: 4px;
-  }
 }
 
 .statusInspectorPhoneBtn {
   min-width: 48px;
-  min-height: 36px;
-  padding-inline: 8px;
-  gap: 3px;
+  min-height: var(--q-statusbar-h);
+  padding-inline: var(--q-space-2);
+  gap: var(--q-space-1);
 }
 
 /* Portrait phone (§2.11): drop whole metric segments cleanly instead of clipping mid-word with a fade mask. */
@@ -280,9 +223,12 @@
     display: inline-flex;
   }
 
-  .statusWarnings,
-  .statusDrafts {
-    min-height: 28px;
-    padding-inline: 8px;
+  .statusActions,
+  .statusActions > button {
+    gap: var(--q-space-1);
+  }
+
+  .statusActions > button {
+    padding-inline: var(--q-space-2);
   }
 }

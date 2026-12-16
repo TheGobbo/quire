@@ -16,8 +16,6 @@ use quire_core::importer::zip_io::{
 };
 use quire_core::model::{AssetId, AssetStore, Block, Inline, Work};
 
-use super::BlockAlignOrigin;
-use super::align::sync_origins;
 use super::dom::{Dom, NodeId};
 
 /// Maximum distinct corrupt/unreadable archive assets remembered per import.
@@ -133,9 +131,9 @@ pub(super) fn format_caption_blocks(caption_blocks: &[Block]) -> String {
 /// Moves a closed figure's caption paragraphs or `<h6>` captions into its single uncaptioned image.
 ///
 /// The figure's blocks start at `first_block`; its caption's blocks are `caption`.
-pub(super) fn attach_figure_caption(
+pub(super) fn attach_figure_caption<T>(
     blocks: &mut Vec<Block>,
-    origins: &mut Vec<BlockAlignOrigin>,
+    origins: &mut Vec<T>,
     first_block: usize,
     caption: std::ops::Range<usize>,
 ) {
@@ -203,7 +201,7 @@ pub(super) fn attach_figure_caption(
     }
     let mut caption_slot = Some(text);
     if attach_single_image(&mut blocks[first_block..], Some(rel_cap), &mut caption_slot) {
-        sync_origins(blocks, origins);
+        debug_assert_eq!(blocks.len(), origins.len());
         blocks.drain(cap_start..cap_end);
         origins.drain(cap_start..cap_end);
     }

@@ -20,7 +20,7 @@ use crate::mcp::args::{
 };
 use crate::mcp::io::{resolve_input_bytes_opt, resolve_output_path, write_output_file};
 use crate::mcp::validate::parse_args;
-use crate::mcp::{HttpContext, McpServer, McpToolError, to_json};
+use crate::mcp::{ActiveBook, HttpContext, McpServer, McpToolError, to_json};
 
 /// Canonical full literary importer registry shared identically between `quire-cli` and
 /// `quire-wasm` (`L4` runtime parity): `[epub, docx, html, md, txt]` (+ `pdf`).
@@ -33,10 +33,9 @@ pub(crate) fn full_importer_registry() -> ImporterRegistry {
 }
 
 impl McpServer {
-    /// Resets per-project adapter state after a tool replaced the open project and refreshes
-    /// `report.loaded_font_families` if lazy CJK system fonts were newly attached.
-    fn finish_project_open(&mut self, bookshelf_id: Option<String>, report: &mut StructureReport) {
-        self.active_bookshelf_id = bookshelf_id;
+    /// Resets per-project adapter state after a tool replaced the open project.
+    fn finish_project_open(&mut self, bookshelf: Option<ActiveBook>, report: &mut StructureReport) {
+        self.active_bookshelf = bookshelf;
         self.cached_source_pdf_token = None;
         self.cjk_checked_state_version = None;
         let (_, craft_rev) = self
@@ -44,9 +43,15 @@ impl McpServer {
             .assets()
             .load_craft_assets_into(&mut self.session, &mut self.library_craft_ids);
         self.synced_craft_rev = craft_rev;
+        self.refresh_source_report(report);
+    }
+
+    fn refresh_source_report(&mut self, report: &mut StructureReport) {
         if self.ensure_cjk_fonts_if_needed(&[], false) {
             report.loaded_font_families = self.session.font_families();
         }
+        // Craft assets and lazy fonts can each advance the version after the core built the report.
+        report.state_version = self.session.state_version();
     }
 
     pub(super) fn tool_import_source(
@@ -183,9 +188,7 @@ impl McpServer {
                 structure_policy: parsed.structure_policy.unwrap_or_default(),
             },
         )?;
-        if self.ensure_cjk_fonts_if_needed(&[], false) {
-            report.loaded_font_families = self.session.font_families();
-        }
+        self.refresh_source_report(&mut report);
         to_json(report)
     }
 
@@ -221,9 +224,7 @@ impl McpServer {
             .execute(CoreCommand::ApplyReplaceManuscript(parsed))?
         {
             CoreOutput::Structure(mut report) => {
-                if self.ensure_cjk_fonts_if_needed(&[], false) {
-                    report.loaded_font_families = self.session.font_families();
-                }
+                self.refresh_source_report(&mut report);
                 to_json(report)
             }
             _ => unreachable!(),
@@ -324,33 +325,35 @@ impl McpServer {
 
     pub(super) fn tool_list_bookshelf(&mut self, args: &Value) -> Result<Value, McpToolError> {
         let _: EmptyArgs = parse_args(args)?;
-        Ok(json!({ "projects": self.host.bookshelf().list() }))
+        Ok(json!({ "projects": self.host.bookshelf().list()? }))
     }
 
     pub(super) fn tool_save_to_bookshelf(&mut self, args: &Value) -> Result<Value, McpToolError> {
         let parsed: SaveToBookshelfMcpArgs = parse_args(args)?;
-        // The store reports failures as strings: checking here keeps the `no_project` code.
-        self.session.project()?;
-        let effective_id = parsed
-            .project_id
-            .as_deref()
-            .or(self.active_bookshelf_id.as_deref());
-        let entry =
-            self.host
-                .bookshelf()
-                .save(&mut self.session, effective_id, parsed.label.as_deref())?;
-        self.active_bookshelf_id = Some(entry.project_id.clone());
+        let (entry, saved) = self.host.bookshelf().save(
+            &mut self.session,
+            parsed.project_id.as_deref(),
+            parsed.label.as_deref(),
+            self.active_bookshelf.as_ref(),
+        )?;
+        self.active_bookshelf = Some(saved);
         to_json(entry)
     }
 
     pub(super) fn tool_open_from_bookshelf(&mut self, args: &Value) -> Result<Value, McpToolError> {
         let parsed: OpenFromBookshelfMcpArgs = parse_args(args)?;
-        let mut report = self.host.bookshelf().open(
+        let (mut report, opened) = self.host.bookshelf().open(
             &mut self.session,
             &parsed.project_id,
             parsed.checkpoint.as_deref(),
+            parsed.book_key.as_deref().or_else(|| {
+                self.active_bookshelf
+                    .as_ref()
+                    .filter(|book| book.matches(&parsed.project_id))
+                    .map(|book| book.book_key.as_str())
+            }),
         )?;
-        self.finish_project_open(Some(parsed.project_id), &mut report);
+        self.finish_project_open(Some(opened), &mut report);
         to_json(report)
     }
 
@@ -359,9 +362,17 @@ impl McpServer {
         args: &Value,
     ) -> Result<Value, McpToolError> {
         let parsed: ProjectIdMcpArgs = parse_args(args)?;
-        let deleted = self.host.bookshelf().delete(&parsed.project_id)?;
-        if deleted && self.active_bookshelf_id.as_deref() == Some(parsed.project_id.as_str()) {
-            self.active_bookshelf_id = None;
+        let active_key = self
+            .active_bookshelf
+            .as_ref()
+            .filter(|book| book.matches(&parsed.project_id))
+            .map(|book| book.book_key.as_str());
+        let deleted = self.host.bookshelf().delete(
+            &parsed.project_id,
+            parsed.book_key.as_deref().or(active_key),
+        )?;
+        if deleted && active_key.is_some() {
+            self.active_bookshelf = None;
         }
         Ok(json!({ "project_id": parsed.project_id, "deleted": deleted }))
     }

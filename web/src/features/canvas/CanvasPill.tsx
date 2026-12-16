@@ -140,10 +140,7 @@ export function PillMoreRow({
   );
 }
 
-/**
- * Shows or hides the non-printing guides (`.npGuide`) on the Sheets canvas and in
- * the Impose options preview; persisted by the store.
- */
+/** The Printed marks section uses a local toggle so inspecting the ink never hides canvas guides. */
 export function GuidesToggle() {
   const { t } = useI18n();
   const { showPrintGuides, setShowPrintGuides } = useStudioShallow((s) => ({
@@ -204,7 +201,7 @@ export function ZoomControls({
         icon={<ZoomIn />}
         ariaLabel={t('canvas.zoomIn')}
         title={t('canvas.zoomIn')}
-        disabled={!zoomState.canZoomIn}
+        disabled={!zoomState.canZoomIn(relative)}
         testId="btn-zoom-in"
         onClick={() => zoomState.zoomIn(relative)}
       />

@@ -119,14 +119,27 @@ export interface PreviewFramePlacement {
   canPan: boolean;
 }
 
-/**
- * CSS-pixel geometry for placing a rotated, zoomed, and focal-positioned image so dialog
- * previews match Typst output 1:1.
- */
+// Typst stores SVG viewport sides as f32. Each can be off by half a unit in
+// its last place. Their relative errors add when fitting the aspect ratio.
+export function svgAspectError(viewport?: readonly [number, number] | null): number {
+  if (!viewport) return 0;
+  const error = (side: number) => 2 ** (Math.floor(Math.log2(side)) - 24) / side;
+  return error(viewport[0]) + error(viewport[1]);
+}
+
+/** Signed travel in the frame's units. Cancel only source and fit roundoff. */
+export function panRange(frame: number, ink: number, aspectError = 0): number {
+  const travel = frame - ink;
+  const roundoff = Number.EPSILON * (frame + ink) + aspectError * ink;
+  return Math.abs(travel) <= roundoff ? 0 : travel;
+}
+
+/** Placement in the frame's units, either physical lengths or scaled preview pixels. */
 // mirrors crates/quire-core/src/images.rs (compute_framed_geometry)
 export function computePreviewPlacement(params: {
   srcW: number;
   srcH: number;
+  aspectError?: number;
   frameW: number;
   frameH: number;
   fit: PageArtworkFit;
@@ -173,8 +186,8 @@ export function computePreviewPlacement(params: {
   const preH = swapped ? visW : visH;
   const clampedX = Math.max(ARTWORK_OFFSET_MIN, Math.min(ARTWORK_OFFSET_MAX, offsetX));
   const clampedY = Math.max(ARTWORK_OFFSET_MIN, Math.min(ARTWORK_OFFSET_MAX, offsetY));
-  const panRangeX = frameW - visW;
-  const panRangeY = frameH - visH;
+  const panRangeX = panRange(frameW, visW, params.aspectError);
+  const panRangeY = panRange(frameH, visH, params.aspectError);
   const dx = panRangeX * ((clampedX + 1) * 0.5);
   const dy = panRangeY * ((clampedY + 1) * 0.5);
   const cx = dx + visW * 0.5;
@@ -192,9 +205,9 @@ export function computePreviewPlacement(params: {
     deg: rotationDegrees(rotation),
     panRangeX,
     panRangeY,
-    canPanX: Math.abs(panRangeX) > 1,
-    canPanY: Math.abs(panRangeY) > 1,
-    canPan: Math.abs(panRangeX) > 1 || Math.abs(panRangeY) > 1,
+    canPanX: panRangeX !== 0,
+    canPanY: panRangeY !== 0,
+    canPan: panRangeX !== 0 || panRangeY !== 0,
   };
 }
 
@@ -210,16 +223,15 @@ export function applyDragDeltaToOffsets(params: {
   panRangeX: number;
   panRangeY: number;
 }): { offsetX: number; offsetY: number } {
-  const round2 = (v: number) => Math.round(Math.max(-1, Math.min(1, v)) * 100) / 100;
-  const nextX =
-    Math.abs(params.panRangeX) > 1
-      ? round2(params.startOffsetX + (2 * params.deltaPxX) / params.panRangeX)
-      : round2(params.startOffsetX);
-  const nextY =
-    Math.abs(params.panRangeY) > 1
-      ? round2(params.startOffsetY + (2 * params.deltaPxY) / params.panRangeY)
-      : round2(params.startOffsetY);
-  return { offsetX: nextX, offsetY: nextY };
+  const drag = (start: number, delta: number, range: number) => {
+    if (delta === 0 || range === 0) return start;
+    const next = start + (2 * delta) / range;
+    return Math.round(Math.max(ARTWORK_OFFSET_MIN, Math.min(ARTWORK_OFFSET_MAX, next)) * 100) / 100;
+  };
+  return {
+    offsetX: drag(params.startOffsetX, params.deltaPxX, params.panRangeX),
+    offsetY: drag(params.startOffsetY, params.deltaPxY, params.panRangeY),
+  };
 }
 
 /**
@@ -251,8 +263,8 @@ export function rectoMarginRectPx(
   return {
     left,
     top,
-    width: Math.max(12, pageW - left - right),
-    height: Math.max(12, pageH - top - bottom),
+    width: Math.max(0, pageW - left - right),
+    height: Math.max(0, pageH - top - bottom),
     bottom,
   };
 }
@@ -288,9 +300,9 @@ export function estimateCaptionLines(caption: string, bodyWidthMm: number): numb
   return Math.max(1, totalLines);
 }
 
-/** Frame height in mm for `FullPagePlate` preview sizing. */
+/** A single physical frame for the plate, its page inset and the source-pixel crop. */
 // mirrors crates/quire-core/src/images.rs (plate_frame_mm_with_caption)
-export function plateFrameHeightMm(
+export function plateFrameMm(
   layout: Pick<
     LayoutSpec,
     | 'trim_width_mm'
@@ -304,7 +316,7 @@ export function plateFrameHeightMm(
   >,
   fit: PageArtworkFit,
   caption: string | null | undefined,
-): number {
+): { width: number; height: number } {
   const bodyW = Math.max(
     PLATE_MIN_HEIGHT_MM,
     layout.trim_width_mm - layout.margin_inner_mm - layout.margin_outer_mm,
@@ -313,9 +325,10 @@ export function plateFrameHeightMm(
     PLATE_MIN_HEIGHT_MM,
     layout.trim_height_mm - layout.margin_top_mm - layout.margin_bottom_mm,
   );
+  const width = fit === 'margins' ? bodyW : layout.trim_width_mm;
   const text = (caption ?? '').trim();
   if (!text) {
-    return fit === 'margins' ? bodyH * PLATE_MARGINS_NO_CAPTION_FILL : layout.trim_height_mm;
+    return { width, height: fit === 'margins' ? bodyH * PLATE_MARGINS_NO_CAPTION_FILL : layout.trim_height_mm };
   }
   const lines = estimateCaptionLines(text, bodyW);
   const leadingGapPt = Math.max(CAPTION_MIN_LEADING_GAP_PT, layout.leading_pt - layout.font_size_pt);
@@ -326,13 +339,13 @@ export function plateFrameHeightMm(
     const needed = textH + 2.5 + 3.0;
     const maxReserve = bodyH * PLATE_MAX_RESERVE_FRAC;
     const reserve = Math.min(maxReserve, Math.max(baselineReserve, needed));
-    return Math.max(PLATE_MIN_HEIGHT_MM, bodyH - reserve);
+    return { width, height: Math.max(PLATE_MIN_HEIGHT_MM, bodyH - reserve) };
   }
   const baselineReserve = Math.max(24, layout.margin_bottom_mm + 14);
   const needed = layout.margin_bottom_mm + 2.5 + textH + 4.0;
   const maxReserve = layout.trim_height_mm * PLATE_MAX_RESERVE_FRAC;
   const reserve = Math.min(maxReserve, Math.max(baselineReserve, needed));
-  return Math.max(PLATE_MIN_HEIGHT_MM, layout.trim_height_mm - reserve);
+  return { width, height: Math.max(PLATE_MIN_HEIGHT_MM, layout.trim_height_mm - reserve) };
 }
 
 /** The layout fields the Images dialog page mockup reads. */
@@ -384,11 +397,11 @@ export function mockPageSizePx(
 ): { mockW: number; mockH: number } {
   const pagePt = trimSizePt(layout);
   return {
-    mockW: scale > 0 ? Math.round(pagePt.width * scale) : 260,
+    mockW: scale > 0 ? pagePt.width * scale : 260,
     mockH:
       scale > 0
-        ? Math.round(pagePt.height * scale)
-        : Math.round((260 * layout.trim_height_mm) / layout.trim_width_mm),
+        ? pagePt.height * scale
+        : (260 * layout.trim_height_mm) / layout.trim_width_mm,
   };
 }
 
@@ -401,32 +414,6 @@ export function previewCaptionStyle(
     fontSize: `${Math.max(1, 8.5 * scale).toFixed(2)}px`,
     lineHeight: (8.5 + Math.max(0, layout.leading_pt - layout.font_size_pt)) / 8.5,
   };
-}
-
-/**
- * The width an inline image shows at in the mockup, in percent of the text block. The core
- * reports the printed width after the natural-size cap and the height budget. While a width
- * slider drags, a capped image keeps that ceiling so the preview never grows past what prints.
- */
-export function imageVisualWidthPercent(params: {
-  placement: ImagePlacement;
-  widthPercent: number;
-  draftWidth: number | null;
-  effectivePct: number | null;
-  capToNaturalSize: boolean;
-}): { capBinds: boolean; visualWidthPct: number } {
-  const { placement, widthPercent, draftWidth, effectivePct, capToNaturalSize } = params;
-  const capBinds = capToNaturalSize && effectivePct != null && effectivePct < widthPercent - 0.5;
-  const visualWidthPct =
-    placement === 'full_page_plate'
-      ? 100
-      : draftWidth !== null
-        ? Math.max(
-            12,
-            capBinds && effectivePct != null ? Math.min(draftWidth, effectivePct) : draftWidth,
-          )
-        : Math.max(12, Math.min(100, effectivePct ?? widthPercent));
-  return { capBinds, visualWidthPct };
 }
 
 export interface ImagePreviewFrame {
@@ -448,7 +435,9 @@ export function computeImagePreviewFrame(params: {
   marginRect: { width: number; height: number };
   srcW: number;
   srcH: number;
+  aspectError?: number;
   visualWidthPct: number;
+  plateFrame?: { width: number; height: number };
   /** The caption that prints, or null when none does. */
   caption: string | null;
   rotation: ImageRotation;
@@ -459,11 +448,9 @@ export function computeImagePreviewFrame(params: {
 }): ImagePreviewFrame {
   const { layout, mockW, mockH, marginRect, srcW, srcH, caption, rotation, plateFit } = params;
   if (params.placement === 'full_page_plate') {
-    const fW = plateFit === 'margins' ? marginRect.width : mockW;
-    const frameHmm = plateFrameHeightMm(layout, plateFit, caption);
-    const fH = mockH * (frameHmm / Math.max(1, layout.trim_height_mm));
-    const frameW = Math.max(12, fW);
-    const frameH = Math.max(12, fH);
+    const frame = params.plateFrame ?? plateFrameMm(layout, plateFit, caption);
+    const frameW = mockW * (frame.width / layout.trim_width_mm);
+    const frameH = mockH * (frame.height / layout.trim_height_mm);
     return {
       frameW,
       frameH,
@@ -472,6 +459,7 @@ export function computeImagePreviewFrame(params: {
         srcH,
         frameW,
         frameH,
+        aspectError: params.aspectError,
         fit: plateFit,
         rotation,
         zoom: params.zoom,
@@ -481,14 +469,13 @@ export function computeImagePreviewFrame(params: {
       }),
     };
   }
-  const boxW = Math.max(12, marginRect.width * (params.visualWidthPct / 100));
+  // The engine's effective width already accounts for page height and caption reserve.
+  // Keep unmeasured placeholders and the original orientation inside the text block.
+  const boxW = marginRect.width * (params.visualWidthPct / 100);
   const swapped = rotation === 'deg90' || rotation === 'deg270';
-  const aspect = swapped ? srcW / Math.max(1e-3, srcH) : srcH / Math.max(1e-3, srcW);
-  const maxH = Math.max(24, marginRect.height * (caption !== null ? 0.74 : 0.82));
-  const rawH = Math.min(boxW * aspect, maxH);
-  const rawW = Math.min(rawH / Math.max(1e-6, aspect), boxW);
-  const frameW = Math.max(8, rawW);
-  const frameH = Math.max(8, rawH);
+  const aspect = swapped ? srcW / srcH : srcH / srcW;
+  const frameH = Math.min(boxW * aspect, marginRect.height);
+  const frameW = Math.min(frameH / aspect, boxW);
   return {
     frameW,
     frameH,

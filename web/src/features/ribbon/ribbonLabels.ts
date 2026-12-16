@@ -1,7 +1,6 @@
 /**
  * Two-line ribbon command label typography (soft hyphens at German compound seams, non-breaking
- * spaces for short function words, and static wide-slot hints for strings that need
- * `--q-ribbon-btn-w-wide`). Locale catalogs remain plain text so tooltips, aria-labels, search,
+ * spaces for short function words). Locale catalogs remain plain text so tooltips, aria-labels, search,
  * and `locales.test.ts` always see unmodified words.
  */
 
@@ -14,12 +13,10 @@ const NBSP = '\u00A0';
  */
 const SHY_WORDS: Record<string, Readonly<Record<string, string>>> = {
   de: {
-    Umbenennen: `Um${SOFT_HYPHEN}benennen`,
     Zusammenführen: `Zusammen${SOFT_HYPHEN}führen`,
     Feintypografie: `Fein${SOFT_HYPHEN}typografie`,
     Buchoptionen: `Buch${SOFT_HYPHEN}optionen`,
     Ausschießoptionen: `Ausschieß${SOFT_HYPHEN}optionen`,
-    herunterladen: `herunter${SOFT_HYPHEN}laden`,
   },
 };
 
@@ -32,7 +29,7 @@ const KEEP_PHRASES: Record<string, readonly string[]> = {
   de: ['& Ersetzen'],
   es: ['de imposición', 'de lectura', 'y reemplazar', 'del libro'],
   fr: [
-    'un manuscrit',
+    'un fichier',
     'des cahiers',
     'de lecture',
     'et remplacer',
@@ -43,16 +40,8 @@ const KEEP_PHRASES: Record<string, readonly string[]> = {
   pt: ['de imposição', 'de cadernos', 'de leitura', 'e substituir', 'do livro'],
 };
 
-/** Commands whose label needs `--q-ribbon-btn-w-wide` (104px) to stay within two lines. */
-const WIDE_LABELS: Record<string, ReadonlySet<string>> = {
-  de: new Set(['PDF herunterladen']),
-  fr: new Set(['Rechercher et remplacer']),
-  pt: new Set(['Excluir páginas acessórias']),
-};
-
 export interface FormattedRibbonLabel {
   text: string;
-  wide: boolean;
   /** Plain unmodified label when soft hyphens or non-breaking spaces were inserted. */
   ariaLabel?: string;
 }
@@ -93,10 +82,8 @@ export function formatRibbonLabel(label: string, locale: string): FormattedRibbo
     text = bindPhraseAtWordBoundaries(text, phrase);
   }
 
-  const wide = WIDE_LABELS[lang]?.has(label) ?? false;
   return {
     text,
-    wide,
     ariaLabel: text !== label ? label : undefined,
   };
 }
@@ -109,13 +96,11 @@ export function stripRibbonLabelFormatting(text: string): string {
 export function ribbonCmdProps(
   label: string,
   locale: string,
-  wideClassName: string,
   explicitAriaLabel?: string,
-): { children: string; className?: string; ariaLabel?: string } {
+): { children: string; ariaLabel?: string } {
   const formatted = formatRibbonLabel(label, locale);
   return {
     children: formatted.text,
-    className: formatted.wide ? wideClassName : undefined,
     ariaLabel: explicitAriaLabel ?? formatted.ariaLabel,
   };
 }

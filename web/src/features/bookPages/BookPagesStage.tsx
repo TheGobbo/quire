@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { humanizeError } from '@/client/humanizeError';
 import type {
   AddedPage,
   BookPageEntry,
@@ -10,13 +11,11 @@ import { useElementSize } from '@/features/canvas/canvasHooks';
 import { SvgPageImage } from '@/features/canvas/SvgPageImage';
 import {
   applyDragDeltaToOffsets,
-  computePreviewPlacement,
   rectoMarginRectPx,
 } from '@/features/panels/artworkFraming';
-import { useAssetObjectUrl } from '@/features/useAssetObjectUrl';
 import { type Translate, useI18n } from '@/i18n';
 import { type PageDesignTarget, useStudioShallow } from '@/state/studioStore';
-import { useDragFrame, useMediaQuery, useSingleFlightDryRun } from '@/ui';
+import { QPreviewError, useDragFrame, useMediaQuery, useSingleFlightDryRun } from '@/ui';
 import {
   type BookPagesTab,
   type BookPagesView,
@@ -24,7 +23,15 @@ import {
   targetToPreviewPageKind,
   targetToRailId,
 } from './bookPagesModel';
+import type { usePageArtworkImage } from './usePageArtworkImage';
 import styles from './BookPages.module.css';
+
+interface PageRender {
+  page: string;
+  signature: string;
+  svg: string | null;
+  totalPages: number;
+}
 
 type CornerId = 'nw' | 'ne' | 'se' | 'sw';
 const CORNERS: readonly { id: CornerId; cursor: string }[] = [
@@ -62,9 +69,8 @@ export interface BookPagesStageProps {
   layout: LayoutSpec;
   bounds: ContractBounds;
   assetId: string | null;
-  bookImageIds: ReadonlySet<string>;
+  artworkImage: ReturnType<typeof usePageArtworkImage>;
   framing: PageArtworkFraming;
-  rev: number;
   view: BookPagesView;
   activeTab: BookPagesTab;
   /** Signature bumped when page text/settings commit so core SVG preview refreshes cleanly. */
@@ -136,9 +142,8 @@ export function BookPagesStage({
   layout,
   bounds,
   assetId,
-  bookImageIds,
+  artworkImage,
   framing,
-  rev,
   view,
   activeTab,
   renderSignature,
@@ -150,72 +155,84 @@ export function BookPagesStage({
 }: BookPagesStageProps) {
   const { t } = useI18n();
   const isCoarse = useMediaQuery('(pointer: coarse)');
-  const { client, activeVolumeId, projectGen } = useStudioShallow((s) => ({
+  const { client, activeVolumeId, projectGen, typographyPending } = useStudioShallow((s) => ({
     client: s.client,
     activeVolumeId: s.activeVolumeId,
     projectGen: s.projectGen,
+    typographyPending: s.typographyPending,
   }));
 
   const [stageRef, stageSize] = useElementSize();
-  const [loadedSize, setLoadedSize] = useState<{ url: string; w: number; h: number } | null>(null);
   const [refusedBound, setRefusedBound] = useState(false);
   const paperElRef = useRef<HTMLDivElement | null>(null);
-  const [svgCache, setSvgCache] = useState<Record<string, string>>({});
+  const [svgCache, setSvgCache] = useState<Record<string, PageRender>>({});
 
   const isBlankLeaf = activeAddedPage?.kind === 'blank_leaf' && !assetId;
   const pageOff = activeEntry ? !activeEntry.enabled || Boolean(activeEntry.inactive_reason) : false;
   const isRtl = layout.page_direction === 'rtl';
 
-  const assetCategory = assetId && !bookImageIds.has(assetId) ? ('pages' as const) : undefined;
-  const artworkUrl = useAssetObjectUrl(assetId, assetCategory, rev);
+  const artworkUrl = artworkImage.url;
 
-  // Core Typst single-page SVG preview (when no artwork and not a blank leaf)
-  const pageCacheKey = `${projectGen}:${activeVolumeId}:${targetToRailId(activeTarget)}:${renderSignature}`;
-  const svgRunner = useSingleFlightDryRun<{ key: string; target: PageDesignTarget }, string | null>({
+  // A page can keep its own last image while it refreshes, never a neighbour's.
+  // The engine reads saved settings, so skip the intermediate optimistic revision.
+  const page = `${projectGen}:${activeVolumeId}:${targetToRailId(activeTarget)}`;
+  const wantsSvg = !assetId && !isBlankLeaf;
+  const { data, run, reset, error, pending } = useSingleFlightDryRun<PageDesignTarget, PageRender | null>({
     generation: projectGen,
-    execute: async ({ key, target }) => {
+    execute: async (target) => {
       if (!client) return null;
-      const pageKind = targetToPreviewPageKind(target);
-      const nodeId = target.kind === 'divider_page' ? target.nodeId : undefined;
-      const addedPageId = target.kind === 'added_page' ? target.id : undefined;
       const preview = await client.previewChapterSvg(
         activeVolumeId,
-        nodeId,
+        target.kind === 'divider_page' ? target.nodeId : undefined,
         1,
         0,
         true,
-        pageKind,
-        addedPageId,
+        targetToPreviewPageKind(target),
+        target.kind === 'added_page' ? target.id : undefined,
       );
-      const svg = preview.svgs?.[0] ?? null;
-      if (svg) {
-        setSvgCache((prev) => ({ ...prev, [key]: svg }));
-      }
-      return svg;
+      return {
+        page,
+        signature: renderSignature,
+        svg: preview.svgs?.[0] ?? null,
+        totalPages: preview.total_chapter_pages,
+      };
     },
   });
 
+  // Cache only accepted replies and replace the previous revision of the same page.
+  if (data && svgCache[data.page] !== data) {
+    setSvgCache({ ...svgCache, [data.page]: data });
+  }
+  const cached = svgCache[page];
+  const current = cached?.signature === renderSignature;
+  const waiting = wantsSvg && !current && typographyPending;
   useEffect(() => {
-    onPendingChange?.(svgRunner.pending);
-  }, [onPendingChange, svgRunner.pending]);
-
-  const cachedSvg = svgCache[pageCacheKey] ?? svgRunner.data ?? null;
-
-  useEffect(() => {
-    if (assetId || isBlankLeaf) {
-      svgRunner.cancel();
+    if (!wantsSvg || current || waiting) {
+      reset();
       return;
     }
-    if (pageCacheKey in svgCache) return;
-    svgRunner.run({ key: pageCacheKey, target: activeTarget });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pageCacheKey, assetId, isBlankLeaf]);
+    run(activeTarget);
+  }, [page, renderSignature, activeTarget, wantsSvg, current, waiting, run, reset]);
+
+  const stagePending = pending || waiting || artworkImage.refreshing;
+  useEffect(() => {
+    onPendingChange?.(stagePending);
+  }, [onPendingChange, stagePending]);
+
+  const previewError = wantsSvg && !current && !pending && !waiting && error != null
+    ? humanizeError(error, t).message
+    : null;
+  const cachedSvg = cached?.svg;
+  const previewRange = wantsSvg && cached?.totalPages > 1
+    ? t('canvas.spreadPage', { page: 1, total: cached.totalPages })
+    : null;
 
   // Fixed paper scale from stage size (adapts cleanly to compact phone figure height).
   const trimW = Math.max(40, layout.trim_width_mm);
   const trimH = Math.max(40, layout.trim_height_mm);
   const stageW = stageSize.width || 560;
-  const stageH = stageSize.height || 420;
+  const captionHeight = view === 'spread' || previewRange ? 24 : 0;
+  const stageH = (stageSize.height || 420) - captionHeight;
   const padPx = isCoarse ? 8 : 12;
   const pxPerMm =
     view === 'page'
@@ -228,12 +245,12 @@ export function BookPagesStage({
       : Math.max(
           0.3,
           Math.floor(
-            Math.min((stageW - padPx * 2 - 8) / (2 * trimW), (stageH - padPx * 2 - 24) / trimH) *
+            Math.min((stageW - padPx * 2 - 8) / (2 * trimW), (stageH - padPx * 2) / trimH) *
               20,
           ) / 20,
         );
-  const paperW = Math.round(trimW * pxPerMm);
-  const paperH = Math.round(trimH * pxPerMm);
+  const paperW = trimW * pxPerMm;
+  const paperH = trimH * pxPerMm;
   const marginRect = rectoMarginRectPx(paperW, paperH, layout);
 
   const paBounds = bounds.page_artwork;
@@ -242,7 +259,6 @@ export function BookPagesStage({
   const offsetMin = paBounds.offset_x.min;
   const offsetMax = paBounds.offset_x.max;
 
-  const natural = loadedSize && loadedSize.url === artworkUrl ? loadedSize : null;
   const frameRect =
     framing.fit === 'margins'
       ? {
@@ -253,38 +269,24 @@ export function BookPagesStage({
         }
       : { left: 0, top: 0, width: paperW, height: paperH };
 
-  const placement = computePreviewPlacement({
-    srcW: natural?.w ?? 4,
-    srcH: natural?.h ?? 3,
-    frameW: frameRect.width,
-    frameH: frameRect.height,
-    fit: framing.fit,
-    rotation: framing.rotation,
-    zoom: framing.zoom,
-    minZoom,
-    offsetX: framing.offset_x,
-    offsetY: framing.offset_y,
-  });
+  const placement = artworkImage.place(layout, framing, minZoom, pxPerMm);
 
-  const framingActive = Boolean(assetId && activeTab === 'artwork' && view === 'page');
+  const framingActive = placement && !artworkImage.refreshing && activeTab === 'artwork' && view === 'page';
 
   // Artwork body pan + keyboard via shared useDragFrame (DA-10)
   const panStartRef = useRef<{ ox: number; oy: number } | null>(null);
-  const panLatestRef = useRef<{ ox: number; oy: number }>({
-    ox: framing.offset_x,
-    oy: framing.offset_y,
-  });
+  const panLatestRef = useRef<{ ox: number; oy: number } | null>(null);
 
   const { dragging: bodyDragging, dragProps: bodyDragProps } = useDragFrame({
     disabled: !framingActive,
     axis: 'xy',
     onDragStart: () => {
       panStartRef.current = { ox: framing.offset_x, oy: framing.offset_y };
-      panLatestRef.current = { ox: framing.offset_x, oy: framing.offset_y };
+      panLatestRef.current = null;
     },
     onDragMove: (ctx) => {
       const start = panStartRef.current;
-      if (!start) return;
+      if (!start || !placement) return;
       const next = applyDragDeltaToOffsets({
         startOffsetX: start.ox,
         startOffsetY: start.oy,
@@ -293,13 +295,15 @@ export function BookPagesStage({
         panRangeX: placement.panRangeX,
         panRangeY: placement.panRangeY,
       });
+      const last = panLatestRef.current ?? start;
+      if (next.offsetX === last.ox && next.offsetY === last.oy) return;
       panLatestRef.current = { ox: next.offsetX, oy: next.offsetY };
       onDraftFraming({ offset_x: next.offsetX, offset_y: next.offsetY }, null);
     },
     onDragEnd: () => {
       const d = panLatestRef.current;
       panStartRef.current = null;
-      onCommitFraming({ offset_x: d.ox, offset_y: d.oy });
+      if (d) onCommitFraming({ offset_x: d.ox, offset_y: d.oy });
     },
     onDragCancel: () => {
       panStartRef.current = null;
@@ -307,11 +311,13 @@ export function BookPagesStage({
       onCancelFraming();
     },
     onStep: (dx, dy, { coarse }) => {
+      if (!placement) return;
       const step = (offsetMax - offsetMin) * (coarse ? 0.1 : 0.01);
       const clamp = (v: number) =>
         Math.round(Math.max(offsetMin, Math.min(offsetMax, v)) * 100) / 100;
-      const nextOx = placement.canPanX ? clamp(framing.offset_x + dx * step) : framing.offset_x;
-      const nextOy = placement.canPanY ? clamp(framing.offset_y + dy * step) : framing.offset_y;
+      const nextOx = dx && placement.canPanX ? clamp(framing.offset_x + dx * step) : framing.offset_x;
+      const nextOy = dy && placement.canPanY ? clamp(framing.offset_y + dy * step) : framing.offset_y;
+      if (nextOx === framing.offset_x && nextOy === framing.offset_y) return;
       setRefusedBound(false);
       onStepFraming({ offset_x: nextOx, offset_y: nextOy }, null);
     },
@@ -337,7 +343,7 @@ export function BookPagesStage({
 
   const handleCornerStart = (clientX: number, clientY: number) => {
     const paperRect = paperElRef.current?.getBoundingClientRect();
-    if (!paperRect) return;
+    if (!paperRect || !placement) return;
     const cx = paperRect.left + frameRect.left + placement.dx + placement.visW * 0.5;
     const cy = paperRect.top + frameRect.top + placement.dy + placement.visH * 0.5;
     const d0 = Math.max(12, Math.hypot(clientX - cx, clientY - cy));
@@ -372,12 +378,12 @@ export function BookPagesStage({
   };
 
   // Artwork box relative to paper top-left
-  const artBox = {
+  const artBox = placement ? {
     left: frameRect.left + placement.dx,
     top: frameRect.top + placement.dy,
     width: placement.visW,
     height: placement.visH,
-  };
+  } : frameRect;
 
   const pinX = (val: number) => Math.max(-24, Math.min(paperW + 24, val));
   const pinY = (val: number) => Math.max(-24, Math.min(paperH + 24, val));
@@ -411,19 +417,14 @@ export function BookPagesStage({
               alt=""
               draggable={false}
               className={styles.paperArtImg}
-              style={{
+              style={placement ? {
                 width: placement.preW,
                 height: placement.preH,
                 left: placement.left,
                 top: placement.top,
                 transform: placement.deg ? `rotate(${placement.deg}deg)` : undefined,
-              }}
-              onLoad={(e) => {
-                const img = e.currentTarget;
-                if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-                  setLoadedSize({ url: artworkUrl, w: img.naturalWidth, h: img.naturalHeight });
-                }
-              }}
+              } : { display: 'none' }}
+              onLoad={(e) => artworkImage.onLoad(e.currentTarget)}
             />
           </div>
         ) : isBlankLeaf ? (
@@ -447,7 +448,7 @@ export function BookPagesStage({
       />
 
       {/* Interactive artwork frame + 4 corner handles (only on Artwork tab in Page view) */}
-      {framingActive && artworkUrl && (
+      {framingActive && (
         <>
           <div
             role="group"
@@ -493,6 +494,16 @@ export function BookPagesStage({
   const selectedOnRight = isRtl ? !isOdd : isOdd;
   const facing = activeEntry?.facing ?? 'none';
   const facingPageNum = selectedOnRight ? pageNum - 1 : pageNum + 1;
+  const physicalPage = view === 'spread' && activeEntry?.page != null
+    ? `${activeEntry.exact ? '' : '~'}${t('canvas.pageNum', { page: activeEntry.page })}`
+    : null;
+  const caption = [physicalPage, previewRange].filter(Boolean).join(' · ');
+  const selectedPage = (
+    <div className={view === 'page' ? styles.singlePageWrap : styles.spreadSide}>
+      {renderPaperContent()}
+      {caption && <span className={`${styles.pageCaption} q-mono`}>{caption}</span>}
+    </div>
+  );
 
   const renderFacingStandIn = () => {
     if (facing === 'none') return null;
@@ -536,37 +547,20 @@ export function BookPagesStage({
       className={styles.stageInner}
       style={{ padding: padPx }}
     >
-      {view === 'page' ? (
-        <div className={styles.singlePageWrap}>{renderPaperContent()}</div>
+      {previewError ? (
+        <QPreviewError
+          testId="book-pages-preview-error"
+          message={previewError}
+          retryLabel={t('common.refresh')}
+          onRetry={() => run(activeTarget)}
+        />
+      ) : view === 'page' ? (
+        selectedPage
       ) : (
         <div className={styles.spreadWrap} data-testid="book-pages-spread-view">
-          {selectedOnRight ? (
-            <>
-              {renderFacingStandIn()}
-              {facing !== 'none' && <span className={styles.spreadSpine} aria-hidden="true" />}
-              <div className={styles.spreadSide}>
-                {renderPaperContent()}
-                <span className={`${styles.pageCaption} q-mono`}>
-                  {activeEntry?.page != null
-                    ? `${activeEntry.exact ? '' : '~'}${t('canvas.pageNum', { page: activeEntry.page })}`
-                    : ''}
-                </span>
-              </div>
-            </>
-          ) : (
-            <>
-              <div className={styles.spreadSide}>
-                {renderPaperContent()}
-                <span className={`${styles.pageCaption} q-mono`}>
-                  {activeEntry?.page != null
-                    ? `${activeEntry.exact ? '' : '~'}${t('canvas.pageNum', { page: activeEntry.page })}`
-                    : ''}
-                </span>
-              </div>
-              {facing !== 'none' && <span className={styles.spreadSpine} aria-hidden="true" />}
-              {renderFacingStandIn()}
-            </>
-          )}
+          {selectedOnRight ? renderFacingStandIn() : selectedPage}
+          {facing !== 'none' && <span className={styles.spreadSpine} aria-hidden="true" />}
+          {selectedOnRight ? selectedPage : renderFacingStandIn()}
         </div>
       )}
     </div>

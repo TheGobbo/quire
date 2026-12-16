@@ -1,7 +1,17 @@
-use serde::{Deserialize, Serialize};
+#[cfg(not(verus_keep_ghost))]
+mod duplex;
+#[cfg(not(verus_keep_ghost))]
+mod signature;
+pub use duplex::DuplexMode;
+pub use signature::{BlankPlacement, SignaturePlan};
 
+pub use super::binding::ImpositionFormat;
+use super::binding::PageDirection;
+#[cfg(not(verus_keep_ghost))]
 use super::bounds::{BOUNDS, SHEET_HEIGHT_DEFAULT_MM, SHEET_WIDTH_DEFAULT_MM};
-use super::layout::PageDirection;
+#[cfg(not(verus_keep_ghost))]
+use super::page_range::PageRangeSegment;
+#[cfg(not(verus_keep_ghost))]
 use crate::error::{RangeUnit, SpecError};
 
 pub const MAX_SHEETS_PER_SIGNATURE: usize = 64;
@@ -37,61 +47,14 @@ fn default_true() -> bool {
     true
 }
 
-fn default_folio_pages_per_sheet() -> usize {
-    4
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    not(verus_keep_ghost),
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
-#[serde(rename_all = "snake_case")]
-pub enum ImpositionFormat {
-    /// 2-up (1 vertical fold, 4 pages per sheet). Classic A4 landscape → A5 signatures.
-    #[default]
-    Folio,
-    /// 4-up (2 folds: horizontal head bolt + vertical spine, 8 pages per sheet, 2×2 grid).
-    Quarto,
-    /// 8-up (3 folds: fore-edge + horizontal head bolt + vertical spines, 16 pages per sheet, 4×2 grid).
-    Octavo,
-    /// 16-up (4 right-angle folds, 32 pages per sheet, 4×4 grid).
-    Sextodecimo,
-}
-
-impl ImpositionFormat {
-    pub const fn pages_per_sheet(self) -> usize {
-        match self {
-            Self::Folio => 4,
-            Self::Quarto => 8,
-            Self::Octavo => 16,
-            Self::Sextodecimo => 32,
-        }
-    }
-
-    /// Returns `(cols, rows)` of cells on each printed side of the physical sheet.
-    pub const fn grid_dims(self) -> (usize, usize) {
-        match self {
-            Self::Folio => (2, 1),
-            Self::Quarto => (2, 2),
-            Self::Octavo => (4, 2),
-            Self::Sextodecimo => (4, 4),
-        }
-    }
-
-    /// Paper layers wrapped by the spine fold.
-    pub const fn spine_fold_layers(self) -> usize {
-        match self {
-            Self::Folio => 1,
-            Self::Quarto => 2,
-            Self::Octavo => 4,
-            Self::Sextodecimo => 8,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
-#[serde(rename_all = "snake_case")]
 pub enum FlipEdge {
     /// Flip along the shorter physical sheet edge (landscape book-turn duplex; portrait flips vertically).
     ShortEdge,
@@ -99,26 +62,26 @@ pub enum FlipEdge {
     LongEdge,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
-#[serde(rename_all = "snake_case")]
-pub enum DuplexMode {
-    /// Standard automatic duplex: interleaved Front 1, Back 1, Front 2, Back 2, …
-    #[default]
-    Duplex,
-    /// Single-sided / manual duplex: all Fronts first, then all Backs (optionally reversed).
-    ManualDuplex,
-    /// Emit only Front sides (first pass of a two-file manual duplex print).
-    FrontsOnly,
-    /// Emit only Back sides (second pass of a two-file manual duplex print).
-    BacksOnly,
+impl FlipEdge {
+    #[cfg_attr(verus_keep_ghost, verus_spec(turn =>
+        ensures turn == orientation::side_turn(self, portrait, back),
+    ))]
+    fn turn_side(self, portrait: bool, back: bool) -> bool {
+        back && match self {
+            Self::LongEdge => !portrait,
+            Self::ShortEdge => portrait,
+        }
+    }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(
+    not(verus_keep_ghost),
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
-#[serde(rename_all = "snake_case")]
 pub enum ScalingMode {
     /// True 1:1 print when pages fit the cell; shrinks proportionally only if oversized (with warning).
     #[default]
@@ -127,10 +90,14 @@ pub enum ScalingMode {
     Fit,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(
+    not(verus_keep_ghost),
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
-#[serde(rename_all = "snake_case")]
 pub enum CreepMode {
     /// Use `creep_mm` as the total creep (default).
     #[default]
@@ -140,10 +107,14 @@ pub enum CreepMode {
     Auto,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(
+    not(verus_keep_ghost),
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
-#[serde(rename_all = "snake_case")]
 pub enum PagePositioning {
     /// Align pages directly against their spine fold (and head-to-head fold in Quarto/Octavo/Sextodecimo).
     #[default]
@@ -152,10 +123,14 @@ pub enum PagePositioning {
     Centered,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(
+    not(verus_keep_ghost),
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
-#[serde(rename_all = "snake_case")]
 pub enum MarkTone {
     /// Solid 100% black (sharpest on B&W laser printers with zero halftone dither).
     #[default]
@@ -176,10 +151,14 @@ impl MarkTone {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(
+    not(verus_keep_ghost),
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
-#[serde(rename_all = "snake_case")]
 pub enum MarkLineStyle {
     /// Continuous hairline strokes (default).
     #[default]
@@ -200,13 +179,19 @@ impl MarkLineStyle {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(
+    not(verus_keep_ghost),
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
-#[serde(rename_all = "snake_case")]
 pub enum SewingMarkStyle {
-    /// Horizontal hairline tick with center piercing dot (classic awl target).
+    /// A small hollow target centred on the fold.
     #[default]
+    Ring,
+    /// Horizontal hairline tick with center piercing dot (classic awl target).
     Crosshair,
     /// Minimal horizontal hairline tick only (no center square).
     Tick,
@@ -214,10 +199,14 @@ pub enum SewingMarkStyle {
     MicroDot,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(
+    not(verus_keep_ghost),
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
-#[serde(rename_all = "snake_case")]
 pub enum SewingMarksMode {
     /// Do not print sewing needle-station guides (default).
     #[default]
@@ -230,10 +219,14 @@ pub enum SewingMarksMode {
     AllFolios,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(
+    not(verus_keep_ghost),
+    derive(serde::Serialize, serde::Deserialize),
+    serde(default)
+)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
-#[serde(default)]
 pub struct SewingMarksSpec {
     pub mode: SewingMarksMode,
     /// Total sewing stations along the spine (2..=12; outer 2 are kettle-stitch stations).
@@ -245,23 +238,25 @@ pub struct SewingMarksSpec {
     /// Width of linen sewing tapes (mm). `0.0` prints single holes; `> 0` prints paired holes straddling each inner tape.
     #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 25.0)))]
     pub tape_width_mm: f64,
-    /// Visual glyph style for sewing station marks (`crosshair`, `tick`, or `micro_dot`).
-    #[serde(default)]
+    /// Visual glyph style for sewing station marks (`ring`, `crosshair`, `tick`, or `micro_dot`).
+    #[cfg_attr(not(verus_keep_ghost), serde(default))]
     pub style: SewingMarkStyle,
 }
 
+#[cfg(not(verus_keep_ghost))]
 impl Default for SewingMarksSpec {
     fn default() -> Self {
         Self {
-            mode: SewingMarksMode::None,
+            mode: crate::model::bounds::BOUNDS.imposition.default_sewing_mode,
             stations: 5,
             margin_mm: 15.0,
             tape_width_mm: 0.0,
-            style: SewingMarkStyle::Crosshair,
+            style: crate::model::bounds::BOUNDS.imposition.default_sewing_style,
         }
     }
 }
 
+#[cfg(not(verus_keep_ghost))]
 impl SewingMarksSpec {
     pub fn validate(&self) -> Result<(), SpecError> {
         let b = BOUNDS.imposition;
@@ -278,24 +273,6 @@ impl SewingMarksSpec {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
-#[serde(rename_all = "snake_case")]
-pub enum BlankPlacement {
-    /// Place all printer padding blanks at the end of the book (default).
-    #[default]
-    AllAtBack,
-    /// Split printer padding blanks between front and back, rounding leading blanks down to even whole leaves so page 1 starts on a recto.
-    Split,
-    /// Place roughly 2/3 of blank leaves at the front (rounded up to whole even leaves, so 1 or 2 blank leaves all go at the front while keeping page 1 on a recto) and the remainder at the back.
-    MoreInFront,
-    /// Place up to ~1/3 of blank leaves at the front (rounded down to even whole leaves so page 1 starts on a recto) and the remainder at the back.
-    MoreInBack,
-    /// Place every whole blank leaf at the front of the book so page 1 starts on a recto; an odd leftover blank page goes at the back.
-    AllAtFront,
-}
-
 /// Quarter turn applied to every imported source PDF page before it is scaled and placed in its
 /// sheet cell (for example a landscape calendar or top-bound pad on a portrait cell).
 ///
@@ -308,10 +285,14 @@ pub enum BlankPlacement {
 ///
 /// Applies to PDF sources only. EPUB-typeset pages are always typeset upright and the session
 /// ignores this value for them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(
+    not(verus_keep_ghost),
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
-#[serde(rename_all = "snake_case")]
 pub enum SourceRotation {
     /// Place pages as they are (default).
     #[default]
@@ -329,6 +310,9 @@ pub enum SourceRotation {
 impl SourceRotation {
     /// Quarter turns (`1` = 90° clockwise, `-1` = 90° counter-clockwise, `0` = none) for a
     /// 1-based source PDF page number.
+    #[cfg_attr(verus_keep_ghost, verus_spec(turns =>
+        ensures turns == orientation::source_turn(self, source_page_1based as int),
+    ))]
     pub fn quarter_turns_for_page(self, source_page_1based: usize) -> i8 {
         let odd = source_page_1based % 2 == 1;
         match self {
@@ -353,13 +337,17 @@ impl SourceRotation {
     }
 
     /// Whether every page is turned a quarter, so its width and height swap on the sheet.
+    #[cfg_attr(verus_keep_ghost, verus_spec(swaps =>
+        ensures swaps == !(self is None),
+    ))]
     pub fn swaps_dimensions(self) -> bool {
-        self != Self::None
+        !matches!(self, Self::None)
     }
 }
 
 /// Physical imposition specification (defaults to A4 duplex → A5 folio 16-page signatures).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(not(verus_keep_ghost), derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct ImpositionSpec {
@@ -368,17 +356,16 @@ pub struct ImpositionSpec {
     #[cfg_attr(feature = "schemars", schemars(range(min = 100.0, max = 1000.0)))]
     pub sheet_height_mm: f64,
     /// Folding format: Folio (2-up, 4 pp/sheet), Quarto (4-up, 8 pp/sheet), Octavo (8-up, 16 pp/sheet), or Sextodecimo (16-up, 32 pp/sheet).
-    #[serde(default)]
+    #[cfg_attr(not(verus_keep_ghost), serde(default))]
     pub format: ImpositionFormat,
     #[cfg_attr(feature = "schemars", schemars(range(min = 1, max = 64)))]
     pub sheets_per_signature: usize,
     pub balance_signatures: bool,
-    /// Pad the final signature with blank sheets so every signature has the exact same
-    /// `sheets_per_signature` count (e.g. `30 × 4` sheets instead of `29 × 4 + 1 × 3`).
-    #[serde(default)]
+    /// Use the same sheet count for every signature. Added pages follow `blank_placement`.
+    #[cfg_attr(not(verus_keep_ghost), serde(default))]
     pub uniform_signatures: bool,
     /// Optional explicit sheets-per-signature schedule (e.g. `[4, 4, 4, 3]`), overriding `sheets_per_signature` + `balance_signatures`.
-    #[serde(default)]
+    #[cfg_attr(not(verus_keep_ghost), serde(default))]
     #[cfg_attr(
         feature = "schemars",
         schemars(schema_with = "custom_signatures_schema")
@@ -387,71 +374,72 @@ pub struct ImpositionSpec {
     pub custom_signatures: Option<Vec<usize>>,
     pub flip_edge: FlipEdge,
     /// Duplex vs manual single-sided printing order.
-    #[serde(default)]
+    #[cfg_attr(not(verus_keep_ghost), serde(default))]
     pub duplex_mode: DuplexMode,
     /// For `manual_duplex` and `backs_only`, reverse back-side order so re-fed paper stacks match front-to-back.
-    #[serde(default = "default_true")]
+    #[cfg_attr(not(verus_keep_ghost), serde(default = "default_true"))]
     pub reverse_manual_backs: bool,
     /// Total inward creep compensation (mm) from outermost bifolium (0) to innermost bifolium (`creep_mm`).
     /// Applied when `creep_mode` is `manual`.
     #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 15.0)))]
     pub creep_mm: f64,
     /// `manual` applies `creep_mm`; `auto` derives the total from the paper caliper and the plan.
-    #[serde(default)]
+    #[cfg_attr(not(verus_keep_ghost), serde(default))]
     pub creep_mode: CreepMode,
     /// Back-side registration calibration offsets (mm).
     #[cfg_attr(feature = "schemars", schemars(range(min = -25.0, max = 25.0)))]
     pub back_offset_x_mm: f64,
     #[cfg_attr(feature = "schemars", schemars(range(min = -25.0, max = 25.0)))]
     pub back_offset_y_mm: f64,
-    /// Outer non-printing margin inset (mm) around the sheet perimeter.
-    #[serde(default)]
+    /// Page inset from the sheet edge (mm) before back registration. Marks can print in it.
+    #[cfg_attr(not(verus_keep_ghost), serde(default))]
     #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 40.0)))]
     pub sheet_margin_mm: f64,
     /// True 1:1 (`original`) vs proportional cell fit (`fit`).
-    #[serde(default)]
+    #[cfg_attr(not(verus_keep_ghost), serde(default))]
     pub scaling_mode: ScalingMode,
     /// Hug spine/head folds (`spine_aligned`) vs center inside each cell (`centered`).
-    #[serde(default)]
+    #[cfg_attr(not(verus_keep_ghost), serde(default))]
     pub page_positioning: PagePositioning,
     pub fold_marks: bool,
     pub trim_marks: bool,
     pub collation_marks: bool,
     /// Print subtle head/tail spine boundary ticks along the outer spine fold.
-    #[serde(default)]
+    #[cfg_attr(not(verus_keep_ghost), serde(default))]
     pub spine_bounds_marks: bool,
     /// Ink tone/strength for bindery marks (`black`, `dark_gray`, or `light_gray`).
-    #[serde(default)]
+    #[cfg_attr(not(verus_keep_ghost), serde(default))]
     pub mark_tone: MarkTone,
     /// Stroke style for fold, trim, and spine-bound guide lines (`solid`, `dashed`, or `dotted`).
-    #[serde(default)]
+    #[cfg_attr(not(verus_keep_ghost), serde(default))]
     pub mark_line_style: MarkLineStyle,
     /// Needle-station and kettle-stitch sewing guides along the signature fold.
-    #[serde(default)]
+    #[cfg_attr(not(verus_keep_ghost), serde(default))]
     pub sewing_marks: SewingMarksSpec,
     /// Physical page progression direction (`ltr` = left-bound, `rtl` = right-bound).
-    #[serde(default)]
+    #[cfg_attr(not(verus_keep_ghost), serde(default))]
     pub page_direction: PageDirection,
     /// Where printer padding blank pages are placed relative to the book's text.
-    #[serde(default)]
+    #[cfg_attr(not(verus_keep_ghost), serde(default))]
     pub blank_placement: BlankPlacement,
     /// Extra blank flyleaves (1 leaf = 2 pages) placed at the very front of the first signature.
-    #[serde(default)]
+    #[cfg_attr(not(verus_keep_ghost), serde(default))]
     #[cfg_attr(feature = "schemars", schemars(range(min = 0, max = 8)))]
     pub front_flyleaves: usize,
     /// Extra blank flyleaves (1 leaf = 2 pages) placed at the very back of the last signature.
-    #[serde(default)]
+    #[cfg_attr(not(verus_keep_ghost), serde(default))]
     #[cfg_attr(feature = "schemars", schemars(range(min = 0, max = 8)))]
     pub back_flyleaves: usize,
-    /// Optional 1-based source page range filter for test prints or reprints (e.g. `"1-16"` or `"1-8, 25-32"`).
-    #[serde(default)]
+    /// Rebuild signatures from a 1-based page selection. For an exact reprint, export the original signature.
+    #[cfg_attr(not(verus_keep_ghost), serde(default))]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub page_range: Option<String>,
     /// Quarter turn applied to imported PDF source pages before placement (ignored for EPUB).
-    #[serde(default)]
+    #[cfg_attr(not(verus_keep_ghost), serde(default))]
     pub source_rotation: SourceRotation,
 }
 
+#[cfg(not(verus_keep_ghost))]
 impl ImpositionSpec {
     /// Size of a source page as it lands on the sheet after `source_rotation`.
     pub fn placed_source_dims<T: Copy>(&self, width: T, height: T) -> (T, T) {
@@ -481,14 +469,21 @@ impl ImpositionSpec {
     /// - Landscape (`W >= H`): vertical axis is the SHORT edge → `ShortEdge` is upright, `LongEdge` rotates 180°.
     /// - Portrait  (`H > W`):  vertical axis is the LONG  edge → `LongEdge` is upright, `ShortEdge` rotates 180°.
     pub fn back_needs_180_rotation(&self) -> bool {
-        let is_portrait = self.sheet_height_mm > self.sheet_width_mm;
-        match self.flip_edge {
-            FlipEdge::LongEdge => !is_portrait,
-            FlipEdge::ShortEdge => is_portrait,
-        }
+        self.side_needs_180_rotation(true)
+    }
+
+    pub(crate) fn side_needs_180_rotation(&self, is_back: bool) -> bool {
+        self.flip_edge
+            .turn_side(self.sheet_height_mm > self.sheet_width_mm, is_back)
     }
 
     pub fn validate(&self) -> Result<(), SpecError> {
+        self.validate_and_parse_range().map(drop)
+    }
+
+    pub(crate) fn validate_and_parse_range(
+        &self,
+    ) -> Result<Option<Vec<PageRangeSegment>>, SpecError> {
         let b = BOUNDS.imposition;
         let mm = Some(RangeUnit::Mm);
         b.sheet_width_mm
@@ -534,16 +529,17 @@ impl ImpositionSpec {
             .check("front_flyleaves", self.front_flyleaves, None)?;
         b.back_flyleaves
             .check("back_flyleaves", self.back_flyleaves, None)?;
-        if let Some(ref raw) = self.page_range {
-            let trimmed = raw.trim();
-            if !trimmed.is_empty() {
-                validate_page_range_syntax(trimmed).map_err(SpecError::Settings)?;
-            }
-        }
-        Ok(())
+        self.page_range
+            .as_deref()
+            .map(str::trim)
+            .filter(|raw| !raw.is_empty())
+            .map(parse_page_range_segments)
+            .transpose()
+            .map_err(SpecError::InvalidPageRange)
     }
 }
 
+#[cfg(not(verus_keep_ghost))]
 impl Default for ImpositionSpec {
     fn default() -> Self {
         Self {
@@ -581,36 +577,8 @@ impl Default for ImpositionSpec {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
-pub struct SignaturePlan {
-    pub logical_pages: usize,
-    pub padded_pages: usize,
-    pub blank_pages: usize,
-    #[serde(default = "default_folio_pages_per_sheet")]
-    pub pages_per_sheet: usize,
-    #[serde(default)]
-    pub front_flyleaf_pages: usize,
-    #[serde(default)]
-    pub back_flyleaf_pages: usize,
-    #[serde(default)]
-    pub leading_blank_pages: usize,
-    #[serde(default)]
-    pub trailing_blank_pages: usize,
-    pub total_sheets: usize,
-    /// Number of folded sheets per signature (each sheet = `pages_per_sheet` pages: 4 Folio, 8 Quarto, 16 Octavo, 32 Sextodecimo).
-    pub sheets_per_sig: Vec<usize>,
-}
-
-/// One parsed 1-based page range entry (`start..=end`, where `end = None` extends to the last page).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct PageRangeSegment {
-    pub(crate) start: usize,
-    pub(crate) end: Option<usize>,
-}
-
 /// Parses and validates the syntax of a 1-based page range string such as `"1-16"` or `"1-8, 25-32, 40-"`.
+#[cfg(not(verus_keep_ghost))]
 pub(crate) fn parse_page_range_segments(raw: &str) -> Result<Vec<PageRangeSegment>, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -622,7 +590,7 @@ pub(crate) fn parse_page_range_segments(raw: &str) -> Result<Vec<PageRangeSegmen
         if tok.is_empty() {
             return Err(format!("page_range '{raw}' contains an empty range entry"));
         }
-        if let Some((start_s, end_s)) = tok.split_once('-') {
+        let segment = if let Some((start_s, end_s)) = tok.split_once('-') {
             let start: usize = start_s.trim().parse().map_err(|_| {
                 format!("page_range '{raw}': invalid start page '{start_s}' in '{tok}'")
             })?;
@@ -645,7 +613,7 @@ pub(crate) fn parse_page_range_segments(raw: &str) -> Result<Vec<PageRangeSegmen
                 }
                 Some(end)
             };
-            segments.push(PageRangeSegment { start, end });
+            PageRangeSegment { start, end }
         } else {
             let single: usize = tok
                 .parse()
@@ -655,16 +623,22 @@ pub(crate) fn parse_page_range_segments(raw: &str) -> Result<Vec<PageRangeSegmen
                     "page_range '{raw}': page numbers are 1-based (got 0)"
                 ));
             }
-            segments.push(PageRangeSegment {
+            PageRangeSegment {
                 start: single,
                 end: Some(single),
-            });
+            }
+        };
+        // Each entry selects at least one page. Expansion must stop by the first
+        // excess entry, but syntax errors anywhere in the input still take priority.
+        if segments.len() <= MAX_PAGE_RANGE_PAGES {
+            segments.push(segment);
         }
     }
     Ok(segments)
 }
 
 /// Validates syntax of a 1-based page range string such as `"1-16"` or `"1-8, 25-32, 40-"`.
+#[cfg(not(verus_keep_ghost))]
 pub fn validate_page_range_syntax(raw: &str) -> Result<(), String> {
     parse_page_range_segments(raw).map(|_| ())
 }

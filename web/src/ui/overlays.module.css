@@ -9,6 +9,7 @@
 }
 
 .dialogContent {
+  --x-header-corner: calc(var(--q-radius-md) - var(--q-border-w));
   position: fixed;
   /* --q-guide-lane: width of the tutorial rail beside the dialog, set only while it shows there. */
   /* --q-guide-dock-bottom: height of the tutorial strip at the dialog foot, set only while shown. */
@@ -26,6 +27,13 @@
   border-radius: var(--q-radius-md);
   box-shadow: var(--q-shadow-lg);
   overflow: clip;
+}
+
+.dialogContent[data-q-deferred] {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  pointer-events: none;
 }
 
 .dialogContent:focus-visible {
@@ -56,6 +64,7 @@
 @media (max-width: 1120px), (max-height: 700px) {
   .dialogWide,
   .dialogXl {
+    --x-header-corner: 0;
     top: 0;
     left: 0;
     transform: none;
@@ -68,6 +77,14 @@
   }
 }
 
+/* Curve the accent along the inside of the frame instead of clipping a square stripe. */
+.dialogHeader,
+.sheetHeader {
+  border-start-start-radius: var(--x-header-corner, 0);
+  border-start-end-radius: var(--x-header-corner, 0);
+  box-shadow: var(--q-overlay-edge);
+}
+
 .dialogHeader {
   display: flex;
   align-items: center;
@@ -78,7 +95,6 @@
   border-block-end: var(--q-border-w) solid var(--q-border-subtle);
   background-color: var(--q-bg-chrome);
   background-image: var(--q-grad-bar);
-  box-shadow: var(--q-overlay-edge);
 }
 
 .dialogHeaderText {
@@ -145,6 +161,7 @@
 
 .dialogDesc {
   margin: 4px 0 0;
+  text-wrap: balance;
   font-family: var(--q-font-ui);
   font-size: var(--q-text-sm);
   font-weight: var(--q-weight-regular);
@@ -172,6 +189,11 @@
   gap: 12px;
 }
 
+.dialogBody:focus-visible {
+  outline-offset: var(--q-focus-offset-inset);
+  box-shadow: var(--q-focus-shadow-inset);
+}
+
 .dialogBodyFill {
   padding-block-end: 16px;
   overflow: clip;
@@ -182,13 +204,17 @@
   position: absolute;
   inset-inline: 0;
   inset-block-end: 0;
-  height: 36px;
+  height: var(--q-scroll-cue-h);
   display: flex;
   align-items: flex-end;
   justify-content: center;
   padding-block-end: 5px;
   pointer-events: none;
   background: linear-gradient(to bottom, transparent, var(--q-bg-chrome) 40%);
+}
+
+.dialogBody:focus-visible + .scrollCue {
+  clip-path: inset(0 var(--q-focus-w) var(--q-focus-w));
 }
 
 .scrollCueSubtle {
@@ -256,6 +282,7 @@
 }
 
 .hoverTip {
+  overflow-wrap: anywhere;
   position: fixed;
   z-index: 220;
   inset: auto;
@@ -289,17 +316,17 @@
 .toastStack {
   /* The stack's width cap. QToastStack reads it to size the docked cap, --q-toast-max-w. */
   --q-toast-w: 400px;
+  --q-toast-safe-top: env(safe-area-inset-top, 0px);
+  --q-toast-safe-right: env(safe-area-inset-right, 0px);
+  --q-toast-safe-bottom: env(safe-area-inset-bottom, 0px);
+  --q-toast-safe-left: env(safe-area-inset-left, 0px);
   position: fixed;
   inset: auto;
   /* --q-toast-lift: set by QToastStack to clear an open bottom sheet, or to sit in a dialog's
      footer row or over the lower edge of its body (see .toastStack[data-q-toast-docked]). */
   inset-block-end: max(calc(var(--q-statusbar-h) + 12px), var(--q-toast-lift, 0px));
-  /* Bottom centre, over the work area where the eye is. The box is the one centred dialogs use
-     (the tutorial rail, --q-guide-lane, takes the right edge). While a modal dialog would be
-     covered, QToastStack sets --q-toast-left and --q-toast-right to centre a lone notice in
-     the free stretch of the dialog's footer row, or, when the row has none, the stack on the
-     dialog over the lower edge of its body just above the footer, so it never covers a dialog
-     action and nothing in the dialog moves. */
+  /* Centre on the canvas, falling back to the viewport outside the tutorial rail.
+     QToastStack tries the dialog footer and the surrounding space before covering the body. */
   left: var(--q-toast-left, 0px);
   right: var(--q-toast-right, var(--q-guide-lane, 0px));
   width: fit-content;
@@ -328,8 +355,8 @@
     );
   }
 
-  .toastStack[data-q-dialog-open] {
-    inset-block-end: max(8px, var(--q-toast-lift, 0px));
+  .toastStack:is([data-q-dialog-open], [data-q-toast-edge]) {
+    inset-block-end: max(calc(8px + var(--q-toast-safe-bottom)), var(--q-toast-lift, 0px));
   }
 }
 
@@ -346,7 +373,7 @@
   }
 }
 
-/* In a dialog's footer row or over its body: the exact place, ahead of the viewport-edge minimums above. */
+/* A measured position takes precedence over the viewport-edge minimums above. */
 .toastStack[data-q-toast-docked] {
   inset-block-end: var(--q-toast-lift);
 }
@@ -363,12 +390,69 @@
   display: flex;
 }
 
-/* In the free stretch of a dialog's footer row: compact, the height of the row's buttons. */
+/* Measure every visible notice together, with its actions at their natural width. */
+.toastStack:is([data-q-toast-lane=""], [data-q-toast-lane="compact"]) {
+  flex-direction: row;
+}
+
+.toastStack[data-q-toast-lane] > .toastItem > button {
+  flex-shrink: 0;
+}
+
 .toastStack[data-q-toast-lane] > .toastItem {
+  flex-grow: 1;
   padding-block: 3px;
   padding-inline: 12px 4px;
   font-size: var(--q-text-sm);
   box-shadow: var(--q-shadow-md);
+}
+
+.toastSummary {
+  display: none;
+}
+
+.toastStack[data-q-toast-lane="compact"] > .toastItem {
+  gap: var(--q-space-05);
+  padding-inline: var(--q-space-2) var(--q-space-05);
+  line-height: var(--q-leading-sm);
+}
+
+.toastStack[data-q-toast-lane="compact"] .toastMessage:has(+ .toastSummary) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.toastStack[data-q-toast-lane="compact"] .toastSummary {
+  display: grid;
+  flex: auto;
+  white-space: nowrap;
+}
+
+.toastSummary > strong {
+  font-weight: var(--q-weight-strong);
+}
+
+.toastSummary > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Let long actions use a second line in a narrow side margin. */
+.toastStack[data-q-toast-lane="beside"] > .toastItem {
+  gap: var(--q-space-1);
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.toastStack[data-q-toast-lane="beside"] > .toastItem > span {
+  margin-inline-end: auto;
+}
+
+.toastStack[data-q-toast-deferred] {
+  visibility: hidden;
 }
 
 .toastStack:empty {
@@ -399,6 +483,7 @@
   font-size: var(--q-text-md);
   font-weight: 500;
   line-height: 1.4;
+  overflow-wrap: anywhere;
   animation: q-toast-in var(--q-dur-move) var(--q-ease);
 }
 
@@ -421,6 +506,20 @@
 }
 
 /* Shared fixed-height preview stage (QPreviewStage) */
+.previewError {
+  display: grid;
+  justify-items: center;
+  gap: var(--q-space-2);
+  max-height: 100%;
+  max-width: 100%;
+  padding: var(--q-space-2);
+  overflow: auto;
+  font-size: var(--q-text-sm);
+  text-align: center;
+  overflow-wrap: anywhere;
+  color: var(--q-danger);
+}
+
 .previewPane {
   display: flex;
   flex-direction: column;
@@ -519,6 +618,107 @@
   justify-content: center;
 }
 
+.busyCard {
+  margin: auto;
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  width: min(440px, 100%);
+  padding: 22px 24px;
+  border-radius: var(--q-radius-lg);
+  background: var(--q-bg-surface);
+  border: 1px solid var(--q-border-subtle);
+  box-shadow: var(--q-shadow-lg);
+}
+
+.busyCard[data-timed] {
+  width: fit-content;
+  max-width: 100%;
+  box-shadow: var(--q-shadow-md);
+}
+
+.busyMark {
+  position: relative;
+  width: 48px;
+  height: 48px;
+  flex-shrink: 0;
+  color: var(--q-accent);
+}
+
+.busyMark::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 3px solid var(--q-accent-subtle);
+  border-block-start-color: var(--q-accent);
+  border-inline-end-color: color-mix(in oklch, var(--q-accent) 42%, transparent);
+  animation: q-spin 1s linear infinite;
+}
+
+.busyBody {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.loadingDots {
+  display: inline-flex;
+  margin-inline-start: 1px;
+}
+
+.loadingDot {
+  display: inline-block;
+  animation: q-dot-jump 1.2s ease-in-out infinite;
+}
+
+.loadingDot:nth-child(2) {
+  animation-delay: 160ms;
+}
+
+.loadingDot:nth-child(3) {
+  animation-delay: 320ms;
+}
+
+@keyframes q-dot-jump {
+  0%,
+  60%,
+  100% {
+    transform: translateY(0);
+    opacity: 0.45;
+  }
+  30% {
+    transform: translateY(-4px);
+    opacity: 1;
+  }
+}
+
+.busyMark svg {
+  position: absolute;
+  inset: 12px;
+  width: 24px;
+  height: 24px;
+}
+
+.busyTitle {
+  overflow-wrap: anywhere;
+  margin: 0;
+  font-size: var(--q-text-lg);
+  font-weight: 650;
+  color: var(--q-ink-primary);
+}
+
+.busyElapsed {
+  white-space: nowrap;
+  margin-inline-start: 8px;
+  font-weight: 500;
+  font-size: var(--q-text-md);
+  color: var(--q-ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
 @keyframes q-spin {
   to {
     transform: rotate(360deg);
@@ -535,6 +735,7 @@
 }
 
 .previewSpinnerCompactWrap {
+  gap: var(--q-space-1);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -639,6 +840,8 @@
 }
 
 .sheetAuto {
+  /* Bottom sheets have a top border only, so their horizontal radius stays full. */
+  --x-header-corner: var(--q-radius-md) calc(var(--q-radius-md) - var(--q-border-w));
   z-index: 70;
   border-radius: var(--q-radius-md) var(--q-radius-md) 0 0;
   max-height: min(432px, calc(100dvh - 83px - 120px));
@@ -660,7 +863,6 @@
   background-color: var(--q-bg-chrome);
   background-image: var(--q-grad-bar);
   border-block-end: var(--q-border-w) solid var(--q-border-subtle);
-  box-shadow: var(--q-overlay-edge);
 }
 
 .sheetHeaderIcon {
@@ -776,9 +978,14 @@
     padding-inline: 12px 6px;
   }
 
+  .dialogWide .dialogBody,
+  .dialogXl .dialogBody {
+    padding-inline: var(--q-space-3);
+  }
+
   .dialogWide .dialogBodyFill,
   .dialogXl .dialogBodyFill {
-    padding: 10px 12px;
+    padding-block: 10px;
   }
 
   .dialogWide .dialogTitle,

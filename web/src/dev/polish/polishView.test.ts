@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { ACCENT_PRESETS, DEFAULT_ACCENT } from '@/theme/accents';
 import { parsePolishView, POLISH_SCREENS, polishRootAttributes } from './polishView';
 
 describe('polish board views', () => {
@@ -16,7 +17,9 @@ describe('polish board views', () => {
       accent: 'indigo',
       candidate: 'b',
     });
-    expect(parsePolishView({ theme: 'sepia', accent: 7 })).toEqual({ theme: 'light', accent: 'garnet', candidate: null });
+    for (const accent of [7, null, 'unknown']) {
+      expect(parsePolishView({ theme: 'sepia', accent })).toEqual({ theme: 'light', accent: DEFAULT_ACCENT, candidate: null });
+    }
     expect(parsePolishView('dark')).toBeNull();
     expect(parsePolishView(null)).toBeNull();
   });
@@ -27,14 +30,16 @@ describe('polish board views', () => {
       'data-accent': 'indigo',
       'data-polish-focus-ring': 'b',
     });
-    expect(polishRootAttributes('focus-ring', { theme: 'light', accent: 'garnet', candidate: 'a' })).toEqual({
+    expect(polishRootAttributes('focus-ring', { theme: 'light', accent: DEFAULT_ACCENT, candidate: 'a' })).toEqual({
       'data-theme': 'light',
       'data-accent': null,
       'data-polish-focus-ring': null,
     });
-    expect(polishRootAttributes(null, { theme: 'light', accent: 'ochre', candidate: null })).toEqual({
-      'data-theme': 'light',
-      'data-accent': 'ochre',
-    });
+    for (const { id } of ACCENT_PRESETS) {
+      expect(polishRootAttributes(null, { theme: 'light', accent: id, candidate: null })).toEqual({
+        'data-theme': 'light',
+        'data-accent': id === DEFAULT_ACCENT ? null : id,
+      });
+    }
   });
 });

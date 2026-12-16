@@ -19,6 +19,7 @@ async function auditLayout(page: Page): Promise<AuditReport> {
 
 async function expectCleanAudit(page: Page, context: string) {
   await expect(page.getByTestId('busy-overlay')).toBeHidden({ timeout: 30_000 });
+  await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-busy', '', { timeout: 30_000 });
   const report = await auditLayout(page);
   expect(report.clippedControls, `${context} clipped`).toEqual([]);
   expect(report.horizontalOverflows, `${context} overflow`).toEqual([]);
@@ -208,6 +209,32 @@ test.describe('Chapter Boundaries, Untitled Labels & Structure Decision', () => 
       window.localStorage.setItem('quire.locale', 'en');
       document.documentElement.dataset.theme = 'light';
     });
+  });
+
+  test('a split between excluded chapters steps from its original position', async ({ page }) => {
+    await openStudio(page);
+    const title = 'Two bindings';
+    await importEpubFromWelcome(page, 'two.epub', buildSampleEpub({
+      title, chapters: 10, paragraphsPerChapter: 1,
+    }), title);
+    const id = (name: string) => page.getByTestId(name);
+    await id('ribbon-tab-structure').click();
+    await id('ribbon-split-books').click();
+    await id('split-node-6').hover();
+    await id('split-here-6').click();
+    await id('confirm-split-books').click();
+    await expect(id('split-books-dialog')).toBeHidden();
+    for (const chapter of [5, 6]) {
+      await id(`toggle-exclude-${chapter}`).click();
+      await expect(id(`book-tree-${chapter === 5 ? 1 : 2}`).getByTestId(`tree-node-${chapter}`)).toHaveCount(0);
+    }
+    await id('ribbon-split-books').click();
+    const handle = id('split-handle-2');
+    await expect(handle).toHaveAttribute('aria-valuenow', '5');
+    await handle.press('ArrowRight');
+    await expect(handle).toHaveAttribute('aria-valuenow', '6');
+    await handle.press('ArrowLeft');
+    await expect(handle).toHaveAttribute('aria-valuenow', '4');
   });
 
   test('Split into Books reads a long book without loading the Studio tree, keeps its bar lighter than the book, marks what the pointer is on and draws suggested splits on their handles', async ({
@@ -536,6 +563,59 @@ test.describe('Chapter Boundaries, Untitled Labels & Structure Decision', () => 
       expect(await loadedChapters()).toBe(loadedBefore);
     }
 
+    // Dense maps still identify their target before activation. Selecting a distant book
+    // must reveal its first chapter, even if its header could fit at the very bottom.
+    await target.fill('96');
+    await target.blur();
+    await expect(suggest).toBeEnabled({ timeout: 60_000 });
+    await suggest.click();
+    const bar = dialog.getByTestId('split-volume-bar');
+    await expect(bar).toHaveAttribute('data-overview', '');
+    await expect(bar).not.toHaveAttribute('aria-busy', 'true', { timeout: 60_000 });
+    const segment = (n: number) => bar.getByTestId(`split-segment-${n}`);
+    const readout = bar.getByTestId('split-bar-readout');
+    const expectAtTop = async (n: number) => {
+      const header = dialog.getByTestId(`split-book-${n}`);
+      await expect(header.locator('button[aria-expanded]')).toHaveAttribute('aria-expanded', 'true');
+      await expect(segment(n)).toHaveAttribute('aria-current', 'true');
+      await expect.poll(() => header.evaluate((row) => {
+        const list = row.closest('[role="grid"]')!.getBoundingClientRect();
+        return Math.abs(row.getBoundingClientRect().top - list.top);
+      })).toBeLessThanOrEqual(1);
+      await expect(dialog.locator('[data-testid^="split-node-"]').first()).toBeInViewport({ ratio: 1 });
+      await expectWindowed(`book ${n} selected`);
+    };
+    await segment(30).hover();
+    await expect(readout).toHaveText(/Book 30 · \d+ ch · ~\d+ pp/);
+    await segment(30).click();
+    await expectAtTop(30);
+    await segment(30).press('ArrowLeft');
+    await expect(segment(29)).toBeFocused();
+    await expect(readout).toContainText('Book 29');
+    await segment(29).press('Enter');
+    await expectAtTop(29);
+    await page.keyboard.press('Home');
+    await page.keyboard.press('Space');
+    await expectAtTop(1);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await segment(30).click();
+    await expectAtTop(30);
+    await expect(readout).toContainText('Book 30');
+    await expect.poll(() => bar.evaluate((el) => {
+      const marks = Array.from(el.querySelectorAll('[class*="sugDiamondFilled"]'), (mark) =>
+        mark.getBoundingClientRect(),
+      );
+      return marks.length > 1 && marks.every((mark, i) => i === 0 || marks[i - 1].right < mark.left);
+    })).toBe(true);
+    const unused = await dialog.getByTestId('split-chapters-list').evaluate((list) => {
+      const scroll = list.closest('[data-q-slot="options-scroll"]')!;
+      return scroll.getBoundingClientRect().bottom - list.getBoundingClientRect().bottom
+        - parseFloat(getComputedStyle(scroll).paddingBottom);
+    });
+    expect(unused).toBeLessThanOrEqual(1);
+    await expectCleanAudit(page, 'dense book map');
+    await page.setViewportSize({ width: 1366, height: 768 });
+
     await dialog.getByRole('button', { name: 'Cancel' }).click();
     await dialog.getByTestId('dialog-dirty-discard').click();
     await expect(dialog).toBeHidden();
@@ -698,4 +778,45 @@ test.describe('Chapter Boundaries, Untitled Labels & Structure Decision', () => 
     await dialog.getByTestId('dialog-dirty-discard').click();
     await expect(dialog).toBeHidden();
   });
+});
+
+test('Split into Books keeps actions in the list and gives Enter to the focused control', async ({
+  page,
+}) => {
+  await page.addInitScript(() => localStorage.setItem('quire.locale', 'de'));
+  await openStudio(page, { width: 760, height: 700 });
+  await importEpubFromWelcome(page, 'bounds.epub', buildSampleEpub(), 'The Bindery Chronicles');
+  await page.getByTestId('ribbon-tab-structure').click();
+  await page.getByTestId('ribbon-split-books').click();
+  const list = page.getByTestId('split-chapters-list');
+  const first = list.getByTestId('split-book-1');
+  const toggle = first.locator('button[aria-expanded]');
+  await first.focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(toggle).toBeFocused();
+  for (const expanded of ['false', 'true']) {
+    await page.keyboard.press('Enter');
+    await expect(toggle).toHaveAttribute('aria-expanded', expanded);
+  }
+  await list.locator('[data-testid^="split-here-"]').nth(1).click();
+  const merge = list.getByTestId('split-merge-2');
+  await expect(merge).toBeVisible();
+  // This short book mounts every row, so its virtual and rendered heights must agree exactly.
+  for (const width of [760, 390, 1024, 1366]) {
+    await page.setViewportSize({ width, height: 768 });
+    await expect(merge).toBeVisible();
+    await expect.poll(() => list.evaluate((el) => {
+      const rows = [...el.querySelectorAll<HTMLElement>('[role="row"]')];
+      const height = rows.reduce((sum, row) => sum + row.offsetHeight, 0);
+      return {
+        overflow: el.scrollWidth - el.clientWidth,
+        heightDrift: height - el.firstElementChild!.clientHeight,
+      };
+    })).toEqual({ overflow: 0, heightDrift: 0 });
+  }
+  await merge.press('Enter');
+  await expect(list.getByTestId('split-book-2')).toHaveCount(0);
+  await expect(first).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(first.getByRole('textbox').first()).toBeFocused();
 });

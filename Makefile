@@ -1,13 +1,14 @@
 .DEFAULT_GOAL := help
 
 DEV ?= 0
+VERUS ?= verus
 CARGO_PROFILE_FLAG := $(if $(filter 1 true yes,$(DEV)),,--release)
 BIN := target/$(if $(filter 1 true yes,$(DEV)),debug,release)/quire
 ARGS ?=
 VERSION ?=
 DAYS ?= 7
 
-.PHONY: help list install wasm front back native build all dev serve serve-web dev-web ts-bindings check check-rust check-web check-scripts prune-target e2e e2e-smoke e2e-record report release
+.PHONY: help list install wasm front back native build all dev serve serve-web dev-web ts-bindings verify-imposition check check-rust check-web check-scripts prune-target e2e e2e-smoke e2e-record report release
 
 help: ## Show available build, serve, and test targets
 	@awk 'BEGIN {FS = ":.*##"; printf "\n\033[1mQuire Makefile\033[0m\n\n"} \
@@ -57,6 +58,9 @@ dev-web: web/node_modules ## Run Vite dev server for Studio frontend
 
 ts-bindings: ## Regenerate TypeScript contracts in web/src/client/generated/core.ts from quire-core
 	QUIRE_UPDATE_TS_BINDINGS=1 cargo test --workspace --test suite --features quire-core/ts-rs,quire-core/schemars -- --exact ts_bindings::ts_bindings_are_up_to_date
+
+verify-imposition: ## Prove Rust signature packing, fold tables and page mapping with Verus (see crates/quire-core/verification)
+	"$(VERUS)" --edition=2024 --crate-type=lib --no-cheating crates/quire-core/verification/imposition.rs
 
 check-rust: ## Run Rust fmt check, clippy (-D warnings), tests, TS contract check, and wasm32 typecheck (no release WASM build)
 	cargo fmt --all -- --check

@@ -1,9 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
+import { createBrowserDraftStore } from '@/client/draftStore';
+import { createVirtualBrowser } from '@/client/testBrowserStorage';
 import { QuireError, type HistoryScope } from '@/client/types';
 import { createStudioStore } from './createStudioStore';
-import { BASE_SIGNATURE_PLAN, makeTestVolumeSettings, TEST_CONTRACT_BOUNDS } from './testFixtures';
+import { LEFT_PANE_DRAWER_MAX_WIDTH } from './helpers';
+import type { StudioStore } from './types';
+import { BASE_SIGNATURE_PLAN, makeTestImageDiagnostic, makeTestVolumeSettings, TEST_CONTRACT_BOUNDS } from './testFixtures';
 import {
   createMockClient,
+  createReplyQueue,
+  createShelfClient,
   makeChapter,
   makeEpubReport,
   makeFile,
@@ -11,8 +17,64 @@ import {
 } from './testHarness';
 
 describe('createStudioStore (editing, drafts & navigation)', () => {
+  const chapterChanges: Array<[string, (s: StudioStore) => Promise<unknown>]> = [
+    ['Replace All', (s) => s.replaceText({
+      find: 'First', replace: 'Updated', dryRun: false, caseSensitive: false, includeTitles: false,
+    })],
+    ['Smart Typography', (s) => s.applySmartTypography({ dryRun: false })],
+    ['replacing the source', (s) => s.applyReplaceManuscript({
+      stage_id: 'next', expected_state_version: 1, source_digest: 'a'.repeat(64),
+    })],
+    ['renaming', (s) => s.updateNode(1, 'Changed')],
+    ['merging', (s) => s.mergeNodeWithPrevious(2)],
+    ['splitting', (s) => s.splitChapterAtHeading(1, 1)],
+    ['editing a block', (s) => s.editBlock(1, 0, 'Updated')],
+    ['deleting a block', (s) => s.deleteBlock(1, 0)],
+    ['deleting multiple blocks', (s) => s.deleteBlocks(1, [0, 1])],
+    ['a caption change', (s) => s.configureImage('picture', { caption_override: 'Updated' })],
+  ];
+
+  it.each(chapterChanges)('drops stale text and output if the chapter read fails after %s', async (_, change) => {
+    const client = createMockClient();
+    const replace = vi.mocked(client.replaceText).getMockImplementation()!;
+    const smart = vi.mocked(client.applySmartTypography).getMockImplementation()!;
+    vi.mocked(client.replaceText).mockImplementation(async (args) => ({
+      ...await replace(args), dry_run: false, replacements: 1, affected_nodes: [1],
+    }));
+    vi.mocked(client.applySmartTypography).mockImplementation(async (args) => ({
+      ...await smart(args), dry_run: false, blocks_modified: 1, affected_nodes: [1],
+    }));
+    const compile = vi.mocked(client.compileBook).getMockImplementation()!;
+    let version = 1;
+    vi.mocked(client.compileBook).mockImplementation(async (id) => ({
+      ...await compile(id), pdfBytes: new Uint8Array([version]),
+    }));
+    const triggerDownload = vi.fn();
+    const handle = createStudioStore({
+      createClient: async () => client, triggerDownload, localStorage: null, sessionStorage: null,
+    });
+    const state = handle.store.getState;
+    try {
+      await state().connectClient();
+      await state().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+      await state().compileActiveVolume();
+      expect(state().compiledPdfBytes).toEqual(new Uint8Array([1]));
+      version += 1;
+      vi.mocked(client.readChapter).mockRejectedValueOnce(new Error('Chapter unavailable'));
+      await change(state());
+      expect(state().hasUnsavedChanges).toBe(true);
+      expect(state().compiledPdfBytes).toBeNull();
+      expect(state().activeChapter).toBeNull();
+      await state().requestExportPdf('reading');
+      if (state().exportPreflight) await state().confirmExportPreflight();
+      expect(triggerDownload.mock.calls[0]?.[0]).toEqual(new Uint8Array([version]));
+    } finally {
+      handle.dispose();
+    }
+  });
+
   it('tracks textDrafts dirty state and clears hasUnsavedChanges when undoing back to clean depth', async () => {
-    const mockClient = createMockClient();
+    const mockClient = createShelfClient();
     const handle = createStudioStore({
       createClient: async () => mockClient,
       localStorage: null,
@@ -38,7 +100,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     // Save at depth 1, undo to 0, branch forward to depth 1, then undo + redo back to depth 1:
     // the save anchor was invalidated by branching, so depth 1 must NOT report clean!
     await store.getState().updateTypography({ font_size_pt: 12 }, false);
-    await store.getState().exportArchive();
+    expect(await store.getState().saveToBookshelf()).toBe(true);
     expect(store.getState().hasUnsavedChanges).toBe(false);
     await store.getState().undo();
     expect(store.getState().hasUnsavedChanges).toBe(true);
@@ -52,7 +114,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
 
     // Save at depth 1, push past ENGINE_MAX_UNDO_DEPTH (30) so the save anchor is evicted,
     // then undo all the way back to depth 1 -> must remain dirty because the saved snapshot was evicted.
-    await store.getState().exportArchive();
+    expect(await store.getState().saveToBookshelf()).toBe(true);
     expect(store.getState().hasUnsavedChanges).toBe(false);
     for (let i = 0; i < 30; i += 1) {
       await store.getState().updateTypography({ font_size_pt: 10 + (i % 4) }, false);
@@ -84,7 +146,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     store.getState().setTextSelection({ nodeId: 1, indices: [0, 1] });
     store.getState().switchCanvasView('spread');
     store.getState().switchCanvasView('edit');
-    expect(store.getState().textScrollTops[1]).toBe(420);
+    expect(store.getState().textScrollPositions[1]).toEqual({ top: 420, first: 0 });
     expect(store.getState().textSelection).toEqual({ nodeId: 1, indices: [0, 1] });
 
     await store.getState().jumpToBlock(1, 1);
@@ -97,18 +159,24 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
 
     await store.getState().deleteBlock(1, 0);
     expect(store.getState().textSelection).toBeNull();
-    expect(store.getState().textScrollTops[1]).toBe(420);
+    expect(store.getState().textScrollPositions[1]).toEqual({ top: 420, first: 0 });
 
     await store.getState().closeProject();
-    expect(store.getState().textScrollTops).toEqual({});
+    expect(store.getState().textScrollPositions).toEqual({});
     store.getState().setTextScrollTop(gen, 1, 999);
-    expect(store.getState().textScrollTops).toEqual({});
+    expect(store.getState().textScrollPositions).toEqual({});
 
     handle.dispose();
   });
 
   it('syncs Spread and Text reading position cleanly without clobbering uncommitted drafts', async () => {
     const twoChapterReport = makeEpubReport();
+    const figure = makeTestImageDiagnostic({
+      used_in_node_ids: [1],
+      occurrences: [6, 9].map((block_index) => ({
+        node_id: 1, node_title: 'Chapter 1', block_index, occurrence_key: `1:${block_index}`,
+      })),
+    });
     const makeBlocks = (nodeId: number) =>
       Array.from({ length: 20 }, (_, i) => ({
         index: i,
@@ -118,6 +186,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     const mockClient = createMockClient({
       importManuscript: vi.fn(async () => twoChapterReport),
       inspectStructure: vi.fn(async () => twoChapterReport),
+      inspectImages: vi.fn(async () => [figure]),
       readChapter: vi.fn(async (nodeId: number, offset = 0, limit = 80) => ({
         node_id: nodeId,
         title: `Chapter ${nodeId}`,
@@ -129,6 +198,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
       compileBook: vi.fn(async () => ({
         diagnostics: {
           total_pages: 10,
+          image_pages: { '1:6': 4, '1:9': 4 },
           blank_verso_pages: [],
           estimated_spine_mm: 0.8,
           chapters: [
@@ -200,6 +270,27 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     store.getState().switchCanvasView('spread');
     expect(store.getState().activeSpreadPage).toBe(4);
 
+    // An exact location accompanies a finding only while it is still the current destination.
+    const state = store.getState;
+    state().jumpToSpreadPage(4, 1, 8);
+    state().switchCanvasView('edit');
+    await vi.waitFor(() => expect(state().pendingTextScrollBlock).toMatchObject({ nodeId: 1, blockIndex: 8 }));
+    expect(state().focusedBlock).toMatchObject({ nodeId: 1, blockIndex: 8 });
+    state().jumpToSpreadPage(4, 1, 8);
+    state().setActiveSpreadPage(5);
+    state().setActiveSpreadPage(4);
+    state().switchCanvasView('edit');
+    expect(state().pendingTextScrollBlock).toMatchObject({ nodeId: 1, blockIndex: 5 });
+    expect(state().focusedBlock).toBeNull();
+    // Both placements share a page. Only the selected one owns the return to Text.
+    for (const occurrence of figure.occurrences!) {
+      await state().showImageInView(figure.asset_id, 'spread', null, occurrence.occurrence_key);
+      expect(state().activeSpreadPage).toBe(4);
+      state().switchCanvasView('edit');
+      expect(state().focusedBlock).toMatchObject({ nodeId: 1, blockIndex: occurrence.block_index });
+    }
+    state().switchCanvasView('spread');
+
     // Clicking the Status Bar draft pill jumps directly back to Chapter 1 block 10 with the draft intact.
     await store.getState().jumpToTextDraft();
     expect(store.getState().canvasView).toBe('edit');
@@ -243,6 +334,58 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     expect(store.getState().activeChapter?.node_id).toBe(2);
 
     handle.dispose();
+  });
+
+  it.each(['plain', 'markup'] as const)('never deletes a selected %s draft, even in a mixed selection', async (format) => {
+    const client = createMockClient();
+    const handle = createStudioStore({ createClient: async () => client });
+    const state = handle.store.getState;
+    try {
+      await state().connectClient();
+      await state().importManuscript(makeFile('drafts.epub', [0x50, 0x4b]));
+      const draft = { value: 'Keep my new words', format };
+      state().setTextDraft('1:1', draft);
+      state().setTextSelection({ nodeId: 1, indices: [0, 1] });
+      expect(await state().deleteBlock(1, 1)).toBe(false);
+      expect(await state().deleteBlocks(1, [0, 1])).toBe(false);
+      expect(state().textDrafts['1:1']).toEqual(draft);
+      expect(state().textSelection?.indices).toEqual([0, 1]);
+      expect(client.deleteBlock).not.toHaveBeenCalled();
+      expect(client.deleteBlocks).not.toHaveBeenCalled();
+      expect(state().toasts.at(-1)?.tone).toBe('warn');
+      state().setTextDraft('1:1', null);
+      expect(await state().deleteBlocks(1, [0, 1])).toBe(true);
+      expect(client.deleteBlocks).toHaveBeenCalledTimes(1);
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it('finishes a saving sibling before shifting its block index and prevents stale writes during removal', async () => {
+    const client = createMockClient();
+    const handle = createStudioStore({ createClient: async () => client });
+    const state = handle.store.getState;
+    try {
+      await state().connectClient();
+      await state().importManuscript(makeFile('drafts.epub', [0x50, 0x4b]));
+      state().setTextDraft('1:1', 'Save this paragraph');
+      const queue = createReplyQueue(client);
+      const save = state().editBlock(1, 1, 'Save this paragraph');
+      const remove = state().deleteBlock(1, 0);
+      expect(queue.calls.some((c) => c.name === 'deleteBlock')).toBe(false);
+      const stale = state().editBlock(1, 1, 'Wrong paragraph');
+      const second = state().deleteBlocks(1, [0, 2]);
+      await queue.drain();
+      expect(await save).not.toBeNull();
+      expect(await remove).toBe(true);
+      expect(await stale).toBeNull();
+      expect(await second).toBe(false);
+      expect(queue.calls.map((c) => c.name).filter((n) => /^(edit|delete)Blocks?$/.test(n)))
+        .toEqual(['editBlock', 'deleteBlock']);
+      expect(state().textDrafts['1:0']?.value).toBe('Save this paragraph');
+    } finally {
+      handle.dispose();
+    }
   });
 
   it('isolates draft formats, captures inline markup parse errors, and supports alignment patches', async () => {
@@ -303,7 +446,9 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     // 3. Valid alignment-only patch succeeds and localizes structured formatting-loss warnings.
     const alignRes = await store.getState().editBlock(1, 0, { align: 'center' });
     expect(alignRes?.changed).toBe(true);
-    expect(editBlock).toHaveBeenLastCalledWith(1, 0, { align: 'center' });
+    expect(editBlock).toHaveBeenLastCalledWith(1, 0, {
+      align: 'center', expectedStateVersion: store.getState().structure?.state_version,
+    });
     expect(store.getState().toasts.some((t) => t.tone === 'warn' && t.message.includes('Markup'))).toBe(
       true,
     );
@@ -330,12 +475,16 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     //    block 0 in chapter 1 remaps surviving higher-index drafts down cleanly.
     store.getState().setTextDraft('1:2', { value: 'Ch1 block 2 draft', format: 'plain' });
     store.getState().setTextDraft('2:0', { value: 'Ch2 draft', format: 'plain' });
-    await store.getState().deleteBlock(2, 0);
+    expect(await store.getState().deleteBlock(2, 0)).toBe(false);
+    expect(store.getState().textDrafts['2:0']?.value).toBe('Ch2 draft');
+    store.getState().setTextDraft('2:0', null);
+    expect(await store.getState().deleteBlock(2, 0)).toBe(true);
     expect(store.getState().textDrafts['2:0']).toBeUndefined();
     expect(store.getState().textDrafts['1:0']).toEqual({ value: '<WASM>x</WASM>', format: 'markup' });
     expect(store.getState().textDrafts['1:2']).toEqual({ value: 'Ch1 block 2 draft', format: 'plain' });
 
-    await store.getState().deleteBlock(1, 0);
+    store.getState().setTextDraft('1:0', null);
+    expect(await store.getState().deleteBlock(1, 0)).toBe(true);
     expect(store.getState().textDrafts['1:0']).toBeUndefined();
     expect(store.getState().textDrafts['1:1']).toEqual({ value: 'Ch1 block 2 draft', format: 'plain' });
     expect(store.getState().textDrafts['1:2']).toBeUndefined();
@@ -377,8 +526,10 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     expect(store.getState().lastError).toBeNull();
     expect(store.getState().textBlockErrors['1:1']).toContain('<session expired>');
 
-    // 7. Undoing edit_block_align preserves open text drafts and emits the block alignment toast,
-    //    while undoing edit_block or apply_smart_typography clears open drafts.
+    // Alignment changes preserve the draft. A whole-book cleanup would rewrite it.
+    vi.mocked(mockClient.inspectStructure).mockResolvedValueOnce(makeEpubReport({
+      undo_scope: { affects_text: true, node_ids: [1], blocks: [] },
+    }));
     vi.mocked(mockClient.undo).mockResolvedValueOnce({
       reverted_action: 'edit_block_align',
       scope: { affects_text: true, node_ids: [1], blocks: [] },
@@ -392,58 +543,71 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     });
     expect(store.getState().lastToast).toBe('Undid block alignment');
 
-    vi.mocked(mockClient.undo).mockResolvedValueOnce({
-      reverted_action: 'apply_smart_typography',
-      scope: { affects_text: true },
-      remaining_undo_depth: 1,
-      redo_depth: 2,
-    });
+    vi.mocked(mockClient.inspectStructure).mockResolvedValueOnce(makeEpubReport({
+      undo_scope: { affects_text: true },
+    }));
     await store.getState().undo();
-    expect(store.getState().textDrafts).toEqual({});
-
+    expect(store.getState().textDrafts['1:1']?.value).toBe('<session expired>');
+    expect(mockClient.undo).toHaveBeenCalledTimes(1);
     handle.dispose();
   });
 
-  it('drops and announces every draft the reported undo step rewrote even when the cached scope was stale', async () => {
-    const client = createMockClient({
-      // The cached scope claims the next undo touches no text (for example after an MCP edit).
-      inspectStructure: vi.fn(async () =>
-        makeEpubReport({ undo_depth: 2, undo_scope: { affects_text: false } }),
-      ),
-      undo: vi.fn(async () => ({
-        reverted_action: 'edit_block',
-        scope: { affects_text: true, node_ids: [1], blocks: [3] },
-        remaining_undo_depth: 1,
-        redo_depth: 1,
-      })),
-    });
+  it.each(['undo', 'redo'] as const)('protects drafts if the history scope changes before or during %s', async (direction) => {
+    const client = createMockClient();
     const handle = createStudioStore({
       createClient: async () => client,
       localStorage: null,
       sessionStorage: null,
-      triggerDownload: vi.fn(),
     });
-    const { store } = handle;
-    await store.getState().connectClient();
-    await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
-    store.getState().setTextDraft('1:3', { value: 'draft on rewritten block', format: 'plain' });
-    store.getState().setTextDraft('1:4', { value: 'draft on untouched block', format: 'plain' });
+    const state = handle.store.getState;
+    const inspect = vi.mocked(client.inspectStructure);
+    const scopeKey = direction === 'undo' ? 'undo_scope' : 'redo_scope';
+    const step = client[direction];
+    try {
+      await state().connectClient();
+      await state().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+      state().setTextDraft('1:0', 'Further changes');
+      state().setTextDraft('2:1', 'Other chapter');
+      const drafts = state().textDrafts;
 
-    await store.getState().undo();
+      for (const scope of [
+        { affects_text: true, node_ids: [1], blocks: [0] },
+        { affects_text: true, node_ids: [2] },
+        { affects_text: true },
+        null,
+      ]) {
+        inspect.mockResolvedValueOnce(makeEpubReport({ [scopeKey]: scope, state_version: 4 }));
+        await state()[direction]();
+        expect(step).not.toHaveBeenCalled();
+        expect(state().textDrafts).toBe(drafts);
+      }
 
-    expect(client.undo).toHaveBeenCalledTimes(1);
-    expect(store.getState().textDrafts['1:3']).toBeUndefined();
-    expect(store.getState().textDrafts['1:4']).toEqual({
-      value: 'draft on untouched block',
-      format: 'plain',
-    });
-    expect(store.getState().toasts).toContainEqual(
-      expect.objectContaining({
-        tone: 'warn',
-        message: 'Discarded 1 unsaved draft on rewritten text',
-      }),
-    );
-    handle.dispose();
+      inspect.mockRejectedValueOnce(new Error('History unavailable'));
+      await state()[direction]();
+      expect(step).not.toHaveBeenCalled();
+      expect(state().textDrafts).toBe(drafts);
+
+      // A peer changed the history again between the successful check and the write.
+      inspect.mockResolvedValueOnce(makeEpubReport({
+        [scopeKey]: { affects_text: true, node_ids: [1], blocks: [1] }, state_version: 7,
+      }));
+      vi.mocked(step).mockRejectedValueOnce(new QuireError('History changed', 'stale_preview'));
+      await state()[direction]();
+      expect(step).toHaveBeenCalledExactlyOnceWith(7);
+      expect(state().textDrafts).toBe(drafts);
+      expect(state().textRewrite).toBeNull();
+      expect(state().toasts.at(-1)?.tone).toBe('warn');
+
+      inspect.mockResolvedValueOnce(makeEpubReport({
+        [scopeKey]: { affects_text: false }, state_version: 9,
+      }));
+      await state()[direction]();
+      expect(step).toHaveBeenLastCalledWith(9);
+      expect(state().textDrafts).toBe(drafts);
+      expect(state().hasUnsavedChanges).toBe(true);
+    } finally {
+      handle.dispose();
+    }
   });
 
   it('preserves paginated block window (>80 blocks) across Undo and Rename Chapter', async () => {
@@ -524,6 +688,38 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     handle.dispose();
   });
 
+  it.each([false, true])('pane mode and visibility change in one update with pinned = %s', (pinned) => {
+    const handle = createStudioStore({ getViewportWidth: () => LEFT_PANE_DRAWER_MAX_WIDTH + 1 });
+    const { store } = handle;
+    const { setLeftPaneOpen, fitLeftPaneToWidth } = store.getState();
+    expect(store.getState().leftPaneOpen).toBe(true);
+    setLeftPaneOpen(pinned);
+    const changes: [boolean, boolean | null][] = [];
+    const unsubscribe = store.subscribe(({ leftPaneOpen, leftPaneBeforeNarrowing }) => {
+      changes.push([leftPaneOpen, leftPaneBeforeNarrowing]);
+    });
+    fitLeftPaneToWidth(false);
+    fitLeftPaneToWidth(false);
+    expect(changes).toEqual([[false, pinned]]);
+    setLeftPaneOpen(true);
+    fitLeftPaneToWidth(false);
+    expect(store.getState().leftPaneOpen).toBe(true);
+    setLeftPaneOpen(false);
+    fitLeftPaneToWidth(true);
+    expect(changes).toEqual([[false, pinned], [true, pinned], [false, pinned], [pinned, null]]);
+    unsubscribe();
+    handle.dispose();
+  });
+
+  it('a phone start has no pinned pane to reopen when the window widens', () => {
+    const handle = createStudioStore({ getViewportWidth: () => LEFT_PANE_DRAWER_MAX_WIDTH });
+    const { store } = handle;
+    expect(store.getState().leftPaneOpen).toBe(false);
+    store.getState().fitLeftPaneToWidth(true);
+    expect(store.getState().leftPaneOpen).toBe(false);
+    handle.dispose();
+  });
+
   it('a nav pane Edit Review opened still closes with it after the window narrows and widens', async () => {
     const mockClient = createMockClient();
     const handle = createStudioStore({
@@ -545,6 +741,13 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     store.getState().fitLeftPaneToWidth(true);
     expect(store.getState().editTool.leftPaneAutoOpened).toBe(true);
     store.getState().closeEditReview('close');
+    expect(store.getState().leftPaneOpen).toBe(false);
+
+    // Closing review while narrow must also release the automatic pane before widening.
+    store.getState().setRightToolPanel('find');
+    store.getState().fitLeftPaneToWidth(false);
+    store.getState().closeEditReview('close');
+    store.getState().fitLeftPaneToWidth(true);
     expect(store.getState().leftPaneOpen).toBe(false);
 
     // A manual toggle hands the pane to the person: closing review leaves it open.
@@ -675,6 +878,81 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     expect(store.getState().activeChapter?.blocks.length).toBe(5);
 
     handle.dispose();
+  });
+
+  const saveParagraph = async (s: StudioStore) => {
+    expect(await s.editBlock(1, 0, 'Applied')).toMatchObject({ changed: true });
+  };
+  const edits: Array<{
+    action: string;
+    refresh: 'readChapter' | 'inspectStructure' | 'inspectImages' | 'getVolumeSettings';
+    apply: (s: StudioStore) => Promise<unknown>;
+  }> = [
+    { action: 'editing a block', refresh: 'readChapter', apply: saveParagraph },
+    { action: 'editing a block', refresh: 'inspectStructure', apply: saveParagraph },
+    { action: 'editing a block', refresh: 'getVolumeSettings', apply: saveParagraph },
+    { action: 'deleting a block', refresh: 'readChapter', apply: (s) => s.deleteBlock(1, 0) },
+    { action: 'deleting blocks', refresh: 'readChapter', apply: (s) => s.deleteBlocks(1, [0, 1]) },
+    {
+      action: 'changing a caption',
+      refresh: 'readChapter',
+      apply: (s) => s.configureImage('art', { caption_override: 'New caption' }),
+    },
+    {
+      action: 'changing the image width',
+      refresh: 'inspectImages',
+      apply: (s) => s.configureImage('art', { width_percent: 80 }),
+    },
+    {
+      action: 'replacing an image',
+      refresh: 'getVolumeSettings',
+      apply: (s) => s.replaceBookAsset('art', makeFile('art.png', [137, 80, 78, 71])),
+    },
+    {
+      action: 'replacing several images',
+      refresh: 'inspectStructure',
+      apply: (s) => s.applyBookAssetBatch('batch'),
+    },
+  ];
+
+  it.each(edits)('Home keeps the edit when $refresh fails after $action', async ({ apply, refresh }) => {
+    const client = createMockClient();
+    client.info.capabilities.draftRecovery = true;
+    const browserDraftStore = createBrowserDraftStore(createVirtualBrowser().tabEnv('editor'));
+    const handle = createStudioStore({
+      createClient: async () => client,
+      browserDraftStore,
+      localStorage: null,
+      sessionStorage: null,
+    });
+    const state = handle.store.getState;
+    try {
+      await state().connectClient();
+      await state().importManuscript(makeFile('images.epub', [0x50, 0x4b, 0x03, 0x04]));
+      await state().compileActiveVolume();
+      expect(await handle.flushBrowserSave()).toBe(true);
+      const id = state().activeShelfDocId!;
+      const edited = new Uint8Array([4, 5, 6]);
+      vi.mocked(client.exportProjectArchive).mockResolvedValue(edited);
+      vi.mocked(client.applyBookAssetBatch).mockResolvedValue({
+        replaced_count: 2,
+        replaced_asset_ids: ['art', 'art2'],
+        diagnostics: [],
+        state_version: 2,
+      });
+      vi.mocked(client[refresh]).mockRejectedValue(new Error('refresh failed'));
+      await apply(state());
+      expect(state().lastError).toBe('refresh failed');
+      expect(state().hasUnsavedChanges).toBe(true);
+      expect(state().browserSave).toBe('pending');
+      expect(state().compiledPdfBytes).toBeNull();
+      state().requestCloseProject();
+      await vi.waitFor(() => expect(state().structure).toBeNull());
+      expect(await browserDraftStore.read(id)).toMatchObject({ kind: 'ok', bytes: edited });
+    } finally {
+      handle.dispose();
+      browserDraftStore.dispose();
+    }
   });
 
   it('guards jumpToBlock, editBlock, and deleteBlock against stale chapter selection races', async () => {
@@ -864,7 +1142,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     handle.dispose();
   });
 
-  it('maps selectNode sheet jumps through page_range and flags pages before the range start as out of range', async () => {
+  it('jumps to the first printed occurrence and distinguishes omitted sides from unselected pages', async () => {
     const client = createMockClient();
     const handle = createStudioStore({
       createClient: async () => client,
@@ -878,6 +1156,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
 
     const settings = makeTestVolumeSettings();
     settings.imposition.page_range = '9-16';
+    const plan = { ...BASE_SIGNATURE_PLAN, source_page_indices: [8, 9, 10, 11, 12, 13, 14, 15] };
     store.setState({
       canvasView: 'imposed',
       ribbonTab: 'impose',
@@ -888,7 +1167,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
         total_pages: 16,
         blank_verso_pages: [],
         estimated_spine_mm: 0.5,
-        signature_plan: BASE_SIGNATURE_PLAN,
+        signature_plan: plan,
         chapters: [
           {
             node_id: 1,
@@ -916,10 +1195,12 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
         structured_warnings: [],
       },
       imposedOutput: {
+        imposition: settings.imposition,
+        imposition_summary: settings.imposition_summary,
         pdfBytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
         warnings: [],
         outputPdfPages: 4,
-        plan: BASE_SIGNATURE_PLAN,
+        plan,
       },
     });
 
@@ -932,6 +1213,41 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     await store.getState().selectNode(2);
     expect(store.getState().activeSheetIndex).toBe(2);
     expect(store.getState().lastToast).toContain('11');
+
+    // Source p. 11 occurs twice. The two-sheet folio places logical pages 1 and 3 on
+    // fronts, 2 and 4 on backs. When neither copy prints, show the first sheet's other side.
+    const output = store.getState().imposedOutput!;
+    for (const [mode, reverse, pages, expected, omitted] of [
+      ['fronts_only', false, [9, 11, 11, 12, 13, 14, 15, 16], 1, false],
+      ['backs_only', false, [11, 9, 10, 11, 12, 13, 14, 15], 1, false],
+      ['backs_only', true, [11, 9, 10, 11, 12, 13, 14, 15], 0, false],
+      ['manual_duplex', true, [9, 11, 11, 12, 13, 14, 15, 16], 3, false],
+      ['duplex', false, [9, 11, 11, 12, 13, 14, 15, 16], 1, false],
+      ['fronts_only', false, [9, 11, 10, 11, 12, 13, 14, 15], 0, true],
+      ['backs_only', true, [11, 9, 11, 10, 12, 13, 14, 15], 1, true],
+    ] as const) {
+      const imposition = {
+        ...settings.imposition,
+        page_range: pages.map((page) => `+${page}`).join(','),
+        duplex_mode: mode,
+        reverse_manual_backs: reverse,
+      };
+      store.setState({
+        volumeSettings: { ...settings, imposition },
+        imposedOutput: {
+          ...output,
+          imposition,
+          plan: { ...BASE_SIGNATURE_PLAN, source_page_indices: pages.map((page) => page - 1) },
+          outputPdfPages: mode === 'duplex' || mode === 'manual_duplex' ? 4 : 2,
+        },
+        activeSheetIndex: expected === 0 ? 1 : 0,
+      });
+      await store.getState().selectNode(2);
+      const { activeSheetIndex, lastToast } = store.getState();
+      expect(activeSheetIndex, mode).toBe(expected);
+      expect(lastToast, mode).toContain('11');
+      expect(lastToast?.includes('omitted'), mode).toBe(omitted);
+    }
 
     handle.dispose();
   });
@@ -1129,8 +1445,10 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
 
   it('keeps drafts across append undo, keeps combine files across a cancelled replace prompt, and invalidates savedUndoDepth on budget eviction', async () => {
     let undoDepth = 0;
-    const mockClient = createMockClient({
-      inspectStructure: vi.fn(async () => makeEpubReport({ undo_depth: undoDepth })),
+    const mockClient = createShelfClient({
+      inspectStructure: vi.fn(async () => makeEpubReport({
+        undo_depth: undoDepth, undo_scope: { affects_text: true, node_ids: [3] },
+      })),
       appendManuscript: vi.fn(async () => {
         undoDepth += 1;
         return makeEpubReport({ undo_depth: undoDepth, chapter_count: 3 });
@@ -1162,7 +1480,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     // editBlock -> appendManuscript -> open text draft -> undo appendManuscript keeps
     // undo scope alignment so unrelated text drafts stay intact and next undo knows edit_block.
     await store.getState().editBlock(1, 0, 'Saved edit');
-    await store.getState().exportArchive();
+    expect(await store.getState().saveToBookshelf()).toBe(true);
     expect(store.getState().hasUnsavedChanges).toBe(false);
     expect(store.getState().structure?.undo_depth).toBe(1);
 
@@ -1208,7 +1526,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     // invalidate savedUndoDepth so evicted unsaved edits are NEVER falsely marked clean!
     undoDepth = 1;
     await store.getState().importManuscript(makeFile('fresh.epub', [0x50, 0x4b, 0x03, 0x04]));
-    await store.getState().exportArchive(); // saves at undoDepth === 1
+    expect(await store.getState().saveToBookshelf()).toBe(true); // saves at undoDepth === 1
     expect(store.getState().hasUnsavedChanges).toBe(false);
 
     // Perform two edits -> undoDepth === 3 (saved anchor was at depth 1).
@@ -1239,7 +1557,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
   it('invalidates savedUndoDepth when text-budget eviction holds depth steady (6 -> 6) on generic edits', async () => {
     let undoDepth = 0;
     let evictNextEdit = false;
-    const mockClient = createMockClient({
+    const mockClient = createShelfClient({
       inspectStructure: vi.fn(async () => makeEpubReport({ undo_depth: undoDepth })),
       editBlock: vi.fn(async () => {
         if (!evictNextEdit) {
@@ -1272,7 +1590,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
       await store.getState().editBlock(1, 0, `Edit ${i}`);
     }
     expect(store.getState().structure?.undo_depth).toBe(5);
-    await store.getState().exportArchive();
+    expect(await store.getState().saveToBookshelf()).toBe(true);
     expect(store.getState().hasUnsavedChanges).toBe(false);
 
     // Edit 6 advances undo_depth 5 -> 6 (saved anchor is still at depth 5).
@@ -1295,7 +1613,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     handle.dispose();
   });
 
-  it('keeps combine files when combine fails after replace confirmation, awaits pending patches before append, and prunes orphan drafts after undo', async () => {
+  it('keeps combine files when combine fails after replace confirmation, awaits pending patches before append, and protects drafts on appended chapters', async () => {
     let undoDepth = 0;
     let hasAppendedNode = false;
     const events: string[] = [];
@@ -1310,6 +1628,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
       return {
         ...base,
         chapter_count: base.chapter_count + 1,
+        undo_scope: { affects_text: true, node_ids: [99] },
         total_nodes: base.total_nodes + 1,
         tree: [
           ...base.tree,
@@ -1383,12 +1702,15 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     expect(appendOk).toBe(true);
     expect(events).toEqual(['typo:start', 'typo:done', 'append:start']);
 
-    // Undo of append_manuscript must prune textDrafts on removed node 99 while
-    // keeping drafts on surviving node 1.
+    // Undo can remove an appended chapter only after the user releases its draft.
     store.getState().setTextDraft('1:0', 'Keep me');
-    store.getState().setTextDraft('99:0', 'Orphan draft on appended chapter');
+    store.getState().setTextDraft('99:0', 'Appended draft');
     await store.getState().undo();
-    expect(store.getState().textDrafts['99:0']).toBeUndefined();
+    expect(mockClient.undo).not.toHaveBeenCalled();
+    expect(store.getState().textDrafts['99:0']?.value).toBe('Appended draft');
+    store.getState().setTextDraft('99:0', null);
+    await store.getState().undo();
+    expect(mockClient.undo).toHaveBeenCalledTimes(1);
     expect(store.getState().textDrafts['1:0']?.value).toBe('Keep me');
 
     // Confirming replace for a failing combine import must keep pendingCombineFiles open.
@@ -1543,81 +1865,6 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     handle.dispose();
   });
 
-  it('refreshes textDraftBases from the freshly saved block so rapid typing during save never triggers a false conflict', async () => {
-    let engineText = 'Initial paragraph.';
-    let releaseRefresh: (() => void) | null = null;
-    let pauseFirstRefresh = false;
-    let pausedOnce = false;
-
-    const readChapter = vi.fn(async (nodeId: number, offset = 0, limit = 80) => {
-      if (pauseFirstRefresh && !pausedOnce && offset === 0 && limit >= 80) {
-        pauseFirstRefresh = false;
-        pausedOnce = true;
-        await new Promise<void>((resolve) => {
-          releaseRefresh = resolve;
-        });
-      }
-      return {
-        node_id: nodeId,
-        title: 'Chapter 1',
-        kind: 'chapter' as const,
-        word_count: 20,
-        total_blocks: 1,
-        blocks: [{ index: 0, kind: 'paragraph', text: engineText, markup: engineText }],
-      };
-    });
-
-    const editBlock = vi.fn(
-      async (_nodeId: number, _blockIndex: number, opts: { newText?: string }) => {
-        if (opts.newText !== undefined) {
-          engineText = opts.newText;
-          if (!pausedOnce) pauseFirstRefresh = true;
-        }
-        return { changed: true, warnings: [] };
-      },
-    );
-
-    const mockClient = createMockClient({ readChapter, editBlock });
-    const handle = createStudioStore({
-      createClient: async () => mockClient,
-      localStorage: null,
-      sessionStorage: null,
-      triggerDownload: vi.fn(),
-    });
-    const { store } = handle;
-    await store.getState().connectClient();
-    await store.getState().importManuscript(makeFile('rapid.epub', [0x50, 0x4b, 0x03, 0x04]));
-    await store.getState().selectNode(1);
-
-    // 1. User types first edit and triggers Save.
-    store.getState().setTextDraft('1:0', { value: 'First edit.', format: 'plain' });
-    const firstSave = store
-      .getState()
-      .editBlock(1, 0, { newText: 'First edit.', format: 'plain' });
-
-    // Wait until post-save readChapter refresh is paused in flight.
-    await vi.waitFor(() => expect(releaseRefresh).not.toBeNull());
-
-    // 2. While activeChapter has NOT refreshed yet, user rapidly types a follow-up edit.
-    store.getState().setTextDraft('1:0', { value: 'Second edit.', format: 'plain' });
-
-    // Let the first save's refresh complete.
-    releaseRefresh!();
-    const res1 = await firstSave;
-    expect(res1?.changed).toBe(true);
-    expect(store.getState().activeChapter?.blocks[0]?.text).toBe('First edit.');
-
-    // 3. Saving the second edit must succeed cleanly with zero false conflict toast/error.
-    const res2 = await store
-      .getState()
-      .editBlock(1, 0, { newText: 'Second edit.', format: 'plain' });
-    expect(res2?.changed).toBe(true);
-    expect(store.getState().textBlockErrors['1:0']).toBeUndefined();
-    expect(editBlock).toHaveBeenCalledTimes(2);
-
-    handle.dispose();
-  });
-
   it('honors structure.bounds.edit.max_undo_depth when capping undo depth and evicting save anchors', async () => {
     const customMaxUndo = 4;
     let undoDepth = 0;
@@ -1631,7 +1878,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
       });
     const baseSettings = makeTestVolumeSettings();
     let currentSettings = baseSettings;
-    const mockClient = createMockClient({
+    const mockClient = createShelfClient({
       importManuscript: vi.fn(async () => reportWithCustomMax()),
       inspectStructure: vi.fn(async () => reportWithCustomMax()),
       setTypography: vi.fn(async (_volId, patch) => {
@@ -1670,7 +1917,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
 
     // Make 1 edit and save at depth 1.
     await store.getState().updateTypography({ chapter_after_space_mm: 10 }, false);
-    await store.getState().exportArchive();
+    expect(await store.getState().saveToBookshelf()).toBe(true);
     expect(store.getState().hasUnsavedChanges).toBe(false);
     expect(store.getState().structure?.undo_depth).toBe(1);
 

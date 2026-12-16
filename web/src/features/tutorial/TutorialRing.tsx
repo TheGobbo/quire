@@ -8,7 +8,7 @@ import {
   useTrackedRect,
 } from '@/ui';
 import { topModalDialog } from './dialogPresence';
-import { useRingFit, useRingRepeat } from './ringFit';
+import { fitRing, useRingRepeat } from './ringFit';
 import type { TutorialSlice } from './steps';
 import { useTutorial } from './TutorialRuntime';
 import { RingFrame } from './tutorialView';
@@ -34,6 +34,8 @@ function ringSlice(s: StudioStore): TutorialSlice {
     inspectorOpenSections: s.inspectorOpenSections,
     inspectorNudgeState: s.inspectorNudgeState,
     imposedOutput: s.imposedOutput,
+    impositionPending: s.impositionPending,
+    reimposeOwed: s.reimposeOwed,
     exportPreflight: s.exportPreflight,
     exportedImposedPdfCount: s.exportedImposedPdfCount,
     spotlight: s.spotlight,
@@ -69,6 +71,9 @@ export function chooseRing<E>(target: E | null, modal: RingModal<E> | null): E |
 function firstShown(testIds: readonly string[]): HTMLElement | null {
   for (const id of testIds) {
     for (const el of document.querySelectorAll(`[data-testid="${CSS.escape(id)}"]`)) {
+      // In a combobox, Enter runs the selected option. Keep guiding the learner to
+      // the search field until the requested command is the one Enter would run.
+      if (el.matches('[role="option"][aria-selected="false"]')) continue;
       if (shownAndEnabled(el)) return el;
     }
   }
@@ -77,13 +82,18 @@ function firstShown(testIds: readonly string[]): HTMLElement | null {
 
 /** The first shown, enabled control among `testIds`, placed by `chooseRing`. */
 export function resolveRingTarget(testIds: readonly string[]): HTMLElement | null {
-  const dialog = topModalDialog();
+  const target = firstShown(testIds);
+  // The phone ribbon leaves the header interactive, but its scrim intercepts
+  // the canvas. The navigation drawer likewise covers a page turn.
+  const dialog = topModalDialog() ??
+    document.querySelector<HTMLElement>('[data-testid="left-pane-drawer"]') ??
+    (target?.closest('[data-testid="top-bar"]') ? null : document.getElementById('phone-ribbon-sheet'));
   return chooseRing(
-    firstShown(testIds),
+    target,
     dialog && {
       contains: (el) => dialog.contains(el),
       confirmation: dialog.matches('[role="alertdialog"], [data-q-confirm="true"]'),
-      exit: () => dialogExitButton(dialog),
+      exit: () => dialogExitButton(dialog) ?? dialog.querySelector<HTMLElement>('[data-testid="left-pane-close"]'),
     },
   );
 }
@@ -97,14 +107,21 @@ const GLIDE_WINDOW_MS = 2000;
  * it instead of losing it, and holds its landing ping until it arrives. Only a change of `key`
  * glides; a target that scrolls or resizes keeps its ring in step. Reduced motion jumps.
  */
-export function useRingGlide(ringRef: RefObject<HTMLElement | null>, box: TrackedBox | null, key: string | null) {
+export function useRingGlide(
+  ringRef: RefObject<HTMLElement | null>,
+  box: TrackedBox | null,
+  rowKey: string | null,
+  targetRef: RefObject<Element | null>,
+) {
   const last = useRef<{ key: string; box: TrackedBox; leftAt: number | null } | null>(null);
   useLayoutEffect(() => {
     const el = ringRef.current;
-    if (!box || key === null || !el) {
+    if (!box || rowKey === null || !el) {
       if (last.current && last.current.leftAt === null) last.current.leftAt = performance.now();
       return;
     }
+    // A row can move the guide from a section tab to a field or from search to its result.
+    const key = `${rowKey}:${targetRef.current?.getAttribute('data-testid')}`;
     const prev = last.current;
     last.current = { key, box, leftAt: null };
     if (!prev || prev.key === key) return;
@@ -121,7 +138,7 @@ export function useRingGlide(ringRef: RefObject<HTMLElement | null>, box: Tracke
       duration: GLIDE_MS,
       easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)',
     });
-  }, [ringRef, box, key]);
+  }, [ringRef, box, rowKey, targetRef]);
 }
 
 /** A box edge as `getBoundingClientRect` reports it. */
@@ -203,12 +220,27 @@ function useRingShape(
     const target = targetRef.current;
     if (!ring || !target || !box) return;
     const cs = getComputedStyle(target);
+    ring.toggleAttribute(
+      'data-filled',
+      target.matches('[data-q-variant="primary"], [data-q-variant="ribbonPrimary"]'),
+    );
     ring.style.borderRadius = ringRadius(target.getBoundingClientRect(), box, [
       cs.borderTopLeftRadius,
       cs.borderTopRightRadius,
       cs.borderBottomRightRadius,
       cs.borderBottomLeftRadius,
     ]);
+    // Keep keyboard focus intact. When it already draws the frame, only play the guide's ping.
+    const syncFocus = () => {
+      ring.toggleAttribute('data-focus-frame', target.matches(':focus-visible') && cs.outlineStyle === 'solid');
+    };
+    syncFocus();
+    target.addEventListener('focus', syncFocus);
+    target.addEventListener('blur', syncFocus);
+    return () => {
+      target.removeEventListener('focus', syncFocus);
+      target.removeEventListener('blur', syncFocus);
+    };
   }, [ringRef, targetRef, box]);
 }
 
@@ -217,25 +249,26 @@ function useRingShape(
  * the top layer, so it shows on controls inside dialogs and full-screen sheets too.
  */
 export function TutorialRing() {
-  const { step, state, ringOn, phone, arrivalKey } = useTutorial();
+  const { step, state, ringOn, returnToSheet, phone, arrivalKey } = useTutorial();
   const slice = useStudioShallow(ringSlice);
   const row = ringOn && step ? (step.rows[state.latched] ?? null) : null;
-  const testIds = row ? row.ring(slice, { phone }) : [];
+  const testIds = returnToSheet ? ['phone-return-back'] : row?.ring(slice, { phone }) ?? [];
   const key = row && testIds.length > 0 ? `${arrivalKey}:${row.id}:${testIds.join(' ')}` : null;
   const ringRef = useRef<HTMLDivElement | null>(null);
   const targetRef = useRef<Element | null>(null);
   // The ring keeps its target scrolled into view inside its own scroller (a dialog that opens
   // may reset its scroll after the first measure) until the learner wheels, touches, clicks or
-  // types; from then on the learner owns the scroll for this row. A target already in view stays
-  // where it is: the ring never moves the workspace for nothing.
-  const ownedRef = useRef<string | null>(null);
+  // types. A single row can switch from a section tab to a field in a different
+  // scroller, so manual scrolling belongs to the particular target.
+  const ownedRef = useRef<Element | null>(null);
   useEffect(() => {
+    ownedRef.current = null;
     if (key === null) {
       targetRef.current = null;
       return;
     }
     const own = () => {
-      ownedRef.current = key;
+      ownedRef.current = targetRef.current;
     };
     const events = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
     for (const type of events) window.addEventListener(type, own, { capture: true, passive: true });
@@ -243,7 +276,7 @@ export function TutorialRing() {
       for (const type of events) window.removeEventListener(type, own, { capture: true });
     };
   }, [key]);
-  const box = useTrackedRect(
+  const shown = useTrackedRect(
     key,
     () => {
       const target = resolveRingTarget(testIds);
@@ -252,16 +285,15 @@ export function TutorialRing() {
     },
     {
       ignore: ringRef,
+      measure: fitRing,
       onResolve: (el) => {
         targetRef.current = el;
-        if (ownedRef.current !== key) scrollElementIntoContainer(el, { block: 'nearest', inline: 'nearest' });
+        if (ownedRef.current !== el) scrollElementIntoContainer(el, { block: 'nearest', inline: 'nearest' });
       },
     },
   );
-  const fitted = useRingFit(box, key, targetRef);
-  const shown = fitted?.box ?? null;
   useTopLayer(ringRef, shown !== null, 1);
-  useRingGlide(ringRef, shown, fitted?.key ?? null);
+  useRingGlide(ringRef, shown, key, targetRef);
   useRingShape(ringRef, targetRef, shown);
   useRingRepeat(ringRef, targetRef, key, shown !== null);
   return shown ? <RingFrame ref={ringRef} box={shown} /> : null;

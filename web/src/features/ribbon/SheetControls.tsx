@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react';
+import { inchesFromMm, matchedSheetPresetId, SHEET_PRESETS } from '@/client/sheetPresets';
 import type {
   ImpositionBounds,
   ImpositionFormat,
@@ -10,20 +11,6 @@ import { useI18n } from '@/i18n';
 import { flushFocusedNumberInput, QNumberInput, QSegmentedControl, QSelect, useToolbarContext } from '@/ui';
 import { OrientLandscape, OrientPortrait } from '@/ui/icons';
 import styles from '@/ui/options/options.module.css';
-
-/**
- * One entry per paper size, stored landscape in mm; the orientation pair picks how the sheet
- * lies. US sizes are whole or half inches and are labelled in the unit they are sold in.
- */
-export const SHEET_PRESETS = [
-  { id: 'a4', name: 'A4', long: 297, short: 210, inches: false },
-  { id: 'letter', name: 'Letter', long: 279.4, short: 215.9, inches: true },
-  { id: 'legal', name: 'Legal', long: 355.6, short: 215.9, inches: true },
-  { id: 'a3', name: 'A3', long: 420, short: 297, inches: false },
-  { id: 'tabloid', name: 'Tabloid', long: 431.8, short: 279.4, inches: true },
-] as const;
-
-const MM_PER_INCH = 25.4;
 
 type Orientation = 'portrait' | 'landscape';
 
@@ -59,16 +46,12 @@ export function SheetControls({
   const { t, formatNumber } = useI18n();
   const { variant: toolbarVariant } = useToolbarContext();
   const inSheet = variant === 'ribbon' && toolbarVariant === 'sheet';
-  // Scope forced "Custom (mm)" to the sheet dimensions active when picked, so changing to a preset
-  // in the sibling Ribbon/Dialog copy or switching books resets it automatically.
-  const [forcedAtDims, setForcedAtDims] = useState<{ w: number; h: number } | null>(null);
+  // Let Custom expose a preset's dimensions until the paper changes, including in the dialog.
+  const [editedPreset, setEditedPreset] = useState<string | null>(null);
+  const preset = imp ? matchedSheetPresetId(imp) : 'custom';
+  if (editedPreset !== null && editedPreset !== preset) setEditedPreset(null);
   const orientationWrapRef = useRef<HTMLDivElement | null>(null);
   const latestDimsRef = useRef({ w: 0, h: 0 });
-  const customSheetForced =
-    forcedAtDims !== null &&
-    imp !== undefined &&
-    Math.abs(imp.sheet_width_mm - forcedAtDims.w) < 0.01 &&
-    Math.abs(imp.sheet_height_mm - forcedAtDims.h) < 0.01;
   const form = variant === 'form';
   const id = (base: string) => (form ? `${base}-dialog` : base);
   const patch = (p: ImpositionPatch) => {
@@ -80,21 +63,13 @@ export function SheetControls({
 
   // A size matches either orientation; every entry shows its dimensions the way the sheet lies now.
   const portrait = imp ? imp.sheet_height_mm > imp.sheet_width_mm : false;
-  const near = (a: number, b: number) => Math.abs(a - b) < 0.5;
-  const matchedSheet =
-    SHEET_PRESETS.find(
-      (p) =>
-        imp &&
-        ((near(p.long, imp.sheet_width_mm) && near(p.short, imp.sheet_height_mm)) ||
-          (near(p.short, imp.sheet_width_mm) && near(p.long, imp.sheet_height_mm))),
-    )?.id ?? 'custom';
-  const currentSheet = customSheetForced ? 'custom' : matchedSheet;
+  const currentSheet = editedPreset === preset ? 'custom' : preset;
   const oriented = (p: (typeof SHEET_PRESETS)[number]) =>
     portrait ? { w: p.short, h: p.long } : { w: p.long, h: p.short };
   const sheetOptions = [
     ...SHEET_PRESETS.map((p) => {
       const { w, h } = oriented(p);
-      const inch = (mm: number) => formatNumber(mm / MM_PER_INCH, 2);
+      const inch = (mm: number) => formatNumber(inchesFromMm(mm), 2);
       const size = p.inches
         ? t('impose.sheetSizeIn', { w: inch(w), h: inch(h) })
         : t('pane.pdfSize', { w: Math.round(w), h: Math.round(h) });
@@ -116,10 +91,10 @@ export function SheetControls({
       options={sheetOptions}
       onChange={(next) => {
         if (next === 'custom') {
-          if (imp) setForcedAtDims({ w: imp.sheet_width_mm, h: imp.sheet_height_mm });
+          setEditedPreset(preset);
           return;
         }
-        setForcedAtDims(null);
+        setEditedPreset(null);
         const p = SHEET_PRESETS.find((x) => x.id === next);
         if (p) {
           const { w, h } = oriented(p);
@@ -161,7 +136,6 @@ export function SheetControls({
         const long = Math.max(w, h);
         const nextW = next === 'portrait' ? short : long;
         const nextH = next === 'portrait' ? long : short;
-        if (customSheetForced) setForcedAtDims({ w: nextW, h: nextH });
         patch({ sheet_width_mm: nextW, sheet_height_mm: nextH });
       }}
     />

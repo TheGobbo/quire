@@ -124,13 +124,13 @@ pub(crate) fn native_asset(rel_slash: &str) -> NativeAsset {
 }
 
 /// Browser-only files the native binary leaves out. Local Native Mode calls the in-process Rust
-/// engine directly, so the Browser WASM module and its worker would be dead weight. The marketing
+/// engine directly. It still needs the PDF preview's WASM image decoders. The marketing
 /// landing page is web-only too: `index.html`, its localized copies (`pt-br/index.html`,
 /// `es/index.html`, `fr/index.html`, `de/index.html`), the locale script they load, and its
 /// screenshots. `sw.js` is never registered natively, and a baked-in `release.json` would go stale:
 /// the native `/download` view fetches the live one.
 fn should_skip_native_embed(rel_slash: &str) -> bool {
-    rel_slash.ends_with(".wasm")
+    (rel_slash.starts_with("assets/quire_wasm_bg") && rel_slash.ends_with(".wasm"))
         || rel_slash.starts_with("screenshots/")
         || rel_slash.contains("quire.worker")
         || rel_slash == "index.html"

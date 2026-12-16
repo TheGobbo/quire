@@ -2,11 +2,64 @@
 
 .emptyState {
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
   height: 240px;
   color: var(--q-ink-muted);
   font-size: var(--q-text-sm);
+}
+
+.allBooks {
+  flex: none;
+  font-size: var(--q-text-xs);
+  font-weight: var(--q-weight-medium);
+  color: var(--q-ink-secondary);
+}
+
+.dpiLimits {
+  margin-block-start: var(--q-space-1);
+  min-width: 0;
+}
+
+.dpiLimits [data-q-slot='segmented-field'],
+.dpiLimits [data-q-slot='segmented-control'] {
+  display: flex;
+}
+
+.dpiLimits [data-q-slot='segmented-item'] {
+  flex: 1 0 auto;
+  justify-content: center;
+  padding-inline: var(--q-space-2);
+}
+
+.phonePickerFooter :is(.allBooks, .dpiLimits) {
+  flex: 1 0 100%;
+}
+
+@media (max-width: 1024px) {
+  .allBooks {
+    align-self: center;
+    margin-inline-end: var(--q-space-1);
+  }
+
+  .dpiLimits {
+    margin-block-start: 0;
+  }
+
+  .railActionBtn + .dpiLimits {
+    margin-inline: var(--q-space-2);
+  }
+
+  .dpiLimits [data-q-slot='segmented-field'] {
+    flex-direction: row;
+    align-items: center;
+    gap: var(--q-space-2);
+  }
+
+  .dpiLimits [data-q-slot='segmented-control'] {
+    flex: 1 0 auto;
+  }
 }
 
 .railActionBtn {
@@ -106,6 +159,15 @@
   justify-content: flex-end;
 }
 
+.scaleBadge,
+[data-q-slot='options-stage']:has(.stageInner[data-hairline]) .toneBadge {
+  display: none;
+}
+
+[data-q-slot='options-stage']:has(.stageInner[data-hairline]) .scaleBadge {
+  display: inline-flex;
+}
+
 .stageInner {
   position: relative;
   width: 100%;
@@ -117,18 +179,35 @@
   user-select: none;
 }
 
+.stageInner[data-image-view] {
+  display: grid;
+  grid-template-columns: var(--inset-width) minmax(0, 1fr) var(--inset-width);
+  grid-template-rows: minmax(0, 1fr) auto;
+  gap: var(--q-space-2);
+  padding-block-start: var(--q-space-8);
+}
+
+.stageInner[data-image-view][data-side-tools] {
+  grid-template-columns: auto minmax(0, 1fr) var(--inset-width);
+  grid-template-rows: minmax(0, 1fr);
+  gap: var(--q-space-1);
+  padding-block-start: 0;
+}
+
 .imageViewWrap {
+  grid-area: 1 / 2;
+  overflow: clip;
   position: relative;
   width: 100%;
   height: 100%;
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: center;
-  padding-block-start: 16px;
 }
 
 .imageCropCanvas {
   position: relative;
+  flex: none;
   background: var(--q-bg-surface);
   box-shadow: var(--q-shadow-sm);
   overflow: visible;
@@ -139,8 +218,22 @@
   outline-offset: 2px;
 }
 
-.cropSourceImg {
+.cropSourceImg,
+.pageImageFrame,
+.framedImg,
+.pageInsetImgBox,
+.pageInsetImgBox img {
+  min-width: var(--q-border-w);
+  min-height: var(--q-border-w);
+}
+
+.cropSourceImg,
+.framedImg,
+.pageInsetImgBox img {
   position: absolute;
+  left: 50%;
+  top: 50%;
+  translate: -50% -50%;
   display: block;
   object-fit: fill;
   pointer-events: none;
@@ -170,29 +263,49 @@
 
 .cropFrame {
   position: absolute;
-  box-sizing: border-box;
-  border: 1px solid var(--q-guide-nonprint);
+  min-width: var(--q-border-w);
+  min-height: var(--q-border-w);
+  transform: translate(-50%, -50%);
+  z-index: 3;
+  cursor: default;
+  --grip-size: 9px;
+}
+
+.cropFrame::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: var(--q-border-w) solid var(--q-guide-nonprint);
   box-shadow:
     inset 0 0 0 1px var(--q-figure-casing),
     0 0 0 1px var(--q-figure-casing);
-  z-index: 3;
-  cursor: default;
+  pointer-events: none;
 }
 
 .cropFrameMovable {
   cursor: grab;
 }
 
+.cropFrameMovable::before {
+  content: '';
+  position: absolute;
+  left: calc(50% + var(--pan-x));
+  top: calc(50% + var(--pan-y));
+  width: max(100%, var(--crop-hit));
+  height: max(100%, var(--crop-hit));
+  transform: translate(-50%, -50%);
+}
+
 .cropFrameDragging {
   cursor: grabbing;
 }
 
-.cropFrame[data-link-accent] {
+.cropFrame[data-link-accent]::after {
   border-width: 2px;
   border-color: var(--q-figure-accent);
 }
 
-.cropFrame[data-refused] {
+.cropFrame[data-refused]::after {
   border: 2px solid var(--q-warn);
   box-shadow:
     inset 0 0 0 2px var(--q-bg-surface),
@@ -205,11 +318,11 @@
   box-shadow: var(--q-focus-shadow);
 }
 
-/* 8 crop handles: 24px fine / 36px coarse hit target centered on edge/corner */
 .cropHandleHit {
+  --room: calc((var(--crop-hit) - var(--grip-size)) / 2);
   position: absolute;
-  width: 24px;
-  height: 24px;
+  width: var(--crop-hit);
+  height: var(--crop-hit);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -217,27 +330,45 @@
   z-index: 4;
 }
 
-@media (pointer: coarse) {
-  .cropHandleHit {
-    width: 36px;
-    height: 36px;
-  }
-}
-
 .cropHandleVisual {
-  width: 9px;
-  height: 9px;
+  width: var(--grip-size);
+  height: var(--grip-size);
+  transform: translate(
+    clamp(calc(-1 * var(--room)), calc(-1 * var(--dx, 0px)), var(--room)),
+    clamp(calc(-1 * var(--room)), calc(-1 * var(--dy, 0px)), var(--room))
+  );
   border-radius: 2px;
-  background: var(--q-bg-surface);
+  background: var(--q-bg-paper);
   border: 1.5px solid var(--q-guide-nonprint);
   box-shadow: var(--q-shadow-sm);
 }
 
 @media (pointer: coarse) {
-  .cropHandleVisual {
-    width: 12px;
-    height: 12px;
+  .cropFrame {
+    --grip-size: 12px;
   }
+}
+
+/* Connect a grip to its edge if the crop is smaller than the pan target. */
+.cropHandleHit::before {
+  content: '';
+  position: absolute;
+  pointer-events: none;
+  background: var(--q-guide-nonprint-bench);
+}
+
+.cropHandle_e::before,
+.cropHandle_w::before {
+  width: max(0px, abs(var(--dx)) - var(--room));
+  height: var(--q-border-w);
+  left: calc(50% - max(var(--dx), calc(-1 * var(--room))));
+}
+
+.cropHandle_n::before,
+.cropHandle_s::before {
+  height: max(0px, abs(var(--dy)) - var(--room));
+  width: var(--q-border-w);
+  top: calc(50% - max(var(--dy), calc(-1 * var(--room))));
 }
 
 .cropHandleInactive .cropHandleVisual {
@@ -247,24 +378,23 @@
 }
 
 .cropHandle_nw { left: 0; top: 0; }
-.cropHandle_n { left: 50%; top: 0; }
+.cropHandle_n { left: 50%; top: var(--dy); --dy: var(--grip-start); }
 .cropHandle_ne { left: 100%; top: 0; }
-.cropHandle_e { left: 100%; top: 50%; }
+.cropHandle_e { left: calc(100% + var(--dx)); top: 50%; --dx: var(--grip-end); }
 .cropHandle_se { left: 100%; top: 100%; }
-.cropHandle_s { left: 50%; top: 100%; }
+.cropHandle_s { left: 50%; top: calc(100% + var(--dy)); --dy: var(--grip-end); }
 .cropHandle_sw { left: 0; top: 100%; }
-.cropHandle_w { left: 0; top: 50%; }
+.cropHandle_w { left: var(--dx); top: 50%; --dx: var(--grip-start); }
 
 /* Live Page Inset button in Image view */
 .pageInsetBtn {
-  position: absolute;
-  inset-block-start: 36px;
-  inset-inline-end: 12px;
+  grid-area: 1 / 3;
+  position: relative;
   padding: 0;
   background: var(--q-bg-paper);
-  border: 1px solid var(--q-border-strong);
+  border: 0;
   border-radius: var(--q-radius-xs);
-  box-shadow: var(--q-shadow-sm);
+  box-shadow: 0 0 0 1px var(--q-border-strong), var(--q-shadow-sm);
   cursor: pointer;
   z-index: 5;
   overflow: hidden;
@@ -288,6 +418,8 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .pageInsetBars span {
@@ -299,19 +431,14 @@
 .pageInsetImgRow {
   display: flex;
   width: 100%;
+  flex-shrink: 0;
 }
 
 .pageInsetImgBox {
+  position: relative;
   overflow: hidden;
-  border: 1px solid var(--q-paper-border);
+  outline: 1px solid var(--q-paper-border);
   background: var(--q-paper-tint);
-}
-
-.pageInsetImgBox img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
 }
 
 .pageInsetCaptionBar {
@@ -329,14 +456,12 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  padding-block-end: 36px;
 }
 
 .mockPaper {
   position: relative;
   background: var(--q-bg-paper);
-  border: 1px solid var(--q-paper-border);
-  box-shadow: var(--q-shadow-paper);
+  box-shadow: 0 0 0 1px var(--q-paper-border), var(--q-shadow-paper);
   overflow: hidden;
 }
 
@@ -373,6 +498,8 @@
 }
 
 .mockTextLines {
+  min-height: 0;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   gap: 5px;
@@ -400,9 +527,8 @@
 .askedOutline {
   position: absolute;
   top: 0;
-  border: 1px dotted var(--q-guide-nonprint);
-  pointer-events: none;
-  z-index: 2;
+  border: var(--q-border-w) dotted var(--q-guide-nonprint);
+  cursor: pointer;
 }
 
 .askedOutline[data-link-accent] {
@@ -411,6 +537,7 @@
 }
 
 .pageImageFrame {
+  flex: none;
   position: relative;
   overflow: hidden;
   background: var(--q-paper-tint);
@@ -429,14 +556,9 @@
   cursor: grabbing;
 }
 
-.framedImg {
-  position: absolute;
-  display: block;
-  object-fit: fill;
-  pointer-events: none;
-}
-
 .pageCaption {
+  width: max-content;
+  max-width: 100%;
   font-family: var(--q-font-serif);
   font-style: italic;
   color: var(--q-paper-ink-secondary);
@@ -484,6 +606,25 @@
   text-align: center;
 }
 
+/* The simulated page stays cream in both themes. Fit the warning inside even a phone frame. */
+.mockPaper .unreadableFrame {
+  width: 100%;
+  height: 100%;
+  color: var(--q-paper-ink-secondary);
+  background: var(--q-paper-rule);
+  border-color: var(--q-paper-ink-muted);
+  padding: 0;
+  overflow: hidden;
+}
+
+.imageLimitHint {
+  padding: 4px 8px;
+  color: var(--q-ink);
+  font-size: var(--q-text-sm);
+  text-align: center;
+  text-wrap: balance;
+}
+
 /* Zoom Pill */
 .zoomPill {
   position: absolute;
@@ -493,13 +634,44 @@
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  padding: 2px 6px;
+  padding: 2px var(--q-space-1);
   height: var(--q-canvas-pill-h);
-  border-radius: 999px;
-  background: var(--q-bg-surface);
-  border: 1px solid var(--q-border-strong);
-  box-shadow: var(--q-shadow-sm);
+  border-radius: var(--q-radius-md);
+  background-color: var(--q-bg-chrome);
+  background-image: var(--q-grad-bar);
+  border: var(--q-border-w) solid var(--q-border-subtle);
   z-index: 6;
+}
+
+.stageInner[data-side-tools] .zoomPill {
+  inset-inline-start: 0;
+  inset-block-end: 50%;
+  transform: translateY(50%);
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  height: auto;
+  padding: 3px;
+}
+
+.stageInner[data-side-tools] .zoomReadout {
+  grid-column: span 2;
+  grid-row: 1;
+}
+
+.stageInner[data-side-tools] .pillDivider {
+  display: none;
+}
+
+.stageInner[data-image-view] .zoomPill {
+  position: relative;
+  inset: auto;
+  transform: none;
+  grid-area: 2 / 1 / 3 / -1;
+  justify-self: center;
+}
+
+.stageInner[data-image-view][data-side-tools] .zoomPill {
+  grid-area: 1 / 1;
 }
 
 .zoomReadout {
@@ -610,6 +782,14 @@
   min-width: 0;
 }
 
+.captionLocation {
+  flex: none;
+  color: var(--q-ink-muted);
+  font-size: var(--q-text-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 .captionOccurrenceLabel {
   font-size: var(--q-text-xs);
   font-weight: 500;
@@ -628,6 +808,12 @@
   flex-shrink: 0;
 }
 
+.cropReadoutGroup {
+  flex-wrap: wrap;
+  flex-shrink: 1;
+  min-width: 0;
+}
+
 .rotationAngle {
   min-width: 34px;
   text-align: center;
@@ -636,8 +822,7 @@
 }
 
 .cropPxReadout {
-  min-width: 11ch;
-  text-align: end;
+  white-space: nowrap;
   font-size: var(--q-text-xs);
   color: var(--q-ink-muted);
 }
@@ -665,6 +850,8 @@
 }
 
 .compactNoteError {
+  white-space: normal;
+  border-radius: var(--q-radius-sm);
   color: var(--q-danger);
   border-color: var(--q-danger);
   background: var(--q-danger-subtle);
@@ -672,6 +859,7 @@
 
 /* Zoned Width Track */
 .widthBlock {
+  --width-thumb-size: 14px;
   display: flex;
   flex-direction: column;
   gap: 3px;
@@ -700,6 +888,12 @@
   color: var(--q-ink-primary);
   min-width: 10ch;
   text-align: end;
+}
+
+/* The track and its numbers span thumb centres. Keep the input over the whole thumb at both ends. */
+.widthControl,
+.widthNumerals {
+  margin-inline: calc(var(--width-thumb-size) / 2);
 }
 
 .widthControl {
@@ -803,8 +997,8 @@
   position: absolute;
   top: 50%;
   transform: translate(-50%, -50%);
-  width: 14px;
-  height: 14px;
+  width: var(--width-thumb-size);
+  height: var(--width-thumb-size);
   border-radius: 50%;
   background: var(--q-bg-surface);
   border: 2px solid var(--q-accent);
@@ -831,8 +1025,8 @@
 
 .widthRangeInput {
   position: absolute;
-  inset: 0;
-  width: 100%;
+  inset: 0 calc(var(--width-thumb-size) / -2);
+  width: calc(100% + var(--width-thumb-size));
   height: 100%;
   margin: 0;
   opacity: 0;
@@ -1028,6 +1222,12 @@
 }
 
 .statusWarnLink {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--q-space-1);
+  min-height: var(--q-action-h);
+  min-width: var(--q-action-h);
   border: none;
   background: transparent;
   padding: 4px 6px;
@@ -1079,12 +1279,17 @@
 .raZipDesc {
   margin: 0;
   min-height: 17px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: var(--q-text-xs);
   color: var(--q-ink-muted);
 }
 
 .raSummaryRow {
   display: flex;
+  flex-wrap: wrap;
+  flex-shrink: 0;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -1099,14 +1304,32 @@
 }
 
 .raSummaryNote {
-  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--q-ink-muted);
+  font-size: var(--q-text-xs);
+}
+
+.raSummaryNote:empty {
+  display: none;
+}
+
+.raError {
+  color: var(--q-danger);
+}
+
+.raSummaryNote .compactNote {
+  white-space: normal;
+  border-radius: var(--q-radius-sm);
 }
 
 .raGridWrap {
   display: flex;
   flex-direction: column;
   flex: 1;
-  min-height: 0;
+  min-height: 126px;
   border: 1px solid var(--q-border-subtle);
   border-radius: var(--q-radius-md);
   background: var(--q-bg-surface);
@@ -1115,7 +1338,7 @@
 
 .raRow {
   display: grid;
-  grid-template-columns: 22px 32px minmax(120px, 1.3fr) 14px minmax(90px, 1fr) 120px 92px 150px 64px;
+  grid-template-columns: 22px 32px minmax(0, 1.3fr) 14px minmax(0, 1fr) 120px 92px 166px 64px;
   gap: 8px;
   align-items: center;
   padding-inline: 10px;
@@ -1124,7 +1347,7 @@
 }
 
 .raHeadRow {
-  height: 28px;
+  min-height: 28px;
   background: var(--q-bg-surface-subtle);
   color: var(--q-ink-muted);
   font-weight: 600;
@@ -1138,7 +1361,20 @@
   scroll-padding-block-start: 30px;
 }
 
+.raPick,
+.raPreview,
+.raStatus {
+  display: flex;
+  align-items: center;
+}
+
+.raPick > label {
+  min-width: 100%;
+}
+
 .raThumb {
+  align-items: center;
+  justify-content: center;
   width: 28px;
   height: 28px;
   border-radius: var(--q-radius-xs);
@@ -1230,6 +1466,8 @@
 }
 
 .phonePickerThumb {
+  display: grid;
+  place-items: center;
   width: 30px;
   height: 30px;
   border-radius: var(--q-radius-xs);
@@ -1309,6 +1547,11 @@
   box-shadow: var(--q-focus-shadow);
 }
 
+.phoneReadoutStrip > [data-q-tip] {
+  display: inline-flex;
+  align-items: center;
+}
+
 .phoneReadoutWidth {
   font-weight: 600;
   white-space: nowrap;
@@ -1317,18 +1560,43 @@
 .phoneReadoutMeter {
   position: relative;
   flex: 1 1 0;
-  min-width: 36px;
+  min-width: 0;
   height: 6px;
   border-radius: 999px;
   background: var(--q-bg-active);
   overflow: hidden;
 }
 
-@media (max-width: 640px) and (min-height: 501px) {
-  .raGridWrap {
-    overflow-x: auto;
-  }
+/* The same windowed rows reflow so the comparison stays visible beside the checkbox. */
+.raBody[data-compact] .raHeadRow {
+  display: flex;
+  min-height: 34px;
 }
+
+.raBody[data-compact] .raHeadRow > :not(:first-child),
+.raBody[data-compact] .raRow > .raArrowCell {
+  display: none;
+}
+
+.raBody[data-compact] .raRow:not(.raHeadRow) {
+  grid-template-columns: 22px 28px minmax(0, 1fr) max-content;
+  grid-template-rows: repeat(3, 1fr);
+  grid-template-areas:
+    'pick preview file status'
+    'pick preview target pixels'
+    'pick dpi dpi bytes';
+  padding-block: 6px;
+  gap: 0 6px;
+}
+
+.raBody[data-compact] .raPick { grid-area: pick; }
+.raBody[data-compact] .raPreview { grid-area: preview; }
+.raBody[data-compact] .raFileCell { grid-area: file; }
+.raBody[data-compact] .raStatus { grid-area: status; justify-content: flex-end; }
+.raBody[data-compact] .raIllusCell { grid-area: target; color: var(--q-ink-muted); }
+.raBody[data-compact] .raMetaCell { grid-area: pixels; text-align: end; }
+.raBody[data-compact] .raDpiCell { grid-area: dpi; }
+.raBody[data-compact] .raRightCol { grid-area: bytes; }
 
 /* Width and Resolution are wide rows of the Page section, filling the sheet column. */
 .sheetSlot {

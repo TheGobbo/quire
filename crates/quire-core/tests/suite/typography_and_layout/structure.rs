@@ -43,18 +43,26 @@ fn exact_baseline_leading_and_chapter_top_space_measured_on_frames() {
         ..Default::default()
     };
 
-    let measure = |leading_pt: f64, top_space_mm: f64| -> (f64, f64) {
-        let layout = LayoutSpec {
+    let measure = |leading_pt: f64, top_space_mm: f64, delta: f64| -> (f64, f64) {
+        let mut layout = LayoutSpec {
             font_size_pt: 10.0,
             leading_pt,
             chapter_top_space_mm: top_space_mm,
             include_title_page: false,
             ..LayoutSpec::default()
         };
+        if delta != 0.0 {
+            layout
+                .chapter_overrides
+                .entry(NodeId(1))
+                .or_default()
+                .leading_delta_pt = delta;
+        }
         let book = PhysicalBook {
             id: 1,
             title: work.metadata.title.clone(),
             subtitle: None,
+            subtitle_pattern: None,
             author_line: None,
             node_ids: vec![NodeId(1)],
             toc: TocConfig {
@@ -95,8 +103,16 @@ fn exact_baseline_leading_and_chapter_top_space_measured_on_frames() {
         (heading_y, avg_leading)
     };
 
-    let (heading_y_10, leading_13_5) = measure(13.5, 10.0);
-    let (heading_y_28, leading_16_0) = measure(16.0, 28.0);
+    let (heading_y_10, leading_13_5) = measure(13.5, 10.0, 0.0);
+    let (heading_y_28, leading_16_0) = measure(16.0, 28.0, 0.0);
+
+    for (delta, expected) in [(-4.0, 10.0), (-1.5, 10.0), (-0.5, 11.0), (1.0, 12.5)] {
+        let (_, pitch) = measure(11.5, 10.0, delta);
+        assert!(
+            (pitch - expected).abs() <= 0.01,
+            "{delta} pt gave {pitch} pt"
+        );
+    }
 
     assert!(
         (leading_13_5 - 13.5).abs() <= 0.25,
@@ -194,6 +210,7 @@ fn literary_dividers_multilevel_toc_blank_versos_and_rich_blocks() {
         id: 1,
         title: work.metadata.title.clone(),
         subtitle: Some("Book I".into()),
+        subtitle_pattern: None,
         author_line: Some("Quire".into()),
         node_ids: vec![NodeId(1), NodeId(2)],
         toc: TocConfig {
@@ -558,10 +575,12 @@ fn chapter_start_modes_preview_chapter_nudge_and_layout_warnings() {
         warned.warnings
     );
     assert!(
-        warned
-            .warnings
-            .iter()
-            .any(|w| w.contains("inner gutter margin") && w.contains("narrow")),
+        warned.structured_warnings.iter().any(|w| matches!(
+            w.detail,
+            Some(quire_core::diagnostics::WarningDetail::InnerGutterNarrow {
+                inner_mm: 5.0, recommended_mm, ..
+            }) if recommended_mm > 5.0
+        )),
         "expected narrow inner-margin warning, got {:?}",
         warned.warnings
     );
@@ -883,9 +902,9 @@ fn continuation_physical_book_does_not_repeat_divider_of_volume_opened_earlier()
         author_line: None,
         node_ids: ids.iter().copied().map(NodeId).collect(),
         include_toc: Some(true),
-        toc: Some(TocConfig {
-            enabled: true,
-            depth: 2,
+        toc: Some(TocPatch {
+            enabled: Some(true),
+            depth: Some(2),
             ..Default::default()
         }),
     };
@@ -934,9 +953,21 @@ fn continuation_physical_book_does_not_repeat_divider_of_volume_opened_earlier()
         .unwrap();
     assert_eq!(opening.node_id, NodeId(10));
 
-    // Book 2 opens Volume 1 itself once Book 1 no longer holds any of it.
+    // Book 2 continues Volume 1 until the split explicitly removes Book 1.
     session
         .update_node(NodeId(1), None, None, Some(true))
+        .unwrap();
+    assert!(
+        session
+            .update_node(NodeId(2), None, None, Some(true))
+            .is_err()
+    );
+    assert_eq!(
+        dividers(&session.compile_and_inspect(2).unwrap()),
+        [NodeId(20)]
+    );
+    session
+        .set_physical_splits(vec![split("Book 2", &[3, 4])])
         .unwrap();
     session
         .update_node(NodeId(2), None, None, Some(true))
@@ -1054,6 +1085,7 @@ fn toc_pdf_text_layer_omits_invisible_joiners_and_bidi_controls_across_styles_an
                 id: 1,
                 title: work.metadata.title.clone(),
                 subtitle: None,
+                subtitle_pattern: None,
                 author_line: None,
                 node_ids: vec![NodeId(1), NodeId(2)],
                 toc: TocConfig {
@@ -1090,6 +1122,7 @@ fn toc_pdf_text_layer_omits_invisible_joiners_and_bidi_controls_across_styles_an
                         w.detail,
                         Some(
                             quire_core::diagnostics::WarningDetail::MissingGlyphs { .. }
+                                | quire_core::diagnostics::WarningDetail::FallbackFontUsed { .. }
                                 | quire_core::diagnostics::WarningDetail::BodyFontNoCoverage { .. }
                         )
                     )
@@ -1246,27 +1279,7 @@ fn toc_pdf_text_layer_omits_invisible_joiners_and_bidi_controls_across_styles_an
             // If `pdftotext` (poppler) is installed, verify its extracted text layer too.
             // (In RTL Arabic PDFs, poppler itself wraps Arabic words with synthetic U+202B/U+202C
             // during visual-to-logical reordering, while TOC page numbers and LTR text stay clean.)
-            let run_pdftotext = |args: &[&str]| -> Option<String> {
-                let mut child = std::process::Command::new("pdftotext")
-                    .args(args)
-                    .stdin(std::process::Stdio::piped())
-                    .stdout(std::process::Stdio::piped())
-                    .stderr(std::process::Stdio::piped())
-                    .spawn()
-                    .ok()?;
-                use std::io::Write;
-                if let Some(mut stdin) = child.stdin.take() {
-                    let _ = stdin.write_all(&compiled.pdf_bytes);
-                }
-                let out = child.wait_with_output().expect("wait pdftotext");
-                assert!(
-                    out.status.success(),
-                    "pdftotext {args:?} failed: {}",
-                    String::from_utf8_lossy(&out.stderr)
-                );
-                Some(String::from_utf8_lossy(&out.stdout).into_owned())
-            };
-            if let Some(raw_text) = run_pdftotext(&["-raw", "-", "-"]) {
+            if let Some(raw_text) = common::pdftotext(&compiled.pdf_bytes, &["-raw"]) {
                 assert!(
                     !raw_text.contains('\u{2060}'),
                     "pdftotext -raw contains U+2060 for rtl={rtl} style={style:?}: {raw_text:?}"
@@ -1291,7 +1304,7 @@ fn toc_pdf_text_layer_omits_invisible_joiners_and_bidi_controls_across_styles_an
                     );
                 }
             }
-            if let Some(layout_text) = run_pdftotext(&["-", "-"]) {
+            if let Some(layout_text) = common::pdftotext(&compiled.pdf_bytes, &[]) {
                 assert!(
                     !layout_text.contains('\u{2060}'),
                     "pdftotext contains U+2060 for rtl={rtl} style={style:?}: {layout_text:?}"
@@ -1399,4 +1412,129 @@ fn toc_pdf_text_layer_omits_invisible_joiners_and_bidi_controls_across_styles_an
             }
         }
     }
+}
+
+#[test]
+fn stranded_lines_follow_the_printed_paragraph_with_or_without_front_pages() {
+    use quire_core::diagnostics::BreakIssueKind;
+    use quire_core::model::Project;
+
+    let Some(fonts) = common::load_test_font() else {
+        return;
+    };
+    let library = new_library();
+    let (mut widow, mut orphan, mut early, mut clipped) = (false, false, false, false);
+    for (leading, tracking) in [(0.0, 0.0), (1.5, 0.025)] {
+        let blocks = (0..7 * 18)
+            .map(|i| {
+                Block::paragraph(vec![Inline::Text(format!(
+                    "Leaf {i:04} was read. {}Here ends a manuscript about leaf {i:04}.",
+                    "The binders arranged sheets carefully before pressing the books. "
+                        .repeat(1 + i * 5 % 7),
+                ))])
+            })
+            .collect::<Vec<_>>();
+        // Identical paragraphs rule out finding a source by searching for the quoted text.
+        let work = Work {
+            tree: vec![LiteraryNode {
+                id: NodeId(7),
+                kind: NodeKind::Chapter,
+                title: "The bindery".into(),
+                blocks: blocks.iter().chain(&blocks).cloned().collect(),
+                children: Vec::new(),
+            }],
+            ..Default::default()
+        };
+        let mut book = Project::from_work(work.clone()).volumes.remove(0);
+        book.layout.widow_orphan_control = false;
+        let spacing = book.layout.chapter_overrides.entry(NodeId(7)).or_default();
+        spacing.leading_delta_pt = leading;
+        spacing.tracking_em = tracking;
+        let mut findings = Vec::new();
+        for title in [true, false] {
+            book.layout.include_title_page = title;
+            let (doc, diag, _) = compile_document_with_library(
+                &work,
+                &book,
+                &fonts,
+                &library,
+                &AssetStore::default(),
+                &BTreeMap::new(),
+                &book.imposition,
+            )
+            .unwrap();
+            let start = diag.chapters[0].start_page;
+            let mut relative = Vec::new();
+            for issue in diag.widows_and_orphans {
+                let lines = common::extract_frame_lines(
+                    &doc.pages()[issue.page - 1].frame,
+                    book.layout.margin_top_mm * MM_TO_PT - 2.0,
+                    (book.layout.trim_height_mm - book.layout.margin_bottom_mm) * MM_TO_PT + 2.0,
+                );
+                let line = match issue.kind {
+                    BreakIssueKind::Widow => {
+                        widow = true;
+                        lines.first()
+                    }
+                    BreakIssueKind::Orphan => {
+                        orphan = true;
+                        lines.last()
+                    }
+                }
+                .unwrap();
+                early |= issue.page <= 2;
+                clipped |= issue.snippet.ends_with('…');
+                assert!(
+                    line.text
+                        .trim()
+                        .starts_with(issue.snippet.trim_end_matches('…'))
+                );
+                assert_eq!(issue.node_id, Some(NodeId(7)));
+                let index = issue.block_index.expect("source of the printed line");
+                let tag = format!("{:04}", index % blocks.len());
+                assert!(line.text.contains(&tag), "{issue:?} on {line:?}");
+                relative.push((issue.kind, issue.page - start, index));
+            }
+            assert!(relative.windows(2).all(|pair| pair[0].2 <= pair[1].2));
+            assert!(relative.iter().any(|(_, _, index)| *index >= blocks.len()));
+            if let Some((_, _, index)) = relative
+                .iter()
+                .find(|(kind, _, _)| *kind == BreakIssueKind::Widow)
+                && !title
+            {
+                // End this chapter on the stranded line and open a sibling on
+                // the same page. They share a title and identical paragraphs.
+                let mut shared = work.clone();
+                let mut sibling = shared.tree[0].clone();
+                sibling.id = NodeId(9);
+                shared.tree[0].blocks.truncate(index + 1);
+                shared.tree.push(sibling);
+                book.node_ids.push(NodeId(9));
+                book.layout.chapter_start = ChapterStart::SamePage;
+                let (_, overlap, _) = compile_document_with_library(
+                    &shared,
+                    &book,
+                    &fonts,
+                    &library,
+                    &AssetStore::default(),
+                    &BTreeMap::new(),
+                    &book.imposition,
+                )
+                .unwrap();
+                let page = overlap.chapters[0].end_page;
+                assert_eq!(overlap.chapters[1].start_page, page);
+                assert!(
+                    overlap.widows_and_orphans.iter().any(|w| w.page == page
+                        && w.kind == BreakIssueKind::Widow
+                        && w.node_id == Some(NodeId(7))
+                        && w.block_index == Some(*index)),
+                    "{:?}",
+                    overlap.widows_and_orphans
+                );
+            }
+            findings.push(relative);
+        }
+        assert_eq!(findings[0], findings[1]);
+    }
+    assert!(widow && orphan && early && clipped);
 }

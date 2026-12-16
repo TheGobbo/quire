@@ -5,7 +5,7 @@ import type { StoreApi } from 'zustand/vanilla';
 import { TUTORIAL_STEP_COUNT } from '@/features/tutorial/progress';
 import { useI18n } from '@/i18n';
 import { useTheme } from '@/theme/ThemeProvider';
-import { isBackDismissPopState } from '@/ui';
+import { isBackDismissPopState, useBeforeUnloadGuard } from '@/ui';
 import { createStudioStore, type StudioStoreHandle } from './store/createStudioStore';
 import {
   activeModalOf,
@@ -67,6 +67,7 @@ function StudioLifecycle({ handle }: { handle: StudioStoreHandle }) {
   const route = useStore(store, (s) => s.route);
   const ready = useStore(store, (s) => s.ready);
   const hasStructure = useStore(store, (s) => s.structure !== null);
+  const hasDetachedText = useStore(store, (s) => s.detachedTextDrafts.length > 0);
   const canvasView = useStore(store, (s) => s.canvasView);
   const hasDiagnostics = useStore(store, (s) => s.diagnostics !== null);
   const hasCompiledPdf = useStore(store, (s) => s.compiledPdfBytes !== null);
@@ -97,38 +98,42 @@ function StudioLifecycle({ handle }: { handle: StudioStoreHandle }) {
       if (!cancelled) void store.getState().connectClient(() => cancelled);
     });
 
+    const dispose = () => {
+      if (cancelled) return;
+      cancelled = true;
+      handle.dispose();
+    };
     const onPageHide = (e: PageTransitionEvent) => {
-      // Never dispose the worker/HTTP session when the browser preserves the page in BFCache.
-      if (!e.persisted) {
-        void store.getState().client?.dispose();
-      }
+      // WebKit can signal visibilitychange after pagehide. Retire pending saves with the
+      // client so they cannot restart an engine on exit. A cached page still owns both.
+      if (!e.persisted) dispose();
     };
     window.addEventListener('pagehide', onPageHide);
     return () => {
-      cancelled = true;
       window.removeEventListener('pagehide', onPageHide);
-      handle.dispose();
+      dispose();
     };
   }, [handle, store]);
 
-  // Warn before leaving the page when there are unsaved changes, uncommitted text drafts, or
-  // queued/in-flight setting patches.
+  useBeforeUnloadGuard(hasStructure || hasDetachedText, () => {
+    const state = store.getState();
+    return state.detachedTextDrafts.length > 0 || state.hasUnsavedChanges ||
+      state.browserSave === 'pending' || state.browserSave === 'failed' ||
+      Object.keys(state.textDrafts).length > 0 || handle.hasPendingPatches();
+  });
+
   useEffect(() => {
     if (!hasStructure) return;
-    const onBeforeUnload = (e: BeforeUnloadEvent) => {
-      const s = store.getState();
-      if (
-        !s.hasUnsavedChanges &&
-        Object.keys(s.textDrafts).length === 0 &&
-        !handle.hasPendingPatches()
-      ) {
-        return;
+    // Mobile browsers may suspend a background tab without sending beforeunload.
+    const onVisibility = () => {
+      const state = store.getState();
+      if (document.hidden && !state.structuralBusy &&
+        (state.browserSave === 'pending' || handle.hasPendingPatches())) {
+        void handle.flushBrowserSave();
       }
-      e.preventDefault();
-      e.returnValue = '';
     };
-    window.addEventListener('beforeunload', onBeforeUnload);
-    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
   }, [hasStructure, handle, store]);
 
   // ?tutorial=1 opens the tutorial: an active one resumes at its step, otherwise it starts, asking
@@ -175,7 +180,7 @@ function StudioLifecycle({ handle }: { handle: StudioStoreHandle }) {
         }
       })
       .catch(() => {
-        // Ignore if compiled cache was cleared; user can click Compile Book.
+        // Ignore if compiled cache was cleared; user can click Typeset Full Book.
       });
     return () => {
       cancelled = true;

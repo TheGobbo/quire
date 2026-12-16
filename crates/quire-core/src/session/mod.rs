@@ -1,6 +1,13 @@
+mod asset_replacements;
+mod changes;
+#[cfg(test)]
+mod edit_capacity;
 pub mod editing;
+mod font_library;
+mod image_specs;
 pub mod import_export;
 pub mod layout_ops;
+mod nudge;
 pub mod patches;
 pub mod replace_source;
 
@@ -9,12 +16,13 @@ use std::sync::Arc;
 
 use crate::command::SessionLimitsReport;
 use crate::diagnostics::StructuredWarning;
+use crate::edit::ChangeOccurrence;
 use crate::error::SessionError;
-use crate::images::{ImageIntrinsicDims, validate_and_decode_image_asset};
+use crate::images::validate_and_decode_image_asset;
 use crate::impose::{ImpositionSpec, LoadedPdf, SourceRotation};
 use crate::model::{
-    Asset, AssetId, AssetStore, Block, ImageSpec, Inline, LiteraryNode, NodeId, NodeKind,
-    PageDirection, PhysicalBook, Project, SourceFormat, SourceWritingMode, WorkMetadata,
+    Asset, AssetId, AssetStore, Block, ChapterExclusions, ImageSpec, Inline, LiteraryNode, NodeId,
+    NodeKind, PageDirection, PhysicalBook, Project, SourceFormat, SourceWritingMode, WorkMetadata,
 };
 use crate::trace::{DiagnosticBundle, Stopwatch, TraceBuffer};
 use crate::typeset::fonts::{FontShadowState, font_mime_for_name};
@@ -30,6 +38,9 @@ pub use crate::replace_plan::{
     ReplaceManuscriptStageReport, ReplaceMatchDecision, ReplaceMatchEvidence,
     ReplaceMatchReviewKind, ReplaceMatchReviewRow, SplitsMigrationStatus,
 };
+pub use font_library::FontRemoval;
+use font_library::{BookFontKey, BookFontTier};
+pub use image_specs::ImageDpiCapsReport;
 pub use import_export::ArchiveExportResult;
 pub use patches::{
     ChapterOverridePatch, HistoryScope, ImpositionPatch, LiteraryMergeReport, LiterarySplitReport,
@@ -59,6 +70,7 @@ pub(super) enum TreeSnapshot {
 /// without ever decreasing `work.next_node_id` (preserving monotonic IDs).
 pub(super) struct WorkMetadataSnapshot {
     pub(super) metadata: WorkMetadata,
+    pub(super) cover: Option<AssetId>,
     pub(super) source_format: Option<SourceFormat>,
     pub(super) source_page_direction: Option<PageDirection>,
     pub(super) source_writing_mode: Option<SourceWritingMode>,
@@ -162,16 +174,15 @@ impl ProjectSnapshot {
 
 struct HistoryEntry {
     snap: ProjectSnapshot,
-    excluded_node_ids: BTreeSet<NodeId>,
+    exclusions: ChapterExclusions,
     merged_heading_kinds: BTreeMap<(NodeId, usize), NodeKind>,
 }
 
 /// One staged replacement candidate held inside the active `StagedAssetBatch`.
 pub(super) struct StagedBatchReplacement {
     pub(super) asset_id: AssetId,
-    pub(super) canonical_mime: String,
-    pub(super) bytes: Vec<u8>,
-    pub(super) dims: ImageIntrinsicDims,
+    pub(super) asset: Asset,
+    pub(super) source_hash: Option<String>,
 }
 
 /// At most one staged bulk illustration replacement batch held in session memory (`L8`).
@@ -184,27 +195,47 @@ pub(super) struct StagedAssetBatch {
 }
 
 /// User-library or archive-embedded font buffer paired with its pre-parsed `Arc`-backed faces so
-/// `rebuild_fonts` enforces a deterministic `user_fonts > archive_fonts > system_fonts` order
+/// `rebuild_fonts` enforces `user_fonts > archive_fonts > system_fonts` variant priority
 /// without re-parsing or copying font bytes.
+#[derive(Clone)]
 struct UserFontEntry {
     mime: String,
     digest: String,
     face_count: usize,
     families_lower: Vec<String>,
     parsed: FontRegistry,
-    bytes: Vec<u8>,
+    bytes: typst::foundations::Bytes,
 }
 
-/// Cached `nudge_trailing_pages` dry-run result so an immediate apply with matching parameters
-/// can reuse the verified overrides and compiled book without recompiling from scratch.
-pub(super) struct CachedNudgePreview {
-    pub(super) volume_id: u32,
-    pub(super) state_version: u64,
-    pub(super) max_leading_bits: u64,
-    pub(super) max_tracking_bits: u64,
-    pub(super) report: NudgeReport,
-    pub(super) resolved_overrides: Vec<(NodeId, f64, f64)>,
-    pub(super) compiled_final: Option<CompiledBook>,
+fn volume_font_nodes<'a>(
+    book: &PhysicalBook,
+    node_map: &HashMap<NodeId, &'a LiteraryNode>,
+) -> Vec<&'a LiteraryNode> {
+    crate::model::Work::expand_node_ids_with_map(&book.node_ids, node_map)
+        .unwrap_or_else(|_| book.node_ids.clone())
+        .iter()
+        .filter_map(|id| node_map.get(id).copied())
+        .collect()
+}
+
+fn extend_archive_fallbacks(
+    work: &crate::model::Work,
+    volumes: &[PhysicalBook],
+    overrides: &BTreeMap<AssetId, ImageSpec>,
+    artwork: crate::typeset::SceneArtwork<'_>,
+    summary: Option<&crate::typeset::FontScanSummary<'_>>,
+    fonts: &FontRegistry,
+    families: &mut HashSet<String>,
+) {
+    let node_map = work.node_map();
+    let titles = work.resolved_titles();
+    let text = crate::typeset::FontScanText::new(work, &titles, overrides, true, artwork);
+    for book in volumes {
+        let nodes = volume_font_nodes(book, &node_map);
+        let fallbacks =
+            crate::typeset::volume_archive_fallbacks(&text, book, &nodes, fonts, summary);
+        families.extend(fallbacks.into_iter().map(|family| family.to_lowercase()));
+    }
 }
 
 struct CachedFontRefs {
@@ -218,17 +249,19 @@ struct CachedFontRefs {
 /// Zero duplicated domain logic across presentation layers.
 pub struct QuireSession {
     project: Option<Project>,
-    /// Active registry in deterministic priority order: `user_fonts`, then `archive_fonts`,
-    /// then `system_fonts` (bundled + OS system fonts).
+    /// Working copy for reading and print, present only when the active PDF
+    /// needed a successful repair. The project keeps the original for saves.
+    repaired_pdf: Option<Vec<u8>>,
+    /// Active registry with resolved variant shadows and portable fallback order.
     fonts: FontRegistry,
     /// Bundled and OS system faces. Survives project replacement and always yields to same-family
     /// faces supplied by `user_fonts` or the active `.quire` archive.
     system_fonts: FontRegistry,
     /// User-library fonts (host font folder or uploads). Embedded on export when referenced.
     user_fonts: BTreeMap<String, UserFontEntry>,
-    /// Fonts embedded in the active `.quire` archive. Take priority over OS system fonts for
+    /// Fonts embedded in or retained for the active book. Take priority over OS system fonts for
     /// cross-system reproducibility and are evicted when another project replaces the active one.
-    archive_fonts: BTreeMap<String, UserFontEntry>,
+    archive_fonts: BTreeMap<BookFontKey, UserFontEntry>,
     /// Lowercase SHA-256 digests of non-bundled fonts quarantined after an earlier compile crash.
     quarantined_font_digests: HashSet<String>,
     /// Monotonic revision bumped whenever `rebuild_fonts()` updates `self.fonts`.
@@ -247,10 +280,14 @@ pub struct QuireSession {
     /// imposition tweaks and multi-signature exports avoid re-parsing multi-megabyte PDFs.
     loaded_pdf_cache: Option<((u32, bool), Arc<LoadedPdf>)>,
     state_version: u64,
+    /// Last revision that may have changed manuscript matches or their ownership.
+    review_version: u64,
     next_batch_seq: u64,
     staged_asset_batch: Option<StagedAssetBatch>,
     staged_replace: Option<crate::replace_plan::StagedReplacePlan>,
-    nudge_cache: Option<CachedNudgePreview>,
+    nudge_cache: Option<nudge::CachedNudgePreview>,
+    /// Reuse the serialized baseline across sample pages of the same edit preview.
+    edit_capacity: std::sync::OnceLock<crate::archive::EditCapacity>,
     leaf_estimate_cache: Option<(u64, crate::structure::LeafEstimateTable)>,
     memory_profile: MemoryProfile,
     /// Optional user override for the single-volume page ceiling (`None` = profile default,
@@ -258,7 +295,7 @@ pub struct QuireSession {
     max_compile_pages_override: Option<usize>,
     /// Leaf nodes explicitly excluded by the user (distinct from chapters left unassigned by a
     /// partial manual split plan so deliberate exclusions never raise `unassigned_chapters`).
-    excluded_node_ids: BTreeSet<NodeId>,
+    exclusions: ChapterExclusions,
     /// Original `NodeKind` recorded at the separator heading index created by
     /// `merge_literary_with_previous`, restored if that heading is later split back out.
     merged_heading_kinds: BTreeMap<(NodeId, usize), NodeKind>,
@@ -296,6 +333,7 @@ impl QuireSession {
     pub fn new() -> Self {
         Self {
             project: None,
+            repaired_pdf: None,
             fonts: FontRegistry::new(),
             system_fonts: FontRegistry::new(),
             user_fonts: BTreeMap::new(),
@@ -311,14 +349,16 @@ impl QuireSession {
             ),
             loaded_pdf_cache: None,
             state_version: 0,
+            review_version: 0,
             next_batch_seq: 0,
             staged_asset_batch: None,
             staged_replace: None,
             nudge_cache: None,
+            edit_capacity: Default::default(),
             leaf_estimate_cache: None,
             memory_profile: MemoryProfile::Balanced,
             max_compile_pages_override: None,
-            excluded_node_ids: BTreeSet::new(),
+            exclusions: ChapterExclusions::default(),
             merged_heading_kinds: BTreeMap::new(),
             undo_stack: VecDeque::with_capacity(MAX_UNDO_DEPTH),
             redo_stack: VecDeque::with_capacity(MAX_UNDO_DEPTH),
@@ -331,10 +371,8 @@ impl QuireSession {
         self.state_version
     }
 
-    pub(super) fn check_expected_state_version(
-        &self,
-        expected: Option<u64>,
-    ) -> Result<(), SessionError> {
+    /// Checks a caller's revision before an adapter prepares a guarded command.
+    pub fn check_expected_state_version(&self, expected: Option<u64>) -> Result<(), SessionError> {
         if let Some(exp) = expected
             && exp != self.state_version
         {
@@ -375,6 +413,7 @@ impl QuireSession {
     }
 
     pub(super) fn bump_state_version(&mut self) {
+        self.edit_capacity.take();
         self.state_version = self.state_version.wrapping_add(1);
         self.leaf_estimate_cache = None;
         self.staged_replace = None;
@@ -385,13 +424,20 @@ impl QuireSession {
         if self
             .nudge_cache
             .as_ref()
-            .is_some_and(|c| c.volume_id == volume_id)
+            .is_some_and(|c| c.report.volume_id == volume_id)
         {
             self.nudge_cache = None;
         }
     }
 
     pub(super) fn invalidate_compiled_all(&mut self) {
+        self.invalidate_rendering();
+        self.review_version = self.state_version;
+    }
+
+    // Fonts and library artwork change rendered pages without moving any
+    // text occurrences. Keep the write fence and retire all output caches.
+    fn invalidate_rendering(&mut self) {
         self.compiled_cache.clear();
         self.compiled_limits_rev.clear();
         self.loaded_pdf_cache = None;
@@ -464,6 +510,7 @@ impl QuireSession {
 
     pub fn set_memory_profile(&mut self, profile: MemoryProfile) {
         if self.memory_profile != profile {
+            self.nudge_cache = None;
             self.compile_limits_rev = self.compile_limits_rev.wrapping_add(1);
         }
         self.memory_profile = profile;
@@ -569,11 +616,12 @@ impl QuireSession {
         let had_state =
             self.project.is_some() || !self.compiled_cache.is_empty() || self.nudge_cache.is_some();
         let had_project = self.project.take().is_some();
+        self.repaired_pdf = None;
         self.prepared_asset_cache.clear();
         self.staged_asset_batch = None;
         self.staged_replace = None;
         self.invalidate_compiled_all();
-        self.excluded_node_ids.clear();
+        self.exclusions = ChapterExclusions::default();
         self.merged_heading_kinds.clear();
         self.undo_stack.clear();
         self.redo_stack.clear();
@@ -609,6 +657,18 @@ impl QuireSession {
             .is_some_and(|p| p.custom_assets.get(&AssetId(id.to_string())).is_some())
     }
 
+    /// A library upload changes the saved book only when it replaces bytes the archive
+    /// includes. Print diagnostics omit some assignments, including excluded chapters.
+    pub fn craft_upload_changes_project(&self, id: &str, bytes: &[u8]) -> bool {
+        let Some(project) = self.project.as_ref().filter(|p| !p.is_pdf()) else {
+            return false;
+        };
+        let id = AssetId(id.to_owned());
+        project.custom_assets.get(&id).is_some_and(|current| {
+            current.bytes.as_slice() != bytes && project.referenced_custom_asset_ids().contains(&id)
+        })
+    }
+
     /// Inserts a reusable craft asset into the active project only if that `AssetId`
     /// is not already present (used to make persistent local initials/ornaments available
     /// across projects without clobbering archive-embedded custom assets).
@@ -632,7 +692,10 @@ impl QuireSession {
         else {
             return false;
         };
-        if self.check_custom_asset_headroom(&key, bytes.len()).is_err() {
+        if self
+            .check_craft_upload_capacity(&key, canonical_mime, bytes.len())
+            .is_err()
+        {
             return false;
         }
         let Some(project) = self.project.as_mut() else {
@@ -641,7 +704,7 @@ impl QuireSession {
         project
             .custom_assets
             .insert_with_dims(key.0, canonical_mime, bytes, Ok(dims));
-        self.invalidate_compiled_all();
+        self.invalidate_rendering();
         true
     }
 
@@ -677,7 +740,7 @@ impl QuireSession {
         };
         let removed = project.custom_assets.items.remove(id).is_some();
         if removed {
-            self.invalidate_compiled_all();
+            self.invalidate_rendering();
         }
         removed
     }
@@ -704,7 +767,7 @@ impl QuireSession {
         let mut parsed = FontRegistry::new();
         let added = parsed.add_font_bytes(bytes);
         if added > 0 {
-            self.invalidate_compiled_all();
+            self.invalidate_rendering();
             self.system_fonts.extend_from(&parsed);
             self.rebuild_fonts();
             self.traces.record_ok(
@@ -722,7 +785,7 @@ impl QuireSession {
     pub fn add_shared_fonts(&mut self, shared: &FontRegistry) -> usize {
         let added = self.system_fonts.extend_from(shared);
         if added > 0 {
-            self.invalidate_compiled_all();
+            self.invalidate_rendering();
             self.rebuild_fonts();
             self.traces.record_ok(
                 "add_shared_fonts",
@@ -739,7 +802,7 @@ impl QuireSession {
         let mut parsed = FontRegistry::new();
         let added = parsed.add_system_font_bytes(name, bytes);
         if added > 0 {
-            self.invalidate_compiled_all();
+            self.invalidate_rendering();
             self.system_fonts.extend_from(&parsed);
             self.rebuild_fonts();
         }
@@ -765,13 +828,21 @@ impl QuireSession {
         self.quarantined_font_digests = normalized;
         // Hydrate any archive-embedded fonts that were stored unparsed while quarantined and are
         // now re-enabled, dropping entries that fail validation/parsing.
-        let mut drop_unparseable: Vec<String> = Vec::new();
+        let mut drop_unparseable = Vec::new();
         for (id, entry) in &mut self.archive_fonts {
-            if entry.face_count == 0 && !self.quarantined_font_digests.contains(&entry.digest) {
+            if self.quarantined_font_digests.contains(&entry.digest) {
+                // A mid-session quarantine owns the same inert bytes as an
+                // archive opened with this face already turned off. A fallback
+                // disappears from active family selection while it is disabled.
+                entry.face_count = 0;
+                entry.families_lower.clear();
+                entry.parsed = FontRegistry::new();
+            } else if entry.face_count == 0 {
                 let mut parsed = FontRegistry::new();
                 let (face_count, families_lower) =
-                    parsed.add_font_bytes_with_families(entry.bytes.clone());
+                    parsed.add_font_bytes_with_families(entry.bytes.as_slice().to_vec());
                 if face_count > 0 {
+                    entry.bytes = parsed.fonts()[0].data().clone();
                     entry.face_count = face_count;
                     entry.families_lower = families_lower;
                     entry.parsed = parsed;
@@ -783,9 +854,63 @@ impl QuireSession {
         for id in drop_unparseable {
             self.archive_fonts.remove(&id);
         }
-        self.invalidate_compiled_all();
+        self.invalidate_rendering();
         self.rebuild_fonts();
         true
+    }
+
+    fn archive_font_families(&self, project: &Project) -> HashSet<String> {
+        self.archive_font_families_for(
+            project,
+            &project.volumes,
+            crate::typeset::SceneArtwork::Project(&project.custom_assets),
+        )
+    }
+
+    fn archive_font_families_for(
+        &self,
+        project: &Project,
+        volumes: &[PhysicalBook],
+        artwork: crate::typeset::SceneArtwork<'_>,
+    ) -> HashSet<String> {
+        let mut families = project.referenced_font_families_for(volumes);
+        if self.user_fonts.is_empty() && self.archive_fonts.is_empty() {
+            return families;
+        }
+        let Some(work) = project.work() else {
+            return families;
+        };
+        extend_archive_fallbacks(
+            work,
+            volumes,
+            &project.image_overrides,
+            artwork,
+            None,
+            &self.fonts.without_system_fonts(),
+            &mut families,
+        );
+        families
+    }
+
+    fn referenced_custom_font_bytes(&self, project: &Project) -> usize {
+        if self.user_fonts.is_empty() && self.archive_fonts.is_empty() {
+            return 0;
+        }
+        let families = self.archive_font_families(project);
+        let mut seen = HashSet::new();
+        self.user_fonts
+            .values()
+            .chain(self.archive_fonts.values())
+            .filter(|entry| {
+                (entry.face_count == 0 && self.is_font_quarantined(&entry.digest))
+                    || entry
+                        .families_lower
+                        .iter()
+                        .any(|family| families.contains(family))
+            })
+            .filter(|entry| seen.insert(&entry.digest))
+            .map(|entry| entry.bytes.len())
+            .sum()
     }
 
     /// Lists active (non-quarantined) non-bundled fonts (`user_fonts`, `archive_fonts`, and OS
@@ -822,16 +947,18 @@ impl QuireSession {
 
         let mut needed: HashSet<String> = HashSet::new();
         let node_map = work.node_map();
+        let titles = work.resolved_titles();
+        let text = crate::typeset::FontScanText::new(
+            work,
+            &titles,
+            &project.image_overrides,
+            true,
+            crate::typeset::SceneArtwork::Project(&project.custom_assets),
+        );
         for book in target_volumes {
-            let expanded_ids =
-                crate::model::Work::expand_node_ids_with_map(&book.node_ids, &node_map)
-                    .unwrap_or_else(|_| book.node_ids.clone());
-            let nodes: Vec<&LiteraryNode> = expanded_ids
-                .iter()
-                .filter_map(|id| node_map.get(id).copied())
-                .collect();
+            let nodes = volume_font_nodes(book, &node_map);
             let stack = crate::typeset::resolve_volume_font_stack(
-                work,
+                &text,
                 book,
                 &nodes,
                 Some(&self.fonts),
@@ -862,7 +989,7 @@ impl QuireSession {
                 });
         };
 
-        for (name, entry) in self.user_fonts.iter().chain(self.archive_fonts.iter()) {
+        for (name, entry) in self.named_custom_fonts() {
             if self.is_font_quarantined(&entry.digest) {
                 continue;
             }
@@ -907,7 +1034,7 @@ impl QuireSession {
         if self.archive_fonts.len() == before {
             return false;
         }
-        self.invalidate_compiled_all();
+        self.invalidate_rendering();
         self.rebuild_fonts();
         true
     }
@@ -916,15 +1043,15 @@ impl QuireSession {
     /// allowing the host to reload the current font library cleanly after removing a user font.
     /// Fonts embedded in the active project's archive stay registered.
     pub fn clear_fonts(&mut self) {
-        self.invalidate_compiled_all();
+        self.invalidate_rendering();
         self.user_fonts.clear();
         self.system_fonts = FontRegistry::new();
         self.rebuild_fonts();
     }
 
-    /// Rebuilds `self.fonts` in deterministic priority order:
+    /// Resolves font variants in deterministic priority order:
     /// 1. `user_fonts` (single-face before collections, committed as one tier),
-    /// 2. `archive_fonts` grouped by ascending supplemental tier rank (`0` explicit, `1` `~sys-`,
+    /// 2. retained library tiers, then embedded tiers (`0` explicit, `1` `~sys-`,
     ///    `2` `~sys2-`, ...; single-face before collections within each rank, committed at each
     ///    rank boundary),
     /// 3. `system_fonts` (bundled + OS system faces).
@@ -933,55 +1060,59 @@ impl QuireSession {
     /// tier/rank boundary so a static face and a variable face inside the SAME tier (whether
     /// single-face or inside a `.ttc`) never shadow each other, while higher tiers strictly shadow
     /// lower tiers even against variable fonts with different default weights.
-    fn rebuild_fonts(&mut self) {
+    fn resolved_fonts(&self) -> FontRegistry {
         let mut fonts = FontRegistry::new();
         let mut committed = FontShadowState::default();
-        let mut seen_bytes: Vec<&[u8]> = Vec::new();
+        let mut seen = HashSet::new();
 
-        // Tier 1: user_fonts (one committed tier; single-face registers before collections so
-        // static exact-variant ties still pick single-face first without shadowing same-tier VFs).
+        // Removing a library file moves it into the book. Break ties between
+        // unrelated automatic families in the same order they reopen at rank 0,
+        // independently of the tier shadows that choose each family's variants.
+        let mut fallback_files = Vec::new();
         let mut user_stage = FontShadowState::default();
-        for single_face_pass in [true, false] {
-            for entry in self.user_fonts.values() {
-                if self.is_font_quarantined(&entry.digest)
-                    || (entry.face_count == 1) != single_face_pass
-                {
-                    continue;
-                }
-                if !seen_bytes.contains(&entry.bytes.as_slice()) {
-                    seen_bytes.push(entry.bytes.as_slice());
-                    fonts.extend_from_unshadowed(&entry.parsed, &committed, &mut user_stage);
-                }
+        for (_, name, entry) in self.active_library_fonts() {
+            seen.insert(&entry.digest);
+            let start = fonts.face_count();
+            fonts.extend_from_unshadowed(&entry.parsed, &committed, &mut user_stage);
+            if !self.archive_fonts.is_empty() {
+                fallback_files.push((entry.face_count != 1, name, start..fonts.face_count()));
             }
         }
         committed.merge(user_stage);
 
-        // Tier 2: archive_fonts grouped by ascending supplemental rank (0 explicit, 1 ~sys-,
-        // 2 ~sys2-, ...). Each rank commits as one tier so single-face static + collection VF in
-        // the same rank coexist while higher ranks strictly shadow lower ranks.
-        let ranks: BTreeSet<u32> = self
-            .archive_fonts
-            .keys()
-            .map(|name| import_export::supplemental_font_rank(name))
-            .collect();
-        for rank in ranks {
+        // A whole tier commits together, including mixed collections.
+        for (tier, entries) in self.book_font_tiers() {
             let mut rank_stage = FontShadowState::default();
             for single_face_pass in [true, false] {
-                for (name, entry) in &self.archive_fonts {
+                for &(name, entry) in &entries {
                     if self.is_font_quarantined(&entry.digest)
-                        || import_export::supplemental_font_rank(name) != rank
                         || (entry.face_count == 1) != single_face_pass
                     {
                         continue;
                     }
-                    if !seen_bytes.contains(&entry.bytes.as_slice()) {
-                        seen_bytes.push(entry.bytes.as_slice());
+                    if seen.insert(&entry.digest) {
+                        let start = fonts.face_count();
                         fonts.extend_from_unshadowed(&entry.parsed, &committed, &mut rank_stage);
+                        if tier <= BookFontTier::Embedded(0) {
+                            fallback_files.push((
+                                !single_face_pass,
+                                name.to_owned(),
+                                start..fonts.face_count(),
+                            ));
+                        }
                     }
                 }
             }
             committed.merge(rank_stage);
         }
+
+        fallback_files.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+        fonts.order_custom_families(
+            fallback_files
+                .into_iter()
+                .flat_map(|(_, _, range)| range)
+                .collect(),
+        );
 
         // Tier 3: system_fonts (bundled + OS system faces, checked against higher tiers and
         // skipping any quarantined OS system font digest while never skipping bundled faces).
@@ -992,7 +1123,11 @@ impl QuireSession {
             &mut system_stage,
             &self.quarantined_font_digests,
         );
-        self.fonts = fonts;
+        fonts
+    }
+
+    fn rebuild_fonts(&mut self) {
+        self.fonts = self.resolved_fonts();
         self.font_rev = self.font_rev.wrapping_add(1);
         if let Ok(mut guard) = self.font_refs_cache.lock() {
             *guard = None;
@@ -1032,12 +1167,22 @@ impl QuireSession {
     /// Makes `project` the active project. Fonts embedded in the previous archive are evicted,
     /// and `embedded_fonts` (from the new archive, if any) are registered in their place.
     fn replace_project(&mut self, project: Project, embedded_fonts: AssetStore) {
+        self.replace_project_with_repair(project, embedded_fonts, None);
+    }
+
+    fn replace_project_with_repair(
+        &mut self,
+        project: Project,
+        embedded_fonts: AssetStore,
+        repaired_pdf: Option<Vec<u8>>,
+    ) {
         self.project = Some(project);
+        self.repaired_pdf = repaired_pdf;
         self.prepared_asset_cache.clear();
         self.staged_asset_batch = None;
         self.staged_replace = None;
         self.invalidate_compiled_all();
-        self.excluded_node_ids.clear();
+        self.exclusions = ChapterExclusions::default();
         self.merged_heading_kinds.clear();
         self.undo_stack.clear();
         self.redo_stack.clear();
@@ -1052,7 +1197,7 @@ impl QuireSession {
             if self
                 .archive_fonts
                 .values()
-                .any(|e| e.bytes == font_asset.bytes)
+                .any(|e| e.bytes.as_slice() == font_asset.bytes)
             {
                 continue;
             }
@@ -1061,96 +1206,87 @@ impl QuireSession {
             // bytes so `.quire` saves stay lossless and Re-enable can hydrate them later.
             if self.is_font_quarantined(&digest) {
                 self.archive_fonts.insert(
-                    id.0,
+                    BookFontKey::embedded(id.0),
                     UserFontEntry {
                         mime: font_asset.mime,
                         digest,
                         face_count: 0,
                         families_lower: Vec::new(),
                         parsed: FontRegistry::new(),
-                        bytes: font_asset.bytes,
+                        bytes: typst::foundations::Bytes::new(font_asset.bytes),
                     },
                 );
                 continue;
             }
-            let mut parsed = FontRegistry::new();
-            let (face_count, families_lower) =
-                parsed.add_font_bytes_with_families(font_asset.bytes.clone());
-            if face_count > 0 {
-                self.archive_fonts.insert(
-                    id.0,
-                    UserFontEntry {
-                        mime: font_asset.mime,
-                        digest,
-                        face_count,
-                        families_lower,
-                        parsed,
-                        bytes: font_asset.bytes,
-                    },
-                );
+            if let Some(entry) = self.parsed_font_entry(font_asset.mime, font_asset.bytes, digest) {
+                self.archive_fonts
+                    .insert(BookFontKey::embedded(id.0), entry);
             }
         }
         self.rebuild_fonts();
+    }
+
+    fn user_font_entry(&self, name: &str, bytes: Vec<u8>) -> Option<UserFontEntry> {
+        crate::typeset::validate_font_for_typst(&bytes).ok()?;
+        let digest = font_bytes_digest(&bytes);
+        self.parsed_font_entry(font_mime_for_name(name).to_owned(), bytes, digest)
+    }
+
+    fn parsed_font_entry(
+        &self,
+        mime: String,
+        bytes: Vec<u8>,
+        digest: String,
+    ) -> Option<UserFontEntry> {
+        if let Some(existing) = self
+            .user_fonts
+            .values()
+            .chain(self.archive_fonts.values())
+            .find(|entry| entry.face_count > 0 && entry.digest == digest)
+        {
+            return Some(UserFontEntry {
+                mime,
+                ..existing.clone()
+            });
+        }
+        let mut parsed = FontRegistry::new();
+        let (face_count, families_lower) = parsed.add_font_bytes_with_families(bytes);
+        // The parsed faces already share the entire file, including every
+        // face of a collection. Aliases and the book keep the same buffer.
+        let bytes = parsed.fonts().first()?.data().clone();
+        Some(UserFontEntry {
+            mime,
+            digest,
+            face_count,
+            families_lower,
+            parsed,
+            bytes,
+        })
     }
 
     /// Registers a user-supplied font file (`.ttf`/`.otf`/`.ttc`). When exporting a `.quire`
     /// archive, any user font whose family is referenced by a volume's typography is embedded
     /// automatically so the archive stays self-contained across Native and Browser WASM.
     pub fn add_user_font_bytes(&mut self, name: impl Into<String>, bytes: Vec<u8>) -> usize {
-        if crate::typeset::validate_font_for_typst(&bytes).is_err() {
-            return 0;
-        }
         let name = name.into();
         if let Some(existing) = self.user_fonts.get(&name)
-            && existing.bytes == bytes
+            && existing.bytes.as_slice() == bytes
         {
             return existing.face_count;
         }
-        // Deduplicate identical font payloads across filenames so duplicate files on disk
-        // never register redundant faces into Typst's `FontBook`.
-        if let Some(existing) = self.user_fonts.values().find(|e| e.bytes == bytes) {
-            let digest = existing.digest.clone();
-            let face_count = existing.face_count;
-            let families_lower = existing.families_lower.clone();
-            let parsed = existing.parsed.clone();
-            let mime = font_mime_for_name(&name).to_string();
-            self.user_fonts.insert(
-                name,
-                UserFontEntry {
-                    mime,
-                    digest,
-                    face_count,
-                    families_lower,
-                    parsed,
-                    bytes,
-                },
-            );
-            return face_count;
-        }
-        let mut parsed = FontRegistry::new();
-        let (added, families_lower) = parsed.add_font_bytes_with_families(bytes.clone());
-        if added > 0 {
-            self.invalidate_compiled_all();
-            let mime = font_mime_for_name(&name).to_string();
-            let digest = font_bytes_digest(&bytes);
-            self.user_fonts.insert(
-                name,
-                UserFontEntry {
-                    mime,
-                    digest,
-                    face_count: added,
-                    families_lower,
-                    parsed,
-                    bytes,
-                },
-            );
-            self.rebuild_fonts();
-            self.traces.record_ok(
-                "add_user_font_bytes",
-                None,
-                format!("registered {added} user font face(s)"),
-            );
-        }
+        let Some(entry) = self.user_font_entry(&name, bytes) else {
+            return 0;
+        };
+        let added = entry.face_count;
+        // An alias can change both the first file in the registry and its archived name.
+        self.invalidate_rendering();
+        self.user_fonts.insert(name, entry);
+        self.rebuild_fonts();
+        self.traces.record_ok(
+            "add_user_font_bytes",
+            None,
+            format!("registered {added} user font face(s)"),
+        );
         added
     }
 
@@ -1216,17 +1352,22 @@ impl QuireSession {
         &self,
         action: impl Into<String>,
         scope: Option<&[NodeId]>,
+        only: Option<&[ChangeOccurrence]>,
     ) -> Option<ProjectSnapshot> {
         let p = self.project.as_ref()?;
-        if let Some(work) = p.work()
-            && let Some(ids) = scope
-            && let Ok(expanded) = work.expand_node_ids(ids)
-        {
+        let work = p.work()?;
+        // An occurrence identifies its exact owner. Expanding a part without prose would
+        // capture its children but leave the edited part title out of Undo.
+        let targets = match only {
+            Some(occurrences) => Some(occurrences.iter().map(|o| o.node_id).collect()),
+            None => scope.and_then(|ids| work.expand_node_ids(ids).ok()),
+        };
+        if let Some(ids) = targets {
             let node_map = work.node_map();
-            let mut seen = HashSet::with_capacity(expanded.len());
-            let mut saved = Vec::with_capacity(expanded.len());
+            let mut seen = HashSet::with_capacity(ids.len());
+            let mut saved = Vec::with_capacity(ids.len());
             let mut all_leaves = true;
-            for id in expanded {
+            for id in ids {
                 if !seen.insert(id) {
                     continue;
                 }
@@ -1276,6 +1417,7 @@ impl QuireSession {
         let work = self.project.as_ref()?.work()?;
         Some(WorkMetadataSnapshot {
             metadata: work.metadata.clone(),
+            cover: work.assets.cover.clone(),
             source_format: work.source_format,
             source_page_direction: work.source_page_direction,
             source_writing_mode: work.source_writing_mode,
@@ -1292,19 +1434,15 @@ impl QuireSession {
     /// `max_undo_asset_bytes`. Returns `true` when the snapshot exceeded the
     /// asset memory budget and history had to be dropped cleanly.
     pub(super) fn push_snapshot(&mut self, snap: ProjectSnapshot) -> bool {
-        let prev_excluded = self.excluded_node_ids.clone();
+        let prev_excluded = self.exclusions.clone();
         let prev_merged_kinds = self.merged_heading_kinds.clone();
-        if snap.action == "replace_manuscript_source" {
-            self.merged_heading_kinds.clear();
-            self.prune_structural_metadata();
-        }
         self.push_snapshot_with_meta(snap, prev_excluded, prev_merged_kinds)
     }
 
     pub(super) fn push_snapshot_with_meta(
         &mut self,
         snap: ProjectSnapshot,
-        excluded_node_ids: BTreeSet<NodeId>,
+        exclusions: ChapterExclusions,
         merged_heading_kinds: BTreeMap<(NodeId, usize), NodeKind>,
     ) -> bool {
         if snap.asset_delta.asset_bytes() > self.max_undo_asset_bytes {
@@ -1317,7 +1455,7 @@ impl QuireSession {
         }
         self.undo_stack.push_back(HistoryEntry {
             snap,
-            excluded_node_ids,
+            exclusions,
             merged_heading_kinds,
         });
         self.redo_stack.clear();
@@ -1327,35 +1465,20 @@ impl QuireSession {
 
     pub(super) fn prune_structural_metadata(&mut self) {
         let Some(project) = self.project.as_ref() else {
-            self.excluded_node_ids.clear();
+            self.exclusions = ChapterExclusions::default();
             self.merged_heading_kinds.clear();
             return;
         };
         let Some(work) = project.work() else {
-            self.excluded_node_ids.clear();
+            self.exclusions = ChapterExclusions::default();
             self.merged_heading_kinds.clear();
             return;
         };
-        if self.excluded_node_ids.is_empty() && self.merged_heading_kinds.is_empty() {
+        if self.exclusions.ids.is_empty() && self.merged_heading_kinds.is_empty() {
             return;
         }
         let node_map = work.node_map();
-        if !self.excluded_node_ids.is_empty() {
-            let assigned: HashSet<NodeId> = project
-                .volumes
-                .iter()
-                .flat_map(|v| {
-                    crate::model::Work::expand_node_ids_with_map(&v.node_ids, &node_map)
-                        .unwrap_or_else(|_| v.node_ids.clone())
-                })
-                .collect();
-            self.excluded_node_ids.retain(|id| {
-                !assigned.contains(id)
-                    && node_map
-                        .get(id)
-                        .is_some_and(|n| n.children.is_empty() || !n.blocks.is_empty())
-            });
-        }
+        self.exclusions.prune(project, &node_map);
         if !self.merged_heading_kinds.is_empty() {
             self.merged_heading_kinds.retain(|(nid, idx), _| {
                 node_map
@@ -1512,10 +1635,14 @@ impl QuireSession {
                             .max()
                             .unwrap_or(0)
                     }
-                    let needed = max_id(&work.tree).saturating_add(1);
-                    let cur = work.next_node_id.unwrap_or(0);
-                    if needed > cur {
-                        work.next_node_id = Some(needed);
+                    // Text-only history allocates no IDs. Materializing an absent
+                    // high-water mark would make Undo grow a full archive.
+                    let restored = max_id(&work.tree);
+                    if restored != max_id(&prev) {
+                        let needed = restored.saturating_add(1);
+                        if needed > work.next_node_id.unwrap_or(0) {
+                            work.next_node_id = Some(needed);
+                        }
                     }
                     TreeSnapshot::Full(prev)
                 }
@@ -1554,6 +1681,7 @@ impl QuireSession {
         let inverse_work_meta = match (snap.work_meta, project.work_mut()) {
             (Some(saved_meta), Some(work)) => Some(WorkMetadataSnapshot {
                 metadata: std::mem::replace(&mut work.metadata, saved_meta.metadata),
+                cover: std::mem::replace(&mut work.assets.cover, saved_meta.cover),
                 source_format: std::mem::replace(&mut work.source_format, saved_meta.source_format),
                 source_page_direction: std::mem::replace(
                     &mut work.source_page_direction,
@@ -1637,26 +1765,6 @@ impl QuireSession {
         ))
     }
 
-    fn swap_history_entry(
-        &mut self,
-        entry: HistoryEntry,
-    ) -> Result<(String, HistoryEntry), SessionError> {
-        let (action, inverse_snap) = self.apply_snapshot_to_project(entry.snap)?;
-        let inverse_excluded =
-            std::mem::replace(&mut self.excluded_node_ids, entry.excluded_node_ids);
-        let inverse_merged_kinds =
-            std::mem::replace(&mut self.merged_heading_kinds, entry.merged_heading_kinds);
-        self.invalidate_compiled_all();
-        Ok((
-            action,
-            HistoryEntry {
-                snap: inverse_snap,
-                excluded_node_ids: inverse_excluded,
-                merged_heading_kinds: inverse_merged_kinds,
-            },
-        ))
-    }
-
     /// Reverts the most recent mutating text, structure, split, typography, imposition, or image edit.
     pub fn undo(&mut self) -> Result<UndoReport, SessionError> {
         let sw = Stopwatch::start();
@@ -1664,11 +1772,7 @@ impl QuireSession {
             if self.project.is_none() {
                 return Err(SessionError::NoProject);
             }
-            let entry = self
-                .undo_stack
-                .pop_back()
-                .ok_or(SessionError::NothingToUndo)?;
-            let (action, redo_entry) = self.swap_history_entry(entry)?;
+            let (action, redo_entry) = self.step_history(changes::HistoryStep::Undo)?;
             let scope = redo_entry.snap.scope.clone();
             let mut structured_warnings = Vec::new();
             // Strictly bound combined undo + redo asset bytes <= max_undo_asset_bytes.
@@ -1714,11 +1818,7 @@ impl QuireSession {
             if self.project.is_none() {
                 return Err(SessionError::NoProject);
             }
-            let entry = self
-                .redo_stack
-                .pop_back()
-                .ok_or(SessionError::NothingToRedo)?;
-            let (action, undo_entry) = self.swap_history_entry(entry)?;
+            let (action, undo_entry) = self.step_history(changes::HistoryStep::Redo)?;
             let scope = undo_entry.snap.scope.clone();
             let mut structured_warnings = Vec::new();
             if undo_entry.snap.asset_delta.asset_bytes() > self.max_undo_asset_bytes {
@@ -1776,7 +1876,10 @@ impl QuireSession {
     /// manifest reserve.
     pub fn project_archive_headroom_bytes(&self) -> Result<i64, SessionError> {
         let project = self.project()?;
-        let book_bytes = project.work().map_or(0usize, |w| w.assets.total_bytes());
+        let book_bytes = project.work().map_or_else(
+            || project.source_pdf_bytes().map_or(0, <[u8]>::len),
+            |w| w.assets.total_bytes(),
+        );
         let ref_custom = project.referenced_custom_asset_ids();
         let custom_bytes: usize = project
             .custom_assets
@@ -1785,17 +1888,7 @@ impl QuireSession {
             .filter(|(id, _)| ref_custom.contains(*id))
             .map(|(_, a)| a.bytes.len())
             .sum();
-        let ref_families = project.referenced_font_families();
-        let font_bytes: usize = self
-            .user_fonts
-            .values()
-            .chain(self.archive_fonts.values())
-            .filter(|e| {
-                (e.face_count == 0 && self.is_font_quarantined(&e.digest))
-                    || e.families_lower.iter().any(|f| ref_families.contains(f))
-            })
-            .map(|e| e.bytes.len())
-            .sum();
+        let font_bytes = self.referenced_custom_font_bytes(project);
         let manifest_headroom: usize = 4 * 1024 * 1024;
         let used = book_bytes
             .saturating_add(custom_bytes)
@@ -1827,17 +1920,27 @@ impl QuireSession {
         id: &AssetId,
         new_bytes: usize,
     ) -> Result<(), SessionError> {
+        self.check_custom_asset_delta(id, new_bytes).map(drop)
+    }
+
+    /// Library items retain the usual asset allowance. Only items in the archive
+    /// also need to account for their serialized ID and MIME type.
+    fn check_custom_asset_delta(
+        &self,
+        id: &AssetId,
+        new_bytes: usize,
+    ) -> Result<Option<i64>, SessionError> {
         let project = self.project()?;
-        let existing_referenced_len = if project.referenced_custom_asset_ids().contains(id) {
-            project
-                .custom_assets
-                .get(id)
-                .map_or(0usize, |a| a.bytes.len())
-        } else {
-            0usize
-        };
-        let delta = new_bytes as i64 - existing_referenced_len as i64;
-        self.check_project_archive_headroom(delta).map(|_| ())
+        let referenced = project.image_overrides.contains_key(id)
+            || project.referenced_custom_asset_ids().contains(id);
+        let old_bytes = project
+            .custom_assets
+            .get(id)
+            .filter(|_| referenced)
+            .map_or(0, |a| a.bytes.len());
+        let delta = new_bytes as i64 - old_bytes as i64;
+        self.check_project_archive_headroom(delta)?;
+        Ok(referenced.then_some(delta))
     }
 
     pub fn add_custom_asset(
@@ -1854,13 +1957,13 @@ impl QuireSession {
             self.require_editable_work("add_custom_asset")?;
             let (canonical_mime, dims) = validate_and_decode_image_asset(&raw_mime, &bytes)?;
             let check_id = AssetId(key_str.clone());
-            self.check_custom_asset_headroom(&check_id, byte_len)?;
+            self.check_craft_upload_capacity(&check_id, canonical_mime, byte_len)?;
             let project = self.project_mut()?;
             let aid =
                 project
                     .custom_assets
                     .insert_with_dims(key_str, canonical_mime, bytes, Ok(dims));
-            self.invalidate_compiled_all();
+            self.invalidate_rendering();
             Ok(aid)
         })();
         self.record_result("add_custom_asset", &sw, res, |_| {
@@ -2046,8 +2149,9 @@ fn remap_keep_with_next_after_delete(
 fn summarize_siblings(
     nodes: &[LiteraryNode],
     preceding_sibling: Option<&LiteraryNode>,
-    owner_volumes: &HashMap<NodeId, u32>,
+    owner_volumes: &HashMap<NodeId, usize>,
     resolved_titles: &HashMap<NodeId, String>,
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
 ) -> Vec<NodeSummary> {
     nodes
         .iter()
@@ -2075,9 +2179,16 @@ fn summarize_siblings(
                 display_title,
                 word_count: node.word_count(),
                 block_count: node.blocks.len(),
-                opening_letter: crate::typeset::chapter_opening_letter(node),
+                opening_letter: crate::typeset::markup::opening_letter(node, image_overrides)
+                    .map(|ch| ch.to_string()),
                 can_merge_with_previous: can_merge,
-                children: summarize_siblings(&node.children, None, owner_volumes, resolved_titles),
+                children: summarize_siblings(
+                    &node.children,
+                    None,
+                    owner_volumes,
+                    resolved_titles,
+                    image_overrides,
+                ),
             }
         })
         .collect()
@@ -2144,6 +2255,54 @@ mod tests {
         let mut session = QuireSession::new();
         session.load_project_archive(&archive).unwrap();
         session
+    }
+
+    #[test]
+    fn review_targets_survive_rendering_changes_but_never_hide_a_manuscript_edit() {
+        let mut book = make_session_with_asset("A... B...", "fig", make_svg(12));
+        let initial = book.state_version();
+        for justify in [false, true, false] {
+            book.set_typography(
+                1,
+                TypographyPatch {
+                    justify: Some(justify),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        }
+        assert!(book.ensure_custom_asset("leaf", "image/svg+xml", make_svg(20)));
+        let report = book.inspect_structure(0, 0).unwrap();
+        assert!(report.state_version > initial);
+        assert_eq!(report.review_version, initial);
+        assert!(book.check_expected_state_version(Some(initial)).is_err());
+
+        for action in ["edit", "undo", "redo", "title"] {
+            match action {
+                "edit" => {
+                    book.replace_text(None, "A...", "A!", true, false, false)
+                        .unwrap();
+                }
+                "undo" => {
+                    book.undo().unwrap();
+                }
+                "redo" => {
+                    book.redo().unwrap();
+                }
+                _ => book
+                    .update_node(NodeId(1), Some("New title".into()), None, None)
+                    .unwrap(),
+            }
+            let changed = book.state_version();
+            assert_eq!(
+                book.inspect_structure(0, 0).unwrap().review_version,
+                changed
+            );
+            book.clear_fonts();
+            let viewed = book.inspect_structure(0, 0).unwrap();
+            assert!(viewed.state_version > changed);
+            assert_eq!(viewed.review_version, changed);
+        }
     }
 
     #[test]
@@ -2972,6 +3131,39 @@ mod tests {
         assert!(!traces[0].summary.contains("secret-draft"));
         assert_eq!(session.state_version(), ver_before);
         assert!(session.staged_asset_batch.is_some());
+    }
+
+    #[test]
+    fn craft_replacements_follow_archive_references_even_for_excluded_initials() {
+        let mut session = make_session_with_asset("Introduction.", "cover", make_svg(16));
+        let first = make_svg(32);
+        let changed = make_svg(48);
+        let id = session
+            .add_custom_asset("initial", "image/svg+xml", first.clone())
+            .unwrap();
+        assert!(!session.craft_upload_changes_project("initial", &changed));
+        let project = session.project_mut().unwrap();
+        let work = project.work_mut().unwrap();
+        let mut chapter = work.tree[0].clone();
+        chapter.id = NodeId(2);
+        work.tree.push(chapter);
+        let volume = &mut project.volumes[0];
+        volume.node_ids.push(NodeId(2));
+        volume
+            .layout
+            .chapter_overrides
+            .entry(NodeId(2))
+            .or_default()
+            .drop_cap_asset = Some(id);
+        for excluded in [false, true] {
+            if excluded {
+                session
+                    .update_node(NodeId(2), None, None, Some(true))
+                    .unwrap();
+            }
+            assert!(!session.craft_upload_changes_project("initial", &first));
+            assert!(session.craft_upload_changes_project("initial", &changed));
+        }
     }
 
     #[test]

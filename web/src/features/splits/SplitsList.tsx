@@ -1,9 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useLayoutEffect, useState } from 'react';
 import type { StructuredWarning } from '@/client/types';
 import { formatStructuredWarning } from '@/client/humanizeError';
 import { useI18n } from '@/i18n';
 import { nodeDisplayTitle } from '@/state/structureTree';
-import { QBadge, QButton, QScrollCue, QWindowedList, useMediaQuery, useVerticalScrollEdges } from '@/ui';
+import { QBadge, QButton, QWindowedList, useMediaQuery } from '@/ui';
 import {
   BookMarked,
   Check,
@@ -21,11 +21,11 @@ import {
   canSplitHereAtLeaf,
   edgeMoveAtLeaf,
   excludeBookFromDraft,
-  mergeBookIntoPrev,
+  shownBookSubtitle,
   splitAtLeaf,
   toggleLeafPrint,
 } from './splitsModel';
-import type { SplitsEditor } from './useSplitsEditor';
+import type { SplitsEditor, SplitsFlatRow } from './useSplitsEditor';
 import styles from './Splits.module.css';
 
 const FINE_ROW_HEIGHT = 32;
@@ -60,12 +60,25 @@ export function SplitsList({ editor }: { editor: SplitsEditor }) {
 
   const coarsePointer = useMediaQuery('(pointer: coarse)');
   const rowHeight = coarsePointer ? COARSE_ROW_HEIGHT : FINE_ROW_HEIGHT;
-  const [listScrollerEl, setListScrollerEl] = useState<HTMLDivElement | null>(null);
-  const { canScrollBottom } = useVerticalScrollEdges(listScrollerEl);
 
-  useEffect(() => {
-    setListScrollerEl(listRef.current?.element ?? null);
+  // The desktop settings column can leave less space for the list than a phone sheet does.
+  const [stacked, setStacked] = useState(false);
+  useLayoutEffect(() => {
+    const list = listRef.current?.element;
+    if (!list) return;
+    const measure = () => setStacked(list.clientWidth < 560);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(list);
+    return () => observer.disconnect();
   }, [listRef]);
+
+  // Reserve two lines of estimates or a two-row editor, even while estimates are pending.
+  const bookHeight = stacked ? rowHeight + 30 : rowHeight;
+  const getRowHeight = useCallback(
+    (row: SplitsFlatRow) => (row.kind === 'book' ? bookHeight : rowHeight),
+    [bookHeight, rowHeight],
+  );
 
   const formatBookWarningsTip = (warnings: readonly StructuredWarning[]) => {
     const ordered = [...warnings].sort((a, b) => {
@@ -136,6 +149,7 @@ export function SplitsList({ editor }: { editor: SplitsEditor }) {
       <QWindowedList
         items={flatRows}
         rowHeight={rowHeight}
+        getRowHeight={getRowHeight}
         initialHeight={316}
         listRef={listRef}
         role="grid"
@@ -158,8 +172,8 @@ export function SplitsList({ editor }: { editor: SplitsEditor }) {
             const bookNum = b + 1;
             const collapsed = collapsedBooks.has(b);
             const badgeText = t('pane.volBadge', { id: bookNum });
-            const shownTitle = vol?.title || book.title || t('structure.untitledVolume');
-            const shownSub = vol?.subtitle ?? (book.customSubtitle ? book.subtitle : '');
+            const shownTitle = book.title || t('structure.untitledVolume');
+            const shownSub = shownBookSubtitle(book, vol);
             const showSub = Boolean(shownSub && shownSub !== badgeText);
             const isEditingThis = editing?.bookIdx === b;
             const bookWarns = vol?.structured_warnings ?? [];
@@ -170,15 +184,17 @@ export function SplitsList({ editor }: { editor: SplitsEditor }) {
                 tabIndex={isEditingThis ? -1 : isTabStop ? 0 : -1}
                 data-row-index={rowIndex}
                 data-testid={`split-book-${bookNum}`}
+                data-stacked={stacked ? '' : undefined}
+                style={{ height: bookHeight }}
                 className={`${styles.bookRow} ${flashRowKey === `book-${b}` ? styles.rowFlash : ''}`}
                 onPointerEnter={() => editor.setLinked(b, null)}
                 onFocus={() => {
                   editor.setFocusedRowIdx(rowIndex);
                   editor.setLinked(b, null);
-                  if (b > 0) editor.setActiveOverviewBookIdx(b);
                 }}
                 onKeyDown={(e) => {
-                  if (!isEditingThis && (e.key === 'Enter' || e.key === 'F2')) {
+                  if (e.nativeEvent.isComposing || e.repeat) return;
+                  if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === 'F2')) {
                     e.preventDefault();
                     editor.startEditing(b);
                   }
@@ -201,15 +217,13 @@ export function SplitsList({ editor }: { editor: SplitsEditor }) {
                   <div
                     className={styles.editInlineRow}
                     onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        commitEditing();
-                      } else if (e.key === 'Escape') {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        editor.cancelEditing();
-                      }
+                      if (e.key !== 'Enter' && e.key !== 'Escape') return;
+                      e.stopPropagation();
+                      if (e.nativeEvent.isComposing || e.repeat) return;
+                      e.preventDefault();
+                      e.currentTarget.closest<HTMLElement>('[role="row"]')?.focus({ preventScroll: true });
+                      if (e.key === 'Enter') commitEditing();
+                      else editor.cancelEditing();
                     }}
                   >
                     <input
@@ -319,7 +333,7 @@ export function SplitsList({ editor }: { editor: SplitsEditor }) {
                           title={t('structure.splitMerge', { prev: b })}
                           held={applying}
                           testId={`split-merge-${bookNum}`}
-                          onClick={() => editor.editFromHeader(b, (base) => mergeBookIntoPrev(base, b))}
+                          onClick={() => editor.mergeBook(b)}
                         />
                       )}
                     </span>
@@ -345,6 +359,7 @@ export function SplitsList({ editor }: { editor: SplitsEditor }) {
               tabIndex={isTabStop ? 0 : -1}
               data-row-index={rowIndex}
               data-testid={`split-node-${leafId}`}
+              style={{ height: rowHeight }}
               className={`${styles.chapterRow} ${excluded ? styles.chapterRowExcluded : ''} ${
                 flashRowKey === `leaf-${leafId}` ? styles.rowFlash : ''
               }`}
@@ -408,7 +423,6 @@ export function SplitsList({ editor }: { editor: SplitsEditor }) {
           );
         }}
       />
-      <QScrollCue visible={canScrollBottom} />
     </div>
   );
 }

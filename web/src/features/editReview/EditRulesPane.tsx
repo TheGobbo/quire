@@ -1,9 +1,8 @@
-import { Quote, Replace } from '@/ui/icons';
 import { useMemo } from 'react';
 import type { SmartRule } from '@/client/types';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
-import { QCheckbox, QInput, QSectionHeading } from '@/ui';
+import { QCheckbox, QInput } from '@/ui';
 import { formatRulePair, SMART_RULES, visibleWhitespace } from './editReviewModel';
 import { FindOptionsBar } from './FindOptionsBar';
 import styles from './EditReview.module.css';
@@ -14,9 +13,8 @@ import styles from './EditReview.module.css';
  */
 export function EditRulesPane({ mode }: { mode: 'smart' | 'find' }) {
   const { t, formatNumber } = useI18n();
-  const { editTool, selectedNodeId, patchEditTool } = useStudioShallow((s) => ({
+  const { editTool, patchEditTool } = useStudioShallow((s) => ({
     editTool: s.editTool,
-    selectedNodeId: s.selectedNodeId,
     patchEditTool: s.patchEditTool,
   }));
 
@@ -28,6 +26,13 @@ export function EditRulesPane({ mode }: { mode: 'smart' | 'find' }) {
     (enabledSet.size === SMART_RULES.length && hasSkipped);
 
   if (mode === 'smart') {
+    const selectRules = (enabledRules: SmartRule[]) =>
+      patchEditTool({
+        enabledRules,
+        currentOccurrenceKey: null,
+        skippedKeys: [],
+        skipsResetChapter: null,
+      });
     const totalSmart = SMART_RULES.reduce(
       (sum, r) => sum + (enabledSet.has(r) ? (editTool.smartByRule[r] ?? 0) : 0),
       0,
@@ -35,11 +40,10 @@ export function EditRulesPane({ mode }: { mode: 'smart' | 'find' }) {
     const activeIncluded = Math.max(0, totalSmart - editTool.skippedKeys.length);
 
     return (
-      <section className={styles.rulesPane} aria-label={t('edit.rulesHeading')} data-testid="edit-rules-pane">
-        <QSectionHeading icon={<Quote size={13} />} label={t('edit.rulesHeading')} />
+      <section className={styles.rulesPane} aria-label={t('edit.rulesHeading')} data-q-slot="edit-rules" data-testid="edit-rules-pane">
         <div className={styles.rulesScroll}>
           <div
-            className={`${styles.ruleRow} ${editTool.activeRuleFilter === 'all' ? styles.ruleRowActive : ''}`}
+            className={`${styles.ruleRow} ${allRulesChecked ? styles.ruleRowActive : ''}`}
             data-testid="smart-rule-all"
           >
             <span className={styles.ruleCheckWrap}>
@@ -47,16 +51,9 @@ export function EditRulesPane({ mode }: { mode: 'smart' | 'find' }) {
                 label={t('edit.rulesAll')}
                 checked={allRulesChecked}
                 indeterminate={someRulesChecked}
-                onChange={(checked) => {
-                  patchEditTool({
-                    enabledRules: checked ? [...SMART_RULES] : [],
-                    skippedKeys: [],
-                    skipsResetChapter: null,
-                  });
-                }}
+                onChange={(checked) => selectRules(checked ? [...SMART_RULES] : [])}
               />
             </span>
-            <span />
             <span className={styles.ruleCount}>
               {hasSkipped
                 ? `${formatNumber(activeIncluded, 0)}/${formatNumber(totalSmart, 0)}`
@@ -67,7 +64,9 @@ export function EditRulesPane({ mode }: { mode: 'smart' | 'find' }) {
           {SMART_RULES.map((rule) => {
             const count = editTool.smartByRule[rule] ?? 0;
             const enabled = enabledSet.has(rule);
-            const active = editTool.activeRuleFilter === rule;
+            const active = enabled && enabledSet.size === 1;
+            const label = t(`edit.rule.${rule}`);
+            const only = t('edit.onlyRule', { rule: label });
             const pair = formatRulePair(rule, editTool.smartRuleExamples);
             return (
               <div
@@ -78,19 +77,12 @@ export function EditRulesPane({ mode }: { mode: 'smart' | 'find' }) {
               >
                 <span className={styles.ruleCheckWrap}>
                   <QCheckbox
-                    label={t(`edit.rule.${rule}`)}
+                    label={label}
                     hideLabel
                     checked={enabled}
                     testId={`smart-rule-${rule}`}
                     onChange={(on) => {
-                      const nextRules: SmartRule[] = on
-                        ? SMART_RULES.filter((r) => r === rule || enabledSet.has(r))
-                        : SMART_RULES.filter((r) => r !== rule && enabledSet.has(r));
-                      patchEditTool({
-                        enabledRules: nextRules,
-                        skippedKeys: [],
-                        skipsResetChapter: null,
-                      });
+                      selectRules(SMART_RULES.filter((r) => r === rule ? on : enabledSet.has(r)));
                     }}
                   />
                   <button
@@ -98,14 +90,11 @@ export function EditRulesPane({ mode }: { mode: 'smart' | 'find' }) {
                     className={styles.ruleFilterBtn}
                     aria-pressed={active}
                     data-testid={`smart-rule-filter-${rule}`}
-                    data-q-tip={`${pair.before} → ${pair.after}`}
-                    onClick={() =>
-                      patchEditTool({
-                        activeRuleFilter: active ? 'all' : rule,
-                      })
-                    }
+                    aria-label={only}
+                    data-q-tip={only}
+                    onClick={() => { if (!active) selectRules([rule]); }}
                   >
-                    {t(`edit.rule.${rule}`)}
+                    {label}
                   </button>
                 </span>
                 <span className={styles.rulePair} aria-hidden="true">
@@ -113,35 +102,17 @@ export function EditRulesPane({ mode }: { mode: 'smart' | 'find' }) {
                   <span className={styles.changeArrow}>→</span>
                   <span className={styles.glyphBoxAfter}>{pair.after}</span>
                 </span>
-                <span className={styles.ruleCount}>{formatNumber(count, 0)}</span>
+                <span className={styles.ruleCount}>{enabled && formatNumber(count, 0)}</span>
               </div>
             );
           })}
-        </div>
-
-        <div className={styles.rulesFooter}>
-          <QCheckbox
-            label={t('edit.scopeCurrentChapter')}
-            checked={editTool.currentChapterOnly}
-            disabled={selectedNodeId === null}
-            title={selectedNodeId === null ? t('edit.tip.pickChapterFirst') : undefined}
-            testId="smart-scope-current"
-            onChange={(checked) =>
-              patchEditTool({
-                currentChapterOnly: checked,
-                skippedKeys: [],
-                skipsResetChapter: null,
-              })
-            }
-          />
         </div>
       </section>
     );
   }
 
   return (
-    <section className={styles.rulesPane} aria-label={t('edit.findReplace')} data-testid="edit-rules-pane">
-      <QSectionHeading icon={<Replace size={13} />} label={t('edit.findReplace')} />
+    <section className={styles.rulesPane} aria-label={t('edit.findReplace')} data-q-slot="edit-rules" data-testid="edit-rules-pane">
       <div className={styles.findRuleCard}>
         <div
           className={styles.findPreviewRow}

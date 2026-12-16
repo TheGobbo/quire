@@ -3,6 +3,8 @@
  * every open topic, so these can be used and tested without loading any.
  */
 
+import { DEFAULT_ACCENT, isAccentPresetId } from '@/theme/accents';
+
 /**
  * The windows the board shows every topic in. A frame is exactly this size, so media and
  * container queries answer as they do in the app; the board scales it down to fit.
@@ -37,7 +39,7 @@ export function parsePolishView(data: unknown): PolishFrameView | null {
   const view = data as Partial<Record<keyof PolishFrameView, unknown>>;
   return {
     theme: view.theme === 'dark' ? 'dark' : 'light',
-    accent: typeof view.accent === 'string' ? view.accent : 'garnet',
+    accent: typeof view.accent === 'string' && isAccentPresetId(view.accent) ? view.accent : DEFAULT_ACCENT,
     candidate: typeof view.candidate === 'string' ? view.candidate : null,
   };
 }
@@ -46,7 +48,7 @@ export function parsePolishView(data: unknown): PolishFrameView | null {
 export function polishRootAttributes(topicId: string | null, view: PolishFrameView): Record<string, string | null> {
   return {
     'data-theme': view.theme,
-    'data-accent': view.accent === 'garnet' ? null : view.accent,
+    'data-accent': view.accent === DEFAULT_ACCENT ? null : view.accent,
     ...(topicId ? { [polishAttribute(topicId)]: view.candidate && view.candidate !== 'a' ? view.candidate : null } : {}),
   };
 }

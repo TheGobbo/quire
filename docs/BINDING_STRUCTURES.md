@@ -4,20 +4,31 @@ How common hand-binding structures map to Quire settings. The list follows the s
 families in BoekBindBoetiek's binding reference. Quire prints the text block and its marks;
 covers, boards, endbands, spine linings, and glue are bench work outside Quire (`DA-09`).
 
-Setting names are the Studio labels. Signature presets, sewing marks, flyleaves, and creep are in
-**Impose & Sewing Options**; the fold and sheet size are on the **Impose** ribbon.
+Set the fold and sheet size on the **Impose** ribbon. **Impose & Sewing Options** contains
+signature presets, sewing marks, and creep. Set flyleaves and blank page placement in the
+**Signatures Map**.
 
 ## Shared settings
 
 | Setting | Values | Use |
 |---|---|---|
-| Signature presets | Standard (4 sheets), Single Booklet (all sheets, up to 64), Perfect Bound (1 sheet), Custom | How sheets gather into signatures. Custom takes a schedule such as `4, 4, 4, 3`. |
+| Signature presets | Standard (4 sheets), Single Booklet (all sheets, up to 64), Perfect Bound (1 sheet), Custom | How sheets gather into signatures. Enter a sheet count for each signature to set a custom schedule. |
 | Sewing station marks | Off, Outside spine, Signature centerfold, All folio folds | Where piercing guides print. Signature centerfold marks the valley you sew from inside. Outside spine marks the spine of each signature's outer sheet, for punching from outside. All folio folds marks every sheet. |
-| Stations | 2 to 12 | Total holes per fold. The head and tail holes are the end stations. |
+| Stations | 2 to 12 | Sewing positions along each fold, including the two end stations. Each inner station can have one hole or a pair. |
 | End station inset | mm | Distance from the head and tail edges to the end stations. |
 | Tape width | mm, `0` for single holes | Above `0`, each inner station prints as a pair of holes that straddle a tape or cord. |
 | Front flyleaves, Back flyleaves | leaves | Blank leaves inside the first and last signature, for endpapers sewn with the block. |
 | Creep | Auto or manual mm | Shifts inner pages toward the spine so a thick signature trims evenly. |
+
+## Proofs and reprints
+
+For a 56-page folio with no flyleaves, enter `4, 3, 3, 4` for four signatures covering
+pages 1–16, 17–28, 29–40, and 41–56. To check the fold and page order, download the first
+signature from **Signatures Map**. Print both sides at actual size, nest the sheets, and fold.
+**Test Print** makes a separate sample for checking size and alignment.
+
+To replace a spoiled signature, keep the original settings and download that signature
+from the map. Changing **Source page range** rebuilds the layout with the current schedule.
 
 ## Sewn through the fold
 

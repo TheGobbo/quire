@@ -1,10 +1,11 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import type { Inline, TypographyDiffSample } from '@/client/types';
+import type { Inline, ReadableBlock, TypographyDiffSample } from '@/client/types';
 import { buildChapterMarks } from '@/features/editReview/editReviewModel';
 import type { EditTextMark } from '@/state/store/types';
 import { InlineRuns } from './InlineRuns';
+import { CaptionRuns, ReadOnlyBlockContent } from './ReadOnlyBlockContent';
 
 /** Text the reader sees: markup stripped, entities decoded. */
 function visibleText(html: string): string {
@@ -269,5 +270,93 @@ describe('Text view result of Smart Typography marks', () => {
     expect(render([], 'a--b', marks, true)).toBe('a—b');
     expect(markTags(html([], 'xa--b', marks, true))).toEqual([]);
     expect(render([], 'xa--b', marks, true)).toBe('xa--b');
+  });
+});
+
+describe('review marks across a chapter', () => {
+  const text = (data: string): Inline => ({ type: 'text', data });
+  const caption: ReadableBlock = {
+    index: 0,
+    kind: 'image',
+    text: '[Image: plate]: 🏮...',
+    caption: '🏮...',
+  };
+  const before = '1. ...\n2. ...\n... | ...\n... | ...\n[Image: plate]:   🏮...  ';
+  const quote: ReadableBlock = {
+    index: 0, kind: 'blockquote', text: before,
+    children: [
+      { index: 0, kind: 'ordered_list', text: '1. ...\n2. ...', list_items: [
+        [text('...')], [{ type: 'emphasis', data: [text('...')] }],
+      ] },
+      { index: 1, kind: 'table', text: '... | ...\n... | ...',
+        table_headers: [[text('...')], [text('...')]],
+        table_rows: [[[text('...')], [text('...')]]],
+      },
+      { index: 2, kind: 'blockquote', text: '[Image: plate]:   🏮...  ', children: [caption] },
+    ],
+  };
+  const paths = [
+    [0, 0, 0], [0, 1, 0, 0], [1, 0, 0, 0], [1, 0, 1, 0], [1, 1, 0, 0], [1, 1, 1, 0], [2, 0],
+  ];
+  const sample: TypographyDiffSample = {
+    node_id: 1, block_index: 0, location_kind: 'blockquote',
+    before, after: before.replaceAll('...', '…'), count: paths.length,
+    segments: Array.from(before.matchAll(/\.\.\./g), (match, ordinal) => {
+      const start = ordinal === 6 ? 4 : 0;
+      return {
+        ordinal, text: '...', after: '…', plain_start: match.index, plain_end: match.index + 3,
+        marks: [{ leaf: paths[ordinal], start, end: start + 3 }],
+      };
+    }),
+  };
+  function draw(block: ReadableBlock, marks: EditTextMark[], showAfter: boolean) {
+    return renderToStaticMarkup(createElement(ReadOnlyBlockContent, {
+      block, marks, showAfter, footnoteLabel: 'Note', bookDir: 'ltr', sceneBreakGlyph: '*',
+    }));
+  }
+
+  it('keeps repeated items, headers, cells and nested captions distinct in both views', () => {
+    const skipped = new Set(['1:0:0', '1:0:3', '1:0:4']);
+    for (const filtered of [false, true]) {
+      const selected = filtered
+        ? { ...sample, segments: sample.segments!.filter((s) => !skipped.has(`1:0:${s.ordinal}`)) }
+        : sample;
+      const marks = buildChapterMarks([selected], 1, '1:0:1', skipped)[0];
+      for (const after of [true, false]) {
+        const shown = draw(quote, marks, after);
+        expect(visibleText(shown)).toBe(after ? '...……......…[Image: plate]: 🏮…' : '...'.repeat(6) + caption.text);
+        expect(markTags(shown)).toHaveLength(filtered ? 4 : 7);
+        expect(shown).toMatch(/<em><mark[^>]*aria-current="true"/);
+        expect(shown).toContain('<thead>');
+        expect(shown).toContain('<tbody>');
+        const plain = draw({ ...quote, children: undefined }, marks, after);
+        expect(visibleText(plain)).toBe(after ? '1. ...\n2. …\n… | ...\n... | …\n[Image: plate]:   🏮…  ' : before);
+      }
+    }
+  });
+
+  it('hides every mark of an enclosing block when a sibling has changed since the scan', () => {
+    const marks = buildChapterMarks([sample], 1, null, new Set())[0];
+    const changed = { ...quote, text: before.replace('...', 'new') };
+    expect(markTags(draw(changed, marks, true))).toEqual([]);
+  });
+
+  it('projects raw caption leaves onto trimmed cards, including changes to hidden padding', () => {
+    const edge = caption.text.length - caption.caption!.length;
+    const item: TypographyDiffSample = {
+      ...sample, location_kind: 'caption_override', count: 3,
+      segments: [
+        { ordinal: 0, text: '  ', after: '+', plain_start: edge, plain_end: edge, marks: [{ start: 0, end: 2 }] },
+        { ordinal: 1, text: '...', after: '…', plain_start: edge + 2, plain_end: edge + 5, marks: [{ start: 4, end: 7 }] },
+        { ordinal: 2, text: '  ', after: ' ', plain_start: edge + 5, plain_end: edge + 5, marks: [{ start: 7, end: 9 }] },
+      ],
+    };
+    const marks = buildChapterMarks([item], 1, null, new Set())[0];
+    for (const showAfter of [false, true]) {
+      const shown = renderToStaticMarkup(createElement(CaptionRuns, {
+        block: caption, marks, showAfter, footnoteLabel: 'Note',
+      }));
+      expect(visibleText(shown)).toBe(showAfter ? '+🏮…' : '🏮...');
+    }
   });
 });

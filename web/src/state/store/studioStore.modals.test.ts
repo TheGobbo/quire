@@ -198,3 +198,40 @@ describe('createStudioStore (workspace dialogs never stack)', () => {
     handle.dispose();
   });
 });
+
+describe('custom theme writes', () => {
+  it.each(['read failed', 'project changed', 'connection changed'] as const)(
+    'rejects a competing reset and retires a file read (%s)',
+    async (reason) => {
+      const handle = await openBook();
+      const state = handle.store.getState;
+      try {
+        const client = state().client!;
+        client.saveCustomThemeCss = vi.fn(async () => ({ custom_theme_css_present: true }));
+        client.deleteCustomThemeCss = vi.fn(async () => true);
+        const file = makeFile('theme.css', ':root {}');
+        let finish!: () => void;
+        vi.spyOn(file, 'text').mockImplementationOnce(() => new Promise((resolve, reject) => {
+          finish = () => reason === 'read failed' ? reject(new Error('Read failed')) : resolve(':root {}');
+        }));
+        const upload = state().setCustomThemeCss(file);
+        expect(state().themeWrite).toBe('upload');
+        expect(await state().setCustomThemeCss(null)).toBe(false);
+        expect(client.deleteCustomThemeCss).not.toHaveBeenCalled();
+        if (reason === 'project changed') await state().closeProject();
+        if (reason === 'connection changed') await state().connectClient();
+        finish();
+        expect(await upload).toBe(false);
+        expect(client.saveCustomThemeCss).not.toHaveBeenCalled();
+        expect(state().themeWrite).toBeNull();
+        if (reason === 'read failed') {
+          expect(state().lastError).toBe('Read failed');
+          expect(await state().setCustomThemeCss(file)).toBe(true);
+          expect(client.saveCustomThemeCss).toHaveBeenCalledWith(':root {}');
+        }
+      } finally {
+        handle.dispose();
+      }
+    },
+  );
+});

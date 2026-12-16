@@ -2,6 +2,7 @@ import type {
   AppendOptions,
   ApplyReplaceManuscriptArgs,
   AssetBatchApplyReport,
+  AssetBatchSelectionReport,
   AssetBatchStageReport,
   BlockAlignPatch,
   BookDiagnostics as CoreBookDiagnostics,
@@ -13,11 +14,14 @@ import type {
   ExportManuscriptArgs,
   ExportManuscriptFormat,
   ExportPresetArgs,
+  FontAdmissionErrorCode,
   ImpositionPreviewQuery,
   ImpositionPreviewResult,
   ImpositionPatch,
   ImpositionSpec,
   ImageDiagnostic,
+  ImageDpiCapsReport,
+  ImageSpec,
   ImageSpecPatch,
   LiteraryMergeReport,
   LiterarySplitReport,
@@ -32,6 +36,7 @@ import type {
   PhysicalSplitSpec,
   PresetApplied,
   PresetExported,
+  PresetInspection,
   PreviewPageKind,
   QuarantinedFontEntry,
   RedoReport,
@@ -71,6 +76,7 @@ export type {
   AccentTargets,
   AccentTargetsPatch,
   AssetBatchRowStatus,
+  AssetBatchSelectionReport,
   AssetBatchStageReport,
   AssetId,
   BlankPlacement,
@@ -125,9 +131,11 @@ export type {
   ImageAlignment,
   ImageBounds,
   ImageDiagnostic,
+  ImageDpiCapsReport,
   ImageDpiMark,
   ImageHeldBy,
   ImageLimits,
+  ImageOccurrenceCaption,
   ImagePlacement,
   ImageRole,
   ImageRotation,
@@ -184,6 +192,7 @@ export type {
   PresetDirectionSpec,
   PresetDropCapSpec,
   PresetExported,
+  PresetInspection,
   PresetImpositionSpec,
   PresetLayoutSpec,
   PresetPageArtworkFraming,
@@ -209,6 +218,7 @@ export type {
   SampleWindow,
   ScalingMode,
   SetSessionLimitsArgs,
+  SewingLayout,
   SewingMarkStyle,
   SewingMarksMode,
   SewingMarksPatch,
@@ -282,9 +292,11 @@ export interface EditBlockOptions {
   newText?: string;
   format?: TextFormat;
   align?: BlockAlignPatch;
+  expectedStateVersion?: number;
 }
 
 export interface ReplaceTextOptions {
+  captionPlacements?: boolean;
   scopeNodeIds?: number[];
   find: string;
   replace: string;
@@ -299,6 +311,7 @@ export interface ReplaceTextOptions {
 }
 
 export interface SmartTypographyOptions {
+  captionPlacements?: boolean;
   scopeNodeIds?: number[];
   dryRun: boolean;
   /** Rules to run; omitted runs every rule. */
@@ -316,6 +329,11 @@ export interface StagedBatchFilePayload {
   declaredSizeBytes?: number;
 }
 
+export interface AssetBatchSelection {
+  selectedAssetIds: string[];
+  expectedStateVersion: number;
+}
+
 export interface ImposedOutput {
   pdfBytes: Uint8Array;
   outputPdfPages?: number;
@@ -328,6 +346,11 @@ export interface ImposedOutput {
 export interface ExportedArchive {
   bytes: Uint8Array;
   warnings: string[];
+  structured_warnings: StructuredWarning[];
+}
+
+export interface PrintExport {
+  bytes: Uint8Array;
   structured_warnings: StructuredWarning[];
 }
 
@@ -355,6 +378,8 @@ export interface ExportedManuscript extends Omit<ManuscriptExportReport, 'bytes'
 
 export interface BookshelfEntry {
   project_id: string;
+  /** Persists across checkpoints. A new book can reuse the same project_id. */
+  book_key?: string;
   source_kind?: SourceKind;
   page_count?: number | null;
   title: string;
@@ -366,9 +391,15 @@ export interface BookshelfEntry {
   checkpoints: string[];
 }
 
+export type FontUploadName = { zip: true } | { zip: false; stored_name: string; key: string };
+
 export interface LocalAssetListing {
+  /** Opaque token of the native listing shown before a library change. */
+  library_revision?: string;
   fonts: string[];
   initials: string[];
+  /** Stored artwork ID to letter. The engine omits names with no unambiguous letter. */
+  initial_letters?: Record<string, string>;
   ornaments: string[];
   pages: string[];
   loaded_font_families: string[];
@@ -379,6 +410,8 @@ export interface LocalAssetListing {
   font_families?: Record<string, string[]>;
   /** Core SHA-256 digest of each file in `fonts`, keyed by filename. */
   font_digests?: Record<string, string>;
+  /** Upload key to stored file, including the spellings of older library entries. */
+  font_upload_targets?: Record<string, string | null>;
   /**
    * Fonts skipped after a compile crash, until Re-enable or Remove. Both clients always set it;
    * it is optional only so fixtures that predate the quarantine stay valid.
@@ -386,7 +419,24 @@ export interface LocalAssetListing {
   quarantined_fonts?: QuarantinedFontEntry[];
 }
 
+export interface CraftRegisterResult {
+  /** Whether this upload changed the open project's archive. Older hosts omit it. */
+  project_changed?: boolean;
+}
+
+export interface LibraryChange {
+  changed: boolean;
+  project_changed?: boolean;
+}
+
+export interface FontRemoval extends LibraryChange {
+  /** The book version immediately after removing the reviewed files. */
+  state_version: number;
+}
+
 export interface FontRegisterResult {
+  replacedCount?: number;
+  project_changed?: boolean;
   families: string[];
   filenames: string[];
   skippedVariableCount: number;
@@ -412,7 +462,14 @@ export interface RuntimeCapabilities {
 }
 
 export type AdapterErrorCode =
+  | 'bookshelf_changed'
+  | 'asset_library_changed'
+  | 'local_asset_library_changed'
+  | 'font_library_changed'
+  | 'font_quarantine_storage'
   | 'io_error'
+  | 'file_read_failed'
+  | 'recovery_required'
   | 'internal'
   | 'payload_too_large'
   | 'forbidden'
@@ -422,12 +479,16 @@ export type AdapterErrorCode =
   | 'request_timeout'
   | 'wasm_panic'
   | 'wasm_oom'
+  | 'write_unconfirmed'
+  | 'invalid_response'
   | 'network_error';
 
 export type QuireErrorCode = ErrorCode | AdapterErrorCode | (string & {});
 
 /** The typed fields of a core `StructuredError` beyond its code and English message. */
-export type QuireErrorDetail = Omit<StructuredError, 'code' | 'message'>;
+export type QuireErrorDetail = Omit<StructuredError, 'code' | 'message'> & {
+  font_admission_code?: FontAdmissionErrorCode;
+};
 
 export class QuireError extends Error {
   readonly code?: QuireErrorCode;
@@ -441,6 +502,17 @@ export class QuireError extends Error {
   }
 }
 
+// A failed upload or local read cannot have changed the engine's current project.
+export class BeforeCommandError extends QuireError {
+  constructor(error: unknown) {
+    super(
+      error instanceof Error ? error.message : String(error),
+      error instanceof QuireError ? error.code : undefined,
+      error instanceof QuireError ? error.detail : undefined,
+    );
+  }
+}
+
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 
 /** Keeps the well-formed `StructuredError` detail fields of an untrusted wire object. */
@@ -449,8 +521,12 @@ export function parseErrorDetail(value: unknown): QuireErrorDetail {
   const v = value as Record<string, unknown>;
   const out: QuireErrorDetail = {};
   if (typeof v.reason === 'string') out.reason = v.reason as ErrorReason;
+  if (typeof v.font_admission_code === 'string' && v.font_admission_code) {
+    out.font_admission_code = v.font_admission_code as FontAdmissionErrorCode;
+  }
   if (isNum(v.limit)) out.limit = v.limit;
   if (isNum(v.volume_id)) out.volume_id = v.volume_id;
+  if (isNum(v.page) && Number.isSafeInteger(v.page) && v.page > 0) out.page = v.page;
   if (Array.isArray(v.causes)) out.causes = v.causes.filter((c) => typeof c === 'string');
   const r = v.range as Record<string, unknown> | undefined;
   if (r && typeof r.field === 'string' && isNum(r.min) && isNum(r.max)) {
@@ -543,6 +619,8 @@ export interface RuntimeInfo {
 }
 
 export interface AssetBinary {
+  /** Only explicit book illustration downloads carry a name from the current ZIP inventory. */
+  export_name?: string;
   mime: string;
   bytes: Uint8Array;
 }
@@ -619,16 +697,17 @@ export interface QuireClient {
     blockIndex: number,
     patch: string | EditBlockOptions,
   ): Promise<EditBlockResult>;
-  deleteBlock(nodeId: number, blockIndex: number): Promise<void>;
-  deleteBlocks(nodeId: number, blockIndices: number[]): Promise<number>;
+  deleteBlock(nodeId: number, blockIndex: number, expectedStateVersion?: number): Promise<void>;
+  deleteBlocks(nodeId: number, blockIndices: number[], expectedStateVersion?: number): Promise<number>;
   replaceText(opts: ReplaceTextOptions): Promise<ReplaceReport>;
   applySmartTypography(opts: SmartTypographyOptions): Promise<TypographyCleanReport>;
 
-  undo(): Promise<UndoReport>;
-  redo(): Promise<RedoReport>;
+  undo(expectedStateVersion?: number): Promise<UndoReport>;
+  redo(expectedStateVersion?: number): Promise<RedoReport>;
 
   inspectImages(volumeId: number): Promise<ImageDiagnostic[]>;
-  configureImage(assetId: string, patch: ImageSpecPatch): Promise<void>;
+  configureImage(assetId: string, patch: ImageSpecPatch): Promise<ImageSpec>;
+  setImageDpiCaps(enabled: boolean): Promise<ImageDpiCapsReport>;
   replaceBookAsset(
     assetId: string,
     filename: string,
@@ -645,18 +724,29 @@ export interface QuireClient {
     files: StagedBatchFilePayload[],
     volumeId?: number,
   ): Promise<AssetBatchStageReport>;
+  previewBookAssetBatch(batchId: string, selection: AssetBatchSelection): Promise<AssetBatchSelectionReport>;
   applyBookAssetBatch(
     batchId: string,
-    opts?: { selectedAssetIds?: string[]; expectedStateVersion?: number },
+    opts?: Partial<AssetBatchSelection>,
   ): Promise<AssetBatchApplyReport>;
   discardBookAssetBatch(batchId?: string): Promise<boolean>;
   exportBookAssetsZip(): Promise<Uint8Array>;
   getAssetBytes(assetId: string, category?: 'initials' | 'ornaments' | 'pages'): Promise<AssetBinary>;
+  /** A blocked preview or an asset removed during thumbnail loading returns null. */
+  getAssetPreview(
+    assetId: string,
+    category?: 'initials' | 'ornaments' | 'pages',
+    signal?: AbortSignal,
+  ): Promise<AssetBinary | null>;
   getCompiledPdf?(volumeId: number): Promise<Uint8Array>;
   setMemoryProfile?(profile: MemoryProfile): Promise<void>;
   setMaxCompilePagesOverride?(maxPages: number | null): Promise<void>;
+  onAssetStorageFailure?(listener: (reason?: 'quarantine') => void): () => void;
   onFatalReset?(listener: (rawError: string, code?: string) => void): () => void;
   onSessionLost?(listener: (rawError: string) => void): () => void;
+  /** Native libraries and browser font decisions can change this book without a local edit. */
+  onLibraryChange?(listener: (bookChanged: boolean) => void): () => void;
+  checkLibrary?(): Promise<void>;
 
   setTypography(
     volumeId: number,
@@ -672,6 +762,7 @@ export interface QuireClient {
   previewImposition(
     spec: ImpositionSpec,
     query: ImpositionPreviewQuery,
+    sourceVolumeId?: number,
   ): Promise<ImpositionPreviewResult>;
   nudgeTrailingPages(opts: {
     volumeId: number;
@@ -695,17 +786,18 @@ export interface QuireClient {
     opts?: { fetchPdf?: boolean },
   ): Promise<{ diagnostics: BookDiagnostics; pdfBytes: Uint8Array | null }>;
   imposePdf(volumeId: number, signatureIndex?: number): Promise<ImposedOutput>;
-  exportAllSignaturesZip(volumeId: number): Promise<Uint8Array>;
+  exportAllSignaturesZip(volumeId: number): Promise<PrintExport>;
   exportTestPrintPdf(
     volumeId: number,
     opts: { nodeId?: number; page: number; imposedSheet: boolean },
-  ): Promise<Uint8Array>;
+  ): Promise<PrintExport>;
   calibrationSheetPdf(volumeId?: number): Promise<Uint8Array>;
 
   exportProjectArchive(): Promise<Uint8Array>;
   exportProjectArchiveWithReport(): Promise<ExportedArchive>;
   exportManuscript(args: ExportManuscriptInput): Promise<ExportedManuscript>;
   exportPreset(args?: Partial<ExportPresetArgs>): Promise<PresetExported>;
+  inspectPreset(presetJson: string): Promise<PresetInspection>;
   applyPreset(
     presetJson: string,
     opts?: { volumeId?: number | null; applyDirection?: boolean },
@@ -723,33 +815,46 @@ export interface QuireClient {
     filename: string,
     bytes: Uint8Array,
     overwrite?: boolean,
+    expectedLibraryRevision?: string,
   ): Promise<FontRegisterResult>;
-  normalizeFontFilename?(filename: string, headerBytes?: Uint8Array): Promise<string>;
+  normalizeFontFilename?(filename: string, headerBytes?: Uint8Array): Promise<FontUploadName>;
+  ornamentUploadId(filename: string, typed: string, existing: string[]): Promise<string | null>;
+  identifyInitials(names: string[]): Promise<Record<string, string>>;
   registerCraftAsset(
     category: 'initials' | 'ornaments' | 'pages',
     assetId: string,
     filename: string,
     bytes: Uint8Array,
     overwrite?: boolean,
-  ): Promise<void>;
+    expectedLibraryRevision?: string,
+  ): Promise<CraftRegisterResult>;
   listLocalAssets(): Promise<LocalAssetListing>;
   /** Lifts the crash quarantine of one font, matched by filename or SHA-256 digest. */
-  reenableQuarantinedFont(idOrDigest: string): Promise<boolean>;
+  reenableQuarantinedFont(idOrDigest: string, expectedLibraryRevision?: string): Promise<LibraryChange>;
+  /** Removes a reviewed group of library files without deleting fonts embedded in books. */
+  removeFonts?(
+    filenames: readonly string[],
+    expectedLibraryRevision?: string,
+    expectedStateVersion?: number,
+  ): Promise<FontRemoval>;
   removeLocalAsset?(
     category: 'fonts' | 'initials' | 'ornaments' | 'pages',
     assetId: string,
-  ): Promise<boolean>;
+    expectedLibraryRevision?: string,
+  ): Promise<LibraryChange>;
 
   saveCustomThemeCss?(
     cssText: string,
   ): Promise<{ custom_theme_css_present: boolean; custom_theme_css_path?: string }>;
   deleteCustomThemeCss?(): Promise<boolean>;
 
+  /** PNG for one visible book, read without opening the saved project. */
+  getBookshelfCover?(projectId: string, signal?: AbortSignal, bookKey?: string): Promise<Uint8Array | null>;
   listBookshelf?(): Promise<BookshelfEntry[]>;
   saveToBookshelf?(projectId?: string, label?: string): Promise<BookshelfEntry>;
-  openFromBookshelf?(projectId: string, checkpoint?: string): Promise<StructureReport>;
-  downloadBookshelfArchive?(projectId: string, checkpoint?: string): Promise<Uint8Array>;
-  deleteFromBookshelf?(projectId: string): Promise<boolean>;
+  openFromBookshelf?(projectId: string, checkpoint?: string, bookKey?: string): Promise<StructureReport>;
+  downloadBookshelfArchive?(projectId: string, checkpoint?: string, bookKey?: string): Promise<Uint8Array>;
+  deleteFromBookshelf?(projectId: string, bookKey?: string): Promise<boolean>;
 
   getTraces(clear?: boolean): Promise<unknown>;
   shutdownServer?(): Promise<void>;

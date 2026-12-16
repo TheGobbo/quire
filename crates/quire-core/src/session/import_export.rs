@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::io::{Cursor, Write};
 use std::sync::Arc;
 
@@ -6,11 +6,12 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
 use crate::archive::{
-    ArchiveError, MAX_ARCHIVE_ENTRY_BYTES, MAX_ARCHIVE_TOTAL_BYTES,
+    ArchiveError, EditCapacity, MAX_ARCHIVE_ENTRY_BYTES, MAX_ARCHIVE_TOTAL_BYTES,
     export_project_archive_with_metadata, import_project_archive_with_metadata,
 };
 use crate::diagnostics::{
-    StructuredWarning, SystemFontSkipReason, TypstFontSkipReason, WarningCode,
+    BookDiagnostics, StructuredWarning, SystemFontSkipReason, TypstFontSkipReason, WarningCode,
+    WarningDetail,
 };
 use crate::error::{ErrorReason, SessionError, SpecError};
 use crate::export::typst_bundle::{
@@ -31,19 +32,21 @@ use crate::importer::{
     StructurePolicy, append_into, merge_works, merge_works_fallible, open_combine_bundle_zip,
 };
 use crate::impose::{
-    CreepMode, ImposedResult, LoadedPdf, creep_excessive_structured_warning, effective_creep_mm,
-    extract_pdf_pages, generate_calibration_sheet_pdf, impose_loaded_pdf_with_options,
-    impose_pdf_with_options, inspect_pdf, load_pdf_for_imposition, parse_page_range,
-    plan_signatures_for_document, sheet_size_slug,
+    CreepMode, DuplexMode, ImposedResult, LoadedPdf, effective_creep_mm,
+    generate_calibration_sheet_pdf, impose_loaded_pdf_with_options, inspect_pdf,
+    load_pdf_for_imposition, parse_page_range, plan_signatures_for_document, sheet_size_slug,
 };
 use crate::model::layout::BUNDLED_DEFAULT_FONT;
-use crate::model::{AssetId, AssetStore, NodeId, NodeKind, Project, ProjectSource};
+use crate::model::{
+    Asset, AssetId, AssetStore, ChapterExclusions, ImagePlacement, NodeId, NodeKind, PhysicalBook,
+    Project, ProjectSource,
+};
 use crate::structure::estimate_volume_pagination;
 use crate::trace::Stopwatch;
-use crate::typeset::PreviewFormat;
 use crate::typeset::fonts::{
     FontShadowState, Os2EmbedPolicy, font_file_embed_policy, font_mime_for_name,
 };
+use crate::typeset::{PreviewFormat, SceneArtwork};
 
 use super::{QuireSession, StructureReport, ascii_slug, engine_imposition};
 
@@ -55,6 +58,61 @@ pub struct ArchiveExportResult {
     pub bytes: Vec<u8>,
     pub warnings: Vec<String>,
     pub structured_warnings: Vec<StructuredWarning>,
+}
+
+pub(crate) struct PrintExport {
+    pub bytes: Vec<u8>,
+    pub structured_warnings: Vec<StructuredWarning>,
+}
+
+#[derive(Clone, Copy)]
+enum PrintTarget {
+    Reading,
+    Sheets(Option<usize>),
+}
+
+impl PrintTarget {
+    fn includes_page(self, signatures: &[usize]) -> bool {
+        match self {
+            Self::Reading => true,
+            Self::Sheets(None) => !signatures.is_empty(),
+            Self::Sheets(Some(signature)) => signatures.contains(&signature),
+        }
+    }
+}
+
+fn page_content_warnings(
+    warnings: &[StructuredWarning],
+) -> impl Iterator<Item = &StructuredWarning> {
+    warnings.iter().filter(|w| {
+        matches!(
+            w.detail,
+            Some(
+                WarningDetail::UnreadableImage { .. }
+                    | WarningDetail::UnreadableLayoutAsset { .. }
+                    | WarningDetail::TextOutsideTrim { .. }
+                    | WarningDetail::ChapterFolioOverlap { .. }
+            )
+        )
+    })
+}
+
+fn content_warnings(
+    warnings: &[StructuredWarning],
+    signature: Option<usize>,
+) -> impl Iterator<Item = &StructuredWarning> {
+    let unassigned = warnings
+        .iter()
+        .filter(|w| matches!(w.detail, Some(WarningDetail::UnassignedChapters { .. })));
+    unassigned
+        .chain(page_content_warnings(warnings))
+        .filter(move |warning| match &warning.detail {
+            Some(
+                WarningDetail::TextOutsideTrim { signatures, .. }
+                | WarningDetail::ChapterFolioOverlap { signatures, .. },
+            ) => PrintTarget::Sheets(signature).includes_page(signatures),
+            _ => true,
+        })
 }
 
 const ARCHIVE_MANIFEST_RESERVE_BYTES: usize = 8 * 1024 * 1024;
@@ -81,7 +139,7 @@ pub(crate) fn supplemental_font_rank(name: &str) -> u32 {
 
 /// Escapes any literal `~sys*` filename so it stays at supplemental rank `0` without changing its
 /// UTF-8 lexicographic order relative to every other string (`"~sys" + tail` -> `"~sys~" + tail`).
-fn escape_rank_zero_font_name(name: &str) -> String {
+pub(super) fn escape_rank_zero_font_name(name: &str) -> String {
     if let Some(tail) = name.strip_prefix("~sys") {
         format!("~sys~{tail}")
     } else {
@@ -108,8 +166,8 @@ fn with_supplemental_rank(name: &str, rank: u32) -> String {
     }
 }
 
-fn unique_archive_font_name(base: &str, existing: &AssetStore) -> String {
-    if existing.get(&AssetId(base.to_string())).is_none() {
+fn unique_archive_font_name<T>(base: &str, existing: &BTreeMap<AssetId, T>) -> String {
+    if !existing.contains_key(&AssetId(base.to_string())) {
         return base.to_string();
     }
     let (stem, ext) = match base.rsplit_once('.') {
@@ -123,7 +181,7 @@ fn unique_archive_font_name(base: &str, existing: &AssetStore) -> String {
             Some(e) => format!("{stem}_{suffix}.{e}"),
             None => format!("{stem}_{suffix}"),
         };
-        if existing.get(&AssetId(candidate.clone())).is_none() {
+        if !existing.contains_key(&AssetId(candidate.clone())) {
             return candidate;
         }
     }
@@ -175,11 +233,93 @@ struct ExportFontOptions {
     for_typst_bundle: bool,
 }
 
-struct SelectedExportFonts {
-    fonts: AssetStore,
+impl ExportFontOptions {
+    fn archive(embed_system_fonts: bool, initial_projected_bytes: usize) -> Self {
+        Self {
+            embed_system_fonts,
+            system_max_policy: Os2EmbedPolicy::PreviewAndPrint,
+            check_user_and_archive_policy: false,
+            include_bundled_fonts: false,
+            skip_bundled_default_in_system: true,
+            initial_projected_bytes,
+            max_total_bytes: MAX_ARCHIVE_TOTAL_BYTES,
+            for_typst_bundle: false,
+        }
+    }
+}
+
+// Selection borrows the existing files. Checking whether a library edit changed
+// the saved book must not copy all of its fonts into a temporary archive.
+struct SelectedFont<'a> {
+    mime: &'a str,
+    bytes: &'a [u8],
+    digest: Option<&'a str>,
+}
+
+impl<'a> From<&'a super::UserFontEntry> for SelectedFont<'a> {
+    fn from(entry: &'a super::UserFontEntry) -> Self {
+        Self {
+            mime: &entry.mime,
+            bytes: &entry.bytes,
+            digest: Some(&entry.digest),
+        }
+    }
+}
+
+struct SelectedExportFonts<'a> {
+    fonts: BTreeMap<AssetId, SelectedFont<'a>>,
     warnings: Vec<StructuredWarning>,
     bundled_liberation_serif: bool,
     skipped_families: Vec<(String, &'static str)>,
+}
+
+impl SelectedExportFonts<'_> {
+    fn files(&self) -> impl Iterator<Item = (&AssetId, &str, &[u8])> {
+        self.fonts
+            .iter()
+            .map(|(id, font)| (id, font.mime, font.bytes))
+    }
+
+    fn assets(&self) -> AssetStore {
+        archive_files(self.files(), true).0
+    }
+}
+
+fn archive_artwork<'a>(
+    project: &'a Project,
+    volumes: &[PhysicalBook],
+) -> impl Iterator<Item = (&'a AssetId, &'a str, &'a [u8])> {
+    let referenced = if project.custom_assets.is_empty() {
+        HashSet::new()
+    } else {
+        project.referenced_custom_asset_ids_for(volumes)
+    };
+    project
+        .custom_assets
+        .items
+        .iter()
+        .filter(move |(id, _)| referenced.contains(*id))
+        .map(|(id, file)| (id, file.mime.as_str(), file.bytes.as_slice()))
+}
+
+/// Metadata is identical for sizing and saving. Only a real export copies the payloads.
+fn archive_files<'a>(
+    files: impl Iterator<Item = (&'a AssetId, &'a str, &'a [u8])>,
+    include_bytes: bool,
+) -> (AssetStore, usize) {
+    let mut store = AssetStore::default();
+    let mut total = 0usize;
+    for (id, mime, bytes) in files {
+        total = total.saturating_add(bytes.len());
+        let mime = crate::images::sanitize_mime_type(mime, bytes);
+        let data = if include_bytes {
+            bytes.to_vec()
+        } else {
+            Vec::new()
+        };
+        store.items.insert(id.clone(), Asset::new(mime, data));
+    }
+    (store, total)
 }
 
 fn push_font_skip_warning(
@@ -433,46 +573,29 @@ impl QuireSession {
             drop(bytes);
             incoming.attach_import_warnings(warnings);
 
-            let mut before_snap = self
-                .capture_full_snapshot("append_manuscript")
-                .ok_or(SessionError::NoProject)?;
-            before_snap.work_meta = self.capture_work_meta_snapshot();
-
-            let delta = match self
+            let mut pending = self.begin_edit(self.capture_full_snapshot("append_manuscript"))?;
+            let snapshot = &mut pending.history.snap;
+            snapshot.work_meta = self.capture_work_meta_snapshot();
+            let result = self
                 .project_mut()
                 .and_then(|project| append_into(project, incoming, options, filename))
-            {
-                Ok(d) => d,
-                Err(err) => {
-                    // Roll back cleanly via `before_snap` without bumping `state_version`,
-                    // invalidating compiled caches, or clearing `staged_asset_batch`.
-                    let _ = self.apply_snapshot_to_project(before_snap);
-                    return Err(err);
-                }
-            };
-
-            // Enforce full project archive headroom (including custom assets, fonts, manifest reserve).
-            match self.project_archive_headroom_bytes() {
-                Ok(headroom) if headroom >= 0 => {}
-                Ok(_) => {
-                    before_snap.asset_delta.remove_asset_ids = delta.added_asset_ids;
-                    let _ = self.apply_snapshot_to_project(before_snap);
-                    return Err(SessionError::ProjectArchiveFull {
-                        max_mib: MAX_ARCHIVE_TOTAL_BYTES / (1024 * 1024),
-                    });
-                }
-                Err(err) => {
-                    before_snap.asset_delta.remove_asset_ids = delta.added_asset_ids;
-                    let _ = self.apply_snapshot_to_project(before_snap);
-                    return Err(err);
+                .map(|delta| {
+                    snapshot.asset_delta.remove_asset_ids = delta.added_asset_ids;
+                    snapshot.scope = super::HistoryScope::nodes(delta.added_node_ids);
+                    delta.warnings
+                });
+            let (warnings, history_dropped) = self.finish_edit(pending, result)?;
+            self.invalidate_compiled_all();
+            let mut report = self.inspect_structure(0, 40)?;
+            for warning in warnings {
+                if matches!(
+                    warning.detail,
+                    Some(WarningDetail::BookPrintSelectionReset { .. })
+                ) {
+                    report.warnings.push(warning.message.clone());
+                    report.structured_warnings.push(warning);
                 }
             }
-
-            before_snap.asset_delta.remove_asset_ids = delta.added_asset_ids;
-            before_snap.scope = super::HistoryScope::nodes(delta.added_node_ids);
-            self.invalidate_compiled_all();
-            let history_dropped = self.push_snapshot(before_snap);
-            let mut report = self.inspect_structure(0, 40)?;
             if history_dropped {
                 let warn = StructuredWarning::undo_budget_exceeded();
                 report.warnings.push(warn.message.clone());
@@ -498,16 +621,19 @@ impl QuireSession {
         let input_bytes = bytes.len();
         let res = (|| {
             let inspected = inspect_pdf(&bytes, filename).map_err(SessionError::PdfImport)?;
-            let stored_bytes = inspected.repaired_bytes.unwrap_or(bytes);
             let project = Project::from_pdf(
                 inspected.title,
                 inspected.authors,
                 inspected.page_direction,
                 inspected.warnings,
                 inspected.info,
-                stored_bytes,
+                bytes,
             );
-            self.replace_project(project, AssetStore::default());
+            self.replace_project_with_repair(
+                project,
+                AssetStore::default(),
+                inspected.repaired_bytes,
+            );
             self.inspect_structure(0, 40)
         })();
         self.record_result("import_pdf", &sw, res, |r| {
@@ -527,37 +653,29 @@ impl QuireSession {
             for vol in &mut project.volumes {
                 vol.layout.drop_cap.normalize_keys();
             }
-            if let ProjectSource::PreTypesetPdf(ref mut pdf) = project.source {
-                // Keep previously recorded damaged-source and dropped-content notices when the
-                // embedded PDF was already repaired before saving (pages whose content streams
-                // were missing still render blank after cross-reference repair). Legacy text-only
-                // PDF warnings are classified once at the archive load boundary in `archive.rs`,
-                // so `MixedPageSizes` is re-derived cleanly from `inspect_pdf` while
-                // `SourcePdfDamaged` deduplicates by `WarningCode` and carries into imposition.
-                let prior_preserved_warnings: Vec<StructuredWarning> = pdf
-                    .import_warnings
-                    .iter()
-                    .filter(|w| match w.code {
-                        WarningCode::SourcePdfDamaged | WarningCode::DroppedContent => true,
-                        WarningCode::General => w.detail.is_none(),
-                        _ => false,
-                    })
-                    .cloned()
-                    .collect();
-                let inspected = inspect_pdf(&pdf.bytes, Some(&pdf.title))
-                    .map_err(|e| SessionError::Archive(ArchiveError::InvalidPdf(e.to_string())))?;
-                if let Some(repaired) = inspected.repaired_bytes {
-                    pdf.bytes = repaired;
-                }
+            let repaired_pdf = if let ProjectSource::PreTypesetPdf(ref mut pdf) = project.source {
+                // Older projects may contain only the repaired copy. Preserve
+                // prior findings that reinspection can no longer recover.
+                let inspected =
+                    inspect_pdf(&pdf.bytes, Some(&pdf.title)).map_err(ArchiveError::InvalidPdf)?;
                 pdf.info = inspected.info;
                 let mut merged_warnings = inspected.warnings;
-                for warn in prior_preserved_warnings {
-                    let is_damage_dup = warn.code == WarningCode::SourcePdfDamaged
-                        && merged_warnings
-                            .iter()
-                            .any(|w| w.code == WarningCode::SourcePdfDamaged);
-                    if !is_damage_dup && !merged_warnings.iter().any(|w| w.message == warn.message)
-                    {
+                let mut damage: HashSet<_> = merged_warnings
+                    .iter()
+                    .filter(|w| w.code == WarningCode::SourcePdfDamaged)
+                    .map(|w| w.page)
+                    .collect();
+                let mut other = HashSet::new();
+                for warn in std::mem::take(&mut pdf.import_warnings) {
+                    let keep = match warn.code {
+                        WarningCode::SourcePdfDamaged => damage.insert(warn.page),
+                        WarningCode::DroppedContent => other.insert(warn.message.clone()),
+                        WarningCode::General if warn.detail.is_none() => {
+                            other.insert(warn.message.clone())
+                        }
+                        _ => false,
+                    };
+                    if keep {
                         merged_warnings.push(warn);
                     }
                 }
@@ -570,13 +688,16 @@ impl QuireSession {
                         SessionError::Archive(ArchiveError::InvalidProject(SpecError::Settings(e)))
                     })?;
                 }
-            }
+                inspected.repaired_bytes
+            } else {
+                None
+            };
             project
                 .validate()
                 .map_err(|e| SessionError::Archive(ArchiveError::InvalidProject(e)))?;
             let embedded_fonts = std::mem::take(&mut project.custom_fonts);
-            self.replace_project(project, embedded_fonts);
-            self.excluded_node_ids = imported.excluded_node_ids;
+            self.replace_project_with_repair(project, embedded_fonts, repaired_pdf);
+            self.exclusions = imported.exclusions;
             self.merged_heading_kinds = imported.merged_heading_kinds;
             self.prune_structural_metadata();
             self.inspect_structure(0, 40)
@@ -608,15 +729,37 @@ impl QuireSession {
         self.export_project_archive_with_options(true)
     }
 
+    /// Stable names and digests of the fonts selected for a local save. Replacing
+    /// a family can shadow an embedded face without changing any layout setting.
+    pub fn archive_font_key(&self) -> Vec<(String, String)> {
+        let Some(project) = self.project.as_ref().filter(|p| !p.is_pdf()) else {
+            return Vec::new();
+        };
+        if self.user_fonts.is_empty() && self.archive_fonts.is_empty() {
+            return Vec::new();
+        }
+        let families = self.archive_font_families(project);
+        self.select_export_fonts(
+            &families,
+            &HashSet::new(),
+            &ExportFontOptions::archive(false, 0),
+        )
+        .fonts
+        .into_iter()
+        .filter_map(|(id, font)| Some((id.0, font.digest?.to_owned())))
+        .collect()
+    }
+
     /// Shared tier-shadowing and face-selection engine (`user_fonts > archive_fonts > system_fonts
     /// > bundled`) used by BOTH `.quire` archive export (`PreviewAndPrint`, user/archive unchecked)
     /// and Typst source `.zip` export (`Editable`, checking all tiers).
     fn select_export_fonts(
         &self,
         ref_families: &HashSet<String>,
+        system_families: &HashSet<String>,
         opts: &ExportFontOptions,
-    ) -> SelectedExportFonts {
-        let mut embedded_fonts = AssetStore::default();
+    ) -> SelectedExportFonts<'_> {
+        let mut embedded_fonts = BTreeMap::new();
         let mut committed = FontShadowState::default();
         let mut structured_warnings: Vec<StructuredWarning> = Vec::new();
         let mut skipped_families: Vec<(String, &'static str)> = Vec::new();
@@ -655,89 +798,77 @@ impl QuireSession {
         // matching `rebuild_fonts` so same-tier static + variable faces never shadow each
         // other across the single-face/collection boundary).
         let mut user_stage = FontShadowState::default();
-        for single_face_pass in [true, false] {
-            for (fname, entry) in &self.user_fonts {
-                if (entry.face_count == 1) != single_face_pass {
-                    continue;
-                }
-                let variants = entry.parsed.face_variants();
-                let has_active_ref = variants.iter().any(|(fam, variant, is_var)| {
-                    ref_families.contains(fam) && !committed.is_shadowed(fam, *variant, *is_var)
-                });
-                if !has_active_ref
-                    || embedded_fonts
-                        .items
-                        .values()
-                        .any(|existing| existing.bytes == entry.bytes)
-                {
-                    continue;
-                }
-                if opts.check_user_and_archive_policy {
-                    let policy = font_file_embed_policy(&entry.bytes);
-                    if policy > opts.system_max_policy {
-                        for (low, disp) in entry_uncovered_families(entry, &committed) {
-                            push_font_skip_warning(
-                                opts.for_typst_bundle,
-                                &disp,
-                                &low,
-                                0,
-                                &mut warned_skips,
-                                &mut structured_warnings,
-                                &mut skipped_families,
-                            );
-                        }
-                        for (fam_lower, variant, is_var) in variants {
-                            if ref_families.contains(&fam_lower)
-                                && !committed.is_shadowed(&fam_lower, variant, is_var)
-                            {
-                                user_stage.record(fam_lower, variant, is_var);
-                            }
-                        }
-                        continue;
-                    }
-                    let entry_len = entry.bytes.len();
-                    if entry_len > MAX_ARCHIVE_ENTRY_BYTES
-                        || projected_total.saturating_add(entry_len) > opts.max_total_bytes
-                    {
-                        for (low, disp) in entry_uncovered_families(entry, &committed) {
-                            push_font_skip_warning(
-                                opts.for_typst_bundle,
-                                &disp,
-                                &low,
-                                1,
-                                &mut warned_skips,
-                                &mut structured_warnings,
-                                &mut skipped_families,
-                            );
-                        }
-                        for (fam_lower, variant, is_var) in variants {
-                            if ref_families.contains(&fam_lower)
-                                && !committed.is_shadowed(&fam_lower, variant, is_var)
-                            {
-                                user_stage.record(fam_lower, variant, is_var);
-                            }
-                        }
-                        continue;
-                    }
-                }
-                for (fam_lower, variant, is_var) in variants {
-                    if ref_families.contains(&fam_lower)
-                        && !committed.is_shadowed(&fam_lower, variant, is_var)
-                    {
-                        user_stage.record(fam_lower, variant, is_var);
-                    }
-                }
-                projected_total = projected_total.saturating_add(entry.bytes.len());
-                // Escape any literal `~sys*` user filename (`~sys*` -> `~sys~*`) so it stays
-                // in rank 0 on reopen while strictly preserving UTF-8 filename ordering.
-                let base_name = if opts.for_typst_bundle {
-                    fname.clone()
-                } else {
-                    escape_rank_zero_font_name(fname)
-                };
-                let stored_name = unique_archive_font_name(&base_name, &embedded_fonts);
-                embedded_fonts.insert(stored_name, entry.mime.clone(), entry.bytes.clone());
+        for (filename, archive_name, entry) in self.active_library_fonts() {
+            let variants = entry.parsed.face_variants();
+            let has_active_ref = variants.iter().any(|(fam, variant, is_var)| {
+                ref_families.contains(fam) && !committed.is_shadowed(fam, *variant, *is_var)
+            });
+            if !has_active_ref {
+                continue;
             }
+            if opts.check_user_and_archive_policy {
+                let policy = font_file_embed_policy(&entry.bytes);
+                if policy > opts.system_max_policy {
+                    for (low, disp) in entry_uncovered_families(entry, &committed) {
+                        push_font_skip_warning(
+                            opts.for_typst_bundle,
+                            &disp,
+                            &low,
+                            0,
+                            &mut warned_skips,
+                            &mut structured_warnings,
+                            &mut skipped_families,
+                        );
+                    }
+                    for (fam_lower, variant, is_var) in variants {
+                        if ref_families.contains(&fam_lower)
+                            && !committed.is_shadowed(&fam_lower, variant, is_var)
+                        {
+                            user_stage.record(fam_lower, variant, is_var);
+                        }
+                    }
+                    continue;
+                }
+                let entry_len = entry.bytes.len();
+                if entry_len > MAX_ARCHIVE_ENTRY_BYTES
+                    || projected_total.saturating_add(entry_len) > opts.max_total_bytes
+                {
+                    for (low, disp) in entry_uncovered_families(entry, &committed) {
+                        push_font_skip_warning(
+                            opts.for_typst_bundle,
+                            &disp,
+                            &low,
+                            1,
+                            &mut warned_skips,
+                            &mut structured_warnings,
+                            &mut skipped_families,
+                        );
+                    }
+                    for (fam_lower, variant, is_var) in variants {
+                        if ref_families.contains(&fam_lower)
+                            && !committed.is_shadowed(&fam_lower, variant, is_var)
+                        {
+                            user_stage.record(fam_lower, variant, is_var);
+                        }
+                    }
+                    continue;
+                }
+            }
+            for (fam_lower, variant, is_var) in variants {
+                if ref_families.contains(&fam_lower)
+                    && !committed.is_shadowed(&fam_lower, variant, is_var)
+                {
+                    user_stage.record(fam_lower, variant, is_var);
+                }
+            }
+            projected_total = projected_total.saturating_add(entry.bytes.len());
+            let base_name = if opts.for_typst_bundle {
+                filename
+            } else {
+                &archive_name
+            };
+            let stored_name = unique_archive_font_name(base_name, &embedded_fonts);
+            embedded_fonts.insert(AssetId(stored_name), SelectedFont::from(entry));
         }
         committed.merge(user_stage);
 
@@ -746,20 +877,12 @@ impl QuireSession {
         // same-rank single-face static + collection variable faces stay together, and
         // stacked supplemental tiers (`~sys-`, `~sys2-`, ...) preserve exact sender order.
         let mut next_supp_rank: u32 = 1;
-        let archive_ranks: BTreeSet<u32> = self
-            .archive_fonts
-            .keys()
-            .map(|name| supplemental_font_rank(name))
-            .collect();
-        for rank in archive_ranks {
+        for (tier, entries) in self.book_font_tiers() {
             let mut rank_entries: Vec<(&str, &super::UserFontEntry)> = Vec::new();
             let mut rank_stage = FontShadowState::default();
             let mut rank_overlaps_higher = false;
             for single_face_pass in [true, false] {
-                for (fname, entry) in &self.archive_fonts {
-                    if supplemental_font_rank(fname) != rank {
-                        continue;
-                    }
+                for &(fname, entry) in &entries {
                     // Quarantined archive fonts loaded without parsing (`face_count == 0`) stay
                     // preserved byte-for-byte in `.quire` archives so saving never strips them
                     // before the user chooses Re-enable or Remove.
@@ -768,15 +891,14 @@ impl QuireSession {
                             && !opts.for_typst_bundle
                             && self.is_font_quarantined(&entry.digest)
                             && !embedded_fonts
-                                .items
                                 .values()
-                                .any(|existing| existing.bytes == entry.bytes)
+                                .any(|existing| existing.bytes == entry.bytes.as_slice())
                             && !rank_entries
                                 .iter()
                                 .any(|(_, pending)| pending.bytes == entry.bytes)
                         {
                             projected_total = projected_total.saturating_add(entry.bytes.len());
-                            rank_entries.push((fname.as_str(), entry));
+                            rank_entries.push((fname, entry));
                         }
                         continue;
                     }
@@ -789,9 +911,8 @@ impl QuireSession {
                     });
                     if !has_active_ref
                         || embedded_fonts
-                            .items
                             .values()
-                            .any(|existing| existing.bytes == entry.bytes)
+                            .any(|existing| existing.bytes == entry.bytes.as_slice())
                         || rank_entries
                             .iter()
                             .any(|(_, pending)| pending.bytes == entry.bytes)
@@ -859,11 +980,13 @@ impl QuireSession {
                         }
                     }
                     projected_total = projected_total.saturating_add(entry.bytes.len());
-                    rank_entries.push((fname.as_str(), entry));
+                    rank_entries.push((fname, entry));
                 }
             }
             if !rank_entries.is_empty() {
-                let target_rank = if !opts.for_typst_bundle && (rank > 0 || rank_overlaps_higher) {
+                let target_rank = if !opts.for_typst_bundle
+                    && (tier > super::BookFontTier::Embedded(0) || rank_overlaps_higher)
+                {
                     let assigned = next_supp_rank;
                     next_supp_rank = next_supp_rank.saturating_add(1);
                     assigned
@@ -877,7 +1000,7 @@ impl QuireSession {
                         fname.to_string()
                     };
                     let stored_name = unique_archive_font_name(&base_name, &embedded_fonts);
-                    embedded_fonts.insert(stored_name, entry.mime.clone(), entry.bytes.clone());
+                    embedded_fonts.insert(AssetId(stored_name), SelectedFont::from(entry));
                 }
             }
             committed.merge(rank_stage);
@@ -897,7 +1020,7 @@ impl QuireSession {
                     .filter(|(low, _)| {
                         (!opts.skip_bundled_default_in_system
                             || !low.eq_ignore_ascii_case(BUNDLED_DEFAULT_FONT))
-                            && ref_families.contains(*low)
+                            && system_families.contains(*low)
                             && entry.face_variants.iter().any(|(fam, variant, is_var)| {
                                 fam == *low
                                     && !committed.is_shadowed(fam, *variant, *is_var)
@@ -922,7 +1045,7 @@ impl QuireSession {
                         );
                     }
                     for (fam, variant, is_var) in &entry.face_variants {
-                        if ref_families.contains(fam)
+                        if system_families.contains(fam)
                             && !committed.is_shadowed(fam, *variant, *is_var)
                         {
                             system_exact_handled.insert((fam.clone(), *variant));
@@ -932,7 +1055,6 @@ impl QuireSession {
                     continue;
                 }
                 if embedded_fonts
-                    .items
                     .values()
                     .any(|existing| existing.bytes == entry.bytes.as_slice())
                     || selected_system_entries.iter().any(
@@ -956,7 +1078,7 @@ impl QuireSession {
                         );
                     }
                     for (fam, variant, is_var) in &entry.face_variants {
-                        if ref_families.contains(fam)
+                        if system_families.contains(fam)
                             && !committed.is_shadowed(fam, *variant, *is_var)
                         {
                             system_exact_handled.insert((fam.clone(), *variant));
@@ -981,7 +1103,7 @@ impl QuireSession {
                         );
                     }
                     for (fam, variant, is_var) in &entry.face_variants {
-                        if ref_families.contains(fam)
+                        if system_families.contains(fam)
                             && !committed.is_shadowed(fam, *variant, *is_var)
                         {
                             system_exact_handled.insert((fam.clone(), *variant));
@@ -1006,7 +1128,8 @@ impl QuireSession {
                 selected_system_entries.push(entry);
                 projected_total = projected_total.saturating_add(entry_len);
                 for (fam, variant, is_var) in &entry.face_variants {
-                    if ref_families.contains(fam) && !committed.is_shadowed(fam, *variant, *is_var)
+                    if system_families.contains(fam)
+                        && !committed.is_shadowed(fam, *variant, *is_var)
                     {
                         system_exact_handled.insert((fam.clone(), *variant));
                         system_stage.record(fam.clone(), *variant, *is_var);
@@ -1031,7 +1154,14 @@ impl QuireSession {
                     escape_rank_zero_font_name(&entry.name)
                 };
                 let fname = unique_archive_font_name(&base_name, &embedded_fonts);
-                embedded_fonts.insert(fname, entry.mime.to_string(), entry.bytes.to_vec());
+                embedded_fonts.insert(
+                    AssetId(fname),
+                    SelectedFont {
+                        mime: entry.mime,
+                        bytes: entry.bytes.as_slice(),
+                        digest: Some(&entry.digest),
+                    },
+                );
             }
         }
         committed.merge(system_stage);
@@ -1062,9 +1192,8 @@ impl QuireSession {
                 }
                 if handled_bundled_buffers.contains(&raw)
                     || embedded_fonts
-                        .items
                         .values()
-                        .any(|existing| existing.bytes.as_slice() == raw)
+                        .any(|existing| existing.bytes == raw)
                 {
                     continue;
                 }
@@ -1102,9 +1231,16 @@ impl QuireSession {
                 }
                 let base_name = bundled_font_filename(font);
                 let fname = unique_archive_font_name(&base_name, &embedded_fonts);
-                let mime = font_mime_for_name(&fname).to_string();
+                let mime = font_mime_for_name(&fname);
                 projected_total = projected_total.saturating_add(raw.len());
-                embedded_fonts.insert(fname, mime, raw.to_vec());
+                embedded_fonts.insert(
+                    AssetId(fname),
+                    SelectedFont {
+                        mime,
+                        bytes: raw,
+                        digest: None,
+                    },
+                );
             }
         }
 
@@ -1114,6 +1250,219 @@ impl QuireSession {
             bundled_liberation_serif,
             skipped_families,
         }
+    }
+
+    fn required_archive_families(
+        &self,
+        configured: &HashSet<String>,
+        families: &mut HashSet<String>,
+    ) {
+        let mut required = configured.clone();
+        for entry in self.archive_fonts.values() {
+            required.extend(entry.families_lower.iter().cloned());
+        }
+        families.retain(|family| required.contains(family));
+    }
+
+    fn merged_kinds_for_archive(&self) -> Vec<(NodeId, usize, NodeKind)> {
+        self.merged_heading_kinds
+            .iter()
+            .map(|(&(nid, idx), &kind)| (nid, idx, kind))
+            .collect()
+    }
+
+    /// A different script can activate an archived face even when the edit
+    /// shrinks the text. This upper bound only decides whether to recheck the
+    /// candidate. It never rejects a change or selects files for a real export.
+    pub(super) fn reserve_fallbacks(
+        &self,
+        project: &Project,
+        before: EditCapacity,
+    ) -> Option<EditCapacity> {
+        if self.archive_fonts.is_empty() {
+            return None;
+        }
+        let mut families = project.referenced_font_families();
+        let configured = families.len();
+        for font in self.archive_fonts.values() {
+            families.extend(font.families_lower.iter().cloned());
+        }
+        if families.len() == configured {
+            return None;
+        }
+
+        // Count all possible files without deduplication or shadowing. Reserve
+        // the longest supplemental rank and collision suffix for each name.
+        let mut possible = AssetStore::default();
+        let mut bytes = 0_i64;
+        for (i, (name, font)) in self.named_custom_fonts().enumerate() {
+            if font.face_count != 0 && !font.families_lower.iter().any(|f| families.contains(f)) {
+                continue;
+            }
+            let id = AssetId(format!("~sys{}-{i}-{name}_{}", u32::MAX, u32::MAX));
+            let mime = crate::images::sanitize_mime_type(&font.mime, &font.bytes);
+            possible.items.insert(id, Asset::new(mime, Vec::new()));
+            bytes += font.bytes.len() as i64;
+        }
+        // project.json stores names and MIME types. Charging the font payload
+        // against that entry too can force a whole-book snapshot on a dry run.
+        let metadata = crate::archive::json_bytes(&BTreeMap::from([("custom_fonts", possible)]));
+        Some(before.changed(metadata, bytes))
+    }
+
+    /// Check a validated craft upload before either host persists it. A smaller
+    /// file can still grow project.json when its detected format changes.
+    pub fn check_craft_upload_capacity(
+        &self,
+        id: &AssetId,
+        canonical_mime: &str,
+        new_bytes: usize,
+    ) -> Result<(), SessionError> {
+        let Some(delta) = self.check_custom_asset_delta(id, new_bytes)? else {
+            return Ok(());
+        };
+        let project = self.project()?;
+        let (mut assets, _) = archive_files(archive_artwork(project, &project.volumes), false);
+        let old_size = crate::archive::json_bytes(&assets);
+        assets
+            .items
+            .insert(id.clone(), Asset::new(canonical_mime, Vec::new()));
+        let before = self.edit_archive_capacity()?;
+        let repaired = std::iter::once(id)
+            .filter(|id| !project.work().is_some_and(|w| w.assets.get(id).is_some()));
+        self.after_image_repairs(project, before, repaired)
+            .changed(crate::archive::json_bytes(&assets) - old_size, delta)
+            .check_change(before)
+            .map_err(|limit| crate::edit::EditError::ArchiveFull(limit).into())
+    }
+
+    pub(super) fn edit_archive_capacity(&self) -> Result<EditCapacity, SessionError> {
+        let project = self.project()?;
+        Ok(*self
+            .edit_capacity
+            .get_or_init(|| self.capacity_for_books(project, &project.volumes, &self.exclusions)))
+    }
+
+    pub(super) fn measure_archive_capacity(&self) -> Result<EditCapacity, SessionError> {
+        let project = self.project()?;
+        Ok(self.capacity_for_books(project, &project.volumes, &self.exclusions))
+    }
+
+    pub(super) fn capacity_for_books(
+        &self,
+        project: &Project,
+        volumes: &[PhysicalBook],
+        exclusions: &ChapterExclusions,
+    ) -> EditCapacity {
+        self.archive_capacity(
+            project,
+            volumes,
+            exclusions,
+            SceneArtwork::Project(&project.custom_assets),
+        )
+    }
+
+    /// A broken scene divider prints a glyph instead. Repairing it can remove
+    /// the last use of an embedded face. Recheck that case without swapping bytes.
+    pub(super) fn after_image_repairs<'a>(
+        &self,
+        project: &Project,
+        before: EditCapacity,
+        changed: impl Iterator<Item = &'a AssetId>,
+    ) -> EditCapacity {
+        if self.archive_fonts.is_empty() {
+            return before;
+        }
+        let scenes: HashSet<_> = project
+            .volumes
+            .iter()
+            .filter_map(|book| book.layout.scene_break_asset.as_ref())
+            .collect();
+        let repaired: HashSet<_> = changed
+            .filter(|id| {
+                scenes.contains(id)
+                    && project
+                        .work()
+                        .and_then(|w| w.assets.get(id))
+                        .or_else(|| project.custom_assets.get(id))
+                        .is_some_and(|asset| asset.cached_intrinsic_dims().is_err())
+            })
+            .collect();
+        if repaired.is_empty() {
+            return before;
+        }
+        self.archive_capacity(
+            project,
+            &project.volumes,
+            &self.exclusions,
+            SceneArtwork::Repaired(&project.custom_assets, &repaired),
+        )
+    }
+
+    fn archive_capacity(
+        &self,
+        project: &Project,
+        volumes: &[PhysicalBook],
+        exclusions: &ChapterExclusions,
+        artwork: SceneArtwork<'_>,
+    ) -> EditCapacity {
+        let configured = project.referenced_font_families_for(volumes);
+        let mut families = configured.clone();
+        if !self.archive_fonts.is_empty() {
+            families = self.archive_font_families_for(project, volumes, artwork);
+            self.required_archive_families(&configured, &mut families);
+        }
+        let selected = self.select_export_fonts(
+            &families,
+            &configured,
+            &ExportFontOptions::archive(false, 0),
+        );
+        let (fonts, font_bytes) = archive_files(selected.files(), false);
+        let (assets, asset_bytes) = archive_files(archive_artwork(project, volumes), false);
+        EditCapacity::project(
+            project,
+            volumes,
+            &assets,
+            &fonts,
+            exclusions,
+            &self.merged_kinds_for_archive(),
+            asset_bytes.saturating_add(font_bytes),
+        )
+    }
+
+    /// A text edit can activate a large library font even without growing the text.
+    /// If the archive is full, preserve the manuscript, selected fonts and embedded
+    /// faces. Only newly discovered fallbacks may be left on the sender's machine.
+    fn pack_archive_fonts(
+        &self,
+        project: &Project,
+        options: &ExportFontOptions,
+        pack: impl Fn(&AssetStore) -> Result<Vec<u8>, ArchiveError>,
+    ) -> Result<(Vec<u8>, Vec<StructuredWarning>), ArchiveError> {
+        // A few foreign characters can otherwise pull entire OS font collections
+        // into a small manuscript. Only explicitly chosen system families travel.
+        let configured = project.referenced_font_families();
+        let mut families = self.archive_font_families(project);
+        let selected = self.select_export_fonts(&families, &configured, options);
+        let failure = match pack(&selected.assets()) {
+            Ok(bytes) => return Ok((bytes, selected.warnings)),
+            Err(error @ ArchiveError::SizeLimitExceeded(_)) => error,
+            Err(err) => return Err(err),
+        };
+        drop(selected);
+        let before = families.len();
+        self.required_archive_families(&configured, &mut families);
+        if families.len() == before {
+            return Err(failure);
+        }
+        let mut selected = self.select_export_fonts(&families, &configured, options);
+        let bytes = pack(&selected.assets())?;
+        selected.warnings.push(StructuredWarning::new(
+            WarningCode::General,
+            "Automatic fallback fonts were omitted to fit the archive size limit. Check font coverage on other devices.".into(),
+            Some(crate::diagnostics::WarningDetail::FallbackFontsNotEmbedded),
+        ));
+        Ok((bytes, selected.warnings))
     }
 
     /// Exports a `.quire` archive with explicit control over whether referenced non-bundled OS
@@ -1129,17 +1478,8 @@ impl QuireSession {
             project
                 .validate()
                 .map_err(|e| SessionError::Archive(ArchiveError::InvalidProject(e)))?;
-            let ref_assets = project.referenced_custom_asset_ids();
-            let mut filtered_custom_assets = AssetStore::default();
-            for (id, asset) in &project.custom_assets.items {
-                if ref_assets.contains(id) {
-                    filtered_custom_assets.insert(
-                        id.0.clone(),
-                        asset.mime.clone(),
-                        asset.bytes.clone(),
-                    );
-                }
-            }
+            let (filtered_custom_assets, asset_bytes) =
+                archive_files(archive_artwork(project, &project.volumes), true);
 
             let manifest_reserve = match &project.source {
                 ProjectSource::Literary(work) => {
@@ -1157,46 +1497,28 @@ impl QuireSession {
                         initial_projected_bytes.saturating_add(asset.bytes.len());
                 }
             }
-            for asset in filtered_custom_assets.items.values() {
-                initial_projected_bytes = initial_projected_bytes.saturating_add(asset.bytes.len());
-            }
+            initial_projected_bytes = initial_projected_bytes.saturating_add(asset_bytes);
 
-            let ref_families = project.referenced_font_families();
-            let selected = self.select_export_fonts(
-                &ref_families,
-                &ExportFontOptions {
-                    embed_system_fonts,
-                    system_max_policy: Os2EmbedPolicy::PreviewAndPrint,
-                    check_user_and_archive_policy: false,
-                    include_bundled_fonts: false,
-                    skip_bundled_default_in_system: true,
-                    initial_projected_bytes,
-                    max_total_bytes: MAX_ARCHIVE_TOTAL_BYTES,
-                    for_typst_bundle: false,
-                },
-            );
-
-            let merged_kinds: Vec<(NodeId, usize, NodeKind)> = self
-                .merged_heading_kinds
-                .iter()
-                .map(|(&(nid, idx), &kind)| (nid, idx, kind))
-                .collect();
-            let bytes = export_project_archive_with_metadata(
-                project,
-                &filtered_custom_assets,
-                &selected.fonts,
-                &self.excluded_node_ids,
-                &merged_kinds,
-            )?;
-            let warnings = selected
-                .warnings
+            let options = ExportFontOptions::archive(embed_system_fonts, initial_projected_bytes);
+            let merged_kinds = self.merged_kinds_for_archive();
+            let (bytes, structured_warnings) =
+                self.pack_archive_fonts(project, &options, |fonts| {
+                    export_project_archive_with_metadata(
+                        project,
+                        &filtered_custom_assets,
+                        fonts,
+                        &self.exclusions,
+                        &merged_kinds,
+                    )
+                })?;
+            let warnings = structured_warnings
                 .iter()
                 .map(|w| w.message.clone())
                 .collect();
             Ok(ArchiveExportResult {
                 bytes,
                 warnings,
-                structured_warnings: selected.warnings,
+                structured_warnings,
             })
         })();
         self.record_result("export_project_archive", &sw, res, |r| {
@@ -1236,6 +1558,7 @@ impl QuireSession {
                     let prepared = prepare_typst_volume(project, work, book, &self.fonts)?;
                     let mut selected = self.select_export_fonts(
                         &prepared.ref_families,
+                        &prepared.ref_families,
                         &ExportFontOptions {
                             embed_system_fonts: args.include_system_fonts,
                             system_max_policy: Os2EmbedPolicy::Editable,
@@ -1262,7 +1585,7 @@ impl QuireSession {
                     pack_typst_bundle(
                         prepared,
                         TypstBundleFonts {
-                            fonts: selected.fonts,
+                            fonts: selected.assets(),
                             warnings: selected.warnings,
                             bundled_liberation_serif: selected.bundled_liberation_serif,
                             skipped_families: selected.skipped_families,
@@ -1280,6 +1603,16 @@ impl QuireSession {
                 r.warnings.len()
             )
         })
+    }
+
+    /// Pair an explicit download with its ZIP entry in the same session read as `get_asset`.
+    /// A custom asset may have bytes but never owns a book illustration's filename.
+    pub fn book_asset_export_name(&self, id: &AssetId) -> Option<String> {
+        let work = self.project.as_ref()?.work()?;
+        work.assets.get(id)?;
+        crate::images::compute_book_asset_export_names(work)
+            .into_iter()
+            .find_map(|(key, name)| (&key == id).then_some(name))
     }
 
     /// Exports every book illustration in `work.assets` into a Stored (uncompressed) ZIP archive
@@ -1323,42 +1656,113 @@ impl QuireSession {
 
     pub fn compiled_pdf(&self, volume_id: u32) -> Option<&[u8]> {
         if let Some(project) = self.project.as_ref()
-            && project.is_pdf()
+            && let Some(pdf) = project.pdf_project()
         {
-            return project.volume(volume_id).and(project.source_pdf_bytes());
+            project.volume(volume_id)?;
+            return Some(self.repaired_pdf.as_deref().unwrap_or(&pdf.bytes));
         }
         self.compiled_cache
             .get(&volume_id)
             .map(|c| c.pdf_bytes.as_slice())
     }
 
-    fn ensure_loaded_pdf(
+    /// A manuscript proof may contain placeholders. Check the exact compiled volume before
+    /// delivering a final file. Imported PDFs retain their original image streams.
+    pub fn ensure_print_ready(&mut self, volume_id: u32) -> Result<(), SessionError> {
+        self.check_print_target(volume_id, PrintTarget::Reading)
+    }
+
+    pub fn ensure_imposed_print_ready(
         &mut self,
         volume_id: u32,
-        is_pdf: bool,
-    ) -> Result<Arc<LoadedPdf>, SessionError> {
-        let key = (volume_id, is_pdf);
+        signature: Option<usize>,
+    ) -> Result<(), SessionError> {
+        self.check_print_target(volume_id, PrintTarget::Sheets(signature))
+    }
+
+    fn check_print_target(
+        &mut self,
+        volume_id: u32,
+        target: PrintTarget,
+    ) -> Result<(), SessionError> {
+        if self.project()?.is_pdf() {
+            return Ok(());
+        }
+        if !self.compiled_cache.contains_key(&volume_id) {
+            self.compile_and_inspect(volume_id)?;
+        }
+        let diagnostics = self
+            .compiled_diagnostics(volume_id)
+            .ok_or_else(|| SessionError::InvalidInput("missing compiled book in cache".into()))?;
+        for warning in &diagnostics.structured_warnings {
+            if let Some(WarningDetail::TextOutsideTrim { signatures, .. }) = &warning.detail
+                && target.includes_page(signatures)
+            {
+                return Err(SessionError::Rejected {
+                    reason: ErrorReason::TextOutsideTrim,
+                    message: warning.message.clone(),
+                });
+            }
+        }
+        for image in &diagnostics.image_warnings {
+            if image.placement != ImagePlacement::Hidden
+                && let Some(limit) = image.raster_overflow
+            {
+                return Err(SessionError::Rejected {
+                    reason: ErrorReason::ImagePixelLimit,
+                    message: format!(
+                        "Replace or hide '{}' before printing volume {volume_id} ({limit})",
+                        image.asset_id.0
+                    ),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    pub fn compiled_diagnostics(&self, volume_id: u32) -> Option<&BookDiagnostics> {
+        self.compiled_cache.get(&volume_id).map(|c| &c.diagnostics)
+    }
+
+    fn ensure_loaded_pdf(&mut self, volume_id: u32) -> Result<Arc<LoadedPdf>, SessionError> {
+        let key = (volume_id, self.project()?.is_pdf());
         if self.memory_profile != crate::typeset::MemoryProfile::LowMemory
             && let Some((cached_key, cached)) = &self.loaded_pdf_cache
             && *cached_key == key
         {
             return Ok(Arc::clone(cached));
         }
-        let raw_pdf: &[u8] = if is_pdf {
-            self.project()?
-                .source_pdf_bytes()
-                .ok_or_else(|| SessionError::InvalidInput("missing source PDF bytes".into()))?
-        } else {
-            self.compiled_cache
-                .get(&volume_id)
-                .ok_or_else(|| SessionError::InvalidInput("missing compiled book in cache".into()))?
-                .pdf_bytes
-                .as_slice()
-        };
-        let loaded = Arc::new(load_pdf_for_imposition(raw_pdf)?);
+        let loaded = self.load_book_pdf(volume_id)?;
+        let loaded = Arc::new(loaded);
         if self.memory_profile != crate::typeset::MemoryProfile::LowMemory {
             self.loaded_pdf_cache = Some((key, Arc::clone(&loaded)));
         }
+        Ok(loaded)
+    }
+
+    fn load_book_pdf(&self, volume_id: u32) -> Result<LoadedPdf, SessionError> {
+        if let Some(pdf) = self.project()?.pdf_project() {
+            let working = self
+                .compiled_pdf(volume_id)
+                .ok_or(SessionError::VolumeNotFound(volume_id))?;
+            let mut loaded = load_pdf_for_imposition(working)?;
+            loaded.restore_damage(&pdf.import_warnings);
+            return Ok(loaded);
+        }
+        let compiled = self
+            .compiled_cache
+            .get(&volume_id)
+            .ok_or_else(|| SessionError::InvalidInput("missing compiled book in cache".into()))?;
+        let layout = &self
+            .project()?
+            .volume(volume_id)
+            .ok_or(SessionError::VolumeNotFound(volume_id))?
+            .layout;
+        let mut loaded = crate::pdf::prepare_pdf_for_imposition(&compiled.pdf_bytes)?;
+        loaded.facing_margins_mm = Some((layout.margin_inner_mm, layout.margin_outer_mm));
+        loaded
+            .blank_pages
+            .clone_from(&compiled.diagnostics.blank_verso_pages);
         Ok(loaded)
     }
 
@@ -1380,74 +1784,29 @@ impl QuireSession {
                 });
             }
             let is_pdf = self.project()?.is_pdf();
-            if is_pdf {
-                let (imp_spec, caliper_mm, pdf_page_count, import_warnings) = {
-                    let project = self.project()?;
-                    let vol = project
-                        .volume(volume_id)
-                        .ok_or(SessionError::VolumeNotFound(volume_id))?;
-                    let ProjectSource::PreTypesetPdf(pdf) = &project.source else {
-                        unreachable!();
-                    };
-                    (
-                        vol.imposition.clone(),
-                        vol.paper_caliper_mm,
-                        pdf.info.page_count,
-                        pdf.import_warnings.clone(),
-                    )
-                };
-                imp_spec.validate().map_err(SessionError::from)?;
-                if signature_index.is_some() {
-                    crate::impose::render::check_impose_signature_index(
-                        pdf_page_count,
-                        &imp_spec,
-                        signature_index,
-                    )?;
-                }
-                let mut imposed = if self.memory_profile == crate::typeset::MemoryProfile::LowMemory
-                {
-                    let pdf_bytes = self.project()?.source_pdf_bytes().ok_or_else(|| {
-                        SessionError::InvalidInput("missing source PDF bytes".into())
-                    })?;
-                    impose_pdf_with_options(pdf_bytes, &imp_spec, caliper_mm, signature_index)?
-                } else {
-                    let loaded = self.ensure_loaded_pdf(volume_id, true)?;
-                    impose_loaded_pdf_with_options(&loaded, &imp_spec, caliper_mm, signature_index)?
-                };
-                for warn in &import_warnings {
-                    if warn.code == WarningCode::SourcePdfDamaged
-                        && !imposed.warnings.contains(&warn.message)
-                    {
-                        imposed.push_structured_warning(warn.clone());
-                    }
-                }
-                return Ok(imposed);
-            }
-
-            if !self.compiled_cache.contains_key(&volume_id) {
+            if signature_index.is_some() {
+                self.ensure_imposed_print_ready(volume_id, signature_index)?;
+            } else if !is_pdf && !self.compiled_cache.contains_key(&volume_id) {
                 self.compile_and_inspect(volume_id)?;
             }
-            let (imp_spec, caliper_mm, margin_inner_mm) = {
-                let vol = self
-                    .project()?
-                    .volume(volume_id)
-                    .ok_or(SessionError::VolumeNotFound(volume_id))?;
-                (
-                    engine_imposition(&vol.imposition, false),
-                    vol.paper_caliper_mm,
-                    vol.layout.margin_inner_mm,
-                )
-            };
+            let project = self.project()?;
+            let vol = project
+                .volume(volume_id)
+                .ok_or(SessionError::VolumeNotFound(volume_id))?;
+            let imp_spec = engine_imposition(&vol.imposition, is_pdf);
+            let caliper_mm = vol.paper_caliper_mm;
             imp_spec.validate().map_err(SessionError::from)?;
             if signature_index.is_some() {
-                let total_pages = self
-                    .compiled_cache
-                    .get(&volume_id)
+                let total_pages = project
+                    .pdf_source()
+                    .map(|pdf| pdf.page_count)
+                    .or_else(|| {
+                        self.compiled_diagnostics(volume_id)
+                            .map(|diag| diag.total_pages)
+                    })
                     .ok_or_else(|| {
                         SessionError::InvalidInput("missing compiled book in cache".into())
-                    })?
-                    .diagnostics
-                    .total_pages;
+                    })?;
                 crate::impose::render::check_impose_signature_index(
                     total_pages,
                     &imp_spec,
@@ -1455,28 +1814,29 @@ impl QuireSession {
                 )?;
             }
             let mut imposed = if self.memory_profile == crate::typeset::MemoryProfile::LowMemory {
-                let raw_pdf = &self
-                    .compiled_cache
-                    .get(&volume_id)
-                    .ok_or_else(|| {
-                        SessionError::InvalidInput("missing compiled book in cache".into())
-                    })?
-                    .pdf_bytes;
-                impose_pdf_with_options(raw_pdf, &imp_spec, caliper_mm, signature_index)?
+                crate::impose::render::impose_owned_pdf_with_options(
+                    self.load_book_pdf(volume_id)?,
+                    &imp_spec,
+                    caliper_mm,
+                    signature_index,
+                )?
             } else {
-                let loaded = self.ensure_loaded_pdf(volume_id, false)?;
+                let loaded = self.ensure_loaded_pdf(volume_id)?;
                 impose_loaded_pdf_with_options(&loaded, &imp_spec, caliper_mm, signature_index)?
             };
-            if let Some(w) = creep_excessive_structured_warning(
-                &imp_spec,
-                caliper_mm,
-                &imposed.plan,
-                margin_inner_mm,
-            ) {
-                imposed.push_structured_warning(w);
+            if let Some(diag) = self.compiled_diagnostics(volume_id) {
+                for warning in content_warnings(&diag.structured_warnings, signature_index) {
+                    imposed.push_structured_warning(warning.clone());
+                }
             }
             Ok(imposed)
         })();
+        let res = res.and_then(|imposed| {
+            if signature_index.is_some() {
+                imposed.ensure_pages_visible()?;
+            }
+            Ok(imposed)
+        });
         self.record_result("impose_pdf", &sw, res, |r| {
             format!(
                 "vol={volume_id} sig={:?} sides={} sheets={} bytes={}",
@@ -1522,59 +1882,88 @@ impl QuireSession {
         &mut self,
         volume_id: u32,
     ) -> Result<(Vec<u8>, usize), SessionError> {
+        self.export_signatures_with_warnings(volume_id)
+            .map(|(file, count)| (file.bytes, count))
+    }
+
+    pub(crate) fn export_signatures_with_warnings(
+        &mut self,
+        volume_id: u32,
+    ) -> Result<(PrintExport, usize), SessionError> {
         let sw = Stopwatch::start();
         let res = (|| {
-            let is_pdf = self.project()?.is_pdf();
-            if !is_pdf && !self.compiled_cache.contains_key(&volume_id) {
-                self.compile_and_inspect(volume_id)?;
-            }
-            let (imp_spec, caliper_mm, title_slug) = {
-                let project = self.project()?;
-                let vol = project
-                    .volume(volume_id)
-                    .ok_or(SessionError::VolumeNotFound(volume_id))?;
-                let slug = ascii_slug(&vol.title);
-                (
-                    engine_imposition(&vol.imposition, is_pdf),
-                    vol.paper_caliper_mm,
-                    slug,
-                )
-            };
+            self.ensure_imposed_print_ready(volume_id, None)?;
+            let project = self.project()?;
+            let is_pdf = project.is_pdf();
+            let vol = project
+                .volume(volume_id)
+                .ok_or(SessionError::VolumeNotFound(volume_id))?;
+            let title_slug = ascii_slug(&vol.title);
+            let imp_spec = engine_imposition(&vol.imposition, is_pdf);
+            let caliper_mm = vol.paper_caliper_mm;
             imp_spec.validate().map_err(SessionError::from)?;
-
-            let loaded = self.ensure_loaded_pdf(volume_id, is_pdf)?;
-
-            let plan = plan_signatures_for_document(loaded.page_count(), &imp_spec);
-            let num_sigs = plan.sheets_per_sig.len().max(1);
+            let loaded = self.ensure_loaded_pdf(volume_id)?;
+            let job = crate::impose::render::ImpositionJob::new(&loaded, &imp_spec, caliper_mm)?;
+            let num_sigs = job.signature_count();
             let pad_w = num_sigs.to_string().len().max(2);
+            let pass = imp_spec.duplex_mode.filename_suffix();
             let sheet_tag = sheet_size_slug(&imp_spec);
 
+            let mut warnings = ImportWarningLog::new();
             let mut cursor = Cursor::new(Vec::new());
-            {
+            let job_warnings = {
                 let mut writer = ZipWriter::new(&mut cursor);
                 let opts =
                     SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
-                for sig in 1..=num_sigs {
-                    let imposed =
-                        impose_loaded_pdf_with_options(&loaded, &imp_spec, caliper_mm, Some(sig))?;
+                let mut first_signature = BTreeMap::new();
+                let job_warnings = job.render_signatures(|sig, pdf_bytes, page_warnings| {
+                    for warning in page_warnings {
+                        if let Some(page) = warning.page {
+                            // Every copy of a source page has the same stream and
+                            // annotation findings. Count them once, even past the log cap.
+                            if *first_signature.entry(page).or_insert(sig) == sig {
+                                warnings.push_structured_with(|| warning);
+                            }
+                        } else {
+                            warnings.push_structured_summary(warning);
+                        }
+                    }
                     let fname = format!(
-                        "{title_slug}-vol{volume_id}-sig-{sig:0pad_w$}-of-{num_sigs:0pad_w$}-{sheet_tag}.pdf"
+                        "{title_slug}-vol{volume_id}-sig-{sig:0pad_w$}-of-{num_sigs:0pad_w$}{pass}-{sheet_tag}.pdf"
                     );
                     writer
                         .start_file(fname, opts)
                         .map_err(|e| SessionError::InvalidInput(format!("zip write error: {e}")))?;
                     writer
-                        .write_all(&imposed.pdf_bytes)
+                        .write_all(&pdf_bytes)
                         .map_err(|e| SessionError::InvalidInput(format!("zip write error: {e}")))?;
-                }
+                    Ok(())
+                })?;
                 writer
                     .finish()
                     .map_err(|e| SessionError::InvalidInput(format!("zip finalize error: {e}")))?;
+                job_warnings
+            };
+            for warning in job_warnings {
+                warnings.push_structured_summary(warning);
             }
-            Ok((cursor.into_inner(), num_sigs))
+            if let Some(diag) = self.compiled_diagnostics(volume_id) {
+                for warning in content_warnings(&diag.structured_warnings, None) {
+                    if warning.page.is_none() {
+                        warnings.push_structured_summary(warning.clone());
+                    } else {
+                        warnings.push_structured_with(|| warning.clone());
+                    }
+                }
+            }
+            let file = PrintExport {
+                bytes: cursor.into_inner(),
+                structured_warnings: warnings.into_structured_vec(),
+            };
+            Ok((file, num_sigs))
         })();
         self.record_result("export_all_signatures_zip", &sw, res, |(b, n)| {
-            format!("vol={volume_id} sigs={n} bytes={}", b.len())
+            format!("vol={volume_id} sigs={n} bytes={}", b.bytes.len())
         })
     }
 
@@ -1591,7 +1980,8 @@ impl QuireSession {
     /// - Imposed-sheet creep scales against the largest signature of the volume's plan: the
     ///   compiled plan for a full-volume print and the estimated plan for a chapter print, so
     ///   neither depends on compile-cache state.
-    /// - When `imposed_sheet` is `true`, pages are aligned to the sheet boundary
+    /// - An imposed test includes both faces, even when the book exports in separate passes.
+    ///   Pages are aligned to the sheet boundary
     ///   `((page - 1) / pages_per_sheet) * pages_per_sheet + 1` so recto/verso margin parity is
     ///   preserved across Folio (4 pp), Quarto (8 pp), Octavo (16 pp), and Sextodecimo (32 pp).
     pub fn export_test_print_pdf(
@@ -1601,6 +1991,17 @@ impl QuireSession {
         page_1based: usize,
         imposed_sheet: bool,
     ) -> Result<Vec<u8>, SessionError> {
+        self.export_test_print_with_warnings(volume_id, node_id, page_1based, imposed_sheet)
+            .map(|file| file.bytes)
+    }
+
+    pub(crate) fn export_test_print_with_warnings(
+        &mut self,
+        volume_id: u32,
+        node_id: Option<NodeId>,
+        page_1based: usize,
+        imposed_sheet: bool,
+    ) -> Result<PrintExport, SessionError> {
         let sw = Stopwatch::start();
         let res = (|| {
             if page_1based == 0 {
@@ -1619,7 +2020,7 @@ impl QuireSession {
             if node_id.is_none() && !is_pdf && !self.compiled_cache.contains_key(&volume_id) {
                 self.compile_and_inspect(volume_id)?;
             }
-            let (imp_spec, caliper_mm, real_max_sheets) = {
+            let (imp_spec, caliper_mm, real_max_sheets, margins) = {
                 let project = self.project()?;
                 let vol = project
                     .volume(volume_id)
@@ -1654,7 +2055,8 @@ impl QuireSession {
                         .clone(),
                 };
                 let real_max = sheets_per_sig.into_iter().max().unwrap_or(1).max(1);
-                (imp, vol.paper_caliper_mm, real_max)
+                let margins = (vol.layout.margin_inner_mm, vol.layout.margin_outer_mm);
+                (imp, vol.paper_caliper_mm, real_max, margins)
             };
             imp_spec.validate().map_err(SessionError::from)?;
 
@@ -1664,6 +2066,8 @@ impl QuireSession {
             let real_bifolia = real_max_sheets * layers;
             let mut test_imp = imp_spec.clone();
             test_imp.sheets_per_signature = 1;
+            // A fronts-only or backs-only export pass can omit the requested page.
+            test_imp.duplex_mode = DuplexMode::Duplex;
             test_imp.creep_mode = CreepMode::Manual;
             test_imp.creep_mm = if layers > 1 && real_bifolia > 1 {
                 effective_creep_mm(&imp_spec, caliper_mm, real_max_sheets) * (layers - 1) as f64
@@ -1673,82 +2077,128 @@ impl QuireSession {
             };
             test_imp.balance_signatures = false;
             test_imp.uniform_signatures = false;
-            test_imp.custom_signatures = None;
+            test_imp.clear_book_selection();
             test_imp.front_flyleaves = 0;
             test_imp.back_flyleaves = 0;
-            test_imp.page_range = None;
 
             let pps = test_imp.format.pages_per_sheet();
 
-            // Explicit `node_id` ALWAYS renders that chapter directly (even if the volume is
-            // compiled), preventing excluded-chapter test prints from exporting the wrong page.
-            if node_id.is_none() {
-                let raw_pdf: &[u8] = if is_pdf {
-                    self.project()?.source_pdf_bytes().ok_or_else(|| {
-                        SessionError::InvalidInput("missing source PDF bytes".into())
-                    })?
-                } else {
-                    self.compiled_cache
-                        .get(&volume_id)
-                        .ok_or_else(|| {
-                            SessionError::InvalidInput("missing compiled book in cache".into())
-                        })?
-                        .pdf_bytes
-                        .as_slice()
-                };
-                let total = inspect_pdf(raw_pdf, None)?.info.page_count;
+            let check_page = |total: usize| {
                 if page_1based > total {
                     return Err(SessionError::InvalidInput(format!(
                         "page {page_1based} is out of bounds for volume {volume_id} ({total} page(s))"
                     )));
                 }
-                if !imposed_sheet {
-                    return Ok(extract_pdf_pages(raw_pdf, &[page_1based])?);
-                }
-                // Align to sheet boundary so odd pages always land on recto and even pages on verso.
-                let sheet_start = ((page_1based - 1) / pps) * pps + 1;
-                let end = sheet_start.saturating_add(pps - 1).min(total);
-                let pages: Vec<usize> = (sheet_start..=end).collect();
-                let subset = extract_pdf_pages(raw_pdf, &pages)?;
-                return Ok(
-                    impose_pdf_with_options(&subset, &test_imp, caliper_mm, None)?.pdf_bytes,
-                );
-            }
-
-            // Explicit chapter: typeset ONLY the parity-aligned chapter window.
+                Ok(())
+            };
+            // An imposed sample starts on a recto. An explicit chapter bypasses
+            // the compiled volume because the chapter may be excluded from it.
             let (start_page, sample_count) = if imposed_sheet {
                 (((page_1based - 1) / pps) * pps + 1, pps)
             } else {
                 (page_1based, 1)
             };
-            let preview = self.preview_chapter_window_capped(
-                volume_id,
-                node_id,
-                sample_count,
-                start_page.saturating_sub(1),
-                true,
-                PreviewFormat::Pdf,
-                32,
-            )?;
-            if page_1based > preview.total_chapter_pages {
-                return Err(SessionError::InvalidInput(format!(
-                    "page {page_1based} is out of bounds for chapter {} ({} page(s))",
-                    preview.node_id.0, preview.total_chapter_pages
-                )));
+            let mut warnings = Vec::new();
+            if node_id.is_none()
+                && let Some(diag) = self.compiled_diagnostics(volume_id)
+            {
+                let end = start_page.saturating_add(sample_count - 1);
+                warnings.extend(
+                    page_content_warnings(&diag.structured_warnings)
+                        .filter(|w| w.page.is_none_or(|p| (start_page..=end).contains(&p)))
+                        .cloned(),
+                );
             }
-            let preview_pdf = preview.pdf_bytes.ok_or_else(|| {
-                SessionError::InvalidInput("preview did not produce PDF bytes".into())
-            })?;
-            if !imposed_sheet {
-                Ok(preview_pdf)
+            let imposed = if node_id.is_some() {
+                let preview = self.preview_chapter_window_capped(
+                    volume_id,
+                    node_id,
+                    sample_count,
+                    start_page.saturating_sub(1),
+                    true,
+                    PreviewFormat::Pdf,
+                    32,
+                )?;
+                if page_1based > preview.total_chapter_pages {
+                    return Err(SessionError::InvalidInput(format!(
+                        "page {page_1based} is out of bounds for chapter {} ({} page(s))",
+                        preview.node_id.0, preview.total_chapter_pages
+                    )));
+                }
+                let sample = preview.pdf_bytes.ok_or_else(|| {
+                    SessionError::InvalidInput("preview did not produce PDF bytes".into())
+                })?;
+                warnings.extend(page_content_warnings(&preview.structured_warnings).cloned());
+                if !imposed_sheet {
+                    // This one-page window begins at the requested chapter page.
+                    // Use the same actual-size settings as a compiled trim proof.
+                    return Ok(PrintExport {
+                        bytes: crate::pdf::extract_pdf_pages_with_warnings(
+                            crate::pdf::prepare_pdf_for_imposition(&sample)?,
+                            &[1],
+                            &mut warnings,
+                        )?,
+                        structured_warnings: warnings,
+                    });
+                }
+                let mut loaded = crate::pdf::prepare_pdf_for_imposition(&sample)?;
+                loaded.facing_margins_mm = Some(margins);
+                let mut imposed = crate::impose::render::impose_owned_pdf_with_options(
+                    loaded, &test_imp, caliper_mm, None,
+                )?;
+                // The extracted chapter window restarts at 1. Link warnings
+                // to the chapter pages the user requested.
+                for warning in &mut imposed.structured_warnings {
+                    if let Some(page) = &mut warning.page {
+                        *page += start_page - 1;
+                    }
+                    if let Some(WarningDetail::PrintedGutterNarrow {
+                        signature_margins, ..
+                    }) = &mut warning.detail
+                    {
+                        for margin in signature_margins {
+                            margin.page += start_page - 1;
+                        }
+                    }
+                }
+                imposed
+            } else if imposed_sheet {
+                // Use the job's modal page size for trim and sewing marks even when
+                // the sample includes an odd-sized cover.
+                let loaded = self.ensure_loaded_pdf(volume_id)?;
+                let total = loaded.page_count();
+                check_page(total)?;
+                let end = start_page.saturating_add(sample_count - 1).min(total);
+                test_imp.page_range = Some(format!("{start_page}-{end}"));
+                impose_loaded_pdf_with_options(&loaded, &test_imp, caliper_mm, None)?
             } else {
-                Ok(impose_pdf_with_options(&preview_pdf, &test_imp, caliper_mm, None)?.pdf_bytes)
-            }
+                let loaded = self.load_book_pdf(volume_id)?;
+                check_page(loaded.page_count())?;
+                return Ok(PrintExport {
+                    bytes: crate::pdf::extract_pdf_pages_with_warnings(
+                        loaded,
+                        &[page_1based],
+                        &mut warnings,
+                    )?,
+                    structured_warnings: warnings,
+                });
+            };
+            // Test Print generates its own range, independent of the book's selection.
+            warnings.extend(
+                imposed
+                    .structured_warnings
+                    .into_iter()
+                    .filter(|w| w.code != WarningCode::PageRangeApplied),
+            );
+            Ok(PrintExport {
+                bytes: imposed.pdf_bytes,
+                structured_warnings: warnings,
+            })
         })();
         self.record_result("export_test_print_pdf", &sw, res, |b| {
             format!(
                 "vol={volume_id} node={node_id:?} page={page_1based} imposed_sheet={imposed_sheet} bytes={}",
-                b.len()
+                b.bytes.len()
             )
         })
     }
@@ -1800,6 +2250,7 @@ impl QuireSession {
                 });
             }
 
+            let capacity = self.books_edit_capacity(&prepared.next_volumes, &self.exclusions)?;
             let image_overrides_snap = self.project()?.image_overrides.clone();
             let old_volumes = {
                 let project = self.project_mut()?;
@@ -1823,6 +2274,7 @@ impl QuireSession {
             };
             self.invalidate_compiled_all();
             let _ = self.push_snapshot(snap);
+            self.edit_capacity = capacity.into();
 
             Ok(PresetApplied {
                 preset_name: prepared.preset_name,
@@ -1848,6 +2300,100 @@ impl QuireSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn library_changes_track_exactly_the_files_selected_for_the_shelf() {
+        use crate::archive::import_project_archive;
+        use crate::importer::MarkdownImporter;
+        use crate::typeset::font_bytes_digest;
+
+        fn check(session: &mut QuireSession) -> Vec<(String, String)> {
+            let encoded = session.export_project_archive().unwrap();
+            let project = import_project_archive(&encoded).unwrap();
+            let stored: Vec<_> = project
+                .custom_fonts
+                .items
+                .into_iter()
+                .map(|(id, entry)| (id.0, font_bytes_digest(&entry.bytes)))
+                .collect();
+            assert_eq!(session.archive_font_key(), stored);
+            stored
+        }
+
+        let read = |face: &str| {
+            std::fs::read(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join(format!("../../web/public/fonts/LiberationSerif-{face}.ttf")),
+            )
+            .unwrap()
+        };
+        let mut source = QuireSession::new();
+        assert!(source.archive_font_key().is_empty());
+        source
+            .import_source(&MarkdownImporter, b"# Chapter\n\nA sentence.")
+            .unwrap();
+        let regular = read("Regular");
+        assert!(source.add_user_font_bytes("proof.ttf", regular.clone()) > 0);
+        let initial = check(&mut source);
+        assert_eq!(initial.len(), 1);
+        let archive = source.export_project_archive().unwrap();
+        let mut reopened = QuireSession::new();
+        reopened.load_project_archive(&archive).unwrap();
+        for mut session in [source, reopened] {
+            assert_eq!(check(&mut session), initial);
+            assert!(session.add_user_font_bytes("proof.ttf", regular.clone()) > 0);
+            assert_eq!(check(&mut session), initial);
+            for face in ["Bold", "Italic", "BoldItalic"] {
+                assert!(session.add_user_font_bytes("proof.ttf", read(face)) > 0);
+                assert_ne!(check(&mut session), initial);
+            }
+        }
+    }
+
+    #[test]
+    fn an_archive_at_capacity_can_omit_only_automatic_library_fonts() {
+        use crate::diagnostics::WarningDetail;
+        use crate::importer::MarkdownImporter;
+
+        let font = crate::session::edit_capacity::alternate_font_bytes();
+        let mut session = QuireSession::new();
+        session.add_user_font_bytes("Extra.ttf", font);
+        session
+            .import_source(&MarkdownImporter, b"# Chapter\n\nOnly one face is loaded.")
+            .unwrap();
+        let mut project = session.project().unwrap().clone();
+        let options = ExportFontOptions::archive(true, 0);
+        for limit in [MAX_ARCHIVE_ENTRY_BYTES, MAX_ARCHIVE_TOTAL_BYTES] {
+            let pack = |fonts: &AssetStore| {
+                if fonts.is_empty() {
+                    Ok(Vec::new())
+                } else {
+                    Err(ArchiveError::SizeLimitExceeded(limit))
+                }
+            };
+            let (_, warnings) = session
+                .pack_archive_fonts(&project, &options, pack)
+                .unwrap();
+            assert!(matches!(
+                warnings[0].detail,
+                Some(WarningDetail::FallbackFontsNotEmbedded)
+            ));
+            // If the manuscript or artwork alone exceeds the limit, retrying cannot hide it.
+            assert!(matches!(
+                session.pack_archive_fonts(&project, &options, |_| Err(ArchiveError::SizeLimitExceeded(limit))),
+                Err(ArchiveError::SizeLimitExceeded(bytes)) if bytes == limit
+            ));
+            let prior = std::mem::replace(
+                &mut project.volumes[0].layout.font_family,
+                session.font_families()[0].clone(),
+            );
+            assert!(matches!(
+                session.pack_archive_fonts(&project, &options, pack),
+                Err(ArchiveError::SizeLimitExceeded(bytes)) if bytes == limit
+            ));
+            project.volumes[0].layout.font_family = prior;
+        }
+    }
 
     #[test]
     fn supplemental_rank_and_unique_name_preserve_ordering() {
@@ -1906,10 +2452,10 @@ mod tests {
         // priority in `BTreeMap` order for both rank-0 and ranked supplemental names.
         let mut store = AssetStore::default();
         for base in ["Font.ttf", "~sys-X.ttc", "~sys2-X.ttc"] {
-            let first = unique_archive_font_name(base, &store);
+            let first = unique_archive_font_name(base, &store.items);
             assert_eq!(first, base);
             store.insert(first.clone(), "font/ttf", vec![1]);
-            let second = unique_archive_font_name(base, &store);
+            let second = unique_archive_font_name(base, &store.items);
             assert!(
                 first < second,
                 "collision rename must sort after original: {first:?} vs {second:?}"

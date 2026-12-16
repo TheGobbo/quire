@@ -1,16 +1,10 @@
 /* Impose Options specific controls and schematic sheet diagram primitives. 100% --q-* tokens only. */
 
-.textCommitWrap,
 .stackHeightWrap {
   display: flex;
   flex-direction: column;
   gap: var(--q-space-1);
   flex: 1 1 100%;
-  min-width: 0;
-}
-
-.textCommitWrap > [data-q-slot='input'] {
-  width: 100%;
   min-width: 0;
 }
 
@@ -30,7 +24,11 @@
   flex-direction: column;
   align-items: flex-start;
   gap: var(--q-space-1);
-  margin-block-end: var(--q-space-3);
+  flex: none;
+  max-block-size: 35%;
+  overflow-y: auto;
+  margin-block-start: var(--q-bleed);
+  margin-block-end: var(--q-space-2);
   padding: var(--q-space-2) var(--q-space-3);
   border-radius: var(--q-radius-sm);
   border: var(--q-border-w) solid var(--q-warn-border);
@@ -93,19 +91,16 @@
   pointer-events: none;
 }
 
-.guideLine {
-  stroke: var(--q-guide-nonprint);
+.guideSample {
+  stroke: var(--q-guide-nonprint-bench);
   stroke-width: var(--q-guide-w);
   stroke-dasharray: var(--q-guide-dash-fold);
   fill: none;
 }
 
-.guideBench {
-  stroke: var(--q-guide-nonprint-bench);
-}
-
 /* Imposed sheet page cell: subtle bars + centered serif page number + turned orientation. */
-.dgCell {
+.dgCell,
+.dgCellIn {
   position: absolute;
   left: calc(var(--x-l) * var(--pz));
   top: calc(var(--x-t) * var(--pz));
@@ -113,25 +108,11 @@
   height: calc(var(--x-h) * var(--pz));
   display: grid;
   place-items: center;
-  border: var(--q-border-w) solid var(--q-paper-rule);
   pointer-events: none;
 }
 
-.dgCellIn {
-  position: absolute;
-  inset: 0;
-}
-
-.dgCellTurned > .dgCellIn {
-  transform: rotate(180deg);
-}
-
-.dgCellCw > .dgCellIn {
-  transform: rotate(90deg);
-}
-
-.dgCellCcw > .dgCellIn {
-  transform: rotate(-90deg);
+.dgCell[data-compact] {
+  box-shadow: inset 0 0 0 var(--q-border-w) var(--q-paper-ink-muted);
 }
 
 .dgCellNo {
@@ -227,27 +208,20 @@
 }
 
 .dgBlockLabelFront {
-  justify-content: flex-start;
-  padding-block-start: 10%;
   font-weight: var(--q-weight-regular);
   color: var(--q-paper-ink-muted);
 }
 
-.dgBlockLabelBack {
-  justify-content: flex-end;
-  padding-block-end: 10%;
-}
-
-.dgBlockLabelSmall {
+.dgBlockLabelSmall,
+.dgCell[data-dense] .dgCellNo {
   font-size: var(--q-text-xs);
-  line-height: var(--q-leading-xs);
+  line-height: 1;
 }
 
-.dgBlockLabelTurned > span {
+.dgBlockNumber {
   display: inline-flex;
   flex-direction: column;
   align-items: center;
-  transform: rotate(180deg);
 }
 
 /* Printed marks (collation block, turn-edge accent bar, fold/trim/spine ticks, sewing stations). */
@@ -257,16 +231,7 @@
   top: calc(var(--x-t) * var(--pz));
   width: calc(var(--x-w) * var(--pz));
   height: calc(var(--x-h) * var(--pz));
-  background-color: var(--q-paper-ink);
-  pointer-events: none;
-}
-
-.dgMarkDark {
-  background-color: var(--q-paper-ink-muted);
-}
-
-.dgMarkLight {
-  background-color: var(--q-paper-shade-deep);
+  background-color: currentColor;
 }
 
 .dgMarkAccent {
@@ -276,79 +241,89 @@
 /* Printed mark stroke (fold, trim, spine bounds) at the core's position; the dash comes from
    `markDash`. */
 .markStroke {
-  stroke: var(--q-paper-ink);
+  stroke: currentColor;
   stroke-width: var(--q-border-w-strong);
   fill: none;
 }
 
-.markStrokeDark {
-  stroke: var(--q-paper-ink-muted);
-}
-
-.markStrokeLight {
-  stroke: var(--q-paper-shade-deep);
-}
-
-.dgCrossDark {
-  color: var(--q-paper-ink-muted);
-}
-
-.dgCrossLight {
-  color: var(--q-paper-shade-deep);
-}
-
-.dgCross {
+/* A printed station always wins a click over the sheet or fold underneath. */
+.sheetTargets {
   position: absolute;
-  left: calc(var(--x-l) * var(--pz) - var(--q-space-2));
-  top: calc(var(--x-t) * var(--pz) - var(--q-space-2));
-  width: var(--q-space-4);
-  height: var(--q-space-4);
-  color: var(--q-paper-ink);
-  pointer-events: none;
+  inset: 0;
+  isolation: isolate;
 }
 
-.dgCross::before,
-.dgCross::after {
+/* Keep the ink tone visible inside the linked station outlines. */
+.figure [data-part='sewing'][data-linked] {
+  background: transparent;
+}
+
+/* Enlarge the printed shapes without enlarging the gap between paired stations. */
+.station {
+  position: absolute;
+  left: calc(var(--x-l) * var(--pz));
+  top: calc(var(--x-t) * var(--pz));
+  translate: -50% -50%;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 6px;
+}
+
+.station::before,
+.station > i {
+  grid-area: 1 / 1;
+  background: currentColor;
+}
+
+.station[data-tick]::before {
   content: '';
-  position: absolute;
-  background-color: currentColor;
+  width: 100%;
+  height: var(--q-border-w-strong);
 }
 
-.dgCross::before {
-  inset-block: 0;
-  inset-inline-start: calc(50% - var(--q-border-w) / 2);
-  width: var(--q-border-w);
+.station > i {
+  width: 4px;
+  height: 4px;
 }
 
-.dgCross::after {
-  inset-inline: 0;
-  inset-block-start: calc(50% - var(--q-border-w) / 2);
+.station[data-ring] > i {
+  box-sizing: border-box;
+  width: 5px;
+  height: 5px;
+  border: var(--q-border-w) solid currentColor;
+  border-radius: 50%;
+  background: transparent;
+}
+
+.station[data-tick] > i {
+  width: 6px;
+  height: 6px;
+}
+
+.station[data-compact] {
+  width: 12px;
+}
+
+.station[data-compact] > i {
+  width: 3px;
+  height: 3px;
+}
+
+.station[data-compact][data-ring] > i,
+.station[data-compact][data-tick] > i {
+  width: 4px;
+  height: 4px;
+}
+
+.station[data-dense]::before {
   height: var(--q-border-w);
 }
 
-.dgCross > i {
-  position: absolute;
-  inset: calc(50% - var(--q-space-05) - var(--q-border-w));
-  border-radius: var(--q-radius-round);
-  background-color: currentColor;
-}
-
-.dgCrossSmall {
-  left: calc(var(--x-l) * var(--pz) - var(--q-space-1));
-  top: calc(var(--x-t) * var(--pz) - var(--q-space-1));
-  width: var(--q-space-2);
-  height: var(--q-space-2);
-}
-
-.dgCrossSmall > i {
-  inset: calc(50% - var(--q-border-w));
-}
-
-.dgCrossTick::before,
-.dgCrossTick > i,
-.dgCrossDot::before,
-.dgCrossDot::after {
-  display: none;
+.station[data-dense] > i,
+.station[data-dense][data-tick] > i {
+  width: 2px;
+  height: 2px;
 }
 
 /* Pointer-local tip hit band on the Creep Edge fore-edge line. */
@@ -453,15 +428,6 @@
   box-shadow: var(--q-focus-shadow);
 }
 
-.previewError {
-  padding: var(--q-space-2) var(--q-space-3);
-  border-radius: var(--q-radius-sm);
-  background-color: var(--q-danger-subtle);
-  color: var(--q-danger);
-  font-size: var(--q-text-xs);
-  line-height: var(--q-leading-xs);
-}
-
 /* Stage bar tool groups. */
 .toolRow {
   display: inline-flex;
@@ -470,31 +436,21 @@
 }
 
 @media (forced-colors: active) {
-  .dgCell {
-    border-color: CanvasText;
-  }
-
   .dgCellOne .dgCellNo > b {
     background-color: Highlight;
     color: HighlightText;
   }
 
   .dgMark,
-  .dgMarkDark,
-  .dgMarkLight,
   .dgMarkAccent {
     background-color: CanvasText;
   }
 
-  .markStroke,
-  .markStrokeDark,
-  .markStrokeLight {
+  .markStroke {
     stroke: CanvasText;
   }
 
-  .dgCross,
-  .dgCrossDark,
-  .dgCrossLight {
+  .station {
     color: CanvasText;
   }
 }

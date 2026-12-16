@@ -7,53 +7,25 @@ use crate::diagnostics::StructuredWarning;
 use crate::images::{ImageRole, plate_frame_mm_with_caption};
 use crate::model::{
     AddedPageKind, AssetId, Block, Caption, ChapterHeadingOrnamentPosition, DropCapStyle,
-    ImagePlacement, ImageSpec, Inline, LayoutSpec, LiteraryNode, MM_TO_PT, NodeId, OpeningLeadIn,
+    ImagePlacement, ImageSpec, Inline, LayoutSpec, LiteraryNode, NodeId, OpeningLeadIn,
     OpeningLeadInStyle, PageDirection, PhysicalBook, SourceWritingMode, TextCase, TextDirection,
-    Work, image_source_caption, is_cjk_traditionally_vertical_language, is_rtl_language,
-    split_inline_lines, trim_blank_edge_lines,
+    Work, is_cjk_traditionally_vertical_language, is_rtl_language,
 };
 
 use super::fonts::FontRegistry;
-use super::markup::{
-    PreparedAsset, chapter_label, chapter_ordinals, line_column_pt, resolve_end_page_lines_for_work,
+use super::markup::{PreparedAsset, resolve_end_page_lines_for_work};
+use super::script_fonts::{
+    FontScanText, is_cursive_joining_char, is_ignorable_glyph_char, is_rtl_script_char,
 };
-use super::script_fonts::{is_cursive_joining_char, is_rtl_script_char};
 
-fn first_alphabetic_char(inlines: &[Inline]) -> Option<char> {
-    for inline in inlines {
-        match inline {
-            Inline::Text(s) => {
-                for ch in s.chars() {
-                    if !ch.is_whitespace() {
-                        return ch.is_alphabetic().then_some(ch);
-                    }
-                }
-            }
-            Inline::Emphasis(ch) | Inline::Strong(ch) => {
-                if let Some(c) = first_alphabetic_char(ch) {
-                    return Some(c);
-                }
-            }
-            _ => return None,
-        }
-    }
-    None
-}
-
-fn is_ignorable_glyph_char(ch: char) -> bool {
-    ch.is_whitespace()
-        || ch.is_control()
-        || matches!(ch, '\u{00AD}' | '\u{200B}' | '\u{2060}' | '\u{FEFF}')
-}
-
-struct MissingGlyphTracker {
+pub(crate) struct MissingGlyphTracker {
     checked_chars: HashSet<char>,
     missing_chars: Vec<char>,
     missing_total: usize,
 }
 
 impl MissingGlyphTracker {
-    fn new(capacity: usize) -> Self {
+    pub(crate) fn new(capacity: usize) -> Self {
         Self {
             checked_chars: HashSet::with_capacity(capacity),
             missing_chars: Vec::new(),
@@ -70,15 +42,17 @@ impl MissingGlyphTracker {
         }
     }
 
-    fn scan_str(&mut self, fonts: &FontRegistry, s: &str) {
+    pub(crate) fn scan_str(&mut self, fonts: &FontRegistry, s: &str) -> bool {
+        let before = self.missing_total;
         for ch in s.chars() {
             if !is_ignorable_glyph_char(ch) {
                 self.check_char(fonts, ch);
             }
         }
+        self.missing_total > before
     }
 
-    fn into_warning(self) -> Option<StructuredWarning> {
+    pub(crate) fn into_warning(self) -> Option<StructuredWarning> {
         if self.missing_total == 0 {
             return None;
         }
@@ -95,7 +69,7 @@ impl MissingGlyphTracker {
     }
 }
 
-struct FamilyGlyphTracker<'a> {
+pub(super) struct FamilyGlyphTracker<'a> {
     font_family: &'a str,
     checked_chars: HashSet<char>,
     missing_chars: Vec<char>,
@@ -103,7 +77,7 @@ struct FamilyGlyphTracker<'a> {
 }
 
 impl<'a> FamilyGlyphTracker<'a> {
-    fn new(font_family: &'a str) -> Self {
+    pub(super) fn new(font_family: &'a str) -> Self {
         Self {
             font_family,
             checked_chars: HashSet::with_capacity(64),
@@ -112,7 +86,8 @@ impl<'a> FamilyGlyphTracker<'a> {
         }
     }
 
-    fn scan_str(&mut self, fonts: &FontRegistry, s: &str) {
+    pub(super) fn scan_str(&mut self, fonts: &FontRegistry, s: &str) -> bool {
+        let before = self.missing_total;
         for ch in s.chars() {
             if !is_ignorable_glyph_char(ch)
                 && self.checked_chars.insert(ch)
@@ -124,24 +99,7 @@ impl<'a> FamilyGlyphTracker<'a> {
                 }
             }
         }
-    }
-
-    fn scan_inlines(&mut self, fonts: &FontRegistry, inlines: &[Inline]) {
-        for inline in inlines {
-            match inline {
-                Inline::Text(s) | Inline::Superscript(s) | Inline::Subscript(s) => {
-                    self.scan_str(fonts, s);
-                }
-                Inline::Ruby { base, annotation } => {
-                    self.scan_str(fonts, base);
-                    self.scan_str(fonts, annotation);
-                }
-                Inline::Emphasis(ch) | Inline::Strong(ch) | Inline::Footnote(ch) => {
-                    self.scan_inlines(fonts, ch);
-                }
-                Inline::LineBreak => {}
-            }
-        }
+        self.missing_total > before
     }
 
     fn format_samples(&self) -> String {
@@ -164,7 +122,7 @@ impl<'a> FamilyGlyphTracker<'a> {
         ))
     }
 
-    fn into_code_warning(self) -> Option<StructuredWarning> {
+    pub(super) fn into_code_warning(self) -> Option<StructuredWarning> {
         if self.missing_total == 0 {
             return None;
         }
@@ -174,130 +132,6 @@ impl<'a> FamilyGlyphTracker<'a> {
             self.missing_total,
             samples,
         ))
-    }
-}
-
-/// Inspects loaded faces for `family` via `ttf_parser` (`post.isFixedPitch` with advance-width
-/// fallback for `'i'`, `'M'`, `'0'`) to detect proportional fonts chosen as `monospace_font`.
-fn family_is_fixed_pitch(fonts: &FontRegistry, family: &str) -> bool {
-    let Some(indices) = fonts.family_face_indices_lower(&family.trim().to_lowercase()) else {
-        return true;
-    };
-    let all_fonts = fonts.fonts();
-    let mut checked_any = false;
-    for &idx in indices {
-        let Some(font) = all_fonts.get(idx) else {
-            continue;
-        };
-        let Ok(face) = ttf_parser::Face::parse(font.data().as_slice(), font.index()) else {
-            continue;
-        };
-        checked_any = true;
-        if face.is_monospaced() {
-            return true;
-        }
-        if let (Some(gi), Some(gm), Some(g0)) = (
-            face.glyph_index('i'),
-            face.glyph_index('M'),
-            face.glyph_index('0'),
-        ) && let (Some(wi), Some(wm), Some(w0)) = (
-            face.glyph_hor_advance(gi),
-            face.glyph_hor_advance(gm),
-            face.glyph_hor_advance(g0),
-        ) && wi > 0
-            && wi == wm
-            && wm == w0
-        {
-            return true;
-        }
-    }
-    !checked_any
-}
-
-/// Lazily initialized advance-width measurer for preformatted lines so books without code blocks
-/// pay zero font-parsing overhead and books with code parse the face at most once.
-struct PreformattedLineMeasurer<'a> {
-    face: Option<ttf_parser::Face<'a>>,
-    scale_pt_per_unit: f64,
-    fallback_advance_pt: f64,
-    cache: HashMap<char, f64>,
-}
-
-impl<'a> PreformattedLineMeasurer<'a> {
-    fn for_layout(fonts: &'a FontRegistry, layout: &LayoutSpec) -> Self {
-        let mono_loaded = layout.monospace_font().filter(|m| fonts.has_family(m));
-        let (family, size_pt) = match mono_loaded {
-            Some(mono) => (mono, layout.font_size_pt * 0.9),
-            None => (layout.font_family.trim(), layout.font_size_pt),
-        };
-        let face = fonts
-            .family_face_indices_lower(&family.to_lowercase())
-            .or_else(|| {
-                fonts.family_face_indices_lower(
-                    &crate::model::layout::BUNDLED_DEFAULT_FONT.to_lowercase(),
-                )
-            })
-            .and_then(|indices| {
-                indices
-                    .iter()
-                    .filter_map(|&idx| fonts.fonts().get(idx))
-                    .find_map(|f| ttf_parser::Face::parse(f.data().as_slice(), f.index()).ok())
-            });
-        let scale_pt_per_unit = face
-            .as_ref()
-            .map(|f| {
-                let upem = f64::from(f.units_per_em().max(1));
-                size_pt / upem
-            })
-            .unwrap_or(0.0);
-        let fallback_advance_pt = size_pt * 0.55;
-        Self {
-            face,
-            scale_pt_per_unit,
-            fallback_advance_pt,
-            cache: HashMap::with_capacity(96),
-        }
-    }
-
-    fn char_width_pt(&mut self, ch: char) -> f64 {
-        if let Some(&w) = self.cache.get(&ch) {
-            return w;
-        }
-        let lookup = if ch == '\u{00A0}' { ' ' } else { ch };
-        let w = self
-            .face
-            .as_ref()
-            .and_then(|face| {
-                let gid = face.glyph_index(lookup)?;
-                let adv = face.glyph_hor_advance(gid)?;
-                Some(f64::from(adv) * self.scale_pt_per_unit)
-            })
-            .unwrap_or(self.fallback_advance_pt);
-        self.cache.insert(ch, w);
-        w
-    }
-
-    fn inlines_width_pt(&mut self, inlines: &[Inline]) -> f64 {
-        let mut total = 0.0;
-        for inline in inlines {
-            match inline {
-                Inline::Text(s) | Inline::Superscript(s) | Inline::Subscript(s) => {
-                    for ch in s.chars() {
-                        total += self.char_width_pt(ch);
-                    }
-                }
-                Inline::Ruby { base, .. } => {
-                    for ch in base.chars() {
-                        total += self.char_width_pt(ch);
-                    }
-                }
-                Inline::Emphasis(ch) | Inline::Strong(ch) => {
-                    total += self.inlines_width_pt(ch);
-                }
-                Inline::Footnote(_) | Inline::LineBreak => {}
-            }
-        }
-        total
     }
 }
 
@@ -494,10 +328,6 @@ pub(super) fn collect_content_warnings(
             heading_glyphs = Some(FamilyGlyphTracker::new(hf));
         }
     }
-    let code_glyphs_init = layout
-        .monospace_font()
-        .filter(|m| fonts.has_family(m))
-        .map(FamilyGlyphTracker::new);
     if let DropCapStyle::Typographic {
         font_family: Some(ref dc_font),
         ..
@@ -525,12 +355,6 @@ pub(super) fn collect_content_warnings(
         uses_bold: bool,
         uses_italic: bool,
         uses_scene_break: bool,
-        uses_preformatted: bool,
-        code_glyphs: Option<FamilyGlyphTracker<'a>>,
-        code_measurer: Option<PreformattedLineMeasurer<'a>>,
-        code_exceed_count: usize,
-        code_widest_pt: f64,
-        code_widest_measure_pt: f64,
         rtl_letters: usize,
         ltr_letters: usize,
         missing_glyphs: MissingGlyphTracker,
@@ -594,40 +418,15 @@ pub(super) fn collect_content_warnings(
             node_id: NodeId,
             node_title: &str,
             path_prefix: &[usize],
-            quote_depth: usize,
             blocks: &[Block],
         ) {
             let mut idx = 0usize;
             while idx < blocks.len() {
                 let block = &blocks[idx];
                 match block {
-                    Block::Paragraph {
-                        content: inlines, ..
-                    }
-                    | Block::Heading {
-                        content: inlines, ..
-                    } => self.scan_inlines(inlines),
-                    Block::Preformatted { content, .. } => {
-                        self.uses_preformatted = true;
-                        self.scan_inlines(content);
-                        if let Some(ref mut cg) = self.code_glyphs {
-                            cg.scan_inlines(self.fonts, content);
-                        }
-                        let measure_pt = line_column_pt(self.layout, quote_depth);
-                        let measurer = self.code_measurer.get_or_insert_with(|| {
-                            PreformattedLineMeasurer::for_layout(self.fonts, self.layout)
-                        });
-                        for line in trim_blank_edge_lines(split_inline_lines(content)) {
-                            let width_pt = measurer.inlines_width_pt(&line);
-                            if width_pt > measure_pt + 0.5 {
-                                self.code_exceed_count += 1;
-                                if width_pt > self.code_widest_pt {
-                                    self.code_widest_pt = width_pt;
-                                    self.code_widest_measure_pt = measure_pt;
-                                }
-                            }
-                        }
-                    }
+                    Block::Paragraph { content, .. }
+                    | Block::Heading { content, .. }
+                    | Block::Preformatted { content, .. } => self.scan_inlines(content),
                     Block::SceneBreak => {
                         self.uses_scene_break = true;
                     }
@@ -635,7 +434,7 @@ pub(super) fn collect_content_warnings(
                         let mut next = Vec::with_capacity(path_prefix.len() + 1);
                         next.extend_from_slice(path_prefix);
                         next.push(idx);
-                        self.scan_blocks(node_id, node_title, &next, quote_depth + 1, inner);
+                        self.scan_blocks(node_id, node_title, &next, inner);
                     }
                     Block::List { items, .. } => {
                         for item in items {
@@ -658,26 +457,13 @@ pub(super) fn collect_content_warnings(
                     Block::Image { asset_id, .. } => {
                         let spec = self.image_overrides.get(asset_id);
                         let hidden = spec.is_some_and(|s| s.placement == ImagePlacement::Hidden);
-                        let source = image_source_caption(blocks, idx);
-                        let consumed_caption =
-                            !hidden && matches!(source, Some(Caption::Paired(_)));
-                        let printed = match spec {
-                            Some(s) if !s.occurrence_caption_overrides.is_empty() => {
-                                let mut path = Vec::with_capacity(path_prefix.len() + 1);
-                                path.extend_from_slice(path_prefix);
-                                path.push(idx);
-                                let occ_key = ImageSpec::occurrence_key_path(node_id, &path);
-                                s.resolve_caption_for_key(&occ_key, source)
-                            }
-                            Some(s) => s.resolve_caption(source),
-                            None => source,
-                        };
-                        if !hidden {
-                            match printed {
-                                Some(Caption::Text(c)) => self.scan_str(c, false),
-                                Some(Caption::Paired(inlines)) => self.scan_inlines(inlines),
-                                None => {}
-                            }
+                        let (printed, consumed_caption) = spec
+                            .unwrap_or(ImageSpec::default_ref())
+                            .printed_caption_at(node_id, path_prefix, blocks, idx);
+                        match printed {
+                            Some(Caption::Text(c)) => self.scan_str(c, false),
+                            Some(Caption::Paired(inlines)) => self.scan_inlines(inlines),
+                            None => {}
                         }
                         if let Some(s) = spec
                             && s.placement == ImagePlacement::FullPagePlate
@@ -738,12 +524,6 @@ pub(super) fn collect_content_warnings(
         uses_bold: false,
         uses_italic: false,
         uses_scene_break: false,
-        uses_preformatted: false,
-        code_glyphs: code_glyphs_init,
-        code_measurer: None,
-        code_exceed_count: 0,
-        code_widest_pt: 0.0,
-        code_widest_measure_pt: 0.0,
         rtl_letters: 0,
         ltr_letters: 0,
         missing_glyphs: MissingGlyphTracker::new(256),
@@ -774,19 +554,23 @@ pub(super) fn collect_content_warnings(
         }
     }
     let resolved_titles = work.resolved_titles();
+    let text = FontScanText::new(
+        work,
+        &resolved_titles,
+        image_overrides,
+        emit_dividers,
+        super::SceneArtwork::Prepared(prepared_assets),
+    );
     if emit_dividers {
-        let ancestors_map = work.resolved_ancestor_containers_map(&resolved_titles);
         let mut seen_dividers = HashSet::new();
         for node in nodes {
-            if let Some(ancestors) = ancestors_map.get(&node.id) {
-                for &(anc_id, anc) in ancestors.iter().take(2) {
-                    if seen_dividers.insert((anc_id, anc)) {
-                        scan.scan_str(anc, false);
-                        if !layout.divider_page_assets.contains_key(&anc_id)
-                            && let Some(ref mut hg) = heading_glyphs
-                        {
-                            hg.scan_str(fonts, anc);
-                        }
+            for &(anc_id, anc) in text.dividers(node.id) {
+                if seen_dividers.insert((anc_id, anc)) {
+                    scan.scan_str(anc, false);
+                    if !layout.divider_page_assets.contains_key(&anc_id)
+                        && let Some(ref mut hg) = heading_glyphs
+                    {
+                        hg.scan_str(fonts, anc);
                     }
                 }
             }
@@ -818,26 +602,19 @@ pub(super) fn collect_content_warnings(
     }
 
     let mut skipped_cursive_drop_cap = false;
-    let ordinals = chapter_ordinals(work);
     for node in nodes {
-        let display_title = resolved_titles
-            .get(&node.id)
-            .map(String::as_str)
-            .unwrap_or(node.title.as_str());
+        let display_title = text.title(node);
         scan.scan_str(display_title, false);
         if let Some(ref mut hg) = heading_glyphs {
             hg.scan_str(fonts, display_title);
         }
-        if let Some(label) = ordinals
-            .get(&node.id)
-            .and_then(|&n| chapter_label(layout, work.effective_language(), n, display_title))
-        {
+        if let Some(label) = text.chapter_label(layout, node) {
             scan.scan_str(&label, false);
             if let Some(ref mut hg) = heading_glyphs {
                 hg.scan_str(fonts, &label);
             }
         }
-        scan.scan_blocks(node.id, display_title, &[], 0, &node.blocks);
+        scan.scan_blocks(node.id, display_title, &[], &node.blocks);
         let has_dc = !matches!(layout.drop_cap, DropCapStyle::None)
             || layout
                 .chapter_overrides
@@ -846,47 +623,15 @@ pub(super) fn collect_content_warnings(
                 .is_some();
         if has_dc
             && !skipped_cursive_drop_cap
-            && let Some(Block::Paragraph {
-                content: inlines, ..
-            }) = node
-                .blocks
-                .iter()
-                .find(|b| matches!(b, Block::Paragraph { align: None, .. }))
-            && first_alphabetic_char(inlines).is_some_and(is_cursive_joining_char)
+            && super::markup::opening_letter(node, image_overrides)
+                .is_some_and(is_cursive_joining_char)
         {
             skipped_cursive_drop_cap = true;
         }
     }
-    if scan.uses_scene_break && layout.scene_break_asset.is_none() {
+    if scan.uses_scene_break && !text.prints_scene_artwork(layout) {
         scan.scan_str(&layout.scene_break_glyph, false);
     }
-    if scan.uses_preformatted {
-        match layout.monospace_font() {
-            Some(mono) if !fonts.has_family(mono) => scan
-                .warnings
-                .push(StructuredWarning::monospace_font_fallback(mono.to_string())),
-            Some(mono) => {
-                if !family_is_fixed_pitch(fonts, mono) {
-                    scan.warnings
-                        .push(StructuredWarning::monospace_font_not_fixed_pitch(
-                            mono.to_string(),
-                        ));
-                }
-            }
-            None => scan
-                .warnings
-                .push(StructuredWarning::preformatted_without_monospace_font()),
-        }
-        if scan.code_exceed_count > 0 {
-            scan.warnings
-                .push(StructuredWarning::preformatted_lines_exceed_measure(
-                    scan.code_exceed_count,
-                    scan.code_widest_pt / MM_TO_PT,
-                    scan.code_widest_measure_pt / MM_TO_PT,
-                ));
-        }
-    }
-
     let mut out = scan.warnings;
     if has_body_family && scan.body_alpha_total > 0 && !scan.body_family_covered_any {
         out.push(StructuredWarning::body_font_no_coverage(
@@ -931,11 +676,8 @@ pub(super) fn collect_content_warnings(
     }
 
     let eff_lang = work.effective_language().unwrap_or("");
-    if is_rtl_language(eff_lang) && layout.text_direction == TextDirection::Ltr {
-        out.push(StructuredWarning::book_rtl_text_direction_mismatch(
-            eff_lang.to_string(),
-        ));
-    } else if layout.text_direction == TextDirection::Ltr
+    if !is_rtl_language(eff_lang)
+        && layout.text_direction == TextDirection::Ltr
         && scan.rtl_letters >= 50
         && scan.rtl_letters > scan.ltr_letters.saturating_mul(4)
     {
@@ -955,7 +697,12 @@ pub(super) fn collect_content_warnings(
         ));
     }
 
-    if layout.text_direction == TextDirection::Rtl && layout.page_direction == PageDirection::Ltr {
+    // Structure, preview and print should describe a single direction conflict identically.
+    if let Some(warning) = StructuredWarning::book_rtl_direction_mismatch(eff_lang, book) {
+        out.push(warning);
+    } else if layout.text_direction == TextDirection::Rtl
+        && layout.page_direction == PageDirection::Ltr
+    {
         out.push(StructuredWarning::text_page_direction_mismatch(true));
     } else if layout.text_direction == TextDirection::Ltr
         && layout.page_direction == PageDirection::Rtl
@@ -986,13 +733,6 @@ pub(super) fn collect_content_warnings(
         ));
     }
     if let Some(warning) = heading_glyphs.and_then(FamilyGlyphTracker::into_heading_warning) {
-        out.push(warning);
-    }
-    if scan.uses_preformatted
-        && let Some(warning) = scan
-            .code_glyphs
-            .and_then(FamilyGlyphTracker::into_code_warning)
-    {
         out.push(warning);
     }
     if let Some(warning) = scan.missing_glyphs.into_warning() {

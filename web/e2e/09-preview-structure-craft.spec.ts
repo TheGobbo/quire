@@ -189,7 +189,7 @@ test.describe('Sliding Preview, Exclusion, Keep-with-Next, Auto-Split & Red Path
     // Red path 1: Uploading corrupt garbage as an EPUB shows an error toast & leaves the active book intact
     // (No unsaved edits on baseline, so replace runs immediately without modal friction.)
     await page.getByTestId('ribbon-tab-file').click();
-    await page.getByTestId('ribbon-input-epub').setInputFiles({
+    await page.getByTestId('input-import-file').setInputFiles({
       name: 'corrupt.epub',
       mimeType: 'application/epub+zip',
       buffer: Buffer.from('NOT-A-VALID-EPUB-OR-ZIP-PAYLOAD', 'utf8'),
@@ -201,7 +201,7 @@ test.describe('Sliding Preview, Exclusion, Keep-with-Next, Auto-Split & Red Path
 
     // Red path 1b: Cannot exclude the last remaining printed chapter in a 1-chapter book
     const singleChEpub = buildSampleEpub({ title: 'Sole Chapter', chapters: 1, paragraphsPerChapter: 3 });
-    await page.getByTestId('ribbon-input-epub').setInputFiles({
+    await page.getByTestId('input-import-file').setInputFiles({
       name: 'sole.epub',
       mimeType: 'application/epub+zip',
       buffer: singleChEpub,
@@ -210,7 +210,8 @@ test.describe('Sliding Preview, Exclusion, Keep-with-Next, Auto-Split & Red Path
     await expect(studio).toHaveAttribute('data-quire-last-toast', /Imported "Sole Chapter"/i);
     const onlyExcludeBtn = page.locator('[data-testid^="toggle-exclude-"]').first();
     await onlyExcludeBtn.click();
-    await expect(studio).toHaveAttribute('data-quire-last-toast', /only printed chapter|cannot exclude/i);
+    await expect(studio).toHaveAttribute('data-quire-last-toast', /Each book needs a chapter.*Split into Books/);
+    await expect(onlyExcludeBtn).toHaveAttribute('aria-checked', 'true');
     await expect(page.locator('[data-testid^="excluded-badge-"]')).toHaveCount(0);
 
     // Red path 2: Low-memory profile sets single-volume limit to 500 pp -> oversize book triggers OversizeGuidance
@@ -227,7 +228,7 @@ test.describe('Sliding Preview, Exclusion, Keep-with-Next, Auto-Split & Red Path
       paragraphsPerChapter: 100,
     });
     await page.getByTestId('ribbon-tab-file').click();
-    await page.getByTestId('ribbon-input-epub').setInputFiles({
+    await page.getByTestId('input-import-file').setInputFiles({
       name: 'oversize.epub',
       mimeType: 'application/epub+zip',
       buffer: oversizeEpub,
@@ -238,9 +239,14 @@ test.describe('Sliding Preview, Exclusion, Keep-with-Next, Auto-Split & Red Path
     // Clicking "Raise limit" opens Settings; selecting Unlimited shows explicit warning & clears Oversize block
     await page.getByTestId('oversize-open-settings').click();
     await expect(page.getByTestId('settings-dialog')).toBeVisible();
-    await page.getByTestId('settings-compile-limit').click();
+    const limit = page.getByTestId('settings-compile-limit');
+    const before = (await limit.boundingBox())!;
+    await limit.click();
     await page.getByRole('option', { name: /Unlimited/i }).click();
     await expect(page.getByTestId('settings-compile-limit-warning')).toBeVisible();
+    const after = (await limit.boundingBox())!;
+    expect(Math.abs(after.x - before.x)).toBeLessThanOrEqual(1);
+    expect(Math.abs(after.y - before.y)).toBeLessThanOrEqual(1);
     await page.getByTestId('settings-dialog').getByRole('button', { name: 'Close' }).click();
     await expect(page.getByTestId('oversize-guidance')).toHaveCount(0);
 
@@ -254,3 +260,154 @@ test.describe('Sliding Preview, Exclusion, Keep-with-Next, Auto-Split & Red Path
     await page.getByTestId('settings-dialog').getByRole('button', { name: 'Close' }).click();
   });
 });
+
+test('Inspector links leave an excluded preview and open the printed chapter without changing exclusions', async ({ page }) => {
+  const id = (name: string) => page.getByTestId(name);
+  const studio = await openStudio(page);
+  await id('input-import-file').setInputFiles({
+    name: 'indices.md',
+    mimeType: 'text/markdown',
+    buffer: Buffer.from([
+      '# Opening', 'Front text.',
+      '# Appendix', 'Keep this outside the book.',
+      '# Index A', 'Apples, 3', 'Apricots, 5', 'Avocados, 8',
+      '# Index B', 'Birds, 19', 'Boats, 21', 'Buildings, 22',
+    ].join('\n\n')),
+  });
+  await id('toggle-exclude-2').press('Enter');
+  await expect(id('excluded-badge-2')).toBeVisible();
+  await expect(studio).toHaveAttribute('data-quire-busy', '');
+  await id('ribbon-compile-book').click();
+  await expect(id('spread-toolbar')).toBeVisible();
+  await id('status-warnings').click();
+  for (const [index, chapter] of [3, 4].entries()) {
+    await id('tree-node-2').click();
+    await expect(id('excluded-chapter-banner')).toBeVisible();
+    const jump = id('inspector-warning-page').nth(index);
+    const target = Number((await jump.innerText()).match(/\d+/)?.[0]);
+    await jump.press('Enter');
+    await expect(id(`spread-page-${target}`)).toBeVisible();
+    await expect(id(`tree-node-${chapter}`)).toHaveAttribute('aria-selected', 'true');
+    await expect(id('excluded-badge-2')).toBeVisible();
+  }
+});
+
+for (const width of [390, 1366]) {
+  test(`a printed warning opens its exact source near the end of a long chapter at ${width}px`, async ({ page }) => {
+    const id = (name: string) => page.getByTestId(name);
+    const studio = await openStudio(page, { width, height: 844 });
+    const count = 2270;
+    const target = count - 4;
+    const paragraphs = Array.from({ length: count }, (_, i) =>
+      `Folio ${i + 1} wraps each book in cloth.${i === target ? ' \ue222' : ''}`);
+    await id('input-import-file').setInputFiles({
+      name: 'inventory.md', mimeType: 'text/markdown',
+      buffer: Buffer.from(['# Inventory', ...paragraphs].join('\n\n')),
+    });
+    await expect(id('preview-svg-page-1')).toBeVisible();
+    await expect(studio).toHaveAttribute('data-quire-busy', '');
+    if (!await id('ribbon-compile-book').isVisible()) await id('ribbon-tab-typeset').click();
+    await id('ribbon-compile-book').click();
+    await expect(id('spread-toolbar')).toBeVisible({ timeout: 25_000 });
+    await id('status-warnings').click();
+    const link = id('inspector-warning-page');
+    await expect(link).toHaveAttribute('data-inspector-block', String(target));
+    await link.click();
+    await id('view-mode-edit').click();
+    const paragraph = id(`block-prose-1-${target}`);
+    await expect(paragraph).toBeInViewport();
+    await expect(id(`block-card-1-${target}`)).toHaveClass(/Focused/);
+    await expect(paragraph).toHaveText(paragraphs[target]);
+    await expect(id('block-prose-1-0')).toHaveCount(0);
+    await id('btn-load-earlier-blocks').click();
+    await expect(id(`block-prose-1-${target - 90}`)).toBeAttached();
+    await expect(paragraph).toHaveText(paragraphs[target]);
+    if (width === 390) {
+      await id('phone-return-back').click();
+      await expect(link).toBeFocused();
+    }
+    const edit = page.locator('[data-testid^="inspector-warning-text-"]');
+    await edit.click();
+    await expect(paragraph).toBeInViewport();
+    if (width === 390) {
+      await id('phone-return-back').click();
+      await expect(edit).toBeFocused();
+    }
+  });
+
+  test(`Inspector links keep the named chapter when several share a page at ${width}px`, async ({ page }) => {
+    const id = (name: string) => page.getByTestId(name);
+    const studio = await openStudio(page, { width, height: 844 });
+    await id('input-import-file').setInputFiles({
+      name: 'indices.md',
+      mimeType: 'text/markdown',
+      buffer: Buffer.from([
+        '# Opening', 'Front text.',
+        '# Index A', 'Apples, 3', 'Apricots, 5', 'Avocados, 8',
+        '# Index B', 'Birds, 19', 'Boats, 21', 'Buildings, 22',
+      ].join('\n\n')),
+    });
+    await id('preview-svg-page-1').waitFor();
+    await id('ribbon-tab-typeset').click();
+    await id('btn-more-typeset-options').click();
+    await openOptionsSection(page, 'opener');
+    await id('select-chapter-start').click();
+    await page.getByRole('option', { name: /Same page/i }).click();
+    await page.keyboard.press('Escape');
+    await expect(id('typeset-craft-dialog')).toBeHidden();
+    await expect(studio).toHaveAttribute('data-quire-busy', '');
+    if (!await id('ribbon-compile-book').isVisible()) await id('ribbon-tab-typeset').click();
+    await id('ribbon-compile-book').click();
+    await expect(id('spread-toolbar')).toBeVisible();
+    await id('status-inspector-toggle').click();
+    const links = id('inspector-warning-page');
+    await expect(links).toHaveCount(2);
+    const target = await links.last().getAttribute('data-inspector-page');
+    await expect(links.first()).toHaveAttribute('data-inspector-page', target!);
+    await links.last().click();
+    const printed = id(`spread-page-${target}`);
+    await expect(printed).toBeVisible();
+    if (width === 390) {
+      await expect(id('phone-return-pos')).toHaveText('2 of 2');
+      await id('phone-return-back').click();
+      await expect(links.last()).toBeFocused();
+      await links.last().click();
+      await id('phone-return-next').click();
+      await id('view-mode-edit').click();
+      await expect(id('block-prose-2-0')).toHaveText('Apples, 3');
+    } else {
+      await expect(id('tree-node-3')).toHaveAttribute('aria-selected', 'true');
+      await printed.dblclick();
+      await expect(id('block-prose-3-0')).toHaveText('Birds, 19');
+      await links.first().click();
+      await id('view-mode-edit').click();
+      await expect(id('block-prose-2-0')).toHaveText('Apples, 3');
+    }
+  });
+
+  test(`Inspector actions focus the affected book option or ribbon field at ${width}px`, async ({ page }) => {
+    const id = (name: string) => page.getByTestId(name);
+    await openStudio(page, { width, height: 844 });
+    await id('input-import-file').setInputFiles({
+      name: 'code.md',
+      mimeType: 'text/markdown',
+      buffer: Buffer.from(['# Code', '', '```', 'A'.repeat(160), '```'].join('\n')),
+    });
+    await id('ribbon-tab-typeset').click();
+    const bottom = id('input-margin-bottom');
+    await bottom.fill('4');
+    await bottom.press('Enter');
+    await id('ribbon-compile-book').click();
+    await expect(id('spread-toolbar')).toBeVisible();
+    await id('status-inspector-toggle').click();
+    const warnings = id('inspector-section-warnings');
+    await warnings.getByRole('button', { name: 'Monospace font', exact: true }).click();
+    await expect(id('select-code-font')).toBeFocused();
+    await expect(id('select-code-font')).toBeInViewport();
+    await page.keyboard.press('Escape');
+    await expect(id('typeset-craft-dialog')).toBeHidden();
+    await warnings.getByRole('button', { name: 'Bottom margin', exact: true }).click();
+    await expect(bottom).toBeFocused();
+    await expect(bottom).toBeInViewport();
+  });
+}

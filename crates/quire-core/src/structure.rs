@@ -1,17 +1,22 @@
-use std::collections::{BTreeSet, HashMap, HashSet};
+pub(crate) mod subtitles;
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
 use crate::diagnostics::{BookDiagnostics, SpecialPageKind, StructuredWarning};
+use crate::edit::EditError;
+use crate::error::SpecError;
 use crate::impose::{SignaturePlan, plan_signatures_for_document};
 use crate::model::{
-    AddedPage, AddedPageKind, AddedPagePosition, AddedPageStart, Block, ChapterStart,
+    AddedPage, AddedPageKind, AddedPagePosition, AddedPageStart, AssetId, Block, ChapterStart,
     ContractBounds, DEFAULT_PAPER_CALIPER_MM, Inline, LayoutSpec, LiteraryNode, MM_TO_PT, NodeId,
     NodeKind, PhysicalBook, Project, TocConfig, TocStyle, Work,
     bounds::{
         MAX_PAGE_SUBTITLE_CHARS, MAX_PAGE_TITLE_CHARS, SPLIT_TARGET_PAGES_MAX,
         SPLIT_TARGET_PAGES_MIN,
     },
+    layout::TocPatch,
     plain_lines, validate_text_field,
 };
 use crate::policy::MAX_TITLE_CHARS;
@@ -28,10 +33,10 @@ pub struct PhysicalSplitSpec {
     pub author_line: Option<String>,
     pub node_ids: Vec<NodeId>,
     #[serde(default)]
+    #[cfg_attr(feature = "schemars", schemars(description = "= toc.enabled"))]
     pub include_toc: Option<bool>,
     #[serde(default)]
-    #[cfg_attr(feature = "ts-rs", ts(optional, type = "Partial<TocConfig>"))]
-    pub toc: Option<TocConfig>,
+    pub toc: Option<TocPatch>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -41,6 +46,10 @@ pub struct VolumeEstimate {
     pub title: String,
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub subtitle: Option<String>,
+    /// Pattern producing the printed subtitle. Absent for literal text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub subtitle_pattern: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub author_line: Option<String>,
@@ -149,7 +158,7 @@ impl LeafEstimateTable {
             rows.push(LeafEstimateRow {
                 node_id: node.id,
                 kind: node.kind,
-                word_count: node.word_count(),
+                word_count: node.own_word_count(),
                 raw_pages_with_sink: raw_with,
                 raw_pages_no_sink: raw_no,
                 weight_pages,
@@ -245,15 +254,30 @@ pub fn group_literary_nodes(
     title: String,
     member_ids: &[NodeId],
 ) -> Result<NodeId, String> {
-    if !matches!(kind, NodeKind::Part | NodeKind::Volume | NodeKind::Book) {
-        return Err("container kind must be part, volume, or book".into());
+    group_literary_nodes_with_detail(work, kind, title, member_ids).map_err(EditError::into_message)
+}
+
+pub(crate) fn group_literary_nodes_with_detail(
+    work: &mut Work,
+    kind: NodeKind,
+    title: String,
+    member_ids: &[NodeId],
+) -> Result<NodeId, EditError> {
+    if !kind.is_container() {
+        return Err(EditError::InvalidInput(
+            "container kind must be part, volume, or book".into(),
+        ));
     }
     if title.trim().is_empty() {
-        return Err("container title must not be empty".into());
+        return Err(EditError::InvalidInput(
+            "container title must not be empty".into(),
+        ));
     }
     validate_text_field(&title, "title", MAX_TITLE_CHARS)?;
     if member_ids.is_empty() {
-        return Err("member_ids must not be empty".into());
+        return Err(EditError::InvalidInput(
+            "member_ids must not be empty".into(),
+        ));
     }
 
     let new_id = {
@@ -261,10 +285,10 @@ pub fn group_literary_nodes(
         let mut unique_check = HashSet::with_capacity(member_ids.len());
         for &id in member_ids {
             if !unique_check.insert(id) {
-                return Err(format!("duplicate node_id {} in member_ids", id.0));
+                return Err(format!("duplicate node_id {} in member_ids", id.0).into());
             }
             if !node_map.contains_key(&id) {
-                return Err(format!("unknown node_id {}", id.0));
+                return Err(format!("unknown node_id {}", id.0).into());
             }
         }
         let live_max = node_map.keys().map(|id| id.0).max().unwrap_or(0);
@@ -273,7 +297,7 @@ pub fn group_literary_nodes(
             .unwrap_or(0)
             .max(live_max.saturating_add(1));
         if candidate == u32::MAX || node_map.contains_key(&NodeId(candidate)) {
-            return Err("node ID space exhausted".into());
+            return Err(EditError::InvalidInput("node ID space exhausted".into()));
         }
         NodeId(candidate)
     };
@@ -358,7 +382,9 @@ pub fn group_literary_nodes(
 
     let grouped = try_group_in(&mut work.tree, 0, kind, &mut title_opt, new_id, &unique)?;
     if !grouped {
-        return Err("member_ids must all share the same parent container".into());
+        return Err(EditError::InvalidInput(
+            "member_ids must all share the same parent container".into(),
+        ));
     }
     work.next_node_id = Some(new_id.0.saturating_add(1));
     Ok(new_id)
@@ -373,10 +399,7 @@ pub fn ungroup_literary_node(work: &mut Work, container_id: NodeId) -> Result<us
         target: NodeId,
     ) -> Result<Option<usize>, String> {
         if let Some(pos) = siblings.iter().position(|n| n.id == target) {
-            if !matches!(
-                siblings[pos].kind,
-                NodeKind::Part | NodeKind::Volume | NodeKind::Book
-            ) {
+            if !siblings[pos].kind.is_container() {
                 return Err(format!(
                     "node {} is not a container (part, volume, or book)",
                     target.0
@@ -428,9 +451,20 @@ pub fn update_node_metadata(
     title: Option<String>,
     kind: Option<NodeKind>,
 ) -> Result<bool, String> {
+    update_node_metadata_with_detail(work, node_id, title, kind).map_err(EditError::into_message)
+}
+
+pub(crate) fn update_node_metadata_with_detail(
+    work: &mut Work,
+    node_id: NodeId,
+    title: Option<String>,
+    kind: Option<NodeKind>,
+) -> Result<bool, EditError> {
     if let Some(ref t) = title {
         if t.trim().is_empty() {
-            return Err("node title must not be empty".into());
+            return Err(EditError::InvalidInput(
+                "node title must not be empty".into(),
+            ));
         }
         validate_text_field(t, "title", MAX_TITLE_CHARS)?;
     }
@@ -439,13 +473,13 @@ pub fn update_node_metadata(
         .ok_or_else(|| format!("node {} not found", node_id.0))?;
     if let Some(k) = kind
         && !node.children.is_empty()
-        && !matches!(k, NodeKind::Part | NodeKind::Volume | NodeKind::Book)
+        && !k.is_container()
     {
         return Err(format!(
             "cannot change node {} to non-container kind while it has {} child node(s); ungroup it first",
             node_id.0,
             node.children.len()
-        ));
+        ).into());
     }
     let mut changed = false;
     if let Some(t) = title
@@ -836,45 +870,183 @@ pub(crate) fn split_literary_at_heading_with_kind(
     Ok(delta)
 }
 
-/// Picks the existing volume whose settings the new book at `new_idx` inherits: the one sharing
-/// the most chapters with it, so deleting or reordering books never moves one book's settings
-/// onto another. Both halves of a split volume inherit from it. Ties go to a matching title and
-/// subtitle, then to the nearer position. With no shared chapters, the volume at the same
-/// position is used; the caller falls back to the first volume when there is none.
-fn inherited_volume_index(
+/// A true split can pass settings to both halves. Prefer the most shared chapters,
+/// then the closest name, then the nearer position. With no shared chapters, try
+/// the same position.
+fn overlapping_volume_index(
     prev_volumes: &[PhysicalBook],
-    prev_leaves: &[HashSet<NodeId>],
+    shared: &BTreeMap<usize, usize>,
     new_idx: usize,
-    title: &str,
-    subtitle: Option<&str>,
-    new_leaves: &[NodeId],
+    spec: &PhysicalSplitSpec,
 ) -> Option<usize> {
-    let name_score = |v: &PhysicalBook| {
-        let title_eq = v.title == title;
-        u8::from(title_eq) * 2 + u8::from(title_eq && v.subtitle.as_deref() == subtitle)
-    };
-    let overlap_best = prev_leaves
+    shared
         .iter()
-        .enumerate()
-        .map(|(i, leaves)| {
-            let overlap = new_leaves.iter().filter(|id| leaves.contains(id)).count();
-            (i, overlap)
-        })
-        .filter(|&(_, overlap)| overlap > 0)
-        .max_by_key(|&(i, overlap)| {
+        .max_by_key(|&(&i, &count)| {
+            let prev = &prev_volumes[i];
+            let title_eq = prev.title == spec.title;
+            let subtitle_eq = title_eq && prev.subtitle == spec.subtitle;
             (
-                overlap,
-                name_score(&prev_volumes[i]),
+                count,
+                title_eq,
+                subtitle_eq,
                 std::cmp::Reverse(i.abs_diff(new_idx)),
             )
         })
-        .map(|(i, _)| i);
-    overlap_best.or_else(|| (new_idx < prev_volumes.len()).then_some(new_idx))
+        .map(|(&i, _)| i)
+        .or_else(|| (new_idx < prev_volumes.len()).then_some(new_idx))
+}
+
+/// A boundary move can give a short book more chapters from its neighbour than
+/// it kept. Match the surviving books in order so each keeps its own inserts.
+fn inherited_volume_indices(
+    prev_volumes: &[PhysicalBook],
+    specs: &[PhysicalSplitSpec],
+    previous_leaves: &[Vec<NodeId>],
+) -> Vec<Option<usize>> {
+    let mut owner = HashMap::new();
+    for (i, leaves) in previous_leaves.iter().enumerate() {
+        owner.extend(leaves.iter().map(|&id| (id, i)));
+    }
+
+    let mut shared = vec![BTreeMap::new(); specs.len()];
+    let mut last_draft = vec![0; prev_volumes.len()];
+    for (i, spec) in specs.iter().enumerate() {
+        for id in &spec.node_ids {
+            if let Some(&prior) = owner.get(id) {
+                *shared[i].entry(prior).or_insert(0) += 1;
+                last_draft[prior] = i;
+            }
+        }
+    }
+
+    let mut donors: Vec<_> = shared
+        .iter()
+        .enumerate()
+        .map(|(i, counts)| overlapping_volume_index(prev_volumes, counts, i, &specs[i]))
+        .collect();
+
+    // Edits are independent wherever no previous book crosses a new boundary.
+    // A split elsewhere must not change which books survive a boundary move.
+    let mut prior_books = BTreeSet::new();
+    let mut named = HashMap::new();
+    let mut start = 0;
+    let mut end = 0;
+    for (i, counts) in shared.iter().enumerate() {
+        for &prior in counts.keys() {
+            prior_books.insert(prior);
+            end = end.max(last_draft[prior]);
+            let book = &prev_volumes[prior];
+            if book.title == specs[i].title && book.subtitle == specs[i].subtitle {
+                named
+                    .entry((&book.title, &book.subtitle))
+                    .and_modify(|pair| *pair = None)
+                    .or_insert(Some((i, prior)));
+            }
+        }
+        if i < end {
+            continue;
+        }
+
+        let run = start..i + 1;
+        if prior_books.len() == run.len()
+            && run
+                .clone()
+                .zip(&prior_books)
+                .all(|(idx, prior)| shared[idx].contains_key(prior))
+        {
+            for (idx, &prior) in run.zip(&prior_books) {
+                donors[idx] = Some(prior);
+            }
+        } else if named.values().flatten().count() >= 2 {
+            // A split and a move can leave distinct named books. A single
+            // matching label could simply be the name chosen for a merger.
+            for &(idx, prior) in named.values().flatten() {
+                donors[idx] = Some(prior);
+            }
+        }
+        start = i + 1;
+        prior_books.clear();
+        named.clear();
+    }
+    donors
 }
 
 struct BuiltDraftVolumes {
     volumes: Vec<PhysicalBook>,
     seen_across_books: HashSet<NodeId>,
+    partition_warnings: Vec<StructuredWarning>,
+}
+
+// IDs are local to a book. A split can copy one ID into several books whose
+// inserts are then edited independently. Count what prints, not the stored IDs.
+#[derive(PartialEq, Eq, Hash)]
+enum PrintedInsert<'a> {
+    BlankLeaf,
+    Artwork(&'a AssetId),
+    HalfTitle(Option<&'a str>),
+    Dedication(Option<&'a str>, Option<&'a str>),
+    Epigraph(Option<&'a str>, Option<&'a str>),
+    Credits(Option<&'a str>, Option<&'a str>),
+}
+
+impl<'a> From<&'a AddedPage> for PrintedInsert<'a> {
+    fn from(page: &'a AddedPage) -> Self {
+        let heading = page.heading.as_deref();
+        let text = page.text.as_deref();
+        match (page.kind, &page.asset_id) {
+            (AddedPageKind::BlankLeaf, _) => Self::BlankLeaf,
+            (_, Some(asset)) => Self::Artwork(asset),
+            (AddedPageKind::HalfTitle, _) => Self::HalfTitle(heading.or(text)),
+            (AddedPageKind::Dedication, _) => Self::Dedication(heading, text),
+            (AddedPageKind::Epigraph, _) => {
+                Self::Epigraph(text.or(heading), page.source.as_deref())
+            }
+            (AddedPageKind::Credits, _) => Self::Credits(heading, text),
+        }
+    }
+}
+
+fn split_added_pages_warning(
+    work: &Work,
+    node_map: &HashMap<NodeId, &LiteraryNode>,
+    before: &[PhysicalBook],
+    after: &[PhysicalBook],
+) -> Option<StructuredWarning> {
+    let mut pages = before
+        .iter()
+        .flat_map(|book| &book.layout.added_pages)
+        .filter(|p| p.enabled)
+        .peekable();
+    pages.peek()?;
+    let ancestors = pages
+        .any(|p| matches!(p.position, AddedPagePosition::AfterDivider { .. }))
+        .then(|| work.ancestor_containers_map());
+    let mut copies = HashMap::<PrintedInsert, [usize; 2]>::new();
+    for (side, books) in [before, after].into_iter().enumerate() {
+        let mut seen = HashSet::new();
+        for book in books {
+            // Only the first book containing a divider prints its inserts.
+            let mut printing = ancestors
+                .as_ref()
+                .map(|trails| volume_dividers(book, node_map, trails))
+                .unwrap_or_default();
+            printing.retain(|id| seen.insert(*id));
+            for page in &book.layout.added_pages {
+                if !page.enabled
+                    || matches!(page.position, AddedPagePosition::AfterDivider { node_id } if !printing.contains(&node_id))
+                {
+                    continue;
+                }
+                copies.entry(page.into()).or_default()[side] += 1;
+            }
+        }
+    }
+    let (mut removed, mut added) = (0, 0);
+    for [old, new] in copies.into_values() {
+        removed += old.saturating_sub(new);
+        added += new.saturating_sub(old);
+    }
+    (removed > 0 || added > 0).then(|| StructuredWarning::split_added_pages_changed(removed, added))
 }
 
 /// Validates and constructs draft physical volumes from explicit split specs.
@@ -883,25 +1055,17 @@ struct BuiltDraftVolumes {
 fn build_draft_volumes(
     work: &Work,
     prev_volumes: &[PhysicalBook],
-    specs: Vec<PhysicalSplitSpec>,
+    mut specs: Vec<PhysicalSplitSpec>,
     subtitle_pattern: Option<&str>,
     node_map: &HashMap<NodeId, &LiteraryNode>,
     reading_pos: &HashMap<NodeId, usize>,
-    first_group_title: impl Fn(NodeId) -> Option<String>,
-) -> Result<BuiltDraftVolumes, String> {
+) -> Result<BuiltDraftVolumes, SpecError> {
     if specs.is_empty() {
-        return Err("at least one physical volume split is required".into());
+        return Err(SpecError::Structure(
+            "at least one physical volume split is required".into(),
+        ));
     }
 
-    let prev_leaves: Vec<HashSet<NodeId>> = prev_volumes
-        .iter()
-        .map(|v| {
-            Work::expand_node_ids_with_map(&v.node_ids, node_map)
-                .unwrap_or_else(|_| v.node_ids.clone())
-                .into_iter()
-                .collect()
-        })
-        .collect();
     let fallback_layout = prev_volumes
         .first()
         .map(|v| v.layout.clone())
@@ -916,73 +1080,73 @@ fn build_draft_volumes(
         .unwrap_or(DEFAULT_PAPER_CALIPER_MM);
 
     let total_books = specs.len();
+    let pattern = subtitle_pattern
+        .map(|text| subtitles::Pattern::new(work, text, total_books))
+        .transpose()?;
+    let mut generated = Vec::with_capacity(total_books);
     let mut seen_across_books: HashSet<NodeId> = HashSet::new();
     let mut prev_book_last_pos: Option<usize> = None;
-    let mut volumes = Vec::with_capacity(total_books);
 
-    for (idx, spec) in specs.into_iter().enumerate() {
-        let title = if spec.title.trim().is_empty() {
-            if subtitle_pattern.is_some() && !work.metadata.title.trim().is_empty() {
-                work.metadata.title.clone()
-            } else {
-                return Err(format!("physical book {} title must not be empty", idx + 1));
+    for (idx, spec) in specs.iter_mut().enumerate() {
+        if spec.title.trim().is_empty() {
+            if subtitle_pattern.is_none() || work.metadata.title.trim().is_empty() {
+                return Err(SpecError::MissingBookTitle(idx as u32 + 1));
             }
-        } else {
-            spec.title
-        };
-        validate_text_field(&title, "split.title", MAX_TITLE_CHARS)?;
-        if let Some(ref sub) = spec.subtitle {
-            validate_text_field(sub, "split.subtitle", MAX_PAGE_SUBTITLE_CHARS)?;
+            spec.title.clone_from(&work.metadata.title);
         }
+        validate_text_field(&spec.title, "split.title", MAX_TITLE_CHARS)?;
         if let Some(ref auth) = spec.author_line {
             validate_text_field(auth, "split.author_line", MAX_PAGE_TITLE_CHARS)?;
         }
         if spec.node_ids.is_empty() {
-            return Err(format!("physical book {} has empty node_ids", idx + 1));
+            return Err(SpecError::Structure(format!(
+                "physical book {} has empty node_ids",
+                idx + 1
+            )));
         }
         let expanded_ids = Work::expand_node_ids_with_map(&spec.node_ids, node_map)?;
         if expanded_ids.is_empty() {
-            return Err(format!(
+            return Err(SpecError::Structure(format!(
                 "physical book {} resolved to zero content nodes",
                 idx + 1
-            ));
+            )));
         }
         let mut seen_in_book: HashSet<NodeId> = HashSet::with_capacity(expanded_ids.len());
         let mut prev_pos: Option<(NodeId, usize)> = None;
         for &nid in &expanded_ids {
             if !seen_in_book.insert(nid) {
-                return Err(format!(
+                return Err(SpecError::Structure(format!(
                     "physical book {} contains duplicate node_id {}",
                     idx + 1,
                     nid.0
-                ));
+                )));
             }
             if !seen_across_books.insert(nid) {
-                return Err(format!(
+                return Err(SpecError::Structure(format!(
                     "node_id {} appears in more than one physical book (overlapping splits)",
                     nid.0
-                ));
+                )));
             }
             if let Some(&pos) = reading_pos.get(&nid) {
                 if let Some((prev_id, pp)) = prev_pos
                     && pos < pp
                 {
-                    return Err(format!(
+                    return Err(SpecError::Structure(format!(
                         "physical book {} node_ids must be in reading order (node {} precedes node {})",
                         idx + 1,
                         nid.0,
                         prev_id.0
-                    ));
+                    )));
                 }
                 if prev_pos.is_none()
                     && let Some(prev_max) = prev_book_last_pos
                     && pos < prev_max
                 {
-                    return Err(format!(
+                    return Err(SpecError::Structure(format!(
                         "physical book {} must follow physical book {} in reading order",
                         idx + 1,
                         idx
-                    ));
+                    )));
                 }
                 prev_pos = Some((nid, pos));
             }
@@ -991,66 +1155,99 @@ fn build_draft_volumes(
             prev_book_last_pos = Some(last_p);
         }
 
-        let resolved_subtitle = match spec.subtitle {
-            Some(s) => Some(s),
-            None => subtitle_pattern.map(|pat| {
-                let vol_label = expanded_ids
-                    .first()
-                    .and_then(|id| first_group_title(*id))
-                    .unwrap_or_default();
-                pat.replace("{n}", &(idx + 1).to_string())
-                    .replace("{total}", &total_books.to_string())
-                    .replace("{volume}", &vol_label)
-            }),
-        };
-        if let Some(ref sub) = resolved_subtitle {
+        spec.node_ids = expanded_ids;
+        generated.push(spec.subtitle.is_none());
+        if let Some(ref sub) = spec.subtitle {
             validate_text_field(sub, "split.subtitle", MAX_PAGE_SUBTITLE_CHARS)?;
+        } else if let Some(pattern) = &pattern {
+            spec.subtitle = pattern.render(idx, &spec.node_ids)?;
         }
+    }
 
-        let prev = inherited_volume_index(
-            prev_volumes,
-            &prev_leaves,
-            idx,
-            &title,
-            resolved_subtitle.as_deref(),
-            &expanded_ids,
-        )
-        .map(|i| &prev_volumes[i]);
-        let mut toc = match spec.toc {
-            Some(explicit_toc) => {
-                explicit_toc.validate()?;
-                explicit_toc
-            }
-            None => prev.map(|v| v.toc.clone()).unwrap_or_default(),
-        };
-        if let Some(inc) = spec.include_toc {
-            toc.enabled = inc;
+    let previous_leaves: Vec<_> = prev_volumes
+        .iter()
+        .map(|book| {
+            Work::expand_node_ids_with_map(&book.node_ids, node_map)
+                .unwrap_or_else(|_| book.node_ids.clone())
+        })
+        .collect();
+    let donors = inherited_volume_indices(prev_volumes, &specs, &previous_leaves);
+    let mut retained = vec![false; prev_volumes.len()];
+    let mut volumes = Vec::with_capacity(total_books);
+    for (idx, (spec, donor)) in specs.into_iter().zip(donors).enumerate() {
+        let prev = donor.map(|i| &prev_volumes[i]);
+        let toc = prev
+            .map(|v| v.toc.clone())
+            .unwrap_or_default()
+            .with_patch(spec.include_toc, spec.toc)?;
+        let mut imposition = prev
+            .map(|v| v.imposition.clone())
+            .unwrap_or_else(|| fallback_imposition.clone());
+        if let Some(i) = donor
+            && previous_leaves[i] == spec.node_ids
+        {
+            retained[i] = true;
+        } else {
+            imposition.clear_book_selection();
         }
 
         volumes.push(PhysicalBook {
             id: (idx + 1) as u32,
-            title,
-            subtitle: resolved_subtitle,
+            title: spec.title,
+            subtitle: spec.subtitle,
+            subtitle_pattern: subtitle_pattern
+                .filter(|_| generated[idx])
+                .map(str::to_owned),
             author_line: spec
                 .author_line
                 .or_else(|| prev.and_then(|v| v.author_line.clone()))
                 .or_else(|| work.metadata.authors.first().cloned()),
-            node_ids: expanded_ids,
+            node_ids: spec.node_ids,
             toc,
             layout: prev
                 .map(|v| v.layout.clone())
                 .unwrap_or_else(|| fallback_layout.clone()),
-            imposition: prev
-                .map(|v| v.imposition.clone())
-                .unwrap_or_else(|| fallback_imposition.clone()),
+            imposition,
             paper_caliper_mm: prev.map(|v| v.paper_caliper_mm).unwrap_or(fallback_caliper),
         });
     }
 
+    // Name each affected source book once, even when it was split into
+    // many pieces or merged into a book with a different settings donor.
+    let mut partition_warnings = Vec::new();
+    partition_warnings.extend(split_added_pages_warning(
+        work,
+        node_map,
+        prev_volumes,
+        &volumes,
+    ));
+    for (book, kept) in prev_volumes.iter().zip(retained) {
+        if !kept {
+            partition_warnings.extend(StructuredWarning::book_print_selection_reset(book));
+        }
+    }
     Ok(BuiltDraftVolumes {
+        partition_warnings,
         volumes,
         seen_across_books,
     })
+}
+
+/// Partition-wide warnings belong on the first estimate in both preview and apply.
+fn append_partition_warnings(
+    estimates: &mut [VolumeEstimate],
+    changes: Vec<StructuredWarning>,
+    omitted: &[u32],
+) {
+    let Some(first) = estimates.first_mut() else {
+        return;
+    };
+    let unassigned = (!omitted.is_empty())
+        .then(|| StructuredWarning::unassigned_chapters(omitted.len(), omitted));
+    for sw in unassigned.into_iter().chain(changes) {
+        first.warnings.push(sw.message.clone());
+        first.structured_warnings.push(sw);
+    }
 }
 
 /// Appends span-skip warnings to each volume estimate when non-boilerplate nodes were skipped
@@ -1099,8 +1296,8 @@ fn append_skipped_span_warnings(
 /// - expanding any container (`Volume`/`Part`/`Book`) IDs into their constituent content nodes,
 /// - rejecting empty titles, duplicate/overlapping node IDs, and out-of-reading-order splits,
 /// - warning when non-boilerplate chapters are omitted from all physical books,
-/// - carrying layout, imposition, TOC, and caliper settings over from the existing volume each
-///   new book shares the most chapters with (see `inherited_volume_index`).
+/// - keeping each book's settings and inserts when moving boundaries between surviving books,
+///   falling back to shared chapters for additions and deletions (see `inherited_volume_indices`).
 pub fn set_physical_splits(
     project: &mut Project,
     specs: Vec<PhysicalSplitSpec>,
@@ -1123,6 +1320,7 @@ pub fn set_physical_splits_with_pattern(
         subtitle_pattern,
         &BTreeSet::new(),
     )
+    .map_err(String::from)
 }
 
 pub(crate) fn set_physical_splits_with_pattern_and_exclusions(
@@ -1130,13 +1328,14 @@ pub(crate) fn set_physical_splits_with_pattern_and_exclusions(
     specs: Vec<PhysicalSplitSpec>,
     subtitle_pattern: Option<&str>,
     excluded: &BTreeSet<NodeId>,
-) -> Result<Vec<VolumeEstimate>, String> {
+) -> Result<Vec<VolumeEstimate>, SpecError> {
     let Some(work) = project.work() else {
-        return Err("physical volume splits are only available for literary projects".into());
+        return Err(SpecError::Structure(
+            "physical volume splits are only available for literary projects".into(),
+        ));
     };
 
     let node_map = work.node_map();
-    let ancestors_map = work.ancestor_containers_map();
     let reading_order = work.reading_order_nodes();
     let reading_pos: HashMap<NodeId, usize> = reading_order
         .iter()
@@ -1155,12 +1354,6 @@ pub(crate) fn set_physical_splits_with_pattern_and_exclusions(
         subtitle_pattern,
         &node_map,
         &reading_pos,
-        |id| {
-            ancestors_map
-                .get(&id)
-                .and_then(|trail| trail.first())
-                .map(|(_, t)| (*t).to_string())
-        },
     )?;
 
     project.volumes = built.volumes;
@@ -1177,13 +1370,7 @@ pub(crate) fn set_physical_splits_with_pattern_and_exclusions(
     );
 
     let omitted_chapters = unassigned_non_boilerplate_nodes_excluding(project, excluded);
-    if !omitted_chapters.is_empty()
-        && let Some(first) = estimates.first_mut()
-    {
-        let sw = StructuredWarning::unassigned_chapters(omitted_chapters.len(), &omitted_chapters);
-        first.warnings.push(sw.message.clone());
-        first.structured_warnings.push(sw);
-    }
+    append_partition_warnings(&mut estimates, built.partition_warnings, &omitted_chapters);
 
     Ok(estimates)
 }
@@ -1727,26 +1914,23 @@ pub(crate) fn volume_printing_dividers(
     vol: &PhysicalBook,
     continued_containers: &BTreeSet<NodeId>,
 ) -> HashSet<NodeId> {
-    let node_map = work.node_map();
-    let ancestors_map = work.ancestor_containers_map();
-    let expanded = Work::expand_node_ids_with_map(&vol.node_ids, &node_map)
-        .unwrap_or_else(|_| vol.node_ids.clone());
-    let nodes = volume_nodes_with_index(&expanded, &node_map, &ancestors_map);
-    let max_container_depth = nodes
-        .iter()
-        .map(|(_, trail)| trail.len())
-        .max()
-        .unwrap_or(0)
-        .min(2);
-    let mut printing = HashSet::new();
-    for (_node, trail) in nodes {
-        for &(anc_id, _) in &trail[..trail.len().min(max_container_depth)] {
-            if !continued_containers.contains(&anc_id) {
-                printing.insert(anc_id);
-            }
-        }
-    }
+    let mut printing = volume_dividers(vol, &work.node_map(), &work.ancestor_containers_map());
+    printing.retain(|id| !continued_containers.contains(id));
     printing
+}
+
+fn volume_dividers(
+    vol: &PhysicalBook,
+    node_map: &HashMap<NodeId, &LiteraryNode>,
+    ancestors_map: &HashMap<NodeId, Vec<(NodeId, &str)>>,
+) -> HashSet<NodeId> {
+    let expanded = Work::expand_node_ids_with_map(&vol.node_ids, node_map)
+        .unwrap_or_else(|_| vol.node_ids.clone());
+    expanded
+        .iter()
+        .filter_map(|id| ancestors_map.get(id))
+        .flat_map(|trail| trail.iter().take(2).map(|(id, _)| *id))
+        .collect()
 }
 
 /// Walks a volume's divider pages, listed added pages, and chapters with the ancestor, depth, and
@@ -2290,7 +2474,7 @@ fn estimate_volume_pagination_indexed<'a>(
     let mut seen_containers: HashSet<&str> = HashSet::new();
     let mut leaves = Vec::with_capacity(nodes.len());
     for (node, trail) in &nodes {
-        words = words.saturating_add(node.word_count());
+        words = words.saturating_add(node.own_word_count());
         for (_, title) in *trail {
             if seen_containers.insert(*title) {
                 containers.push((*title).to_string());
@@ -2706,6 +2890,7 @@ pub fn build_compiled_toc_preview(
 
 struct PlannedAutoSplits {
     specs: Vec<PhysicalSplitSpec>,
+    subtitle_pattern: Option<String>,
     container_warnings: Vec<StructuredWarning>,
 }
 
@@ -2752,6 +2937,7 @@ fn split_segment_balanced(seg_nodes: &[(NodeId, f64)], usable_target: f64) -> Ve
 #[allow(clippy::too_many_arguments)]
 fn plan_auto_splits_from_table(
     work: &Work,
+    previous: &[PhysicalBook],
     layout: &LayoutSpec,
     table: &LeafEstimateTable,
     expanded: &[NodeId],
@@ -2773,7 +2959,7 @@ fn plan_auto_splits_from_table(
     let front_pages = if layout.include_title_page { 2.0 } else { 0.0 };
     let usable_target = (target - front_pages).max(16.0);
 
-    let mut chunks: Vec<(Option<String>, Vec<NodeId>)> = Vec::new();
+    let mut chunks: Vec<Vec<NodeId>> = Vec::new();
     let mut container_warnings: Vec<StructuredWarning> = Vec::new();
 
     if respect_containers {
@@ -2807,31 +2993,27 @@ fn plan_auto_splits_from_table(
         }
 
         let mut cur_ids: Vec<NodeId> = Vec::new();
-        let mut cur_label: Option<String> = None;
         let mut cur_pages = 0.0f64;
         let unit_count = units.len();
 
         for (unit_idx, (unit_key, unit_nodes, unit_pages)) in units.into_iter().enumerate() {
-            let unit_title = unit_key.as_ref().map(|(_, t)| t.clone());
             if unit_nodes.len() > 1 && unit_pages > usable_target * 1.18 {
                 if !cur_ids.is_empty() {
-                    chunks.push((cur_label.take(), std::mem::take(&mut cur_ids)));
+                    chunks.push(std::mem::take(&mut cur_ids));
                     cur_pages = 0.0;
                 }
                 let split = split_segment_balanced(&unit_nodes, usable_target);
                 if split.len() > 1
-                    && let Some(ref cname) = unit_title
+                    && let Some((_, cname)) = unit_key
                 {
                     container_warnings.push(StructuredWarning::split_container_exceeded(
-                        cname.clone(),
+                        cname,
                         unit_pages.round() as usize,
                         target_pages,
                         split.len(),
                     ));
                 }
-                for c in split {
-                    chunks.push((unit_title.clone(), c));
-                }
+                chunks.extend(split);
                 continue;
             }
 
@@ -2842,17 +3024,14 @@ fn plan_auto_splits_from_table(
                 usable_target
             };
             if !cur_ids.is_empty() && cur_pages + unit_pages > limit {
-                chunks.push((cur_label.take(), std::mem::take(&mut cur_ids)));
+                chunks.push(std::mem::take(&mut cur_ids));
                 cur_pages = 0.0;
-            }
-            if cur_label.is_none() {
-                cur_label = unit_title;
             }
             cur_ids.extend(unit_nodes.into_iter().map(|(id, _)| id));
             cur_pages += unit_pages;
         }
         if !cur_ids.is_empty() {
-            chunks.push((cur_label, cur_ids));
+            chunks.push(cur_ids);
         }
     } else {
         let mut all_nodes = Vec::with_capacity(expanded.len());
@@ -2862,45 +3041,34 @@ fn plan_auto_splits_from_table(
                 .ok_or_else(|| format!("unknown node_id {}", id.0))?;
             all_nodes.push((id, row.weight_pages * scale));
         }
-        for c in split_segment_balanced(&all_nodes, usable_target) {
-            chunks.push((None, c));
-        }
+        chunks = split_segment_balanced(&all_nodes, usable_target);
     }
 
-    let total_books = chunks.len();
     let base_title = title_prefix
         .filter(|s| !s.is_empty())
         .unwrap_or(&work.metadata.title);
-    let sub_pat = subtitle_pattern.unwrap_or("Book {n}");
-
-    let specs: Vec<PhysicalSplitSpec> = chunks
+    let subtitle_pattern = subtitle_pattern.or_else(|| {
+        (chunks.len() > 1).then(|| subtitles::active_pattern(previous).unwrap_or("Book {n}"))
+    });
+    let specs = chunks
         .into_iter()
         .enumerate()
-        .map(|(i, (seg_container, ids))| {
-            let vol_label = seg_container
-                .or_else(|| {
-                    ids.first()
-                        .and_then(|id| table.get(*id))
-                        .and_then(|row| row.group_title.clone())
-                })
-                .unwrap_or_default();
-            let subtitle = sub_pat
-                .replace("{n}", &(i + 1).to_string())
-                .replace("{total}", &total_books.to_string())
-                .replace("{volume}", &vol_label);
-            PhysicalSplitSpec {
-                title: base_title.to_string(),
-                subtitle: Some(subtitle),
-                author_line: work.metadata.authors.first().cloned(),
-                node_ids: ids,
-                include_toc: None,
-                toc: None,
-            }
+        .map(|(i, node_ids)| PhysicalSplitSpec {
+            title: base_title.to_string(),
+            subtitle: previous
+                .get(i)
+                .filter(|book| book.subtitle_pattern.is_none())
+                .and_then(|book| book.subtitle.clone()),
+            author_line: work.metadata.authors.first().cloned(),
+            node_ids,
+            include_toc: None,
+            toc: None,
         })
         .collect();
 
     Ok(PlannedAutoSplits {
         specs,
+        subtitle_pattern: subtitle_pattern.map(str::to_owned),
         container_warnings,
     })
 }
@@ -2975,7 +3143,7 @@ fn estimate_volume_from_table(
 
     let mut structured_warnings = Vec::new();
     if spine_mm > crate::policy::SPINE_THICKNESS_WARNING_MM {
-        structured_warnings.push(StructuredWarning::spine_thick(
+        structured_warnings.push(StructuredWarning::printed_spine_thick(
             spine_mm,
             crate::policy::SPINE_THICKNESS_WARNING_MM,
             false,
@@ -2997,6 +3165,7 @@ fn estimate_volume_from_table(
         volume_id: vol.id,
         title: vol.title.clone(),
         subtitle: vol.subtitle.clone(),
+        subtitle_pattern: vol.subtitle_pattern.clone(),
         author_line: vol.author_line.clone(),
         chapter_count,
         node_count: vol.node_ids.len(),
@@ -3035,6 +3204,8 @@ pub fn preview_explicit_splits_from_table(
         compile_limits,
         &BTreeSet::new(),
     )
+    .map(|(report, _)| report)
+    .map_err(String::from)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3047,9 +3218,11 @@ pub(crate) fn preview_explicit_splits_from_table_with_exclusions(
     state_version: u64,
     compile_limits: Option<(usize, usize)>,
     excluded: &BTreeSet<NodeId>,
-) -> Result<SplitPreviewReport, String> {
+) -> Result<(SplitPreviewReport, Vec<PhysicalBook>), SpecError> {
     let Some(work) = project.work() else {
-        return Err("physical volume splits are only available for literary projects".into());
+        return Err(SpecError::Structure(
+            "physical volume splits are only available for literary projects".into(),
+        ));
     };
     let node_map = work.node_map();
     let reading_pos: HashMap<NodeId, usize> = table
@@ -3071,33 +3244,26 @@ pub(crate) fn preview_explicit_splits_from_table_with_exclusions(
         subtitle_pattern,
         &node_map,
         &reading_pos,
-        |id| table.get(id).and_then(|row| row.group_title.clone()),
     )?;
 
-    let mut seen_containers_before: BTreeSet<NodeId> = BTreeSet::new();
+    let continued = Project::containers_continued_for(work, &built.volumes, &node_map);
+    let empty_continued = BTreeSet::new();
     let mut estimates = Vec::with_capacity(built.volumes.len());
     let mut leaf_page_map: HashMap<NodeId, usize> = HashMap::new();
 
     for vol in &built.volumes {
-        let mut continued = BTreeSet::new();
-        let mut vol_containers = BTreeSet::new();
-        for nid in &vol.node_ids {
-            if let Some(row) = table.get(*nid) {
-                for (cid, _) in &row.ancestor_trail {
-                    vol_containers.insert(*cid);
-                    if seen_containers_before.contains(cid) {
-                        continued.insert(*cid);
-                    }
-                }
-            }
-        }
-        let (est, per_leaf) =
-            estimate_volume_from_table(vol, table, &node_map, scale, &continued, compile_limits);
+        let (est, per_leaf) = estimate_volume_from_table(
+            vol,
+            table,
+            &node_map,
+            scale,
+            continued.get(&vol.id).unwrap_or(&empty_continued),
+            compile_limits,
+        );
         for (nid, pages) in per_leaf {
             leaf_page_map.insert(nid, pages);
         }
         estimates.push(est);
-        seen_containers_before.extend(vol_containers);
     }
 
     append_skipped_span_warnings(
@@ -3131,18 +3297,13 @@ pub(crate) fn preview_explicit_splits_from_table_with_exclusions(
         })
         .collect();
 
-    if !unassigned_non_boilerplate.is_empty()
-        && let Some(first) = estimates.first_mut()
-    {
-        let sw = StructuredWarning::unassigned_chapters(
-            unassigned_non_boilerplate.len(),
-            &unassigned_non_boilerplate,
-        );
-        first.warnings.push(sw.message.clone());
-        first.structured_warnings.push(sw);
-    }
+    append_partition_warnings(
+        &mut estimates,
+        built.partition_warnings,
+        &unassigned_non_boilerplate,
+    );
 
-    Ok(SplitPreviewReport {
+    let report = SplitPreviewReport {
         dry_run: true,
         state_version,
         volumes: estimates,
@@ -3150,7 +3311,8 @@ pub(crate) fn preview_explicit_splits_from_table_with_exclusions(
         unassigned_node_ids,
         bounds: ContractBounds::current(),
         suggestion: None,
-    })
+    };
+    Ok((report, built.volumes))
 }
 
 /// Evaluates an auto-split suggestion without mutating `project`, using the cached per-leaf table.
@@ -3180,6 +3342,8 @@ pub fn preview_auto_splits_from_table(
         compile_limits,
         &BTreeSet::new(),
     )
+    .map(|(report, _)| report)
+    .map_err(String::from)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3195,12 +3359,14 @@ pub(crate) fn preview_auto_splits_from_table_with_exclusions(
     state_version: u64,
     compile_limits: Option<(usize, usize)>,
     excluded: &BTreeSet<NodeId>,
-) -> Result<SplitPreviewReport, String> {
+) -> Result<(SplitPreviewReport, Vec<PhysicalBook>), SpecError> {
     let Some(work) = project.work() else {
-        return Err("auto-splitting is only available for literary projects".into());
+        return Err(SpecError::Structure(
+            "auto-splitting is only available for literary projects".into(),
+        ));
     };
     if node_ids.is_empty() {
-        return Err("node_ids must not be empty".into());
+        return Err(SpecError::Structure("node_ids must not be empty".into()));
     }
     let expanded = work.expand_node_ids(node_ids)?;
     let layout = project
@@ -3210,6 +3376,7 @@ pub(crate) fn preview_auto_splits_from_table_with_exclusions(
         .unwrap_or_default();
     let planned = plan_auto_splits_from_table(
         work,
+        &project.volumes,
         &layout,
         table,
         &expanded,
@@ -3220,11 +3387,11 @@ pub(crate) fn preview_auto_splits_from_table_with_exclusions(
         respect_containers,
     )?;
 
-    let mut report = preview_explicit_splits_from_table_with_exclusions(
+    let (mut report, volumes) = preview_explicit_splits_from_table_with_exclusions(
         project,
         table,
         planned.specs,
-        None,
+        planned.subtitle_pattern.as_deref(),
         scale,
         state_version,
         compile_limits,
@@ -3284,7 +3451,7 @@ pub(crate) fn preview_auto_splits_from_table_with_exclusions(
         warnings: suggestion_warnings,
         structured_warnings: suggestion_structured_warnings,
     });
-    Ok(report)
+    Ok((report, volumes))
 }
 
 /// Automatically partitions `node_ids` into balanced physical books targeting `target_pages` each.
@@ -3311,6 +3478,7 @@ pub fn auto_split_physical_books(
         respect_containers,
         &BTreeSet::new(),
     )
+    .map_err(String::from)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3323,22 +3491,26 @@ pub(crate) fn auto_split_physical_books_with_exclusions(
     calibration_scale: Option<f64>,
     respect_containers: bool,
     excluded: &BTreeSet<NodeId>,
-) -> Result<Vec<VolumeEstimate>, String> {
+) -> Result<Vec<VolumeEstimate>, SpecError> {
     if !(SPLIT_TARGET_PAGES_MIN..=SPLIT_TARGET_PAGES_MAX).contains(&target_pages) {
-        return Err(format!(
+        return Err(SpecError::Structure(format!(
             "target_pages must be between {SPLIT_TARGET_PAGES_MIN} and {SPLIT_TARGET_PAGES_MAX} (got {target_pages})"
-        ));
+        )));
     }
     if node_ids.is_empty() {
-        return Err("node_ids must not be empty".into());
+        return Err(SpecError::Structure("node_ids must not be empty".into()));
     }
     let Some(work) = project.work() else {
-        return Err("auto-splitting is only available for literary projects".into());
+        return Err(SpecError::Structure(
+            "auto-splitting is only available for literary projects".into(),
+        ));
     };
 
     let expanded = work.expand_node_ids(node_ids)?;
     if expanded.is_empty() {
-        return Err("node_ids resolved to zero content nodes".into());
+        return Err(SpecError::Structure(
+            "node_ids resolved to zero content nodes".into(),
+        ));
     }
 
     let layout = project
@@ -3350,6 +3522,7 @@ pub(crate) fn auto_split_physical_books_with_exclusions(
     let table = LeafEstimateTable::build(work, &layout);
     let planned = plan_auto_splits_from_table(
         work,
+        &project.volumes,
         &layout,
         &table,
         &expanded,
@@ -3360,8 +3533,12 @@ pub(crate) fn auto_split_physical_books_with_exclusions(
         respect_containers,
     )?;
 
-    let mut estimates =
-        set_physical_splits_with_pattern_and_exclusions(project, planned.specs, None, excluded)?;
+    let mut estimates = set_physical_splits_with_pattern_and_exclusions(
+        project,
+        planned.specs,
+        planned.subtitle_pattern.as_deref(),
+        excluded,
+    )?;
     if (scale - 1.0).abs() > 1e-6 {
         let scaled = summarize_volumes_with_scale(project, scale);
         for (est, sc) in estimates.iter_mut().zip(scaled) {
@@ -3408,7 +3585,7 @@ pub fn summarize_volumes_with_scale(project: &Project, scale: f64) -> Vec<Volume
                 let mut warnings = Vec::new();
                 let mut structured_warnings = Vec::new();
                 if spine_mm > crate::policy::SPINE_THICKNESS_WARNING_MM {
-                    let sw = StructuredWarning::spine_thick(
+                    let sw = StructuredWarning::printed_spine_thick(
                         spine_mm,
                         crate::policy::SPINE_THICKNESS_WARNING_MM,
                         true,
@@ -3420,6 +3597,7 @@ pub fn summarize_volumes_with_scale(project: &Project, scale: f64) -> Vec<Volume
                     volume_id: vol.id,
                     title: vol.title.clone(),
                     subtitle: vol.subtitle.clone(),
+                    subtitle_pattern: vol.subtitle_pattern.clone(),
                     author_line: vol.author_line.clone(),
                     chapter_count: 0,
                     node_count: 0,
@@ -3469,7 +3647,7 @@ pub fn summarize_volumes_with_scale(project: &Project, scale: f64) -> Vec<Volume
                     let mut warnings = Vec::new();
                     let mut structured_warnings = Vec::new();
                     if spine_mm > crate::policy::SPINE_THICKNESS_WARNING_MM {
-                        let sw = StructuredWarning::spine_thick(
+                        let sw = StructuredWarning::printed_spine_thick(
                             spine_mm,
                             crate::policy::SPINE_THICKNESS_WARNING_MM,
                             false,
@@ -3489,6 +3667,7 @@ pub fn summarize_volumes_with_scale(project: &Project, scale: f64) -> Vec<Volume
                         volume_id: vol.id,
                         title: vol.title.clone(),
                         subtitle: vol.subtitle.clone(),
+                        subtitle_pattern: vol.subtitle_pattern.clone(),
                         author_line: vol.author_line.clone(),
                         chapter_count,
                         node_count: expanded.len(),

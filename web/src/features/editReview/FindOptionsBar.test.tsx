@@ -4,18 +4,20 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '@/i18n';
 import { createStudioStore } from '@/state/store/createStudioStore';
-import { createMockClient, makeFile } from '@/state/store/testHarness';
+import { createMockClient, makeChapter, makeFile } from '@/state/store/testHarness';
 import { StudioStoreContext } from '@/state/studioStore';
+import { EditScope } from './EditScope';
 import { FindOptionsBar } from './FindOptionsBar';
-import { QuickFindBar } from './QuickFindBar';
+import { TextEditView } from '@/features/canvas/TextEditView';
 
 describe('FindOptionsBar & QuickFindBar skip invalidation', () => {
   afterEach(() => {
     document.body.innerHTML = '';
     vi.useRealTimers();
+    vi.restoreAllMocks();
   });
 
-  it('clears skippedKeys on every Find option toggle (Aa, ab, T, current chapter)', async () => {
+  it('clears skippedKeys on every Find option and scope change', async () => {
     const client = createMockClient();
     const handle = createStudioStore({
       createClient: async () => client,
@@ -43,6 +45,7 @@ describe('FindOptionsBar & QuickFindBar skip invalidation', () => {
         <I18nProvider initialLocale="en">
           <StudioStoreContext.Provider value={store}>
             <FindOptionsBar onOptionChange={onOptionChange} />
+            <EditScope />
           </StudioStoreContext.Provider>
         </I18nProvider>,
       );
@@ -53,6 +56,8 @@ describe('FindOptionsBar & QuickFindBar skip invalidation', () => {
       'find-whole-word',
       'find-include-titles',
       'find-scope-current',
+      'edit-scope-book',
+      'edit-scope-manuscript',
     ]) {
       store.getState().patchEditTool({
         skippedKeys: ['1:0:0'],
@@ -66,11 +71,45 @@ describe('FindOptionsBar & QuickFindBar skip invalidation', () => {
       expect(store.getState().editTool.skippedKeys, `${testId} must clear skippedKeys`).toEqual([]);
       expect(store.getState().editTool.skipsResetChapter).toBeNull();
     }
-    expect(onOptionChange).toHaveBeenCalledTimes(4);
+    expect(onOptionChange).toHaveBeenCalledTimes(3);
 
     act(() => {
       root.unmount();
     });
+    handle.dispose();
+  });
+
+  it('keeps both search filters reversible when the query changes', () => {
+    const handle = createStudioStore({
+      createClient: async () => createMockClient(),
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    act(() => {
+      root.render(
+        <I18nProvider initialLocale="en">
+          <StudioStoreContext.Provider value={store}>
+            <FindOptionsBar />
+          </StudioStoreContext.Provider>
+        </I18nProvider>,
+      );
+    });
+    for (const findQuery of ['\u05b0', '\u064e', '\u093f', '…', '2', 'ΟΣ']) {
+      act(() => {
+        store.getState().patchEditTool({ findQuery, wholeWord: true, caseSensitive: true });
+      });
+      for (const id of ['find-case-sensitive', 'find-whole-word']) {
+        const button = container.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!;
+        expect(button.getAttribute('aria-disabled'), findQuery).not.toBe('true');
+        act(() => button.click());
+        expect(button.getAttribute('aria-pressed')).toBe('false');
+      }
+    }
+    act(() => root.unmount());
     handle.dispose();
   });
 
@@ -92,7 +131,7 @@ describe('FindOptionsBar & QuickFindBar skip invalidation', () => {
               after: 'New word',
               count: 1,
               segments: [
-                { text: 'Old', after: 'New', ordinal: 0 },
+                { text: 'Old', after: 'New', ordinal: 0, plain_start: 0, plain_end: 3 },
                 { text: ' word' },
               ],
             },
@@ -100,7 +139,14 @@ describe('FindOptionsBar & QuickFindBar skip invalidation', () => {
         : [],
       state_version: opts.dryRun ? 1 : 2,
     }));
-    const client = createMockClient({ replaceText });
+    const client = createMockClient({
+      replaceText,
+      readChapter: async (id) => {
+        const chapter = makeChapter(id);
+        chapter.blocks[0].text = 'Old word';
+        return chapter;
+      },
+    });
     const handle = createStudioStore({
       createClient: async () => client,
       localStorage: null,
@@ -111,6 +157,7 @@ describe('FindOptionsBar & QuickFindBar skip invalidation', () => {
     await store.getState().connectClient();
     await store.getState().importManuscript(makeFile('qf.epub', [0x50, 0x4b, 0x03, 0x04]));
 
+    await store.getState().selectNode(1, true);
     store.getState().openQuickFind();
     store.getState().patchEditTool({
       findQuery: 'Old',
@@ -122,12 +169,16 @@ describe('FindOptionsBar & QuickFindBar skip invalidation', () => {
     const container = document.createElement('div');
     document.body.appendChild(container);
     const root = createRoot(container);
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 100, 20));
+    vi.spyOn(document, 'elementFromPoint').mockImplementation(() =>
+      container.querySelector('mark[aria-current=true]'),
+    );
 
     act(() => {
       root.render(
         <I18nProvider initialLocale="en">
           <StudioStoreContext.Provider value={store}>
-            <QuickFindBar />
+            <TextEditView />
           </StudioStoreContext.Provider>
         </I18nProvider>,
       );
@@ -142,7 +193,8 @@ describe('FindOptionsBar & QuickFindBar skip invalidation', () => {
       '[data-testid="btn-quick-find-replace-one"]',
     );
     expect(replaceOneBtn).not.toBeNull();
-    expect(replaceOneBtn!.disabled).toBe(false);
+    await act(async () => { await vi.advanceTimersToNextFrame(); });
+    expect(replaceOneBtn!.matches(':disabled, [aria-disabled="true"]')).toBe(false);
 
     await act(async () => {
       replaceOneBtn!.click();

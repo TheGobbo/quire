@@ -5,17 +5,19 @@ use serde_json::{Value, json};
 use quire_core::batch_zip::{MAX_BATCH_FILES, MAX_BATCH_INPUT_BYTES};
 use quire_core::command::{
     ApplyBookAssetBatchCommand, ConfigureImageArgs, CoreCommand, CoreOutput, InspectImagesArgs,
-    ReplaceBookAssetCommand, StageBookAssetBatchCommand,
+    ReplaceBookAssetCommand, SetImageDpiCapsArgs, StageBookAssetBatchCommand,
 };
 use quire_core::error::SessionError;
 use quire_core::images::{
-    AssetBatchPayload, MAX_IMAGE_ASSET_BYTES, StagedBatchFileInput, image_mime_to_ext,
+    AssetBatchFileRange, AssetBatchManifest, AssetBatchPayload, MAX_IMAGE_ASSET_BYTES,
+    StagedBatchFileInput, image_mime_to_ext,
 };
 use quire_core::library_rules::sanitize_filename;
 
+use crate::host::HostOpError;
 use crate::mcp::args::{
-    ApplyAssetBatchMcpArgs, ExportBookAssetMcpArgs, OutputPathMcpArgs, ReplaceBookAssetMcpArgs,
-    StageAssetBatchMcpArgs,
+    ApplyAssetBatchMcpArgs, BatchFileMcpArg, ExportBookAssetMcpArgs, OutputPathMcpArgs,
+    ReplaceBookAssetMcpArgs, StageAssetBatchMcpArgs,
 };
 use crate::mcp::io::{
     guess_image_mime_from_filename, resolve_input_bytes_opt, resolve_output_path, write_output_file,
@@ -23,10 +25,66 @@ use crate::mcp::io::{
 use crate::mcp::validate::parse_args;
 use crate::mcp::{HttpContext, McpServer, McpToolError};
 
+fn packed_batch(
+    files: Option<Vec<BatchFileMcpArg>>,
+    upload: Option<&str>,
+    http_ctx: Option<&HttpContext>,
+) -> Result<AssetBatchPayload, McpToolError> {
+    let ctx =
+        http_ctx.ok_or_else(|| McpToolError::invalid_input("batch byte ranges require HTTP"))?;
+    let files =
+        files.ok_or_else(|| McpToolError::invalid_input("bundle_upload_id requires files"))?;
+    if files.is_empty() || files.len() > MAX_BATCH_FILES {
+        return Err(McpToolError::invalid_input(format!(
+            "expected 1 to {MAX_BATCH_FILES} batch files"
+        )));
+    }
+    let mut ranges = Vec::with_capacity(files.len());
+    for file in files {
+        let (Some(byte_offset), Some(byte_len)) = (file.byte_offset, file.byte_len) else {
+            return Err(McpToolError::invalid_input(
+                "each batch file requires byte_offset and byte_len",
+            ));
+        };
+        if file.path.is_some() || file.upload_id.is_some() || file.base64_data.is_some() {
+            return Err(McpToolError::invalid_input(
+                "batch byte ranges exclude individual file sources",
+            ));
+        }
+        ranges.push(AssetBatchFileRange {
+            filename: file.filename,
+            mime: file.mime,
+            byte_offset,
+            byte_len,
+            declared_size_bytes: file.declared_size_bytes,
+        });
+    }
+    let read = |source: &mut dyn std::io::Read, size| {
+        AssetBatchManifest::new(ranges, size)
+            .map_err(HostOpError::invalid_input)?
+            .read(source)
+            .map_err(|e| HostOpError::io(format!("read batch upload: {e}")))
+    };
+    Ok(match upload {
+        Some(id) => {
+            ctx.files
+                .read_upload_for_session(id, &ctx.session_id, |mut source, size| {
+                    read(&mut source, size)
+                })?
+        }
+        None => read(&mut std::io::empty(), 0)?,
+    })
+}
+
 impl McpServer {
     pub(super) fn tool_inspect_images(&mut self, args: &Value) -> Result<Value, McpToolError> {
         let parsed: InspectImagesArgs = parse_args(args)?;
         self.run_json_command(CoreCommand::InspectImages(parsed))
+    }
+
+    pub(super) fn tool_set_image_dpi_caps(&mut self, args: &Value) -> Result<Value, McpToolError> {
+        let parsed: SetImageDpiCapsArgs = parse_args(args)?;
+        self.run_json_command(CoreCommand::SetImageDpiCaps(parsed))
     }
 
     pub(super) fn tool_configure_image(&mut self, args: &Value) -> Result<Value, McpToolError> {
@@ -68,7 +126,20 @@ impl McpServer {
         http_ctx: Option<&HttpContext>,
     ) -> Result<Value, McpToolError> {
         let parsed: StageAssetBatchMcpArgs = parse_args(args)?;
-        let payload = if let Some(files) = parsed.files {
+        let packed = parsed.bundle_upload_id.is_some()
+            || parsed.files.as_ref().is_some_and(|files| {
+                files
+                    .iter()
+                    .any(|file| file.byte_offset.is_some() || file.byte_len.is_some())
+            });
+        let payload = if packed {
+            if parsed.input.has_source() || parsed.input.filename.is_some() {
+                return Err(McpToolError::invalid_input(
+                    "batch byte ranges exclude a single ZIP source",
+                ));
+            }
+            packed_batch(parsed.files, parsed.bundle_upload_id.as_deref(), http_ctx)?
+        } else if let Some(files) = parsed.files {
             if parsed.input.has_source() {
                 return Err(McpToolError::invalid_input(
                     "pass either 'files' or a single ZIP archive source, not both",
@@ -171,6 +242,7 @@ impl McpServer {
         self.run_json_command(CoreCommand::ApplyBookAssetBatch(
             ApplyBookAssetBatchCommand {
                 batch_id: parsed.batch_id,
+                dry_run: Some(parsed.dry_run),
                 selected_asset_ids: parsed.selected_asset_ids,
                 expected_state_version: parsed.expected_state_version,
             },

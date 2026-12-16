@@ -9,14 +9,17 @@ import ptBrMessages from '@/i18n/locales/pt-BR.json';
 import { formatSmartTypographyToast } from '@/state/store/editorSlice';
 import {
   countReportWarnings,
+  formatBookChanges,
   formatByteLimit,
   formatStructuredWarning,
+  formatStructuredWarningAtPage,
   humanizeError,
   humanizeMarkupError,
   isInformationalWarning,
   toStructuredList,
 } from './humanizeError';
 import {
+  parseErrorDetail,
   QuireError,
   type ErrorReason,
   type MarkupErrorDetail,
@@ -82,6 +85,26 @@ function expectLocalized(err: QuireError, expected: (t: typeof en.t) => string) 
 const MIB = 1024 * 1024;
 
 describe('humanizeError', () => {
+  it('keeps the recovery filename in diagnostics and localizes the warning in every locale', () => {
+    const raw = 'Restore failed. Preserve the hidden backup .Face.ttf.backup-1-2 in the same folder.';
+    const error = new QuireError(raw, 'recovery_required');
+    expectLocalized(error, (t) => t('errors.recoveryRequired'));
+    expect(humanizeError(error, en.t).rawIsCause).toBe(true);
+  });
+
+  it('names one affected book and keeps a many-book notice short without losing either print setting', () => {
+    const reset = (id: number, range: boolean, schedule: boolean): StructuredWarning => ({
+      code: 'general', informational: false, message: '',
+      detail: { kind: 'book_print_selection_reset', volume_id: id, page_range: range, custom_signatures: schedule },
+    });
+    const one = reset(7, true, false);
+    expect(formatBookChanges([one], en)).toBe('Book 7 · Page range reset.');
+    expect(formatBookChanges([one, reset(8, true, false)], en)).toBe('2 books · Page range reset.');
+    expect(formatBookChanges([one, reset(8, false, true)], en)).toBe(
+      '2 books · Page range and custom signatures reset.',
+    );
+  });
+
   it('reads no English error prose: humanizeError.ts has no word-bearing regex literals', () => {
     const path = new URL('./humanizeError.ts', import.meta.url);
     const source = ts.createSourceFile('humanizeError.ts', readFileSync(path, 'utf8'), ts.ScriptTarget.Latest);
@@ -106,9 +129,11 @@ describe('humanizeError', () => {
       ['bad_manifest', 'errors.archiveCauseBadManifest'],
       ['unsupported_version', 'errors.archiveCauseUnsupportedVersion'],
       ['missing_asset', 'errors.archiveCauseMissingAsset'],
-      ['archive_size_limit', 'errors.archiveCauseSizeLimit'],
       ['unsafe_path', 'errors.archiveCauseUnsafePath'],
       ['pdf_invalid', 'errors.archiveCauseCorruptPdf'],
+      ['pdf_encrypted', 'errors.pdfEncrypted'],
+      ['pdf_empty', 'errors.pdfEmpty'],
+      ['pdf_too_large', 'errors.pdfCauseTooLarge'],
     ];
     for (const [reason, cause] of causes) {
       expectLocalized(new QuireError('project archive failed: x', 'archive_failed', { reason }), (t) =>
@@ -117,6 +142,12 @@ describe('humanizeError', () => {
     }
     expectLocalized(new QuireError('project archive failed: io', 'archive_failed'), (t) =>
       t('errors.archiveFailed'),
+    );
+    expectLocalized(new QuireError('x', 'archive_failed', { reason: 'archive_size_limit' }), (t) =>
+      t('errors.archiveCauseSizeLimit'),
+    );
+    expectLocalized(new QuireError('x', 'invalid_input', { reason: 'archive_size_limit' }), (t) =>
+      t('errors.editArchiveLimit'),
     );
     expect(
       humanizeError(
@@ -129,6 +160,17 @@ describe('humanizeError', () => {
   it('formats range violations from the field, bounds, and unit the core reports', () => {
     const range = (r: RangeViolation) =>
       new QuireError('reworded range prose', 'invalid_input', { reason: 'invalid_settings', range: r });
+    expectLocalized(range({ field: 'page_range', min: 1, max: 16, unit: 'pages', got: 19 }), (t) =>
+      t('impose.pageRangeError.exceeds', { page: 19, total: 16 }),
+    );
+    expectLocalized(
+      new QuireError('wrong order', 'invalid_input', { reason: 'invalid_page_range' }),
+      (t) => t('impose.pageRangeError.syntax'),
+    );
+    expectLocalized(
+      new QuireError('too long', 'invalid_input', { reason: 'too_many_selected_pages', limit: 140 }),
+      (t) => t('warn.pageRangeTooManyPages', { limit: 140 }),
+    );
     expect(
       humanizeError(range({ field: 'trim_width_mm', min: 50, max: 500, unit: 'mm', got: 10 }), en.t)
         .message,
@@ -147,7 +189,7 @@ describe('humanizeError', () => {
       range({ field: 'volume title', min: 1, max: 300, unit: 'characters', got: 301 }),
       (t) =>
         t('errors.valueBetween', {
-          field: t('errors.field.volumeTitle'),
+          field: t('pageDesign.bookTitle'),
           min: '1',
           max: `300 ${t('errors.field.characters')}`,
         }),
@@ -166,6 +208,34 @@ describe('humanizeError', () => {
         max: '20',
       });
     });
+  });
+
+  it('names each text control and gives the maximum without a redundant zero, including indexed pages', () => {
+    const labels: Record<string, MessageKey> = {
+      'toc.title': 'typeset.tocTitle',
+      'scene_break_glyph': 'typeset.sceneBreak',
+      'chapter_label_text': 'bookOpt.labelText',
+      'volume subtitle': 'pageDesign.subtitle',
+      'volume author_line': 'pageDesign.authorLine',
+      end_page_title: 'pageDesign.endTitle',
+      end_page_subtitle: 'pageDesign.endSubtitle',
+      'added_pages[0].name': 'pageDesign.name',
+      'added_pages[11].source': 'pageDesign.source',
+      'added_pages[2].text': 'pageDesign.tabText',
+      name: 'preset.exportNameLabel',
+      description: 'preset.exportDescLabel',
+      title: 'structure.nodeTitle',
+      'split.subtitle_pattern': 'structure.subtitlePattern',
+      'split.author_line': 'structure.volumeAuthor',
+    };
+    for (const [path, key] of Object.entries(labels)) {
+      for (const field of [path, 'patch.' + path]) {
+        const error = new QuireError('Technical detail', 'invalid_input', {
+          range: { field, unit: 'characters', min: 0, max: 127, got: 132 },
+        });
+        expectLocalized(error, (t) => t('errors.maxCharacters', { field: t(key), max: 127 }));
+      }
+    }
   });
 
   it('labels every numeric layout field the core range-checks in all five locales', () => {
@@ -333,15 +403,18 @@ describe('humanizeError', () => {
       ['empty_file', 'errors.emptyFile'],
       ['combine_pdf_or_quire', 'errors.combineUnsupportedPdfOrQuire'],
       ['append_pdf_or_quire', 'errors.appendUnsupportedPdfOrQuire'],
+      ['replace_pdf_or_quire', 'errors.replaceUnsupportedPdfOrQuire'],
+      ['replacement_expired', 'errors.replacementExpired'],
     ];
     for (const [reason, key] of sentences) {
       for (const code of ['invalid_input', 'import_failed'] as const) {
         expectLocalized(new QuireError('reworded rejection', code, { reason }), (t) => t(key));
       }
     }
-    expect(
-      humanizeError(new QuireError('x', 'invalid_input', { reason: 'quire_as_source' }), en.t).message,
-    ).toContain('Open .quire');
+    const archive = new QuireError('x', 'invalid_input', { reason: 'quire_as_source' });
+    for (const { code, tr } of ALL) {
+      expect(humanizeError(archive, tr.t).message, code).toContain(tr.t('file.openFile'));
+    }
     expectLocalized(
       new QuireError('reworded', 'invalid_input', { reason: 'combine_too_many_files', limit: 200 }),
       (t) => t('errors.combineTooManyFiles', { max: 200 }),
@@ -350,6 +423,65 @@ describe('humanizeError', () => {
       new QuireError('reworded', 'invalid_input', { reason: 'combine_too_large', limit: 256 * MIB }),
       (t) => t('errors.combineTooLarge', { size: formatByteLimit(256 * MIB, t) }),
     );
+  });
+
+  it('localizes the font admission code even when filenames and engine messages change', () => {
+    for (const [font_admission_code, key] of [
+      ['invalid_filename', 'errors.fontFilename'],
+      ['zip_rejected', 'errors.fontZipRejected'],
+      ['invalid_container', 'errors.fontRejected'],
+      ['open_type_parse_failed', 'errors.fontRejected'],
+      ['future_code', 'errors.fontRejected'],
+    ] as const) {
+      const detail = parseErrorDetail({ font_admission_code });
+      const error = new QuireError('unrecognized rust detail', 'invalid_input', detail);
+      expectLocalized(error, (t) => t(key));
+    }
+    for (const invalid of [undefined, null, true, [], '', 42]) {
+      expect(parseErrorDetail({ font_admission_code: invalid })).toEqual({});
+    }
+  });
+
+  it('locates an untitled book in the pending split and labels the text constraints', () => {
+    for (const id of [1, 4, 18]) {
+      const error = new QuireError('unrecognized rust detail', 'invalid_input',
+        parseErrorDetail({ reason: 'missing_book_title', volume_id: id }));
+      expectLocalized(error, (t) => t('errors.missingBookTitle', { id }));
+    }
+    for (const field of ['split.title', 'split.author_line', 'split.subtitle', 'split.subtitle_pattern']) {
+      const error = new QuireError('unrecognized rust detail', 'invalid_input', {
+        range: { field, min: 0, max: 180, unit: 'characters', got: 200 },
+      });
+      for (const { tr } of ALL) {
+        const result = humanizeError(error, tr.t);
+        expect(result.message).not.toContain('split.');
+        expect(result.message).toContain('180');
+      }
+    }
+  });
+
+  it('keeps the PDF operation, source page and policy limit from the wire in every locale', () => {
+    const stages = {
+      pdf_import_failed: 'errors.pdfImportFailed',
+      archive_failed: 'errors.archiveFailedWithCause',
+      impose_failed: 'errors.imposeFailed',
+    } as const;
+    for (const [code, stage] of Object.entries(stages)) {
+      const detail = parseErrorDetail({ reason: 'pdf_page_tree_limit', limit: 83 });
+      expectLocalized(new QuireError('unrecognized rust detail', code, detail), (t) =>
+        t(stage, { cause: t('errors.pdfPageTreeLimit', { limit: 83 }) }),
+      );
+    }
+    for (const [page, mib] of [[1, 7], [123, 32]]) {
+      const detail = parseErrorDetail({ reason: 'pdf_page_content_limit', page, limit: mib * MIB });
+      const err = new QuireError('unrecognized rust detail', 'impose_failed', detail);
+      expectLocalized(err, (t) =>
+        t('errors.imposeFailed', { cause: t('errors.pdfPageContentLimit', { page, mib }) }),
+      );
+    }
+    for (const page of [0, -1, 1.5, '5', NaN]) {
+      expect(parseErrorDetail({ page }).page).toBeUndefined();
+    }
   });
 
   it('localizes PDF, typesetting, and imposition stage failures by reason', () => {
@@ -371,6 +503,9 @@ describe('humanizeError', () => {
     expectLocalized(new QuireError('x', 'invalid_input', { reason: 'invalid_impose_option' }), (t) =>
       t('errors.imposeFailed', { cause: t('errors.imposeCauseInvalidOption') }),
     );
+    expectLocalized(new QuireError('x', 'invalid_input', { reason: 'would_empty_book' }), (t) =>
+      t('errors.wouldEmptyBook', { dialog: t('structure.explicitTitle') }),
+    );
     expectLocalized(new QuireError('x', 'invalid_input', { reason: 'signature_index_min' }), (t) =>
       t('errors.signatureIndexMin'),
     );
@@ -388,6 +523,10 @@ describe('humanizeError', () => {
     );
     expectLocalized(new QuireError('x', 'invalid_input', { reason: 'missing_asset' }), (t) =>
       t('errors.assetNotFound'),
+    );
+    expectLocalized(
+      new QuireError('x', 'invalid_input', { reason: 'image_pixel_limit', limit: 42_000_000 }),
+      (t) => t('errors.imagePixelLimit', { max: 42 }),
     );
     expectLocalized(
       new QuireError('x', 'invalid_input', { reason: 'image_too_large', limit: 64 * MIB }),
@@ -461,6 +600,10 @@ describe('humanizeError', () => {
       ['nothing_to_redo', 'errors.nothingToRedo'],
       ['node_not_found', 'errors.nodeNotFound'],
       ['asset_not_found', 'errors.assetNotFound'],
+      ['bookshelf_changed', 'errors.bookshelfChanged'],
+      ['local_asset_library_changed', 'errors.localAssetLibraryChanged'],
+      ['asset_library_changed', 'errors.assetLibraryChanged'],
+      ['font_library_changed', 'errors.assetLibraryChanged'],
       ['stale_preview', 'errors.stalePreview'],
       ['plain_newline_unsupported', 'errors.plainNewlineUnsupported'],
       ['forbidden', 'errors.requestBlocked'],
@@ -470,7 +613,10 @@ describe('humanizeError', () => {
       ['request_timeout', 'errors.requestTimeout'],
       ['wasm_panic', 'errors.engineCrashed'],
       ['wasm_oom', 'errors.outOfMemory'],
+      ['invalid_response', 'errors.invalidResponse'],
       ['network_error', 'errors.serverUnreachable'],
+      ['io_error', 'errors.storageAccess'],
+      ['file_read_failed', 'errors.fileReadFailed'],
     ];
     for (const [code, key] of cases) {
       expectLocalized(new QuireError('reworded core prose', code), (t) => t(key));
@@ -496,16 +642,78 @@ describe('humanizeError', () => {
   });
 
 
+  it.each(ALL)('locates print warnings once per source page in $code', ({ tr }) => {
+    const hidden: StructuredWarning = {
+      code: 'creep_clips_page', message: 'raw', informational: false, page: 17,
+      detail: { kind: 'creep_clips_page', hidden_signatures: [1], loss_mm: 12 },
+    };
+    const text = formatStructuredWarning(hidden, tr);
+    expect(formatStructuredWarningAtPage(hidden, tr)).toBe(`${tr.t('canvas.pageNum', { page: 17 })} · ${text}`);
+    expect(formatStructuredWarningAtPage({ ...hidden, page: null }, tr)).toBe(text);
+    for (const detail of [
+      { kind: 'source_pdf_form_appearance', page: 17, count: 1 },
+      { kind: 'source_pdf_unflattened_annotations', page: 17, count: 1 },
+      { kind: 'source_pdf_recovered_streams', page: 17, count: 1 },
+      { kind: 'source_pdf_undecodable_streams', page: 17, count: 1 },
+      { kind: 'source_pdf_unknown_filter', page: 17 },
+    ] as const) {
+      const warning: StructuredWarning = {
+        code: 'general', message: 'raw', informational: false, page: 17, detail,
+      };
+      expect(formatStructuredWarningAtPage(warning, tr).match(/17/g)).toHaveLength(1);
+    }
+  });
+
+  it.each(ALL)('keeps small fold losses visible in $code', ({ tr }) => {
+    for (const loss_mm of [0.0004, 0.001, 0.11, 0.5]) {
+      const text = formatStructuredWarning({
+        code: 'creep_clips_page', message: '',
+        detail: { kind: 'creep_clips_page', loss_mm, hidden_signatures: [] },
+      }, tr);
+      expect(text).toContain(tr.formatNumber(loss_mm, 4));
+    }
+  });
+
+  it('keeps just-under-limit margins visibly distinct from the warning threshold', () => {
+    for (const { tr } of ALL) {
+      const warn = (outer_mm: number) => formatStructuredWarning({
+        code: 'outer_margins_narrow', message: '',
+        detail: { kind: 'outer_margins_narrow', outer_mm, top_mm: 5, bottom_mm: 8, min_mm: 5 },
+      }, tr);
+      expect(warn(4.96)).toContain(tr.formatNumber(4.96, 2));
+      expect(warn(4.99999)).toContain('<' + tr.formatNumber(5, 1, 1));
+    }
+  });
+
   it('localizes every WarningDetail kind via formatStructuredWarning across all 5 locales', () => {
     const details: WarningDetail[] = [
+      { kind: 'fallback_fonts_not_embedded' },
       { kind: 'trim_marks_suppressed' },
+      { kind: 'mixed_size_marks_suppressed', trim: true, spine: true },
+      { kind: 'mixed_size_marks_suppressed', trim: true, spine: false },
+      { kind: 'mixed_size_marks_suppressed', trim: false, spine: true },
+      { kind: 'sewing_marks_suppressed' },
+      { kind: 'sewing_tape_ignored' },
+      { kind: 'page_sides_swapped' },
+      { kind: 'creep_limited', required_mm: 17.2, applied_mm: 15 },
+      { kind: 'creep_clips_page', loss_mm: 3, hidden_signatures: [] },
+      { kind: 'creep_clips_page', loss_mm: 12, hidden_signatures: [1] },
+      { kind: 'back_page_clipped', horizontal: true, vertical: false, hidden_signatures: [1] },
+      { kind: 'back_page_clipped', horizontal: true, vertical: true, hidden_signatures: [] },
+      { kind: 'back_marks_clipped', fold: true, trim: false, sewing: true },
+      { kind: 'spine_bounds_suppressed', head: true, tail: false },
+      { kind: 'spine_bounds_suppressed', head: false, tail: true },
+      { kind: 'spine_bounds_suppressed', head: true, tail: true },
       { kind: 'pages_scaled_down', page_w_mm: 210, page_h_mm: 297, cell_w_mm: 148.5, cell_h_mm: 210, format: 'folio', scale_percent: 70.7 },
       { kind: 'pages_scaled_down', page_w_mm: 210, page_h_mm: 297, cell_w_mm: 148.5, cell_h_mm: 210, format: 'quarto', scale_percent: null },
+      { kind: 'printed_gutter_narrow', inner_mm: 7, spine_mm: 9, recommended_mm: 8,
+        signature_margins: [{ signature: 2, page: 5, inner_mm: 7, uses_outer: false }] },
       { kind: 'inner_gutter_narrow', inner_mm: 12, spine_mm: 24, recommended_mm: 18 },
       { kind: 'outer_margins_narrow', outer_mm: 6, top_mm: 10, bottom_mm: 10, min_mm: 8 },
       { kind: 'missing_glyphs', distinct_count: 1, samples: 'U+4E2D (中)' },
       { kind: 'missing_glyphs', distinct_count: 3, samples: 'U+4E2D (中)' },
       { kind: 'missing_glyphs', distinct_count: 2, samples: '' },
+      { kind: 'fallback_font_used', family: 'Noto Serif SC', sample: '真' },
       { kind: 'font_fallback', requested_font: 'EB Garamond', loaded_fonts: 'Libertinus Serif' },
       { kind: 'body_font_no_coverage', font_family: 'Custom Latin' },
       { kind: 'chapter_heading_font_fallback', requested_font: 'Cinzel' },
@@ -517,6 +725,7 @@ describe('humanizeError', () => {
       { kind: 'monospace_font_missing_glyphs', font_family: 'Fira Mono', count: 1, samples: "'中' (U+4E2D)" },
       { kind: 'monospace_font_missing_glyphs', font_family: 'Fira Mono', count: 2, samples: '' },
       { kind: 'monospace_font_not_fixed_pitch', font_family: 'Georgia' },
+      { kind: 'drop_cap_skipped', node_id: 2, asset_id: 'init-a' },
       { kind: 'drop_cap_cursive_skipped' },
       { kind: 'preformatted_without_monospace_font' },
       { kind: 'preformatted_lines_exceed_measure', count: 1, widest_mm: 120.5, measure_mm: 112.0 },
@@ -536,6 +745,9 @@ describe('humanizeError', () => {
       { kind: 'unreadable_layout_asset', role: 'chapter_heading_ornament', asset_id: 'ch-orn.png' },
       { kind: 'unreadable_layout_asset', role: 'drop_cap', asset_id: 'init-a.png', letter: 'A' },
       { kind: 'creep_excessive', creep_mm: 4.2, margin_inner_mm: 6.0 },
+      { kind: 'page_range_selection', selected_pages: 7, total_pages: 13, reordered: false, only_blank: false },
+      { kind: 'page_range_selection', selected_pages: 13, total_pages: 13, reordered: true, only_blank: false },
+      { kind: 'page_range_selection', selected_pages: 2, total_pages: 13, reordered: true, only_blank: true },
       { kind: 'page_range_duplicates', duplicate_count: 1, sample_pages: [3] },
       { kind: 'page_range_duplicates', duplicate_count: 2, sample_pages: [3, 4] },
       { kind: 'page_range_duplicates', duplicate_count: 2, sample_pages: [] },
@@ -543,16 +755,29 @@ describe('humanizeError', () => {
       { kind: 'page_range_invalid', reason: 'too_many_pages', limit: 2000 },
       { kind: 'page_range_invalid', reason: 'invalid' },
       { kind: 'custom_signatures_short', requested_sheets: 1, needed_sheets: 5 },
+      { kind: 'empty_signature_pass', signature: 1, backs_only: false },
+      { kind: 'empty_signature_pass', signature: 2, backs_only: true },
+      { kind: 'empty_signature_pass', signature: 1, additional_signatures: [3, 5, 7, 9], backs_only: true },
+      { kind: 'blank_signature_selection', signatures: [2] },
+      { kind: 'blank_signature_selection', signatures: [2, 4] },
+      { kind: 'uniform_signature_padding', extra_sheets: 1, extra_blank_pages: 4 },
+      { kind: 'uniform_signature_padding', extra_sheets: 3, extra_blank_pages: 24 },
       { kind: 'custom_signatures_short', requested_sheets: 3, needed_sheets: 5 },
       { kind: 'custom_signatures_extra', requested_sheets: 6, extra_sheets: 1, extra_blank_pages: 4, needed_sheets: 5 },
       { kind: 'custom_signatures_extra', requested_sheets: 6, extra_sheets: 2, extra_blank_pages: 8, needed_sheets: 4 },
       { kind: 'sheet_orientation_mismatch', format: 'quarto', sheet_w_mm: 297, sheet_h_mm: 210, page_w_mm: 105, page_h_mm: 148 },
       { kind: 'spine_thick', spine_mm: 48.2, limit_mm: 45, is_pdf: false },
       { kind: 'spine_thick', spine_mm: 48.2, limit_mm: 45, is_pdf: true },
+      { kind: 'printed_spine_thick', spine_mm: 48.2, limit_mm: 45, is_pdf: false },
       { kind: 'collation_marks_dense', signatures: 36, threshold: 30 },
+      { kind: 'collation_marks_obscured', signatures: [6] },
+      { kind: 'collation_marks_obscured', signatures: [5, 7, 12, 15, 29] },
       { kind: 'vertical_writing_fallback', right_bound: false },
       { kind: 'vertical_writing_fallback', right_bound: true },
       { kind: 'static_index_pages', node_id: 9, title: 'Index' },
+      { kind: 'chapter_leading_limited', node_id: 4, requested_pt: 9.998, effective_pt: 10 },
+      { kind: 'text_outside_trim', sample: 'Chapter 1', signatures: [1, 4] },
+      { kind: 'chapter_folio_overlap', sample: 'Edition', signatures: [] },
       { kind: 'line_overflow', page: 12, overflow_mm: 2.3, clipped: false, side: 'right', snippet: 'superlongtoken' },
       { kind: 'line_overflow', page: 14, overflow_mm: 4.5, clipped: true, side: 'left', snippet: 'anotherlongtoken' },
       { kind: 'line_overflow_summary', additional_pages: 1 },
@@ -561,8 +786,12 @@ describe('humanizeError', () => {
       { kind: 'source_pdf_damaged', missing_pages: 1 },
       { kind: 'source_pdf_damaged', missing_pages: 2 },
       { kind: 'source_pdf_damaged', page: 5 },
+      { kind: 'source_pdf_form_appearance', page: 3, count: 1 },
+      { kind: 'source_pdf_form_appearance', page: 3, count: 2 },
       { kind: 'source_pdf_unflattened_annotations', page: 3, count: 1 },
       { kind: 'source_pdf_unflattened_annotations', page: 3, count: 2 },
+      { kind: 'source_pdf_unknown_filter', page: 4 },
+      { kind: 'source_pdf_recovered_streams', page: 4, count: 2 },
       { kind: 'source_pdf_undecodable_streams', page: 4, count: 1 },
       { kind: 'source_pdf_undecodable_streams', page: 4, count: 3 },
       { kind: 'mixed_page_sizes', min_w_mm: 140, max_w_mm: 210, min_h_mm: 200, max_h_mm: 297 },
@@ -674,6 +903,8 @@ describe('humanizeError', () => {
       { kind: 'epub_warnings_omitted', count: 1 },
       { kind: 'epub_warnings_omitted', count: 12 },
       { kind: 'book_rtl_direction_mismatch', lang: 'ar', volume_id: 1 },
+      { kind: 'book_rtl_direction_mismatch', lang: 'ar', volume_id: 1, text_rtl: true, page_rtl: false },
+      { kind: 'book_rtl_direction_mismatch', lang: 'ar', volume_id: 1, text_rtl: false, page_rtl: true },
       { kind: 'book_rtl_text_direction_mismatch', lang: 'ar' },
       { kind: 'body_script_direction_mismatch', rtl_text: true, rtl_letters: 400, ltr_letters: 12 },
       { kind: 'body_script_direction_mismatch', rtl_text: false, rtl_letters: 10, ltr_letters: 500 },
@@ -694,6 +925,12 @@ describe('humanizeError', () => {
         target_pages: 300,
         volume_count: 2,
       },
+      { kind: 'split_added_pages_changed', removed: 1, added: 0 },
+      { kind: 'split_added_pages_changed', removed: 0, added: 1 },
+      { kind: 'split_added_pages_changed', removed: 3, added: 2 },
+      { kind: 'book_print_selection_reset', volume_id: 1, page_range: true, custom_signatures: false },
+      { kind: 'book_print_selection_reset', volume_id: 2, page_range: false, custom_signatures: true },
+      { kind: 'book_print_selection_reset', volume_id: 3, page_range: true, custom_signatures: true },
       {
         kind: 'split_volume_overshoot',
         volume_id: 2,
@@ -758,6 +995,10 @@ describe('humanizeError', () => {
     expect(formatStructuredWarning(scaledWarn, de)).toContain('148,5×210,0 mm');
     expect(formatStructuredWarning(scaledWarn, fr)).toContain('70,7\u00a0%');
     expect(formatStructuredWarning(scaledWarn, pt)).toContain('70,7%');
+    if (scaledWarn.detail?.kind !== 'pages_scaled_down') throw new Error('Missing scale');
+    const tiny = { ...scaledWarn, detail: { ...scaledWarn.detail, scale_percent: 0.00004 } };
+    expect(formatStructuredWarning(tiny, en)).toContain('<0.1%');
+    expect(formatStructuredWarning(tiny, de)).toContain('<0,1%');
 
     // Page numbers stay ungrouped (never "Page 1,234").
     expect(
@@ -799,6 +1040,22 @@ describe('humanizeError', () => {
         en,
       ),
     ).toContain('3 distinct characters');
+  });
+
+  it('identifies private-use fallback samples even when the UI font cannot draw them', () => {
+    const family = 'Fallback';
+    for (const [sample, display] of [
+      ['真 ب 𝄞', '真 ب 𝄞'],
+      ['\uE000', 'U+E000'],
+      ['\uF8FF\u{F0000}\u{10FFFD}', 'U+F8FF U+F0000 U+10FFFD'],
+      ['真 \u{FFFFD} 𝄞', '真 U+FFFFD 𝄞'],
+    ]) {
+      for (const { tr } of ALL) {
+        const detail: WarningDetail = { kind: 'fallback_font_used', family, sample };
+        expect(formatStructuredWarning({ code: 'general', message: '', detail }, tr))
+          .toBe(tr.t('warn.fallbackFontUsed', { font: family, sample: display }));
+      }
+    }
   });
 
   it('takes informational from the core flag, never from the detail kind', () => {
@@ -987,6 +1244,22 @@ describe('formatSmartTypographyToast', () => {
           max: '6',
         }),
     );
+  });
+
+  it('shows the measured code sample when present and accepts older reports without it', () => {
+    const detail = {
+      kind: 'preformatted_lines_exceed_measure', count: 3, widest_mm: 142.5, measure_mm: 120,
+    } as const;
+    const warn = { code: 'general', message: 'Wide code', detail } as const;
+    const sample = 'const color = "{value}";';
+    for (const { code, tr } of ALL) {
+      const before = formatStructuredWarning(warn, tr);
+      const current = formatStructuredWarning({ ...warn, detail: { ...detail, sample } }, tr);
+      expect(current, code).toContain(before);
+      expect(current, code).toContain(sample);
+      expect(before, code).not.toMatch(/undefined|null|\{sample\}/);
+      expect(current, code).not.toContain('will wrap');
+    }
   });
 
   it('names the image of a masked or hidden caption edit warning', () => {

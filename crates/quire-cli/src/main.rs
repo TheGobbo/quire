@@ -579,6 +579,7 @@ fn run_stress(args: &[String]) -> Result<(), String> {
         id: 1,
         title: work.metadata.title.clone(),
         subtitle: Some(format!("Chapters {}–{}", slice_start + 1, slice_end)),
+        subtitle_pattern: None,
         author_line: work.metadata.authors.first().cloned(),
         node_ids: chosen_nodes.iter().map(|n| n.id).collect(),
         toc: TocConfig::default(),

@@ -1,9 +1,13 @@
+import { assetBatchCommand, packAssetBatch } from './assetBatch';
 import {
+  BeforeCommandError,
   parseErrorDetail,
   QuireError,
   type AppendInput,
   type ApplyReplaceManuscriptArgs,
   type AssetBatchApplyReport,
+  type AssetBatchSelection,
+  type AssetBatchSelectionReport,
   type AssetBatchStageReport,
   type AssetBinary,
   type BookDiagnostics,
@@ -11,20 +15,27 @@ import {
   type ChapterPreview,
   type ChapterView,
   type CombineInput,
+  type CraftRegisterResult,
   type EditBlockResult,
   type ExportedArchive,
   type ExportedManuscript,
+  type PrintExport,
   type ExportManuscriptFormat,
   type ExportManuscriptInput,
   type ExportPresetArgs,
   type FontRegisterResult,
+  type FontUploadName,
+  type FontRemoval,
   type ImageDiagnostic,
+  type ImageDpiCapsReport,
+  type ImageSpec,
   type ImageSpecPatch,
   type ImposedOutput,
   type ImpositionPatch,
   type ImpositionPreviewQuery,
   type ImpositionPreviewResult,
   type ImpositionSpec,
+  type LibraryChange,
   type LiteraryMergeResult,
   type LiterarySplitResult,
   type LocalAssetListing,
@@ -35,6 +46,7 @@ import {
   type PhysicalSplitSpec,
   type PresetApplied,
   type PresetExported,
+  type PresetInspection,
   type PreviewPageKind,
   type QuarantinedFontEntry,
   type QuireClient,
@@ -91,6 +103,10 @@ interface RawApiInfo {
   local_mcp_url?: string;
 }
 
+// Shutdown is acknowledged before the server drains connections. Allow a slow tunnel,
+// but return control to the open book if that immediate reply never arrives.
+const SHUTDOWN_TIMEOUT_MS = 10_000;
+
 /** `fetch` whose network failures reject with a typed `network_error`. */
 async function request(input: string, init?: RequestInit): Promise<Response> {
   try {
@@ -98,6 +114,46 @@ async function request(input: string, init?: RequestInit): Promise<Response> {
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
     throw new QuireError(`Failed to reach Local Native server: ${detail}`, 'network_error');
+  }
+}
+
+// A successful HTTP status alone cannot confirm a write. Native JSON routes
+// return objects or arrays, with a second JSON document inside MCP tool text.
+async function readReply<T>(source: Response | string): Promise<T> {
+  let value: unknown;
+  try {
+    value = typeof source === 'string' ? JSON.parse(source) : await source.json();
+  } catch (error) {
+    throw new QuireError(error instanceof Error ? error.message : String(error), 'invalid_response');
+  }
+  // An empty list is valid. No tool acknowledges a write with an empty object.
+  if (value === null || typeof value !== 'object' ||
+      (typeof source === 'string' && !Array.isArray(value) && !Object.keys(value).length)) {
+    throw new QuireError('Missing or invalid Local Quire payload', 'invalid_response');
+  }
+  return value as T;
+}
+
+const SESSION_EXPIRED = Symbol('session expired');
+type SessionReply<T> =
+  | { response: T; sessionExpired?: false }
+  | { sessionExpired: true; expiredSessionId: string | null };
+
+class SessionRequests {
+  private readonly waiting: Array<() => void> = [];
+
+  constructor(private available: number) {}
+
+  async run<T>(send: () => Promise<T>): Promise<T> {
+    if (this.available) this.available -= 1;
+    else await new Promise<void>((resolve) => this.waiting.push(resolve));
+    try {
+      return await send();
+    } finally {
+      const next = this.waiting.shift();
+      if (next) next();
+      else this.available += 1;
+    }
   }
 }
 
@@ -194,57 +250,7 @@ function zipCrc32(bytes: Uint8Array): number {
   return (c ^ 0xffffffff) >>> 0;
 }
 
-function looksLikeZipBytes(bytes: Uint8Array): boolean {
-  return (
-    bytes.length >= 4 &&
-    bytes[0] === 0x50 &&
-    bytes[1] === 0x4b &&
-    ((bytes[2] === 0x03 && bytes[3] === 0x04) || (bytes[2] === 0x05 && bytes[3] === 0x06))
-  );
-}
-
-function hasControlChar(s: string): boolean {
-  for (let i = 0; i < s.length; i++) {
-    const code = s.charCodeAt(i);
-    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) return true;
-  }
-  return false;
-}
-
-/**
- * Normalizes a loose batch filename into a safe ZIP entry path prefixed with its index so
- * duplicate basenames never collide, `__MACOSX/` metadata remains detectable, and `batch_zip.rs`
- * recovers the exact original basename. Returns `null` for paths with control characters or
- * traversal/empty basenames that should be passed as individual entries instead.
- */
-function safeBatchZipEntryName(rawFilename: string, index: number): string | null {
-  const normalized = rawFilename.replace(/\\/g, '/');
-  if (!normalized || hasControlChar(normalized)) return null;
-  if (normalized.startsWith('/') || /^[A-Za-z]:/.test(normalized)) return null;
-  const segments = normalized.split('/');
-  const base = segments[segments.length - 1] ?? '';
-  if (!base || base === '.' || base === '..') return null;
-  if (segments.some((seg) => seg === '..')) return null;
-  return `f${index}/${normalized}`;
-}
-
-/**
- * Drops the archive name the core recorded for a batch this adapter packed from loose files. The
- * report names a ZIP only when the binder chose one, as Browser WASM reports the same pick; the
- * MCP tool always records a name for an archive (the upload's name when none is passed), so the
- * adapter that built the archive is the one place that knows the name is its own.
- */
-function withoutPackedArchiveName(report: AssetBatchStageReport): AssetBatchStageReport {
-  const unnamed = { ...report };
-  delete unnamed.source_zip_name;
-  return unnamed;
-}
-
-/**
- * Packs named byte buffers into a single uncompressed (Stored, method 0, UTF-8) ZIP archive.
- * Used by `LocalHttpQuireClient.stageBookAssetBatchFiles` so batches up to `MAX_BATCH_FILES` (500)
- * consume a single `/api/upload` slot instead of hitting the 256-file temporary store limit.
- */
+/** Packs the Combine manifest and its manuscripts into one uncompressed UTF-8 ZIP. */
 export function buildStoredZip(
   entries: ReadonlyArray<{ name: string; bytes: Uint8Array }>,
 ): Uint8Array {
@@ -322,13 +328,20 @@ export function buildStoredZip(
 }
 
 export class LocalHttpQuireClient implements QuireClient {
+  // Native counts both MCP and assets until the response body is written. Keep bulk
+  // thumbnails off the interactive queue and leave room for /api/close to run immediately.
+  private readonly commands = new SessionRequests(2);
+  private readonly previews = new SessionRequests(1);
   private sessionId: string | null = null;
   private initSessionPromise: Promise<void> | null = null;
   private memoryProfile: MemoryProfile = 'balanced';
   private maxCompilePagesOverride: number | null = null;
   private compiledPdfUrls = new Map<number, string>();
+  private compiledPdfGeneration = 0;
   private closeGen = 0;
   private sessionLostListeners = new Set<(rawError: string) => void>();
+  private libraryListeners = new Set<(bookChanged: boolean) => void>();
+  private libraryRevision = 0;
   private lastNotifiedExpiredSid: string | null | undefined = undefined;
   private rpcSeq = 1;
   private readonly baseUrl: string;
@@ -346,6 +359,27 @@ export class LocalHttpQuireClient implements QuireClient {
     return () => {
       this.sessionLostListeners.delete(listener);
     };
+  }
+
+  onLibraryChange(listener: (bookChanged: boolean) => void): () => void {
+    this.libraryListeners.add(listener);
+    return () => this.libraryListeners.delete(listener);
+  }
+
+  async checkLibrary(): Promise<void> {
+    // Every native tool synchronizes the library. An empty limits patch is a
+    // read of the current session, independent of manuscript and library size.
+    await this.callTool('set_session_limits', {});
+  }
+
+  private observeLibrary(response: Response): void {
+    if (!this.sessionId || response.headers.get('Mcp-Session-Id') !== this.sessionId) return;
+    const revision = Number(response.headers.get('X-Quire-Library-Revision'));
+    if (!Number.isSafeInteger(revision) || revision <= this.libraryRevision) return;
+    const bookChanged = Number(response.headers.get('X-Quire-Book-Asset-Revision')) > this.libraryRevision;
+    this.libraryRevision = revision;
+    this.invalidateCompiledUrls();
+    for (const listener of this.libraryListeners) listener(bookChanged);
   }
 
   /** Tells listeners the session is gone once per session id, and returns the error to throw. */
@@ -401,7 +435,8 @@ export class LocalHttpQuireClient implements QuireClient {
     }
     const run = (async () => {
       this.sessionId = null;
-      this.compiledPdfUrls.clear();
+      this.libraryRevision = 0;
+      this.invalidateCompiledUrls();
       await this.rpc('initialize', {
         protocolVersion: '2025-03-26',
         capabilities: {},
@@ -450,11 +485,11 @@ export class LocalHttpQuireClient implements QuireClient {
       false,
     );
     if (outcome.sessionExpired) {
-      if (!allowRetry) return;
+      if (!allowRetry) throw this.sessionLost(outcome.expiredSessionId);
       await this.initializeSession(outcome.expiredSessionId);
       return this.applySessionLimits(limits, false);
     }
-    this.readToolResult('set_session_limits', outcome.response);
+    await this.readToolResult('set_session_limits', outcome.response);
     this.invalidateCompiledUrlsForTool('set_session_limits', limits as Record<string, unknown>);
   }
 
@@ -466,8 +501,8 @@ export class LocalHttpQuireClient implements QuireClient {
   }
 
   async setMemoryProfile(profile: MemoryProfile): Promise<void> {
-    this.memoryProfile = profile;
     await this.applySessionLimits({ memory_profile: profile });
+    this.memoryProfile = profile;
   }
 
   async init(): Promise<RuntimeInfo> {
@@ -482,7 +517,7 @@ export class LocalHttpQuireClient implements QuireClient {
           infoResp.status,
         );
       }
-      const rawInfo = (await infoResp.json()) as RawApiInfo;
+      const rawInfo = await readReply<RawApiInfo>(infoResp);
       this.info = this.mapRuntimeInfo(rawInfo);
     }
 
@@ -492,7 +527,7 @@ export class LocalHttpQuireClient implements QuireClient {
 
   async closeProject(): Promise<void> {
     this.closeGen += 1;
-    this.compiledPdfUrls.clear();
+    this.invalidateCompiledUrls();
     if (!this.sessionId) return;
     const resp = await request(`${this.baseUrl}/api/close`, {
       method: 'POST',
@@ -506,8 +541,11 @@ export class LocalHttpQuireClient implements QuireClient {
 
   async dispose(): Promise<void> {
     this.closeGen += 1;
-    this.compiledPdfUrls.clear();
+    this.invalidateCompiledUrls();
     this.sessionLostListeners.clear();
+    this.libraryListeners.clear();
+    // A replacement session may already be opening. Dispose its ID too.
+    if (!this.sessionId) await this.initSessionPromise?.catch(() => undefined);
     if (!this.sessionId) return;
     const sid = this.sessionId;
     this.sessionId = null;
@@ -522,41 +560,71 @@ export class LocalHttpQuireClient implements QuireClient {
     }
   }
 
-  private async rpc(
+  private async sessionRequest<T>(
+    queue: SessionRequests,
+    send: () => Promise<T | typeof SESSION_EXPIRED>,
+    manageSession = true,
+  ): Promise<SessionReply<T>> {
+    const gen = this.closeGen;
+    if (manageSession && this.initSessionPromise) await this.initSessionPromise;
+    const sid = this.sessionId;
+    let recovery: Promise<void> | undefined;
+    const result = await queue.run<SessionReply<T>>(async () => {
+      if (manageSession && gen !== this.closeGen) throw new QuireError('Project closed', 'no_project');
+      const response = sid === this.sessionId ? await send() : SESSION_EXPIRED;
+      if (response !== SESSION_EXPIRED) return { response };
+      if (gen !== this.closeGen) throw new QuireError('Project closed', 'no_project');
+      // Retire the ID before waking another waiter. Only await recovery outside the
+      // queue: initializing the session and restoring its limits both need slots.
+      if (manageSession) recovery = this.initializeSession(sid);
+      return { sessionExpired: true, expiredSessionId: sid };
+    });
+    if (recovery) {
+      await recovery;
+      if (gen !== this.closeGen) throw new QuireError('Project closed', 'no_project');
+    }
+    return result;
+  }
+
+  private rpc(
     method: string,
     params?: Record<string, unknown>,
-    awaitSessionReady = method !== 'initialize',
+    manageSession = method !== 'initialize',
     extraHeaders?: Record<string, string>,
-  ): Promise<
-    | { response: JsonRpcResponse; sessionExpired?: false }
-    | { sessionExpired: true; expiredSessionId: string | null }
-  > {
-    if (awaitSessionReady) {
-      await this.waitForSessionReady();
-    }
-    const sentSid = this.sessionId;
-    const id = this.rpcSeq++;
-    const resp = await request(`${this.baseUrl}/mcp`, {
-      method: 'POST',
-      headers: this.headers({ 'Content-Type': 'application/json', ...extraHeaders }),
-      body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
-    });
-    const sid = resp.headers.get('Mcp-Session-Id');
-    if (sid && (method === 'initialize' || this.sessionId === null)) {
-      this.sessionId = sid;
-    }
-    if (!resp.ok) {
-      const errText = await resp.text().catch(() => '');
-      if (isSessionExpiredError(resp.status, errText) && method !== 'initialize') {
-        return { sessionExpired: true, expiredSessionId: sentSid };
+  ): Promise<SessionReply<JsonRpcResponse>> {
+    return this.sessionRequest<JsonRpcResponse>(this.commands, async () => {
+      const id = this.rpcSeq++;
+      const resp = await request(`${this.baseUrl}/mcp`, {
+        method: 'POST',
+        headers: this.headers({ 'Content-Type': 'application/json', ...extraHeaders }),
+        body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
+      });
+      if (!resp.ok) {
+        const errText = await resp.text().catch(() => '');
+        if (isSessionExpiredError(resp.status, errText) && method !== 'initialize') {
+          return SESSION_EXPIRED;
+        }
+        throw buildHttpQuireError(errText, resp.statusText, `HTTP ${resp.status}: `, resp.status);
       }
-      throw buildHttpQuireError(errText, resp.statusText, `HTTP ${resp.status}: `, resp.status);
-    }
-    const data = (await resp.json()) as JsonRpcResponse;
-    if (data.error) {
-      throw buildQuireError(data.error.message, data.error.data?.quire_error);
-    }
-    return { response: data };
+      this.observeLibrary(resp);
+      const data = await readReply<JsonRpcResponse>(resp);
+      if (data.error) {
+        throw buildQuireError(data.error.message, data.error.data?.quire_error);
+      }
+      const sid = resp.headers.get('Mcp-Session-Id');
+      if (!data.result || (data.id !== undefined && data.id !== id) || (method === 'initialize' && !sid)) {
+        throw new QuireError('Incomplete or mismatched Local Quire reply', 'invalid_response');
+      }
+      if (sid && method === 'initialize') this.sessionId = sid;
+      return data;
+    }, manageSession);
+  }
+
+  private invalidateCompiledUrls(volumeId?: unknown): void {
+    // A compile started before an edit can deliver its URL after the edit's reply.
+    this.compiledPdfGeneration += 1;
+    if (typeof volumeId === 'number') this.compiledPdfUrls.delete(volumeId);
+    else this.compiledPdfUrls.clear();
   }
 
   private invalidateCompiledUrlsForTool(name: string, args: Record<string, unknown>): void {
@@ -573,8 +641,6 @@ export class LocalHttpQuireClient implements QuireClient {
       case 'redo':
       case 'configure_image':
       case 'replace_book_asset':
-      case 'stage_asset_batch':
-      case 'apply_asset_batch':
       case 'apply_replace_manuscript':
       case 'apply_preset':
       case 'load_project_archive':
@@ -584,44 +650,27 @@ export class LocalHttpQuireClient implements QuireClient {
       case 'register_font':
       case 'register_local_asset':
       case 'remove_local_asset':
+      case 'remove_fonts':
       case 'reenable_font':
-        this.compiledPdfUrls.clear();
+        this.invalidateCompiledUrls();
         break;
       case 'set_explicit_splits':
+      case 'apply_asset_batch':
       case 'auto_split_books':
       case 'replace_text':
       case 'smart_typography':
-        if (!args.dry_run) this.compiledPdfUrls.clear();
+        if (!args.dry_run) this.invalidateCompiledUrls();
         break;
-      case 'set_typography': {
-        if (!args.dry_run) {
-          const volId = typeof args.volume_id === 'number' ? args.volume_id : null;
-          if (volId !== null) this.compiledPdfUrls.delete(volId);
-          else this.compiledPdfUrls.clear();
-        }
+      case 'set_typography':
+      case 'nudge_trailing_pages':
+        if (!args.dry_run) this.invalidateCompiledUrls(args.volume_id);
         break;
-      }
-      case 'set_session_limits': {
-        if (args.memory_profile === 'low_memory') {
-          this.compiledPdfUrls.clear();
-        }
+      case 'set_session_limits':
+        if (args.memory_profile === 'low_memory') this.invalidateCompiledUrls();
         break;
-      }
       case 'set_imposition': {
         const patch = args.patch as Record<string, unknown> | undefined;
-        if (patch && patch.page_direction !== undefined) {
-          const volId = typeof args.volume_id === 'number' ? args.volume_id : null;
-          if (volId !== null) this.compiledPdfUrls.delete(volId);
-          else this.compiledPdfUrls.clear();
-        }
-        break;
-      }
-      case 'nudge_trailing_pages': {
-        if (!args.dry_run) {
-          const volId = typeof args.volume_id === 'number' ? args.volume_id : null;
-          if (volId !== null) this.compiledPdfUrls.delete(volId);
-          else this.compiledPdfUrls.clear();
-        }
+        if (patch?.page_direction !== undefined) this.invalidateCompiledUrls(args.volume_id);
         break;
       }
       default:
@@ -629,16 +678,17 @@ export class LocalHttpQuireClient implements QuireClient {
     }
   }
 
-  private readToolResult<T>(name: string, resp: JsonRpcResponse): T {
-    const text = resp.result?.content?.[0]?.text ?? '';
-    if (resp.result?.isError) {
-      throw buildQuireError(
-        text || `Tool '${name}' failed`,
-        resp.result._meta?.quire_error,
-      );
+  private readToolResult<T>(name: string, resp: JsonRpcResponse): Promise<T> {
+    const text = resp.result?.content?.[0]?.text;
+    const meta = resp.result?._meta?.quire_error;
+    if (resp.result?.isError || meta) {
+      const fallback = typeof meta?.message === 'string' ? meta.message : `Tool '${name}' failed`;
+      throw buildQuireError(typeof text === 'string' && text ? text : fallback, meta);
     }
-    if (!text) return undefined as T;
-    return JSON.parse(text) as T;
+    if (typeof text !== 'string' || !text) {
+      throw new QuireError(`Missing result for '${name}'`, 'invalid_response');
+    }
+    return readReply<T>(text);
   }
 
   private async callTool<T>(
@@ -649,8 +699,6 @@ export class LocalHttpQuireClient implements QuireClient {
     let outcome = await this.rpc('tools/call', { name, arguments: args }, true, extraHeaders);
     if (outcome.sessionExpired) {
       const expiredSid = outcome.expiredSessionId;
-      // Re-establish a clean MCP session immediately so this tab never stays wedged on HTTP 404.
-      await this.initializeSession(expiredSid);
       if (isRecoverableTool(name, args)) {
         outcome = await this.rpc('tools/call', { name, arguments: args }, true, extraHeaders);
         if (outcome.sessionExpired) {
@@ -660,12 +708,20 @@ export class LocalHttpQuireClient implements QuireClient {
         throw this.sessionLost(expiredSid);
       }
     }
-    const result = this.readToolResult<T>(name, outcome.response);
+    const result = await this.readToolResult<T>(name, outcome.response);
     this.invalidateCompiledUrlsForTool(name, args);
     return result;
   }
 
-  private async uploadFile(
+  private async uploadFile(filename: string, data: Uint8Array | Blob): Promise<string> {
+    try {
+      return await this.sendUpload(filename, data);
+    } catch (error) {
+      throw new BeforeCommandError(error);
+    }
+  }
+
+  private async sendUpload(
     filename: string,
     data: Uint8Array | Blob,
     allowRetry = true,
@@ -696,7 +752,7 @@ export class LocalHttpQuireClient implements QuireClient {
       const raw = await resp.text().catch(() => resp.statusText);
       if (isSessionExpiredError(resp.status, raw) && allowRetry) {
         await this.initializeSession(sentSid);
-        return this.uploadFile(filename, data, false);
+        return this.sendUpload(filename, data, false);
       }
       throw buildHttpQuireError(
         raw,
@@ -705,7 +761,10 @@ export class LocalHttpQuireClient implements QuireClient {
         resp.status,
       );
     }
-    const json = (await resp.json()) as { upload_id: string };
+    const json = await readReply<{ upload_id: string }>(resp);
+    if (typeof json.upload_id !== 'string' || !json.upload_id) {
+      throw new QuireError('Missing Local Quire upload ID', 'invalid_response');
+    }
     return json.upload_id;
   }
 
@@ -951,17 +1010,19 @@ export class LocalHttpQuireClient implements QuireClient {
     if (opts.newText !== undefined) args.new_text = opts.newText;
     if (opts.format !== undefined) args.format = opts.format;
     if (opts.align !== undefined) args.align = opts.align;
+    if (opts.expectedStateVersion !== undefined) args.expected_state_version = opts.expectedStateVersion;
     return this.callTool<EditBlockResult>('edit_block', args);
   }
 
-  async deleteBlock(nodeId: number, blockIndex: number): Promise<void> {
-    await this.deleteBlocks(nodeId, [blockIndex]);
+  async deleteBlock(nodeId: number, blockIndex: number, expectedStateVersion?: number): Promise<void> {
+    await this.deleteBlocks(nodeId, [blockIndex], expectedStateVersion);
   }
 
-  async deleteBlocks(nodeId: number, blockIndices: number[]): Promise<number> {
+  async deleteBlocks(nodeId: number, blockIndices: number[], expectedStateVersion?: number): Promise<number> {
     const res = await this.callTool<{ deleted: number }>('delete_blocks', {
       node_id: nodeId,
       block_indices: blockIndices,
+      expected_state_version: expectedStateVersion,
     });
     return res.deleted;
   }
@@ -979,6 +1040,7 @@ export class LocalHttpQuireClient implements QuireClient {
     }
     if (opts.wholeWord) args.whole_word = true;
     if (opts.samples) args.samples = opts.samples;
+    if (opts.captionPlacements) args.caption_placements = true;
     if (opts.skip) args.skip = opts.skip;
     if (opts.only) args.only = opts.only;
     if (opts.expectedStateVersion !== undefined) {
@@ -994,6 +1056,7 @@ export class LocalHttpQuireClient implements QuireClient {
     }
     if (opts.rules) args.rules = opts.rules;
     if (opts.samples) args.samples = opts.samples;
+    if (opts.captionPlacements) args.caption_placements = true;
     if (opts.skip) args.skip = opts.skip;
     if (opts.only) args.only = opts.only;
     if (opts.expectedStateVersion !== undefined) {
@@ -1002,20 +1065,27 @@ export class LocalHttpQuireClient implements QuireClient {
     return this.callTool<TypographyCleanReport>('smart_typography', args);
   }
 
-  async undo(): Promise<UndoReport> {
-    return this.callTool<UndoReport>('undo');
+  async undo(expectedStateVersion?: number): Promise<UndoReport> {
+    return this.callTool<UndoReport>('undo', { expected_state_version: expectedStateVersion });
   }
 
-  async redo(): Promise<RedoReport> {
-    return this.callTool<RedoReport>('redo');
+  async redo(expectedStateVersion?: number): Promise<RedoReport> {
+    return this.callTool<RedoReport>('redo', { expected_state_version: expectedStateVersion });
   }
 
   async inspectImages(volumeId: number): Promise<ImageDiagnostic[]> {
     return this.callTool<ImageDiagnostic[]>('inspect_images', { volume_id: volumeId });
   }
 
-  async configureImage(assetId: string, patch: ImageSpecPatch): Promise<void> {
-    await this.callTool('configure_image', { asset_id: assetId, spec: patch });
+  async configureImage(assetId: string, patch: ImageSpecPatch): Promise<ImageSpec> {
+    const { spec } = await this.callTool<{ spec: ImageSpec }>('configure_image', { asset_id: assetId, spec: patch });
+    return spec;
+  }
+
+  async setImageDpiCaps(enabled: boolean): Promise<ImageDpiCapsReport> {
+    const result = await this.callTool<ImageDpiCapsReport>('set_image_dpi_caps', { enabled });
+    if (result.changed > 0) this.invalidateCompiledUrls();
+    return result;
   }
 
   async replaceBookAsset(
@@ -1054,89 +1124,22 @@ export class LocalHttpQuireClient implements QuireClient {
     files: StagedBatchFilePayload[],
     volumeId?: number,
   ): Promise<AssetBatchStageReport> {
-    const hasUserZip = files.some((f) => f.bytes !== undefined && looksLikeZipBytes(f.bytes));
-    if (files.length === 0 || hasUserZip) {
-      const wireFiles: Array<Record<string, unknown>> = [];
-      for (const file of files) {
-        const entry: Record<string, unknown> = { filename: file.filename };
-        if (file.mime?.trim()) entry.mime = file.mime.trim();
-        if (file.declaredSizeBytes !== undefined) {
-          entry.declared_size_bytes = file.declaredSizeBytes;
-        }
-        if (file.bytes !== undefined) {
-          entry.upload_id = await this.uploadFile(file.filename, file.bytes);
-        }
-        wireFiles.push(entry);
-      }
-      const args: Record<string, unknown> = {
-        files: wireFiles,
-      };
-      if (volumeId !== undefined) args.volume_id = volumeId;
-      return this.callTool<AssetBatchStageReport>('stage_asset_batch', args);
-    }
-
-    const zipEntries: Array<{ name: string; bytes: Uint8Array }> = [];
-    const leftoverFiles: StagedBatchFilePayload[] = [];
-    for (let i = 0; i < files.length; i++) {
-      const file = files[i]!;
-      if (file.bytes !== undefined) {
-        const entryName = safeBatchZipEntryName(file.filename, i);
-        if (entryName !== null) {
-          zipEntries.push({ name: entryName, bytes: file.bytes });
-          continue;
-        }
-      }
-      leftoverFiles.push(file);
-    }
-
-    if (zipEntries.length > 0 && leftoverFiles.length === 0) {
-      const zipBytes = buildStoredZip(zipEntries);
-      const uploadId = await this.uploadFile('batch.zip', zipBytes);
-      const args: Record<string, unknown> = {
-        upload_id: uploadId,
-        filename: 'batch.zip',
-      };
-      if (volumeId !== undefined) args.volume_id = volumeId;
-      return withoutPackedArchiveName(
-        await this.callTool<AssetBatchStageReport>('stage_asset_batch', args),
-      );
-    }
-
-    const wireFiles: Array<Record<string, unknown>> = [];
-    if (zipEntries.length > 0) {
-      const zipBytes = buildStoredZip(zipEntries);
-      const uploadId = await this.uploadFile('batch.zip', zipBytes);
-      wireFiles.push({ filename: 'batch.zip', upload_id: uploadId });
-    }
-    for (const file of leftoverFiles) {
-      const entry: Record<string, unknown> = { filename: file.filename };
-      if (file.mime?.trim()) entry.mime = file.mime.trim();
-      if (file.declaredSizeBytes !== undefined) {
-        entry.declared_size_bytes = file.declaredSizeBytes;
-      }
-      if (file.bytes !== undefined) {
-        entry.upload_id = await this.uploadFile(file.filename, file.bytes);
-      }
-      wireFiles.push(entry);
-    }
-    const args: Record<string, unknown> = {
-      files: wireFiles,
-    };
+    const { manifest, packed } = packAssetBatch(files);
+    const args: Record<string, unknown> = { files: manifest };
+    if (packed.length) args.bundle_upload_id = await this.uploadFile('images.bin', packed);
     if (volumeId !== undefined) args.volume_id = volumeId;
-    const report = await this.callTool<AssetBatchStageReport>('stage_asset_batch', args);
-    return zipEntries.length > 0 ? withoutPackedArchiveName(report) : report;
+    return this.callTool<AssetBatchStageReport>('stage_asset_batch', args);
   }
 
-  async applyBookAssetBatch(
+  previewBookAssetBatch(batchId: string, selection: AssetBatchSelection): Promise<AssetBatchSelectionReport> {
+    return this.callTool('apply_asset_batch', assetBatchCommand(batchId, selection, true));
+  }
+
+  applyBookAssetBatch(
     batchId: string,
-    opts?: { selectedAssetIds?: string[]; expectedStateVersion?: number },
+    opts?: Partial<AssetBatchSelection>,
   ): Promise<AssetBatchApplyReport> {
-    const args: Record<string, unknown> = { batch_id: batchId };
-    if (opts?.selectedAssetIds) args.selected_asset_ids = opts.selectedAssetIds;
-    if (opts?.expectedStateVersion !== undefined) {
-      args.expected_state_version = opts.expectedStateVersion;
-    }
-    return this.callTool<AssetBatchApplyReport>('apply_asset_batch', args);
+    return this.callTool('apply_asset_batch', assetBatchCommand(batchId, opts));
   }
 
   async discardBookAssetBatch(batchId?: string): Promise<boolean> {
@@ -1161,44 +1164,63 @@ export class LocalHttpQuireClient implements QuireClient {
   private async fetchAssetBytes(
     assetId: string,
     category: 'initials' | 'ornaments' | 'pages' | undefined,
-    allowRetry: boolean,
-  ): Promise<AssetBinary> {
-    await this.waitForSessionReady();
-    const sentSid = this.sessionId;
-    const catQuery = category ? `&category=${encodeURIComponent(category)}` : '';
-    const resp = await request(
-      `${this.baseUrl}/api/asset?id=${encodeURIComponent(assetId)}${catQuery}`,
-      {
-        cache: 'no-store',
-        headers: this.headers(),
-      },
-    );
-    if (!resp.ok) {
-      const raw = await resp.text().catch(() => '');
-      if (isSessionExpiredError(resp.status, raw)) {
-        await this.initializeSession(sentSid);
-        if (category !== undefined && allowRetry) {
-          return this.fetchAssetBytes(assetId, category, false);
-        }
-        throw this.sessionLost(sentSid);
-      }
-      throw buildHttpQuireError(
-        raw,
-        `Asset '${assetId}' unavailable (${resp.status})`,
-        undefined,
-        resp.status,
-        resp.status === 404 ? 'asset_not_found' : resp.status >= 500 ? 'internal' : 'io_error',
+    purpose: 'preview' | 'download',
+    signal?: AbortSignal,
+    allowRetry = true,
+  ): Promise<AssetBinary | null> {
+    const queue = purpose === 'preview' ? this.previews : this.commands;
+    const outcome = await this.sessionRequest<AssetBinary | null>(queue, async () => {
+      // Skip retired thumbnails before dispatch. Aborting fetch after dispatch can free
+      // the client slot while the native handler is still using its session slot.
+      if (signal?.aborted) return null;
+      const catQuery = category ? `&category=${encodeURIComponent(category)}` : '';
+      const mode = purpose === 'preview' ? '&preview=1' : category ? '' : '&download=1';
+      const resp = await request(
+        `${this.baseUrl}/api/asset?id=${encodeURIComponent(assetId)}${catQuery}${mode}`,
+        { cache: 'no-store', headers: this.headers() },
       );
+      if (!resp.ok) {
+        const raw = await resp.text().catch(() => '');
+        if (isSessionExpiredError(resp.status, raw)) return SESSION_EXPIRED;
+        throw buildHttpQuireError(
+          raw,
+          `Asset '${assetId}' unavailable (${resp.status})`,
+          undefined,
+          resp.status,
+          resp.status === 404 ? 'asset_not_found' : resp.status >= 500 ? 'internal' : 'io_error',
+        );
+      }
+      this.observeLibrary(resp);
+      if (resp.status === 204) return null;
+      const mime = resp.headers.get('Content-Type') ?? 'application/octet-stream';
+      const disposition = resp.headers.get('Content-Disposition');
+      const encoded = disposition?.match(/filename\*=UTF-8''([^;]+)$/i)?.[1];
+      const export_name = encoded ? decodeURIComponent(encoded) : disposition?.match(/filename="([^"]+)"/i)?.[1];
+      return { mime, bytes: new Uint8Array(await resp.arrayBuffer()), export_name };
+    });
+    if (signal?.aborted) return null;
+    if (!outcome.sessionExpired) return outcome.response;
+    if (category !== undefined && allowRetry) {
+      return this.fetchAssetBytes(assetId, category, purpose, signal, false);
     }
-    const mime = resp.headers.get('Content-Type') ?? 'application/octet-stream';
-    return { mime, bytes: new Uint8Array(await resp.arrayBuffer()) };
+    throw this.sessionLost(outcome.expiredSessionId);
   }
 
   async getAssetBytes(
     assetId: string,
     category?: 'initials' | 'ornaments' | 'pages',
   ): Promise<AssetBinary> {
-    return this.fetchAssetBytes(assetId, category, true);
+    const asset = await this.fetchAssetBytes(assetId, category, 'download');
+    if (!asset) throw new QuireError(`Asset '${assetId}' unavailable`, 'asset_not_found');
+    return asset;
+  }
+
+  getAssetPreview(
+    assetId: string,
+    category?: 'initials' | 'ornaments' | 'pages',
+    signal?: AbortSignal,
+  ): Promise<AssetBinary | null> {
+    return this.fetchAssetBytes(assetId, category, 'preview', signal);
   }
 
   async setTypography(
@@ -1232,18 +1254,23 @@ export class LocalHttpQuireClient implements QuireClient {
   async previewImposition(
     spec: ImpositionSpec,
     query: ImpositionPreviewQuery,
+    sourceVolumeId?: number,
   ): Promise<ImpositionPreviewResult> {
-    await this.waitForSessionReady();
-    const resp = await request(`${this.baseUrl}/api/impose/preview`, {
-      method: 'POST',
-      headers: this.headers({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({ spec, query }),
+    const outcome = await this.sessionRequest<ImpositionPreviewResult>(this.previews, async () => {
+      const resp = await request(`${this.baseUrl}/api/impose/preview`, {
+        method: 'POST',
+        headers: this.headers({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ spec, query, source_volume_id: sourceVolumeId }),
+      });
+      if (!resp.ok) {
+        const raw = await resp.text().catch(() => resp.statusText);
+        if (isSessionExpiredError(resp.status, raw)) return SESSION_EXPIRED;
+        throw buildHttpQuireError(raw, `Imposition preview failed (${resp.status})`, undefined, resp.status);
+      }
+      return readReply<ImpositionPreviewResult>(resp);
     });
-    if (!resp.ok) {
-      const raw = await resp.text().catch(() => resp.statusText);
-      throw buildHttpQuireError(raw, `Imposition preview failed (${resp.status})`);
-    }
-    return (await resp.json()) as ImpositionPreviewResult;
+    if (outcome.sessionExpired) throw this.sessionLost(outcome.expiredSessionId);
+    return outcome.response;
   }
 
   async nudgeTrailingPages(opts: {
@@ -1293,17 +1320,19 @@ export class LocalHttpQuireClient implements QuireClient {
     opts?: { fetchPdf?: boolean },
   ): Promise<{ diagnostics: BookDiagnostics; pdfBytes: Uint8Array | null }> {
     const gen = this.closeGen;
+    const generation = this.compiledPdfGeneration;
     const skipFileOutput = opts?.fetchPdf === false;
     const diag = await this.callTool<BookDiagnostics>(
       'compile_book',
-      { volume_id: volumeId },
+      { volume_id: volumeId, proof: true },
       skipFileOutput ? { 'X-Quire-Skip-File-Output': '1' } : undefined,
     );
     if (this.closeGen !== gen) {
       throw new QuireError('Project closed', 'no_project');
     }
-    if (diag.download_url) {
-      this.compiledPdfUrls.set(volumeId, diag.download_url);
+    if (this.compiledPdfGeneration === generation) {
+      if (diag.download_url) this.compiledPdfUrls.set(volumeId, diag.download_url);
+      else this.compiledPdfUrls.delete(volumeId);
     }
     if (skipFileOutput) {
       return { diagnostics: diag, pdfBytes: null };
@@ -1348,10 +1377,10 @@ export class LocalHttpQuireClient implements QuireClient {
 
   async imposePdf(volumeId: number, signatureIndex?: number): Promise<ImposedOutput> {
     const gen = this.closeGen;
-    const args: Record<string, unknown> = { volume_id: volumeId };
-    if (signatureIndex !== undefined) {
-      args.signature_index = signatureIndex;
-    }
+    // Studio shows the full sheets before preflight can decide whether to offer a download.
+    const args = signatureIndex === undefined
+      ? { volume_id: volumeId, proof: true }
+      : { volume_id: volumeId, signature_index: signatureIndex };
     const res = await this.callTool<{
       download_url?: string;
       output_pdf_pages: number;
@@ -1394,9 +1423,9 @@ export class LocalHttpQuireClient implements QuireClient {
     return this.fetchBinary(res.download_url, gen);
   }
 
-  async exportAllSignaturesZip(volumeId: number): Promise<Uint8Array> {
+  async exportAllSignaturesZip(volumeId: number): Promise<PrintExport> {
     const gen = this.closeGen;
-    const res = await this.callTool<{ download_url?: string }>('impose_pdf', {
+    const res = await this.callTool<{ download_url?: string; structured_warnings?: StructuredWarning[] }>('impose_pdf', {
       volume_id: volumeId,
       all_signatures_zip: true,
     });
@@ -1406,13 +1435,16 @@ export class LocalHttpQuireClient implements QuireClient {
     if (!res.download_url) {
       throw new QuireError('Server did not return signatures ZIP download_url', 'internal');
     }
-    return this.fetchBinary(res.download_url, gen);
+    return {
+      bytes: await this.fetchBinary(res.download_url, gen),
+      structured_warnings: res.structured_warnings ?? [],
+    };
   }
 
   async exportTestPrintPdf(
     volumeId: number,
     opts: { nodeId?: number; page: number; imposedSheet: boolean },
-  ): Promise<Uint8Array> {
+  ): Promise<PrintExport> {
     const gen = this.closeGen;
     const args: Record<string, unknown> = {
       volume_id: volumeId,
@@ -1420,14 +1452,18 @@ export class LocalHttpQuireClient implements QuireClient {
       imposed_sheet: opts.imposedSheet,
     };
     if (opts.nodeId !== undefined) args.node_id = opts.nodeId;
-    const res = await this.callTool<{ download_url?: string }>('export_test_print', args);
+    const res = await this.callTool<{
+      download_url?: string;
+      structured_warnings?: StructuredWarning[];
+    }>('export_test_print', args);
     if (this.closeGen !== gen) {
       throw new QuireError('Project closed', 'no_project');
     }
     if (!res.download_url) {
       throw new QuireError('Server did not return test print download_url', 'internal');
     }
-    return this.fetchBinary(res.download_url, gen);
+    const bytes = await this.fetchBinary(res.download_url, gen);
+    return { bytes, structured_warnings: res.structured_warnings ?? [] };
   }
 
   async exportProjectArchiveWithReport(): Promise<ExportedArchive> {
@@ -1543,6 +1579,10 @@ export class LocalHttpQuireClient implements QuireClient {
     };
   }
 
+  inspectPreset(presetJson: string): Promise<PresetInspection> {
+    return this.callTool<PresetInspection>('inspect_preset', { preset_json: presetJson });
+  }
+
   async applyPreset(
     presetJson: string,
     opts?: { volumeId?: number | null; applyDirection?: boolean },
@@ -1606,22 +1646,29 @@ export class LocalHttpQuireClient implements QuireClient {
     filename: string,
     bytes: Uint8Array,
     overwrite = true,
+    expectedLibraryRevision?: string,
   ): Promise<FontRegisterResult> {
     const uploadId = await this.uploadFile(filename, bytes);
     const res = await this.callTool<{
       filenames?: string[];
+      project_changed?: boolean;
       faces_added?: number;
       skipped_variable_count?: number;
+      replaced_count?: number;
       skipped_corrupt_count?: number;
       skipped_corrupt_names?: string[];
       loaded_font_families: string[];
-    }>('register_font', { upload_id: uploadId, overwrite });
+    }>('register_font', {
+      upload_id: uploadId, overwrite, expected_library_revision: expectedLibraryRevision,
+    });
     const filenames =
       Array.isArray(res.filenames) && res.filenames.length > 0 ? res.filenames : [filename];
     return {
       families: res.loaded_font_families ?? [],
       filenames,
+      project_changed: res.project_changed,
       skippedVariableCount: res.skipped_variable_count ?? 0,
+      replacedCount: res.replaced_count,
       skippedCorruptCount: res.skipped_corrupt_count ?? 0,
       skippedCorruptNames: Array.isArray(res.skipped_corrupt_names)
         ? res.skipped_corrupt_names.filter((n): n is string => typeof n === 'string')
@@ -1629,9 +1676,9 @@ export class LocalHttpQuireClient implements QuireClient {
     };
   }
 
-  async normalizeFontFilename(filename: string, headerBytes?: Uint8Array): Promise<string> {
+  async normalizeFontFilename(filename: string, headerBytes?: Uint8Array): Promise<FontUploadName> {
     const payload: { filename: string; header_base64?: string } = { filename };
-    if (headerBytes && headerBytes.byteLength > 0) {
+    if (headerBytes) {
       const slice = headerBytes.subarray(0, Math.min(headerBytes.byteLength, 16));
       let bin = '';
       for (let i = 0; i < slice.length; i += 1) {
@@ -1654,18 +1701,21 @@ export class LocalHttpQuireClient implements QuireClient {
         resp.status >= 500 ? 'internal' : 'invalid_input',
       );
     }
-    const data = (await resp.json()) as {
+    const data = await readReply<{
       stored_name?: string | null;
+      key?: string;
+      zip?: boolean;
       error?: string;
       code?: string;
-    };
-    if (typeof data.stored_name !== 'string') {
+    }>(resp);
+    if (data.zip) return { zip: true };
+    if (typeof data.stored_name !== 'string' || typeof data.key !== 'string') {
       throw new QuireError(
         data.error || 'Font filename check failed',
         data.code || 'invalid_input',
       );
     }
-    return data.stored_name;
+    return { zip: false, stored_name: data.stored_name, key: data.key };
   }
 
   async registerCraftAsset(
@@ -1674,23 +1724,53 @@ export class LocalHttpQuireClient implements QuireClient {
     filename: string,
     bytes: Uint8Array,
     overwrite = true,
-  ): Promise<void> {
+    expectedLibraryRevision?: string,
+  ): Promise<CraftRegisterResult> {
     const uploadId = await this.uploadFile(filename, bytes);
-    await this.callTool('register_local_asset', {
+    return this.callTool<CraftRegisterResult>('register_local_asset', {
       category,
       asset_id: assetId,
       upload_id: uploadId,
       overwrite,
+      expected_library_revision: expectedLibraryRevision,
     });
+  }
+
+  async ornamentUploadId(filename: string, typed: string, existing: string[]): Promise<string | null> {
+    const { id } = await this.assetName<{ id: string | null }>('ornament-name', { filename, typed, existing });
+    if (id !== null && typeof id !== 'string') {
+      throw new QuireError('Missing or invalid ornament name', 'invalid_response');
+    }
+    return id;
+  }
+
+  identifyInitials(names: string[]): Promise<Record<string, string>> {
+    return this.assetName('initial-letters', names);
+  }
+
+  private async assetName<T>(path: string, input: unknown): Promise<T> {
+    const resp = await request(`${this.baseUrl}/api/${path}`, {
+      method: 'POST',
+      headers: this.headers({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(input),
+    });
+    if (!resp.ok) {
+      const raw = await resp.text().catch(() => resp.statusText);
+      throw buildHttpQuireError(raw, resp.statusText, undefined, resp.status);
+    }
+    return readReply<T>(resp);
   }
 
   async listLocalAssets(): Promise<LocalAssetListing> {
     const res = await this.callTool<{
       library: {
+        library_revision?: string;
         fonts: string[];
         font_families?: Record<string, string[]>;
         font_digests?: Record<string, string>;
+        font_upload_targets?: Record<string, string | null>;
         initials: string[];
+        initial_letters?: Record<string, string>;
         ornaments: string[];
         pages?: string[];
         quarantined_fonts?: QuarantinedFontEntry[];
@@ -1698,33 +1778,59 @@ export class LocalHttpQuireClient implements QuireClient {
       loaded_font_families: string[];
     }>('list_local_assets');
     return {
+      library_revision: res.library.library_revision,
       fonts: res.library.fonts ?? [],
       initials: res.library.initials ?? [],
+      initial_letters: res.library.initial_letters ?? {},
       ornaments: res.library.ornaments ?? [],
       pages: res.library.pages ?? [],
       loaded_font_families: res.loaded_font_families ?? [],
       font_families: res.library.font_families ?? {},
       font_digests: res.library.font_digests ?? {},
+      font_upload_targets: res.library.font_upload_targets,
       quarantined_fonts: res.library.quarantined_fonts ?? [],
     };
   }
 
-  async reenableQuarantinedFont(idOrDigest: string): Promise<boolean> {
-    const res = await this.callTool<{ reenabled?: boolean }>('reenable_font', {
+  async reenableQuarantinedFont(idOrDigest: string, expectedLibraryRevision?: string): Promise<LibraryChange> {
+    const res = await this.callTool<{ reenabled?: boolean; project_changed?: boolean }>('reenable_font', {
       asset_id: idOrDigest,
+      expected_library_revision: expectedLibraryRevision,
     });
-    return Boolean(res.reenabled);
+    return { changed: Boolean(res.reenabled), project_changed: res.project_changed };
+  }
+
+  async removeFonts(
+    filenames: readonly string[],
+    expectedLibraryRevision?: string,
+    expectedStateVersion?: number,
+  ): Promise<FontRemoval> {
+    const res = await this.callTool<{ removed: boolean; project_changed: boolean; state_version: number }>(
+      'remove_fonts',
+      {
+        filenames,
+        expected_library_revision: expectedLibraryRevision,
+        expected_state_version: expectedStateVersion,
+      },
+    );
+    if (typeof res.removed !== 'boolean' || typeof res.project_changed !== 'boolean' ||
+        !Number.isSafeInteger(res.state_version)) {
+      throw new QuireError('Incomplete font removal reply', 'invalid_response');
+    }
+    return { changed: res.removed, project_changed: res.project_changed, state_version: res.state_version };
   }
 
   async removeLocalAsset(
     category: 'fonts' | 'initials' | 'ornaments' | 'pages',
     assetId: string,
-  ): Promise<boolean> {
-    const res = await this.callTool<{ removed: boolean }>('remove_local_asset', {
+    expectedLibraryRevision?: string,
+  ): Promise<LibraryChange> {
+    const res = await this.callTool<{ removed: boolean; project_changed?: boolean }>('remove_local_asset', {
       category,
       asset_id: assetId,
+      expected_library_revision: expectedLibraryRevision,
     });
-    return res.removed;
+    return { changed: res.removed, project_changed: res.project_changed };
   }
 
   async saveCustomThemeCss(
@@ -1735,14 +1841,14 @@ export class LocalHttpQuireClient implements QuireClient {
       headers: this.headers({ 'Content-Type': 'text/css; charset=utf-8' }),
       body: cssText,
     });
-    const raw = await resp.text().catch(() => '');
     if (!resp.ok) {
+      const raw = await resp.text().catch(() => '');
       throw buildHttpQuireError(raw, `Failed to save theme.css (${resp.status})`);
     }
-    const data = (raw ? JSON.parse(raw) : {}) as {
+    const data = await readReply<{
       custom_theme_css_present?: boolean;
       custom_theme_css_path?: string;
-    };
+    }>(resp);
     this.info = {
       ...this.info,
       customThemeCssPresent: true,
@@ -1759,11 +1865,11 @@ export class LocalHttpQuireClient implements QuireClient {
       method: 'DELETE',
       headers: this.headers(),
     });
-    const raw = await resp.text().catch(() => '');
     if (!resp.ok) {
+      const raw = await resp.text().catch(() => '');
       throw buildHttpQuireError(raw, `Failed to reset theme.css (${resp.status})`);
     }
-    const data = (raw ? JSON.parse(raw) : {}) as { removed?: boolean };
+    const data = await readReply<{ removed?: boolean }>(resp);
     this.info = {
       ...this.info,
       customThemeCssPresent: false,
@@ -1783,30 +1889,41 @@ export class LocalHttpQuireClient implements QuireClient {
     return this.callTool<BookshelfEntry>('save_to_bookshelf', args);
   }
 
-  async openFromBookshelf(projectId: string, checkpoint?: string): Promise<StructureReport> {
+  async openFromBookshelf(projectId: string, checkpoint?: string, bookKey?: string): Promise<StructureReport> {
     const args: Record<string, unknown> = { project_id: projectId };
     if (checkpoint) args.checkpoint = checkpoint;
+    if (bookKey) args.book_key = bookKey;
     return this.callTool<StructureReport>('open_from_bookshelf', args);
   }
 
-  async downloadBookshelfArchive(projectId: string, checkpoint?: string): Promise<Uint8Array> {
-    return this.fetchBookshelfArchive(projectId, checkpoint, true);
+  async downloadBookshelfArchive(projectId: string, checkpoint?: string, bookKey?: string): Promise<Uint8Array> {
+    return this.fetchBookshelfFile('download', projectId, { checkpoint, bookKey });
   }
 
-  private async fetchBookshelfArchive(
+  async getBookshelfCover(projectId: string, signal?: AbortSignal, bookKey?: string): Promise<Uint8Array | null> {
+    const png = await this.fetchBookshelfFile('cover', projectId, { signal, bookKey });
+    return png.length ? png : null;
+  }
+
+  private async fetchBookshelfFile(
+    kind: 'download' | 'cover',
     projectId: string,
-    checkpoint: string | undefined,
-    allowRetry: boolean,
+    options: { checkpoint?: string; signal?: AbortSignal; bookKey?: string },
+    allowRetry = true,
   ): Promise<Uint8Array> {
+    const { checkpoint, signal, bookKey } = options;
     await this.waitForSessionReady();
     if (!this.sessionId) {
       await this.initializeSession();
     }
     const sentSid = this.sessionId;
-    const cpQuery = checkpoint ? `&checkpoint=${encodeURIComponent(checkpoint)}` : '';
+    const query = new URLSearchParams({ id: projectId });
+    if (checkpoint) query.set('checkpoint', checkpoint);
+    if (bookKey) query.set('book_key', bookKey);
     const resp = await request(
-      `${this.baseUrl}/api/bookshelf/download?id=${encodeURIComponent(projectId)}${cpQuery}`,
+      `${this.baseUrl}/api/bookshelf/${kind}?${query}`,
       {
+        signal,
         cache: 'no-store',
         headers: this.headers(),
       },
@@ -1816,7 +1933,7 @@ export class LocalHttpQuireClient implements QuireClient {
       if (isSessionExpiredError(resp.status, raw)) {
         await this.initializeSession(sentSid);
         if (allowRetry) {
-          return this.fetchBookshelfArchive(projectId, checkpoint, false);
+          return this.fetchBookshelfFile(kind, projectId, options, false);
         }
         throw this.sessionLost(sentSid);
       }
@@ -1831,9 +1948,10 @@ export class LocalHttpQuireClient implements QuireClient {
     return new Uint8Array(await resp.arrayBuffer());
   }
 
-  async deleteFromBookshelf(projectId: string): Promise<boolean> {
+  async deleteFromBookshelf(projectId: string, bookKey?: string): Promise<boolean> {
     const res = await this.callTool<{ deleted: boolean }>('delete_from_bookshelf', {
       project_id: projectId,
+      book_key: bookKey,
     });
     return res.deleted;
   }
@@ -1843,13 +1961,24 @@ export class LocalHttpQuireClient implements QuireClient {
   }
 
   async shutdownServer(): Promise<void> {
-    const resp = await request(`${this.baseUrl}/api/shutdown`, {
-      method: 'POST',
-      headers: this.headers(),
-    });
-    if (!resp.ok) {
-      const raw = await resp.text().catch(() => resp.statusText);
-      throw buildHttpQuireError(raw, resp.statusText, `Shutdown refused (${resp.status}): `);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), SHUTDOWN_TIMEOUT_MS);
+    try {
+      const resp = await request(`${this.baseUrl}/api/shutdown`, {
+        method: 'POST',
+        headers: this.headers(),
+        signal: controller.signal,
+      });
+      if (!resp.ok) {
+        const raw = await resp.text().catch(() => resp.statusText);
+        throw buildHttpQuireError(raw, resp.statusText, `Shutdown refused (${resp.status}): `, resp.status);
+      }
+      const reply = await readReply<{ shutting_down?: boolean }>(resp);
+      if (reply.shutting_down !== true) {
+        throw new QuireError('Unconfirmed Local Quire shutdown', 'invalid_response');
+      }
+    } finally {
+      clearTimeout(timer);
     }
   }
 }

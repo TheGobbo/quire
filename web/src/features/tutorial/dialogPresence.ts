@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { bookFileSurface, type BookFileSurface } from '@/features/BookFileInput';
 
 /** Modal layers the guide yields to. The phone nav drawer is a dialog too, but never covers the guide. */
 const MODAL_QUERY = '[role="dialog"]:not([data-testid="left-pane-drawer"]), [role="alertdialog"]';
@@ -14,11 +15,11 @@ export function topModalDialog(): HTMLElement | null {
 }
 
 /**
- * True while a modal dialog or full-screen sheet is shown. Dialogs open from many places (store
- * modals, alerts, sheets), so the DOM is the one source that sees them all. Checked once per
- * animation frame after a mutation, and only while `watch` is set.
+ * The guide stays interactive beside dialogs. Its final Open File action also needs to know
+ * whether the mounted dialog accepts a file. Sample both once per frame while the guide is open.
  */
-export function useModalDialogShown(watch: boolean): boolean {
+export function useGuideDialogs(watch: boolean, finish: boolean) {
+  const [fileSurface, setFileSurface] = useState<BookFileSurface>('studio');
   const [shown, setShown] = useState(false);
   // Unwatched, the last answer is stale: the next watch starts from "none shown" until checked.
   if (!watch && shown) setShown(false);
@@ -28,6 +29,7 @@ export function useModalDialogShown(watch: boolean): boolean {
     const check = () => {
       frame = 0;
       setShown(topModalDialog() !== null);
+      if (finish) setFileSurface(bookFileSurface());
     };
     const schedule = () => {
       if (frame === 0) frame = window.requestAnimationFrame(check);
@@ -37,7 +39,7 @@ export function useModalDialogShown(watch: boolean): boolean {
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ['role', 'hidden', 'open', 'data-state', 'data-open'],
+      attributeFilter: ['role', 'hidden', 'open', 'data-state', 'data-open', 'data-q-dirty', 'data-q-confirm'],
     });
     window.addEventListener('resize', schedule);
     schedule();
@@ -46,6 +48,6 @@ export function useModalDialogShown(watch: boolean): boolean {
       observer.disconnect();
       window.removeEventListener('resize', schedule);
     };
-  }, [watch]);
-  return watch && shown;
+  }, [watch, finish]);
+  return { modal: watch && shown, fileSurface };
 }

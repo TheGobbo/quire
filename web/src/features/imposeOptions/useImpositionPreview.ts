@@ -1,22 +1,26 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect } from 'react';
+import { humanizeError } from '@/client/humanizeError';
 import type {
   ImpositionPreviewQuery,
   ImpositionPreviewResult,
   ImpositionSpec,
 } from '@/client/types';
+import { useI18n } from '@/i18n';
 import { useStudioSelector } from '@/state/studioStore';
+import { useSingleFlightDryRun } from '@/ui';
 
 export interface ImpositionPreviewState {
   preview: ImpositionPreviewResult | null;
   error: string | null;
+  retry: () => void;
   /** True only when `preview` matches the latest `imp` + `query` inputs (never stale). */
   fresh: boolean;
 }
 
-interface InternalState {
-  key: string | null;
-  preview: ImpositionPreviewResult | null;
-  error: string | null;
+interface Request {
+  imp: ImpositionSpec;
+  query: ImpositionPreviewQuery;
+  sourceVolumeId?: number;
 }
 
 /**
@@ -28,43 +32,31 @@ interface InternalState {
 export function useImpositionPreview(
   imp: ImpositionSpec | null,
   query: ImpositionPreviewQuery,
-  enabled = true,
+  sourceVolumeId?: number,
 ): ImpositionPreviewState {
+  const { t } = useI18n();
   const client = useStudioSelector((s) => s.client);
-  const [state, setState] = useState<InternalState>({ key: null, preview: null, error: null });
-  const seqRef = useRef(0);
-
-  const requestJson = enabled && imp ? JSON.stringify({ imp, query }) : null;
+  const generation = useStudioSelector((s) => s.projectGen);
+  const request = imp && client ? JSON.stringify({ imp, query, sourceVolumeId }) : null;
+  const { data, error, pending, run, reset } = useSingleFlightDryRun({
+    generation,
+    execute: async (key: string) => {
+      if (!client) return null;
+      const args = JSON.parse(key) as Request;
+      const preview = await client.previewImposition(args.imp, args.query, args.sourceVolumeId);
+      return { key, preview };
+    },
+  });
 
   useEffect(() => {
-    if (!client || !requestJson) return;
-    const { imp: spec, query: q } = JSON.parse(requestJson) as {
-      imp: ImpositionSpec;
-      query: ImpositionPreviewQuery;
-    };
-    const seq = ++seqRef.current;
-    let cancelled = false;
-    client
-      .previewImposition(spec, q)
-      .then((res) => {
-        if (!cancelled && seqRef.current === seq) {
-          setState({ key: requestJson, preview: res, error: null });
-        }
-      })
-      .catch((err: unknown) => {
-        if (!cancelled && seqRef.current === seq) {
-          const message = err instanceof Error ? err.message : String(err);
-          setState((prev) => ({ key: requestJson, preview: prev.preview, error: message }));
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [client, requestJson]);
+    if (request) run(request);
+    else reset();
+  }, [client, generation, request, run, reset]);
 
-  if (!enabled || !imp || !requestJson) {
-    return { preview: null, error: null, fresh: false };
-  }
-  const fresh = state.key === requestJson && state.error === null && state.preview !== null;
-  return { preview: state.preview, error: state.error, fresh };
+  return {
+    preview: request && data ? data.preview : null,
+    error: request && !pending && error != null ? humanizeError(error, t).message : null,
+    retry: () => { if (request) run(request); },
+    fresh: data?.key === request && error == null,
+  };
 }

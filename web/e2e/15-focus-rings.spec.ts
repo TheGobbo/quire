@@ -1,5 +1,13 @@
 import { expect, type Locator, type Page, test } from './test';
-import { closeTutorialGuide, openOptionsSection, openStudio, startTutorialFromWelcome } from './helpers';
+import { buildSampleEpub } from './fixtures';
+import {
+  closeTutorialGuide,
+  expectBackLayerReleased,
+  importEpubFromWelcome,
+  openOptionsSection,
+  openStudio,
+  startTutorialFromWelcome,
+} from './helpers';
 
 /**
  * Ring focus geometry invariants across the Studio shell and dialogs.
@@ -196,6 +204,238 @@ async function expectUnclippedFocusRing(page: Page, locator: Locator, label: str
   return report;
 }
 
+test('search focuses immediately and leaves the next Tab alone on a phone', async ({ page }) => {
+  await openStudio(page, { width: 390, height: 844 });
+  const input = page.getByTestId('command-palette-input');
+  const clear = page.getByTestId('command-palette-clear');
+  await page.keyboard.press('Control+k');
+  await expect(input).toBeFocused();
+  await page.keyboard.press('Control+k');
+  await expectBackLayerReleased(page);
+  await expect(page.getByTestId('btn-settings')).toBeFocused();
+
+  await page.clock.install();
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 60_000);
+  await page.keyboard.press('Control+k');
+  await expect(input).toBeFocused();
+  await page.keyboard.type('a');
+  await page.keyboard.press('Tab');
+  await expect(clear).toBeFocused();
+  await page.clock.runFor(32);
+  await page.clock.resume();
+  await expect(clear).toBeFocused();
+});
+
+test.describe('Pending dialog ownership', () => {
+  test.use({ serviceWorkers: 'block' });
+
+  async function holdDialog(page: Page, chunk: string) {
+    const pattern = new RegExp(`/${chunk}(?:-[^/]+\\.js|\\.tsx)(?:\\?.*)?$`);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    await page.route(pattern, async (route) => {
+      await gate;
+      await route.continue();
+    });
+    const finished = () => page.waitForEvent('requestfinished', (request) => pattern.test(request.url()));
+    return { release, finished };
+  }
+
+  test('a cold command can be dismissed and reopened without leaving a stale Back entry', async ({ page }) => {
+    await openStudio(page, { width: 390, height: 844 });
+    const { release } = await holdDialog(page, 'AssetsDialog');
+    const opener = page.getByTestId('btn-theme-toggle');
+    const loading = page.getByTestId('loading-dialog');
+    const open = async () => {
+      await page.keyboard.press('Control+k');
+      const search = page.getByTestId('command-palette-input');
+      await expect(search).toBeFocused();
+      await search.fill('assets');
+      await page.keyboard.press('Enter');
+      await expect(loading).toHaveAccessibleName(/Assets/);
+      await expect(loading).toBeFocused();
+    };
+
+    await opener.focus();
+    try {
+      await open();
+      await page.keyboard.press('Control+k');
+      await expect(loading.getByRole('status', { name: 'Loading…' })).toBeVisible();
+      await expect(page.getByTestId('command-palette')).toBeHidden();
+      await page.keyboard.press('Tab');
+      await expect(loading.locator('[data-q-dialog-dismiss]')).toBeFocused();
+      await page.keyboard.press('Escape');
+      await expectBackLayerReleased(page);
+      await expect(opener).toBeFocused();
+
+      await open();
+      await page.goBack();
+      await expectBackLayerReleased(page);
+      await expect(opener).toBeFocused();
+      await open();
+    } finally {
+      release();
+    }
+
+    const assets = page.getByTestId('assets-dialog');
+    await expect(assets.locator(':focus')).toHaveCount(1);
+    await expect(loading).toHaveCount(0);
+    await page.goBack();
+    await expect(assets).toBeHidden();
+    await expectBackLayerReleased(page);
+    await expect(opener).toBeFocused();
+  });
+
+  test('a cold ribbon dialog shields the book and cannot resurface over a later command', async ({ page }) => {
+    await openStudio(page);
+    const title = 'The Bindery Chronicles';
+    await importEpubFromWelcome(page, 'focus.epub', buildSampleEpub(), title);
+    const { release, finished } = await holdDialog(page, 'BookshelfDialog');
+    const input = page.getByTestId('command-palette-input');
+    let delivered: ReturnType<typeof finished>;
+    const shelf = page.getByTestId('ribbon-open-bookshelf');
+    await page.getByTestId('ribbon-tab-file').click();
+    await shelf.press('Enter');
+    const loading = page.getByTestId('loading-dialog');
+    try {
+      await expect(loading).toHaveAccessibleName(/Bookshelf/);
+      await expect(loading).toBeFocused();
+      await page.evaluate(() => {
+        const transfer = new DataTransfer();
+        transfer.items.add(new File(['# A new book'], 'new.md', { type: 'text/markdown' }));
+        window.dispatchEvent(new DragEvent('drop', { dataTransfer: transfer, cancelable: true }));
+      });
+      await expect(loading.getByRole('status', { name: 'Loading…' })).toBeVisible();
+      await expect(page.getByRole('dialog')).toHaveCount(1);
+      await loading.locator('[data-q-dialog-dismiss]').click();
+      await expect(shelf).toBeFocused();
+      await page.keyboard.press('Control+k');
+      await expect(input).toBeFocused();
+      await input.fill('settings');
+      delivered = finished();
+    } finally {
+      release();
+    }
+    await delivered;
+    await page.evaluate(() => new Promise<void>((resolve) => {
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+    }));
+    await expect(input).toBeFocused();
+    await expect(input).toHaveValue('settings');
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('settings-dialog').locator(':focus')).toHaveCount(1);
+    await page.keyboard.press('Escape');
+    await expect(shelf).toBeFocused();
+    await expect(page.getByTestId('project-title')).toHaveText(title);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+  });
+});
+
+test('a command returns to the control that launched search through immediate and lazy dialogs', async ({ page }) => {
+  await openStudio(page);
+  const id = (name: string) => page.getByTestId(name);
+  for (const [command, opener] of [
+    ['settings', 'btn-theme-toggle'],
+    ['assets', 'btn-settings'],
+    ['assets', 'welcome-import-file'],
+    ['bookshelf', 'btn-theme-toggle'],
+    ['bookshelf', 'btn-settings'],
+  ]) {
+    await id(opener).focus();
+    await page.keyboard.press('Control+k');
+    const search = id('command-palette-input');
+    await expect(search).toBeFocused();
+    await search.fill(command);
+    await expect(id(`palette-item-${command}`)).toHaveAttribute('aria-selected', 'true');
+    await page.keyboard.press('Enter');
+    const dialog = id(`${command}-dialog`);
+    await expect(dialog.locator(':focus')).toHaveCount(1);
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await expect(id(opener)).toBeFocused();
+  }
+});
+
+test('Inspector restores its opener or the Inspector toggle when the opening control is gone', async ({ page }) => {
+  await openStudio(page);
+  await importEpubFromWelcome(page, 'focus.epub', buildSampleEpub(), 'The Bindery Chronicles');
+  const inspector = page.getByTestId('craft-inspector');
+  const warnings = page.getByTestId('status-warnings');
+  const toggle = page.getByTestId('status-inspector-toggle');
+  for (const dismiss of ['Escape', 'button']) {
+    const close = async () => {
+      await expect(inspector).toBeVisible();
+      if (dismiss === 'Escape') await page.keyboard.press('Escape');
+      else await page.getByTestId('craft-inspector-close').click();
+      await expect(inspector).toBeHidden();
+    };
+    await warnings.click();
+    await close();
+    await expect(warnings).toBeFocused();
+
+    await page.keyboard.press('Control+k');
+    await page.getByTestId('palette-item-chapter-overrides').click();
+    await expect(page.getByTestId('inspector-tab-overrides')).toBeFocused();
+    await close();
+    await expect(toggle).toBeFocused();
+  }
+});
+
+test('closing a panel leaves focus in a dialog opened before the next frame', async ({ page }) => {
+  await openStudio(page);
+  await importEpubFromWelcome(page, 'focus.epub', buildSampleEpub(), 'The Bindery Chronicles');
+  const id = (name: string) => page.getByTestId(name);
+  await id('ribbon-tab-edit').click();
+  await page.clock.install();
+  for (const [opener, panel] of [
+    ['status-warnings', 'craft-inspector'],
+    ['ribbon-find-replace', 'quick-find-bar'],
+    ['ribbon-smart-typography', 'smart-typography-dialog'],
+  ]) {
+    await id(opener).click();
+    await expect(id(panel)).toBeVisible();
+    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 60_000);
+    await page.keyboard.press('Escape');
+    await id('btn-settings').press('Enter');
+    await page.clock.runFor(32);
+    await page.clock.resume();
+    await expect(id(panel)).toBeHidden();
+    await expect(id('settings-dialog').locator(':focus')).toHaveCount(1);
+    await page.keyboard.press('Escape');
+    await expect(id('settings-dialog')).toBeHidden();
+  }
+});
+
+test('phone sheets and the drawer return focus unless the next action already moved it', async ({ page }) => {
+  await openStudio(page, { width: 390, height: 844 });
+  await importEpubFromWelcome(page, 'focus.epub', buildSampleEpub(), 'The Bindery Chronicles');
+  await expect(page.getByTestId('preview-svg-page-1')).toBeVisible({ timeout: 40_000 });
+  await page.clock.install();
+  for (const [trigger, layer] of [
+    ['ribbon-tab-file', 'phone-ribbon-sheet'],
+    ['btn-pill-more', 'pill-more-sheet'],
+    ['toggle-left-pane', 'left-pane-drawer'],
+  ]) {
+    const opener = page.getByTestId(trigger);
+    const panel = page.getByTestId(layer);
+    for (const moveFocus of [false, true]) {
+      await opener.press('Enter');
+      await expect(panel).toBeVisible();
+      await panel.getByRole('button').first().focus();
+      await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 60_000);
+      await page.keyboard.press('Escape');
+      const destination = moveFocus ? page.getByTestId('btn-settings') : opener;
+      if (moveFocus) await destination.focus();
+      await page.clock.runFor(32);
+      await page.clock.resume();
+      await expect(panel).toBeHidden();
+      await expectBackLayerReleased(page);
+      await expect(destination).toBeFocused();
+    }
+  }
+});
+
 test('focus-visible rings never clip in ribbons, segmented controls, filmstrips, or switches', async ({
   page,
 }) => {
@@ -203,7 +443,7 @@ test('focus-visible rings never clip in ribbons, segmented controls, filmstrips,
 
   // File tab: leftmost and rightmost ribbon commands inside .toolbarTrack.
   await page.getByTestId('ribbon-tab-file').click();
-  await expectUnclippedFocusRing(page, page.getByTestId('ribbon-import-epub'), 'File leftmost button');
+  await expectUnclippedFocusRing(page, page.getByTestId('ribbon-open-file'), 'File leftmost button');
   await expectUnclippedFocusRing(page, page.getByTestId('ribbon-manage-assets'), 'File rightmost button');
 
   // Edit tab: leftmost and rightmost commands (including Illustrations, which previously clipped).

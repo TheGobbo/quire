@@ -6,12 +6,10 @@ import {
   buildOccurrenceList,
   buildReviewGroups,
   chapterMarksAction,
-  createApplyEpoch,
   collectOccurrenceKeys,
+  editScopeIds,
   extractSampleOccurrences,
   fetchAllSamplePages,
-  findNoEffectCase,
-  findNoEffectWholeWord,
   isGlyphChange,
   occurrenceKey,
   parseOccurrenceKey,
@@ -19,12 +17,24 @@ import {
   pruneSkippedKeysForNode,
   pruneSkippedKeysForNodes,
   pruneSkippedKeysFromBlockIndex,
+  affectedReviewTargets,
   readChapterMatches,
+  sharedCaptionNodes,
   skippedNodeIds,
   visibleWhitespace,
 } from './editReviewModel';
 
 describe('editReviewModel', () => {
+  it('uses only the requested scope and never treats a missing selection as the manuscript', () => {
+    for (const book of [undefined, [], [8], [3, 8, 13]]) {
+      for (const chapter of [null, 3, 8, 21]) {
+        expect(editScopeIds('manuscript', book, chapter)).toBeUndefined();
+        expect(editScopeIds('book', book, chapter)).toEqual(book?.length ? book : null);
+        expect(editScopeIds('chapter', book, chapter)).toEqual(chapter === null ? null : [chapter]);
+      }
+    }
+  });
+
   it('round-trips occurrence keys for blocks and titles', () => {
     const kBlock = occurrenceKey(12, 4, 2);
     expect(kBlock).toBe('12:4:2');
@@ -46,28 +56,29 @@ describe('editReviewModel', () => {
     expect(pruned.nextSkipped).toEqual(['2:0:0']);
   });
 
-  it('detects no-effect Find toggles and glyph vs word changes', () => {
-    expect(findNoEffectCase('123--')).toBe(true);
-    expect(findNoEffectCase('Word')).toBe(false);
-    expect(findNoEffectWholeWord('...')).toBe(true);
-    expect(findNoEffectWholeWord('foo')).toBe(false);
+  it('distinguishes glyphs, words and visible whitespace in review chips', () => {
     expect(isGlyphChange('...', '…')).toBe(true);
     expect(isGlyphChange('Canterville', 'Otis')).toBe(false);
     expect(visibleWhitespace('')).toBe('∅');
     expect(visibleWhitespace('  ')).toBe('␣␣');
   });
 
-  it('maps container subtree sums for LeftPane and leaf-only groups for Review', () => {
+  it('counts nested edits once in Review and includes descendants in the tree badges', () => {
     const byNode = [
-      { node_id: 10, title: 'Part I', count: 5, is_container: true },
+      { node_id: 9, title: 'Volume', count: 6, is_container: true, own_count: 0 },
+      { node_id: 10, title: 'Part I', count: 6, is_container: true, own_count: 1 },
       { node_id: 11, title: 'Chapter 1', count: 3, is_container: false },
       { node_id: 12, title: 'Chapter 2', count: 2, is_container: false },
     ];
-    expect(buildNodeMatchCounts(byNode)).toEqual({ 10: 5, 11: 3, 12: 2 });
-    expect(buildReviewGroups(byNode)).toEqual([
-      { nodeId: 11, title: 'Chapter 1', count: 3 },
-      { nodeId: 12, title: 'Chapter 2', count: 2 },
-    ]);
+    const smart = byNode.map(({ count, ...node }) => ({ ...node, blocks: 0, substitutions: count }));
+    for (const entries of [byNode, smart]) {
+      expect(buildNodeMatchCounts(entries)).toEqual({ 9: 6, 10: 6, 11: 3, 12: 2 });
+      expect(buildReviewGroups(entries)).toEqual([
+        { nodeId: 10, title: 'Part I', count: 1, isContainer: true },
+        { nodeId: 11, title: 'Chapter 1', count: 3, isContainer: false },
+        { nodeId: 12, title: 'Chapter 2', count: 2, isContainer: false },
+      ]);
+    }
   });
 
   it('expands segments into occurrences and chapter inline marks', () => {
@@ -178,6 +189,24 @@ describe('fetchAllSamplePages', () => {
   });
 });
 
+describe('affectedReviewTargets', () => {
+  it('preserves other placements and invalidates only the edited title or block', () => {
+    for (const node_id of [1, 2, 3]) {
+      const scope = { node_ids: [node_id] };
+      for (const block_index of [null, 0, 1]) {
+        const affected = affectedReviewTargets(scope, [{ node_id, block_index, ordinal: 0 }]);
+        for (const node of [1, 2, 3]) {
+          for (const block of [null, 0, 1]) {
+            const key = occurrenceKey(node, block, 1);
+            expect(affected(key)).toBe(node === node_id && block === block_index ? node : null);
+            expect(affectedReviewTargets(scope)(key)).toBe(node === node_id ? node : null);
+          }
+        }
+      }
+    }
+  });
+});
+
 describe('readChapterMatches', () => {
   const query = { scopeNodeIds: undefined, find: 'the', replace: 'a', caseSensitive: false, includeTitles: false };
 
@@ -212,11 +241,45 @@ describe('readChapterMatches', () => {
   });
 
   it('runs the whole scope once and scopes every later page to the chapter', async () => {
-    const { calls, replaceText } = core(1000);
-    await readChapterMatches(replaceText, query, 7, 200, () => false);
-    expect(calls[0].scopeNodeIds).toBeUndefined();
-    for (const later of calls.slice(1)) expect(later.scopeNodeIds).toEqual([7]);
+    for (const scopeNodeIds of [undefined, [1, 7, 9], [7]]) {
+      const { calls, replaceText } = core(1000);
+      await readChapterMatches(replaceText, { ...query, scopeNodeIds }, 7, 200, () => false);
+      expect(calls[0].scopeNodeIds).toEqual(scopeNodeIds);
+      for (const later of calls.slice(1)) expect(later.scopeNodeIds).toEqual([7]);
+    }
   });
+
+  it('keeps the original caption capacity on every page', async () => {
+    const shared = sharedCaptionNodes([
+      { caption_override: 'Plate', used_in_node_ids: [4, 7] },
+      { caption_override: 'Detail', used_in_node_ids: [12] },
+      { used_in_node_ids: [18, 27] },
+    ]);
+    expect([...shared]).toEqual([4, 7]);
+    for (const scopeNodeIds of [undefined, [4, 7, 12]]) {
+      const { calls, replaceText } = core(401);
+      await readChapterMatches(replaceText, { ...query, scopeNodeIds }, 7, 200, () => false, shared.has(7));
+      expect(calls).toHaveLength(3);
+      for (const page of calls) expect(page.scopeNodeIds).toEqual(scopeNodeIds);
+    }
+  });
+
+  it.each(['missing', 'empty', 'new version', 'changed total'])(
+    'withholds the chapter when a later page is incomplete (%s)',
+    async (failure) => {
+      const { calls, replaceText } = core(401);
+      const report = await readChapterMatches(async (opts) => {
+        const page = { ...await replaceText(opts), state_version: 1 };
+        if (calls.length === 1) return page;
+        if (failure === 'missing') return null;
+        if (failure === 'empty') return { ...page, samples: [] };
+        if (failure === 'new version') return { ...page, state_version: 2 };
+        return { ...page, samples_total: 400 };
+      }, query, 7, 200, () => false);
+      expect(calls).toHaveLength(2);
+      expect(report).toBeNull();
+    },
+  );
 
   it('stops paging once superseded and keeps what the first read gave', async () => {
     const { calls, replaceText } = core(1000);
@@ -250,17 +313,5 @@ describe('chapterMarksAction', () => {
     expect(chapterMarksAction({ key: '3:s1', nodeId: 3 }, '4:s1', 4)).toBe('clear');
     expect(chapterMarksAction(null, '4:s1', 4)).toBe('clear');
     expect(chapterMarksAction({ key: '3:s1', nodeId: 3 }, null, null)).toBe('clear');
-  });
-});
-
-describe('createApplyEpoch', () => {
-  it('marks a chapter read that started before an apply as stale, and a later one as current', () => {
-    const epoch = createApplyEpoch();
-    const before = epoch.guard();
-    expect(before()).toBe(false);
-    epoch.bump();
-    expect(before()).toBe(true);
-    const after = epoch.guard();
-    expect(after()).toBe(false);
   });
 });

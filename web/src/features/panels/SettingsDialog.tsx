@@ -18,7 +18,13 @@ import {
 import studioStyles from '@/components/studio.module.css';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
-import { ACCENT_PRESETS, type AccentPresetId, customAccentHex, makeCustomAccent } from '@/theme/accents';
+import {
+  ACCENT_PRESETS,
+  type AccentPresetId,
+  customAccentHex,
+  DEFAULT_ACCENT_PRESET,
+  makeCustomAccent,
+} from '@/theme/accents';
 import { useTheme } from '@/theme/ThemeProvider';
 import { QBadge, QButton, QOptionsDialog, QSwatchPicker } from '@/ui';
 import {
@@ -87,9 +93,9 @@ export const STARTER_THEME_CSS = `/* Quire Custom Theme Starter
  * and --q-accent-fill.
  */
 :root {
-  /* Accent ink & filled controls (Bright Garnet default) */
-  --q-accent: #9a1c23;
-  --q-accent-fill: #cc4343;
+  /* Accent ink & filled controls */
+  --q-accent: ${DEFAULT_ACCENT_PRESET.light};
+  --q-accent-fill: ${DEFAULT_ACCENT_PRESET.lightFill};
   /* --q-danger: #9a124a; */
 
   /* Surfaces */
@@ -100,8 +106,8 @@ export const STARTER_THEME_CSS = `/* Quire Custom Theme Starter
 
 :root[data-theme='dark'] {
   /* Dark mode uses a lighter ink accent and a deeper filled-control accent. */
-  --q-accent: #f7a597;
-  --q-accent-fill: #bc3231;
+  --q-accent: ${DEFAULT_ACCENT_PRESET.dark};
+  --q-accent-fill: ${DEFAULT_ACCENT_PRESET.darkFill};
   /* --q-danger: #fc93ae; */
   /* --q-danger-fill: #b31450; */
 
@@ -132,8 +138,9 @@ export function SettingsDialog() {
     setMemoryProfile,
     maxCompilePagesOverride,
     setMaxCompilePagesOverride,
-    saveCustomThemeCss,
-    deleteCustomThemeCss,
+    projectGen,
+    themeWrite,
+    setCustomThemeCss,
     setLatestRelease,
   } = useStudioShallow((s) => ({
     runtime: s.runtime,
@@ -152,8 +159,9 @@ export function SettingsDialog() {
     setMemoryProfile: s.setMemoryProfile,
     maxCompilePagesOverride: s.maxCompilePagesOverride,
     setMaxCompilePagesOverride: s.setMaxCompilePagesOverride,
-    saveCustomThemeCss: s.saveCustomThemeCss,
-    deleteCustomThemeCss: s.deleteCustomThemeCss,
+    projectGen: s.projectGen,
+    themeWrite: s.themeWrite,
+    setCustomThemeCss: s.setCustomThemeCss,
     setLatestRelease: s.setLatestRelease,
   }));
 
@@ -163,7 +171,6 @@ export function SettingsDialog() {
     value: undefined,
   });
   const [mcpProvider, setMcpProvider] = useState<SettingsMcpProvider>('codex');
-  const [themeBusy, setThemeBusy] = useState(false);
   const [clearingTraces, setClearingTraces] = useState(false);
 
   const [checking, setChecking] = useState(false);
@@ -206,25 +213,6 @@ export function SettingsDialog() {
     a.click();
     a.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 4000);
-  };
-
-  const handleUploadThemeCss = async (file: File) => {
-    setThemeBusy(true);
-    try {
-      const text = await file.text();
-      await saveCustomThemeCss(text);
-    } finally {
-      setThemeBusy(false);
-    }
-  };
-
-  const handleResetThemeCss = async () => {
-    setThemeBusy(true);
-    try {
-      await deleteCustomThemeCss();
-    } finally {
-      setThemeBusy(false);
-    }
   };
 
   const copyText = async (key: string, text: string) => {
@@ -373,7 +361,7 @@ export function SettingsDialog() {
   const handleChange = (patch: Partial<SettingsDialogValues>) => {
     if (patch.theme !== undefined) setPreference(patch.theme);
     if (patch.locale !== undefined) void setLocale(patch.locale);
-    if (patch.memoryProfile !== undefined) setMemoryProfile(patch.memoryProfile);
+    if (patch.memoryProfile !== undefined) void setMemoryProfile(patch.memoryProfile);
     if (patch.compileLimit !== undefined) {
       void setMaxCompilePagesOverride(settingsCompileLimitOverride(patch.compileLimit));
     }
@@ -401,7 +389,7 @@ export function SettingsDialog() {
         onSelect={(id) => setAccent(id as AccentPresetId)}
         custom={{
           value: customHex,
-          seed: resolved === 'dark' ? ACCENT_PRESETS[0].darkFill : ACCENT_PRESETS[0].lightFill,
+          seed: resolved === 'dark' ? DEFAULT_ACCENT_PRESET.darkFill : DEFAULT_ACCENT_PRESET.lightFill,
           label: t('settings.accentCustomTip'),
           testId: 'settings-accent-custom',
           onInput: (hex) => setAccent(makeCustomAccent(hex)),
@@ -420,22 +408,25 @@ export function SettingsDialog() {
           {runtime?.customThemeCssPresent ? t('settings.themeActive') : t('settings.themeDefault')}
         </QBadge>
         <input
+          key={themeWrite ?? projectGen}
           ref={themeFileInputRef}
+          disabled={themeWrite !== null}
           type="file"
           accept=".css,text/css"
           className={styles.hiddenInput}
           data-testid="settings-theme-file-input"
           onChange={(e) => {
             const f = e.target.files?.[0];
-            if (f) void handleUploadThemeCss(f);
+            if (f) void setCustomThemeCss(f);
             e.currentTarget.value = '';
           }}
         />
         <QButton
           variant="secondary"
-          size="xs"
+          size="sm"
           icon={<Upload size={12} />}
-          busy={themeBusy}
+          busy={themeWrite === 'upload'}
+          disabled={themeWrite === 'reset'}
           title={t('settings.themeUploadTip')}
           testId="settings-upload-theme-css"
           onClick={() => themeFileInputRef.current?.click()}
@@ -444,7 +435,7 @@ export function SettingsDialog() {
         </QButton>
         <QButton
           variant="ghost"
-          size="xs"
+          size="sm"
           icon={<Download size={12} />}
           title={t('settings.themeTemplateTip')}
           testId="settings-download-theme-template"
@@ -455,12 +446,13 @@ export function SettingsDialog() {
         {runtime?.customThemeCssPresent && (
           <QButton
             variant="ghost"
-            size="xs"
+            size="sm"
             icon={<Trash2 size={12} />}
-            disabled={themeBusy}
+            busy={themeWrite === 'reset'}
+            disabled={themeWrite === 'upload'}
             title={t('settings.themeResetTip')}
             testId="settings-reset-theme-css"
-            onClick={() => void handleResetThemeCss()}
+            onClick={() => void setCustomThemeCss(null)}
           >
             {t('settings.themeReset')}
           </QButton>
@@ -491,7 +483,7 @@ export function SettingsDialog() {
     <div className={styles.actionsRow}>
       <QButton
         variant="ghost"
-        size="xs"
+        size="sm"
         testId="settings-copy-mcp-url"
         icon={copiedKey === 'url' ? <Check size={12} /> : <Copy size={12} />}
         onClick={() => void copyText('url', mcpUrl)}
@@ -500,7 +492,7 @@ export function SettingsDialog() {
       </QButton>
       <QButton
         variant="secondary"
-        size="xs"
+        size="sm"
         testId="settings-copy-mcp-snippet"
         icon={copiedKey === provider ? <Check size={12} /> : <Copy size={12} />}
         onClick={() => void copyText(provider, mcpSnippetFor(provider))}
@@ -531,42 +523,38 @@ export function SettingsDialog() {
     </div>
   );
 
-  const renderDiagnosticsActions = () => (
-    <div className={styles.diagActionsGrid}>
-      <QButton
-        variant="secondary"
-        size="xs"
-        testId="settings-copy-report"
-        icon={copiedKey === 'report' ? <Check size={13} /> : <Copy size={13} />}
-        onClick={() => void handleCopyReport()}
-      >
-        {t('settings.copyReport')}
-      </QButton>
-      <QButton
-        variant="secondary"
-        size="xs"
-        testId="settings-save-report"
-        icon={<Download size={13} />}
-        onClick={() => void handleSaveReport()}
-      >
-        {t('settings.saveReport')}
-      </QButton>
-      <QButton
-        variant="secondary"
-        size="xs"
-        testId="settings-github-issues"
-        title={t('settings.reportOnGithubTip')}
-        icon={<ExternalLink size={13} />}
-        className={styles.diagGithubBtn}
-        onClick={handleReportOnGithub}
-      >
-        {t('settings.reportOnGithub')}
-      </QButton>
-    </div>
-  );
-
-  const renderDiagnosticsLog = () => (
-    <>
+  const renderDiagnostics = () => (
+    <div className={styles.stack}>
+      <div className={styles.diagActionsGrid}>
+        <QButton
+          variant="secondary"
+          size="sm"
+          testId="settings-copy-report"
+          icon={copiedKey === 'report' ? <Check size={13} /> : <Copy size={13} />}
+          onClick={() => void handleCopyReport()}
+        >
+          {t('settings.copyReport')}
+        </QButton>
+        <QButton
+          variant="secondary"
+          size="sm"
+          testId="settings-save-report"
+          icon={<Download size={13} />}
+          onClick={() => void handleSaveReport()}
+        >
+          {t('settings.saveReport')}
+        </QButton>
+        <QButton
+          variant="secondary"
+          size="sm"
+          testId="settings-github-issues"
+          title={t('settings.reportOnGithubTip')}
+          icon={<ExternalLink size={13} />}
+          onClick={handleReportOnGithub}
+        >
+          {t('settings.reportOnGithub')}
+        </QButton>
+      </div>
       <div className={styles.metaText}>{t('settings.diagnosticsHint')}</div>
       <div className={styles.metaText}>
         {problemLog.length > 0
@@ -585,14 +573,14 @@ export function SettingsDialog() {
               <strong>{p.message}</strong>
               <details open={p.rawIsCause}>
                 <summary>{t('settings.diagnosticsEngineText')}</summary>
-                <pre className={`${styles.codeBlock} ${styles.codeBlockWrap}`}>{p.raw}</pre>
+                <pre className={styles.codeBlock}>{p.raw}</pre>
               </details>
             </div>
           ))}
           <div className={styles.actionsRow}>
             <QButton
               variant="ghost"
-              size="xs"
+              size="sm"
               icon={<Trash2 size={13} />}
               testId="settings-clear-problems"
               onClick={clearProblemLog}
@@ -601,7 +589,7 @@ export function SettingsDialog() {
             </QButton>
             <QButton
               variant="ghost"
-              size="xs"
+              size="sm"
               icon={<Trash2 size={13} />}
               disabled={clearingTraces}
               title={t('settings.clearTracesTip')}
@@ -617,7 +605,7 @@ export function SettingsDialog() {
         <div className={styles.actionsRow}>
           <QButton
             variant="ghost"
-            size="xs"
+            size="sm"
             icon={<Trash2 size={13} />}
             disabled={clearingTraces}
             title={t('settings.clearTracesTip')}
@@ -628,7 +616,7 @@ export function SettingsDialog() {
           </QButton>
         </div>
       )}
-    </>
+    </div>
   );
 
   const renderRuntime = () => (
@@ -639,7 +627,7 @@ export function SettingsDialog() {
       {!isNative && (
         <QButton
           variant="secondary"
-          size="xs"
+          size="sm"
           icon={<Download size={13} />}
           onClick={openDownloadView}
         >
@@ -674,7 +662,7 @@ export function SettingsDialog() {
                   latest: updateState.manifest.version,
                 })}
           </span>
-          <QButton variant="primary" size="xs" onClick={openDownloadView}>
+          <QButton variant="primary" size="sm" onClick={openDownloadView}>
             {t('common.download')}
           </QButton>
         </div>
@@ -698,7 +686,7 @@ export function SettingsDialog() {
         </span>
         <QButton
           variant="secondary"
-          size="xs"
+          size="sm"
           disabled={checking}
           testId="settings-check-updates"
           icon={<RefreshCw size={13} />}
@@ -721,8 +709,7 @@ export function SettingsDialog() {
     renderCustomTheme,
     renderMcpActions,
     renderMcpSnippet,
-    renderDiagnosticsActions,
-    renderDiagnosticsLog,
+    renderDiagnostics,
     renderVersion,
   });
 

@@ -211,9 +211,8 @@ fn unclosed_p_ends_where_a_block_container_starts() {
 
 #[test]
 fn figure_ends_an_unclosed_paragraph_and_keeps_its_own_direction() {
-    // Inside a blockquote a `<figure>` is not tracked as a figure, so only the implicit close
-    // releases the frames of the unclosed `<p>`. Released late, at the `<div>`, they would take
-    // the `dir="rtl"` frame of the figure with them and `end` would resolve as the right edge.
+    // The implicit close must release the paragraph's frames before the figure opens.
+    // Releasing them at the inner div would also drop the figure's RTL direction.
     let blocks = import_chapter_blocks(
         r#"<blockquote dir="ltr"><p>unclosed<figure dir="rtl"><div style="text-align:end">in figure</div></figure></blockquote>"#,
     );
@@ -564,6 +563,20 @@ fn fragment_anchor_in_a_table_moves_the_whole_table_to_its_section() {
         assert!(
             !two.iter().any(|b| matches!(b, Block::Table { .. })),
             "{tail}: {two:?}"
+        );
+    }
+}
+
+#[test]
+fn stray_ends_after_a_plate_preserve_the_plate_and_following_prose() {
+    let png = base64::engine::general_purpose::STANDARD.encode(MINIMAL_PNG_BYTES);
+    for stray in ["</h1>", "</span>", "</h3></strong>"] {
+        let blocks = import_chapter_blocks(&format!(
+            r#"<img src="data:image/png;base64,{png}" alt="Plate"/>{stray}<p>After</p>"#
+        ));
+        assert!(
+            matches!(&blocks[..], [Block::Image { alt, .. }, tail] if alt == "Plate" && tail.plain_text() == "After"),
+            "{stray}: {blocks:?}"
         );
     }
 }
@@ -1083,6 +1096,84 @@ fn block_boundaries_in_cells_captions_and_items_separate_words() {
 }
 
 #[test]
+fn nested_figure_captions_belong_only_to_their_images() {
+    fn take_captions(blocks: &mut [Block], captions: &mut Vec<Option<String>>) {
+        for block in blocks {
+            match block {
+                Block::Image { caption, .. } => captions.push(caption.take()),
+                Block::BlockQuote(children) => take_captions(children, captions),
+                _ => {}
+            }
+        }
+    }
+
+    let png = base64::engine::general_purpose::STANDARD.encode(MINIMAL_PNG_BYTES);
+    let img = format!(r#"<img src="data:image/png;base64,{png}" alt="bird"/>"#);
+    let cap = "<figcaption>  Blue <em>bird</em><br/>on a branch  </figcaption>";
+    for (before, after) in [
+        (
+            "<blockquote><p>Lead</p>",
+            "<p style='text-align:right'>Tail</p></blockquote>",
+        ),
+        ("<ol start='4'><li>Lead ", " Tail</li><li>Next</li></ol>"),
+        ("<ul><li>", "</li><li>Next</li></ul>"),
+        ("<blockquote><ul><li>Lead ", " Tail</li></ul></blockquote>"),
+    ] {
+        for source in [img.clone(), format!("<p><a href='#'>{img}</a></p>")] {
+            for inner in [format!("{cap}\n{source}"), format!("{source}\n{cap}")] {
+                let body = format!(
+                    "{before}<figure>\n{inner}\n</figure><figure>{img}<figcaption>Second</figcaption></figure>{after}"
+                );
+                let mut actual = import_chapter_blocks(&body);
+                let mut captions = Vec::new();
+                take_captions(&mut actual, &mut captions);
+                assert_eq!(
+                    captions,
+                    [Some("Blue bird\non a branch".into()), Some("Second".into())],
+                    "{body}"
+                );
+                let expected = import_chapter_blocks(
+                    &body
+                        .replace(cap, "")
+                        .replace("<figcaption>Second</figcaption>", ""),
+                );
+                assert_eq!(actual, expected, "{body}");
+            }
+        }
+    }
+}
+
+#[test]
+fn ambiguous_or_unclosed_nested_figures_keep_their_words_in_order() {
+    let png = base64::engine::general_purpose::STANDARD.encode(MINIMAL_PNG_BYTES);
+    let img = format!(r#"<img src="data:image/png;base64,{png}" alt="bird"/>"#);
+    for (before, after) in [
+        ("<blockquote><p>Lead</p>", "<p>Tail</p></blockquote>"),
+        ("<ol><li>Lead ", " Tail</li></ol>"),
+    ] {
+        for inner in [
+            format!("{img}{img}<figcaption>Both birds</figcaption>"),
+            format!("{img}<figcaption>Unclosed"),
+            format!("{img}<figcaption>  </figcaption>"),
+            format!("{img}<p>Other prose</p>"),
+            format!("{img}<figcaption>First</figcaption><figcaption>Second</figcaption>"),
+            format!("{img}<p>Context</p><figcaption>Not the whole item</figcaption>"),
+            "<img src='missing.png'/><figcaption>Missing bird</figcaption>".into(),
+        ] {
+            let body = format!("{before}<figure>{inner}</figure>{after}");
+            let ordinary = body
+                .replace("<figure>", "<div>")
+                .replace("</figure>", "</div>");
+            assert_eq!(
+                import_chapter_blocks(&body),
+                import_chapter_blocks(&ordinary),
+                "{body}"
+            );
+        }
+    }
+}
+
+#[test]
 fn h6_figure_captions_figcaption_breaks_block_spans_and_paragraph_image_order() {
     let png_bytes: &[u8] = &[
         0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I', b'H', b'D',
@@ -1213,4 +1304,108 @@ Beta</figcaption></figure>
             "P:After block image",
         ]
     );
+}
+
+#[test]
+fn shelf_cover_honors_epub_declarations_without_inventing_printed_art() {
+    use quire_core::archive::{export_project_archive, shelf_cover_png};
+    use quire_core::model::Project;
+    use quire_core::session::QuireSession;
+
+    let mut png = Cursor::new(Vec::new());
+    image::RgbImage::new(30, 60)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let bytes = png.into_inner();
+    for (meta, props, src, cover) in [
+        (
+            r#"<meta name="cover" content="jacket"/>"#,
+            "",
+            "plate.png",
+            true,
+        ),
+        ("", r#"properties="cover-image""#, "plate.png", true),
+        ("", r#"properties="cover-image""#, "jacket.png", true),
+        ("", "", "plate.png", false),
+        (
+            r#"<meta name="cover" content="absent"/>"#,
+            "",
+            "plate.png",
+            false,
+        ),
+    ] {
+        let opf = format!(
+            r#"<package><metadata><title>Cover</title>{meta}</metadata>
+          <manifest><item id="chapter" href="ch.xhtml" media-type="application/xhtml+xml"/>
+            <item id="jacket" href="jacket.png" media-type="image/png" {props}/>
+            <item id="plate" href="plate.png" media-type="image/png"/></manifest>
+          <spine><itemref idref="chapter"/></spine></package>"#
+        );
+        let html =
+            format!(r#"<html><body><h1>One</h1><p>Read me.</p><img src="{src}"/></body></html>"#);
+        let epub = build_epub(&[
+            ("OEBPS/content.opf", opf.as_bytes()),
+            ("OEBPS/ch.xhtml", html.as_bytes()),
+            ("OEBPS/jacket.png", &bytes),
+            ("OEBPS/plate.png", &bytes),
+        ]);
+        let work = EpubImporter.import(&epub).unwrap();
+        assert_eq!(
+            work.assets.cover,
+            cover.then(|| AssetId("OEBPS/jacket.png".into()))
+        );
+        let archive = export_project_archive(&Project::from_work(work)).unwrap();
+        let thumb = shelf_cover_png(Cursor::new(&archive));
+        assert_eq!(thumb.is_some(), cover);
+        let mut session = QuireSession::new();
+        session.load_project_archive(&archive).unwrap();
+        // Only the image in the chapter belongs in the print inspector.
+        assert_eq!(session.inspect_images(1).unwrap().len(), 1);
+        assert_eq!(
+            shelf_cover_png(Cursor::new(session.export_project_archive().unwrap())),
+            thumb
+        );
+    }
+}
+
+#[test]
+fn legacy_shelf_cover_requires_one_unambiguous_decodable_cover_name() {
+    use quire_core::archive::{export_project_archive, shelf_cover_png};
+    use quire_core::model::Project;
+
+    let mut png = Cursor::new(Vec::new());
+    image::RgbImage::new(60, 120)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let bytes = png.into_inner();
+    let mut work = EpubImporter
+        .import(&build_single_chapter_epub("<p>Text.</p>", false))
+        .unwrap();
+    let read_legacy = |work: &Work| {
+        let mut old = serde_json::to_value(work).unwrap();
+        old["assets"].as_object_mut().unwrap().remove("cover");
+        let mut reopened: Work = serde_json::from_value(old).unwrap();
+        reopened.assets.items.clone_from(&work.assets.items);
+        let archive = export_project_archive(&Project::from_work(reopened)).unwrap();
+        shelf_cover_png(Cursor::new(archive))
+    };
+    work.assets
+        .insert("art/illustration.png", "image/png", bytes.clone());
+    assert!(read_legacy(&work).is_none());
+    work.assets.insert(
+        "art/Cover-Image.png",
+        "image/png",
+        MINIMAL_PNG_BYTES.to_vec(),
+    );
+    assert!(read_legacy(&work).is_none());
+    work.assets
+        .insert("art/Cover-Image.png", "image/png", bytes.clone());
+    let thumb = image::load_from_memory(&read_legacy(&work).unwrap()).unwrap();
+    assert_eq!(thumb.width() * 2, thumb.height());
+
+    // A current source can explicitly have no cover while retaining that same image file.
+    let current = export_project_archive(&Project::from_work(work.clone())).unwrap();
+    assert!(shelf_cover_png(Cursor::new(current)).is_none());
+    work.assets.insert("cover.png", "image/png", bytes);
+    assert!(read_legacy(&work).is_none());
 }

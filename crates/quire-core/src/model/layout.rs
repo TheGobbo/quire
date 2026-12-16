@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+pub use super::binding::PageDirection;
 use super::bounds::{
     BOUNDS, CHAPTER_AFTER_SPACE_DEFAULT_MM, CHAPTER_BREAK_SPACE_DEFAULT_MM,
     CHAPTER_HEADING_ORNAMENT_HEIGHT_DEFAULT_MM, CHAPTER_ORNAMENT_GAP_DEFAULT_MM,
@@ -14,7 +15,9 @@ use super::bounds::{
     OPENING_LEAD_IN_WORDS_DEFAULT, RUNNING_HEAD_SIZE_DEFAULT_PT, SCENE_BREAK_HEIGHT_DEFAULT_MM,
     TOC_DEPTH_DEFAULT, TRIM_HEIGHT_DEFAULT_MM, TRIM_WIDTH_DEFAULT_MM,
 };
-use super::work::{AssetId, AssetStore, Caption, NodeId, primary_lang_subtag};
+use super::work::{
+    AssetId, AssetStore, Block, Caption, NodeId, image_source_caption, primary_lang_subtag,
+};
 use crate::error::{RangeUnit, SpecError};
 
 /// Default bundled serif family name shipped with Quire.
@@ -42,20 +45,6 @@ pub fn default_toc_title_for_language(lang: Option<&str>) -> &'static str {
         "ko" | "kor" => "목차",
         _ => DEFAULT_TOC_TITLE,
     }
-}
-
-/// Reading / binding progression of physical pages across spreads and signatures.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "schemars", schemars(description = ""))]
-#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
-#[serde(rename_all = "snake_case")]
-pub enum PageDirection {
-    /// Left-bound book (spine on the left; odd pages on the right; pages turn right-to-left).
-    #[default]
-    Ltr,
-    /// Right-bound book (spine on the right; odd pages on the left; pages turn left-to-right).
-    Rtl,
 }
 
 /// Base horizontal writing direction for inline text shaping and paragraph layout.
@@ -315,6 +304,20 @@ pub struct TocConfig {
     pub depth: u8,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
+#[serde(deny_unknown_fields)]
+pub struct TocPatch {
+    pub enabled: Option<bool>,
+    /// TOC heading (default: `'Contents'`).
+    #[cfg_attr(feature = "schemars", schemars(description = ""))]
+    pub title: Option<String>,
+    pub style: Option<TocStyle>,
+    #[cfg_attr(feature = "schemars", schemars(range(min = 1, max = 3)))]
+    pub depth: Option<u8>,
+}
+
 fn default_toc_title() -> String {
     DEFAULT_TOC_TITLE.to_string()
 }
@@ -335,6 +338,29 @@ impl Default for TocConfig {
 }
 
 impl TocConfig {
+    pub(crate) fn with_patch(
+        self,
+        include_toc: Option<bool>,
+        patch: Option<TocPatch>,
+    ) -> Result<Self, SpecError> {
+        let patch = patch.unwrap_or_default();
+        if let (Some(flag), Some(enabled)) = (include_toc, patch.enabled)
+            && flag != enabled
+        {
+            return Err(SpecError::Settings(
+                "include_toc and toc.enabled must agree when both are set".into(),
+            ));
+        }
+        let next = Self {
+            enabled: patch.enabled.or(include_toc).unwrap_or(self.enabled),
+            title: patch.title.unwrap_or(self.title),
+            style: patch.style.unwrap_or(self.style),
+            depth: patch.depth.unwrap_or(self.depth),
+        };
+        next.validate()?;
+        Ok(next)
+    }
+
     /// Returns the heading to print for the table of contents: preserves any user-customized
     /// title, and localizes the untouched default `"Contents"` (or blank title) to `lang`.
     pub fn effective_title(&self, lang: Option<&str>) -> &str {
@@ -442,6 +468,45 @@ fn woodcut_assets_by_letter_schema(_gen: &mut schemars::SchemaGenerator) -> sche
     })
 }
 
+/// Single-letter artwork cannot stand for an uppercase expansion such as ß -> SS.
+pub(crate) fn uppercase_initial(ch: char) -> char {
+    let mut upper = ch.to_uppercase();
+    match (upper.next(), upper.next()) {
+        (Some(single), None) => single,
+        _ => ch,
+    }
+}
+
+/// Explicit letter tokens in library identifiers and legacy artwork paths. An arbitrary
+/// name gives no evidence of what letter is drawn, nor do two conflicting tokens.
+pub fn initial_asset_letter(id: &str) -> Option<char> {
+    fn letter(token: &str) -> Option<char> {
+        match token.as_bytes() {
+            [ch] if ch.is_ascii_alphabetic() => Some(char::from(ch.to_ascii_uppercase())),
+            _ => None,
+        }
+    }
+
+    let name = id.rsplit(['/', '\\']).next()?.trim();
+    let stem = name
+        .rsplit_once('.')
+        .filter(|(_, ext)| {
+            ["png", "jpg", "jpeg", "webp", "svg", "gif"]
+                .iter()
+                .any(|suffix| ext.eq_ignore_ascii_case(suffix))
+        })
+        .map_or(name, |(stem, _)| stem);
+    let mut tokens = stem
+        .trim()
+        .split(|ch: char| ch == '-' || ch == '_' || ch.is_whitespace());
+    let first = letter(tokens.next()?);
+    let last = tokens.next_back().and_then(letter);
+    match (first, last) {
+        (Some(a), Some(b)) if a != b => None,
+        _ => first.or(last),
+    }
+}
+
 impl DropCapStyle {
     /// Normalizes `WoodcutImages` letter keys to uppercase so lowercase inputs like `'a'`
     /// match chapter opening initials reliably.
@@ -452,7 +517,7 @@ impl DropCapStyle {
         {
             let mut normalized = BTreeMap::new();
             for (ch, aid) in std::mem::take(assets_by_letter) {
-                let upper = ch.to_uppercase().next().unwrap_or(ch);
+                let upper = uppercase_initial(ch);
                 if ch == upper || !normalized.contains_key(&upper) {
                     normalized.insert(upper, aid);
                 }
@@ -485,6 +550,19 @@ pub struct ChapterOverride {
     #[serde(default)]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub drop_cap_asset: Option<AssetId>,
+    // The letter the artwork was chosen for. A text edit must never silently rebind it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub drop_cap_letter: Option<char>,
+}
+
+impl ChapterOverride {
+    /// Older books can name the letter on the artwork without a separate assignment.
+    pub(crate) fn expected_initial(&self) -> Option<char> {
+        let asset = self.drop_cap_asset.as_ref()?;
+        self.drop_cap_letter
+            .or_else(|| initial_asset_letter(&asset.0))
+    }
 }
 
 /// Print-oriented image placement & B&W laser prep specification.
@@ -961,6 +1039,20 @@ impl ImageSpec {
         key
     }
 
+    pub(crate) fn occurrence_key_at(
+        node_id: NodeId,
+        path_prefix: &[usize],
+        index: usize,
+    ) -> String {
+        if path_prefix.is_empty() {
+            return Self::occurrence_key(node_id, index);
+        }
+        let mut key = Self::occurrence_key_path(node_id, path_prefix);
+        use std::fmt::Write as _;
+        let _ = write!(key, ".{index}");
+        key
+    }
+
     /// Borrows the canonical default [`ImageSpec`] without allocating or cloning.
     pub const fn default_ref() -> &'static Self {
         &DEFAULT_IMAGE_SPEC
@@ -997,6 +1089,31 @@ impl ImageSpec {
             return None;
         }
         Some((node_id, path))
+    }
+
+    /// A visible figure consumes a paired paragraph even if an override replaces its
+    /// caption. Hiding the figure leaves that paragraph in the flow of the text.
+    pub(crate) fn printed_caption_at<'a>(
+        &'a self,
+        node_id: NodeId,
+        path_prefix: &[usize],
+        blocks: &'a [Block],
+        index: usize,
+    ) -> (Option<Caption<'a>>, bool) {
+        if self.placement == ImagePlacement::Hidden {
+            return (None, false);
+        }
+        let source = image_source_caption(blocks, index);
+        let consumed = matches!(source, Some(Caption::Paired(_)));
+        let printed = if self.occurrence_caption_overrides.is_empty() {
+            self.resolve_caption(source)
+        } else {
+            self.resolve_caption_for_key(
+                &Self::occurrence_key_at(node_id, path_prefix, index),
+                source,
+            )
+        };
+        (printed, consumed)
     }
 
     /// Resolves the caption that prints, given the image's `source` caption
@@ -1570,6 +1687,24 @@ pub struct LayoutSpec {
 }
 
 impl LayoutSpec {
+    /// Families the binder selected explicitly, excluding automatic script fallbacks.
+    pub(crate) fn selected_fonts(&self) -> impl Iterator<Item = &str> {
+        let drop_cap = match &self.drop_cap {
+            DropCapStyle::Typographic { font_family, .. } => font_family.as_deref(),
+            _ => None,
+        };
+        [
+            Some(self.font_family.as_str()),
+            self.chapter_heading_font.as_deref(),
+            self.monospace_font.as_deref(),
+            drop_cap,
+        ]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    }
+
     /// The monospace font family when one is set and not blank; preformatted text otherwise uses
     /// the body font stack.
     pub fn monospace_font(&self) -> Option<&str> {
@@ -1673,9 +1808,9 @@ impl LayoutSpec {
             .check("font_size_pt", self.font_size_pt, Some(RangeUnit::Pt))?;
         // Leading scales with the font: solid at minimum, four lines' worth at most.
         NumericBound {
-            min: self.font_size_pt,
-            max: self.font_size_pt * 4.0,
-            default: self.font_size_pt,
+            min: self.font_size_pt * b.leading_ratio.min,
+            max: self.font_size_pt * b.leading_ratio.max,
+            default: self.font_size_pt * b.leading_ratio.default,
         }
         .check("leading_pt", self.leading_pt, Some(RangeUnit::Pt))?;
         b.indent_em

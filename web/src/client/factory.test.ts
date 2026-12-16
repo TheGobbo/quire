@@ -205,6 +205,25 @@ describe('createQuireClient runtime probe', () => {
     }
   });
 
+  it('reports the browser runtime on a download visit and boots once when Studio opens', async () => {
+    stubBrowserWindow({ protocol: 'https:', hostname: 'bookbinder.party' });
+    try {
+      let openStudio!: () => void;
+      const studioOpened = new Promise<void>((resolve) => { openStudio = resolve; });
+      prefetchStudioClient(studioOpened);
+      const onModeDetected = vi.fn();
+      const boot = createQuireClient(undefined, onModeDetected);
+      expect(onModeDetected).toHaveBeenCalledWith('browser_wasm');
+      expect(wasmClientMocks.constructed).not.toHaveBeenCalled();
+      openStudio();
+      openStudio();
+      expect((await boot).info.mode).toBe('browser_wasm');
+      expect(wasmClientMocks.constructed).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('prewarms client boot once, replays mode and in-flight progress to late listeners, and retries fresh', async () => {
     stubBrowserWindow({ protocol: 'https:', hostname: 'bookbinder.party' });
     const fetchMock = vi.fn();

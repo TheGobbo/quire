@@ -187,6 +187,7 @@ export function QOptionsField<
             min={bound?.min}
             max={bound?.max}
             step={field.step}
+            precision={field.precision?.(numeric)}
             integer={field.integer}
             unit={field.unit}
             disabled={disabled}
@@ -203,7 +204,6 @@ export function QOptionsField<
             ariaLabel={ariaLabel}
             title={title}
             placeholder={field.placeholder}
-            maxLength={field.maxLength}
             value={text}
             disabled={disabled}
             testId={field.testId}
@@ -346,7 +346,9 @@ export function QOptionsField<
                       : styles.optChipWrap
                   }
                   data-part={chip.part}
-                  onMouseEnter={chip.part && onPartHover ? () => onPartHover(chip.part!) : undefined}
+                  onMouseMove={chip.part && onPartHover ? (event) => {
+                    if (!event.buttons) onPartHover(chip.part!);
+                  } : undefined}
                   onMouseLeave={chip.part && onPartHover ? () => onPartHover(null) : undefined}
                   onFocus={
                     onFieldFocus
@@ -451,8 +453,16 @@ export function QOptionsField<
       data-off={ownOff.disabled && !parentDisabled ? '' : undefined}
       data-linked={linkedFieldId === field.id ? '' : undefined}
       data-testid={field.rowTestId}
-      onMouseEnter={
-        primaryPart && onPartHover ? () => onPartHover(primaryPart) : undefined
+      onMouseMove={
+        primaryPart && onPartHover && field.control !== 'chips'
+          ? (event) => {
+              // Layout and scrolling can fire mouseenter under a stationary pointer.
+              // Only a deliberate move should replace the keyboard's preview link.
+              if (!event.buttons && !event.currentTarget.contains(document.activeElement)) {
+                onPartHover(primaryPart);
+              }
+            }
+          : undefined
       }
       onMouseLeave={
         primaryPart && onPartHover ? () => onPartHover(null) : undefined

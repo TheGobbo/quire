@@ -10,6 +10,7 @@ use quire_core::model::{
 };
 
 use crate::files::FileStore;
+use crate::host::HostServices;
 use crate::mcp::{HttpContext, McpServer};
 
 use super::{encode_base64, temp_mcp_host};
@@ -90,6 +91,300 @@ fn assert_structured_error(result: &Value, context: &str) -> Value {
         "{context}: structured message must match the text block"
     );
     structured.clone()
+}
+
+#[test]
+fn bookshelf_keeps_core_errors_for_both_save_and_open() {
+    let (tmp, host) = temp_mcp_host("bookshelf-errors");
+    let mut server = McpServer::with_host(host, false);
+    let missing = call(&mut server, "save_to_bookshelf", json!({}), None);
+    assert_eq!(
+        assert_structured_error(&missing, "empty save")["code"],
+        "no_project"
+    );
+
+    server
+        .session
+        .load_project_archive(&sample_archive("Book"))
+        .unwrap();
+    let book = server
+        .dispatch_tool("save_to_bookshelf", &json!({}), None)
+        .unwrap();
+    let id = book["project_id"].as_str().unwrap();
+    let bad = b"not an archive";
+    fs::write(tmp.join("bookshelf").join(id).join("current.quire"), bad).unwrap();
+    let direct = server
+        .session
+        .load_project_archive(bad)
+        .unwrap_err()
+        .to_structured();
+    let failed = call(
+        &mut server,
+        "open_from_bookshelf",
+        json!({
+            "project_id": id, "book_key": book["book_key"],
+        }),
+        None,
+    );
+    let error = assert_structured_error(&failed, "corrupt book");
+    assert_eq!(error["code"], json!(direct.code));
+    assert_eq!(error["reason"], json!(direct.reason));
+    fs::remove_dir_all(tmp).unwrap();
+}
+
+#[test]
+fn bookshelf_slug_reuse_cannot_redirect_an_open_book_or_a_listed_action() {
+    let (tmp, host) = temp_mcp_host("bookshelf-identity");
+    let mut writer = McpServer::with_host(host.clone(), false);
+    let mut reader = McpServer::with_host(host.clone(), false);
+    let mut other = McpServer::with_host(host.clone(), false);
+    writer
+        .session
+        .load_project_archive(&sample_archive("Book"))
+        .unwrap();
+    let save = |srv: &mut McpServer| {
+        srv.dispatch_tool("save_to_bookshelf", &json!({}), None)
+            .unwrap()
+    };
+    let first = save(&mut writer);
+    let id = &first["project_id"];
+    assert!(
+        first["book_key"]
+            .as_str()
+            .is_some_and(|key| !key.is_empty())
+    );
+    let selected = json!({"project_id": id, "book_key": first["book_key"]});
+    reader
+        .dispatch_tool("open_from_bookshelf", &selected, None)
+        .unwrap();
+    assert_eq!(save(&mut reader)["book_key"], first["book_key"]);
+
+    other
+        .dispatch_tool("delete_from_bookshelf", &selected, None)
+        .unwrap();
+    let missing = call(&mut writer, "save_to_bookshelf", json!({}), None);
+    assert_eq!(
+        assert_structured_error(&missing, "missing book")["code"],
+        "bookshelf_changed"
+    );
+    assert!(host.bookshelf().list().unwrap().is_empty());
+
+    // Reuse the same slug, title and archive to exclude content- or timestamp-based identity.
+    other
+        .session
+        .load_project_archive(&sample_archive("Book"))
+        .unwrap();
+    let replacement = save(&mut other);
+    assert_eq!(replacement["project_id"], *id);
+    assert_ne!(replacement["book_key"], first["book_key"]);
+    for srv in [&mut writer, &mut reader] {
+        srv.session
+            .edit_block(NodeId(1), 0, "Old book revision".into())
+            .unwrap();
+        for (name, args) in [
+            ("open_from_bookshelf", selected.clone()),
+            ("delete_from_bookshelf", selected.clone()),
+            ("open_from_bookshelf", json!({"project_id": id})),
+            ("delete_from_bookshelf", json!({"project_id": id})),
+            ("save_to_bookshelf", json!({})),
+            ("save_to_bookshelf", json!({"project_id":id})),
+        ] {
+            let failure = call(srv, name, args, None);
+            assert_eq!(
+                assert_structured_error(&failure, name)["code"],
+                "bookshelf_changed"
+            );
+        }
+    }
+    let listed = host.bookshelf().list().unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].book_key, replacement["book_key"]);
+    assert!(listed[0].checkpoints.is_empty());
+    writer
+        .dispatch_tool(
+            "load_project_archive",
+            &json!({"base64_data": encode_base64(&sample_archive("Book"))}),
+            None,
+        )
+        .unwrap();
+    assert_ne!(save(&mut writer)["project_id"], *id);
+    let _ = fs::remove_dir_all(tmp);
+}
+
+#[test]
+fn a_named_save_can_only_create_a_book_or_update_the_open_book() {
+    let (tmp, host) = temp_mcp_host("bookshelf-named-save");
+    let mut owner = McpServer::with_host(host.clone(), false);
+    let mut other = McpServer::with_host(host.clone(), false);
+    for srv in [&mut owner, &mut other] {
+        srv.session
+            .load_project_archive(&sample_archive("Book"))
+            .unwrap();
+    }
+    let target = json!({"project_id":"book"});
+    let first = owner
+        .dispatch_tool("save_to_bookshelf", &target, None)
+        .unwrap();
+    let current = host.bookshelf().read_archive("book", None, None).unwrap();
+
+    let assert_occupied = |caller: &mut McpServer, expected_slug: &str| {
+        let failure = call(
+            caller,
+            "save_to_bookshelf",
+            json!({"project_id":"book", "label":"draft"}),
+            None,
+        );
+        assert_eq!(
+            assert_structured_error(&failure, "occupied slug")["code"],
+            "bookshelf_changed"
+        );
+        let copy = caller
+            .dispatch_tool("save_to_bookshelf", &json!({}), None)
+            .unwrap();
+        assert_ne!(copy["book_key"], first["book_key"]);
+        assert_eq!(copy["project_id"], expected_slug);
+    };
+    // Even identical bytes cannot bind a different session to a book by guessing its slug.
+    assert_occupied(&mut other, "book-2");
+    other
+        .session
+        .edit_block(NodeId(1), 0, "Different manuscript".into())
+        .unwrap();
+    other
+        .dispatch_tool(
+            "save_to_bookshelf",
+            &json!({"project_id":"named-copy"}),
+            None,
+        )
+        .unwrap();
+    assert_occupied(&mut other, "named-copy");
+    assert_eq!(
+        host.bookshelf().read_archive("book", None, None).unwrap(),
+        current
+    );
+    assert_eq!(
+        owner
+            .dispatch_tool("save_to_bookshelf", &target, None)
+            .unwrap()["checkpoints"],
+        json!([])
+    );
+
+    // A confirmation made before the attempted overwrite still targets the original book.
+    owner
+        .dispatch_tool(
+            "delete_from_bookshelf",
+            &json!({"project_id":"book", "book_key":first["book_key"]}),
+            None,
+        )
+        .unwrap();
+    let listed = host.bookshelf().list().unwrap();
+    assert_eq!(listed.len(), 2);
+    assert!(listed.iter().all(|book| book.book_key != first["book_key"]));
+    let _ = fs::remove_dir_all(tmp);
+}
+
+#[test]
+fn bookshelf_saves_preserve_other_sessions_edits_until_reopened() {
+    for independent_host in [true, false] {
+        let (tmp, host) = temp_mcp_host("bookshelf-version");
+        let mut writer = McpServer::with_host(host.clone(), false);
+        let other_host = if independent_host {
+            Arc::new(HostServices::with_data_root(tmp.clone()))
+        } else {
+            host.clone()
+        };
+        let mut other = McpServer::with_host(other_host, false);
+        writer
+            .session
+            .load_project_archive(&sample_archive("Book"))
+            .unwrap();
+        let selected = json!({"project_id":"book"});
+        writer
+            .dispatch_tool("save_to_bookshelf", &selected, None)
+            .unwrap();
+        other
+            .dispatch_tool("open_from_bookshelf", &selected, None)
+            .unwrap();
+
+        for (server, text) in [(&mut writer, "Saved edit"), (&mut other, "Local edit")] {
+            server
+                .session
+                .edit_block(NodeId(1), 0, text.into())
+                .unwrap();
+        }
+        let saved = writer
+            .dispatch_tool("save_to_bookshelf", &json!({}), None)
+            .unwrap();
+        let current = host.bookshelf().read_archive("book", None, None).unwrap();
+        for args in [json!({}), json!({"project_id":"book", "label":"draft"})] {
+            let failed = call(&mut other, "save_to_bookshelf", args, None);
+            assert_eq!(
+                host.bookshelf().read_archive("book", None, None).unwrap(),
+                current,
+                "a stale save overwrote the other session's edits"
+            );
+            assert_eq!(
+                assert_structured_error(&failed, "stale save")["code"],
+                "bookshelf_changed"
+            );
+        }
+        assert_eq!(
+            other.session.read_chapter(NodeId(1), 0, 1).unwrap().blocks[0].text,
+            "Local edit"
+        );
+        let listed = other
+            .dispatch_tool("list_bookshelf", &json!({}), None)
+            .unwrap();
+        assert_eq!(listed["projects"][0], saved);
+
+        // Restoring an older checkpoint intentionally replaces the current version.
+        let checkpoint = json!({"project_id":"book", "checkpoint": saved["checkpoints"][0]});
+        other
+            .dispatch_tool("open_from_bookshelf", &checkpoint, None)
+            .unwrap();
+        other
+            .dispatch_tool("save_to_bookshelf", &json!({}), None)
+            .unwrap();
+        writer
+            .dispatch_tool("open_from_bookshelf", &selected, None)
+            .unwrap();
+        assert_ne!(
+            writer.session.read_chapter(NodeId(1), 0, 1).unwrap().blocks[0].text,
+            "Saved edit"
+        );
+        let _ = fs::remove_dir_all(tmp);
+    }
+}
+
+#[test]
+fn pre_key_bookshelf_entries_keep_their_identity_on_first_save() {
+    let (tmp, host) = temp_mcp_host("bookshelf-legacy");
+    let mut srv = McpServer::with_host(host.clone(), false);
+    srv.session
+        .load_project_archive(&sample_archive("Book"))
+        .unwrap();
+    let mut entry = srv
+        .dispatch_tool("save_to_bookshelf", &json!({"project_id": "book"}), None)
+        .unwrap();
+    entry.as_object_mut().unwrap().remove("book_key");
+    let path = tmp.join("bookshelf/book/meta.json");
+    fs::write(&path, serde_json::to_vec(&entry).unwrap()).unwrap();
+    let key = host.bookshelf().list().unwrap().remove(0).book_key;
+    assert!(!key.is_empty());
+    let mut reader = McpServer::with_host(host.clone(), false);
+    reader
+        .dispatch_tool("open_from_bookshelf", &json!({"project_id":"book"}), None)
+        .unwrap();
+    reader
+        .session
+        .edit_block(NodeId(1), 0, "New revision".into())
+        .unwrap();
+    let saved = reader
+        .dispatch_tool("save_to_bookshelf", &json!({}), None)
+        .unwrap();
+    assert_eq!(saved["book_key"], key);
+    assert_eq!(host.bookshelf().list().unwrap()[0].book_key, key);
+    let _ = fs::remove_dir_all(tmp);
 }
 
 #[test]
@@ -385,6 +680,155 @@ fn every_tool_error_carries_meta_quire_error() {
 }
 
 #[test]
+fn print_warnings_follow_the_exported_pages_and_repeat_once_per_bundle() {
+    use quire_core::impose::{ImpositionSpec, generate_calibration_sheet_pdf, impose_folio_pdf};
+
+    let (tmp, host) = temp_mcp_host("print-warnings");
+    let files = Arc::new(FileStore::new().unwrap());
+    let http = http_ctx(&files);
+    let mut srv = McpServer::with_host(host, false);
+    // Make 56 A5 pages from two reusable vector pages, with no font or typesetting dependency.
+    let source = impose_folio_pdf(
+        &generate_calibration_sheet_pdf(&ImpositionSpec::default()).unwrap(),
+        &ImpositionSpec {
+            sheet_width_mm: 148.0,
+            sheet_height_mm: 210.0,
+            page_range: Some(["1-2"; 56].join(",")),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(source.output_pdf_pages, 56);
+    srv.session
+        .import_pdf(Some("press.pdf"), source.pdf_bytes)
+        .unwrap();
+
+    let check = |output: &Value, expected: &[&str]| {
+        let warnings = output["structured_warnings"].as_array().unwrap();
+        assert_eq!(warnings.len(), expected.len(), "{output}");
+        assert_eq!(output["warnings"].as_array().unwrap().len(), expected.len());
+        for (i, code) in expected.iter().enumerate() {
+            assert_eq!(warnings[i]["code"], *code);
+            assert_eq!(warnings[i]["detail"], json!({ "kind": code }));
+            assert_eq!(warnings[i]["informational"], false);
+            assert_eq!(output["warnings"][i], warnings[i]["message"]);
+        }
+    };
+    for (width, trim, expected) in [
+        (
+            25,
+            true,
+            &["sewing_marks_suppressed", "trim_marks_suppressed"][..],
+        ),
+        (20, false, &[][..]),
+        (20, true, &["trim_marks_suppressed"][..]),
+    ] {
+        srv.dispatch_tool(
+            "set_imposition",
+            &json!({ "patch": {
+                "custom_signatures": [4, 3, 3, 4],
+                "sewing_marks": {
+                    "mode": "signature_center", "stations": 9, "margin_mm": 15,
+                    "tape_width_mm": width
+                },
+                "trim_marks": trim
+            } }),
+            Some(&http),
+        )
+        .unwrap();
+        let bundle = srv
+            .dispatch_tool(
+                "impose_pdf",
+                &json!({ "all_signatures_zip": true }),
+                Some(&http),
+            )
+            .unwrap();
+        assert_eq!(bundle["signature_count"], 4);
+        check(&bundle, expected);
+        for page in [1, 18, 56] {
+            let sample = srv.dispatch_tool(
+                "export_test_print",
+                &json!({ "page": page, "imposed_sheet": true, "output_path": tmp.join("sheet.pdf") }),
+                None,
+            ).unwrap();
+            check(&sample, expected);
+        }
+        let trim_page = srv
+            .dispatch_tool("export_test_print", &json!({ "page": 18 }), Some(&http))
+            .unwrap();
+        check(&trim_page, &[]);
+    }
+    files.cleanup();
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn imposed_downloads_and_extracted_signatures_identify_the_same_print_pass() {
+    let (tmp, host) = temp_mcp_host("pass-name");
+    let files = Arc::new(FileStore::new().unwrap());
+    let http = http_ctx(&files);
+    let mut srv = McpServer::with_host(host, false);
+    srv.session
+        .load_project_archive(&sample_archive("Press"))
+        .unwrap();
+    for (mode, pass, reverse) in [
+        ("duplex", "", true),
+        ("manual_duplex", "-manual", false),
+        ("fronts_only", "-fronts", false),
+        ("backs_only", "-backs", true),
+    ] {
+        let download = |srv: &mut McpServer, mut args: Value| {
+            let out = srv.dispatch_tool("impose_pdf", &args, Some(&http)).unwrap();
+            let token = out["download_url"]
+                .as_str()
+                .unwrap()
+                .rsplit('/')
+                .next()
+                .unwrap();
+            let file = files.get_for_session(token, &http.session_id).unwrap();
+            args["output_path"] = json!(tmp.join(&file.filename));
+            let saved = srv.dispatch_tool("impose_pdf", &args, None).unwrap();
+            for result in [&out, &saved] {
+                assert_eq!(result["duplex_mode"], mode);
+                assert_eq!(result["reverse_manual_backs"], reverse);
+            }
+            file
+        };
+        srv.dispatch_tool(
+            "set_imposition",
+            &json!({ "volume_id": 1, "patch": {
+                "duplex_mode": mode, "reverse_manual_backs": reverse,
+                "sheet_width_mm": 420, "sheet_height_mm": 297,
+                "sheets_per_signature": 1, "front_flyleaves": 2
+            } }),
+            Some(&http),
+        )
+        .unwrap();
+        let whole = download(&mut srv, json!({ "volume_id": 1 }));
+        assert_eq!(whole.filename, format!("press-imposed{pass}-a3.pdf"));
+        let single = download(&mut srv, json!({ "volume_id": 1, "signature_index": 2 }));
+        assert_eq!(single.filename, format!("press-imposed-sig-2{pass}-a3.pdf"));
+        let bundle = download(
+            &mut srv,
+            json!({ "volume_id": 1, "all_signatures_zip": true }),
+        );
+        assert_eq!(bundle.filename, format!("press-signatures{pass}.zip"));
+        let mut archive = zip::ZipArchive::new(fs::File::open(bundle.path).unwrap()).unwrap();
+        let count = archive.len();
+        assert!(count >= 2);
+        for sig in 1..=count {
+            let entry = archive.by_index(sig - 1).unwrap();
+            assert_eq!(
+                entry.name().unwrap(),
+                format!("press-vol1-sig-{sig:02}-of-{count:02}{pass}-a3.pdf")
+            );
+        }
+    }
+    files.cleanup();
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
 fn compile_book_download_is_named_after_the_volume_trim_size() {
     let (tmp, host) = temp_mcp_host("trim-name");
     let files = Arc::new(FileStore::new().unwrap());
@@ -537,6 +981,199 @@ fn oversize_error_forwards_structured_details_in_meta_quire_error() {
     );
 
     let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn imposition_previews_follow_the_current_compile_and_validate_ranges_before_planning() {
+    let (tmp, host) = temp_mcp_host("preview-pages");
+    let mut srv = McpServer::with_host(host, false);
+    let manuscript = format!("# Opening\n\n{}", "A short line.\n\n".repeat(280));
+    srv.dispatch_tool(
+        "import_source",
+        &json!({
+            "filename": "opening.md", "base64_data": encode_base64(manuscript.as_bytes())
+        }),
+        None,
+    )
+    .unwrap();
+    let output = tmp.join("signature.pdf");
+    for size in [11, 16] {
+        srv.dispatch_tool("set_typography", &json!({"patch": {
+            "font_size_pt": size, "leading_pt": size + 8, "trim_width_mm": 105, "trim_height_mm": 155
+        }}), None).unwrap();
+        let before = srv
+            .dispatch_tool("preview_imposition", &json!({}), None)
+            .unwrap();
+        assert_eq!(before["total_pages_estimated"], true);
+        let diag = srv.dispatch_tool("compile_book", &json!({}), None).unwrap();
+        let last = diag["total_pages"].as_u64().unwrap();
+        for range in [None, Some(last.to_string()), Some(format!("{last},1,2-"))] {
+            srv.dispatch_tool(
+                "set_imposition",
+                &json!({"patch": {"page_range": range}}),
+                None,
+            )
+            .unwrap();
+            let imposed = srv
+                .dispatch_tool("impose_pdf", &json!({"output_path":output}), None)
+                .unwrap();
+            for view in ["front", "back", "light_table"] {
+                let preview = srv
+                    .dispatch_tool("preview_imposition", &json!({"view": view}), None)
+                    .unwrap();
+                assert_eq!(preview["total_pages_estimated"], false);
+                assert_eq!(preview["plan"], imposed["plan"]);
+            }
+        }
+        srv.dispatch_tool(
+            "set_imposition",
+            &json!({"patch": {"page_range": null}}),
+            None,
+        )
+        .unwrap();
+    }
+    srv.dispatch_tool(
+        "set_typography",
+        &json!({"patch":{"font_size_pt":12}}),
+        None,
+    )
+    .unwrap();
+    srv.dispatch_tool(
+        "set_imposition",
+        &json!({"patch":{"page_range":"9999"}}),
+        None,
+    )
+    .unwrap();
+    let err = call(&mut srv, "preview_imposition", json!({}), None);
+    assert_eq!(
+        assert_structured_error(&err, "unresolved page range")["code"],
+        "invalid_input"
+    );
+    let _ = fs::remove_dir_all(tmp);
+}
+
+#[test]
+fn print_files_refuse_visible_oversize_art_while_proofs_report_it_and_allow_recovery() {
+    use base64::Engine;
+    use quire_core::model::AssetId;
+
+    // A 1 px GIF frame on a 9000 px square canvas.
+    let mut assets = AssetStore::default();
+    assets.insert(
+        "scan.gif",
+        "image/gif",
+        base64::engine::general_purpose::STANDARD
+            .decode("R0lGODlhKCMoI4AAAAAAAP///ywAAAAAAQABAAACAUwAOw==")
+            .unwrap(),
+    );
+    let work = Work {
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Art".into(),
+            blocks: vec![Block::Image {
+                asset_id: AssetId("scan.gif".into()),
+                alt: "Sample".into(),
+                caption: None,
+            }],
+            children: Vec::new(),
+        }],
+        assets,
+        ..Default::default()
+    };
+    let archive = export_project_archive(&Project::from_work(work)).unwrap();
+    let (tmp, host) = temp_mcp_host("print-proof");
+    let mut srv = McpServer::with_host(host, false);
+    let files = Arc::new(FileStore::new().unwrap());
+    let http = http_ctx(&files);
+    let target = tmp.join("print.pdf");
+    for ctx in [None, Some(&http)] {
+        srv.session.load_project_archive(&archive).unwrap();
+        let output = |mut args: Value| {
+            if ctx.is_none() {
+                args["output_path"] = json!(target);
+            }
+            args
+        };
+        let exports = [
+            ("impose_pdf", json!({})),
+            ("impose_pdf", json!({"signature_index": 1})),
+            ("impose_pdf", json!({"all_signatures_zip": true})),
+            ("compile_book", json!({})),
+        ];
+        for (name, args) in &exports {
+            let result = call(&mut srv, name, output(args.clone()), ctx);
+            let error = assert_structured_error(&result, name);
+            assert_eq!(error["reason"], "image_pixel_limit");
+            assert_eq!(error["limit"], quire_core::images::MAX_IMAGE_PIXELS);
+            assert!(error["message"].as_str().unwrap().contains("scan.gif"));
+            assert!(!target.exists());
+        }
+        let diag = srv
+            .dispatch_tool("compile_book", &output(json!({"proof":true})), ctx)
+            .unwrap();
+        let page = &diag["image_warnings"][0]["page"];
+        assert!(page.is_number());
+        for (name, args) in [
+            ("compile_book", json!({"proof": true})),
+            ("impose_pdf", json!({"proof": true})),
+            ("export_test_print", json!({"page":page})),
+            (
+                "export_test_print",
+                json!({"page":page,"imposed_sheet":true}),
+            ),
+            ("export_test_print", json!({"node_id":1})),
+            (
+                "export_test_print",
+                json!({"node_id":1,"imposed_sheet":true}),
+            ),
+        ] {
+            let result = srv.dispatch_tool(name, &output(args), ctx).unwrap();
+            assert!(
+                result["structured_warnings"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|w| w["detail"]["kind"] == "unreadable_image"),
+                "{name} {result}"
+            );
+            assert!(if ctx.is_some() {
+                result["download_url"].is_string()
+            } else {
+                target.exists()
+            });
+        }
+        for args in [
+            json!({"proof":true,"all_signatures_zip":true}),
+            json!({"proof":true,"signature_index":1}),
+        ] {
+            let result = call(&mut srv, "impose_pdf", output(args), ctx);
+            assert_eq!(
+                assert_structured_error(&result, "signature proof")["code"],
+                "invalid_input"
+            );
+        }
+        srv.dispatch_tool(
+            "configure_image",
+            &json!({"asset_id":"scan.gif","spec":{"placement":"hidden"}}),
+            ctx,
+        )
+        .unwrap();
+        for (name, args) in exports {
+            srv.dispatch_tool(name, &output(args), ctx).unwrap();
+        }
+        srv.dispatch_tool("undo", &json!({}), ctx).unwrap();
+        let result = call(&mut srv, "impose_pdf", output(json!({})), ctx);
+        assert_eq!(
+            assert_structured_error(&result, "undo hide")["reason"],
+            "image_pixel_limit"
+        );
+        if ctx.is_none() {
+            fs::remove_file(&target).unwrap();
+        }
+    }
+    files.cleanup();
+    let _ = fs::remove_dir_all(tmp);
 }
 
 #[test]
@@ -737,6 +1374,203 @@ fn mcp_set_imposition_auto_creep_and_embedded_asset_conflict_code() {
 }
 
 #[test]
+fn node_kind_choices_match_core_grouping_and_leaf_updates_on_both_transports() {
+    use crate::mcp::McpTransport;
+    use crate::mcp::schema::{schema_for_validation, tool_definitions};
+    use quire_core::structure::group_literary_nodes;
+
+    let (tmp, host) = temp_mcp_host("node-kinds");
+    let files = Arc::new(FileStore::new().unwrap());
+    let http = http_ctx(&files);
+    let archive = sample_archive("Node kinds");
+    let schema = schema_for_validation::<NodeKind>();
+    let kinds = schema["enum"].as_array().unwrap();
+    for ctx in [None, Some(&http)] {
+        let mut srv = McpServer::with_host(Arc::clone(&host), false);
+        let tools = tool_definitions(McpTransport::from_http_ctx(ctx))
+            .as_array()
+            .unwrap();
+        let choices = |name: &str| {
+            let tool = tools.iter().find(|tool| tool["name"] == name).unwrap();
+            tool["inputSchema"]["properties"]["kind"]["enum"]
+                .as_array()
+                .unwrap()
+        };
+        let group = choices("group_nodes");
+        let update = choices("update_node");
+        assert!(group.iter().all(|value| kinds.contains(value)));
+        assert!(update.contains(&Value::Null));
+        for value in kinds {
+            srv.session.load_project_archive(&archive).unwrap();
+            let kind = serde_json::from_value(value.clone()).unwrap();
+            let mut work = srv.session.project().unwrap().work().unwrap().clone();
+            let allowed =
+                group_literary_nodes(&mut work, kind, "Section".into(), &[NodeId(1)]).is_ok();
+            assert_eq!(group.contains(value), allowed, "group_nodes.kind={value}");
+            let version = srv.session.state_version();
+            let result = srv.dispatch_tool(
+                "group_nodes",
+                &json!({"kind": value, "title": "Section", "member_ids": [1]}),
+                ctx,
+            );
+            if allowed {
+                let id = result.unwrap()["created_node_id"].clone();
+                srv.dispatch_tool("ungroup_node", &json!({"node_id": id}), ctx)
+                    .unwrap();
+            } else {
+                assert_eq!(result.unwrap_err().structured.code, "invalid_input");
+                assert_eq!(srv.session.state_version(), version);
+            }
+
+            assert!(update.contains(value), "update_node.kind={value}");
+            srv.dispatch_tool("update_node", &json!({"node_id": 1, "kind": value}), ctx)
+                .unwrap();
+            assert_eq!(
+                srv.session.project().unwrap().work().unwrap().tree[0].kind,
+                kind
+            );
+        }
+    }
+    files.cleanup();
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn mcp_block_writes_validate_the_version_returned_by_read_chapter_on_both_transports() {
+    use crate::mcp::McpTransport;
+    use crate::mcp::schema::tool_definitions;
+
+    let (tmp, host) = temp_mcp_host("chapter-version");
+    let files = Arc::new(FileStore::new().unwrap());
+    let http = http_ctx(&files);
+    let archive = sample_archive("Versioned block edits");
+    for ctx in [None, Some(&http)] {
+        let mut srv = McpServer::with_host(Arc::clone(&host), false);
+        srv.session.load_project_archive(&archive).unwrap();
+        let tools = tool_definitions(McpTransport::from_http_ctx(ctx))
+            .as_array()
+            .unwrap();
+        let read = |srv: &mut McpServer| {
+            srv.dispatch_tool("read_chapter", &json!({"node_id": 1}), ctx)
+                .unwrap()
+        };
+        let original = read(&mut srv);
+        let version = original["state_version"].as_u64().unwrap();
+        assert_eq!(version, srv.session.state_version());
+        let edited = call(
+            &mut srv,
+            "edit_block",
+            json!({
+                "node_id": 1, "block_index": 0, "new_text": "Current text", "expected_state_version": version
+            }),
+            ctx,
+        );
+        assert_eq!(edited["isError"], false, "{edited}");
+        let current = read(&mut srv);
+        assert_eq!(current["blocks"][0]["text"], "Current text");
+        assert_ne!(current["state_version"], version);
+        for (name, mut args) in [
+            (
+                "edit_block",
+                json!({"node_id": 1, "block_index": 0, "align": "right"}),
+            ),
+            ("delete_blocks", json!({"node_id": 1, "block_indices": [0]})),
+        ] {
+            let tool = tools.iter().find(|tool| tool["name"] == name).unwrap();
+            let schema = &tool["inputSchema"];
+            assert!(schema["properties"]["expected_state_version"].is_object());
+            assert!(
+                !schema["required"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("expected_state_version"))
+            );
+            for (value, code) in [
+                (json!(-1), "invalid_input"),
+                (json!("1"), "invalid_input"),
+                (json!(version), "stale_preview"),
+            ] {
+                args["expected_state_version"] = value;
+                let result = call(&mut srv, name, args.clone(), ctx);
+                assert_eq!(assert_structured_error(&result, name)["code"], code);
+                assert_eq!(read(&mut srv), current);
+            }
+        }
+        let deleted = call(
+            &mut srv,
+            "delete_blocks",
+            json!({
+                "node_id": 1, "block_indices": [0], "expected_state_version": current["state_version"]
+            }),
+            ctx,
+        );
+        assert_eq!(deleted["isError"], false, "{deleted}");
+        assert_eq!(read(&mut srv)["total_blocks"], 0);
+    }
+    files.cleanup();
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn history_checks_the_inspected_version_before_popping_either_stack_on_both_transports() {
+    use crate::mcp::McpTransport;
+    use crate::mcp::schema::tool_definitions;
+
+    let (tmp, host) = temp_mcp_host("history-version");
+    let files = Arc::new(FileStore::new().unwrap());
+    let http = http_ctx(&files);
+    let archive = sample_archive("Versioned history");
+    for ctx in [None, Some(&http)] {
+        let mut srv = McpServer::with_host(Arc::clone(&host), false);
+        srv.session.load_project_archive(&archive).unwrap();
+        let tools = tool_definitions(McpTransport::from_http_ctx(ctx))
+            .as_array()
+            .unwrap();
+        let inspect = |srv: &mut McpServer| {
+            srv.dispatch_tool("inspect_structure", &json!({"tree_limit": 0}), ctx)
+                .unwrap()
+        };
+        let mut stale = inspect(&mut srv)["state_version"].clone();
+        srv.dispatch_tool(
+            "edit_block",
+            &json!({
+                "node_id": 1, "block_index": 0, "new_text": "Revised"
+            }),
+            ctx,
+        )
+        .unwrap();
+        for name in ["undo", "redo"] {
+            let tool = tools.iter().find(|tool| tool["name"] == name).unwrap();
+            let schema = &tool["inputSchema"];
+            assert!(schema["properties"]["expected_state_version"].is_object());
+            assert!(schema["required"].as_array().is_none_or(Vec::is_empty));
+            let before = inspect(&mut srv);
+            for (value, code) in [
+                (json!("1"), "invalid_input"),
+                (json!(-1), "invalid_input"),
+                (stale, "stale_preview"),
+            ] {
+                let result = call(
+                    &mut srv,
+                    name,
+                    json!({"expected_state_version": value}),
+                    ctx,
+                );
+                assert_eq!(assert_structured_error(&result, name)["code"], code);
+                assert_eq!(inspect(&mut srv), before);
+            }
+            stale = before["state_version"].clone();
+            let result = srv
+                .dispatch_tool(name, &json!({"expected_state_version": stale}), ctx)
+                .unwrap();
+            assert_eq!(result["scope"], before[format!("{name}_scope")]);
+        }
+    }
+    files.cleanup();
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
 fn mcp_contracts_stale_preview_splits_nudge_and_special_pages() {
     let (tmp, host) = temp_mcp_host("wave1a-contracts");
     fs::create_dir_all(&tmp).unwrap();
@@ -868,6 +1702,111 @@ fn mcp_contracts_stale_preview_splits_nudge_and_special_pages() {
 }
 
 #[test]
+fn image_batch_uploads_require_complete_ranges_and_the_owning_session() {
+    use quire_core::images::MAX_IMAGE_ASSET_BYTES;
+    use std::io::Write;
+
+    let (tmp, host) = temp_mcp_host("image-bundle");
+    let mut server = McpServer::with_host(host, false);
+    server
+        .session
+        .load_project_archive(&sample_archive("Batch"))
+        .unwrap();
+    let store = Arc::new(FileStore::new().unwrap());
+    let http = http_ctx(&store);
+    let mut other = http_ctx(&store);
+    other.session_id = "other".into();
+    let (token, _) = store
+        .put_from_writer(
+            &http.session_id,
+            "pick.bin",
+            "application/octet-stream",
+            3,
+            |file| file.write_all(b"abc").map(|_| 3),
+        )
+        .unwrap();
+    let (output, _) = store
+        .put(&http.session_id, "out", "application/octet-stream", b"abc")
+        .unwrap();
+    let ranges = json!([
+        {"filename":"a.png","byte_offset":0,"byte_len":1},
+        {"filename":"huge.png","byte_offset":1,"byte_len":0,"declared_size_bytes":MAX_IMAGE_ASSET_BYTES+1},
+        {"filename":"b.png","byte_offset":1,"byte_len":2}
+    ]);
+    let bundled = json!({"files":ranges, "bundle_upload_id":token});
+    let mut reject = |args: Value, ctx: Option<&HttpContext>| {
+        let reply = call(&mut server, "stage_asset_batch", args.clone(), ctx);
+        assert_eq!(
+            assert_structured_error(&reply, "invalid batch")["code"],
+            "invalid_input",
+            "{args}"
+        );
+    };
+    reject(bundled.clone(), None);
+    reject(bundled.clone(), Some(&other));
+    reject(json!({"files":ranges}), Some(&http));
+    reject(json!({"bundle_upload_id":token}), Some(&http));
+    reject(
+        json!({"files":ranges, "bundle_upload_id":output}),
+        Some(&http),
+    );
+    for key in ["path", "base64_data", "upload_id", "filename"] {
+        let mut args = bundled.clone();
+        args[key] = json!("unexpected");
+        reject(args, Some(&http));
+    }
+    for key in ["path", "base64_data", "upload_id"] {
+        let mut args = bundled.clone();
+        args["files"][0][key] = json!("unexpected");
+        reject(args, Some(&http));
+    }
+    for (key, values) in [
+        ("byte_offset", vec![json!(0), json!(2), Value::Null]),
+        ("byte_len", vec![json!(1), json!(3), json!(-1), Value::Null]),
+        ("declared_size_bytes", vec![json!(0), json!(3)]),
+    ] {
+        for value in values {
+            let mut args = bundled.clone();
+            args["files"][2][key] = value;
+            reject(args, Some(&http));
+        }
+    }
+    let empty = json!({"files":[{"filename":"empty.png", "byte_offset":0,"byte_len":0}]});
+    reject(empty.clone(), None);
+    let staged = server
+        .dispatch_tool("stage_asset_batch", &empty, Some(&http))
+        .unwrap();
+    assert_eq!(staged["total_files"], 1);
+    assert_eq!(staged["rows"][0]["size_bytes"], 0);
+    let staged = server
+        .dispatch_tool("stage_asset_batch", &bundled, Some(&http))
+        .unwrap();
+    for (row, size) in [1, MAX_IMAGE_ASSET_BYTES + 1, 2].into_iter().enumerate() {
+        assert_eq!(staged["rows"][row]["filename"], ranges[row]["filename"]);
+        assert_eq!(staged["rows"][row]["size_bytes"], size);
+    }
+    let stale = call(
+        &mut server,
+        "apply_asset_batch",
+        json!({
+            "batch_id": staged["batch_id"], "expected_state_version": staged["state_version"].as_u64().unwrap()+1,
+        }),
+        Some(&http),
+    );
+    assert_eq!(
+        assert_structured_error(&stale, "stale batch")["code"],
+        "stale_preview"
+    );
+    store.revoke_session(&http.session_id);
+    let revoked = call(&mut server, "stage_asset_batch", bundled, Some(&http));
+    assert_eq!(
+        assert_structured_error(&revoked, "revoked upload")["code"],
+        "invalid_input"
+    );
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
 fn mcp_batch_replace_added_pages_edit_proofing_and_asset_sniff_contracts() {
     use quire_core::model::AssetId;
 
@@ -943,6 +1882,28 @@ fn mcp_batch_replace_added_pages_edit_proofing_and_asset_sniff_contracts() {
         assert_structured_error(&path_err, "http batch path blocked")["code"],
         "invalid_input"
     );
+
+    for transport in [None, Some(&http)] {
+        let preview = srv
+            .dispatch_tool(
+                "apply_asset_batch",
+                &json!({
+                    "batch_id": batch_id, "dry_run": true,
+                    "selected_asset_ids": ["hero.svg"], "expected_state_version": staged_ver,
+                }),
+                transport,
+            )
+            .unwrap();
+        for field in [
+            "batch_id",
+            "state_version",
+            "projected_delta_bytes",
+            "over_limit_bytes",
+        ] {
+            assert_eq!(preview[field], staged[field]);
+        }
+        assert!(preview.get("replaced_count").is_none());
+    }
 
     let applied = srv
         .dispatch_tool(

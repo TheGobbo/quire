@@ -3,7 +3,7 @@ import React from 'react';
 import { useToolbarContext } from './QToolbar';
 import styles from './buttons.module.css';
 
-/** `ribbonPrimary` is reserved for a tab's single output action (Compile Book, Download PDF). */
+/** `ribbonPrimary` is reserved for a tab's single output action (Typeset Full Book, Print Sheets PDF). */
 export type QButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger' | 'ribbon' | 'ribbonPrimary';
 export type QButtonSize = 'xs' | 'sm' | 'md';
 
@@ -33,6 +33,8 @@ export interface QButtonProps {
   sheetFooter?: boolean;
   type?: 'button' | 'submit' | 'reset';
   href?: string;
+  /** Open an external reference without navigating away from the current book. */
+  newTab?: boolean;
   title?: string;
   ariaLabel?: string;
   ariaDescribedBy?: string;
@@ -60,6 +62,7 @@ export function QButton({
   sheetFooter = false,
   type = 'button',
   href,
+  newTab,
   title,
   ariaLabel,
   ariaDescribedBy,
@@ -133,7 +136,11 @@ export function QButton({
   return (
     <Button
       type={href ? undefined : type}
-      render={href ? <a href={href} /> : undefined}
+      render={
+        href ? (
+          <a href={href} target={newTab ? '_blank' : undefined} rel={newTab ? 'noopener noreferrer' : undefined} />
+        ) : undefined
+      }
       disabled={isDisabled}
       focusableWhenDisabled
       aria-busy={busy ? true : undefined}

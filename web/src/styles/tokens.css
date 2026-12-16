@@ -14,10 +14,9 @@
  * `--q-accent` and `--q-accent-fill` when overriding a non-default preset
  * because filled controls and accent tints derive from `--q-accent-fill`.
  *
- * The room is constant: resting surfaces, inks, accent seeds, status seeds, and paper are
- * 6-digit hex in both root blocks so contrast ratchets read them directly. The accent reaches
- * the room only through its hairlines: `--q-border-subtle` leans toward `--q-accent-fill` in
- * OKLab, and `--q-overlay-edge` draws an accent top edge on every dialog and sheet header.
+ * Resting surfaces, ink, paper and dividers stay the same across accents. Keep surface,
+ * ink, accent and status seeds in 6-digit hex so contrast tests read them directly.
+ * Dialog and sheet headers keep an accent top edge.
  * `--q-bg-hover` and `--q-bg-active` are translucent ink overlays composited over the resting
  * surface beneath each control.
  */
@@ -114,6 +113,10 @@
   --q-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
 
   /* Shell Geometry & Control Sizes */
+  /* Compact tools, normal form rows and prominent actions. Ribbon fields have their own grid. */
+  --q-action-h-compact: 26px;
+  --q-action-h: 30px;
+  --q-action-h-lg: 34px;
   --q-control-h-sm: 24px;
   --q-control-h: 28px;
   --q-control-h-lg: 32px;
@@ -123,6 +126,8 @@
   --q-ribbon-panel-h: 88px;
   --q-statusbar-h: 28px;
   --q-tree-row-h: 28px;
+  --q-pane-header-h: 47px;
+  --q-pane-footer-pad: 10px;
   --q-canvas-bar-h: 32px;
   --q-canvas-pill-h: var(--q-canvas-bar-h);
   --q-bar-gutter: var(--q-space-2);
@@ -133,7 +138,7 @@
   --q-switch-thumb: 10px;
   --q-switch-travel: 12px;
   --q-stepper-w: 12px;
-  --q-num-w: 96px;
+  --q-num-w: 104px;
   --q-num-w-compact: 84px;
   --q-num-unit-w: 32px;
   --q-select-w: 19ch;
@@ -161,6 +166,7 @@
   --q-dialog-w-wide: 960px;
   --q-dialog-w-xl: 1240px;
   --q-scroll-fade: var(--q-space-6);
+  --q-scroll-cue-h: 36px;
   --q-disabled-opacity: 0.46;
 
   /* Form rhythm tokens */
@@ -228,20 +234,17 @@
   --q-ink-muted: #575451;
   --q-ink-on-accent: #fffdf9;
 
-  /* Lines: hairlines (separators, bar rules, card edges) carry the accent; strong lines stay neutral */
-  --q-border-subtle: #f0c9c0;
-  @supports (color: color-mix(in oklab, #e2d8cf 70%, oklch(from red 0.82 min(c, 0.12) h))) {
-    --q-border-subtle: color-mix(in oklab, #e2d8cf 70%, oklch(from var(--q-accent-fill) 0.82 min(c, 0.12) h));
-  }
+  /* Dividers follow the chrome and ink in both themes. */
+  --q-border-subtle: color-mix(in srgb, var(--q-bg-chrome) 86%, var(--q-ink-primary));
   --q-border-strong: #797570;
   /* The accent top edge of every dialog and sheet header, inside the header (both themes) */
-  --q-overlay-edge-w: 3px;
+  --q-overlay-edge-w: var(--q-border-w-strong);
   --q-overlay-edge: inset 0 var(--q-overlay-edge-w) 0 var(--q-accent-fill);
   --q-border-card-pool: color-mix(in oklab, var(--q-border-strong) 25%, var(--q-border-subtle));
 
-  /* Accent (Light): Bright two-seed system (--q-accent for ink/lines, --q-accent-fill for fills/tints) */
-  --q-accent: #9a1c23;
-  --q-accent-fill: #cc4343;
+  /* Forest (Light): separate ink and fill seeds for contrast. */
+  --q-accent: #086243;
+  --q-accent-fill: #368362;
   --q-accent-hover: color-mix(in oklch, var(--q-accent) 86%, black);
   --q-accent-subtle: color-mix(in oklch, var(--q-accent-fill) 10%, transparent);
   --q-accent-strong-subtle: color-mix(in oklch, var(--q-accent-fill) 17%, transparent);
@@ -250,8 +253,8 @@
   --q-accent-fill-active: color-mix(in oklch, var(--q-accent-fill) 72%, black);
   --mk-mull-glyph: color-mix(in oklch, currentColor 62%, #2a1a10);
 
-  /* Semantic Status: carmine danger (hue 4) stays distinct from Bright red accent (hue 24) */
-  --q-ok: #1e593e;
+  /* Success and additions keep Forest ink even when a preset or theme.css changes the accent. */
+  --q-ok: #086243;
   --q-ok-subtle: color-mix(in oklch, var(--q-ok) 11%, transparent);
   --q-warn: #7a4405;
   --q-warn-subtle: color-mix(in oklch, var(--q-warn) 12%, transparent);
@@ -306,6 +309,9 @@
 /* Touch devices: comfortably sized controls without altering desktop fine-pointer geometry. */
 @media (pointer: coarse) {
   :root {
+    --q-action-h-compact: 36px;
+    --q-action-h: 40px;
+    --q-action-h-lg: 44px;
     --q-control-h-sm: 36px;
     --q-control-h: 44px;
     --q-control-h-lg: 44px;
@@ -313,8 +319,9 @@
     --q-topbar-h: 44px;
     --q-ribbon-tabs-h: 38px;
     --q-ribbon-panel-h: 96px;
-    --q-statusbar-h: 32px;
+    --q-statusbar-h: 36px;
     --q-tree-row-h: 40px;
+    --q-pane-header-h: 59px;
     --q-canvas-bar-h: 42px;
     --q-hit-min: 44px;
     --q-stepper-w: 24px;
@@ -330,11 +337,10 @@
   }
 }
 
-/* Curated Bookcloth Accent Presets (Light, specificity 0,1,0 via :where): brightened to Bright */
-:root:where([data-accent='forest']) {
-  --q-accent: #086243;
-  --q-accent-fill: #368362;
-  --q-ok: #255f04;
+/* Only non-default accents set data-accent. */
+:root:where([data-accent='garnet']) {
+  --q-accent: #9a1c23;
+  --q-accent-fill: #cc4343;
 }
 
 :root:where([data-accent='indigo']) {
@@ -360,14 +366,14 @@
 
 /* Custom Accent (Light: clamped in OKLCH so even extreme picks remain AA-legible) */
 :root:where([data-accent='custom']) {
-  --q-accent: color-mix(in oklch, var(--q-accent-custom, #9a1c23) 8%, #45372d);
-  --q-accent-fill: color-mix(in oklch, var(--q-accent-custom, #cc4343) 12%, #6b5348);
+  --q-accent: color-mix(in oklch, var(--q-accent-custom, #086243) 8%, #45372d);
+  --q-accent-fill: color-mix(in oklch, var(--q-accent-custom, #368362) 12%, #6b5348);
 }
 
 @supports (color: oklch(from red clamp(0.31, l, 0.39) min(c, 0.13) h)) {
   :root:where([data-accent='custom']) {
-    --q-accent: oklch(from var(--q-accent-custom, #9a1c23) clamp(0.31, l, 0.39) min(c, 0.13) h);
-    --q-accent-fill: oklch(from var(--q-accent-custom, #cc4343) clamp(0.42, l, 0.5) min(c, 0.16) h);
+    --q-accent: oklch(from var(--q-accent-custom, #086243) clamp(0.31, l, 0.39) min(c, 0.13) h);
+    --q-accent-fill: oklch(from var(--q-accent-custom, #368362) clamp(0.42, l, 0.5) min(c, 0.16) h);
   }
 }
 
@@ -393,16 +399,11 @@
   --q-ink-muted: #b5b1ac;
   --q-ink-on-accent: #fffaf5;
 
-  /* Lines */
-  --q-border-subtle: #644841;
-  @supports (color: color-mix(in oklab, #4b453f 66%, oklch(from red 0.5 min(c, 0.1) h))) {
-    --q-border-subtle: color-mix(in oklab, #4b453f 66%, oklch(from var(--q-accent-fill) 0.5 min(c, 0.1) h));
-  }
   --q-border-strong: #938f8a;
 
-  /* Accent (Dark): salmon ink, crimson bookcloth fill */
-  --q-accent: #f7a597;
-  --q-accent-fill: #bc3231;
+  /* Forest (Dark) */
+  --q-accent: #72cba1;
+  --q-accent-fill: #26664b;
   --q-accent-hover: color-mix(in oklch, var(--q-accent) 88%, white);
   --q-accent-subtle: color-mix(in oklch, var(--q-accent-fill) 22%, transparent);
   --q-accent-strong-subtle: color-mix(in oklch, var(--q-accent-fill) 30%, transparent);
@@ -412,8 +413,8 @@
   --mk-mull-glyph: color-mix(in oklch, currentColor 45%, #3a2418);
 
   /* Semantic Status */
-  --q-ok: #7ed9ac;
-  --q-ok-subtle: color-mix(in oklch, var(--q-ok) 16%, transparent);
+  --q-ok: #72cba1;
+  --q-ok-subtle: color-mix(in oklch, var(--q-ok) 9%, transparent);
   --q-warn: #f0bd6a;
   --q-warn-subtle: color-mix(in oklch, var(--q-warn) 16%, transparent);
   --q-warn-surface: #352c1c;
@@ -450,10 +451,9 @@
 }
 
 /* Curated Bookcloth Accent Presets (Dark, specificity 0,2,0 via :where) */
-:root[data-theme='dark']:where([data-accent='forest']) {
-  --q-accent: #72cba1;
-  --q-accent-fill: #26664b;
-  --q-ok: #a2d866;
+:root[data-theme='dark']:where([data-accent='garnet']) {
+  --q-accent: #f7a597;
+  --q-accent-fill: #bc3231;
 }
 
 :root[data-theme='dark']:where([data-accent='indigo']) {
@@ -481,13 +481,13 @@
 
 /* Custom Accent (Dark: clamped in OKLCH for both ink and filled-control contrast) */
 :root[data-theme='dark']:where([data-accent='custom']) {
-  --q-accent: color-mix(in oklch, var(--q-accent-custom, #f7a597) 22%, #fffaf3);
-  --q-accent-fill: color-mix(in oklch, var(--q-accent-custom, #bc3231) 30%, #1e1915);
+  --q-accent: color-mix(in oklch, var(--q-accent-custom, #72cba1) 22%, #fffaf3);
+  --q-accent-fill: color-mix(in oklch, var(--q-accent-custom, #26664b) 30%, #1e1915);
 }
 
 @supports (color: oklch(from red clamp(0.79, l, 0.86) min(c, 0.13) h)) {
   :root[data-theme='dark']:where([data-accent='custom']) {
-    --q-accent: oklch(from var(--q-accent-custom, #f7a597) clamp(0.79, l, 0.86) min(c, 0.13) h);
-    --q-accent-fill: oklch(from var(--q-accent-custom, #bc3231) clamp(0.36, l, 0.46) min(c, 0.14) h);
+    --q-accent: oklch(from var(--q-accent-custom, #72cba1) clamp(0.79, l, 0.86) min(c, 0.13) h);
+    --q-accent-fill: oklch(from var(--q-accent-custom, #26664b) clamp(0.36, l, 0.46) min(c, 0.14) h);
   }
 }

@@ -1,9 +1,10 @@
 use super::system_fonts::BUNDLED_LIBERATION_SERIF;
 use super::*;
 use quire_core::archive::export_project_archive;
+use quire_core::library_rules::{extract_font_upload_zip, font_upload_name};
 use quire_core::model::{AssetId, AssetStore, LiteraryNode, NodeId, NodeKind, Project, Work};
 
-fn session_with_project() -> QuireSession {
+pub(super) fn session_with_project() -> QuireSession {
     let work = Work {
         tree: vec![LiteraryNode {
             id: NodeId(1),
@@ -44,6 +45,7 @@ fn craft_assets_keyed_by_asset_id_reusable_across_sessions_and_removable() {
             "broken.png",
             b"NOT_A_VALID_PNG".to_vec(),
             false,
+            None,
         )
         .expect_err("corrupt image bytes must be rejected");
     assert!(bad_err.contains("invalid image asset"));
@@ -64,6 +66,7 @@ fn craft_assets_keyed_by_asset_id_reusable_across_sessions_and_removable() {
         "same.svg",
         svg_a.to_vec(),
         false,
+        None,
     )
     .unwrap();
     lib.install_craft_asset_bytes(
@@ -74,6 +77,7 @@ fn craft_assets_keyed_by_asset_id_reusable_across_sessions_and_removable() {
         "same.svg",
         svg_b.to_vec(),
         false,
+        None,
     )
     .unwrap();
 
@@ -87,6 +91,7 @@ fn craft_assets_keyed_by_asset_id_reusable_across_sessions_and_removable() {
             "other.svg",
             svg_b.to_vec(),
             true,
+            None,
         )
         .expect_err("cross-category asset_id collision must be rejected");
     assert!(cross_err.contains("already exists in initials"));
@@ -105,6 +110,7 @@ fn craft_assets_keyed_by_asset_id_reusable_across_sessions_and_removable() {
             "fleuron.svg",
             svg_a.to_vec(),
             false,
+            None,
         )
         .expect_err("dotted craft asset_id must be rejected");
     assert!(dot_err.contains("without a file extension"));
@@ -119,6 +125,7 @@ fn craft_assets_keyed_by_asset_id_reusable_across_sessions_and_removable() {
             "same.svg",
             svg_b.to_vec(),
             false,
+            None,
         )
         .is_err()
     );
@@ -154,20 +161,22 @@ fn craft_assets_keyed_by_asset_id_reusable_across_sessions_and_removable() {
         "same.svg",
         svg_a.to_vec(),
         true,
+        None,
     )
     .unwrap();
     assert!(
-        lib.remove_asset(&mut s1, &mut s1_ids, "initials", "init-a")
+        lib.remove_asset(&mut s1, &mut s1_ids, "initials", "init-a", None)
             .unwrap()
             .0
     );
     assert!(
-        !lib.remove_asset(&mut s1, &mut s1_ids, "initials", "init-a")
+        !lib.remove_asset(&mut s1, &mut s1_ids, "initials", "init-a", None)
             .unwrap()
             .0
     );
 
-    let synced_rev = lib.sync_craft_assets_into(&mut s2, &mut s2_ids, rev_s2);
+    let (synced_rev, changed) = lib.sync_craft_assets_into(&mut s2, &mut s2_ids, rev_s2);
+    assert!(!changed);
     assert_eq!(synced_rev, lib.craft_revision());
     let p2 = s2.project().unwrap();
     assert!(p2.custom_assets.get(&AssetId("init-a".into())).is_none());
@@ -209,6 +218,7 @@ fn craft_history_floor_rescan_applies_removals_and_preserves_archive_assets() {
         "a.svg",
         svg_lib.to_vec(),
         false,
+        None,
     )
     .unwrap();
 
@@ -224,7 +234,7 @@ fn craft_history_floor_rescan_applies_removals_and_preserves_archive_assets() {
 
     // Mutate >2 distinct IDs (including removing `to-delete` and installing `shared-id`) so
     // `craft_history_floor` exceeds `rev_s2` and forces the rescan path.
-    lib.remove_asset(&mut s1, &mut s1_ids, "ornaments", "to-delete")
+    lib.remove_asset(&mut s1, &mut s1_ids, "ornaments", "to-delete", None)
         .unwrap();
     lib.install_craft_asset_bytes(
         &mut s1,
@@ -234,6 +244,7 @@ fn craft_history_floor_rescan_applies_removals_and_preserves_archive_assets() {
         "s.svg",
         svg_lib.to_vec(),
         false,
+        None,
     )
     .unwrap();
     lib.install_craft_asset_bytes(
@@ -244,6 +255,7 @@ fn craft_history_floor_rescan_applies_removals_and_preserves_archive_assets() {
         "e1.svg",
         svg_lib.to_vec(),
         false,
+        None,
     )
     .unwrap();
     lib.install_craft_asset_bytes(
@@ -254,10 +266,12 @@ fn craft_history_floor_rescan_applies_removals_and_preserves_archive_assets() {
         "e2.svg",
         svg_lib.to_vec(),
         false,
+        None,
     )
     .unwrap();
 
-    let synced = lib.sync_craft_assets_into(&mut s2, &mut s2_ids, rev_s2);
+    let (synced, changed) = lib.sync_craft_assets_into(&mut s2, &mut s2_ids, rev_s2);
+    assert!(!changed);
     assert_eq!(synced, lib.craft_revision());
     // Removed library asset is gone, new library assets appeared, archive asset survived!
     assert!(s2.get_asset(&AssetId("to-delete".into())).is_none());
@@ -321,12 +335,12 @@ fn font_registration_normalizes_extensions_caps_80_chars_dedups_and_reloads_on_r
 
     // Remove both font files and verify the session drops the removed font family.
     assert!(
-        lib.remove_asset(&mut session, &mut dummy_ids, "fonts", &stored_fname)
+        lib.remove_asset(&mut session, &mut dummy_ids, "fonts", &stored_fname, None)
             .unwrap()
             .0
     );
     assert!(
-        lib.remove_asset(&mut session, &mut dummy_ids, "fonts", "dup.ttf")
+        lib.remove_asset(&mut session, &mut dummy_ids, "fonts", "dup.ttf", None)
             .unwrap()
             .0
     );
@@ -366,7 +380,7 @@ fn asset_library_supports_concurrent_readers_and_writers() {
                     &id,
                     "t.svg",
                     svg.into_bytes(),
-                    false,
+                    false, None,
                 )
                 .unwrap();
             let _ = lib_c.list();
@@ -440,7 +454,7 @@ fn validate_asset_id_rejects_windows_drive_and_ads_colons_and_remove_preserves_e
         .unwrap();
 
     let (removed, _) = lib
-        .remove_asset(&mut s, &mut library_ids, "ornaments", "embedded-orn")
+        .remove_asset(&mut s, &mut library_ids, "ornaments", "embedded-orn", None)
         .unwrap();
     assert!(!removed);
     assert!(
@@ -458,10 +472,11 @@ fn validate_asset_id_rejects_windows_drive_and_ads_colons_and_remove_preserves_e
         "f.svg",
         orn_svg,
         false,
+        None,
     )
     .unwrap();
     let (wrong_cat_removed, _) = lib
-        .remove_asset(&mut s, &mut library_ids, "initials", "fleuron")
+        .remove_asset(&mut s, &mut library_ids, "initials", "fleuron", None)
         .unwrap();
     assert!(!wrong_cat_removed);
     assert!(
@@ -569,7 +584,7 @@ fn install_font_upload_extracts_zip_enforces_conflicts_and_supports_overwrite() 
     ]);
 
     let report = lib
-        .install_font_upload(&mut session, "Pack.zip", pack_zip.clone(), false)
+        .install_font_upload(&mut session, "Pack.zip", pack_zip.clone(), false, None)
         .expect("install font zip");
     assert_eq!(report.filenames, vec!["Pack-Bold.ttf", "Pack-Regular.ttf"]);
     assert_eq!(report.saved_paths.len(), 2);
@@ -586,7 +601,7 @@ fn install_font_upload_extracts_zip_enforces_conflicts_and_supports_overwrite() 
 
     // Multi-file conflict when overwrite=false fails cleanly and lists all conflicts.
     let multi_err = lib
-        .install_font_upload(&mut session, "Pack.zip", pack_zip.clone(), false)
+        .install_font_upload(&mut session, "Pack.zip", pack_zip.clone(), false, None)
         .expect_err("duplicate font zip must fail without overwrite");
     assert!(
         multi_err.contains("already exist")
@@ -602,7 +617,7 @@ fn install_font_upload_extracts_zip_enforces_conflicts_and_supports_overwrite() 
         ("static/Pack-Italic.ttf", italic),
     ]);
     let single_err = lib
-        .install_font_upload(&mut session, "Partial.zip", partial_zip, false)
+        .install_font_upload(&mut session, "Partial.zip", partial_zip, false, None)
         .expect_err("partial conflict must fail without overwrite");
     assert!(
         single_err.contains("already exists in local library")
@@ -617,7 +632,7 @@ fn install_font_upload_extracts_zip_enforces_conflicts_and_supports_overwrite() 
 
     // Overwrite=true replaces cleanly, bumps font_rev once, and reloads session fonts.
     let overwrite_report = lib
-        .install_font_upload(&mut session, "Pack.zip", pack_zip.clone(), true)
+        .install_font_upload(&mut session, "Pack.zip", pack_zip.clone(), true, None)
         .expect("overwrite font zip");
     assert_eq!(overwrite_report.font_rev, 3);
     assert_eq!(overwrite_report.skipped_variable_count, 1);
@@ -634,6 +649,7 @@ fn install_font_upload_extracts_zip_enforces_conflicts_and_supports_overwrite() 
             zip_disk.to_str().unwrap(),
             build_stored_zip(&[("Pack-Italic.ttf", italic)]),
             false,
+            None,
         )
         .expect("install font zip named by a host path");
     assert_eq!(disk_report.filenames, vec!["Pack-Italic.ttf"]);
@@ -643,6 +659,80 @@ fn install_font_upload_extracts_zip_enforces_conflicts_and_supports_overwrite() 
         vec!["Pack-Bold.ttf", "Pack-Italic.ttf", "Pack-Regular.ttf"]
     );
 
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn failed_font_zip_staging_or_rename_preserves_library_and_session() {
+    let regular = BUNDLED_LIBERATION_SERIF[0];
+    let bold = BUNDLED_LIBERATION_SERIF[2];
+    let zip = build_stored_zip(&[
+        ("A.ttf", bold),
+        ("B.ttf", bold),
+        ("C.ttf", bold),
+        ("D.ttf", bold),
+    ]);
+    let tmp = std::env::temp_dir().join(format!("quire-font-zip-rollback-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    let lib = AssetLibrary::with_system_fonts(tmp.clone(), Arc::new(FontRegistry::new()));
+    let mut session = session_with_project();
+    let dir = tmp.join("fonts");
+
+    // Grow the same library from empty to mixed to fully populated.
+    for additions in [&[][..], &["A.ttf", "b.ttf"][..], &["C.ttf", "D.ttf"][..]] {
+        for name in additions {
+            lib.install_font_bytes(&mut session, name, regular.to_vec(), false)
+                .unwrap();
+        }
+        let before = lib.list();
+        let rev = lib.font_revision();
+        let version = session.state_version();
+        let key = session.archive_font_key();
+        for fail_stage in [true, false] {
+            let err = lib
+                .install_fonts(
+                    &mut session,
+                    extract_font_upload_zip(&zip).unwrap(),
+                    true,
+                    None,
+                    |dst, bytes| {
+                        if fail_stage && dst.ends_with("B.ttf") {
+                            return Err(HostOpError::io("stage second font"));
+                        }
+                        if !fail_stage && dst.ends_with("D.ttf") {
+                            // A real rename onto a directory fails on Windows and Unix.
+                            return PendingFile::write(&dir, bytes);
+                        }
+                        PendingFile::write(dst, bytes)
+                    },
+                )
+                .unwrap_err();
+            assert!(err.contains(if fail_stage {
+                "stage second font"
+            } else {
+                "commit file"
+            }));
+            assert_eq!(fs::read_dir(&dir).unwrap().count(), before.fonts.len());
+            for name in &before.fonts {
+                assert_eq!(fs::read(dir.join(name)).unwrap(), regular);
+            }
+            let after = lib.list();
+            assert_eq!(after.library_revision, before.library_revision);
+            assert_eq!(after.fonts, before.fonts);
+            assert_eq!(after.font_digests, before.font_digests);
+            assert_eq!(lib.font_revision(), rev);
+            assert_eq!(session.state_version(), version);
+            assert_eq!(session.archive_font_key(), key);
+        }
+    }
+    let installed = lib
+        .install_font_upload(&mut session, "fonts.zip", zip, true, None)
+        .unwrap();
+    assert_eq!(installed.filenames.len(), 4);
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 4);
+    for name in installed.filenames {
+        assert_eq!(fs::read(dir.join(name)).unwrap(), bold);
+    }
     let _ = fs::remove_dir_all(&tmp);
 }
 
@@ -673,9 +763,15 @@ fn list_reports_parsed_font_families_even_when_filename_differs_from_family() {
     assert_eq!(listing.font_families.get("corrupt.ttf"), Some(&Vec::new()));
 
     assert!(
-        lib.remove_asset(&mut session, &mut dummy_ids, "fonts", "mystery-font.ttf")
-            .unwrap()
-            .0
+        lib.remove_asset(
+            &mut session,
+            &mut dummy_ids,
+            "fonts",
+            "mystery-font.ttf",
+            None
+        )
+        .unwrap()
+        .0
     );
     let after = lib.list();
     assert!(!after.font_families.contains_key("mystery-font.ttf"));
@@ -710,6 +806,7 @@ fn install_craft_asset_rejects_embedded_session_collision_until_overwrite() {
             "A.svg",
             svg_new.to_vec(),
             false,
+            None,
         )
         .expect_err("embedded session asset collision must fail without overwrite");
     assert!(
@@ -731,6 +828,7 @@ fn install_craft_asset_rejects_embedded_session_collision_until_overwrite() {
         "A.svg",
         svg_new.to_vec(),
         true,
+        None,
     )
     .expect("overwrite embedded session asset");
     assert_eq!(
@@ -765,6 +863,7 @@ fn craft_asset_and_font_collisions_fold_case_and_unicode_normalization() {
         "cafe.svg",
         svg_a.to_vec(),
         false,
+        None,
     )
     .expect("install NFC craft asset");
 
@@ -778,6 +877,7 @@ fn craft_asset_and_font_collisions_fold_case_and_unicode_normalization() {
             "cafe.svg",
             svg_b.to_vec(),
             false,
+            None,
         )
         .expect_err("case/NFD variant in same category must conflict");
     assert!(
@@ -795,6 +895,7 @@ fn craft_asset_and_font_collisions_fold_case_and_unicode_normalization() {
             "cafe.svg",
             svg_b.to_vec(),
             false,
+            None,
         )
         .expect_err("case/NFD variant across categories must fail");
     assert!(
@@ -806,7 +907,7 @@ fn craft_asset_and_font_collisions_fold_case_and_unicode_normalization() {
     // deleting the newly written file, AND sibling sessions drop the superseded case ID.
     let mut sibling = session_with_project();
     let mut sibling_ids = HashSet::new();
-    let rev1 = lib.sync_craft_assets_into(&mut sibling, &mut sibling_ids, 0);
+    let (rev1, _) = lib.sync_craft_assets_into(&mut sibling, &mut sibling_ids, 0);
     assert!(
         sibling
             .get_asset(&AssetId("caf\u{00E9}".to_string()))
@@ -821,10 +922,11 @@ fn craft_asset_and_font_collisions_fold_case_and_unicode_normalization() {
         "cafe.svg",
         svg_b.to_vec(),
         true,
+        None,
     )
     .expect("overwrite case variant cleanly");
     assert_eq!(lib.list().ornaments, vec!["Caf\u{00E9}"]);
-    let rev2 = lib.sync_craft_assets_into(&mut sibling, &mut sibling_ids, rev1);
+    let (rev2, _) = lib.sync_craft_assets_into(&mut sibling, &mut sibling_ids, rev1);
     assert!(
         sibling
             .get_asset(&AssetId("caf\u{00E9}".to_string()))
@@ -846,7 +948,7 @@ fn craft_asset_and_font_collisions_fold_case_and_unicode_normalization() {
     );
 
     // Removing the new ID cleans both sessions completely.
-    lib.remove_asset(&mut session, &mut lib_ids, "ornaments", "Caf\u{00E9}")
+    lib.remove_asset(&mut session, &mut lib_ids, "ornaments", "Caf\u{00E9}", None)
         .expect("remove overwritten craft asset");
     let _ = lib.sync_craft_assets_into(&mut sibling, &mut sibling_ids, rev2);
     assert!(
@@ -874,7 +976,13 @@ fn craft_asset_and_font_collisions_fold_case_and_unicode_normalization() {
         "font collision error should name the existing file {stored_font_name:?}: {font_err:?}"
     );
     let (removed, _) = lib
-        .remove_asset(&mut session, &mut lib_ids, "fonts", "cafe\u{0301}.ttf")
+        .remove_asset(
+            &mut session,
+            &mut lib_ids,
+            "fonts",
+            "cafe\u{0301}.ttf",
+            None,
+        )
         .expect("case-folded font removal");
     assert!(removed, "font removal must fold case + NFC symmetrically");
     assert!(lib.list().fonts.is_empty());
@@ -900,7 +1008,7 @@ fn install_font_rejects_ttc_bombs_with_invalid_input_and_preserves_session() {
 
     let bomb = b"ttcf\x00\x01\x00\x00\xff\xff\xff\xff".to_vec();
     let err = lib
-        .install_font_upload(&mut session, "x.ttc", bomb, false)
+        .install_font_upload(&mut session, "x.ttc", bomb, false, None)
         .expect_err("12-byte numFonts=0xFFFFFFFF .ttc must fail with InvalidInput");
     assert!(
         matches!(
@@ -943,6 +1051,7 @@ fn remove_referenced_library_ornament_keeps_open_and_sibling_books_compilable_an
             "fleuron.svg",
             svg.to_vec(),
             false,
+            None,
         )
         .unwrap();
     s1.set_typography(
@@ -971,7 +1080,7 @@ fn remove_referenced_library_ornament_keeps_open_and_sibling_books_compilable_an
 
     // Removing from host library deletes disk copy but keeps both open sessions valid.
     let (removed, _) = lib
-        .remove_asset(&mut s1, &mut s1_ids, "ornaments", "fleuron")
+        .remove_asset(&mut s1, &mut s1_ids, "ornaments", "fleuron", None)
         .unwrap();
     assert!(removed);
     let _ = lib.sync_craft_assets_into(&mut s2, &mut s2_ids, rev_s2);
@@ -1099,8 +1208,14 @@ fn font_quarantine_promotes_dead_owners_preserves_live_siblings_and_scopes_to_re
         // Remove the unreferenced helper font before simulating CrashFont.ttf's crash so the
         // remaining quarantine checks focus cleanly on CrashFont.ttf.
         let mut craft_ids = HashSet::new();
-        lib.remove_asset(&mut session, &mut craft_ids, "fonts", "UnusedDisplay.ttf")
-            .unwrap();
+        lib.remove_asset(
+            &mut session,
+            &mut craft_ids,
+            "fonts",
+            "UnusedDisplay.ttf",
+            None,
+        )
+        .unwrap();
 
         // Simulate an unrecovered crash (SIGABRT): forget live guard and release the OS owner lock.
         let guard = lib.begin_compile_guard(&session, Some(1), &[]);
@@ -1132,7 +1247,7 @@ fn font_quarantine_promotes_dead_owners_preserves_live_siblings_and_scopes_to_re
 
     // 3. Re-enabling restores the font immediately into the session and clears quarantine.
     let (reenabled, rev_after_reenable) = lib
-        .reenable_quarantined_font(&mut session, &digest)
+        .reenable_quarantined_font(&mut session, &digest, None)
         .unwrap();
     assert!(reenabled);
     assert!(rev_after_reenable > 1);
@@ -1157,7 +1272,7 @@ fn font_quarantine_promotes_dead_owners_preserves_live_siblings_and_scopes_to_re
     // 5. Removing by digest deletes BOTH the disk font file and the quarantine record.
     let mut craft_ids = HashSet::new();
     let (removed, _) = lib
-        .remove_asset(&mut session, &mut craft_ids, "fonts", &digest)
+        .remove_asset(&mut session, &mut craft_ids, "fonts", &digest, None)
         .unwrap();
     assert!(removed);
     assert!(lib.list().fonts.is_empty());
@@ -1191,13 +1306,13 @@ fn font_quarantine_promotes_dead_owners_preserves_live_siblings_and_scopes_to_re
     assert!(sys_session.font_families().is_empty());
 
     let (sys_removed, _) = sys_lib
-        .remove_asset(&mut sys_session, &mut craft_ids, "fonts", &sys_digest)
+        .remove_asset(&mut sys_session, &mut craft_ids, "fonts", &sys_digest, None)
         .unwrap();
     assert!(!sys_removed);
     assert_eq!(sys_lib.list().quarantined_fonts.len(), 1);
 
     let (sys_reenabled, _) = sys_lib
-        .reenable_quarantined_font(&mut sys_session, &sys_digest)
+        .reenable_quarantined_font(&mut sys_session, &sys_digest, None)
         .unwrap();
     assert!(sys_reenabled);
     assert!(
@@ -1293,7 +1408,7 @@ fn font_listing_cache_stays_consistent_across_install_overwrite_and_remove() {
 
     // Removing the font must prune it from the listing and cache.
     let (removed, _) = lib
-        .remove_asset(&mut session, &mut craft_ids, "fonts", "BookFace.ttf")
+        .remove_asset(&mut session, &mut craft_ids, "fonts", "BookFace.ttf", None)
         .unwrap();
     assert!(removed);
     assert!(lib.list().fonts.is_empty());
@@ -1333,7 +1448,7 @@ fn cross_process_quarantine_changes_bump_live_font_rev_and_skip_parsing_quaranti
     live_server
         .install_font_bytes(&mut live_session, "SharedFace.ttf", regular.to_vec(), false)
         .unwrap();
-    let rev_installed = live_server.sync_quarantine_from_disk();
+    let rev_installed = live_server.sync_from_disk();
     assert!(rev_installed > rev0);
     assert!(
         !live_session.font_families().is_empty(),
@@ -1349,7 +1464,7 @@ fn cross_process_quarantine_changes_bump_live_font_rev_and_skip_parsing_quaranti
     assert!(panic_res.is_err());
 
     // Live server detects the on-disk quarantine change immediately and bumps font_rev.
-    let rev_quarantined = live_server.sync_quarantine_from_disk();
+    let rev_quarantined = live_server.sync_from_disk();
     assert!(
         rev_quarantined > rev_installed,
         "live server must bump font_rev after sibling quarantine"
@@ -1373,10 +1488,30 @@ fn cross_process_quarantine_changes_bump_live_font_rev_and_skip_parsing_quaranti
 
     // 2. Sibling process re-enables the font -> live server sees the re-enable immediately.
     let (reenabled, _) = sibling_cli
-        .reenable_quarantined_font(&mut sibling_session, "SharedFace.ttf")
+        .reenable_quarantined_font(&mut sibling_session, "SharedFace.ttf", None)
         .unwrap();
     assert!(reenabled);
-    let rev_reenabled = live_server.sync_quarantine_from_disk();
+    for key in [
+        "SharedFace.ttf",
+        listed_quarantined.font_digests["SharedFace.ttf"].as_str(),
+    ] {
+        let reviewed = Some(listed_quarantined.library_revision.as_str());
+        assert_eq!(
+            live_server.reenable_quarantined_font(&mut live_session, key, reviewed),
+            Err(HostOpError::AssetLibraryChanged)
+        );
+        assert_eq!(
+            live_server.remove_asset(
+                &mut live_session,
+                &mut HashSet::new(),
+                "fonts",
+                key,
+                reviewed
+            ),
+            Err(HostOpError::AssetLibraryChanged)
+        );
+    }
+    let rev_reenabled = live_server.sync_from_disk();
     assert!(
         rev_reenabled > rev_quarantined,
         "live server must bump font_rev after sibling re-enable"
@@ -1407,7 +1542,7 @@ fn cross_process_quarantine_changes_bump_live_font_rev_and_skip_parsing_quaranti
     fs::write(&qpath, serde_json::to_vec_pretty(&state).unwrap()).unwrap();
 
     let report = live_server
-        .install_font_upload(&mut live_session, "Poisoned.ttf", corrupt_sfnt, false)
+        .install_font_upload(&mut live_session, "Poisoned.ttf", corrupt_sfnt, false, None)
         .expect("pre-quarantined font upload must skip validation/parsing");
     assert_eq!(report.faces_added, 0);
     assert!(report.admission_records.is_empty());
@@ -1422,4 +1557,465 @@ fn cross_process_quarantine_changes_bump_live_font_rev_and_skip_parsing_quaranti
     );
 
     let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn independent_libraries_choose_one_writer_per_name_and_preserve_disjoint_edits() {
+    let root = std::env::temp_dir().join(format!("quire-asset-race-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let open = || AssetLibrary::with_system_fonts(root.clone(), Arc::new(FontRegistry::new()));
+    let hosts = [open(), open()];
+    let svg = |id: &str| {
+        format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><text>{id}</text></svg>"#
+        )
+        .into_bytes()
+    };
+    fn write(
+        lib: &AssetLibrary,
+        id: &str,
+        bytes: Vec<u8>,
+        token: &str,
+    ) -> Result<(String, u64), HostOpError> {
+        lib.install_craft_asset_bytes(
+            &mut QuireSession::new(),
+            &mut HashSet::new(),
+            "ornaments",
+            id,
+            "art.svg",
+            bytes,
+            true,
+            Some(token),
+        )
+    }
+    for turn in 0..4 {
+        let barrier = std::sync::Barrier::new(2);
+        let outcomes = std::thread::scope(|scope| {
+            let barrier = &barrier;
+            let writes = [(&hosts[0], "Rose"), (&hosts[1], "rose")].map(|(lib, id)| {
+                scope.spawn(move || {
+                    let listed = lib.list().library_revision;
+                    let bytes = svg(&format!("{turn}-{id}"));
+                    barrier.wait();
+                    let result = write(lib, id, bytes.clone(), &listed);
+                    (bytes, result)
+                })
+            });
+            writes.map(|writer| writer.join().unwrap())
+        });
+        let winners: Vec<_> = outcomes
+            .iter()
+            .filter(|(_, result)| result.is_ok())
+            .collect();
+        assert_eq!(winners.len(), 1);
+        assert!(
+            outcomes
+                .iter()
+                .any(|(_, result)| *result == Err(HostOpError::AssetLibraryChanged))
+        );
+        assert_eq!(
+            hosts[0].read_craft_asset(None, "rose").unwrap().1,
+            winners[0].0
+        );
+    }
+    let observed = hosts[0].list().library_revision;
+    let prior = hosts[0].read_craft_asset(None, "rose").unwrap().1;
+    hosts[1]
+        .remove_asset(
+            &mut QuireSession::new(),
+            &mut HashSet::new(),
+            "ornaments",
+            "rose",
+            None,
+        )
+        .unwrap();
+    write(&hosts[1], "Rose", prior, &hosts[1].list().library_revision).unwrap();
+    assert_eq!(
+        write(&hosts[0], "rose", svg("again"), &observed),
+        Err(HostOpError::AssetLibraryChanged)
+    );
+    write(&hosts[0], "iris", svg("other"), &observed).unwrap();
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn an_incomplete_font_rollback_keeps_peer_tokens_invalid() {
+    let root = std::env::temp_dir().join(format!("quire-asset-rollback-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let original = BUNDLED_LIBERATION_SERIF[0];
+    let replacement = BUNDLED_LIBERATION_SERIF[2];
+    let first = AssetLibrary::with_system_fonts(root.clone(), Arc::new(FontRegistry::new()));
+    let other = AssetLibrary::with_system_fonts(root.clone(), Arc::new(FontRegistry::new()));
+    let mut session = QuireSession::new();
+    first
+        .install_font_bytes(&mut session, "A.ttf", original.to_vec(), false)
+        .unwrap();
+    let observed = other.list().library_revision;
+    let dir = root.join("fonts");
+    let zip = build_stored_zip(&[("A.ttf", replacement), ("B.ttf", replacement)]);
+    let error = first
+        .install_fonts(
+            &mut session,
+            extract_font_upload_zip(&zip).unwrap(),
+            true,
+            None,
+            |dst, bytes| {
+                if dst.ends_with("B.ttf") {
+                    // Lose the staged backup of A, then force the second rename to fail.
+                    for file in fs::read_dir(&dir).unwrap() {
+                        let path = file.unwrap().path();
+                        if is_dotfile(&path) && fs::read(&path).unwrap() == original {
+                            fs::remove_file(path).unwrap();
+                        }
+                    }
+                    return PendingFile::write(&dir, bytes);
+                }
+                PendingFile::write(dst, bytes)
+            },
+        )
+        .unwrap_err();
+    assert!(error.contains("rollback failed"));
+    assert_eq!(fs::read(dir.join("A.ttf")).unwrap(), replacement);
+    assert_eq!(
+        other.remove_asset(
+            &mut QuireSession::new(),
+            &mut HashSet::new(),
+            "fonts",
+            "A.ttf",
+            Some(&observed)
+        ),
+        Err(HostOpError::AssetLibraryChanged)
+    );
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_disabled_font_action_addresses_only_the_reviewed_bytes_across_library_and_book() {
+    let root = std::env::temp_dir().join(format!("quire-disabled-target-{}", std::process::id()));
+    let regular = BUNDLED_LIBERATION_SERIF[0];
+    let italic = BUNDLED_LIBERATION_SERIF[1];
+    let digest = font_bytes_digest(regular);
+    let name = "Body.ttf";
+    let selected = QuarantinedFontEntry {
+        name: name.into(),
+        digest: digest.clone(),
+        is_system_font: false,
+    };
+    let alias = QuarantinedFontEntry {
+        name: digest.to_ascii_uppercase(),
+        digest: font_bytes_digest(italic),
+        is_system_font: false,
+    };
+    for book_only in [false, true] {
+        for approve in [false, true] {
+            let _ = fs::remove_dir_all(&root);
+            let lib = AssetLibrary::with_system_fonts(root.clone(), Arc::new(FontRegistry::new()));
+            let mut session = session_with_project();
+            lib.install_font_bytes(&mut session, name, regular.to_vec(), false)
+                .unwrap();
+            lib.install_font_bytes(&mut session, "Italic.ttf", italic.to_vec(), false)
+                .unwrap();
+            let archive = session.export_project_archive().unwrap();
+            session.load_project_archive(&archive).unwrap();
+            lib.quarantine
+                .replace_quarantined(&[alias.clone(), selected.clone()])
+                .unwrap();
+            lib.reload_fonts_into(&mut session).unwrap();
+            if book_only {
+                lib.remove_asset(
+                    &mut session_with_project(),
+                    &mut HashSet::new(),
+                    "fonts",
+                    &digest,
+                    None,
+                )
+                .unwrap();
+                lib.reload_fonts_into(&mut session).unwrap();
+                assert_eq!(lib.list().quarantined_fonts, std::slice::from_ref(&alias));
+            }
+            let reviewed = lib.list_for_session(&session);
+            assert_eq!(reviewed.quarantined_fonts.len(), 2);
+            let revision = Some(reviewed.library_revision.as_str());
+            let query = if book_only {
+                alias.name.as_str()
+            } else {
+                &digest
+            };
+            let changed = if approve {
+                lib.reenable_quarantined_font(&mut session, query, revision)
+            } else {
+                lib.remove_asset(&mut session, &mut HashSet::new(), "fonts", query, revision)
+            };
+            assert!(changed.unwrap().0);
+            assert_eq!(
+                lib.list_for_session(&session).quarantined_fonts,
+                std::slice::from_ref(&alias)
+            );
+            assert_eq!(fs::read(root.join("fonts/Italic.ttf")).unwrap(), italic);
+            assert_eq!(
+                root.join("fonts").join(name).exists(),
+                approve && !book_only
+            );
+            assert_eq!(
+                session
+                    .archive_font_key()
+                    .iter()
+                    .any(|(_, id)| id == &digest),
+                approve
+            );
+            assert_eq!(session.quarantined_book_fonts()[0].digest, alias.digest);
+            drop(lib);
+            fs::remove_dir_all(&root).unwrap();
+        }
+    }
+}
+
+#[test]
+fn only_a_quarantined_digest_can_purge_an_embedded_face() {
+    let root =
+        std::env::temp_dir().join(format!("quire-archive-quarantine-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let lib = AssetLibrary::with_system_fonts(root.clone(), Arc::new(FontRegistry::new()));
+    let mut session = session_with_project();
+    let name = "Book.ttf";
+    let regular = BUNDLED_LIBERATION_SERIF[0];
+    let digest = quire_core::typeset::font_bytes_digest(regular);
+    lib.install_font_bytes(&mut session, name, regular.to_vec(), false)
+        .unwrap();
+    let archive = session.export_project_archive().unwrap();
+    session.load_project_archive(&archive).unwrap();
+    let key = vec![(name.to_string(), digest.clone())];
+    let remove = |session: &mut QuireSession, query: &str| {
+        lib.remove_asset(session, &mut HashSet::new(), "fonts", query, None)
+            .unwrap()
+            .0
+    };
+    assert!(!remove(&mut session, &digest));
+    assert!(remove(&mut session, name));
+    assert_eq!(session.archive_font_key(), key);
+    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = lib.begin_compile_guard(&session, Some(1), &[]);
+        panic!("font crash");
+    }));
+    assert!(panic.is_err());
+    assert_eq!(lib.list().quarantined_fonts[0].digest, digest);
+    assert!(remove(&mut session, &digest));
+    assert!(session.archive_font_key().is_empty());
+    assert!(lib.list().quarantined_fonts.is_empty());
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn removing_a_file_preserves_fallback_ink_only_in_books_that_use_it() {
+    let root = std::env::temp_dir().join(format!("quire-open-books-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let lib = AssetLibrary::with_system_fonts(root.clone(), Arc::new(FontRegistry::new()));
+    let mut editor = session_with_project();
+    let file = "Café.ttf";
+    let bytes = font_with_renamed_family(BUNDLED_LIBERATION_SERIF[0], "Library Fallback");
+    lib.install_font_bytes(&mut editor, file, bytes, false)
+        .unwrap();
+    let mut reader = session_with_project();
+    let mut idle = QuireSession::new();
+    lib.load_fonts_into(&mut reader).unwrap();
+    lib.load_fonts_into(&mut idle).unwrap();
+    let expected = editor.archive_font_key();
+    assert_eq!(expected.len(), 1);
+    assert_eq!(reader.archive_font_key(), expected);
+
+    let listing = lib.list();
+    let (removed, revision) = lib
+        .remove_asset(
+            &mut editor,
+            &mut HashSet::new(),
+            "fonts",
+            "CAFE\u{301}.TTF",
+            Some(&listing.library_revision),
+        )
+        .unwrap();
+    assert!(removed);
+    for session in [&mut reader, &mut idle] {
+        assert_eq!(lib.reload_fonts_into(session).unwrap(), revision);
+    }
+    assert!(lib.list().fonts.is_empty());
+    assert!(idle.font_families().is_empty());
+    for session in [&mut editor, &mut reader] {
+        assert_eq!(session.archive_font_key(), expected);
+        let mut fresh = QuireSession::new();
+        fresh
+            .load_project_archive(&session.export_project_archive().unwrap())
+            .unwrap();
+        assert_eq!(fresh.archive_font_key(), expected);
+        session.close_project();
+        assert!(session.font_families().is_empty());
+    }
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_peer_purge_leaves_only_prior_book_copies_disabled_and_recoverable() {
+    let root = std::env::temp_dir().join(format!("quire-archive-peers-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let new_library = || {
+        AssetLibrary::with_config(
+            root.clone(),
+            Arc::new(FontRegistry::new()),
+            default_quarantine_path(&root),
+            1,
+        )
+    };
+    let lib = new_library();
+    let mut editor = session_with_project();
+    let regular = BUNDLED_LIBERATION_SERIF[0];
+    let digest = font_bytes_digest(regular);
+    for name in ["Book.ttf", "Alias.ttf"] {
+        lib.install_font_bytes(&mut editor, name, regular.to_vec(), false)
+            .unwrap();
+    }
+    let archive = editor.export_project_archive().unwrap();
+    editor.load_project_archive(&archive).unwrap();
+    let key = editor.archive_font_key();
+    let peer = new_library();
+    let reader = |embedded| {
+        let mut session = session_with_project();
+        peer.load_fonts_into(&mut session).unwrap();
+        if embedded {
+            session.load_project_archive(&archive).unwrap();
+        }
+        session
+    };
+    let mut raw = reader(false);
+    let mut seen = reader(true);
+    let mut missed = reader(true);
+    let mut stale = reader(false);
+    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = lib.begin_compile_guard(&editor, Some(1), &[]);
+        panic!("font crash");
+    }));
+    assert!(panic.is_err());
+    peer.sync_from_disk();
+    peer.reload_fonts_into(&mut seen).unwrap();
+    assert!(seen.font_families().is_empty());
+    let observed = peer.list().library_revision;
+    lib.remove_asset(&mut editor, &mut HashSet::new(), "fonts", &digest, None)
+        .unwrap();
+    assert!(lib.list().fonts.is_empty());
+    assert!(lib.list().quarantined_fonts.is_empty());
+    assert!(editor.archive_font_key().is_empty());
+    peer.sync_from_disk();
+    peer.reload_fonts_into(&mut raw).unwrap();
+    assert!(raw.archive_font_key().is_empty());
+    assert!(raw.font_families().is_empty());
+    for reader in [&mut seen, &mut missed] {
+        peer.reload_fonts_into(reader).unwrap();
+        assert!(reader.font_families().is_empty());
+        assert_eq!(reader.archive_font_key(), key);
+        assert_eq!(
+            peer.list_for_session(reader).quarantined_fonts[0].digest,
+            digest
+        );
+    }
+    // A one-entry journal drops even the purge on the next unrelated edit.
+    let replacement = BUNDLED_LIBERATION_SERIF[1];
+    lib.install_font_bytes(&mut editor, "Other.ttf", replacement.to_vec(), false)
+        .unwrap();
+    peer.sync_from_disk();
+    let version = stale.state_version();
+    assert_eq!(
+        peer.reload_fonts_into(&mut stale),
+        Err(HostOpError::AssetLibraryChanged)
+    );
+    assert_eq!(stale.state_version(), version);
+    assert_eq!(stale.archive_font_key(), key);
+    for reader in [&mut seen, &mut missed] {
+        peer.reload_fonts_into(reader).unwrap();
+        assert_eq!(reader.quarantined_book_fonts()[0].digest, digest);
+    }
+    assert_eq!(
+        peer.reenable_quarantined_font(&mut seen, &digest, Some(&observed)),
+        Err(HostOpError::AssetLibraryChanged)
+    );
+    let revision = peer.list_for_session(&seen).library_revision;
+    assert!(
+        peer.reenable_quarantined_font(&mut seen, &digest, Some(&revision))
+            .unwrap()
+            .0
+    );
+    peer.reload_fonts_into(&mut missed).unwrap();
+    for reader in [&seen, &missed] {
+        assert!(reader.quarantined_book_fonts().is_empty());
+        assert!(
+            reader
+                .archive_font_key()
+                .iter()
+                .any(|(_, hash)| *hash == digest)
+        );
+    }
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_quarantined_digest_owns_all_identical_files_but_not_a_replacement() {
+    let root = std::env::temp_dir().join(format!("quire-quarantine-files-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let lib = AssetLibrary::with_system_fonts(root.clone(), Arc::new(FontRegistry::new()));
+    let mut session = session_with_project();
+    let regular = BUNDLED_LIBERATION_SERIF[0];
+    let other = BUNDLED_LIBERATION_SERIF[1];
+    let digest = font_bytes_digest(regular);
+    for name in ["Book.ttf", "Alias.ttf", "Copy.ttf"] {
+        lib.install_font_bytes(&mut session, name, regular.to_vec(), false)
+            .unwrap();
+    }
+    let archive = session.export_project_archive().unwrap();
+    session.load_project_archive(&archive).unwrap();
+    lib.quarantine
+        .replace_quarantined(&[QuarantinedFontEntry {
+            name: "Book.ttf".into(),
+            digest: digest.clone(),
+            is_system_font: false,
+        }])
+        .unwrap();
+    lib.install_font_bytes(&mut session, "Book.ttf", other.to_vec(), true)
+        .unwrap();
+    assert_eq!(lib.list().quarantined_fonts[0].digest, digest);
+    assert!(lib.list().font_families["Alias.ttf"].is_empty());
+    let remove = |s: &mut QuireSession, query: &str| {
+        let revision = lib.list_for_session(s).library_revision;
+        assert!(
+            lib.remove_asset(s, &mut HashSet::new(), "fonts", query, Some(&revision))
+                .unwrap()
+                .0
+        );
+    };
+    remove(&mut session, "Alias.ttf");
+    assert_eq!(lib.list().fonts, ["Book.ttf", "Copy.ttf"]);
+    assert_eq!(session.quarantined_book_fonts()[0].digest, digest);
+    let mut peer = session_with_project();
+    lib.load_fonts_into(&mut peer).unwrap();
+    peer.load_project_archive(&archive).unwrap();
+    assert_eq!(peer.quarantined_book_fonts()[0].digest, digest);
+    remove(&mut session, &digest.to_ascii_uppercase());
+    assert_eq!(lib.list().fonts, ["Book.ttf"]);
+    assert_eq!(fs::read(root.join("fonts/Book.ttf")).unwrap(), other);
+    assert!(session.quarantined_book_fonts().is_empty());
+    // Deliberate reinstallation after a complete purge is a new admission.
+    // It cannot approve a disabled copy already owned by another book.
+    let mut fresh = QuireSession::new();
+    lib.load_fonts_into(&mut fresh).unwrap();
+    let (_, count, _) = lib
+        .install_font_bytes(&mut fresh, "New.ttf", regular.to_vec(), false)
+        .unwrap();
+    assert!(count > 0);
+    assert!(lib.list().quarantined_fonts.is_empty());
+    assert!(!lib.list().font_families["New.ttf"].is_empty());
+    lib.reload_fonts_into(&mut peer).unwrap();
+    assert_eq!(peer.quarantined_book_fonts()[0].digest, digest);
+    assert!(
+        lib.reenable_quarantined_font(&mut peer, &digest, None)
+            .unwrap()
+            .0
+    );
+    assert!(peer.quarantined_book_fonts().is_empty());
+    let _ = fs::remove_dir_all(root);
 }

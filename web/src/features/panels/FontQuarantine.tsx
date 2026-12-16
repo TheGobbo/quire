@@ -39,6 +39,7 @@ export function canRemoveQuarantinedFont(canRemove: boolean, entry: QuarantinedF
 }
 
 export interface PendingQuarantinedRemoval {
+  libraryRevision?: string;
   digest: string;
   label: string;
 }
@@ -53,7 +54,7 @@ export function QuarantinedFontRemoveConfirm({
   pending: PendingQuarantinedRemoval | null;
   testId: string;
   onClose: () => void;
-  removeQuarantinedFont: (digest: string, label: string) => Promise<boolean>;
+  removeQuarantinedFont: (digest: string, label: string, libraryRevision?: string) => Promise<boolean>;
 }) {
   const { t } = useI18n();
   const [removing, setRemoving] = useState(false);
@@ -63,7 +64,7 @@ export function QuarantinedFontRemoveConfirm({
     removingRef.current = true;
     setRemoving(true);
     try {
-      if (await removeQuarantinedFont(pending.digest, pending.label)) onClose();
+      if (await removeQuarantinedFont(pending.digest, pending.label, pending.libraryRevision)) onClose();
     } finally {
       removingRef.current = false;
       setRemoving(false);
@@ -111,9 +112,10 @@ export function QuarantinedFontRemoveConfirm({
  */
 export function QuarantinedFontBanner() {
   const { t, tp } = useI18n();
-  const { quarantined, canRemove, reenableQuarantinedFont, removeQuarantinedFont, setAssetsOpen } =
+  const { quarantined, libraryRevision, canRemove, reenableQuarantinedFont, removeQuarantinedFont, setAssetsOpen } =
     useStudioShallow((s) => ({
       quarantined: s.localAssets?.quarantined_fonts,
+      libraryRevision: s.localAssets?.library_revision,
       canRemove: Boolean(s.client?.removeLocalAsset),
       reenableQuarantinedFont: s.reenableQuarantinedFont,
       removeQuarantinedFont: s.removeQuarantinedFont,
@@ -178,7 +180,7 @@ export function QuarantinedFontBanner() {
                 testId="btn-quarantined-font-remove"
                 disabled={busy}
                 ariaLabel={t('assets.removeFontAria', { name: labels[0] })}
-                onClick={() => setPendingRemoval({ digest: single.digest, label: labels[0] })}
+                onClick={() => setPendingRemoval({ digest: single.digest, label: labels[0], libraryRevision })}
               >
                 {t('common.remove')}
               </QButton>

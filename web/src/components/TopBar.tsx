@@ -1,22 +1,35 @@
 import {
   BookOpen,
+  Check,
   FileEdit,
   Layers,
   Moon,
   PanelLeft,
+  Pencil,
   Power,
   Redo2,
+  Save,
   Search,
   Settings,
   Sun,
+  TriangleAlert,
   Undo2,
 } from '@/ui/icons';
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { printPass } from '@/features/printSummary';
 import { landingHrefFor, useI18n } from '@/i18n';
 import { type CanvasViewMode, useStudioShallow } from '@/state/studioStore';
 import { useTheme } from '@/theme/ThemeProvider';
-import { BrandMark, modalDialogOpen, QButton, QDialog, QSegmentedControl } from '@/ui';
+import { BrandMark, modalDialogOpen, QButton, QDialog, QFilename, QSegmentedControl } from '@/ui';
 import styles from './studio.module.css';
+
+const SAVE_STATES = {
+  failed: ['toast.browserSaveFailed', TriangleAlert],
+  deleted: ['bookshelf.removedHere', TriangleAlert],
+  pending: ['busy.browserSave', Save],
+  drafts: ['bookshelf.draftsPending', Pencil],
+  saved: ['bookshelf.savedHere', Check],
+} as const;
 
 /**
  * Leading half of the single header row: pane toggle, brand, book title, undo / redo.
@@ -27,9 +40,12 @@ export function TopBarStart({ bare = false }: { bare?: boolean }) {
   const {
     hasStructure,
     title,
+    browserSave,
+    hasDrafts,
     undoDepth,
     redoDepth,
     leftPaneOpen,
+    reviewing,
     setLeftPaneOpen,
     undo,
     redo,
@@ -39,9 +55,12 @@ export function TopBarStart({ bare = false }: { bare?: boolean }) {
   } = useStudioShallow((s) => ({
     hasStructure: s.structure !== null,
     title: s.structure?.title,
+    browserSave: s.browserSave,
+    hasDrafts: Object.keys(s.textDrafts).length > 0,
     undoDepth: s.structure?.undo_depth ?? 0,
     redoDepth: s.structure?.redo_depth ?? 0,
     leftPaneOpen: s.leftPaneOpen,
+    reviewing: s.rightToolPanel !== null,
     setLeftPaneOpen: s.setLeftPaneOpen,
     undo: s.undo,
     redo: s.redo,
@@ -49,6 +68,9 @@ export function TopBarStart({ bare = false }: { bare?: boolean }) {
     runtimeMode: s.runtime?.mode ?? s.detectedRuntimeMode,
     setRoute: s.setRoute,
   }));
+
+  const saveState = browserSave === 'saved' && hasDrafts ? 'drafts' : browserSave;
+  const [status, StatusIcon] = SAVE_STATES[saveState ?? 'saved'];
 
   const bareHome: { label: string; href?: string; onClick?: () => void } | null =
     runtimeMode === 'browser_wasm'
@@ -112,8 +134,8 @@ export function TopBarStart({ bare = false }: { bare?: boolean }) {
           variant="ghost"
           size="xs"
           icon={<PanelLeft size={15} />}
-          ariaLabel={t('pane.collapse')}
-          title={t('tip.leftPane')}
+          ariaLabel={reviewing ? t('edit.toggleRulesPane') : t('pane.collapse')}
+          title={reviewing ? t('edit.toggleRulesPane') : t('tip.leftPane')}
           testId="toggle-left-pane"
           active={hasStructure && leftPaneOpen}
           pressed={hasStructure && leftPaneOpen}
@@ -143,8 +165,20 @@ export function TopBarStart({ bare = false }: { bare?: boolean }) {
           </span>
         ))}
       {!bare && (
-        <span className={styles.projectTitle} data-testid="project-title" title={title}>
-          {title ?? t('app.name')}
+        <span className={styles.projectTitle} data-testid="project-title">
+          <QFilename name={title ?? t('app.name')} fixed focusable />
+          {browserSave && (
+            <span
+              role="img"
+              aria-label={t(status)}
+              data-q-tip={t(status)}
+              data-testid="browser-save-status"
+              data-state={saveState}
+              className={styles.saveStatus}
+            >
+              <StatusIcon size={13} />
+            </span>
+          )}
         </span>
       )}
       {!bare && (
@@ -182,37 +216,49 @@ export function TopBarStart({ bare = false }: { bare?: boolean }) {
  */
 export function CanvasViewSwitch() {
   const { locale, t } = useI18n();
-  const { hasStructure, canEditText, canvasView, switchCanvasView } = useStudioShallow((s) => ({
+  const { hasStructure, canEditText, canvasView, duplexMode, switchCanvasView } = useStudioShallow((s) => ({
     hasStructure: s.structure !== null,
     canEditText: s.capabilities.can_edit_text,
     canvasView: s.canvasView,
+    duplexMode: s.volumeSettings?.imposition.duplex_mode,
     switchCanvasView: s.switchCanvasView,
   }));
   const switchWrapRef = useRef<HTMLDivElement | null>(null);
 
-  // Desktop compact widths (561px..1365px): keep view words visible whenever they fit without
-  // overflowing the top bar or shrinking neighboring controls (all three, else selected, else none).
+  // Reserve the controls and a readable title first. Wrap the tabs only if even
+  // the icon-only view switch cannot share their row.
   useLayoutEffect(() => {
     if (!hasStructure) return;
     const wrap = switchWrapRef.current;
     const bar = wrap?.closest<HTMLElement>('[data-testid="top-bar"]');
     if (!wrap || !bar) return;
 
+    const tabs = bar.querySelector<HTMLElement>('[data-q-slot="tabs-list"]');
+    const start = bar.querySelector<HTMLElement>(`.${styles.topGroupStart}`);
+    const crowded = () =>
+      bar.scrollWidth > bar.clientWidth + 1 || (start && start.scrollWidth > start.clientWidth);
+
     const measure = () => {
-      const barWidth = bar.clientWidth;
-      if (barWidth <= 560 || barWidth >= 1366) {
-        wrap.removeAttribute('data-view-words');
-        return;
+      const compact = tabs?.hasAttribute('data-q-compact') ?? false;
+      bar.toggleAttribute('data-wrap-tabs', compact);
+      wrap.removeAttribute('data-view-words');
+      if (compact) return;
+
+      if (crowded()) {
+        wrap.setAttribute('data-view-words', 'none');
+        if (crowded()) bar.setAttribute('data-wrap-tabs', '');
       }
 
-      wrap.removeAttribute('data-view-words');
-      const others = Array.from(bar.querySelectorAll<HTMLElement>('button, [role="tab"]')).filter(
-        (el) => !wrap.contains(el) && el.getClientRects().length > 0,
-      );
+      // Optional view labels only spend spare space. In a wrapped header the title
+      // can otherwise shrink to its padding before the label fit check notices.
+      const others = Array.from(
+        bar.querySelectorAll<HTMLElement>(`button, [role="tab"], .${styles.projectTitle}`),
+      ).filter((el) => !wrap.contains(el) && el.getClientRects().length > 0);
+      const baselineHeight = bar.clientHeight;
       const baselineWidths = others.map((el) => el.getBoundingClientRect().width);
 
       const fits = () => {
-        if (bar.scrollWidth > bar.clientWidth + 1) return false;
+        if (bar.clientHeight > baselineHeight || crowded()) return false;
         const segments = wrap.querySelectorAll<HTMLElement>('[data-q-slot="segmented-item"]');
         for (const seg of segments) {
           if (seg.scrollWidth > seg.clientWidth + 1) return false;
@@ -228,17 +274,26 @@ export function CanvasViewSwitch() {
 
       wrap.setAttribute('data-view-words', 'all');
       if (fits()) return;
+      // Tab changes also switch the canvas. Reserve its longest choice so a
+      // shorter word never moves the title, Undo/Redo or the entire tab strip.
+      const choices = wrap.querySelectorAll<HTMLElement>('[data-q-slot="segmented-item"]');
+      const widest = Math.max(0, ...Array.from(choices, (el) => el.getBoundingClientRect().width));
+      wrap.style.setProperty('--view-choice-w', `${widest}px`);
       wrap.setAttribute('data-view-words', 'selected');
       if (fits()) return;
       wrap.setAttribute('data-view-words', 'none');
     };
 
     measure();
-    let resizeObserver: ResizeObserver | null = null;
-    if (typeof ResizeObserver !== 'undefined') {
-      resizeObserver = new ResizeObserver(measure);
-      resizeObserver.observe(bar);
-    }
+    // A browser font change can resize the tab words without resizing the viewport.
+    // Observe the text, not the header whose row count we change.
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(measure);
+    });
+    bar.querySelectorAll('[data-q-slot="tabs-tab-label"]').forEach((label) => observer.observe(label));
+    window.addEventListener('resize', measure);
     let mutationObserver: MutationObserver | null = null;
     if (typeof MutationObserver !== 'undefined') {
       mutationObserver = new MutationObserver((records) => {
@@ -250,7 +305,7 @@ export function CanvasViewSwitch() {
         subtree: true,
         characterData: true,
         attributes: true,
-        attributeFilter: ['hidden'],
+        attributeFilter: ['hidden', 'data-q-compact'],
       });
     }
     let cancelled = false;
@@ -262,7 +317,10 @@ export function CanvasViewSwitch() {
     }
     return () => {
       cancelled = true;
-      resizeObserver?.disconnect();
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+      bar.removeAttribute('data-wrap-tabs');
+      window.removeEventListener('resize', measure);
       mutationObserver?.disconnect();
     };
   }, [hasStructure, locale, canvasView, canEditText]);
@@ -270,6 +328,7 @@ export function CanvasViewSwitch() {
   if (!hasStructure) return null;
 
   // Workflow order, matching the ribbon tabs they pair with (Edit, Typeset, Impose).
+  const pass = printPass(t, duplexMode);
   const viewOptions = [
     ...(canEditText
       ? [
@@ -293,7 +352,7 @@ export function CanvasViewSwitch() {
       value: 'imposed' as const,
       label: t('topbar.viewImposed'),
       icon: <Layers size={13} />,
-      title: t('tip.viewImposed'),
+      title: pass ? `${t('topbar.viewImposed')} · ${pass}` : t('tip.viewImposed'),
       testId: 'view-mode-imposed',
     },
   ];
@@ -329,22 +388,27 @@ export function TopBarEnd({
   /** Controls placed before Search in the same group, e.g. the tutorial toggle. */
   leading?: ReactNode;
 }) {
-  const { t } = useI18n();
+  const { t, tp } = useI18n();
   const { resolved, toggle } = useTheme();
   const {
     canShutdown,
+    openingProject,
+    textDraftCount,
     setSettingsOpen,
     setCommandPaletteOpen,
     shutdownLocalServer,
     busyLabel,
   } = useStudioShallow((s) => ({
     canShutdown: s.runtime?.capabilities.canShutdown ?? false,
+    openingProject: s.openingProject,
+    textDraftCount: Object.keys(s.textDrafts).length,
     setSettingsOpen: s.setSettingsOpen,
     setCommandPaletteOpen: s.setCommandPaletteOpen,
     shutdownLocalServer: s.shutdownLocalServer,
     busyLabel: s.busyLabel,
   }));
-  const [quitOpen, setQuitOpen] = useState(false);
+  const [quit, setQuit] = useState<'closed' | 'confirm' | 'pending'>('closed');
+  const quitting = quit === 'pending';
 
   return (
     <>
@@ -392,7 +456,8 @@ export function TopBarEnd({
               title={t('topbar.quitNative')}
               testId="btn-quit-native"
               agentConfirm={t('topbar.quitConfirmAgent')}
-              onClick={() => setQuitOpen(true)}
+              disabled={openingProject}
+              onClick={() => setQuit('confirm')}
             >
               {t('topbar.quit')}
             </QButton>
@@ -407,7 +472,8 @@ export function TopBarEnd({
             title={t('topbar.quitNative')}
             testId="btn-quit-native"
             agentConfirm={t('topbar.quitConfirmAgent')}
-            onClick={() => setQuitOpen(true)}
+            disabled={openingProject}
+            onClick={() => setQuit('confirm')}
           />
         )}
       </div>
@@ -423,31 +489,42 @@ export function TopBarEnd({
       )}
 
       <QDialog
-        open={quitOpen}
-        onOpenChange={setQuitOpen}
+        open={quit !== 'closed'}
+        onOpenChange={(open) => {
+          if (!open) setQuit('closed');
+        }}
         title={t('topbar.quitConfirmTitle')}
         testId="quit-confirm-dialog"
         confirm
-        footer={
+        dismissDisabled={quitting}
+        footer={({ requestClose }) => (
           <>
-            <QButton variant="secondary" onClick={() => setQuitOpen(false)}>
+            <QButton variant="secondary" dialogDismiss disabled={quitting} onClick={requestClose}>
               {t('common.cancel')}
             </QButton>
             <QButton
               variant="danger"
               testId="confirm-quit-native"
               agentConfirm={t('topbar.quitConfirmAgent')}
+              busy={quitting}
+              reserveBusyWidth
+              disabled={openingProject}
               onClick={async () => {
-                setQuitOpen(false);
-                await shutdownLocalServer();
+                setQuit('pending');
+                setQuit(await shutdownLocalServer() ? 'closed' : 'confirm');
               }}
             >
               {t('topbar.quitNative')}
             </QButton>
           </>
-        }
+        )}
       >
         <p className={styles.preflightLead}>{t('topbar.quitConfirmBody')}</p>
+        {textDraftCount > 0 && (
+          <p role="note" className={`${styles.optHint} ${styles.optHintWarn}`}>
+            {tp('topbar.quitDrafts', textDraftCount)}
+          </p>
+        )}
       </QDialog>
     </>
   );

@@ -9,9 +9,13 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use serde_json::json;
 
-use quire_core::command::{PreviewImpositionArgs, execute_preview_imposition};
+use quire_core::command::{
+    CoreCommand, CoreOutput, PreviewImpositionArgs, execute_preview_imposition,
+};
 use quire_core::error::{ErrorCode, ErrorReason, SessionError};
-use quire_core::library_rules::font_upload_name;
+use quire_core::library_rules::{
+    font_upload_name, is_font_zip_upload, normalized_asset_key, ornament_upload_id,
+};
 use quire_core::model::{AssetId, QUIRE_VERSION};
 
 use crate::assets::ThemeCssError;
@@ -488,11 +492,23 @@ fn handle_single_request(
         ("GET" | "HEAD", "/api/asset") => {
             handle_asset(stream, method, query, req_session_id, state, reply)
         }
-        ("GET" | "HEAD", "/api/bookshelf/download") => {
-            handle_bookshelf_download(stream, method, query, req_session_id, state, reply)
+        ("GET" | "HEAD", "/api/bookshelf/download" | "/api/bookshelf/cover") => {
+            handle_bookshelf_file(
+                stream,
+                method,
+                query,
+                req_session_id,
+                state,
+                reply,
+                path == "/api/bookshelf/cover",
+            )
         }
         ("POST", "/api/font-name") => handle_font_name(stream, &body, reply),
-        ("POST", "/api/impose/preview") => handle_impose_preview(stream, &body, reply),
+        ("POST", "/api/ornament-name") => handle_ornament_name(stream, &body, reply),
+        ("POST", "/api/initial-letters") => handle_initial_letters(stream, &body, reply),
+        ("POST", "/api/impose/preview") => {
+            handle_impose_preview(stream, &body, req_session_id, state, reply)
+        }
         ("POST", "/api/close") => handle_close(stream, req_session_id, state, reply),
         ("POST", "/api/shutdown") => handle_shutdown(stream, state, cors_origin),
         ("POST", "/api/upload") => {
@@ -976,13 +992,23 @@ fn handle_asset(
         }
     };
     let category = query_param(query, "category");
-    let Some(session_asset) =
+    let preview = query_param(query, "preview").as_deref() == Some("1");
+    let download =
+        !preview && category.is_none() && query_param(query, "download").as_deref() == Some("1");
+    let Some((session_asset, export_name, library_updates)) =
         with_session(stream, state, sid, &srv, reply.cors_origin, |server| {
             server.sync_library();
-            server
+            let id = AssetId(asset_id.clone());
+            let asset = server
                 .session
-                .get_asset(&AssetId(asset_id.clone()))
-                .map(|(mime, bytes)| (mime.to_string(), bytes.to_vec()))
+                .get_asset(&id)
+                .map(|(mime, bytes)| (mime.to_string(), bytes.to_vec()));
+            let export_name = if download {
+                server.session.book_asset_export_name(&id)
+            } else {
+                None
+            };
+            (asset, export_name, server.library_updates)
         })?
     else {
         return Ok(ConnAction::Close);
@@ -994,6 +1020,22 @@ fn handle_asset(
             .read_craft_asset(category.as_deref(), &asset_id)
     });
     let Some((mime, bytes)) = asset_data else {
+        // A thumbnail can outlive its row during a removal or project switch.
+        // Explicit downloads still report the missing asset.
+        if preview {
+            write_response(
+                stream,
+                "204 No Content",
+                &[],
+                ResponseOptions {
+                    session_id: Some(sid),
+                    library_updates,
+                    cache_control: Some("no-store"),
+                    ..reply.ok_opts()
+                },
+            )?;
+            return Ok(reply.ok_action());
+        }
         write_json_error_for_method(
             stream,
             method,
@@ -1006,14 +1048,19 @@ fn handle_asset(
         return Ok(ConnAction::Close);
     };
     let safe_mime = quire_core::sanitize_mime_type(&mime, &bytes);
+    let disposition = export_name.map(|name| format_content_disposition("attachment", &name));
     let opts = ResponseOptions {
         content_type: Some(&safe_mime),
+        content_disposition: disposition.as_deref(),
         session_id: Some(sid),
+        library_updates,
         cache_control: Some("no-store"),
         content_security_policy: Some(SANDBOXED_ASSET_CSP),
         ..reply.ok_opts()
     };
-    if method == "HEAD" {
+    if preview && quire_core::images::check_image_preview(&safe_mime, &bytes).is_err() {
+        write_response(stream, "204 No Content", &[], opts)?;
+    } else if method == "HEAD" {
         write_head_response(stream, "200 OK", bytes.len() as u64, opts)?;
     } else {
         write_response(stream, "200 OK", &bytes, opts)?;
@@ -1021,13 +1068,14 @@ fn handle_asset(
     Ok(reply.ok_action())
 }
 
-fn handle_bookshelf_download(
+fn handle_bookshelf_file(
     stream: &mut TcpStream,
     method: &str,
     query: &str,
     req_session_id: Option<&str>,
     state: &HttpAppState,
     reply: ReplyContext<'_>,
+    cover: bool,
 ) -> Result<ConnAction, String> {
     let Some((sid, _srv)) = require_session(stream, req_session_id, state, reply.cors_origin)?
     else {
@@ -1046,12 +1094,28 @@ fn handle_bookshelf_download(
         return Ok(ConnAction::Close);
     };
     let checkpoint = query_param(query, "checkpoint").filter(|s| !s.trim().is_empty());
-    let bytes = match state
-        .host
-        .bookshelf()
-        .read_archive(&project_id, checkpoint.as_deref())
-    {
+    let book_key = query_param(query, "book_key");
+    let shelf = state.host.bookshelf();
+    let file = if cover {
+        shelf.cover(&project_id, book_key.as_deref())
+    } else {
+        shelf.read_archive(&project_id, checkpoint.as_deref(), book_key.as_deref())
+    };
+    let bytes = match file {
         Ok(Some(bytes)) => bytes,
+        Ok(None) if cover => {
+            write_response(
+                stream,
+                "204 No Content",
+                &[],
+                ResponseOptions {
+                    session_id: Some(sid),
+                    cache_control: Some("no-store"),
+                    ..reply.ok_opts()
+                },
+            )?;
+            return Ok(reply.ok_action());
+        }
         Ok(None) => {
             write_json_error_for_method(
                 stream,
@@ -1059,6 +1123,18 @@ fn handle_bookshelf_download(
                 "404 Not Found",
                 ErrorCode::AssetNotFound.as_str(),
                 &format!("bookshelf project '{project_id}' not found"),
+                Some(sid),
+                reply.cors_origin,
+            )?;
+            return Ok(ConnAction::Close);
+        }
+        Err(err @ HostOpError::BookshelfChanged) => {
+            write_json_error_for_method(
+                stream,
+                method,
+                "409 Conflict",
+                "bookshelf_changed",
+                err.message(),
                 Some(sid),
                 reply.cors_origin,
             )?;
@@ -1092,8 +1168,12 @@ fn handle_bookshelf_download(
     let filename = format!("{project_id}.quire");
     let disp = format_content_disposition("attachment", &filename);
     let opts = ResponseOptions {
-        content_type: Some("application/octet-stream"),
-        content_disposition: Some(&disp),
+        content_type: Some(if cover {
+            "image/png"
+        } else {
+            "application/octet-stream"
+        }),
+        content_disposition: (!cover).then_some(disp.as_str()),
         session_id: Some(sid),
         cache_control: Some("no-store"),
         content_security_policy: Some(SANDBOXED_ASSET_CSP),
@@ -1104,6 +1184,61 @@ fn handle_bookshelf_download(
     } else {
         write_response(stream, "200 OK", &bytes, opts)?;
     }
+    Ok(reply.ok_action())
+}
+
+fn handle_initial_letters(
+    stream: &mut TcpStream,
+    body: &[u8],
+    reply: ReplyContext<'_>,
+) -> Result<ConnAction, String> {
+    let names: Vec<String> = match serde_json::from_slice(body) {
+        Ok(names) => names,
+        Err(err) => {
+            write_json_error(
+                stream,
+                "400 Bad Request",
+                ErrorCode::InvalidInput.as_str(),
+                &err.to_string(),
+                None,
+                reply.cors_origin,
+            )?;
+            return Ok(ConnAction::Close);
+        }
+    };
+    let letters = quire_core::library_rules::initial_asset_letters(&names);
+    write_json_opts(stream, "200 OK", &json!(letters), reply.ok_opts())?;
+    Ok(reply.ok_action())
+}
+
+fn handle_ornament_name(
+    stream: &mut TcpStream,
+    body: &[u8],
+    reply: ReplyContext<'_>,
+) -> Result<ConnAction, String> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct OrnamentNameRequest {
+        filename: String,
+        typed: String,
+        existing: Vec<String>,
+    }
+    let req: OrnamentNameRequest = match serde_json::from_slice(body) {
+        Ok(req) => req,
+        Err(err) => {
+            write_json_error(
+                stream,
+                "400 Bad Request",
+                ErrorCode::InvalidInput.as_str(),
+                &err.to_string(),
+                None,
+                reply.cors_origin,
+            )?;
+            return Ok(ConnAction::Close);
+        }
+    };
+    let id = ornament_upload_id(&req.filename, &req.typed, &req.existing).ok();
+    write_json_opts(stream, "200 OK", &json!({ "id": id }), reply.ok_opts())?;
     Ok(reply.ok_action())
 }
 
@@ -1159,12 +1294,13 @@ fn handle_font_name(
             _ => b"\x00\x01\x00\x00".to_vec(),
         },
     };
+    let zip = is_font_zip_upload(&req.filename, &header_bytes);
     match font_upload_name(&req.filename, &header_bytes) {
         Ok(stored_name) => {
             write_json_opts(
                 stream,
                 "200 OK",
-                &json!({ "stored_name": stored_name }),
+                &json!({ "stored_name": stored_name, "key": normalized_asset_key(&stored_name), "zip": zip }),
                 reply.ok_opts(),
             )?;
             Ok(reply.ok_action())
@@ -1172,6 +1308,7 @@ fn handle_font_name(
         Err(err) => {
             let mut payload = json!({
                 "stored_name": null,
+                "zip": zip,
                 "error": err.message,
                 "code": err.code.as_str(),
             });
@@ -1189,6 +1326,8 @@ fn handle_font_name(
 fn handle_impose_preview(
     stream: &mut TcpStream,
     body: &[u8],
+    req_session_id: Option<&str>,
+    state: &HttpAppState,
     reply: ReplyContext<'_>,
 ) -> Result<ConnAction, String> {
     let value = match serde_json::from_slice::<serde_json::Value>(body) {
@@ -1210,7 +1349,29 @@ fn handle_impose_preview(
             return Ok(ConnAction::Close);
         }
     };
-    let result = match execute_preview_imposition(&req) {
+    let result = if req.source_volume_id.is_some() {
+        let Some((sid, srv, _slot_guard)) =
+            require_session_slot(stream, req_session_id, state, reply.cors_origin)?
+        else {
+            return Ok(ConnAction::Close);
+        };
+        let Some(result) = with_session(stream, state, sid, &srv, reply.cors_origin, |server| {
+            server
+                .session
+                .execute(CoreCommand::PreviewImposition(Box::new(req)))
+                .map(|out| match out {
+                    CoreOutput::ImpositionPreview(preview) => *preview,
+                    _ => unreachable!(),
+                })
+        })?
+        else {
+            return Ok(ConnAction::Close);
+        };
+        result
+    } else {
+        execute_preview_imposition(&req)
+    };
+    let result = match result {
         Ok(v) => v,
         Err(err) => {
             write_session_error(stream, &err, None, reply.cors_origin)?;
@@ -1416,11 +1577,11 @@ fn handle_upload(
             )?;
             Ok(ConnAction::Close)
         }
-        Err(StreamStoreError::Host(HostOpError::Conflict(msg) | HostOpError::Io(msg))) => {
+        Err(StreamStoreError::Host(err)) => {
             write_json(
                 stream,
                 "500 Internal Server Error",
-                &json!({ "error": msg, "code": "io_error" }),
+                &json!({ "error": err.message(), "code": "io_error" }),
                 Some(sid),
                 cors_origin,
             )?;
@@ -1717,8 +1878,9 @@ fn handle_mcp_post(
         files: Arc::clone(&state.files),
         skip_file_output,
     };
-    let reply = match lock_session_isolated(state, &active_sid, &srv, |server| {
-        server.handle_parsed_value(req_value, Some(&http_ctx))
+    let (reply, library_updates) = match lock_session_isolated(state, &active_sid, &srv, |server| {
+        let reply = server.handle_parsed_value(req_value, Some(&http_ctx));
+        (reply, server.library_updates)
     }) {
         Ok(reply) => reply,
         Err(detail) => {
@@ -1755,6 +1917,7 @@ fn handle_mcp_post(
     let keep_alive = reply_ctx.keep_alive && !state.shutdown.load(Ordering::Relaxed);
     let opts = ResponseOptions {
         session_id: Some(&active_sid),
+        library_updates,
         cors_origin,
         keep_alive,
         ..Default::default()

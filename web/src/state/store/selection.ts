@@ -4,7 +4,8 @@ import type {
   StructureReport,
   VolumeEstimate,
 } from '@/client/types';
-import { findNodeSummary } from '@/state/structureTree';
+import { chapterLocation, findNodeSummary } from '@/state/structureTree';
+import { containsBlock } from './chapterWindow';
 import { findFirstLeafNodeId } from './helpers';
 import type {
   SelectionKeys,
@@ -97,16 +98,14 @@ export interface RefreshInPlaceOptions {
   fallbackNodeId?: number | null;
   /** Node explicitly removed by the structural operation even if a fixture report still lists it. */
   removedNodeId?: number | null;
-  /** Replace `selectedNodeId` directly (e.g. selecting a newly created group or boundary result). */
-  nodeId?: number | null;
-  /** Advance `nodeSeq` when updating `nodeId` so earlier in-flight chapter reads cannot win. */
+  /** Structural result to select in the new report unless the user has moved on. */
+  selectResult?: { started: SelectionPick; nodeId: number };
+  /** Invalidate reads of the previous source even if the new one reuses node IDs. */
   bumpNode?: boolean;
   /** Replace `activeChapter` in place. */
   chapter?: ChapterView | null;
   /** Only write `chapter` when `state.activeChapter?.node_id === onlyIfLoadedNode`. */
   onlyIfLoadedNode?: number;
-  /** Only write `chapter` when `state.selectedNodeId === onlyIfSelectedNode`. */
-  onlyIfSelectedNode?: number;
   /** Skip the update if `state.projectGen !== expectedGen`. */
   expectedGen?: number;
   /** Co-committed non-selection fields applied in the same atomic Zustand update. */
@@ -114,10 +113,16 @@ export interface RefreshInPlaceOptions {
 }
 
 export interface RefreshInPlaceResult {
-  readonly volumeId: number;
-  readonly nodeId: number | null;
-  readonly nodeReplaced: boolean;
   readonly pick: SelectionPick;
+  /** The chapter to show for the selected row in the refreshed report. */
+  readonly leafId?: number;
+  readonly needsChapter?: boolean;
+}
+
+/** A delayed navigation or paging response cannot roll back a committed edit. */
+function olderChapter(next: ChapterView | null, current: ChapterView | null) {
+  return next?.state_version !== undefined && current?.state_version !== undefined &&
+    next.node_id === current.node_id && next.state_version < current.state_version;
 }
 
 export interface SelectionController {
@@ -141,16 +146,14 @@ export interface SelectionController {
   isPickCurrent: (pick: SelectionPick) => boolean;
   /** True while `pick`'s book switch is still the active book in the same project generation. */
   isVolumePickCurrent: (pick: SelectionPick) => boolean;
-  /** True while no explicit user chapter or book pick has landed since `pick` was captured. */
+  /** True while no explicit chapter or book pick has been requested since `pick` was captured. */
   isUserPickCurrent: (pick: SelectionPick) => boolean;
   /** Capture a physical book's stable identity and chapter membership before structural work. */
   captureBookRef: (volumeId: number) => BookRef;
   /** Resolve a captured `BookRef` to its current `volume_id`, or `null` when none of its chapters remain. */
   resolveBookRef: (ref: BookRef) => number | null;
-  /** Advance waiting-book pick sequence and return the new ticket. */
-  beginWaitingBookPick: () => number;
-  /** True while `ticket` is still the latest waiting book pick. */
-  isWaitingBookPickCurrent: (ticket: number) => boolean;
+  /** Claim the next selection while the current book is still being edited. */
+  beginWaitingBookPick: () => SelectionPick;
   /** Advance all sequences and clear stable book identities on project transition. */
   resetSequences: () => void;
 }
@@ -182,7 +185,6 @@ export function createSelectionController(
   let nodeSeq = 0;
   let userNodeSeq = 0;
   let previewReqSeq = 0;
-  let waitingBookPickSeq = 0;
 
   let nextVolumeToken = 1;
   let tokenByVolId = new Map<number, number>();
@@ -387,10 +389,16 @@ export function createSelectionController(
       if (update.chapter !== undefined) {
         const nextChapter =
           typeof update.chapter === 'function' ? update.chapter(s.activeChapter) : update.chapter;
-        if (nextChapter === undefined) {
+        if (nextChapter === undefined || olderChapter(nextChapter, s.activeChapter)) {
           return s;
         }
         next.activeChapter = nextChapter;
+        // A jump can replace the visible blocks within one chapter. Hidden selections
+        // must never be acted on by Delete or a formatting command.
+        if (nextChapter && s.textSelection?.nodeId === nextChapter.node_id &&
+            s.textSelection.indices.some((index) => !containsBlock(nextChapter, index))) {
+          next.textSelection = null;
+        }
       }
       if (update.preview !== undefined) {
         next.chapterPreview = update.preview;
@@ -412,12 +420,7 @@ export function createSelectionController(
   const refreshInPlace = (opts: RefreshInPlaceOptions): RefreshInPlaceResult => {
     const cur = get();
     if (opts.expectedGen !== undefined && cur.projectGen !== opts.expectedGen) {
-      return {
-        volumeId: cur.activeVolumeId,
-        nodeId: cur.selectedNodeId,
-        nodeReplaced: false,
-        pick: snapshot(),
-      };
+      return { pick: snapshot() };
     }
 
     if (opts.report) {
@@ -445,10 +448,10 @@ export function createSelectionController(
       }
 
       let nextNodeId = cur.selectedNodeId;
-      let nodeReplaced = false;
       if (report.source_kind === 'pdf') {
-        nodeReplaced = nextNodeId !== null;
         nextNodeId = null;
+      } else if (opts.selectResult && isUserPickCurrent(opts.selectResult.started)) {
+        nextNodeId = opts.selectResult.nodeId;
       } else {
         const assignedAll = new Set<number>();
         for (const v of report.volumes) {
@@ -463,51 +466,49 @@ export function createSelectionController(
         const existsInVolumes = nextNodeId !== null && assignedAll.has(nextNodeId);
         if (nextNodeId === null || removedExplicitly || (!existsInTree && !existsInVolumes)) {
           const activeVol = report.volumes.find((v) => v.volume_id === nextVolId);
-          const fallback =
-            opts.fallbackNodeId !== undefined && opts.fallbackNodeId !== null
-              ? opts.fallbackNodeId
-              : (activeVol?.first_node ?? findFirstLeafNodeId(report.tree));
-          nodeReplaced = fallback !== nextNodeId;
-          nextNodeId = fallback;
+          nextNodeId = opts.fallbackNodeId ?? activeVol?.first_node ?? findFirstLeafNodeId(report.tree);
         }
       }
 
-      if (nodeReplaced) {
-        // Invalidate stale reads for the vanished node without advancing `userNodeSeq`, so a book
-        // pick waiting on `booksSettled()` still runs once the structural work ends.
-        nodeSeq += 1;
-      }
+      // Excluding a divider's first chapter can move both Text and print to
+      // another book even though the selected row itself has not changed.
+      const location = nextNodeId === null ? null : chapterLocation(report, nextNodeId);
+      nextVolId = location?.volumeId ?? nextVolId;
+      const leafId = location?.leafId;
+      const changed = nextNodeId !== cur.selectedNodeId ||
+        (nextNodeId !== null && location?.container && chapterLocation(cur.structure, nextNodeId).leafId !== leafId);
+      const needsChapter = changed && cur.activeChapter?.node_id !== leafId;
+      // Invalidate earlier reads without cancelling a user pick waiting on booksSettled().
+      if (changed) nodeSeq += 1;
+      const replacePreview = changed || nextVolId !== cur.activeVolumeId;
+      if (replacePreview) previewReqSeq += 1;
       activeVolumeToken = tokenByVolId.get(nextVolId) ?? null;
 
       set((s) => ({
         ...resolveExtra(opts.extra, s),
+        ...(needsChapter && { activeChapter: null, pendingTextScrollBlock: null }),
+        ...(replacePreview && { chapterPreview: null, previewSpreadPage: 1 }),
+        ...(nextVolId !== s.activeVolumeId && {
+          volumeSettings: null,
+          images: [],
+          inspectorPeek: null,
+          inspectorOverrideDrafts: {},
+          inspectorScrollTop: 0,
+        }),
         activeVolumeId: nextVolId,
         selectedNodeId: nextNodeId,
       }));
 
-      return {
-        volumeId: nextVolId,
-        nodeId: nextNodeId,
-        nodeReplaced,
-        pick: snapshot(),
-      };
+      return { pick: snapshot(), leafId, needsChapter };
     }
 
-    if (opts.nodeId !== undefined && opts.bumpNode) {
-      nodeSeq += 1;
-    }
+    if (opts.bumpNode) nodeSeq += 1;
 
     set((s) => {
       const next: Partial<StudioStore> = { ...resolveExtra(opts.extra, s) };
-      if (opts.nodeId !== undefined) {
-        next.selectedNodeId = opts.nodeId;
-      }
       if (opts.chapter !== undefined) {
-        const loadedOk =
-          opts.onlyIfLoadedNode === undefined || s.activeChapter?.node_id === opts.onlyIfLoadedNode;
-        const selectedOk =
-          opts.onlyIfSelectedNode === undefined || s.selectedNodeId === opts.onlyIfSelectedNode;
-        if (loadedOk && selectedOk) {
+        if ((opts.onlyIfLoadedNode === undefined || s.activeChapter?.node_id === opts.onlyIfLoadedNode)
+          && !olderChapter(opts.chapter, s.activeChapter)) {
           next.activeChapter = opts.chapter;
         } else if (Object.keys(next).length === 0) {
           return s;
@@ -516,13 +517,7 @@ export function createSelectionController(
       return next;
     });
 
-    const after = get();
-    return {
-      volumeId: after.activeVolumeId,
-      nodeId: after.selectedNodeId,
-      nodeReplaced: opts.nodeId !== undefined && opts.nodeId !== cur.selectedNodeId,
-      pick: snapshot(),
-    };
+    return { pick: snapshot() };
   };
 
   const captureBookRef = (volumeId: number): BookRef => {
@@ -547,15 +542,17 @@ export function createSelectionController(
     return volumes.some((v) => v.volume_id === ref.volumeId) ? ref.volumeId : null;
   };
 
-  const beginWaitingBookPick = (): number => ++waitingBookPickSeq;
-  const isWaitingBookPickCurrent = (ticket: number): boolean => ticket === waitingBookPickSeq;
+  const beginWaitingBookPick = (): SelectionPick => {
+    // A queued click supersedes a structural result before it can open the new book.
+    userNodeSeq += 1;
+    return snapshot();
+  };
 
   const resetSequences = () => {
     previewReqSeq += 1;
     volSeq += 1;
     nodeSeq += 1;
     userNodeSeq += 1;
-    waitingBookPickSeq += 1;
     tokenByVolId.clear();
     chaptersByToken.clear();
     activeVolumeToken = null;
@@ -574,7 +571,6 @@ export function createSelectionController(
     captureBookRef,
     resolveBookRef,
     beginWaitingBookPick,
-    isWaitingBookPickCurrent,
     resetSequences,
   };
 }

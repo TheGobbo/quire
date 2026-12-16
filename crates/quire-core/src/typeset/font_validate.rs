@@ -89,8 +89,11 @@ pub struct FontAdmissionRecord {
 
 /// Machine-readable rejection code for font admission failures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum FontAdmissionErrorCode {
+    InvalidFilename,
+    ZipRejected,
     InvalidContainer,
     TooManyCollectionFaces,
     DuplicateFaceOffset,
@@ -109,31 +112,6 @@ pub enum FontAdmissionErrorCode {
     EmptyFamilyName,
     ShapingOrSubsettingFailed,
     InternalParserPanic,
-}
-
-impl FontAdmissionErrorCode {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::InvalidContainer => "invalid_container",
-            Self::TooManyCollectionFaces => "too_many_collection_faces",
-            Self::DuplicateFaceOffset => "duplicate_face_offset",
-            Self::DuplicateTableTag => "duplicate_table_tag",
-            Self::TableOutOfBounds => "table_out_of_bounds",
-            Self::InvalidCmap => "invalid_cmap",
-            Self::InvalidTableHeader => "invalid_table_header",
-            Self::InvalidLoca => "invalid_loca",
-            Self::InvalidCpal => "invalid_cpal",
-            Self::InvalidColr => "invalid_colr",
-            Self::UnclippedColrFill => "unclipped_colr_fill",
-            Self::ColrBudgetExceeded => "colr_budget_exceeded",
-            Self::ColrCycleOrDepth => "colr_cycle_or_depth",
-            Self::InvalidPaletteIndex => "invalid_palette_index",
-            Self::OpenTypeParseFailed => "opentype_parse_failed",
-            Self::EmptyFamilyName => "empty_family_name",
-            Self::ShapingOrSubsettingFailed => "shaping_or_subsetting_failed",
-            Self::InternalParserPanic => "internal_parser_panic",
-        }
-    }
 }
 
 /// Typed admission failure emitted by font container, table, COLR/CPAL, and Typst probes.

@@ -43,6 +43,11 @@
   padding-block-end: 28px;
 }
 
+[data-q-dialog-body]:has(> .sigDialogLayout),
+.sigDialogList {
+  scroll-padding-block-end: calc(var(--q-scroll-cue-h) + var(--q-space-2));
+}
+
 .sigDialogRow {
   display: flex;
   align-items: center;
@@ -65,13 +70,28 @@
   background: var(--q-accent-subtle);
 }
 
-.sigDialogRowMain {
+.sigDialogRowMain,
+.sigDialogRange,
+.sigDialogPlan {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 6px 12px;
   min-width: 0;
+}
+
+.sigDialogRowMain {
   flex: 1;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
+}
+
+.sigDialogRange {
+  align-items: baseline;
+}
+
+/* Move the strip and sheet count together below a long range. */
+.sigDialogPlan {
+  flex: 1 1 50%;
+  max-width: max-content;
 }
 
 /* Fixed label columns keep the page squares of every row on one vertical line. */
@@ -83,11 +103,10 @@
 
 .sigDialogPages {
   min-width: 13ch;
-  flex-shrink: 0;
   font-size: var(--q-text-xs);
   color: var(--q-ink-muted);
   font-variant-numeric: tabular-nums;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .sigDialogRowActions {
@@ -114,35 +133,35 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Both halves and the fold: a large signature shrinks its squares instead of wrapping. */
+/* Wrap at the centre fold first. Both halves keep equal page sizes, even when
+   a large signature needs several lines on each side of the fold. */
 .sigMapStrip {
+  --gap: 3px;
+  --fold: 8px;
+  --min-page: 6px;
+  --half-min: calc(var(--half-slots) * (var(--min-page) + var(--gap)) - var(--gap));
+  --half-max: calc(var(--half-slots) * (11px + var(--gap)) - var(--gap));
   display: flex;
-  align-items: center;
-  flex: 0 1 auto;
+  flex-wrap: wrap;
+  gap: var(--gap) var(--fold);
+  width: calc(2 * var(--half-max) + var(--fold));
   min-width: 0;
-  flex-wrap: nowrap;
 }
 
 .sigMapHalf {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  flex: 0 1 auto;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(var(--min-page), 1fr));
+  gap: var(--gap);
+  flex: 1 1 var(--half-min);
   min-width: 0;
+  max-width: var(--half-max);
 }
 
 .sigMapHalf .sigSq {
-  flex: 0 1 11px;
-  min-width: 2px;
-}
-
-.sigMapFold {
-  width: 8px;
-  flex-shrink: 0;
+  width: auto;
 }
 
 .sigMapSheets {
-  margin-inline-start: 4px;
   font-size: var(--q-text-xs);
   color: var(--q-ink-muted);
   font-variant-numeric: tabular-nums;
@@ -215,6 +234,20 @@
   }
 }
 
+/* When the settings stack or the screen is short, scroll the whole dialog body
+   so the signature number and its PDF button can stay in view together. */
+@media (max-width: 720px), (max-height: 500px) {
+  .sigDialogLayout {
+    flex: none;
+    height: auto;
+  }
+
+  .sigDialogList {
+    overflow: visible;
+    padding-block-end: 0;
+  }
+}
+
 @media (max-width: 640px) {
   .sigDialogRow {
     flex-direction: column;
@@ -223,23 +256,15 @@
     padding: 8px 10px;
   }
 
-  .sigDialogRowMain {
-    flex-wrap: wrap;
-    gap: 6px 10px;
-  }
-
   .sigDialogSigBadge,
   .sigDialogPages {
     min-width: 0;
   }
 
-  .sigMapStrip {
-    flex: 1 1 100%;
-    overflow: hidden;
-  }
-
-  .sigMapSheets {
-    margin-inline-start: auto;
+  .sigDialogPlan {
+    flex-basis: 100%;
+    max-width: none;
+    justify-content: space-between;
   }
 
   .sigDialogRowActions {

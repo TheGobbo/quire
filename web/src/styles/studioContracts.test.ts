@@ -143,7 +143,7 @@ describe('L3 CommandPalette to Studio control parity', () => {
       )) {
         declared.add(m[1] ?? m[2] ?? m[3]);
       }
-      for (const m of src.matchAll(/\btestId\s*:\s*['"]([^'"]+)['"]/g)) {
+      for (const m of src.matchAll(/\b(?:testId|rowTestId|subTestId)\s*:\s*['"]([^'"]+)['"]/g)) {
         declared.add(m[1]);
       }
     }
@@ -228,7 +228,9 @@ describe('L7 dialog dirty-guard and window/document keydown modal-guard contract
   const NON_DRAFT_DIALOG_ALLOWLIST: Record<string, string> = {
     'App.tsx': 'Confirm-close / replace-book / fatal recovery alert dialogs',
     'components/TopBar.tsx': 'Confirm-shutdown and close-book alert dialogs',
+    'features/canvas/DraftRecovery.tsx': 'Read-only drafts survive dismissal. Discard requires a separate confirmation.',
     'features/canvas/TestPrintDialog.tsx': 'Instant-apply calibration/test-print generator dialog',
+    'features/FullTreeDialog.tsx': 'Read-only chapter loading and error states. The editor mounts its own guarded dialog after loading.',
     'features/panels/CommandPalette.tsx': 'Ephemeral keyboard command search dialog',
     'features/panels/ExportPreflightDialog.tsx': 'Export preflight confirmation dialog',
     'features/panels/SettingsDialog.tsx': 'Instant-apply preferences and MCP snippet dialog',
@@ -241,6 +243,7 @@ describe('L7 dialog dirty-guard and window/document keydown modal-guard contract
     'features/panels/FontQuarantine.tsx': 'Confirmation alert dialog for removing a quarantined font',
     'features/landing/FormatGuide.tsx': 'Read-only list of the formats Import accepts',
     'features/tutorial/TutorialConfirmDialog.tsx': 'Tutorial start/restart confirmation dialog',
+    'ui/LazySlot.tsx': 'Read-only loading shell. The requested dialog owns its draft after loading.',
     'ui/options/QOptionsDialog.tsx': 'Shared options dialog shell forwarding caller dirtyGuard to QDialog',
   };
 

@@ -177,11 +177,11 @@ const trims = await page.evaluate(() => window.__quireAgent.query({ within: 'Tri
 const sizes = await page.evaluate(() => window.__quireAgent.query({ text: 'size', kind: 'number-input' }));
 
 // Many steps in one call. Check `ok` and `error.step`. A pressed button's step waits for its
-// work, so after `Compile Book` the compile has already settled.
+// work, so after `Typeset Full Book`, the book layout has settled.
 const result = await page.evaluate(() => window.__quireAgent.act({ steps: [
   { ref: 'Trim preset', action: 'setValue', args: ['trade'] },
   { ref: 'Size (pt)', action: 'setValue', args: [11] },
-  { ref: 'Compile Book', action: 'press' },
+  { ref: 'Typeset Full Book', action: 'press' },
 ] }));
 
 // Record every change while you probe. Each change has `ref`, `component`, `label`, `key`
@@ -264,8 +264,8 @@ example top bar tabs over the title at narrow widths. Look at the screenshot for
 | `assets-dialog` | File | `ribbon-manage-assets` |
 | `assets-remove-inuse-confirm`, `assets-overwrite-confirm` | File | inside `assets-dialog` |
 | `tutorial-confirm-dialog` | File | `ribbon-tutorial-book` (book open) |
-| `replace-book-confirm` | File, top bar | `ribbon-import-epub`, `ribbon-import-pdf`, `ribbon-open-archive`, `ribbon-close-book`, or `btn-close-book-home` (unsaved book) |
-| `combine-import-dialog` (Combine Manuscripts) | File, landing | two or more files at once into `input-import-file` (landing) or `ribbon-input-epub` (behind `ribbon-import-epub`), or a drop |
+| `replace-book-confirm` | File, top bar | `ribbon-open-file`, `ribbon-close-book`, or `btn-close-book-home` (unsaved book) |
+| `combine-import-dialog` (Combine Manuscripts) | File, landing | two or more files at once into `input-import-file` (landing or `ribbon-open-file`), or a drop |
 | `welcome-format-guide` | landing (first visit) | `welcome-format-guide-toggle` |
 | `replace-source-dialog` | File | `ribbon-replace-source` |
 | `preset-dialog` (Style & Imposition Presets) | File | `ribbon-style-presets` |

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { useI18n } from '@/i18n';
+import { type I18nContextValue, useI18n } from '@/i18n';
+import { type filenameEdges, QFilename } from '@/ui';
 import styles from './Inspector.module.css';
 
 export const INSPECTOR_PAGE_STEP = 50;
@@ -7,17 +8,19 @@ export const INSPECTOR_PAGE_STEP = 50;
 /** Formats a signed typographic delta with typographic minus (`−`) for Inspector rows. */
 export function formatSignedDelta(
   val: number,
-  decimals: number,
-  formatNumber: (n: number, minDecimals?: number, maxDecimals?: number) => string,
+  minDecimals: number,
+  formatNumber: I18nContextValue['formatNumber'],
 ): string {
   const sign = val > 0 ? '+' : val < 0 ? '−' : '';
-  return `${sign}${formatNumber(Math.abs(val), decimals, decimals)}`;
+  // Trial reductions can carry one more digit than the usual override values.
+  return `${sign}${formatNumber(Math.abs(val), minDecimals + 1, minDecimals)}`;
 }
 
 export interface InspectorRowProps {
   title?: string;
   capitalizeTitle?: boolean;
-  /** Fixed 88px outcome slot on the title line (Short Trailing Pages). */
+  filenameEdges?: ReturnType<typeof filenameEdges>;
+  /** Reserve a line for the result while an unchecked short page has no outcome yet. */
   outcomeSlot?: React.ReactNode;
   meta?: React.ReactNode;
   quote?: string;
@@ -30,6 +33,7 @@ export interface InspectorRowProps {
 export function InspectorRow({
   title,
   capitalizeTitle = false,
+  filenameEdges: edges,
   outcomeSlot,
   meta,
   quote,
@@ -47,9 +51,10 @@ export function InspectorRow({
         {title && (
           <div className={styles.rowHead}>
             <strong
+              data-q-tip={title}
               className={`${styles.rowTitle} ${capitalizeTitle ? styles.rowTitleCap : ''}`}
             >
-              {title}
+              {edges ? <QFilename name={title} fixed edges={edges} /> : title}
             </strong>
             {outcomeSlot !== undefined && (
               <span className={styles.rowOutcomeSlot}>{outcomeSlot}</span>
@@ -86,15 +91,14 @@ export function CappedSectionList<T>({
   showMoreTestId,
 }: CappedSectionListProps<T>) {
   const { t, formatNumber } = useI18n();
-  const [pageState, setPageState] = useState({ resetKey, limit: INSPECTOR_PAGE_STEP });
+  // Returning from a phone peek remounts this list. Keep the row mounted after its one-shot reveal.
+  const activeLimit = Math.max(1, Math.ceil((activeIndex + 1) / INSPECTOR_PAGE_STEP)) * INSPECTOR_PAGE_STEP;
+  const [pageState, setPageState] = useState({ resetKey, limit: activeLimit });
   const pendingFocusIdxRef = useRef<number | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
 
   const limit = pageState.resetKey === resetKey ? pageState.limit : INSPECTOR_PAGE_STEP;
-  const effectiveLimit =
-    activeIndex >= limit
-      ? Math.ceil((activeIndex + 1) / INSPECTOR_PAGE_STEP) * INSPECTOR_PAGE_STEP
-      : limit;
+  const effectiveLimit = Math.max(limit, activeLimit);
 
   useEffect(() => {
     const idx = pendingFocusIdxRef.current;

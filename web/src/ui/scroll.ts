@@ -106,17 +106,21 @@ export function scrollElementIntoContainer(
     inline?: 'center' | 'start' | 'nearest';
     behavior?: ScrollBehavior;
     container?: HTMLElement | null;
+    /** A fragment to center when the full target is taller than the visible scroll area. */
+    fallbackRect?: ScrollRectLike;
   } = {},
 ): void {
   const { block = 'nearest', inline, behavior = 'auto' } = opts;
 
   const yContainer = opts.container ?? findScrollAncestor(target, 'y');
-  if (yContainer && yContainer.scrollHeight > yContainer.clientHeight + 1) {
+  const height = yContainer?.clientHeight ?? 0;
+  if (yContainer && yContainer.scrollHeight > height + 1) {
     const cRect = yContainer.getBoundingClientRect();
     const tRect = target.getBoundingClientRect();
     const cs = window.getComputedStyle(yContainer);
     let padTop = Math.max(12, Number.parseFloat(cs.scrollPaddingTop) || 0);
     const padBottom = Math.max(12, Number.parseFloat(cs.scrollPaddingBottom) || 0);
+    let stickyBottom = 0;
     const stickyHeader = yContainer.querySelector<HTMLElement>('[data-sticky-header]');
     if (stickyHeader) {
       const stickyCs = window.getComputedStyle(stickyHeader);
@@ -126,7 +130,8 @@ export function scrollElementIntoContainer(
           const stickyTop = Number.parseFloat(stickyCs.top) || 0;
           const stuckBottom = Math.max(0, stickyTop + hRect.height);
           const liveBottom = hRect.top <= cRect.top + 24 ? hRect.bottom - cRect.top : 0;
-          padTop = Math.max(padTop, stuckBottom + 12, liveBottom + 12);
+          stickyBottom = Math.max(stuckBottom, liveBottom);
+          padTop = Math.max(padTop, stickyBottom + 12);
         }
       }
     }
@@ -135,22 +140,34 @@ export function scrollElementIntoContainer(
 
     let nextTop: number | null = null;
     if (block === 'center') {
-      const availH = Math.max(1, yContainer.clientHeight - padTop - padBottom);
-      nextTop = relTop - padTop - Math.max(0, availH - tRect.height) / 2;
+      const availH = Math.max(1, height - padTop - padBottom);
+      let offset = padTop + Math.max(0, availH - tRect.height) / 2;
+      // A nested scroller can extend beyond its parent. Give up padding before clipping a fitting target.
+      const clip = clipRectToScrollAncestors(yContainer, cRect);
+      if (clip) {
+        const top = Math.max(stickyBottom, clip.top - cRect.top);
+        const bottom = Math.min(height, clip.bottom - cRect.top);
+        const rect = opts.fallbackRect && tRect.height > bottom - top ? opts.fallbackRect : tRect;
+        const start = offset + rect.top - tRect.top;
+        if (rect.height <= bottom - top && (start < top || start + rect.height > bottom)) {
+          offset += top + (bottom - top - rect.height) / 2 - start;
+        }
+      }
+      nextTop = relTop - offset;
     } else if (block === 'start') {
       nextTop = relTop - padTop;
     } else {
       const viewTop = yContainer.scrollTop + padTop;
-      const viewBottom = yContainer.scrollTop + yContainer.clientHeight - padBottom;
+      const viewBottom = yContainer.scrollTop + height - padBottom;
       if (relTop < viewTop) {
         nextTop = relTop - padTop;
       } else if (relBottom > viewBottom) {
-        nextTop = Math.min(relTop - padTop, relBottom - yContainer.clientHeight + padBottom);
+        nextTop = Math.min(relTop - padTop, relBottom - height + padBottom);
       }
     }
 
     if (nextTop !== null) {
-      const maxScroll = Math.max(0, yContainer.scrollHeight - yContainer.clientHeight);
+      const maxScroll = Math.max(0, yContainer.scrollHeight - height);
       yContainer.scrollTo({
         top: Math.max(0, Math.min(maxScroll, Math.round(nextTop))),
         behavior,
@@ -227,7 +244,7 @@ export function plainWheelDirection(e: CtrlWheelEventLike): -1 | 0 | 1 {
   return verticalWheelDirection(e);
 }
 
-function verticalWheelDirection(e: CtrlWheelEventLike): -1 | 0 | 1 {
+export function verticalWheelDirection(e: CtrlWheelEventLike): -1 | 0 | 1 {
   if (e.deltaY === 0 || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return 0;
   return e.deltaY < 0 ? -1 : 1;
 }

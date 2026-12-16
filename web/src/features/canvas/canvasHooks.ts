@@ -1,4 +1,4 @@
-import { type RefObject, useCallback, useEffect, useState } from 'react';
+import { type FocusEvent, type RefObject, useCallback, useEffect, useState } from 'react';
 
 /** CSS pixels per PDF point at 100% (96 dpi screen / 72 pt per inch). */
 export const PX_PER_PT = 96 / 72;
@@ -127,7 +127,8 @@ export function useFitZoom() {
     zoomOut,
     zoomFit,
     zoomWidth,
-    canZoomIn: state.mode === 'width' || state.zoom < ZOOM_STEPS[ZOOM_STEPS.length - 1],
+    canZoomIn: (relative: number) =>
+      (state.mode === 'width' ? relative : state.zoom) < ZOOM_STEPS[ZOOM_STEPS.length - 1],
     canZoomOut: state.mode === 'width' || state.zoom > ZOOM_STEPS[0],
   };
 }
@@ -138,6 +139,22 @@ export type FitZoomState = ReturnType<typeof useFitZoom>;
 const ARROW_OWNERS =
   'input, textarea, select, [contenteditable=""], [contenteditable="true"], [role="slider"], [role="spinbutton"], [role="treeitem"], [data-testid^="tree-vol-divider-"]';
 
+// Record how focus arrived before the first arrow can change :focus-visible. The shell stays
+// mounted as a tab or view change swaps the canvas, and clicking a focused item need not refocus it.
+const keyboardComposites = new WeakSet<Element>();
+export const pageTurnFocus = {
+  onFocusCapture({ target }: FocusEvent) {
+    if (target.matches(':is([role="tab"], [role="radio"]):focus-visible')) {
+      keyboardComposites.add(target);
+    } else {
+      keyboardComposites.delete(target);
+    }
+  },
+  onPointerDownCapture() {
+    if (document.activeElement) keyboardComposites.delete(document.activeElement);
+  },
+};
+
 /** Open overlays whose own arrow navigation should win while visible. */
 const OPEN_OVERLAY_SELECTOR = '[role="dialog"], [role="alertdialog"], [role="listbox"], [role="menu"]';
 
@@ -146,7 +163,7 @@ const OPEN_OVERLAY_SELECTOR = '[role="dialog"], [role="alertdialog"], [role="lis
  * Select components keep a closed `[role="listbox"]` mounted in the DOM; checking layout visibility
  * ensures arrow / PageUp / PageDown sheet navigation stays active after closing any dropdown.
  */
-function hasVisibleOverlay(): boolean {
+export function hasVisibleOverlay(): boolean {
   const nodes = document.querySelectorAll(OPEN_OVERLAY_SELECTOR);
   for (const el of nodes) {
     if (el.getAttribute('aria-hidden') === 'true' || el.hasAttribute('hidden')) continue;
@@ -186,6 +203,7 @@ export function usePageTurnKeys(
       }
       const target = e.target as Element | null;
       if (target?.closest?.(ARROW_OWNERS)) return;
+      if (target && keyboardComposites.has(target) && e.key.startsWith('Arrow')) return;
       if (hasVisibleOverlay()) return;
       let action: ((repeat?: boolean) => void) | null = null;
       if (e.key === 'PageDown') action = onNext;
@@ -236,18 +254,20 @@ export function useSwipeTurn(
   stageRef: RefObject<HTMLElement | null>,
   opts: {
     enabled: boolean;
+    ready?: boolean;
     dir: 'ltr' | 'rtl';
     onPrev: () => void;
     onNext: () => void;
   },
 ): void {
-  const { enabled, dir, onPrev, onNext } = opts;
+  const { enabled, ready = true, dir, onPrev, onNext } = opts;
   useEffect(() => {
     const el = stageRef.current;
-    if (!el) return;
+    if (!el || !ready) return;
 
     const syncSwipeAttr = () => {
       const canPanX = el.scrollWidth > el.clientWidth + 2;
+      el.toggleAttribute('data-can-pan', canPanX || el.scrollHeight > el.clientHeight + 2);
       if (enabled && !canPanX) {
         el.dataset.swipeTurn = 'true';
       } else {
@@ -271,6 +291,7 @@ export function useSwipeTurn(
       return () => {
         mo.disconnect();
         ro.disconnect();
+        delete el.dataset.canPan;
         delete el.dataset.swipeTurn;
       };
     }
@@ -326,12 +347,13 @@ export function useSwipeTurn(
     return () => {
       mo.disconnect();
       ro.disconnect();
+      delete el.dataset.canPan;
       delete el.dataset.swipeTurn;
       el.removeEventListener('pointerdown', onPointerDown);
       el.removeEventListener('pointerup', onPointerUp);
       el.removeEventListener('pointercancel', onPointerCancel);
     };
-  }, [stageRef, enabled, dir, onPrev, onNext]);
+  }, [stageRef, enabled, ready, dir, onPrev, onNext]);
 }
 
 /** Reads `viewBox` (or width/height in pt) from a Typst SVG page; null if unparseable. */

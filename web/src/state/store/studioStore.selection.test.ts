@@ -114,6 +114,7 @@ function readFixtureChapter(nodeId: number, offset = 0, limit = 80): ChapterView
     kind: 'chapter',
     word_count: 600,
     total_blocks: all.length,
+    state_version: DEFAULT_FIXTURE_REPORT.state_version,
     blocks: all.slice(offset, end),
   };
 }
@@ -125,6 +126,7 @@ function readFixtureChapter(nodeId: number, offset = 0, limit = 80): ChapterView
 interface EngineSnapshot {
   books: Record<number, number[]>;
   deleted: Set<number>;
+  group: { title: string; members: number[] } | null;
 }
 let engineBooks: Record<number, number[]> = BOOKS;
 let engineDeleted: Set<number> = new Set();
@@ -133,9 +135,10 @@ let engineRedo: EngineSnapshot[] = [];
 const renumbered = (lists: number[][]) =>
   Object.fromEntries(lists.filter((ids) => ids.length > 0).map((ids, i) => [i + 1, ids]));
 
-const FIXTURE_IMAGE_DIAGNOSTIC = [makeTestImageDiagnostic()];
+const imageForBook = (id: number) => id === 1 ? 'figure.png' : `book-${id}.png`;
 
 function fixtureClient() {
+  let group: EngineSnapshot['group'] = null;
   engineBooks = BOOKS;
   engineDeleted = new Set();
   engineUndo = [];
@@ -143,6 +146,7 @@ function fixtureClient() {
   const snapshotEngine = (): EngineSnapshot => ({
     books: engineBooks,
     deleted: new Set(engineDeleted),
+    group,
   });
   const defaults = createMockClient(undefined, { spy: false });
   return createMockClient(
@@ -153,6 +157,7 @@ function fixtureClient() {
           engineRedo.push(snapshotEngine());
           engineBooks = prev.books;
           engineDeleted = prev.deleted;
+          group = prev.group;
         }
         return defaults.undo();
       },
@@ -162,13 +167,40 @@ function fixtureClient() {
           engineUndo.push(snapshotEngine());
           engineBooks = next.books;
           engineDeleted = next.deleted;
+          group = next.group;
         }
         return defaults.redo();
       },
       importManuscript: async () => fixtureReport(),
       appendManuscript: async () => fixtureReport(),
       applyReplaceManuscript: async () => fixtureReport(engineBooks, engineDeleted),
-      inspectStructure: async () => fixtureReport(engineBooks, engineDeleted),
+      inspectStructure: async () => {
+        const report = fixtureReport(engineBooks, engineDeleted);
+        if (!group) return report;
+        const { title, members } = group;
+        const children = report.tree.filter((n) => members.includes(n.id));
+        const tree = report.tree.filter((n) => !members.includes(n.id));
+        tree.splice(report.tree.indexOf(children[0]), 0, {
+          ...children[0], kind: 'part', id: CREATED_NODE, block_count: 0, title, children,
+        });
+        return { ...report, tree, total_nodes: report.total_nodes + 1 };
+      },
+      organizeLiteraryGroup: async (_kind, title, members) => {
+        engineUndo.push(snapshotEngine());
+        engineRedo = [];
+        group = { title, members };
+        return CREATED_NODE;
+      },
+      ungroupLiterary: async () => {
+        engineUndo.push(snapshotEngine());
+        engineRedo = [];
+        const count = group?.members.length ?? 0;
+        group = null;
+        return count;
+      },
+      updateNode: async (id, title) => {
+        if (id === CREATED_NODE && group && title) group = { ...group, title };
+      },
       setPhysicalSplits: async (specs: Array<{ node_ids: number[] }>) => {
         engineUndo.push(snapshotEngine());
         engineRedo = [];
@@ -234,7 +266,8 @@ function fixtureClient() {
         }
         return exclude;
       },
-      inspectImages: async () => FIXTURE_IMAGE_DIAGNOSTIC,
+      getVolumeSettings: async (volume_id) => ({ ...await defaults.getVolumeSettings(volume_id), volume_id }),
+      inspectImages: async (volumeId) => [makeTestImageDiagnostic({ asset_id: imageForBook(volumeId) })],
       compileBook: async (volId: number) => {
         const nodeIds = BOOKS[volId] ?? [];
         return {
@@ -275,17 +308,12 @@ interface Work {
   /** Brings the open book to the state the work starts from, after the common opening. */
   before?: (store: Store, queue: ReplyQueue) => Promise<void>;
   run: (s: StudioStore) => Promise<unknown> | void;
-  /**
-   * The work selects its own result, even over a chapter picked while it ran: a merge or a split
-   * selects the chapter it made, a new group is selected without opening anything.
-   */
-  selects?: { node: number; opensText: boolean };
   /** The work loads a new book and opens its first chapter, so a pick on the old book is moot. */
   replacesBook?: boolean;
 }
 
 /** Opens Text on chapter 1 with more blocks loaded than one read, then returns to Spread. */
-async function openFixtureBook(work: Work) {
+async function openFixtureBook(work?: Work) {
   const client = fixtureClient();
   const handle = createStudioStore({
     createClient: async () => client,
@@ -305,7 +333,7 @@ async function openFixtureBook(work: Work) {
   }
   const queue = createReplyQueue(client);
   await queue.drain();
-  if (work.before) await work.before(store, queue);
+  if (work?.before) await work.before(store, queue);
   return { handle, store, queue };
 }
 
@@ -326,12 +354,12 @@ const refreshCovers = [
 const WORKS: Work[] = [
   {
     name: 'Undo',
-    covers: ['editorSlice.ts:runHistoryStep', ...refreshCovers],
+    covers: refreshCovers,
     run: (s) => s.undo(),
   },
   {
     name: 'Redo',
-    covers: ['editorSlice.ts:runHistoryStep', ...refreshCovers],
+    covers: refreshCovers,
     run: (s) => s.redo(),
   },
   {
@@ -402,7 +430,7 @@ const WORKS: Work[] = [
   },
   {
     name: 'renaming the open chapter',
-    covers: ['structureSlice.ts:updateNode', ...refreshCovers],
+    covers: refreshCovers,
     run: (s) => s.updateNode(LONG_CHAPTER, 'Renamed'),
   },
   {
@@ -427,7 +455,7 @@ const WORKS: Work[] = [
     run: (s) => s.excludeBoilerplate(),
   },
   {
-    name: 'excluding the only chapter of a book',
+    name: 'removing a book through explicit splits',
     covers: refreshCovers,
     before: async (store, queue) => {
       void store.getState().setPhysicalSplits([
@@ -437,11 +465,14 @@ const WORKS: Work[] = [
       ]);
       await queue.drain();
     },
-    run: (s) => s.setNodeExcluded(4, true),
+    run: (s) => s.setPhysicalSplits([
+      { title: 'Book 1', node_ids: [1, 2, 3] },
+      { title: 'Book 3', node_ids: [5] },
+    ]),
   },
   {
     name: 'undoing a book split',
-    covers: ['editorSlice.ts:runHistoryStep', ...refreshCovers],
+    covers: refreshCovers,
     before: async (store, queue) => {
       void store.getState().splitVolumeAtNode(2);
       await queue.drain();
@@ -450,7 +481,7 @@ const WORKS: Work[] = [
   },
   {
     name: 'redoing a book split',
-    covers: ['editorSlice.ts:runHistoryStep', ...refreshCovers],
+    covers: refreshCovers,
     before: async (store, queue) => {
       void store.getState().splitVolumeAtNode(2);
       await queue.drain();
@@ -461,12 +492,12 @@ const WORKS: Work[] = [
   },
   {
     name: 'merging a chapter with the previous one',
-    covers: ['structureSlice.ts:changeChapterBoundary', ...refreshCovers],
+    covers: refreshCovers,
     run: (s) => s.mergeNodeWithPrevious(2),
   },
   {
     name: 'merging the only chapter of a book with the previous one',
-    covers: ['structureSlice.ts:changeChapterBoundary', ...refreshCovers],
+    covers: refreshCovers,
     before: async (store, queue) => {
       void store.getState().setPhysicalSplits([
         { title: 'Book 1', node_ids: [1, 2, 3] },
@@ -479,21 +510,21 @@ const WORKS: Work[] = [
   },
   {
     name: 'splitting a chapter at a heading',
-    covers: ['structureSlice.ts:changeChapterBoundary', ...refreshCovers],
+    covers: refreshCovers,
     run: (s) => s.splitChapterAtHeading(2, 1),
   },
   {
     name: 'grouping chapters',
-    covers: [
-      'structureSlice.ts:organizeGroup',
-      'projectLifecycleSlice.ts:refreshStructureAndSettings',
-    ],
-    selects: { node: CREATED_NODE, opensText: false },
-    run: (s) => s.organizeGroup('part', 'Part One', [2, 3]),
+    covers: refreshCovers,
+    run: (s) => s.organizeGroup('part', 'Part One', [4, 5]),
   },
   {
     name: 'ungrouping',
-    covers: ['projectLifecycleSlice.ts:refreshStructureAndSettings'],
+    covers: refreshCovers,
+    before: async (store, queue) => {
+      void store.getState().organizeGroup('part', 'Part One', [3, 4]);
+      await queue.drain();
+    },
     run: (s) => s.ungroupLiterary(CREATED_NODE),
   },
   {
@@ -508,7 +539,11 @@ const WORKS: Work[] = [
   },
   {
     name: 'replacing the manuscript source',
-    covers: refreshCovers,
+    covers: [
+      'projectLifecycleSlice.ts:applyReplaceManuscript',
+      'editorSlice.ts:refreshLoadedChapter',
+      ...refreshCovers,
+    ],
     run: (s) =>
       s.applyReplaceManuscript({
         stage_id: 'replace-1',
@@ -547,7 +582,7 @@ const WORKS: Work[] = [
   },
   {
     name: 'a book switch',
-    covers: ['projectLifecycleSlice.ts:selectVolume'],
+    covers: ['bookNavigation.ts:selectVolume'],
     run: (s) => s.selectVolume(2),
   },
   {
@@ -576,31 +611,33 @@ const WORKS: Work[] = [
 
 interface Pick {
   name: string;
-  switchesBook: boolean;
+  target: 'current' | 'otherChapter' | 'otherBook';
   run: (s: StudioStore, target: { node: number; volume: number }) => Promise<unknown>;
 }
 
 const PICKS: Pick[] = [
-  { name: 'a tree click', switchesBook: false, run: (s, t) => s.selectNode(t.node) },
+  { name: 'a tree click', target: 'current', run: (s, t) => s.selectNode(t.node) },
   {
     name: 'a tree click that opens Text',
-    switchesBook: false,
+    target: 'current',
     run: (s, t) => s.selectNode(t.node, true),
   },
-  { name: 'a Find result', switchesBook: false, run: (s, t) => s.jumpToBlock(t.node, 0) },
-  { name: 'a book switch', switchesBook: true, run: (s, t) => s.selectVolume(t.volume) },
+  { name: 'a Find result', target: 'current', run: (s, t) => s.jumpToBlock(t.node, 0) },
+  { name: 'a book switch', target: 'otherBook', run: (s, t) => s.selectVolume(t.volume) },
+  { name: 'a chapter in another book', target: 'otherChapter', run: (s, t) => s.selectNode(t.node) },
+  { name: 'a Find result in another book', target: 'otherChapter', run: (s, t) => s.jumpToBlock(t.node, 0) },
 ];
 
 /**
- * Read from the book list on screen at the pick: the last chapter of the open book, or for a switch
- * the first chapter of the last book (of the first book when the last one is open).
+ * Target the last chapter of a book so a chapter pick and a book switch exercise
+ * different destinations. Picking the book itself always opens its first chapter.
  */
 function pickTarget(s: StudioStore, pick: Pick) {
   const volumes = s.structure?.volumes ?? [];
-  if (pick.switchesBook) {
+  if (pick.target !== 'current') {
     const last = volumes[volumes.length - 1];
     const other = last.volume_id === s.activeVolumeId ? volumes[0] : last;
-    return { node: other.first_node!, volume: other.volume_id };
+    return { node: pick.target === 'otherBook' ? other.first_node! : other.last_node!, volume: other.volume_id };
   }
   const nodeIds = volumes.find((v) => v.volume_id === s.activeVolumeId)?.node_ids ?? [];
   return { node: nodeIds[nodeIds.length - 1], volume: s.activeVolumeId };
@@ -643,6 +680,7 @@ async function pickDuring(work: Work, pick: Pick, order: ReplyOrder, step: numbe
     }
     const target = pickTarget(s(), pick);
     const genAtPick = s().projectGen;
+    const bookAtPick = s().activeVolumeId;
     const previewAtPick = s().chapterPreview?.node_id ?? null;
     const callsAtPick = queue.calls.length;
     const picked = pick.run(s(), target);
@@ -654,15 +692,10 @@ async function pickDuring(work: Work, pick: Pick, order: ReplyOrder, step: numbe
     const at = `${pick.name} ${order} before step ${step}`;
     const broken: string[] = [];
     const moot = work.replacesBook === true && end.projectGen !== genAtPick;
-    const own = work.selects;
     const tree = end.selectedNodeId;
     // A book picked while the work ran is opened after it, so it also wins over the work's result.
-    const treeOk = moot
-      ? tree === BOOKS[1][0]
-      : tree === target.node || (!pick.switchesBook && tree === own?.node);
-    if (!treeOk) broken.push(`${at}: the tree shows ${tree}, picked ${target.node}`);
-    // A group the work selects opens nothing, so Text keeps the chapter picked before it.
-    const shown = own && tree === own.node && !own.opensText ? target.node : tree;
+    const shown = moot ? BOOKS[1][0] : target.node;
+    if (tree !== shown) broken.push(`${at}: the tree shows ${tree}, picked ${target.node}`);
     if (end.activeChapter?.node_id !== shown) {
       broken.push(`${at}: Text shows ${end.activeChapter?.node_id ?? null}, selected ${shown}`);
     }
@@ -678,7 +711,10 @@ async function pickDuring(work: Work, pick: Pick, order: ReplyOrder, step: numbe
         .slice(0, callsAtPick)
         .filter((c) => c.name === 'previewChapterSvg')
         .map((c) => c.args[1]);
-      if (preview !== shown && preview !== previewAtPick && !askedBeforePick.includes(preview)) {
+      // Switching books clears the old preview. Text does not request a replacement until
+      // the user returns to Spread, checked below.
+      const clearedOnSwitch = preview === null && bookAtPick !== end.activeVolumeId;
+      if (!clearedOnSwitch && preview !== shown && preview !== previewAtPick && !askedBeforePick.includes(preview)) {
         broken.push(`${at}: the hidden preview shows ${preview}, selected ${shown}`);
       }
       if (end.canvasView === 'edit' && !typeset) {
@@ -690,8 +726,14 @@ async function pickDuring(work: Work, pick: Pick, order: ReplyOrder, step: numbe
         }
       }
     }
-    if (pick.switchesBook && !moot && !engineBooks[end.activeVolumeId]?.includes(target.node)) {
-      broken.push(`${at}: book ${end.activeVolumeId} is open, picked the book of ${target.node}`);
+    const settingsBook = end.volumeSettings?.volume_id;
+    const asset = end.images[0]?.asset_id;
+    if (settingsBook !== end.activeVolumeId || asset !== imageForBook(end.activeVolumeId)) {
+      broken.push(`${at}: book ${end.activeVolumeId} shows settings ${settingsBook} and image ${asset}`);
+    }
+    const printed = tree !== null && Object.values(engineBooks).some((ids) => ids.includes(tree));
+    if (!moot && printed && !engineBooks[end.activeVolumeId]?.includes(tree)) {
+      broken.push(`${at}: book ${end.activeVolumeId} is open, chapter ${tree} prints elsewhere`);
     }
     return broken;
   } finally {
@@ -720,10 +762,118 @@ describe('a pick made while earlier work is pending keeps what the screen shows'
     }
     expect(broken).toEqual([]);
   });
+
+  it.each(['current', 'new search', 'manual scroll', 'chapter pick'])(
+    'a delayed Quick Find window respects the latest navigation (%s)',
+    async (intent) => {
+      const { handle, store, queue } = await openFixtureBook();
+      const state = store.getState;
+      try {
+        state().openQuickFind();
+        await queue.drain();
+        const chapter = state().activeChapter!;
+        const target = chapter.total_blocks - 1;
+        expect(chapter.blocks.at(-1)!.index).toBeLessThan(target);
+        let current = true;
+        const read = state().jumpToBlock(chapter.node_id, target, () => current);
+        await queue.settle();
+        expect(queue.nextDue()?.name).toBe('readChapter');
+        if (intent === 'new search') current = false;
+        if (intent === 'manual scroll') state().setTextReadingBlock(state().projectGen, chapter.node_id, 0);
+        if (intent === 'chapter pick') void state().selectNode(2, true);
+        await queue.drain();
+        await read;
+        if (intent === 'current') expect(state().activeChapter?.blocks.at(-1)?.index).toBe(target);
+        else if (intent === 'chapter pick') expect(state().activeChapter?.node_id).toBe(2);
+        else expect(state().activeChapter).toBe(chapter);
+      } finally {
+        handle.dispose();
+      }
+    },
+  );
+
+  it.each(['preview', 'compiled'])('keeps override drafts only within the selected book (%s)', async (view) => {
+    const { handle, store, queue } = await openFixtureBook();
+    const state = store.getState;
+    const finish = async (action: Promise<unknown>) => {
+      await queue.drain();
+      await action;
+    };
+    try {
+      if (view === 'compiled') await finish(state().compileActiveVolume());
+      expect(Boolean(state().compiledPdfBytes)).toBe(view === 'compiled');
+      state().setInspectorOverrideDraft(1, { leading_delta_pt: 0.5 });
+      state().setInspectorOverrideDraft(2, { tracking_em: 0.01 });
+      const drafts = state().inspectorOverrideDrafts;
+      await finish(state().selectVolume(1));
+      expect(state().inspectorOverrideDrafts).toEqual(drafts);
+      await finish(state().selectVolume(2));
+      expect(state().inspectorOverrideDrafts).toEqual({});
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  async function openForGrouping() {
+    const { handle, store, queue } = await openFixtureBook();
+    const s = () => store.getState();
+    const check = async (action: Promise<unknown>, book: number, leaf: number, row = CREATED_NODE) => {
+      await queue.drain();
+      await action;
+      expect(s()).toMatchObject({
+        activeVolumeId: book,
+        volumeSettings: { volume_id: book },
+        selectedNodeId: row,
+        activeChapter: { node_id: leaf },
+        chapterPreview: { node_id: row },
+      });
+      if (leaf === LONG_CHAPTER) expect(s().activeChapter?.blocks).toHaveLength(LOADED_BLOCKS);
+    };
+    return { handle, s, queue, check };
+  }
+
+  it.each([
+    { members: [1, 2], book: 1 },
+    { members: [2, 3], book: 1 },
+    { members: [3, 4], book: 1 },
+    { members: [4, 5], book: 2 },
+  ])('a group of $members previews the divider and edits and prints its opening chapter', async ({
+    members, book,
+  }) => {
+    const { handle, s, queue, check } = await openForGrouping();
+    const opening = members[0];
+    try {
+      await check(s().organizeGroup('part', 'Part One', members), book, opening);
+      const download = s().requestExportPdf('reading');
+      await queue.drain();
+      await download;
+      expect(queue.calls.filter((c) => c.name === 'compileBook').map((c) => c.args[0])).toEqual([book]);
+      await check(s().updateNode(CREATED_NODE, 'New title'), book, opening);
+      await check(s().ungroupLiterary(CREATED_NODE), book, opening, opening);
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it('follows the first printed chapter across exclusion, undo, redo and ungrouping', async () => {
+    const { handle, s, check } = await openForGrouping();
+    try {
+      await check(s().organizeGroup('part', 'Part One', [3, 4]), 1, 3);
+      await check(s().setNodeExcluded(3, true), 2, 4);
+      await check(s().undo(), 1, 3);
+      await check(s().redo(), 2, 4);
+      await check(s().ungroupLiterary(CREATED_NODE), 2, 4, 4);
+    } finally {
+      handle.dispose();
+    }
+  });
 });
 
 /** Callers that update the selection synchronously before any await, so no pick can come between. */
-const SYNCHRONOUS = ['projectLifecycleSlice.ts:resetWorkspaceState'];
+const SYNCHRONOUS = [
+  'editorSlice.ts:jumpToSpreadPage',
+  'projectLifecycleSlice.ts:resetWorkspaceState',
+];
 
 const SELECTION_FIELDS = new Set([
   'selectedNodeId',
@@ -935,12 +1085,29 @@ describe('a book picked while the books are being renumbered', () => {
     await queue.drain();
     await Promise.all([done, book, chapter]);
     expect(s().pendingVolumeId).toBeNull();
-    expect(view(s())).toEqual({ book: 1, holds: [1], tree: 3, text: 3, spread: 3 });
+    expect(view(s())).toEqual({ book: 2, holds: [2, 3], tree: 3, text: 3, spread: 3 });
+    handle.dispose();
+  });
+
+  it('leaves the entire partition intact if bulk exclusion would discard one book', async () => {
+    const { handle, store, queue } = await openFixtureBook(split);
+    const s = () => store.getState();
+    const preparing = s().splitVolumeAtNode(3);
+    await queue.drain();
+    await preparing;
+    const before = s().structure;
+    const calls = queue.calls.length;
+    const excluding = s().excludeBoilerplate();
+    await queue.drain();
+    await excluding;
+    expect(s().structure).toBe(before);
+    expect(s().lastToast).toContain('Split into Books');
+    expect(queue.calls.slice(calls).some((c) => c.name === 'setPhysicalSplits')).toBe(false);
     handle.dispose();
   });
 
   it('drops the pick when no chapter of the picked book is left in a book', async () => {
-    const work = WORKS.find((w) => w.name === 'excluding the only chapter of a book')!;
+    const work = WORKS.find((w) => w.name === 'removing a book through explicit splits')!;
     const { handle, store, queue } = await openFixtureBook(work);
     const s = () => store.getState();
     const done = work.run(s());
@@ -961,9 +1128,12 @@ describe('a book picked while the books are being renumbered', () => {
     await queue.settle();
     const picked = s().selectVolume(2);
     expect(s().pendingVolumeId).toBe(2);
+    // Closing explicitly discards the outstanding change. A normal Open now
+    // waits for the change and asks before it can replace the book.
+    const closed = s().closeProject();
     const loaded = s().importManuscript(makeFile('other.epub', EPUB_BYTES));
     await queue.drain();
-    await Promise.all([done, picked, loaded]);
+    await Promise.all([done, picked, closed, loaded]);
     expect(s().pendingVolumeId).toBeNull();
     expect(s().activeVolumeId).toBe(1);
     expect(s().selectedNodeId).toBe(1);
@@ -1033,6 +1203,108 @@ describe('a book picked while the books are being renumbered', () => {
     expect(s().selectedNodeId).toBe(2);
     expect(s().activeChapter?.node_id).toBe(2);
     handle.dispose();
+  });
+
+  it.each(['getVolumeSettings', 'inspectImages'] as const)(
+    'checks the print pass before exporting a cached book after %s failed on switch',
+    async (read) => {
+      const client = fixtureClient();
+      const load = client.getVolumeSettings;
+      client.getVolumeSettings = async (id) => {
+        const settings = await load(id);
+        return {
+          ...settings,
+          compiled_signature_plan: BASE_SIGNATURE_PLAN,
+          imposition: { ...settings.imposition, duplex_mode: id === 1 ? 'backs_only' : 'duplex' },
+        };
+      };
+      const triggerDownload = vi.fn();
+      const handle = createStudioStore({
+        createClient: async () => client, localStorage: null, sessionStorage: null, triggerDownload,
+      });
+      const s = handle.store.getState;
+      try {
+        await s().connectClient();
+        await s().importManuscript(FIXTURE_EPUB_FILE);
+        await s().compileActiveVolume();
+        await s().selectVolume(2);
+        vi.spyOn(client, read).mockRejectedValueOnce(new Error('offline'));
+        await s().selectVolume(1);
+        expect(s().volumeSettings).toBeNull();
+        expect(s().diagnostics).not.toBeNull();
+        vi.spyOn(client, 'getVolumeSettings').mockRejectedValueOnce(new Error('offline'));
+        await s().requestExportPdf('imposed');
+        expect(triggerDownload).not.toHaveBeenCalled();
+        await s().requestExportPdf('imposed');
+        expect(s().volumeSettings?.imposition.duplex_mode).toBe('backs_only');
+        expect(triggerDownload).toHaveBeenCalledTimes(1);
+        expect(triggerDownload.mock.calls[0]?.[1]).toContain('-backs-');
+      } finally {
+        handle.dispose();
+      }
+    },
+  );
+
+  it.each([
+    ['cached', 'getVolumeSettings'],
+    ['evicted', 'inspectImages'],
+    ['sheets', 'readChapter'],
+    ['sheets', 'compileBook'],
+    ['low_memory', 'inspectImages'],
+    ['low_memory', 'imposePdf'],
+  ] as const)('reselecting a book keeps its pending load (%s, %s)', async (mode, reply) => {
+    const client = fixtureClient();
+    const settings = client.getVolumeSettings;
+    const sheets = mode === 'sheets' || mode === 'low_memory';
+    client.getVolumeSettings = async (id) => ({
+      ...await settings(id),
+      compiled_signature_plan: id === 1 && mode !== 'evicted' ? BASE_SIGNATURE_PLAN : null,
+    });
+    const handle = createStudioStore({
+      createClient: async () => client, localStorage: null, sessionStorage: null,
+      triggerDownload: NOOP_DOWNLOAD,
+    });
+    const s = handle.store.getState;
+    try {
+      await s().connectClient();
+      await s().importManuscript(FIXTURE_EPUB_FILE);
+      if (mode === 'low_memory') s().setMemoryProfile('low_memory');
+      await s().compileActiveVolume();
+      await s().selectVolume(2);
+      if (sheets) {
+        s().setCanvasView('imposed');
+        await s().imposeActiveVolume();
+      }
+      const queue = createReplyQueue(client);
+      const switching = s().selectVolume(1);
+      const incoming = s();
+      while (queue.nextDue()?.name !== reply) {
+        if (!(await queue.step())) throw new Error(`Missing ${reply}`);
+      }
+      queue.hold(queue.nextDue()!.index);
+      const repeated = s().selectVolume(1);
+      await queue.drain();
+      await Promise.all([switching, repeated]);
+
+      expect(queue.calls.filter((call) => call.name === 'inspectImages')).toHaveLength(1);
+      expect(s().volumeSettings?.volume_id).toBe(1);
+      expect(s().images[0]?.asset_id).toBe(imageForBook(1));
+      expect(s().activeChapter?.node_id).toBe(1);
+      if (mode === 'evicted') {
+        expect(s().compiledPdfBytes).toBeNull();
+        expect(s().chapterPreview?.node_id).toBe(1);
+      } else if (sheets) {
+        expect(s().imposedOutput).not.toBeNull();
+      } else {
+        expect(s().compiledPdfBytes).not.toBeNull();
+      }
+      expect(incoming.volumeSettings).toBeNull();
+      expect(incoming.images).toEqual([]);
+      expect(incoming.chapterPreview).toBeNull();
+      expect(incoming.activeChapter).toBeNull();
+    } finally {
+      handle.dispose();
+    }
   });
 
   it('clears the previous book preview when an evicted cached compile is dropped after a mid-switch chapter pick', async () => {

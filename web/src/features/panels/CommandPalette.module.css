@@ -95,10 +95,14 @@
   cursor: pointer;
 }
 
-.paletteItemActive,
-.paletteItem:hover {
+.paletteItem[aria-selected="true"] {
   background: var(--q-bg-hover);
   border-color: var(--q-border-subtle);
+}
+
+.paletteItem[aria-disabled="true"] {
+  opacity: var(--q-disabled-opacity);
+  cursor: not-allowed;
 }
 
 .paletteItemHead {

@@ -219,6 +219,8 @@ export interface QSegmentedControlProps<T extends string = string> {
   /** Option value highlighted with the dashed off-view preview-link outline. */
   linkedValue?: T | null;
   disabled?: boolean;
+  /** Prevent changes during a write without removing the focused option from the tab order. */
+  held?: boolean;
   testId?: string;
   labels?: QSegmentedLabels;
 }
@@ -232,6 +234,7 @@ export function QSegmentedControl<T extends string = string>({
   title,
   linkedValue,
   disabled = false,
+  held = false,
   testId,
   labels = 'show',
 }: QSegmentedControlProps<T>) {
@@ -292,6 +295,8 @@ export function QSegmentedControl<T extends string = string>({
     <SegmentedControl<T>
       value={value}
       disabled={disabled}
+      readOnly={held}
+      aria-busy={held || undefined}
       aria-label={ariaLabel}
       data-testid={testId}
       data-q-slot="segmented-control"
@@ -299,7 +304,7 @@ export function QSegmentedControl<T extends string = string>({
       data-q-compact={compact ? '' : undefined}
       className={styles.segRoot}
       onValueChange={(next) => {
-        if (next && next !== value) {
+        if (!held && next && next !== value) {
           onChange(next);
         }
       }}
@@ -320,6 +325,7 @@ export function QSegmentedControl<T extends string = string>({
             key={opt.value}
             value={opt.value}
             disabled={disabled || opt.disabled}
+            aria-disabled={held || undefined}
             data-testid={opt.testId}
             data-q-slot="segmented-item"
             data-has-icon={opt.icon ? '' : undefined}
@@ -335,6 +341,7 @@ export function QSegmentedControl<T extends string = string>({
             )}
             <span
               data-q-slot="segmented-label"
+              data-label={opt.label}
               className={labels === 'collapse' ? styles.collapsibleLabel : undefined}
             >
               {opt.label}

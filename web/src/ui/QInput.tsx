@@ -1,7 +1,15 @@
 import { Input } from '@ui-sdk/react/input';
 import { Textarea } from '@ui-sdk/react/textarea';
 import { useId } from 'react';
+import { QFieldNote, type QFieldNoteProps } from './options/QOptionsFieldNote';
+import { scrollElementIntoContainer } from './scroll';
 import styles from './inputs.module.css';
+
+type InputError = Pick<QFieldNoteProps, 'text' | 'testId'>;
+
+function revealError(event: React.FocusEvent<HTMLDivElement>) {
+  scrollElementIntoContainer(event.currentTarget);
+}
 
 export interface QInputProps {
   /** Id for the input, for a `<label htmlFor>` the caller renders itself. */
@@ -16,11 +24,11 @@ export interface QInputProps {
   /** Called when Enter is pressed in the field, outside IME composition. */
   onEnter?: () => void;
   placeholder?: string;
-  /** Longest text the field accepts, such as a core `ContractBounds` character limit. */
-  maxLength?: number;
+  readOnly?: boolean;
   disabled?: boolean;
   /** Marks the input invalid (`aria-invalid="true"`) when a commit is refused. */
   invalid?: boolean;
+  error?: InputError;
   type?: 'text' | 'search' | 'url';
   ariaLabel?: string;
   ariaDescribedBy?: string;
@@ -39,9 +47,10 @@ export function QInput({
   onBlur,
   onEnter,
   placeholder,
-  maxLength,
+  readOnly,
   disabled = false,
   invalid = false,
+  error,
   type = 'text',
   ariaLabel,
   ariaDescribedBy,
@@ -58,6 +67,7 @@ export function QInput({
       data-q-slot="input-field"
       data-disabled={disabled ? '' : undefined}
       data-q-tip={title ?? undefined}
+      onFocus={error?.text ? revealError : undefined}
     >
       {label && (
         <label htmlFor={id} className={styles.fieldLabel}>
@@ -69,15 +79,15 @@ export function QInput({
         id={id}
         type={type}
         value={value}
+        readOnly={readOnly}
         disabled={disabled}
-        aria-invalid={invalid ? true : undefined}
-        aria-describedby={ariaDescribedBy}
+        aria-invalid={invalid || error?.text ? true : undefined}
+        aria-describedby={error?.text ? `${id}-error` : ariaDescribedBy}
         placeholder={placeholder}
-        maxLength={maxLength}
         aria-label={ariaLabel ?? label}
         data-testid={testId}
         className={styles.input}
-        onValueChange={(next) => onChange(next)}
+        onValueChange={readOnly ? undefined : (next) => onChange(next)}
         onBlur={onBlur ? () => onBlur() : undefined}
         onKeyDown={
           onEnter || onKeyDown
@@ -91,19 +101,21 @@ export function QInput({
             : undefined
         }
       />
+      {error && <QFieldNote {...error} id={`${id}-error`} className={styles.fieldError} />}
     </div>
   );
 }
 
-export interface QTextareaProps {
+export type QTextareaProps = {
+  inputRef?: React.Ref<HTMLTextAreaElement>;
   label?: string;
   value: string;
-  onChange: (value: string) => void;
   onBlur?: () => void;
   onKeyDown?: React.KeyboardEventHandler<HTMLTextAreaElement>;
   placeholder?: string;
   disabled?: boolean;
   invalid?: boolean;
+  error?: InputError;
   rows?: number;
   ariaLabel?: string;
   ariaDescribedBy?: string;
@@ -111,17 +123,23 @@ export interface QTextareaProps {
   testId?: string;
   className?: string;
   dir?: 'ltr' | 'rtl' | 'auto';
-}
+} & (
+  | { readOnly: true; onChange?: never }
+  | { readOnly?: false; onChange: (value: string) => void }
+);
 
 export function QTextarea({
+  inputRef,
   label,
   value,
+  readOnly,
   onChange,
   onBlur,
   onKeyDown,
   placeholder,
   disabled = false,
   invalid = false,
+  error,
   rows = 3,
   ariaLabel,
   ariaDescribedBy,
@@ -137,6 +155,7 @@ export function QTextarea({
       data-q-slot="textarea-field"
       data-disabled={disabled ? '' : undefined}
       data-q-tip={title ?? undefined}
+      onFocus={error?.text ? revealError : undefined}
     >
       {label && (
         <label htmlFor={id} className={styles.fieldLabel}>
@@ -144,21 +163,24 @@ export function QTextarea({
         </label>
       )}
       <Textarea
+        ref={inputRef}
         id={id}
         value={value}
+        readOnly={readOnly}
         disabled={disabled}
-        aria-invalid={invalid ? true : undefined}
-        aria-describedby={ariaDescribedBy}
+        aria-invalid={invalid || error?.text ? true : undefined}
+        aria-describedby={error?.text ? `${id}-error` : ariaDescribedBy}
         placeholder={placeholder}
         rows={rows}
         dir={dir}
         aria-label={ariaLabel ?? label}
         data-testid={testId}
         className={styles.textarea}
-        onValueChange={(next) => onChange(next)}
+        onValueChange={onChange}
         onBlur={onBlur ? () => onBlur() : undefined}
         onKeyDown={onKeyDown}
       />
+      {error && <QFieldNote {...error} id={`${id}-error`} className={styles.fieldError} />}
     </div>
   );
 }

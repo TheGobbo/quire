@@ -7,11 +7,15 @@
   height: 100%;
   min-width: 0;
   min-height: 0;
-  overflow: hidden;
+  overflow-y: auto;
+  container: text-view / size;
+  overflow-anchor: none;
 }
 
 .edTextHead {
   display: flex;
+  align-items: center;
+  min-height: var(--q-pane-header-h);
   justify-content: center;
   padding: var(--q-space-1) var(--q-space-4);
   background: var(--q-bg-chrome);
@@ -31,12 +35,18 @@
 .editorHeader {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 6px 10px;
+  gap: var(--q-space-2);
   min-width: 0;
-  max-width: 100%;
-  min-height: var(--q-canvas-bar-h);
-  padding: 2px 0;
+}
+
+/* Long titles move the metadata below the title while the actions stay centred. */
+.editorIdentity {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: var(--q-space-2);
 }
 
 .editorHeaderActions {
@@ -47,8 +57,7 @@
   gap: 6px;
   flex: 0 1 auto;
   min-width: 0;
-  max-width: 100%;
-  margin-inline-start: auto;
+  max-width: calc(100% - 64px);
 }
 
 .editorTitle {
@@ -64,14 +73,26 @@
   text-overflow: ellipsis;
 }
 
+/* Ellipsis can hide the letters of a horizontally scrolled match. */
+.editorTitle[data-find-hit] {
+  text-overflow: clip;
+}
+
 .editorMeta {
   flex: 1 1 auto;
   min-width: 0;
   font-size: var(--q-text-sm);
+  line-height: var(--q-leading-sm);
   color: var(--q-ink-muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+@container canvas-stage (max-width: 400px) {
+  .editorHeaderActions:has([data-q-slot='segmented-control']) .editorMarkupLabel {
+    display: none;
+  }
 }
 
 /* Text Edit: flat bench (no paper pool halo) under one continuous manuscript card. */
@@ -117,6 +138,27 @@
   box-shadow: none;
 }
 
+/* Keep search and chapter actions together so a rotation cannot scroll one row
+   out of a nested header. The outer view can scroll on exceptionally short screens. */
+@container text-view (max-height: 220px) {
+  .edTextHead:has([data-q-slot='quick-find']) {
+    padding-block: 0;
+  }
+
+  .editorContainer:has([data-q-slot='quick-find']) {
+    gap: var(--q-space-1);
+  }
+
+  .manuscriptStage {
+    min-height: min(100%, var(--q-action-h-lg));
+    padding-block-start: var(--q-space-1);
+  }
+
+  .manuscriptStage .manuscriptSheet {
+    padding-block-start: var(--q-space-1);
+  }
+}
+
 .msBlock {
   /* Equal side margins keep a centered paragraph on the sheet's center line. The width fits the
      three-button tool rail; the selection gutter and accent rule sit against the text edge. */
@@ -153,7 +195,8 @@
   background: var(--q-bg-surface);
 }
 
-.msBlockSelected {
+.msBlockSelected,
+.msBlockFocused {
   background: var(--q-accent-subtle);
 }
 
@@ -169,6 +212,11 @@
   background: color-mix(in oklch, var(--q-accent-fill) 65%, transparent);
 }
 
+/* A linked paragraph is a reading destination, not keyboard focus. */
+.msBlockFocused:not(.msBlockDirty)::before {
+  background: var(--q-accent);
+}
+
 .msBlockKeepWithNext .msTools {
   opacity: 1;
   pointer-events: auto;
@@ -180,15 +228,19 @@
 }
 
 .msMarkerTag {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  margin: 4px 4px 0;
-  padding: 2px 8px;
-  border-radius: 999px;
+  display: inline-block;
+  text-align: center;
+  text-wrap: balance;
+  margin: var(--q-space-1);
+  padding: var(--q-space-05) var(--q-space-2);
+  border-radius: var(--q-radius-md);
   background: var(--q-warn-subtle);
   color: var(--q-warn);
   font-size: var(--q-text-xs);
+}
+
+.msMarkerTag strong {
+  white-space: nowrap;
 }
 
 .msGutter {
@@ -224,15 +276,9 @@
   pointer-events: auto;
 }
 
-/* Declared after base rules so compact panes keep symmetric prose margins, stand the block tools
-   upright in the right margin, and unpin wrapped headers so stacked panels never occlude
-   controls. The tools never cover text and nothing moves when the pointer crosses or a block
-   opens; on a short paragraph the column runs down the margin past it, above later blocks. */
+/* Compact panes keep symmetric prose margins and stand the block tools upright in the right
+   margin. On short paragraphs the tools continue down the margin above later blocks. */
 @container manuscript (max-width: 600px) {
-  .editorHeader {
-    position: static;
-  }
-
   .manuscriptSheet {
     padding: 16px 8px 22px 8px;
   }
@@ -514,13 +560,16 @@
    takes out, green for the text it puts in. A deletion drawn in After is text taken out, so it
    stays red; the picked change is ringed in ink. */
 .edReview .edHit {
-  background: var(--q-danger-subtle);
+  /* Back the translucent ink with the same surface as the rule chips so a selected or dirty
+     paragraph cannot change the mark's contrast. */
+  --mark-tint: var(--q-danger-subtle);
+  background: linear-gradient(var(--mark-tint) 0 0), var(--q-bg-surface);
   color: var(--q-danger);
   box-shadow: inset 0 -1.5px 0 var(--q-danger);
 }
 
 .edReview .edHitResult {
-  background: var(--q-ok-subtle);
+  --mark-tint: var(--q-ok-subtle);
   color: var(--q-ok);
   box-shadow: inset 0 -1.5px 0 var(--q-ok);
 }
@@ -767,11 +816,6 @@
   white-space: pre-wrap;
 }
 
-.msBlockFocused {
-  border-color: var(--q-accent) !important;
-  box-shadow: 0 0 0 3px var(--q-accent-subtle);
-}
-
 /* Non-editable Image Block Card in Text View */
 .msImageCard {
   display: flex;
@@ -805,17 +849,18 @@
     gap: 8px;
   }
 
-  /* Touch buttons are 36px: they fill the compact margin, and narrow ones fit its 30px. */
+  /* The touch controls and the field's outer focus line both need room in the margin. */
   @container manuscript (max-width: 600px) {
+    .msBlock {
+      --ms-side: calc(var(--q-control-h-sm) + var(--q-focus-w) + var(--q-focus-offset));
+    }
+
     .msTools {
       inset-inline-end: 0;
       padding: 0;
     }
-  }
 
-  @container manuscript (max-width: 400px) {
     .msTools button {
-      min-width: 28px;
       padding-inline: 0;
     }
   }

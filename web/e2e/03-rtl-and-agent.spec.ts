@@ -1,5 +1,5 @@
 import { expect, test } from './test';
-import { buildSampleEpub } from './fixtures';
+import { buildSampleEpub, buildSamplePng } from './fixtures';
 
 const SAMPLE_EPUB = buildSampleEpub({ chapters: 2, paragraphsPerChapter: 10 });
 const RTL_EPUB = buildSampleEpub({
@@ -64,7 +64,12 @@ interface AgentBridge {
       scrollable: boolean;
       footerVisible: boolean | null;
     }>;
-    belowFoldControls: Array<{ testId: string | null; container: string | null; hiddenPx: number }>;
+    belowFoldControls: Array<{
+      testId: string | null;
+      container: string | null;
+      hiddenPx: number;
+      containerScrollable: boolean;
+    }>;
     contrastIssues: Array<{ testId: string | null; count: number }>;
     disabledParityIssues: Array<{ testId: string | null }>;
     overlayOverlaps: Array<{ overlay: string | null; dialog: string | null; target: string }>;
@@ -115,7 +120,7 @@ test.describe('RTL Isolation & @ui-sdk/react/agent Bridge', () => {
     );
   });
 
-  test('@ui-sdk/react/agent drives closed selects, batched Typeset act, Compile Book, unique dialog Close, and confirm gate', async ({
+  test('@ui-sdk/react/agent drives closed selects, batched Typeset act, Typeset Full Book, unique dialog Close, and confirm gate', async ({
     page,
   }, testInfo) => {
     await page.goto('/studio');
@@ -148,7 +153,7 @@ test.describe('RTL Isolation & @ui-sdk/react/agent Bridge', () => {
     expect(check.hasOffPageInVisible).toBe(false);
     expect(check.presetValues).toContain('trade');
 
-    // 2. Single batched act(): switch Trim preset, set Font size = 11, disable Hyphenate, press unique "Compile Book".
+    // 2. Single batched act(): switch Trim preset, set Font size = 11, disable Hyphenate, press unique "Typeset Full Book".
     const batched = await page.evaluate(async () => {
       const api = (window as unknown as { __quireAgent: AgentBridge }).__quireAgent;
       const actRes = await api.act({
@@ -156,7 +161,7 @@ test.describe('RTL Isolation & @ui-sdk/react/agent Bridge', () => {
           { ref: 'Trim preset', action: 'setValue', args: ['trade'] },
           { ref: 'Size (pt)', action: 'setValue', args: [11] },
           { ref: 'Hyphenate', action: 'setChecked', args: [false] },
-          { ref: 'Compile Book', action: 'press' },
+          { ref: 'Typeset Full Book', action: 'press' },
         ],
       });
       const telemetry = await api.waitForCompile(35_000);
@@ -315,6 +320,85 @@ test.describe('RTL Isolation & @ui-sdk/react/agent Bridge', () => {
     expect(planted.occluded).toContain('qa-buried-button:qa-lid');
   });
 
+  test('auditLayout respects a top-layer popover boundary and still detects clipped or covered contents', async ({
+    page,
+  }) => {
+    await page.goto('/studio');
+    await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
+    const result = await page.evaluate(() => {
+      const api = (window as unknown as { __quireAgent: AgentBridge }).__quireAgent;
+      const outer = document.createElement('div');
+      outer.dataset.testid = 'qa-outer';
+      outer.dataset.qSlot = 'dialog';
+      outer.style.cssText = 'position: fixed; inset: 0 auto auto 0; width: 40px; height: 40px; transform: translateZ(0); overflow: clip;';
+      const panel = document.createElement('div');
+      panel.dataset.testid = 'qa-panel';
+      panel.style.cssText = 'position: fixed; inset: 80px auto auto 80px; margin: 0; overflow: clip;';
+      const button = document.createElement('button');
+      button.dataset.testid = 'qa-action';
+      button.textContent = 'Action';
+      panel.append(button);
+      outer.append(panel);
+      document.body.append(outer);
+      const measure = () => {
+        const rect = button.getBoundingClientRect();
+        const x = rect.left + rect.width / 2;
+        const y = rect.top + rect.height / 2;
+        const inView = x >= 0 && x < innerWidth && y >= 0 && y < innerHeight;
+        const report = api.auditLayout();
+        const issue = report.occludedControls.find((c) => c.testId === 'qa-action');
+        const fold = report.belowFoldControls.find((c) => c.testId === 'qa-action');
+        return {
+          reachable: inView && button.contains(document.elementFromPoint(x, y)),
+          coveredBy: issue?.coveredBy.testId ?? null,
+          below: fold ? fold.container ?? 'viewport' : null,
+        };
+      };
+      const ordinary = measure();
+      panel.popover = 'manual';
+      panel.showPopover();
+      const elevated = measure();
+      button.style.cssText = 'position: relative; left: 100%; top: 100px;';
+      const clipped = measure();
+      const scrolling = ['clip', 'hidden', 'auto', 'scroll'].map((overflow) => {
+        panel.style.overflowY = overflow;
+        const fold = api.auditLayout().belowFoldControls.find((c) => c.testId === 'qa-action');
+        panel.scrollTop = panel.scrollHeight;
+        const byScript = panel.scrollTop > 0;
+        panel.scrollTop = 0;
+        return [overflow, fold?.containerScrollable, byScript];
+      });
+      panel.style.overflowY = 'clip';
+      button.removeAttribute('style');
+      panel.style.top = '100vh';
+      const offscreen = measure();
+      panel.style.top = '80px';
+      const lid = document.createElement('div');
+      lid.dataset.testid = 'qa-cover';
+      lid.popover = 'manual';
+      lid.style.cssText = 'inset: 0; width: 100%; height: 100%;';
+      document.body.append(lid);
+      lid.showPopover();
+      const covered = measure();
+      lid.remove();
+      outer.remove();
+      return { ordinary, elevated, clipped, scrolling, offscreen, covered };
+    });
+    expect(result).toEqual({
+      ordinary: { reachable: false, coveredBy: 'qa-outer', below: 'qa-outer' },
+      elevated: { reachable: true, coveredBy: null, below: null },
+      clipped: { reachable: false, coveredBy: 'qa-panel', below: 'qa-panel' },
+      scrolling: [
+        ['clip', false, false],
+        ['hidden', false, true],
+        ['auto', true, true],
+        ['scroll', true, true],
+      ],
+      offscreen: { reachable: false, coveredBy: null, below: 'viewport' },
+      covered: { reachable: false, coveredBy: 'qa-cover', below: null },
+    });
+  });
+
   test('auditLayout reports overlapping bar controls, controls below a dialog fold, and overlays over watched previews', async ({
     page,
   }) => {
@@ -364,13 +448,30 @@ test.describe('RTL Isolation & @ui-sdk/react/agent Bridge', () => {
       host.append(overlay);
       document.body.append(host);
 
+      // A sheet can come after the active dialog in the DOM and retain its preview while inert.
+      const sheet = document.createElement('div');
+      sheet.dataset.qSlot = 'dialog';
+      sheet.dataset.testid = 'qa-background';
+      sheet.inert = true;
+      sheet.style.cssText = overlay.style.cssText;
+      sheet.style.overflow = 'clip';
+      const preview = document.createElement('div');
+      preview.dataset.agentWatch = '';
+      preview.style.height = '100%';
+      const behind = document.createElement('button');
+      behind.dataset.testid = 'qa-behind';
+      behind.textContent = 'behind';
+      sheet.append(preview, behind);
+      document.body.append(sheet);
+
       const report = api.auditLayout();
-      for (const el of [overlap, watch, spacer, deep, host]) el.remove();
+      for (const el of [overlap, watch, spacer, deep, host, sheet]) el.remove();
       return {
         overlapping: report.overlappingControls
           .filter((o) => [o.a.testId, o.b.testId].includes('qa-overlap-button'))
           .map((o) => `${o.area}:${o.a.testId}:${o.b.testId}`),
         belowFold: report.belowFoldControls.find((c) => c.testId === 'qa-deep-button'),
+        behind: report.belowFoldControls.some((c) => c.testId === 'qa-behind'),
         overlays: report.overlayOverlaps,
       };
     });
@@ -381,10 +482,110 @@ test.describe('RTL Isolation & @ui-sdk/react/agent Bridge', () => {
       expect.objectContaining({ containerScrollable: true, hiddenPx: expect.any(Number) }),
     );
     expect(planted.belowFold!.hiddenPx).toBeGreaterThan(1000);
+    expect(planted.behind).toBe(false);
     expect(planted.overlays).toContainEqual({
       overlay: 'qa-overlay-host',
       dialog: 'settings-dialog',
       target: 'watch',
+    });
+    expect(planted.overlays.some((o) => o.dialog === 'qa-background')).toBe(false);
+  });
+
+  test('auditLayout separates resting numeric values and wrapping prose from scrollable text', async ({ page }) => {
+    const id = (name: string) => page.getByTestId(name);
+    await page.goto('/studio');
+    await id('input-import-file').setInputFiles({
+      name: 'layout.epub', mimeType: 'application/epub+zip', buffer: SAMPLE_EPUB,
+    });
+    await id('ribbon-tab-typeset').click();
+    const field = id('input-font-size');
+    await expect(field).toBeEnabled();
+    await page.evaluate(() => document.fonts.ready);
+    const clipped = () => field.evaluate(el =>
+      (window as unknown as { __quireAgent: AgentBridge }).__quireAgent.auditLayout().clippedControls
+        .some(item => item.testId === el.dataset.testid && item.reason === 'content'),
+    );
+    expect(await clipped()).toBe(false);
+    await field.focus();
+    await field.evaluate(el => { el.style.cssText += ';min-width:0;max-width:1ch'; });
+    expect(await field.evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true);
+    expect(await clipped()).toBe(false);
+    await field.press('Tab');
+    expect(await clipped()).toBe(true);
+
+    await id('btn-settings').click();
+    const dialog = id('settings-dialog');
+    await expect(dialog).toBeVisible();
+    await expect.poll(clipped).toBe(false);
+    const cases = await dialog.locator('[data-q-dialog-body]').evaluate(body => {
+      const api = (window as unknown as { __quireAgent: AgentBridge }).__quireAgent;
+      const copy = document.createElement('p');
+      copy.dataset.testid = 'qa-prose';
+      copy.textContent = 'W'.repeat(30);
+      body.prepend(copy);
+      const reported = (style: string) => {
+        copy.style.cssText = 'width:12ch;overflow-wrap:normal;word-break:normal;' + style;
+        return api.auditLayout().horizontalOverflows.some(item => item.testId === copy.dataset.testid);
+      };
+      const result = {
+        spills: reported(''),
+        wraps: reported('overflow-wrap:anywhere'),
+        scrolls: reported('overflow:auto'),
+        ellipsis: reported('overflow:hidden;white-space:nowrap;text-overflow:ellipsis'),
+        offscreen: reported('transform:translateY(200vh)'),
+      };
+      copy.remove();
+      return result;
+    });
+    expect(cases).toEqual({ spills: true, wraps: false, scrolls: false, ellipsis: false, offscreen: false });
+  });
+
+  test('auditLayout distinguishes framed artwork from lost control content', async ({ page }) => {
+    const id = (name: string) => page.getByTestId(name);
+    await page.goto('/studio');
+    await id('input-import-file').setInputFiles({
+      name: 'landscape.epub',
+      mimeType: 'application/epub+zip',
+      buffer: buildSampleEpub({ illustration: buildSamplePng(480, 120) }),
+    });
+    await id('ribbon-tab-edit').click();
+    await id('ribbon-open-images').click();
+    await id('image-placement-control').getByRole('radio', { name: 'Plate' }).click();
+    await id('image-plate-fit-control').getByRole('radio', { name: 'Fill page' }).click();
+    await id('image-tab-image').click();
+    const button = id('image-page-inset');
+    await expect(button.locator('img')).toBeVisible();
+    const result = await button.evaluate((el) => {
+      const api = (window as unknown as { __quireAgent: AgentBridge }).__quireAgent;
+      const img = el.querySelector('img')!;
+      const frame = img.parentElement!;
+      const cut = () => api.auditLayout().clippedControls.some((c) => c.testId === el.dataset.testid);
+      const overflows = frame.scrollWidth > frame.clientWidth;
+      const crop = cut();
+      frame.removeAttribute('data-q-image-crop');
+      const unmarked = cut();
+      frame.dataset.qImageCrop = '';
+      img.alt = 'Cover title';
+      const meaningful = cut();
+      img.alt = '';
+      img.tabIndex = 0;
+      const focusable = cut();
+      img.removeAttribute('tabindex');
+      const label = document.createTextNode('Page');
+      frame.append(label);
+      const text = cut();
+      label.remove();
+      const left = img.style.left;
+      img.style.left = '400%';
+      const displaced = cut();
+      img.style.left = left;
+      el.style.width = '10px';
+      const parent = cut();
+      return { overflows, crop, unmarked, meaningful, focusable, text, displaced, parent };
+    });
+    expect(result).toEqual({
+      overflows: true, crop: false, unmarked: true, meaningful: true, focusable: true,
+      text: true, displaced: true, parent: true,
     });
   });
 

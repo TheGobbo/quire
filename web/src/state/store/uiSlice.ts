@@ -1,6 +1,6 @@
-import type { MemoryProfile } from '@/client/types';
-import { collectCountedEngineWarnings } from '@/features/panels/inspectorWarnings';
-import { DEFAULT_PAPER_CALIPER_MM } from '@/features/imposeOptions/caliperStack';
+import { humanizeError } from '@/client/humanizeError';
+import type { ChapterOverridePatch, MemoryProfile } from '@/client/types';
+import { activeImageWarnings, collectCountedEngineWarnings } from '@/features/panels/inspectorWarnings';
 import {
   activeModalOf,
   closeModalPatch,
@@ -23,6 +23,7 @@ import type {
   RibbonTabId,
   RightToolPanel,
   SliceSet,
+  SliceStatePatch,
   StoreGet,
   StoreInternals,
   StudioActions,
@@ -87,7 +88,6 @@ export type UiSliceActions = Pick<
   | 'clearSpotlight'
   | 'setSelectedImageAssetId'
   | 'setActiveSpreadPage'
-  | 'setActiveSheetIndex'
   | 'setPreviewSpreadPage'
   | 'openSplitEditor'
   | 'closeSplitEditor'
@@ -102,8 +102,7 @@ export type UiSliceActions = Pick<
   | 'openSettingsAt'
   | 'setSettingsFocus'
   | 'clearProblemLog'
-  | 'saveCustomThemeCss'
-  | 'deleteCustomThemeCss'
+  | 'setCustomThemeCss'
 >;
 
 /** Wait after a Typeset dialog closes before its deferred preview refresh shows as busy. */
@@ -138,11 +137,13 @@ export function createUiSlice(
   const flushDeferredPreview = () => {
     const owed = rt.pendingPreviewRefresh || rt.typoInFlight || rt.typoPendingByVol.size > 0;
     if (!owed) return;
-    rt.pendingPreviewRefresh = false;
     const gen = get().projectGen;
     const refresh = (async () => {
       await h.waitForPendingPatches();
-      if (rt.disposed || get().projectGen !== gen) return;
+      // A ribbon write can already have refreshed the spread while Close waited.
+      // Consume only a refresh requested by a committed edit, once per queue.
+      if (rt.disposed || get().projectGen !== gen || !rt.pendingPreviewRefresh) return;
+      rt.pendingPreviewRefresh = false;
       const s = get();
       await internals.refreshQuickPreview(s.activeVolumeId, s.selectedNodeId);
       // A render already running took this request as its follow-up: wait for that one too.
@@ -158,14 +159,13 @@ export function createUiSlice(
 
   /** Flushes the preview refresh and re-impose deferred while an Impose dialog was open. */
   const flushDeferredImposeWork = () => {
+    internals.flushImposition();
     flushDeferredPreview();
-    if (!rt.pendingReimpose) return;
+    // A running write schedules from its confirmed settings after the queue settles.
+    if (rt.impInFlight || !rt.pendingReimpose) return;
     rt.pendingReimpose = false;
     const s = get();
-    if (s.imposedOutput !== null) {
-      const caliper = s.volumeSettings?.paper_caliper_mm ?? DEFAULT_PAPER_CALIPER_MM;
-      internals.scheduleAutoImpose(s.activeVolumeId, caliper, 0);
-    }
+    if (s.reimposeOwed) internals.scheduleAutoImpose(s.activeVolumeId, 0);
   };
 
   /** Shared reducer patch for every path that closes Edit Review or Quick Find cleanly. */
@@ -182,7 +182,10 @@ export function createUiSlice(
         : opts.closeQuickFind
           ? false
           : state.editFindBarOpen,
-      ...(restoreLeftPane ? { leftPaneOpen: false } : {}),
+      ...(restoreLeftPane && {
+        leftPaneOpen: false,
+        leftPaneBeforeNarrowing: state.leftPaneBeforeNarrowing === null ? null : false,
+      }),
       editTool: {
         ...state.editTool,
         leftPaneAutoOpened: false,
@@ -201,37 +204,72 @@ export function createUiSlice(
     };
   };
 
-  return {
-    setMemoryProfile: (profile: MemoryProfile) => {
-      trimCompiledVolumeCache(rt.compiledByVol, profile, get().activeVolumeId);
-      set({ memoryProfile: profile });
-      writeMemoryProfile(deps.localStorage, profile);
-      void get()
-        .client?.setMemoryProfile?.(profile)
-        .catch(() => {
-          // Ignore if client isn't connected yet; connectClient syncs on init.
-        });
-    },
+  // Both controls change the same engine session. Send rapid choices in order, including a
+  // return to the original value while the first request is still pending.
+  type LimitChange = { memoryProfile: MemoryProfile } | { maxCompilePagesOverride: number | null };
+  let pendingLimit: Promise<boolean> | null = null;
+  const latest: { profile?: LimitChange; override?: LimitChange } = {};
+  const changeLimit = (change: LimitChange) => {
+    const key = 'memoryProfile' in change ? 'profile' : 'override';
+    latest[key] = change;
+    const { client, projectGen, lastOversizeError, dismissedOversize, toasts } = get();
+    const notice = lastOversizeError && toasts.find((toast) =>
+      toast.tone === 'warn' && toast.action && toast.message === rt.lastProblem?.message,
+    );
+    const connected = () => !rt.disposed && get().client === client && !get().serverStopped;
+    const apply = async () => {
+      if (!connected()) return false;
+      try {
+        if ('memoryProfile' in change) {
+          if (get().memoryProfile === change.memoryProfile) return true;
+          if (client?.setMemoryProfile) await client.setMemoryProfile(change.memoryProfile);
+          if (!connected()) return false;
+          trimCompiledVolumeCache(rt.compiledByVol, change.memoryProfile, get().activeVolumeId);
+          writeMemoryProfile(deps.localStorage, change.memoryProfile);
+        } else {
+          if (get().maxCompilePagesOverride === change.maxCompilePagesOverride) return true;
+          if (client?.setMaxCompilePagesOverride) {
+            await client.setMaxCompilePagesOverride(change.maxCompilePagesOverride);
+          }
+          if (!connected()) return false;
+          writeCompileLimitOverride(deps.localStorage, change.maxCompilePagesOverride);
+        }
+      } catch (error) {
+        if (connected() && latest[key] === change) {
+          h.pushToast('danger', humanizeError(error, deps.i18n.t).message);
+        }
+        return false;
+      }
 
-    setMaxCompilePagesOverride: async (maxPages: number | null) => {
-      const client = get().client;
-      if (client?.setMaxCompilePagesOverride) {
-        try {
-          await client.setMaxCompilePagesOverride(maxPages);
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          h.pushToast('danger', msg);
-          return;
+      // Preferences span books. Retire only the failure the user saw, keeping the problem log.
+      const s = get();
+      const patch: SliceStatePatch = { ...change };
+      if (s.projectGen === projectGen && !s.isPdfProject) {
+        if (s.dismissedOversize === dismissedOversize) patch.dismissedOversize = null;
+        if (lastOversizeError && s.lastOversizeError === lastOversizeError) {
+          patch.lastOversizeError = null;
+          patch.lastError = null;
+          if (s.compileState === 'error' && s.activeVolumeId === lastOversizeError.volume_id) {
+            patch.compileState = 'idle';
+          }
+          if (notice && s.toasts.includes(notice)) h.dismissToast(notice.id);
         }
       }
-      writeCompileLimitOverride(deps.localStorage, maxPages);
-      set((s) => ({
-        maxCompilePagesOverride: maxPages,
-        dismissedOversize: null,
-        lastOversizeError: null,
-        lastError: s.lastOversizeError ? null : s.lastError,
-      }));
-    },
+      set(patch);
+      return true;
+    };
+    if (!client) return apply();
+    const write = pendingLimit ? pendingLimit.then(apply) : apply();
+    const tracked = write.finally(() => {
+      if (pendingLimit === tracked) pendingLimit = null;
+    });
+    pendingLimit = tracked;
+    return tracked;
+  };
+
+  return {
+    setMemoryProfile: (memoryProfile) => changeLimit({ memoryProfile }),
+    setMaxCompilePagesOverride: (maxCompilePagesOverride) => changeLimit({ maxCompilePagesOverride }),
 
     setShowPrintGuides: (show: boolean) => {
       set({ showPrintGuides: show });
@@ -275,9 +313,16 @@ export function createUiSlice(
       })),
     setInspectorScrollTop: (top) => set({ inspectorScrollTop: top }),
     returnToInspectorFromPeek: () =>
-      set({
-        inspectorPeek: null,
-        inspectorOpen: true,
+      set(({ inspectorPeek, inspectorReveal }) => {
+        const item = inspectorPeek?.items[inspectorPeek.index];
+        const section = inspectorPeek?.section;
+        return {
+          inspectorPeek: null,
+          inspectorOpen: true,
+          inspectorReveal: section && item
+            ? { section, item, token: (inspectorReveal?.token ?? 0) + 1 }
+            : null,
+        };
       }),
 
     setRibbonTab: (tab: RibbonTabId, opts?: { syncPosition?: boolean }) => {
@@ -362,14 +407,25 @@ export function createUiSlice(
           ? { ...s.editTool, leftPaneAutoOpened: false }
           : s.editTool,
       })),
-    fitLeftPaneToWidth: (open: boolean) =>
-      set({ leftPaneOpen: open, ...(open ? { ribbonSheetOpen: false } : {}) }),
+    fitLeftPaneToWidth: (wide: boolean) => {
+      const { leftPaneOpen, leftPaneBeforeNarrowing } = get();
+      if (wide === (leftPaneBeforeNarrowing === null)) return;
+      // A desktop pane must never mount as a drawer and claim focus or a Back entry on resize.
+      if (!wide) {
+        set({ leftPaneBeforeNarrowing: leftPaneOpen, leftPaneOpen: false });
+      } else {
+        set({
+          leftPaneBeforeNarrowing: null,
+          ...(leftPaneBeforeNarrowing && !leftPaneOpen && { leftPaneOpen: true, ribbonSheetOpen: false }),
+        });
+      }
+    },
     setInspectorOpen: (open: boolean) => {
       if (open) {
         get().openInspector();
         return;
       }
-      set({ inspectorOpen: false, inspectorPeek: null, inspectorScrollTop: 0 });
+      set({ inspectorOpen: false, inspectorPeek: null, inspectorPrintReport: null, inspectorScrollTop: 0 });
     },
     setInspectorTab: (tab: InspectorTabId) => {
       set((s) => {
@@ -402,22 +458,14 @@ export function createUiSlice(
           if (diag) {
             if (diag.short_trailing_pages.length > 0) initial.push('trailing');
             if (diag.widows_and_orphans.length > 0) initial.push('widows');
-            if (diag.image_warnings.length > 0) initial.push('images');
-          } else {
-            const imgCount =
-              s.images.filter((i) => i.severity !== 'ok').length +
-              (s.volumeSettings?.artwork_diagnostics ?? []).filter((i) => i.severity !== 'ok').length;
-            if (imgCount > 0) initial.push('images');
           }
-          const engineWarns = collectCountedEngineWarnings(
-            {
-              structure: s.structure,
-              volumeSettings: s.volumeSettings,
-              diagnostics: diag,
-              imposedOutput: s.imposedOutput,
-            },
-            deps.i18n,
+          const volume = s.structure?.volumes.find((v) => v.volume_id === s.activeVolumeId);
+          const warnings = activeImageWarnings(
+            diag, s.images, s.volumeSettings?.artwork_diagnostics, s.isPdfProject,
+            volume?.node_ids && new Set(volume.node_ids),
           );
+          if (warnings.length > 0) initial.push('images');
+          const engineWarns = collectCountedEngineWarnings(s, deps.i18n);
           if (engineWarns.length > 0) initial.push('warnings');
           nextSections = initial;
           reveal = reveal ?? initial[0];
@@ -434,6 +482,9 @@ export function createUiSlice(
           inspectorHasOpened: true,
           inspectorOpenSections: nextSections,
           inspectorReveal: nextReveal,
+          inspectorPrintReport: opts?.printReport && s.structure ? {
+            ...opts.printReport, volumeId: s.activeVolumeId, version: s.structure.state_version,
+          } : null,
         };
       });
     },
@@ -463,22 +514,31 @@ export function createUiSlice(
           ? { ...seed, token: (s.inspectorSeedOverride?.token ?? 0) + 1 }
           : null,
       })),
-    setInspectorOverrideDraft: (nodeId, draft) =>
-      set((s) => {
-        if (draft === null) {
-          if (!(nodeId in s.inspectorOverrideDrafts)) return s;
-          const next = { ...s.inspectorOverrideDrafts };
-          delete next[nodeId];
-          return { inspectorOverrideDrafts: next };
+    setInspectorOverrideDraft: (nodeId, patch) =>
+      set(({ inspectorOverrideDrafts: drafts }) => {
+        const draft = { ...drafts[nodeId] };
+        for (const field of Object.keys(patch) as (keyof ChapterOverridePatch)[]) {
+          const value = patch[field];
+          if (value !== undefined) draft[field] = { [field]: value };
         }
-        return {
-          inspectorOverrideDrafts: {
-            ...s.inspectorOverrideDrafts,
-            [nodeId]: draft,
-          },
-        };
+        return { inspectorOverrideDrafts: { ...drafts, [nodeId]: draft } };
       }),
-    clearInspectorOverrideDrafts: () => set({ inspectorOverrideDrafts: {} }),
+    clearInspectorOverrideDrafts: (submitted, nodeId) =>
+      set(({ inspectorOverrideDrafts: drafts }) => {
+        // A reopened Inspector can change one field while a write is pending.
+        const next = { ...drafts };
+        const ids = nodeId === undefined ? Object.keys(submitted).map(Number) : [nodeId];
+        for (const id of ids) {
+          if (!submitted[id] || !drafts[id]) continue;
+          const remaining = { ...drafts[id] };
+          for (const field of Object.keys(submitted[id]) as (keyof ChapterOverridePatch)[]) {
+            if (remaining[field] === submitted[id][field]) delete remaining[field];
+          }
+          if (Object.keys(remaining).length) next[id] = remaining;
+          else delete next[id];
+        }
+        return { inspectorOverrideDrafts: next };
+      }),
     setSettingsOpen: (open: boolean) =>
       set((s) => ({ settingsOpen: open, ribbonSheetOpen: open ? false : s.ribbonSheetOpen })),
     setBookshelfOpen: (open: boolean) => {
@@ -535,7 +595,7 @@ export function createUiSlice(
       flushDeferredPreview();
     },
 
-    setImagesModalOpen: (open: boolean, focusAssetId?: string | null) => {
+    setImagesModalOpen: (open, focusAssetId, focusOccurrenceKey) => {
       if (!open) {
         if (!closeModal('images')) return;
         if (rt.pendingPreviewRefresh) {
@@ -555,15 +615,22 @@ export function createUiSlice(
         return;
       }
       set((s) => ({
-        activeModal: { kind: 'images' },
+        activeModal: {
+          kind: 'images',
+          target: focusAssetId ? { assetId: focusAssetId, occurrenceKey: focusOccurrenceKey } : undefined,
+        },
         selectedImageAssetId: focusAssetId !== undefined ? focusAssetId : s.selectedImageAssetId,
       }));
-      const { client, activeVolumeId, projectGen } = get();
+      const { client, activeVolumeId, projectGen, images, activeModal } = get();
       if (!client) return;
       client.inspectImages(activeVolumeId).then(
         (imgs) => {
           const cur = get();
-          if (cur.projectGen === projectGen && cur.activeVolumeId === activeVolumeId) {
+          // An edit or a second opening can finish before this initial read.
+          if (
+            !rt.disposed && cur.projectGen === projectGen && cur.activeVolumeId === activeVolumeId &&
+            cur.activeModal === activeModal && cur.images === images
+          ) {
             set({ images: imgs });
           }
         },
@@ -593,6 +660,7 @@ export function createUiSlice(
 
     setSignaturesDialogOpen: (open: boolean, options?: { returnToImposeOptions?: boolean }) => {
       if (open) {
+        internals.flushImposition();
         set({
           activeModal: {
             kind: 'signatures',
@@ -640,7 +708,7 @@ export function createUiSlice(
       if (panel !== null) {
         if (!state.structure || !state.capabilities.can_edit_text) return;
         const prevCanvasView = state.canvasView;
-        const needLeftPane = !state.leftPaneOpen && deps.getViewportWidth() > 720;
+        const needLeftPane = !state.leftPaneOpen && state.leftPaneBeforeNarrowing === null;
         const switchingMode = state.rightToolPanel !== panel;
         writeRibbonCollapsed(deps.localStorage, false);
         set((s) => ({
@@ -749,14 +817,21 @@ export function createUiSlice(
       rt.lastNavSource = 'spread';
       set({ activeSpreadPage: page });
     },
-    setActiveSheetIndex: (idx: number) => set({ activeSheetIndex: idx }),
     setPreviewSpreadPage: (page: number) => {
       rt.spreadNavSeq += 1;
       rt.lastNavSource = 'spread';
       set({ previewSpreadPage: page });
     },
-    openSplitEditor: (targetPages?: number) => {
-      if (!get().capabilities.can_split_volumes) return;
+    openSplitEditor: async (targetPages?: number) => {
+      const { capabilities, activeModal, projectGen } = get();
+      if (!capabilities.can_split_volumes) return;
+      if (h.hasPendingPatches() || h.pendingBookWrites()) {
+        await h.waitForOutput();
+        if (rt.disposed || get().projectGen !== projectGen || get().activeModal !== activeModal) return;
+      }
+      const ready = internals.ensureBookSelection();
+      if (ready !== true && !(await ready)) return;
+      if (rt.disposed || get().projectGen !== projectGen || get().activeModal !== activeModal) return;
       set({ activeModal: { kind: 'splitBooks', targetPages } });
     },
     closeSplitEditor: () => set((s) => closeModalPatch(s, 'splitBooks')),
@@ -765,6 +840,14 @@ export function createUiSlice(
         open ? { activeModal: { kind: 'tutorialConfirm' } } : closeModalPatch(s, 'tutorialConfirm'),
       ),
     setTutorialStep: (step: number | null) => {
+      const previous = get().tutorialStep;
+      // The previous step's completed work is ticked in the guide. Its success
+      // message must not sit over the next control in a short phone sheet.
+      if (previous !== null && step !== null && previous !== step && !rt.toastPaused) {
+        for (const toast of get().toasts) {
+          if (toast.tone === 'ok' && !toast.action) h.dismissToast(toast.id);
+        }
+      }
       set({ tutorialStep: step });
       const progress = get().tutorialProgress;
       if (step === null || progress?.status !== 'active') return;
@@ -809,38 +892,50 @@ export function createUiSlice(
       set({ problemLog: [] });
     },
 
-    saveCustomThemeCss: async (cssText: string): Promise<boolean> => {
-      const res = await h.runAction(async (client) => {
-        if (!client.saveCustomThemeCss) return false;
-        const info = await client.saveCustomThemeCss(cssText);
-        set((s) => ({
-          runtime: s.runtime
-            ? {
-                ...s.runtime,
-                customThemeCssPresent: info.custom_theme_css_present,
-                customThemeCssPath: info.custom_theme_css_path ?? s.runtime.customThemeCssPath,
-              }
-            : s.runtime,
-        }));
-        deps.theme.reloadNativeThemeCss();
-        h.pushToast('ok', deps.i18n.t('toast.themeApplied'));
-        return true;
+    setCustomThemeCss: async (file) => {
+      if (rt.disposed || get().serverStopped || get().themeWrite) return false;
+      const result = await h.runAction(async (client) => {
+        const { projectGen } = get();
+        const connected = () => !rt.disposed && get().client === client && !get().serverStopped;
+        const current = () => connected() && get().projectGen === projectGen && !get().openingProject;
+        // Closing Settings must not free the writer while it reads the file or waits for the server.
+        set({ themeWrite: file ? 'upload' : 'reset' });
+        try {
+          let info;
+          if (file) {
+            if (!client.saveCustomThemeCss) return false;
+            let text: string;
+            try {
+              text = await file.text();
+            } catch (error) {
+              if (current()) h.reportProblem(error, null, deps.i18n.t('errors.fileReadFailed'));
+              return false;
+            }
+            if (!current()) return false;
+            info = await client.saveCustomThemeCss(text);
+          } else {
+            if (!client.deleteCustomThemeCss) return false;
+            await client.deleteCustomThemeCss();
+          }
+          // The installed theme belongs to the connection, even if a different book is open now.
+          if (!connected()) return false;
+          const present = info?.custom_theme_css_present ?? false;
+          const path = info?.custom_theme_css_path;
+          set((s) => ({
+            runtime: s.runtime ? {
+              ...s.runtime,
+              customThemeCssPresent: present,
+              customThemeCssPath: path ?? s.runtime.customThemeCssPath,
+            } : null,
+          }));
+          deps.theme.reloadNativeThemeCss();
+          h.pushToast(present ? 'ok' : 'neutral', deps.i18n.t(present ? 'toast.themeApplied' : 'toast.themeReset'));
+          return true;
+        } finally {
+          set({ themeWrite: null });
+        }
       });
-      return res === true;
-    },
-
-    deleteCustomThemeCss: async (): Promise<boolean> => {
-      const res = await h.runAction(async (client) => {
-        if (!client.deleteCustomThemeCss) return false;
-        await client.deleteCustomThemeCss();
-        set((s) => ({
-          runtime: s.runtime ? { ...s.runtime, customThemeCssPresent: false } : s.runtime,
-        }));
-        deps.theme.reloadNativeThemeCss();
-        h.pushToast('neutral', deps.i18n.t('toast.themeReset'));
-        return true;
-      });
-      return res === true;
+      return result === true;
     },
   };
 }

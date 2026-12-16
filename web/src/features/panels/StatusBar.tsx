@@ -1,8 +1,10 @@
-import { Checklist, ChevronUp, FileEdit } from '@/ui/icons';
+import { selectCurrentSheets } from '@/state/store/helpers';
+import { Book, Checklist, ChevronUp, FileEdit } from '@/ui/icons';
 import styles from './StatusBar.module.css';
 import { useI18n } from '@/i18n';
 import { useOversizeInfo } from '@/features/canvas/OversizeGuidance';
 import { parseDraftKey } from '@/features/canvas/readingSync';
+import { containsBlock } from '@/state/store/chapterWindow';
 import { useStudioShallow } from '@/state/studioStore';
 import { QButton, usePhoneLayout } from '@/ui';
 import {
@@ -20,6 +22,7 @@ export function StatusBar() {
     activeVolumeId,
     volumeSettings,
     diagnostics,
+    chapterPreview,
     imposedOutput,
     images,
     compileState,
@@ -40,7 +43,8 @@ export function StatusBar() {
     activeVolumeId: s.activeVolumeId,
     volumeSettings: s.volumeSettings,
     diagnostics: s.diagnostics,
-    imposedOutput: s.imposedOutput,
+    chapterPreview: s.chapterPreview,
+    imposedOutput: selectCurrentSheets(s),
     images: s.images,
     compileState: s.compileState,
     inspectorOpen: s.inspectorOpen,
@@ -93,31 +97,31 @@ export function StatusBar() {
   const activeVolumeNodeIds = activeEstimate?.node_ids?.length
     ? new Set(activeEstimate.node_ids)
     : null;
-  const imageWarnCount = activeImageWarnings(
+  const imageWarnings = activeImageWarnings(
     diagnostics,
     images,
     volumeSettings?.artwork_diagnostics,
     isPdfProject,
     activeVolumeNodeIds,
-  ).length;
+  );
   const engineWarnCount = collectCountedEngineWarnings(
-    { structure, volumeSettings, diagnostics, imposedOutput },
+    { structure, volumeSettings, diagnostics, chapterPreview, imposedOutput, imageWarnings },
     i18n,
   ).length;
-  const warningTally = statusWarningTally(engineWarnCount, imageWarnCount, tp);
+  const warningTally = statusWarningTally(engineWarnCount, imageWarnings.length, tp);
   const warningCount = warningTally.total;
   const draftKeys = Object.keys(textDrafts);
   const textDraftCount = draftKeys.length;
-  const activeChapterNodeId = activeChapter?.node_id ?? null;
-  const hasDraftOutsideActiveChapter =
-    activeChapterNodeId === null
-      ? textDraftCount > 0
-      : draftKeys.some((k) => parseDraftKey(k)?.nodeId !== activeChapterNodeId);
+  const hasUnloadedDraft = draftKeys.some((key) => {
+    const target = parseDraftKey(key);
+    return !target || !activeChapter || target.nodeId !== activeChapter.node_id ||
+      !containsBlock(activeChapter, target.blockIndex);
+  });
   const showDraftsPill =
     Boolean(structure) &&
     !isPdfProject &&
     textDraftCount > 0 &&
-    (canvasView !== 'edit' || hasDraftOutsideActiveChapter);
+    (canvasView !== 'edit' || hasUnloadedDraft);
 
   const stateLabel =
     compileState === 'compiling'
@@ -155,7 +159,7 @@ export function StatusBar() {
   };
 
   return (
-    <footer
+    <div
       className={styles.statusBar}
       role="status"
       aria-live="polite"
@@ -177,6 +181,7 @@ export function StatusBar() {
             className={styles.statusState}
             data-tone={stateTone}
             data-testid="status-compile-badge"
+            data-q-tip={stateTone === 'neutral' && structure ? estimateTip : undefined}
           >
             {stateLabel}
           </span>
@@ -300,41 +305,46 @@ export function StatusBar() {
 
       <div className={styles.statusActions} data-q-sheet-inert-target="">
         {showDraftsPill && (
-          <button
-            type="button"
+          <QButton
+            variant="ghost"
+            size="xs"
             className={styles.statusDrafts}
-            data-testid="status-text-drafts"
-            data-q-tip={t('status.textDraftsTip')}
+            testId="status-text-drafts"
+            ariaLabel={tp('status.textDrafts', textDraftCount)}
+            title={t('status.textDraftsTip')}
+            icon={<FileEdit aria-hidden="true" />}
             onClick={() => void jumpToTextDraft()}
           >
-            <FileEdit size={13} aria-hidden="true" />
-            {tp('status.textDrafts', textDraftCount)}
-          </button>
+            {isPhone ? formatNumber(textDraftCount, 0) : tp('status.textDrafts', textDraftCount)}
+          </QButton>
         )}
         {oversize && dismissedOversize === oversize.key && (
-          <button
-            type="button"
-            className={styles.statusWarnings}
-            data-testid="status-oversize"
+          <QButton
+            variant="ghost"
+            size="xs"
+            className={styles.statusOversize}
+            testId="status-oversize"
+            ariaLabel={t('oversize.reopen')}
+            title={t('oversize.reopen')}
+            icon={<Book aria-hidden="true" />}
             onClick={() => setDismissedOversize(null)}
           >
-            <span className={styles.statusWarnDot} aria-hidden="true" />
-            {t('oversize.reopen')}
-          </button>
+            {!isPhone && t('oversize.reopen')}
+          </QButton>
         )}
         {warningCount > 0 && (
-          <button
-            type="button"
-            className={styles.statusWarnings}
-            data-testid="status-warnings"
-            data-q-tip={warningTally.tip}
+          <QButton
+            variant="ghost"
+            size="xs"
+            testId="status-warnings"
+            title={warningTally.tip}
             onClick={() =>
               openInspector({ sections: warningTally.sections, reveal: warningTally.reveal })
             }
           >
             <span className={styles.statusWarnDot} aria-hidden="true" />
             {tp('status.warnings', warningCount)}
-          </button>
+          </QButton>
         )}
         {structure && (
           <QButton
@@ -346,7 +356,7 @@ export function StatusBar() {
             title={isPhone ? t('status.inspectorToggle') : t('tip.inspector')}
             testId="status-inspector-toggle"
             className={isPhone ? styles.statusInspectorPhoneBtn : undefined}
-            icon={<Checklist size={isPhone ? 15 : 14} />}
+            icon={<Checklist />}
             onClick={() => setInspectorOpen(!inspectorOpen)}
           >
             {isPhone ? (
@@ -357,6 +367,6 @@ export function StatusBar() {
           </QButton>
         )}
       </div>
-    </footer>
+    </div>
   );
 }

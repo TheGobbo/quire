@@ -8,7 +8,6 @@ import {
   nextSpreadStart,
   prevSinglePage,
   prevSpreadStart,
-  resolveSelectedPages,
   sheetIndexForPage,
   sheetLocationForPage,
   singlePageSpread,
@@ -62,6 +61,7 @@ describe('spreadMath', () => {
       leading_blank_pages: 0,
       trailing_blank_pages: 2,
       sheets_per_sig: [5],
+      minimum_sheets: 5,
       total_sheets: 5,
       pages_per_sheet: 4,
     };
@@ -79,6 +79,7 @@ describe('spreadMath', () => {
       leading_blank_pages: 0,
       trailing_blank_pages: 0,
       sheets_per_sig: [1],
+      minimum_sheets: 1,
       total_sheets: 1,
       pages_per_sheet: 32,
     };
@@ -117,6 +118,7 @@ describe('spreadMath', () => {
       leading_blank_pages: 0,
       trailing_blank_pages: 0,
       sheets_per_sig: [2],
+      minimum_sheets: 2,
       total_sheets: 2,
       pages_per_sheet: 4,
     };
@@ -126,12 +128,8 @@ describe('spreadMath', () => {
     expect(sheetIndexForPage(plan, 2, 'backs_only', false)).toBe(0);
   });
 
-  it('parses page ranges and formats compact page runs', () => {
-    expect(resolveSelectedPages('2-4, 7', 10)).toEqual([2, 3, 4, 7]);
-    expect(resolveSelectedPages('8-', 10)).toEqual([8, 9, 10]);
-    expect(resolveSelectedPages('bad-range', 5)).toEqual([1, 2, 3, 4, 5]);
-    expect(resolveSelectedPages('6-3', 10)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
-
+  it('formats ordered page references without merging repeated copies', () => {
+    expect(formatPageRuns([5, 6, 6, 7, 8, 2])).toBe('5–6, 6–8, 2');
     expect(formatPageRuns([])).toBe('');
     expect(formatPageRuns([5])).toBe('5');
     expect(formatPageRuns([2, 3, 4, 7, 9, 10])).toBe('2–4, 7, 9–10');

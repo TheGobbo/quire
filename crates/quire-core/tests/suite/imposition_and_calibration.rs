@@ -10,12 +10,17 @@ use quire_core::model::{MM_TO_PT, PageDirection};
 
 /// Builds a minimal synthetic multi-page PDF of given trim size (`w_mm x h_mm`).
 fn synthetic_pdf(page_count: usize, w_mm: f64, h_mm: f64) -> Vec<u8> {
+    synthetic_pdf_with_sizes(page_count, |_| (w_mm, h_mm))
+}
+
+fn synthetic_pdf_with_sizes(page_count: usize, size: impl Fn(usize) -> (f64, f64)) -> Vec<u8> {
     let mut doc = Document::with_version("1.5");
     let pages_id = doc.new_object_id();
-    let w = (w_mm * MM_TO_PT) as f32;
-    let h = (h_mm * MM_TO_PT) as f32;
     let mut kids = Vec::with_capacity(page_count);
     for idx in 0..page_count {
+        let (w_mm, h_mm) = size(idx);
+        let w = (w_mm * MM_TO_PT) as f32;
+        let h = (h_mm * MM_TO_PT) as f32;
         let content = format!("q 0 0 0 rg 10 10 20 20 re f Q % page {}", idx + 1);
         let content_id = doc.add_object(Object::Stream(Stream::new(
             Dictionary::new(),
@@ -55,6 +60,27 @@ fn decode_page_ops(doc: &Document, page_num: u32) -> String {
     let page_id = *doc.get_pages().get(&page_num).expect("page exists");
     let bytes = doc.get_page_content(page_id);
     String::from_utf8_lossy(&bytes).into_owned()
+}
+
+#[test]
+fn sheet_size_slug_preserves_custom_dimensions_next_to_every_preset() {
+    let slug = |sheet_width_mm, sheet_height_mm| {
+        sheet_size_slug(&ImpositionSpec {
+            sheet_width_mm,
+            sheet_height_mm,
+            ..Default::default()
+        })
+    };
+    for &(name, long, short, _) in quire_core::impose::plan::SHEET_PRESETS {
+        let id = name.to_ascii_lowercase();
+        assert_eq!(slug(long, short), id);
+        assert_eq!(slug(short, long), format!("{id}-portrait"));
+        for (w, h) in [(long, short), (short, long)] {
+            for (x, y) in [(w - 0.4, h), (w, h + 0.5), (w + 0.125, h - 0.125)] {
+                assert_eq!(slug(x, y), format!("{x}x{y}mm"));
+            }
+        }
+    }
 }
 
 /// Physical folding invariant: stack `k` sheets of a signature (sheet 0 outermost, sheet `k-1` innermost),
@@ -138,11 +164,18 @@ fn mixed_signature_creep_consistency_scaling_warnings_and_marks() {
         imposed.warnings
     );
 
-    // With trim_marks disabled, 1:1 A5 on A4 produces zero warnings.
-    let no_trim = ImpositionSpec {
+    // Disabling trim marks leaves only the shifted pages' loss at the fold.
+    let mut no_trim = ImpositionSpec {
         trim_marks: false,
         ..spec.clone()
     };
+    let shifted = impose_folio_pdf(&a5_pdf, &no_trim).unwrap();
+    assert_eq!(shifted.structured_warnings.len(), 1);
+    assert_eq!(
+        shifted.structured_warnings[0].code,
+        quire_core::diagnostics::WarningCode::CreepClipsPage
+    );
+    no_trim.creep_mm = 0.0;
     assert!(
         impose_folio_pdf(&a5_pdf, &no_trim)
             .unwrap()
@@ -260,6 +293,95 @@ fn mixed_signature_creep_consistency_scaling_warnings_and_marks() {
         "scaled full-height sheet must omit trim marks and warn; got {:?}",
         tall_imp.warnings
     );
+}
+
+#[test]
+fn calibration_requests_one_duplex_sheet_independently_of_the_book_pass() {
+    for mode in [
+        DuplexMode::Duplex,
+        DuplexMode::ManualDuplex,
+        DuplexMode::FrontsOnly,
+        DuplexMode::BacksOnly,
+    ] {
+        for (flip_edge, expected) in [
+            (FlipEdge::LongEdge, "DuplexFlipLongEdge"),
+            (FlipEdge::ShortEdge, "DuplexFlipShortEdge"),
+        ] {
+            let spec = ImpositionSpec {
+                duplex_mode: mode,
+                flip_edge,
+                ..Default::default()
+            };
+            let doc = Document::load_mem(&generate_calibration_sheet_pdf(&spec).unwrap()).unwrap();
+            assert_eq!(doc.get_pages().len(), 2);
+            let prefs = doc
+                .catalog()
+                .unwrap()
+                .get(b"ViewerPreferences")
+                .unwrap()
+                .as_dict()
+                .unwrap();
+            assert_eq!(
+                prefs.get(b"Duplex").unwrap().as_name().unwrap(),
+                expected.as_bytes()
+            );
+            assert_eq!(
+                prefs.get(b"PrintScaling").unwrap().as_name().unwrap(),
+                b"None"
+            );
+        }
+    }
+}
+
+#[test]
+fn calibration_labels_stay_inside_the_frame_and_clear_of_each_other() {
+    for (w, h) in [
+        (100., 100.),
+        (100., 210.),
+        (148., 105.),
+        (210., 297.),
+        (297., 210.),
+    ] {
+        let sheet = generate_calibration_sheet_pdf(&ImpositionSpec {
+            sheet_width_mm: w,
+            sheet_height_mm: h,
+            ..Default::default()
+        })
+        .unwrap();
+        let Some(bbox) = crate::common::pdftotext(&sheet, &["-bbox"]) else {
+            return;
+        };
+        let xml = roxmltree::Document::parse(&bbox[bbox.find("<html").unwrap()..]).unwrap();
+        let pages: Vec<_> = xml
+            .descendants()
+            .filter(|n| n.has_tag_name("page"))
+            .collect();
+        assert_eq!(pages.len(), 2);
+        for page in pages {
+            let words: Vec<_> = page
+                .descendants()
+                .filter(|n| n.has_tag_name("word"))
+                .map(|word| {
+                    let [l, t, r, b] = ["xMin", "yMin", "xMax", "yMax"]
+                        .map(|key| word.attribute(key).unwrap().parse::<f64>().unwrap() / MM_TO_PT);
+                    assert!(
+                        l >= 15.0 && t >= 15.0 && r <= w - 15.0 && b <= h - 15.0,
+                        "{w} x {h} mm: word outside the registration frame: {word:?}"
+                    );
+                    (l, t, r, b, word.text().unwrap())
+                })
+                .collect();
+            assert!(!words.is_empty());
+            for (i, &(l, t, r, b, text)) in words.iter().enumerate() {
+                for &(x, y, x2, y2, other) in &words[i + 1..] {
+                    assert!(
+                        r <= x || b <= y || x2 <= l || y2 <= t,
+                        "{w} x {h} mm: {text} overlaps {other}"
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -574,6 +696,7 @@ fn leading_blanks_fill_whole_leaves_so_page_one_is_always_a_recto() {
                                     "plain and balanced signatures add no extra sheet: {ctx}"
                                 );
                             }
+                            let leaves = plan.blank_pages / 2;
                             match blank_placement {
                                 BlankPlacement::AllAtBack => {
                                     assert_eq!(plan.leading_blank_pages, 0, "{ctx}");
@@ -583,7 +706,17 @@ fn leading_blanks_fill_whole_leaves_so_page_one_is_always_a_recto() {
                                     plan.blank_pages % 2,
                                     "every whole blank leaf goes to the front: {ctx}"
                                 ),
-                                _ => {}
+                                BlankPlacement::MoreInBack => {
+                                    assert_eq!(plan.leading_blank_pages, 2 * (leaves / 3), "{ctx}");
+                                }
+                                BlankPlacement::Split => {
+                                    assert_eq!(plan.leading_blank_pages, 2 * (leaves / 2), "{ctx}");
+                                }
+                                BlankPlacement::MoreInFront => assert_eq!(
+                                    plan.leading_blank_pages,
+                                    2 * (2 * leaves).div_ceil(3),
+                                    "{ctx}"
+                                ),
                             }
                             leading_by_placement.push(plan.leading_blank_pages);
                         }
@@ -820,77 +953,88 @@ fn folded_sheet_3d_physical_folding_invariants_all_formats_ltr_and_rtl() {
         let pps = format.pages_per_sheet();
         let half = pps / 2;
         for &dir in &[PageDirection::Ltr, PageDirection::Rtl] {
-            for &logical_pages in &[1usize, 7, 8, 15, 16, 17, 29, 32, 41, 64, 73] {
-                for &target_sheets in &[1usize, 2, 3] {
-                    let spec = ImpositionSpec {
-                        format,
-                        sheets_per_signature: target_sheets,
-                        balance_signatures: true,
-                        page_direction: dir,
-                        front_flyleaves: 1,
-                        back_flyleaves: 1,
-                        blank_placement: BlankPlacement::Split,
-                        ..Default::default()
-                    };
-                    let plan = plan_signatures_for_spec(logical_pages, &spec);
-                    assert_eq!(plan.pages_per_sheet, pps);
-                    let sides = build_sheet_sides(&plan, format, dir);
-                    assert_eq!(sides.len(), plan.total_sheets * 2);
+            // The public planner joins the verified sequences for each signature.
+            // Check the resulting stack and sheet addresses at every supported depth.
+            let full = (1..=quire_core::model::MAX_SHEETS_PER_SIGNATURE).map(|k| (k * pps, k, 0));
+            let padded = [1usize, 7, 8, 15, 16, 17, 29, 32, 41, 64, 73]
+                .into_iter()
+                .flat_map(|n| (1..=3).map(move |k| (n, k, 1)));
+            for (logical_pages, target_sheets, flyleaves) in full.chain(padded) {
+                let spec = ImpositionSpec {
+                    format,
+                    sheets_per_signature: target_sheets,
+                    balance_signatures: true,
+                    page_direction: dir,
+                    front_flyleaves: flyleaves,
+                    back_flyleaves: flyleaves,
+                    blank_placement: BlankPlacement::Split,
+                    ..Default::default()
+                };
+                let plan = plan_signatures_for_spec(logical_pages, &spec);
+                if flyleaves == 0 {
+                    assert_eq!(plan.sheets_per_sig, [target_sheets]);
+                }
+                assert_eq!(plan.pages_per_sheet, pps);
+                let sides = build_sheet_sides(&plan, format, dir);
+                assert_eq!(sides.len(), plan.total_sheets * 2);
 
-                    let mut assembled: Vec<Option<usize>> = Vec::with_capacity(plan.padded_pages);
-                    let mut cursor = 0usize;
-                    for &k in &plan.sheets_per_sig {
-                        let sig_sides = &sides[cursor..cursor + k * 2];
-                        cursor += k * 2;
-                        let mut folded_sheets: Vec<Vec<Option<usize>>> = Vec::with_capacity(k);
-                        for s in 0..k {
-                            let front = &sig_sides[s * 2];
-                            let back = &sig_sides[s * 2 + 1];
-                            assert!(!front.is_back && back.is_back);
-                            let folds: &[FoldAxis] = match format {
-                                ImpositionFormat::Folio => &[FoldAxis::Vertical],
-                                ImpositionFormat::Quarto => {
-                                    &[FoldAxis::Horizontal, FoldAxis::Vertical]
-                                }
-                                ImpositionFormat::Octavo => {
-                                    &[FoldAxis::Vertical, FoldAxis::Horizontal, FoldAxis::Vertical]
-                                }
-                                ImpositionFormat::Sextodecimo => &[
-                                    FoldAxis::Horizontal,
-                                    FoldAxis::Vertical,
-                                    FoldAxis::Horizontal,
-                                    FoldAxis::Vertical,
-                                ],
-                            };
-                            let seq = simulate_folded_sheet(front, back, dir, folds);
-                            assert_eq!(seq.len(), pps);
-                            folded_sheets.push(seq);
+                let mut assembled: Vec<Option<usize>> = Vec::with_capacity(plan.padded_pages);
+                let mut cursor = 0usize;
+                for (sig_index, &k) in plan.sheets_per_sig.iter().enumerate() {
+                    let sig_sides = &sides[cursor..cursor + k * 2];
+                    cursor += k * 2;
+                    let mut folded_sheets: Vec<Vec<Option<usize>>> = Vec::with_capacity(k);
+                    for s in 0..k {
+                        let front = &sig_sides[s * 2];
+                        let back = &sig_sides[s * 2 + 1];
+                        assert!(!front.is_back && back.is_back);
+                        for side in [front, back] {
+                            assert_eq!(
+                                (side.sig_index, side.sheet_in_sig, side.sheets_in_sig),
+                                (sig_index, s, k)
+                            );
                         }
-                        // Nest sheets 0..k-1: first half outer->inner, second half inner->outer.
-                        for seq in &folded_sheets {
-                            assembled.extend_from_slice(&seq[..half]);
-                        }
-                        for seq in folded_sheets.iter().rev() {
-                            assembled.extend_from_slice(&seq[half..]);
-                        }
+                        let folds: &[FoldAxis] = match format {
+                            ImpositionFormat::Folio => &[FoldAxis::Vertical],
+                            ImpositionFormat::Quarto => &[FoldAxis::Horizontal, FoldAxis::Vertical],
+                            ImpositionFormat::Octavo => {
+                                &[FoldAxis::Vertical, FoldAxis::Horizontal, FoldAxis::Vertical]
+                            }
+                            ImpositionFormat::Sextodecimo => &[
+                                FoldAxis::Horizontal,
+                                FoldAxis::Vertical,
+                                FoldAxis::Horizontal,
+                                FoldAxis::Vertical,
+                            ],
+                        };
+                        let seq = simulate_folded_sheet(front, back, dir, folds);
+                        assert_eq!(seq.len(), pps);
+                        folded_sheets.push(seq);
                     }
+                    // Nest sheets 0..k-1: first half outer->inner, second half inner->outer.
+                    for seq in &folded_sheets {
+                        assembled.extend_from_slice(&seq[..half]);
+                    }
+                    for seq in folded_sheets.iter().rev() {
+                        assembled.extend_from_slice(&seq[half..]);
+                    }
+                }
 
-                    assert_eq!(assembled.len(), plan.padded_pages);
-                    let start = plan.front_flyleaf_pages + plan.leading_blank_pages;
-                    let end = start + logical_pages;
-                    for (pos, slot) in assembled.iter().enumerate() {
-                        if pos >= start && pos < end {
-                            assert_eq!(
-                                *slot,
-                                Some(pos - start),
-                                "3D fold mismatch format={format:?} dir={dir:?} logical={logical_pages} k={target_sheets} pos={pos}"
-                            );
-                        } else {
-                            assert_eq!(
-                                *slot, None,
-                                "expected blank/flyleaf at pos={pos} format={format:?}"
-                            );
-                        }
+                assert_eq!(assembled.len(), plan.padded_pages);
+                let start = plan.front_flyleaf_pages + plan.leading_blank_pages;
+                let end = start + logical_pages;
+                for (pos, slot) in assembled.iter().enumerate() {
+                    if pos >= start && pos < end {
+                        assert_eq!(
+                            *slot,
+                            Some(pos - start),
+                            "3D fold mismatch format={format:?} dir={dir:?} logical={logical_pages} k={target_sheets} pos={pos}"
+                        );
+                    } else {
+                        assert_eq!(
+                            *slot, None,
+                            "expected blank/flyleaf at pos={pos} format={format:?}"
+                        );
                     }
                 }
             }
@@ -919,7 +1063,7 @@ fn quarto_octavo_pdf_rendering_portrait_duplex_sewing_custom_sigs_and_per_sig_ex
             stations: 5,
             margin_mm: 12.0,
             tape_width_mm: 10.0,
-            ..Default::default()
+            style: quire_core::impose::SewingMarkStyle::Crosshair,
         },
         ..Default::default()
     };
@@ -928,10 +1072,16 @@ fn quarto_octavo_pdf_rendering_portrait_duplex_sewing_custom_sigs_and_per_sig_ex
     assert_eq!(q_imp.plan.sheets_per_sig, vec![2, 1]);
     assert_eq!(q_imp.output_pdf_pages, 6);
     assert!((q_imp.scale_factor - 1.0).abs() < 0.01);
-    assert!(
-        q_imp.warnings.is_empty(),
-        "got warnings: {:?}",
-        q_imp.warnings
+    // The head lands at the horizontal fold, but the tail has only 0.5 mm of sheet.
+    assert_eq!(q_imp.structured_warnings.len(), 1);
+    assert_eq!(
+        q_imp.structured_warnings[0].detail,
+        Some(
+            quire_core::diagnostics::WarningDetail::SpineBoundsSuppressed {
+                head: false,
+                tail: true,
+            }
+        )
     );
     assert!(
         !quarto_spec.back_needs_180_rotation(),
@@ -942,9 +1092,11 @@ fn quarto_octavo_pdf_rendering_portrait_duplex_sewing_custom_sigs_and_per_sig_ex
     let q_front1 = decode_page_ops(&q_doc, 1);
     let q_front2 = decode_page_ops(&q_doc, 3); // sheet 1 (innermost of 2-sheet sig 1): has SignatureCenter sewing marks!
     let q_back1 = decode_page_ops(&q_doc, 2);
-    // Top row cells have negative scale (`-1.000000 0 0 -1.000000`) for 180° head-to-head rotation.
+    // A head-to-head pair uses a 180° turn, independent of number formatting.
     assert!(
-        q_front1.contains("-1.000000 0 0 -1.000000"),
+        page_placements(&q_doc, 1)
+            .iter()
+            .any(|p| p.m[..4] == [-1., 0., 0., -1.]),
         "top row must rotate 180°: {q_front1}"
     );
     // Back side on Portrait + LongEdge must NOT have outer `-1 0 0 -1` page flip.
@@ -1082,24 +1234,38 @@ fn quarto_octavo_pdf_rendering_portrait_duplex_sewing_custom_sigs_and_per_sig_ex
         overlap_imp.warnings
     );
 
-    // Oversize `custom_signatures` emits an extra-blank-sheets warning; empty `[]` is strictly rejected.
-    let oversize_custom = impose_folio_pdf(
-        &a5_16,
-        &ImpositionSpec {
-            custom_signatures: Some(vec![4, 4]),
-            trim_marks: false,
+    // Extra capacity can leave every face printed, even with two sheets to spare.
+    for blank_placement in [
+        BlankPlacement::AllAtFront,
+        BlankPlacement::Split,
+        BlankPlacement::AllAtBack,
+    ] {
+        let spec = ImpositionSpec {
+            custom_signatures: Some(vec![4, 4, 4, 4]),
+            blank_placement,
             ..Default::default()
-        },
-    )
-    .expect("oversize custom sigs");
-    assert!(
-        oversize_custom
-            .warnings
-            .iter()
-            .any(|w| w.contains("extra blank sheet")),
-        "expected extra blank sheet warning, got {:?}",
-        oversize_custom.warnings
-    );
+        };
+        let extra = impose_folio_pdf(&synthetic_pdf(56, 148., 210.), &spec).unwrap();
+        assert_eq!(extra.plan.blank_pages, 8);
+        let sides = build_sheet_sides(&extra.plan, spec.format, spec.page_direction);
+        assert!(
+            sides
+                .iter()
+                .all(|side| side.cells.iter().any(|cell| cell.page.is_some()))
+        );
+        assert!(extra.structured_warnings.iter().any(|w| matches!(
+            w.detail,
+            Some(
+                quire_core::diagnostics::WarningDetail::CustomSignaturesExtra {
+                    requested_sheets: 16,
+                    needed_sheets: 14,
+                    extra_sheets: 2,
+                    extra_blank_pages: 8,
+                }
+            )
+        ) && w.message.contains("8 blank pages")
+            && !w.message.contains("blank sheet")));
+    }
     assert!(
         ImpositionSpec {
             custom_signatures: Some(vec![]),
@@ -1149,6 +1315,136 @@ fn quarto_octavo_pdf_rendering_portrait_duplex_sewing_custom_sigs_and_per_sig_ex
 }
 
 #[test]
+fn sewing_fit_is_shared_by_settings_preview_diagnostics_and_reprints() {
+    use quire_core::diagnostics::{StructuredWarning, WarningCode};
+    use quire_core::session::{ImpositionPatch, QuireSession, SewingMarksPatch};
+    // Two near-boundary heights change the fit decision if rounded to tenths of
+    // a millimetre. A mixed-size book keeps the same marks on its shorter sample.
+    for (height, first_sheet_height, stations, outcomes) in [
+        (210., 210., 9, &[(20., true), (25., false), (20., true)][..]),
+        (91.66, 91.66, 4, &[(20., false)]),
+        (112.245, 112.245, 5, &[(20., true)]),
+        (25., 210., 5, &[(0., false)]),
+        (210., 25., 5, &[(0., true)]),
+    ] {
+        let mut session = QuireSession::new();
+        let source = synthetic_pdf_with_sizes(56, |i| {
+            (148., if i < 4 { first_sheet_height } else { height })
+        });
+        let info = session
+            .import_pdf(Some("folio.pdf"), source)
+            .unwrap()
+            .pdf_source
+            .unwrap();
+        let query = ImpositionPreviewQuery {
+            logical_pages: Some(info.page_count),
+            source_page_w_mm: Some(info.page_width_mm),
+            source_page_h_mm: Some(info.page_height_mm),
+            ..Default::default()
+        };
+        let warned = |warnings: &[StructuredWarning]| {
+            warnings
+                .iter()
+                .filter(|w| w.code == WarningCode::SewingMarksSuppressed)
+                .count()
+        };
+        for &(width, fits) in outcomes {
+            let settings = session
+                .set_imposition(
+                    1,
+                    ImpositionPatch {
+                        custom_signatures: Some(Some(vec![4, 3, 3, 4])),
+                        sewing_marks: Some(SewingMarksPatch {
+                            mode: Some(SewingMarksMode::SpineOutside),
+                            stations: Some(stations),
+                            margin_mm: Some(15.),
+                            tape_width_mm: Some(width),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let preview = preview_imposition(&settings.imposition, &query).unwrap();
+            let diagnostics = session.compile_and_inspect(1).unwrap();
+            let imposed = session.impose_volume(1).unwrap();
+            let reprint = session.impose_volume_signature(1, Some(2)).unwrap();
+            for warnings in [
+                &settings.structured_warnings,
+                &preview.structured_warnings,
+                &diagnostics.structured_warnings,
+                &imposed.structured_warnings,
+                &reprint.structured_warnings,
+            ] {
+                assert_eq!(warned(warnings), usize::from(!fits), "{warnings:?}");
+            }
+            assert_eq!(settings.imposition_summary.sewing_layout.is_some(), fits);
+            let expected_holes = if !fits {
+                0
+            } else if width > 0. {
+                stations * 2 - 2
+            } else {
+                stations
+            };
+            assert_eq!(preview.sheet.marks.sewing_dots.len(), expected_holes);
+            let sample = session.export_test_print_pdf(1, None, 1, true).unwrap();
+            for bytes in [&imposed.pdf_bytes, &reprint.pdf_bytes, &sample] {
+                let doc = Document::load_mem(bytes).unwrap();
+                let ops = decode_page_ops(&doc, 1);
+                let holes: Vec<f64> = ops
+                    .lines()
+                    .filter(|l| l.contains(" cm 0.3 w "))
+                    .map(|l| {
+                        l.split_whitespace().nth(6).unwrap().parse::<f64>().unwrap() / MM_TO_PT
+                    })
+                    .collect();
+                assert_eq!(holes.len(), expected_holes);
+                for (y, dot) in holes.iter().zip(&preview.sheet.marks.sewing_dots) {
+                    assert!((y - dot.y - dot.h * 0.5).abs() < 0.001);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn test_sheet_keeps_both_faces_without_changing_the_book_export_pass() {
+    let mut session = quire_core::session::QuireSession::new();
+    session
+        .import_pdf(Some("sample.pdf"), synthetic_pdf(16, 148.0, 210.0))
+        .unwrap();
+    for mode in [
+        DuplexMode::Duplex,
+        DuplexMode::ManualDuplex,
+        DuplexMode::FrontsOnly,
+        DuplexMode::BacksOnly,
+    ] {
+        session
+            .set_imposition(
+                1,
+                quire_core::session::ImpositionPatch {
+                    duplex_mode: Some(mode),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        for page in [1, 2, 7, 16] {
+            let sheet = session.export_test_print_pdf(1, None, page, true).unwrap();
+            let doc = Document::load_mem(&sheet).unwrap();
+            assert_eq!(doc.get_pages().len(), 2, "{mode:?}, page {page}");
+        }
+        assert_eq!(
+            session
+                .get_volume_settings(1)
+                .unwrap()
+                .imposition
+                .duplex_mode,
+            mode
+        );
+    }
+}
+
+#[test]
 fn mark_appearance_styles_default_fold_off_test_print_and_signatures_zip() {
     use quire_core::impose::{MarkLineStyle, MarkTone, SewingMarkStyle, extract_pdf_pages};
     use std::io::Cursor;
@@ -1158,10 +1454,40 @@ fn mark_appearance_styles_default_fold_off_test_print_and_signatures_zip() {
     assert!(!def.fold_marks, "fold_marks should default to false");
     assert_eq!(def.mark_tone, MarkTone::Black);
     assert_eq!(def.mark_line_style, MarkLineStyle::Solid);
-    assert_eq!(def.sewing_marks.style, SewingMarkStyle::Crosshair);
+    assert_eq!(def.sewing_marks.mode, SewingMarksMode::None);
+    assert_eq!(def.sewing_marks.style, SewingMarkStyle::Ring);
+    assert_eq!(def.sewing_marks.style, SewingMarkStyle::default());
 
     // LightGray + Dashed + MicroDot sewing marks emit exact gray stroke, dash pattern, and micro-dots.
     let a5_48 = synthetic_pdf(48, 148.0, 210.0);
+    // New targets are solid outlines, even with dashed trim marks. The placement mode
+    // decides which sheets get ink. Older projects can still request filled marks.
+    for (style, rings, filled) in [
+        (SewingMarkStyle::Ring, 5, 0),
+        (SewingMarkStyle::Crosshair, 0, 5),
+        (SewingMarkStyle::MicroDot, 0, 5),
+        (SewingMarkStyle::Tick, 0, 0),
+    ] {
+        let spec = ImpositionSpec {
+            mark_line_style: MarkLineStyle::Dashed,
+            collation_marks: false,
+            sewing_marks: SewingMarksSpec {
+                mode: SewingMarksMode::SpineOutside,
+                style,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let out = impose_folio_pdf(&a5_48, &spec).unwrap();
+        let pdf = Document::load_mem(&out.pdf_bytes).unwrap();
+        let front = decode_page_ops(&pdf, 1);
+        assert_eq!(front.matches(" c s Q").count(), rings, "{style:?}: {front}");
+        assert_eq!(front.matches(" re f").count(), filled, "{style:?}");
+        if rings > 0 {
+            assert!(front.contains("[] 0 d"));
+            assert!(!decode_page_ops(&pdf, 2).contains(" c s Q"));
+        }
+    }
     let styled_spec = ImpositionSpec {
         fold_marks: true,
         collation_marks: true,
@@ -1303,7 +1629,8 @@ fn sewing_stations_on_a_fully_blank_sheet_side_line_up_with_filled_signatures() 
     let stations = |page: u32| -> Vec<String> {
         decode_page_ops(&doc, page)
             .lines()
-            .filter(|l| l.contains(" re f"))
+            // Each hollow station uses a local origin at its center.
+            .filter(|line| line.starts_with("q 1 0 0 1 ") && line.contains(" cm 0.3 w "))
             .map(str::to_owned)
             .collect()
     };
@@ -1557,14 +1884,16 @@ fn preview_imposition_matches_imposed_pdf_cell_geometry_across_formats() {
                         &spec,
                         &ImpositionPreviewQuery {
                             is_back,
-                            sheet_in_sig: 1,
-                            sig_index: 0,
+                            sheet_in_sig: Some(1),
+                            sig_index: Some(0),
+                            sheet_target: None,
                             logical_pages: Some(64),
                             source_page_w_mm: Some(page_w_mm),
                             source_page_h_mm: Some(page_h_mm),
                             upright_source: true,
                             caliper_mm: Some(0.105),
                             margin_inner_mm: None,
+                            margin_outer_mm: None,
                             include_light_table: false,
                         },
                     )
@@ -1636,8 +1965,8 @@ fn bifolium_creep_ladder_gives_every_cell_its_creep() {
                     &spec,
                     &ImpositionPreviewQuery {
                         is_back,
-                        sheet_in_sig,
-                        sig_index,
+                        sheet_in_sig: Some(sheet_in_sig),
+                        sig_index: Some(sig_index),
                         logical_pages: Some(logical_pages),
                         ..Default::default()
                     },
@@ -1721,7 +2050,7 @@ fn light_table_back_registers_with_the_front_at_zero_offset() {
                                 &spec,
                                 &ImpositionPreviewQuery {
                                     is_back,
-                                    sheet_in_sig,
+                                    sheet_in_sig: Some(sheet_in_sig),
                                     logical_pages: Some(2 * format.pages_per_sheet()),
                                     include_light_table: true,
                                     ..Default::default()
@@ -2128,7 +2457,7 @@ fn per_cell_creep_follows_bifolium_nesting_in_multi_sheet_octavo_and_sextodecimo
                     &spec,
                     &ImpositionPreviewQuery {
                         is_back,
-                        sheet_in_sig,
+                        sheet_in_sig: Some(sheet_in_sig),
                         logical_pages: Some(sig_pages),
                         source_page_w_mm: Some(page_w_mm),
                         source_page_h_mm: Some(page_h_mm),
@@ -2233,7 +2562,7 @@ fn auto_creep_follows_caliper_format_and_sheets_per_signature() {
         assert!((effective_creep_mm(&auto, caliper, sheets) - total).abs() < 1e-9);
 
         let query = ImpositionPreviewQuery {
-            sheet_in_sig: sheets - 1,
+            sheet_in_sig: Some(sheets - 1),
             logical_pages: Some(128),
             source_page_w_mm: Some(60.0),
             source_page_h_mm: Some(90.0),
@@ -2602,3 +2931,12 @@ fn whole_leaf_leading_blanks_and_landscape_quarto_structured_core_diagnostics() 
         "upper-bound signature_index failure must populate structured range details: {over_structured:?}"
     );
 }
+
+mod binding;
+mod marks;
+mod mixed_marks;
+mod placement;
+mod placement_warnings;
+mod selected_geometry;
+mod selection;
+mod units;

@@ -21,23 +21,23 @@
   padding-inline: 6px;
 }
 
-.tabsList[data-scroll-start] {
-  --q-tabs-fade-start: 16px;
+.tabsFade[data-scroll-start] {
+  --q-tabs-fade-start: var(--q-space-4);
 }
-.tabsList[data-scroll-end] {
-  --q-tabs-fade-end: 16px;
+.tabsFade[data-scroll-end] {
+  --q-tabs-fade-end: var(--q-space-4);
 }
-.tabsList:is([data-scroll-start], [data-scroll-end]) {
+.tabsFade:is([data-scroll-start], [data-scroll-end]) {
   --q-tabs-fade-dir: to right;
   mask-image: linear-gradient(
     var(--q-tabs-fade-dir),
     transparent,
-    black var(--q-tabs-fade-start, 0px),
-    black calc(100% - var(--q-tabs-fade-end, 0px)),
+    var(--q-ink-primary) var(--q-tabs-fade-start, 0px),
+    var(--q-ink-primary) calc(100% - var(--q-tabs-fade-end, 0px)),
     transparent
   );
 }
-.tabsList:is([data-scroll-start], [data-scroll-end]):dir(rtl) {
+.tabsFade:is([data-scroll-start], [data-scroll-end]):dir(rtl) {
   --q-tabs-fade-dir: to left;
 }
 
@@ -273,9 +273,6 @@
 .treeLabel {
   flex: 1;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 @container left-pane (max-width: 210px) {
@@ -287,12 +284,17 @@
     gap: 4px;
   }
 
-  .treeLabel {
-    white-space: normal;
+  .treeLabel [data-q-slot="filename"] {
     line-height: 1.25;
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    -webkit-box-orient: vertical;
+    max-height: 2lh;
+    grid-template-rows: minmax(0, 1fr);
+    align-items: center;
+  }
+
+  .treeLabel bdi {
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 
   .treeRoot {
@@ -476,10 +478,6 @@
 }
 
 @media (pointer: coarse) {
-  .panelSectionHead {
-    min-height: 44px;
-  }
-
   .badgeFocusable {
     min-height: 36px;
     padding-inline: 8px;
@@ -509,6 +507,7 @@
 
 /* Shared collapsible panel section (Craft Inspector dock, phone sheet, tool panels) */
 .panelSection {
+  --panel-head-h: max(36px, var(--q-hit-min));
   border-block-end: 1px solid var(--q-border-subtle);
 }
 
@@ -517,7 +516,7 @@
   top: 0;
   z-index: 1;
   width: 100%;
-  min-height: 36px;
+  min-height: var(--panel-head-h);
   padding: 0 12px;
   border: 0;
   background: var(--q-bg-chrome);
@@ -530,8 +529,9 @@
   user-select: none;
 }
 
-.panelSectionHead:hover {
-  background: var(--q-bg-hover);
+.panelSectionHead:hover:not([aria-disabled='true']) {
+  /* Keep the opaque chrome under the hover tint as findings scroll behind the heading. */
+  background-image: linear-gradient(var(--q-bg-hover), var(--q-bg-hover));
 }
 
 .panelSectionHead:focus-visible {
@@ -577,19 +577,19 @@
   background: var(--q-bg-surface);
 }
 
+.panelSectionBody :focus {
+  scroll-margin-block-start: calc(var(--panel-head-h) + var(--q-space-2));
+}
+
 /* Disabled collapsible section head (e.g. uncompiled Inspector categories on phone). */
 .panelSectionHead[aria-disabled='true'] {
   opacity: var(--q-disabled-opacity);
   cursor: not-allowed;
 }
 
-.panelSectionHead[aria-disabled='true']:hover {
-  background: var(--q-bg-chrome);
-}
-
 @media (max-width: 640px) and (min-height: 501px) {
-  .panelSectionHead {
-    min-height: 44px;
+  .panelSection {
+    --panel-head-h: 44px;
   }
 
   .panelSectionCount {

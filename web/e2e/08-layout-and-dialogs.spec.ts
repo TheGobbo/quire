@@ -8,7 +8,6 @@ import {
   openStudio,
   readDownloadBuffer,
   settleEdit,
-  waitForDraftSaved,
 } from './helpers';
 
 const GRAND_CHRONICLE = loadGrandChronicleEpub();
@@ -350,13 +349,9 @@ test.describe('Layout Invariants, Dialog Geometry & Unsaved-Work Guards', () => 
       await page.getByTestId('bookshelf-save-btn').click();
       await expect(page.locator('[data-testid^="bookshelf-entry-"]').filter({ hasText: title })).toHaveCount(1);
       await page.getByTestId('bookshelf-dialog').getByRole('button', { name: 'Close' }).click();
-    } else {
-      await waitForDraftSaved(page, title);
     }
     // The book title on its shelf card is the user's text: it may end in an ellipsis.
     await page.getByTestId('ribbon-close-book').click();
-    const confirmClose = page.getByTestId('confirm-close-book');
-    if (await confirmClose.isVisible().catch(() => false)) await confirmClose.click();
     const card = page.locator('[data-testid^="welcome-shelf-open-"]', { hasText: title });
     await expect(card).toBeVisible({ timeout: 15_000 });
     for (const viewport of [
@@ -490,7 +485,7 @@ test.describe('Layout Invariants, Dialog Geometry & Unsaved-Work Guards', () => 
 
     // Attempt to import another book over the active project via File ribbon
     await page.getByTestId('ribbon-tab-file').click();
-    await page.getByTestId('ribbon-input-pdf').setInputFiles({
+    await page.getByTestId('input-import-file').setInputFiles({
       name: 'replacement.pdf',
       mimeType: 'application/pdf',
       buffer: SMALL_PDF,
@@ -544,7 +539,7 @@ test.describe('Layout Invariants, Dialog Geometry & Unsaved-Work Guards', () => 
     await expect(confirmDialog).toBeHidden();
 
     // Red path B: Re-trigger replace -> "Save .quire First" downloads valid archive, then confirm replaces cleanly
-    await page.getByTestId('ribbon-input-pdf').setInputFiles({
+    await page.getByTestId('input-import-file').setInputFiles({
       name: 'replacement.pdf',
       mimeType: 'application/pdf',
       buffer: SMALL_PDF,
@@ -965,6 +960,30 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await page.getByTestId('impose-preview-turn-edge').hover();
     await expect(page.getByTestId('hover-tooltip')).toBeVisible({ timeout: 2_000 });
 
+    // A pasted decimal can be in range even when reading the separator as grouping is not.
+    await openOptionsSection(page, 'layout', 'impose-options-dialog');
+    await page.getByTestId('select-sheet-preset-dialog').click();
+    await page.getByRole('option', { name: 'Custom (mm)' }).click();
+    const width = page.getByTestId('input-sheet-width-dialog');
+    await width.fill('297,125');
+    await width.blur();
+    await expect(width).toHaveValue('297.125');
+    await width.fill('298,375');
+    await width.press('Enter');
+    await expect(width).toHaveValue('298.375');
+    await width.fill('303,125');
+    await width.press('ArrowUp');
+    await expect(width).toHaveValue('304');
+    await width.fill('305,875');
+    await width.dispatchEvent('wheel', { deltaY: -120, ctrlKey: true });
+    await expect(width).toHaveValue('306');
+    await width.fill('307,625');
+    await page
+      .locator('[data-q-slot="number-input"]', { has: width })
+      .getByRole('button', { name: /^Increase / })
+      .click();
+    await expect(width).toHaveValue('308');
+
     await impose.getByRole('button', { name: 'Close' }).last().click();
     await expect(impose).toBeHidden();
   });
@@ -1005,6 +1024,7 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await page.getByTestId('assets-craft-id').fill('draft-fleuron');
     await page.keyboard.press('Escape');
     await expectGuardKeeps(page, assets, page.getByTestId('assets-craft-id'), 'draft-fleuron');
+    await expect(page.getByTestId('assets-craft-id')).toBeFocused();
     await page.keyboard.press('Escape');
     await expect(assets.getByTestId('dialog-dirty-guard')).toBeVisible();
 
@@ -1128,8 +1148,15 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await page.getByTestId('ribbon-rename-node').click();
     const renameTitle = page.getByTestId('rename-node-title');
     await renameTitle.fill('Draft Rename');
-    await rename.getByRole('button', { name: 'Cancel' }).click();
+    const cancelRename = rename.getByRole('button', { name: 'Cancel' });
+    await cancelRename.focus();
+    await page.keyboard.down('Enter');
+    await expect(rename.getByTestId('dialog-dirty-keep')).toBeFocused();
+    await page.keyboard.down('Enter');
+    await page.keyboard.up('Enter');
+    await expect(rename.getByTestId('confirm-rename-node')).toHaveCount(0);
     await expectGuardKeeps(page, rename, renameTitle, 'Draft Rename');
+    await expect(cancelRename).toBeFocused();
     await page.keyboard.press('Escape');
     await discardFromGuard(rename);
     await expect(page.getByTestId('left-pane')).not.toContainText('Draft Rename');
@@ -1201,10 +1228,10 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
       expect(await row.boundingBox(), `${screen.name}: the row stays put`).toEqual(rowBefore);
       const after = await openMap.boundingBox();
       expect(after, screen.name).not.toBeNull();
-      expect(
-        { x: after!.x, width: after!.width, height: after!.height },
-        `${screen.name}: the button stays under the pointer`,
-      ).toEqual({ x: before!.x, width: before!.width, height: before!.height });
+      // Chromium can round a transformed edge a few ten-thousandths of a pixel differently.
+      for (const axis of ['x', 'width', 'height'] as const) {
+        expect(after![axis], `${screen.name}: the button keeps its ${axis}`).toBeCloseTo(before![axis], 2);
+      }
       // Allow only the button's 1px :active press-shift transform while proving no layout shift.
       expect(after!.y, `${screen.name}: the button stays under the pointer`).toBeGreaterThanOrEqual(
         before!.y,
@@ -1264,6 +1291,15 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await page.getByTestId('ribbon-style-presets').click();
     await name.fill('House Octavo');
     await description.fill('Draft description');
+    const cancelPreset = preset.getByTestId('preset-dialog-close');
+    await cancelPreset.click();
+    await expect(preset.getByTestId('dialog-dirty-keep')).toBeFocused();
+    await expect(preset.getByTestId('preset-export-submit')).toHaveCount(0);
+    await page.keyboard.down('Escape');
+    await expect(cancelPreset).toBeFocused();
+    await page.keyboard.down('Escape');
+    await page.keyboard.up('Escape');
+    await expect(cancelPreset).toBeFocused();
     await expectEveryExitAsks(preset, async () => {
       await expect(name).toHaveValue('House Octavo');
       await expect(description).toHaveValue('Draft description');

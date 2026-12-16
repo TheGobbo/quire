@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { StructureReport } from '@/client/types';
-import { humanizeError } from '@/client/humanizeError';
-import studioStyles from '@/components/studio.module.css';
+import { QuireError, type StructureReport } from '@/client/types';
+import { formatBookChanges, humanizeError } from '@/client/humanizeError';
+import { FullTreeDialog } from '@/features/FullTreeDialog';
+import treeStyles from '@/features/FullTreeDialog.module.css';
 import { useDirtyGuard, useDirtyState, useReportDirty } from '@/features/useDirtyGuard';
 import { useI18n } from '@/i18n';
 import { activeModalOf, useStudioShallow } from '@/state/studioStore';
-import { QBadge, QButton, QDialog, QOptionsDialog, usePhoneLayout } from '@/ui';
+import { QBadge, QButton, QOptionsDialog, usePhoneLayout } from '@/ui';
 import { TriangleAlert } from '@/ui/icons';
 import {
   buildSplitsSections,
@@ -21,36 +22,10 @@ import styles from './Splits.module.css';
 // The shell's stage needs the xl frame's definite height to give the chapter list its room.
 const DIALOG_SIZE = 'xl';
 
-/** Shown while the dialog reads the complete literary tree, or why it could not. */
-function SplitBooksLoading({ error, onClose }: { error: unknown; onClose: () => void }) {
-  const { t } = useI18n();
-  return (
-    <QDialog
-      open
-      onOpenChange={(open) => {
-        if (!open) onClose();
-      }}
-      title={t('structure.explicitTitle')}
-      size={DIALOG_SIZE}
-      testId="split-books-dialog"
-    >
-      {error ? (
-        <div className={styles.statusError} role="alert" data-testid="split-books-load-error">
-          <TriangleAlert size={13} aria-hidden="true" />
-          <span>{humanizeError(error, t).message}</span>
-        </div>
-      ) : (
-        <div className={studioStyles.optHint} role="status" data-testid="split-books-loading">
-          {t('pane.loadingChapters')}
-        </div>
-      )}
-    </QDialog>
-  );
-}
-
 interface SplitBooksEditorProps {
   structure: StructureReport;
   initialTargetPages?: number;
+  onRefresh?: () => void;
   onClose: () => void;
 }
 
@@ -58,7 +33,7 @@ interface SplitBooksEditorProps {
  * Split into Books on the options shell without a rail: the settings beside the to-scale volume
  * bar, the chapter list under the bar (after the settings on a phone), and Cancel / Apply.
  */
-function SplitBooksEditor({ structure, initialTargetPages, onClose }: SplitBooksEditorProps) {
+function SplitBooksEditor({ structure, initialTargetPages, onRefresh, onClose }: SplitBooksEditorProps) {
   const i18n = useI18n();
   const { t } = i18n;
   const phone = usePhoneLayout();
@@ -125,10 +100,19 @@ function SplitBooksEditor({ structure, initialTargetPages, onClose }: SplitBooks
     after: phone ? <SplitsList editor={editor} /> : undefined,
   });
 
-  const statusNote = editor.previewError ? (
-    <span className={styles.statusError} role="alert" data-testid="splits-preview-error">
+  const refresh = applying ? undefined : onRefresh;
+  const previewMessage = () => {
+    if (refresh) return t('errors.stalePreview');
+    const { hasDraftError, previewError } = editor;
+    if (!hasDraftError && previewError instanceof QuireError && previewError.detail.reason === 'missing_book_title') {
+      return t('errors.splitSuggestionTitle');
+    }
+    return humanizeError(previewError, t).message;
+  };
+  const statusNote = refresh || editor.previewError ? (
+    <span className={treeStyles.statusError} role="alert" data-testid="splits-preview-error">
       <TriangleAlert size={13} aria-hidden="true" />
-      <span>{humanizeError(editor.previewError, t).message}</span>
+      <span>{previewMessage()}</span>
     </span>
   ) : editor.unassignedNonBoilerplate.length > 0 ? (
     <span className={styles.statusWarn} data-testid="splits-unassigned-note">
@@ -159,7 +143,8 @@ function SplitBooksEditor({ structure, initialTargetPages, onClose }: SplitBooks
       title={t('structure.explicitTitle')}
       size={DIALOG_SIZE}
       testId="split-books-dialog"
-      dirtyGuard={applying ? undefined : dirtyGuard}
+      dismissDisabled={applying}
+      dirtyGuard={dirtyGuard}
       ariaBusy={applying}
       sections={sections}
       values={values}
@@ -183,9 +168,9 @@ function SplitBooksEditor({ structure, initialTargetPages, onClose }: SplitBooks
                 pending={editor.anyPending}
                 disabled={applying}
                 linkedControl={activePart}
+                shownBook={editor.shownBook}
                 linkedBookIdx={editor.linkedBookIdx}
                 linkedLeafIdx={editor.linkedLeafIdx}
-                activeOverviewBookIdx={editor.activeOverviewBookIdx}
                 visibleLeafRange={editor.visibleLeafRange}
                 onMoveHandle={editor.moveHandle}
                 onRemoveHandle={editor.removeHandle}
@@ -230,7 +215,13 @@ function SplitBooksEditor({ structure, initialTargetPages, onClose }: SplitBooks
         }),
       }}
       footer={{
-        end: ({ requestClose }) => (
+        start: !refresh && editor.draftCurrent && editor.impact.length > 0 ? (
+          <span className={styles.statusWarn} role="status" data-testid="splits-impact">
+            <TriangleAlert size={13} aria-hidden="true" />
+            <span>{formatBookChanges(editor.impact, i18n)}</span>
+          </span>
+        ) : undefined,
+        end: ({ requestClose, requestGuard }) => (
           <>
             <QButton
               variant="secondary"
@@ -243,18 +234,29 @@ function SplitBooksEditor({ structure, initialTargetPages, onClose }: SplitBooks
             >
               {t('common.cancel')}
             </QButton>
-            <QButton
-              variant="primary"
-              size="sm"
-              disabled={!editor.isDirty}
-              busy={applying}
-              reserveBusyWidth
-              title={!editor.isDirty ? t('tip.nothingToSave') : undefined}
-              testId="confirm-split-books"
-              onClick={() => void editor.apply()}
-            >
-              {t('common.apply')}
-            </QButton>
+            {refresh ? (
+              <QButton
+                variant="primary"
+                size="sm"
+                testId="refresh-split-books"
+                onClick={() => requestGuard(refresh)}
+              >
+                {t('common.refresh')}
+              </QButton>
+            ) : (
+              <QButton
+                variant="primary"
+                size="sm"
+                disabled={!editor.isDirty || (!editor.draftCurrent && !editor.hasDraftError) || editor.draftPending}
+                busy={applying}
+                reserveBusyWidth
+                title={!editor.isDirty ? t('tip.nothingToSave') : undefined}
+                testId="confirm-split-books"
+                onClick={() => void editor.apply()}
+              >
+                {t(editor.hasDraftError ? 'pane.retryLoadChapters' : 'common.apply')}
+              </QButton>
+            )}
           </>
         ),
       }}
@@ -264,43 +266,17 @@ function SplitBooksEditor({ structure, initialTargetPages, onClose }: SplitBooks
 
 /** Split into Books (`DA-10`): one dialog for suggested and hand-placed splits. */
 export function SplitBooksDialog() {
-  const { structure, splitEditorRequest, closeSplitEditor, client, projectGen } = useStudioShallow(
+  const { t } = useI18n();
+  const { structure, splitEditorRequest, closeSplitEditor } = useStudioShallow(
     (s) => ({
       structure: s.structure,
       splitEditorRequest: activeModalOf(s, 'splitBooks'),
       closeSplitEditor: s.closeSplitEditor,
-      client: s.client,
-      projectGen: s.projectGen,
     }),
   );
 
+  const [source, setSource] = useState(structure);
   const openerRef = useRef<HTMLElement | null>(null);
-
-  // The dialog places every chapter, so a truncated tree window is read in full for the dialog
-  // alone: the Studio's chapter tree keeps its window, and nothing is left loaded after Cancel.
-  const needsFullTree = Boolean(splitEditorRequest && structure?.tree_truncated);
-  const totalNodes = structure?.total_nodes ?? 0;
-  const [fullTree, setFullTree] = useState<{
-    request: object;
-    gen: number;
-    report?: StructureReport;
-    error?: unknown;
-  } | null>(null);
-  useEffect(() => {
-    if (!needsFullTree || !client || !splitEditorRequest) return;
-    let live = true;
-    client.inspectStructure(0, totalNodes + 1).then(
-      (report) => {
-        if (live) setFullTree({ request: splitEditorRequest, gen: projectGen, report });
-      },
-      (error: unknown) => {
-        if (live) setFullTree({ request: splitEditorRequest, gen: projectGen, error });
-      },
-    );
-    return () => {
-      live = false;
-    };
-  }, [needsFullTree, client, splitEditorRequest, totalNodes, projectGen]);
 
   useEffect(() => {
     if (splitEditorRequest) {
@@ -310,7 +286,6 @@ export function SplitBooksDialog() {
   }, [splitEditorRequest]);
 
   const closeAndReturnFocus = () => {
-    setFullTree(null);
     closeSplitEditor();
     window.requestAnimationFrame(() => {
       const target = openerRef.current;
@@ -322,18 +297,24 @@ export function SplitBooksDialog() {
     });
   };
 
-  if (!splitEditorRequest || !structure || !structure.capabilities.can_split_volumes) return null;
-  const full =
-    fullTree?.request === splitEditorRequest && fullTree.gen === projectGen ? fullTree : null;
-  if (structure.tree_truncated && !full?.report) {
-    return <SplitBooksLoading error={full?.error ?? null} onClose={closeAndReturnFocus} />;
-  }
-
+  if (!splitEditorRequest || !source || !structure || !structure.capabilities.can_split_volumes) return null;
   return (
-    <SplitBooksEditor
-      structure={structure.tree_truncated && full?.report ? full.report : structure}
-      initialTargetPages={splitEditorRequest.targetPages}
+    <FullTreeDialog
+      key={source.state_version}
+      source={source}
+      title={t('structure.explicitTitle')}
+      testId="split-books"
+      size={DIALOG_SIZE}
       onClose={closeAndReturnFocus}
-    />
+    >
+      {(full) => (
+        <SplitBooksEditor
+          structure={full}
+          initialTargetPages={splitEditorRequest.targetPages}
+          onRefresh={structure.state_version > full.state_version ? () => setSource(structure) : undefined}
+          onClose={closeAndReturnFocus}
+        />
+      )}
+    </FullTreeDialog>
   );
 }

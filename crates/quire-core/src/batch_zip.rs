@@ -196,13 +196,25 @@ fn validate_zip_entry_path(raw: &str) -> Result<(), String> {
 
 /// Reads a ZIP archive of replacement illustrations in memory under strict `L5`/`L8` bounds.
 pub fn extract_asset_batch_zip(zip_bytes: &[u8]) -> Result<Vec<ExtractedBatchEntry>, String> {
-    extract_asset_batch_zip_with_limits(zip_bytes, MAX_IMAGE_ASSET_BYTES, MAX_BATCH_INPUT_BYTES)
+    let mut remaining = MAX_BATCH_INPUT_BYTES;
+    extract_asset_batch_zip_with_limits(zip_bytes, MAX_IMAGE_ASSET_BYTES, &mut remaining)
 }
 
-fn extract_asset_batch_zip_with_limits(
+/// Loose files and inflated entries draw from the same budget in selection order.
+pub(crate) fn charge_batch_bytes(remaining: &mut usize, bytes: usize) -> Result<(), String> {
+    *remaining = remaining.checked_sub(bytes).ok_or_else(|| {
+        format!(
+            "batch exceeds maximum total uncompressed size limit of {} MiB",
+            MAX_BATCH_INPUT_BYTES / (1024 * 1024)
+        )
+    })?;
+    Ok(())
+}
+
+pub(crate) fn extract_asset_batch_zip_with_limits(
     zip_bytes: &[u8],
     per_entry_cap: usize,
-    max_total_inflate: usize,
+    remaining: &mut usize,
 ) -> Result<Vec<ExtractedBatchEntry>, String> {
     if zip_bytes.is_empty() {
         return Err("empty ZIP archive (0 bytes)".into());
@@ -266,7 +278,6 @@ fn extract_asset_batch_zip_with_limits(
         ));
     }
 
-    let mut remaining_inflate_budget = max_total_inflate;
     let mut out = Vec::with_capacity(pending.len());
 
     for item in pending {
@@ -301,7 +312,7 @@ fn extract_asset_batch_zip_with_limits(
             continue;
         }
 
-        let read_limit = per_entry_cap.min(remaining_inflate_budget);
+        let read_limit = per_entry_cap.min(*remaining);
         let initial_cap = declared.min(read_limit).min(4 * 1024 * 1024);
         let mut buf = Vec::with_capacity(initial_cap);
         let mut limited = entry.take((read_limit as u64).saturating_add(1));
@@ -315,13 +326,7 @@ fn extract_asset_batch_zip_with_limits(
         // Charge EVERY inflated byte against the strict global inflate budget (including entries
         // whose actual stream overflows their declared size into `too_large`) so a crafted small
         // ZIP cannot trigger multi-GiB inflate CPU amplification.
-        if buf.len() > remaining_inflate_budget {
-            return Err(format!(
-                "ZIP archive exceeds maximum total uncompressed size limit of {} MiB",
-                MAX_BATCH_INPUT_BYTES / (1024 * 1024)
-            ));
-        }
-        remaining_inflate_budget = remaining_inflate_budget.saturating_sub(buf.len());
+        charge_batch_bytes(remaining, buf.len())?;
 
         if buf.len() > per_entry_cap {
             let reported_size = declared.max(buf.len());
@@ -474,19 +479,20 @@ mod tests {
         assert_eq!(entries[0].size_bytes, declared_bytes as usize);
 
         // 2. Every inflated byte across all entries is charged against the strict global inflate
-        // budget (`max_total_inflate`), even when each individual entry fits under `per_entry_cap`.
+        // budget, even when each individual entry fits under `per_entry_cap`.
         let payload = vec![b'A'; 1000];
         let multi = make_zip(&[
             ("b1.png", &payload),
             ("b2.png", &payload),
             ("b3.png", &payload),
         ]);
-        let err = extract_asset_batch_zip_with_limits(&multi, 1024, 2500).unwrap_err();
+        let err = extract_asset_batch_zip_with_limits(&multi, 1024, &mut 2500).unwrap_err();
         assert!(
             err.contains("total uncompressed size limit"),
             "unexpected error: {err}"
         );
-        let ok = extract_asset_batch_zip_with_limits(&multi, 1024, 3000).expect("within budget");
+        let ok =
+            extract_asset_batch_zip_with_limits(&multi, 1024, &mut 3000).expect("within budget");
         assert_eq!(ok.len(), 3);
         assert!(ok.iter().all(|e| !e.too_large && e.bytes.len() == 1000));
 
@@ -494,6 +500,29 @@ mod tests {
         // immediately on the first entry instead of inflating unboundedly.
         let mut spoofed = make_zip(&[("bomb.png", &vec![b'Z'; 4096])]);
         patch_zip_declared_uncompressed_size(&mut spoofed, 16);
-        assert!(extract_asset_batch_zip_with_limits(&spoofed, 1024, 2500).is_err());
+        assert!(extract_asset_batch_zip_with_limits(&spoofed, 1024, &mut 2500).is_err());
+    }
+
+    #[test]
+    fn loose_files_and_inflated_bytes_share_a_budget_in_either_order() {
+        let zip = make_zip(&[("a.png", b"123"), ("b.png", b"4567")]);
+        for loose_bytes in [0, 1, 17, 1024] {
+            for limit in [loose_bytes + 6, loose_bytes + 7, loose_bytes + 8] {
+                for zip_first in [false, true] {
+                    let mut remaining = limit;
+                    let result = [zip_first, !zip_first].into_iter().try_for_each(|is_zip| {
+                        if is_zip {
+                            extract_asset_batch_zip_with_limits(&zip, 8, &mut remaining).map(|_| ())
+                        } else {
+                            charge_batch_bytes(&mut remaining, loose_bytes)
+                        }
+                    });
+                    assert_eq!(result.is_ok(), limit >= loose_bytes + 7);
+                    if result.is_ok() {
+                        assert_eq!(remaining, limit - loose_bytes - 7);
+                    }
+                }
+            }
+        }
     }
 }

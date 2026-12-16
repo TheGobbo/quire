@@ -162,6 +162,17 @@ test.describe('Exit Doors manuscript export (EPUB, DOCX, Markdown, Typst)', () =
       expect(clipText).toContain('Exit Doors Proof');
     }
 
+    // Plain HTTP may only have the temporary-textarea copy path.
+    await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { value: undefined }));
+    await copyBtn.press('Enter');
+    await expect(copyBtn).toBeFocused();
+    const submit = page.getByTestId('export-manuscript-submit');
+    await submit.evaluate((button) => {
+      document.addEventListener('copy', () => button.focus(), { once: true });
+    });
+    await copyBtn.press('Enter');
+    await expect(submit).toBeFocused();
+
     // 4. Switch to Self-Contained Typst Source (.zip): scope locks to single physical volume.
     await page.getByTestId('export-format-typst_bundle').click();
     await expect(page.getByTestId('export-scope-typst-note')).toBeVisible();
@@ -188,6 +199,74 @@ test.describe('Exit Doors manuscript export (EPUB, DOCX, Markdown, Typst)', () =
     expect(typstNames.some((n) => n.startsWith('assets/'))).toBe(true);
     const readme = typstEntries.find((e) => e.name === 'README.txt')!.data.toString('utf8');
     expect(readme).toContain('0.15.1');
+  });
+
+  test('each new export report scrolls into the phone sheet without taking keyboard focus', async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('quire.locale', 'de'));
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await openStudio(page, { width: 320, height: 640 });
+    const title = 'Folio'.repeat(14);
+    await importEpubFromWelcome(page, 'folio.epub', buildSampleEpub({ title, chapters: 2 }), title);
+    const id = (name: string) => page.getByTestId(name);
+    await id('ribbon-tab-file').click();
+    await id('ribbon-export-manuscript').click();
+    await id('export-format-markdown').click();
+    const scopeEdge = await id('export-scope-control').evaluate((el) => el.getBoundingClientRect().right);
+    for (const group of [/^export-format-/, /^export-opt-/]) {
+      const edges = await id('export-manuscript-dialog')
+        .getByTestId(group)
+        .evaluateAll((controls) => controls.map((el) => el.getBoundingClientRect().right));
+      expect(edges.length, String(group)).toBeGreaterThan(0);
+      for (const edge of edges) expect(Math.abs(edge - scopeEdge), String(group)).toBeLessThanOrEqual(1);
+    }
+    await id('export-opt-bundle-images').click();
+    const submit = id('export-manuscript-submit');
+    const report = id('export-manuscript-report');
+    const exportAndCheck = async () => {
+      const [download] = await Promise.all([page.waitForEvent('download'), submit.press('Enter')]);
+      await expect(report).toBeInViewport({ ratio: 0.99 });
+      const lastNote = report.getByRole('listitem').last();
+      expect(await lastNote.evaluate((el) => {
+        const { left, width, bottom } = el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(left + width / 2, bottom - 1));
+      }), 'no receipt covers the last note').toBe(true);
+      const filename = download.suggestedFilename();
+      await expect(report).toContainText(filename);
+      expect(await id('toast-stack').innerText()).not.toContain(filename);
+      await expect(submit).toBeFocused();
+    };
+    await exportAndCheck();
+    await id('export-format-epub').click();
+    await expect(report).toBeHidden();
+    await id('export-format-markdown').click();
+    await exportAndCheck();
+  });
+
+  test('the excluded count matches the chapters restored to EPUB beyond the loaded outline', async ({ page }) => {
+    await openStudio(page);
+    const title = 'Long manuscript';
+    const sample = buildSampleEpub({ title, chapters: 240, paragraphsPerChapter: 1, includeBoilerplate: true });
+    await importEpubFromWelcome(page, 'long.epub', sample, title);
+    await expect(page.getByTestId('btn-load-more-nodes')).toHaveCount(1);
+    await page.getByTestId('ribbon-tab-file').click();
+
+    const exportCount = async (includeExcluded: boolean) => {
+      await page.getByTestId('ribbon-export-manuscript').click();
+      const dialog = page.getByTestId('export-manuscript-dialog');
+      await expect(dialog).toContainText('Include 2 excluded chapters');
+      if (includeExcluded) await dialog.getByTestId('export-opt-include-excluded').click();
+      const [download] = await Promise.all([
+        page.waitForEvent('download'),
+        dialog.getByTestId('export-manuscript-submit').click(),
+      ]);
+      await expect(dialog).toBeHidden();
+      const entries = extractZipEntries(await readDownloadBuffer(download));
+      return entries.filter(({ name }) => name.startsWith('OEBPS/text/') && name.endsWith('.xhtml')).length;
+    };
+
+    const printed = await exportCount(false);
+    expect(printed).toBe(240);
+    expect(await exportCount(true)).toBe(printed + 2);
   });
 
   test('gates manuscript export on PDF-source projects in ribbon and Command Palette', async ({

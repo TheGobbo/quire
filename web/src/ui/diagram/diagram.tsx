@@ -29,6 +29,7 @@ export interface DiagramBookProps {
   className?: string;
   testId?: string;
   ariaLabel?: string;
+  tip?: string;
   children?: ReactNode;
 }
 
@@ -41,6 +42,7 @@ export function DiagramBook({
   className,
   testId,
   ariaLabel,
+  tip,
   children,
 }: DiagramBookProps) {
   const e = scale.edge;
@@ -60,6 +62,9 @@ export function DiagramBook({
       role={ariaLabel ? 'img' : undefined}
       data-testid={testId}
       aria-label={ariaLabel}
+      aria-description={tip}
+      data-q-tip={tip}
+      tabIndex={tip ? 0 : undefined}
     >
       <div className={styles.dgIn}>{children}</div>
     </div>

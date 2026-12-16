@@ -1,21 +1,25 @@
 import { describe, expect, it } from 'vitest';
 import { toStructuredList } from '@/client/humanizeError';
-import type { ChapterView, ImageDiagnostic, StructureDecision, WarningCode } from '@/client/types';
+import type { ImageDiagnostic, StructureDecision, WarningCode, WarningDetail } from '@/client/types';
 import { createTranslator, defaultTranslator } from '@/i18n';
 import deMessages from '@/i18n/locales/de.json';
 import esMessages from '@/i18n/locales/es.json';
 import frMessages from '@/i18n/locales/fr.json';
 import ptBrMessages from '@/i18n/locales/pt-BR.json';
 import { makeTestImageDiagnostic } from '@/state/store/testFixtures';
+import { makeEpubReport } from '@/state/store/testHarness';
 import {
+  type GuidedWarningAction,
   activeImageWarnings,
+  activeTypesetWarnings,
+  isOversizedImage,
   buildImportReport,
   collectEngineWarnings,
   dpiSeverityLabel,
-  extractOpeningLetter,
+  exportPreflightEngineWarnings,
   imageRoleLabel,
   imageWarningHint,
-  inferInitialLetter,
+  overrideWarningNode,
   structureDecisionRows,
   structurePolicyOptions,
   warningActionsFor,
@@ -33,21 +37,81 @@ const fr = frI18n.t;
 const de = deI18n.t;
 
 describe('inspectorWarnings', () => {
-  it('routes every actionable WarningCode to its target tab, selector, and modal flag', () => {
+  it('warns about a deliberate exclusion only while that chapter is open', () => {
+    const structure = makeEpubReport();
+    const [excluded, printed] = structure.tree;
+    const divider = { ...printed, id: 3, title: 'Part', children: [excluded, printed] };
+    structure.tree = [divider];
+    structure.volumes[0].node_ids = [printed.id];
+    for (const kind of ['reading', 'imposed'] as const) {
+      const warnings = (selectedNodeId: number | null) =>
+        exportPreflightEngineWarnings(kind, { selection: { structure, selectedNodeId } }, enI18n);
+      expect(warnings(excluded.id)).toMatchObject([{
+        uiKind: 'excluded', message: expect.stringContaining(excluded.title),
+      }]);
+      for (const id of [null, printed.id, divider.id]) expect(warnings(id)).toEqual([]);
+    }
+  });
+
+  it('shows a single actionable entry for each oversized image, with no block when hidden', () => {
+    const image = makeTestImageDiagnostic({
+      asset_id: 'plate.png',
+      placement: 'inline',
+      severity: 'critical',
+      effective_dpi: null,
+      raster_overflow: { width_px: 12000, height_px: 9000, max_pixels: 61_000_000 },
+    });
+    expect(isOversizedImage(image)).toBe(true);
+    for (const tr of [t, pt, es, fr, de]) {
+      expect(imageWarningHint(image, tr)).toBe(tr('images.pixelLimitHint', {
+        width: 12000, height: 9000, max: 61,
+      }));
+      const hidden = { ...image, placement: 'hidden' as const };
+      expect(isOversizedImage(hidden)).toBe(false);
+      expect(imageWarningHint(hidden, tr)).toBeNull();
+    }
+    const warnings = ['plate.png', 'other.png'].map((asset_id) => ({
+      code: 'general' as const,
+      detail: { kind: 'unreadable_image' as const, asset_id, chapter_title: 'Opening' },
+      informational: false,
+      message: asset_id,
+    }));
+    const diagnostics = { warnings: [], structured_warnings: warnings, image_warnings: [image] };
+    expect(activeTypesetWarnings({ diagnostics })).toEqual([warnings[1]]);
+    expect(collectEngineWarnings({ diagnostics, imposedOutput: diagnostics }, enI18n)).toEqual([warnings[1]]);
+  });
+
+  it('routes every actionable WarningCode to its target tab, selector, and dialog', () => {
     const cases: Array<{
       code: WarningCode;
       expectedTabs: string[];
-      openImposeOptions?: boolean;
-      openAssets?: boolean;
+      dialog?: GuidedWarningAction['dialog'];
     }> = [
-      { code: 'trim_marks_suppressed', expectedTabs: ['impose', 'typeset'] },
-      { code: 'pages_scaled_down', expectedTabs: ['typeset', 'impose', 'impose'], openImposeOptions: true },
+      { code: 'trim_marks_suppressed', expectedTabs: ['impose', 'impose'], dialog: 'imposeOptions' },
+      { code: 'mixed_size_marks_suppressed', expectedTabs: ['impose', 'impose'], dialog: 'imposeOptions' },
+      { code: 'sewing_tape_ignored', expectedTabs: ['impose'], dialog: 'imposeOptions' },
+      { code: 'page_sides_swapped', expectedTabs: ['impose'], dialog: 'imposeOptions' },
+      { code: 'creep_limited', expectedTabs: ['impose'], dialog: 'imposeOptions' },
+      { code: 'creep_clips_page', expectedTabs: ['impose'], dialog: 'imposeOptions' },
+      { code: 'back_page_clipped', expectedTabs: ['impose', 'impose'], dialog: 'imposeOptions' },
+      { code: 'back_marks_clipped', expectedTabs: ['impose', 'impose'], dialog: 'imposeOptions' },
+      { code: 'spine_bounds_suppressed', expectedTabs: ['impose'], dialog: 'imposeOptions' },
+      { code: 'collation_marks_dense', expectedTabs: ['impose'], dialog: 'imposeOptions' },
+      { code: 'collation_marks_obscured', expectedTabs: ['impose', 'impose'], dialog: 'imposeOptions' },
+      { code: 'sewing_marks_suppressed', expectedTabs: ['impose'], dialog: 'imposeOptions' },
+      { code: 'pages_scaled_down', expectedTabs: ['typeset', 'impose', 'impose'], dialog: 'imposeOptions' },
       { code: 'inner_gutter_narrow', expectedTabs: ['typeset'] },
-      { code: 'missing_glyphs', expectedTabs: ['file'], openAssets: true },
-      { code: 'creep_excessive', expectedTabs: ['impose'], openImposeOptions: true },
-      { code: 'page_range_applied', expectedTabs: ['impose'], openImposeOptions: true },
-      { code: 'page_range_invalid', expectedTabs: ['impose'], openImposeOptions: true },
-      { code: 'custom_signatures_mismatch', expectedTabs: ['impose'], openImposeOptions: true },
+      { code: 'outer_margins_narrow', expectedTabs: ['typeset', 'typeset', 'typeset'] },
+      { code: 'mixed_page_sizes', expectedTabs: ['impose'], dialog: 'imposeOptions' },
+      { code: 'vertical_writing_fallback', expectedTabs: ['typeset'], dialog: 'bookOptions' },
+      { code: 'chapter_folio_overlap', expectedTabs: ['typeset', 'typeset'], dialog: 'bookOptions' },
+      { code: 'missing_glyphs', expectedTabs: ['file'], dialog: 'assets' },
+      { code: 'creep_excessive', expectedTabs: ['impose'], dialog: 'imposeOptions' },
+      { code: 'page_range_applied', expectedTabs: ['impose'], dialog: 'imposeOptions' },
+      { code: 'page_range_invalid', expectedTabs: ['impose'], dialog: 'imposeOptions' },
+      { code: 'custom_signatures_mismatch', expectedTabs: ['impose'], dialog: 'imposeOptions' },
+      { code: 'uniform_signature_padding', expectedTabs: ['impose'], dialog: 'signatures' },
+      { code: 'empty_signature_pass', expectedTabs: ['impose'], dialog: 'imposeOptions' },
       { code: 'sheet_orientation_mismatch', expectedTabs: ['impose'] },
       { code: 'general', expectedTabs: [] },
     ];
@@ -55,12 +119,62 @@ describe('inspectorWarnings', () => {
     for (const c of cases) {
       const parsed = warningActionsFor({ code: c.code, message: `msg for ${c.code}` }, enI18n);
       expect(parsed.actions.map((a) => a.tab)).toEqual(c.expectedTabs);
-      if (c.openImposeOptions) {
-        expect(parsed.actions.some((a) => a.openImposeOptions)).toBe(true);
-      }
-      if (c.openAssets) {
-        expect(parsed.actions.some((a) => a.openAssets)).toBe(true);
-      }
+      if (c.dialog) expect(parsed.actions.map((a) => a.dialog)).toContain(c.dialog);
+      else expect(parsed.actions.every((a) => !a.dialog)).toBe(true);
+    }
+  });
+
+  it('links every affected edge using the threshold reported by the engine', () => {
+    const edges = ['outer', 'top', 'bottom'];
+    for (let mask = 1; mask < 8; mask++) {
+      const [outer_mm, top_mm, bottom_mm] = edges.map((_, index) => mask & (1 << index) ? 6 : 7);
+      const result = warningActionsFor({
+        code: 'outer_margins_narrow', message: '',
+        detail: { kind: 'outer_margins_narrow', outer_mm, top_mm, bottom_mm, min_mm: 7 },
+      }, enI18n);
+      expect(result.actions.map((action) => action.selector)).toEqual(
+        edges.filter((_, index) => mask & (1 << index)).map((edge) => `[data-testid="input-margin-${edge}"]`),
+      );
+    }
+  });
+
+  it('keeps text flow and binding separate and never points to another book’s controls', () => {
+    const text = '[data-testid="select-text-direction"]';
+    const binding = '[data-testid="select-page-direction"]';
+    const target = (detail: WarningDetail) =>
+      warningActionsFor({ code: 'general', message: '', detail }, enI18n, { activeVolumeId: 2 });
+    const selectors = (detail: WarningDetail) => target(detail).actions.map((action) => action.selector);
+    expect(selectors({ kind: 'body_script_direction_mismatch', rtl_text: false, rtl_letters: 200, ltr_letters: 0 }))
+      .toEqual([text]);
+    expect(selectors({ kind: 'text_page_direction_mismatch', rtl_text: true })).toEqual([text, binding]);
+    expect(selectors({ kind: 'book_rtl_direction_mismatch', lang: 'ar', volume_id: 2 })).toEqual([text, binding]);
+    expect(selectors({ kind: 'book_rtl_text_direction_mismatch', lang: 'ar' })).toEqual([text]);
+    for (const [text_rtl, page_rtl] of [[false, true], [true, false], [false, false]]) {
+      const detail = { kind: 'book_rtl_direction_mismatch', lang: 'ar', volume_id: 2, text_rtl, page_rtl } as const;
+      const expected = [text_rtl ? null : text, page_rtl ? null : binding].filter(Boolean);
+      expect(selectors(detail)).toEqual(expected);
+      const structured_warnings = [{ detail, message: '', code: 'general' as const, informational: false }];
+      expect(collectEngineWarnings({
+        structure: { import_warnings: [], warnings: [], structured_warnings },
+        diagnostics: { warnings: [], structured_warnings },
+      }, enI18n)).toHaveLength(1);
+    }
+    expect(target({ kind: 'book_rtl_direction_mismatch', lang: 'ar', volume_id: 1 }))
+      .toMatchObject({ switchToVolume: 1, actions: [] });
+  });
+
+  it('names unavailable families and offers font upload for the affected role or style', () => {
+    const family = 'Folio Serif';
+    for (const detail of [
+      { kind: 'font_fallback', requested_font: family, loaded_fonts: 'Other Serif' },
+      { kind: 'chapter_heading_font_fallback', requested_font: family },
+      { kind: 'drop_cap_font_fallback', requested_font: family },
+      { kind: 'monospace_font_fallback', requested_font: family },
+      { kind: 'font_missing_style_face', font_family: family, italic: true },
+    ] as const) {
+      const parsed = warningActionsFor({ code: 'general', message: '', detail }, enI18n);
+      expect(parsed.text).toContain(family);
+      expect(parsed.actions).toMatchObject([{ dialog: 'assets', selector: '[data-testid="assets-upload-font"]' }]);
     }
   });
 
@@ -77,50 +191,74 @@ describe('inspectorWarnings', () => {
     ]);
   });
 
-  it('infers woodcut initial letters and extracts the first body letter of a chapter', () => {
-    expect(inferInitialLetter('init-a')).toBe('A');
-    expect(inferInitialLetter('dropcap_B')).toBe('B');
-    expect(inferInitialLetter('C_ornate')).toBe('C');
-    expect(inferInitialLetter('1234')).toBeNull();
-
-    const ch: ChapterView = {
-      node_id: 1,
-      title: 'Chapter 1',
-      kind: 'chapter',
-      word_count: 10,
-      total_blocks: 4,
-      blocks: [
-        { index: 0, kind: 'heading', text: 'Title' },
-        { index: 1, kind: 'image', text: '' },
-        { index: 2, kind: 'paragraph', text: 'For every careful reader', align: 'center' },
-        { index: 3, kind: 'paragraph', text: '“Once upon a time…”' },
-      ],
+  it('ties binding advice to the requested file, signature and source page', () => {
+    const gutter = { code: 'inner_gutter_narrow', message: '', informational: false } as const;
+    const reading = {
+      ...gutter,
+      detail: { kind: 'inner_gutter_narrow', inner_mm: 7, spine_mm: 4, recommended_mm: 8 },
+    } as const;
+    const folded = {
+      ...gutter,
+      page: 7,
+      detail: {
+        kind: 'printed_gutter_narrow' as const, inner_mm: 1, spine_mm: 46, recommended_mm: 20.1,
+        signature_margins: [
+          { signature: 1, page: 7, inner_mm: 1, uses_outer: false },
+          { signature: 3, page: 2, inner_mm: 12, uses_outer: true },
+        ],
+      },
     };
-    expect(extractOpeningLetter(ch)).toBe('O');
-    expect(extractOpeningLetter(null)).toBeNull();
-
-    // Whatever non-paragraph blocks open the chapter, in any order, the letter comes from the
-    // first unaligned paragraph after them.
-    const openers: ChapterView['blocks'] = [
-      { index: 0, kind: 'preformatted', text: 'int main() {' },
-      { index: 0, kind: 'blockquote', text: 'Quoted epigraph' },
-      { index: 0, kind: 'unordered_list', text: 'item one' },
-      { index: 0, kind: 'ordered_list', text: 'numbered' },
-      { index: 0, kind: 'table', text: 'cell' },
-      { index: 0, kind: 'heading', text: 'Heading' },
-      { index: 0, kind: 'paragraph', text: 'Right aligned', align: 'right' },
-    ];
-    for (let mask = 0; mask < 1 << openers.length; mask += 1) {
-      const lead = openers.filter((_, i) => mask & (1 << i));
-      const blocks = [...lead, { index: 0, kind: 'paragraph', text: '“velvet night' }].map(
-        (b, index) => ({ ...b, index }),
-      );
-      expect(extractOpeningLetter({ ...ch, blocks, total_blocks: blocks.length })).toBe('V');
+    const spine = { code: 'spine_thick', message: '', informational: false } as const;
+    const printedSpine = {
+      ...spine,
+      detail: { kind: 'printed_spine_thick', spine_mm: 46, limit_mm: 40, is_pdf: false },
+    } as const;
+    const readingSpine = {
+      ...spine,
+      detail: { kind: 'spine_thick', spine_mm: 70, limit_mm: 40, is_pdf: false },
+    } as const;
+    const sources = {
+      diagnostics: { warnings: [], structured_warnings: [reading, readingSpine, folded, printedSpine] },
+      imposedOutput: { warnings: [], structured_warnings: [folded, printedSpine] },
+    };
+    expect(exportPreflightEngineWarnings('reading', sources, enI18n)).toEqual([reading, readingSpine]);
+    expect(exportPreflightEngineWarnings('imposed', sources, enI18n)).toEqual([folded, printedSpine]);
+    const reprint = (signatureIndex: number) => exportPreflightEngineWarnings(
+      'imposed', sources, enI18n, { type: 'signature', signatureIndex },
+    );
+    expect(reprint(1)[0]).toMatchObject({ page: 7, detail: { inner_mm: 1 } });
+    expect(reprint(2)).toEqual([printedSpine]);
+    expect(reprint(3)[0]).toMatchObject({ page: 2, detail: { inner_mm: 12 } });
+    for (const i18n of [enI18n, ptI18n, esI18n, frI18n, deI18n]) {
+      expect(warningActionsFor(reprint(1)[0], i18n).actions[0].selector).toContain('input-margin-inner');
+      expect(warningActionsFor(reprint(3)[0], i18n).actions[0].selector).toContain('input-margin-outer');
     }
+    expect(collectEngineWarnings(sources, enI18n)).toHaveLength(4);
+    const same = { ...reading, detail: { ...reading.detail, inner_mm: 1, spine_mm: 46, recommended_mm: 20.1 } };
+    expect(collectEngineWarnings({
+      diagnostics: { warnings: [], structured_warnings: [same, folded] },
+    }, enI18n)).toEqual([folded]);
+  });
+
+  it('keeps skipped artwork actionable for each affected chapter, even on the same page', () => {
+    const repeated = [4, 7, 4].map((node_id) => ({
+      code: 'general' as const,
+      message: '',
+      page: 2,
+      informational: false,
+      detail: { kind: 'drop_cap_skipped' as const, asset_id: 'init-a', node_id },
+    }));
+    const warnings = collectEngineWarnings({ diagnostics: {
+      structured_warnings: repeated,
+      warnings: [],
+    } }, enI18n);
+    expect(warnings.map(overrideWarningNode)).toEqual([4, 7]);
+    expect(warnings.map((w) => w.page)).toEqual([2, 2]);
   });
 
   it('activeImageWarnings uses compiled warnings, else illustrations plus layout artwork', () => {
-    const lowFigure = makeTestImageDiagnostic({ severity: 'low', effective_dpi: 180 });
+    const lowFigure = makeTestImageDiagnostic({ severity: 'low', effective_dpi: 180, used_in_node_ids: [1] });
+    const unused = makeTestImageDiagnostic({ asset_id: 'unused.png', severity: 'critical' });
     const hiddenFigure = makeTestImageDiagnostic({
       asset_id: 'hidden.png',
       placement: 'hidden',
@@ -139,7 +277,7 @@ describe('inspectorWarnings', () => {
       asset_id: 'cap.svg',
       effective_dpi: null,
     });
-    const images = [lowFigure, hiddenFigure, okFigure];
+    const images = [lowFigure, hiddenFigure, okFigure, unused, { ...unused, used_in_node_ids: [] }];
     const artwork = [titleArt, vectorCap];
 
     expect(activeImageWarnings(null, images, artwork, false)).toEqual([lowFigure, titleArt]);
@@ -303,15 +441,31 @@ describe('inspectorWarnings', () => {
     expect(distinctIndexes).toHaveLength(2);
   });
 
-  it('imageWarningHint and dpiSeverityLabel use consistent 200+ DPI thresholds across all locales', () => {
-    const translators = [
-      { locale: 'en', tr: t },
-      { locale: 'pt-BR', tr: pt },
-      { locale: 'es', tr: es },
-      { locale: 'fr', tr: fr },
-      { locale: 'de', tr: de },
-    ] as const;
+  const translators = [
+    { locale: 'en', tr: t },
+    { locale: 'pt-BR', tr: pt },
+    { locale: 'es', tr: es },
+    { locale: 'fr', tr: fr },
+    { locale: 'de', tr: de },
+  ] as const;
+  it('offers feasible resolution advice when the paper holds a strip below the width slider minimum', () => {
+    for (const { tr } of translators) {
+      for (const severity of ['low', 'critical'] as const) {
+        for (const effective_width_percent of [2.9, 5]) {
+          const img = makeTestImageDiagnostic({
+            role: 'illustration', placement: 'inline', severity, effective_width_percent,
+            width_percent: 70, effective_dpi: severity === 'low' ? 155 : 139,
+          });
+          expect(imageWarningHint(img, tr, { widthMin: 5 }))
+            .toBe(tr(severity === 'low' ? 'images.dpiHintLowFixed' : 'images.dpiHintCriticalFixed'));
+          expect(imageWarningHint({ ...img, zoom: 1.2 }, tr, { widthMin: 5 }))
+            .toBe(tr(severity === 'low' ? 'images.dpiHintLowZoom' : 'images.dpiHintCriticalZoom'));
+        }
+      }
+    }
+  });
 
+  it('imageWarningHint and dpiSeverityLabel use consistent 200+ DPI thresholds across all locales', () => {
     const cases: Array<{
       name: string;
       diag: ImageDiagnostic;
@@ -346,7 +500,7 @@ describe('inspectorWarnings', () => {
           cap_to_natural_size: true,
         }),
         expect200: true,
-        expectKey: (tr) => tr('images.dpiHintBorderlineCapped', { pct: 58, dpi: 150 }),
+        expectKey: (tr) => tr('images.dpiHintBorderlineCapped', { pct: 58.2, dpi: 150 }),
       },
       {
         name: '150 DPI inline borderline with cap on (not binding)',
@@ -394,12 +548,23 @@ describe('inspectorWarnings', () => {
           placement: 'inline',
           severity: 'critical',
           effective_dpi: 48,
-          width_px: 24,
+          width_px: 95,
           height_px: 24,
+          rotation: 'deg90',
           cap_to_natural_size: true,
+          limits: { column_width_mm: 116, held_by: 'minimum_size', min_width_mm: 10, dpi_marks: [] },
         }),
         expect200: true,
-        expectKey: (tr) => tr('images.dpiHintCriticalTiny'),
+        expectKey: (tr) => tr('images.dpiHintCriticalTiny', { min: 10 }),
+      },
+      {
+        name: 'small inline image requested below the cap is not held by a minimum',
+        diag: makeTestImageDiagnostic({
+          severity: 'critical', width_px: 26, height_px: 44, effective_dpi: 113, width_percent: 5,
+          limits: { column_width_mm: 116, held_by: 'none', min_width_mm: 10, dpi_marks: [] },
+        }),
+        expect200: true,
+        expectKey: (tr) => tr('images.dpiHintCritical'),
       },
       {
         name: '< 150 DPI critical full-page plate',

@@ -271,8 +271,8 @@ const INK_TOKENS = ['--q-ink-primary', '--q-ink-secondary', '--q-ink-muted'] as 
 
 const STATUS_TOKENS = ['--q-ok', '--q-warn', '--q-danger'] as const;
 
-// OKLab ΔE 0.02 is about one just-noticeable difference; two keep a status badge from reading as
-// the accent. Garnet's danger (0.041 in dark) is the closest pair the presets ship.
+// Keep at least two just-noticeable differences between distinct inks. Only Forest and success
+// share ink. Garnet's danger (0.041 in dark) is the closest distinct pair the presets ship.
 const MIN_STATUS_ACCENT_DELTA_E = 0.04;
 
 const SEMANTIC_TINTS = [
@@ -368,12 +368,12 @@ describe('semantic token contrast invariants (WCAG AA >= 4.5:1)', () => {
       ...(isDefault ? {} : blockTokens(`:root[data-theme='dark']:where([data-accent='${preset.id}'])`)),
     };
     return [
-      [`${preset.id} light`, light],
-      [`${preset.id} dark`, dark],
+      [`${preset.id} light`, light, rootTokens, preset.id],
+      [`${preset.id} dark`, dark, darkRootTokens, preset.id],
     ] as const;
   });
 
-  for (const [themeName, tokens] of themes) {
+  for (const [themeName, tokens, base, presetId] of themes) {
     const color = (name: string): Rgba => {
       const raw = tokens[name];
       expect(raw, `${themeName}: missing token ${name}`).toBeDefined();
@@ -478,8 +478,10 @@ describe('semantic token contrast invariants (WCAG AA >= 4.5:1)', () => {
       }
     });
 
-    it(`${themeName} keeps status colours apart from the accent`, () => {
+    it(`${themeName} keeps success in Forest ink and all other status and accent pairs distinct`, () => {
+      expect(color('--q-ok')).toEqual(resolveTokenColor(base['--q-accent'], base));
       for (const status of STATUS_TOKENS) {
+        if (status === '--q-ok' && presetId === 'forest') continue;
         const distance = oklabDistance(color(status), color('--q-accent'));
         expect(distance, `${themeName}: ${status} (${tokens[status]}) vs --q-accent`).toBeGreaterThanOrEqual(
           MIN_STATUS_ACCENT_DELTA_E,

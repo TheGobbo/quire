@@ -309,14 +309,18 @@
 }
 
 .ribbonSpecimen {
-  display: inline-flex;
-  align-items: stretch;
-  gap: 4px;
-  padding: 4px 8px;
-  border-radius: var(--q-radius-sm);
-  background: var(--q-bg-ribbon);
-  border: 1px solid var(--q-border-subtle);
-  min-height: 58px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--q-space-3);
+}
+
+.ribbonSpecimen > [data-q-slot='input-field'] {
+  flex: 1 1 14rem;
+}
+
+.ribbonSpecimen > .ribbonWrap {
+  flex: 2 1 24rem;
 }
 
 /* Section 2: Core Q* Patterns & Behavior Lab */

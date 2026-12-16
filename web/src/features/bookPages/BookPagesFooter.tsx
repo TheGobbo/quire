@@ -15,7 +15,7 @@ export interface BookPagesFooterState {
   deltaPages: number;
   deltaSheets: number;
   deltaBlanks: number;
-  canShowInSpread: boolean;
+  spreadPage: number | 'inactive' | 'estimated';
   pendingRemove: { id: string; name: string } | null;
 }
 
@@ -113,11 +113,13 @@ export function BookPagesFooterEnd({
         size="sm"
         icon={<BookOpen size={14} />}
         ariaLabel={isPhone ? t('images.showInSpread') : undefined}
-        disabled={!state.canShowInSpread}
+        disabled={typeof state.spreadPage !== 'number'}
         title={
-          state.canShowInSpread
-            ? t('pageDesign.showInSpreadTip')
-            : t('pageDesign.showInSpreadOffTip')
+          state.spreadPage === 'inactive'
+            ? t('pageDesign.showInSpreadOffTip')
+            : state.spreadPage === 'estimated'
+              ? t('bookOpt.previewEstimatedTip')
+              : t('pageDesign.showInSpreadTip')
         }
         testId="book-pages-show-in-spread"
         onClick={onShowInSpread}
@@ -126,7 +128,7 @@ export function BookPagesFooterEnd({
       </QButton>
       <QSeparator />
       <QButton
-        variant="primary"
+        variant="secondary"
         size="sm"
         dialogDismiss
         testId="book-pages-close"

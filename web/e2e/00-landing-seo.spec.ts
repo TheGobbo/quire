@@ -220,10 +220,16 @@ test.describe('SEO Static Landing Page & Route Split', () => {
         await page.goto(path);
         const fit = await page.evaluate(() => ({
           overflow: document.documentElement.scrollHeight - window.innerHeight,
+          footerPadding: ['padding-top', 'padding-bottom'].map((key) =>
+            getComputedStyle(document.querySelector('footer')!).getPropertyValue(key),
+          ),
+          footerGap: window.innerHeight - document.querySelector('footer')!.getBoundingClientRect().bottom,
           band: getComputedStyle(document.querySelector('.hero-band')!).paddingTop,
         }));
         const label = `${path} ${size.width}x${size.height}`;
         expect(fit.overflow, `${label}: no vertical scroll`).toBeLessThanOrEqual(0);
+        expect(fit.footerPadding[0], `${label}: balanced footer`).toBe(fit.footerPadding[1]);
+        expect(Math.abs(fit.footerGap), `${label}: footer meets the viewport edge`).toBeLessThanOrEqual(1);
         if (size.height === 1200) expect(fit.band, `${label}: full gaps in a tall window`).toBe('64px');
       }
     }
@@ -527,15 +533,18 @@ test.describe('SEO Static Landing Page & Route Split', () => {
     }
   });
 
-  test('landing pages and the Studio share one saved theme (Browser Mode)', async ({ page }, testInfo) => {
+  test('landing pages and the Studio share one saved theme and default action colour (Browser Mode)', async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== 'browser-wasm', 'Landing page is hosted on web/Cloudflare Pages');
 
     const html = page.locator('html');
     const savedTheme = () => page.evaluate(() => window.localStorage.getItem('quire.theme'));
+    const actionFill = () =>
+      page.getByTestId('landing-open-studio').evaluate((el) => getComputedStyle(el).backgroundColor);
     await page.emulateMedia({ colorScheme: 'light' });
 
     await page.goto('/');
     await expect(html).toHaveAttribute('data-theme', 'light');
+    const lightFill = await actionFill();
     await page.locator('label.theme').click();
     await expect(html).toHaveAttribute('data-theme', 'dark');
     expect(await savedTheme()).toBe('dark');
@@ -543,16 +552,22 @@ test.describe('SEO Static Landing Page & Route Split', () => {
     await page.reload();
     await expect(html).toHaveAttribute('data-theme', 'dark');
     await expect(page.locator('#theme')).toBeChecked();
+    const darkFill = await actionFill();
+    expect(darkFill).not.toBe(lightFill);
 
     for (const route of ['/pt-br/', '/es/', '/fr/', '/de/']) {
       await page.goto(route);
       await expect(html).toHaveAttribute('data-theme', 'dark');
+      expect(await actionFill()).toBe(darkFill);
     }
 
     await page.goto('/studio');
     await expect(html).toHaveAttribute('data-theme', 'dark');
+    const startTutorial = page.getByTestId('welcome-tutorial-book');
+    await expect(startTutorial).toHaveCSS('background-color', darkFill);
     await page.getByTestId('btn-theme-toggle').click();
     await expect(html).toHaveAttribute('data-theme', 'light');
+    await expect(startTutorial).toHaveCSS('background-color', lightFill);
 
     await page.goto('/');
     await expect(html).toHaveAttribute('data-theme', 'light');

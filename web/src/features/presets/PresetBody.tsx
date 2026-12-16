@@ -1,14 +1,14 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
-import { formatStructuredWarning } from '@/client/humanizeError';
+import { formatImpositionFormatName, formatStructuredWarning } from '@/client/humanizeError';
 import type {
   ExportPresetArgs,
-  ImpositionFormat,
+  PresetInspection,
   PresetApplied,
   VolumeEstimate,
 } from '@/client/types';
-import { copyTextToClipboard } from '@/features/exportManuscript/exportManuscriptModel';
+import { copyTextToClipboard } from '@/ui/clipboard';
 import { useI18n, type I18nContextValue } from '@/i18n';
-import { DEFAULT_IMPORT_BOUNDS } from '@/state/store/helpers';
+import { printMode } from '@/features/printSummary';
 import {
   QBadge,
   QButton,
@@ -21,7 +21,6 @@ import {
 import { Check, Copy, TriangleAlert, Upload } from '@/ui/icons';
 import styles from './Preset.module.css';
 
-export const MAX_PRESET_JSON_BYTES = DEFAULT_IMPORT_BOUNDS.max_preset_json_bytes;
 export const PRESET_ACCEPT = '.json,.quire-preset.json,application/json';
 
 export type PresetDialogMode = 'export' | 'apply';
@@ -36,112 +35,14 @@ export interface PresetExportFormState {
 
 export interface PresetApplyFormState {
   filename: string;
-  rawJson: string;
   scope: PresetApplyScope;
   volumeId: number;
   applyDirection: boolean;
 }
 
-export interface ParsedPresetSummary {
-  schemaVersion: number;
-  name: string;
-  description: string | null;
-  trimWidthMm: number | null;
-  trimHeightMm: number | null;
-  fontFamily: string | null;
-  fontSizePt: number | null;
-  imposeFormat: ImpositionFormat | null;
-  sheetsPerSignature: number | null;
-  sheetWidthMm: number | null;
-  sheetHeightMm: number | null;
-  hasDirection: boolean;
-  textDirection: string | null;
-  pageDirection: string | null;
-}
-
 export type PresetParseResult =
-  | { ok: true; summary: ParsedPresetSummary }
-  | { ok: false; reason: 'too_large' | 'invalid_json' | 'missing_version' };
-
-function readFiniteNumber(obj: Record<string, unknown> | null, key: string): number | null {
-  if (!obj) return null;
-  const v = obj[key];
-  return typeof v === 'number' && Number.isFinite(v) ? v : null;
-}
-
-function readString(obj: Record<string, unknown> | null, key: string): string | null {
-  if (!obj) return null;
-  const v = obj[key];
-  return typeof v === 'string' && v.trim().length > 0 ? v.trim() : null;
-}
-
-function asRecord(v: unknown): Record<string, unknown> | null {
-  return v !== null && typeof v === 'object' && !Array.isArray(v)
-    ? (v as Record<string, unknown>)
-    : null;
-}
-
-const KNOWN_IMPOSE_FORMATS: ReadonlySet<string> = new Set([
-  'folio',
-  'quarto',
-  'octavo',
-  'sextodecimo',
-]);
-
-/**
- * Parses a `.quire-preset.json` string for lightweight UI summary display while keeping
- * `quire-core` authoritative for full validation and forward-compatible deserialization.
- */
-export function parsePresetPreview(
-  rawJson: string,
-  maxBytes: number = DEFAULT_IMPORT_BOUNDS.max_preset_json_bytes,
-): PresetParseResult {
-  const bytes = new TextEncoder().encode(rawJson).byteLength;
-  if (bytes > maxBytes) {
-    return { ok: false, reason: 'too_large' };
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(rawJson);
-  } catch {
-    return { ok: false, reason: 'invalid_json' };
-  }
-  const root = asRecord(parsed);
-  if (!root) {
-    return { ok: false, reason: 'invalid_json' };
-  }
-  const version = root.schema_version;
-  if (typeof version !== 'number' || !Number.isInteger(version) || version < 1) {
-    return { ok: false, reason: 'missing_version' };
-  }
-
-  const layout = asRecord(root.layout);
-  const imposition = asRecord(root.imposition);
-  const direction = asRecord(root.direction);
-  const rawFormat = readString(imposition, 'format');
-  const imposeFormat =
-    rawFormat && KNOWN_IMPOSE_FORMATS.has(rawFormat) ? (rawFormat as ImpositionFormat) : null;
-
-  return {
-    ok: true,
-    summary: {
-      schemaVersion: version,
-      name: readString(root, 'name') ?? '',
-      description: readString(root, 'description'),
-      trimWidthMm: readFiniteNumber(layout, 'trim_width_mm'),
-      trimHeightMm: readFiniteNumber(layout, 'trim_height_mm'),
-      fontFamily: readString(layout, 'font_family'),
-      fontSizePt: readFiniteNumber(layout, 'font_size_pt'),
-      imposeFormat,
-      sheetsPerSignature: readFiniteNumber(imposition, 'sheets_per_signature'),
-      sheetWidthMm: readFiniteNumber(imposition, 'sheet_width_mm'),
-      sheetHeightMm: readFiniteNumber(imposition, 'sheet_height_mm'),
-      hasDirection: direction !== null,
-      textDirection: readString(direction, 'text_direction'),
-      pageDirection: readString(direction, 'page_direction'),
-    },
-  };
-}
+  | { ok: true; rawJson: string; inspection: PresetInspection }
+  | { ok: false; message: string };
 
 export function buildExportPresetArgs(state: PresetExportFormState): ExportPresetArgs {
   const name = state.name.trim();
@@ -214,6 +115,9 @@ export function PresetBody({
 }: PresetBodyProps) {
   const i18n = useI18n();
   const { t, tp, formatNumber } = i18n;
+  // Show the full saved dimensions before Apply. Signed zero means no offset.
+  const mm = (value: number) =>
+    value === 0 ? formatNumber(0) : value.toLocaleString(i18n.locale, { maximumSignificantDigits: 17 });
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [copiedForReport, setCopiedForReport] = useState<PresetApplied | null>(null);
@@ -305,28 +209,9 @@ export function PresetBody({
     }, 1800);
   };
 
-  const summary = parsedPreset && parsedPreset.ok ? parsedPreset.summary : null;
-  const parseErrorKey =
-    parsedPreset && !parsedPreset.ok
-      ? parsedPreset.reason === 'too_large'
-        ? 'preset.errorTooLarge'
-        : parsedPreset.reason === 'missing_version'
-          ? 'preset.errorMissingVersion'
-          : 'preset.errorInvalidJson'
-      : null;
-
-  const formatImposeName = (fmt: ImpositionFormat): string => {
-    switch (fmt) {
-      case 'folio':
-        return t('impose.formatFolioShort');
-      case 'quarto':
-        return t('impose.formatQuartoShort');
-      case 'octavo':
-        return t('impose.formatOctavoShort');
-      case 'sextodecimo':
-        return t('impose.formatSextodecimoShort');
-    }
-  };
+  const inspection = parsedPreset?.ok ? parsedPreset.inspection : null;
+  const summary = inspection?.preset;
+  const checking = Boolean(applyState.filename && !parsedPreset);
 
   return (
     <div className={styles.body} data-testid="preset-body">
@@ -411,6 +296,7 @@ export function PresetBody({
               ref={fileInputRef}
               type="file"
               accept={PRESET_ACCEPT}
+              disabled={disabled}
               tabIndex={-1}
               aria-label={t('preset.chooseFile')}
               className="q-sr-only"
@@ -431,7 +317,9 @@ export function PresetBody({
               <p className={styles.dropzoneTitle}>
                 {applyState.filename ? applyState.filename : t('preset.dropzoneTitle')}
               </p>
-              <p className={styles.dropzoneSub}>{t('preset.dropzoneHint')}</p>
+              <p className={styles.dropzoneSub} role="status">
+                {checking ? t('common.loading') : summary ? t('preset.replaceHint') : t('preset.dropzoneHint')}
+              </p>
               <QButton
                 variant="secondary"
                 size="xs"
@@ -444,70 +332,89 @@ export function PresetBody({
               </QButton>
             </div>
 
-            {parseErrorKey && (
+            {parsedPreset && !parsedPreset.ok && (
               <p className={styles.errorBanner} role="alert" data-testid="preset-apply-error">
-                {t(parseErrorKey)}
+                {parsedPreset.message}
               </p>
             )}
 
-            {summary && (
+            {summary && inspection && (
               <div className={styles.summaryCard} data-testid="preset-apply-summary">
                 <div className={styles.summaryHeader}>
                   <div className={styles.summaryTitleRow}>
                     <span className={styles.summaryName}>
                       {summary.name || applyState.filename}
                     </span>
-                    <QBadge tone={summary.schemaVersion > 1 ? 'warn' : 'neutral'}>
-                      {t('preset.schemaBadge', { version: formatNumber(summary.schemaVersion, 0) })}
+                    <QBadge tone={inspection.structured_warnings.length ? 'warn' : 'neutral'}>
+                      {t('preset.schemaBadge', { version: formatNumber(summary.schema_version, 0) })}
                     </QBadge>
                   </div>
                 </div>
                 {summary.description && <p className={styles.summaryDesc}>{summary.description}</p>}
                 <div className={styles.summaryFacts}>
-                  {summary.trimWidthMm !== null && summary.trimHeightMm !== null && (
-                    <QBadge tone="neutral">
-                      {t('preset.factTrim', {
-                        w: formatNumber(summary.trimWidthMm, 1),
-                        h: formatNumber(summary.trimHeightMm, 1),
-                      })}
-                    </QBadge>
+                  {canTypeset && (
+                    <>
+                      <QBadge tone="neutral">
+                        {t('preset.factTrim', {
+                          w: mm(summary.layout.trim_width_mm),
+                          h: mm(summary.layout.trim_height_mm),
+                        })}
+                      </QBadge>
+                      <QBadge tone="neutral">
+                        {t('preset.factFontSized', {
+                          font: summary.layout.font_family,
+                          size: formatNumber(summary.layout.font_size_pt, 2),
+                        })}
+                      </QBadge>
+                    </>
                   )}
-                  {summary.fontFamily && (
-                    <QBadge tone="neutral">
-                      {summary.fontSizePt !== null
-                        ? t('preset.factFontSized', {
-                            font: summary.fontFamily,
-                            size: formatNumber(summary.fontSizePt, 1),
-                          })
-                        : summary.fontFamily}
-                    </QBadge>
+                  <QBadge tone="neutral">
+                    {t('preset.factImpose', {
+                      format: formatImpositionFormatName(summary.imposition.format, t),
+                      sheets: formatNumber(summary.imposition.sheets_per_signature, 0),
+                    })}
+                  </QBadge>
+                  <QBadge tone="neutral">
+                    {t('preset.factSheet', {
+                      w: mm(summary.imposition.sheet_width_mm),
+                      h: mm(summary.imposition.sheet_height_mm),
+                    })}
+                  </QBadge>
+                  {summary.imposition.duplex_mode === 'duplex' && (
+                    <QBadge>{t('impose.duplexAuto')}</QBadge>
                   )}
-                  {summary.imposeFormat && (
-                    <QBadge tone="neutral">
-                      {summary.sheetsPerSignature !== null
-                        ? t('preset.factImpose', {
-                            format: formatImposeName(summary.imposeFormat),
-                            sheets: formatNumber(summary.sheetsPerSignature, 0),
-                          })
-                        : formatImposeName(summary.imposeFormat)}
-                    </QBadge>
-                  )}
-                  {summary.sheetWidthMm !== null && summary.sheetHeightMm !== null && (
-                    <QBadge tone="neutral">
-                      {t('preset.factSheet', {
-                        w: formatNumber(summary.sheetWidthMm, 1),
-                        h: formatNumber(summary.sheetHeightMm, 1),
-                      })}
-                    </QBadge>
-                  )}
-                  {summary.hasDirection && (
-                    <QBadge tone="accent">
-                      {t('preset.factDirection', {
-                        dir: (summary.pageDirection ?? summary.textDirection ?? '').toUpperCase(),
-                      })}
-                    </QBadge>
+                  <QBadge>{printMode(t, summary.imposition)}</QBadge>
+                  <QBadge>
+                    {t('impose.caliper')} {mm(summary.paper_caliper_mm)} {t('unit.mm')}
+                  </QBadge>
+                  <QBadge>
+                    {t('impose.offsetX')} {mm(summary.imposition.back_offset_x_mm)} {t('unit.mm')}
+                  </QBadge>
+                  <QBadge>
+                    {t('impose.offsetY')} {mm(summary.imposition.back_offset_y_mm)} {t('unit.mm')}
+                  </QBadge>
+                  {summary.direction && (
+                    <>
+                      {canTypeset && (
+                        <QBadge tone="accent">
+                          {t('typeset.textDirection')} {summary.direction.text_direction.toUpperCase()}
+                        </QBadge>
+                      )}
+                      <QBadge tone="accent">
+                        {t('typeset.direction')} {summary.direction.page_direction.toUpperCase()}
+                      </QBadge>
+                    </>
                   )}
                 </div>
+                {!lastApplied && inspection.structured_warnings.length > 0 && (
+                  <div className={styles.reportCard} role="status">
+                    <ul className={styles.reportList}>
+                      {localizePresetReportLines(inspection, i18n).map((line, idx) => (
+                        <li key={idx}>{line}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -546,17 +453,15 @@ export function PresetBody({
             <div className={styles.optionsList}>
               <div className={styles.optionItem}>
                 <QSwitch
-                  label={t('preset.applyDirection')}
-                  checked={Boolean(summary?.hasDirection && applyState.applyDirection)}
-                  disabled={disabled || !summary?.hasDirection}
+                  label={canTypeset ? t('preset.applyDirection') : t('preset.applyBindingDirection')}
+                  checked={Boolean(summary?.direction && applyState.applyDirection)}
+                  disabled={disabled || !summary?.direction}
                   testId="preset-apply-direction"
                   onChange={(applyDirection) => onApplyChange({ ...applyState, applyDirection })}
                 />
-                <p className={styles.hint}>
-                  {summary && !summary.hasDirection
-                    ? t('preset.applyDirectionNoneInFile')
-                    : t('preset.applyDirectionHint')}
-                </p>
+                {summary && !summary.direction && (
+                  <p className={styles.hint}>{t('preset.applyDirectionNoneInFile')}</p>
+                )}
               </div>
             </div>
           </div>

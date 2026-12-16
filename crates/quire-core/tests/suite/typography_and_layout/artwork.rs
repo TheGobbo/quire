@@ -10,6 +10,151 @@ use quire_core::session::TypographyPatch;
 use crate::common;
 
 #[test]
+fn vector_pages_report_the_typesetter_viewport_and_each_physical_frame() {
+    use quire_core::images::{
+        inspect_layout_artwork, page_artwork_frame_mm, probe_image_intrinsic_dims,
+    };
+    use quire_core::model::{
+        DEFAULT_PAPER_CALIPER_MM, ImageRotation, LayoutSpec, PageArtworkFit, PageArtworkFraming,
+        PhysicalBook,
+    };
+
+    let id = AssetId("frontispiece".into());
+    let mut book = PhysicalBook {
+        id: 1,
+        title: "Plates".into(),
+        subtitle: None,
+        subtitle_pattern: None,
+        author_line: None,
+        node_ids: Vec::new(),
+        toc: Default::default(),
+        imposition: Default::default(),
+        paper_caliper_mm: DEFAULT_PAPER_CALIPER_MM,
+        layout: LayoutSpec {
+            include_title_page: true,
+            title_page_asset: Some(id.clone()),
+            include_end_page: true,
+            end_page_asset: Some(id.clone()),
+            end_page_framing: PageArtworkFraming {
+                fit: PageArtworkFit::Margins,
+                rotation: ImageRotation::Deg90,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    };
+    for dimensions in [r#"viewBox="0 0 148 210""#, r#"width="148.4" height="210""#] {
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" {dimensions}><path d="M0 0h10v10h-10z"/></svg>"#
+        );
+        let viewport = probe_image_intrinsic_dims("image/svg+xml", svg.as_bytes())
+            .unwrap()
+            .aspect_dims();
+        let mut assets = AssetStore::default();
+        assets.insert(&id.0, "image/svg+xml", svg.into_bytes());
+        for fit in [PageArtworkFit::Contain, PageArtworkFit::Cover] {
+            book.layout.title_page_framing.fit = fit;
+            let diagnostics =
+                inspect_layout_artwork(&Work::default(), &assets, &book, &[], &Default::default());
+            assert_eq!(diagnostics.len(), 2);
+            for page in diagnostics {
+                let limits = page.limits.expect("vector page geometry");
+                assert_eq!(limits.svg_viewport, Some(viewport));
+                let frame = page_artwork_frame_mm(&book.layout, page.plate_fit);
+                assert_eq!(limits.plate_frame_mm, Some(frame));
+                assert!(page.width_px.is_none() && page.height_px.is_none());
+                assert!(page.effective_dpi.is_none() && limits.visible_px.is_none());
+                assert!(limits.dpi_marks.is_empty());
+                assert!(limits.min_width_mm > 0.0);
+            }
+        }
+    }
+}
+
+#[test]
+fn unprinted_page_vectors_keep_their_viewport_without_print_diagnostics() {
+    use quire_core::images::probe_image_intrinsic_dims;
+    let work = Work {
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "First".into(),
+            blocks: vec![Block::paragraph(vec![Inline::Text("First page.".into())])],
+            children: vec![],
+        }],
+        ..Default::default()
+    };
+    let mut session = common::make_session(work, false).unwrap();
+    let mime = "image/svg+xml";
+    let raster = session
+        .add_custom_asset("photo", "image/png", common::make_png(20, 30))
+        .unwrap();
+    for size in [r#"viewBox="0 0 148 210""#, r#"width="148.4" height="210""#] {
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" {size}><path d="M0 0h10v10z"/></svg>"#
+        );
+        let viewport = probe_image_intrinsic_dims(mime, svg.as_bytes())
+            .unwrap()
+            .aspect_dims();
+        let vector = session
+            .add_custom_asset("plate", mime, svg.into_bytes())
+            .unwrap();
+        for (title, end) in [(false, false), (true, false), (false, true), (false, false)] {
+            let view = session
+                .set_typography(
+                    1,
+                    TypographyPatch {
+                        include_title_page: Some(title),
+                        title_page_asset: Some(Some(vector.clone())),
+                        include_end_page: Some(end),
+                        end_page_asset: Some(Some(vector.clone())),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            assert_eq!(
+                view.artwork_diagnostics.len(),
+                usize::from(title) + usize::from(end)
+            );
+            let wire = serde_json::to_value(&view).unwrap();
+            if title || end {
+                assert_eq!(
+                    view.artwork_diagnostics[0]
+                        .limits
+                        .as_ref()
+                        .unwrap()
+                        .svg_viewport,
+                    Some(viewport)
+                );
+                assert!(wire.get("unprinted_page_svg_viewports").is_none());
+            } else {
+                assert_eq!(
+                    wire["unprinted_page_svg_viewports"],
+                    serde_json::json!({"plate": viewport})
+                );
+            }
+        }
+    }
+    let view = session
+        .set_typography(
+            1,
+            TypographyPatch {
+                title_page_asset: Some(Some(raster)),
+                end_page_asset: Some(None),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(view.artwork_diagnostics.is_empty());
+    assert!(
+        serde_json::to_value(view)
+            .unwrap()
+            .get("unprinted_page_svg_viewports")
+            .is_none()
+    );
+}
+
+#[test]
 fn layout_artwork_dpi_warnings_cover_every_role_before_and_after_compile() {
     use quire_core::images::ImageRole;
     use quire_core::session::ChapterOverridePatch;
@@ -686,6 +831,7 @@ fn chapter_heading_font_ornament_tracking_and_glyph_coverage_contracts() {
         id: 1,
         title: "Craft Scope Book".into(),
         subtitle: None,
+        subtitle_pattern: None,
         author_line: Some("A. Binder".into()),
         node_ids: vec![NodeId(1), NodeId(2)],
         toc: TocConfig {
@@ -755,11 +901,11 @@ fn chapter_heading_font_ornament_tracking_and_glyph_coverage_contracts() {
         !&markup[subheading_start..].contains("DisplayFace"),
         "h2..h6 subheadings and Added Pages must stay in body font"
     );
-    // Left alignment uses explicit aspect-aware width (32.000mm x 8.000mm) inside #align(start), never width: 100%.
+    // Left alignment uses explicit aspect-aware width (32mm x 8mm) inside #align(start), never width: 100%.
     assert!(
         heading_rules_slice.contains("#align(start)[")
             && heading_rules_slice
-                .contains("#block(image(\"/assets/orn.png\", width: 32.000mm, height: 8.000mm")
+                .contains("#block(image(\"/assets/orn.png\", width: 32mm, height: 8mm")
             && !heading_rules_slice.contains("width: 100%, height: 8"),
         "Left heading ornament must use explicit mm width inside #align(start):\n{heading_rules_slice}"
     );
@@ -829,8 +975,8 @@ fn chapter_heading_font_ornament_tracking_and_glyph_coverage_contracts() {
         &BTreeMap::new(),
     );
     assert!(
-        pocket_markup.contains("width: 84.000mm, height: 4.200mm"),
-        "wide ornament on 110mm trim must clamp cleanly to 84.000mm body width"
+        pocket_markup.contains("width: 84mm, height: 4.2mm"),
+        "wide ornament on 110mm trim must clamp cleanly to 84mm body width"
     );
 
     // 4. Synthetic asset without intrinsic dims falls back to square 1:1 fit_contain (no #context box).
@@ -853,7 +999,7 @@ fn chapter_heading_font_ornament_tracking_and_glyph_coverage_contracts() {
     );
     assert!(
         novb_markup.contains(
-            "#block(image(\"/assets/novb.svg\", width: 8.000mm, height: 8.000mm, fit: \"contain\"))"
+            "#block(image(\"/assets/novb.svg\", width: 8mm, height: 8mm, fit: \"contain\"))"
         ) && !novb_markup.contains("box(width: auto")
             && !novb_markup.contains("#context { let img = image(\"/assets/novb.svg\""),
         "dim-less ornament must fall back to a uniform square fit_contain block image without #context:\n{novb_markup}"
@@ -892,6 +1038,7 @@ fn chapter_heading_font_ornament_tracking_and_glyph_coverage_contracts() {
         id: 1,
         title: "Mixed Script".into(),
         subtitle: None,
+        subtitle_pattern: None,
         author_line: None,
         node_ids: vec![NodeId(1)],
         toc: TocConfig::default(),
@@ -1205,6 +1352,7 @@ fn flow_chapter_heading_ornament_never_splits_across_page_break() {
         id: 1,
         title: "Flow Break Check".into(),
         subtitle: None,
+        subtitle_pattern: None,
         author_line: None,
         node_ids: vec![NodeId(1)],
         toc: TocConfig::default(),
@@ -1308,6 +1456,7 @@ fn flow_chapter_heading_ornament_never_splits_across_page_break() {
                 id: 1,
                 title: "Flow Chapter Ornament Book".into(),
                 subtitle: None,
+                subtitle_pattern: None,
                 author_line: None,
                 node_ids: vec![NodeId(1), NodeId(2)],
                 toc: TocConfig::default(),
@@ -1435,6 +1584,7 @@ fn mixed_script_volume_zero_heading_tracking_parity_across_compile_and_previews(
         id: 1,
         title: "Mixed Script Parity".into(),
         subtitle: None,
+        subtitle_pattern: None,
         author_line: None,
         node_ids: vec![NodeId(1), NodeId(2)],
         toc: TocConfig {

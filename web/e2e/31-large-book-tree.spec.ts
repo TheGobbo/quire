@@ -1,6 +1,7 @@
 import type { Page } from '@playwright/test';
 import { expect, test } from './test';
 import { buildSampleEpub } from './fixtures';
+import { whilePending } from './pendingOperation';
 import { expectTreesCaughtUp, importEpubFromWelcome, openStudio, revealTreeRow } from './helpers';
 
 /**
@@ -326,5 +327,173 @@ test.describe('Large book chapter tree', () => {
     await expect(lastRow).toBeVisible();
     await expect(lastRow).toHaveAttribute('aria-posinset', (await lastRow.getAttribute('aria-setsize'))!);
     await expectWindowed(page, 'folders scrolled to the end');
+  });
+});
+
+test.describe('Chapter inclusion focus', () => {
+  test.beforeEach(async ({ page }) => {
+    await openStudio(page, { width: 1366, height: 768 });
+    const chapters = Array.from({ length: 64 }, (_, i) =>
+      `# ${i % 2 ? 'Bay' : 'Arrival'}\n\nLantern ${i + 1}.\n`,
+    );
+    await page.getByTestId('input-import-file').setInputFiles({
+      name: 'Coast.md',
+      mimeType: 'text/markdown',
+      buffer: Buffer.from(chapters.join('\n')),
+    });
+  });
+
+  async function splitAndSelect(page: Page) {
+    const id = (name: string) => page.getByTestId(name);
+    await id('tree-node-3').click();
+    await id('ribbon-tab-structure').click();
+    await id('ribbon-split-here').click();
+    await id('book-tree-1').getByTestId('tree-node-2').click();
+    await id('ribbon-tab-edit').click();
+    await expect(id('block-prose-2-0')).toContainText('Lantern 2.');
+    return id;
+  }
+
+  test('a focused chapter follows its print group through exclusion, undo, redo and inclusion', async ({ page }) => {
+    const id = await splitAndSelect(page);
+    const toggle = id('toggle-exclude-2');
+    const checkGroup = async (excluded: boolean) => {
+      const group = id(excluded ? 'excluded-tree' : 'book-tree-1');
+      await expect(group.getByTestId('tree-node-2')).toHaveAttribute('aria-selected', 'true');
+      await expect(toggle).toHaveAttribute('aria-checked', String(!excluded));
+      await expect(toggle).toBeEnabled();
+      await expect(toggle).toBeFocused();
+      await expect(toggle).toBeInViewport({ ratio: 1 });
+      await expect(id('block-prose-2-0')).toContainText('Lantern 2.');
+    };
+
+    await toggle.press('Enter');
+    await checkGroup(true);
+    await page.keyboard.press('Control+z');
+    await checkGroup(false);
+    await page.keyboard.press('Control+y');
+    await checkGroup(true);
+    await page.keyboard.press('Space');
+    await checkGroup(false);
+    await expect(id('excluded-section')).toHaveCount(0);
+
+    // A later scroll is deliberate. The tree keeps the focused row mounted offscreen.
+    await whilePending(page, 'organize', () => toggle.press('Enter'), async () => {
+      await scrollPane(page, 0.5);
+      await expect(toggle).not.toBeInViewport();
+    });
+    await expect(toggle).toHaveAttribute('aria-checked', 'false');
+    await expect(toggle).toBeFocused();
+    await expect(toggle).not.toBeInViewport();
+  });
+
+  test('a late move respects a different focus target and a collapsed destination', async ({ page }) => {
+    const id = await splitAndSelect(page);
+    const nextBook = id('book-folder-toggle-2');
+    const excluded = id('excluded-section-toggle');
+    await whilePending(page, 'organize', () => id('toggle-exclude-2').press('Enter'), async () => {
+      await page.keyboard.press('Tab');
+      await expect(nextBook).toBeFocused();
+    });
+    await expect(excluded).toHaveAttribute('aria-expanded', 'true');
+    await expect(nextBook).toBeFocused();
+    await expect(nextBook).toBeInViewport();
+
+    await excluded.click();
+    await scrollPane(page, 0);
+    await id('toggle-exclude-4').click();
+    await expect(excluded).toContainText('(2)');
+    await expect(excluded).toBeFocused();
+    await expect(excluded).toHaveAttribute('aria-expanded', 'false');
+    await expect(id('block-prose-2-0')).toContainText('Lantern 2.');
+  });
+
+  test('pending inclusion changes keep focus until the user moves it', async ({ page }) => {
+    const id = (name: string) => page.getByTestId(name);
+    const toggle = id('toggle-exclude-2');
+    const next = id('toggle-exclude-3');
+    await whilePending(page, 'organize', () => toggle.press('Enter'), async () => {
+      await expect(toggle).toHaveAttribute('aria-busy', 'true');
+      await expect(toggle).toBeDisabled();
+      await expect(toggle).toBeFocused();
+      await page.keyboard.press('Space');
+      await page.keyboard.press('Tab');
+      await expect(next).toBeFocused();
+    });
+    await expect(toggle).toHaveAttribute('aria-checked', 'false');
+    await expect(toggle).toBeEnabled();
+    await expect(next).toBeFocused();
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-checked', 'true');
+    await expect(toggle).toBeFocused();
+  });
+});
+
+test('Group chapters reaches the last sibling without expanding the sidebar window', async ({ page }) => {
+  await openStudio(page);
+  const title = 'Long outline';
+  const book = buildSampleEpub({ title, chapters: 240, paragraphsPerChapter: 1 });
+  await importEpubFromWelcome(page, 'outline.epub', book, title);
+  const more = page.getByTestId('btn-load-more-nodes');
+  const before = await more.innerText();
+  await page.getByTestId('tree-node-2').click();
+  await page.getByTestId('ribbon-tab-structure').click();
+  const group = page.getByTestId('ribbon-group-nodes');
+  await group.click();
+  const picker = page.getByTestId('group-node-picker');
+  await expect(picker.getByRole('checkbox').first()).toBeVisible();
+  await picker.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+  const last = picker.getByRole('checkbox', { name: /^Chapter 240:/ });
+  await expect(last).toBeInViewport();
+  await page.keyboard.press('Escape');
+  await expect(picker).toBeHidden();
+  await expect(more).toHaveText(before);
+
+  await group.click();
+  await expect(picker.getByRole('checkbox').first()).toBeVisible();
+  await picker.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+  await last.click();
+  await page.getByTestId('btn-fill-group-range').click();
+  await expect(page.getByTestId('group-nodes-dialog')).toContainText('239 selected');
+  await page.getByTestId('group-title-input').fill('Later chapters');
+  await page.getByTestId('confirm-group-nodes').click();
+  await expect(picker).toBeHidden();
+  const outline = page.getByTestId('literary-tree');
+  await expect(outline.getByText('Later chapters', { exact: true })).toBeVisible();
+  await expect(more).toHaveCount(0);
+  await expect(outline.locator('[aria-level="2"]').first()).toHaveAttribute('aria-setsize', '239');
+});
+
+test.describe('Group Nodes on touch screens', () => {
+  test.use({ hasTouch: true });
+
+  test('the focused chapter stays in view when member rows change height', async ({ page }) => {
+    await openStudio(page, { width: 390, height: 844 });
+    const title = 'Forty Folios';
+    const book = buildSampleEpub({ title, chapters: 40, paragraphsPerChapter: 1 });
+    await importEpubFromWelcome(page, 'forty.epub', book, title);
+    await page.getByTestId('ribbon-tab-structure').tap();
+    await page.getByTestId('ribbon-group-nodes').tap();
+    const picker = page.getByTestId('group-node-picker');
+    const rows = picker.getByRole('checkbox');
+    await expect(rows.nth(1)).toBeVisible();
+    const pitch = () => rows.evaluateAll(([a, b]) => b.getBoundingClientRect().top - a.getBoundingClientRect().top);
+    const stacked = await pitch();
+
+    // Near the middle the old pixel offset would hide the focused row. At the end
+    // it would be past the new list height and unmount the entire window.
+    for (const chapter of [14, 40]) {
+      await picker.evaluate((el, top) => { el.scrollTop = top; }, (chapter - 1) * stacked);
+      const member = picker.getByRole('checkbox', { name: new RegExp('^Chapter ' + chapter + ':') });
+      await expect(member).toBeInViewport();
+      await member.focus();
+      for (const width of [500, 390]) {
+        await page.setViewportSize({ width, height: 844 });
+        if (width === 500) await expect.poll(pitch).toBeLessThan(stacked);
+        else await expect.poll(pitch).toBe(stacked);
+        await expect(member).toBeFocused();
+        await expect(member).toBeInViewport({ ratio: 1 });
+      }
+    }
   });
 });

@@ -1,8 +1,11 @@
 import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+import { Window } from 'happy-dom';
 import { describe, expect, it } from 'vitest';
 import { composite, contrastRatio } from '@/ui/layoutAudit';
 import {
   ACCENT_PRESETS,
+  ACCENT_STORAGE_KEY,
   DEFAULT_ACCENT,
   customAccentHex,
   isAccentPresetId,
@@ -75,67 +78,10 @@ function mixOklch(c1: Rgba, p1: number, c2: Rgba): Rgba {
   return oklchToRgba(L, C, H, a1 * p1 + a2 * p2);
 }
 
-function rgbaToOklab([r, g, b, a]: Rgba): [number, number, number, number] {
-  const lr = srgbByteToLin(r);
-  const lg = srgbByteToLin(g);
-  const lb = srgbByteToLin(b);
-  const l = Math.cbrt(0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb);
-  const m = Math.cbrt(0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb);
-  const s = Math.cbrt(0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb);
-  const L = 0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s;
-  const A = 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s;
-  const B = 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s;
-  return [L, A, B, a];
-}
-
-function oklabToRgba(L: number, A: number, B: number, a: number): Rgba {
-  const l = (L + 0.3963377774 * A + 0.2158037573 * B) ** 3;
-  const m = (L - 0.1055613458 * A - 0.0638541728 * B) ** 3;
-  const s = (L - 0.0894841775 * A - 1.291485548 * B) ** 3;
-  const lr = +4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s;
-  const lg = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s;
-  const lb = -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s;
-  return [linToSrgbByte(lr), linToSrgbByte(lg), linToSrgbByte(lb), Math.max(0, Math.min(1, a))];
-}
-
-function mixOklab(c1: Rgba, p1: number, c2: Rgba): Rgba {
-  const p2 = 1 - p1;
-  if (c2[3] === 0) return [c1[0], c1[1], c1[2], c1[3] * p1];
-  if (c1[3] === 0) return [c2[0], c2[1], c2[2], c2[3] * p2];
-  const [L1, A1, B1, a1] = rgbaToOklab(c1);
-  const [L2, A2, B2, a2] = rgbaToOklab(c2);
-  const alpha = a1 * p1 + a2 * p2;
-  if (alpha <= 0) return [0, 0, 0, 0];
-  const w1 = a1 * p1;
-  const w2 = a2 * p2;
-  return oklabToRgba(
-    (L1 * w1 + L2 * w2) / alpha,
-    (A1 * w1 + A2 * w2) / alpha,
-    (B1 * w1 + B2 * w2) / alpha,
-    alpha,
-  );
-}
-
 function parseRgbCss(raw: string): Rgba {
   const m = /^rgb\(\s*([0-9.]+)\s+([0-9.]+)\s+([0-9.]+)(?:\s*\/\s*([0-9.]+))?\s*\)$/i.exec(raw.trim());
   if (!m) return hexToRgba(raw);
   return [Number(m[1]), Number(m[2]), Number(m[3]), m[4] !== undefined ? Number(m[4]) : 1];
-}
-
-function resolveRoomColor(raw: string, accentFill: Rgba): Rgba {
-  const trimmed = raw.trim();
-  const mix =
-    /^color-mix\(\s*in\s+oklab\s*,\s*(#[0-9a-f]{6}|rgb\([^)]+\))\s+([0-9.]+)%\s*,\s*oklch\(\s*from\s+var\(--q-accent-fill\)\s+([0-9.]+)\s+min\(\s*c\s*,\s*([0-9.]+)\s*\)\s+h(?:\s*\/\s*([0-9.]+))?\s*\)\s*\)$/i.exec(
-      trimmed,
-    );
-  if (!mix) return parseRgbCss(trimmed);
-  const base = parseRgbCss(mix[1]);
-  const pct = Number(mix[2]) / 100;
-  const [, srcC, srcH] = rgbaToOklch(accentFill);
-  const tintL = Number(mix[3]);
-  const tintC = Math.min(srcC, Number(mix[4]));
-  const tintA = mix[5] !== undefined ? Number(mix[5]) : 1;
-  return mixOklab(base, pct, oklchToRgba(tintL, tintC, srcH, tintA));
 }
 
 function clampOklch(hex: string, lMin: number, lMax: number, cMax: number): Rgba {
@@ -156,6 +102,26 @@ function extractBlock(css: string, selector: string): Record<string, string> {
 }
 
 describe('accent preference parsing and serialization', () => {
+  it('matches the pre-paint accent to Studio for saved, legacy and missing preferences', async () => {
+    const script = readFileSync(new URL('../../public/theme-init.js', import.meta.url), 'utf8');
+    const stored = [null, 'unknown', ' CUSTOM:#AAbB00 ', 'custom:#fff', ' OXBLOOD ', ...ACCENT_PRESETS.map((p) => p.id)];
+    for (const raw of stored) {
+      const window = new Window();
+      const { document, localStorage } = window;
+      try {
+        if (raw !== null) localStorage.setItem(ACCENT_STORAGE_KEY, raw);
+        runInNewContext(script, { window, document, localStorage });
+        const chosen = parseAccentPreference(raw);
+        const custom = customAccentHex(chosen);
+        const root = document.documentElement;
+        expect(root.dataset.accent, String(raw)).toBe(chosen === DEFAULT_ACCENT ? undefined : custom ? 'custom' : chosen);
+        expect(root.style.getPropertyValue('--q-accent-custom'), String(raw)).toBe(custom ?? '');
+      } finally {
+        await window.happyDOM.close();
+      }
+    }
+  });
+
   it('accepts every curated preset id and normalizes whitespace and case', () => {
     for (const preset of ACCENT_PRESETS) {
       expect(isAccentPresetId(preset.id)).toBe(true);
@@ -180,7 +146,7 @@ describe('accent preference parsing and serialization', () => {
     expect(parseAccentPreference('  OXBLOOD ')).toBe('garnet');
   });
 
-  it('falls back safely to garnet on invalid, malformed, or injection inputs', () => {
+  it('uses the default preset for missing and malformed preferences', () => {
     const invalid = [
       null,
       undefined,
@@ -209,26 +175,14 @@ describe('tokens.css cascade specificity and preset seed parity', () => {
   it('uses :root (0,1,0) for light defaults and :where() for presets so theme.css wins cleanly', () => {
     expect(tokensCss).not.toMatch(/:root\[data-theme='light'\]/);
     for (const preset of ACCENT_PRESETS) {
-      if (preset.id === DEFAULT_ACCENT) continue;
-      const lightBlock = extractBlock(tokensCss, `:root:where([data-accent='${preset.id}'])`);
+      const suffix = preset.id === DEFAULT_ACCENT ? '' : `:where([data-accent='${preset.id}'])`;
+      const lightBlock = extractBlock(tokensCss, `:root${suffix}`);
+      const darkBlock = extractBlock(tokensCss, `:root[data-theme='dark']${suffix}`);
       expect(lightBlock['--q-accent']).toBe(preset.light);
       expect(lightBlock['--q-accent-fill']).toBe(preset.lightFill);
-
-      const darkBlock = extractBlock(
-        tokensCss,
-        `:root[data-theme='dark']:where([data-accent='${preset.id}'])`,
-      );
       expect(darkBlock['--q-accent']).toBe(preset.dark);
       expect(darkBlock['--q-accent-fill']).toBe(preset.darkFill);
     }
-
-    const lightRoot = extractBlock(tokensCss, ':root');
-    const darkRoot = extractBlock(tokensCss, `:root[data-theme='dark']`);
-    const garnet = ACCENT_PRESETS.find((p) => p.id === 'garnet')!;
-    expect(lightRoot['--q-accent']).toBe(garnet.light);
-    expect(lightRoot['--q-accent-fill']).toBe(garnet.lightFill);
-    expect(darkRoot['--q-accent']).toBe(garnet.dark);
-    expect(darkRoot['--q-accent-fill']).toBe(garnet.darkFill);
 
     const lightCustomFallback = extractBlock(tokensCss, `:root:where([data-accent='custom'])`);
     expect(lightCustomFallback['--q-accent']).toContain('--q-accent-custom');
@@ -280,8 +234,8 @@ describe('WCAG 2.1 AA contrast across all bookcloth presets and clamped custom e
     '--q-bg-input',
   ]);
 
-  function expandSurfaces(root: Record<string, string>, accentFill: Rgba): Array<readonly [string, Rgba]> {
-    const resting = RESTING_SURFACE_KEYS.map((k) => [k, resolveRoomColor(root[k], accentFill)] as const);
+  function expandSurfaces(root: Record<string, string>): Array<readonly [string, Rgba]> {
+    const resting = RESTING_SURFACE_KEYS.map((k) => [k, hexToRgba(root[k])] as const);
     const composited: Array<readonly [string, Rgba]> = [];
     for (const overlayKey of STATE_OVERLAY_KEYS) {
       const overlay = parseOverlay(root[overlayKey], root);
@@ -290,17 +244,22 @@ describe('WCAG 2.1 AA contrast across all bookcloth presets and clamped custom e
         composited.push([`${overlayKey}@${baseName}`, composite(overlay, baseRgba)] as const);
       }
     }
-    const bench = resolveRoomColor(root['--q-bg-workbench'], accentFill);
-    const poolLit = resolveRoomColor(root['--q-pool-lit'], accentFill);
+    const bench = hexToRgba(root['--q-bg-workbench']);
+    const poolLit = parseRgbCss(root['--q-pool-lit']);
     const poolEdge = parseRgbCss(root['--q-pool-edge']);
     composited.push(['--q-pool-lit@bench', composite(poolLit, bench)] as const);
     composited.push(['--q-pool-edge@bench', composite(poolEdge, bench)] as const);
     return [...resting, ...composited];
   }
 
-  function resolveTintBases(root: Record<string, string>, accentFill: Rgba): Array<readonly [string, Rgba]> {
-    return TINT_BASE_KEYS.map((k) => [k, resolveRoomColor(root[k], accentFill)] as const);
+  function resolveTintBases(root: Record<string, string>): Array<readonly [string, Rgba]> {
+    return TINT_BASE_KEYS.map((k) => [k, hexToRgba(root[k])] as const);
   }
+
+  const lightSurfaces = expandSurfaces(lightRoot);
+  const lightTintBases = resolveTintBases(lightRoot);
+  const darkSurfaces = expandSurfaces(darkRoot);
+  const darkTintBases = resolveTintBases(darkRoot);
 
   // Simulated cream paper stays constant across Light and Dark themes.
   const lightPaperTint = hexToRgba(lightRoot['--q-paper-tint']);
@@ -331,8 +290,6 @@ describe('WCAG 2.1 AA contrast across all bookcloth presets and clamped custom e
       // Light mode derivations from 2 seeds (--q-accent for ink, --q-accent-fill for fills and tints)
       const lAccent = hexToRgba(preset.light);
       const lFill = hexToRgba(preset.lightFill);
-      const lightSurfaces = expandSurfaces(lightRoot, lFill);
-      const lightTintBases = resolveTintBases(lightRoot, lFill);
       const lFillHover = mixOklch(lFill, 0.86, [0, 0, 0, 1]);
       const lFillActive = mixOklch(lFill, 0.72, [0, 0, 0, 1]);
       const lSubtle: Rgba = [lFill[0], lFill[1], lFill[2], 0.1];
@@ -370,8 +327,6 @@ describe('WCAG 2.1 AA contrast across all bookcloth presets and clamped custom e
       // Dark mode derivations from 2 seeds (--q-accent + --q-accent-fill)
       const dAccent = hexToRgba(preset.dark);
       const dFill = hexToRgba(preset.darkFill);
-      const darkSurfaces = expandSurfaces(darkRoot, dFill);
-      const darkTintBases = resolveTintBases(darkRoot, dFill);
       const dFillHover = mixOklch(dFill, 0.93, [255, 255, 255, 1]);
       const dFillActive = mixOklch(dFill, 0.86, [0, 0, 0, 1]);
       const dSubtle: Rgba = [dFill[0], dFill[1], dFill[2], 0.22];
@@ -432,8 +387,6 @@ describe('WCAG 2.1 AA contrast across all bookcloth presets and clamped custom e
         ],
       ];
       for (const [mode, lAccent, lFill] of lightVariants) {
-        const lightSurfaces = expandSurfaces(lightRoot, lFill);
-        const lightTintBases = resolveTintBases(lightRoot, lFill);
         const lFillHover = mixOklch(lFill, 0.86, [0, 0, 0, 1]);
         const lSubtle: Rgba = [lFill[0], lFill[1], lFill[2], 0.1];
         const lStrongSubtle: Rgba = [lFill[0], lFill[1], lFill[2], 0.17];
@@ -464,8 +417,6 @@ describe('WCAG 2.1 AA contrast across all bookcloth presets and clamped custom e
         ],
       ];
       for (const [mode, dAccent, dFill] of darkVariants) {
-        const darkSurfaces = expandSurfaces(darkRoot, dFill);
-        const darkTintBases = resolveTintBases(darkRoot, dFill);
         const dFillHover = mixOklch(dFill, 0.93, [255, 255, 255, 1]);
         const dSubtle: Rgba = [dFill[0], dFill[1], dFill[2], 0.22];
         const dStrongSubtle: Rgba = [dFill[0], dFill[1], dFill[2], 0.3];
@@ -489,19 +440,6 @@ describe('WCAG 2.1 AA contrast across all bookcloth presets and clamped custom e
     }
   });
 
-  it('keeps public/theme-init.js preset list in sync with ACCENT_PRESETS', async () => {
-    const fs = await import('node:fs');
-    const path = await import('node:path');
-    const initJs = fs.readFileSync(
-      path.resolve(process.cwd(), 'public/theme-init.js'),
-      'utf8',
-    );
-    const nonDefaultIds = ACCENT_PRESETS.filter((p) => p.id !== DEFAULT_ACCENT).map((p) => p.id);
-    for (const id of nonDefaultIds) {
-      expect(initJs, `theme-init.js missing preset ${id}`).toContain(`'${id}'`);
-    }
-  });
-
   it('keeps busy spinner and top progress bar purely accent-derived', async () => {
     const fs = await import('node:fs');
     const path = await import('node:path');
@@ -509,12 +447,16 @@ describe('WCAG 2.1 AA contrast across all bookcloth presets and clamped custom e
       path.resolve(process.cwd(), 'src/components/studio.module.css'),
       'utf8',
     );
-    const busyRing = extractBlock(studioCss, '.busyMark::before');
+    const overlayCss = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/ui/overlays.module.css'),
+      'utf8',
+    );
+    const busyRing = extractBlock(overlayCss, '.busyMark::before');
     const progressThread = extractBlock(studioCss, '.progressThread');
     // extractBlock captures `--q-*` vars; also inspect raw rule text for both selectors.
     expect(Object.keys(busyRing)).toEqual([]);
     expect(Object.keys(progressThread)).toEqual([]);
-    const busyRaw = /\.busyMark::before\s*\{([\s\S]*?)\n\}/.exec(studioCss)?.[1] ?? '';
+    const busyRaw = /\.busyMark::before\s*\{([\s\S]*?)\n\}/.exec(overlayCss)?.[1] ?? '';
     const progressRaw = /\.progressThread\s*\{([\s\S]*?)\n\}/.exec(studioCss)?.[1] ?? '';
     expect(busyRaw).toContain('--q-accent');
     expect(progressRaw).toContain('--q-accent');

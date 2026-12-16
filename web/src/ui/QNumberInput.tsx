@@ -45,8 +45,8 @@ export function isMaxOnStepGrid(min: number | undefined, max: number, step: numb
 }
 
 /** Display precision shared by `@ui-sdk/core` formatting and typed-number parsing. */
-export function displayMaxFractionDigits(step: number, integer: boolean): number {
-  return integer ? 0 : Math.max(3, decimalsOfStep(step));
+export function displayMaxFractionDigits(step: number, integer: boolean, precision = 3): number {
+  return integer ? 0 : Math.max(precision, decimalsOfStep(step));
 }
 
 const FORMAT_CHARS = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
@@ -57,8 +57,7 @@ const SPACE_CHARS = /[\s\u00A0\u202F]/g;
 const APOSTROPHE_CHARS = /['\u2019]/g;
 const COMMA_GROUPED = /^\d{1,3}(,\d{3})+$/;
 const DOT_GROUPED = /^\d{1,3}(\.\d{3})+$/;
-const SINGLE_COMMA_THOUSANDS = /^[1-9]\d{0,2},\d{3}$/;
-const SINGLE_DOT_THOUSANDS = /^[1-9]\d{0,2}\.\d{3}$/;
+const SINGLE_THOUSANDS = /^[1-9]\d{0,2}[.,]\d{3}$/;
 
 const commaDecimalCache = new Map<string, boolean>();
 
@@ -85,13 +84,14 @@ export interface ParseTypedNumberOptions {
   integer?: boolean;
   /** Maximum decimal places to keep (rounds typed precision to match the displayed value). */
   maxFractionDigits?: number;
+  /** Re-entering the exact saved value must preserve any precision beyond the display. */
+  currentValue?: number;
   locale?: string;
 }
 
 /**
  * Parses a user-typed numeric string without snapping to `step`.
- * Clamps to `[min, max]` and rounds to display precision (`0` when `integer` is true, or
- * `maxFractionDigits` when provided) so stored values never carry hidden extra digits.
+ * Clamps to `[min, max]` and rounds new values to display precision.
  */
 export function parseTypedNumber(
   raw: string,
@@ -141,22 +141,24 @@ export function parseTypedNumber(
       if (!DOT_GROUPED.test(intPart) || !/^\d*$/.test(fracPart)) return null;
       normalized = `${intPart.replace(/\./g, '')}.${fracPart}`;
     }
-  } else if (commaCount > 0) {
-    if (commaCount > 1) {
-      if (!COMMA_GROUPED.test(body)) return null;
-      normalized = body.replace(/,/g, '');
-    } else if (!commaDecimal && allowThousands && SINGLE_COMMA_THOUSANDS.test(body)) {
-      normalized = body.replace(',', '');
-    } else {
-      normalized = body.replace(',', '.');
-    }
+  } else if (commaCount > 1) {
+    if (!COMMA_GROUPED.test(body)) return null;
+    normalized = body.replace(/,/g, '');
   } else if (dotCount > 1) {
     if (!DOT_GROUPED.test(body)) return null;
     normalized = body.replace(/\./g, '');
-  } else if (commaDecimal && allowThousands && SINGLE_DOT_THOUSANDS.test(body)) {
-    normalized = body.replace('.', '');
   } else {
-    normalized = body;
+    normalized = body.replace(',', '.');
+    const alternateSeparator = commaDecimal ? dotCount === 1 : commaCount === 1;
+    if (alternateSeparator && allowThousands && SINGLE_THOUSANDS.test(body)) {
+      // Preserve locale grouping unless only the decimal reading fits the field.
+      const grouped = normalized.replace('.', '');
+      const inRange = (digits: string) => {
+        const n = sign * Number(digits);
+        return (opts.min === undefined || n >= opts.min) && (opts.max === undefined || n <= opts.max);
+      };
+      if (opts.integer || inRange(grouped) || !inRange(normalized)) normalized = grouped;
+    }
   }
 
   if (!/^(\d+\.?\d*|\.\d+)$/.test(normalized)) return null;
@@ -165,7 +167,11 @@ export function parseTypedNumber(
 
   if (opts.integer) {
     num = Math.round(num);
-  } else if (opts.maxFractionDigits !== undefined && Number.isFinite(opts.maxFractionDigits)) {
+  } else if (
+    num !== opts.currentValue &&
+    opts.maxFractionDigits !== undefined &&
+    Number.isFinite(opts.maxFractionDigits)
+  ) {
     const digits = Math.min(Math.max(0, Math.trunc(opts.maxFractionDigits)), 100);
     num = Number(num.toFixed(digits));
   }
@@ -182,6 +188,8 @@ export interface QNumberInputProps {
   min?: number;
   max?: number;
   step?: number;
+  /** Keeps finer values from the engine editable without changing the arrow increment. */
+  precision?: number;
   /** Restricts the field to whole numbers (rounds typed decimals and formats with 0 fraction digits). */
   integer?: boolean;
   unit?: string;
@@ -203,6 +211,7 @@ export function QNumberInput({
   min,
   max,
   step = 1,
+  precision,
   integer = false,
   unit,
   disabled = false,
@@ -220,7 +229,6 @@ export function QNumberInput({
   const visibleLabel = label ?? (inSheet ? ariaLabel : undefined);
   const visibleUnit = inSheet && !label ? undefined : unit;
   const fieldName = ariaLabel ?? label ?? labels.fallbackValueLabel;
-  const tipText = title ?? undefined;
   const disallowNegative = min !== undefined && min >= 0;
 
   // Track raw typed text so blur/Enter commits exact in-range values (rounded only to display
@@ -234,13 +242,36 @@ export function QNumberInput({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [controller] = useState(() => createNumberInputController());
   const [groupEl, setGroupEl] = useState<HTMLDivElement | null>(null);
-  const maxFractionDigits = displayMaxFractionDigits(step, integer);
+  const maxFractionDigits = displayMaxFractionDigits(step, integer, precision);
   const numberFormat = formatForFractionDigits(maxFractionDigits);
+  const currentLocale = () =>
+    typeof document !== 'undefined' ? document.documentElement.lang || undefined : undefined;
+  // Opening a project can bring back more precision than this editor displays.
+  const tipText = title && !integer && Number(value.toFixed(maxFractionDigits)) !== value
+    ? `${title} · ${value.toLocaleString(currentLocale(), { maximumSignificantDigits: 17, useGrouping: false })}`
+    : title;
+  const parseDraft = (raw: string) =>
+    parseTypedNumber(raw, { min, max, integer, maxFractionDigits, currentValue: value, locale: currentLocale() });
+
+  // The SDK steps from the uncommitted text. Give it the same decimal reading as blur
+  // without committing an intermediate value or losing the original draft while typing.
+  const prepareStep = () => {
+    const input = inputRef.current;
+    if (!input || !isTypingRef.current || readOnly || disabled || integer) return;
+    const locale = currentLocale();
+    if (!input.value.includes(usesCommaDecimal(locale) ? '.' : ',')) return;
+    const parsed = parseDraft(input.value);
+    if (parsed === null) return;
+    const formatted = new Intl.NumberFormat(locale, numberFormat).format(parsed);
+    input.setRangeText(formatted, 0, input.value.length, 'end');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  };
 
   // The wheel steps one `step` per notch (up = increment, down = decrement), clamped without
   // wrap-around, only while the pointer is on the field and the field is neither disabled nor
   // readOnly: Ctrl + wheel at once, a plain wheel once the pointer has rested on the field.
   const stepByWheel = (dir: -1 | 1, event: WheelEvent) => {
+    prepareStep();
     if (dir < 0) {
       controller.increment({ reason: 'wheel', event });
     } else {
@@ -270,9 +301,6 @@ export function QNumberInput({
     }
   }, [value, onPendingChange]);
 
-  const currentLocale = () =>
-    typeof document !== 'undefined' ? document.documentElement.lang || undefined : undefined;
-
   const commitTyped = (fallbackRaw?: string, fromValueCommit = false) => {
     if (!isTypingRef.current) return;
     // Prefer the live DOM value when it diverges from `rawTextRef` (e.g. a no-op step back to the
@@ -291,13 +319,7 @@ export function QNumberInput({
     }
     onPendingChange?.(false);
     if (raw === null || readOnly) return;
-    const parsed = parseTypedNumber(raw, {
-      min,
-      max,
-      integer,
-      maxFractionDigits,
-      locale: currentLocale(),
-    });
+    const parsed = parseDraft(raw);
     if (parsed !== null && Number.isFinite(parsed) && parsed !== value) {
       onChange(parsed);
     }
@@ -380,19 +402,21 @@ export function QNumberInput({
             isTypingRef.current = true;
             rawTextRef.current = raw;
             handledTypedCommitRef.current = false;
-            const parsed = parseTypedNumber(raw, {
-              min,
-              max,
-              integer,
-              maxFractionDigits,
-              locale: currentLocale(),
-            });
+            const parsed = parseDraft(raw);
             onPendingChange?.(parsed !== null && parsed !== value);
           }}
           onBlur={(e) => {
             commitTyped(e.currentTarget.value);
           }}
           onKeyDownCapture={(e) => {
+            if (
+              !e.ctrlKey &&
+              !e.metaKey &&
+              !e.nativeEvent.isComposing &&
+              ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown'].includes(e.key)
+            ) {
+              prepareStep();
+            }
             if (
               (e.key === 'Home' || e.key === 'End') &&
               !e.ctrlKey &&
@@ -449,7 +473,7 @@ export function QNumberInput({
           }}
         />
         {visibleUnit && <span className={styles.numUnit}>{visibleUnit}</span>}
-        <span className={styles.numSteppers}>
+        <span className={styles.numSteppers} onPointerDownCapture={prepareStep}>
           <NumberInputIncrement
             aria-label={labels.increaseValue(fieldName)}
             className={styles.numStepBtn}

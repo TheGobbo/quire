@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useRef } from 'react';
 import type { ImageBounds, ImagePlacement } from '@/client/types';
 import { useI18n } from '@/i18n';
-import type { LiveImageMetrics } from './illustrationsModel';
+import { type LiveImageMetrics, printDimension, widthReadout } from './illustrationsModel';
 import styles from './Illustrations.module.css';
 
 export interface WidthTrackControlProps {
@@ -15,6 +15,7 @@ export interface WidthTrackControlProps {
   disabled: boolean;
   linkedCap?: boolean;
   onDraft: (pct: number) => void;
+  onCancel: () => void;
   onCommit: (pct: number) => void;
   onStepCommit: (pct: number) => void;
 }
@@ -42,6 +43,7 @@ export function WidthTrackControl({
   disabled,
   linkedCap = false,
   onDraft,
+  onCancel,
   onCommit,
   onStepCommit,
 }: WidthTrackControlProps) {
@@ -55,6 +57,11 @@ export function WidthTrackControl({
   useEffect(() => {
     latestValRef.current = askedPct;
   }, [askedPct]);
+  const cancelDrag = () => {
+    if (!draggingRef.current) return;
+    draggingRef.current = false;
+    onCancel();
+  };
 
   const clampStep = useCallback(
     (raw: number) => {
@@ -64,10 +71,11 @@ export function WidthTrackControl({
     [min, max],
   );
 
-  const showZones = !disabled && !isSvg && !isUnreadable && placement === 'inline';
+  const showLimits = !disabled && !isUnreadable && placement === 'inline' && metrics.printedMm != null;
+  const showZones = showLimits && !isSvg && metrics.severity != null;
   const printedPct = Math.max(min, Math.min(max, metrics.printedPct));
   const askedClamped = Math.max(min, Math.min(max, askedPct));
-  const held = showZones && metrics.heldBy !== 'none' && askedClamped > printedPct + 0.4;
+  const held = showLimits && metrics.heldBy !== 'none' && askedClamped > metrics.printedPct + 0.05;
 
   const askedPos = toTrackPct(askedClamped, min, max);
   const printedPos = toTrackPct(printedPct, min, max);
@@ -80,6 +88,7 @@ export function WidthTrackControl({
     : [];
   const capMark = metrics.capMark;
   const pH = metrics.pageHeightPct;
+  const heightTip = t('images.markHeightTip', { pct: printDimension(pH ?? metrics.printedPct, formatNumber) });
 
   // Build fill segments from min..printedPct.
   const fillSegments: Array<{
@@ -111,7 +120,7 @@ export function WidthTrackControl({
       });
     }
   } else if (!disabled) {
-    fillSegments.push({ start: 0, end: askedPos, tone: 'accent' });
+    fillSegments.push({ start: 0, end: printedPos, tone: 'accent' });
   }
 
   // Build background zones ahead of marks (warn zone, cap hatch/danger zone, page-height hatch).
@@ -121,7 +130,7 @@ export function WidthTrackControl({
     kind: 'warn' | 'danger' | 'hatch';
     tip: string;
   }> = [];
-  if (showZones) {
+  if (showLimits) {
     for (let i = 0; i < inlineMarks.length; i += 1) {
       const m = inlineMarks[i];
       const nextEdge = i + 1 < inlineMarks.length ? inlineMarks[i + 1].width_pct : max;
@@ -133,14 +142,14 @@ export function WidthTrackControl({
           start: toTrackPct(startPct, min, max),
           end: toTrackPct(endPct, min, max),
           kind: capToNaturalSize ? 'hatch' : 'danger',
-          tip: t('images.markSoftTip', { pct: Math.round(m.width_pct) }),
+          tip: t('images.markSoftTip', { pct: printDimension(m.width_pct, formatNumber) }),
         });
       } else {
         bgZones.push({
           start: toTrackPct(startPct, min, max),
           end: toTrackPct(endPct, min, max),
           kind: 'warn',
-          tip: t('images.markSharpTip', { pct: Math.round(m.width_pct) }),
+          tip: t('images.markSharpTip', { pct: printDimension(m.width_pct, formatNumber) }),
         });
       }
     }
@@ -150,7 +159,7 @@ export function WidthTrackControl({
         start: toTrackPct(startPct, min, max),
         end: 100,
         kind: 'hatch',
-        tip: t('images.markHeightTip'),
+        tip: heightTip,
       });
     }
   }
@@ -168,10 +177,7 @@ export function WidthTrackControl({
     }
   }
 
-  const readout = held
-    ? `${Math.round(askedClamped)}% → ${Math.round(printedPct)}%`
-    : `${Math.round(askedClamped)}%`;
-
+  const readout = widthReadout(metrics, formatNumber);
   const thumbTone = !showZones
     ? 'accent'
     : metrics.severity === 'critical'
@@ -188,9 +194,9 @@ export function WidthTrackControl({
   } else if (showZones && metrics.heldBy === 'natural_dpi' && capMark) {
     noteText = t('images.heldNatural', { dpi: capMark.dpi });
     noteTip = t('images.heldNaturalTip', { dpi: capMark.dpi });
-  } else if (showZones && metrics.heldBy === 'page_height') {
+  } else if (showLimits && metrics.heldBy === 'page_height') {
     noteText = t('images.heldHeight');
-    noteTip = t('images.markHeightTip');
+    noteTip = heightTip;
   } else if (showZones && metrics.heldBy === 'minimum_size' && metrics.minWidthMm != null) {
     const mm = formatNumber(metrics.minWidthMm, 0);
     noteText = t('images.heldMinimum', { mm });
@@ -277,20 +283,20 @@ export function WidthTrackControl({
                   style={{ insetInlineStart: `${pos}%` }}
                   data-q-tip={
                     m.severity_below === 'critical'
-                      ? t('images.markSoftTip', { pct: Math.round(m.width_pct) })
-                      : t('images.markSharpTip', { pct: Math.round(m.width_pct) })
+                      ? t('images.markSoftTip', { pct: printDimension(m.width_pct, formatNumber) })
+                      : t('images.markSharpTip', { pct: printDimension(m.width_pct, formatNumber) })
                   }
                 />
               );
             })}
 
-          {showZones && pH != null && pH >= min && pH <= max && (
+          {showLimits && pH != null && pH >= min && pH <= max && (
             <span
               className={`${styles.widthTick} ${
                 metrics.heldBy === 'page_height' ? styles.widthTickAccent : ''
               }`}
               style={{ insetInlineStart: `${toTrackPct(pH, min, max)}%` }}
-              data-q-tip={t('images.markHeightTip')}
+              data-q-tip={heightTip}
             />
           )}
         </div>
@@ -330,9 +336,8 @@ export function WidthTrackControl({
               onCommit(latestValRef.current);
             }
           }}
-          onPointerCancel={() => {
-            draggingRef.current = false;
-          }}
+          onPointerCancel={cancelDrag}
+          onLostPointerCapture={cancelDrag}
           onChange={(e) => {
             const next = clampStep(Number(e.currentTarget.value));
             latestValRef.current = next;
@@ -388,7 +393,7 @@ export function WidthTrackControl({
         </div>
         <span className={`${styles.widthMm} q-mono`}>
           {metrics.printedMm != null && placement === 'inline' && !isUnreadable
-            ? `${formatNumber(metrics.printedMm, 1, 1)} ${t('unit.mm')}`
+            ? `${printDimension(metrics.printedMm, formatNumber)} ${t('unit.mm')}`
             : ''}
         </span>
       </div>

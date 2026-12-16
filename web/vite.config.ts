@@ -43,8 +43,8 @@ function collectEntryPrecacheAssets(distDir: string, assetsDir: string): string[
   return Array.from(selected).sort();
 }
 
-function isNonEnglishLocaleChunk(filename: string, nonEnglishLocales: readonly string[]): boolean {
-  return nonEnglishLocales.some((code) => {
+function localeChunkCode(filename: string, nonEnglishLocales: readonly string[]): string | undefined {
+  return nonEnglishLocales.find((code) => {
     const prefix = `${code}-`;
     return (
       filename.startsWith(prefix) &&
@@ -56,29 +56,37 @@ function isNonEnglishLocaleChunk(filename: string, nonEnglishLocales: readonly s
 
 /**
  * Collects all Studio assets (entry chunks, worker, WASM binary, PDF.js worker, and lazy Studio
- * JS/CSS/media chunks) for idle background warming once Studio boots, excluding source maps and
- * non-English locale catalogs (cached on demand when selected).
+ * JS/CSS/media chunks) for idle background warming. Keep locale chunks separate so the
+ * first visit can cache its chosen language without fetching every catalog.
  */
 export function collectStudioWarmAssets(
   assetsDir: string,
   localesDir = STUDIO_LOCALES_DIR,
-): string[] {
+) {
   const nonEnglishLocales = fs.existsSync(localesDir)
     ? fs
         .readdirSync(localesDir)
         .filter((f) => f.endsWith('.json') && f !== 'en.json')
         .map((f) => f.slice(0, -'.json'.length))
     : ['de', 'es', 'fr', 'pt-BR'];
-  return fs
-    .readdirSync(assetsDir, { withFileTypes: true })
-    .filter(
-      (entry) =>
-        entry.isFile() &&
-        !entry.name.endsWith('.map') &&
-        !isNonEnglishLocaleChunk(entry.name, nonEnglishLocales),
-    )
-    .map((entry) => `/assets/${entry.name}`)
-    .sort();
+  const assets: string[] = [];
+  const locales: Record<string, string> = {};
+  for (const entry of fs.readdirSync(assetsDir, { withFileTypes: true })) {
+    if (!entry.isFile() || entry.name.endsWith('.map')) continue;
+    const url = `/assets/${entry.name}`;
+    const code = localeChunkCode(entry.name, nonEnglishLocales);
+    if (code) locales[code] = url;
+    else assets.push(url);
+  }
+  return { assets: assets.sort(), locales };
+}
+
+// Hosting can change whitespace or attributes. Identify this shell without hashing the served HTML.
+export function stampStudioBuild(html: string, worker: string, cacheName: string) {
+  const studio = html.replace(/<html\b/i, `<html data-quire-build="${cacheName}"`);
+  const sw = worker.replace(/\/\* __QUIRE_CACHE_NAME__ \*\/ '[^']*'/, `'${cacheName}'`);
+  if (studio === html || sw === worker) throw new Error('Cannot identify the offline Studio build');
+  return { studio, sw };
 }
 
 /**
@@ -87,17 +95,21 @@ export function collectStudioWarmAssets(
  * caches cleanly without forcing an eager multi-megabyte install download on `/` landing visits.
  */
 function quireSwPrecachePlugin(): Plugin {
+  let distDir: string;
   return {
     name: 'quire-sw-precache',
     apply: 'build',
+    configResolved(config) {
+      distDir = path.resolve(config.root, config.build.outDir);
+    },
     closeBundle() {
-      const distDir = path.join(__dirname, 'dist');
       const swPath = path.join(distDir, 'sw.js');
       const assetsDir = path.join(distDir, 'assets');
       if (!fs.existsSync(swPath) || !fs.existsSync(assetsDir)) return;
 
       const assetFiles = collectEntryPrecacheAssets(distDir, assetsDir);
-      const warmFiles = collectStudioWarmAssets(assetsDir);
+      const { assets: warmFiles, locales } = collectStudioWarmAssets(assetsDir);
+      // Include the unstamped worker so a cache-policy-only update also gets its own cache.
       const hasher = crypto.createHash('sha256');
       const walkHash = (relDir: string) => {
         const abs = path.join(distDir, relDir);
@@ -108,7 +120,6 @@ function quireSwPrecachePlugin(): Plugin {
             walkHash(rel);
           } else if (
             entry.isFile() &&
-            rel !== 'sw.js' &&
             // Synced from GitHub Releases after the build; `sw.js` never caches it.
             rel !== 'release.json' &&
             !rel.endsWith('.map')
@@ -121,11 +132,12 @@ function quireSwPrecachePlugin(): Plugin {
       walkHash('');
       const buildHash = hasher.digest('hex').slice(0, 10);
 
-      let sw = fs.readFileSync(swPath, 'utf8');
-      sw = sw.replace(
-        /\/\* __QUIRE_CACHE_NAME__ \*\/ '[^']*'/,
-        `'quire-pwa-${buildHash}'`,
+      const studioPath = path.join(distDir, 'studio.html');
+      const stamped = stampStudioBuild(
+        fs.readFileSync(studioPath, 'utf8'), fs.readFileSync(swPath, 'utf8'), `quire-pwa-${buildHash}`,
       );
+      fs.writeFileSync(studioPath, stamped.studio);
+      let sw = stamped.sw;
       sw = sw.replace(
         '/* __QUIRE_PRECACHE_ASSETS__ */',
         assetFiles.map((url) => JSON.stringify(url)).join(',\n  '),
@@ -134,6 +146,7 @@ function quireSwPrecachePlugin(): Plugin {
         '/* __QUIRE_STUDIO_WARM_ASSETS__ */',
         warmFiles.map((url) => JSON.stringify(url)).join(',\n  '),
       );
+      sw = sw.replace('/* __QUIRE_STUDIO_LOCALES__ */ {}', JSON.stringify(locales));
       fs.writeFileSync(swPath, sw, 'utf8');
     },
   };
@@ -572,6 +585,24 @@ export default defineConfig({
   },
   plugins: [
     react(),
+    {
+      name: 'quire-pdf-resource-licenses',
+      apply: 'build',
+      buildStart() {
+        const files = [
+          'cmaps/LICENSE',
+          'standard_fonts/LICENSE_FOXIT',
+          'wasm/LICENSE_JBIG2',
+          'wasm/LICENSE_PDFJS_JBIG2',
+          'wasm/LICENSE_OPENJPEG',
+          'wasm/LICENSE_PDFJS_OPENJPEG',
+        ];
+        const notices = files.map((file) =>
+          fs.readFileSync(path.join(__dirname, 'node_modules/pdfjs-dist', file), 'utf8'),
+        );
+        this.emitFile({ type: 'asset', fileName: 'pdf-resource-licenses.txt', source: notices.join('\n') });
+      },
+    },
     quireSpaRoutesPlugin(),
     quireHtmlPalettePlugin(),
     quireLandingGithubLinkPlugin(workspace.repository),
@@ -600,7 +631,28 @@ export default defineConfig({
     outDir: 'dist',
     emptyOutDir: true,
     target: 'es2022',
-    rollupOptions: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            // Stable libraries, controls and catalog survive unrelated Studio updates.
+            // Keep SDK components used only by lazy dialogs out of the entry graph.
+            { name: 'react', test: /node_modules[\\/](react(-dom)?|scheduler)[\\/]/ },
+            { name: 'ui-sdk', tags: ['$initial'], test: /node_modules[\\/]@ui-sdk[\\/]/ },
+            { name: 'controls', tags: ['$initial'], test: /[\\/]src[\\/]ui[\\/]/ },
+            { name: 'english', test: /[\\/]i18n[\\/]locales[\\/]en\.json$/ },
+            // Fetch only the requested map families while warming a handful of files offline.
+            {
+              debugName: 'pdf-cmap',
+              test: /\.bcmap\?/,
+              name(id) {
+                const family = path.basename(id).match(/^(Uni(?:JIS(?:2004|X)?|GB|CNS|KS)|Adobe)/)?.[0] ?? 'legacy';
+                return 'pdf-cmap-' + family;
+              },
+            },
+          ],
+        },
+      },
       input: {
         landing: path.resolve(__dirname, 'index.html'),
         studio: path.resolve(__dirname, 'studio.html'),

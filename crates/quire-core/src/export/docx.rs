@@ -224,20 +224,9 @@ impl<'a> DocxBuildCtx<'a> {
             )
         } else {
             self.charge_bytes(asset.bytes.len())?;
-            // Read intrinsic dims without full pixel decode when not already cached.
-            let dims = if asset.has_cached_intrinsic_dims() {
-                asset.cached_intrinsic_dims().ok()
-            } else {
-                ImageReader::new(Cursor::new(&asset.bytes))
-                    .with_guessed_format()
-                    .ok()
-                    .and_then(|r| r.into_dimensions().ok())
-                    .filter(|&(w, h)| w > 0 && h > 0)
-                    .map(|(width_px, height_px)| ImageIntrinsicDims::Raster {
-                        width_px,
-                        height_px,
-                    })
-            };
+            // An oversized image can have a valid aspect ratio even after inspection
+            // cached a render rejection. Embedding original bytes needs only the header.
+            let dims = crate::images::probe_image_intrinsic_dims(canon_mime, &asset.bytes).ok();
             (
                 canon_mime,
                 canon_ext,
@@ -1895,6 +1884,52 @@ mod tests {
         let epi_pos = document_xml.find("Part epigraph prose.").unwrap();
         let ch_pos = document_xml.find("Chapter 1").unwrap();
         assert!(part_pos < epi_pos && epi_pos < ch_pos);
+    }
+
+    #[test]
+    fn docx_preserves_oversized_image_aspect_after_inspection() {
+        use base64::Engine;
+        let mut gif = base64::engine::general_purpose::STANDARD
+            .decode("R0lGODlhKCMoI4AAAAAAAP///ywAAAAAAQABAAACAUwAOw==")
+            .unwrap();
+        // A 1 px frame on an oversized portrait canvas.
+        gif[6..8].copy_from_slice(&8000u16.to_le_bytes());
+        let mut assets = AssetStore::default();
+        let id = assets.insert("scan.gif", "image/gif", gif);
+        assert!(assets.get(&id).unwrap().cached_intrinsic_dims().is_err());
+        let work = Work {
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Scan".into(),
+                blocks: vec![Block::Image {
+                    asset_id: id,
+                    alt: "Portrait".into(),
+                    caption: None,
+                }],
+                children: Vec::new(),
+            }],
+            assets,
+            ..Default::default()
+        };
+        let result = export_docx(
+            &Project::from_work(work),
+            &ExportManuscriptArgs::new(ExportManuscriptFormat::Docx),
+        )
+        .unwrap();
+        let mut zip = ZipArchive::new(Cursor::new(result.bytes)).unwrap();
+        let mut xml = String::new();
+        zip.by_name("word/document.xml")
+            .unwrap()
+            .read_to_string(&mut xml)
+            .unwrap();
+        let doc = roxmltree::Document::parse(&xml).unwrap();
+        let extent = doc
+            .descendants()
+            .find(|n| n.tag_name().name() == "extent")
+            .unwrap();
+        let measure = |axis: &str| extent.attribute(axis).unwrap().parse::<f64>().unwrap();
+        assert!((measure("cx") / measure("cy") - 8.0 / 9.0).abs() < 1e-5);
     }
 
     #[test]

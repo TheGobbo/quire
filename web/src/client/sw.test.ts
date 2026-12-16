@@ -4,29 +4,37 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
-import { collectStudioWarmAssets } from '../../vite.config';
+import { collectStudioWarmAssets, stampStudioBuild } from '../../vite.config';
+import { registerStudioCache } from './studioCache';
 
 const WEB_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const SW_SOURCE = fs.readFileSync(path.join(WEB_ROOT, 'public/sw.js'), 'utf8');
+
+const BUILD = stampStudioBuild('<html lang="en"><body>Studio</body></html>', SW_SOURCE, 'quire-pwa-test');
 
 interface MockSwHarness {
   listeners: Map<string, Array<(event: unknown) => void>>;
   cacheMap: Map<string, Response>;
   putMock: ReturnType<typeof vi.fn>;
-  fetchMock: ReturnType<typeof vi.fn>;
+  fetchMock: ReturnType<typeof vi.fn<typeof fetch>>;
+  deleteCache: ReturnType<typeof vi.fn>;
+  skipWaiting: ReturnType<typeof vi.fn>;
 }
 
 function loadServiceWorker(opts: {
   warmUrls?: string[];
+  previousUrls?: string[];
+  waiting?: Map<string, Response>;
+  waitingWorker?: Pick<ServiceWorker, 'postMessage'>;
+  locales?: Record<string, string>;
   fetchImpl?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
   putRejects?: boolean;
 }): MockSwHarness {
   const listeners = new Map<string, Array<(event: unknown) => void>>();
   const cacheMap = new Map<string, Response>();
   const keyOf = (req: RequestInfo | URL): string => {
-    if (typeof req === 'string') return new URL(req, 'https://quire.example').pathname;
-    if (req instanceof URL) return req.pathname;
-    return new URL(req.url, 'https://quire.example').pathname;
+    const url = new URL(typeof req === 'string' || req instanceof URL ? req : req.url, 'https://quire.example');
+    return url.pathname + url.search;
   };
   const putMock = vi.fn(async (req: RequestInfo | URL, resp: Response) => {
     if (opts.putRejects) {
@@ -39,19 +47,34 @@ function loadServiceWorker(opts: {
     put: putMock,
     delete: vi.fn(async (req: RequestInfo | URL) => cacheMap.delete(keyOf(req))),
   };
+  const previous = {
+    keys: async () => opts.previousUrls?.map((url) => new Request('https://quire.example' + url)) ?? [],
+    match: async (url: string) => opts.previousUrls?.includes(url)
+      ? new Response('cached', { headers: { 'Content-Type': url.endsWith('.js') ? 'text/javascript' : 'application/wasm' } })
+      : undefined,
+  };
   const cachesMock = {
-    open: vi.fn(async () => cacheObj),
-    match: vi.fn(async (req: RequestInfo | URL) => cacheMap.get(keyOf(req))),
-    keys: vi.fn(async () => ['quire-pwa-test']),
+    open: vi.fn(async (key: string) => key === 'quire-pwa-old' ? previous : cacheObj),
+    match: vi.fn(async (req: RequestInfo | URL, scope?: MultiCacheQueryOptions) =>
+      cacheMap.get(keyOf(req)) ?? (scope?.cacheName ? undefined : opts.waiting?.get(keyOf(req))),
+    ),
+    keys: vi.fn(async () => opts.previousUrls ? ['quire-pwa-old', 'quire-pwa-test'] : ['quire-pwa-test']),
     delete: vi.fn(async () => true),
   };
   const fetchMock = vi.fn(
     opts.fetchImpl ??
-      (async () => new Response('ok', { status: 200, headers: { 'Content-Type': 'text/javascript' } })),
+      (async (input) => {
+        const url = keyOf(input);
+        const mime = url.endsWith('.css') ? 'text/css'
+          : ['/studio', '/download', '/'].includes(url) ? 'text/html' : 'text/javascript';
+        const body = ['/studio', '/download'].includes(url) ? BUILD.studio : 'ok';
+        return new Response(body, { headers: { 'Content-Type': mime } });
+      }),
   );
   const selfMock = {
     location: new URL('https://quire.example/sw.js'),
     Response,
+    registration: { active: opts.previousUrls ? {} : null, waiting: opts.waitingWorker },
     skipWaiting: vi.fn(),
     clients: { claim: vi.fn() },
     addEventListener: (type: string, fn: (event: unknown) => void) => {
@@ -60,13 +83,14 @@ function loadServiceWorker(opts: {
       listeners.set(type, list);
     },
   };
-  let src = SW_SOURCE.replace(/\/\* __QUIRE_CACHE_NAME__ \*\/ '[^']*'/, "'quire-pwa-test'");
+  let src = BUILD.sw;
   if (opts.warmUrls) {
     src = src.replace(
       '/* __QUIRE_STUDIO_WARM_ASSETS__ */',
       opts.warmUrls.map((u) => JSON.stringify(u)).join(',\n  '),
     );
   }
+  src = src.replace('/* __QUIRE_STUDIO_LOCALES__ */ {}', JSON.stringify(opts.locales ?? {}));
   const context = vm.createContext({
     self: selfMock,
     caches: cachesMock,
@@ -77,7 +101,7 @@ function loadServiceWorker(opts: {
     Math,
   });
   vm.runInContext(src, context);
-  return { listeners, cacheMap, putMock, fetchMock };
+  return { listeners, cacheMap, putMock, fetchMock, deleteCache: cachesMock.delete, skipWaiting: selfMock.skipWaiting };
 }
 
 function dispatchFetch(
@@ -107,7 +131,360 @@ function dispatchFetch(
   return { response, waitUntils };
 }
 
+async function dispatchCacheEvent(harness: MockSwHarness, name: string, data?: unknown) {
+  const pending: Promise<unknown>[] = [];
+  for (const fn of harness.listeners.get(name) ?? []) {
+    fn({ data, waitUntil: (p: Promise<unknown>) => pending.push(p) });
+  }
+  await Promise.all(pending);
+}
+
 describe('Service Worker offline PWA & Studio warming', () => {
+  it('requires both build identifiers before publishing a worker and shell', () => {
+    expect(() => stampStudioBuild('<body/>', SW_SOURCE, 'quire-pwa-next')).toThrow();
+    expect(() => stampStudioBuild('<html>', BUILD.sw, 'quire-pwa-next')).toThrow();
+  });
+
+  it.each(['offline', 'quota', 'html', 'unavailable'] as const)(
+    'keeps the last working Studio if a replacement cannot be cached (%s)',
+    async (failure) => {
+      const chunk = '/assets/BookOptionsDialog-updated.js';
+      const previousUrls = ['/assets/quire_wasm_bg-old.wasm', '/studio'];
+      const harness = loadServiceWorker({ previousUrls, warmUrls: [chunk], putRejects: failure === 'quota' });
+      const source = harness.fetchMock.getMockImplementation()!;
+      harness.fetchMock.mockImplementation(async (input, init) => {
+        if (input !== chunk) return source(input, init);
+        if (failure === 'offline') throw new TypeError('Network offline');
+        if (failure === 'html') return new Response('<html>', { headers: { 'Content-Type': 'text/html' } });
+        return new Response('', { status: 503 });
+      });
+      await expect(dispatchCacheEvent(harness, 'install')).rejects.toThrow();
+      expect(harness.deleteCache).toHaveBeenCalledWith('quire-pwa-test');
+      expect(harness.deleteCache).not.toHaveBeenCalledWith('quire-pwa-old');
+    },
+  );
+
+  it('serves live navigation without overwriting the installed shell before its modules are ready', async () => {
+    const harness = loadServiceWorker({});
+    harness.cacheMap.set('/studio', new Response('installed'));
+    const navigation = dispatchFetch(harness, 'https://quire.example/studio', { mode: 'navigate' });
+    expect(await navigation.response!.then((r) => r.text())).toBe(BUILD.studio);
+    await Promise.all(navigation.waitUntils);
+    expect(await harness.cacheMap.get('/studio')!.text()).toBe('installed');
+  });
+
+  it.each(['/studio', '/studio/', '/studio/book', '/download', '/download/', '/download/archive/'])(
+    'opens %s offline from a complete build while a download tab holds activation',
+    async (route) => {
+      const worker = '/assets/quire.worker-next.js';
+      const next = loadServiceWorker({ warmUrls: [worker] });
+      const active = loadServiceWorker({ waiting: next.cacheMap });
+      active.cacheMap.set(route, new Response('download only'));
+      active.fetchMock.mockRejectedValue(new TypeError('offline'));
+      const navigate = async () => {
+        const { response } = dispatchFetch(active, 'https://quire.example' + route, { mode: 'navigate' });
+        return (await response)!.clone().text();
+      };
+
+      await dispatchCacheEvent(next, 'install');
+      await dispatchCacheEvent(next, 'message', { type: 'QUIRE_WARM_DOWNLOAD' });
+      expect(await navigate()).toBe('download only');
+
+      const source = next.fetchMock.getMockImplementation()!;
+      next.fetchMock.mockImplementation(async (input, init) =>
+        input === worker ? new Response('', { status: 503 }) : source(input, init),
+      );
+      await dispatchCacheEvent(next, 'message', { type: 'QUIRE_WARM_STUDIO' });
+      expect(await navigate()).toBe('download only');
+
+      next.fetchMock.mockImplementation(source);
+      await dispatchCacheEvent(next, 'message', { type: 'QUIRE_WARM_STUDIO' });
+      expect(await navigate()).toBe(BUILD.studio);
+      expect(active.skipWaiting).not.toHaveBeenCalled();
+      expect(next.skipWaiting).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['QUIRE_WARM_DOWNLOAD', 'QUIRE_WARM_STUDIO'])(
+    'recovers missing install files on %s without refetching healthy entries',
+    async (type) => {
+      const transfer = '/assets/DownloadView-now.js';
+      const heavy = '/assets/quire.worker-next.js';
+      const harness = loadServiceWorker({ warmUrls: [transfer, heavy] });
+      const source = harness.fetchMock.getMockImplementation()!;
+      const blocked = new Set(['/studio', '/download', '/theme-init.js', '/fonts/LiberationSerif-Italic.ttf']);
+      const discarded: Response[] = [];
+      harness.fetchMock.mockImplementation(async (url, init) => {
+        if (!blocked.has(String(url))) return source(url, init);
+        const failure = new Response('Unavailable', { status: 503 });
+        discarded.push(failure);
+        return failure;
+      });
+      await dispatchCacheEvent(harness, 'install');
+      await dispatchCacheEvent(harness, 'message', { type });
+      expect(discarded.length).toBeGreaterThan(0);
+      expect(discarded.every((resp) => resp.bodyUsed)).toBe(true);
+      expect(harness.cacheMap.has('/studio?offline-ready')).toBe(false);
+
+      harness.fetchMock.mockClear().mockImplementation(source);
+      await dispatchCacheEvent(harness, 'message', { type });
+      expect(harness.fetchMock.mock.calls.map(([url]) => url).sort()).toEqual([...blocked].sort());
+      expect(harness.cacheMap.has(transfer)).toBe(true);
+      expect(harness.cacheMap.has(heavy)).toBe(type === 'QUIRE_WARM_STUDIO');
+      expect(harness.cacheMap.has('/studio?offline-ready')).toBe(type === 'QUIRE_WARM_STUDIO');
+      harness.fetchMock.mockClear();
+      await dispatchCacheEvent(harness, 'message', { type });
+      expect(harness.fetchMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    '<html>Landing</html>',
+    '<html data-quire-build="quire-pwa-next">Future Studio</html>',
+  ])('never saves a successful response from a different app shell (%s)', async (html) => {
+    const harness = loadServiceWorker({});
+    const source = harness.fetchMock.getMockImplementation()!;
+    harness.fetchMock.mockImplementation(async (url, init) =>
+      String(url) === '/studio' || String(url) === '/download' || typeof url !== 'string'
+        ? new Response(html, { headers: { 'Content-Type': 'text/html' } })
+        : source(url, init),
+    );
+    await dispatchCacheEvent(harness, 'install');
+    for (const path of ['/studio', '/download', '/studio/book', '/download/archive']) {
+      const live = dispatchFetch(harness, 'https://quire.example' + path, { mode: 'navigate' });
+      expect(await live.response!.then((r) => r.text())).toBe(html);
+      await Promise.all(live.waitUntils);
+      expect(harness.cacheMap.has(path)).toBe(false);
+    }
+    await dispatchCacheEvent(harness, 'message', { type: 'QUIRE_WARM_STUDIO' });
+    expect(harness.cacheMap.has('/studio?offline-ready')).toBe(false);
+    harness.fetchMock.mockImplementation(source);
+    await dispatchCacheEvent(harness, 'message', { type: 'QUIRE_WARM_STUDIO' });
+    expect(harness.cacheMap.has('/studio?offline-ready')).toBe(true);
+  });
+
+  it('keeps a deep link available if only one of the equivalent shells installed', async () => {
+    const harness = loadServiceWorker({});
+    const fetchEntry = harness.fetchMock.getMockImplementation()!;
+    harness.fetchMock.mockImplementation(async (url, init) =>
+      url === '/studio' ? new Response('', { status: 503 }) : fetchEntry(url, init),
+    );
+    await dispatchCacheEvent(harness, 'install');
+    await dispatchCacheEvent(harness, 'message', { type: 'QUIRE_WARM_STUDIO' });
+    harness.fetchMock.mockRejectedValue(new TypeError('offline'));
+    const { response } = dispatchFetch(harness, 'https://quire.example/studio/book', { mode: 'navigate' });
+    expect(await (await response)!.text()).toBe(BUILD.studio);
+  });
+
+  it.each(['/studio', '/download'])(
+    'uses the other matching app shell if %s and a separate entry failed',
+    async (route) => {
+      const harness = loadServiceWorker({});
+      const fetchEntry = harness.fetchMock.getMockImplementation()!;
+      harness.fetchMock.mockImplementation(async (url, init) =>
+        url === route || url === '/icon-192.png' ? new Response('', { status: 503 }) : fetchEntry(url, init),
+      );
+      await dispatchCacheEvent(harness, 'install');
+      await dispatchCacheEvent(harness, 'message', { type: 'QUIRE_WARM_STUDIO' });
+      expect(harness.cacheMap.has('/studio?offline-ready')).toBe(false);
+      harness.fetchMock.mockRejectedValue(new TypeError('offline'));
+      for (const path of [route, route + '/deep']) {
+        const { response } = dispatchFetch(harness, 'https://quire.example' + path, { mode: 'navigate' });
+        expect(await (await response)!.clone().text()).toBe(BUILD.studio);
+      }
+    },
+  );
+
+  it('reuses fresh fonts on initial install and refreshes unversioned fonts on update', async () => {
+    for (const updating of [false, true]) {
+      const harness = loadServiceWorker({ previousUrls: updating ? [] : undefined });
+      await dispatchCacheEvent(harness, 'install');
+      const fonts = harness.fetchMock.mock.calls.filter(([url]) => String(url).startsWith('/fonts/'));
+      expect(fonts.length).toBeGreaterThan(0);
+      for (const [, init] of fonts) expect(init?.cache).toBe(updating ? 'reload' : 'default');
+      expect(harness.fetchMock).toHaveBeenCalledWith('/studio', { cache: 'reload' });
+    }
+  });
+
+  it('preserves an offline Studio on deployment even when no client requests warming', async () => {
+    const wasm = '/assets/quire_wasm_bg-unchanged.wasm';
+    const dialog = '/assets/BookOptionsDialog-updated.js';
+    const locales = { de: '/assets/de-current.js', es: '/assets/es-current.js' };
+    const harness = loadServiceWorker({
+      warmUrls: [wasm, dialog], locales,
+      previousUrls: [wasm, '/assets/de-previous.js', '/assets/BookOptionsDialog-previous.js'],
+    });
+    await dispatchCacheEvent(harness, 'install');
+    expect(harness.skipWaiting).not.toHaveBeenCalled();
+    expect(harness.cacheMap.has(wasm)).toBe(true);
+    expect(harness.fetchMock).not.toHaveBeenCalledWith(wasm, expect.anything());
+    expect(harness.cacheMap.has(dialog)).toBe(true);
+    expect(harness.cacheMap.has(locales.de)).toBe(true);
+    expect(harness.cacheMap.has(locales.es)).toBe(false);
+    expect(harness.cacheMap.has('/assets/de-previous.js')).toBe(false);
+  });
+
+  it('keeps only matching catalog hashes selected between installation and activation', async () => {
+    const locales = { de: '/assets/de-current.js', es: '/assets/es-current.js', fr: '/assets/fr-current.js' };
+    const previousUrls: string[] = [];
+    const harness = loadServiceWorker({ previousUrls, locales });
+    await dispatchCacheEvent(harness, 'install');
+    harness.fetchMock.mockClear();
+    previousUrls.push(locales.de, locales.fr, '/assets/es-previous.js');
+
+    await dispatchCacheEvent(harness, 'activate');
+
+    expect(harness.fetchMock).not.toHaveBeenCalled();
+    expect(harness.cacheMap.has(locales.de)).toBe(true);
+    expect(harness.cacheMap.has(locales.fr)).toBe(true);
+    expect(harness.cacheMap.has(locales.es)).toBe(false);
+    expect(harness.cacheMap.has('/assets/es-previous.js')).toBe(false);
+    expect(harness.deleteCache).toHaveBeenCalledWith('quire-pwa-old');
+  });
+
+  it('asks the waiting worker for its own catalog when an older tab loads another language', async () => {
+    const postMessage = vi.fn();
+    const locales = { fr: '/assets/fr-old.js' };
+    const harness = loadServiceWorker({ locales, waitingWorker: { postMessage } });
+    for (const path of [locales.fr, '/assets/fr-other.js', '/assets/BookPages.js']) {
+      const { waitUntils } = dispatchFetch(harness, 'https://quire.example' + path);
+      await Promise.all(waitUntils);
+    }
+    expect(postMessage).toHaveBeenCalledExactlyOnceWith({ type: 'QUIRE_WARM_DOWNLOAD', locale: 'fr' });
+  });
+
+  it('keeps concurrent language selections and retries only failed downloads', async () => {
+    const locales = { de: '/assets/de-current.js', fr: '/assets/fr-current.js' };
+    const missing = '/assets/pdf-cmap-UniJIS-current.js';
+    const existing = '/assets/ImposedSheetView-current.js';
+    const harness = loadServiceWorker({ locales, warmUrls: [missing, existing] });
+    const fetchAsset = harness.fetchMock.getMockImplementation()!;
+    let first = true;
+    harness.fetchMock.mockImplementation(async (url, init) => {
+      if (url === missing && first) {
+        first = false;
+        return new Response('', { status: 503 });
+      }
+      return fetchAsset(url, init);
+    });
+    await Promise.all(Object.keys(locales).map((locale) =>
+      dispatchCacheEvent(harness, 'message', { type: 'QUIRE_WARM_STUDIO', locale }),
+    ));
+    expect([...harness.cacheMap.keys()]).toEqual(expect.arrayContaining([missing, existing, ...Object.values(locales)]));
+    expect(harness.fetchMock.mock.calls.filter(([url]) => url === existing)).toHaveLength(1);
+  });
+
+  it('warms the download page and its language until Studio is requested', async () => {
+    const files = ['/assets/DownloadView-first.js', '/assets/DownloadView-first.css'];
+    const dialog = '/assets/BookOptionsDialog-first.js';
+    const locales = { de: '/assets/de-current.js', es: '/assets/es-current.js' };
+    const harness = loadServiceWorker({ warmUrls: [...files, dialog], locales });
+    await dispatchCacheEvent(harness, 'install');
+    const installed = [...harness.cacheMap.keys()];
+    await dispatchCacheEvent(harness, 'message', { type: 'QUIRE_WARM_DOWNLOAD', locale: 'de' });
+    expect([...harness.cacheMap.keys()].sort()).toEqual([...installed, ...files, locales.de].sort());
+    await dispatchCacheEvent(harness, 'message', { type: 'QUIRE_WARM_STUDIO', locale: 'de' });
+    expect(harness.cacheMap.has(dialog)).toBe(true);
+    expect(harness.cacheMap.has(locales.es)).toBe(false);
+  });
+
+  it('retries failed registration once per reconnect and coalesces online events', async () => {
+    const idle: Array<() => void> = [];
+    const browser = Object.assign(new EventTarget(), { requestIdleCallback: (fn: () => void) => idle.push(fn) });
+    const postMessage = vi.fn();
+    const register = vi.fn()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockRejectedValueOnce(new Error('unavailable'))
+      .mockResolvedValue(new EventTarget());
+    const workers = Object.assign(new EventTarget(), { register, controller: { postMessage } });
+    vi.stubGlobal('window', browser);
+    vi.stubGlobal('document', { documentElement: { lang: 'fr' } });
+    try {
+      let openStudio!: () => void;
+      const opened = new Promise<void>((resolve) => { openStudio = resolve; });
+      await registerStudioCache(workers as unknown as ServiceWorkerContainer, opened);
+      for (let i = 0; i < 3; i++) {
+        browser.dispatchEvent(new Event('online'));
+        browser.dispatchEvent(new Event('online'));
+        await Promise.resolve();
+      }
+      expect(register).toHaveBeenCalledTimes(3);
+      expect(idle).toHaveLength(1);
+      idle.shift()!();
+      expect(postMessage).toHaveBeenCalledExactlyOnceWith({ type: 'QUIRE_WARM_DOWNLOAD', locale: 'fr' });
+      openStudio();
+      await opened;
+      idle.shift()!();
+      expect(postMessage).toHaveBeenLastCalledWith({ type: 'QUIRE_WARM_STUDIO', locale: 'fr' });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('warms the latest worker on install and reconnect, skipping stale idle callbacks', async () => {
+    const idle: Array<() => void> = [];
+    const workers = Object.assign(new EventTarget(), { controller: null as ServiceWorker | null });
+    const activate = () => {
+      const postMessage = vi.fn();
+      workers.controller = { postMessage } as unknown as ServiceWorker;
+      workers.dispatchEvent(new Event('controllerchange'));
+      return postMessage;
+    };
+    const browser = Object.assign(new EventTarget(), { requestIdleCallback: (fn: () => void) => idle.push(fn) });
+    vi.stubGlobal('window', browser);
+    vi.stubGlobal('document', { documentElement: { lang: 'de' } });
+    try {
+      const first = activate();
+      const update = vi.fn().mockResolvedValue(undefined);
+      const registration = Object.assign(new EventTarget(), { waiting: null as ServiceWorker | null, update });
+      Object.assign(workers, { register: async () => registration });
+      await registerStudioCache(workers as ServiceWorkerContainer);
+      idle.shift()!();
+      expect(first).toHaveBeenCalledWith({ type: 'QUIRE_WARM_STUDIO', locale: 'de' });
+
+      const replaced = activate();
+      document.documentElement.lang = 'fr';
+      const current = activate();
+      idle.forEach((run) => run());
+      expect(replaced).not.toHaveBeenCalled();
+      expect(current).toHaveBeenCalledWith({ type: 'QUIRE_WARM_STUDIO', locale: 'fr' });
+
+      const pending = Object.assign(new EventTarget(), { state: 'installing', postMessage: vi.fn() });
+      Object.assign(registration, { installing: pending });
+      registration.dispatchEvent(new Event('updatefound'));
+      registration.waiting = pending as unknown as ServiceWorker;
+      pending.state = 'installed';
+      pending.dispatchEvent(new Event('statechange'));
+      idle.at(-1)!();
+      expect(pending.postMessage).toHaveBeenCalledWith({ type: 'QUIRE_WARM_STUDIO', locale: 'fr' });
+
+      idle.length = 0;
+      browser.dispatchEvent(new Event('online'));
+      idle.at(-1)!();
+      expect(pending.postMessage).toHaveBeenCalledTimes(2);
+      expect(current).toHaveBeenCalledTimes(1);
+      expect(update).not.toHaveBeenCalled();
+
+      // A completed worker retiring later is distinct from an interrupted install.
+      pending.state = 'redundant';
+      pending.dispatchEvent(new Event('statechange'));
+      registration.waiting = null;
+      const failed = Object.assign(new EventTarget(), { state: 'installing' });
+      Object.assign(registration, { installing: failed });
+      registration.dispatchEvent(new Event('updatefound'));
+      browser.dispatchEvent(new Event('online'));
+      expect(update).not.toHaveBeenCalled();
+      failed.state = 'redundant';
+      failed.dispatchEvent(new Event('statechange'));
+      expect(update).not.toHaveBeenCalled();
+      browser.dispatchEvent(new Event('online'));
+      browser.dispatchEvent(new Event('online'));
+      expect(update).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('wraps background cache writes in event.waitUntil and swallows cache.put failures', async () => {
     const harness = loadServiceWorker({
       putRejects: true,
@@ -192,34 +569,36 @@ describe('Service Worker offline PWA & Studio warming', () => {
 
     const harness = loadServiceWorker({
       warmUrls,
-      fetchImpl: async (input, init) => {
-        const url = String(input);
-        seenFetches.push({ url, cache: init?.cache });
-        activeFetches += 1;
-        peakConcurrency = Math.max(peakConcurrency, activeFetches);
-        await Promise.resolve();
-        await Promise.resolve();
-        activeFetches -= 1;
-        if (url.includes('failing-chunk')) {
-          throw new Error('offline');
-        }
-        if (url.includes('bad-wasm')) {
-          return new Response('<html>404</html>', {
-            status: 200,
-            headers: { 'Content-Type': 'text/html' },
-          });
-        }
-        if (url.endsWith('.wasm')) {
-          return new Response(new Uint8Array([0, 97, 115, 109]), {
-            status: 200,
-            headers: { 'Content-Type': 'application/wasm' },
-          });
-        }
-        return new Response('export default {}', {
+      locales: { de: '/assets/de-12345678.js', es: '/assets/es-12345678.js' },
+    });
+    await dispatchCacheEvent(harness, 'install');
+    harness.fetchMock.mockImplementation(async (input, init) => {
+      const url = String(input);
+      seenFetches.push({ url, cache: init?.cache });
+      activeFetches += 1;
+      peakConcurrency = Math.max(peakConcurrency, activeFetches);
+      await Promise.resolve();
+      await Promise.resolve();
+      activeFetches -= 1;
+      if (url.includes('failing-chunk')) {
+        throw new Error('offline');
+      }
+      if (url.includes('bad-wasm')) {
+        return new Response('<html>404</html>', {
           status: 200,
-          headers: { 'Content-Type': 'application/javascript' },
+          headers: { 'Content-Type': 'text/html' },
         });
-      },
+      }
+      if (url.endsWith('.wasm')) {
+        return new Response(new Uint8Array([0, 97, 115, 109]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/wasm' },
+        });
+      }
+      return new Response('export default {}', {
+        status: 200,
+        headers: { 'Content-Type': 'application/javascript' },
+      });
     });
 
     // Already-cached valid asset should be skipped without refetching.
@@ -231,13 +610,15 @@ describe('Service Worker offline PWA & Studio warming', () => {
     const waitUntils: Array<Promise<unknown>> = [];
     for (const fn of harness.listeners.get('message') ?? []) {
       fn({
-        data: { type: 'QUIRE_WARM_STUDIO' },
+        data: { type: 'QUIRE_WARM_STUDIO', locale: 'de' },
         waitUntil: (p: Promise<unknown>) => waitUntils.push(p),
       });
     }
     expect(waitUntils).toHaveLength(1);
     await Promise.all(waitUntils);
 
+    expect(harness.cacheMap.has('/assets/de-12345678.js')).toBe(true);
+    expect(harness.cacheMap.has('/assets/es-12345678.js')).toBe(false);
     expect(peakConcurrency).toBeLessThanOrEqual(4);
     expect(seenFetches.every((f) => f.cache === 'default')).toBe(true);
     expect(seenFetches.map((f) => f.url)).not.toContain('/assets/studio-11111111.js');
@@ -248,7 +629,7 @@ describe('Service Worker offline PWA & Studio warming', () => {
     expect(harness.cacheMap.has('/assets/SplitBooksDialog-77777777.js')).toBe(true);
   });
 
-  it('collectStudioWarmAssets includes Studio chunks, worker, WASM, and PDF.js while excluding maps and non-English locales', () => {
+  it('separates locale chunks from shared offline assets and excludes source maps', () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'quire-sw-warm-'));
     try {
       const files = [
@@ -268,8 +649,14 @@ describe('Service Worker offline PWA & Studio warming', () => {
       for (const name of files) {
         fs.writeFileSync(path.join(tmpDir, name), '');
       }
-      const collected = collectStudioWarmAssets(tmpDir);
-      expect(collected).toEqual([
+      const { assets, locales } = collectStudioWarmAssets(tmpDir);
+      expect(locales).toEqual({
+        de: '/assets/de-6TKYo0eZ.js',
+        es: '/assets/es-v6AarPyO.js',
+        fr: '/assets/fr-Du1aAjB7.js',
+        'pt-BR': '/assets/pt-BR-Cbm_liDu.js',
+      });
+      expect(assets).toEqual([
         '/assets/BookOptionsDialog-C0LuKHhQ.css',
         '/assets/BookOptionsDialog-CZvdBWjB.js',
         '/assets/pdf.worker.min-CIqJB0yW.mjs',

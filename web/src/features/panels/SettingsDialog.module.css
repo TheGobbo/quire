@@ -1,5 +1,6 @@
 /* Studio Settings: custom controls inside the shared options property sheet */
 .stack {
+  width: 100%;
   display: flex;
   flex-direction: column;
   gap: var(--q-space-2);
@@ -9,7 +10,7 @@
 .actionsRow {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--q-space-2);
   flex: 0 1 auto;
   min-width: 0;
   max-width: 100%;
@@ -18,41 +19,12 @@
 
 .diagActionsGrid {
   display: flex;
-  align-items: center;
-  gap: 6px;
   flex-wrap: wrap;
+  gap: var(--q-space-2);
 }
 
-.diagGithubBtn {
-  flex: 0 0 auto;
-}
-
-@media (max-width: 640px) {
-  .diagActionsGrid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 8px;
-  }
-
-  .diagActionsGrid > button {
-    width: 100%;
-    justify-content: center;
-    white-space: normal;
-    text-align: center;
-    height: auto;
-    min-height: 36px;
-    padding-block: 6px;
-  }
-
-  .diagGithubBtn {
-    grid-column: 1 / -1;
-  }
-}
-
-@media (max-width: 440px) {
-  .diagActionsGrid {
-    grid-template-columns: 1fr;
-  }
+.diagActionsGrid > [data-q-slot='button'] {
+  flex: 1 0 auto;
 }
 
 .hiddenInput {
@@ -62,6 +34,7 @@
 /* Paths (theme.css, often Windows-style with no spaces) break anywhere rather than widen the row. */
 .metaText {
   font-size: var(--q-text-xs);
+  line-height: var(--q-leading-xs);
   color: var(--q-ink-muted);
   overflow-wrap: anywhere;
 }
@@ -78,19 +51,16 @@
   border: 1px solid var(--q-border-subtle);
   font-family: var(--q-font-mono);
   font-size: var(--q-text-xs);
-  overflow-x: auto;
-  white-space: pre;
-}
-
-.codeBlockWrap {
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .diffList {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--q-space-2);
   max-height: 220px;
+  overflow-wrap: anywhere;
   overflow-y: auto;
 }
 

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { isUsableFocusTarget } from '../dialogFocus';
 import { ChevronDown, ChevronUp } from '../icons';
 import { useUiLabels } from '../labels';
 import { QButton } from '../QButton';
@@ -20,6 +21,7 @@ import { createPressTracker, type PressTracker } from './QOptionsFieldNote';
 import { OptionsDialogActionsContext, OptionsLinkedFieldContext } from './QOptionsField';
 import { QOptionsSheet } from './QOptionsSheet';
 import { useOptionsState } from './useOptionsState';
+import navStyles from '../navigation.module.css';
 import styles from './options.module.css';
 
 const NARROW_RAIL_QUERY = '(max-width: 1024px)';
@@ -123,9 +125,10 @@ export function QOptionsDialog<
   subjects,
   footer,
   labels,
+  dismissDisabled,
   dirtyGuard,
   float,
-  sideTop,
+  sideNotice,
   stageAfter,
   workspaceTestId,
   ariaBusy,
@@ -156,6 +159,7 @@ export function QOptionsDialog<
   });
 
   const railRef = useRef<HTMLDivElement | null>(null);
+  const sideTabsRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null);
   const setScrollNode = useCallback((node: HTMLDivElement | null) => {
@@ -177,15 +181,35 @@ export function QOptionsDialog<
   /** Holds from a press on a preview part until its click has run: focus leaving a row then keeps the mark. */
   const partPressRef = useRef<PressTracker | null>(null);
   const handledFocusSeqRef = useRef(0);
-  const primaryCloseRef = useRef<HTMLDivElement | null>(null);
+  const closeButtonRef = useRef<HTMLDivElement | null>(null);
   const resetBtnWrapRef = useRef<HTMLSpanElement | null>(null);
   const resetClickedRef = useRef(false);
 
+  const tabsKey = `${open}:${narrowRail}:${phone}:${state.visibleSections.length}:${state.sectionId}`;
   const railScroll = useHorizontalScrollEdges(
     railRef,
-    `${open}:${narrowRail}:${state.visibleSections.length}`,
+    `${tabsKey}:${subjects?.activeId ?? ''}`,
+    '[aria-selected="true"]',
   );
+  const sideTabsScroll = useHorizontalScrollEdges(sideTabsRef, tabsKey, '[aria-selected="true"]');
   const sideScroll = useVerticalScrollEdges(scrollEl, open);
+
+  // A taller preview or the keyboard can shrink the settings viewport. On short
+  // phones the whole body scrolls and a field note only resizes its contents.
+  useLayoutEffect(() => {
+    if (!open || !scrollEl || typeof ResizeObserver === 'undefined') return;
+    const body = scrollEl.closest('[data-q-slot="options-dialog-body"]');
+    const observer = new ResizeObserver((entries) => {
+      const field = document.activeElement;
+      if (!(field instanceof HTMLElement) || field === scrollEl || !scrollEl.contains(field)) return;
+      if (!isUsableFocusTarget(field)) return;
+      const viewport = getComputedStyle(scrollEl).overflowY === 'visible' ? body : scrollEl;
+      if (entries.some(({ target }) => target === viewport)) scrollElementIntoContainer(field);
+    });
+    observer.observe(scrollEl);
+    if (body) observer.observe(body);
+    return () => observer.disconnect();
+  }, [open, scrollEl]);
 
   // Measure the preview stage content box so schematic diagrams size floors cleanly in px.
   useLayoutEffect(() => {
@@ -206,21 +230,6 @@ export function QOptionsDialog<
     return () => observer.disconnect();
   }, [open, figureEl, state.folded, state.activeView]);
 
-  // Keep the selected rail tab scrolled into view when the rail is a horizontal strip.
-  useEffect(() => {
-    const railEl = railRef.current;
-    if (!open || !railEl) return;
-    const selected = railEl.querySelector<HTMLElement>('[aria-selected="true"]');
-    if (selected) {
-      scrollElementIntoContainer(selected, {
-        inline: 'nearest',
-        block: 'nearest',
-        behavior: 'auto',
-        container: railEl,
-      });
-    }
-  }, [open, state.sectionId, subjects?.activeId]);
-
   // Reset vertical scroll position on section switch, or scroll & focus the field jumped to from a part click.
   useEffect(() => {
     const scroller = scrollRef.current;
@@ -231,7 +240,7 @@ export function QOptionsDialog<
         `[data-field="${CSS.escape(focusRequest.fieldId)}"]`,
       );
       if (row) {
-        scrollElementIntoContainer(row, { block: 'center', inline: 'nearest', container: scroller });
+        scrollElementIntoContainer(row, { block: 'center', inline: 'nearest' });
         const focusable = row.querySelector<HTMLElement>(
           'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
         );
@@ -255,28 +264,21 @@ export function QOptionsDialog<
         active === document.body ||
         Boolean(resetBtnWrapRef.current?.contains(active));
       if (onResetOrBody) {
-        primaryCloseRef.current
+        closeButtonRef.current
           ?.querySelector<HTMLElement>('button:not(:disabled)')
           ?.focus({ preventScroll: true });
       }
     }
   }, [footer?.reset?.atDefaults]);
 
-  const flushingCloseRef = useRef(false);
   const handleOpenChange = useCallback(
     (next: boolean) => {
       if (!next && onFlushDrafts) {
-        if (flushingCloseRef.current) return;
         const result = onFlushDrafts();
         if (result instanceof Promise) {
-          flushingCloseRef.current = true;
-          void result
-            .then((ok) => {
-              if (ok !== false) onOpenChange(false);
-            })
-            .finally(() => {
-              flushingCloseRef.current = false;
-            });
+          void result.then((ok) => {
+            if (ok !== false) onOpenChange(false);
+          });
           return;
         }
         if (result === false) return;
@@ -328,6 +330,7 @@ export function QOptionsDialog<
   };
 
   const linkedFieldId = jump && jump.sectionId === state.sectionId ? jump.fieldId : null;
+  const { setFocusedPart } = state;
 
   // A row with every control off never takes focus, so no blur ends its mark: the next press or
   // focus outside the row does. A press on a preview part keeps it (its click moves the mark to the
@@ -335,6 +338,10 @@ export function QOptionsDialog<
   // (its scrollbar) or a touch the browser turns into a scroll, which ends in `pointercancel`.
   useEffect(() => {
     if (!linkedFieldId) return;
+    const endJump = () => {
+      setJump(null);
+      setFocusedPart(null);
+    };
     const outsideRow = (target: EventTarget | null) => {
       const row = scrollRef.current?.querySelector(`[data-field="${CSS.escape(linkedFieldId)}"]`);
       return !(row && target instanceof Node && row.contains(target));
@@ -354,18 +361,18 @@ export function QOptionsDialog<
       if (ev.pointerType === 'touch') {
         touchPress = true;
       } else {
-        setJump(null);
+        endJump();
       }
     };
     const onPointerUp = () => {
-      if (touchPress) setJump(null);
+      if (touchPress) endJump();
       touchPress = false;
     };
     const onPointerCancel = () => {
       touchPress = false;
     };
     const onFocusIn = (ev: FocusEvent) => {
-      if (outsideRow(ev.target) && !partPress.isPressing()) setJump(null);
+      if (outsideRow(ev.target) && !partPress.isPressing()) endJump();
     };
     document.addEventListener('pointerdown', onPointerDown, true);
     document.addEventListener('pointerup', onPointerUp, true);
@@ -379,14 +386,16 @@ export function QOptionsDialog<
       document.removeEventListener('pointercancel', onPointerCancel, true);
       document.removeEventListener('focusin', onFocusIn, true);
     };
-  }, [linkedFieldId]);
+  }, [linkedFieldId, setFocusedPart]);
 
   const hasSectionRail = !subjects && state.visibleSections.length > 1;
   const hasRail = Boolean(subjects) || hasSectionRail;
+  const railClassName = narrowRail ? `${styles.optRail} ${navStyles.tabsFade}` : styles.optRail;
 
   const previewResult = preview
     ? preview.render({
         view: state.activeView,
+        sectionId: state.sectionId,
         values,
         box,
         phone,
@@ -409,7 +418,9 @@ export function QOptionsDialog<
     </QBadge>
   ) : null;
 
-  const scaleInFoot = Boolean(phone || previewResult?.tools);
+  // A new footer row on the first offset step would move the stepper out from under the finger.
+  const scaleInTools = phone && !state.landscapePhone && Boolean(previewResult?.phoneTools);
+  const scaleInFoot = !scaleInTools && Boolean(phone || previewResult?.tools);
   const toggleLabel = state.folded
     ? (labels?.showPreview ?? uiLabels.showPreview)
     : (labels?.hidePreview ?? uiLabels.hidePreview);
@@ -518,13 +529,11 @@ export function QOptionsDialog<
             tabIndex={tabbable ? 0 : -1}
             data-subject-option={item.id}
             data-testid={item.testId}
-            title={item.userText ? item.label : undefined}
+            data-q-tip={item.tip}
             className={optionCls}
             onClick={() => item.id && subjects.onSelect(item.id)}
           >
-            <span className={styles.optRailText} data-q-user-text={item.userText ? '' : undefined}>
-              {item.label}
-            </span>
+            <span className={styles.optRailText}>{item.label}</span>
             {item.meta && <span className={styles.optRailMeta}>{item.meta}</span>}
           </button>
         );
@@ -552,7 +561,7 @@ export function QOptionsDialog<
       return (
         <div
           ref={railRef}
-          className={styles.optRail}
+          className={railClassName}
           data-q-slot="options-subject-rail"
           data-scroll-start={railScroll.canScrollStart ? '' : undefined}
           data-scroll-end={railScroll.canScrollEnd ? '' : undefined}
@@ -612,7 +621,7 @@ export function QOptionsDialog<
     return (
       <div
         ref={railRef}
-        className={styles.optRail}
+        className={railClassName}
         role="tablist"
         aria-orientation={narrowRail ? 'horizontal' : 'vertical'}
         aria-label={title}
@@ -635,7 +644,9 @@ export function QOptionsDialog<
               className={styles.optRailItem}
               onClick={() => state.selectSection(sec.id)}
             >
-              <span className={styles.optRailText}>{sec.label}</span>
+              <span className={narrowRail ? navStyles.tabsTabLabel : styles.optRailText} data-label={sec.label}>
+                {sec.label}
+              </span>
             </button>
           );
         })}
@@ -676,7 +687,11 @@ export function QOptionsDialog<
         data-q-slot="options-stage"
       >
         {hasBar && (
-          <div className={styles.optStageBar} data-q-slot="preview-row">
+          <div
+            className={styles.optStageBar}
+            data-q-slot="preview-row"
+            data-view-count={state.availableViews.length}
+          >
             {state.availableViews.length > 1 && (
               <QSegmentedControl<TView>
                 value={state.activeView}
@@ -694,7 +709,7 @@ export function QOptionsDialog<
             )}
             <span className={styles.optStageTools}>
               {!phone && previewResult.tools}
-              {!scaleInFoot && scaleBadge}
+              {!scaleInFoot && !scaleInTools && scaleBadge}
               <QButton
                 variant="ghost"
                 size="xs"
@@ -717,7 +732,10 @@ export function QOptionsDialog<
         )}
 
         {phone && previewResult.phoneTools && !state.folded && (
-          <div className={styles.optPhoneTools}>{previewResult.phoneTools}</div>
+          <div className={styles.optPhoneTools}>
+            {previewResult.phoneTools}
+            {scaleInTools && scaleBadge}
+          </div>
         )}
 
         <div
@@ -768,7 +786,10 @@ export function QOptionsDialog<
       {subjects?.head && <div className={styles.optSideHead}>{subjects.head}</div>}
       {subjects && state.visibleSections.length > 1 && (
         <div
-          className={styles.optSideTabs}
+          ref={sideTabsRef}
+          className={`${styles.optSideTabs} ${navStyles.tabsFade}`}
+          data-scroll-start={sideTabsScroll.canScrollStart ? '' : undefined}
+          data-scroll-end={sideTabsScroll.canScrollEnd ? '' : undefined}
           role="tablist"
           aria-orientation="horizontal"
           aria-label={subjects.tabsLabel ?? title}
@@ -797,7 +818,9 @@ export function QOptionsDialog<
                 className={styles.optSideTab}
                 onClick={() => state.selectSection(sec.id)}
               >
-                {sec.label}
+                <span className={navStyles.tabsTabLabel} data-label={sec.label}>
+                  {sec.label}
+                </span>
               </button>
             );
           })}
@@ -811,13 +834,20 @@ export function QOptionsDialog<
           role={hasTabs ? 'tabpanel' : undefined}
           aria-label={hasTabs ? state.activeSection.label : undefined}
           data-q-slot="options-scroll"
+          onInput={(event) => {
+            // Wait for the control to read its draft before a render can restore its old value.
+            const el = event.target;
+            if (el instanceof HTMLTextAreaElement || (el instanceof HTMLInputElement && el.type === 'text')) {
+              state.setHoveredPart(null);
+              state.setFocusedPart(null);
+            }
+          }}
         >
-          {sideTop}
           <QOptionsSheet<V, TPart, TView>
             section={state.activeSection}
             values={values}
             bounds={bounds}
-            hideHeading={Boolean(subjects) || state.visibleSections.length < 2}
+            hideHeading={phone || Boolean(subjects) || state.visibleSections.length < 2}
             onChange={(patch, field?: OptionsFieldDef<V, TPart, TView>) => {
               resetClickedRef.current = false;
               if (field) state.handleFieldChange(patch, field, state.activeSection);
@@ -835,6 +865,7 @@ export function QOptionsDialog<
         </div>
         <QScrollCue visible={sideScroll.canScrollBottom} />
       </div>
+      {sideNotice}
     </div>
   );
 
@@ -848,6 +879,7 @@ export function QOptionsDialog<
       size={size}
       bodyLayout="fill"
       testId={testId}
+      dismissDisabled={dismissDisabled}
       dirtyGuard={dirtyGuard}
       footer={
         footer
@@ -874,12 +906,12 @@ export function QOptionsDialog<
                     </span>
                   )}
                 </span>
-                <span ref={primaryCloseRef} className={styles.optFooterEnd}>
+                <span ref={closeButtonRef} className={styles.optFooterEnd}>
                   {footer.end ? (
                     footer.end(actions)
                   ) : (
                     <QButton
-                      variant="primary"
+                      variant="secondary"
                       size="sm"
                       dialogDismiss
                       ariaLabel={footer.closeAriaLabel}

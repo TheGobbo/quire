@@ -3,6 +3,7 @@
 mod assets;
 mod nodes;
 mod occurrences;
+mod selection;
 mod volumes;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -237,6 +238,7 @@ pub(crate) struct StagedReplacePlan {
     pub(crate) source_digest: String,
     pub(crate) incoming_work: Work,
     pub(crate) planned_volumes: Vec<PhysicalBook>,
+    pub(crate) selection_warnings: Vec<StructuredWarning>,
     pub(crate) planned_image_overrides: BTreeMap<AssetId, ImageSpec>,
     pub(crate) removed_old_asset_ids: Vec<AssetId>,
     pub(crate) overwrite_assets: Vec<(AssetId, Asset)>,
@@ -306,6 +308,34 @@ pub(crate) fn build_replace_plan(
         (req.referenced_font_bytes, req.max_undo_asset_bytes),
         &mut report,
     )?;
+    let mut selection_warnings = selection::reset_changed_selections(
+        old_work,
+        &project.volumes,
+        &incoming,
+        &mut planned_volumes,
+        &asset_mig,
+    )?;
+    if report.splits_status == SplitsMigrationStatus::ResetToSingleVolume {
+        selection_warnings.extend(
+            project
+                .volumes
+                .iter()
+                .skip(1)
+                .filter_map(StructuredWarning::book_print_selection_reset),
+        );
+        // Selection notices identify the previous owners, before renumbering.
+        let first = &mut planned_volumes[0];
+        first.id = 1;
+        if first.subtitle_pattern.take().is_some() {
+            first.subtitle = None;
+        }
+    } else {
+        crate::structure::subtitles::refresh(&incoming, &mut planned_volumes)?;
+    }
+    for warning in &selection_warnings {
+        report.import_warnings.push(warning.message.clone());
+        report.structured_import_warnings.push(warning.clone());
+    }
     let planned_image_overrides = occurrences::plan_image_overrides(
         project,
         old_work,
@@ -342,6 +372,7 @@ pub(crate) fn build_replace_plan(
             source_digest: req.source_digest,
             incoming_work: incoming,
             planned_volumes,
+            selection_warnings,
             planned_image_overrides,
             removed_old_asset_ids: asset_mig.removed_old_asset_ids,
             overwrite_assets: asset_mig.overwrite_assets,
@@ -569,6 +600,8 @@ pub(crate) fn block_prose_text(block: &Block) -> String {
 
 #[cfg(test)]
 mod tests {
+    mod selection;
+
     use super::*;
     use crate::model::{
         AssetStore, ChapterOverride, Inline, NodeId, NodeKind, SourceFormat, WorkMetadata,

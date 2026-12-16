@@ -1,5 +1,6 @@
 import type { ReadableBlock, TextAlign } from '@/client/types';
-import { InlineRuns } from './InlineRuns';
+import type { EditTextMark } from '@/state/store/types';
+import { InlineRuns, type InlineRunsProps, plainMarksHold } from './InlineRuns';
 import styles from './TextEditView.module.css';
 
 /** The `data-align` value for a block: its own alignment, or `inherit` for the book default. */
@@ -15,20 +16,67 @@ export function headingClass(level?: number | null): string {
   return styles.msHeadingMinor;
 }
 
-/**
- * Text view rendering of a block that is not edited in place: scene break, block quote, list,
- * table, or any other kind as plain text.
- */
+
+type Review = Pick<InlineRunsProps, 'marks' | 'showAfter' | 'onClickMark' | 'footnoteLabel'>;
+
+/** Consume one level of the core's leaf path, keeping the sample's occurrence keys intact. */
+function childMarks(marks: Review['marks']): EditTextMark[][] {
+  const grouped: EditTextMark[][] = [];
+  for (const mark of marks ?? []) {
+    if (!mark.leaf?.length) continue;
+    const [index, ...leaf] = mark.leaf;
+    (grouped[index] ??= []).push({ ...mark, leaf: leaf.length ? leaf : undefined });
+  }
+  return grouped;
+}
+
+/** The card shows only the caption. Its full block text also contains the figure label.
+ * Inside a quote that text keeps the caption's original padding, even in nested quotes. */
+export function CaptionRuns({
+  block,
+  sampleText,
+  marks,
+  ...review
+}: Review & { block: ReadableBlock; sampleText?: string }) {
+  const caption = block.caption;
+  if (!caption || !marks?.length) return caption;
+
+  let base = block.text.length - caption.length;
+  if (sampleText !== undefined) {
+    const first = marks[0];
+    if (first.plainStart == null) return caption;
+    const raw = sampleText.slice(first.plainStart - first.start);
+    base = sampleText.length - raw.trimStart().length;
+    if (!sampleText.startsWith(caption, base)) return caption;
+  }
+
+  const local = (pos: number) => Math.min(caption.length, Math.max(0, pos - base));
+  const placed = marks.map((mark) => {
+    const plainStart = local(mark.plainStart ?? base);
+    const plainEnd = local(mark.plainEnd ?? base);
+    let expect = mark.expect;
+    if (expect && expect.length !== plainEnd - plainStart) {
+      if (plainStart === 0) expect = expect.trimStart();
+      if (plainEnd === caption.length) expect = expect.trimEnd();
+    }
+    return { ...mark, plainStart, plainEnd, expect };
+  });
+  return <InlineRuns {...review} fallbackText={caption} marks={placed} />;
+}
+
+/** Semantic Text view for manuscript blocks without an inline editor. */
 export function ReadOnlyBlockContent({
   block,
   bookDir,
   sceneBreakGlyph,
-  footnoteLabel,
-}: {
+  marks,
+  sampleText,
+  ...review
+}: Review & {
   block: ReadableBlock;
   bookDir: 'ltr' | 'rtl';
   sceneBreakGlyph: string;
-  footnoteLabel: string;
+  sampleText?: string;
 }) {
   if (block.kind === 'scene_break') {
     return (
@@ -37,107 +85,104 @@ export function ReadOnlyBlockContent({
       </div>
     );
   }
-  if (block.kind === 'blockquote') {
-    if (block.children && block.children.length > 0) {
-      return (
-        <blockquote className={styles.msBlockQuote} dir={bookDir}>
-          {block.children.map((child) => (
-            <div
-              key={child.index}
-              className={
-                child.kind === 'heading'
-                  ? `${styles.msQuoteItem} ${headingClass(child.heading_level)}`
-                  : child.kind === 'preformatted'
-                    ? `${styles.msQuoteItem} ${styles.msPre}`
-                    : styles.msQuoteItem
-              }
-              data-align={alignAttr(child.align)}
-            >
-              {child.kind === 'paragraph' ||
-              child.kind === 'heading' ||
-              child.kind === 'preformatted' ? (
-                <InlineRuns
-                  inlines={child.inlines}
-                  fallbackText={child.text}
-                  footnoteLabel={footnoteLabel}
-                />
-              ) : (
-                <ReadOnlyBlockContent
-                  block={child}
-                  bookDir={bookDir}
-                  sceneBreakGlyph={sceneBreakGlyph}
-                  footnoteLabel={footnoteLabel}
-                />
-              )}
-            </div>
-          ))}
-        </blockquote>
-      );
-    }
-    return (
-      <blockquote className={styles.msBlockQuote} dir={bookDir}>
-        <div className={styles.blockTextReadonly}>{block.text}</div>
-      </blockquote>
-    );
+  if (block.kind === 'paragraph' || block.kind === 'heading' || block.kind === 'preformatted') {
+    return <InlineRuns {...review} inlines={block.inlines} fallbackText={block.text} marks={marks} />;
   }
-  if (block.kind === 'ordered_list' || block.kind === 'unordered_list') {
-    if (block.list_items && block.list_items.length > 0) {
-      const ListTag = block.kind === 'ordered_list' ? 'ol' : 'ul';
-      return (
-        <ListTag className={styles.msList} dir={bookDir}>
-          {block.list_items.map((item, idx) => (
-            <li key={idx}>
-              <InlineRuns inlines={item} fallbackText="" footnoteLabel={footnoteLabel} />
-            </li>
-          ))}
-        </ListTag>
-      );
-    }
+  if (block.kind === 'image' && block.caption) {
     return (
       <div className={styles.blockTextReadonly} dir={bookDir}>
-        {block.text}
+        {block.text.slice(0, -block.caption.length)}
+        <CaptionRuns {...review} block={block} marks={marks} sampleText={sampleText} />
       </div>
     );
   }
-  if (block.kind === 'table') {
-    const hasHeaders = Boolean(block.table_headers && block.table_headers.length > 0);
-    const hasRows = Boolean(block.table_rows && block.table_rows.length > 0);
-    if (hasHeaders || hasRows) {
-      return (
-        <div className={styles.msTableWrap} dir={bookDir}>
-          <table className={styles.msTable}>
-            {hasHeaders && (
-              <thead>
-                <tr>
-                  {block.table_headers!.map((cell, ci) => (
-                    <th key={ci}>
-                      <InlineRuns inlines={cell} fallbackText="" footnoteLabel={footnoteLabel} />
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-            )}
-            {hasRows && (
-              <tbody>
-                {block.table_rows!.map((row, ri) => (
+
+  const current = marks?.length && sampleText === undefined && !plainMarksHold(block.text, marks)
+    ? undefined
+    : marks;
+  const byChild = childMarks(current);
+  if (block.kind === 'blockquote' && block.children?.length) {
+    return (
+      <blockquote className={styles.msBlockQuote} dir={bookDir}>
+        {block.children.map((child) => (
+          <div
+            key={child.index}
+            className={
+              child.kind === 'heading'
+                ? `${styles.msQuoteItem} ${headingClass(child.heading_level)}`
+                : child.kind === 'preformatted'
+                  ? `${styles.msQuoteItem} ${styles.msPre}`
+                  : styles.msQuoteItem
+            }
+            data-align={alignAttr(child.align)}
+          >
+            <ReadOnlyBlockContent
+              {...review}
+              block={child}
+              bookDir={bookDir}
+              sceneBreakGlyph={sceneBreakGlyph}
+              marks={byChild[child.index]}
+              sampleText={sampleText ?? block.text}
+            />
+          </div>
+        ))}
+      </blockquote>
+    );
+  }
+  if ((block.kind === 'ordered_list' || block.kind === 'unordered_list') && block.list_items?.length) {
+    const ListTag = block.kind === 'ordered_list' ? 'ol' : 'ul';
+    return (
+      <ListTag className={styles.msList} dir={bookDir}>
+        {block.list_items.map((item, idx) => (
+          <li key={idx}>
+            <InlineRuns {...review} inlines={item} fallbackText="" marks={byChild[idx]} />
+          </li>
+        ))}
+      </ListTag>
+    );
+  }
+  if (block.kind === 'table' && (block.table_headers?.length || block.table_rows?.length)) {
+    const headers = childMarks(byChild[0]);
+    return (
+      <div className={styles.msTableWrap} dir={bookDir}>
+        <table className={styles.msTable}>
+          {!!block.table_headers?.length && (
+            <thead>
+              <tr>
+                {block.table_headers.map((cell, ci) => (
+                  <th key={ci}>
+                    <InlineRuns {...review} inlines={cell} fallbackText="" marks={headers[ci]} />
+                  </th>
+                ))}
+              </tr>
+            </thead>
+          )}
+          {!!block.table_rows?.length && (
+            <tbody>
+              {block.table_rows.map((row, ri) => {
+                const cells = childMarks(byChild[ri + 1]);
+                return (
                   <tr key={ri}>
                     {row.map((cell, ci) => (
                       <td key={ci}>
-                        <InlineRuns inlines={cell} fallbackText="" footnoteLabel={footnoteLabel} />
+                        <InlineRuns {...review} inlines={cell} fallbackText="" marks={cells[ci]} />
                       </td>
                     ))}
                   </tr>
-                ))}
-              </tbody>
-            )}
-          </table>
-        </div>
-      );
-    }
+                );
+              })}
+            </tbody>
+          )}
+        </table>
+      </div>
+    );
   }
-  return (
+  const fallback = (
     <div className={styles.blockTextReadonly} dir={bookDir}>
-      {block.text}
+      <InlineRuns {...review} fallbackText={block.text} marks={current} />
     </div>
   );
+  return block.kind === 'blockquote' ? (
+    <blockquote className={styles.msBlockQuote} dir={bookDir}>{fallback}</blockquote>
+  ) : fallback;
 }

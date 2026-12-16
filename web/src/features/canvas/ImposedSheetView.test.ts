@@ -76,19 +76,18 @@ describe('ImposedSheetView Back toggle behavior', () => {
       await store.getState().importManuscript(makeFile('sheets.epub', [0x50, 0x4b, 0x03, 0x04]));
 
       const currentSettings = store.getState().volumeSettings!;
+      const imposition = {
+        ...currentSettings.imposition, duplex_mode: duplexMode, reverse_manual_backs: reverseManualBacks,
+      };
       store.setState({
         canvasView: 'imposed',
-        volumeSettings: {
-          ...currentSettings,
-          imposition: {
-            ...currentSettings.imposition,
-            duplex_mode: duplexMode,
-            reverse_manual_backs: reverseManualBacks,
-          },
-        },
+        volumeSettings: { ...currentSettings, imposition },
         imposedOutput: {
+          imposition,
+          imposition_summary: currentSettings.imposition_summary,
           pdfBytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
           plan: {
+            minimum_sheets: 3,
             total_sheets: totalSheets,
             pages_per_sheet: 4,
             logical_pages: 12,
@@ -142,6 +141,16 @@ describe('ImposedSheetView Back toggle behavior', () => {
         );
         expect(roundTripFront).toBe(frontIdx);
       }
+
+      const shown = renderSheets(store);
+      store.getState().stageImposition({ duplex_mode: 'fronts_only', format: 'quarto' });
+      const pending = renderSheets(store);
+      expect(pending).toContain('aria-busy="true"');
+      expect(pending.replace(' aria-busy="true"', '')).toBe(shown);
+      store.setState({ impositionPending: false, reimposeOwed: true, compileState: 'error' });
+      const failed = renderSheets(store);
+      expect(failed).toContain('data-quire-sheet-side="back"');
+      expect(failed).toContain('data-testid="previous-sheets"');
 
       handle.dispose();
     },

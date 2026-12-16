@@ -1,5 +1,5 @@
-use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::io::Cursor;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::io::{self, Cursor, Read};
 use std::sync::OnceLock;
 
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
@@ -14,16 +14,25 @@ use typst::utils::LazyHash;
 use typst::visualize::SvgImage;
 use typst::{Library, World};
 
+use crate::batch_zip::{MAX_BATCH_FILES, MAX_BATCH_INPUT_BYTES};
 use crate::diagnostics::StructuredWarning;
 use crate::error::{ErrorReason, SessionError};
 use crate::model::bounds::{
-    CHAPTER_HEADING_ORNAMENT_HEIGHT_MAX_MM, CHAPTER_HEADING_ORNAMENT_HEIGHT_MIN_MM,
+    IMAGE_WIDTH_MAX_PCT, IMAGE_WIDTH_MIN_PCT, IMAGE_ZOOM_MAX, IMAGE_ZOOM_MIN,
 };
 use crate::model::{
-    AddedPagePosition, Asset, AssetId, AssetStore, Block, Caption, DropCapStyle, ImageAlignment,
-    ImagePlacement, ImageRotation, ImageSpec, LayoutSpec, LiteraryNode, NodeId, PageArtworkFit,
-    PageArtworkFraming, PhysicalBook, Work, image_source_caption,
+    Asset, AssetId, AssetStore, Block, ImageAlignment, ImagePlacement, ImageRotation, ImageSpec,
+    LayoutSpec, LiteraryNode, NodeId, PageArtworkFit, Work, image_source_caption,
 };
+
+mod artwork;
+mod batch_dpi;
+mod illustration;
+pub use artwork::inspect_layout_artwork;
+pub(crate) use artwork::{PrintedDecorations, inspect_placed_artwork};
+pub(crate) use batch_dpi::measure_batch_dpi;
+pub(crate) use illustration::inspect_image_with_occurrences_for_volume;
+pub use illustration::{inspect_image, inspect_image_with_caption, inspect_image_with_occurrences};
 
 const MM_PER_INCH: f64 = 25.4;
 
@@ -37,7 +46,8 @@ fn default_diag_zoom() -> f64 {
 
 /// Maximum allowed single image asset size (matches `.quire` archive per-entry cap: 64 MiB).
 pub const MAX_IMAGE_ASSET_BYTES: usize = crate::archive::MAX_ARCHIVE_ENTRY_BYTES;
-/// Maximum decoded raster pixel count (`8000 x 8000` = 64 MP, ~256 MiB RGBA8 ceiling).
+/// The corpus peaks at 28.12 MP in EPUBs and 43.12 MP in loose manuscript art.
+/// 64 MP leaves headroom for scans and costs 244 MiB for one RGBA8 buffer alone.
 pub const MAX_IMAGE_PIXELS: u64 = 64_000_000;
 
 /// Recommended print resolution threshold (DPI); below this classifies as `Low`.
@@ -78,6 +88,19 @@ pub struct ImageDpiMark {
 pub struct ImageLimits {
     pub dpi_marks: Vec<ImageDpiMark>,
     pub column_width_mm: f64,
+    /// Intrinsic SVG width and height used by the typesetter, in viewport units, not pixels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub svg_viewport: Option<(f64, f64)>,
+    /// Width and height of this plate's clip box after reserving its caption.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub plate_frame_mm: Option<(f64, f64)>,
+    /// The other inline height ceiling while adding or removing a caption.
+    /// Omitted when neither ceiling can constrain this illustration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub width_pct_caption_toggle: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub width_pct_page_height: Option<f64>,
@@ -89,6 +112,25 @@ pub struct ImageLimits {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub visible_px: Option<f64>,
+}
+
+impl ImageLimits {
+    fn geometry(dims: Option<ImageIntrinsicDims>, column_width_mm: f64, min_width_mm: f64) -> Self {
+        Self {
+            dpi_marks: Vec::new(),
+            column_width_mm,
+            svg_viewport: dims
+                .filter(|d| matches!(d, ImageIntrinsicDims::Svg { .. }))
+                .map(ImageIntrinsicDims::aspect_dims),
+            plate_frame_mm: None,
+            width_pct_caption_toggle: None,
+            width_pct_page_height: None,
+            width_pct_minimum: None,
+            min_width_mm,
+            held_by: ImageHeldBy::None,
+            visible_px: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -119,7 +161,7 @@ pub enum ImageRole {
 }
 
 /// One figure occurrence of a book illustration, carrying its own source/override caption.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct ImageOccurrenceCaption {
     /// Stable key matching `ImageSpec::occurrence_caption_overrides` (`"{node_id}:{block_index}"`,
@@ -137,6 +179,20 @@ pub struct ImageOccurrenceCaption {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub effective_caption: Option<String>,
+    /// A caption can change the printed size of one use of a shared image.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub effective_dpi: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub severity: Option<DpiSeverity>,
+    /// Supplied only for a use whose geometry differs from the representative figure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub limits: Option<Box<ImageLimits>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub effective_width_percent: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -156,12 +212,20 @@ pub struct ImageDiagnostic {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
     pub used_in_node_ids: Vec<NodeId>,
+    /// The in-volume occurrence used for the DPI, page and geometry below.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub occurrence_key: Option<String>,
     /// Every figure occurrence of this illustration in reading order with its own caption.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
     pub occurrences: Vec<ImageOccurrenceCaption>,
     pub asset_id: AssetId,
     pub mime: String,
+    /// A failed decode stays visible in the gallery even when the image is hidden from print.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
+    pub unreadable: bool,
     pub size_bytes: usize,
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub width_px: Option<u32>,
@@ -173,6 +237,10 @@ pub struct ImageDiagnostic {
     pub brightness: f64,
     pub width_percent: f64,
     pub cap_to_natural_size: bool,
+    /// In the illustration inventory, this asset is included by set_image_dpi_caps.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
+    pub dpi_cap_eligible: bool,
     #[serde(default)]
     pub rotation: ImageRotation,
     #[serde(default)]
@@ -195,7 +263,7 @@ pub struct ImageDiagnostic {
     pub source_caption: Option<String>,
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub effective_dpi: Option<f64>,
-    /// Printed width as a percentage of the body column for inline raster illustrations, after
+    /// Printed width as a percentage of the body column for inline illustrations, after
     /// the natural-size cap and the page-height budget. Below `width_percent` when either applies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
@@ -208,7 +276,7 @@ pub struct ImageDiagnostic {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub export_name: Option<String>,
-    /// First 1-based page where this image prints, populated in compiled diagnostics.
+    /// One-based page of the lowest-resolution use, or the first use for equal resolutions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub page: Option<usize>,
@@ -216,13 +284,16 @@ pub struct ImageDiagnostic {
     /// book illustrations.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
-    pub limits: Option<ImageLimits>,
+    pub limits: Option<Box<ImageLimits>>,
     /// Non-fatal operation warnings (for example undo history budget exceeded on asset replace).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
     /// Machine-readable counterpart to `warnings`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub structured_warnings: Vec<StructuredWarning>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub raster_overflow: Option<RasterOverflow>,
 }
 
 /// Per-row outcome computed by the core during staged batch illustration replacement.
@@ -252,6 +323,11 @@ pub struct AssetBatchRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub matched_export_name: Option<String>,
+    /// The export stem can move to another asset after reordering or a format change.
+    /// Ask for explicit selection before replacing this match.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
+    pub review_target: bool,
     pub size_bytes: usize,
     /// Signed byte delta (`new_bytes - existing_bytes`) for `matched` rows, else `0`.
     pub size_delta_bytes: i64,
@@ -276,6 +352,9 @@ pub struct AssetBatchRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub mime: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub raster_overflow: Option<RasterOverflow>,
 }
 
 /// Summary and per-row report returned by `stage_book_asset_batch`.
@@ -296,13 +375,27 @@ pub struct AssetBatchStageReport {
     pub ambiguous_count: usize,
     pub unmatched_count: usize,
     pub unmatched_omitted: usize,
-    /// Remaining project archive headroom (bytes) before applying any row in this batch.
+    /// Remaining archive-wide budget in bytes for required uncompressed content.
+    /// Automatic fallback fonts are optional and can vary by host.
     pub project_headroom_bytes: i64,
-    /// Aggregate byte delta across all `matched` rows in this batch.
+    /// Signed change in required uncompressed bytes, including replacement metadata.
     pub projected_delta_bytes: i64,
-    /// Non-zero when applying all `matched` rows would exceed the maximum project archive budget.
+    /// Additional bytes over the project.json or total limit for all matched rows.
     pub over_limit_bytes: usize,
     pub rows: Vec<AssetBatchRow>,
+}
+
+/// Archive impact of the selected illustrations using the same required content
+/// as staging. Optional automatic fallback fonts can be omitted at save time.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct AssetBatchSelectionReport {
+    pub batch_id: String,
+    pub state_version: u64,
+    /// Signed change in required uncompressed bytes, including replacement metadata.
+    pub projected_delta_bytes: i64,
+    /// Additional bytes over the project.json or total limit for the selected rows.
+    pub over_limit_bytes: usize,
 }
 
 /// Result returned by `apply_book_asset_batch`.
@@ -339,6 +432,88 @@ pub enum AssetBatchPayload {
     Files(Vec<StagedBatchFileInput>),
 }
 
+/// One ordered slice of a batch of named files. A skipped oversize file occupies no bytes.
+#[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct AssetBatchFileRange {
+    pub filename: String,
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub mime: Option<String>,
+    pub byte_offset: usize,
+    pub byte_len: usize,
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub declared_size_bytes: Option<usize>,
+}
+
+/// A complete partition of one bounded input, validated before allocating any file buffers.
+#[derive(Debug)]
+pub struct AssetBatchManifest(Vec<AssetBatchFileRange>);
+
+impl AssetBatchManifest {
+    pub fn new(files: Vec<AssetBatchFileRange>, source_size: usize) -> Result<Self, String> {
+        if files.len() > MAX_BATCH_FILES {
+            return Err(format!(
+                "batch exceeds the maximum of {MAX_BATCH_FILES} files"
+            ));
+        }
+        if source_size > MAX_BATCH_INPUT_BYTES {
+            return Err(format!(
+                "batch input exceeds the {} MiB limit",
+                MAX_BATCH_INPUT_BYTES / (1024 * 1024)
+            ));
+        }
+        let mut offset = 0;
+        for file in &files {
+            if file.byte_offset != offset || file.byte_len > source_size - offset {
+                return Err("batch file ranges must be contiguous and within the input".into());
+            }
+            if let Some(declared) = file.declared_size_bytes
+                && declared != file.byte_len
+                && !(file.byte_len == 0 && declared > MAX_IMAGE_ASSET_BYTES)
+            {
+                return Err("batch file size does not match its byte length".into());
+            }
+            offset += file.byte_len;
+        }
+        if offset != source_size {
+            return Err("batch file ranges must cover the entire input".into());
+        }
+        Ok(Self(files))
+    }
+
+    pub fn read(self, mut source: impl Read) -> io::Result<AssetBatchPayload> {
+        let mut files = Vec::with_capacity(self.0.len());
+        for file in self.0 {
+            let mut bytes = vec![0; file.byte_len];
+            source.read_exact(&mut bytes)?;
+            files.push(StagedBatchFileInput {
+                filename: file.filename,
+                mime: file.mime,
+                bytes,
+                declared_size_bytes: file.declared_size_bytes,
+            });
+        }
+        if source.read(&mut [0])? != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "unexpected trailing batch bytes",
+            ));
+        }
+        Ok(AssetBatchPayload::Files(files))
+    }
+}
+
+/// Keep the dimensions for diagnostics even when the pixels may never be decoded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[error("{width_px} × {height_px} pixels exceeds the {max_pixels} pixel limit")]
+pub struct RasterOverflow {
+    pub width_px: u32,
+    pub height_px: u32,
+    pub max_pixels: u32,
+}
+
 /// Validated intrinsic dimensions: exact raster pixels, or SVG viewport units.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ImageIntrinsicDims {
@@ -347,6 +522,22 @@ pub enum ImageIntrinsicDims {
 }
 
 impl ImageIntrinsicDims {
+    pub fn check_pixels(self) -> Result<(), RasterOverflow> {
+        if let Self::Raster {
+            width_px,
+            height_px,
+        } = self
+            && u64::from(width_px) * u64::from(height_px) > MAX_IMAGE_PIXELS
+        {
+            return Err(RasterOverflow {
+                width_px,
+                height_px,
+                max_pixels: MAX_IMAGE_PIXELS as u32,
+            });
+        }
+        Ok(())
+    }
+
     pub fn aspect_dims(self) -> (f64, f64) {
         match self {
             Self::Raster {
@@ -387,18 +578,41 @@ pub struct FramedImageGeometry {
 /// capping tiny images so they never upscale below 150 DPI when `spec.cap_to_natural_size` is true.
 /// `w_px` is the visual horizontal pixel count (already accounting for quarter-turn rotation).
 pub fn effective_inline_width_mm(w_px: Option<u32>, body_w_mm: f64, spec: &ImageSpec) -> f64 {
-    let pct_w = body_w_mm * (spec.width_percent.clamp(5.0, 100.0) / 100.0);
+    let pct_w = body_w_mm
+        * (spec
+            .width_percent
+            .clamp(IMAGE_WIDTH_MIN_PCT, IMAGE_WIDTH_MAX_PCT)
+            / 100.0);
     if spec.cap_to_natural_size
         && let Some(px) = w_px
         && px > 0
     {
-        let eff_zoom = spec.zoom.clamp(1.0, 3.0);
+        let eff_zoom = spec.zoom.clamp(IMAGE_ZOOM_MIN, IMAGE_ZOOM_MAX);
         let visible_px = f64::from(px) / eff_zoom;
         let natural_150dpi_mm =
             (visible_px / DPI_LOW_THRESHOLD * MM_PER_INCH).max(INLINE_MIN_WIDTH_MM);
         pct_w.min(natural_150dpi_mm)
     } else {
         pct_w
+    }
+}
+
+fn inline_height_mm(body_h_mm: f64, has_caption: bool) -> f64 {
+    (body_h_mm * if has_caption { 0.74 } else { 0.82 }).max(24.0)
+}
+
+fn inline_box(
+    width_mm: f64,
+    max_height_mm: f64,
+    rotated: Option<(f64, f64)>,
+) -> (f64, Option<f64>) {
+    match rotated {
+        Some((w, h)) if w > 0.0 && h > 0.0 => {
+            let aspect = h / w;
+            let height = (width_mm * aspect).min(max_height_mm);
+            ((height / aspect).min(width_mm), Some(height))
+        }
+        _ => (width_mm.min(max_height_mm * 2.0), None),
     }
 }
 
@@ -420,17 +634,11 @@ pub fn effective_inline_box_mm(
         }
         (w, h) => (w, h),
     };
-    let w = effective_inline_width_mm(rot_w, body_w_mm, spec);
-    let max_h = (body_h_mm * if has_caption { 0.74 } else { 0.82 }).max(24.0);
-    match (rot_w, rot_h) {
-        (Some(wp), Some(hp)) if wp > 0 && hp > 0 => {
-            let aspect = f64::from(hp) / f64::from(wp);
-            let h = (w * aspect).min(max_h);
-            let actual_w = (h / aspect.max(1e-6)).min(w);
-            (actual_w, Some(h))
-        }
-        _ => (w.min(max_h * 2.0), None),
-    }
+    inline_box(
+        effective_inline_width_mm(rot_w, body_w_mm, spec),
+        inline_height_mm(body_h_mm, has_caption),
+        rot_w.zip(rot_h).map(|(w, h)| (f64::from(w), f64::from(h))),
+    )
 }
 
 /// Same as `effective_inline_box_mm`, but accepts floating-point intrinsic dimensions (such as SVG
@@ -453,18 +661,11 @@ pub fn effective_inline_box_f64(
             has_caption,
         );
     }
-    let w = effective_inline_width_mm(None, body_w_mm, spec);
-    let max_h = (body_h_mm * if has_caption { 0.74 } else { 0.82 }).max(24.0);
-    match intrinsic {
-        Some((sw, sh)) if sw > 0.0 && sh > 0.0 => {
-            let (rw, rh) = spec.rotation.rotated_dims_f64(sw, sh);
-            let aspect = rh / rw.max(1e-6);
-            let h = (w * aspect).min(max_h);
-            let actual_w = (h / aspect.max(1e-6)).min(w);
-            (actual_w, Some(h))
-        }
-        _ => (w.min(max_h * 2.0), None),
-    }
+    inline_box(
+        effective_inline_width_mm(None, body_w_mm, spec),
+        inline_height_mm(body_h_mm, has_caption),
+        intrinsic.map(|(w, h)| spec.rotation.rotated_dims_f64(w, h)),
+    )
 }
 
 /// The `(width_mm, height_mm)` an image of `w` x `h` takes when fitted with `fit: "contain"`
@@ -643,11 +844,18 @@ pub fn plate_frame_mm_with_caption(
 
 /// The lower of the horizontal and vertical print DPI, rounded to 0.1 DPI.
 pub fn compute_effective_dpi(w_px: u32, h_px: u32, target_w_mm: f64, target_h_mm: f64) -> f64 {
-    let dpi_x = f64::from(w_px) / (target_w_mm / MM_PER_INCH).max(0.01);
-    let dpi_y = f64::from(h_px) / (target_h_mm / MM_PER_INCH).max(0.01);
+    let dpi = unrounded_dpi(w_px, h_px, target_w_mm, target_h_mm);
     // Rounding before the threshold comparison keeps an exact 150.0 DPI image out of
     // `Critical` when IEEE-754 noise yields 149.99999.
-    (dpi_x.min(dpi_y) * 10.0).round() / 10.0
+    (dpi * 10.0).round() / 10.0
+}
+
+fn unrounded_dpi(w_px: u32, h_px: u32, target_w_mm: f64, target_h_mm: f64) -> f64 {
+    // A one-pixel rule at 300 DPI is only 0.085 mm thick. A minimum
+    // physical size would make it look low-resolution at every scale.
+    let dpi_x = f64::from(w_px) * MM_PER_INCH / target_w_mm.max(f64::EPSILON);
+    let dpi_y = f64::from(h_px) * MM_PER_INCH / target_h_mm.max(f64::EPSILON);
+    dpi_x.min(dpi_y)
 }
 
 pub fn classify_dpi(dpi: f64) -> DpiSeverity {
@@ -660,163 +868,118 @@ pub fn classify_dpi(dpi: f64) -> DpiSeverity {
     }
 }
 
-fn round1_opt(v: Option<f64>) -> Option<f64> {
-    v.map(|x| (x * 10.0).round() / 10.0)
-}
-
-fn round3_opt(v: Option<f64>) -> Option<f64> {
-    v.map(|x| (x * 1000.0).round() / 1000.0)
-}
-
 /// Computes core resolution and geometry limit marks from the exact same DPI
 /// thresholds and box math as `classify_dpi` and `effective_inline_box_mm`.
+/// Keep these ratios unrounded. A drag interpolates DPI from them before
+/// rounding once, at the same precision as the saved measurement.
 pub fn compute_image_limits(
     raster_px: Option<(u32, u32)>,
     spec: &ImageSpec,
     layout: &LayoutSpec,
     resolved_caption: Option<&str>,
 ) -> ImageLimits {
-    let body_w_mm = body_width_mm(layout);
-    let body_h_mm = body_height_mm(layout);
-    let has_caption = resolved_caption.is_some();
+    let dims = raster_px
+        .filter(|&(w, h)| w > 0 && h > 0)
+        .map(|(width_px, height_px)| ImageIntrinsicDims::Raster {
+            width_px,
+            height_px,
+        });
+    placement_limits(dims, spec, layout, resolved_caption)
+}
+
+fn placement_limits(
+    dims: Option<ImageIntrinsicDims>,
+    spec: &ImageSpec,
+    layout: &LayoutSpec,
+    resolved_caption: Option<&str>,
+) -> ImageLimits {
+    let column_width_mm = body_width_mm(layout);
+    let as_pct = |mm: f64| mm / column_width_mm * 100.0;
+    let rotated_px = dims
+        .and_then(ImageIntrinsicDims::raster_px)
+        .map(|(w, h)| spec.rotation.rotated_dims_u32(w, h));
+    let zoom = spec.zoom.clamp(IMAGE_ZOOM_MIN, IMAGE_ZOOM_MAX);
+    let visible_px = rotated_px.map(|(w, _)| f64::from(w) / zoom);
     let thresholds = [
         (DPI_OK_THRESHOLD, DpiSeverity::Low, false),
         (DPI_LOW_THRESHOLD, DpiSeverity::Critical, true),
     ];
-
-    let Some((w_px, h_px)) = raster_px.filter(|&(w, h)| w > 0 && h > 0) else {
-        return ImageLimits {
-            dpi_marks: thresholds
-                .into_iter()
-                .map(|(dpi, severity_below, is_cap)| ImageDpiMark {
-                    dpi,
-                    width_pct: None,
-                    zoom: None,
-                    severity_below,
-                    is_cap,
-                })
-                .collect(),
-            column_width_mm: (body_w_mm * 10.0).round() / 10.0,
-            width_pct_page_height: None,
-            width_pct_minimum: (spec.placement == ImagePlacement::Inline)
-                .then_some(((INLINE_MIN_WIDTH_MM / body_w_mm) * 1000.0).round() / 10.0),
-            min_width_mm: INLINE_MIN_WIDTH_MM,
-            held_by: ImageHeldBy::None,
-            visible_px: None,
-        };
+    let mut limits = ImageLimits {
+        dpi_marks: thresholds
+            .into_iter()
+            .map(|(dpi, severity_below, is_cap)| ImageDpiMark {
+                dpi,
+                severity_below,
+                is_cap,
+                width_pct: None,
+                zoom: None,
+            })
+            .collect(),
+        visible_px: visible_px.map(|px| (px * 10.0).round() / 10.0),
+        ..ImageLimits::geometry(dims, column_width_mm, INLINE_MIN_WIDTH_MM)
     };
-
-    let (rot_w, rot_h) = spec.rotation.rotated_dims_u32(w_px, h_px);
-    let eff_zoom = spec.zoom.clamp(1.0, 3.0);
-    let visible_px = f64::from(rot_w) / eff_zoom;
-
+    let Some(dims) = dims else { return limits };
+    let (w, h) = dims.aspect_dims();
     match spec.placement {
-        ImagePlacement::Hidden => ImageLimits {
-            dpi_marks: thresholds
-                .into_iter()
-                .map(|(dpi, severity_below, is_cap)| ImageDpiMark {
-                    dpi,
-                    width_pct: None,
-                    zoom: None,
-                    severity_below,
-                    is_cap,
-                })
-                .collect(),
-            column_width_mm: (body_w_mm * 10.0).round() / 10.0,
-            width_pct_page_height: None,
-            width_pct_minimum: None,
-            min_width_mm: INLINE_MIN_WIDTH_MM,
-            held_by: ImageHeldBy::None,
-            visible_px: Some((visible_px * 10.0).round() / 10.0),
-        },
+        ImagePlacement::Hidden => {}
         ImagePlacement::Inline => {
-            let max_h = (body_h_mm * if has_caption { 0.74 } else { 0.82 }).max(24.0);
-            let aspect = f64::from(rot_h) / f64::from(rot_w);
-            let w_page_height_mm = max_h / aspect.max(1e-6);
-            let asked_w_mm = body_w_mm * (spec.width_percent.clamp(5.0, 100.0) / 100.0);
-            let box_w_without_cap_mm = asked_w_mm.min(w_page_height_mm).max(0.01);
-
-            let nat_raw_mm = (visible_px / DPI_LOW_THRESHOLD) * MM_PER_INCH;
-            let nat_clamped_mm = nat_raw_mm.max(INLINE_MIN_WIDTH_MM);
-            let held_by = if spec.cap_to_natural_size && nat_clamped_mm + 1e-6 < asked_w_mm {
-                if w_page_height_mm + 1e-6 < nat_clamped_mm {
-                    ImageHeldBy::PageHeight
-                } else if nat_raw_mm + 1e-6 < INLINE_MIN_WIDTH_MM {
-                    ImageHeldBy::MinimumSize
-                } else {
-                    ImageHeldBy::NaturalDpi
+            let (rot_w, rot_h) = spec.rotation.rotated_dims_f64(w, h);
+            let has_caption = resolved_caption.is_some_and(|c| !c.trim().is_empty());
+            let height_limit =
+                |caption| inline_height_mm(body_height_mm(layout), caption) / (rot_h / rot_w);
+            let page_mm = height_limit(has_caption);
+            let other_mm = height_limit(!has_caption);
+            limits.width_pct_page_height = Some(as_pct(page_mm));
+            if page_mm.min(other_mm) < column_width_mm {
+                limits.width_pct_caption_toggle = Some(as_pct(other_mm));
+            }
+            let requested = effective_inline_width_mm(None, column_width_mm, spec);
+            let uncapped = requested.min(page_mm);
+            if page_mm + 1e-6 < requested {
+                limits.held_by = ImageHeldBy::PageHeight;
+            }
+            if let Some(px) = visible_px {
+                limits.width_pct_minimum = Some(as_pct(INLINE_MIN_WIDTH_MM));
+                let natural = px / DPI_LOW_THRESHOLD * MM_PER_INCH;
+                let capped = natural.max(INLINE_MIN_WIDTH_MM);
+                if spec.cap_to_natural_size && capped + 1e-6 < requested && capped <= page_mm + 1e-6
+                {
+                    limits.held_by = if natural + 1e-6 < INLINE_MIN_WIDTH_MM {
+                        ImageHeldBy::MinimumSize
+                    } else {
+                        ImageHeldBy::NaturalDpi
+                    };
                 }
-            } else if w_page_height_mm + 1e-6 < asked_w_mm {
-                ImageHeldBy::PageHeight
-            } else {
-                ImageHeldBy::None
-            };
-
-            let dpi_marks = thresholds
-                .into_iter()
-                .map(|(dpi, severity_below, is_cap)| {
-                    let w_mm = (visible_px / dpi) * MM_PER_INCH;
-                    let width_pct = Some((w_mm / body_w_mm) * 100.0);
-                    let zoom =
-                        Some((f64::from(rot_w) * MM_PER_INCH) / (dpi * box_w_without_cap_mm));
-                    ImageDpiMark {
-                        dpi,
-                        width_pct: round1_opt(width_pct),
-                        zoom: round3_opt(zoom),
-                        severity_below,
-                        is_cap,
-                    }
-                })
-                .collect();
-
-            ImageLimits {
-                dpi_marks,
-                column_width_mm: (body_w_mm * 10.0).round() / 10.0,
-                width_pct_page_height: round1_opt(Some((w_page_height_mm / body_w_mm) * 100.0)),
-                width_pct_minimum: round1_opt(Some((INLINE_MIN_WIDTH_MM / body_w_mm) * 100.0)),
-                min_width_mm: INLINE_MIN_WIDTH_MM,
-                held_by,
-                visible_px: Some((visible_px * 10.0).round() / 10.0),
+                for mark in &mut limits.dpi_marks {
+                    mark.width_pct = Some(as_pct(px / mark.dpi * MM_PER_INCH));
+                    mark.zoom = Some(rot_w * MM_PER_INCH / (mark.dpi * uncapped));
+                }
             }
         }
         ImagePlacement::FullPagePlate => {
-            let ((frame_w, frame_h), _) =
-                plate_frame_mm_with_caption(layout, spec.plate_fit, resolved_caption);
-            let base_geom = compute_framed_geometry(
-                f64::from(w_px),
-                f64::from(h_px),
-                frame_w,
-                frame_h,
-                spec.plate_fit,
-                spec.rotation,
-                1.0,
-                1.0,
-                spec.offset_x,
-                spec.offset_y,
-            );
-            let dpi_at_1 =
-                compute_effective_dpi(rot_w, rot_h, base_geom.vis_w_mm, base_geom.vis_h_mm);
-            let dpi_marks = thresholds
-                .into_iter()
-                .map(|(dpi, severity_below, is_cap)| ImageDpiMark {
-                    dpi,
-                    width_pct: None,
-                    zoom: round3_opt(Some(dpi_at_1 / dpi)),
-                    severity_below,
-                    is_cap,
-                })
-                .collect();
-            ImageLimits {
-                dpi_marks,
-                column_width_mm: (body_w_mm * 10.0).round() / 10.0,
-                width_pct_page_height: None,
-                width_pct_minimum: None,
-                min_width_mm: INLINE_MIN_WIDTH_MM,
-                held_by: ImageHeldBy::None,
-                visible_px: Some((visible_px * 10.0).round() / 10.0),
+            let (frame, _) = plate_frame_mm_with_caption(layout, spec.plate_fit, resolved_caption);
+            limits.plate_frame_mm = Some(frame);
+            if let Some((rot_w, rot_h)) = rotated_px {
+                let geom = compute_framed_geometry(
+                    w,
+                    h,
+                    frame.0,
+                    frame.1,
+                    spec.plate_fit,
+                    spec.rotation,
+                    IMAGE_ZOOM_MIN,
+                    IMAGE_ZOOM_MIN,
+                    spec.offset_x,
+                    spec.offset_y,
+                );
+                let dpi_at_1 = unrounded_dpi(rot_w, rot_h, geom.vis_w_mm, geom.vis_h_mm);
+                for mark in &mut limits.dpi_marks {
+                    mark.zoom = Some(dpi_at_1 / mark.dpi);
+                }
             }
         }
     }
+    limits
 }
 
 /// Looks an asset up in the same order the typesetter does: book assets, then custom assets.
@@ -958,6 +1121,8 @@ pub enum ImageRejection {
     Empty,
     #[error("image file exceeds maximum size of {MAX_IMAGE_ASSET_BYTES} bytes")]
     TooLarge,
+    #[error(transparent)]
+    PixelLimit(#[from] RasterOverflow),
     #[error("{0}")]
     Invalid(String),
 }
@@ -968,17 +1133,48 @@ impl From<String> for ImageRejection {
     }
 }
 
+impl ImageRejection {
+    pub(crate) fn reason(&self) -> ErrorReason {
+        match self {
+            Self::Empty => ErrorReason::EmptyFile,
+            Self::TooLarge => ErrorReason::ImageTooLarge,
+            Self::PixelLimit(_) => ErrorReason::ImagePixelLimit,
+            Self::Invalid(_) => ErrorReason::InvalidImage,
+        }
+    }
+}
+
 impl From<ImageRejection> for SessionError {
     fn from(err: ImageRejection) -> Self {
-        let reason = match err {
-            ImageRejection::Empty => ErrorReason::EmptyFile,
-            ImageRejection::TooLarge => ErrorReason::ImageTooLarge,
-            ImageRejection::Invalid(_) => ErrorReason::InvalidImage,
-        };
         SessionError::Rejected {
-            reason,
+            reason: err.reason(),
             message: err.to_string(),
         }
+    }
+}
+
+/// Import keeps the original and its place in the manuscript even when raster
+/// decoding is unsafe. Direct asset replacement uses strict admission instead.
+pub(crate) fn manuscript_image(
+    mime: &str,
+    bytes: &[u8],
+) -> Option<(&'static str, ImageIntrinsicDims)> {
+    match validate_and_decode_image_asset(mime, bytes) {
+        Ok(image) => Some(image),
+        Err(ImageRejection::PixelLimit(RasterOverflow {
+            width_px,
+            height_px,
+            ..
+        })) => Some((
+            // A nested raster may have exceeded the limit within an SVG whose
+            // XML preamble is longer than the sniffing window.
+            sniff_safe_image_mime(bytes).unwrap_or("image/svg+xml"),
+            ImageIntrinsicDims::Raster {
+                width_px,
+                height_px,
+            },
+        )),
+        Err(_) => None,
     }
 }
 
@@ -1009,35 +1205,27 @@ pub fn validate_and_decode_image_asset(
                 .into());
             }
         };
-        let dims = validate_image_intrinsic_dims(canonical, bytes)?;
+        let dims = validate_raster(canonical, bytes)?;
         return Ok((canonical, dims));
     }
-    if looks_like_svg_bytes(bytes) {
-        let dims = validate_image_intrinsic_dims("image/svg+xml", bytes)?;
-        return Ok(("image/svg+xml", dims));
-    }
     let clean_hint = sanitize_mime_type(mime_hint, bytes);
-    if clean_hint == "image/svg+xml" {
-        let dims = validate_image_intrinsic_dims("image/svg+xml", bytes)?;
+    if clean_hint == "image/svg+xml"
+        || looks_like_svg_bytes(bytes)
+        || (clean_hint == "application/octet-stream"
+            && std::str::from_utf8(bytes).ok().is_some_and(|s| {
+                s.trim_start_matches('\u{feff}')
+                    .trim_start()
+                    .starts_with('<')
+            }))
+    {
+        let dims = probe_image_intrinsic_dims("image/svg+xml", bytes)?;
         return Ok(("image/svg+xml", dims));
-    }
-    if clean_hint == "application/octet-stream" {
-        let looks_like_markup = std::str::from_utf8(bytes).ok().is_some_and(|s| {
-            s.trim_start_matches('\u{feff}')
-                .trim_start()
-                .starts_with('<')
-        });
-        if looks_like_markup {
-            let dims = validate_image_intrinsic_dims("image/svg+xml", bytes)?;
-            return Ok(("image/svg+xml", dims));
-        }
     }
     let canonical = match clean_hint.as_str() {
         "image/png" => "image/png",
         "image/jpeg" | "image/jpg" => "image/jpeg",
         "image/gif" => "image/gif",
         "image/webp" => "image/webp",
-        "image/svg+xml" => "image/svg+xml",
         other => {
             return Err(format!(
                 "unsupported image MIME type '{other}'; use PNG, JPEG, WebP, GIF, or SVG"
@@ -1045,7 +1233,7 @@ pub fn validate_and_decode_image_asset(
             .into());
         }
     };
-    let dims = validate_image_intrinsic_dims(canonical, bytes)?;
+    let dims = validate_raster(canonical, bytes)?;
     Ok((canonical, dims))
 }
 
@@ -1145,11 +1333,15 @@ fn validate_svg_dimensions(bytes: &[u8]) -> Result<(f64, f64), String> {
 /// Validates image headers and returns intrinsic dimensions without decoding raster pixels.
 /// Used by manuscript importers (e.g. DOCX) so importing image-heavy books avoids paying a full
 /// raster decode up front while still catching corrupt headers, zero dimensions, and malformed SVGs.
-pub fn probe_image_intrinsic_dims(mime: &str, bytes: &[u8]) -> Result<ImageIntrinsicDims, String> {
+pub fn probe_image_intrinsic_dims(
+    mime: &str,
+    bytes: &[u8],
+) -> Result<ImageIntrinsicDims, ImageRejection> {
     if bytes.is_empty() {
-        return Err("empty image file (0 bytes)".into());
+        return Err(ImageRejection::Empty);
     }
-    if mime.eq_ignore_ascii_case("image/svg+xml") {
+    if mime.eq_ignore_ascii_case("image/svg+xml") && image::guess_format(bytes).is_err() {
+        crate::svg_images::check_svg_images(bytes)?;
         let (width, height) = validate_svg_dimensions(bytes)?;
         return Ok(ImageIntrinsicDims::Svg { width, height });
     }
@@ -1163,13 +1355,30 @@ pub fn probe_image_intrinsic_dims(mime: &str, bytes: &[u8]) -> Result<ImageIntri
         fmt,
         ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Gif | ImageFormat::WebP
     ) {
-        return Err(format!("unsupported raster image format {fmt:?}"));
+        return Err(format!("unsupported raster image format {fmt:?}").into());
+    }
+    if fmt == ImageFormat::Png {
+        // On wasm32 the decoder can reject the output buffer size before returning
+        // dimensions. Only skip the remaining header checks for unrenderable scans.
+        let mut decoder = png::Decoder::new(Cursor::new(bytes));
+        let header = decoder
+            .read_header_info()
+            .map_err(|e| format!("failed to read PNG header: {e}"))?;
+        let dims = ImageIntrinsicDims::Raster {
+            width_px: header.width,
+            height_px: header.height,
+        };
+        if dims.check_pixels().is_err() {
+            return Ok(dims);
+        }
     }
     let (width_px, height_px) = reader
         .into_dimensions()
         .map_err(|e| format!("failed to read raster image dimensions: {e}"))?;
     if width_px == 0 || height_px == 0 {
-        return Err("raster image has zero width or height".into());
+        return Err(ImageRejection::Invalid(
+            "raster image has zero width or height".into(),
+        ));
     }
     Ok(ImageIntrinsicDims::Raster {
         width_px,
@@ -1177,29 +1386,39 @@ pub fn probe_image_intrinsic_dims(mime: &str, bytes: &[u8]) -> Result<ImageIntri
     })
 }
 
-/// Validates image bytes and returns their intrinsic dimensions (exact raster pixel dimensions or
-/// SVG viewport size).
+/// Browser previews use the same pixel limit as print. Raw downloads remain available.
+/// Do not send SVG through the layout parser a second time for a thumbnail.
+pub fn check_image_preview(mime: &str, bytes: &[u8]) -> Result<(), ImageRejection> {
+    if image::guess_format(bytes).is_ok() {
+        probe_image_intrinsic_dims(mime, bytes)?.check_pixels()?;
+    } else if mime.eq_ignore_ascii_case("image/svg+xml") || looks_like_svg_bytes(bytes) {
+        crate::svg_images::check_svg_images(bytes)?;
+    }
+    Ok(())
+}
+
+fn validate_raster(mime: &str, bytes: &[u8]) -> Result<ImageIntrinsicDims, ImageRejection> {
+    let dims = probe_image_intrinsic_dims(mime, bytes)?;
+    dims.check_pixels()?;
+    let decoded = image::load_from_memory(bytes)
+        .map_err(|e| format!("failed to decode raster image: {e}"))?;
+    if Some((decoded.width(), decoded.height())) != dims.raster_px() {
+        return Err("raster image dimensions differ from its header"
+            .to_string()
+            .into());
+    }
+    Ok(dims)
+}
+
+/// Validates the whole payload for rendering, unlike the header-only import probe.
 pub fn validate_image_intrinsic_dims(
     mime: &str,
     bytes: &[u8],
 ) -> Result<ImageIntrinsicDims, String> {
-    if bytes.is_empty() {
-        return Err("empty image file (0 bytes)".into());
+    if mime.eq_ignore_ascii_case("image/svg+xml") && image::guess_format(bytes).is_err() {
+        return probe_image_intrinsic_dims(mime, bytes).map_err(|e| e.to_string());
     }
-    if mime.eq_ignore_ascii_case("image/svg+xml") {
-        let (width, height) = validate_svg_dimensions(bytes)?;
-        return Ok(ImageIntrinsicDims::Svg { width, height });
-    }
-    let decoded = image::load_from_memory(bytes)
-        .map_err(|e| format!("failed to decode raster image: {e}"))?;
-    let (width_px, height_px) = (decoded.width(), decoded.height());
-    if width_px == 0 || height_px == 0 {
-        return Err("raster image has zero width or height".into());
-    }
-    Ok(ImageIntrinsicDims::Raster {
-        width_px,
-        height_px,
-    })
+    validate_raster(mime, bytes).map_err(|e| e.to_string())
 }
 
 /// Verifies that raw image bytes can actually be decoded cleanly (catching truncated PNGs,
@@ -1207,221 +1426,6 @@ pub fn validate_image_intrinsic_dims(
 /// Returns `Ok(Some((w, h)))` for valid raster images, `Ok(None)` for valid SVG, or `Err(reason)`.
 pub fn validate_image_bytes(mime: &str, bytes: &[u8]) -> Result<Option<(u32, u32)>, String> {
     validate_image_intrinsic_dims(mime, bytes).map(ImageIntrinsicDims::raster_px)
-}
-
-/// Inspects an image asset's pixel dimensions and computes its effective print DPI
-/// at the configured placement and trim geometry.
-pub fn inspect_image(
-    asset_id: &AssetId,
-    asset: &Asset,
-    spec: &ImageSpec,
-    layout: &LayoutSpec,
-) -> ImageDiagnostic {
-    inspect_image_with_caption(asset_id, asset, spec, layout, None)
-}
-
-/// Inspects an image asset, reducing the height budget identically to `typeset` when a caption prints.
-pub fn inspect_image_with_caption(
-    asset_id: &AssetId,
-    asset: &Asset,
-    spec: &ImageSpec,
-    layout: &LayoutSpec,
-    source_caption: Option<String>,
-) -> ImageDiagnostic {
-    inspect_image_with_occurrences(asset_id, asset, spec, layout, source_caption, Vec::new())
-}
-
-/// Inspects an image asset with its per-figure occurrences attached.
-pub fn inspect_image_with_occurrences(
-    asset_id: &AssetId,
-    asset: &Asset,
-    spec: &ImageSpec,
-    layout: &LayoutSpec,
-    source_caption: Option<String>,
-    occurrences: Vec<ImageOccurrenceCaption>,
-) -> ImageDiagnostic {
-    inspect_image_with_occurrences_for_volume(
-        asset_id,
-        asset,
-        spec,
-        layout,
-        source_caption,
-        occurrences,
-        None,
-    )
-}
-
-/// Inspects an image asset with its per-figure occurrences attached, scoping `has_caption` /
-/// height-budget calculation to the target volume's included nodes when `volume_node_order` is
-/// supplied so `inspect_images(volume)` agrees with `analyze_document` in multi-volume books.
-pub(crate) fn inspect_image_with_occurrences_for_volume(
-    asset_id: &AssetId,
-    asset: &Asset,
-    spec: &ImageSpec,
-    layout: &LayoutSpec,
-    source_caption: Option<String>,
-    occurrences: Vec<ImageOccurrenceCaption>,
-    volume_node_order: Option<&std::collections::HashMap<NodeId, usize>>,
-) -> ImageDiagnostic {
-    let scoped_occ = match volume_node_order {
-        Some(vol_order) => occurrences
-            .iter()
-            .filter(|o| vol_order.contains_key(&o.node_id))
-            .min_by_key(|o| vol_order[&o.node_id])
-            .or_else(|| occurrences.first()),
-        None => occurrences.first(),
-    };
-    let resolved_caption = if let Some(occ) = scoped_occ {
-        occ.effective_caption.clone()
-    } else {
-        spec.resolve_caption(source_caption.as_deref().map(Caption::Text))
-            .map(|c| c.plain_text())
-    };
-    let has_caption = resolved_caption.is_some();
-    let base = ImageDiagnostic {
-        role: ImageRole::Illustration,
-        node_id: None,
-        added_page_id: None,
-        used_in_node_ids: Vec::new(),
-        occurrences,
-        asset_id: asset_id.clone(),
-        mime: asset.mime.clone(),
-        size_bytes: asset.bytes.len(),
-        width_px: None,
-        height_px: None,
-        placement: spec.placement,
-        grayscale: spec.grayscale,
-        contrast: spec.contrast,
-        brightness: spec.brightness,
-        width_percent: spec.width_percent,
-        cap_to_natural_size: spec.cap_to_natural_size,
-        rotation: spec.rotation,
-        alignment: spec.alignment,
-        plate_fit: spec.plate_fit,
-        zoom: spec.zoom,
-        offset_x: spec.offset_x,
-        offset_y: spec.offset_y,
-        caption_override: spec.caption_override.clone(),
-        source_caption,
-        effective_dpi: None,
-        effective_width_percent: None,
-        severity: DpiSeverity::Ok,
-        note: None,
-        export_name: None,
-        page: None,
-        limits: None,
-        warnings: Vec::new(),
-        structured_warnings: Vec::new(),
-    };
-
-    let (w_px, h_px) = match decode_or_finish(asset, &base, "replace or set placement to 'hidden'")
-    {
-        Ok(dims) => dims,
-        Err(mut finished) => {
-            finished.limits = Some(compute_image_limits(
-                None,
-                spec,
-                layout,
-                resolved_caption.as_deref(),
-            ));
-            return *finished;
-        }
-    };
-    let limits = Some(compute_image_limits(
-        Some((w_px, h_px)),
-        spec,
-        layout,
-        resolved_caption.as_deref(),
-    ));
-    let base = ImageDiagnostic {
-        width_px: Some(w_px),
-        height_px: Some(h_px),
-        limits,
-        ..base
-    };
-
-    let (rot_w, rot_h) = spec.rotation.rotated_dims_u32(w_px, h_px);
-    let body_w_mm = body_width_mm(layout);
-    let body_h_mm = body_height_mm(layout);
-    let mut height_clamped_note: Option<String> = None;
-    let mut effective_width_percent = None;
-    let (target_w_mm, target_h_mm) = match spec.placement {
-        ImagePlacement::Hidden => {
-            return ImageDiagnostic {
-                note: Some("hidden from print".into()),
-                ..base
-            };
-        }
-        ImagePlacement::Inline => {
-            let requested_w = effective_inline_width_mm(Some(rot_w), body_w_mm, spec);
-            let (actual_w, actual_h) = effective_inline_box_mm(
-                Some(w_px),
-                Some(h_px),
-                body_w_mm,
-                body_h_mm,
-                spec,
-                has_caption,
-            );
-            if actual_w + 0.5 < requested_w {
-                height_clamped_note = Some(format!(
-                    "effective width clamped from {requested_w:.1} mm to {actual_w:.1} mm to fit page height budget"
-                ));
-            }
-            effective_width_percent =
-                Some((((actual_w / body_w_mm) * 1000.0).round() / 10.0).clamp(0.0, 100.0));
-            let eff_zoom = spec.zoom.clamp(1.0, 3.0);
-            (
-                actual_w * eff_zoom,
-                actual_h.unwrap_or(body_h_mm * 0.82) * eff_zoom,
-            )
-        }
-        ImagePlacement::FullPagePlate => {
-            let ((frame_w, frame_h), _) =
-                plate_frame_mm_with_caption(layout, spec.plate_fit, resolved_caption.as_deref());
-            let geom = compute_framed_geometry(
-                f64::from(w_px),
-                f64::from(h_px),
-                frame_w,
-                frame_h,
-                spec.plate_fit,
-                spec.rotation,
-                spec.zoom,
-                1.0,
-                spec.offset_x,
-                spec.offset_y,
-            );
-            (geom.vis_w_mm, geom.vis_h_mm)
-        }
-    };
-
-    let dpi = compute_effective_dpi(rot_w, rot_h, target_w_mm, target_h_mm);
-    let severity = classify_dpi(dpi);
-    let mut note = match severity {
-        DpiSeverity::Critical if spec.cap_to_natural_size && rot_w < 60 => Some(format!(
-            "low print resolution ({dpi:.0} DPI < 150; 200+ DPI recommended; tiny {w_px}x{h_px}px source hits 10 mm minimum inline size; use a higher-res asset, set an explicit small width_percent, or hide)"
-        )),
-        DpiSeverity::Critical => Some(format!(
-            "low print resolution ({dpi:.0} DPI < 150; 200+ DPI recommended); reduce width_percent or use a higher-res source"
-        )),
-        DpiSeverity::Low => Some(format!(
-            "borderline print resolution ({dpi:.0} DPI < 200; 200+ DPI recommended)"
-        )),
-        DpiSeverity::Ok => None,
-    };
-    if let Some(clamp_msg) = height_clamped_note {
-        note = Some(match note {
-            Some(existing) => format!("{existing}; {clamp_msg}"),
-            None => clamp_msg,
-        });
-    }
-
-    ImageDiagnostic {
-        effective_dpi: Some(dpi),
-        effective_width_percent,
-        severity,
-        note,
-        ..base
-    }
 }
 
 pub fn body_width_mm(layout: &LayoutSpec) -> f64 {
@@ -1441,6 +1445,11 @@ fn decode_or_finish(
     raster_fix: &str,
 ) -> Result<(u32, u32), Box<ImageDiagnostic>> {
     let is_svg = asset.mime.eq_ignore_ascii_case("image/svg+xml");
+    let failure = if base.placement == ImagePlacement::Hidden {
+        DpiSeverity::Ok
+    } else {
+        DpiSeverity::Critical
+    };
     match asset
         .cached_intrinsic_dims()
         .map(ImageIntrinsicDims::raster_px)
@@ -1450,13 +1459,27 @@ fn decode_or_finish(
             note: Some("vector SVG (resolution-independent)".into()),
             ..base.clone()
         })),
+        Err(_)
+            if let Err(ImageRejection::PixelLimit(limit)) =
+                check_image_preview(&asset.mime, &asset.bytes) =>
+        {
+            Err(Box::new(ImageDiagnostic {
+                severity: failure,
+                unreadable: true,
+                raster_overflow: Some(limit),
+                note: Some(format!("{limit}; {raster_fix}")),
+                ..base.clone()
+            }))
+        }
         Err(reason) if is_svg => Err(Box::new(ImageDiagnostic {
-            severity: DpiSeverity::Critical,
+            severity: failure,
+            unreadable: true,
             note: Some(format!("unreadable SVG image: {reason}")),
             ..base.clone()
         })),
         Err(reason) => Err(Box::new(ImageDiagnostic {
-            severity: DpiSeverity::Critical,
+            severity: failure,
+            unreadable: true,
             note: Some(format!("undecodable raster image ({reason}); {raster_fix}")),
             ..base.clone()
         })),
@@ -1483,6 +1506,9 @@ pub fn prepare_image_for_print(asset: &Asset, spec: &ImageSpec) -> (String, Vec<
         return (asset.mime.clone(), asset.bytes.clone());
     }
 
+    if check_image_preview(&asset.mime, &asset.bytes).is_err() {
+        return (asset.mime.clone(), asset.bytes.clone());
+    }
     let Ok(img) = image::load_from_memory(&asset.bytes) else {
         return (asset.mime.clone(), asset.bytes.clone());
     };
@@ -1588,6 +1614,7 @@ pub(crate) fn fade_image_for_print(
     if mime.eq_ignore_ascii_case("image/svg+xml") {
         return fade_svg(bytes, opacity).map(|svg| ("image/svg+xml".to_string(), svg));
     }
+    check_image_preview(mime, bytes).ok()?;
     let img = image::load_from_memory(bytes).ok()?;
     let mut alpha_lut = [0u8; 256];
     for (i, slot) in alpha_lut.iter_mut().enumerate() {
@@ -1749,11 +1776,8 @@ pub fn collect_image_occurrences_with_title(
         for (idx, block) in blocks.iter().enumerate() {
             match block {
                 Block::Image { asset_id, .. } => {
-                    let mut path = Vec::with_capacity(path_prefix.len() + 1);
-                    path.extend_from_slice(path_prefix);
-                    path.push(idx);
-                    let occurrence_key = ImageSpec::occurrence_key_path(node_id, &path);
-                    let block_index = path[0];
+                    let occurrence_key = ImageSpec::occurrence_key_at(node_id, path_prefix, idx);
+                    let block_index = path_prefix.first().copied().unwrap_or(idx);
                     let source = image_source_caption(blocks, idx);
                     let source_caption = source.map(|c| c.plain_text());
                     let spec = overrides.get(asset_id);
@@ -1778,6 +1802,10 @@ pub fn collect_image_occurrences_with_title(
                             source_caption,
                             caption_override,
                             effective_caption,
+                            effective_dpi: None,
+                            severity: None,
+                            limits: None,
+                            effective_width_percent: None,
                         });
                 }
                 Block::BlockQuote(inner) => {
@@ -1817,336 +1845,6 @@ pub fn inspect_referenced_images(
         .collect()
 }
 
-/// Inspects the book's layout artwork at the exact boxes the typesetter prints it in: custom
-/// title, divider and end pages (contained in the trim box), the scene-break ornament (contained
-/// in the body width by the ornament height) and woodcut drop-cap initials (scaled to the cap
-/// height). `nodes` are the book's expanded nodes in reading order; a divider prints only for
-/// containers not in `continued_containers`.
-pub fn inspect_layout_artwork(
-    work: &Work,
-    extra_assets: &AssetStore,
-    book: &PhysicalBook,
-    nodes: &[&LiteraryNode],
-    continued_containers: &BTreeSet<NodeId>,
-) -> Vec<ImageDiagnostic> {
-    let layout = &book.layout;
-    let mut out = Vec::new();
-    let inspect_page = |out: &mut Vec<ImageDiagnostic>,
-                        role: ImageRole,
-                        node_id: Option<NodeId>,
-                        added_page_id: Option<String>,
-                        asset_id: &AssetId,
-                        framing: &PageArtworkFraming| {
-        if let Some(asset) = resolve_asset(asset_id, &work.assets, extra_assets) {
-            let (frame_w, frame_h) = page_artwork_frame_mm(layout, framing.fit);
-            out.push(inspect_artwork(
-                role,
-                node_id,
-                added_page_id,
-                asset_id,
-                asset,
-                ImagePlacement::FullPagePlate,
-                Some(framing),
-                &|w_px, h_px| {
-                    let geom = compute_framed_geometry(
-                        f64::from(w_px),
-                        f64::from(h_px),
-                        frame_w,
-                        frame_h,
-                        framing.fit,
-                        framing.rotation,
-                        framing.zoom,
-                        0.25,
-                        framing.offset_x,
-                        framing.offset_y,
-                    );
-                    (geom.vis_w_mm, geom.vis_h_mm)
-                },
-            ));
-        }
-    };
-
-    if layout.include_title_page
-        && let Some(aid) = &layout.title_page_asset
-    {
-        inspect_page(
-            &mut out,
-            ImageRole::TitlePage,
-            None,
-            None,
-            aid,
-            &layout.title_page_framing,
-        );
-    }
-
-    let need_dividers = !layout.divider_page_assets.is_empty()
-        || layout.added_pages.iter().any(|p| {
-            p.enabled
-                && p.asset_id.is_some()
-                && matches!(p.position, AddedPagePosition::AfterDivider { .. })
-        });
-    let mut seen_dividers: HashSet<NodeId> = HashSet::new();
-    if need_dividers {
-        let ancestors_map = work.ancestor_containers_map();
-        let mut dividers: Vec<NodeId> = Vec::new();
-        for node in nodes {
-            if let Some(ancestors) = ancestors_map.get(&node.id) {
-                for &(cid, _) in ancestors.iter().take(2) {
-                    if !continued_containers.contains(&cid) && seen_dividers.insert(cid) {
-                        dividers.push(cid);
-                    }
-                }
-            }
-        }
-        let default_framing = PageArtworkFraming::default();
-        for cid in dividers {
-            if let Some(aid) = layout.divider_page_assets.get(&cid) {
-                let framing = layout
-                    .divider_page_framings
-                    .get(&cid)
-                    .unwrap_or(&default_framing);
-                inspect_page(
-                    &mut out,
-                    ImageRole::DividerPage,
-                    Some(cid),
-                    None,
-                    aid,
-                    framing,
-                );
-            }
-        }
-    }
-
-    if layout.include_end_page
-        && let Some(aid) = &layout.end_page_asset
-    {
-        inspect_page(
-            &mut out,
-            ImageRole::EndPage,
-            None,
-            None,
-            aid,
-            &layout.end_page_framing,
-        );
-    }
-
-    for page in &layout.added_pages {
-        if page.enabled
-            && let Some(aid) = &page.asset_id
-        {
-            if let AddedPagePosition::AfterDivider { node_id } = page.position
-                && !seen_dividers.contains(&node_id)
-            {
-                continue;
-            }
-            inspect_page(
-                &mut out,
-                ImageRole::AddedPage,
-                None,
-                Some(page.id.clone()),
-                aid,
-                &page.framing,
-            );
-        }
-    }
-
-    let mut inspect = |role: ImageRole,
-                       node_id: Option<NodeId>,
-                       asset_id: &AssetId,
-                       placement: ImagePlacement,
-                       target: &dyn Fn(u32, u32) -> (f64, f64)| {
-        if let Some(asset) = resolve_asset(asset_id, &work.assets, extra_assets) {
-            out.push(inspect_artwork(
-                role, node_id, None, asset_id, asset, placement, None, target,
-            ));
-        }
-    };
-
-    if let Some(aid) = &layout.chapter_heading_ornament_asset {
-        let box_w = body_width_mm(layout);
-        let box_h = layout.chapter_heading_ornament_height_mm.clamp(
-            CHAPTER_HEADING_ORNAMENT_HEIGHT_MIN_MM,
-            CHAPTER_HEADING_ORNAMENT_HEIGHT_MAX_MM,
-        );
-        inspect(
-            ImageRole::ChapterHeadingOrnament,
-            None,
-            aid,
-            ImagePlacement::Inline,
-            &|w_px, h_px| fit_contain_mm(w_px, h_px, box_w, box_h),
-        );
-    }
-
-    if let Some(aid) = &layout.scene_break_asset {
-        let box_w = body_width_mm(layout);
-        let box_h = layout.scene_break_height_mm.clamp(4.0, 35.0);
-        inspect(
-            ImageRole::SceneBreak,
-            None,
-            aid,
-            ImagePlacement::Inline,
-            &|w_px, h_px| fit_contain_mm(w_px, h_px, box_w, box_h),
-        );
-    }
-
-    // Matches `quire-dropcap`: the initial is scaled to `leading * (lines - 1) + cap height`.
-    let cap_height_mm = |lines: u8| {
-        (layout.leading_pt * f64::from(lines - 1) + layout.font_size_pt * 0.72) * MM_PER_INCH / 72.0
-    };
-    let cap_box = |cap_h_mm: f64| {
-        move |w_px: u32, h_px: u32| {
-            (
-                cap_h_mm * f64::from(w_px.max(1)) / f64::from(h_px.max(1)),
-                cap_h_mm,
-            )
-        }
-    };
-    // A chapter's own drop-cap asset always prints at 3 lines.
-    let override_box = cap_box(cap_height_mm(3));
-    for node in nodes {
-        if let Some(aid) = layout
-            .chapter_overrides
-            .get(&node.id)
-            .and_then(|o| o.drop_cap_asset.as_ref())
-        {
-            inspect(
-                ImageRole::DropCap,
-                Some(node.id),
-                aid,
-                ImagePlacement::Inline,
-                &override_box,
-            );
-        }
-    }
-    if let DropCapStyle::WoodcutImages {
-        assets_by_letter,
-        lines,
-        ..
-    } = &layout.drop_cap
-    {
-        let woodcut_box = cap_box(cap_height_mm((*lines).clamp(2, 5)));
-        let mut seen: BTreeSet<&AssetId> = BTreeSet::new();
-        for aid in assets_by_letter.values() {
-            if seen.insert(aid) {
-                inspect(
-                    ImageRole::DropCap,
-                    None,
-                    aid,
-                    ImagePlacement::Inline,
-                    &woodcut_box,
-                );
-            }
-        }
-    }
-
-    out
-}
-
-#[allow(clippy::too_many_arguments)]
-fn inspect_artwork(
-    role: ImageRole,
-    node_id: Option<NodeId>,
-    added_page_id: Option<String>,
-    asset_id: &AssetId,
-    asset: &Asset,
-    placement: ImagePlacement,
-    framing: Option<&PageArtworkFraming>,
-    target: &dyn Fn(u32, u32) -> (f64, f64),
-) -> ImageDiagnostic {
-    let rotation = framing.map(|f| f.rotation).unwrap_or(ImageRotation::Deg0);
-    let plate_fit = framing.map(|f| f.fit).unwrap_or(PageArtworkFit::Contain);
-    let zoom = framing.map(|f| f.zoom).unwrap_or(1.0);
-    let offset_x = framing.map(|f| f.offset_x).unwrap_or(0.0);
-    let offset_y = framing.map(|f| f.offset_y).unwrap_or(0.0);
-    let base = ImageDiagnostic {
-        role,
-        node_id,
-        added_page_id,
-        used_in_node_ids: Vec::new(),
-        occurrences: Vec::new(),
-        asset_id: asset_id.clone(),
-        mime: asset.mime.clone(),
-        size_bytes: asset.bytes.len(),
-        width_px: None,
-        height_px: None,
-        placement,
-        grayscale: false,
-        contrast: 1.0,
-        brightness: 0.0,
-        width_percent: 100.0,
-        cap_to_natural_size: false,
-        rotation,
-        alignment: ImageAlignment::Center,
-        plate_fit,
-        zoom,
-        offset_x,
-        offset_y,
-        caption_override: None,
-        source_caption: None,
-        effective_dpi: None,
-        effective_width_percent: None,
-        severity: DpiSeverity::Ok,
-        note: None,
-        export_name: None,
-        page: None,
-        limits: None,
-        warnings: Vec::new(),
-        structured_warnings: Vec::new(),
-    };
-    let (w_px, h_px) = match decode_or_finish(asset, &base, "replace or remove the artwork") {
-        Ok(dims) => dims,
-        Err(finished) => return *finished,
-    };
-    let (rot_w, rot_h) = rotation.rotated_dims_u32(w_px, h_px);
-    let (target_w_mm, target_h_mm) = target(w_px, h_px);
-    let dpi = compute_effective_dpi(rot_w, rot_h, target_w_mm, target_h_mm);
-    let severity = classify_dpi(dpi);
-    let note = (severity != DpiSeverity::Ok).then(|| {
-        let level = if severity == DpiSeverity::Critical {
-            "low print resolution"
-        } else {
-            "borderline print resolution"
-        };
-        let threshold = if severity == DpiSeverity::Critical {
-            150
-        } else {
-            200
-        };
-        let px_200 = |mm: f64| (mm / MM_PER_INCH * 200.0).ceil();
-        let advice = match role {
-            ImageRole::TitlePage
-            | ImageRole::DividerPage
-            | ImageRole::EndPage
-            | ImageRole::AddedPage => format!(
-                "full-page artwork prints at {target_w_mm:.0} x {target_h_mm:.0} mm; use a source of at least {:.0}x{:.0} px (200+ DPI recommended)",
-                px_200(target_w_mm),
-                px_200(target_h_mm),
-            ),
-            ImageRole::SceneBreak | ImageRole::ChapterHeadingOrnament => format!(
-                "ornament prints {target_h_mm:.1} mm tall (200+ DPI recommended); lower the ornament height or use a higher-res source"
-            ),
-            ImageRole::DropCap if node_id.is_none() => format!(
-                "initial prints {target_h_mm:.1} mm tall (200+ DPI recommended); use fewer drop-cap lines or a higher-res source"
-            ),
-            ImageRole::DropCap => format!(
-                "initial prints {target_h_mm:.1} mm tall (200+ DPI recommended); use a higher-res source"
-            ),
-            ImageRole::Illustration => {
-                "use a higher-res source (200+ DPI recommended)".to_string()
-            }
-        };
-        format!("{level} ({dpi:.0} DPI < {threshold}); {advice}")
-    });
-    ImageDiagnostic {
-        width_px: Some(w_px),
-        height_px: Some(h_px),
-        effective_dpi: Some(dpi),
-        severity,
-        note,
-        ..base
-    }
-}
-
 fn collect_referenced_book_asset_ids<'a>(
     blocks: &'a [Block],
     assets: &'a AssetStore,
@@ -2171,6 +1869,48 @@ fn collect_referenced_book_asset_ids<'a>(
 /// Computes the deterministic, collision-free ZIP export filename for every asset in `work.assets`
 /// in reading-order-first sequence. Shared by `export_book_assets_zip` and `inspect_images`.
 pub fn compute_book_asset_export_names(work: &Work) -> Vec<(AssetId, String)> {
+    book_asset_names(work, |_, _| {})
+}
+
+/// Reading order and MIME decide who currently owns a name. A returning file can come
+/// from an earlier order or format, so review every owner of a shared stem.
+pub(crate) fn batch_export_names(work: &Work) -> (Vec<(AssetId, String)>, HashSet<AssetId>) {
+    let mut groups: BTreeMap<String, (Vec<&AssetId>, bool)> = BTreeMap::new();
+    let exports = book_asset_names(work, |id, stem| {
+        groups
+            .entry(stem.to_ascii_lowercase())
+            .or_default()
+            .0
+            .push(id);
+    });
+    let mut review = HashSet::new();
+    // A generated suffix can also be a real stem. Prefixes sort before their
+    // suffixed forms, so even a chain of displaced names needs only one pass.
+    while let Some((stem, (ids, displaced))) = groups.pop_first() {
+        let mut remaining = ids.len() - usize::from(!displaced);
+        if remaining == 0 {
+            continue;
+        }
+        review.extend(ids.into_iter().cloned());
+        for n in 2.. {
+            let candidate = numbered_stem(&stem, n);
+            if let Some((_, shadowed)) = groups.get_mut(&candidate) {
+                *shadowed = true;
+            } else {
+                remaining -= 1;
+                if remaining == 0 {
+                    break;
+                }
+            }
+        }
+    }
+    (exports, review)
+}
+
+fn book_asset_names<'a>(
+    work: &'a Work,
+    mut record_stem: impl FnMut(&'a AssetId, &str),
+) -> Vec<(AssetId, String)> {
     let mut ordered_ids: Vec<&AssetId> = Vec::with_capacity(work.assets.len());
     let mut seen: BTreeSet<&AssetId> = BTreeSet::new();
     for node in work.reading_order_nodes() {
@@ -2182,12 +1922,15 @@ pub fn compute_book_asset_export_names(work: &Work) -> Vec<(AssetId, String)> {
         }
     }
     let mut used_names_lower: HashSet<String> = HashSet::with_capacity(ordered_ids.len());
+    let mut next_suffix = HashMap::new();
     let mut out = Vec::with_capacity(ordered_ids.len());
     for id in ordered_ids {
         let Some(asset) = work.assets.get(id) else {
             continue;
         };
-        let fname = safe_zip_asset_filename(&id.0, &asset.mime, &mut used_names_lower);
+        let (stem, ext) = zip_asset_parts(&id.0, &asset.mime);
+        record_stem(id, &stem);
+        let fname = unique_zip_name(&stem, &ext, &mut used_names_lower, &mut next_suffix);
         out.push((id.clone(), fname));
     }
     out
@@ -2200,6 +1943,11 @@ pub fn safe_zip_asset_filename(
     mime: &str,
     used_lower: &mut HashSet<String>,
 ) -> String {
+    let (stem, ext) = zip_asset_parts(asset_id, mime);
+    unique_zip_name(&stem, &ext, used_lower, &mut HashMap::new())
+}
+
+fn zip_asset_parts(asset_id: &str, mime: &str) -> (String, String) {
     let base = asset_id.rsplit(['/', '\\']).next().unwrap_or("").trim();
     let (raw_stem, raw_ext) = match base.rsplit_once('.') {
         Some((s, e)) if !s.is_empty() && !e.is_empty() && e.len() <= 10 => (s, Some(e)),
@@ -2249,17 +1997,32 @@ pub fn safe_zip_asset_filename(
         stem.to_string()
     };
 
+    (stem, ext)
+}
+
+fn numbered_stem(stem: &str, n: usize) -> String {
+    format!("{stem}_{n}")
+}
+
+fn unique_zip_name(
+    stem: &str,
+    ext: &str,
+    used_lower: &mut HashSet<String>,
+    next_suffix: &mut HashMap<String, usize>,
+) -> String {
     let first = format!("{stem}.{ext}");
     if used_lower.insert(first.to_ascii_lowercase()) {
         return first;
     }
-    let mut n = 2usize;
+    // No name is removed during an export. Rechecking earlier suffixes would
+    // make a book with the same basename in every chapter quadratic.
+    let n = next_suffix.entry(first.to_ascii_lowercase()).or_insert(2);
     loop {
-        let candidate = format!("{stem}_{n}.{ext}");
+        let candidate = format!("{}.{ext}", numbered_stem(stem, *n));
+        *n += 1;
         if used_lower.insert(candidate.to_ascii_lowercase()) {
             return candidate;
         }
-        n += 1;
     }
 }
 
@@ -2295,6 +2058,69 @@ fn is_windows_reserved_stem(stem: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{sanitize_mime_essence, sanitize_mime_type};
+
+    #[test]
+    fn batch_manifest_partitions_exact_bytes_and_preserves_skipped_sizes() {
+        use super::{
+            AssetBatchFileRange, AssetBatchManifest, AssetBatchPayload, MAX_BATCH_FILES,
+            MAX_BATCH_INPUT_BYTES, MAX_IMAGE_ASSET_BYTES,
+        };
+        let range = |byte_offset, byte_len, declared_size_bytes| AssetBatchFileRange {
+            filename: format!("image-{byte_offset}.png"),
+            mime: Some("image/png".into()),
+            byte_offset,
+            byte_len,
+            declared_size_bytes,
+        };
+        let huge = MAX_IMAGE_ASSET_BYTES + 1;
+        let sequence = vec![
+            range(0, 2, Some(2)),
+            range(2, 0, Some(huge)),
+            range(2, 0, Some(0)),
+            range(2, 1, None),
+        ];
+        let manifest = || AssetBatchManifest::new(sequence.clone(), 3).unwrap();
+        let AssetBatchPayload::Files(files) = manifest().read(&b"abc"[..]).unwrap() else {
+            panic!()
+        };
+        assert_eq!(files.len(), sequence.len());
+        for (file, entry) in files.iter().zip(&sequence) {
+            assert_eq!(file.filename, entry.filename);
+            assert_eq!(file.mime, entry.mime);
+            assert_eq!(file.declared_size_bytes, entry.declared_size_bytes);
+            assert_eq!(file.bytes, b"abc"[entry.byte_offset..][..entry.byte_len]);
+        }
+        for size in [0, 1, 2, 4] {
+            assert!(manifest().read(&b"abcd"[..size]).is_err());
+        }
+        for last in [
+            range(1, 1, None),
+            range(3, 0, None),
+            range(2, usize::MAX, None),
+            range(2, 0, None),
+            range(2, 2, None),
+            range(2, 1, Some(0)),
+            range(2, 1, Some(huge)),
+            range(2, 1, Some(2)),
+        ] {
+            assert!(AssetBatchManifest::new(vec![sequence[0].clone(), last], 3).is_err());
+        }
+        assert!(
+            AssetBatchManifest::new(vec![range(0, 0, Some(MAX_IMAGE_ASSET_BYTES))], 0).is_err()
+        );
+        for count in [MAX_BATCH_FILES, MAX_BATCH_FILES + 1] {
+            assert_eq!(
+                AssetBatchManifest::new(vec![range(0, 0, None); count], 0).is_ok(),
+                count == MAX_BATCH_FILES
+            );
+        }
+        for size in [MAX_BATCH_INPUT_BYTES, MAX_BATCH_INPUT_BYTES + 1] {
+            assert_eq!(
+                AssetBatchManifest::new(vec![range(0, size, None)], size).is_ok(),
+                size == MAX_BATCH_INPUT_BYTES
+            );
+        }
+    }
 
     const PNG_MAGIC: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0];
     const JPEG_MAGIC: &[u8] = &[0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F'];
@@ -2451,6 +2277,25 @@ mod tests {
     }
 
     #[test]
+    fn raster_budget_is_inclusive_in_both_orientations_without_product_overflow() {
+        let max = u32::try_from(super::MAX_IMAGE_PIXELS).unwrap();
+        for (width, height, allowed) in [
+            (1, max - 1, true),
+            (1, max, true),
+            (1, max + 1, false),
+            (u32::MAX, u32::MAX, false),
+        ] {
+            for (width_px, height_px) in [(width, height), (height, width)] {
+                let dims = super::ImageIntrinsicDims::Raster {
+                    width_px,
+                    height_px,
+                };
+                assert_eq!(dims.check_pixels().is_ok(), allowed);
+            }
+        }
+    }
+
+    #[test]
     fn probe_image_intrinsic_dims_reads_headers_without_decoding_pixels() {
         use super::{ImageIntrinsicDims, probe_image_intrinsic_dims};
 
@@ -2489,10 +2334,45 @@ mod tests {
         // Valid PNG signature + IHDR declaring 12000x9000 with empty IDAT proves probing reads
         // only headers without allocating or decoding a 400 MiB RGBA frame buffer.
         let big_header_png = header_only_png(12_000, 9_000);
-        assert!(
-            image::load_from_memory(&big_header_png).is_err(),
-            "header-only fixture has no pixel stream so full decode must fail"
-        );
+        // Oversized headers must be rejected before the missing pixel stream is read.
+        for mime in ["image/png", "image/svg+xml", "application/octet-stream"] {
+            let rejection = super::RasterOverflow {
+                width_px: 12_000,
+                height_px: 9_000,
+                max_pixels: super::MAX_IMAGE_PIXELS as u32,
+            };
+            assert!(matches!(
+                super::validate_and_decode_image_asset(mime, &big_header_png),
+                Err(super::ImageRejection::PixelLimit(limit)) if limit == rejection
+            ));
+            assert!(matches!(
+                super::check_image_preview(mime, &big_header_png),
+                Err(super::ImageRejection::PixelLimit(limit)) if limit == rejection
+            ));
+            let error = crate::library_rules::validate_craft_upload(
+                "ornaments",
+                "large",
+                mime,
+                &big_header_png,
+            )
+            .unwrap_err();
+            let detail = error.rejection().unwrap().to_structured();
+            assert_eq!(
+                detail.reason,
+                Some(crate::error::ErrorReason::ImagePixelLimit)
+            );
+            assert_eq!(detail.limit, Some(super::MAX_IMAGE_PIXELS));
+            assert_eq!(detail.message, error.message);
+            let (kind, dims) = super::manuscript_image(mime, &big_header_png).unwrap();
+            assert_eq!(kind, "image/png");
+            for asset in [
+                super::Asset::new(kind, big_header_png.clone()),
+                super::Asset::with_intrinsic_dims(kind, big_header_png.clone(), Ok(dims)),
+            ] {
+                assert!(asset.cached_intrinsic_dims().is_err());
+                assert_eq!(asset.bytes, big_header_png);
+            }
+        }
         assert_eq!(
             probe_image_intrinsic_dims("image/png", &big_header_png),
             Ok(ImageIntrinsicDims::Raster {
@@ -2500,6 +2380,16 @@ mod tests {
                 height_px: 9_000,
             })
         );
+
+        // A permitted frame must still reach the image data marker, including in SVG.
+        let small = header_only_png(32, 32);
+        let ihdr_only = &small[..33];
+        assert!(probe_image_intrinsic_dims("image/png", ihdr_only).is_err());
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg"><image href="data:image/png;base64,{}"/></svg>"#,
+            base64::Engine::encode(&base64::engine::general_purpose::STANDARD, ihdr_only)
+        );
+        assert!(super::check_image_preview("image/svg+xml", svg.as_bytes()).is_err());
 
         // Zero dimensions, bad IHDR CRC, empty bytes, corrupt bytes, and malformed SVG must still fail.
         assert!(probe_image_intrinsic_dims("image/png", &header_only_png(0, 9_000)).is_err());

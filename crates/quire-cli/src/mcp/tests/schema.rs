@@ -9,6 +9,8 @@ use crate::mcp::{HttpContext, McpServer, McpTransport};
 
 use super::temp_mcp_host;
 
+const EXPECTED_TOOL_COUNT: usize = 58;
+
 fn assert_clean_mcp_schema(val: &Value, path: &str) {
     match val {
         Value::Object(map) => {
@@ -68,7 +70,11 @@ fn minimal_valid_value(schema: &Value) -> Value {
         "string" => json!("x"),
         "integer" | "number" => schema.get("minimum").cloned().unwrap_or(json!(1)),
         "boolean" => json!(false),
-        "array" => json!([]),
+        "array" => Value::Array(
+            (0..schema["minItems"].as_u64().unwrap_or_default())
+                .map(|_| minimal_valid_value(&schema["items"]))
+                .collect(),
+        ),
         _ => json!({}),
     }
 }
@@ -91,7 +97,7 @@ fn mcp_live_schemars_tool_definitions_are_flat_wired_and_accept_advertised_nulls
             .handle_message(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#, ctx)
             .expect("tools/list response");
         let tools = resp["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 55, "expected 55 MCP tools");
+        assert_eq!(tools.len(), EXPECTED_TOOL_COUNT);
 
         for tool in tools {
             let name = tool["name"].as_str().expect("tool name");
@@ -774,7 +780,7 @@ fn mcp_tools_list_is_transport_clean_within_byte_budget_and_free_of_ticket_refs(
         "write_raw_pdf_path",
         "bundle_path",
     ];
-    const STDIO_FORBIDDEN: &[&str] = &["upload_id", "bundle_upload_id"];
+    const STDIO_FORBIDDEN: &[&str] = &["upload_id", "bundle_upload_id", "byte_offset", "byte_len"];
     const STDIO_REQUIRED_OUTPUT_TOOLS: &[&str] = &[
         "save_project_archive",
         "impose_pdf",
@@ -950,7 +956,7 @@ fn mcp_tools_list_is_transport_clean_within_byte_budget_and_free_of_ticket_refs(
             .expect("tools/list response");
         let tools_val = &list["result"]["tools"];
         let tools = tools_val.as_array().expect("tools array");
-        assert_eq!(tools.len(), 55);
+        assert_eq!(tools.len(), EXPECTED_TOOL_COUNT);
 
         let mut forbidden_hits = Vec::new();
         check_forbidden_props(tools_val, forbidden, label, &mut forbidden_hits);

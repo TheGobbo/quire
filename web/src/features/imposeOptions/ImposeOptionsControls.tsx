@@ -1,4 +1,5 @@
 import type { ContractBounds } from '@/client/types';
+import { printMmPrecision } from '@/features/printSummary';
 import { QInput, QNumberInput, type TextCommitField } from '@/ui';
 import { QFieldNote } from '@/ui/options/QOptionsFieldNote';
 import {
@@ -37,24 +38,22 @@ export function ImposeBlurCommitInput({
   onDraftChange,
 }: ImposeBlurCommitInputProps) {
   return (
-    <div className={styles.textCommitWrap}>
-      <QInput
-        ariaLabel={ariaLabel}
-        title={title}
-        placeholder={placeholder}
-        value={field.draft ?? committedValue}
-        disabled={disabled}
-        invalid={Boolean(field.error)}
-        testId={testId}
-        onChange={(val) => {
-          field.setDraft(val);
-          onDraftChange?.(val);
-        }}
-        onBlur={() => void field.commit()}
-        onEnter={() => void field.commit()}
-      />
-      <QFieldNote text={field.error} className={styles.fieldError} testId={errorTestId} />
-    </div>
+    <QInput
+      ariaLabel={ariaLabel}
+      title={title}
+      placeholder={placeholder}
+      value={field.draft ?? committedValue}
+      disabled={disabled}
+      inputRef={field.inputRef}
+      error={{ text: field.error, testId: errorTestId }}
+      testId={testId}
+      onChange={(val) => {
+        field.setDraft(val);
+        onDraftChange?.(val);
+      }}
+      onBlur={() => void field.commit()}
+      onEnter={() => void field.commit()}
+    />
   );
 }
 
@@ -149,6 +148,7 @@ export function CreepMmInput({
       min={bounds.creep_mm.min}
       max={bounds.creep_mm.max}
       step={0.05}
+      precision={printMmPrecision(value)}
       unit={unit}
       readOnly={autoCreep}
       testId="input-creep-mm"

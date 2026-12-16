@@ -1,44 +1,14 @@
-/* Scoped styles for Craft Assets & Fonts dialog */
-.fontHeaderText {
+.library {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  min-width: 0;
+  gap: var(--q-space-4);
 }
 
-/* Mirrors the ghost xs QButton (buttons.module.css .btn-xs.btn-ghost) so it sits level with Add Font. */
-.externalLink {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  min-height: 26px;
-  padding: 3px 8px;
-  border: 1px solid transparent;
-  border-radius: var(--q-radius-sm);
-  font-family: var(--q-font-ui);
-  font-size: var(--q-text-sm);
-  font-weight: 500;
-  line-height: 1.2;
-  color: var(--q-ink-primary);
-  text-decoration: none;
-  white-space: nowrap;
-  transition: background-color 120ms ease;
-}
-
-.externalLink svg {
-  flex-shrink: 0;
-  width: 15px;
-  height: 15px;
-}
-
-.externalLink:hover {
-  background: var(--q-bg-hover);
-}
-
-.externalLink:focus-visible {
-  outline: var(--q-focus-w) solid var(--q-focus-ring);
-  outline-offset: var(--q-focus-offset-inset);
-  box-shadow: var(--q-focus-shadow-inset);
+.uploadRow {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: var(--q-space-2);
 }
 
 .srOnly {
@@ -51,4 +21,41 @@
   clip-path: inset(50%);
   white-space: nowrap;
   border: 0;
+}
+
+.assetLabel,
+.ornament {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--q-space-1);
+  flex: 1 1 14rem;
+  max-width: max-content;
+}
+
+.ornament {
+  flex-wrap: wrap;
+}
+
+.assetLabel > code,
+.initial {
+  min-width: 0;
+}
+
+.replacements {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--q-space-1) var(--q-space-2);
+  padding: 0;
+}
+
+.replacements li {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: start;
+}
+
+.replacements [data-q-slot='badge'] {
+  justify-content: center;
 }

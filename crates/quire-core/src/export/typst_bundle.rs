@@ -397,14 +397,14 @@ pub(crate) fn prepare_typst_volume(
         Some(&needed_assets),
         "assets/",
     );
-    let warnings = collect_bundle_asset_warnings(work, project, book, &nodes, &bad_assets);
+    let mut warnings = collect_bundle_asset_warnings(work, project, book, &nodes, &bad_assets);
 
     let continued_containers = project
         .containers_continued_all()
         .remove(&book.id)
         .unwrap_or_default();
     let zero_heading_tracking = volume_zero_heading_tracking(work, book);
-    let main_typ = generate_typst_source_with_options(
+    let source = generate_typst_source_with_options(
         work,
         book,
         &nodes,
@@ -414,15 +414,28 @@ pub(crate) fn prepare_typst_volume(
         Some(fonts),
         &continued_containers,
         zero_heading_tracking,
-    )
-    .markup;
+    );
+    let main_typ = source.markup;
+    warnings.extend(source.warnings);
 
     // Move prepared asset buffers directly into deterministic key order without cloning bytes.
     let assets_sorted: BTreeMap<String, Vec<u8>> = virtual_files.into_iter().collect();
 
     // Collect every font family actually emitted into `main.typ` (body, heading, drop cap, plus
     // script / CJK Ext-B / DejaVu fallbacks) through the single shared volume stack resolver.
-    let font_stack = resolve_volume_font_stack(work, book, &nodes, Some(fonts), &[]);
+    let font_stack = resolve_volume_font_stack(
+        &crate::typeset::FontScanText::new(
+            work,
+            &work.resolved_titles(),
+            &project.image_overrides,
+            true,
+            crate::typeset::SceneArtwork::Prepared(&prepared_assets),
+        ),
+        book,
+        &nodes,
+        Some(fonts),
+        &[],
+    );
     let ref_families_display: Vec<String> = font_stack.all_families;
     let ref_families: HashSet<String> = ref_families_display
         .iter()

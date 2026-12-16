@@ -17,11 +17,13 @@ import type {
   MarkLineStyle,
   MarkTone,
 } from '@/client/types';
+import { printMm } from '@/features/printSummary';
 import type { I18nContextValue } from '@/i18n';
 import {
   type OptionsPreviewRenderContext,
   type OptionsPreviewRenderResult,
   QButton,
+  QPreviewError,
   QSegmentedControl,
 } from '@/ui';
 import {
@@ -32,6 +34,7 @@ import {
   DiagramTag,
 } from '@/ui/diagram';
 import {
+  blockNumberFits,
   buildImposeScaleSpecs,
   computeSchematicDuplexShift,
   computeSchematicSewingStations,
@@ -44,14 +47,17 @@ import {
   mapMarkLines,
   mapThroughCellsToDiagram,
   markHitRects,
+  pageNumbers,
+  pageTextBlock,
+  sheetDimension,
   type SheetDiagramCell,
   type SheetDiagramGeo,
   type SheetRect,
 } from './imposeDiagramGeometry';
 import { type CreepView, renderCreepDiagram } from './ImposeCreepFigures';
-import { ImposeSheetFigure } from './ImposeFigure';
+import { ImposeSheetFigure, SheetGuides, SheetNumber } from './ImposeFigure';
 import {
-  buildDefaultSewing,
+  gatheringMode,
   type ImposeOptionsFormValues,
   type ImposePreviewLink,
   type ImposePreviewSide,
@@ -94,30 +100,6 @@ function boxVars(l: number, t: number, w: number, h: number): CssVars {
   };
 }
 
-function markClass(tone: MarkTone): string {
-  return [
-    styles.dgMark,
-    tone === 'dark_gray' ? styles.dgMarkDark : tone === 'light_gray' ? styles.dgMarkLight : '',
-  ]
-    .filter(Boolean)
-    .join(' ');
-}
-
-function crossClass(
-  style: 'crosshair' | 'tick' | 'micro_dot',
-  tone: MarkTone,
-  small: boolean,
-): string {
-  return [
-    styles.dgCross,
-    small ? styles.dgCrossSmall : '',
-    style === 'tick' ? styles.dgCrossTick : style === 'micro_dot' ? styles.dgCrossDot : '',
-    tone === 'dark_gray' ? styles.dgCrossDark : tone === 'light_gray' ? styles.dgCrossLight : '',
-  ]
-    .filter(Boolean)
-    .join(' ');
-}
-
 /**
  * Printed mark strokes at the core's positions. Each stroke takes the mark tone and, when the PDF
  * styles it, the `markDash` pattern of the chosen line style.
@@ -125,28 +107,20 @@ function crossClass(
 function MarkLines({
   lines,
   g,
-  tone,
   lineStyle,
 }: {
   lines: readonly DrawnMarkLine[];
   g: SheetDiagramGeo;
-  tone: MarkTone;
   lineStyle: MarkLineStyle;
 }) {
   const dash = markDash(lineStyle);
   const pct = (v: number, of: number) => `${Math.round((v / of) * 100000) / 1000}%`;
-  const cls = [
-    styles.markStroke,
-    tone === 'dark_gray' ? styles.markStrokeDark : tone === 'light_gray' ? styles.markStrokeLight : '',
-  ]
-    .filter(Boolean)
-    .join(' ');
   return (
     <svg className={styles.guideSvg} aria-hidden="true">
       {lines.map((l, i) => (
         <line
           key={i}
-          className={cls}
+          className={styles.markStroke}
           x1={pct(l.x1, g.W)}
           y1={pct(l.y1, g.H)}
           x2={pct(l.x2, g.W)}
@@ -155,30 +129,6 @@ function MarkLines({
         />
       ))}
     </svg>
-  );
-}
-
-function SewingStationMark({
-  x,
-  y,
-  styleKind,
-  tone,
-  small,
-}: {
-  x: number;
-  y: number;
-  styleKind: 'crosshair' | 'tick' | 'micro_dot';
-  tone: MarkTone;
-  small: boolean;
-}) {
-  const style: CssVars = {
-    '--x-l': Math.round(x * 100) / 100,
-    '--x-t': Math.round(y * 100) / 100,
-  };
-  return (
-    <i className={crossClass(styleKind, tone, small)} style={style} aria-hidden="true">
-      <i />
-    </i>
   );
 }
 
@@ -213,66 +163,64 @@ function MarkParts({
   );
 }
 
-function SheetCell({
-  cell,
-  pz,
-}: {
-  cell: SheetDiagramCell;
-  pz: number;
-}) {
-  const { rect, label, angle, quarterTurn } = cell;
-  const k = rect.h / 210;
-  const smallPx = Math.min(rect.w, rect.h) * pz;
-  const turned = angle === 180;
-  const rotClass =
-    turned
-      ? styles.dgCellTurned
-      : quarterTurn === 1
-        ? styles.dgCellCw
-        : quarterTurn === -1
-          ? styles.dgCellCcw
-          : '';
+// Keep the printed page at its measured size. Only its number and hit area use
+// the full fold slot when the page is too small to contain a legible label.
+function pageLabelFrame(rect: SheetRect, g: SheetDiagramGeo): SheetRect {
+  if (Math.min(rect.w, rect.h) * g.scale.pz >= 36) return rect;
+  const column = Math.floor((rect.l + rect.w / 2 - g.mg) / g.cw);
+  const row = Math.floor((rect.t + rect.h / 2 - g.mg) / g.ch);
+  return { l: g.mg + column * g.cw, t: g.mg + row * g.ch, w: g.cw, h: g.ch };
+}
+
+function SheetCell({ cell, g, showNumbers }: { cell: SheetDiagramCell; g: SheetDiagramGeo; showNumbers: boolean }) {
+  const { label, angle, rect } = cell;
+  const frame = pageLabelFrame(rect, g);
+  const compact = Math.min(rect.w, rect.h) * g.scale.pz < 48;
+  const sideways = angle === 90 || angle === 270;
+  const w = sideways ? frame.h : frame.w;
+  const h = sideways ? frame.w : frame.h;
+  const k = h / 210;
+  const smallPx = Math.min(frame.w, frame.h) * g.scale.pz;
   const sizeClass =
     smallPx < 44 ? styles.dgCellSmall : smallPx < 72 ? styles.dgCellMedium : '';
   const cls = [
     styles.dgCell,
-    rotClass,
     sizeClass,
     label === 1 ? styles.dgCellOne : '',
-  ]
-    .filter(Boolean)
-    .join(' ');
+  ].filter(Boolean).join(' ');
+  const inset = boxVars(frame.l - rect.l + (frame.w - w) / 2, frame.t - rect.t + (frame.h - h) / 2, w, h);
 
   return (
     <div
       className={cls}
       style={boxVars(rect.l, rect.t, rect.w, rect.h)}
       data-testid="impose-preview-page-block"
+      data-compact={compact && label !== null ? '' : undefined}
+      data-dense={smallPx < 24 ? '' : undefined}
       data-turn={angle}
     >
-      <span className={styles.dgCellIn}>
-        <DiagramBar l={rect.w * 0.3} t={rect.h * 0.07} w={rect.w * 0.4} h={2.6 * k + 0.8} />
-        {[0.17, 0.23, 0.29, 0.7, 0.76, 0.82].map((f) => (
-          <DiagramBar
-            key={f}
-            l={rect.w * 0.14}
-            t={rect.h * f}
-            w={rect.w * 0.72}
-            h={3.4 * k + 0.6}
-          />
-        ))}
-        <span className={styles.dgCellNo}>
-          <b data-testid={label === 1 ? 'impose-preview-page-one' : undefined} data-page-label={label}>
-            {label}
-            {(turned || quarterTurn !== 0) && (
-              <i
-                className={styles.dgCellBaseline}
-                data-testid="impose-preview-turned-baseline"
-              />
-            )}
-          </b>
+      {label !== null && (
+        <span className={styles.dgCellIn} style={{ ...inset, transform: `rotate(${angle}deg)` }}>
+          {!compact && (
+            <>
+              <DiagramBar l={w * 0.3} t={h * 0.07} w={w * 0.4} h={2.6 * k + 0.8} />
+              {[0.17, 0.23, 0.29, 0.7, 0.76, 0.82].map((f) => (
+                <DiagramBar key={f} l={w * 0.14} t={h * f} w={w * 0.72} h={3.4 * k + 0.6} />
+              ))}
+            </>
+          )}
+          {showNumbers && (
+            <span className={styles.dgCellNo}>
+              <b data-testid={label === 1 ? 'impose-preview-page-one' : undefined} data-page-label={label}>
+                {label}
+                {angle !== 0 && (
+                  <i className={styles.dgCellBaseline} data-testid="impose-preview-turned-baseline" />
+                )}
+              </b>
+            </span>
+          )}
         </span>
-      </span>
+      )}
     </div>
   );
 }
@@ -280,19 +228,23 @@ function SheetCell({
 function DiagramLegend({
   mode,
   showTurned,
+  showGuides,
+  showPageOne = true,
   t,
 }: {
   mode: 'sheet' | 'duplex' | 'creep';
   showTurned: boolean;
+  showGuides?: boolean;
+  showPageOne?: boolean;
   t: I18nContextValue['t'];
 }) {
   return (
     <div className={styles.legendRow} data-testid="impose-preview-legend">
-      {mode === 'sheet' && (
+      {mode === 'sheet' && showGuides && (
         <span className={styles.legendItem}>
           <svg className={styles.legendFold} aria-hidden="true">
             <line
-              className={`${styles.guideLine} ${styles.guideBench}`}
+              className={styles.guideSample}
               x1="0"
               y1="50%"
               x2="100%"
@@ -330,7 +282,7 @@ function DiagramLegend({
           </span>
         </>
       )}
-      {mode !== 'creep' && (
+      {mode !== 'creep' && showPageOne && (
         <span className={styles.legendItem}>
           <b className={styles.legendOne} aria-hidden="true">
             1
@@ -399,6 +351,7 @@ export interface ImposePreviewRenderInput {
   bounds: ContractBounds['imposition'];
   preview: ImpositionPreviewResult | null;
   previewError: string | null;
+  onRetry: () => void;
   summary: ImpositionSummary | null;
   sheetsPerSig: number[];
   caliperMm: number;
@@ -415,17 +368,14 @@ export interface ImposePreviewRenderInput {
   formatNumber: I18nContextValue['formatNumber'];
 }
 
-/**
- * Pure renderer passed to `QOptionsDialog`'s `preview.render` for Impose & Sewing Options:
- * keeps `SignatureDiagram3D` completely untouched on `signatures` and draws `sheet`, `duplex`,
- * and `creep` on `web/src/ui/diagram/` with schematic scale and Linked-part true-value dimensions.
- */
+/** The 3D gathering and the sheet schematic share the core's sewing layout. */
 export function renderImposeOptionsPreview({
   ctx,
   imp,
   bounds,
   preview,
   previewError,
+  onRetry,
   summary,
   sheetsPerSig,
   caliperMm,
@@ -443,8 +393,22 @@ export function renderImposeOptionsPreview({
 }: ImposePreviewRenderInput): OptionsPreviewRenderResult {
   const format = imp.format ?? 'folio';
   const formatLabel = t(FORMAT_LABEL_KEY[format]);
+  if (previewError) {
+    return {
+      figure: (
+        <QPreviewError
+          testId="impose-preview-error"
+          message={previewError}
+          retryLabel={t('common.refresh')}
+          onRetry={onRetry}
+        />
+      ),
+    };
+  }
+
   const model = preview?.sheet ?? null;
   const effectiveSummary = preview?.summary ?? summary;
+  const sewingLayout = effectiveSummary?.sewing_layout;
   const specs = buildImposeScaleSpecs(bounds);
   const mmUnit = t('unit.mm');
 
@@ -522,20 +486,11 @@ export function renderImposeOptionsPreview({
     />
   );
 
-  /* ---- Signatures: untouched SignatureDiagram3D (owner rule) --------------------------------- */
+  /* ---- Signatures: 3D gathering and bookblock ------------------------------------------------ */
   if (ctx.view === 'signatures') {
     const numSigs = Math.max(1, sheetsPerSig.length);
     const firstSigSheets = Math.max(1, sheetsPerSig[0] ?? imp.sheets_per_signature);
     const totalSheets = sheetsPerSig.reduce((a, b) => a + b, 0) || firstSigSheets;
-    const sewing = imp.sewing_marks;
-    const sewingOn = Boolean(sewing && sewing.mode !== 'none');
-    const gatheringMode = imp.custom_signatures?.length
-      ? 'custom'
-      : imp.uniform_signatures
-        ? 'uniform'
-        : (imp.balance_signatures ?? true)
-          ? 'balanced'
-          : 'fixed';
 
     return {
       figure: (
@@ -549,13 +504,8 @@ export function renderImposeOptionsPreview({
               format={format}
               pagesPerSheet={effectiveSummary?.pages_per_sheet ?? 4}
               spineFoldLayers={effectiveSummary?.spine_fold_layers ?? 1}
-              maxSewingStations={effectiveSummary?.max_sewing_stations ?? bounds.sewing_stations.max}
-              gatheringMode={gatheringMode}
-              sewingEnabled={sewingOn}
-              sewingStations={sewing?.stations}
-              sewingMarginMm={sewing?.margin_mm}
-              sewingTapeWidthMm={sewing?.tape_width_mm}
-              spineHeightMm={model?.cells.find((c) => c.h > 0)?.h}
+              gatheringMode={gatheringMode(imp)}
+              sewingLayout={sewingLayout}
               collationMarks={imp.collation_marks}
               collationInk={markInk(imp.mark_tone ?? 'black')}
               creepMm={effectiveSummary?.effective_creep_mm ?? 0}
@@ -568,17 +518,6 @@ export function renderImposeOptionsPreview({
       notToScale: true,
       notToScaleLabel: t('impose.preview.notToScale'),
       notToScaleTestId: 'impose-preview-not-to-scale',
-    };
-  }
-
-  /* ---- Preview error fallback when engine failed before supplying any geometry --------------- */
-  if (previewError && !model) {
-    return {
-      figure: (
-        <div className={styles.previewError} role="alert" data-testid="impose-preview-error">
-          {previewError}
-        </div>
-      ),
     };
   }
 
@@ -681,92 +620,69 @@ export function renderImposeOptionsPreview({
     const edgeTop = backNeeds180;
     const edgeThick = scale.u(5);
 
-    const regCell = backCellsGeo[backCellsGeo.length - 1]?.rect ?? {
+    // The turn edge may be on the left or at the top. Use a registration block away from both.
+    const regCell = backCellsGeo.find(({ rect }) =>
+      (g.cols === 1 || rect.l >= g.midX) && (g.rows === 1 || rect.t >= g.H / 2),
+    )?.rect ?? backCellsGeo.at(-1)?.rect ?? {
       l: g.mg,
       t: g.mg,
       w: g.cw,
       h: g.ch,
     };
-    const regBlock: SheetRect = {
-      l: regCell.l + regCell.w * 0.14,
-      t: regCell.t + regCell.h * 0.12,
-      w: regCell.w * 0.72,
-      h: regCell.h * 0.76,
-    };
+    const regBlock = pageTextBlock(regCell);
     const offX = imp.back_offset_x_mm ?? 0;
     const offY = imp.back_offset_y_mm ?? 0;
     const regDim = `ΔX ${formatDimMm(offX, mmUnit, formatNumber, 2)} · ΔY ${formatDimMm(offY, mmUnit, formatNumber, 2)}`;
+    // Keep labels out of the registration lines and page numbers on small or densely folded sheets.
+    const showOffsets = regBlock.w * scale.pz >= 164 && regBlock.h * scale.pz >= 200;
+    const edgeSpace = g.mg + g.ch * 0.12 + Math.min(0, edgeTop ? shift.dy : -shift.dy);
+    const showEdgeLabel = edgeSpace * scale.pz >= 28 && g.W * scale.pz >= 150;
+
+    const paired = showFronts && showBacks;
+    const faces = [...(showFronts ? g.cells : []), ...(showBacks ? backCellsGeo : [])];
+    const showNumbers = faces.every((cell) => {
+      const { w, h } = pageTextBlock(cell.rect);
+      return blockNumberFits(cell, scale, w, paired ? h / 2 - Math.abs(shift.dy) : h);
+    });
+    const numberTip = showNumbers ? undefined : [
+      showFronts && [t('impose.preview.front'), pageNumbers(g.cells)].join(' '),
+      showBacks && [t('impose.preview.back'), pageNumbers(backCellsGeo)].join(' '),
+    ].filter(Boolean).join(' · ');
+
+    const blocks = (cells: readonly SheetDiagramCell[], face: ImposePreviewSide) =>
+      cells.map(({ key, rect, label, angle }) => {
+        const { l, t, w, h } = pageTextBlock(rect);
+        const front = face === 'front';
+        const small = Math.min(w, h) * scale.pz < 48;
+        const height = paired ? h / 2 : h;
+        return (
+          <div key={key} style={{ display: 'contents' }}>
+            <DiagramBox variant={front && paired ? 'outlineDotted' : 'outline'} l={l} t={t} w={w} h={h} />
+            {showNumbers && (
+              <div
+                className={[
+                  styles.dgBlockLabel,
+                  front && paired ? styles.dgBlockLabelFront : '',
+                  small ? styles.dgBlockLabelSmall : '',
+                ].filter(Boolean).join(' ')}
+                style={boxVars(l, t + (front ? 0 : h - height), w, height)}
+              >
+                <SheetNumber label={label} angle={angle} />
+              </div>
+            )}
+          </div>
+        );
+      });
 
     const duplexContent = (
       <>
         <DiagramPaper l={0} t={0} w={g.W} h={g.H} testId="impose-preview-paper">
-          {showGuides && (
-            <svg className={styles.guideSvg} aria-hidden="true" data-testid="schematic-guides">
-              {g.vFolds.map((fx) => (
-                <line
-                  key={`v-${fx}`}
-                  className={styles.guideLine}
-                  x1={`${(fx / g.W) * 100}%`}
-                  y1="0%"
-                  x2={`${(fx / g.W) * 100}%`}
-                  y2="100%"
-                />
-              ))}
-              {g.hFolds.map((fy) => (
-                <line
-                  key={`h-${fy}`}
-                  className={styles.guideLine}
-                  x1="0%"
-                  y1={`${(fy / g.H) * 100}%`}
-                  x2="100%"
-                  y2={`${(fy / g.H) * 100}%`}
-                />
-              ))}
-            </svg>
-          )}
+          {showGuides && <SheetGuides g={g} />}
         </DiagramPaper>
 
         {showFronts && (
           <div className={styles.dgLayer} data-testid="impose-preview-front-blocks">
-            {g.cells.map((c) => {
-              const blk: SheetRect = {
-                l: c.rect.l + c.rect.w * 0.14,
-                t: c.rect.t + c.rect.h * 0.12,
-                w: c.rect.w * 0.72,
-                h: c.rect.h * 0.76,
-              };
-              const small = Math.min(blk.w, blk.h) * scale.pz < 44;
-              const turned = c.angle === 180;
-              return (
-                <div key={`f-${c.key}`} style={{ display: 'contents' }}>
-                  <DiagramBox
-                    variant={showBacks ? 'outlineDotted' : 'outline'}
-                    l={blk.l}
-                    t={blk.t}
-                    w={blk.w}
-                    h={blk.h}
-                  />
-                  <div
-                    className={[
-                      styles.dgBlockLabel,
-                      showBacks ? styles.dgBlockLabelFront : '',
-                      small ? styles.dgBlockLabelSmall : '',
-                      turned ? styles.dgBlockLabelTurned : '',
-                    ]
-                      .filter(Boolean)
-                      .join(' ')}
-                    style={boxVars(blk.l, blk.t, blk.w, blk.h)}
-                  >
-                    <span data-page-label={c.label}>
-                      {c.label}
-                      {turned && (
-                        <i className={styles.dgCellBaseline} data-testid="impose-preview-turned-baseline" />
-                      )}
-                    </span>
-                  </div>
-                </div>
-              );
-            })}
+            {blocks(g.cells, 'front')}
           </div>
         )}
 
@@ -780,39 +696,7 @@ export function renderImposeOptionsPreview({
               data-testid="impose-preview-back-blocks"
               data-linked={ctx.isLinked('registration') ? '' : undefined}
             >
-              {backCellsGeo.map((c, idx) => {
-                const blk: SheetRect = {
-                  l: c.rect.l + c.rect.w * 0.14,
-                  t: c.rect.t + c.rect.h * 0.12,
-                  w: c.rect.w * 0.72,
-                  h: c.rect.h * 0.76,
-                };
-                const small = Math.min(blk.w, blk.h) * scale.pz < 44;
-                const turned = c.angle === 180;
-                return (
-                  <div key={`b-${idx}`} style={{ display: 'contents' }}>
-                    <DiagramBox variant="outline" l={blk.l} t={blk.t} w={blk.w} h={blk.h} />
-                    <div
-                      className={[
-                        styles.dgBlockLabel,
-                        showFronts ? styles.dgBlockLabelBack : '',
-                        small ? styles.dgBlockLabelSmall : '',
-                        turned ? styles.dgBlockLabelTurned : '',
-                      ]
-                        .filter(Boolean)
-                        .join(' ')}
-                      style={boxVars(blk.l, blk.t, blk.w, blk.h)}
-                    >
-                      <span data-page-label={c.label}>
-                        {c.label}
-                        {turned && (
-                          <i className={styles.dgCellBaseline} data-testid="impose-preview-turned-baseline" />
-                        )}
-                      </span>
-                    </div>
-                  </div>
-                );
-              })}
+              {blocks(backCellsGeo, 'back')}
             </div>
 
             <div
@@ -824,16 +708,18 @@ export function renderImposeOptionsPreview({
               }
               aria-hidden="true"
             />
-            <DiagramTag
-              text={t('impose.preview.legendTurnEdge')}
-              l={edgeTop ? scale.u(6) : edgeThick + scale.u(4)}
-              t={edgeTop ? edgeThick + scale.u(3) : g.H - scale.u(22)}
-              w={scale.u(90)}
-              h={scale.u(16)}
-              align="start"
-              onPaperLabel
-              strong
-            />
+            {showEdgeLabel && (
+              <DiagramTag
+                text={t('impose.preview.legendTurnEdge')}
+                l={edgeTop ? scale.u(6) : edgeThick + scale.u(4)}
+                t={edgeTop ? edgeThick + scale.u(3) : g.H - scale.u(22)}
+                w={scale.u(136)}
+                h={scale.u(16)}
+                align="start"
+                onPaperLabel
+                strong
+              />
+            )}
             <DiagramPart
               part="flip printer"
               l={0}
@@ -859,7 +745,7 @@ export function renderImposeOptionsPreview({
               dim="h"
               dimPlacement="in"
               dimAnchor="end"
-              dimValue={regDim}
+              dimValue={showOffsets ? regDim : undefined}
               onClick={() => ctx.onPartClick('registration')}
             />
           </>
@@ -893,6 +779,7 @@ export function renderImposeOptionsPreview({
           testId="impose-preview-light-table"
           g={g}
           rotated={rotated}
+          tip={numberTip}
           ariaLabel={[t('impose.preview.duplexAria'), scaleNoteText, showBacks ? flipLine : null]
             .filter(Boolean)
             .join(' · ')}
@@ -927,118 +814,119 @@ export function renderImposeOptionsPreview({
   // size, and the tape floor are schematic.
   const g = computeSheetDiagramGeo(imp, model, ctx.box, specs, { rotated });
   const { scale } = g;
-  const markTone: MarkTone = imp.mark_tone ?? 'black';
+  const markTone = imp.mark_tone ?? 'black';
   const markLineStyle: MarkLineStyle = imp.mark_line_style ?? 'solid';
-  const sewing = { ...buildDefaultSewing(bounds), ...imp.sewing_marks };
+  const sewingStyle = imp.sewing_marks?.style ?? bounds.default_sewing_style;
   const marks = model?.marks;
-  const minStroke = scale.u(6);
+  // Short sheets leave little space between the first fold tick and the collation block.
+  const minStroke = Math.max(scale.u(6), Math.min(scale.u(10), g.H * 0.05));
   const hitPad = scale.u(8);
   const foldLines = marks ? mapMarkLines(marks.fold, g, minStroke) : [];
   const trimLines = marks ? mapMarkLines(marks.trim, g, minStroke) : [];
   const spineLines = marks ? mapMarkLines(marks.spine_bounds, g, minStroke) : [];
-  const collationBoxes = marks ? mapMarkBoxes(marks.collation, g, scale.u(3), scale.u(6)) : [];
-  const sewingLayout =
-    marks && (marks.sewing_lines.length > 0 || marks.sewing_dots.length > 0)
-      ? computeSchematicSewingStations(marks, sewing, g, specs)
+  const foldBoxes = foldLines.map(lineRect);
+  const drawnSewing =
+    sewingLayout && marks && (marks.sewing_lines.length > 0 || marks.sewing_dots.length > 0)
+      ? computeSchematicSewingStations(
+          marks,
+          { stations: sewingLayout.station_centres_mm.length, tape_width_mm: sewingLayout.tape_width_mm },
+          g,
+          specs,
+        )
       : null;
 
-  const firstCell = g.cells[g.cells.length - 1]?.rect ?? {
-    l: g.mg,
-    t: g.mg,
-    w: g.cw,
-    h: g.ch,
-  };
+  const stations = drawnSewing?.stations ?? [];
+  const collationBoxes = marks
+    ? mapMarkBoxes(marks.collation, g, Math.max(scale.u(4), minStroke * 0.6), minStroke * 1.2, stations)
+    : [];
+  const sewingPoints = stations.map(({ x, y }) => ({ l: x, t: y, w: 0, h: 0 }));
+  const spineBoxes = spineLines.map(lineRect);
+  const otherMarks = [...foldBoxes, ...spineBoxes, ...collationBoxes];
 
-  const sheetDim = `${formatNumber(g.realW, g.realW % 1 ? 1 : 0)} × ${formatDimMm(g.realH, mmUnit, formatNumber)}`;
+  const firstCell = pageLabelFrame(
+    g.cells.slice().reverse().find((cell) => cell.label !== null)?.rect ?? { l: g.mg, t: g.mg, w: g.cw, h: g.ch },
+    g,
+  );
+
+  const showNumbers = g.cells.every((cell) => {
+    const { w, h } = pageLabelFrame(cell.rect, g);
+    return blockNumberFits(cell, scale, w, h, true);
+  });
+  const sheetDim = `${printMm(formatNumber, g.realW)} × ${formatDimMm(g.realH, mmUnit, formatNumber)}`;
+  const marginTop = g.rows === 1 ? g.H * 0.62 : g.H / 2 + scale.edge;
   const sideLabel = side === 'back' ? t('impose.preview.back') : t('impose.preview.front');
-  const hasTurnedCells = g.cells.some((c) => c.angle !== 0);
+  const hasTurnedCells = g.cells.some((c) => c.label !== null && c.angle === 180);
 
   const sheetContent = (
     <>
       <DiagramPaper l={0} t={0} w={g.W} h={g.H} testId="impose-preview-paper" />
 
       {g.cells.map((c) => (
-        <SheetCell key={c.key} cell={c} pz={scale.pz} />
+        <SheetCell key={c.key} cell={c} g={g} showNumbers={showNumbers} />
       ))}
 
-      {showGuides && (
-        <svg className={styles.guideSvg} aria-hidden="true" data-testid="schematic-guides">
-          {g.vFolds.map((fx) => (
-            <line
-              key={`v-${fx}`}
-              className={styles.guideLine}
-              x1={`${(fx / g.W) * 100}%`}
-              y1="0%"
-              x2={`${(fx / g.W) * 100}%`}
-              y2="100%"
-            />
-          ))}
-          {g.hFolds.map((fy) => (
-            <line
-              key={`h-${fy}`}
-              className={styles.guideLine}
-              x1="0%"
-              y1={`${(fy / g.H) * 100}%`}
-              x2="100%"
-              y2={`${(fy / g.H) * 100}%`}
-            />
-          ))}
-        </svg>
-      )}
+      {showGuides && <SheetGuides g={g} />}
 
       {g.mg > 0 && (
         <>
-          <DiagramBox
-            variant="outlineDotted"
-            l={g.mg}
-            t={g.mg}
-            w={g.W - 2 * g.mg}
-            h={g.H - 2 * g.mg}
-          />
+          {showGuides && (
+            <DiagramBox
+              variant="outlineDotted"
+              l={g.mg}
+              t={g.mg}
+              w={g.W - 2 * g.mg}
+              h={g.H - 2 * g.mg}
+            />
+          )}
           <DiagramPart
             part="sheetMargin"
             l={0}
-            t={g.H * 0.62}
+            t={marginTop}
             w={g.mg}
             h={scale.u(36)}
             linked={ctx.isLinked('sheetMargin')}
             dim="h"
             dimAnchor="start"
-            dimValue={formatDimMm(g.realMargin, mmUnit, formatNumber)}
+            {...sheetDimension(g, formatDimMm(g.realMargin, mmUnit, formatNumber), { top: marginTop })}
             onClick={() => ctx.onPartClick('sheetMargin')}
           />
         </>
       )}
 
-      <MarkLines
-        lines={[...foldLines, ...trimLines, ...spineLines]}
-        g={g}
-        tone={markTone}
-        lineStyle={markLineStyle}
-      />
-      {collationBoxes.map((r, i) => (
-        <div
-          key={`col-${i}`}
-          className={markClass(markTone)}
-          style={boxVars(r.l, r.t, r.w, r.h)}
-          aria-hidden="true"
+      <div className={styles.dgLayer} style={{ color: markInk(markTone) }} data-testid="schematic-printed-ink">
+        <MarkLines
+          lines={[...foldLines, ...trimLines, ...spineLines]}
+          g={g}
+          lineStyle={markLineStyle}
         />
-      ))}
-      {sewingLayout?.stations.map((st, i) => (
-        <SewingStationMark
-          key={`sew-${i}`}
-          x={st.x}
-          y={st.y}
-          styleKind={sewing.style}
-          tone={markTone}
-          small={sewingLayout.small}
-        />
-      ))}
+        {collationBoxes.map((r, i) => (
+          <div
+            key={`col-${i}`}
+            className={styles.dgMark}
+            style={boxVars(r.l, r.t, r.w, r.h)}
+            aria-hidden="true"
+          />
+        ))}
+        {drawnSewing?.stations.map((st, i) => (
+          <i
+            key={i}
+            className={styles.station}
+            style={{ '--x-l': st.x, '--x-t': st.y } as CssVars}
+            data-compact={drawnSewing.small ? '' : undefined}
+            data-dense={drawnSewing.dense ? '' : undefined}
+            data-ring={sewingStyle === 'ring' ? '' : undefined}
+            data-tick={marks?.sewing_lines.length ? '' : undefined}
+            aria-hidden="true"
+          >
+            {marks?.sewing_dots.length ? <i /> : null}
+          </i>
+        ))}
+      </div>
 
       <MarkParts
         part="foldMarks"
         testId="schematic-printed-fold-marks"
-        rects={markHitRects(foldLines.map(lineRect), hitPad)}
+        rects={markHitRects(foldBoxes, hitPad, [...collationBoxes, ...sewingPoints])}
         ctx={ctx}
       />
       <MarkParts
@@ -1050,52 +938,53 @@ export function renderImposeOptionsPreview({
       <MarkParts
         part="spineTicks"
         testId="schematic-spine-ticks"
-        rects={markHitRects(spineLines.map(lineRect), hitPad)}
+        rects={markHitRects(spineBoxes, hitPad, sewingPoints)}
         ctx={ctx}
       />
       <MarkParts
         part="collation"
         testId="schematic-collation-mark"
-        rects={markHitRects(collationBoxes, hitPad)}
+        rects={markHitRects(collationBoxes, hitPad, [...foldBoxes, ...sewingPoints])}
         ctx={ctx}
       />
       <MarkParts
         part="sewing"
         testId="schematic-sewing-marks"
-        rects={markHitRects(sewingLayout?.spans ?? [], scale.u(11))}
+        rects={markHitRects(sewingPoints, Math.min(scale.u(11), g.cw * 0.18), otherMarks)}
         ctx={ctx}
       />
 
-      <DiagramPart
-        part="sheet"
-        l={0}
-        t={0}
-        w={g.W}
-        h={g.H}
-        linked={ctx.isLinked('sheet')}
-        dim="h"
-        dimPlacement="under"
-        dimValue={sheetDim}
-        onClick={() => ctx.onPartClick('sheet')}
-      />
-      <DiagramPart
-        part="format"
-        l={g.midX - scale.u(6)}
-        t={scale.u(26)}
-        w={scale.u(12)}
-        h={Math.max(scale.u(20), g.H - scale.u(52))}
-        linked={ctx.isLinked('format')}
-        onClick={() => ctx.onPartClick('format')}
-      />
-      <DiagramPart
-        part="cells"
-        l={firstCell.l}
-        t={firstCell.t}
-        w={firstCell.w}
-        h={firstCell.h}
-        linked={ctx.isLinked('cells')}
-        onClick={() => ctx.onPartClick('cells')}
-      />
+      <div className={styles.sheetTargets}>
+        <DiagramPart
+          part="sheet"
+          l={0}
+          t={0}
+          w={g.W}
+          h={g.H}
+          linked={ctx.isLinked('sheet')}
+          dim="h"
+          {...sheetDimension(g, sheetDim)}
+          onClick={() => ctx.onPartClick('sheet')}
+        />
+        <DiagramPart
+          part="format"
+          l={g.midX - scale.u(6)}
+          t={scale.u(26)}
+          w={scale.u(12)}
+          h={Math.max(scale.u(20), g.H - scale.u(52))}
+          linked={ctx.isLinked('format')}
+          onClick={() => ctx.onPartClick('format')}
+        />
+        <DiagramPart
+          part="cells"
+          l={firstCell.l}
+          t={firstCell.t}
+          w={firstCell.w}
+          h={firstCell.h}
+          linked={ctx.isLinked('cells')}
+          onClick={() => ctx.onPartClick('cells')}
+        />
+      </div>
     </>
   );
 
@@ -1109,12 +998,14 @@ export function renderImposeOptionsPreview({
 
   const sheetCaption = (
     <span data-testid={innerSheet ? 'impose-preview-inner-caption' : 'impose-preview-caption'}>
-      {t(side === 'back' ? 'impose.preview.captionSheetBack' : 'impose.preview.captionSheetFront')}
+      {showGuides
+        ? t(side === 'back' ? 'impose.preview.captionSheetBack' : 'impose.preview.captionSheetFront')
+        : sideLabel}
       {innerSheet ? ` · ${t('impose.preview.innerSheet')}` : ''}
     </span>
   );
 
-  const notToScaleSheet = g.mg > 0 || Boolean(sewingLayout?.tapeFloored);
+  const notToScaleSheet = g.mg > 0 || drawnSewing !== null;
 
   return {
     figure: (
@@ -1124,6 +1015,7 @@ export function renderImposeOptionsPreview({
         g={g}
         rotated={rotated}
         ariaLabel={t('impose.preview.sheetAria', { format: formatLabel, side: sideLabel })}
+        tip={showNumbers ? undefined : [sideLabel, pageNumbers(g.cells)].join(' ')}
         data={{ 'data-side': side }}
       >
         {sheetContent}
@@ -1132,7 +1024,15 @@ export function renderImposeOptionsPreview({
     tools: sheetTools,
     phoneTools: sheetTools,
     caption: sheetCaption,
-    legend: <DiagramLegend mode="sheet" showTurned={hasTurnedCells} t={t} />,
+    legend: (
+      <DiagramLegend
+        mode="sheet"
+        showGuides={showGuides}
+        showPageOne={showNumbers && g.cells.some((c) => c.label === 1)}
+        showTurned={showNumbers && hasTurnedCells}
+        t={t}
+      />
+    ),
     notToScale: notToScaleSheet,
     notToScaleLabel: t('impose.preview.notToScale'),
     notToScaleTestId: 'impose-preview-not-to-scale',

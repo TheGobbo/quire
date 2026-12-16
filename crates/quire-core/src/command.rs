@@ -13,10 +13,12 @@ use crate::edit::{
 use crate::error::SessionError;
 pub use crate::export::{
     ApplyPresetArgs, ExportManuscriptArgs, ExportManuscriptFormat, ExportPresetArgs, ExportScope,
-    ManuscriptExportReport, ManuscriptExportResult, PresetApplied, PresetExported,
+    InspectPresetArgs, ManuscriptExportReport, ManuscriptExportResult, PresetApplied,
+    PresetExported, PresetInspection,
 };
 use crate::images::{
-    AssetBatchApplyReport, AssetBatchPayload, AssetBatchStageReport, ImageDiagnostic,
+    AssetBatchApplyReport, AssetBatchPayload, AssetBatchSelectionReport, AssetBatchStageReport,
+    ImageDiagnostic,
 };
 use crate::impose::{
     ImposedResult, ImpositionPreviewQuery, ImpositionPreviewResult, ImpositionSpec,
@@ -194,10 +196,12 @@ pub enum EditTextCommand {
         new_text: Option<String>,
         format: Option<TextFormat>,
         align: Option<BlockAlignPatch>,
+        expected_state_version: Option<u64>,
     },
     DeleteBlocks {
         node_id: NodeId,
         block_indices: Vec<usize>,
+        expected_state_version: Option<u64>,
     },
     Replace {
         scope_node_ids: Option<Vec<NodeId>>,
@@ -240,6 +244,14 @@ pub struct ConfigureImageArgs {
     pub spec: ImageSpecPatch,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SetImageDpiCapsArgs {
+    pub enabled: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct ReplaceBookAssetCommand {
     pub asset_id: AssetId,
@@ -259,6 +271,7 @@ pub struct StageBookAssetBatchCommand {
 #[serde(deny_unknown_fields)]
 pub struct ApplyBookAssetBatchCommand {
     pub batch_id: String,
+    pub dry_run: Option<bool>,
     pub selected_asset_ids: Option<Vec<AssetId>>,
     pub expected_state_version: Option<u64>,
 }
@@ -316,6 +329,11 @@ pub struct PreviewImpositionArgs {
     pub spec: ImpositionSpec,
     #[serde(default)]
     pub query: ImpositionPreviewQuery,
+    // Resolve page boxes and blanks from this book. Its paper thickness is the trial default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional))]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 1)))]
+    pub source_volume_id: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -516,8 +534,11 @@ pub enum CoreCommand {
     EditText(EditTextCommand),
     Undo,
     Redo,
+    UndoAt(u64),
+    RedoAt(u64),
     InspectImages(InspectImagesArgs),
     ConfigureImage(ConfigureImageArgs),
+    SetImageDpiCaps(SetImageDpiCapsArgs),
     #[serde(skip)]
     ReplaceBookAsset(ReplaceBookAssetCommand),
     #[serde(skip)]
@@ -529,6 +550,7 @@ pub enum CoreCommand {
     #[serde(skip)]
     ExportManuscript(ExportManuscriptArgs),
     ExportPreset(ExportPresetArgs),
+    InspectPreset(InspectPresetArgs),
     ApplyPreset(ApplyPresetArgs),
     ApplyReplaceManuscript(ApplyReplaceManuscriptArgs),
     DiscardReplaceManuscript(DiscardReplaceManuscriptArgs),
@@ -602,8 +624,10 @@ pub enum CoreOutput {
         asset_id: AssetId,
         spec: ImageSpec,
     },
+    ImageDpiCapsSet(crate::session::ImageDpiCapsReport),
     BookAssetReplaced(ImageDiagnostic),
     BookAssetBatchStaged(AssetBatchStageReport),
+    BookAssetBatchPreview(AssetBatchSelectionReport),
     BookAssetBatchApplied(AssetBatchApplyReport),
     BookAssetBatchDiscarded {
         discarded: bool,
@@ -629,6 +653,7 @@ pub enum CoreOutput {
         structured_warnings: Vec<StructuredWarning>,
     },
     PresetExported(PresetExported),
+    PresetInspected(Box<PresetInspection>),
     PresetApplied(PresetApplied),
     Nudged(NudgeReport),
     ChapterPreview(ChapterPreview),
@@ -639,10 +664,12 @@ pub enum CoreOutput {
     ImposedSignaturesZip {
         zip_bytes: Vec<u8>,
         signature_count: usize,
+        structured_warnings: Vec<StructuredWarning>,
     },
     #[serde(skip_serializing)]
     TestPrintPdf {
         pdf_bytes: Vec<u8>,
+        structured_warnings: Vec<StructuredWarning>,
     },
     #[serde(skip_serializing)]
     CalibrationSheetPdf {
@@ -653,14 +680,48 @@ pub enum CoreOutput {
     Closed,
 }
 
-/// Executes a stateless imposition geometry preview with full validation.
+/// A standalone preview accepts only explicit geometry. A source-bound request
+/// must resolve its book inside its own session.
 pub fn execute_preview_imposition(
     args: &PreviewImpositionArgs,
 ) -> Result<ImpositionPreviewResult, SessionError> {
+    if args.source_volume_id.is_some() {
+        return Err(SessionError::NoProject);
+    }
     preview_imposition(&args.spec, &args.query).map_err(SessionError::InvalidInput)
 }
 
 impl QuireSession {
+    fn preview_imposition(
+        &self,
+        args: &PreviewImpositionArgs,
+    ) -> Result<ImpositionPreviewResult, SessionError> {
+        let Some(volume_id) = args.source_volume_id else {
+            return execute_preview_imposition(args);
+        };
+        let id = require_positive_volume_id(volume_id)?;
+        let project = self.project()?;
+        let volume = project.volume(id).ok_or(SessionError::VolumeNotFound(id))?;
+        let query = ImpositionPreviewQuery {
+            caliper_mm: Some(args.query.caliper_mm.unwrap_or(volume.paper_caliper_mm)),
+            ..args.query.clone()
+        };
+        use crate::impose::PageSource;
+        let (total, source) = if let Some(pdf) = project.pdf_source() {
+            (pdf.page_count, PageSource::for_pdf(pdf))
+        } else if let Some(diag) = self.compiled_diagnostics(id) {
+            (
+                diag.total_pages,
+                PageSource::for_manuscript(&volume.layout, &diag.blank_verso_pages),
+            )
+        } else {
+            // An intervening edit may have invalidated the compile.
+            return preview_imposition(&args.spec, &query).map_err(SessionError::InvalidInput);
+        };
+        crate::impose::preview_imposition_for_source(&args.spec, &query, total, source)
+            .map_err(SessionError::InvalidInput)
+    }
+
     /// Executes a typed Layer 2 command against this session, validating arguments and returning
     /// a strongly typed `CoreOutput`.
     pub fn execute(&mut self, cmd: CoreCommand) -> Result<CoreOutput, SessionError> {
@@ -784,25 +845,32 @@ impl QuireSession {
                     new_text,
                     format,
                     align,
+                    expected_state_version,
                 } => {
                     if format.is_some() && new_text.is_none() {
                         return Err(SessionError::InvalidInput(
                             "field 'format' requires 'new_text'".into(),
                         ));
                     }
-                    Ok(CoreOutput::BlockEdited(self.edit_block_with(
+                    Ok(CoreOutput::BlockEdited(self.edit_block_with_version(
                         node_id,
                         block_index,
                         new_text,
                         format.unwrap_or_default(),
                         align,
+                        expected_state_version,
                     )?))
                 }
                 EditTextCommand::DeleteBlocks {
                     node_id,
                     block_indices,
+                    expected_state_version,
                 } => {
-                    let deleted = self.delete_blocks(node_id, &block_indices)?;
+                    let deleted = self.delete_blocks_with_version(
+                        node_id,
+                        &block_indices,
+                        expected_state_version,
+                    )?;
                     Ok(CoreOutput::BlocksDeleted { deleted })
                 }
                 EditTextCommand::Replace {
@@ -834,8 +902,18 @@ impl QuireSession {
                     )?,
                 )),
             },
-            CoreCommand::Undo => Ok(CoreOutput::Undone(self.undo()?)),
-            CoreCommand::Redo => Ok(CoreOutput::Redone(self.redo()?)),
+            CoreCommand::Undo | CoreCommand::UndoAt(_) => {
+                if let CoreCommand::UndoAt(version) = cmd {
+                    self.check_expected_state_version(Some(version))?;
+                }
+                Ok(CoreOutput::Undone(self.undo()?))
+            }
+            CoreCommand::Redo | CoreCommand::RedoAt(_) => {
+                if let CoreCommand::RedoAt(version) = cmd {
+                    self.check_expected_state_version(Some(version))?;
+                }
+                Ok(CoreOutput::Redone(self.redo()?))
+            }
             CoreCommand::InspectImages(args) => {
                 let vid = require_positive_volume_id(args.volume_id)?;
                 Ok(CoreOutput::Images(self.inspect_images(vid)?))
@@ -847,6 +925,9 @@ impl QuireSession {
                     spec,
                 })
             }
+            CoreCommand::SetImageDpiCaps(args) => Ok(CoreOutput::ImageDpiCapsSet(
+                self.set_image_dpi_caps(args.enabled)?,
+            )),
             CoreCommand::ReplaceBookAsset(args) => Ok(CoreOutput::BookAssetReplaced(
                 self.replace_book_asset_for_volume(
                     &args.asset_id,
@@ -858,6 +939,13 @@ impl QuireSession {
             CoreCommand::StageBookAssetBatch(args) => Ok(CoreOutput::BookAssetBatchStaged(
                 self.stage_book_asset_batch(args.payload, args.volume_id)?,
             )),
+            CoreCommand::ApplyBookAssetBatch(args) if args.dry_run == Some(true) => Ok(
+                CoreOutput::BookAssetBatchPreview(self.preview_book_asset_batch(
+                    &args.batch_id,
+                    args.selected_asset_ids.as_deref(),
+                    args.expected_state_version,
+                )?),
+            ),
             CoreCommand::ApplyBookAssetBatch(args) => Ok(CoreOutput::BookAssetBatchApplied(
                 self.apply_book_asset_batch(
                     &args.batch_id,
@@ -894,6 +982,13 @@ impl QuireSession {
             }
             CoreCommand::ExportPreset(args) => {
                 Ok(CoreOutput::PresetExported(self.export_preset(&args)?))
+            }
+            CoreCommand::InspectPreset(args) => {
+                let inspection = crate::export::preset::inspect_craft_preset(
+                    &args.preset_json,
+                    self.project()?.is_pdf(),
+                )?;
+                Ok(CoreOutput::PresetInspected(Box::new(inspection)))
             }
             CoreCommand::ApplyPreset(args) => {
                 Ok(CoreOutput::PresetApplied(self.apply_preset(&args)?))
@@ -933,7 +1028,7 @@ impl QuireSession {
                 )))
             }
             CoreCommand::PreviewImposition(args) => Ok(CoreOutput::ImpositionPreview(Box::new(
-                execute_preview_imposition(&args)?,
+                self.preview_imposition(&args)?,
             ))),
             CoreCommand::NudgeTrailingPages(args) => {
                 let vid = require_positive_volume_id(args.volume_id)?;
@@ -972,10 +1067,11 @@ impl QuireSession {
                     ));
                 }
                 if args.all_signatures_zip {
-                    let (zip_bytes, signature_count) = self.export_all_signatures_zip(vid)?;
+                    let (file, signature_count) = self.export_signatures_with_warnings(vid)?;
                     Ok(CoreOutput::ImposedSignaturesZip {
-                        zip_bytes,
+                        zip_bytes: file.bytes,
                         signature_count,
+                        structured_warnings: file.structured_warnings,
                     })
                 } else {
                     Ok(CoreOutput::ImposedPdf(Box::new(
@@ -985,9 +1081,16 @@ impl QuireSession {
             }
             CoreCommand::ExportTestPrint(args) => {
                 let vid = require_positive_volume_id(args.volume_id)?;
-                let pdf_bytes =
-                    self.export_test_print_pdf(vid, args.node_id, args.page, args.imposed_sheet)?;
-                Ok(CoreOutput::TestPrintPdf { pdf_bytes })
+                let file = self.export_test_print_with_warnings(
+                    vid,
+                    args.node_id,
+                    args.page,
+                    args.imposed_sheet,
+                )?;
+                Ok(CoreOutput::TestPrintPdf {
+                    pdf_bytes: file.bytes,
+                    structured_warnings: file.structured_warnings,
+                })
             }
             CoreCommand::GenerateCalibrationSheet(args) => {
                 if let Some(vid) = args.volume_id {

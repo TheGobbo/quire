@@ -1,21 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { ChapterOverride, ChapterOverrideBounds } from '@/client/types';
-import {
-  extractOpeningLetter,
-  inferInitialLetter,
-} from '@/features/panels/inspectorWarnings';
+import type { ChapterOverride, ChapterOverrideBounds, ChapterOverridePatch } from '@/client/types';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
-import { QButton, QNumberInput, QSelect } from '@/ui';
+import { collectLeafIds } from '@/state/structureTree';
+import { QBadge, QButton, QNumberInput, QPendingSpinner, QSelect } from '@/ui';
 import { Eraser, SlidersHorizontal, Trash2 } from '@/ui/icons';
 import { CappedSectionList, formatSignedDelta, InspectorRow } from './InspectorRow';
+import type { overrideScope } from './overrideScope';
 import styles from './Inspector.module.css';
 
 export interface InspectorOverridesSectionProps {
   bounds: ChapterOverrideBounds;
   chapterTitleById: ReadonlyMap<number, string>;
   openingLetterById: ReadonlyMap<number, string>;
-  activeVolNodeSet: ReadonlySet<number>;
+  scope: ReturnType<typeof overrideScope>;
   held: boolean;
   holdTip: string;
   onTuneChapter: (nodeId: number) => void;
@@ -32,7 +30,7 @@ export function InspectorOverridesSection({
   bounds,
   chapterTitleById,
   openingLetterById,
-  activeVolNodeSet,
+  scope,
   held,
   holdTip,
   onTuneChapter,
@@ -41,7 +39,9 @@ export function InspectorOverridesSection({
   const { t, formatNumber } = useI18n();
   const {
     selectedNodeId,
-    activeChapter,
+    structure,
+    loadAllTreeNodes,
+    activeVolumeId,
     volumeSettings,
     localAssets,
     inspectorSeedOverride,
@@ -52,7 +52,9 @@ export function InspectorOverridesSection({
     updateTypography,
   } = useStudioShallow((s) => ({
     selectedNodeId: s.selectedNodeId,
-    activeChapter: s.activeChapter,
+    structure: s.structure,
+    loadAllTreeNodes: s.loadAllTreeNodes,
+    activeVolumeId: s.activeVolumeId,
     volumeSettings: s.volumeSettings,
     localAssets: s.localAssets,
     inspectorSeedOverride: s.inspectorSeedOverride,
@@ -63,21 +65,53 @@ export function InspectorOverridesSection({
     updateTypography: s.updateTypography,
   }));
 
-  const chapterOverrides = useMemo(
-    () => volumeSettings?.layout.chapter_overrides ?? {},
-    [volumeSettings?.layout.chapter_overrides],
-  );
+  const { owner, entries, multipleBooks } = scope;
+  // Excluded chapters have no printed position. Resolve them in manuscript order
+  // only when an open section has retained settings outside the outline window.
+  const hasExcluded = entries.some((entry) => entry.printedBy === undefined);
+  const [failedOutline, setFailedOutline] = useState<string | null>(null);
+  const loading = hasExcluded && structure?.tree_truncated && failedOutline !== resetKey;
+  useEffect(() => {
+    if (!loading) return;
+    let current = true;
+    void loadAllTreeNodes().then((report) => {
+      if (current && (!report || report.tree_truncated)) setFailedOutline(resetKey);
+    });
+    return () => { current = false; };
+  }, [loading, loadAllTreeNodes, resetKey]);
+  const sourcePositions = useMemo(() => {
+    if (!hasExcluded || !structure || structure.tree_truncated) return null;
+    return new Map(collectLeafIds(structure.tree).map((id, index) => [id, index + 1]));
+  }, [hasExcluded, structure]);
+  const overrideEntries = hasExcluded
+    ? entries.filter(({ nodeId, printedBy }) => printedBy !== undefined || sourcePositions?.has(nodeId))
+    : entries;
+
+  const bookName = (id: number) => t('pane.volBadge', { id });
+  const book = bookName(activeVolumeId);
+  const titleCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const title of chapterTitleById.values()) counts.set(title, (counts.get(title) ?? 0) + 1);
+    return counts;
+  }, [chapterTitleById]);
+  const titleOf = (id: number) => {
+    const title = chapterTitleById.get(id);
+    const position = owner.get(id)?.position ?? sourcePositions?.get(id);
+    if (!position) return title || t('pane.excludedTag');
+    if (!title) return t('inspector.overrideFallbackTitle', { id: position });
+    return titleCounts.get(title) === 1 ? title : `${formatNumber(position, 0)} · ${title}`;
+  };
+  const selectedOwner = selectedNodeId === null ? undefined : owner.get(selectedNodeId)?.book;
   const initials = useMemo(() => localAssets?.initials ?? [], [localAssets?.initials]);
 
   const activeNodeId =
     selectedNodeId !== null &&
-    activeVolNodeSet.has(selectedNodeId) &&
-    chapterTitleById.has(selectedNodeId)
+    (selectedOwner === activeVolumeId || (selectedOwner === undefined && chapterTitleById.has(selectedNodeId)))
       ? selectedNodeId
       : null;
 
   const savedOverride: ChapterOverride | undefined =
-    activeNodeId !== null ? chapterOverrides[String(activeNodeId)] : undefined;
+    activeNodeId !== null ? volumeSettings?.layout.chapter_overrides?.[String(activeNodeId)] : undefined;
 
   const seedMatch =
     inspectorSeedOverride && activeNodeId === inspectorSeedOverride.nodeId
@@ -85,38 +119,35 @@ export function InspectorOverridesSection({
       : null;
 
   const savedDraft = activeNodeId !== null ? inspectorOverrideDrafts[activeNodeId] : undefined;
-  const activeForm = seedMatch
+  // An untouched field follows the saved chapter through Undo, Redo and automatic nudges.
+  const draft: ChapterOverridePatch | undefined = savedDraft || seedMatch
     ? {
-        leading: seedMatch.leadingDeltaPt,
-        tracking: seedMatch.trackingEm,
-        dropCapAsset: savedOverride?.drop_cap_asset ?? '__default__',
+        ...savedDraft?.leading_delta_pt,
+        ...savedDraft?.tracking_em,
+        ...savedDraft?.drop_cap_asset,
+        ...(seedMatch && { leading_delta_pt: seedMatch.leadingDeltaPt, tracking_em: seedMatch.trackingEm }),
       }
-    : savedDraft ?? {
-        leading: savedOverride?.leading_delta_pt ?? 0,
-        tracking: savedOverride?.tracking_em ?? 0,
-        dropCapAsset: savedOverride?.drop_cap_asset ?? '__default__',
-      };
-  const { leading, tracking, dropCapAsset } = activeForm;
-  const updateDraft = (patch: Partial<typeof activeForm>) => {
-    if (activeNodeId === null) return;
-    setInspectorOverrideDraft(activeNodeId, { ...activeForm, ...patch });
+    : undefined;
+  const leading = draft?.leading_delta_pt ?? savedOverride?.leading_delta_pt ?? 0;
+  const tracking = draft?.tracking_em ?? savedOverride?.tracking_em ?? 0;
+  const selectedAssetId = draft?.drop_cap_asset === undefined
+    ? savedOverride?.drop_cap_asset ?? null
+    : draft.drop_cap_asset;
+  const updateDraft = (patch: ChapterOverridePatch) => {
+    if (activeNodeId !== null) setInspectorOverrideDraft(activeNodeId, patch);
   };
-  const setLeading = (v: number) => updateDraft({ leading: v });
-  const setTracking = (v: number) => updateDraft({ tracking: v });
-  const setDropCapAsset = (v: string) => updateDraft({ dropCapAsset: v });
 
   const [busyAction, setBusyAction] = useState<'apply' | 'reset' | 'clear' | number | null>(null);
+  const [typing, setTyping] = useState(false);
   const leadingWrapRef = useRef<HTMLDivElement | null>(null);
 
   // Commit the seeded Tune values into the per-chapter draft store, focus Leading, and clear the transient seed.
   useEffect(() => {
     if (!seedMatch || activeNodeId === null) return;
-    const seededDropCap = savedOverride?.drop_cap_asset ?? '__default__';
     const frame = window.requestAnimationFrame(() => {
       setInspectorOverrideDraft(activeNodeId, {
-        leading: seedMatch.leadingDeltaPt,
-        tracking: seedMatch.trackingEm,
-        dropCapAsset: seededDropCap,
+        leading_delta_pt: seedMatch.leadingDeltaPt,
+        tracking_em: seedMatch.trackingEm,
       });
       leadingWrapRef.current?.querySelector<HTMLInputElement>('input')?.focus();
       seedInspectorOverride(null);
@@ -125,23 +156,19 @@ export function InspectorOverridesSection({
   }, [
     seedMatch,
     activeNodeId,
-    savedOverride?.drop_cap_asset,
     setInspectorOverrideDraft,
     seedInspectorOverride,
   ]);
 
-  const openingLetter = useMemo(() => {
-    if (activeNodeId === null) return null;
-    const fromCore = openingLetterById.get(activeNodeId);
-    if (fromCore) return fromCore;
-    if (activeChapter?.node_id === activeNodeId) {
-      return extractOpeningLetter(activeChapter);
+  const openingLetter = activeNodeId === null ? null : openingLetterById.get(activeNodeId);
+  const initialLetters = useMemo(() => {
+    const letters = new Map(Object.entries(localAssets?.initial_letters ?? {}));
+    if (savedOverride?.drop_cap_asset && savedOverride.drop_cap_letter) {
+      letters.set(savedOverride.drop_cap_asset, savedOverride.drop_cap_letter);
     }
-    return null;
-  }, [activeNodeId, openingLetterById, activeChapter]);
-
-  const selectedAssetId = dropCapAsset === '__default__' ? null : dropCapAsset;
-  const selectedInitialLetter = selectedAssetId ? inferInitialLetter(selectedAssetId) : null;
+    return letters;
+  }, [localAssets?.initial_letters, savedOverride]);
+  const selectedInitialLetter = selectedAssetId ? initialLetters.get(selectedAssetId) : null;
   const hasLetterMismatch = Boolean(
     openingLetter && selectedInitialLetter && selectedInitialLetter !== openingLetter,
   );
@@ -150,39 +177,27 @@ export function InspectorOverridesSection({
   const fieldsDisabled = isBusy || held;
 
   const leadingRangeTip = t('inspector.overrideRangeHint', {
-    min: formatNumber(bounds.leading_delta_pt.min, 0, 2),
-    max: formatNumber(bounds.leading_delta_pt.max, 0, 2),
+    min: formatNumber(bounds.leading_delta_pt.min, 2),
+    max: formatNumber(bounds.leading_delta_pt.max, 2),
     unit: t('unit.pt'),
   });
   const trackingRangeTip = t('inspector.overrideRangeHint', {
-    min: formatNumber(bounds.tracking_em.min, 0, 3),
-    max: formatNumber(bounds.tracking_em.max, 0, 3),
+    min: formatNumber(bounds.tracking_em.min, 3),
+    max: formatNumber(bounds.tracking_em.max, 3),
     unit: t('unit.em'),
   });
 
   const handleApply = async () => {
-    if (activeNodeId === null) return;
+    if (activeNodeId === null || !draft) return;
     const nodeId = activeNodeId;
     setBusyAction('apply');
     try {
-      const isDefault =
-        Math.abs(leading) < 1e-6 && Math.abs(tracking) < 1e-6 && selectedAssetId === null;
       const ok = await updateTypography(
-        {
-          chapter_overrides: {
-            [String(nodeId)]: isDefault
-              ? null
-              : {
-                  leading_delta_pt: leading,
-                  tracking_em: tracking,
-                  drop_cap_asset: selectedAssetId,
-                },
-          },
-        },
+        { chapter_overrides: { [String(nodeId)]: draft } },
         true,
         { recompileIfCompiled: true },
       );
-      if (ok) setInspectorOverrideDraft(nodeId, null);
+      if (ok) clearInspectorOverrideDrafts(inspectorOverrideDrafts, nodeId);
     } finally {
       setBusyAction(null);
     }
@@ -196,7 +211,7 @@ export function InspectorOverridesSection({
         true,
         { recompileIfCompiled: true },
       );
-      if (ok) setInspectorOverrideDraft(nodeId, null);
+      if (ok) clearInspectorOverrideDrafts(inspectorOverrideDrafts, nodeId);
     } finally {
       setBusyAction(null);
     }
@@ -208,19 +223,11 @@ export function InspectorOverridesSection({
       const ok = await updateTypography({ clear_chapter_overrides: true }, true, {
         recompileIfCompiled: true,
       });
-      if (ok) clearInspectorOverrideDrafts();
+      if (ok) clearInspectorOverrideDrafts(inspectorOverrideDrafts);
     } finally {
       setBusyAction(null);
     }
   };
-
-  const overrideEntries = useMemo(
-    () =>
-      Object.entries(chapterOverrides)
-        .map(([k, ov]) => ({ nodeId: Number(k), override: ov }))
-        .filter((e) => Number.isFinite(e.nodeId)),
-    [chapterOverrides],
-  );
 
   const dropCapOptions = useMemo(() => {
     const ids = new Set(initials);
@@ -228,7 +235,7 @@ export function InspectorOverridesSection({
     return [
       { value: '__default__', label: t('inspector.overrideDefault') },
       ...[...ids].map((id) => {
-        const letter = inferInitialLetter(id);
+        const letter = initialLetters.get(id);
         const matches = Boolean(openingLetter && letter === openingLetter);
         return {
           value: id,
@@ -238,19 +245,19 @@ export function InspectorOverridesSection({
         };
       }),
     ];
-  }, [initials, selectedAssetId, openingLetter, t]);
+  }, [initials, initialLetters, selectedAssetId, openingLetter, t]);
 
   const activeListIndex =
     activeNodeId !== null ? overrideEntries.findIndex((e) => e.nodeId === activeNodeId) : -1;
 
   return (
     <>
-      {activeNodeId === null ? (
+      {activeNodeId === null || !volumeSettings ? (
         <div
           className={`${styles.overrideEditor} ${styles.overrideEditorEmpty}`}
           data-testid="override-editor-empty"
         >
-          <p className={styles.emptyHint}>{t('inspector.overridesEmpty')}</p>
+          <p className={styles.emptyHint}>{t(volumeSettings ? 'inspector.overridesEmpty' : 'common.loading')}</p>
         </div>
       ) : (
         <div
@@ -258,8 +265,9 @@ export function InspectorOverridesSection({
           data-testid={`override-editor-${activeNodeId}`}
         >
           <strong className={styles.overrideChapterTitle}>
-            {chapterTitleById.get(activeNodeId) ??
-              t('inspector.overrideFallbackTitle', { id: activeNodeId })}
+            {multipleBooks && `${book} · `}
+            {selectedOwner === undefined && `${t('pane.excludedTag')} · `}
+            {titleOf(activeNodeId)}
           </strong>
 
           <div className={styles.fields2}>
@@ -273,8 +281,9 @@ export function InspectorOverridesSection({
                 step={0.05}
                 unit={t('unit.pt')}
                 disabled={fieldsDisabled}
+                onPendingChange={setTyping}
                 testId="override-leading-input"
-                onChange={setLeading}
+                onChange={(leading_delta_pt) => updateDraft({ leading_delta_pt })}
               />
             </div>
             <QNumberInput
@@ -284,10 +293,12 @@ export function InspectorOverridesSection({
               min={bounds.tracking_em.min}
               max={bounds.tracking_em.max}
               step={0.005}
+              precision={4}
               unit={t('unit.em')}
               disabled={fieldsDisabled}
+              onPendingChange={setTyping}
               testId="override-tracking-input"
-              onChange={setTracking}
+              onChange={(tracking_em) => updateDraft({ tracking_em })}
             />
           </div>
 
@@ -298,12 +309,12 @@ export function InspectorOverridesSection({
                 ? t('inspector.overrideStartsWith', { letter: openingLetter })
                 : undefined
             }
-            value={dropCapAsset}
+            value={selectedAssetId ?? '__default__'}
             disabled={fieldsDisabled}
             userText
             testId="override-dropcap-select"
             options={dropCapOptions}
-            onChange={setDropCapAsset}
+            onChange={(id) => updateDraft({ drop_cap_asset: id === '__default__' ? null : id })}
           />
 
           <div className={styles.overrideNoteSlot}>
@@ -338,6 +349,7 @@ export function InspectorOverridesSection({
             <QButton
               variant="primary"
               size="xs"
+              disabled={!draft && !typing}
               busy={busyAction === 'apply'}
               held={busyAction !== 'apply' && (isBusy || held)}
               reserveBusyWidth
@@ -356,9 +368,16 @@ export function InspectorOverridesSection({
         activeIndex={activeListIndex}
         resetKey={resetKey}
         showMoreTestId="inspector-overrides-show-more"
-        renderRow={({ nodeId, override }) => {
-          const title =
-            chapterTitleById.get(nodeId) ?? t('inspector.overrideFallbackTitle', { id: nodeId });
+        renderRow={({ nodeId, override, printedBy }) => {
+          const title = titleOf(nodeId);
+          const foreign = printedBy !== undefined && printedBy !== activeVolumeId;
+          const status = foreign
+            ? t('inspector.overrideInactive')
+            : printedBy === undefined && chapterTitleById.has(nodeId) ? t('pane.excludedTag') : undefined;
+          const tune = [t('inspector.overrideTune'), title, multipleBooks && bookName(printedBy ?? activeVolumeId)]
+            .filter(Boolean).join(' · ');
+          const remove = [t('inspector.removeOverrideAria', { title }), multipleBooks && book, status]
+            .filter(Boolean).join(' · ');
           const parts: string[] = [];
           if (Math.abs(override.leading_delta_pt) > 1e-6) {
             parts.push(
@@ -383,24 +402,27 @@ export function InspectorOverridesSection({
               key={nodeId}
               title={title}
               current={activeNodeId === nodeId}
+              outcomeSlot={status && <QBadge tone="neutral">{status}</QBadge>}
               testId={`override-row-${nodeId}`}
               meta={<span>{parts.join(' · ')}</span>}
               actions={
                 <>
                   <QButton
-                    variant="ghost"
+                    variant={foreign ? 'secondary' : 'ghost'}
                     size="xs"
-                    icon={<SlidersHorizontal size={13} />}
-                    ariaLabel={t('inspector.overrideTune')}
-                    title={t('inspector.overrideTune')}
+                    icon={foreign ? undefined : <SlidersHorizontal size={13} />}
+                    ariaLabel={tune}
+                    title={tune}
                     onClick={() => onTuneChapter(nodeId)}
-                  />
+                  >
+                    {foreign && bookName(printedBy)}
+                  </QButton>
                   <QButton
                     variant="ghost"
                     size="xs"
                     icon={<Trash2 size={13} />}
-                    ariaLabel={t('inspector.removeOverrideAria', { title })}
-                    title={t('inspector.removeOverrideAria', { title })}
+                    ariaLabel={remove}
+                    title={remove}
                     testId={`override-delete-${nodeId}`}
                     busy={busyAction === nodeId}
                     held={busyAction !== nodeId && (isBusy || held)}
@@ -413,19 +435,32 @@ export function InspectorOverridesSection({
         }}
       />
 
-      {overrideEntries.length > 0 && (
+      {overrideEntries.length < entries.length && (
+        loading ? <QPendingSpinner pending variant="inline" label={t('pane.loadingChapters')} /> : (
+          <p className={styles.emptyHint} role="status">
+            {t('pane.loadChaptersFailed')}{' '}
+            {structure?.tree_truncated && (
+              <QButton variant="secondary" size="xs" onClick={() => setFailedOutline(null)}>
+                {t('pane.retryLoadChapters')}
+              </QButton>
+            )}
+          </p>
+        )
+      )}
+      {entries.length > 0 && (
         <div className={styles.clearAllRow}>
           <QButton
             variant="ghost"
             size="xs"
             icon={<Eraser size={12} />}
+            disabled={loading}
             busy={busyAction === 'clear'}
             held={busyAction !== 'clear' && (isBusy || held)}
             title={isBusy || held ? holdTip : undefined}
             testId="override-clear-all-btn"
             onClick={() => void handleClearAll()}
           >
-            {t('inspector.clearOverrides')}
+            {t('inspector.clearOverrides')}{multipleBooks && ` · ${book}`}
           </QButton>
         </div>
       )}

@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { DEFAULT_ACCENT_PRESET } from '@/theme/accents';
 import {
   BRAND_MARK_PATHS,
   BRAND_PAPER,
@@ -52,13 +53,8 @@ describe('Nip A tile builder', () => {
     expect(brandFaviconDataUrl('#1a2b3d')).not.toBe(url);
   });
 
-  it('keeps the static favicon equal to the builder output for its tile', () => {
-    const tile = /<rect [^>]*fill="(#[0-9a-f]{6})"/.exec(staticFavicon)?.[1];
-    expect(tile).toBeDefined();
-    const paths = (svg: string) => [...svg.matchAll(/<path d="([^"]+)" fill="([^"]+)"\/>/g)].map((m) => [m[1], m[2]]);
-    expect(paths(staticFavicon)).toHaveLength(3);
-    expect(paths(staticFavicon)).toEqual(paths(brandTileSvg(tile!)));
-    expect(staticFavicon).toContain('rx="14"');
+  it('uses the default light tile for the static favicon before Studio loads', () => {
+    expect(staticFavicon.trim().replace(/>\s+</g, '><')).toBe(brandTileSvg(DEFAULT_ACCENT_PRESET.lightFill));
   });
 
   it('normalizes computed colours to hex and rejects unreadable ones', () => {

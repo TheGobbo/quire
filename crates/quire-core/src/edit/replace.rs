@@ -8,12 +8,16 @@ use crate::model::{
     validate_text_field,
 };
 
-use super::markup::MAX_MARKUP_BYTES;
+use super::EditError;
+use super::capacity::{EditBudget, EditGrowth};
+use super::markup::{MAX_MARKUP_BYTES, check_markup_growth, escaped_text_bytes, markup_bytes};
+use super::scoped_captions::CaptionScope;
 use super::smarten::SmartRule;
 use super::{
     ActiveImageCaption, EditableImageCaption, ImageCaptionState, active_image_caption,
     image_caption_state, masked_paired_image_at, resolve_editable_image_caption,
 };
+use crate::archive::json_bytes;
 
 /// Stable identifier of one change occurrence inside a node's title or block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -25,14 +29,11 @@ pub struct ChangeOccurrence {
     pub node_id: NodeId,
     /// `None` means the node's title; `Some(idx)` means block index `idx`.
     #[serde(default)]
-    #[cfg_attr(feature = "schemars", schemars(description = "Block (null: title)."))]
+    #[cfg_attr(feature = "schemars", schemars(description = "Null for title."))]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub block_index: Option<usize>,
     /// 0-based index of this change among all unfiltered changes in the item (`DiffSegment.ordinal`).
-    #[cfg_attr(
-        feature = "schemars",
-        schemars(description = "0-based change ordinal.")
-    )]
+    #[cfg_attr(feature = "schemars", schemars(description = "Zero-based."))]
     pub ordinal: usize,
 }
 
@@ -42,7 +43,9 @@ pub struct ChangeOccurrence {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct DiffMark {
-    /// Index path into the block's inline AST (`inlines[i0]...`). Empty for titles/captions.
+    /// Path from the sampled block to this text. Quotes and lists prefix the child index,
+    /// tables prefix row (0 for headers, 1-based body) and column. Remaining indices follow
+    /// inline children. Titles and captions add no inline indices.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub leaf: Vec<usize>,
     pub start: usize,
@@ -135,6 +138,10 @@ impl SelectionFilter {
         })
     }
 
+    pub(super) fn is_only(&self) -> bool {
+        matches!(self.mode, SelectionMode::Only { .. })
+    }
+
     pub(super) fn allows_node(&self, node_id: NodeId) -> bool {
         match &self.mode {
             SelectionMode::All | SelectionMode::Skip(_) => true,
@@ -188,8 +195,12 @@ pub struct NodeMatchCount {
     pub title: String,
     pub count: usize,
     /// `true` when this entry aggregates a literary container's subtree.
+    /// In that case, `own_count` excludes descendants and counts only this node's title and blocks.
     #[serde(default)]
     pub is_container: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional))]
+    pub own_count: Option<usize>,
 }
 
 /// Which changed items a report carries as samples: optionally one node's only, optional block
@@ -214,18 +225,12 @@ pub struct SampleWindow {
     pub limit: usize,
     /// Optional inclusive starting block index filter.
     #[serde(default)]
-    #[cfg_attr(
-        feature = "schemars",
-        schemars(description = "Inclusive start block index.")
-    )]
+    #[cfg_attr(feature = "schemars", schemars(description = "Inclusive."))]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub block_start: Option<usize>,
     /// Optional exclusive ending block index filter.
     #[serde(default)]
-    #[cfg_attr(
-        feature = "schemars",
-        schemars(description = "Exclusive end block index.")
-    )]
+    #[cfg_attr(feature = "schemars", schemars(description = "Exclusive."))]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub block_end: Option<usize>,
 }
@@ -261,6 +266,10 @@ pub struct ReplaceOptions {
     #[serde(default)]
     #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
     pub samples: SampleWindow,
+    /// Match each placement of a shared image caption independently.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
+    pub caption_placements: bool,
     /// Specific change occurrences to exclude from this run.
     #[serde(default)]
     pub skip: Option<Vec<ChangeOccurrence>>,
@@ -478,9 +487,45 @@ fn head_on_word(chars: &[char], n: usize) -> String {
     s
 }
 
+/// Top-level image text trims the caption. Its editable leaf and nested
+/// blockquote text retain the original padding, including space-only edits.
+pub(super) struct CaptionTrim {
+    leading: usize,
+    start: usize,
+    end: usize,
+}
+
+impl CaptionTrim {
+    pub(super) fn for_text(text: &str, prefix: usize) -> Option<Self> {
+        let visible = text.trim();
+        if visible.len() == text.len() {
+            return None;
+        }
+        let leading = text[..text.len() - text.trim_start().len()]
+            .encode_utf16()
+            .count();
+        let start = prefix + leading;
+        Some(Self {
+            leading,
+            start,
+            end: start + visible.encode_utf16().count(),
+        })
+    }
+
+    pub(super) fn align(&self, segments: &mut [DiffSegment]) {
+        for segment in segments {
+            for pos in [&mut segment.plain_start, &mut segment.plain_end]
+                .into_iter()
+                .flatten()
+            {
+                *pos = (*pos).clamp(self.start, self.end) - self.leading;
+            }
+        }
+    }
+}
+
 /// Splits plain string `text` into unchanged runs and selected matches, tracking UTF-16 offsets,
-/// `ordinal`s, and `DiffMark`s. `trim_lead_utf16` and `trimmed_len_utf16` align `plain_start` /
-/// `plain_end` when `ReadableBlock.text` displays a trimmed view (such as image captions).
+/// `ordinal`s, and `DiffMark`s.
 #[allow(clippy::too_many_arguments)]
 fn replace_string_segments(
     text: &str,
@@ -492,8 +537,6 @@ fn replace_string_segments(
     filter: &SelectionFilter,
     ordinal_cursor: &mut usize,
     plain_utf16_base: usize,
-    trim_lead_utf16: usize,
-    trimmed_len_utf16: Option<usize>,
 ) -> Vec<DiffSegment> {
     let chars: Vec<char> = text.chars().collect();
     let mut utf16_at: Vec<usize> = Vec::with_capacity(chars.len() + 1);
@@ -517,16 +560,13 @@ fn replace_string_segments(
         }
         let u_start = utf16_at[start];
         let u_end = utf16_at[end];
-        let max_rel = trimmed_len_utf16.unwrap_or(acc);
-        let p_start = plain_utf16_base + u_start.saturating_sub(trim_lead_utf16).min(max_rel);
-        let p_end = plain_utf16_base + u_end.saturating_sub(trim_lead_utf16).min(max_rel);
         out.push(DiffSegment {
             text: chars[start..end].iter().collect(),
             after: Some(replace.to_string()),
             rule: None,
             ordinal: Some(ord),
-            plain_start: Some(p_start),
-            plain_end: Some(p_end),
+            plain_start: Some(plain_utf16_base + u_start),
+            plain_end: Some(plain_utf16_base + u_end),
             marks: vec![DiffMark {
                 leaf: Vec::new(),
                 start: u_start,
@@ -554,7 +594,7 @@ fn push_same_seg(out: &mut Vec<DiffSegment>, text: &str) {
 /// Deterministic find-and-replace across text blocks, titles, active `caption_override` entries,
 /// and source image captions for visible images appearing in scope. Enforces replacement caps,
 /// per-occurrence selection, exact inline/plain marks, semantic sample locations, container match
-/// sums, and zero-clone dry-runs.
+/// sums, and bounded dry-runs.
 pub fn replace_text(
     work: &mut Work,
     image_overrides: &mut BTreeMap<AssetId, ImageSpec>,
@@ -564,7 +604,7 @@ pub fn replace_text(
     opts: &ReplaceOptions,
     dry_run: bool,
 ) -> Result<ReplaceReport, String> {
-    replace_text_with_archive_overhead(
+    replace_text_with_budget(
         work,
         image_overrides,
         scope,
@@ -572,14 +612,13 @@ pub fn replace_text(
         replace,
         opts,
         dry_run,
-        0,
+        EditBudget::manuscript(work, image_overrides),
     )
+    .map_err(EditError::into_message)
 }
 
-/// Internal variant allowing `QuireSession` to include referenced custom assets and embedded fonts
-/// alongside `work.assets` when enforcing the whole-project archive size guard.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn replace_text_with_archive_overhead(
+pub(crate) fn replace_text_with_budget(
     work: &mut Work,
     image_overrides: &mut BTreeMap<AssetId, ImageSpec>,
     scope: Option<&[NodeId]>,
@@ -587,25 +626,29 @@ pub(crate) fn replace_text_with_archive_overhead(
     replace: &str,
     opts: &ReplaceOptions,
     dry_run: bool,
-    extra_archive_bytes: usize,
-) -> Result<ReplaceReport, String> {
+    budget: EditBudget<'_>,
+) -> Result<ReplaceReport, EditError> {
     if find.is_empty() {
-        return Err("find string must not be empty".into());
+        return Err(EditError::InvalidInput(
+            "find string must not be empty".into(),
+        ));
     }
     let find_chars = find.chars().count();
     if find_chars > MAX_FIND_REPLACE_CHARS {
         return Err(format!(
             "find text exceeds maximum length of {MAX_FIND_REPLACE_CHARS} characters (got {find_chars})"
-        ));
+        ).into());
     }
     let replace_chars = replace.chars().count();
     if replace_chars > MAX_FIND_REPLACE_CHARS {
         return Err(format!(
             "replace text exceeds maximum length of {MAX_FIND_REPLACE_CHARS} characters (got {replace_chars})"
-        ));
+        ).into());
     }
     if replace.contains('\0') {
-        return Err("replace text must not contain NUL bytes".into());
+        return Err(EditError::InvalidInput(
+            "replace text must not contain NUL bytes".into(),
+        ));
     }
 
     let filter = SelectionFilter::new(opts.skip.as_deref(), opts.only.as_deref())?;
@@ -615,48 +658,29 @@ pub(crate) fn replace_text_with_archive_overhead(
         None => None,
     };
 
-    // Validate caption, title, per-block byte limits, and whole-project archive growth up front
-    // on BOTH dry-run and apply so preview and apply agree and reject atomically without partial
-    // edits.
-    {
-        let mut checked: HashSet<AssetId> = HashSet::new();
-        let min_match_bytes = if opts.case_sensitive || find.is_ascii() {
-            find.len()
-        } else {
-            1
-        };
-        let manifest_delta_per_match =
-            json_escaped_str_len(replace).saturating_sub(min_match_bytes);
-        let mut growth_budget = if manifest_delta_per_match > 0 {
-            let binary_bytes = work
-                .assets
-                .total_bytes()
-                .saturating_add(extra_archive_bytes);
-            let remaining_total =
-                crate::policy::MAX_ARCHIVE_TOTAL_BYTES.saturating_sub(binary_bytes);
-            let limit = crate::policy::MAX_ARCHIVE_ENTRY_BYTES.min(remaining_total);
-            let limit_is_total = remaining_total < crate::policy::MAX_ARCHIVE_ENTRY_BYTES;
-            Some(ArchiveGrowthGuard {
-                projected_manifest_bytes: estimate_manifest_bytes(&work.tree, image_overrides),
-                limit,
-                limit_is_total,
-                delta_per_match: manifest_delta_per_match,
-            })
-        } else {
-            None
-        };
-        validate_replace_limits(
-            &work.tree,
-            expanded_scope.as_ref(),
-            image_overrides,
-            &mut checked,
-            find,
-            replace,
-            opts,
-            &filter,
-            growth_budget.as_mut(),
-        )?;
-    }
+    let mut captions = CaptionScope::new(
+        work,
+        image_overrides,
+        expanded_scope.as_ref(),
+        &filter,
+        opts.caption_placements,
+    );
+    let mut handled_overrides = captions.seen.clone();
+
+    let mut growth = EditGrowth::default();
+    validate_replace_limits(
+        &work.tree,
+        expanded_scope.as_ref(),
+        image_overrides,
+        &mut captions,
+        find,
+        replace,
+        opts,
+        &filter,
+        &mut growth,
+    )?;
+    growth.bytes += captions.placement_bytes(image_overrides)?;
+    budget.check(work, growth)?;
 
     let mut report = ReplaceReport {
         dry_run,
@@ -668,7 +692,6 @@ pub(crate) fn replace_text_with_archive_overhead(
         state_version: 0,
     };
     let mut cursor = SampleCursor::new(opts.samples);
-    let mut handled_overrides: HashSet<AssetId> = HashSet::new();
 
     #[allow(clippy::too_many_arguments)]
     fn walk(
@@ -715,8 +738,6 @@ pub(crate) fn replace_text_with_archive_overhead(
                                 filter,
                                 &mut ord,
                                 0,
-                                0,
-                                None,
                             );
                             report.samples.push(sample_from_segments(
                                 node.id,
@@ -842,6 +863,7 @@ pub(crate) fn replace_text_with_archive_overhead(
                 title: title_before,
                 count: own_count,
                 is_container,
+                own_count: is_container.then_some(own_count),
             });
 
             let children_sum = walk(
@@ -877,144 +899,13 @@ pub(crate) fn replace_text_with_archive_overhead(
         &mut cursor,
         &mut report,
     );
+    if !dry_run {
+        captions.commit(image_overrides);
+    }
     report.by_node.retain(|n| n.count > 0);
     report.samples_total = cursor.seen;
 
     Ok(report)
-}
-
-struct ArchiveGrowthGuard {
-    projected_manifest_bytes: usize,
-    limit: usize,
-    limit_is_total: bool,
-    delta_per_match: usize,
-}
-
-impl ArchiveGrowthGuard {
-    fn charge_matches(&mut self, matches: usize) -> Result<(), String> {
-        if matches == 0 || self.delta_per_match == 0 {
-            return Ok(());
-        }
-        self.projected_manifest_bytes = self
-            .projected_manifest_bytes
-            .saturating_add(matches.saturating_mul(self.delta_per_match));
-        if self.projected_manifest_bytes > self.limit {
-            let cap_mib = if self.limit_is_total {
-                crate::policy::MAX_ARCHIVE_TOTAL_BYTES / (1024 * 1024)
-            } else {
-                crate::policy::MAX_ARCHIVE_ENTRY_BYTES / (1024 * 1024)
-            };
-            return Err(format!(
-                "replacement would grow the project past the {cap_mib} MiB project archive limit"
-            ));
-        }
-        Ok(())
-    }
-}
-
-fn json_escaped_str_len(s: &str) -> usize {
-    let mut len = s.len();
-    for b in s.bytes() {
-        match b {
-            b'"' | b'\\' | b'\x08' | b'\x0C' | b'\n' | b'\r' | b'\t' => len += 1,
-            0x00..=0x1F => len += 5,
-            _ => {}
-        }
-    }
-    len
-}
-
-fn estimate_inlines_json_bytes(inlines: &[Inline]) -> usize {
-    let mut total = 2usize;
-    for inline in inlines {
-        total = total.saturating_add(match inline {
-            Inline::Text(s) | Inline::Superscript(s) | Inline::Subscript(s) => {
-                12usize.saturating_add(json_escaped_str_len(s))
-            }
-            Inline::Ruby { base, annotation } => 32usize
-                .saturating_add(json_escaped_str_len(base))
-                .saturating_add(json_escaped_str_len(annotation)),
-            Inline::Emphasis(ch) | Inline::Strong(ch) | Inline::Footnote(ch) => {
-                16usize.saturating_add(estimate_inlines_json_bytes(ch))
-            }
-            Inline::LineBreak => 12,
-        });
-    }
-    total
-}
-
-fn estimate_block_json_bytes(block: &Block) -> usize {
-    match block {
-        Block::Paragraph { content, .. } | Block::Heading { content, .. } => {
-            48usize.saturating_add(estimate_inlines_json_bytes(content))
-        }
-        Block::Preformatted { content, language } => 48usize
-            .saturating_add(estimate_inlines_json_bytes(content))
-            .saturating_add(language.as_deref().map_or(0, json_escaped_str_len)),
-        Block::SceneBreak => 24,
-        Block::BlockQuote(children) => children.iter().fold(32usize, |acc, child| {
-            acc.saturating_add(estimate_block_json_bytes(child))
-        }),
-        Block::List { items, .. } => items.iter().fold(48usize, |acc, item| {
-            acc.saturating_add(estimate_inlines_json_bytes(item))
-        }),
-        Block::Table { headers, rows } => {
-            let hdr = headers.iter().fold(48usize, |acc, cell| {
-                acc.saturating_add(estimate_inlines_json_bytes(cell))
-            });
-            rows.iter().fold(hdr, |acc, row| {
-                row.iter().fold(acc.saturating_add(4), |r_acc, cell| {
-                    r_acc.saturating_add(estimate_inlines_json_bytes(cell))
-                })
-            })
-        }
-        Block::Image {
-            asset_id,
-            alt,
-            caption,
-        } => 48usize
-            .saturating_add(json_escaped_str_len(&asset_id.0))
-            .saturating_add(json_escaped_str_len(alt))
-            .saturating_add(caption.as_deref().map_or(0, json_escaped_str_len)),
-    }
-}
-
-fn estimate_nodes_json_bytes(nodes: &[LiteraryNode]) -> usize {
-    let mut total = 2usize;
-    for node in nodes {
-        total = total
-            .saturating_add(64)
-            .saturating_add(json_escaped_str_len(&node.title))
-            .saturating_add(node.blocks.iter().fold(0usize, |acc, b| {
-                acc.saturating_add(estimate_block_json_bytes(b))
-            }))
-            .saturating_add(estimate_nodes_json_bytes(&node.children));
-    }
-    total
-}
-
-fn estimate_manifest_bytes(
-    nodes: &[LiteraryNode],
-    image_overrides: &BTreeMap<AssetId, ImageSpec>,
-) -> usize {
-    let mut total = 4_096usize.saturating_add(estimate_nodes_json_bytes(nodes));
-    for (id, spec) in image_overrides {
-        total = total
-            .saturating_add(64)
-            .saturating_add(json_escaped_str_len(&id.0))
-            .saturating_add(
-                spec.caption_override
-                    .as_deref()
-                    .map_or(0, json_escaped_str_len),
-            );
-        for (k, v) in &spec.occurrence_caption_overrides {
-            total = total
-                .saturating_add(16)
-                .saturating_add(json_escaped_str_len(k))
-                .saturating_add(json_escaped_str_len(v));
-        }
-    }
-    total
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1022,55 +913,13 @@ fn validate_replace_limits(
     nodes: &[LiteraryNode],
     scope: Option<&HashSet<NodeId>>,
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
-    checked: &mut HashSet<AssetId>,
+    checked: &mut CaptionScope,
     find: &str,
     replace: &str,
     opts: &ReplaceOptions,
     filter: &SelectionFilter,
-    mut growth_guard: Option<&mut ArchiveGrowthGuard>,
-) -> Result<(), String> {
-    let find_bytes = find.len();
-    let replace_bytes = replace.len();
-    let grows_bytes = replace_bytes > find_bytes;
-
-    #[allow(clippy::too_many_arguments)]
-    fn check_blocks(
-        node_id: NodeId,
-        blocks: &[Block],
-        image_overrides: &BTreeMap<AssetId, ImageSpec>,
-        checked: &mut HashSet<AssetId>,
-        find: &str,
-        replace: &str,
-        opts: &ReplaceOptions,
-        filter: &SelectionFilter,
-        grows_bytes: bool,
-        mut growth_guard: Option<&mut ArchiveGrowthGuard>,
-    ) -> Result<(), String> {
-        for (bidx, block) in blocks.iter().enumerate() {
-            if masked_paired_image_at(node_id, &[], blocks, bidx, image_overrides).is_some() {
-                continue;
-            }
-            let mut ord = 0usize;
-            check_single_block(
-                node_id,
-                bidx,
-                &[bidx],
-                block,
-                image_overrides,
-                checked,
-                find,
-                replace,
-                opts,
-                filter,
-                &mut ord,
-                grows_bytes,
-                false,
-                growth_guard.as_deref_mut(),
-            )?;
-        }
-        Ok(())
-    }
-
+    growth: &mut EditGrowth,
+) -> Result<(), EditError> {
     #[allow(clippy::too_many_arguments)]
     fn check_single_block(
         node_id: NodeId,
@@ -1078,17 +927,14 @@ fn validate_replace_limits(
         path: &[usize],
         block: &Block,
         image_overrides: &BTreeMap<AssetId, ImageSpec>,
-        checked: &mut HashSet<AssetId>,
+        checked: &mut CaptionScope,
         find: &str,
         replace: &str,
         opts: &ReplaceOptions,
         filter: &SelectionFilter,
         ord: &mut usize,
-        grows_bytes: bool,
-        must_advance_ord: bool,
-        mut growth_guard: Option<&mut ArchiveGrowthGuard>,
-    ) -> Result<(), String> {
-        let track_growth = growth_guard.is_some();
+        growth: &mut EditGrowth,
+    ) -> Result<(), EditError> {
         match block {
             Block::Image {
                 asset_id, caption, ..
@@ -1099,33 +945,18 @@ fn validate_replace_limits(
                     &occ_key,
                     caption.as_deref(),
                     image_overrides,
-                    checked,
+                    &checked.seen,
                 ) {
-                    ActiveImageCaption::OccurrenceOverride(ov) => {
-                        let mut cand = ov.to_string();
-                        let matches = replace_selected_in_string(
-                            &mut cand,
-                            find,
-                            replace,
-                            opts,
-                            node_id,
-                            Some(bidx),
-                            filter,
-                            ord,
-                        );
-                        if matches > 0 {
-                            let field = format!("caption_override on image '{}'", asset_id.0);
-                            validate_text_field(&cand, &field, MAX_IMAGE_CAPTION_CHARS)?;
-                            if let Some(guard) = growth_guard.as_deref_mut() {
-                                guard.charge_matches(matches)?;
-                            }
+                    active @ (ActiveImageCaption::OccurrenceOverride(ov)
+                    | ActiveImageCaption::Override(ov)
+                    | ActiveImageCaption::Source(ov)) => {
+                        let shared = matches!(active, ActiveImageCaption::Override(_));
+                        if shared && !opts.caption_placements {
+                            checked.seen.insert(asset_id.clone());
                         }
-                    }
-                    ActiveImageCaption::Override(ov) => {
-                        checked.insert(asset_id.clone());
-                        let mut cand = ov.to_string();
+                        let mut candidate = ov.to_owned();
                         let matches = replace_selected_in_string(
-                            &mut cand,
+                            &mut candidate,
                             find,
                             replace,
                             opts,
@@ -1134,48 +965,39 @@ fn validate_replace_limits(
                             filter,
                             ord,
                         );
-                        if matches > 0 {
-                            let field = format!("caption_override on image '{}'", asset_id.0);
-                            validate_text_field(&cand, &field, MAX_IMAGE_CAPTION_CHARS)?;
-                            if let Some(guard) = growth_guard.as_deref_mut() {
-                                guard.charge_matches(matches)?;
+                        if matches == 0 {
+                            if shared && opts.caption_placements {
+                                checked.record(asset_id, occ_key, ov, candidate);
                             }
+                            return Ok(());
                         }
-                    }
-                    ActiveImageCaption::Source(src) => {
-                        let mut cand = src.to_string();
-                        let matches = replace_selected_in_string(
-                            &mut cand,
-                            find,
-                            replace,
-                            opts,
-                            node_id,
-                            Some(bidx),
-                            filter,
-                            ord,
-                        );
-                        if matches > 0 {
-                            let src_chars = src.chars().count();
-                            let cand_chars = cand.chars().count();
-                            if cand.contains('\0')
-                                || (cand_chars > MAX_IMAGE_CAPTION_CHARS && cand_chars > src_chars)
+                        if matches!(active, ActiveImageCaption::Source(_)) {
+                            if candidate.contains('\0')
+                                || candidate.chars().count() > ov.chars().count()
                             {
                                 let field = format!("image caption on image '{}'", asset_id.0);
-                                validate_text_field(&cand, &field, MAX_IMAGE_CAPTION_CHARS)?;
+                                validate_text_field(&candidate, &field, MAX_IMAGE_CAPTION_CHARS)?;
                             }
-                            if let Some(guard) = growth_guard.as_deref_mut() {
-                                guard.charge_matches(matches)?;
-                            }
+                        } else {
+                            let field = format!("caption_override on image '{}'", asset_id.0);
+                            validate_text_field(&candidate, &field, MAX_IMAGE_CAPTION_CHARS)?;
+                        }
+                        if shared && opts.caption_placements {
+                            checked.record(asset_id, occ_key, ov, candidate);
+                        } else if shared && checked.split(asset_id) {
+                            growth.bytes += checked.copy_bytes(
+                                asset_id,
+                                &image_overrides[asset_id],
+                                &candidate,
+                            )?;
+                        } else {
+                            growth.text(ov, &candidate);
                         }
                     }
                     ActiveImageCaption::Hidden | ActiveImageCaption::None => {}
                 }
             }
             Block::BlockQuote(children) => {
-                // Keep ordinals synchronized across paragraphs and nested image captions even when
-                // `grows_bytes == false` so `skip`/`only` targets the exact same caption ordinals.
-                let advance_children =
-                    must_advance_ord || children.iter().any(Block::contains_image);
                 for (ci, child) in children.iter().enumerate() {
                     if masked_paired_image_at(node_id, path, children, ci, image_overrides)
                         .is_some()
@@ -1197,105 +1019,50 @@ fn validate_replace_limits(
                         opts,
                         filter,
                         ord,
-                        grows_bytes,
-                        advance_children,
-                        growth_guard.as_deref_mut(),
+                        growth,
                     )?;
                 }
             }
             Block::Paragraph { content, .. }
             | Block::Heading { content, .. }
             | Block::Preformatted { content, .. } => {
-                if grows_bytes || track_growth || must_advance_ord {
-                    let matches =
-                        count_selected_in_inlines(content, find, opts, node_id, bidx, filter, ord);
-                    if grows_bytes && matches > 0 {
-                        let delta = replace.len() - find.len();
-                        let base_bytes = super::markup::format_inlines_markup(content).len();
-                        let projected = base_bytes.saturating_add(matches.saturating_mul(delta));
-                        if projected > MAX_MARKUP_BYTES {
-                            return Err(format!(
-                                "replacement in node {} block {bidx} would exceed the {} KiB block limit",
-                                node_id.0,
-                                MAX_MARKUP_BYTES / 1024
-                            ));
-                        }
-                    }
-                    if let Some(guard) = growth_guard.as_deref_mut() {
-                        guard.charge_matches(matches)?;
-                    }
-                }
+                check_inlines(
+                    std::iter::once(content),
+                    matches!(block, Block::Preformatted { .. }),
+                    find,
+                    replace,
+                    opts,
+                    node_id,
+                    bidx,
+                    filter,
+                    ord,
+                    growth,
+                )?;
             }
-            Block::List { items, .. } => {
-                if grows_bytes || track_growth || must_advance_ord {
-                    let mut total_matches = 0usize;
-                    let mut base_bytes = 0usize;
-                    for item in items {
-                        total_matches +=
-                            count_selected_in_inlines(item, find, opts, node_id, bidx, filter, ord);
-                        if grows_bytes {
-                            base_bytes = base_bytes
-                                .saturating_add(super::markup::format_inlines_markup(item).len());
-                        }
-                    }
-                    if grows_bytes && total_matches > 0 {
-                        let delta = replace.len() - find.len();
-                        if base_bytes.saturating_add(total_matches.saturating_mul(delta))
-                            > MAX_MARKUP_BYTES
-                        {
-                            return Err(format!(
-                                "replacement in node {} block {bidx} would exceed the {} KiB block limit",
-                                node_id.0,
-                                MAX_MARKUP_BYTES / 1024
-                            ));
-                        }
-                    }
-                    if let Some(guard) = growth_guard {
-                        guard.charge_matches(total_matches)?;
-                    }
-                }
-            }
-            Block::Table { headers, rows } => {
-                if grows_bytes || track_growth || must_advance_ord {
-                    let mut total_matches = 0usize;
-                    let mut base_bytes = 0usize;
-                    for cell in headers {
-                        total_matches +=
-                            count_selected_in_inlines(cell, find, opts, node_id, bidx, filter, ord);
-                        if grows_bytes {
-                            base_bytes = base_bytes
-                                .saturating_add(super::markup::format_inlines_markup(cell).len());
-                        }
-                    }
-                    for row in rows {
-                        for cell in row {
-                            total_matches += count_selected_in_inlines(
-                                cell, find, opts, node_id, bidx, filter, ord,
-                            );
-                            if grows_bytes {
-                                base_bytes = base_bytes.saturating_add(
-                                    super::markup::format_inlines_markup(cell).len(),
-                                );
-                            }
-                        }
-                    }
-                    if grows_bytes && total_matches > 0 {
-                        let delta = replace.len() - find.len();
-                        if base_bytes.saturating_add(total_matches.saturating_mul(delta))
-                            > MAX_MARKUP_BYTES
-                        {
-                            return Err(format!(
-                                "replacement in node {} block {bidx} would exceed the {} KiB block limit",
-                                node_id.0,
-                                MAX_MARKUP_BYTES / 1024
-                            ));
-                        }
-                    }
-                    if let Some(guard) = growth_guard {
-                        guard.charge_matches(total_matches)?;
-                    }
-                }
-            }
+            Block::List { items, .. } => check_inlines(
+                items.iter(),
+                false,
+                find,
+                replace,
+                opts,
+                node_id,
+                bidx,
+                filter,
+                ord,
+                growth,
+            )?,
+            Block::Table { headers, rows } => check_inlines(
+                headers.iter().chain(rows.iter().flatten()),
+                false,
+                find,
+                replace,
+                opts,
+                node_id,
+                bidx,
+                filter,
+                ord,
+                growth,
+            )?,
             Block::SceneBreak => {}
         }
         Ok(())
@@ -1320,7 +1087,8 @@ fn validate_replace_limits(
                         return Err(format!(
                             "replacement would leave title on node {} empty",
                             node.id.0
-                        ));
+                        )
+                        .into());
                     }
                     let orig_chars = node.title.chars().count();
                     let cand_chars = cand.chars().count();
@@ -1330,23 +1098,32 @@ fn validate_replace_limits(
                         let field = format!("title on node {}", node.id.0);
                         validate_text_field(&cand, &field, MAX_PAGE_TITLE_CHARS)?;
                     }
-                    if let Some(guard) = growth_guard.as_deref_mut() {
-                        guard.charge_matches(matches)?;
+                    growth.text(&node.title, &cand);
+                    if !node.children.is_empty() {
+                        growth.titles.insert(node.id, cand);
                     }
                 }
             }
-            check_blocks(
-                node.id,
-                &node.blocks,
-                image_overrides,
-                checked,
-                find,
-                replace,
-                opts,
-                filter,
-                grows_bytes,
-                growth_guard.as_deref_mut(),
-            )?;
+            for (bidx, block) in node.blocks.iter().enumerate() {
+                if masked_paired_image_at(node.id, &[], &node.blocks, bidx, image_overrides)
+                    .is_none()
+                {
+                    check_single_block(
+                        node.id,
+                        bidx,
+                        &[bidx],
+                        block,
+                        image_overrides,
+                        checked,
+                        find,
+                        replace,
+                        opts,
+                        filter,
+                        &mut 0,
+                        growth,
+                    )?;
+                }
+            }
         }
         validate_replace_limits(
             &node.children,
@@ -1357,9 +1134,59 @@ fn validate_replace_limits(
             replace,
             opts,
             filter,
-            growth_guard.as_deref_mut(),
+            growth,
         )?;
     }
+    Ok(())
+}
+
+/// Measure the actual edit, including case-folded matches, removed markup,
+/// line breaks becoming text, and normalized preformatted content. Only one
+/// changed inline run needs scratch space at a time.
+#[allow(clippy::too_many_arguments)]
+fn check_inlines<'a>(
+    runs: impl Iterator<Item = &'a Vec<Inline>> + Clone,
+    preformatted: bool,
+    find: &str,
+    replace: &str,
+    opts: &ReplaceOptions,
+    node_id: NodeId,
+    bidx: usize,
+    filter: &SelectionFilter,
+    ord: &mut usize,
+    growth: &mut EditGrowth,
+) -> Result<(), EditError> {
+    let mut delta = 0i64;
+    for run in runs.clone() {
+        let Some(plan) = selected_inline_edits(run, find, opts, node_id, bidx, filter, ord) else {
+            continue;
+        };
+        if !preformatted
+            && opts.case_sensitive
+            && !replace.is_empty()
+            && matches!(run.as_slice(), [Inline::Text(_)])
+        {
+            delta += plan.matches as i64 * (escaped_text_bytes(replace) - escaped_text_bytes(find));
+            growth.bytes += plan.matches as i64 * (json_bytes(replace) - json_bytes(find));
+        } else {
+            // Bound the scratch allocation before expanding repeated matches.
+            let inserted = plan.matches as i64 * replace.len() as i64;
+            if inserted - plan.removed_bytes > MAX_MARKUP_BYTES as i64 {
+                let before: i64 = runs.clone().map(|r| markup_bytes(r)).sum();
+                if inserted > before {
+                    super::markup::check_markup_size(inserted)?;
+                }
+            }
+            let mut candidate = run.clone();
+            apply_inline_edits(&mut candidate, replace, plan);
+            if preformatted {
+                candidate = crate::model::normalize_preformatted(candidate);
+            }
+            delta += markup_bytes(&candidate) - markup_bytes(run);
+            growth.bytes += json_bytes(&candidate) - json_bytes(run);
+        }
+    }
+    check_markup_growth(runs, delta)?;
     Ok(())
 }
 
@@ -1402,6 +1229,14 @@ struct FlattenedScope {
     leaf_paths: Vec<Vec<usize>>,
 }
 
+/// Literal search lowercases one scalar at a time, preserving expansions and source offsets.
+/// Unicode SpecialCasing.txt gives final sigma a contextual lowercase form. Fold that form
+/// to the same scalar as medial sigma (CaseFolding.txt, U+03C2) even at a substring edge.
+fn search_lowercase(ch: char) -> std::char::ToLowercase {
+    let ch = if ch == 'ς' { 'σ' } else { ch };
+    ch.to_lowercase()
+}
+
 /// Fast pre-check so non-matching blocks skip flattening and char-owner allocation completely.
 fn str_may_contain_needle(haystack: &str, find: &str, case_sensitive: bool) -> bool {
     if find.is_empty() || haystack.is_empty() {
@@ -1415,7 +1250,8 @@ fn str_may_contain_needle(haystack: &str, find: &str, case_sensitive: bool) -> b
         let hb = haystack.as_bytes();
         return hb.len() >= fb.len() && hb.windows(fb.len()).any(|w| w.eq_ignore_ascii_case(fb));
     }
-    haystack.to_lowercase().contains(&find.to_lowercase())
+    let folded = |s: &str| s.chars().flat_map(search_lowercase).collect::<String>();
+    folded(haystack).contains(&folded(find))
 }
 
 fn inlines_may_contain_needle(inlines: &[Inline], find: &str, case_sensitive: bool) -> bool {
@@ -1728,6 +1564,21 @@ fn replace_block_segments(
     )
 }
 
+/// Carry the route through the enclosing block without changing full-block text offsets.
+fn append_segments(out: &mut Vec<DiffSegment>, segments: Vec<DiffSegment>, path: &[usize]) {
+    for mut segment in segments {
+        if segment.after.is_none() {
+            push_same_seg(out, &segment.text);
+            continue;
+        }
+        for mark in &mut segment.marks {
+            mark.leaf.extend_from_slice(path);
+            mark.leaf.rotate_right(path.len());
+        }
+        out.push(segment);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn replace_block_segments_inner(
     block: &Block,
@@ -1788,13 +1639,7 @@ fn replace_block_segments_inner(
                     ordinal_cursor,
                     pos,
                 );
-                for seg in segs {
-                    if seg.after.is_none() {
-                        push_same_seg(&mut out, &seg.text);
-                    } else {
-                        out.push(seg);
-                    }
-                }
+                append_segments(&mut out, segs, &[idx]);
                 pos = next_pos;
             }
             out
@@ -1802,7 +1647,8 @@ fn replace_block_segments_inner(
         Block::Table { headers, rows } => {
             let mut out = Vec::new();
             let mut pos = plain_utf16_base;
-            let emit_row = |cells: &[Vec<Inline>],
+            let emit_row = |row: usize,
+                            cells: &[Vec<Inline>],
                             ord_cur: &mut usize,
                             out: &mut Vec<DiffSegment>,
                             pos: &mut usize| {
@@ -1814,18 +1660,12 @@ fn replace_block_segments_inner(
                     let (segs, next_pos) = replace_inlines_segments(
                         cell, find, replace, opts, node_id, bidx, filter, ord_cur, *pos,
                     );
-                    for seg in segs {
-                        if seg.after.is_none() {
-                            push_same_seg(out, &seg.text);
-                        } else {
-                            out.push(seg);
-                        }
-                    }
+                    append_segments(out, segs, &[row, ci]);
                     *pos = next_pos;
                 }
             };
             if !headers.is_empty() {
-                emit_row(headers, ordinal_cursor, &mut out, &mut pos);
+                emit_row(0, headers, ordinal_cursor, &mut out, &mut pos);
                 if !rows.is_empty() {
                     push_same_seg(&mut out, "\n");
                     pos += 1;
@@ -1836,7 +1676,7 @@ fn replace_block_segments_inner(
                     push_same_seg(&mut out, "\n");
                     pos += 1;
                 }
-                emit_row(row, ordinal_cursor, &mut out, &mut pos);
+                emit_row(ri + 1, row, ordinal_cursor, &mut out, &mut pos);
             }
             out
         }
@@ -1848,17 +1688,6 @@ fn replace_block_segments_inner(
             let header = format!("[Image: {}]", asset_id.0);
             let mut pos = plain_utf16_base + header.encode_utf16().count();
             let mut out = vec![same_segment(header)];
-            let trim_params = |raw: &str| -> (usize, Option<usize>) {
-                if in_blockquote {
-                    // `Block::plain_text()` inside a BlockQuote does not trim source captions.
-                    (0, None)
-                } else {
-                    let lead_bytes = raw.len() - raw.trim_start().len();
-                    let lead_u16 = raw[..lead_bytes].encode_utf16().count();
-                    let trimmed_u16 = raw.trim().encode_utf16().count();
-                    (lead_u16, Some(trimmed_u16))
-                }
-            };
             let occ_key = ImageSpec::occurrence_key_path(node_id, path);
             match active_image_caption(
                 asset_id,
@@ -1867,12 +1696,12 @@ fn replace_block_segments_inner(
                 image_overrides,
                 handled_overrides,
             ) {
-                ActiveImageCaption::Hidden => {}
-                ActiveImageCaption::OccurrenceOverride(ov) | ActiveImageCaption::Override(ov) => {
+                ActiveImageCaption::OccurrenceOverride(ov)
+                | ActiveImageCaption::Override(ov)
+                | ActiveImageCaption::Source(ov) => {
                     push_same_seg(&mut out, ": ");
                     pos += 2;
-                    let (lead_u16, trimmed_u16) = trim_params(ov);
-                    for seg in replace_string_segments(
+                    let mut segments = replace_string_segments(
                         ov,
                         find,
                         replace,
@@ -1882,48 +1711,20 @@ fn replace_block_segments_inner(
                         filter,
                         ordinal_cursor,
                         pos,
-                        lead_u16,
-                        trimmed_u16,
-                    ) {
-                        if seg.after.is_none() {
-                            push_same_seg(&mut out, &seg.text);
-                        } else {
-                            out.push(seg);
-                        }
+                    );
+                    if !in_blockquote && let Some(trim) = CaptionTrim::for_text(ov, pos) {
+                        trim.align(&mut segments);
                     }
+                    append_segments(&mut out, segments, &[]);
                 }
-                ActiveImageCaption::Source(c) => {
-                    push_same_seg(&mut out, ": ");
-                    pos += 2;
-                    let (lead_u16, trimmed_u16) = trim_params(c);
-                    for seg in replace_string_segments(
-                        c,
-                        find,
-                        replace,
-                        opts,
-                        node_id,
-                        Some(bidx),
-                        filter,
-                        ordinal_cursor,
-                        pos,
-                        lead_u16,
-                        trimmed_u16,
-                    ) {
-                        if seg.after.is_none() {
-                            push_same_seg(&mut out, &seg.text);
-                        } else {
-                            out.push(seg);
-                        }
-                    }
-                }
-                ActiveImageCaption::None => {
-                    if matches!(
-                        image_caption_state(image_overrides, asset_id, &occ_key),
-                        ImageCaptionState::Source
-                    ) && !alt.is_empty()
-                    {
-                        push_same_seg(&mut out, &format!(" (alt: {alt})"));
-                    }
+                ActiveImageCaption::Hidden | ActiveImageCaption::None => {
+                    return vec![same_segment(super::image_review_text(
+                        image_overrides,
+                        asset_id,
+                        &occ_key,
+                        caption.as_deref(),
+                        alt,
+                    ))];
                 }
             }
             out
@@ -1937,7 +1738,13 @@ fn replace_block_segments_inner(
                 if idx > 0 {
                     pos += 1;
                 }
-                let child_plain_len = child.plain_text().encode_utf16().count();
+                let mut child_path = Vec::with_capacity(path.len() + 1);
+                child_path.extend_from_slice(path);
+                child_path.push(idx);
+                let child_plain_len =
+                    super::quote_text(node_id, &mut child_path, child, image_overrides)
+                        .encode_utf16()
+                        .count();
                 if masked_paired_image_at(node_id, path, children, idx, image_overrides).is_some() {
                     pos += child_plain_len;
                     continue;
@@ -1951,9 +1758,6 @@ fn replace_block_segments_inner(
                     emitted_any = true;
                     continue;
                 }
-                let mut child_path = Vec::with_capacity(path.len() + 1);
-                child_path.extend_from_slice(path);
-                child_path.push(idx);
                 let child_segs = replace_block_segments_inner(
                     child,
                     image_overrides,
@@ -1970,21 +1774,17 @@ fn replace_block_segments_inner(
                     true,
                 );
                 pos += child_plain_len;
-                for seg in child_segs {
-                    if seg.after.is_none() {
-                        push_same_seg(&mut out, &seg.text);
-                    } else {
-                        out.push(seg);
-                    }
+                append_segments(&mut out, child_segs, &[idx]);
+                if !opts.caption_placements {
+                    mark_image_overrides_seen(
+                        node_id,
+                        &child_path,
+                        child,
+                        image_overrides,
+                        handled_overrides,
+                        &mut local_handled,
+                    );
                 }
-                mark_image_overrides_seen(
-                    node_id,
-                    &child_path,
-                    child,
-                    image_overrides,
-                    handled_overrides,
-                    &mut local_handled,
-                );
                 emitted_any = true;
             }
             for id in local_handled {
@@ -2135,7 +1935,7 @@ fn count_selected_in_block(
                     ordinal_cursor,
                 ),
                 ActiveImageCaption::Override(ov) => {
-                    if handled_overrides.insert(asset_id.clone()) {
+                    if !opts.caption_placements && handled_overrides.insert(asset_id.clone()) {
                         newly_handled.push(asset_id.clone());
                     }
                     count_selected_in_string(
@@ -2285,6 +2085,25 @@ fn replace_selected_in_block(
             asset_id, caption, ..
         } => {
             let occ_key = ImageSpec::occurrence_key_path(node_id, path);
+            // Preflight staged the per-placement edits against the original caption.
+            // Keep it intact until the last duplicate has consumed its ordinals.
+            if opts.caption_placements
+                && let ImageCaptionState::Override(text) =
+                    image_caption_state(image_overrides, asset_id, &occ_key)
+            {
+                if text.trim().is_empty() {
+                    return 0;
+                }
+                return count_selected_in_string(
+                    text,
+                    find,
+                    opts,
+                    node_id,
+                    Some(bidx),
+                    filter,
+                    ordinal_cursor,
+                );
+            }
             match resolve_editable_image_caption(
                 asset_id,
                 &occ_key,
@@ -2332,30 +2151,60 @@ fn replace_selected_in_inlines(
     filter: &SelectionFilter,
     ordinal_cursor: &mut usize,
 ) -> usize {
+    let Some(plan) =
+        selected_inline_edits(inlines, find, opts, node_id, bidx, filter, ordinal_cursor)
+    else {
+        return 0;
+    };
+    let count = plan.matches;
+    apply_inline_edits(inlines, replace, plan);
+    count
+}
+
+struct InlineEdits {
+    scopes: Vec<FlattenedScope>,
+    scope_ranges: Vec<Vec<(usize, usize)>>,
+    matches: usize,
+    removed_bytes: i64,
+}
+
+fn selected_inline_edits(
+    inlines: &[Inline],
+    find: &str,
+    opts: &ReplaceOptions,
+    node_id: NodeId,
+    bidx: usize,
+    filter: &SelectionFilter,
+    ordinal_cursor: &mut usize,
+) -> Option<InlineEdits> {
     if !inlines_may_contain_needle(inlines, find, opts.case_sensitive) {
-        return 0;
+        return None;
     }
-
     let (scopes, all_matches, _) = find_inline_matches_in_reading_order(inlines, find, opts, 0);
-    if all_matches.is_empty() {
-        return 0;
-    }
-
-    let mut scope_ranges: Vec<Vec<(usize, usize)>> = vec![Vec::new(); scopes.len()];
-    let mut applied = 0usize;
+    let mut plan = InlineEdits {
+        scope_ranges: vec![Vec::new(); scopes.len()],
+        scopes,
+        matches: 0,
+        removed_bytes: 0,
+    };
     for m in all_matches {
         let ord = *ordinal_cursor;
         *ordinal_cursor += 1;
-        if !filter.allows(node_id, Some(bidx), ord) {
-            continue;
+        if filter.allows(node_id, Some(bidx), ord) {
+            plan.matches += 1;
+            plan.removed_bytes += m.matched_text.len() as i64;
+            plan.scope_ranges[m.scope_idx].push((m.c_start, m.c_end));
         }
-        applied += 1;
-        scope_ranges[m.scope_idx].push((m.c_start, m.c_end));
     }
-    if applied == 0 {
-        return 0;
-    }
+    (plan.matches > 0).then_some(plan)
+}
 
+fn apply_inline_edits(inlines: &mut Vec<Inline>, replace: &str, plan: InlineEdits) {
+    let InlineEdits {
+        scopes,
+        scope_ranges,
+        ..
+    } = plan;
     type LeafTextEdits = Vec<Vec<(usize, usize, String)>>;
     type ScopeEditPlan = (LeafTextEdits, Vec<Option<String>>);
 
@@ -2507,7 +2356,6 @@ fn replace_selected_in_inlines(
         let mut cursor = 0usize;
         apply_edits(inlines, &text_edits, &lb_edits, &mut cursor);
     }
-    applied
 }
 
 /// Returns non-overlapping `(char_start, char_end)` match ranges in `s`, handling Unicode
@@ -2533,7 +2381,7 @@ pub(super) fn find_match_char_ranges(
     let needle: Vec<char> = if case_sensitive {
         find.chars().collect()
     } else {
-        find.to_lowercase().chars().collect()
+        find.chars().flat_map(search_lowercase).collect()
     };
     if needle.is_empty() {
         return Vec::new();
@@ -2550,9 +2398,9 @@ pub(super) fn find_match_char_ranges(
             is_char_end.push(true);
             continue;
         }
-        let lower: Vec<char> = ch.to_lowercase().collect();
-        let last_idx = lower.len().saturating_sub(1);
-        for (k, lc) in lower.into_iter().enumerate() {
+        let lower = search_lowercase(ch);
+        let last_idx = lower.len() - 1;
+        for (k, lc) in lower.enumerate() {
             folded.push(lc);
             orig_char_idx.push(ci);
             is_char_start.push(k == 0);

@@ -2,11 +2,8 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import type { ReplaceManuscriptStageReport } from '@/client/types';
-import { createTranslator, I18nProvider, type LocaleMessages } from '@/i18n';
-import deMessages from '@/i18n/locales/de.json';
-import esMessages from '@/i18n/locales/es.json';
-import frMessages from '@/i18n/locales/fr.json';
-import ptBrMessages from '@/i18n/locales/pt-BR.json';
+import { createTranslator, I18nProvider } from '@/i18n';
+import { testCatalogs } from '@/i18n/testCatalogs';
 import {
   buildApplyReplaceArgs,
   DEFAULT_REPLACE_STAGE_OPTIONS,
@@ -15,14 +12,6 @@ import {
   ReplaceSourceBody,
   splitReplaceImportWarnings,
 } from './ReplaceSourceBody';
-
-const CATALOGS: Record<'en' | 'pt-BR' | 'es' | 'fr' | 'de', LocaleMessages | null> = {
-  en: null,
-  'pt-BR': ptBrMessages as LocaleMessages,
-  es: esMessages as LocaleMessages,
-  fr: frMessages as LocaleMessages,
-  de: deMessages as LocaleMessages,
-};
 
 function makeEmptyReport(): ReplaceManuscriptStageReport {
   return {
@@ -123,7 +112,7 @@ describe('ReplaceSourceBody helpers', () => {
     ).toBe(true);
   });
 
-  it('localizes structured import warnings across all 5 locales without leaking keys or em-dashes', () => {
+  it('localizes structured import warnings in every locale without leaking keys or em-dashes', () => {
     const report = {
       import_warnings: ['raw fallback'],
       structured_import_warnings: [
@@ -142,8 +131,7 @@ describe('ReplaceSourceBody helpers', () => {
       ],
     };
 
-    for (const locale of ['en', 'pt-BR', 'es', 'fr', 'de'] as const) {
-      const i18n = createTranslator(locale, CATALOGS[locale]);
+    for (const { i18n } of testCatalogs) {
       const lines = localizeReplaceImportWarnings(report, i18n);
       expect(lines).toHaveLength(2);
       for (const line of lines) {
@@ -153,7 +141,7 @@ describe('ReplaceSourceBody helpers', () => {
     }
   });
 
-  it('renders omitted conflict/chrome counts and stale-preview refresh notice across all 5 locales', () => {
+  it('renders omitted conflict/chrome counts and checks the stale-preview notice in every locale', () => {
     const report: ReplaceManuscriptStageReport = {
       stage_id: 'replace-9',
       state_version: 4,
@@ -229,15 +217,14 @@ describe('ReplaceSourceBody helpers', () => {
     expect(html).toContain('data-testid="replace-source-stale-notice"');
     expect(html).not.toContain('replace-preview-review');
 
-    for (const locale of ['en', 'pt-BR', 'es', 'fr', 'de'] as const) {
-      const i18n = createTranslator(locale, CATALOGS[locale]);
+    for (const { i18n } of testCatalogs) {
       const notice = i18n.t('replaceSource.stalePreviewRefreshed');
       expect(notice).not.toContain('replaceSource.');
       expect(notice).not.toContain('—');
     }
   });
 
-  it('renders review rows with decisions and omitted count across all 5 locales without leaking keys or em-dashes', () => {
+  it('renders review rows with decisions and omitted count in every locale without leaking keys or em-dashes', () => {
     const report: ReplaceManuscriptStageReport = {
       ...makeEmptyReport(),
       matched_chapters: 2,
@@ -277,8 +264,7 @@ describe('ReplaceSourceBody helpers', () => {
       review_rows_omitted: 3,
     };
 
-    for (const locale of ['en', 'pt-BR', 'es', 'fr', 'de'] as const) {
-      const messages = CATALOGS[locale];
+    for (const { locale, messages, i18n } of testCatalogs) {
       const html = renderToStaticMarkup(
         createElement(I18nProvider, {
           initialLocale: locale,
@@ -295,7 +281,6 @@ describe('ReplaceSourceBody helpers', () => {
           }),
         }),
       );
-      const i18n = createTranslator(locale, messages);
       expect(html).toContain('data-testid="replace-preview-review"');
       expect(html).toContain('data-testid="replace-review-row-0"');
       expect(html).toContain('data-row-id="chapter:2-&gt;1"');

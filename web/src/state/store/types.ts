@@ -11,6 +11,7 @@ import type {
   BookDiagnostics,
   BootProgress,
   OversizeErrorDetails,
+  ChapterOverridePatch,
   ChapterPreview,
   ChapterView,
   CombineInput,
@@ -19,7 +20,9 @@ import type {
   ExportManuscriptInput,
   ExportPresetArgs,
   FontRegisterResult,
+  FontUploadName,
   ImageDiagnostic,
+  ImageOccurrenceCaption,
   ImageSpecPatch,
   ImposedOutput,
   ImpositionPatch,
@@ -31,6 +34,7 @@ import type {
   PhysicalSplitSpec,
   PresetApplied,
   PresetExported,
+  PrintExport,
   ProjectCapabilities,
   QuireClient,
   ReplaceManuscriptStageOptions,
@@ -41,8 +45,8 @@ import type {
   RuntimeInfo,
   SmartRule,
   SmartTypographyOptions,
-  StagedBatchFilePayload,
   StructureReport,
+  StructuredWarning,
   TextFormat,
   TypographyCleanReport,
   TypographyPatch,
@@ -51,6 +55,7 @@ import type {
 import type { ReleaseManifest } from '@/client/version';
 import type { I18nContextValue } from '@/i18n';
 import type { ToastNotice } from '@/ui';
+import type { RenderedSheets } from './renderedSheets';
 
 export type RibbonTabId = 'file' | 'structure' | 'edit' | 'typeset' | 'impose';
 export type CanvasViewMode = 'spread' | 'edit' | 'imposed';
@@ -59,6 +64,7 @@ export type LeftPaneTab = 'literary' | 'physical';
 export type RightToolPanel = 'smart' | 'find' | null;
 export type AppRoute = 'studio' | 'download';
 export type BusyKind = 'structural' | 'preview';
+export type ManuscriptDownload = ManuscriptExportReport & { filename: string };
 
 /** A Settings section another surface can open directly. */
 export type SettingsFocus = 'diagnostics' | 'memory';
@@ -76,9 +82,13 @@ export interface HeldExportImposed {
 }
 
 /** Non-default download target gated by the export preflight (e.g. Signatures Map downloads). */
-export type ExportPreflightDelivery =
+export type ExportPreflightDelivery = (
   | { type: 'signature'; signatureIndex: number }
-  | { type: 'all_signatures_zip' };
+  | { type: 'all_signatures_zip' }
+) & {
+  /** Absent until the initial safety checks allow rendering the requested file. */
+  file?: PrintExport;
+};
 
 /**
  * An open export preflight. An Imposed PDF preflight holds the sheets it decided from, so every
@@ -91,13 +101,19 @@ export interface ExportPreflightState {
   delivery?: ExportPreflightDelivery;
 }
 
+/** Only the findings follow the reader into the Inspector. Release the download bytes. */
+export interface InspectorPrintReport {
+  target: number | 'zip';
+  warnings: StructuredWarning[];
+}
+
 /** `returnToBookOptions` reopens Book Options when Book Pages closes. */
 export type PageDesignTarget = (
   | { kind: 'title_page' }
   | { kind: 'divider_page'; nodeId: number; title: string }
   | { kind: 'added_page'; id: string }
   | { kind: 'end_page' }
-) & { returnToBookOptions?: boolean };
+) & { returnToBookOptions?: boolean; openArtwork?: boolean };
 
 /**
  * Workspace dialogs that never stack: opening one replaces the active one, and closing a kind
@@ -111,7 +127,7 @@ export type StudioModal =
   | { kind: 'replaceSource' }
   /** `returnToBookOptions` reopens Book Options when Assets closes. */
   | { kind: 'assets'; returnToBookOptions: boolean }
-  | { kind: 'images' }
+  | { kind: 'images'; target?: { assetId: string; occurrenceKey?: string } }
   | { kind: 'bookOptions' }
   | { kind: 'imposeOptions' }
   /** `returnToImposeOptions` reopens Impose Options when the Signatures Map closes. */
@@ -128,7 +144,7 @@ export interface EditTextMark {
   /** Stable occurrence key (`${nodeId}:${blockIndex ?? 'title'}:${ordinal}`). */
   key: string;
   nodeId: number;
-  blockIndex: number;
+  blockIndex: number | null;
   ordinal: number;
   leaf?: readonly number[];
   start: number;
@@ -159,11 +175,9 @@ export interface EditToolState {
   caseSensitive: boolean;
   wholeWord: boolean;
   includeTitles: boolean;
-  currentChapterOnly: boolean;
+  scope: 'manuscript' | 'book' | 'chapter';
   /** Rules currently enabled for Smart Typography (all 7 enabled by default). */
   enabledRules: SmartRule[];
-  /** Active rule filter in Smart Typography review (`'all'` or a specific rule). */
-  activeRuleFilter: SmartRule | 'all';
   /** Skipped occurrence keys (`${nodeId}:${blockIndex ?? 'title'}:${ordinal}`) for the active scan. */
   skippedKeys: string[];
   /** Chapter title announced when a rescan had to drop stale skips after an edit/apply. */
@@ -172,8 +186,8 @@ export interface EditToolState {
   currentOccurrenceKey: string | null;
   /** Match counts per node ID (including container subtree sums) shown as badges in LeftPane. */
   nodeMatchCounts: Record<number, number>;
-  /** Exact inline review marks for the active chapter keyed by block index. */
-  activeChapterMarks: Record<number, EditTextMark[]>;
+  /** Review marks for the active chapter, keyed by block index or title. */
+  activeChapterMarks: Record<number, EditTextMark[]> & { title?: EditTextMark[] };
   /** `by_rule` counts from the latest Smart Typography dry run. */
   smartByRule: Partial<Record<SmartRule, number>>;
   /** First example pair per rule from the latest Smart Typography dry run. */
@@ -201,14 +215,23 @@ export interface EditToolState {
 
 export interface InspectorPeekItem {
   kind: 'spread' | 'text';
+  /** Original finding index when several rows can refer to the same paragraph or page. */
+  row?: number;
   page?: number;
   nodeId?: number;
   blockIndex?: number;
 }
 
 export interface InspectorPeekState {
+  /** Reveal the last finding visited on return. */
+  section?: InspectorTabId;
   items: InspectorPeekItem[];
   index: number;
+}
+
+export interface StagedImageBatch {
+  report: AssetBatchStageReport;
+  discard: () => Promise<boolean>;
 }
 
 export type ApplyBookAssetBatchResult =
@@ -219,23 +242,52 @@ export type ApplyReplaceManuscriptResult = { ok: true } | { ok: false; code?: st
 
 export type CompileState = 'idle' | 'compiling' | 'imposing' | 'ready' | 'error';
 
+export interface TestPrintReport {
+  filename: string;
+  warnings: string[];
+}
+
+export interface FontUploadItem {
+  file: File;
+  key?: string;
+  /** A reviewed filename, null for an ambiguous target, or absent for an unapproved upload. */
+  existing?: string | null;
+}
+
 export type RegisterFontOutcome =
   | { status: 'ok'; result: FontRegisterResult }
-  | { status: 'conflict'; message: string };
+  | { status: 'conflict'; message: string }
+  | { status: 'rejected'; error: unknown };
+
+/** A follow-up edit can use only the revision acknowledged by its predecessor. */
+export interface BookEditGuard {
+  expectedStateVersion: number;
+  onApplied: (version: number) => void;
+  /** Stop the sequence and describe the incomplete operation after a stale or uncertain write. */
+  onInterrupted?: () => string;
+}
+
+/* Only an active field that can show the reason can acknowledge delivery. */
+export type FieldRefusal = (message: string, field?: string) => boolean | void;
+export type TypographyResolver = (ok: boolean, message?: string, field?: string) => boolean;
 
 export interface PendingTypography {
+  guard?: BookEditGuard;
   gen: number;
   patch: TypographyPatch;
-  autoPreview: boolean;
+  preview: 'live' | 'onClose' | 'off';
   /** Keep a compiled book compiled in place instead of dropping back to Quick Preview. */
   recompile?: boolean;
   /** Settings shown before this queue entry's first optimistic apply (rollback fallback). */
   snapshot: VolumeSettingsView | null;
-  /** Resolvers for callers whose patches were merged into this pending entry. */
-  resolvers: Array<(ok: boolean) => void>;
+  /** Only independent calls can be separated after an atomic validation refusal. */
+  intents: Array<{ patch: TypographyPatch; resolvers: TypographyResolver[] }>;
 }
 
 export interface PendingImposition {
+  delivery: 'staged' | 'released' | 'immediate';
+  /** The field owns its draft until accepted, including any validation message. */
+  onInvalid?: (message: string) => void;
   gen: number;
   patch: ImpositionPatch;
   snapshot: VolumeSettingsView | null;
@@ -246,6 +298,17 @@ export interface PendingImposition {
 export interface TextDraft {
   value: string;
   format: TextFormat;
+  /** Preserve this draft separately if another writer moves or replaces its block. */
+  target?: { count: number; kind: string };
+}
+
+/** Read-only, tab-local copies from retired sessions. No write target. */
+export interface DetachedTextDraft extends Pick<TextDraft, 'format' | 'value'> {
+  id: string;
+  bookTitle: string;
+  chapterTitle: string;
+  blockIndex: number | null;
+  submitted: boolean;
 }
 
 export interface InspectorNudgeMeta {
@@ -273,11 +336,11 @@ export interface InspectorSeedOverride {
   token: number;
 }
 
-export interface InspectorOverrideDraft {
-  leading: number;
-  tracking: number;
-  dropCapAsset: string;
-}
+// A one-field patch keeps its identity when a different input is edited during a save.
+type InspectorOverrideDraft = {
+  [Field in keyof ChapterOverridePatch]: Pick<ChapterOverridePatch, Field>;
+};
+type InspectorOverrideDrafts = Record<number, InspectorOverrideDraft>;
 
 export interface StudioState {
   ready: boolean;
@@ -300,6 +363,8 @@ export interface StudioState {
   canvasView: CanvasViewMode;
   leftPaneTab: LeftPaneTab;
   leftPaneOpen: boolean;
+  /** Null in a wide layout. In drawer mode, remembers whether to restore the pinned pane. */
+  leftPaneBeforeNarrowing: boolean | null;
   inspectorOpen: boolean;
   /** Phone inspector peek state: sheet steps aside into bottom-slot return bar. */
   inspectorPeek: InspectorPeekState | null;
@@ -314,7 +379,8 @@ export interface StudioState {
   /** True once the inspector has been opened in this project (preserves user's open set). */
   inspectorHasOpened: boolean;
   /** One-shot reveal target scrolled and focused when an opener jumps to a section. */
-  inspectorReveal: { section: InspectorTabId; token: number } | null;
+  inspectorReveal: { section: InspectorTabId; token: number; item?: InspectorPeekItem } | null;
+  inspectorPrintReport: (InspectorPrintReport & { volumeId: number; version: number }) | null;
   /** Persisted nudge limits (null = use `ContractBounds` default). */
   inspectorNudgeMaxLeading: number | null;
   inspectorNudgeMaxTracking: number | null;
@@ -323,15 +389,17 @@ export interface StudioState {
   /** One-shot override editor seed when Tune is clicked on a trailing row with a preview delta. */
   inspectorSeedOverride: InspectorSeedOverride | null;
   /** Unapplied per-chapter override drafts preserved across chapter switches and dock toggles. */
-  inspectorOverrideDrafts: Record<number, InspectorOverrideDraft>;
+  inspectorOverrideDrafts: InspectorOverrideDrafts;
   /** True while the single-flight typography patch queue is flushing. */
   typographyPending: boolean;
+  impositionPending: boolean;
   /** True when a differing imposition patch landed over existing sheets not yet re-imposed. */
   reimposeOwed: boolean;
   /** The open workspace dialog, if any (see `StudioModal`). */
   activeModal: StudioModal | null;
   /** App-level; may stack over `activeModal` when an error toast's "Details" opens it. */
   settingsOpen: boolean;
+  themeWrite: 'upload' | 'reset' | null;
   /** May stack over `activeModal` when the draft-storage-full toast's "Manage" opens it. */
   bookshelfOpen: boolean;
   rightToolPanel: RightToolPanel;
@@ -347,6 +415,8 @@ export interface StudioState {
   showPrintGuides: boolean;
   /** Monotonic generation counter bumped on every project load, close, or worker reset. */
   projectGen: number;
+  /** The engine may already hold the incoming book while the outgoing controls are visible. */
+  openingProject: boolean;
   /** Monotonic version counter bumped whenever book or craft asset bytes change (replace, undo, redo, load). */
   assetVersion: number;
 
@@ -363,6 +433,7 @@ export interface StudioState {
   activeChapter: ChapterView | null;
   images: ImageDiagnostic[];
   localAssets: LocalAssetListing | null;
+  pendingAssetWrites: Record<'fonts' | 'initials' | 'ornaments' | 'pages', number>;
   bookshelf: ShelfEntry[];
   shelfUsage: ShelfUsage | null;
   activeShelfDocId: string | null;
@@ -374,7 +445,7 @@ export interface StudioState {
   dryRunSummary: string | null;
   diagnostics: BookDiagnostics | null;
   compiledPdfBytes: Uint8Array | null;
-  imposedOutput: ImposedOutput | null;
+  imposedOutput: RenderedSheets | null;
   chapterPreview: ChapterPreview | null;
   activeSpreadPage: number;
   activeSheetIndex: number;
@@ -412,12 +483,20 @@ export interface StudioState {
   focusedBlock: { nodeId: number; blockIndex: number; token: number; scrolled: boolean } | null;
   /** One-shot reading-position scroll target when syncing Spread -> Text (no diff-highlight ring). */
   pendingTextScrollBlock: { nodeId: number; blockIndex: number; token: number } | null;
-  textScrollTops: Record<number, number>;
+  textScrollPositions: Record<number, { top: number; first: number }>;
   textSelection: { nodeId: number; indices: number[] } | null;
+  /** The visible blocks in this scope may already differ from the engine. */
+  textRewrite: number | 'all' | null;
+  savingText: Record<string, TextDraft>;
   /** Non-null when the Combine Manuscripts dialog/sheet is open with ordered source files. */
   pendingCombineFiles: File[] | null;
   /** Non-null when opening another book or closing the current book would discard unsaved edits. */
-  pendingReplace: { kind: 'replace' | 'close'; title: string; incomingName?: string } | null;
+  pendingReplace: {
+    kind: 'replace' | 'close';
+    title: string;
+    incomingName?: string;
+    browserReason?: 'text' | 'storage' | 'deleted';
+  } | null;
   /** Failed operations this session, newest first (in memory only; shown in Settings → Diagnostics). */
   problemLog: ProblemEntry[];
   /** Settings section to reveal when the dialog opens (e.g. from an error toast's "Details"). */
@@ -432,10 +511,13 @@ export interface StudioState {
   maxCompilePagesOverride: number | null;
   /** Most recently created literary container (with monotonic token so LeftPane expands it once). */
   lastGroupedNode: { id: number; token: number } | null;
+  /** A browser import needs its first shelf write even before the first edit. */
+  browserSave: 'pending' | 'saved' | 'failed' | 'deleted' | null;
   /** True when the open project has uncommitted text drafts or edits since load or last save. */
   hasUnsavedChanges: boolean;
   /** Uncommitted block-editor drafts keyed by `${nodeId}:${blockIndex}` so view switches never lose work. */
   textDrafts: Record<string, TextDraft>;
+  detachedTextDrafts: DetachedTextDraft[];
   /** Chapter-wide default editing format for newly opened blocks in Text view (`plain` or `markup`). */
   textEditFormat: TextFormat;
   /** Inline validation errors keyed by `${nodeId}:${blockIndex}` (e.g. invalid canonical markup). */
@@ -443,13 +525,14 @@ export interface StudioState {
 }
 
 export interface StudioActions {
-  setMemoryProfile: (profile: MemoryProfile) => void;
-  setMaxCompilePagesOverride: (maxPages: number | null) => Promise<void>;
+  setMemoryProfile: (profile: MemoryProfile) => Promise<boolean>;
+  setMaxCompilePagesOverride: (maxPages: number | null) => Promise<boolean>;
   setShowPrintGuides: (show: boolean) => void;
+  discardDetachedTextDraft: (id: string) => boolean;
   setTextDraft: (key: string, draft: TextDraft | string | null) => void;
   setTextEditFormat: (format: TextFormat) => void;
   clearTextBlockError: (key: string) => void;
-  setTextScrollTop: (projectGen: number, nodeId: number, scrollTop: number) => void;
+  setTextScrollTop: (projectGen: number, nodeId: number, top: number, first?: number) => void;
   setTextReadingBlock: (
     projectGen: number,
     nodeId: number,
@@ -484,17 +567,15 @@ export interface StudioActions {
   switchCanvasView: (view: CanvasViewMode, opts?: { syncPosition?: boolean }) => void;
   setLeftPaneTab: (tab: LeftPaneTab) => void;
   setLeftPaneOpen: (open: boolean) => void;
-  /**
-   * Shows or hides the nav pane for a window width change. Not a manual toggle: a pane Edit Review
-   * opened still closes with the review.
-   */
-  fitLeftPaneToWidth: (open: boolean) => void;
+  /** Changes pane mode and visibility together, preserving Edit Review's automatic close. */
+  fitLeftPaneToWidth: (wide: boolean) => void;
   setInspectorOpen: (open: boolean) => void;
   setInspectorTab: (tab: InspectorTabId) => void;
   openInspector: (opts?: {
     sections?: InspectorTabId[];
     addSections?: InspectorTabId[];
     reveal?: InspectorTabId;
+    printReport?: InspectorPrintReport;
   }) => void;
   toggleInspectorSection: (section: InspectorTabId) => void;
   /**
@@ -508,8 +589,8 @@ export interface StudioActions {
   seedInspectorOverride: (
     seed: { nodeId: number; leadingDeltaPt: number; trackingEm: number } | null,
   ) => void;
-  setInspectorOverrideDraft: (nodeId: number, draft: InspectorOverrideDraft | null) => void;
-  clearInspectorOverrideDrafts: () => void;
+  setInspectorOverrideDraft: (nodeId: number, patch: ChapterOverridePatch) => void;
+  clearInspectorOverrideDrafts: (submitted: InspectorOverrideDrafts, nodeId?: number) => void;
   setSettingsOpen: (open: boolean) => void;
   setBookshelfOpen: (open: boolean) => void;
   setExportManuscriptOpen: (open: boolean) => void;
@@ -517,7 +598,7 @@ export interface StudioActions {
   setReplaceSourceOpen: (open: boolean) => void;
   setAssetsOpen: (open: boolean, options?: { returnToBookOptions?: boolean }) => void;
   /** Opening the Illustrations gallery re-reads the image list first. */
-  setImagesModalOpen: (open: boolean, focusAssetId?: string | null) => void;
+  setImagesModalOpen: (open: boolean, focusAssetId?: string | null, focusOccurrenceKey?: string) => void;
   setBookOptionsOpen: (open: boolean) => void;
   setImposeOptionsOpen: (open: boolean) => void;
   setSignaturesDialogOpen: (open: boolean, options?: { returnToImposeOptions?: boolean }) => void;
@@ -544,7 +625,10 @@ export interface StudioActions {
   cancelExportPreflight: () => void;
   setSelectedImageAssetId: (assetId: string | null) => void;
   setActiveSpreadPage: (page: number) => void;
+  /** Jump to a page of the compiled book, leaving any excluded chapter preview. */
+  jumpToSpreadPage: (page: number, nodeId?: number, blockIndex?: number) => void;
   setActiveSheetIndex: (idx: number) => void;
+  jumpToSignature: (signature: number) => Promise<void>;
   setPreviewSpreadPage: (page: number) => void;
   openSplitEditor: (targetPages?: number) => void;
   closeSplitEditor: () => void;
@@ -581,17 +665,24 @@ export interface StudioActions {
   /** Combines multiple literary manuscripts in order into a fresh active project. */
   importManuscripts: (files: File[], options?: CombineInput) => Promise<boolean>;
   /** Appends one literary manuscript onto the open project without renumbering existing nodes. */
-  appendManuscript: (file: File, options?: AppendInput) => Promise<boolean>;
+  appendManuscript: (
+    file: File,
+    options?: AppendInput,
+    canReceive?: (state: StudioState) => boolean,
+  ) => Promise<boolean>;
   /** Resolves `true` when the pre-typeset PDF was imported. */
   importPdf: (file: File) => Promise<boolean>;
   /** Sniffs magic bytes/extension for dropped manuscripts, PDFs, `.quire` archives, or extensionless files. */
   importDroppedFile: (file: File) => Promise<void>;
   /** Handles 1 dropped/picked file normally or opens CombineImportBody for 2+ files. */
-  importDroppedFiles: (files: FileList | readonly File[]) => Promise<void>;
+  importDroppedFiles: (
+    files: FileList | readonly File[],
+    canReceive?: (state: StudioState) => boolean,
+  ) => Promise<void>;
   loadArchive: (file: File) => Promise<void>;
-  exportArchive: () => Promise<void>;
+  exportArchive: () => Promise<boolean>;
   /** Exports the active literary manuscript (EPUB 3, DOCX, Markdown, or Typst bundle); returns report or null on error/abort. */
-  exportManuscript: (args: ExportManuscriptInput) => Promise<ManuscriptExportReport | null>;
+  exportManuscript: (args: ExportManuscriptInput) => Promise<ManuscriptDownload | null>;
   /** Exports a portable `.quire-preset.json` craft recipe and triggers a file download. */
   exportPreset: (args?: Partial<ExportPresetArgs>) => Promise<PresetExported | null>;
   /** Validates and applies a `.quire-preset.json` onto one or all physical volumes in one undo step. */
@@ -628,9 +719,9 @@ export interface StudioActions {
   selectNode: (
     nodeId: number,
     switchToEdit?: boolean,
-    opts?: { atEnd?: boolean; stayOnCanvas?: boolean },
+    opts?: { atEnd?: boolean; stayOnCanvas?: boolean; occurrence?: ImageOccurrenceCaption },
   ) => Promise<void>;
-  jumpToBlock: (nodeId: number, blockIndex: number) => Promise<void>;
+  jumpToBlock: (nodeId: number, blockIndex: number, forCurrentMatch?: () => boolean) => Promise<void>;
   excludeBoilerplate: () => Promise<void>;
   setNodeExcluded: (nodeId: number, excluded: boolean) => Promise<boolean>;
   toggleKeepWithNext: (nodeId: number, blockIndex: number) => Promise<void>;
@@ -638,20 +729,21 @@ export interface StudioActions {
     pageOffset: number,
     opts?: { maxPages?: number; targetSpreadPage?: number; fromSync?: boolean },
   ) => Promise<void>;
-  loadMoreBlocks: () => Promise<void>;
+  loadMoreBlocks: (edge?: 'before' | 'after') => Promise<void>;
   jumpToPageChapter: (pageNumber: number) => Promise<void>;
 
   updateTypography: (
     patch: TypographyPatch,
     autoPreview?: boolean,
-    opts?: { recompileIfCompiled?: boolean; volumeId?: number },
+    opts?: { recompileIfCompiled?: boolean; volumeId?: number; guard?: BookEditGuard; onInvalid?: FieldRefusal },
   ) => Promise<boolean>;
-  updateImposition: (patch: ImpositionPatch) => Promise<boolean>;
+  stageImposition: (patch: ImpositionPatch) => void;
+  updateImposition: (patch: ImpositionPatch, onInvalid?: (message: string) => void) => Promise<boolean>;
   compileActiveVolume: (opts?: { preservePage?: boolean }) => Promise<BookDiagnostics | null>;
-  imposeActiveVolume: (download?: boolean) => Promise<ImposedOutput | null>;
+  imposeActiveVolume: () => Promise<RenderedSheets | null>;
   downloadSignaturePdf: (signatureIndex: number) => Promise<void>;
   downloadAllSignaturesZip: () => Promise<void>;
-  downloadTestPrint: (opts: { page: number; imposedSheet: boolean; nodeId?: number }) => Promise<void>;
+  downloadTestPrint: (opts: { page: number; imposedSheet: boolean; nodeId?: number }) => Promise<TestPrintReport | null>;
   downloadReadingPdf: () => Promise<void>;
   downloadCalibrationSheet: () => Promise<void>;
 
@@ -660,17 +752,19 @@ export interface StudioActions {
     blockIndex: number,
     patch: string | EditBlockOptions,
   ) => Promise<EditBlockResult | null>;
-  deleteBlock: (nodeId: number, blockIndex: number) => Promise<void>;
-  deleteBlocks: (nodeId: number, indices: number[]) => Promise<void>;
+  deleteBlock: (nodeId: number, blockIndex: number) => Promise<boolean>;
+  deleteBlocks: (nodeId: number, indices: number[]) => Promise<boolean>;
   replaceText: (opts: ReplaceTextOptions) => Promise<ReplaceReport | null>;
   applySmartTypography: (opts: SmartTypographyOptions) => Promise<TypographyCleanReport | null>;
 
   undo: () => Promise<void>;
   redo: () => Promise<void>;
 
+  checkSplitSource: (sourceVersion: number) => Promise<void>;
   setPhysicalSplits: (
     specs: PhysicalSplitSpec[],
     opts?: { subtitlePattern?: string; expectedStateVersion?: number },
+    sourceVersion?: number,
   ) => Promise<boolean>;
   /**
    * Splits only the physical book that contains `nodeId` in two, starting the second at that
@@ -689,6 +783,7 @@ export interface StudioActions {
     title?: string,
     kind?: NodeKind,
     excluded?: boolean,
+    onInvalid?: FieldRefusal,
   ) => Promise<boolean>;
   /** Appends a leaf chapter to its preceding leaf sibling and selects the result. */
   mergeNodeWithPrevious: (nodeId: number) => Promise<boolean>;
@@ -696,23 +791,20 @@ export interface StudioActions {
   splitChapterAtHeading: (nodeId: number, blockIndex: number) => Promise<boolean>;
 
   configureImage: (assetId: string, patch: ImageSpecPatch) => Promise<boolean>;
+  setImageDpiCaps: (enabled: boolean) => Promise<boolean>;
   replaceBookAsset: (assetId: string, file: File) => Promise<ImageDiagnostic | null>;
-  stageBookAssetBatchZip: (file: File) => Promise<AssetBatchStageReport | null>;
-  stageBookAssetBatchFiles: (
-    files: StagedBatchFilePayload[],
-  ) => Promise<AssetBatchStageReport | null>;
+  stageBookAssetBatch: (files: File[], signal: AbortSignal) => Promise<StagedImageBatch | null>;
   applyBookAssetBatch: (
     batchId: string,
     opts?: { selectedAssetIds?: string[]; expectedStateVersion?: number },
   ) => Promise<ApplyBookAssetBatchResult>;
-  discardBookAssetBatch: (batchId?: string) => Promise<boolean>;
   downloadBookAsset: (assetId: string) => Promise<void>;
   downloadAllBookAssetsZip: () => Promise<void>;
   showImageInView: (
     assetId: string,
     view: 'edit' | 'spread',
     targetNodeId?: number | null,
-    page?: number | null,
+    occurrenceKey?: string | null,
   ) => Promise<void>;
   nudgeTrailingPages: (opts: {
     maxLeadingDeltaPt: number;
@@ -722,33 +814,38 @@ export interface StudioActions {
   }) => Promise<NudgeReport | null>;
 
   refreshAssets: () => Promise<void>;
-  normalizeFontFilename: (file: File) => Promise<string | null>;
+  normalizeFontFilename: (file: File) => Promise<FontUploadName | null>;
   registerUserFont: (
     file: File,
     overwrite?: boolean,
-    opts?: { silent?: boolean },
+    opts?: { silent?: boolean; libraryRevision?: string },
   ) => Promise<RegisterFontOutcome | null>;
+  registerUserFontsBatch: (
+    items: FontUploadItem[],
+    opts?: { libraryRevision?: string; current?: () => boolean },
+  ) => Promise<FontUploadItem[] | null>;
   registerCraftAsset: (
     category: 'initials' | 'ornaments' | 'pages',
     assetId: string,
     file: File,
     overwrite?: boolean,
-    opts?: { onConflict?: () => void },
+    opts?: { onConflict?: () => void; libraryRevision?: string },
   ) => Promise<boolean>;
   registerCraftAssetsBatch: (
     category: 'initials' | 'ornaments' | 'pages',
     items: Array<{ assetId: string; file: File }>,
-    overwrite?: boolean,
-    opts?: { onConflicts?: (conflictIds: string[]) => void },
+    overwrite?: boolean | ReadonlySet<string>,
+    opts?: { onConflicts?: (conflictIds: string[]) => void; libraryRevision?: string; current?: () => boolean },
   ) => Promise<string[]>;
   /**
    * Removes `assetIds` from the library as one change; `name` labels the toast. True only when
    * the host removed every id.
    */
   removeLocalAssets: (
-    category: 'fonts' | 'initials' | 'ornaments' | 'pages',
+    category: keyof StudioState['pendingAssetWrites'],
     assetIds: readonly string[],
     name: string,
+    opts?: { libraryRevision?: string; guard?: BookEditGuard; deferSuccess?: boolean },
   ) => Promise<boolean>;
   /**
    * Lifts the crash quarantine of one font (filename or digest); `displayName` labels the toast.
@@ -756,21 +853,20 @@ export interface StudioActions {
    */
   reenableQuarantinedFont: (idOrDigest: string, displayName: string) => Promise<boolean>;
   /** Deletes a quarantined font from the library, the open book, and the quarantine list. */
-  removeQuarantinedFont: (idOrDigest: string, displayName: string) => Promise<boolean>;
-  saveCustomThemeCss: (cssText: string) => Promise<boolean>;
-  deleteCustomThemeCss: () => Promise<boolean>;
+  removeQuarantinedFont: (idOrDigest: string, displayName: string, libraryRevision?: string) => Promise<boolean>;
+  setCustomThemeCss: (file: File | null) => Promise<boolean>;
 
   refreshBookshelf: () => Promise<void>;
   saveToBookshelf: (projectId?: string, label?: string) => Promise<boolean>;
   openFromBookshelf: (
     id: string,
-    opts?: { checkpoint?: string; asCopy?: boolean },
+    opts?: { checkpoint?: string; asCopy?: boolean; bookKey?: string },
   ) => Promise<boolean>;
-  downloadFromBookshelf: (id: string) => Promise<boolean>;
-  deleteFromBookshelf: (id: string) => Promise<boolean>;
+  downloadFromBookshelf: (id: string, bookKey?: string) => Promise<boolean>;
+  deleteFromBookshelf: (id: string, bookKey?: string) => Promise<boolean>;
 
   getTraces: (clear?: boolean) => Promise<unknown>;
-  shutdownLocalServer: () => Promise<void>;
+  shutdownLocalServer: () => Promise<boolean>;
   retryConnect: () => void;
   /** Connects the active client (called by StudioProvider on mount or tests). */
   connectClient: (isCancelled?: () => boolean) => Promise<void>;
@@ -824,9 +920,6 @@ export interface StudioRuntime {
   toastPaused: boolean;
   problemSeq: number;
   shelf: Shelf | null;
-  draftTimer: ReturnType<typeof setTimeout> | null;
-  draftInFlight: boolean;
-  draftPendingReschedule: { gen: number; title: string; assetBytes?: number } | null;
   /** True when the latest browser autosave failed with `full`; clears once saved or project changes. */
   draftBlockedByFull: boolean;
   /** True after a peer Browser Storage entry was deleted while full, prompting autosave on dialog close. */
@@ -835,12 +928,11 @@ export interface StudioRuntime {
   draftFullWarnedGen: number | null;
   /** Monotonic sequence bumped on explicit shelf saves, deletes, and project transitions to drop stale autosaves. */
   draftWriteSeq: number;
+  editorWrites: Set<Promise<unknown>>;
   /** Monotonic sequence guarding concurrent shelf listings from overwriting newer state. */
   shelfRefreshSeq: number;
   /** Monotonic sequence guarding concurrent Native recovery-draft refreshes. */
   nativeRecoveryRefreshSeq: number;
-  /** Confirmed Browser Storage document waiting to revert/delete when the incoming replacement switches the active book. */
-  pendingDiscard: { docId: string } | null;
   imposeTimer: ReturnType<typeof setTimeout> | null;
   imposeSeq: number;
   /** Monotonic sequence so only the latest Reading or Imposed PDF export request proceeds. */
@@ -857,12 +949,11 @@ export interface StudioRuntime {
   typoInFlight: boolean;
   typoInFlightGen: number | null;
   typoWaiters: Array<() => void>;
-  impPendingByVol: Map<number, PendingImposition>;
+  impPendingByVol: Map<number, PendingImposition[]>;
   impInFlight: boolean;
   impInFlightGen: number | null;
   impWaiters: Array<() => void>;
   compiledByVol: Map<number, CachedVolumeCompile>;
-  historyChain: Promise<void>;
   importSeq: number;
   spreadNavSeq: number;
   lastSyncedSpreadSeq: number;
@@ -874,8 +965,10 @@ export interface StudioRuntime {
   /** Opening baseline text/markup captured when a text draft starts, for save conflict checks. */
   textDraftBases: Map<string, { text: string; markup: string | null }>;
   importQueue: Promise<unknown>;
+  /** Includes loading the first preview after the incoming project is published. */
+  opening: Promise<boolean> | null;
   pendingReplace: (() => Promise<void>) | null;
-  lastProblem: { raw: string; at: number } | null;
+  lastProblem: { raw: string; message: string; at: number } | null;
   togglingExclude: Set<number>;
   loadingMoreBlocks: Set<string>;
   pendingPreviewRefresh: boolean;
@@ -888,34 +981,40 @@ export interface StudioRuntime {
    * Shelf entry that holds the open book's latest explicit save, or null when never saved
    * or superseded by a `.quire` export. Deleting this entry makes the open book unsaved again.
    */
-  savedShelfId: string | null;
+  savedShelfEntry: Pick<ShelfEntry, 'id' | 'bookKey'> | null;
   structuralBusyStack: string[];
   previewBusyStack: string[];
   unlabeledStructuralCount: number;
   /** Works in flight that renumber the books or take the selection, and the book picks waiting for them. */
   bookChanges: number;
   bookChangeWaiters: Array<() => void>;
+  assetFailureUnsub: (() => void) | null;
   fatalUnsub: (() => void) | null;
   sessionLostUnsub: (() => void) | null;
+  libraryUnsub: (() => void) | null;
   disposed: boolean;
 }
 
 /** Internal cross-slice methods wired during store construction (never exported to UI). */
 export interface StoreInternals {
+  handleLibraryChange: (bookChanged: boolean) => void;
+  /** No promise for a local chapter. A switch returns null if another pick wins. */
+  switchBookForNode: (nodeId: number) => Promise<SelectionPick | null> | null;
+  flushImposition: () => void;
   resetWorkspaceState: (nextCompileState: CompileState) => void;
   syncAfterProjectLoad: (
     report: StructureReport,
     preferredVolId?: number,
     opts?: {
       preserveDocId?: string;
-      savedShelfId?: string | null;
+      savedShelfEntry?: StudioRuntime['savedShelfEntry'];
       skipInitialDraft?: boolean;
       markUnsaved?: boolean;
     },
   ) => Promise<boolean>;
   /**
-   * Re-reads the structure and the open book's settings. `volId` names the book to open after a
-   * change that renumbers books; without it the book open when the structure arrives stays open.
+   * Reconciles a structural edit with the latest user pick. A printed chapter determines
+   * its book, with `volId` as a fallback for an excluded chapter or a PDF.
    */
   refreshStructureAndSettings: (
     volId?: number,
@@ -923,10 +1022,14 @@ export interface StoreInternals {
     opts?: {
       fromHistory?: boolean;
       historyEvicted?: boolean;
+      /** Re-read a failed structural refresh without counting the same edit twice. */
+      recovery?: boolean;
+      selectResult?: { started: SelectionPick; nodeId: number };
+      changedChapters?: readonly number[];
       fallbackNodeId?: number | null;
       removedNodeId?: number | null;
     },
-  ) => Promise<{ report: StructureReport; volumeId: number; nodeReplaced: boolean } | null>;
+  ) => Promise<StructureReport | null>;
   /** Serializes project loads; `isLatest` turns false once a newer load or a close starts. */
   enqueueImport: (fn: (isLatest: () => boolean) => Promise<boolean>) => Promise<boolean>;
   /** Asks before replacing a book with unsaved work (resolving false); otherwise runs `action`. */
@@ -943,12 +1046,10 @@ export interface StoreInternals {
     volId?: number,
     nodeId?: number | null,
   ) => Promise<void>;
-  scheduleAutoImpose: (volId: number, caliperMm: number, delayMs?: number) => void;
-  rollbackVolumeSettings: (
-    volId: number,
-    snapshot: VolumeSettingsView | null,
-    gen: number,
-  ) => Promise<void>;
+  scheduleAutoImpose: (volId: number, delayMs?: number) => void;
+  requireLayoutRead: () => void;
+  ensureBookSelection: () => boolean | Promise<boolean>;
+  ensureLayoutSettings: () => Promise<boolean>;
   refreshLoadedChapter: (client: QuireClient) => Promise<void>;
   syncReadingPosition: (fromView: CanvasViewMode, toView: CanvasViewMode) => void;
   openChapterForPage: (

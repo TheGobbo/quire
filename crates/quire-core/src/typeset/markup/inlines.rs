@@ -292,6 +292,15 @@ fn is_grapheme_extend(ch: char) -> bool {
     )
 }
 
+pub(super) fn continues_grapheme(prev: char, ch: char) -> bool {
+    prev == '\u{200D}'
+        || is_grapheme_extend(ch)
+        || (is_hangul_l(prev)
+            && (is_hangul_l(ch) || is_hangul_v(ch) || is_hangul_lv(ch) || is_hangul_lvt(ch)))
+        || ((is_hangul_lv(prev) || is_hangul_v(prev)) && (is_hangul_v(ch) || is_hangul_t(ch)))
+        || ((is_hangul_lvt(prev) || is_hangul_t(prev)) && is_hangul_t(ch))
+}
+
 /// Splits the next Unicode extended grapheme cluster from a non-empty `s`, returning
 /// `(cluster, rest)` in O(cluster_len) with zero heap allocations.
 pub(super) fn next_grapheme_cluster(s: &str) -> (&str, &str) {
@@ -316,13 +325,7 @@ pub(super) fn next_grapheme_cluster(s: &str) -> (&str, &str) {
         return (&s[..end], &s[end..]);
     }
     for (idx, ch) in iter {
-        let glue = prev == '\u{200D}'
-            || is_grapheme_extend(ch)
-            || (is_hangul_l(prev)
-                && (is_hangul_l(ch) || is_hangul_v(ch) || is_hangul_lv(ch) || is_hangul_lvt(ch)))
-            || ((is_hangul_lv(prev) || is_hangul_v(prev)) && (is_hangul_v(ch) || is_hangul_t(ch)))
-            || ((is_hangul_lvt(prev) || is_hangul_t(prev)) && is_hangul_t(ch));
-        if !glue {
+        if !continues_grapheme(prev, ch) {
             break;
         }
         end = idx + ch.len_utf8();

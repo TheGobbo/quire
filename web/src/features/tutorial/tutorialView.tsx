@@ -7,9 +7,9 @@ import {
   ChevronDown,
   ChevronUp,
   Fleuron,
+  FolderOpen,
   GraduationCap,
   Search,
-  Upload,
   X,
 } from '@/ui/icons';
 import { STEPS, type TutorialRow, type TutorialStep } from './steps';
@@ -73,11 +73,6 @@ export function stepBody(t: Translate, step: TutorialStep, state: Pick<GuideStat
   return t(key, { shortcut: searchShortcut(t, state.mac) });
 }
 
-/** Translated setting values the step's rows ask the learner to pick. */
-export function stepValues(t: Translate, step: TutorialStep): string[] {
-  return step.rows.flatMap((row) => (row.labelParams?.value ? [t(row.labelParams.value)] : []));
-}
-
 /** What the guide shows: `index === STEPS.length` is the finish card. */
 export interface GuideState {
   index: number;
@@ -99,14 +94,14 @@ export interface GuideActions {
   toggleList: () => void;
   jump: (index: number) => void;
   done: () => void;
-  importFile: () => void;
+  importFile: (() => void) | undefined;
 }
 
 function stepAt(index: number): TutorialStep | null {
   return STEPS[index] ?? null;
 }
 
-/** 1-based step number for "Step n of 6"; the finish card counts as the last step. */
+/** 1-based step number for "Step n of 7"; the finish card counts as the last step. */
 function stepNumber(index: number): number {
   return Math.min(index + 1, STEPS.length);
 }
@@ -137,7 +132,7 @@ export function RowChecklist({
   const { t } = useI18n();
   const states = markStates(step.rows.length, latched, skipped);
   return (
-    <ul className={styles.checks}>
+    <ul className={styles.checks} aria-label={t('tutorial.yourTask')}>
       {step.rows.map((row, i) => (
         <li
           key={row.id}
@@ -180,27 +175,6 @@ function CurrentRowText({ step, latched }: { step: TutorialStep; latched: number
   const { t } = useI18n();
   const row = step.rows[Math.min(latched, step.rows.length - 1)];
   return row ? <RowText row={row} /> : <>{t(step.title)}</>;
-}
-
-/**
- * Task copy marks studio labels with `**…**`; they render bold, never as HTML. A label that is
- * one of `values` is the setting value to pick and takes the accent ink.
- */
-export function TaskText({ text, values = [] }: { text: string; values?: readonly string[] }) {
-  const parts = text.split('**');
-  return (
-    <p className={styles.taskText}>
-      {parts.map((part, i) =>
-        i % 2 === 1 ? (
-          <strong key={i} className={values.includes(part) ? styles.value : undefined}>
-            {part}
-          </strong>
-        ) : (
-          part
-        ),
-      )}
-    </p>
-  );
 }
 
 /** One placement renders the guide at a time, so the step list's id is unique on the page. */
@@ -302,12 +276,12 @@ function ProgressLine({ index }: { index: number }) {
   );
 }
 
-function NextButton({ ready, size, actions }: { ready: boolean; size: 'sm' | 'md'; actions: GuideActions }) {
+function NextButton({ ready, actions }: { ready: boolean; actions: GuideActions }) {
   const { t } = useI18n();
   return (
     <QButton
       variant={ready ? 'primary' : 'secondary'}
-      size={size}
+      size="sm"
       className={styles.next}
       testId="tutorial-next"
       onClick={actions.next}
@@ -342,13 +316,14 @@ function FinishButtons({ actions }: { actions: GuideActions }) {
       </QButton>
       <QButton
         variant="primary"
-        size="md"
-        icon={<Upload size={15} />}
+        size="sm"
+        icon={<FolderOpen size={16} />}
         className={styles.next}
         testId="tutorial-finish-import"
+        disabled={!actions.importFile}
         onClick={actions.importFile}
       >
-        {t('tutorial.finish.importFile')}
+        {t('file.openFile')}
       </QButton>
     </>
   );
@@ -392,25 +367,33 @@ function FoldButton({ onFold }: { onFold: () => void }) {
 }
 
 /**
- * The full guide: header, step copy, task, checklist and the Back / Next foot. `onFold` adds the
+ * The full guide: header, cue, checklist and the Back / Next foot. `onFold` adds the
  * fold control where the body is the dock itself, not a sheet raised from the strip.
  */
 export function GuideBody({
   state,
   actions,
   onFold,
+  inlineTitle = false,
 }: {
   state: GuideState;
   actions: GuideActions;
   onFold?: () => void;
+  inlineTitle?: boolean;
 }) {
   const { t } = useI18n();
   const step = stepAt(state.index);
+  const title = step && (
+    <h2 className={styles.title} tabIndex={-1} data-testid="tutorial-title">
+      {t(step.title)}
+    </h2>
+  );
   return (
     <>
       <div className={styles.scroll}>
         <div className={styles.head}>
           <StepButton state={state} actions={actions} />
+          {inlineTitle && title}
           <span className={styles.headEnd}>
             {onFold && <FoldButton onFold={onFold} />}
             <CloseButton actions={actions} />
@@ -420,14 +403,8 @@ export function GuideBody({
         <ProgressLine index={state.index} />
         {step ? (
           <>
-            <h2 className={styles.title} tabIndex={-1} data-testid="tutorial-title">
-              {t(step.title)}
-            </h2>
+            {!inlineTitle && title}
             <p className={styles.text}>{stepBody(t, step, state)}</p>
-            <div className={styles.task}>
-              <span className="q-sr-only">{t('tutorial.yourTask')}</span>
-              <TaskText text={t(step.task)} values={stepValues(t, step)} />
-            </div>
             <RowChecklist step={step} latched={state.latched} skipped={state.skipped} />
           </>
         ) : (
@@ -438,7 +415,7 @@ export function GuideBody({
         {step ? (
           <>
             <BackButton index={state.index} actions={actions} />
-            <NextButton ready={state.latched >= step.rows.length} size="md" actions={actions} />
+            <NextButton ready={state.latched >= step.rows.length} actions={actions} />
           </>
         ) : (
           <FinishButtons actions={actions} />
@@ -477,7 +454,7 @@ export function PinCard({ state, actions }: { state: GuideState; actions: GuideA
         {step ? (
           <>
             <BackButton index={state.index} actions={actions} />
-            <NextButton ready={state.latched >= step.rows.length} size="sm" actions={actions} />
+            <NextButton ready={state.latched >= step.rows.length} actions={actions} />
           </>
         ) : (
           <FinishButtons actions={actions} />
@@ -506,6 +483,7 @@ export function StripBar({
   const { t } = useI18n();
   const step = stepAt(state.index);
   const n = stepNumber(state.index);
+  const toggleLabel = t(expanded ? 'tutorial.fold' : 'tutorial.expand');
   return (
     <>
       {sheet}
@@ -522,7 +500,7 @@ export function StripBar({
           {step ? (
             <>
               {!phone && <BackButton index={state.index} actions={actions} />}
-              <NextButton ready={state.latched >= step.rows.length} size="sm" actions={actions} />
+              <NextButton ready={state.latched >= step.rows.length} actions={actions} />
             </>
           ) : (
             <QButton variant="primary" size="sm" testId="tutorial-finish-done" onClick={actions.done}>
@@ -535,8 +513,8 @@ export function StripBar({
         variant="ghost"
         size="xs"
         icon={expanded ? <ChevronDown size={15} /> : <ChevronUp size={15} />}
-        ariaLabel={t('tutorial.expand')}
-        title={t('tutorial.expand')}
+        ariaLabel={toggleLabel}
+        title={toggleLabel}
         ariaExpanded={expanded}
         testId="tutorial-expand"
         onClick={onExpand}

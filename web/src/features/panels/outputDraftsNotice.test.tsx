@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { act, createRef, type ReactNode } from 'react';
+import { act, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -85,7 +85,7 @@ const printExport =
       // Drafts-only preflight uses its dedicated title and omits empty craft warning chip rows.
       const dialogEl = byTestId('export-preflight-dialog');
       expect(dialogEl?.textContent).toContain('Unsaved Text Drafts Before Export');
-      expect(dialogEl?.textContent).not.toContain('Craft Warnings Before Export');
+      expect(dialogEl?.textContent).not.toContain('Review Before Download');
       // The draft alone opened it: Craft Inspector has nothing to show.
       expect(byTestId('preflight-inspect')).toBeNull();
       await act(() => store.getState().confirmExportPreflight());
@@ -140,7 +140,7 @@ const SURFACES: Record<string, Surface> = {
   'Signatures map: one signature PDF': signaturesMapDownload('sig-dialog-download-1'),
   'Signatures map: all signatures ZIP': signaturesMapDownload('btn-download-all-sigs-zip'),
   '.quire export': async ({ render, byTestId }, withDraft) => {
-    render(<FileTab importRefs={{ epub: createRef(), pdf: createRef(), archive: createRef() }} />);
+    render(<FileTab onOpen={vi.fn()} />);
     const tip = byTestId('ribbon-export-archive')?.getAttribute('data-q-tip') ?? '';
     if (withDraft) expect(tip).toContain(NOTE);
     else expect(tip).not.toContain(NOTE);

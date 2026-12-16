@@ -51,7 +51,8 @@
 }
 
 .btn-xs {
-  min-height: 26px;
+  --button-h: var(--q-action-h-compact);
+  min-height: var(--button-h);
   padding-block: 3px;
   padding-inline: 8px;
   font-size: var(--q-text-sm);
@@ -62,7 +63,8 @@
 }
 
 .btn-sm {
-  min-height: 30px;
+  --button-h: var(--q-action-h);
+  min-height: var(--button-h);
   padding-block: 4px;
   padding-inline: 12px;
 }
@@ -72,7 +74,8 @@
 }
 
 .btn-md {
-  min-height: 34px;
+  --button-h: var(--q-action-h-lg);
+  min-height: var(--button-h);
   padding-block: 6px;
   padding-inline: 16px;
   font-size: var(--q-text-md);
@@ -154,38 +157,52 @@
   color: var(--q-ink-on-accent);
 }
 
-/* Large ribbon command: uniform width with a two-line label slot, so every command's glyph sits on
-   one row and every first line sits on one baseline across tabs and locales. Labels wrap only at
-   spaces and explicit soft hyphens; commands whose label would need a third line widen via
-   --q-ribbon-cmd-w or [data-ribbon-wide]. */
+/* The two-line slot keeps icons on one row. Centre the words within it so a short label
+   shares its visual centre with its two-line neighbours. */
 .btn-ribbon {
   flex: none;
   flex-direction: column;
   justify-content: center;
   align-self: stretch;
   gap: var(--q-space-1);
-  width: var(--q-ribbon-cmd-w, var(--q-ribbon-btn-w));
+  /* Ten cap heights approximate the 92px command at 13px. cap follows the
+     browser's minimum font size even when rem stays unchanged. */
+  --command-width: max(var(--q-ribbon-btn-w), 10cap);
+  width: var(--command-width);
   min-width: 0;
-  padding-block: 0;
+  padding-block: 3px;
   padding-inline: var(--q-ribbon-btn-pad);
   background-color: transparent;
   color: var(--q-ink-primary);
   font-size: var(--q-text-md);
   font-weight: var(--q-weight-medium);
-  line-height: var(--q-ribbon-label-leading);
+  line-height: max(var(--q-ribbon-label-leading), 1.75cap);
   white-space: normal;
   text-align: center;
 }
 
+/* A wide label or the longest option in a select must fit between the scroll buttons. */
+.toolbar :is(.btn-ribbon, [data-q-slot='select']) {
+  max-width: calc(100cqi - 2 * var(--q-ribbon-scroll-w));
+}
+
 .btn-ribbon[data-ribbon-wide] {
-  --q-ribbon-cmd-w: var(--q-ribbon-btn-w-wide);
+  width: calc(var(--command-width) + var(--q-ribbon-btn-w-wide) - var(--q-ribbon-btn-w));
+}
+
+.btn-ribbon[data-ribbon-wide='natural'] {
+  width: max-content;
+}
+
+.btn-ribbon[data-ribbon-wide='natural'] .ribbonLabel {
+  overflow-wrap: anywhere;
 }
 
 .ribbonLabel {
   display: block;
+  align-content: center;
   width: 100%;
-  min-height: calc(2 * var(--q-ribbon-label-leading));
-  line-height: var(--q-ribbon-label-leading);
+  min-height: 2lh;
   white-space: normal;
   text-align: center;
   text-wrap: balance;
@@ -274,19 +291,15 @@
 
 .btn-iconOnly {
   padding-inline: 5px;
-  min-width: 30px;
-}
-.btn-xs.btn-iconOnly {
-  min-width: 26px;
-}
-.btn-md.btn-iconOnly {
-  min-width: 34px;
+  min-width: var(--button-h);
 }
 
 /* Toolbar / Ribbon Groups. One grammar for every tab (see QToolbar.tsx): groups are as tall as
    the panel, so bodies, command icons and group labels line up across tabs; only separators
    space groups apart, with the same clear space on both sides. */
 .toolbar {
+  container-type: inline-size;
+  --q-ribbon-scroll-w: 20px;
   --q-ribbon-sep-space: 10px;
   /* A plain command's ink sits this far inside its box; blocks at a group's edge get the same
      inset, so every separator has the same visible clear space. */
@@ -300,7 +313,7 @@
   background-color: var(--q-bg-ribbon);
   background-image: var(--q-grad-bar);
   overflow: hidden;
-  height: var(--q-ribbon-panel-h);
+  min-height: var(--q-ribbon-panel-h);
 }
 
 /* Groups that fit leave the track at its content width, so a pinned group after it sits one
@@ -335,22 +348,12 @@
   display: none;
 }
 
-@media (max-width: 760px) {
-  .toolbarTrack {
-    scroll-snap-type: x proximity;
-  }
-
-  .toolbarGroup {
-    scroll-snap-align: start;
-  }
-}
-
 .toolbarScroll {
   flex: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 20px;
+  width: var(--q-ribbon-scroll-w);
   margin-block: 2px 6px;
   padding: 0;
   border: 0;
@@ -390,6 +393,9 @@
   --q-ribbon-fade-end: 16px;
 }
 .toolbarTrackWrap:is([data-scroll-start], [data-scroll-end]) > .toolbarTrack {
+  /* Keep one gutter during an arrow swap so the track cannot briefly grow
+     and clamp its scroll position before the opposite button mounts. */
+  max-width: calc(100% - var(--q-ribbon-scroll-w));
   --q-ribbon-fade-dir: to right;
   mask-image: linear-gradient(
     var(--q-ribbon-fade-dir),
@@ -425,8 +431,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  flex: 1;
-  min-height: 0;
+  flex: 1 0 auto;
 }
 
 /* An icon button in a ribbon field row matches the 28px compact field height. */
@@ -450,8 +455,7 @@
 
 .toolbarGroupLabel {
   font-size: var(--q-text-xs);
-  line-height: 14px;
-  height: 14px;
+  line-height: normal;
   color: var(--q-ink-secondary);
   text-align: center;
   white-space: nowrap;
@@ -522,27 +526,21 @@
 
 /* Coarse touch pointers: larger tap targets for buttons and ribbon controls. */
 @media (pointer: coarse) {
-  .btn-xs {
-    min-height: 36px;
+  .btn-xs:not(.btn-iconOnly) {
     padding-inline: 10px;
   }
-  .btn-xs.btn-iconOnly {
-    min-width: 36px;
-  }
-  .btn-sm {
-    min-height: 40px;
-  }
-  .btn-sm.btn-iconOnly {
-    min-width: 40px;
-  }
-  .btn-md {
-    min-height: 44px;
-  }
-  .btn-md.btn-iconOnly {
-    min-width: 44px;
+
+  .toolbar {
+    --q-ribbon-scroll-w: 28px;
+    --q-ribbon-switch-h: 28px;
   }
 
-  /* Ribbon tracks fit two stacked field rows inside --q-ribbon-panel-h (96px). */
+  /* Reserve the same three switch rows on every tab, even those with commands alone. */
+  .toolbarGroupBody {
+    min-height: calc(3 * var(--q-ribbon-switch-h) + 2 * var(--q-space-1));
+  }
+
+  /* Two stacked field rows. */
   .toolbar .btn-xs,
   .toolbar .btn-xs.btn-iconOnly {
     min-height: 32px;
@@ -550,10 +548,6 @@
   }
   .toolbar [data-q-slot='segmented-item'] {
     min-height: 28px;
-  }
-
-  .toolbarScroll {
-    width: 28px;
   }
 }
 
@@ -569,6 +563,14 @@
   text-align: center;
   white-space: normal;
   line-height: 1.2;
+}
+
+/* A split row gives each label the full column even when only one would wrap beside its icon. */
+.sheetFooterBtn:not(:only-child) {
+  flex-direction: column;
+  align-self: stretch;
+  gap: var(--q-space-05);
+  padding-block: var(--q-ribbon-btn-pad);
 }
 
 .sheetFooterBtn .sheetCmdLabel {

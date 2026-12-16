@@ -16,6 +16,251 @@ use quire_core::typeset::{compile_document_with_library, new_library};
 use crate::common;
 
 #[test]
+fn vector_illustrations_report_the_printed_width_without_a_raster_limit() {
+    use quire_core::images::{ImageHeldBy, effective_inline_box_f64, inspect_image_with_caption};
+    use quire_core::model::{ImageRotation, bounds};
+
+    let layout = LayoutSpec::default();
+    let body_w = layout.trim_width_mm - layout.margin_inner_mm - layout.margin_outer_mm;
+    let body_h = layout.trim_height_mm - layout.margin_top_mm - layout.margin_bottom_mm;
+    let id = AssetId("vector".into());
+    for (w, h) in [(29.5, 972.5), (120.0, 120.0), (760.0, 56.5)] {
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}"><rect width="{w}" height="{h}"/></svg>"#
+        );
+        let asset = Asset::new("image/svg+xml", svg.into_bytes());
+        let dims = asset.cached_intrinsic_dims().unwrap().aspect_dims();
+        for rotation in [
+            ImageRotation::Deg0,
+            ImageRotation::Deg90,
+            ImageRotation::Deg180,
+            ImageRotation::Deg270,
+        ] {
+            for width_percent in [
+                bounds::IMAGE_WIDTH_MIN_PCT,
+                bounds::IMAGE_WIDTH_DEFAULT_PCT,
+                bounds::IMAGE_WIDTH_MAX_PCT,
+            ] {
+                let spec = ImageSpec {
+                    rotation,
+                    width_percent,
+                    ..Default::default()
+                };
+                for caption in [None, Some("On the river".to_string())] {
+                    let (width, _) = effective_inline_box_f64(
+                        Some(dims),
+                        None,
+                        body_w,
+                        body_h,
+                        &spec,
+                        caption.is_some(),
+                    );
+                    let diag = inspect_image_with_caption(&id, &asset, &spec, &layout, caption);
+                    assert_eq!(diag.effective_dpi, None);
+                    assert_eq!(diag.severity, DpiSeverity::Ok);
+                    assert!(diag.width_px.is_none() && diag.height_px.is_none());
+                    let limits = diag.limits.unwrap();
+                    assert_eq!(limits.svg_viewport, Some(dims));
+                    assert!(limits.plate_frame_mm.is_none() && limits.width_pct_minimum.is_none());
+                    let printed = diag.effective_width_percent.expect("measured inline width");
+                    assert!((printed * body_w / 100. - width).abs() < 1e-9);
+                    assert!(
+                        (printed - width_percent.min(limits.width_pct_page_height.unwrap())).abs()
+                            < 1e-9
+                    );
+                    assert_eq!(
+                        limits.held_by,
+                        if printed + 1e-9 < width_percent {
+                            ImageHeldBy::PageHeight
+                        } else {
+                            ImageHeldBy::None
+                        }
+                    );
+                    assert!(
+                        limits
+                            .dpi_marks
+                            .iter()
+                            .all(|m| m.width_pct.is_none() && m.zoom.is_none())
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn each_caption_reports_its_own_clip_box_and_the_other_inline_height_budget() {
+    use quire_core::images::{inspect_image_with_caption, plate_frame_mm_with_caption};
+    use quire_core::model::PageArtworkFit;
+
+    let layout = LayoutSpec::default();
+    let vector = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 480"><path d="M0 0h32v480z"/></svg>"#;
+    for asset in [
+        Asset::new("image/png", common::make_png(32, 480)),
+        Asset::new("image/svg+xml", vector.to_vec()),
+    ] {
+        let measure = |spec: &ImageSpec, caption: Option<&str>| {
+            inspect_image_with_caption(
+                &AssetId("figure".into()),
+                &asset,
+                spec,
+                &layout,
+                caption.map(str::to_owned),
+            )
+            .limits
+            .unwrap()
+        };
+        let inline = ImageSpec::default();
+        let plain = measure(&inline, None);
+        let captioned = measure(&inline, Some("The valley"));
+        assert_eq!(
+            plain.width_pct_caption_toggle,
+            captioned.width_pct_page_height
+        );
+        assert_eq!(
+            captioned.width_pct_caption_toggle,
+            plain.width_pct_page_height
+        );
+        assert!(captioned.width_pct_page_height < plain.width_pct_page_height);
+        for plate_fit in [
+            PageArtworkFit::Margins,
+            PageArtworkFit::Contain,
+            PageArtworkFit::Cover,
+        ] {
+            let spec = ImageSpec {
+                placement: ImagePlacement::FullPagePlate,
+                plate_fit,
+                ..Default::default()
+            };
+            let long = "The stones of the valley. ".repeat(40);
+            for caption in [None, Some("The valley"), Some(long.as_str())] {
+                let limits = measure(&spec, caption);
+                assert_eq!(
+                    limits.plate_frame_mm,
+                    Some(plate_frame_mm_with_caption(&layout, plate_fit, caption).0)
+                );
+                assert!(
+                    limits.width_pct_page_height.is_none()
+                        && limits.width_pct_caption_toggle.is_none()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn dpi_marks_predict_measured_resolution_across_drags_and_rotations() {
+    use quire_core::images::{classify_dpi, compute_effective_dpi};
+    use quire_core::model::{ImageRotation, PageArtworkFit};
+
+    let layout = LayoutSpec::default();
+    let id = AssetId("rule".into());
+    // The shorter edge can be a fraction of a millimetre. Neither axis can
+    // force the other to a lower DPI when both dimensions scale together.
+    for n in [1, 2, 3, 100] {
+        assert_eq!(
+            compute_effective_dpi(600, n, 50.8, f64::from(n) * 25.4 / 300.0),
+            300.0
+        );
+    }
+    for (w, h) in [(502, 500), (503, 500), (34, 34), (2400, 1), (24, 925)] {
+        let asset = Asset::new("image/png", common::make_png(w, h));
+        for rotation in [ImageRotation::Deg0, ImageRotation::Deg90] {
+            for (placement, plate_fit) in [
+                (ImagePlacement::Inline, PageArtworkFit::Margins),
+                (ImagePlacement::FullPagePlate, PageArtworkFit::Contain),
+                (ImagePlacement::FullPagePlate, PageArtworkFit::Cover),
+            ] {
+                let spec = ImageSpec {
+                    cap_to_natural_size: false,
+                    rotation,
+                    placement,
+                    plate_fit,
+                    ..Default::default()
+                };
+                let base = inspect_image(&id, &asset, &spec, &layout).limits.unwrap();
+                for (width_percent, zoom) in [(5., 1.), (55., 1.), (100., 1.65), (20., 3.)] {
+                    let draft = ImageSpec {
+                        width_percent,
+                        zoom,
+                        ..spec.clone()
+                    };
+                    let measured = inspect_image(&id, &asset, &draft, &layout);
+                    for mark in &base.dpi_marks {
+                        let estimate = if let Some(tick) = mark.width_pct {
+                            let printed = width_percent.min(base.width_pct_page_height.unwrap());
+                            mark.dpi * tick / printed / zoom
+                        } else {
+                            mark.dpi * mark.zoom.unwrap() / zoom
+                        };
+                        let dpi = (estimate * 10.).round() / 10.;
+                        assert_eq!(Some(dpi), measured.effective_dpi, "{w}x{h} {draft:?}");
+                        assert_eq!(classify_dpi(dpi), measured.severity);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn printed_hairlines_keep_their_area_in_inline_and_rotated_frames() {
+    use quire_core::model::ImageRotation;
+
+    for (w, h, rotation) in [
+        (1200, 1, ImageRotation::Deg0),
+        (16000, 1, ImageRotation::Deg180),
+        (1, 16000, ImageRotation::Deg90),
+    ] {
+        let mut assets = AssetStore::default();
+        let id = AssetId("rule".into());
+        assets.insert(&id.0, "image/png", common::make_png(w, h));
+        let work = Work {
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Rules".into(),
+                blocks: vec![Block::Image {
+                    asset_id: id.clone(),
+                    alt: "Rule".into(),
+                    caption: Some("Hairline".into()),
+                }],
+                children: vec![],
+            }],
+            assets,
+            ..Default::default()
+        };
+        let Some(mut session) = common::make_session(work, true) else {
+            return;
+        };
+        session
+            .configure_image(
+                id,
+                ImageSpecPatch {
+                    width_percent: Some(5.0),
+                    rotation: Some(rotation),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        session.compile_and_inspect(1).unwrap();
+        let pdf = lopdf::Document::load_mem(session.compiled_pdf(1).unwrap()).unwrap();
+        let printed = pdf.get_pages().into_values().any(|page| {
+            let images = pdf.get_page_images(page).unwrap();
+            images
+                .iter()
+                .any(|image| (image.width, image.height) == (i64::from(w), i64::from(h)))
+                && lopdf::content::Content::decode(&pdf.get_page_content(page))
+                    .unwrap()
+                    .operations
+                    .iter()
+                    .any(|op| op.operator == "Do")
+        });
+        assert!(printed, "omitted the {w}x{h} rule with {rotation:?}");
+    }
+}
+
+#[test]
 fn images_small_dpi_cap_plate_suppression_caption_pairing_and_grayscale() {
     let Some(fonts) = common::load_test_font() else {
         return;
@@ -200,6 +445,7 @@ fn images_small_dpi_cap_plate_suppression_caption_pairing_and_grayscale() {
         id: 1,
         title: work.metadata.title.clone(),
         subtitle: None,
+        subtitle_pattern: None,
         author_line: None,
         node_ids: vec![NodeId(1)],
         toc: TocConfig {
@@ -321,6 +567,7 @@ fn image_keep_with_next_is_sticky_and_moves_with_following_paragraph() {
             id: 1,
             title: work.metadata.title.clone(),
             subtitle: None,
+            subtitle_pattern: None,
             author_line: None,
             node_ids: vec![NodeId(1)],
             toc: TocConfig {
@@ -1455,6 +1702,7 @@ fn chapter_ending_full_page_plate_suppresses_blank_verso_header_and_folio() {
             id: 1,
             title: "Plate Verso Test".into(),
             subtitle: None,
+            subtitle_pattern: None,
             author_line: Some("Binder".into()),
             node_ids: vec![NodeId(1), NodeId(2)],
             toc: Default::default(),
@@ -1592,6 +1840,7 @@ fn chapter_ending_full_page_plate_suppresses_blank_verso_header_and_folio() {
         id: 1,
         title: "Plate Empty Trailer".into(),
         subtitle: None,
+        subtitle_pattern: None,
         author_line: Some("Binder".into()),
         node_ids: vec![NodeId(1), NodeId(2)],
         toc: Default::default(),
@@ -1650,6 +1899,7 @@ fn chapter_ending_full_page_plate_suppresses_blank_verso_header_and_folio() {
         id: 1,
         title: "Mid Plate Test".into(),
         subtitle: None,
+        subtitle_pattern: None,
         author_line: None,
         node_ids: vec![NodeId(1)],
         toc: Default::default(),
@@ -2146,5 +2396,102 @@ fn inspect_images_scopes_has_caption_to_target_volume_matching_compile() {
     assert_ne!(
         d_v1.limits, d_v2.limits,
         "Vol 1 captioned vs Vol 2 uncaptioned height budgets should differ"
+    );
+}
+
+#[test]
+fn oversized_scan_survives_archiving_and_reports_its_page_until_hidden_or_replaced() {
+    use base64::Engine;
+    use quire_core::diagnostics::WarningDetail;
+    use quire_core::images::{AssetBatchPayload, StagedBatchFileInput};
+
+    // A single tiny frame on a 9,000 px square logical canvas.
+    let scan = base64::engine::general_purpose::STANDARD
+        .decode("R0lGODlhKCMoI4AAAAAAAP///ywAAAAAAQABAAACAUwAOw==")
+        .unwrap();
+    let id = AssetId("scan.gif".into());
+    let mut assets = AssetStore::default();
+    assets.insert("scan.gif", "image/gif", scan.clone());
+    let work = Work {
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Art".into(),
+            blocks: vec![
+                Block::paragraph(vec![Inline::Text("Opening.".into())]),
+                Block::Image {
+                    asset_id: id.clone(),
+                    alt: "Fold".into(),
+                    caption: Some("Folding diagram".into()),
+                },
+            ],
+            children: Vec::new(),
+        }],
+        assets,
+        ..Default::default()
+    };
+    let Some(mut session) = common::make_session(work, true) else {
+        return;
+    };
+    let placement = |placement| ImageSpecPatch {
+        placement: Some(placement),
+        grayscale: Some(true),
+        ..Default::default()
+    };
+    for state in [
+        ImagePlacement::Inline,
+        ImagePlacement::FullPagePlate,
+        ImagePlacement::Hidden,
+    ] {
+        session
+            .configure_image(id.clone(), placement(state))
+            .unwrap();
+        let diag = session.compile_and_inspect(1).unwrap();
+        let note = diag.structured_warnings.iter().find(|w| matches!(
+            &w.detail, Some(WarningDetail::UnreadableImage { asset_id, .. }) if asset_id == &id.0
+        ));
+        if state == ImagePlacement::Hidden {
+            assert!(note.is_none() && diag.image_warnings.is_empty());
+        } else {
+            let [image] = diag.image_warnings.as_slice() else {
+                panic!("expected one image warning")
+            };
+            assert!(image.page.is_some());
+            assert_eq!(note.unwrap().page, image.page);
+            assert_eq!(image.raster_overflow.unwrap().width_px, 9000);
+            assert_eq!(image.severity, DpiSeverity::Critical);
+        }
+    }
+    session
+        .configure_image(id.clone(), placement(ImagePlacement::Inline))
+        .unwrap();
+    session
+        .replace_book_asset(&id, "image/png", common::make_png(1200, 1200))
+        .unwrap();
+    assert!(
+        session
+            .replace_book_asset(&id, "image/gif", scan.clone())
+            .is_err()
+    );
+    let staged = session
+        .stage_book_asset_batch(
+            AssetBatchPayload::Files(vec![StagedBatchFileInput {
+                filename: id.0.clone(),
+                bytes: scan,
+                mime: Some("image/gif".into()),
+                declared_size_bytes: None,
+            }]),
+            Some(1),
+        )
+        .unwrap();
+    assert_eq!(staged.too_large_count, 1);
+    assert!(staged.rows[0].raster_overflow.is_some());
+    assert!(
+        session
+            .compile_and_inspect(1)
+            .unwrap()
+            .image_warnings
+            .iter()
+            .all(|i| i.raster_overflow.is_none())
     );
 }

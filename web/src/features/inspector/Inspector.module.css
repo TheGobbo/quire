@@ -41,14 +41,14 @@
 }
 
 .dockHeader {
-  height: 46px;
+  min-height: var(--q-pane-header-h);
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding-inline: 12px;
-  border-block-end: 1px solid var(--q-border-subtle);
+  padding-inline: var(--q-space-3);
+  border-block-end: var(--q-border-w) solid var(--q-border-subtle);
   background: var(--q-bg-chrome);
 }
 
@@ -63,7 +63,8 @@
   margin: 0;
   font-family: var(--q-font-ui);
   font-size: var(--q-text-md);
-  font-weight: 650;
+  font-weight: var(--q-weight-strong);
+  line-height: var(--q-leading-md);
   color: var(--q-ink-primary);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -71,7 +72,7 @@
 }
 
 .bodyWrap {
-  container: ci-dock / inline-size;
+  container: ci-dock / size;
   position: relative;
   flex: 1;
   min-height: 0;
@@ -83,7 +84,15 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  scroll-padding-block-end: calc(var(--q-scroll-cue-h) + var(--q-space-2));
   background: var(--q-bg-surface);
+}
+
+/* In a short inspector, a sticky heading can cover the next highlighted action. */
+@container ci-dock (max-height: 240px) {
+  [data-quire-tutorial-step]:not([data-quire-tutorial-step='']) .bodyScroller [data-q-slot='panel-section-head'] {
+    position: relative;
+  }
 }
 
 /* State blocks: Not compiled, Compile failed, Compiled & clean */
@@ -151,12 +160,20 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  column-gap: 8px;
-  padding: 6px 10px;
+  column-gap: var(--q-space-2);
+  padding: 6px var(--q-space-2);
   min-height: 48px;
   border-radius: var(--q-radius-sm);
-  border: 1px solid var(--q-border-subtle);
+  border: var(--q-border-w) solid transparent;
   background: var(--q-bg-surface);
+}
+
+/* One divider between findings leaves the full outline for the current page. */
+.row + .row::before {
+  content: '';
+  position: absolute;
+  inset: calc(-1 * var(--q-space-1)) var(--q-space-2) auto;
+  border-block-start: var(--q-border-w) solid var(--q-border-subtle);
 }
 
 .row:hover {
@@ -164,8 +181,8 @@
 }
 
 .row[aria-current='true'] {
-  background: var(--q-accent-subtle);
-  border-inline-start: 2px solid var(--q-accent);
+  background: var(--q-selected-bg);
+  border-color: var(--q-selected-edge);
 }
 
 .rowTextOnly {
@@ -203,11 +220,12 @@
   text-transform: capitalize;
 }
 
+/* Check can show the result beside a title without shifting page links. */
 .rowOutcomeSlot {
-  width: 88px;
+  min-height: 18px;
   flex-shrink: 0;
   display: inline-flex;
-  justify-content: flex-end;
+  align-items: center;
 }
 
 .rowMeta {
@@ -217,6 +235,7 @@
   min-width: 0;
   flex-wrap: nowrap;
   font-size: var(--q-text-xs);
+  line-height: var(--q-leading-xs);
   color: var(--q-ink-secondary);
 }
 
@@ -227,6 +246,7 @@
   color: var(--q-accent);
   font-family: var(--q-font-ui);
   font-size: var(--q-text-xs);
+  line-height: inherit;
   font-weight: 500;
   cursor: pointer;
   text-align: start;
@@ -241,6 +261,13 @@
   text-decoration: underline;
 }
 
+.imageLocation {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .rowLink:focus-visible {
   outline: var(--q-focus-w) solid var(--q-focus-ring);
   outline-offset: var(--q-focus-offset);
@@ -248,6 +275,8 @@
 }
 
 .rowDelta {
+  /* Keep the page number intact. The outcome badge gives both deltas in full. */
+  flex: 1;
   font-size: var(--q-text-xs);
   color: var(--q-ink-muted);
   font-variant-numeric: tabular-nums;
@@ -269,6 +298,14 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.rowWarningContext {
+  font-size: var(--q-text-xs);
+  color: var(--q-ink-secondary);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .rowWarningText {
@@ -313,21 +350,51 @@
   background: var(--q-bg-surface-subtle);
 }
 
-.fields2 {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-}
-
+.fields2,
 .nudgeBtns {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
+  gap: var(--q-space-2);
 }
 
-.nudgeBtns > * {
+.fields2 {
+  align-items: end;
+}
+
+.fields2 [data-q-slot='number-input'] {
+  width: 100%;
+}
+
+.fields2 [data-q-slot='number-input'] > div {
+  max-width: none;
+}
+
+.nudgeBtns > [data-q-slot='button'] {
   width: 100%;
   justify-content: center;
+  white-space: normal;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+
+.nudgeBtns > button:has(.nudgeCaption) {
+  padding-inline: var(--q-space-1);
+  gap: var(--q-space-05);
+}
+
+/* Size the row for both captions before Check, even when only some chapters resolve. */
+.nudgeCaption {
+  display: grid;
+  place-items: center;
+}
+
+.nudgeCaption > span {
+  grid-area: 1 / 1;
+}
+
+.nudgeCaption > [data-caption]::before {
+  content: attr(data-caption);
+  visibility: hidden;
 }
 
 @container ci-dock (max-width: 320px) {
@@ -337,31 +404,26 @@
 }
 
 .nudgeResult {
-  min-height: 52px;
+  /* Reserve the two summary lines so Check never shifts the page links below it. */
+  min-height: calc(2lh + var(--q-space-2) + var(--q-border-w));
   display: flex;
   flex-direction: column;
   justify-content: center;
   gap: 3px;
-  font-size: var(--q-text-xs);
+  font-size: var(--q-text-md);
   line-height: 1.35;
-  color: var(--q-ink-secondary);
+  color: var(--q-ink-primary);
   font-variant-numeric: tabular-nums;
 }
 
-/* A run's result is a line of its own in body size, so a Check or a Tighten is seen to answer. */
 .nudgeResultShown {
-  min-height: 0;
-  padding: 8px 10px;
-  border-inline-start: var(--q-border-w-strong) solid var(--q-accent);
-  border-radius: var(--q-radius-sm);
-  background: var(--q-accent-subtle);
-  color: var(--q-ink-primary);
-  font-size: var(--q-text-md);
+  border-block-start: var(--q-border-w) solid var(--q-border-subtle);
+  padding-block-start: var(--q-space-2);
+  white-space: pre-line;
 }
 
 .nudgeResultLabel {
   font-weight: 650;
-  color: var(--q-ink-primary);
 }
 
 .nudgeWarnNote {
@@ -568,6 +630,10 @@
   }
   .row {
     min-height: 52px;
+  }
+  .rowOutcomeSlot {
+    /* Reserve the touch target of a checked result before Check runs. */
+    min-height: 36px;
   }
   .rowLink {
     min-height: 36px;

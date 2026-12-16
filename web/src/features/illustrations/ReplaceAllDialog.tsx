@@ -1,78 +1,73 @@
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import { formatByteLimit } from '@/client/humanizeError';
 import type {
   AssetBatchRow,
   AssetBatchRowStatus,
-  AssetBatchStageReport,
   ContractBounds,
   DpiSeverity,
 } from '@/client/types';
-import { shortAssetName } from '@/features/panels/assetNames';
 import { useAssetObjectUrl } from '@/features/useAssetObjectUrl';
-import { useI18n } from '@/i18n';
-import { QBadge, QButton, QCheckbox, QDialog, QWindowedList, useMediaQuery } from '@/ui';
+import { type Translate, useI18n } from '@/i18n';
+import { QBadge, QButton, QCheckbox, QDialog, QFilename, filenameEdges, QWindowedList, useDelayedPending, useMediaQuery } from '@/ui';
 import { Download } from '@/ui/icons';
+import { illustrationThumbnail } from './IllustrationsRail';
+import { imageDpiBadge } from './IllustrationsResolution';
+import type { ReplaceAllBatch } from './useReplaceAllBatch';
+import { useReplacementSelection } from './useReplacementSelection';
 import styles from './Illustrations.module.css';
 
 export interface ReplaceAllDialogProps {
-  report: AssetBatchStageReport | null;
+  batch: ReplaceAllBatch;
   bounds: ContractBounds | undefined;
-  applying: boolean;
-  onClose: () => void;
-  onApply: (selectedAssetIds: string[]) => Promise<void>;
   onDownloadAll: () => void;
 }
 
-function severityTone(sev: DpiSeverity | null | undefined): 'ok' | 'warn' | 'danger' | 'neutral' {
-  if (sev === 'ok') return 'ok';
-  if (sev === 'low') return 'warn';
-  if (sev === 'critical') return 'danger';
-  return 'neutral';
+function reviewBadge(
+  dpi: number | null | undefined,
+  severity: DpiSeverity | null | undefined,
+  t: Translate,
+) {
+  // Each printed side carries its own severity, including vector and failed decodes.
+  if (severity == null) return null;
+  const unreadable = dpi == null && severity === 'critical';
+  const badge = imageDpiBadge(
+    { effectiveDpi: dpi ?? null, severity },
+    {
+      isSvg: dpi == null && severity === 'ok',
+      isUnreadable: unreadable,
+      isHidden: false,
+      oversized: false,
+    },
+    t,
+  );
+  return { unreadable, label: <QBadge tone={badge.tone}>{badge.text}</QBadge> };
 }
 
-function RowThumb({ assetId }: { assetId?: string | null }) {
-  const url = useAssetObjectUrl(assetId ?? null);
+function targetName(row: AssetBatchRow) {
+  if (row.review_target && row.matched_asset_id) return row.matched_asset_id;
+  return row.matched_export_name || row.matched_asset_id || '';
+}
+
+function RowThumb({ assetId, unreadable }: { assetId?: string | null; unreadable: boolean }) {
+  const url = useAssetObjectUrl(unreadable ? null : assetId ?? null);
   return (
     <span className={styles.raThumb}>
-      {url ? <img src={url} alt="" /> : null}
+      {illustrationThumbnail(unreadable, url)}
     </span>
   );
 }
 
-/**
- * Staged batch Replace All review dialog (`illustrations/spec-r2.md` §2.11):
- * Displays core-classified rows (`matched`, `unchanged`, `too_large`, `unreadable`,
- * `ambiguous`, `unmatched`), DPI before -> after, archive headroom checks, and applies
- * selected rows in one atomic undo step.
- */
-export function ReplaceAllDialog({
-  report,
-  bounds,
-  applying,
-  onClose,
-  onApply,
-  onDownloadAll,
-}: ReplaceAllDialogProps) {
+export function ReplaceAllDialog({ batch, bounds, onDownloadAll }: ReplaceAllDialogProps) {
+  const { report, busy, close } = batch;
   const { t, tp, formatNumber } = useI18n();
   const isCoarse = useMediaQuery('(pointer: coarse)');
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
-  const [prevBatchId, setPrevBatchId] = useState<string | null>(null);
+  const compact = useMediaQuery('(max-width: 880px)');
+  const selection = useReplacementSelection(batch);
+  const showChecking = useDelayedPending(selection.checking);
+  const { selectedIds, overLimitBytes } = selection;
 
-  // Initialize ticked selection to all matched rows whenever a new batch report arrives.
-  const batchId = report?.batch_id ?? null;
-  if (batchId !== prevBatchId) {
-    setPrevBatchId(batchId);
-    const initial = new Set<string>();
-    if (report) {
-      for (const row of report.rows) {
-        if (row.status === 'matched' && row.matched_asset_id) {
-          initial.add(row.matched_asset_id);
-        }
-      }
-    }
-    setSelectedIds(initial);
-  }
-
+  const labels = useMemo(() => filenameEdges(report?.rows.map((row) => row.filename) ?? []), [report]);
+  const targets = useMemo(() => filenameEdges(report?.rows.map(targetName) ?? []), [report]);
   const rowsWithOverflow = useMemo(() => {
     if (!report) return [];
     const list: Array<AssetBatchRow | { kind: 'more'; count: number }> = [...report.rows];
@@ -82,22 +77,11 @@ export function ReplaceAllDialog({
     return list;
   }, [report]);
 
-  const selectedDeltaBytes = useMemo(() => {
-    if (!report) return 0;
-    let sum = 0;
-    for (const row of report.rows) {
-      if (row.status === 'matched' && row.matched_asset_id && selectedIds.has(row.matched_asset_id)) {
-        sum += row.size_delta_bytes;
-      }
-    }
-    return sum;
-  }, [report, selectedIds]);
-
-  const overLimitBytes = report ? Math.max(0, selectedDeltaBytes - report.project_headroom_bytes) : 0;
   const maxAssetBytes = bounds?.image.max_asset_bytes;
 
   const statusMeta = (
     status: AssetBatchRowStatus,
+    maxPixels?: number,
   ): { label: string; tone: 'accent' | 'neutral' | 'warn' | 'danger'; tip?: string } => {
     switch (status) {
       case 'matched':
@@ -108,8 +92,9 @@ export function ReplaceAllDialog({
         return {
           label: t('images.statusTooLarge'),
           tone: 'danger',
-          tip:
-            maxAssetBytes !== undefined
+          tip: maxPixels !== undefined
+            ? t('errors.imagePixelLimit', { max: maxPixels / 1_000_000 })
+            : maxAssetBytes !== undefined
               ? t('errors.imageTooLarge', { size: formatByteLimit(maxAssetBytes, t) })
               : undefined,
         };
@@ -146,14 +131,16 @@ export function ReplaceAllDialog({
     : [];
 
   const selectedCount = selectedIds.size;
-  const applyDisabled = applying || selectedCount === 0 || overLimitBytes > 0;
-  const rowHeight = isCoarse ? 40 : 36;
+  const applyDisabled = busy || !selection.canApply;
+  const rowHeight = compact ? 80 : isCoarse ? 40 : 36;
 
   return (
     <QDialog
+      confirm
       open={report !== null}
+      dismissDisabled={busy}
       onOpenChange={(next) => {
-        if (!next && !applying) onClose();
+        if (!next && !busy) close();
       }}
       title={
         report
@@ -168,31 +155,33 @@ export function ReplaceAllDialog({
             variant="ghost"
             size="sm"
             icon={<Download size={14} />}
-            disabled={applying}
+            disabled={busy}
+            ariaLabel={t('images.downloadAll')}
             title={t('images.downloadAllTip')}
             testId="replace-all-download-zip"
             onClick={onDownloadAll}
           >
-            {t('images.downloadAll')}
+            {compact ? undefined : t('images.downloadAll')}
           </QButton>
           <div className={styles.footerEndGroup}>
             <QButton
               variant="secondary"
               size="sm"
-              disabled={applying}
+              disabled={busy}
               testId="replace-all-cancel"
-              onClick={onClose}
+              dialogDismiss
+              onClick={close}
             >
               {t('common.cancel')}
             </QButton>
             <QButton
               variant="primary"
               size="sm"
-              busy={applying}
+              busy={busy || showChecking}
               disabled={applyDisabled}
               title={t('images.replaceAllApplyTip')}
               testId="replace-all-apply"
-              onClick={() => void onApply(Array.from(selectedIds))}
+              onClick={() => void batch.apply(Array.from(selectedIds))}
             >
               {tp('images.replaceAllApply', selectedCount)}
             </QButton>
@@ -201,14 +190,14 @@ export function ReplaceAllDialog({
       }
     >
       {report && (
-        <div className={styles.raBody} aria-busy={applying ? true : undefined}>
+        <div className={styles.raBody} data-compact={compact || undefined} aria-busy={busy || selection.checking || undefined}>
           {/* Fixed-height source ZIP subtitle slot */}
           <p
             className={styles.raZipDesc}
             data-testid="replace-all-source-zip"
             style={{ visibility: report.source_zip_name ? 'visible' : 'hidden' }}
           >
-            {report.source_zip_name || '\u00a0'}
+            {report.source_zip_name ? <QFilename name={report.source_zip_name} fixed focusable /> : '\u00a0'}
           </p>
 
           {/* Summary badges + over-limit / no-match note */}
@@ -226,16 +215,23 @@ export function ReplaceAllDialog({
                 );
               })}
             </div>
-            <div className={styles.raSummaryNote}>
-              {overLimitBytes > 0 ? (
+            <div className={styles.raSummaryNote} role="status">
+              {selection.failure ? (
+                <>
+                  <span className={styles.raError}>{selection.failure}</span>
+                  <QButton size="sm" disabled={busy} onClick={batch.refresh}>
+                    {t('common.refresh')}
+                  </QButton>
+                </>
+              ) : overLimitBytes > 0 ? (
                 <span
-                  className={styles.compactNote}
+                  className={`${styles.compactNote} ${styles.compactNoteError}`}
                   role="note"
                   tabIndex={0}
                   data-q-tip={t('images.replaceAllOverCapTip')}
                   data-testid="replace-all-over-limit"
                 >
-                  {t('images.replaceAllOverCap', { size: formatByteLimit(overLimitBytes, t) })}
+                  {t('images.replaceAllOverCap', { size: t('common.sizeBytes', { size: formatNumber(overLimitBytes, 0) }) })}
                 </span>
               ) : report.matched_count === 0 && report.unchanged_count === 0 ? (
                 <span
@@ -247,7 +243,9 @@ export function ReplaceAllDialog({
                 >
                   {t('images.replaceAllNone')}
                 </span>
-              ) : null}
+              ) : batch.refreshed ? t('images.replaceAllRefreshed')
+                : report.rows.some((row) => row.review_target && !selectedIds.has(row.matched_asset_id!))
+                  ? t('images.reviewTargetTip') : null}
             </div>
           </div>
 
@@ -258,7 +256,20 @@ export function ReplaceAllDialog({
             aria-label={t('images.replaceAll')}
           >
             <div className={`${styles.raRow} ${styles.raHeadRow}`} role="row">
-              <span role="columnheader" aria-label={t('images.replace')} />
+              <span role="columnheader" className={styles.raPick}>
+                {report.matched_count > 0 && (
+                  <QCheckbox
+                    hideLabel={!compact}
+                    label={t('images.selectMatches')}
+                    title={t('images.selectMatches')}
+                    checked={selection.all}
+                    indeterminate={selectedCount > 0 && !selection.all}
+                    disabled={busy}
+                    testId="replace-all-select-matches"
+                    onChange={selection.setAll}
+                  />
+                )}
+              </span>
               <span aria-hidden="true" />
               <span role="columnheader">{t('images.colFile')}</span>
               <span aria-hidden="true" />
@@ -276,6 +287,7 @@ export function ReplaceAllDialog({
               rowHeight={rowHeight}
               initialHeight={380}
               className={styles.raList}
+              testId="replace-all-rows"
               itemKey={(entry, idx) =>
                 'kind' in entry ? `more-${idx}` : `row-${entry.index}`
               }
@@ -292,15 +304,16 @@ export function ReplaceAllDialog({
                     </div>
                   );
                 }
-                const meta = statusMeta(entry.status);
                 const isMatched = entry.status === 'matched' && Boolean(entry.matched_asset_id);
                 const checked = isMatched && selectedIds.has(entry.matched_asset_id!);
                 const hasDecoded = entry.status === 'matched' || entry.status === 'unchanged';
-                const targetName = entry.matched_export_name
-                  ? shortAssetName(entry.matched_export_name)
-                  : entry.matched_asset_id
-                    ? shortAssetName(entry.matched_asset_id)
-                    : '';
+                const before = hasDecoded ? reviewBadge(entry.dpi_before, entry.severity_before, t) : null;
+                const after = isMatched ? reviewBadge(entry.dpi_after, entry.severity_after, t) : null;
+                const target = targetName(entry);
+                const pair = entry.matched_asset_id ? `${entry.filename} → ${entry.matched_asset_id}` : entry.filename;
+                const meta = entry.review_target && !checked
+                  ? { label: t('images.reviewTarget'), tone: 'warn' as const, tip: t('images.reviewTargetTip') }
+                  : statusMeta(entry.status, entry.raster_overflow?.max_pixels);
 
                 return (
                   <div
@@ -309,40 +322,34 @@ export function ReplaceAllDialog({
                     style={{ height: rowHeight }}
                     data-testid={`images-replace-all-row-${entry.index}`}
                   >
-                    <span role="gridcell">
+                    <span role="gridcell" className={styles.raPick}>
                       <QCheckbox
-                        label={entry.filename}
+                        label={entry.review_target ? pair : entry.filename}
+                        title={pair}
                         hideLabel
                         checked={checked}
-                        disabled={!isMatched || applying}
+                        disabled={!isMatched || busy}
                         onChange={(next) => {
-                          if (!entry.matched_asset_id) return;
-                          setSelectedIds((prev) => {
-                            const copy = new Set(prev);
-                            if (next) copy.add(entry.matched_asset_id!);
-                            else copy.delete(entry.matched_asset_id!);
-                            return copy;
-                          });
+                          if (entry.matched_asset_id) selection.setChecked(entry.matched_asset_id, next);
                         }}
                       />
                     </span>
-                    <span role="gridcell">
-                      <RowThumb assetId={entry.matched_asset_id} />
+                    <span role="gridcell" className={styles.raPreview}>
+                      <RowThumb assetId={entry.matched_asset_id} unreadable={before?.unreadable ?? false} />
                     </span>
                     <span
                       role="gridcell"
                       className={`${styles.raFileCell} q-mono`}
-                      data-q-tip={entry.filename}
                     >
-                      {entry.filename}
+                      <QFilename name={entry.filename} fixed edges={labels} focusable={!isMatched} />
                     </span>
                     <span role="gridcell" className={styles.raArrowCell} aria-hidden="true">
                       {entry.matched_asset_id ? '→' : ''}
                     </span>
-                    <span role="gridcell" className={styles.raIllusCell}>
-                      {targetName}
+                    <span role="gridcell" className={styles.raIllusCell} data-q-tip={entry.matched_asset_id || undefined}>
+                      {target && <QFilename name={target} fixed edges={targets} />}
                     </span>
-                    <span role="gridcell">
+                    <span role="gridcell" className={styles.raStatus}>
                       <span
                         tabIndex={meta.tip ? 0 : undefined}
                         data-q-tip={meta.tip}
@@ -357,30 +364,14 @@ export function ReplaceAllDialog({
                         : ''}
                     </span>
                     <span role="gridcell" className={styles.raDpiCell}>
-                      {hasDecoded && (
-                        <>
-                          {entry.dpi_before != null ? (
-                            <QBadge tone={severityTone(entry.severity_before)}>
-                              {t('images.dpiValue', { dpi: Math.floor(entry.dpi_before) })}
-                            </QBadge>
-                          ) : entry.mime?.toLowerCase() === 'image/svg+xml' ? (
-                            <QBadge tone="ok">{t('images.vector')}</QBadge>
-                          ) : null}
-                          {entry.status === 'matched' && entry.dpi_after != null && (
-                            <>
-                              <span className={styles.raArrowCell} aria-hidden="true">
-                                →
-                              </span>
-                              <QBadge tone={severityTone(entry.severity_after)}>
-                                {t('images.dpiValue', { dpi: Math.floor(entry.dpi_after) })}
-                              </QBadge>
-                            </>
-                          )}
-                        </>
-                      )}
+                      {before?.label}
+                      {before && after && <span className={styles.raArrowCell} aria-hidden="true">→</span>}
+                      {after?.label}
                     </span>
                     <span role="gridcell" className={`${styles.raMetaCell} ${styles.raRightCol} q-mono`}>
-                      {formatByteLimit(entry.size_bytes, t)}
+                      {entry.size_bytes < 1024
+                        ? t('common.sizeBytes', { size: formatNumber(entry.size_bytes, 0) })
+                        : formatByteLimit(entry.size_bytes, t)}
                     </span>
                   </div>
                 );

@@ -87,6 +87,9 @@ describe('HTML shell palette single source of truth (tokens.css)', () => {
       expect(rendered, `${name} --q-bg-chrome`).toContain(
         `--q-bg-chrome: light-dark(${palette.light['--q-bg-chrome']}, ${palette.dark['--q-bg-chrome']});`,
       );
+      expect(rendered, `${name} --q-border-subtle`).toContain(
+        `--q-border-subtle: light-dark(${palette.light['--q-border-subtle']}, ${palette.dark['--q-border-subtle']});`,
+      );
       expect(rendered, `${name} --q-accent`).toContain(
         `--q-accent: light-dark(${palette.light['--q-accent']}, ${palette.dark['--q-accent']});`,
       );

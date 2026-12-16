@@ -22,6 +22,7 @@ const STREAM_COPY_BUF_BYTES: usize = 64 * 1024;
 pub(super) struct ResponseOptions<'a> {
     pub content_type: Option<&'a str>,
     pub session_id: Option<&'a str>,
+    pub library_updates: crate::mcp::LibraryUpdates,
     pub content_disposition: Option<&'a str>,
     pub cache_control: Option<&'a str>,
     pub content_security_policy: Option<&'a str>,
@@ -301,7 +302,7 @@ pub(super) fn build_response_headers(
              Vary: Origin\r\n\
              Access-Control-Allow-Methods: GET, HEAD, POST, DELETE, OPTIONS\r\n\
              Access-Control-Allow-Headers: Content-Type, Accept, Mcp-Session-Id, X-Filename, X-Quire-Skip-File-Output\r\n\
-             Access-Control-Expose-Headers: Mcp-Session-Id\r\n"
+             Access-Control-Expose-Headers: Content-Disposition, Mcp-Session-Id, X-Quire-Library-Revision, X-Quire-Book-Asset-Revision\r\n"
         );
     }
     if let Some(ct) = opts.content_type {
@@ -311,6 +312,14 @@ pub(super) fn build_response_headers(
     if let Some(sid) = opts.session_id {
         let sid = sanitize_header_value(sid);
         let _ = write!(header, "Mcp-Session-Id: {sid}\r\n");
+        let updates = opts.library_updates;
+        if updates.revision != 0 {
+            let _ = write!(
+                header,
+                "X-Quire-Library-Revision: {}\r\nX-Quire-Book-Asset-Revision: {}\r\n",
+                updates.revision, updates.book_revision
+            );
+        }
     }
     if let Some(disp) = opts.content_disposition {
         let disp = sanitize_header_value(disp);
@@ -344,6 +353,7 @@ mod tests {
                 ),
                 cors_origin: Some("http://127.0.0.1:7420\r\nX-Cors: bad"),
                 session_id: Some("quire-1\r\nX-Sid: bad"),
+                library_updates: Default::default(),
                 cache_control: Some("no-store\nX-Cc: bad"),
                 content_security_policy: Some("default-src 'none'\rX-Csp: bad"),
                 keep_alive: false,

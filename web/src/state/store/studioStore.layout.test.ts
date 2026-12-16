@@ -1,10 +1,686 @@
 import { describe, expect, it, vi } from 'vitest';
-import { QuireError, type VolumeSettingsView } from '@/client/types';
+import {
+  BeforeCommandError,
+  QuireError,
+  type StructuredWarning,
+  type TypographyPatch,
+  type VolumeSettingsView,
+} from '@/client/types';
+import { decodeOutputSide } from '@/features/canvas/spreadMath';
 import { defaultTranslator } from '@/i18n';
 import { createStudioStore } from './createStudioStore';
-import { applyOptimisticTypography } from './helpers';
+import { applyOptimisticImposition, applyOptimisticTypography, isImposedViewCurrent, selectCurrentSheets } from './helpers';
 import { BASE_SIGNATURE_PLAN, makeTestVolumeSettings } from './testFixtures';
-import { createMockClient, makeFile } from './testHarness';
+import { createMockClient, makeEpubReport, makeFile } from './testHarness';
+
+async function openImposeOptions() {
+  let settings = makeTestVolumeSettings();
+  const client = createMockClient({
+    getVolumeSettings: vi.fn(async () => settings),
+    setImposition: vi.fn(async (_id, patch) => {
+      settings = applyOptimisticImposition(settings, patch);
+      return settings;
+    }),
+  });
+  const handle = createStudioStore({
+    createClient: async () => client,
+    localStorage: null,
+    sessionStorage: null,
+    triggerDownload: vi.fn(),
+  });
+  const state = handle.store.getState;
+  await state().connectClient();
+  await state().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+  state().setImposeOptionsOpen(true);
+  vi.mocked(client.inspectStructure).mockClear();
+  return { handle, client, state };
+}
+
+async function openTypographyQueue(refuse: (patch: TypographyPatch) => boolean | Promise<boolean>) {
+  const ctx = await openImposeOptions();
+  const { client, state } = ctx;
+  state().setImposeOptionsOpen(false);
+  let saved = state().volumeSettings!;
+  const applied: TypographyPatch[] = [];
+  vi.mocked(client.getVolumeSettings).mockImplementation(async () => saved);
+  const calls = vi.mocked(client.setTypography).mockImplementation(async (_, patch) => {
+    if (await refuse(patch)) throw new QuireError('Rejected setting', 'invalid_input');
+    applied.push(patch);
+    saved = { ...applyOptimisticTypography(saved, patch), state_version: saved.state_version + 1 };
+    return saved;
+  });
+  const edit = (patch: TypographyPatch) => state().updateTypography(patch, false);
+  return { ...ctx, calls, applied, edit, saved: () => saved };
+}
+
+describe('Output tracks the accepted book revision', () => {
+  it.each([1, undefined])('only retires submitted override fields when clearing %s', async (nodeId) => {
+    const { handle, state } = await openImposeOptions();
+    try {
+      const edit = state().setInspectorOverrideDraft;
+      edit(1, { leading_delta_pt: 1.5, drop_cap_asset: null });
+      edit(2, { tracking_em: 0.03 });
+      const submitted = state().inspectorOverrideDrafts;
+      expect(submitted[1].drop_cap_asset).toEqual({ drop_cap_asset: null });
+      // Tracking was edited while leading was saving. After Undo, only tracking may be reapplied.
+      edit(1, { tracking_em: 0.02 });
+      edit(2, { leading_delta_pt: 0 });
+      edit(3, { leading_delta_pt: 0.5 });
+      state().clearInspectorOverrideDrafts(submitted, nodeId);
+      expect(state().inspectorOverrideDrafts).toEqual({
+        1: { tracking_em: { tracking_em: 0.02 } },
+        2: { ...(nodeId !== undefined && submitted[2]), leading_delta_pt: { leading_delta_pt: 0 } },
+        3: { leading_delta_pt: { leading_delta_pt: 0.5 } },
+      });
+      // The same value can be a new edit, even when a new book reuses a node ID.
+      const before = state().inspectorOverrideDrafts;
+      edit(1, { tracking_em: 0.02 });
+      state().clearInspectorOverrideDrafts(before, nodeId);
+      expect(state().inspectorOverrideDrafts[1]).toEqual(before[1]);
+      state().clearInspectorOverrideDrafts(state().inspectorOverrideDrafts, 1);
+      expect(state().inspectorOverrideDrafts[1]).toBeUndefined();
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it.each(['typography', 'imposition'] as const)(
+    'keeps newer settings when the %s reply arrives after the other control changed',
+    async (late) => {
+      const { handle, state, client } = await openImposeOptions();
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      try {
+        state().setImposeOptionsOpen(false);
+        let settings = state().volumeSettings!;
+        let version = settings.state_version;
+        vi.mocked(client.setTypography).mockImplementation(async (_id, patch) => {
+          const result = { ...applyOptimisticTypography(settings, patch), state_version: ++version };
+          settings = result;
+          if (late === 'typography') await held;
+          return result;
+        });
+        vi.mocked(client.setImposition).mockImplementation(async (_id, patch) => {
+          const result = { ...applyOptimisticImposition(settings, patch), state_version: ++version };
+          settings = result;
+          if (late === 'imposition') await held;
+          return result;
+        });
+        const type = () => state().updateTypography({ font_size_pt: 17 });
+        const fold = () => state().updateImposition({ duplex_mode: 'backs_only' });
+        const first = late === 'typography' ? type() : fold();
+        await (late === 'typography' ? fold() : type());
+        release();
+        expect(await first).toBe(true);
+        expect(state().volumeSettings).toEqual(settings);
+      } finally {
+        release();
+        handle.dispose();
+      }
+    },
+  );
+
+  it.each([
+    ['layout', 'spread'], ['layout', 'text'], ['page range', 'spread'], ['page range', 'text'],
+  ] as const)('keeps a way back after changing %s during an Inspector %s visit', async (kind, view) => {
+    const { handle, state } = await openImposeOptions();
+    try {
+      state().setImposeOptionsOpen(false);
+      await state().compileActiveVolume();
+      state().setInspectorPeek({
+        section: 'widows', index: 1,
+        items: [1, 2].map((page) => view === 'spread'
+          ? { kind: 'spread', page }
+          : { kind: 'text', nodeId: 1, blockIndex: page - 1 }),
+      });
+      const anotherBook = await state().updateTypography({ font_size_pt: 14 }, false, { volumeId: 2 });
+      expect(anotherBook).toBe(true);
+      expect(state().inspectorPeek?.items).toHaveLength(2);
+      const saved = kind === 'layout'
+        ? await state().updateTypography({ font_size_pt: 15 }, false)
+        : await state().updateImposition({ page_range: '1' });
+      expect(saved).toBe(true);
+      expect(state().inspectorPeek?.items).toEqual([]);
+      state().returnToInspectorFromPeek();
+      expect(state().inspectorOpen).toBe(true);
+      expect(state().inspectorReveal).toBeNull();
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it.each([
+    ['undo', 'inspectStructure'], ['undo', 'getVolumeSettings'],
+    ['redo', 'inspectStructure'], ['redo', 'getVolumeSettings'],
+    ['applyPreset', 'inspectStructure'], ['applyPreset', 'getVolumeSettings'],
+  ] as const)('requires the actual PDF pass after %s loses %s', async (action, read) => {
+    const client = createMockClient();
+    const pdf = await client.importPdf('book.pdf', new Uint8Array());
+    vi.mocked(client.inspectStructure).mockResolvedValue(pdf);
+    const triggerDownload = vi.fn();
+    const handle = createStudioStore({
+      createClient: async () => client, localStorage: null, sessionStorage: null, triggerDownload,
+    });
+    const state = handle.store.getState;
+    try {
+      await state().connectClient();
+      await state().importPdf(makeFile('book.pdf', '%PDF-1.7\n'));
+      const next = applyOptimisticImposition(state().volumeSettings!, { duplex_mode: 'backs_only' });
+      const lost = new QuireError('offline', 'network_error');
+      vi.mocked(client[read]).mockRejectedValueOnce(lost);
+      vi.mocked(client.getVolumeSettings).mockRejectedValue(lost);
+      if (action === 'applyPreset') await state().applyPreset('{}');
+      else await state()[action]();
+      expect(state().imposedOutput).toBeNull();
+      await state().requestExportPdf('imposed');
+      expect(triggerDownload).not.toHaveBeenCalled();
+      vi.mocked(client.getVolumeSettings).mockResolvedValue(next);
+      await state().requestExportPdf('imposed');
+      expect(state().volumeSettings).toEqual(next);
+      expect(triggerDownload).toHaveBeenCalledTimes(1);
+      expect(triggerDownload.mock.calls[0]?.[1]).toContain('-backs-');
+      expect(client[action]).toHaveBeenCalledTimes(1);
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it.each([
+    ['undo', 'compileBook'],
+    ['redo', 'compileBook'],
+    ['applyPreset', 'compileBook'],
+    ['undo', 'imposePdf'],
+    ['redo', 'imposePdf'],
+  ] as const)('lets a PDF retry after %s succeeds but %s fails', async (action, failed) => {
+    const client = createMockClient();
+    const pdf = await client.importPdf('book.pdf', new Uint8Array());
+    vi.mocked(client.inspectStructure).mockResolvedValue(pdf);
+    const handle = createStudioStore({
+      createClient: async () => client, localStorage: null, sessionStorage: null, triggerDownload: vi.fn(),
+    });
+    const state = handle.store.getState;
+    try {
+      await state().connectClient();
+      await state().importPdf(makeFile('book.pdf', '%PDF-1.7\n'));
+      expect(isImposedViewCurrent(state())).toBe(true);
+      const before = state().imposedOutput;
+      const next = applyOptimisticImposition(state().volumeSettings!, { format: 'quarto' });
+      vi.mocked(client.getVolumeSettings).mockResolvedValue(next);
+      vi.mocked(client[failed]).mockRejectedValueOnce(new Error('refresh failed'));
+      if (action === 'applyPreset') await state().applyPreset('{}');
+      else await state()[action]();
+      expect(state().volumeSettings?.imposition.format).toBe('quarto');
+      expect(state().imposedOutput).toBeNull();
+      expect(state().compileState).toBe('error');
+      expect(isImposedViewCurrent(state())).toBe(false);
+      const retried = await state().imposeActiveVolume();
+      expect(retried).not.toBe(before);
+      expect(state().imposedOutput).toBe(retried);
+      expect(isImposedViewCurrent(state())).toBe(true);
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it.each(['PDF open', 'book switch'] as const)(
+    'replaces interrupted first sheets when a setting changes during %s',
+    async (kind) => {
+      let settings = makeTestVolumeSettings();
+      const report = makeEpubReport();
+      report.volumes = [1, 2].map((id) => ({
+        ...report.volumes[0]!, volume_id: id, first_node: id, last_node: id, node_ids: [id],
+      }));
+      const client = createMockClient({
+        importManuscript: async () => report,
+        getVolumeSettings: async (id) => ({ ...settings, volume_id: id }),
+        setImposition: async (id, patch) => {
+          settings = { ...applyOptimisticImposition(settings, patch), volume_id: id };
+          return settings;
+        },
+      });
+      const handle = createStudioStore({
+        createClient: async () => client, localStorage: null, sessionStorage: null, triggerDownload: vi.fn(),
+      });
+      const state = handle.store.getState;
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      let releaseRetry!: () => void;
+      const retry = new Promise<void>((resolve) => { releaseRetry = resolve; });
+      try {
+        await state().connectClient();
+        if (kind === 'book switch') {
+          await state().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+          state().setCanvasView('imposed');
+          await state().imposeActiveVolume();
+        }
+        const impose = vi.mocked(client.imposePdf);
+        const render = impose.getMockImplementation()!;
+        impose.mockClear().mockImplementationOnce(async (...args) => {
+          const oldSheets = await render(...args);
+          await held;
+          return oldSheets;
+        }).mockImplementationOnce(async (...args) => {
+          const interim = await render(...args);
+          await retry;
+          return interim;
+        });
+        const opening = kind === 'PDF open'
+          ? state().importDroppedFile(makeFile('book.pdf', '%PDF-1.7\n'))
+          : state().selectVolume(2);
+        await vi.waitFor(() => expect(impose).toHaveBeenCalledTimes(1));
+        expect(state().compileState).toBe('imposing');
+        expect(await state().updateImposition({ fold_marks: false })).toBe(true);
+        release();
+        await opening;
+        await vi.waitFor(() => expect(impose).toHaveBeenCalledTimes(2));
+        expect(await state().updateImposition({ back_offset_x_mm: 2 })).toBe(true);
+        releaseRetry();
+        await vi.waitFor(() => expect(impose).toHaveBeenCalledTimes(3));
+        await vi.waitFor(() => expect(state().compileState).toBe('ready'));
+        expect(state().volumeSettings?.imposition.fold_marks).toBe(false);
+        expect(state().imposedOutput).not.toBeNull();
+        expect(state().volumeSettings?.imposition.back_offset_x_mm).toBe(2);
+        expect(state().lastError).toBeNull();
+      } finally {
+        release();
+        releaseRetry();
+        handle.dispose();
+      }
+    },
+  );
+
+  it.each(['refused', 'unchanged'])(
+    'retires the old PDF when an override is followed by a %s ribbon change',
+    async (tail) => {
+      const { handle, client, state } = await openImposeOptions();
+      try {
+        state().setImposeOptionsOpen(false);
+        await state().compileActiveVolume();
+        const setter = vi.mocked(client.setTypography);
+        const write = setter.getMockImplementation()!;
+        const first = write(1, { chapter_overrides: { 1: { leading_delta_pt: 0.2, tracking_em: 0 } } });
+        setter.mockReturnValueOnce(first);
+        if (tail === 'refused') setter.mockRejectedValueOnce(new Error('rejected'));
+        else setter.mockReturnValueOnce(first);
+        const override = state().updateTypography(
+          { chapter_overrides: { 1: { leading_delta_pt: 0.2, tracking_em: 0 } } },
+          true, { recompileIfCompiled: true },
+        );
+        const ribbon = state().updateTypography({ font_size_pt: tail === 'refused' ? 80 : 11 });
+        expect(await Promise.all([override, ribbon])).toEqual([true, tail === 'unchanged']);
+        expect(state().compileState).not.toBe('compiling');
+        expect(state().compiledPdfBytes).toBeNull();
+        await state().requestExportPdf('reading');
+        expect(client.compileBook).toHaveBeenCalledTimes(2);
+      } finally {
+        handle.dispose();
+      }
+    },
+  );
+
+  const outputs = [
+    'compile', 'sheets', 'imposed PDF', 'cached PDF', 'signature', 'zip', 'test print', 'calibration',
+  ] as const;
+  const edits = ['committed', 'pending pass', 'pending refusal'] as const;
+  it.each(outputs.flatMap((kind) => edits.map((edit) => ({ kind, edit }))))(
+    'drops $kind responses when an edit overlaps rendering ($edit)',
+    async ({ kind, edit }) => {
+      const triggerDownload = vi.fn();
+      const client = createMockClient({ getCompiledPdf: vi.fn(async () => new Uint8Array([1])) });
+      const handle = createStudioStore({
+        createClient: async () => client, localStorage: null, sessionStorage: null, triggerDownload,
+      });
+      const state = handle.store.getState;
+      let release!: () => void;
+      const pending = new Promise<void>((resolve) => { release = resolve; });
+      let settle!: () => void;
+      const writing = new Promise<void>((resolve) => { settle = resolve; });
+      try {
+        await state().connectClient();
+        await state().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+        if (kind !== 'compile') await state().compileActiveVolume();
+        if (kind === 'cached PDF') handle.store.setState({ compiledPdfBytes: null });
+        const delay = <A extends unknown[], R>(fn: (...args: A) => Promise<R>) => {
+          const action = vi.mocked(fn);
+          const original = action.getMockImplementation()!;
+          action.mockClear().mockImplementationOnce(async (...args) => {
+            const result = await original(...args);
+            await pending;
+            return result;
+          });
+          return action;
+        };
+        const request = () => {
+          switch (kind) {
+            case 'compile': return [delay(client.compileBook), state().compileActiveVolume()] as const;
+            case 'sheets': return [delay(client.imposePdf), state().imposeActiveVolume()] as const;
+            case 'imposed PDF': return [delay(client.imposePdf), state().requestExportPdf('imposed')] as const;
+            case 'zip': return [delay(client.exportAllSignaturesZip), state().downloadAllSignaturesZip()] as const;
+            case 'calibration': return [delay(client.calibrationSheetPdf), state().downloadCalibrationSheet()] as const;
+            case 'cached PDF': return [delay(client.getCompiledPdf!), state().downloadReadingPdf()] as const;
+            case 'signature': return [delay(client.imposePdf), state().downloadSignaturePdf(1)] as const;
+            case 'test print': return [delay(client.exportTestPrintPdf), state().downloadTestPrint({ page: 1, imposedSheet: false })] as const;
+          }
+        };
+        const [action, done] = request();
+        await vi.waitFor(() => expect(action).toHaveBeenCalled());
+        const before = state().volumeSettings!;
+        vi.mocked(client.setImposition).mockImplementationOnce(async (_id, patch) => {
+          await writing;
+          return applyOptimisticImposition(before, patch);
+        });
+        if (edit === 'pending refusal') {
+          vi.mocked(client.setTypography).mockImplementationOnce(async () => {
+            await writing;
+            throw new QuireError('refused', 'invalid_input');
+          });
+        }
+        const changed = edit === 'pending pass'
+          ? state().updateImposition({ duplex_mode: 'backs_only' })
+          : state().updateTypography({ font_size_pt: 14 }, false);
+        if (edit === 'committed') await changed;
+        release();
+        await done;
+        expect(triggerDownload).not.toHaveBeenCalled();
+        expect(state().exportPreflight).toBeNull();
+        expect(state().imposedOutput).toBeNull();
+        expect(state().lastError).toBeNull();
+        if (kind === 'compile' || edit === 'committed') {
+          expect(state().compiledPdfBytes).toBeNull();
+          expect(state().diagnostics).toBeNull();
+        }
+        settle();
+        await changed;
+        expect(state().compileState).toBe(state().diagnostics ? 'ready' : 'idle');
+      } finally {
+        settle();
+        release();
+        handle.dispose();
+      }
+    },
+  );
+
+  it.each([
+    ['backs_only', true, 'back'], ['backs_only', false, 'back'],
+    ['manual_duplex', true, 'back'], ['manual_duplex', false, 'back'], ['fronts_only', false, 'front'],
+  ] as const)('keeps the physical sheet across %s (reversed %s) and a failed refresh', async (mode, reverse, side) => {
+    vi.useFakeTimers();
+    const { handle, client, state } = await openImposeOptions();
+    const render = vi.mocked(client.imposePdf);
+    const total = 7;
+    const plan = { ...BASE_SIGNATURE_PLAN, total_sheets: total, sheets_per_sig: [4, 3] };
+    render.mockImplementation(async () => ({
+      plan, warnings: [], pdfBytes: new Uint8Array([render.mock.calls.length]),
+      outputPdfPages: state().volumeSettings?.imposition.duplex_mode.endsWith('_only') ? total : 2 * total,
+    }));
+    try {
+      state().setImposeOptionsOpen(false);
+      await state().imposeActiveVolume();
+      state().setActiveSheetIndex(5);
+      const prior = state().imposedOutput;
+      render.mockRejectedValueOnce(new Error('Cannot refresh sheets'));
+      const patch = { duplex_mode: mode, reverse_manual_backs: reverse };
+      const updating = state().updateImposition(patch);
+      expect(selectCurrentSheets(state())).toBeNull();
+      await updating;
+      await vi.advanceTimersByTimeAsync(200);
+      expect(state().compileState).toBe('error');
+      expect(state().imposedOutput).toBe(prior);
+      expect(selectCurrentSheets(state())).toBeNull();
+      expect(state().lastError).toBe('Cannot refresh sheets');
+      await state().imposeActiveVolume();
+      expect(state().compileState).toBe('ready');
+      expect(decodeOutputSide(state().activeSheetIndex, total, mode, reverse)).toEqual({ sheetNum: 3, side });
+      expect(state().imposedOutput?.pdfBytes).not.toBe(prior?.pdfBytes);
+      expect(selectCurrentSheets(state())).toBe(state().imposedOutput);
+    } finally {
+      handle.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['refused', 'different book'] as const)(
+    'finishes owed sheets after a held typography write (%s)',
+    async (write) => {
+      vi.useFakeTimers();
+      const { handle, client, state } = await openImposeOptions();
+      let release!: () => void;
+      const pending = new Promise<void>((resolve) => { release = resolve; });
+      try {
+        state().setImposeOptionsOpen(false);
+        await state().imposeActiveVolume();
+        const prior = state().imposedOutput;
+        expect(await state().updateImposition({ duplex_mode: 'backs_only' })).toBe(true);
+        vi.mocked(client.setTypography).mockImplementationOnce(async (volume_id, patch) => {
+          await pending;
+          if (write === 'refused') throw new QuireError('Invalid size', 'invalid_input');
+          return applyOptimisticTypography({ ...makeTestVolumeSettings(), volume_id }, patch);
+        });
+        const editing = state().updateTypography({ font_size_pt: 16 }, false, {
+          volumeId: write === 'refused' ? 1 : 2,
+        });
+        await vi.advanceTimersByTimeAsync(200);
+        expect(state().imposedOutput).toBe(prior);
+        expect(state().reimposeOwed).toBe(true);
+        release();
+        expect(await editing).toBe(write !== 'refused');
+        await vi.advanceTimersByTimeAsync(200);
+        expect(state().reimposeOwed).toBe(false);
+        expect(state().imposedOutput?.imposition.duplex_mode).toBe('backs_only');
+        expect(client.imposePdf).toHaveBeenCalledTimes(2);
+      } finally {
+        release();
+        handle.dispose();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('preserves the inspected sheet through PDF preflight and clamps it after reimposition', async () => {
+    const { handle, client, state } = await openImposeOptions();
+    try {
+      state().setImposeOptionsOpen(false);
+      await state().imposeActiveVolume();
+      handle.store.setState({ activeSheetIndex: 3, canvasView: 'imposed' });
+      await state().requestExportPdf('imposed');
+      state().cancelExportPreflight();
+      expect(state().activeSheetIndex).toBe(3);
+      const imposed = state().imposedOutput!;
+      vi.mocked(client.imposePdf).mockResolvedValueOnce({ ...imposed, outputPdfPages: 2 });
+      await state().imposeActiveVolume();
+      expect(state().activeSheetIndex).toBe(1);
+    } finally {
+      handle.dispose();
+    }
+  });
+
+});
+
+describe('Impose Options preview edits', () => {
+  it('groups continuous adjustments into one undo step and leaves a saved book clean after Undo', async () => {
+    const { handle, client, state } = await openImposeOptions();
+    await state().exportArchive();
+    for (let i = 1; i <= 40; i++) {
+      state().stageImposition({ creep_mm: i / 100 });
+    }
+    state().stageImposition({ sewing_marks: { stations: 6 } });
+    state().stageImposition({ sewing_marks: { margin_mm: 16 } });
+    expect(state().volumeSettings?.imposition.creep_mm).toBe(0.4);
+    expect(handle.hasPendingPatches()).toBe(true);
+    expect(client.setImposition).not.toHaveBeenCalled();
+    expect(client.inspectStructure).not.toHaveBeenCalled();
+    vi.mocked(client.inspectStructure).mockResolvedValueOnce(makeEpubReport({ undo_depth: 1 }));
+    state().setImposeOptionsOpen(false);
+    await vi.waitFor(() => expect(handle.hasPendingPatches()).toBe(false));
+    expect(client.setImposition).toHaveBeenCalledExactlyOnceWith(1, {
+      creep_mm: 0.4, sewing_marks: { stations: 6, margin_mm: 16 },
+    });
+    expect(client.inspectStructure).toHaveBeenCalledTimes(1);
+    expect(state().hasUnsavedChanges).toBe(true);
+    await state().undo();
+    expect(state().hasUnsavedChanges).toBe(false);
+    handle.dispose();
+  });
+
+  it('keeps a reopened draft separate and flushes the final offsets before calibration', async () => {
+    const { handle, client, state } = await openImposeOptions();
+    let release!: () => void;
+    const first = applyOptimisticImposition(state().volumeSettings!, { back_offset_x_mm: 1 });
+    vi.mocked(client.setImposition).mockImplementationOnce(() =>
+      new Promise((resolve) => { release = () => resolve(first); }),
+    );
+    state().stageImposition({ back_offset_x_mm: 1 });
+    state().setImposeOptionsOpen(false);
+    state().setImposeOptionsOpen(true);
+    state().stageImposition({ back_offset_x_mm: 2 });
+    release();
+    await vi.waitFor(() => expect(state().hasUnsavedChanges).toBe(true));
+    expect(state().impositionPending).toBe(true);
+    expect(state().volumeSettings?.imposition.back_offset_x_mm).toBe(2);
+    expect(client.setImposition).toHaveBeenCalledTimes(1);
+
+    state().stageImposition({ back_offset_x_mm: 3 });
+    const calibration = state().downloadCalibrationSheet();
+    expect(client.calibrationSheetPdf).not.toHaveBeenCalled();
+    await calibration;
+    expect(client.setImposition).toHaveBeenLastCalledWith(1, { back_offset_x_mm: 3 });
+    expect(client.calibrationSheetPdf).toHaveBeenCalledExactlyOnceWith(1);
+    expect(handle.hasPendingPatches()).toBe(false);
+    expect(state().impositionPending).toBe(false);
+    handle.dispose();
+  });
+
+  it('isolates a refused range draft from both adjacent writes and reports it only at the field', async () => {
+    const { handle, client, state } = await openImposeOptions();
+    const setter = vi.mocked(client.setImposition);
+    const write = setter.getMockImplementation()!;
+    const initial = state().volumeSettings!.imposition;
+    const onInvalid = vi.fn();
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    try {
+      setter.mockImplementationOnce(async (...args) => {
+        await held;
+        return write(...args);
+      }).mockRejectedValueOnce(new QuireError('bad range', 'invalid_input', { reason: 'invalid_page_range' }));
+      const before = state().updateImposition({ creep_mm: 0.7 });
+      const range = state().updateImposition({ page_range: '3-1' }, onInvalid);
+      const after = state().updateImposition({ fold_marks: !initial.fold_marks });
+      expect(state().volumeSettings?.imposition.page_range).toBe(initial.page_range);
+      release();
+      expect(await Promise.all([before, range, after])).toEqual([true, false, true]);
+      expect(setter).toHaveBeenNthCalledWith(2, 1, { page_range: '3-1' });
+      expect(onInvalid).toHaveBeenCalledExactlyOnceWith(defaultTranslator.t('impose.pageRangeError.syntax'));
+      expect(state().volumeSettings?.imposition).toEqual({
+        ...initial, creep_mm: 0.7, fold_marks: !initial.fold_marks,
+      });
+      expect(state().problemLog).toHaveLength(0);
+      expect(state().lastError).toBeNull();
+    } finally {
+      release();
+      handle.dispose();
+    }
+  });
+
+  it('retains the confirmed geometry and refreshes existing sheets after a separate setting fails', async () => {
+    const { handle, client, state } = await openImposeOptions();
+    await state().imposeActiveVolume();
+    vi.mocked(client.imposePdf).mockClear();
+    const first = applyOptimisticImposition(state().volumeSettings!, { creep_mm: 0.7 });
+    vi.mocked(client.setImposition)
+      .mockResolvedValueOnce(first)
+      .mockRejectedValueOnce(new Error('sheet too small'));
+    vi.mocked(client.getVolumeSettings).mockResolvedValueOnce(first);
+    state().stageImposition({ creep_mm: 0.7 });
+    const result = state().updateImposition({ sheet_margin_mm: 20 });
+    state().setImposeOptionsOpen(false);
+    expect(await result).toBe(false);
+    expect(client.setImposition).toHaveBeenNthCalledWith(1, 1, { creep_mm: 0.7 });
+    expect(client.setImposition).toHaveBeenNthCalledWith(2, 1, { sheet_margin_mm: 20 });
+    expect(state().volumeSettings?.imposition).toEqual(first.imposition);
+    await vi.waitFor(() => expect(client.imposePdf).toHaveBeenCalledTimes(1));
+    expect(state().reimposeOwed).toBe(false);
+    handle.dispose();
+  });
+
+  it.each(['scheduled', 'resolved', 'rejected'])(
+    'discards an automatic sheet refresh (%s) when a later edit invalidates the book',
+    async (phase) => {
+      vi.useFakeTimers();
+      const { handle, client, state } = await openImposeOptions();
+      let release!: () => void;
+      const reply = new Promise<void>((resolve) => { release = resolve; });
+      try {
+        await state().imposeActiveVolume();
+        const impose = vi.mocked(client.imposePdf).mockClear();
+        const render = impose.getMockImplementation()!;
+        impose.mockImplementationOnce(async (...args) => {
+          const sheets = await render(...args);
+          await reply;
+          if (phase === 'rejected') throw new Error('obsolete sheet error');
+          return sheets;
+        });
+        await state().updateImposition({ creep_mm: 0.7 });
+        state().setImposeOptionsOpen(false);
+        expect(state().reimposeOwed).toBe(true);
+        if (phase !== 'scheduled') {
+          await vi.advanceTimersByTimeAsync(0);
+          expect(state().compileState).toBe('imposing');
+        }
+
+        await state().updateTypography({ font_size_pt: 14 });
+        release();
+        await vi.runAllTimersAsync();
+        expect(impose).toHaveBeenCalledTimes(phase === 'scheduled' ? 0 : 1);
+        expect(state().compileState).toBe('idle');
+        expect(state().imposedOutput).toBeNull();
+        expect(state().lastError).toBeNull();
+
+        await state().imposeActiveVolume();
+        expect(state().imposedOutput).not.toBeNull();
+        expect(state().compileState).toBe('ready');
+      } finally {
+        release();
+        handle.dispose();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('drops an unsubmitted draft with its book, leaving the next book ready', async () => {
+    const { handle, state } = await openImposeOptions();
+    try {
+      state().stageImposition({ creep_mm: 0.2 });
+      expect(state().impositionPending).toBe(true);
+      await state().closeProject();
+      expect(state().impositionPending).toBe(false);
+      expect(handle.hasPendingPatches()).toBe(false);
+      await state().importManuscript(makeFile('new.epub', [0x50, 0x4b, 0x03, 0x04]));
+      state().setAssetsOpen(true);
+      expect(state().activeModal?.kind).toBe('assets');
+      expect(state().impositionPending).toBe(false);
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it('keeps a successful Map handoff edit dirty if the structure refresh fails', async () => {
+    const { handle, client, state } = await openImposeOptions();
+    vi.mocked(client.inspectStructure).mockRejectedValueOnce(new Error('report unavailable'));
+    state().stageImposition({ creep_mm: 0.2 });
+    state().setSignaturesDialogOpen(true, { returnToImposeOptions: true });
+    expect(state().impositionPending).toBe(true);
+    await vi.waitFor(() => expect(handle.hasPendingPatches()).toBe(false));
+    expect(state().impositionPending).toBe(false);
+    expect(state().volumeSettings?.imposition.creep_mm).toBe(0.2);
+    expect(state().hasUnsavedChanges).toBe(true);
+    expect(state().structure).toMatchObject({
+      undo_depth: 1, undo_scope: { affects_text: false }, redo_depth: 0, redo_scope: null,
+    });
+    expect(state().lastError).toBe('report unavailable');
+    handle.dispose();
+  });
+});
 
 describe('createStudioStore (layout, compile & dialog handoffs)', () => {
   it('rolls a refused custom ink back and logs core\'s localized reason for the field', async () => {
@@ -37,6 +713,230 @@ describe('createStudioStore (layout, compile & dialog handoffs)', () => {
     expect(store.getState().lastError).toBe('accent_color must be a 6-digit hex color');
     expect(store.getState().problemLog[0]?.message).toBe(defaultTranslator.t('errors.invalidColor'));
     handle.dispose();
+  });
+
+  it.each([true, false, undefined])('records each refusal but only a visible field can accept delivery (%s)', async (accepted) => {
+    const { state, handle } = await openTypographyQueue(() => {
+      throw new QuireError('Rejected spelling', 'invalid_input', {
+        range: { field: 'scene_break_glyph', unit: 'characters', min: 0, max: 7, got: 14 },
+      });
+    });
+    try {
+      const onInvalid = vi.fn(() => accepted);
+      const ok = await state().updateTypography({ scene_break_glyph: 'Rejected entry' }, false, { onInvalid });
+      expect(ok).toBe(false);
+      expect(onInvalid).toHaveBeenCalledWith(expect.stringContaining('14'), 'scene_break_glyph');
+      expect(state().problemLog[0]?.raw).toBe('Rejected spelling');
+      expect(state().lastError).toBe('Rejected spelling');
+      const notices = state().toasts.filter((toast) => toast.tone === 'danger');
+      expect(notices).toHaveLength(accepted ? 0 : 1);
+      if (!accepted) expect(notices[0].action?.label).toBe(defaultTranslator.t('diagnostics.toastDetails'));
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it.each(['project', 'client', 'dispose'] as const)(
+    'settles a refusal without publishing it after a %s change during rollback',
+    async (change) => {
+      const { state, handle, client, saved } = await openTypographyQueue(() => true);
+      try {
+        const onInvalid = vi.fn(() => true);
+        const rollback = vi.mocked(client.getVolumeSettings).mockClear().mockImplementationOnce(async () => {
+          if (change === 'dispose') handle.dispose();
+          else if (change === 'client') handle.store.setState({ client: createMockClient() });
+          else handle.store.setState({ projectGen: state().projectGen + 1 });
+          return saved();
+        });
+        const ok = await state().updateTypography({ title: 'Rejected' }, false, { onInvalid });
+        expect(ok).toBe(false);
+        expect(rollback).toHaveBeenCalledOnce();
+        expect(onInvalid).not.toHaveBeenCalled();
+        expect(state().lastError).toBeNull();
+        expect(state().problemLog).toEqual([]);
+      } finally {
+        if (change !== 'dispose') handle.dispose();
+      }
+    },
+  );
+
+  it('returns the reason for each refused field even when a later edit clears the global error', async () => {
+    const { state, handle } = await openTypographyQueue((patch) => {
+      const field = patch.scene_break_glyph ? 'scene_break_glyph' : patch.toc?.title ? 'toc.title' : null;
+      if (field) throw new QuireError('Reworded refusal', 'invalid_input', {
+        range: { field, unit: 'characters', min: 0, max: 7, got: 8 },
+      });
+      return false;
+    });
+    try {
+      const patches: TypographyPatch[] = [
+        { indent_em: 1 }, { scene_break_glyph: 'too long' }, { running_headers: false },
+        { toc: { title: 'too long' } }, { indent_em: 2 },
+      ];
+      const reasons = patches.map((_, i) => vi.fn(() => i === 3));
+      const results = await Promise.all(patches.map((patch, i) =>
+        state().updateTypography(patch, false, { onInvalid: reasons[i] })));
+      expect(results).toEqual([true, false, true, false, true]);
+      expect(reasons.map((reason) => reason.mock.calls.length)).toEqual([0, 1, 0, 1, 0]);
+      expect(reasons[1]).toHaveBeenCalledWith(expect.stringContaining('Scene break'), 'scene_break_glyph');
+      expect(reasons[3]).toHaveBeenCalledWith(expect.stringContaining('TOC Heading'), 'toc.title');
+      expect(state().toasts.filter((toast) => toast.tone === 'danger').map((toast) => toast.message))
+        .toEqual([expect.stringContaining('Scene break')]);
+      expect(state().lastError).toBeNull();
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it.each(['first', 'last', 'between'] as const)(
+    'keeps independent typography edits when the refused input comes %s',
+    async (order) => {
+      const { handle, state, saved, edit, calls } = await openTypographyQueue(
+        (patch) => patch.toc?.title === 'refuse' || patch.scene_break_glyph === 'refuse',
+      );
+      try {
+        const base = saved();
+        const valid: TypographyPatch[] = [
+          { page_number_position: 'top_outer' },
+          { toc: { enabled: true } },
+          { indent_em: 2 },
+        ];
+        const refused: TypographyPatch[] = [
+          { toc: { title: 'refuse' } },
+          { scene_break_glyph: 'refuse', chapter_top_space_mm: 27 },
+        ];
+        const pending = [...valid];
+        pending.splice(order === 'first' ? 0 : order === 'last' ? valid.length : 1, 0, ...refused);
+        const edits = [{ running_headers: false }, ...pending];
+        const results = await Promise.all(edits.map(edit));
+        expect(results).toEqual(edits.map((p) => !refused.includes(p)));
+        expect(saved().layout).toMatchObject({
+          running_headers: false, page_number_position: 'top_outer', indent_em: 2,
+          scene_break_glyph: base.layout.scene_break_glyph,
+          chapter_top_space_mm: base.layout.chapter_top_space_mm,
+        });
+        expect(saved().toc).toMatchObject({ enabled: true, title: base.toc.title });
+        expect(state().volumeSettings).toEqual(saved());
+        expect(calls.mock.calls.length).toBeLessThanOrEqual(2 * pending.length);
+      } finally {
+        handle.dispose();
+      }
+    },
+  );
+
+  it.each([false, true])(
+    'does not reapply earlier overrides before a queued clear (replace afterwards %s)',
+    async (replace) => {
+      const { handle, edit, applied } = await openTypographyQueue((patch) => Boolean(patch.subtitle));
+      try {
+        const replacement = { chapter_overrides: { 2: { tracking_em: 0.01 } } };
+        const changes = [
+          { justify: false },
+          { chapter_overrides: { 1: { tracking_em: 0.08 } } },
+          { subtitle: 'refuse' },
+          { clear_chapter_overrides: true },
+          ...(replace ? [replacement] : []),
+        ];
+        const results = await Promise.all(changes.map(edit));
+        expect(results).toEqual(changes.map((patch) => !('subtitle' in patch)));
+        expect(applied).toEqual([
+          { justify: false },
+          { clear_chapter_overrides: true, ...(replace ? replacement : {}) },
+        ]);
+      } finally {
+        handle.dispose();
+      }
+    },
+  );
+
+  it.each(['new edit', 'new book', 'export'] as const)(
+    'keeps a refused batch scoped to its original work during %s',
+    async (whilePending) => {
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      const { handle, client, state, calls, saved, edit } = await openTypographyQueue(async (patch) => {
+        if (patch.subtitle !== 'refuse') return false;
+        await gate;
+        return true;
+      });
+      try {
+        const old = [edit({ justify: false }), edit({ subtitle: 'refuse' }), edit({ indent_em: 2 })];
+        await vi.waitFor(() => expect(calls).toHaveBeenCalledTimes(2));
+        if (whilePending === 'new book') {
+          await state().importManuscript(makeFile('second.epub', [0x50, 0x4b]));
+          await state().confirmPendingReplace();
+        }
+        const next = whilePending === 'export'
+          ? state().requestExportPdf('reading')
+          : edit({ indent_em: 3 });
+        const values: number[] = [];
+        const unsubscribe = handle.store.subscribe((s) => {
+          if (s.volumeSettings) values.push(s.volumeSettings.layout.indent_em);
+        });
+        release();
+        const results = await Promise.all(old);
+        await next;
+        unsubscribe();
+        expect(results.slice(1)).toEqual([false, whilePending !== 'new book']);
+        if (whilePending === 'export') {
+          expect(client.compileBook).not.toHaveBeenCalled();
+          expect(saved().layout.indent_em).toBe(2);
+        } else {
+          expect(saved().layout.indent_em).toBe(3);
+          expect(values).not.toContain(2);
+          if (whilePending === 'new book') expect(calls).toHaveBeenCalledTimes(3);
+        }
+      } finally {
+        release();
+        handle.dispose();
+      }
+    },
+  );
+
+  it('never puts a superseded step into history when another setting fails', async () => {
+    const { handle, state, edit, calls, saved, applied } = await openTypographyQueue(
+      (patch) => patch.subtitle === 'refuse',
+    );
+    try {
+      const steps = Array.from({ length: 64 }, (_, index) => ({ indent_em: 1 + index / 100 }));
+      const pending = [
+        edit({ justify: false }), ...steps.map(edit),
+        edit({ subtitle: 'refuse' }), edit({ indent_em: 2 }),
+      ];
+      const results = await Promise.all(pending);
+      expect(results.filter((ok) => !ok)).toHaveLength(1);
+      expect(results.slice(-2)).toEqual([false, true]);
+      expect(applied).toEqual([{ justify: false }, { indent_em: 2 }]);
+      expect(calls).toHaveBeenCalledTimes(4);
+      expect(state().volumeSettings).toEqual(saved());
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it.each([
+    new QuireError('Missing reply', 'network_error'),
+    new QuireError('Truncated reply', 'invalid_response'),
+    new BeforeCommandError(new QuireError('Local input', 'invalid_input')),
+    new Error('Rejected setting'),
+  ])('never replays a batch after $message', async (error) => {
+    const { handle, state, client } = await openImposeOptions();
+    try {
+      const apply = vi.mocked(client.setTypography);
+      apply.mockResolvedValueOnce(state().volumeSettings!).mockRejectedValueOnce(error);
+      const onInvalid = vi.fn(() => true);
+      const results = await Promise.all([
+        state().updateTypography({ justify: false }, false),
+        state().updateTypography({ toc: { title: 'Index' } }, false, { onInvalid }),
+        state().updateTypography({ indent_em: 2 }, false),
+      ]);
+      expect(results).toEqual([true, false, false]);
+      expect(apply).toHaveBeenCalledTimes(2);
+      expect(onInvalid).not.toHaveBeenCalled();
+      expect(state().toasts.some((toast) => toast.tone === 'danger')).toBe(true);
+    } finally {
+      handle.dispose();
+    }
   });
 
   it('isolates an invalid custom ink patch from queued sibling typography patches in both orders', async () => {
@@ -130,6 +1030,43 @@ describe('createStudioStore (layout, compile & dialog handoffs)', () => {
     ]);
     handle.dispose();
   });
+
+  it.each(['accepted', 'refused', 'incomplete'])(
+    'keeps a versioned edit separate from the ordinary changes on both sides (%s)',
+    async (outcome) => {
+      const { handle, state, client } = await openImposeOptions();
+      let settings = state().volumeSettings!;
+      const onApplied = vi.fn();
+      const onInterrupted = vi.fn(() => 'Review the book');
+      try {
+        const set = vi.mocked(client.setTypography).mockImplementation(async (_id, patch, opts) => {
+          if (opts && outcome === 'refused') throw new QuireError('Refused', 'invalid_input');
+          settings = { ...applyOptimisticTypography(settings, patch), state_version: settings.state_version + 1 };
+          return opts && outcome === 'incomplete' ? { ...settings, volume_id: 2 } : settings;
+        });
+        vi.mocked(client.getVolumeSettings).mockImplementation(async () => settings);
+        const guard = { expectedStateVersion: 2, onApplied, onInterrupted };
+        const updates = [
+          state().updateTypography({ font_size_pt: 12 }, false),
+          state().updateTypography({ leading_pt: 16 }, false),
+          state().updateTypography({ chapter_heading_font: null }, false, { guard }),
+          state().updateTypography({ indent_em: 2 }, false),
+        ];
+        expect(await Promise.all(updates)).toEqual([true, true, outcome === 'accepted', true]);
+        expect(set.mock.calls).toEqual([
+          [1, { font_size_pt: 12 }],
+          [1, { leading_pt: 16 }],
+          [1, { chapter_heading_font: null }, { expectedStateVersion: 2 }],
+          [1, { indent_em: 2 }],
+        ]);
+        if (outcome === 'accepted') expect(onApplied).toHaveBeenCalledExactlyOnceWith(3);
+        else expect(onApplied).not.toHaveBeenCalled();
+        expect(onInterrupted).toHaveBeenCalledTimes(outcome === 'incomplete' ? 1 : 0);
+      } finally {
+        handle.dispose();
+      }
+    },
+  );
 
   it('applies optimistic typography immediately, coalesces queued patches, and rolls back on error', async () => {
     let resolveFirst!: (val: VolumeSettingsView) => void;
@@ -289,7 +1226,7 @@ describe('createStudioStore (layout, compile & dialog handoffs)', () => {
     await store.getState().importManuscript(makeFile('lowmem.epub', [0x50, 0x4b, 0x03, 0x04]));
     store.getState().setMemoryProfile('low_memory');
 
-    await store.getState().imposeActiveVolume(false);
+    await store.getState().imposeActiveVolume();
     // low_memory releases reading bytes while keeping diagnostics and imposedOutput,
     // and diagnostics.estimated_spine_mm uses core's compiled_spine_mm (7.4 mm).
     expect(store.getState().compiledPdfBytes).toBeNull();
@@ -493,6 +1430,39 @@ describe('createStudioStore (layout, compile & dialog handoffs)', () => {
     handle.dispose();
   });
 
+  it('refreshes manual binding measurements while retaining rendered ink and conversion findings', async () => {
+    const spine = (mm: number): StructuredWarning => ({
+      code: 'spine_thick', message: String(mm), informational: false,
+      detail: { kind: 'printed_spine_thick', spine_mm: mm, limit_mm: 40, is_pdf: true },
+    });
+    const stamp: StructuredWarning = {
+      code: 'dropped_content', message: 'Missing printable annotation', page: 6, informational: false,
+    };
+    const { handle, client, state } = await openImposeOptions();
+    const pdfBytes = new Uint8Array([37, 80, 68, 70]);
+    try {
+      handle.store.setState({
+        imposedOutput: {
+          imposition: state().volumeSettings!.imposition,
+          imposition_summary: state().volumeSettings!.imposition_summary,
+          pdfBytes, warnings: [stamp.message, '42.4'], structured_warnings: [stamp, spine(42.4)],
+        },
+      });
+      for (const [caliper, warnings] of [[0.39, [spine(41.3)]], [0.1, []]] as const) {
+        vi.mocked(client.setImposition).mockResolvedValueOnce({
+          ...state().volumeSettings!, paper_caliper_mm: caliper, compiled_structured_warnings: [...warnings],
+        });
+        expect(await state().updateImposition({ paper_caliper_mm: caliper })).toBe(true);
+        expect(state().imposedOutput?.pdfBytes).toBe(pdfBytes);
+        expect(state().imposedOutput?.structured_warnings).toEqual([stamp, ...warnings]);
+        expect(state().imposedOutput?.warnings).toEqual([stamp, ...warnings].map((w) => w.message));
+        expect(state().reimposeOwed).toBe(false);
+      }
+    } finally {
+      handle.dispose();
+    }
+  });
+
   it('re-imposes on a caliper-only patch in auto creep mode, skips in manual mode, and supports targeting another volume in updateTypography', async () => {
     vi.useFakeTimers();
     try {
@@ -529,6 +1499,8 @@ describe('createStudioStore (layout, compile & dialog handoffs)', () => {
       // Simulate an already-imposed Sheets view.
       store.setState({
         imposedOutput: {
+          imposition: settings.imposition,
+          imposition_summary: settings.imposition_summary,
           pdfBytes: new Uint8Array([37, 80, 68, 70]),
           outputPdfPages: 4,
           warnings: [],

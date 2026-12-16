@@ -12,6 +12,21 @@ export interface TextDraftTarget {
   blockIndex: number;
 }
 
+/** A printed page can contain several chapters. Keep the selected one while it is on that page. */
+export function chapterOnPage(
+  chapters: readonly ChapterMetrics[],
+  page: number,
+  preferredNodeId?: number | null,
+): ChapterMetrics | undefined {
+  let first: ChapterMetrics | undefined;
+  for (const chapter of chapters) {
+    if (page < chapter.start_page || page > chapter.end_page) continue;
+    if (preferredNodeId == null || chapter.node_id === preferredNodeId) return chapter;
+    first ??= chapter;
+  }
+  return first;
+}
+
 /**
  * Resolves the chapter visible on `spreadPage`. When `spreadPage` lands on a blank verso facing a
  * recto chapter start (e.g. page 2 beside a chapter starting on page 3), falls back to the facing
@@ -20,21 +35,20 @@ export interface TextDraftTarget {
 export function chapterForSpreadPage(
   diagnostics: BookDiagnostics | null | undefined,
   spreadPage: number,
+  preferredNodeId?: number | null,
 ): SpreadChapterHit | null {
   if (!diagnostics || diagnostics.chapters.length === 0 || diagnostics.total_pages <= 0) {
     return null;
   }
   const page = Math.max(1, Math.min(diagnostics.total_pages, Math.round(spreadPage)));
-  const direct = diagnostics.chapters.find((c) => page >= c.start_page && page <= c.end_page);
+  const direct = chapterOnPage(diagnostics.chapters, page, preferredNodeId);
   if (direct) return { chapter: direct, page };
 
   const start = spreadStart(page, diagnostics.total_pages);
   if (start >= 2) {
     const facing = page === start ? start + 1 : start;
     if (facing >= 1 && facing <= diagnostics.total_pages) {
-      const sibling = diagnostics.chapters.find(
-        (c) => facing >= c.start_page && facing <= c.end_page,
-      );
+      const sibling = chapterOnPage(diagnostics.chapters, facing, preferredNodeId);
       if (sibling) return { chapter: sibling, page: facing };
     }
   }
@@ -97,7 +111,11 @@ export function parseDraftKey(key: string): TextDraftTarget | null {
 export function pickFirstDraftTarget(
   textDrafts: Readonly<Record<string, unknown>>,
   orderedLeafIds: readonly number[],
-  opts?: { preferredNodeId?: number | null; excludeNodeId?: number | null },
+  opts?: {
+    preferredNodeId?: number | null;
+    excludeNodeId?: number | null;
+    visibleRange?: { start: number; end: number } | null;
+  },
 ): TextDraftTarget | null {
   const targets: TextDraftTarget[] = [];
   for (const key of Object.keys(textDrafts)) {
@@ -107,13 +125,13 @@ export function pickFirstDraftTarget(
   if (targets.length === 0) return null;
 
   const excluded = opts?.excludeNodeId ?? null;
-  const eligible =
-    excluded !== null && targets.some((t) => t.nodeId !== excluded)
-      ? targets.filter((t) => t.nodeId !== excluded)
-      : targets;
+  const range = opts?.visibleRange;
+  const outside = targets.filter((t) => t.nodeId !== excluded ||
+    (range && (t.blockIndex < range.start || t.blockIndex >= range.end)));
+  const eligible = outside.length ? outside : targets;
 
   const preferred = opts?.preferredNodeId ?? null;
-  if (preferred !== null && preferred !== excluded) {
+  if (preferred !== null && (preferred !== excluded || range)) {
     const inPreferred = eligible.filter((t) => t.nodeId === preferred);
     if (inPreferred.length > 0) {
       inPreferred.sort((a, b) => a.blockIndex - b.blockIndex);

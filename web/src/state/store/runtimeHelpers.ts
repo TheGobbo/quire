@@ -1,7 +1,7 @@
 import { humanizeError } from '@/client/humanizeError';
-import { sumShelfBytes } from '@/client/shelf';
-import type { ChapterView, QuireClient, VolumeSettingsView } from '@/client/types';
+import { type ChapterView, type QuireClient, QuireError, type VolumeSettingsView } from '@/client/types';
 import type { ToastNotice } from '@/ui';
+import { createDraftPersistence } from './draftPersistence';
 import {
   applyOptimisticImposition,
   applyOptimisticTypography,
@@ -10,13 +10,27 @@ import {
   writeStoredProblems,
 } from './helpers';
 import type { SelectionController } from './selection';
+import { createTextWrites } from './textWrites';
+import { settleTypography } from './typographyQueue';
+import { createWriteRecovery, outcomeUnknown } from './writeRecovery';
 import type {
   BusyKind,
+  FieldRefusal,
   SliceSet,
   StoreGet,
+  StoreInternals,
   StudioDeps,
   StudioRuntime,
 } from './types';
+
+// A rejected local read happens before dispatch. It cannot be an unconfirmed write.
+export async function readLocalFile(file: Blob): Promise<Uint8Array> {
+  try {
+    return new Uint8Array(await file.arrayBuffer());
+  } catch (error) {
+    throw new QuireError(error instanceof Error ? error.message : String(error), 'file_read_failed');
+  }
+}
 
 /**
  * Remaps a `${nodeId}:${blockIndex}` draft or error key after blocks in `nodeId` are deleted.
@@ -43,34 +57,48 @@ export function remapDeletedBlockKey(
   return `${nodeId}:${idx - shift}`;
 }
 
-export interface RuntimeHelpers {
+type NoticeContent = string | Pick<ToastNotice, 'message' | 'summary'>;
+
+export interface RuntimeHelpers extends ReturnType<typeof createWriteRecovery> {
+  textWrites: ReturnType<typeof createTextWrites>;
   withBusy: <T>(label: string, fn: () => Promise<T>, kind?: BusyKind) => Promise<T>;
   withStructuralLock: <T>(fn: () => Promise<T>) => Promise<T>;
   whileBooksChange: <T>(fn: () => Promise<T>) => Promise<T>;
   booksSettled: () => Promise<void> | null;
+  pendingBookWrites: () => Promise<void> | null;
+  waitForOutput: () => Promise<void>;
+  capturePrintRequest: () => { active: () => boolean; current: () => boolean };
+  invalidatePrintRequests: () => void;
+  captureOutput: () => () => boolean;
+  invalidateOutput: (volId?: number) => void;
+  retireInspectorPages: () => void;
   runAction: <T>(
     fn: (client: QuireClient) => Promise<T>,
     busy?: string,
-    kind?: BusyKind,
+    kind?: BusyKind | 'open',
   ) => Promise<T | null>;
   pushToast: (
     tone: ToastNotice['tone'],
-    message: string,
+    content: NoticeContent,
     action?: ToastNotice['action'],
   ) => void;
   dismissToast: (id: number) => void;
   setToastsPaused: (paused: boolean) => void;
-  reportProblem: (errOrRaw: unknown, context: string | null, shown?: string) => void;
+  reportProblem: (errOrRaw: unknown, context: string | null, shown?: NoticeContent, tone?: 'warn' | 'danger') => void;
+  reportFieldRefusal: (error: QuireError, onInvalid: FieldRefusal) => void;
   syncDirtyFlag: (committedDirty?: boolean) => void;
   markUnsaved: () => void;
   markSaved: (revAtSave: number, undoDepthAtSave: number) => void;
   syncHistoryDirty: (currentUndoDepth: number, historyEvicted?: boolean) => void;
-  clearTextDrafts: (nodeIds?: readonly number[]) => void;
+  clearTextDrafts: () => void;
   remapChapterTextDrafts: (
     nodeId: number,
     deletedIndices: number[],
-    nextChapter?: ChapterView,
+    nextChapter?: ChapterView | null,
   ) => void;
+  browserAutosaves: () => boolean;
+  flushBrowserSave: () => Promise<boolean>;
+  cancelDraftSnapshot: () => void;
   scheduleDraftSnapshot: (title: string, assetBytes?: number) => void;
   notifyDraftStorageFull: (maxEntries: number, includeManageAction?: boolean) => void;
   refreshShelfState: (opts?: {
@@ -84,7 +112,7 @@ export interface RuntimeHelpers {
     preferredDocId?: string | null,
   ) => Promise<void>;
   hasPendingPatches: () => boolean;
-  waitForPendingPatches: () => Promise<void>;
+  waitForPendingPatches: (options?: { releaseStaged?: boolean }) => Promise<void>;
   clearPendingPatches: () => void;
   withQueuedOptimistic: (volId: number, base: VolumeSettingsView) => VolumeSettingsView;
   isStillActive: (gen: number, volId: number) => boolean;
@@ -97,6 +125,7 @@ export function createRuntimeHelpers(
   rt: StudioRuntime,
   deps: StudioDeps,
   selection: SelectionController,
+  internals: StoreInternals,
 ): RuntimeHelpers {
   const publishBusy = () => {
     const structuralBusyLabel =
@@ -144,6 +173,7 @@ export function createRuntimeHelpers(
    * The work must not pick a book itself: it would wait for its own end.
    */
   const whileBooksChange = async <T>(fn: () => Promise<T>): Promise<T> => {
+    invalidatePrintRequests();
     rt.bookChanges += 1;
     try {
       return await fn();
@@ -160,6 +190,13 @@ export function createRuntimeHelpers(
     rt.bookChanges === 0 || rt.disposed
       ? null
       : new Promise<void>((resolve) => rt.bookChangeWaiters.push(resolve));
+
+  const pendingBookWrites = (): Promise<void> | null => {
+    if (rt.disposed || (!rt.opening && !rt.editorWrites.size && !rt.bookChanges)) return null;
+    return Promise.allSettled([rt.opening, booksSettled(), ...rt.editorWrites]).then(
+      () => pendingBookWrites() ?? undefined,
+    );
+  };
 
   const dismissToast = (id: number) => {
     const timer = rt.toastTimers.get(id);
@@ -210,11 +247,8 @@ export function createRuntimeHelpers(
     }
   };
 
-  const pushToast = (
-    tone: ToastNotice['tone'],
-    message: string,
-    action?: ToastNotice['action'],
-  ) => {
+  const pushToast: RuntimeHelpers['pushToast'] = (tone, content, action) => {
+    const { message, summary } = typeof content === 'string' ? { message: content } : content;
     const id = rt.toastSeq++;
     const removedIds: number[] = [];
     // Stack up to 3 distinct concurrent notices, collapsing identical active toasts.
@@ -233,7 +267,7 @@ export function createRuntimeHelpers(
       }
       return {
         lastToast: message,
-        toasts: [...deduped.slice(-2), { id, tone, message, action }],
+        toasts: [...deduped.slice(-2), { id, tone, message, summary, action }],
       };
     });
     for (const oldId of removedIds) {
@@ -247,15 +281,39 @@ export function createRuntimeHelpers(
     scheduleToastTimer(id, tone === 'danger' || tone === 'warn' ? 7000 : 4500);
   };
 
-  const reportProblem = (errOrRaw: unknown, context: string | null, shown?: string) => {
+  const reportProblem = (
+    errOrRaw: unknown,
+    context: string | null,
+    shown?: NoticeContent,
+    requestedTone?: 'warn' | 'danger',
+    onInvalid?: FieldRefusal,
+  ) => {
     const raw = errOrRaw instanceof Error ? errOrRaw.message : String(errOrRaw);
     const now = Date.now();
-    if (rt.lastProblem && rt.lastProblem.raw === raw && now - rt.lastProblem.at < 2000) {
+    const human = humanizeError(errOrRaw, deps.i18n.t);
+    const content = shown ?? human.message;
+    const message = typeof content === 'string' ? content : content.message;
+    const tone = requestedTone ?? (human.kind === 'oversize' ? 'warn' : 'danger');
+    const status = { lastError: raw, lastOversizeError: human.oversize ?? null };
+    // The caller owns the draft. Only a confirmed text refusal can be delivered inline.
+    let inline = false;
+    if (onInvalid) {
+      const range = errOrRaw instanceof QuireError ? errOrRaw.detail.range : undefined;
+      const count = range?.unit === 'characters' ? range.got : undefined;
+      const reason = count === undefined ? message : deps.i18n.t('errors.charactersEntered', { message, count });
+      inline = onInvalid(reason, range?.field) === true && count !== undefined;
+    }
+    // A retry clears the last error. It may reuse the same advice only while it is visible.
+    if (
+      !onInvalid &&
+      rt.lastProblem?.raw === raw && rt.lastProblem.message === message &&
+      now - rt.lastProblem.at < 2000 &&
+      get().toasts.some((toast) => toast.tone === tone && toast.message === message)
+    ) {
+      set(status);
       return;
     }
-    rt.lastProblem = { raw, at: now };
-    const human = humanizeError(errOrRaw, deps.i18n.t);
-    const message = shown ?? human.message;
+    rt.lastProblem = { raw, message, at: now };
     console.warn(`[quire] ${context ?? 'operation'} failed: ${raw}`);
     set((s) => {
       const next = [
@@ -263,9 +321,10 @@ export function createRuntimeHelpers(
         ...s.problemLog,
       ].slice(0, MAX_PROBLEMS);
       writeStoredProblems(deps.sessionStorage, next);
-      return { lastError: raw, lastOversizeError: human.oversize ?? null, problemLog: next };
+      return { ...status, problemLog: next };
     });
-    pushToast(human.kind === 'oversize' ? 'warn' : 'danger', message, {
+    if (inline) return;
+    pushToast(tone, content, {
       label: deps.i18n.t('diagnostics.toastDetails'),
       onClick: () => get().openDiagnostics(),
     });
@@ -274,20 +333,33 @@ export function createRuntimeHelpers(
   const runAction = async <T>(
     fn: (client: QuireClient) => Promise<T>,
     busy?: string,
-    kind: BusyKind = 'structural',
+    kind: BusyKind | 'open' = 'structural',
   ): Promise<T | null> => {
-    const client = get().client;
+    // Until the incoming structure is published, the visible controls belong to
+    // the outgoing book but the engine can already be operating on its replacement.
+    if (kind !== 'open' && get().openingProject) return null;
+    const { client, projectGen } = get();
     if (!client) return null;
     const exec = async (): Promise<T | null> => {
       try {
         set({ lastError: null, lastOversizeError: null });
         return await fn(client);
       } catch (err) {
+        if (kind === 'open' && !rt.disposed && get().projectGen === projectGen &&
+            get().openingProject && outcomeUnknown(err)) {
+          // A lost load reply proves neither shelf identity. Retire the session's
+          // project before the next open, keeping both books and any recovery draft.
+          const previous = deps.browserDraftStore.getActiveDocId() ?? get().activeShelfDocId;
+          internals.resetWorkspaceState('error');
+          await client.closeProject().catch(() => {});
+          if (rt.shelf?.kind === 'local_bookshelf') await refreshNativeRecoveryDraft(undefined, previous);
+          else await refreshShelfState();
+        }
         reportProblem(err, busy ?? null);
         return null;
       }
     };
-    return busy ? withBusy(busy, exec, kind) : exec();
+    return busy ? withBusy(busy, exec, kind === 'open' ? 'structural' : kind) : exec();
   };
 
   const syncDirtyFlag = (committedDirty?: boolean) => {
@@ -327,6 +399,9 @@ export function createRuntimeHelpers(
   };
 
   const syncHistoryDirty = (currentUndoDepth: number, historyEvicted = false) => {
+    // Returning to the saved step is still a different document from the one
+    // a pending compile or save captured before the history move.
+    rt.editRevision += 1;
     rt.lastUndoDepth = currentUndoDepth;
     if (historyEvicted) {
       rt.savedUndoDepth = null;
@@ -335,49 +410,14 @@ export function createRuntimeHelpers(
       rt.savedRevision = rt.editRevision;
       syncDirtyFlag(false);
     } else {
-      rt.editRevision += 1;
       syncDirtyFlag(true);
     }
   };
 
-  // Drop drafts and selection globally, or scoped to specific chapter node IDs.
-  const clearTextDrafts = (nodeIds?: readonly number[]) => {
-    if (!nodeIds) {
-      rt.textDraftBases.clear();
-      const dirty = rt.editRevision !== rt.savedRevision;
-      set({ textDrafts: {}, textBlockErrors: {}, textSelection: null, hasUnsavedChanges: dirty });
-      return;
-    }
-    if (nodeIds.length === 0) return;
-    const targetSet = new Set(nodeIds);
-    const matchesTarget = (key: string): boolean => {
-      const sep = key.indexOf(':');
-      if (sep <= 0) return false;
-      const parsed = Number(key.slice(0, sep));
-      return Number.isInteger(parsed) && targetSet.has(parsed);
-    };
-    for (const k of Array.from(rt.textDraftBases.keys())) {
-      if (matchesTarget(k)) rt.textDraftBases.delete(k);
-    }
-    set((s) => {
-      const nextDrafts: typeof s.textDrafts = {};
-      for (const [k, v] of Object.entries(s.textDrafts)) {
-        if (!matchesTarget(k)) nextDrafts[k] = v;
-      }
-      const nextErrors: typeof s.textBlockErrors = {};
-      for (const [k, v] of Object.entries(s.textBlockErrors)) {
-        if (!matchesTarget(k)) nextErrors[k] = v;
-      }
-      const nextSel =
-        s.textSelection && targetSet.has(s.textSelection.nodeId) ? null : s.textSelection;
-      const dirty = rt.editRevision !== rt.savedRevision || Object.keys(nextDrafts).length > 0;
-      return {
-        textDrafts: nextDrafts,
-        textBlockErrors: nextErrors,
-        textSelection: nextSel,
-        hasUnsavedChanges: dirty,
-      };
-    });
+  const clearTextDrafts = () => {
+    rt.textDraftBases.clear();
+    const dirty = rt.editRevision !== rt.savedRevision;
+    set({ textDrafts: {}, textBlockErrors: {}, textSelection: null, hasUnsavedChanges: dirty });
   };
 
   // Drop drafts/errors on deleted indices and shift surviving same-chapter drafts down so
@@ -387,7 +427,7 @@ export function createRuntimeHelpers(
   const remapChapterTextDrafts = (
     nodeId: number,
     deletedIndices: number[],
-    nextChapter?: ChapterView,
+    nextChapter?: ChapterView | null,
   ) => {
     const deletedSet = new Set(deletedIndices);
     const sortedDeleted = Array.from(deletedSet).sort((a, b) => a - b);
@@ -401,7 +441,12 @@ export function createRuntimeHelpers(
       const nextDrafts: typeof s.textDrafts = {};
       for (const [k, v] of Object.entries(s.textDrafts)) {
         const mapped = remapDeletedBlockKey(k, nodeId, sortedDeleted, deletedSet);
-        if (mapped !== null) nextDrafts[mapped] = v;
+        if (mapped === null) continue;
+        // Only our acknowledged deletions have a known mapping. A further deletion by another
+        // writer must leave a detectable count mismatch, even if the paragraph text repeats.
+        nextDrafts[mapped] = v.target && k.startsWith(`${nodeId}:`)
+          ? { ...v, target: { ...v.target, count: v.target.count - deletedSet.size } }
+          : v;
       }
       const nextErrors: typeof s.textBlockErrors = {};
       for (const [k, v] of Object.entries(s.textBlockErrors)) {
@@ -414,6 +459,8 @@ export function createRuntimeHelpers(
         textDrafts: nextDrafts,
         textBlockErrors: nextErrors,
         textSelection: nextSel,
+        focusedBlock: s.focusedBlock?.nodeId === nodeId ? null : s.focusedBlock,
+        pendingTextScrollBlock: s.pendingTextScrollBlock?.nodeId === nodeId ? null : s.pendingTextScrollBlock,
         hasUnsavedChanges: dirty,
       };
     };
@@ -505,102 +552,6 @@ export function createRuntimeHelpers(
     );
   };
 
-  const scheduleDraftSnapshot = (title: string, assetBytes?: number) => {
-    const client = get().client;
-    if (!client || !client.info.capabilities.draftRecovery || rt.disposed) return;
-    // On Local Native, skip large image-heavy browser IndexedDB snapshots (>= 4 MB) to avoid
-    // downloading multi-megabyte archives over HTTP on every edit (use Local Bookshelf instead).
-    if (client.info.mode === 'local_native' && (assetBytes ?? 0) >= 4 * 1024 * 1024) {
-      return;
-    }
-    if (rt.draftTimer !== null) {
-      globalThis.clearTimeout(rt.draftTimer);
-    }
-    const scheduledGen = get().projectGen;
-    const scheduledDocId = deps.browserDraftStore.getActiveDocId();
-    const delayMs = get().memoryProfile === 'low_memory' ? 5000 : 1400;
-    rt.draftTimer = globalThis.setTimeout(async () => {
-      rt.draftTimer = null;
-      if (rt.disposed || scheduledGen !== get().projectGen) return;
-      if (rt.draftInFlight) {
-        rt.draftPendingReschedule = { gen: scheduledGen, title, assetBytes };
-        return;
-      }
-      rt.draftInFlight = true;
-      rt.draftPendingReschedule = null;
-      const gen = get().projectGen;
-      const writeSeq = rt.draftWriteSeq;
-      const stillCurrent = () =>
-        gen === get().projectGen && !rt.disposed && writeSeq === rt.draftWriteSeq;
-      try {
-        const bytes = await client.exportProjectArchive();
-        // Drop if project changed, an explicit save/delete occurred meanwhile, or active doc switched.
-        if (!stillCurrent()) return;
-        let docId = deps.browserDraftStore.getActiveDocId();
-        if (scheduledDocId && docId && docId !== scheduledDocId) return;
-        if (!docId) {
-          docId = await deps.browserDraftStore.startNewDoc(stillCurrent);
-          if (!docId) return;
-          set({ activeShelfDocId: docId });
-        }
-        const shelfSeqBeforeSave = rt.shelfRefreshSeq;
-        const res = await deps.browserDraftStore.save(
-          docId,
-          title,
-          bytes,
-          get().structure?.source_kind,
-          { autosave: true },
-        );
-        if (!stillCurrent()) return;
-        if (res.kind === 'saved') {
-          rt.draftBlockedByFull = false;
-          rt.shelfCapacityFreed = false;
-          if (rt.shelf?.kind === 'browser_storage') {
-            if (get().shelfUsage !== null && rt.shelfRefreshSeq === shelfSeqBeforeSave) {
-              rt.shelfRefreshSeq += 1;
-              set((s) => {
-                if (s.shelfUsage === null) return s;
-                const nextEntries = [
-                  ...s.bookshelf.filter((e) => e.id !== res.entry.id),
-                  res.entry,
-                ].sort((a, b) => b.savedAtUnix - a.savedAtUnix || a.id.localeCompare(b.id));
-                return {
-                  bookshelf: nextEntries,
-                  shelfUsage: {
-                    ...s.shelfUsage,
-                    count: nextEntries.length,
-                    totalBytes: sumShelfBytes(nextEntries),
-                  },
-                };
-              });
-            } else {
-              await refreshShelfState({ isCancelled: () => gen !== get().projectGen });
-            }
-          }
-        } else if (res.kind === 'full') {
-          rt.draftBlockedByFull = true;
-          if (get().hasUnsavedChanges && rt.draftFullWarnedGen !== gen) {
-            rt.draftFullWarnedGen = gen;
-            notifyDraftStorageFull(res.maxEntries, rt.shelf?.kind === 'browser_storage');
-          }
-        }
-      } catch {
-        // Best-effort draft save (fatal WASM OOMs still surface via onFatalReset).
-      } finally {
-        rt.draftInFlight = false;
-        const takePending = () => {
-          const p = rt.draftPendingReschedule;
-          rt.draftPendingReschedule = null;
-          return p;
-        };
-        const pending = takePending();
-        if (pending && !rt.disposed && pending.gen === get().projectGen) {
-          scheduleDraftSnapshot(pending.title, pending.assetBytes);
-        }
-      }
-    }, delayMs);
-  };
-
   const hasPendingPatches = () => {
     const gen = get().projectGen;
     if (rt.typoInFlightGen === gen || rt.impInFlightGen === gen) return true;
@@ -609,38 +560,47 @@ export function createRuntimeHelpers(
         if (entry.gen === gen) return true;
       }
     }
-    for (const entry of rt.impPendingByVol.values()) {
-      if (entry.gen === gen) return true;
+    for (const queue of rt.impPendingByVol.values()) {
+      if (queue.some((entry) => entry.gen === gen)) return true;
     }
     return false;
   };
 
-  const waitForPendingPatches = async () => {
-    while (
-      rt.typoInFlight ||
-      rt.typoPendingByVol.size > 0 ||
-      rt.impInFlight ||
-      rt.impPendingByVol.size > 0
-    ) {
+  const waitForPendingPatches = async ({ releaseStaged = true } = {}) => {
+    // Release only edits already staged. A reopened Options dialog can start a new draft
+    // while this one is saving.
+    if (releaseStaged) internals.flushImposition();
+    while (rt.typoInFlight || rt.impInFlight) {
       if (rt.typoInFlight) {
         await new Promise<void>((resolve) => rt.typoWaiters.push(resolve));
       }
       if (rt.impInFlight) {
         await new Promise<void>((resolve) => rt.impWaiters.push(resolve));
       }
-      if (!rt.typoInFlight && !rt.impInFlight) break;
     }
+  };
+
+  // Edits can arrive while settings flush, and settings can arrive while an edit saves.
+  const waitForOutput = async () => {
+    const gen = get().projectGen;
+    let pending = pendingBookWrites();
+    do {
+      if (pending) await pending;
+      if (rt.disposed || get().projectGen !== gen) return;
+      await waitForPendingPatches();
+      pending = pendingBookWrites();
+    } while (pending);
   };
 
   const clearPendingPatches = () => {
     for (const queue of rt.typoPendingByVol.values()) {
+      for (const entry of queue) settleTypography(entry, false);
+    }
+    rt.typoPendingByVol.clear();
+    for (const queue of rt.impPendingByVol.values()) {
       for (const entry of queue) {
         for (const resolve of entry.resolvers) resolve(false);
       }
-    }
-    rt.typoPendingByVol.clear();
-    for (const entry of rt.impPendingByVol.values()) {
-      for (const resolve of entry.resolvers) resolve(false);
     }
     rt.impPendingByVol.clear();
   };
@@ -654,20 +614,68 @@ export function createRuntimeHelpers(
         if (typo.gen === gen) shown = applyOptimisticTypography(shown, typo.patch);
       }
     }
-    const imp = rt.impPendingByVol.get(volId);
-    if (imp && imp.gen === gen) shown = applyOptimisticImposition(shown, imp.patch);
+    for (const imp of rt.impPendingByVol.get(volId) ?? []) {
+      if (imp.gen === gen && !imp.onInvalid) shown = applyOptimisticImposition(shown, imp.patch);
+    }
     return shown;
+  };
+
+  // A download can wait for edits already submitted at the click. A new write
+  // or a failed acknowledgement changes what that click would deliver.
+  let printRevision = 0;
+  const invalidatePrintRequests = () => { printRevision += 1; };
+  const capturePrintRequest = () => {
+    const pick = selection.snapshot();
+    const revision = printRevision;
+    // Until a structural write settles, even the same volume number can name another book.
+    const stable = !rt.bookChanges && !get().openingProject;
+    const active = () => !rt.disposed && !get().openingProject && selection.isVolumePickCurrent(pick);
+    return { active, current: () => stable && active() && revision === printRevision };
+  };
+
+  // A selection can leave and return to the same volume. An undo can return to
+  // saved content. Neither makes an old response valid again.
+  let invalidation = 0;
+  const captureOutput = () => {
+    const pick = selection.snapshot();
+    const revision = rt.editRevision;
+    const epoch = invalidation;
+    return () => !rt.disposed && !get().openingProject &&
+      selection.isVolumePickCurrent(pick) && revision === rt.editRevision && epoch === invalidation;
+  };
+
+  // Page numbers and paragraph indices both belong to the inspected layout.
+  // Keep the way back while retiring its navigation and spacing check.
+  const retireInspectorPages = () => {
+    const { inspectorPeek, inspectorNudgeState } = get();
+    if (inspectorPeek?.items.length || inspectorNudgeState) {
+      set({
+        inspectorPeek: inspectorPeek ? { items: [], index: 0 } : null,
+        inspectorNudgeState: null,
+        dryRunSummary: null,
+      });
+    }
+  };
+
+  const invalidateOutput = (volId?: number) => {
+    if (volId === undefined || volId === get().activeVolumeId) {
+      invalidation += 1;
+      retireInspectorPages();
+    }
+    if (volId === undefined) rt.compiledByVol.clear();
+    else rt.compiledByVol.delete(volId);
   };
 
   const isStillActive = (gen: number, volId: number) =>
     get().projectGen === gen && get().activeVolumeId === volId;
 
+  const persistence = createDraftPersistence(set, get, rt, deps, {
+    markSaved, refreshShelfState, notifyDraftStorageFull, pushToast, waitForOutput,
+    hasPendingPatches, pendingBookWrites,
+  });
+
   const clearTimers = () => {
-    if (rt.draftTimer !== null) {
-      globalThis.clearTimeout(rt.draftTimer);
-      rt.draftTimer = null;
-    }
-    rt.draftPendingReschedule = null;
+    persistence.cancelDraftSnapshot();
     if (rt.imposeTimer !== null) {
       globalThis.clearTimeout(rt.imposeTimer);
       rt.imposeTimer = null;
@@ -688,22 +696,27 @@ export function createRuntimeHelpers(
   };
 
   return {
+    ...createWriteRecovery(set, get, rt, internals, deps, reportProblem),
+    textWrites: createTextWrites(set, get, rt),
     withBusy,
     withStructuralLock,
     whileBooksChange,
     booksSettled,
+    pendingBookWrites,
+    waitForOutput,
     runAction,
     pushToast,
     dismissToast,
     setToastsPaused,
     reportProblem,
+    reportFieldRefusal: (error, onInvalid) => reportProblem(error, null, undefined, undefined, onInvalid),
     syncDirtyFlag,
     markUnsaved,
     markSaved,
     syncHistoryDirty,
     clearTextDrafts,
     remapChapterTextDrafts,
-    scheduleDraftSnapshot,
+    ...persistence,
     notifyDraftStorageFull,
     refreshShelfState,
     refreshNativeRecoveryDraft,
@@ -712,6 +725,11 @@ export function createRuntimeHelpers(
     clearPendingPatches,
     withQueuedOptimistic,
     isStillActive,
+    capturePrintRequest,
+    invalidatePrintRequests,
+    captureOutput,
+    invalidateOutput,
+    retireInspectorPages,
     clearTimers,
   };
 }

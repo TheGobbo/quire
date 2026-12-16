@@ -1,0 +1,256 @@
+import { readFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
+import type { ViteDevServer } from 'vite';
+import { kitchenPath, sampleText, type KitchenCase } from '../src/dev/kitchenCase';
+import { SUPPORTED_LOCALES } from '../src/i18n/registry';
+import type { LayoutAudit } from '../src/ui/agent';
+import { expect, test, type Locator, type Page } from './test';
+
+// The Kitchen Sink lives only on the dev server. Share one isolated instance across input modes.
+test.describe.configure({ mode: 'default' });
+let server: ViteDevServer;
+let cacheDir: string;
+test.beforeAll(async () => {
+  const { createServer } = await import('vite');
+  cacheDir = test.info().outputPath('vite');
+  server = await createServer({
+    cacheDir,
+    configLoader: 'runner',
+    server: { host: '127.0.0.1', hmr: false, watch: null },
+  });
+  await server.listen(0);
+});
+test.afterAll(async () => {
+  await server?.close();
+  if (cacheDir) await rm(cacheDir, { recursive: true, force: true });
+});
+
+// The link replays the initial specimen. Input, browser, theme and viewport belong to Playwright.
+async function exercise(
+  page: Page,
+  sample: Pick<KitchenCase, 'sample' | 'text' | 'count' | 'dir'>,
+  run: (check: () => Promise<void>) => Promise<void> = check => check(),
+) {
+  const { locale, size, host, ribbonWidth, environment } = await page.evaluate(id => {
+    const root = document.documentElement;
+    const target = document.getElementById(id)!;
+    const host = (target.querySelector('[role="toolbar"]') ?? target).clientWidth;
+    const ribbonWidth = document.querySelector('[data-testid="ks-ribbon-toolbar"]')!.clientWidth;
+    return {
+      locale: root.lang, size: parseFloat(getComputedStyle(root).fontSize), host, ribbonWidth,
+      environment: `${innerWidth}×${innerHeight} ${root.dataset.theme} ${navigator.language} touch=${navigator.maxTouchPoints}`,
+    };
+  }, sample.sample);
+  const path = kitchenPath({ ...sample, locale, size, width: sample.sample === 'commands' ? host : undefined });
+  const engine = page.context().browser()?.browserType().name();
+  const message = `${path} · host ${host}px · ${engine} ${environment}`;
+  const ribbon = kitchenPath({ sample: 'ribbon', locale, size, width: ribbonWidth });
+  await test.step(message, () => run(() => checkControls(page, message, ribbon)));
+}
+
+async function checkControls(page: Page, message: string, ribbon: string) {
+  await expect.poll(() => page.evaluate(link => {
+    const { clippedControls, horizontalOverflows, overlappingControls, offCentreControls, runtimeErrors } =
+      (window as unknown as { __quireAgent: { auditLayout(): LayoutAudit } }).__quireAgent.auditLayout();
+    const problems: unknown[] = [
+      ...clippedControls, ...horizontalOverflows, ...overlappingControls, ...offCentreControls, ...runtimeErrors,
+    ];
+    // A switch can cover a group caption without overlapping another interactive control.
+    for (const group of document.querySelectorAll('[data-q-slot="ribbon-group"]')) {
+      const caption = group.querySelector('[data-q-slot="ribbon-group-label"]')!;
+      const text = document.createRange();
+      text.selectNodeContents(caption);
+      const top = text.getBoundingClientRect().top;
+      for (const control of group.querySelectorAll('button, [data-q-slot="switch"]')) {
+        const gap = top - control.getBoundingClientRect().bottom;
+        if (gap < 0) {
+          const label = control.getAttribute('aria-label') || control.textContent;
+          problems.push({
+            caption: caption.textContent, control: label, gap,
+            replay: group.closest('[data-testid="ks-ribbon-toolbar"]') ? link : undefined,
+          });
+        }
+      }
+    }
+    return problems;
+  }, ribbon), { message }).toEqual([]);
+}
+
+function contentWidth(toolbar: Locator) {
+  return toolbar.evaluate(el => {
+    const style = getComputedStyle(el);
+    const padding = parseFloat(style.paddingInlineStart) + parseFloat(style.paddingInlineEnd);
+    const group = el.querySelector('[data-q-slot="ribbon-group"]')!;
+    return Math.round(group.getBoundingClientRect().width + padding);
+  });
+}
+
+for (const hasTouch of [false, true]) {
+  test.describe(hasTouch ? 'Touch' : 'Pointer', () => {
+    test.use({ hasTouch, colorScheme: hasTouch ? 'dark' : 'light', reducedMotion: 'reduce' });
+
+    test('Kitchen Sink actions stay readable and reachable as language and available space change', async ({ page }) => {
+      await page.goto(new URL('kitchen-sink', server.resolvedUrls!.local[0]).href);
+      const id = (name: string) => page.getByTestId(name);
+      const activate = (button: Locator) => hasTouch ? button.tap() : button.click();
+      const input = id('ks-command-label');
+      const command = id('ks-signatures');
+      const save = id('ks-save');
+      const cancel = id('ks-cancel');
+      await input.waitFor();
+      const rootSize = await page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize));
+
+      for (const { code, label } of SUPPORTED_LOCALES) {
+        await test.step(code, async () => {
+          await activate(id('ks-locale-select'));
+          await activate(page.getByRole('option', { name: label, exact: true }));
+          await expect(page.locator('html')).toHaveAttribute('lang', code);
+          await page.evaluate(async () => { await document.fonts.ready; });
+
+          for (const width of hasTouch ? [390, 1024] : [1366, 1024]) {
+            const height = width === 390 ? 844 : 768;
+            const size = width === 1024 ? rootSize * 1.25 : rootSize;
+            await page.setViewportSize({ width, height });
+            await page.evaluate(px => { document.documentElement.style.fontSize = px + 'px'; }, size);
+            await id('ks-commands').evaluate(el => el.scrollIntoView({ block: 'center' }));
+            await exercise(page, { sample: 'commands' });
+          }
+
+          await exercise(page, { sample: 'commands' }, async check => {
+            const idle = await save.boundingBox();
+            await activate(save);
+            await expect(save).toHaveAttribute('aria-busy', 'true');
+            expect(await save.boundingBox()).toEqual(idle);
+            await save.press('Tab');
+            await expect(cancel).toBeFocused();
+            await page.keyboard.press('Enter');
+            await expect(save).toBeEnabled();
+
+            await activate(command);
+            await expect(command).toHaveAttribute('aria-pressed', 'true');
+            await check();
+            await command.press('Space');
+            await expect(command).toHaveAttribute('aria-pressed', 'false');
+          });
+        });
+      }
+
+      // Cross the actual content width on both sides, including after a button shrinks again.
+      const toolbar = id('ks-commands');
+      const next = toolbar.locator('[data-q-slot="ribbon-scroll-next"]');
+      const initial = await command.evaluate(el => el.clientWidth);
+      for (const text of ['compound', 'phrase', 'short', undefined] as const) {
+        const caption = text ? sampleText[text] : '';
+        const sample = { sample: 'commands', text } as const;
+        await input.fill(caption);
+        await exercise(page, sample, async check => {
+          await expect(command.locator('[data-q-slot="ribbon-label"]')).toHaveText(
+            caption || (await input.getAttribute('placeholder'))!,
+          );
+          await activate(command);
+          await expect(command).toHaveAttribute('aria-pressed', 'true');
+          await check();
+        });
+        const fit = await contentWidth(toolbar);
+        for (const delta of [-2, 2]) {
+          await toolbar.evaluate((el, width) => { el.style.width = width + 'px'; }, fit + delta);
+          await exercise(page, sample, async check => {
+            await expect(next).toHaveCount(delta < 0 ? 1 : 0);
+            await check();
+            if (delta < 0) {
+              await activate(next);
+              await expect(next).toHaveCount(0);
+              await expect(id('ks-warnings').locator('[data-q-slot="ribbon-label"]')).toBeInViewport({ ratio: 1 });
+            }
+          });
+        }
+        await expect(toolbar.locator('[data-q-slot="ribbon-scroll-prev"]')).toHaveCount(0);
+        await toolbar.evaluate(el => { el.style.width = ''; });
+        await command.press('Space');
+        await expect(command).toHaveAttribute('aria-pressed', 'false');
+      }
+      await expect.poll(() => command.evaluate(el => el.clientWidth)).toBe(initial);
+    });
+  });
+}
+
+function catalog(locale: string): Record<string, string> {
+  return JSON.parse(readFileSync(new URL(`../src/i18n/locales/${locale}.json`, import.meta.url), 'utf8'));
+}
+
+test('Replaying an editable caption and a mirrored toolbar leaves preferences intact', async ({ page }) => {
+  const base = server.resolvedUrls!.local[0];
+  const sample = { sample: 'commands', locale: 'fr', text: 'expanded', size: 17.5 } as const;
+  const input = page.getByTestId('ks-command-label');
+  const toolbar = page.getByTestId('ks-commands');
+  const command = page.getByTestId('ks-signatures');
+  await page.goto(new URL('/kitchen-sink?locale=bad&size=Infinity&text=private#commands', base).href);
+  await expect(input).toHaveValue('');
+  await page.evaluate(() => localStorage.setItem('quire.locale', 'es'));
+  await page.goto(new URL(kitchenPath(sample), base).href);
+  await expect(input).toHaveAttribute('placeholder', catalog(sample.locale)['impose.signaturesMap']);
+  await expect(input).toHaveValue(/^⟦.*\u0301.*⟧$/);
+  await expect(toolbar).toBeInViewport({ ratio: 1 });
+  await page.evaluate(async () => { await document.fonts.ready; });
+  await expect(command.locator('[data-q-slot="ribbon-label"]')).toHaveText(await input.inputValue());
+  const narrow = { ...sample, width: await contentWidth(toolbar) - 2, dir: 'rtl' } as const;
+  await page.goto(new URL(kitchenPath(narrow), base).href);
+  await expect(input).toHaveAttribute('placeholder', catalog(sample.locale)['impose.signaturesMap']);
+  await expect(input).toHaveValue(/^⟦.*\u0301.*⟧$/);
+  await exercise(page, narrow, async check => {
+    await expect(toolbar).toHaveCSS('direction', 'rtl');
+    expect(await toolbar.evaluate(el => el.clientWidth)).toBe(narrow.width);
+    const next = toolbar.locator('[data-q-slot="ribbon-scroll-next"]');
+    await next.click();
+    await expect(next).toHaveCount(0);
+    const warnings = page.getByTestId('ks-warnings');
+    await expect(warnings.locator('[data-q-slot="ribbon-label"]')).toBeInViewport({ ratio: 1 });
+    await warnings.click();
+    await expect(warnings).toHaveAttribute('aria-pressed', 'true');
+    await check();
+  });
+  const scrollTop = () => page.getByTestId('kitchen-sink-page').evaluate(el => el.scrollTop);
+  const before = await scrollTop();
+  await input.fill(sampleText.token);
+  await exercise(page, { ...narrow, text: 'token' }, async check => {
+    await expect(command.locator('[data-q-slot="ribbon-label"]')).toHaveText(sampleText.token);
+    await input.press('Tab');
+    await expect(command).toBeFocused();
+    await expect(command.locator('[data-q-slot="ribbon-label"]')).toBeInViewport({ ratio: 1 });
+    await command.press('Space');
+    await expect(command).toHaveAttribute('aria-pressed', 'true');
+    expect(await scrollTop()).toBe(before);
+    await check();
+  });
+  await page.getByTestId('ks-locale-select').click();
+  await page.getByRole('option', { name: 'Deutsch' }).click();
+  await expect(page.locator('html')).toHaveAttribute('lang', 'de');
+  expect(await page.evaluate(() => localStorage.getItem('quire.locale'))).toBe('es');
+});
+
+test('Imported page notices keep the title and plural readable and the action reachable', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  for (const [locale, count, form] of [['pt-BR', 0, 'other'], ['fr', 1, 'one'], ['de', 123456, 'other']] as const) {
+    const sample = { sample: 'notices', locale, count, text: 'token' } as const;
+    const messages = catalog(locale);
+    const pages = new Intl.NumberFormat(locale).format(count);
+    const trigger = page.getByTestId('ks-raise-toast-btn');
+    await page.goto(new URL(kitchenPath(sample), server.resolvedUrls!.local[0]).href);
+    await trigger.waitFor();
+    await exercise(page, sample, async check => {
+      await expect(trigger).toContainText(messages['bookshelf.pdfPages'].replace('{pages}', pages));
+      await expect(trigger).toBeInViewport({ ratio: 1 });
+      await trigger.click();
+      const toast = page.getByTestId('toast-ok');
+      await expect(toast).toContainText(messages[`toast.importedPages.${form}`]
+        .replace('{title}', sampleText.token).replace('{count}', pages));
+      await expect(toast).toBeInViewport({ ratio: 1 });
+      expect(await toast.evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
+      const action = page.getByTestId('toast-action-ok');
+      await action.click();
+      await expect(toast).toHaveCount(0);
+      await expect(trigger).toBeFocused();
+      await check();
+    });
+  }
+});

@@ -14,6 +14,7 @@ import {
   type VirtualBrowser,
 } from '@/client/testBrowserStorage';
 import {
+  BeforeCommandError,
   QuireError,
   type ChapterView,
   type QuireClient,
@@ -36,9 +37,19 @@ import {
 } from './helpers';
 import type { CachedVolumeCompile, StorageLike, StudioStore } from './types';
 import { BASE_SIGNATURE_PLAN, makeTestVolumeSettings } from './testFixtures';
-import { createMockClient, makeChapter, makeEpubReport, makeFile } from './testHarness';
+import { createMockClient, createShelfClient, makeChapter, makeEpubReport, makeFile } from './testHarness';
 
 const draftStores: BrowserDraftStore[] = [];
+
+function memoryStorage(): StorageLike & { map: Map<string, string> } {
+  const map = new Map<string, string>();
+  return {
+    map,
+    getItem: (k: string) => map.get(k) ?? null,
+    setItem: (k: string, v: string) => void map.set(k, v),
+    removeItem: (k: string) => void map.delete(k),
+  };
+}
 
 /** One tab's real Browser Storage on a fresh in-memory IndexedDB and Web Lock coordinator. */
 function browserStorage(owner = 'tab') {
@@ -62,6 +73,57 @@ function seedFullShelf(browser: VirtualBrowser) {
 describe('createStudioStore (lifecycle & capabilities)', () => {
   afterEach(() => {
     for (const store of draftStores.splice(0)) store.dispose();
+  });
+
+  it('never retires a newer book on an earlier shutdown reply', async () => {
+    let acknowledge!: () => void;
+    const shutdownServer = vi.fn(() => new Promise<void>((resolve) => { acknowledge = resolve; }));
+    const client = createShelfClient({ shutdownServer });
+    client.info.capabilities.canShutdown = true;
+    const handle = createStudioStore({ createClient: async () => client });
+    const state = handle.store.getState;
+    try {
+      await state().connectClient();
+      const quit = state().shutdownLocalServer();
+      await state().importManuscript(makeFile('other.md', [65]));
+      state().setTextDraft('1:0', 'New work');
+      acknowledge();
+      expect(await quit).toBe(false);
+      expect(state().serverStopped).toBe(false);
+      expect(state().structure).not.toBeNull();
+      expect(state().hasUnsavedChanges).toBe(true);
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it('collapses concurrent problems while visible and reports a new failure after dismissal', async () => {
+    vi.useFakeTimers();
+    const client = createMockClient();
+    const handle = createStudioStore({ createClient: async () => client });
+    const state = handle.store.getState;
+    try {
+      await state().connectClient();
+      const failure = new Error('Library unavailable');
+      vi.mocked(client.listLocalAssets).mockRejectedValue(failure);
+      const retry = () => state().refreshAssets();
+      await Promise.all([retry(), retry()]);
+      const first = state().toasts.at(-1)!;
+      expect(first.tone).toBe('danger');
+      await retry();
+      expect(state().toasts).toEqual([first]);
+      expect(state().problemLog).toHaveLength(1);
+      expect(state().lastError).toBe(failure.message);
+
+      state().dismissToast(first.id);
+      await retry();
+      expect(state().toasts).toMatchObject([{ tone: first.tone, message: first.message }]);
+      expect(state().toasts[0].id).not.toBe(first.id);
+      expect(state().lastError).toBe(failure.message);
+    } finally {
+      handle.dispose();
+      vi.useRealTimers();
+    }
   });
 
   it('separates preview busy from structural busy so chapter clicks never disable StructureTab', async () => {
@@ -139,6 +201,52 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it.each(['another file', 'batch', 'new project', 'modal', 'empty choice', 'error', 'stale error'])(
+    'checks the latest file selection when a header read settles after %s',
+    async (change) => {
+      const client = createShelfClient();
+      const handle = createStudioStore({ createClient: async () => client });
+      const state = handle.store.getState;
+      try {
+        await state().connectClient();
+        const first = makeFile('first.md', 'First');
+        const next = makeFile('next.md', 'Next');
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => { release = resolve; });
+        const header = first.slice();
+        vi.spyOn(first, 'slice').mockReturnValue(header);
+        vi.spyOn(header, 'arrayBuffer').mockImplementation(async () => {
+          await gate;
+          if (change.endsWith('error')) throw new Error('Cannot read file');
+          return first.arrayBuffer();
+        });
+        let allowed = true;
+        const reading = state().importDroppedFiles([first], () => allowed);
+        if (change === 'modal') allowed = false;
+        if (change === 'new project') await state().importManuscript(next);
+        if (change === 'another file' || change === 'stale error') await state().importDroppedFile(next);
+        if (change === 'batch') await state().importDroppedFiles([next, first]);
+        if (change === 'empty choice') await state().importDroppedFiles([]);
+        release();
+        await reading;
+
+        const imported = vi.mocked(client.importManuscript).mock.calls.map(([name]) => name);
+        if (change === 'empty choice') expect(imported).toEqual([first.name]);
+        else if (['another file', 'new project', 'stale error'].includes(change)) expect(imported).toEqual([next.name]);
+        else expect(imported).toEqual([]);
+        expect(state().pendingCombineFiles).toEqual(change === 'batch' ? [next, first] : null);
+        if (change === 'error') {
+          expect(state().lastToast).toBe(defaultTranslator.t('errors.fileReadFailed'));
+          await state().importDroppedFile(next);
+          expect(client.importManuscript).toHaveBeenCalledOnce();
+        }
+        expect(state().lastError).toBeNull();
+      } finally {
+        handle.dispose();
+      }
+    },
+  );
 
   it('routes dropped files by magic bytes and enforces engine capabilities on PDF projects', async () => {
     const mockClient = createMockClient();
@@ -437,7 +545,7 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     handle.dispose();
   });
 
-  it('reschedules draft snapshots dropped while draftInFlight and clears replaced toast timers', async () => {
+  it('skips superseded archive writes and clears replaced toast timers', async () => {
     vi.useFakeTimers();
     let releaseFirstArchive!: () => void;
     let exportCalls = 0;
@@ -477,7 +585,7 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
       expect(exportCalls).toBe(1);
       expect(save).not.toHaveBeenCalled();
 
-      // Trigger another edit and let its timer fire while draftInFlight is still true.
+      // Trigger another edit and let its timer fire while the first export is still in flight.
       await store.getState().updateTypography({ font_size_pt: 13 }, false);
       await vi.advanceTimersByTimeAsync(1400);
       expect(exportCalls).toBe(1);
@@ -485,12 +593,14 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
       // Finish the first snapshot; the pending reschedule must fire a second snapshot after delayMs.
       releaseFirstArchive();
       await settle();
-      expect(save).toHaveBeenCalledTimes(1);
+      expect(save).not.toHaveBeenCalled();
+      expect(store.getState().hasUnsavedChanges).toBe(true);
 
       await vi.advanceTimersByTimeAsync(1400);
       await settle();
       expect(exportCalls).toBe(2);
-      expect(save).toHaveBeenCalledTimes(2);
+      expect(save).toHaveBeenCalledTimes(1);
+      expect(store.getState().hasUnsavedChanges).toBe(false);
       expect(await browserDraftStore.read(docId!)).toMatchObject({
         kind: 'ok',
         title: 'Bindery Test Book',
@@ -514,6 +624,44 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
       expect(store.getState().toasts.length).toBe(3);
     } finally {
       clearTimeoutSpy.mockRestore();
+      handle.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('an unconfirmed archive download keeps native edits guarded and recoverable', async () => {
+    vi.useFakeTimers();
+    const { browserDraftStore } = browserStorage();
+    const client = createShelfClient();
+    client.info.capabilities.draftRecovery = true;
+    const triggerDownload = vi.fn();
+    const handle = createStudioStore({
+      createClient: async () => client,
+      browserDraftStore,
+      triggerDownload,
+      localStorage: null,
+      sessionStorage: null,
+    });
+    const state = handle.store.getState;
+    try {
+      await state().connectClient();
+      await state().importManuscript(makeFile('project.epub', [0x50, 0x4b, 0x03, 0x04]));
+      await state().updateTypography({ font_size_pt: 13 }, false);
+      await vi.advanceTimersByTimeAsync(6000);
+      await settle();
+      const draft = state().activeShelfDocId!;
+      expect((await browserDraftStore.read(draft)).kind).toBe('ok');
+      expect(await state().exportArchive()).toBe(true);
+      expect(triggerDownload).toHaveBeenCalledTimes(1);
+      state().requestCloseProject();
+      await settle();
+      expect(state().pendingReplace?.kind).toBe('close');
+      expect(state().hasUnsavedChanges).toBe(true);
+      expect((await browserDraftStore.read(draft)).kind).toBe('ok');
+      state().cancelPendingReplace();
+      expect(await state().saveToBookshelf()).toBe(true);
+      expect(state().hasUnsavedChanges).toBe(false);
+    } finally {
       handle.dispose();
       vi.useRealTimers();
     }
@@ -590,24 +738,56 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
       await state().undo();
       expect(state().hasUnsavedChanges).toBe(true);
 
-      // A .quire export holds the book, so deleting an older shelf copy changes nothing.
+      // Requesting an archive leaves the last confirmed shelf save as the anchor.
       expect(await state().saveToBookshelf()).toBe(true);
       await state().exportArchive();
       expect(triggerDownload).toHaveBeenCalledTimes(1);
       expect(state().hasUnsavedChanges).toBe(false);
       expect(await state().deleteFromBookshelf('open-book')).toBe(true);
-      expect(state().hasUnsavedChanges).toBe(false);
+      expect(state().hasUnsavedChanges).toBe(true);
 
       // A book opened from the shelf depends on that entry too.
       shelf = [...shelf, entry('open-book', 'Open Book')];
       await state().refreshBookshelf();
-      await state().openFromBookshelf('open-book');
+      expect(await state().openFromBookshelf('open-book')).toBe(false);
+      expect(state().pendingReplace?.kind).toBe('replace');
+      await state().confirmPendingReplace();
       expect(state().hasUnsavedChanges).toBe(false);
       expect(await state().deleteFromBookshelf('open-book')).toBe(true);
       expect(state().hasUnsavedChanges).toBe(true);
     } finally {
       handle.dispose();
       vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['session_expired', 'errors.sessionExpired'],
+    ['wasm_panic', 'errors.engineCrashed'],
+    ['wasm_oom', 'errors.outOfMemory'],
+  ] as const)('reports a %s reset and its rejected command as one localized problem', async (code, message) => {
+    const reason = new QuireError('Interrupted while reading', code);
+    let reset!: (raw: string, code?: string) => void;
+    const listen = (fn: typeof reset) => { reset = fn; return () => {}; };
+    const client = code === 'session_expired'
+      ? createShelfClient({ onSessionLost: listen })
+      : createMockClient({ onFatalReset: listen });
+    const { store, dispose } = createStudioStore({ createClient: async () => client });
+    const state = store.getState;
+    try {
+      await state().connectClient();
+      await state().importManuscript(makeFile('book.md', '# Open'));
+      state().setTextDraft('1:0', 'Change');
+      vi.mocked(client.readChapter).mockImplementationOnce(async () => {
+        reset(reason.message, code);
+        throw reason;
+      });
+      await state().editBlock(1, 0, 'Change');
+      expect(state().toasts.filter((toast) => toast.tone === 'danger').map((toast) => toast.message))
+        .toEqual([defaultTranslator.t(message)]);
+      expect(state().lastError).toBe(reason.message);
+    } finally {
+      dispose();
     }
   });
 
@@ -660,6 +840,158 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
       vi.useRealTimers();
     }
   });
+  it.each(['profile', 'override'] as const)(
+    'retires only a failed size check after a confirmed %s change',
+    async (kind) => {
+      const storage = memoryStorage();
+      const limits = vi.fn(async () => {});
+      const oversize = { volume_id: 1, words: 10, estimated_pages: 600, max_words: 150_000, max_pages: 500 };
+      const client = createMockClient({
+        setMemoryProfile: limits,
+        setMaxCompilePagesOverride: limits,
+        compileBook: vi.fn(async () => { throw new QuireError('Book too large', 'volume_too_large', { oversize }); }),
+      });
+      const handle = createStudioStore({ createClient: async () => client, localStorage: storage });
+      const state = handle.store.getState;
+      const change = (raised: boolean) => kind === 'profile'
+        ? state().setMemoryProfile(raised ? 'balanced' : 'low_memory')
+        : state().setMaxCompilePagesOverride(raised ? null : 500);
+      const stored = () => storage.getItem(kind === 'profile' ? 'quire.memoryProfile' : 'quire.maxCompilePagesOverride');
+      try {
+        await change(false);
+        const saved = stored();
+        await state().connectClient();
+        await state().importManuscript(makeFile('book.epub', [1]));
+        await state().compileActiveVolume();
+        state().setTextDraft('1:0', 'Keep this edit');
+        const warning = state().toasts.find((toast) => toast.tone === 'warn')!;
+        expect(warning).toBeDefined();
+        state().pushToast('warn', 'Another warning');
+        state().setDismissedOversize('1:10:500');
+        const failed = {
+          lastError: 'Book too large', lastOversizeError: oversize, dismissedOversize: '1:10:500',
+          compileState: 'error', textDrafts: state().textDrafts,
+        };
+        expect(state()).toMatchObject(failed);
+        await change(false);
+        expect(state()).toMatchObject(failed);
+        limits.mockRejectedValueOnce(new Error('Refused'));
+        await change(true);
+        expect(state()).toMatchObject(failed);
+        expect(stored()).toBe(saved);
+        expect(state().toasts.at(-1)?.tone).toBe('danger');
+
+        let release!: () => void;
+        limits.mockImplementationOnce(() => new Promise<void>((resolve) => { release = resolve; }));
+        const pending = change(true);
+        expect(state()).toMatchObject(failed);
+        expect(stored()).toBe(saved);
+        release();
+        await pending;
+        expect(state()).toMatchObject({
+          memoryProfile: 'balanced', maxCompilePagesOverride: null,
+          lastError: null, lastOversizeError: null, dismissedOversize: null,
+          compileState: 'idle', textDrafts: failed.textDrafts, hasUnsavedChanges: true,
+        });
+        expect(state().toasts).not.toContain(warning);
+        expect(state().toasts.some((toast) => toast.message === 'Another warning')).toBe(true);
+        expect(state().problemLog.some((entry) => entry.raw === 'Book too large')).toBe(true);
+        expect(stored()).toBe(kind === 'profile' ? 'balanced' : null);
+        expect(client.compileBook).toHaveBeenCalledTimes(1);
+      } finally {
+        handle.dispose();
+      }
+    },
+  );
+
+  it.each([
+    { refused: true, choices: [] },
+    { refused: true, choices: ['fast', 'low_memory'] },
+    { refused: false, choices: ['fast'] },
+  ] as const)('orders startup and later limit choices ($refused, $choices)', async ({ refused, choices }) => {
+    let release!: () => void;
+    const startup = new Promise<void>((resolve) => { release = resolve; });
+    const restore = async () => {
+      await startup;
+      if (refused) throw new Error('Refused');
+    };
+    const profile = vi.fn(async () => {}).mockImplementationOnce(restore);
+    const override = vi.fn(async () => {}).mockImplementationOnce(restore);
+    const client = createMockClient({ setMemoryProfile: profile, setMaxCompilePagesOverride: override });
+    const handle = createStudioStore({ createClient: async () => client });
+    const state = handle.store.getState;
+    try {
+      await state().setMemoryProfile('low_memory');
+      await state().setMaxCompilePagesOverride(500);
+      const boot = state().connectClient();
+      await settle();
+      expect(profile).toHaveBeenCalledWith('low_memory');
+      const writes = choices.flatMap((choice) => [
+        state().setMemoryProfile(choice),
+        state().setMaxCompilePagesOverride(choice === 'fast' ? 1200 : 500),
+      ]);
+      expect(profile).toHaveBeenCalledTimes(1);
+      release();
+      await Promise.all([boot, ...writes]);
+      const latest = choices.at(-1);
+      expect(state()).toMatchObject({
+        memoryProfile: latest ?? 'balanced',
+        maxCompilePagesOverride: latest === 'fast' ? 1200 : latest ? 500 : null,
+      });
+      expect(override).toHaveBeenCalledWith(500);
+      if (choices.length) expect(state().toasts.some((toast) => toast.tone === 'danger')).toBe(false);
+    } finally {
+      release();
+      handle.dispose();
+    }
+  });
+
+  it('orders rapid limit choices without retiring a later project failure', async () => {
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => { release = resolve; });
+    const setMemoryProfile = vi.fn(async () => {}).mockImplementationOnce(() => blocked);
+    const client = createMockClient({ setMemoryProfile });
+    const handle = createStudioStore({ createClient: async () => client });
+    const state = handle.store.getState;
+    try {
+      await state().connectClient();
+      const first = state().setMemoryProfile('low_memory');
+      const last = state().setMemoryProfile('fast');
+      expect(setMemoryProfile).toHaveBeenCalledTimes(1);
+      await state().importManuscript(makeFile('other.epub', [1]));
+      const failure = { volume_id: 1, words: 500_000, estimated_pages: 50, max_words: 450_000, max_pages: 1500 };
+      handle.store.setState({ lastError: 'Later failure', lastOversizeError: failure, compileState: 'error' });
+      release();
+      await Promise.all([first, last]);
+      expect(setMemoryProfile.mock.calls).toEqual([['low_memory'], ['fast']]);
+      expect(state()).toMatchObject({
+        memoryProfile: 'fast', lastError: 'Later failure', lastOversizeError: failure, compileState: 'error',
+      });
+      handle.store.setState({ lastError: 'Different failure', lastOversizeError: null });
+      await state().setMaxCompilePagesOverride(1200);
+      expect(state()).toMatchObject({ lastError: 'Different failure', compileState: 'error' });
+    } finally {
+      release();
+      handle.dispose();
+    }
+  });
+
+  it('leaves PDF rotation advice dismissed across compile limit changes', async () => {
+    const client = createMockClient();
+    const handle = createStudioStore({ createClient: async () => client });
+    const state = handle.store.getState;
+    try {
+      await state().connectClient();
+      await state().importPdf(makeFile('book.pdf', [0x25, 0x50, 0x44, 0x46]));
+      state().setDismissedOversize('turn:1');
+      await state().setMemoryProfile('fast');
+      await state().setMaxCompilePagesOverride(3000);
+      expect(state()).toMatchObject({ isPdfProject: true, dismissedOversize: 'turn:1', compileState: 'ready' });
+    } finally {
+      handle.dispose();
+    }
+  });
+
   it('invokes client.closeProject on closeProject and stores structured lastOversizeError without regex parsing', async () => {
     const mockClient = createMockClient({
       compileBook: vi.fn(async () => {
@@ -749,7 +1081,7 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
   it('guards close and book replacement while a typography or imposition patch is still in flight', async () => {
     let releaseTypo!: () => void;
     let releaseImp!: () => void;
-    const mockClient = createMockClient({
+    const mockClient = createShelfClient({
       setTypography: vi.fn(async (_volId, patch) => {
         await new Promise<void>((resolve) => {
           releaseTypo = resolve;
@@ -808,7 +1140,7 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     expect(store.getState().hasUnsavedChanges).toBe(true);
 
     // Save to clear hasUnsavedChanges, then verify in-flight imposition write also triggers the guard.
-    await store.getState().exportArchive();
+    expect(await store.getState().saveToBookshelf()).toBe(true);
     expect(store.getState().hasUnsavedChanges).toBe(false);
     const impP = store.getState().updateImposition({ sheet_margin_mm: 5 });
     expect(store.getState().hasUnsavedChanges).toBe(false);
@@ -965,7 +1297,7 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
 
     // 2. Seed stale node-keyed UI state, apply replace -> clears drafts/skips & marks dirty;
     //    undo -> returns cleanly to saved state (`hasUnsavedChanges === false`)!
-    store.getState().setInspectorOverrideDraft(1, { leading: -0.3, tracking: -0.01, dropCapAsset: '' });
+    store.getState().setInspectorOverrideDraft(1, { leading_delta_pt: -0.3, tracking_em: -0.01, drop_cap_asset: null });
     store.getState().patchEditTool({ skippedKeys: ['1:0:0', '2:1:0'] });
     const replaceRes = await store.getState().applyReplaceManuscript({
       stage_id: 'replace-1',
@@ -1194,7 +1526,7 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     handle.dispose();
   });
 
-  it('restores committed Browser Storage bytes on Discard & Close and Discard & Open even after autosave fires, while removing ephemeral imports', async () => {
+  it('keeps the last completed browser save on Home, replacement and reload, including a quick import', async () => {
     vi.useFakeTimers();
     let exportedBytes = new Uint8Array([9, 9]);
     const mockClient = createMockClient({
@@ -1206,6 +1538,7 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     browser.idb.seedEntry('doc-prev', 'Previous Tab Book', new Uint8Array([1, 1]), 1_700_000_001);
     browser.idb.seedEntry('doc-unrelated', 'Unrelated Book', new Uint8Array([2, 2]), 1_699_999_000);
 
+    let importedId: string;
     const handle1 = createStudioStore({
       createClient: async () => mockClient,
       browserDraftStore,
@@ -1218,7 +1551,6 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
       await s1().connectClient();
       expect(s1().bookshelf.map((d) => d.id)).toEqual(['doc-prev', 'doc-unrelated']);
 
-      // 1. Open saved book V1, edit -> autosave writes V2 -> Discard & Close restores V1 byte-for-byte.
       await s1().restoreDraft('doc-prev');
       expect(s1().activeShelfDocId).toBe('doc-prev');
       expect(browser.locks.holder(docLockName('doc-prev'))).toBe('tab');
@@ -1230,15 +1562,15 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
       expect(await browserDraftStore.read('doc-prev')).toMatchObject({ bytes: new Uint8Array([7, 7, 7]) });
 
       s1().requestCloseProject();
-      expect(s1().pendingReplace?.kind).toBe('close');
-      await s1().confirmPendingReplace();
+      expect(s1().pendingReplace).toBeNull();
+      await settle();
       expect(s1().structure).toBeNull();
       expect(browser.idb.ids()).toEqual(['doc-prev', 'doc-unrelated']);
       expect(browser.locks.holder(docLockName('doc-prev'))).toBeUndefined();
-      expect(await browserDraftStore.read('doc-prev')).toMatchObject({ bytes: new Uint8Array([1, 1]) });
+      expect(await browserDraftStore.read('doc-prev')).toMatchObject({ bytes: new Uint8Array([7, 7, 7]) });
       expect(s1().bookshelf.find((d) => d.id === 'doc-prev')?.lockState).toBe('idle');
 
-      // 2. Explicit Save commits V2; subsequent edit + autosave V3 + Discard & Open restores V2.
+      // An explicit save is superseded by the next completed edit.
       await s1().openFromBookshelf('doc-prev');
       exportedBytes = new Uint8Array([4, 4, 4, 4]);
       await s1().updateTypography({ font_size_pt: 14 }, false);
@@ -1251,33 +1583,26 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
       await settle();
       expect(await browserDraftStore.read('doc-prev')).toMatchObject({ bytes: new Uint8Array([8, 8]) });
 
-      expect(await s1().openFromBookshelf('doc-unrelated')).toBe(false);
-      expect(s1().pendingReplace?.kind).toBe('replace');
-      await s1().confirmPendingReplace();
+      expect(await s1().openFromBookshelf('doc-unrelated')).toBe(true);
+      expect(s1().pendingReplace).toBeNull();
       expect(s1().activeShelfDocId).toBe('doc-unrelated');
-      expect(await browserDraftStore.read('doc-prev')).toMatchObject({ bytes: new Uint8Array([4, 4, 4, 4]) });
+      expect(await browserDraftStore.read('doc-prev')).toMatchObject({ bytes: new Uint8Array([8, 8]) });
 
-      // 3. A fresh unsaved import that was never saved to Browser Storage IS removed on Discard & Close.
       await s1().closeProject();
-      await s1().importManuscript(makeFile('ephemeral.epub', [0x50, 0x4b, 0x03, 0x04]));
-      const ephemeralId = s1().activeShelfDocId!;
-      await s1().updateTypography({ font_size_pt: 14 }, false);
-      await vi.advanceTimersByTimeAsync(1400);
-      await settle();
-      expect(browser.idb.ids()).toContain(ephemeralId);
-
+      await s1().importManuscript(makeFile('quick.epub', [0x50, 0x4b, 0x03, 0x04]));
+      importedId = s1().activeShelfDocId!;
+      expect(s1().browserSave).toBe('pending');
+      expect(browser.idb.ids()).not.toContain(importedId);
       s1().requestCloseProject();
-      expect(s1().pendingReplace?.kind).toBe('close');
-      await s1().confirmPendingReplace();
+      await settle();
       expect(s1().structure).toBeNull();
-      expect(browser.idb.ids()).toEqual(['doc-prev', 'doc-unrelated']);
-      expect(s1().bookshelf.map((d) => d.id)).toEqual(['doc-prev', 'doc-unrelated']);
+      expect(s1().pendingReplace).toBeNull();
+      expect(browser.idb.ids()).toContain(importedId);
     } finally {
       handle1.dispose();
       vi.useRealTimers();
     }
 
-    // Reload: a fresh tab on the same storage sees the preserved books and not the discarded import.
     const reloaded = peerTab(browser, 'tab-reloaded');
     const handle2 = createStudioStore({
       createClient: async () => mockClient,
@@ -1287,8 +1612,76 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
       triggerDownload: vi.fn(),
     });
     await handle2.store.getState().connectClient();
-    expect(handle2.store.getState().bookshelf.map((d) => d.id)).toEqual(['doc-prev', 'doc-unrelated']);
+    expect(handle2.store.getState().bookshelf.map((d) => d.id)).toEqual([importedId, 'doc-prev', 'doc-unrelated']);
     handle2.dispose();
+  });
+
+  it('downloads the open book from the engine even when browser storage is behind or unavailable', async () => {
+    const latest = new Uint8Array([8, 9, 10]);
+    const client = createMockClient({
+      exportProjectArchiveWithReport: async () => ({ bytes: latest, warnings: [], structured_warnings: [] }),
+    });
+    client.info.capabilities.draftRecovery = true;
+    const { browser, browserDraftStore } = browserStorage();
+    const old = new Uint8Array([1, 2, 3]);
+    browser.idb.seedEntry('working', 'Open', old, 100);
+    const download = vi.fn();
+    const handle = createStudioStore({
+      createClient: async () => client, browserDraftStore, triggerDownload: download,
+      localStorage: null, sessionStorage: null,
+    });
+    const state = () => handle.store.getState();
+    try {
+      await state().connectClient();
+      expect(await state().openFromBookshelf('working')).toBe(true);
+      await state().updateTypography({ font_size_pt: 13 }, false);
+      browser.idb.outage = 'throw';
+      expect(await handle.flushBrowserSave()).toBe(false);
+      expect(await state().downloadFromBookshelf('working')).toBe(true);
+      expect(download.mock.calls[0]?.[0]).toEqual(latest);
+      expect(state().browserSave).toBe('failed');
+      expect(state().hasUnsavedChanges).toBe(true);
+      state().requestCloseProject();
+      await settle();
+      expect(state().pendingReplace).toMatchObject({ browserReason: 'storage' });
+      await state().confirmPendingReplace();
+      expect(state().structure).toBeNull();
+      browser.idb.outage = null;
+      expect(await browserDraftStore.read('working')).toMatchObject({ bytes: old });
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it('keeps the engine and shelf identity together when a second import races an accepted file', async () => {
+    let release!: (value: StructureReport) => void;
+    const load = vi.fn(() => new Promise<StructureReport>((resolve) => { release = resolve; }));
+    const client = createMockClient({ importManuscript: load });
+    client.info.capabilities.draftRecovery = true;
+    const { browser, browserDraftStore } = browserStorage();
+    browser.idb.seedEntry('previous', 'Previous', new Uint8Array([7]), 100);
+    const handle = createStudioStore({
+      createClient: async () => client, browserDraftStore, localStorage: null, sessionStorage: null,
+    });
+    const state = () => handle.store.getState();
+    try {
+      await state().connectClient();
+      await state().openFromBookshelf('previous');
+      const importing = state().importManuscript(makeFile('next.epub', [0x50, 0x4b, 0x03, 0x04]));
+      await settle();
+      expect(load).toHaveBeenCalledTimes(1);
+      const extra = state().importManuscript(makeFile('invalid.epub', [0]));
+      release(makeEpubReport({ title: 'Next' }));
+      expect(await importing).toBe(true);
+      expect(await extra).toBe(false);
+      expect(load).toHaveBeenCalledTimes(1);
+      expect(state().activeShelfDocId).not.toBe('previous');
+      expect(await handle.flushBrowserSave()).toBe(true);
+      expect(await browserDraftStore.read(state().activeShelfDocId!)).toMatchObject({ title: 'Next' });
+      expect(await browserDraftStore.read('previous')).toMatchObject({ bytes: new Uint8Array([7]) });
+    } finally {
+      handle.dispose();
+    }
   });
 
   it('keeps an entry on invalid_input and never deletes or overwrites an entry another live tab holds', async () => {
@@ -1397,7 +1790,7 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     }
   });
 
-  it('warns once per edited project when browser storage is full without warning on unmodified opens', async () => {
+  it('warns on the first failed import save when the browser shelf is full without repeating on each edit', async () => {
     vi.useFakeTimers();
     const mockClient = createMockClient();
     mockClient.info.capabilities.draftRecovery = true;
@@ -1417,14 +1810,13 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
       await store.getState().connectClient();
       await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
 
-      // Unmodified open stays quiet even if storage is full.
       await vi.advanceTimersByTimeAsync(1400);
       await settle();
       expect(save).toHaveBeenCalledTimes(1);
       expect(await save.mock.results[0]!.value).toMatchObject({ kind: 'full', maxEntries: MAX_BROWSER_DRAFTS });
-      expect(store.getState().toasts.some((t) => t.tone === 'warn')).toBe(false);
+      expect(store.getState().browserSave).toBe('failed');
+      expect(store.getState().toasts.some((t) => t.tone === 'warn')).toBe(true);
 
-      // First unsaved edit surfaces the storage-full warning toast.
       await store.getState().updateTypography({ font_size_pt: 13 }, false);
       await vi.advanceTimersByTimeAsync(1400);
       await settle();
@@ -1544,7 +1936,7 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     handle.dispose();
   });
 
-  it('opens a copy of a peer-held entry on a fresh document, behind the unsaved-changes prompt, and leaves the peer intact', async () => {
+  it('opens a copy of a peer-held entry on a fresh document, after protecting unapplied text, and leaves the peer intact', async () => {
     const mockClient = createMockClient({
       loadProjectArchive: vi.fn(async () => makeEpubReport({ title: 'Peer Book' })),
     });
@@ -1574,13 +1966,14 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     await state().updateTypography({ font_size_pt: 13 }, false);
     const ownDocId = state().activeShelfDocId;
 
-    // Unsaved work asks first; nothing loads until confirmed.
+    state().setTextDraft('1:0', 'Text the engine cannot archive yet');
     expect(await state().openFromBookshelf('doc-peer', { asCopy: true })).toBe(false);
     expect(state().pendingReplace).toMatchObject({ kind: 'replace', incomingName: 'Peer Book' });
     expect(state().structure?.title).toBe('Bindery Test Book');
     expect(state().activeShelfDocId).toBe(ownDocId);
 
     await state().confirmPendingReplace();
+    expect(await browserDraftStore.read(ownDocId!)).toMatchObject({ kind: 'ok' });
     expect(state().structure?.title).toBe('Peer Book (2)');
     const copyId = state().activeShelfDocId;
     expect(copyId).not.toBeNull();
@@ -1594,6 +1987,91 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     expect(state().bookshelf.find((e) => e.id === 'doc-peer')?.lockState).toBe('other_tab');
 
     handle.dispose();
+  });
+
+  it('warns on a stale editor and lets it back up without replacing the newer archive', async () => {
+    const { browser, browserDraftStore } = browserStorage();
+    const peer = peerTab(browser);
+    browser.idb.seedEntry('book', 'Original', new Uint8Array([1]));
+    const local = new Uint8Array([3]);
+    const client = createMockClient({
+      exportProjectArchive: async () => local,
+      exportProjectArchiveWithReport: async () => ({ bytes: local, warnings: [], structured_warnings: [] }),
+    });
+    client.info.capabilities.draftRecovery = true;
+    const download = vi.fn();
+    const handle = createStudioStore({
+      createClient: async () => client, browserDraftStore, triggerDownload: download,
+      localStorage: null, sessionStorage: null,
+    });
+    const state = () => handle.store.getState();
+    try {
+      await state().connectClient();
+      expect(await state().openFromBookshelf('book')).toBe(true);
+      browser.locks.dropOwner('tab');
+      await settle();
+      expect((await peer.save('book', 'Newer', new Uint8Array([2]))).kind).toBe('saved');
+      await state().updateTypography({ font_size_pt: 13 }, false);
+      expect(await handle.flushBrowserSave()).toBe(false);
+      expect(state().browserSave).toBe('failed');
+      expect(state().hasUnsavedChanges).toBe(true);
+      expect(state().lastToast).toBe(defaultTranslator.t('toast.browserSaveConflict'));
+      expect(await state().saveToBookshelf()).toBe(false);
+      expect(state().lastToast).toBe(defaultTranslator.t('toast.browserSaveConflict'));
+      expect(await state().deleteFromBookshelf('book')).toBe(false);
+      expect(state().lastToast).toBe(defaultTranslator.t('toast.browserSaveConflict'));
+
+      state().requestCloseProject();
+      await settle();
+      expect(state().pendingReplace).toMatchObject({ browserReason: 'storage' });
+      expect(await state().exportArchive()).toBe(true);
+      expect(download.mock.calls[0]?.[0]).toEqual(local);
+      await state().confirmPendingReplace();
+      expect(await peer.read('book')).toMatchObject({ title: 'Newer', bytes: new Uint8Array([2]) });
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it('keeps a copy distinct through edits and reopens without renaming its source', async () => {
+    const { browser, browserDraftStore } = browserStorage();
+    const peer = peerTab(browser);
+    await peer.tryLockDoc('original');
+    peer.activateDoc('original');
+    await peer.save('original', 'Book', new Uint8Array([1]));
+    let title = 'Book';
+    const client = createMockClient({
+      loadProjectArchive: async () => makeEpubReport({ title }),
+      inspectStructure: async () => makeEpubReport({ title }),
+    });
+    client.info.capabilities.draftRecovery = true;
+    const handle = createStudioStore({
+      createClient: async () => client, browserDraftStore, localStorage: null, sessionStorage: null,
+    });
+    const state = () => handle.store.getState();
+    try {
+      await state().connectClient();
+      expect(await state().openFromBookshelf('original', { asCopy: true })).toBe(true);
+      const copy = state().activeShelfDocId!;
+      expect(copy).not.toBe('original');
+      for (const size of [13, 14]) {
+        expect(state().structure?.title).toBe('Book (2)');
+        await state().updateTypography({ font_size_pt: size }, false);
+        expect(state().structure?.title).toBe('Book (2)');
+        expect(await handle.flushBrowserSave()).toBe(true);
+        expect(await browserDraftStore.read(copy)).toMatchObject({ title: 'Book (2)' });
+        await state().closeProject();
+        expect(await state().openFromBookshelf(copy)).toBe(true);
+      }
+      title = 'Replacement';
+      await state().updateTypography({ font_size_pt: 15 }, false);
+      expect(state().structure?.title).toBe(title);
+      expect(await state().saveToBookshelf()).toBe(true);
+      expect(await browserDraftStore.read(copy)).toMatchObject({ title });
+      expect(await peer.read('original')).toMatchObject({ title: 'Book', bytes: new Uint8Array([1]) });
+    } finally {
+      handle.dispose();
+    }
   });
 
   it('automatically retries autosave when closing Browser Storage after freeing a slot while blocked by full storage', async () => {
@@ -1745,11 +2223,12 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     }
   });
 
-  it('preserves a saved PDF book in Browser Storage even when initial compile fails during open and the user discards edits', async () => {
+  it('keeps PDF edits and source metadata even after a failed initial compile', async () => {
     vi.useFakeTimers();
     const pdfReport = makeEpubReport({ title: 'Print-Ready PDF', source_kind: 'pdf' });
     const mockClient = createMockClient({
       loadProjectArchive: vi.fn(async () => pdfReport),
+      inspectStructure: vi.fn(async () => pdfReport),
       compileBook: vi.fn(async () => {
         throw new QuireError('PDF compile failed', 'compile_failed');
       }),
@@ -1778,12 +2257,10 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
       await vi.advanceTimersByTimeAsync(1400);
       await settle();
       state().requestCloseProject();
-      expect(state().pendingReplace?.kind).toBe('close');
-      await state().confirmPendingReplace();
-
-      // Saved PDF book and its original bytes + sourceKind remain intact in Browser Storage.
+      expect(state().pendingReplace).toBeNull();
+      await settle();
       expect(browser.idb.ids()).toEqual(['doc-pdf']);
-      expect(await browserDraftStore.read('doc-pdf')).toMatchObject({ bytes: new Uint8Array([3, 4, 5]) });
+      expect(await browserDraftStore.read('doc-pdf')).toMatchObject({ bytes: new Uint8Array([9, 9]) });
       expect(state().bookshelf[0]).toMatchObject({ id: 'doc-pdf', sourceKind: 'pdf' });
     } finally {
       handle.dispose();
@@ -1827,14 +2304,15 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
       await vi.advanceTimersByTimeAsync(1400);
       expect(mockClient.exportProjectArchive).toHaveBeenCalledTimes(1);
 
-      expect(await state().openFromBookshelf('doc-peer', { asCopy: true })).toBe(false);
-      await state().confirmPendingReplace();
-      expect(state().structure?.title).toBe('Peer Book (2)');
-
-      // Now resolve the stale export with Peer Book bytes: Book A must remain untouched at [1, 1].
-      releaseExport(new Uint8Array([5, 5]));
+      const opening = state().openFromBookshelf('doc-peer', { asCopy: true });
       await settle();
-      expect(await browserDraftStore.read('doc-a')).toMatchObject({ bytes: new Uint8Array([1, 1]) });
+      expect(state().activeShelfDocId).toBe('doc-a');
+      expect(mockClient.loadProjectArchive).toHaveBeenCalledTimes(1);
+      releaseExport(new Uint8Array([7, 7]));
+      expect(await opening).toBe(true);
+      expect(state().structure?.title).toBe('Peer Book (2)');
+      expect(await browserDraftStore.read('doc-a')).toMatchObject({ bytes: new Uint8Array([7, 7]) });
+      expect(await peer.read('doc-peer')).toMatchObject({ bytes: new Uint8Array([5, 5]) });
     } finally {
       handle.dispose();
       vi.useRealTimers();
@@ -1927,7 +2405,7 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     }
   });
 
-  it('reverts a dirty Browser Storage book on Discard & Open even when replacement post-load sync fails, and on startTutorial', async () => {
+  it('preserves browser edits when opening a broken book or launching the tutorial', async () => {
     vi.useFakeTimers();
     let exportedBytes = new Uint8Array([7, 7, 7]);
     let failNextSettings = false;
@@ -1966,7 +2444,7 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
       const state = () => handle.store.getState();
       await state().connectClient();
 
-      // 1. Replacement fails PDF compileBook after engine swap: Book A still reverts to [1, 1].
+      // 1. Replacement fails PDF compileBook after engine swap.
       await state().openFromBookshelf('doc-a');
       exportedBytes = new Uint8Array([7, 7, 7]);
       await state().updateTypography({ font_size_pt: 13 }, false);
@@ -1975,11 +2453,11 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
       expect(await browserDraftStore.read('doc-a')).toMatchObject({ bytes: new Uint8Array([7, 7, 7]) });
 
       expect(await state().openFromBookshelf('doc-pdf-bad')).toBe(false);
-      await state().confirmPendingReplace();
+      expect(state().pendingReplace).toBeNull();
       expect(state().compileState).toBe('error');
-      expect(await browserDraftStore.read('doc-a')).toMatchObject({ bytes: new Uint8Array([1, 1]) });
+      expect(await browserDraftStore.read('doc-a')).toMatchObject({ bytes: exportedBytes });
 
-      // 2. Replacement fails EPUB getVolumeSettings after engine swap: Book A still reverts to [1, 1].
+      // 2. Replacement fails EPUB getVolumeSettings after engine swap.
       await state().closeProject();
       await state().openFromBookshelf('doc-a');
       exportedBytes = new Uint8Array([8, 8, 8]);
@@ -1990,10 +2468,10 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
 
       failNextSettings = true;
       expect(await state().openFromBookshelf('doc-b')).toBe(false);
-      await state().confirmPendingReplace();
-      expect(await browserDraftStore.read('doc-a')).toMatchObject({ bytes: new Uint8Array([1, 1]) });
+      expect(state().pendingReplace).toBeNull();
+      expect(await browserDraftStore.read('doc-a')).toMatchObject({ bytes: exportedBytes });
 
-      // 3. startTutorial replacing a dirty saved book also reverts Book A to [1, 1].
+      // Switching to the tutorial takes the same path.
       await state().closeProject();
       await state().openFromBookshelf('doc-a');
       exportedBytes = new Uint8Array([6, 6, 6]);
@@ -2003,7 +2481,7 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
       expect(await browserDraftStore.read('doc-a')).toMatchObject({ bytes: new Uint8Array([6, 6, 6]) });
 
       await state().startTutorial();
-      expect(await browserDraftStore.read('doc-a')).toMatchObject({ bytes: new Uint8Array([1, 1]) });
+      expect(await browserDraftStore.read('doc-a')).toMatchObject({ bytes: exportedBytes });
     } finally {
       handle.dispose();
       vi.useRealTimers();
@@ -2038,7 +2516,7 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
       const state = () => handle.store.getState();
       await state().connectClient();
 
-      // 1. Fresh import -> initial autosave -> clean close -> reopen in same tab -> edit -> Discard & Close.
+      // 1. Fresh import -> initial autosave -> clean close -> reopen in same tab -> edit -> Home.
       await state().importManuscript(makeFile('same-tab.epub', [0x50, 0x4b, 0x03, 0x04]));
       const docId = state().activeShelfDocId!;
       await vi.advanceTimersByTimeAsync(1400);
@@ -2052,11 +2530,12 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
       await vi.advanceTimersByTimeAsync(1400);
       await settle();
       state().requestCloseProject();
-      await state().confirmPendingReplace();
+      expect(state().pendingReplace).toBeNull();
+      await settle();
       expect(browser.idb.ids()).toEqual([docId]);
-      expect(await browserDraftStore.read(docId)).toMatchObject({ bytes: new Uint8Array([1, 2, 3]) });
+      expect(await browserDraftStore.read(docId)).toMatchObject({ bytes: new Uint8Array([9, 9, 9]) });
 
-      // 2. Fresh import -> initial autosave -> in-tab wasm_oom -> Restore -> edit -> Discard & Close.
+      // 2. Fresh import -> initial autosave -> in-tab wasm_oom -> Restore -> edit -> Home.
       exportedBytes = new Uint8Array([4, 5, 6]);
       await state().importManuscript(makeFile('oom-book.epub', [0x50, 0x4b, 0x03, 0x04]));
       const oomDocId = state().activeShelfDocId!;
@@ -2073,16 +2552,17 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
       await vi.advanceTimersByTimeAsync(1400);
       await settle();
       state().requestCloseProject();
-      await state().confirmPendingReplace();
+      expect(state().pendingReplace).toBeNull();
+      await settle();
       expect(browser.idb.ids()).toContain(oomDocId);
-      expect(await browserDraftStore.read(oomDocId)).toMatchObject({ bytes: new Uint8Array([4, 5, 6]) });
+      expect(await browserDraftStore.read(oomDocId)).toMatchObject({ bytes: new Uint8Array([8, 8, 8]) });
     } finally {
       handle.dispose();
       vi.useRealTimers();
     }
   });
 
-  it('preserves a leftover snapshot across reload, opens the entry marked unsaved, and warns if Discard fails', async () => {
+  it('reopens the latest autosave as clean and keeps the book open if a later save fails', async () => {
     vi.useFakeTimers();
     let exportedBytes = new Uint8Array([1, 2, 3]);
     const mockClient = createMockClient({
@@ -2092,7 +2572,6 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     mockClient.info.capabilities.draftRecovery = true;
     const browser = createVirtualBrowser();
 
-    // Session 1: explicit Save (C0 = [1, 2, 3]), then edit + autosave (E1 = [5, 5, 5]), then reload.
     const tab1Store = createBrowserDraftStore(browser.tabEnv('tab-1'));
     const h1 = createStudioStore({
       createClient: async () => mockClient,
@@ -2114,16 +2593,14 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
       await s1().updateTypography({ font_size_pt: 13 }, false);
       await vi.advanceTimersByTimeAsync(1400);
       await settle();
-      expect(browser.idb.ids('draft_snapshots')).toEqual([docId]);
+      expect(browser.idb.ids('draft_snapshots')).toEqual([]);
       expect(await tab1Store.read(docId)).toMatchObject({
         bytes: new Uint8Array([5, 5, 5]),
-        hasUnsavedSnapshot: true,
       });
     } finally {
       h1.dispose();
     }
 
-    // Session 2: reload opens E1 WITH hasUnsavedChanges === true and keeps the C0 snapshot intact.
     const tab2Store = createBrowserDraftStore(browser.tabEnv('tab-2'));
     const h2 = createStudioStore({
       createClient: async () => mockClient,
@@ -2136,29 +2613,26 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
       const s2 = () => h2.store.getState();
       await s2().connectClient();
       expect(await s2().openFromBookshelf(docId)).toBe(true);
-      expect(s2().hasUnsavedChanges).toBe(true);
-      expect(browser.idb.ids('draft_snapshots')).toEqual([docId]);
-
-      // Faulting IDB on Discard surfaces a storage warning toast instead of failing silently.
-      await closeBrowserDraftDb(browser.idb.asFactory);
-      browser.idb.failNext('open', 'throw');
-      s2().requestCloseProject();
-      await s2().confirmPendingReplace();
-      expect(s2().lastToast).toBe(defaultTranslator.t('toast.draftStorageUnavailable'));
-
-      // Reopen again: C0 snapshot is STILL intact; now Discard & Close restores C0 byte-for-byte.
-      expect(await s2().openFromBookshelf(docId)).toBe(true);
-      expect(s2().hasUnsavedChanges).toBe(true);
+      expect(s2().hasUnsavedChanges).toBe(false);
+      expect(s2().browserSave).toBe('saved');
       exportedBytes = new Uint8Array([9, 9, 9]);
       await s2().updateTypography({ font_size_pt: 15 }, false);
-      await vi.advanceTimersByTimeAsync(1400);
-      await settle();
-
+      await closeBrowserDraftDb(browser.idb.asFactory);
+      browser.idb.outage = 'throw';
       s2().requestCloseProject();
-      await s2().confirmPendingReplace();
+      await settle();
+      expect(s2().lastToast).toBe(defaultTranslator.t('toast.browserSaveFailed'));
+      expect(s2().pendingReplace).toMatchObject({ kind: 'close', browserReason: 'storage' });
+      s2().cancelPendingReplace();
+      expect(s2().structure).not.toBeNull();
+      expect(s2().hasUnsavedChanges).toBe(true);
+      browser.idb.outage = null;
+      expect(await tab2Store.read(docId)).toMatchObject({ bytes: new Uint8Array([5, 5, 5]) });
+      s2().requestCloseProject();
+      await settle();
+      expect(s2().structure).toBeNull();
       expect(browser.idb.ids()).toEqual([docId]);
-      expect(browser.idb.ids('draft_snapshots')).toEqual([]);
-      expect(await tab2Store.read(docId)).toMatchObject({ bytes: new Uint8Array([1, 2, 3]) });
+      expect(await tab2Store.read(docId)).toMatchObject({ bytes: exportedBytes });
     } finally {
       h2.dispose();
       vi.useRealTimers();
@@ -2227,16 +2701,6 @@ describe('createStudioStore (guided tutorial progress)', () => {
     for (const store of draftStores.splice(0)) store.dispose();
   });
 
-  function memoryStorage(): StorageLike & { map: Map<string, string> } {
-    const map = new Map<string, string>();
-    return {
-      map,
-      getItem: (k: string) => map.get(k) ?? null,
-      setItem: (k: string, v: string) => void map.set(k, v),
-      removeItem: (k: string) => void map.delete(k),
-    };
-  }
-
   function tutorialStore(storage: StorageLike, browserDraftStore: BrowserDraftStore) {
     const mockClient = createMockClient({
       loadProjectArchive: vi.fn(async () => makeEpubReport({ title: 'Tutorial Book' })),
@@ -2252,6 +2716,26 @@ describe('createStudioStore (guided tutorial progress)', () => {
     });
   }
 
+  it('a tutorial step change clears only plain success notices from the previous step', () => {
+    const { browserDraftStore } = browserStorage();
+    const handle = tutorialStore(memoryStorage(), browserDraftStore);
+    try {
+      const state = () => handle.store.getState();
+      state().setTutorialStep(0);
+      state().pushToast('ok', 'Done');
+      state().pushToast('ok', 'Saved', { label: 'View', onClick: vi.fn() });
+      state().pushToast('warn', 'Check settings');
+      state().setToastsPaused(true);
+      state().setTutorialStep(1);
+      expect(state().toasts).toHaveLength(3);
+      state().setToastsPaused(false);
+      state().setTutorialStep(2);
+      expect(state().toasts.map((t) => t.message)).toEqual(['Saved', 'Check settings']);
+    } finally {
+      handle.dispose();
+    }
+  });
+
   it('persists an active record on start, follows the step, and marks it done on finish', async () => {
     const storage = memoryStorage();
     const { browserDraftStore } = browserStorage();
@@ -2262,6 +2746,8 @@ describe('createStudioStore (guided tutorial progress)', () => {
       expect(state().tutorialProgress).toBeNull();
 
       await state().startTutorial();
+      // The guide itself confirms the sample opened. An import notice hides the first page.
+      expect(state().toasts.filter((toast) => toast.tone === 'ok')).toEqual([]);
       expect(state().tutorialStep).toBe(0);
       expect(state().tutorialProgress).toMatchObject({
         status: 'active',
@@ -2412,7 +2898,7 @@ describe('createStudioStore (guided tutorial progress)', () => {
     }
   });
 
-  it('resumes a Local Native tutorial draft at its step, follows the book into the library, and replaces it on restart', async () => {
+  it('resumes a Local Native tutorial draft at its step and preserves its library checkpoint on restart', async () => {
     const storage = memoryStorage();
     storage.setItem(
       TUTORIAL_PROGRESS_KEY,
@@ -2480,8 +2966,8 @@ describe('createStudioStore (guided tutorial progress)', () => {
       expect(readTutorialProgress(storage)?.bookId).toBe('lib-tutorial');
 
       await state().startTutorial();
-      expect(deleteFromBookshelf).toHaveBeenCalledWith('lib-tutorial');
-      expect(state().bookshelf).toEqual([]);
+      expect(deleteFromBookshelf).not.toHaveBeenCalled();
+      expect(state().bookshelf.map((b) => b.id)).toEqual(['lib-tutorial']);
       expect(state().tutorialProgress?.bookId).not.toBe('lib-tutorial');
       expect(state().tutorialProgress).toMatchObject({ status: 'active', step: 1 });
     } finally {
@@ -2491,8 +2977,9 @@ describe('createStudioStore (guided tutorial progress)', () => {
 
   /** Local Native with a library whose ids are title slugs, as `quire serve` names them. */
   function nativeTutorialStore(storage: StorageLike, browserDraftStore: BrowserDraftStore) {
-    const entry = (project_id: string) => ({
+    const entry = (project_id: string, book_key: string) => ({
       project_id,
+      book_key,
       title: 'Tutorial Book',
       authors: [],
       volume_count: 1,
@@ -2507,7 +2994,7 @@ describe('createStudioStore (guided tutorial progress)', () => {
       openFromBookshelf: vi.fn(async () => makeEpubReport({ title: 'Tutorial Book' })),
       listBookshelf: vi.fn(async () => library),
       saveToBookshelf: vi.fn(async () => {
-        const saved = entry(SLUG);
+        const saved = entry(SLUG, 'tutorial');
         library = [...library.filter((e) => e.project_id !== SLUG), saved];
         return saved;
       }),
@@ -2532,11 +3019,98 @@ describe('createStudioStore (guided tutorial progress)', () => {
       client,
       /** Another book saved under the same slug, e.g. the learner's own copy of the title. */
       saveOtherBook: () => {
-        library = [entry(SLUG)];
+        library = [entry(SLUG, 'replacement')];
       },
     };
   }
   const SLUG = 'the-canterville-ghost';
+
+  it.each(['save', 'reopen'])('a reused library slug cannot detach the open tutorial after %s', async (action) => {
+    const storage = memoryStorage();
+    const { browserDraftStore } = browserStorage();
+    const { handle, client, saveOtherBook } = nativeTutorialStore(storage, browserDraftStore);
+    const state = handle.store.getState;
+    try {
+      await state().connectClient();
+      // Save as soon as the sample is published, before its first preview arrives.
+      let saving: Promise<boolean> | undefined;
+      const stop = handle.store.subscribe((s, prev) => {
+        if (s.structure && !prev.structure) saving = s.saveToBookshelf();
+      });
+      await state().startTutorial();
+      stop();
+      expect(await saving).toBe(true);
+      if (action === 'reopen') {
+        await state().closeProject();
+        expect(await state().openFromBookshelf(SLUG)).toBe(true);
+      }
+      saveOtherBook();
+      await state().refreshBookshelf();
+      expect(await state().deleteFromBookshelf(SLUG)).toBe(true);
+      expect(client.deleteFromBookshelf).toHaveBeenCalledWith(SLUG, 'replacement');
+      expect(state().hasUnsavedChanges).toBe(false);
+      expect(readTutorialProgress(storage)).toMatchObject({ bookId: SLUG, bookKey: 'tutorial' });
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it('keeps another book at a reused slug out of the guide on direct open and Continue', async () => {
+    const storage = memoryStorage();
+    const { browserDraftStore } = browserStorage();
+    const { handle, client, saveOtherBook } = nativeTutorialStore(storage, browserDraftStore);
+    const state = handle.store.getState;
+    try {
+      await state().connectClient();
+      await state().startTutorial();
+      state().setTutorialStep(3);
+      expect(await state().saveToBookshelf()).toBe(true);
+      await state().closeProject();
+      expect(readTutorialProgress(storage)).toMatchObject({ bookId: SLUG, bookKey: 'tutorial', step: 4 });
+      saveOtherBook();
+      await state().refreshBookshelf();
+      expect(await state().openFromBookshelf(SLUG)).toBe(true);
+      expect(onTutorialBook(state())).toBe(false);
+      await state().closeProject();
+
+      // As for any missing tutorial, Continue starts a fresh sample.
+      expect(await state().resumeTutorial()).toBe(true);
+      expect(client.openFromBookshelf).toHaveBeenCalledTimes(1);
+      expect(state().tutorialStep).toBe(0);
+      expect(state().tutorialProgress?.bookKey).toBeUndefined();
+      expect(state().tutorialProgress?.bookId).not.toBe(SLUG);
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it.each(['active', 'done'])('preserves reused native slugs when the tutorial is %s', async (status) => {
+    const storage = memoryStorage();
+    const { browserDraftStore } = browserStorage();
+    const { handle, client, saveOtherBook } = nativeTutorialStore(storage, browserDraftStore);
+    const state = handle.store.getState;
+    try {
+      await state().connectClient();
+      await state().startTutorial();
+      expect(await state().saveToBookshelf()).toBe(true);
+      if (status === 'done') state().finishTutorial();
+      await state().closeProject();
+
+      // Another native session deleted the tutorial and saved a different book with the same title.
+      await client.deleteFromBookshelf!(SLUG);
+      saveOtherBook();
+      await state().refreshBookshelf();
+      expect(state().tutorialProgress).toMatchObject({ status, bookId: SLUG });
+      state().requestTutorial();
+      expect(state().activeModal?.kind).toBe('tutorialConfirm');
+      await state().startTutorial();
+      expect(state().tutorialProgress?.bookId).not.toBe(SLUG);
+      expect(client.deleteFromBookshelf).toHaveBeenCalledTimes(1);
+      expect((await client.listBookshelf!()).map((entry) => entry.project_id)).toEqual([SLUG]);
+    } finally {
+      handle.dispose();
+    }
+  });
 
   it('marks the record done on reaching the finish card, which stays open until closed', async () => {
     const storage = memoryStorage();
@@ -2576,6 +3150,7 @@ describe('createStudioStore (guided tutorial progress)', () => {
 
       expect(await state().deleteFromBookshelf(SLUG)).toBe(true);
       expect(state().tutorialProgress).toMatchObject({ status: 'done', bookId: '' });
+      expect(state().tutorialProgress?.bookKey).toBeUndefined();
       expect(readTutorialProgress(storage)).toMatchObject({ status: 'done', bookId: '' });
 
       saveOtherBook();
@@ -2683,7 +3258,7 @@ describe('createStudioStore (guided tutorial progress)', () => {
   it('keeps the open Local Native tutorial book known as such after Save to Library moves the record', async () => {
     const storage = memoryStorage();
     const { browserDraftStore } = browserStorage();
-    const { handle } = nativeTutorialStore(storage, browserDraftStore);
+    const { handle, client } = nativeTutorialStore(storage, browserDraftStore);
     try {
       const state = () => handle.store.getState();
       await state().connectClient();
@@ -2707,6 +3282,8 @@ describe('createStudioStore (guided tutorial progress)', () => {
       expect(await state().openFromBookshelf(SLUG)).toBe(true);
       expect(onTutorialBook(state())).toBe(true);
       expect(await state().resumeTutorial()).toBe(true);
+      expect(client.openFromBookshelf).toHaveBeenLastCalledWith(SLUG, undefined, 'tutorial');
+      expect(readTutorialProgress(storage)?.bookKey).toBe('tutorial');
       expect(state().tutorialStep).toBe(2);
       expect(onTutorialBook(state())).toBe(true);
     } finally {
@@ -2750,7 +3327,7 @@ describe('createStudioStore (guided tutorial progress)', () => {
     }
   });
 
-  it('clears the active record when Discard & Close deletes a never-saved browser tutorial book', async () => {
+  it('keeps a browser tutorial resumable when Home saves its last edit', async () => {
     vi.useFakeTimers();
     const storage = memoryStorage();
     const { browser, browserDraftStore } = browserStorage();
@@ -2764,15 +3341,13 @@ describe('createStudioStore (guided tutorial progress)', () => {
       const bookId = state().tutorialProgress?.bookId ?? '';
       expect(browser.idb.ids()).toEqual([bookId]);
 
-      handle.store.setState({ hasUnsavedChanges: true });
+      await state().updateTypography({ font_size_pt: 13 }, false);
       state().requestCloseProject();
-      expect(state().pendingReplace?.kind).toBe('close');
-      await state().confirmPendingReplace();
-
+      await settle();
+      expect(state().pendingReplace).toBeNull();
       expect(state().structure).toBeNull();
-      expect(state().bookshelf.some((b) => b.id === bookId)).toBe(false);
-      expect(state().tutorialProgress).toBeNull();
-      expect(storage.map.has(TUTORIAL_PROGRESS_KEY)).toBe(false);
+      expect(state().bookshelf.some((b) => b.id === bookId)).toBe(true);
+      expect(readTutorialProgress(storage)).toMatchObject({ bookId, status: 'active' });
     } finally {
       handle.dispose();
       vi.useRealTimers();
@@ -2876,7 +3451,7 @@ describe('createStudioStore (guided tutorial progress)', () => {
   });
 });
 
-describe('createStudioStore (a pick made while a book opens or switches keeps its chapter)', () => {
+describe('createStudioStore (edits, navigation and selection while a book opens or switches)', () => {
   afterEach(() => {
     for (const store of draftStores.splice(0)) store.dispose();
   });
@@ -2909,6 +3484,440 @@ describe('createStudioStore (a pick made while a book opens or switches keeps it
       return reply;
     };
     return { entered, release };
+  }
+
+  function transactionStore(mode: 'browser_wasm' | 'local_native', overrides?: Partial<QuireClient>) {
+    const client = createMockClient({ listBookshelf: async () => [], ...overrides });
+    client.info.mode = mode;
+    client.info.capabilities.bookshelf = mode === 'local_native';
+    client.info.capabilities.draftRecovery = true;
+    const { browser, browserDraftStore } = browserStorage();
+    browser.idb.seedEntry('book', 'Book', new Uint8Array([1]));
+    const triggerDownload = vi.fn();
+    const handle = createStudioStore({
+      createClient: async () => client, browserDraftStore, triggerDownload,
+      localStorage: null, sessionStorage: null,
+    });
+    return { handle, client, state: handle.store.getState, browserDraftStore, triggerDownload };
+  }
+
+  const WRITES: Array<[keyof QuireClient, (s: StudioStore) => Promise<unknown>]> = [
+    ['appendManuscript', (s) => s.appendManuscript(makeFile('extra.epub', EPUB_BYTES))],
+    ['ungroupLiterary', (s) => s.ungroupLiterary(3)],
+    ['editBlock', (s) => s.editBlock(1, 0, { align: 'right' })],
+    ['updateNode', (s) => s.updateNode(1, 'Revised')],
+  ];
+
+  it.each([
+    ['browser_wasm', 'autosave'],
+    ['browser_wasm', 'explicit save'],
+    ['local_native', 'recovery'],
+  ] as const)('waits for the incoming document identity before %s %s', async (mode, save) => {
+    vi.useFakeTimers();
+    const latest = new Uint8Array([2]);
+    const { handle, state, browserDraftStore } = transactionStore(mode, {
+      exportProjectArchive: async () => latest,
+      openFromBookshelf: async () => makeEpubReport(),
+    });
+    let release!: () => void;
+    const lock = new Promise<void>((resolve) => { release = resolve; });
+    try {
+      await state().connectClient();
+      const browser = mode === 'browser_wasm';
+      if (browser) await state().openFromBookshelf('book');
+      else await state().importManuscript(makeFile('book.epub', EPUB_BYTES));
+      const previous = state().activeShelfDocId!;
+      const start = browserDraftStore.startNewDoc;
+      // Hold the lock acquisition itself. A delayed reply alone already activated the new ID.
+      vi.spyOn(browserDraftStore, 'startNewDoc').mockImplementationOnce(async (current) => {
+        await lock;
+        return start(current);
+      });
+      const opening = browser
+        ? state().importManuscript(makeFile('next.epub', EPUB_BYTES))
+        : state().openFromBookshelf('next');
+      await settle();
+      expect(state().activeShelfDocId).toBeNull();
+      expect(browserDraftStore.getActiveDocId()).toBe(previous);
+      await state().selectNode(1, true);
+      await state().editBlock(1, 0, { align: 'right' });
+      const explicit = save === 'explicit save' ? state().saveToBookshelf() : null;
+      await vi.advanceTimersByTimeAsync(1400);
+      expect(await browserDraftStore.read(previous)).toMatchObject(
+        browser ? { bytes: new Uint8Array([1]) } : { kind: 'missing' },
+      );
+      release();
+      expect(await opening).toBe(true);
+      if (explicit) expect(await explicit).toBe(true);
+      await vi.advanceTimersByTimeAsync(1400);
+      expect(state().activeShelfDocId).not.toBe(previous);
+      expect(await browserDraftStore.read(state().activeShelfDocId!)).toMatchObject({ bytes: latest });
+    } finally {
+      release();
+      handle.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  for (const mode of ['browser_wasm', 'local_native'] as const) {
+    it.each(['success', 'failure'])(`freezes outgoing drafts only until replacement %s in ${mode}`, async (result) => {
+      const { handle, state } = transactionStore(mode, {
+        importManuscript: async (name) => {
+          if (name === 'next.epub' && result === 'failure') throw new Error('Malformed EPUB');
+          return makeEpubReport({ title: name });
+        },
+      });
+      const file = makeFile('next.epub', EPUB_BYTES);
+      const hold = holdFirstReply(file, 'arrayBuffer', () => true);
+      try {
+        await state().connectClient();
+        await state().importManuscript(makeFile('book.epub', EPUB_BYTES));
+        state().switchCanvasView('edit');
+        state().setTextDraft('1:0', 'Before opening');
+        await state().importDroppedFile(file);
+        expect(state().pendingReplace?.kind).toBe('replace');
+        const opening = state().confirmPendingReplace();
+        await hold.entered;
+        expect(state().openingProject).toBe(true);
+        state().setTextDraft('1:0', null);
+        state().setTextDraft('1:1', 'While opening');
+        expect(Object.keys(state().textDrafts)).toEqual(['1:0']);
+        hold.release();
+        await opening;
+        expect(state().openingProject).toBe(false);
+        expect(state().structure?.title).toBe(result === 'success' ? 'next.epub' : 'book.epub');
+        expect(state().textDrafts['1:0']?.value).toBe(result === 'success' ? undefined : 'Before opening');
+        state().setTextDraft('1:1', 'After opening');
+        expect(state().textDrafts['1:1']?.value).toBe('After opening');
+      } finally {
+        hold.release();
+        handle.dispose();
+      }
+    });
+
+    it.each(['dialog', 'newer file'])(`rechecks a file after a pending write and a %s in ${mode}`, async (change) => {
+      const { client, handle, state } = transactionStore(mode);
+      const hold = holdFirstReply(client, 'editBlock', () => true);
+      try {
+        await state().connectClient();
+        await state().importManuscript(makeFile('open.md', 'Original'));
+        const editing = state().editBlock(1, 0, 'Saved text');
+        await hold.entered;
+        let allowed = true;
+        const opening = state().importDroppedFiles([makeFile('first.md', 'First')], () => allowed);
+        await settle();
+        if (change === 'dialog') allowed = false;
+        const later = allowed ? state().importDroppedFile(makeFile('next.md', 'Next')) : null;
+        await settle();
+        hold.release();
+        await Promise.all([editing, opening, later]);
+        const native = mode === 'local_native';
+        expect(state().pendingReplace?.incomingName).toBe(native && allowed ? 'next.md' : undefined);
+        const opened = vi.mocked(client.importManuscript).mock.calls.map(([name]) => name);
+        expect(opened).toEqual(!native && allowed ? ['open.md', 'next.md'] : ['open.md']);
+      } finally {
+        hold.release();
+        handle.dispose();
+      }
+    });
+
+    it(`lets a modal veto an append still reading local bytes in ${mode}`, async () => {
+      const { client, handle, state } = transactionStore(mode);
+      const file = makeFile('extra.md', 'Extra');
+      const hold = holdFirstReply(file, 'arrayBuffer', () => true);
+      try {
+        await state().connectClient();
+        await state().importManuscript(makeFile('open.md', 'Original'));
+        let allowed = true;
+        const appending = state().appendManuscript(file, undefined, () => allowed);
+        await hold.entered;
+        allowed = false;
+        hold.release();
+        expect(await appending).toBe(false);
+        expect(client.appendManuscript).not.toHaveBeenCalled();
+        expect(state().structuralBusy).toBe(false);
+      } finally {
+        hold.release();
+        handle.dispose();
+      }
+    });
+
+    it.each(WRITES)(`protects a submitted %s before Home in ${mode}`, async (key, change) => {
+      const latest = new Uint8Array([2]);
+      const { client, browserDraftStore, handle, state } = transactionStore(mode, {
+        exportProjectArchive: async () => latest,
+      });
+      const hold = holdFirstReply(client, key, () => true);
+      try {
+        await state().connectClient();
+        if (mode === 'browser_wasm') await state().openFromBookshelf('book');
+        else await state().importManuscript(makeFile('book.epub', EPUB_BYTES));
+        const editing = change(state());
+        await hold.entered;
+        state().requestCloseProject();
+        await settle();
+        expect(state().structure).not.toBeNull();
+        hold.release();
+        await editing;
+        await settle();
+        if (mode === 'browser_wasm') {
+          expect(state().structure).toBeNull();
+          expect(await browserDraftStore.read('book')).toMatchObject({ bytes: latest });
+        } else {
+          expect(state().pendingReplace?.kind).toBe('close');
+          expect(state().hasUnsavedChanges).toBe(true);
+        }
+      } finally {
+        hold.release();
+        handle.dispose();
+      }
+    });
+
+    it(`never downloads an incoming archive under the previous title in ${mode}`, async () => {
+      const { client, handle, state, triggerDownload } = transactionStore(mode, {
+        importManuscript: async (name) => makeEpubReport({ title: name }),
+      });
+      const hold = holdFirstReply(client, 'importManuscript', (args) => args[0] === 'next.epub');
+      try {
+        await state().connectClient();
+        await state().importManuscript(makeFile('previous.epub', EPUB_BYTES));
+        const opening = state().importManuscript(makeFile('next.epub', EPUB_BYTES));
+        await hold.entered;
+        const exporting = state().exportArchive();
+        await settle();
+        hold.release();
+        await Promise.all([opening, exporting]);
+        expect(triggerDownload).not.toHaveBeenCalled();
+        expect(state().structure?.title).toBe('next.epub');
+        expect(await state().exportArchive()).toBe(true);
+        expect(triggerDownload).toHaveBeenCalledTimes(1);
+      } finally {
+        hold.release();
+        handle.dispose();
+      }
+    });
+  }
+
+  it.each([
+    ['importManuscript', (s: StudioStore) => s.importManuscript(makeFile('next.epub', EPUB_BYTES))],
+    ['openFromBookshelf', (s: StudioStore) => s.openFromBookshelf('next')],
+  ] as const)('keeps %s and the native engine together during overlapping opens', async (key, open) => {
+    let engineTitle = 'Previous';
+    const load = async (name: string) => {
+      if (name === 'bad.epub') throw new Error('Malformed EPUB');
+      engineTitle = 'Next';
+      return makeEpubReport({ title: engineTitle });
+    };
+    const { client, handle, state } = transactionStore('local_native', {
+      loadProjectArchive: async () => makeEpubReport({ title: engineTitle }),
+      importManuscript: load,
+      openFromBookshelf: load,
+    });
+    const hold = holdFirstReply(client, key, () => true);
+    try {
+      await state().connectClient();
+      await state().loadArchive(makeFile('previous.quire', [1]));
+      const opening = open(state());
+      await hold.entered;
+      const overlapping = state().importManuscript(makeFile('bad.epub', [0]));
+      hold.release();
+      await Promise.all([opening, overlapping]);
+      expect(state().structure?.title).toBe(engineTitle);
+    } finally {
+      hold.release();
+      handle.dispose();
+    }
+  });
+
+  it.each([
+    ...WRITES,
+    ['setTypography', (s: StudioStore) => s.updateTypography({ font_size_pt: 16 })],
+    ['setImposition', (s: StudioStore) => s.updateImposition({ sheet_margin_mm: 4 })],
+    ['undo', (s: StudioStore) => s.undo()],
+  ] as const)('does not send %s from the outgoing book to the incoming session', async (key, change) => {
+    const { client, handle, state } = transactionStore('local_native');
+    const hold = holdFirstReply(client, 'importManuscript', (args) => args[0] === 'next.epub');
+    try {
+      await state().connectClient();
+      await state().importManuscript(makeFile('book.epub', EPUB_BYTES));
+      const opening = state().importManuscript(makeFile('next.epub', EPUB_BYTES));
+      await hold.entered;
+      const editing = change(state());
+      await settle();
+      hold.release();
+      await Promise.all([opening, editing]);
+      expect(client[key]).not.toHaveBeenCalled();
+      expect(state().hasUnsavedChanges).toBe(false);
+      await change(state());
+      expect(client[key]).toHaveBeenCalledTimes(1);
+    } finally {
+      hold.release();
+      handle.dispose();
+    }
+  });
+
+  it.each(['scheduled', 'in flight'])('preserves native recovery across a library conflict while the draft is %s', async (phase) => {
+    vi.useFakeTimers();
+    const bytes = new Uint8Array([42]);
+    let conflict = true;
+    const { client, handle, state, browserDraftStore } = transactionStore('local_native', {
+      openFromBookshelf: async () => makeEpubReport(),
+      exportProjectArchive: async () => bytes,
+      saveToBookshelf: async () => {
+        if (conflict) throw new QuireError('Book changed on disk', 'bookshelf_changed');
+        return {
+          project_id: 'native', title: 'Book', authors: [], volume_count: 1, total_words: 12,
+          archive_bytes: bytes.length, saved_at_unix: 1, checkpoints: [],
+        };
+      },
+    });
+    const hold = holdFirstReply(client, 'exportProjectArchive', () => true);
+    try {
+      await state().connectClient();
+      await state().openFromBookshelf('native');
+      const id = state().activeShelfDocId!;
+      await state().updateTypography({ font_size_pt: 16 }, false);
+      if (phase === 'in flight') {
+        await vi.advanceTimersByTimeAsync(1400);
+        await hold.entered;
+      }
+      expect(await state().saveToBookshelf()).toBe(false);
+      hold.release();
+      await vi.advanceTimersByTimeAsync(1400);
+      await settle();
+      expect(await browserDraftStore.read(id)).toMatchObject({ kind: 'ok', bytes });
+      expect(state().hasUnsavedChanges).toBe(true);
+
+      conflict = false;
+      expect(await state().saveToBookshelf()).toBe(true);
+      expect(state().hasUnsavedChanges).toBe(false);
+      expect((await browserDraftStore.read(id)).kind).toBe('missing');
+    } finally {
+      hold.release();
+      handle.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['save', 'network_error'],
+    ['save', 'io_error'],
+    ['save', 'recovery_required'],
+    ['save as', 'request_timeout'],
+    ['delete', 'network_error'],
+    ['delete other', 'network_error'],
+  ])('protects the native working copy after %s returns %s', async (action, code) => {
+    vi.useFakeTimers();
+    const failure = new QuireError('Shelf unavailable', code);
+    const entry = await createShelfClient().saveToBookshelf!();
+    const save = vi.fn(async () => entry);
+    const { state, handle, browserDraftStore } = transactionStore('local_native', {
+      saveToBookshelf: save,
+      deleteFromBookshelf: async () => { throw failure; },
+    });
+    try {
+      await state().connectClient();
+      await state().importManuscript(makeFile('book.epub', EPUB_BYTES));
+      expect(await state().saveToBookshelf()).toBe(true);
+      const draft = state().activeShelfDocId!;
+      if (action.startsWith('save')) {
+        await state().updateTypography({ font_size_pt: 15 }, false);
+        save.mockRejectedValueOnce(failure);
+        const target = action === 'save as' ? 'copy' : undefined;
+        expect(await state().saveToBookshelf(target, 'proof')).toBe(false);
+        expect(save).toHaveBeenCalledTimes(2);
+        await state().undo();
+        expect(state().structure?.undo_depth).toBe(0);
+      } else {
+        const id = action === 'delete' ? entry.project_id : 'another';
+        expect(await state().deleteFromBookshelf(id)).toBe(false);
+      }
+      const atRisk = action !== 'delete other';
+      expect(state().hasUnsavedChanges).toBe(atRisk);
+      await vi.advanceTimersByTimeAsync(1400);
+      expect((await browserDraftStore.read(draft)).kind).toBe(atRisk ? 'ok' : 'missing');
+      state().requestCloseProject();
+      await settle();
+      expect(state().pendingReplace?.kind).toBe(atRisk ? 'close' : undefined);
+      if (atRisk) {
+        state().cancelPendingReplace();
+        expect(await state().saveToBookshelf()).toBe(true);
+        expect(state().hasUnsavedChanges).toBe(false);
+      }
+    } finally {
+      handle.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['saveToBookshelf', 'delete'])('keeps a later undo dirty across native %s', async (key) => {
+    const { client, handle, state, browserDraftStore } = transactionStore('local_native', {
+      saveToBookshelf: async () => ({
+        project_id: 'book', title: 'Book', authors: [], volume_count: 1, total_words: 12,
+        archive_bytes: 128, saved_at_unix: 1, checkpoints: [],
+      }),
+    });
+    const hold = holdFirstReply(key === 'delete' ? browserDraftStore : client, key, () => true);
+    try {
+      await state().connectClient();
+      await state().importManuscript(makeFile('book.epub', EPUB_BYTES));
+      await state().updateTypography({ font_size_pt: 14 }, false);
+      const saving = state().saveToBookshelf();
+      await hold.entered;
+      await state().undo();
+      expect(state().structure?.undo_depth).toBe(0);
+      hold.release();
+      await saving;
+      expect(state().hasUnsavedChanges).toBe(true);
+      state().requestCloseProject();
+      expect(state().pendingReplace?.kind).toBe('close');
+    } finally {
+      hold.release();
+      handle.dispose();
+    }
+  });
+
+  for (const leave of ['Home', 'Open'] as const) {
+    it.each([
+      ['setTypography', 'editBlock'],
+      ['setTypography', 'updateNode'],
+      ['exportProjectArchive', 'editBlock'],
+      ['exportProjectArchive', 'updateNode'],
+    ])(`saves a change during %s followed by %s before ${leave}`, async (first, second) => {
+      let bytes = new Uint8Array([2]);
+      const { client, handle, state, browserDraftStore } = transactionStore('browser_wasm', {
+        exportProjectArchive: async () => bytes,
+      });
+      const early = holdFirstReply(client, first, () => true);
+      const late = holdFirstReply(client, second, () => true);
+      try {
+        await state().connectClient();
+        await state().openFromBookshelf('book');
+        const patching = state().updateTypography({ font_size_pt: 16 }, false);
+        const leaving = leave === 'Home'
+          ? state().requestCloseProject()
+          : state().importManuscript(makeFile('next.epub', EPUB_BYTES));
+        await early.entered;
+        const editing = second === 'editBlock'
+          ? state().editBlock(1, 0, { align: 'right' })
+          : state().updateNode(1, 'Revised');
+        await late.entered;
+        early.release();
+        await settle();
+        expect(state().activeShelfDocId).toBe('book');
+        bytes = new Uint8Array([3]);
+        late.release();
+        await Promise.all([patching, editing, leaving]);
+        await settle();
+        expect(state().activeShelfDocId).not.toBe('book');
+        expect(state().pendingReplace).toBeNull();
+        expect(await browserDraftStore.read('book')).toMatchObject({ bytes });
+      } finally {
+        early.release();
+        late.release();
+        handle.dispose();
+      }
+    });
   }
 
   type Hold = ReturnType<typeof holdFirstReply>;
@@ -2999,6 +4008,91 @@ describe('createStudioStore (a pick made while a book opens or switches keeps it
     },
   ];
 
+  it.each(OPEN_PATHS)('retires both editor and engine when the reply for $name is lost', async (path) => {
+    vi.useFakeTimers();
+    const native = path.shelf === 'native';
+    const mode = native ? 'local_native' : 'browser_wasm';
+    const before = new Uint8Array([1]);
+    const incoming = new Uint8Array([2]);
+    let bytes = before;
+    const { client, handle, state, browserDraftStore } = transactionStore(mode, {
+      exportProjectArchive: async () => bytes,
+    });
+    try {
+      await browserDraftStore.save('doc-saved', 'Incoming', incoming);
+      await state().connectClient();
+      await state().importManuscript(makeFile('previous.epub', EPUB_BYTES));
+      await vi.advanceTimersByTimeAsync(1400);
+      const previous = state().activeShelfDocId!;
+      const generation = state().projectGen;
+      const lost = vi.fn(async () => {
+        bytes = incoming;
+        throw new QuireError('Lost reply', native ? 'network_error' : 'internal');
+      });
+      Object.assign(client, {
+        importManuscript: lost, importManuscripts: lost, loadProjectArchive: lost, openFromBookshelf: lost,
+      });
+      await path.open(state());
+      expect(lost).toHaveBeenCalledOnce();
+      expect(client.closeProject).toHaveBeenCalledOnce();
+      expect(state()).toMatchObject({
+        projectGen: generation + 1, structure: null, volumeSettings: null, activeShelfDocId: null,
+        activeChapter: null, chapterPreview: null, openingProject: false, lastError: 'Lost reply',
+      });
+      expect(browserDraftStore.getActiveDocId()).toBeNull();
+      if (native) expect(state().recoveredDraft?.id).toBe(previous);
+      await vi.advanceTimersByTimeAsync(1400);
+      expect(await browserDraftStore.read(previous)).toMatchObject({ bytes: before });
+      expect(await browserDraftStore.read('doc-saved')).toMatchObject({ bytes: incoming });
+    } finally {
+      handle.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    new BeforeCommandError(new QuireError('Upload failed', 'network_error')),
+    new QuireError('Invalid file', 'invalid_input'),
+  ])('keeps the editor and draft when the engine could not replace the book ($code)', async (error) => {
+    const { client, handle, state } = transactionStore('local_native');
+    try {
+      await state().connectClient();
+      const book = makeFile('book.epub', EPUB_BYTES);
+      await state().importManuscript(book);
+      state().setTextDraft('1:0', 'Editing');
+      const previous = state();
+      vi.mocked(client.importManuscript).mockRejectedValueOnce(error);
+      await state().importManuscript(book);
+      await state().confirmPendingReplace();
+      expect(state().structure).toBe(previous.structure);
+      expect(state().activeShelfDocId).toBe(previous.activeShelfDocId);
+      expect(state().textDrafts).toBe(previous.textDrafts);
+      expect(client.closeProject).not.toHaveBeenCalled();
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it.each([
+    'getVolumeSettings', 'inspectImages', 'listLocalAssets', 'readChapter', 'previewChapterSvg',
+  ] as const)('retries a lost %s read without replaying the accepted import', async (key) => {
+    const { client, handle, state } = transactionStore('browser_wasm');
+    try {
+      await state().connectClient();
+      const read = vi.mocked(client[key]);
+      read.mockClear().mockRejectedValueOnce(new QuireError('Timeout', 'request_timeout'));
+      expect(await state().importManuscript(makeFile('next.epub', EPUB_BYTES))).toBe(true);
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(client.importManuscript).toHaveBeenCalledOnce();
+      expect(client.closeProject).not.toHaveBeenCalled();
+      expect(state().volumeSettings).not.toBeNull();
+      expect(state().activeChapter).not.toBeNull();
+      expect(state().chapterPreview).not.toBeNull();
+    } finally {
+      handle.dispose();
+    }
+  });
+
   const LOAD_STEPS: Array<[string, string, (args: unknown[]) => boolean]> = [
     ['the settings read', 'getVolumeSettings', () => true],
     ['the image scan', 'inspectImages', () => true],
@@ -3006,6 +4100,61 @@ describe('createStudioStore (a pick made while a book opens or switches keeps it
     ["the first chapter's text", 'readChapter', (args) => args[0] === 1],
     ["the first chapter's preview", 'previewChapterSvg', (args) => args[1] === 1],
   ];
+
+  it.each(LOAD_STEPS)('honors Home during %s without changing the reopened book', async (_, key, matches) => {
+    const client = createMockClient();
+    client.info.capabilities.draftRecovery = true;
+    const { browser, browserDraftStore } = browserStorage();
+    browser.idb.seedEntry('doc-saved', 'Saved Book', new Uint8Array([7, 7]), 123);
+    const handle = createStudioStore({
+      createClient: async () => client, browserDraftStore, localStorage: null, sessionStorage: null,
+    });
+    const state = handle.store.getState;
+    try {
+      await state().connectClient();
+      const hold = holdFirstReply(client, key, matches);
+      const opening = state().openFromBookshelf('doc-saved');
+      await hold.entered;
+      expect(state().structure).not.toBeNull();
+      state().requestCloseProject();
+      hold.release();
+      await opening;
+      await settle();
+      expect(state().pendingReplace).toBeNull();
+      expect(state().structure).toBeNull();
+      expect(state().bookshelf).toMatchObject([{ id: 'doc-saved', savedAtUnix: 123 }]);
+      expect(await browserDraftStore.read('doc-saved')).toMatchObject({ bytes: new Uint8Array([7, 7]) });
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it.each(LOAD_STEPS)('keeps a new Combine batch opened while %s is pending', async (_, key, matches) => {
+    const client = createMockClient();
+    const handle = createStudioStore({
+      createClient: async () => client,
+      localStorage: null,
+      sessionStorage: null,
+    });
+    const { store } = handle;
+    try {
+      await store.getState().connectClient();
+      const hold = holdFirstReply(client, key, matches);
+      const first = [makeFile('a.epub', EPUB_BYTES), makeFile('b.epub', EPUB_BYTES)];
+      const next = [makeFile('c.epub', EPUB_BYTES), makeFile('d.epub', EPUB_BYTES)];
+      store.getState().openCombineImport(first);
+      const importing = store.getState().importManuscripts(first);
+      await hold.entered;
+      expect(store.getState().pendingCombineFiles).toBeNull();
+      store.getState().openCombineImport(next);
+      const batch = store.getState().pendingCombineFiles;
+      hold.release();
+      expect(await importing).toBe(true);
+      expect(store.getState().pendingCombineFiles).toBe(batch);
+    } finally {
+      handle.dispose();
+    }
+  });
 
   const openCases = OPEN_PATHS.flatMap((path) =>
     [

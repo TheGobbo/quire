@@ -668,6 +668,223 @@ fn head_texts(p: &Printed, layout: &LayoutSpec) -> Vec<String> {
     out
 }
 
+#[test]
+fn opening_folios_follow_the_actual_title_and_blank_pages() {
+    use quire_core::model::{
+        ChapterStart::{NextPage, Recto},
+        PageDirection::{Ltr, Rtl},
+        PageNumberPosition::{BottomCenter, BottomOuter, TopOuter},
+    };
+
+    let work = work_of(vec![chapter(1, "Dawn", 1)], AssetStore::default());
+    for (position, direction, headers, title, start, expected) in [
+        (TopOuter, Ltr, true, true, NextPage, Some(2)),
+        (BottomOuter, Rtl, false, true, NextPage, Some(2)),
+        (BottomCenter, Ltr, false, true, NextPage, Some(2)),
+        (TopOuter, Rtl, true, true, Recto, Some(3)),
+        (BottomOuter, Ltr, true, false, NextPage, Some(1)),
+        (TopOuter, Ltr, true, true, NextPage, None),
+    ] {
+        let Some((doc, layout)) = compile(&work, |b| {
+            b.toc.enabled = false;
+            b.layout.include_title_page = title;
+            b.layout.chapter_start = start;
+            b.layout.page_number_position = position;
+            b.layout.page_direction = direction;
+            b.layout.running_headers = headers;
+            if expected.is_none() {
+                b.layout.trim_width_mm = 74.0;
+                b.layout.trim_height_mm = 105.0;
+                b.title = "A distant shore ".repeat(16);
+                b.subtitle = Some("Along the coast ".repeat(16));
+                b.author_line = Some("A travelling author ".repeat(12));
+            }
+        }) else {
+            return;
+        };
+        let p = printed(&doc);
+        let opening = p.find("Dawn", layout.chapter_title_size_pt).page;
+        if let Some(page) = expected {
+            assert_eq!(opening + 1, page);
+        } else {
+            assert!(
+                opening >= 3,
+                "exercise a title spanning at least three pages"
+            );
+        }
+        let top = layout.margin_top_mm * MM;
+        let bottom = (layout.trim_height_mm - layout.margin_bottom_mm) * MM;
+        let mut margins = p
+            .runs
+            .iter()
+            .filter(|r| r.page <= opening && (r.y < top || r.y > bottom));
+        let folio = margins.next().expect("opening folio");
+        assert_eq!(folio.page, opening, "{position:?} {start:?}");
+        assert_eq!(folio.text, (opening + 1).to_string());
+        assert!(folio.y > bottom && margins.next().is_none());
+    }
+}
+
+#[test]
+fn top_outer_folios_move_to_the_centered_footer_on_every_contents_page() {
+    use quire_core::model::{ChapterStart, PageDirection, PageNumberPosition, TocStyle};
+
+    let chapters = (1..=60)
+        .map(|id| chapter(id, &format!("Section {id}"), 1))
+        .collect();
+    let work = work_of(chapters, AssetStore::default());
+    for (direction, style, headers, title) in [
+        (PageDirection::Ltr, TocStyle::Classic, true, true),
+        (PageDirection::Rtl, TocStyle::Clean, false, false),
+        (PageDirection::Rtl, TocStyle::Compact, true, false),
+    ] {
+        let folios = |position| {
+            let (doc, layout) = compile(&work, |b| {
+                b.toc.enabled = true;
+                b.toc.style = style;
+                b.layout.trim_width_mm = 105.0;
+                b.layout.trim_height_mm = 148.0;
+                b.layout.chapter_start = ChapterStart::NextPage;
+                b.layout.include_title_page = title;
+                b.layout.running_headers = headers;
+                b.layout.page_direction = direction;
+                b.layout.page_number_position = position;
+            })?;
+            let p = printed(&doc);
+            let start = (0..p.pages())
+                .find(|&i| p.page_text(i).contains("Contents"))
+                .expect("contents");
+            let end = p.find("Section 1", layout.chapter_title_size_pt).page;
+            assert!(end > start + 1, "exercise continuation pages");
+            let top = layout.margin_top_mm * MM;
+            let bottom = (layout.trim_height_mm - layout.margin_bottom_mm) * MM;
+            let mut points = Vec::new();
+            for page in start..end {
+                let mut margin = p
+                    .runs
+                    .iter()
+                    .filter(|r| r.page == page && (r.y < top || r.y > bottom));
+                let folio = margin
+                    .next()
+                    .unwrap_or_else(|| panic!("missing {position:?} folio on page {}", page + 1));
+                assert_eq!(folio.text, (page + 1).to_string());
+                assert!(folio.y > bottom && margin.next().is_none());
+                points.push((folio.x, folio.y));
+            }
+            Some(points)
+        };
+        let Some(centered) = folios(PageNumberPosition::BottomCenter) else {
+            return;
+        };
+        assert_eq!(
+            folios(PageNumberPosition::TopOuter),
+            Some(centered),
+            "{direction:?} {style:?}"
+        );
+    }
+}
+
+#[test]
+fn same_page_chapter_ranges_and_running_heads_follow_the_printed_breaks() {
+    use quire_core::model::{ChapterStart, PageNumberPosition};
+
+    let Some(fonts) = common::load_test_font() else {
+        return;
+    };
+    let chapters = (1..=24)
+        .map(|id| {
+            let mut ch = chapter(
+                id,
+                &format!("Section {id}"),
+                if id % 6 == 0 { 9 } else { 0 },
+            );
+            ch.blocks
+                .push(Block::paragraph(vec![Inline::Text(format!("End{id}"))]));
+            ch
+        })
+        .collect();
+    let work = work_of(vec![part(100, "Book One", chapters)], AssetStore::default());
+    let mut book = Project::from_work(work.clone()).volumes[0].clone();
+    book.layout.chapter_start = ChapterStart::SamePage;
+    book.layout.running_headers = true;
+    book.layout.running_head_recto = RunningHeadRecto::PartAndChapter;
+    book.layout.page_number_position = PageNumberPosition::TopOuter;
+    book.toc.enabled = true;
+    let library = new_library();
+    for (style, label) in [
+        (ChapterHeadingStyle::Centered, ChapterLabelMode::None),
+        (
+            ChapterHeadingStyle::Ornamental,
+            ChapterLabelMode::LabeledRoman,
+        ),
+    ] {
+        book.layout.chapter_heading_style = style;
+        book.layout.chapter_label_mode = label;
+        let (doc, diag, _) = compile_document_with_library(
+            &work,
+            &book,
+            &fonts,
+            &library,
+            &AssetStore::default(),
+            &BTreeMap::new(),
+            &book.imposition,
+        )
+        .expect("compile");
+        let p = printed(&doc);
+        let heads = p.heads(&book.layout);
+        let mut previous_end = 0;
+        let mut fresh = 0;
+        let mut shared = 0;
+        for ch in &diag.chapters {
+            let start = p.find(&ch.title, book.layout.chapter_title_size_pt).page + 1;
+            let end = p
+                .find(&format!("End{}", ch.node_id.0), book.layout.font_size_pt)
+                .page
+                + 1;
+            assert_eq!(
+                (ch.start_page, ch.end_page),
+                (start, end),
+                "{style:?}: {ch:?}"
+            );
+            assert!(ch.trailing_lines > 0, "{style:?}: {ch:?}");
+            if start > previous_end {
+                fresh += 1;
+                assert!(
+                    !heads.iter().any(|r| r.page + 1 == start),
+                    "running head over {ch:?}"
+                );
+                let bottom = (book.layout.trim_height_mm - book.layout.margin_bottom_mm) * MM;
+                assert!(
+                    p.runs.iter().any(|r| r.page + 1 == start
+                        && r.y > bottom
+                        && r.text == start.to_string()),
+                    "opening folio missing for {ch:?}"
+                );
+            } else {
+                shared += 1;
+            }
+            for page in start + 1..=end {
+                let expected = if page % 2 == 0 {
+                    &book.title
+                } else {
+                    &ch.title
+                };
+                assert!(
+                    heads
+                        .iter()
+                        .any(|r| r.page + 1 == page && r.text.contains(expected)),
+                    "missing continuation head on {page} for {ch:?}"
+                );
+            }
+            previous_end = end;
+        }
+        assert!(
+            fresh > 1 && shared > 0,
+            "exercise both flowing and page-top headings"
+        );
+    }
+}
+
 /// The recto head names the chapter, the part and chapter, or the book; the verso always names
 /// the book; and size, case, slant, and tracking follow the layout.
 #[test]
@@ -1229,42 +1446,62 @@ fn running_head_truncation_emits_ellipsis_and_structured_warning() {
 }
 
 #[test]
-fn part_and_chapter_running_heads_do_not_print_on_part_intro_pages() {
+fn chapter_running_heads_do_not_cross_into_the_next_part_introduction() {
+    use quire_core::model::PageNumberPosition::{BottomCenter, TopOuter};
+
     let intro_part = LiteraryNode {
         id: NodeId(10),
         kind: NodeKind::Part,
-        title: "Book One".into(),
+        title: "Book Two".into(),
         blocks: prose(30),
         children: vec![chapter(11, "Arrival", 30)],
     };
-    let work = work_of(vec![intro_part], AssetStore::default());
-    let Some((doc, layout)) = compile(&work, |b| {
-        b.layout.running_headers = true;
-        b.layout.running_head_recto = RunningHeadRecto::PartAndChapter;
-    }) else {
-        return;
-    };
-    let p = printed(&doc);
-    let arrival_page = p.find("Arrival", layout.chapter_title_size_pt).page;
-    // Every page BEFORE Chapter 1 ("Arrival") belongs to front/divider/part-intro and must have
-    // ZERO running heads.
-    let intro_heads: Vec<&Run> = p
-        .heads(&layout)
-        .into_iter()
-        .filter(|r| r.page < arrival_page)
-        .collect();
-    assert!(
-        intro_heads.is_empty(),
-        "part_and_chapter running head must not print on Part intro pages before p{arrival_page}: {intro_heads:?}"
+    let work = work_of(
+        vec![
+            part(8, "Book One", vec![chapter(9, "Departure", 1)]),
+            intro_part,
+        ],
+        AssetStore::default(),
     );
-    // Pages AFTER Chapter 1 opens must still print `Book One · Arrival`.
-    assert!(
-        p.heads(&layout)
-            .iter()
-            .any(|r| r.page > arrival_page && r.text.contains("Book One · Arrival")),
-        "chapter pages must still print part · chapter head: {:?}",
-        p.heads(&layout)
-    );
+    for (mode, position, chapter_head) in [
+        (RunningHeadRecto::Chapter, TopOuter, "Arrival"),
+        (
+            RunningHeadRecto::PartAndChapter,
+            BottomCenter,
+            "Book Two · Arrival",
+        ),
+        (RunningHeadRecto::Book, TopOuter, "Craft Book"),
+    ] {
+        let Some((doc, layout)) = compile(&work, |b| {
+            b.toc.enabled = false;
+            b.layout.running_headers = true;
+            b.layout.running_head_recto = mode;
+            b.layout.page_number_position = position;
+        }) else {
+            return;
+        };
+        let p = printed(&doc);
+        let arrival = p.find("Arrival", layout.chapter_title_size_pt).page;
+        let heads = p.heads(&layout);
+        let intro: Vec<_> = heads.iter().filter(|r| r.page < arrival).collect();
+        if mode == RunningHeadRecto::Book {
+            assert!(intro.iter().any(|r| r.text.contains("Craft Book")));
+        } else {
+            assert!(
+                intro.iter().all(|r| r.text == (r.page + 1).to_string()),
+                "{mode:?}: {intro:?}"
+            );
+        }
+        if position == TopOuter {
+            assert!(intro.iter().any(|r| r.text == (r.page + 1).to_string()));
+        }
+        assert!(
+            heads
+                .iter()
+                .any(|r| r.page > arrival && r.text.contains(chapter_head)),
+            "missing {chapter_head:?} after chapter opens"
+        );
+    }
 }
 
 #[test]

@@ -4,7 +4,9 @@ use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 
 use quire_core::diagnostics::StructuredWarning;
-use quire_core::images::{MAX_IMAGE_ASSET_BYTES, probe_image_intrinsic_dims, sanitize_mime_type};
+use quire_core::images::{
+    ImageRejection, MAX_IMAGE_ASSET_BYTES, probe_image_intrinsic_dims, sanitize_mime_type,
+};
 use quire_core::importer::budget::{format_bounded_display, short_path};
 use quire_core::importer::zip_io::{guess_mime, read_zip_into};
 use quire_core::importer::{ImportError, ImportStructureReason};
@@ -172,10 +174,14 @@ impl<R: Read + std::io::Seek> DocxParseContext<'_, R> {
 
         if is_supported_mime {
             match probe_image_intrinsic_dims(&clean_mime, &raw) {
-                Ok(dims) => {
+                dims @ (Ok(_) | Err(ImageRejection::PixelLimit(_))) => {
                     let aid = if clean_mime.eq_ignore_ascii_case("image/svg+xml") {
-                        self.assets
-                            .insert_with_dims(target_path.clone(), clean_mime, raw, Ok(dims))
+                        self.assets.insert_with_dims(
+                            target_path.clone(),
+                            clean_mime,
+                            raw,
+                            dims.map_err(|e| e.to_string()),
+                        )
                     } else {
                         // Raster pixel decode is deferred to compile/inspection (matching EPUB
                         // import speed) after header-only format and dimension validation passes.

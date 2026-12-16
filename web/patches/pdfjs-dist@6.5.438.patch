@@ -1,0 +1,163 @@
+diff --git a/build/pdf.mjs b/build/pdf.mjs
+index b3300439a5c0e7ef36c13d19794d172326169e24..0224d9cd3680db558ef1b6ea9e1d057fdf78ff37 100644
+--- a/build/pdf.mjs
++++ b/build/pdf.mjs
+@@ -17421,6 +17421,10 @@ class WorkerTransport {
+       delete pdfInfo.htmlForXfa;
+       loadingTask._capability.resolve(new PDFDocumentProxy(pdfInfo, this));
+     });
++    // Quire: notify the owner of this document, even when it shares a PDFWorker.
++    messageHandler.on("ImageSizeLimit", pageIndex => {
++      loadingTask.onImageSizeLimit?.(pageIndex);
++    });
+     messageHandler.on("DocException", ex => {
+       loadingTask._capability.reject(wrapReason(ex));
+     });
+diff --git a/build/pdf.worker.mjs b/build/pdf.worker.mjs
+index e33f30991d4e81617c2fec43e4eec96de095a39d..1dd655ee4423bc13cfac8b25fdb4fa2115ef737f 100644
+--- a/build/pdf.worker.mjs
++++ b/build/pdf.worker.mjs
+@@ -1376,6 +1376,7 @@ function getInheritableProperty({
+   dict,
+   key,
+   getArray = false,
++  skipNull = false,
+   stopWhenFound = true
+ }) {
+   let values;
+@@ -1385,7 +1386,7 @@ function getInheritableProperty({
+       visited.put(dict.objId);
+     }
+     const value = getArray ? dict.getArray(key) : dict.get(key);
+-    if (value !== undefined) {
++    if (value !== undefined && (!skipNull || value !== null)) {
+       if (stopWhenFound) {
+         return value;
+       }
+@@ -34598,7 +34599,18 @@ class PartialEvaluator {
+       warn("Image dimensions are missing, or not numbers.");
+       return;
+     }
+-    if (maxImageSize !== -1 && w * h > maxImageSize) {
++    // PDFImage.drawWidth and drawHeight take the larger dimension on each axis.
++    let pixels = w * h;
++    if (maxImageSize !== -1 && pixels <= maxImageSize) {
++      const smask = dict.get("SMask");
++      const mask = smask || dict.get("Mask");
++      if (mask instanceof BaseStream && (smask || mask.dict.get("IM", "ImageMask"))) {
++        pixels = Math.max(w, mask.dict.get("W", "Width") || 0) * Math.max(h, mask.dict.get("H", "Height") || 0);
++      }
++    }
++    if (maxImageSize !== -1 && pixels > maxImageSize) {
++      // Quire: render() can succeed even when the page has lost an image.
++      this.handler.send("ImageSizeLimit", this.pageIndex);
+       const msg = "Image exceeded maximum allowed size and was removed.";
+       if (!ignoreErrors) {
+         throw new Error(msg);
+@@ -53721,7 +53733,7 @@ class Annotation {
+   get _ownCanvasRequiresForms() {
+     return false;
+   }
+-  async getOperatorList(evaluator, task, intent, annotationStorage) {
++  async getOperatorList(evaluator, task, intent, annotationStorage, pageResources) {
+     const {
+       hasOwnCanvas,
+       id,
+@@ -53753,7 +53765,9 @@ class Annotation {
+     await evaluator.getOperatorList({
+       stream: appearance,
+       task,
+-      resources,
++      // Quire: legacy appearances can use page resources (ISO 32000-1, 7.8.3).
++      // Widgets retain their own field resource lookup.
++      resources: resources ?? pageResources,
+       operatorList: opList,
+       fallbackFontDict: this._fallbackFontDict
+     });
+@@ -59337,22 +59351,54 @@ class Page {
+     });
+   }
+   #getInheritableProperty(key, getArray = false) {
+-    const value = getInheritableProperty({
++    // Quire: only these page attributes inherit. Null means absent, but even
++    // an empty Resources dictionary replaces its parent (ISO 32000-1, Table 30).
++    if (key !== "Resources" && key !== "MediaBox" && key !== "CropBox" && key !== "Rotate") {
++      return getArray ? this.pageDict.getArray(key) : this.pageDict.get(key);
++    }
++    return getInheritableProperty({
+       dict: this.pageDict,
+       key,
+       getArray,
+-      stopWhenFound: false
+-    });
+-    if (!Array.isArray(value)) {
+-      return value;
+-    }
+-    return value.length === 1 || !(value[0] instanceof Dict) ? value[0] : Dict.merge({
+-      xref: this.xref,
+-      dictArray: value
++      skipNull: true
+     });
+   }
+   get content() {
+-    return this.pageDict.getArray("Contents");
++    const { xref, suppressEncryption } = this.pageDict;
++    if (!xref) {
++      return this.pageDict.getArray("Contents");
++    }
++    // Quire: resolve only the Contents root and its immediate members. Mark
++    // active links as circular, then cache final refs, never consumed streams.
++    let aliases;
++    const resolve = value => {
++      let ref, path;
++      while (value instanceof Ref) {
++        ref = aliases?.get(value) ?? value;
++        try {
++          value = xref.fetchIfRef(ref, suppressEncryption);
++        } catch (reason) {
++          if (reason instanceof MissingDataException) {
++            throw reason;
++          }
++          this.#onSubStreamError(reason, ref);
++          value = null;
++        }
++        if (value instanceof Ref) {
++          aliases ??= new RefMap();
++          aliases.put(ref, CIRCULAR_REF);
++          (path ??= []).push(ref);
++        }
++      }
++      if (path) {
++        for (const alias of path) {
++          aliases.put(alias, ref);
++        }
++      }
++      return value;
++    };
++    const content = resolve(this.pageDict.get("Contents"));
++    return Array.isArray(content) ? content.map(resolve) : content;
+   }
+   get resources() {
+     const resources = this.#getInheritableProperty("Resources");
+@@ -59654,7 +59700,7 @@ class Page {
+     const opListPromises = [];
+     for (const annotation of annotations) {
+       if (intentAny || intentDisplay && annotation.mustBeViewed(annotationStorage, renderForms) && annotation.mustBeViewedWhenEditing(isEditing, modifiedIds) || intentPrint && annotation.mustBePrinted(annotationStorage)) {
+-        opListPromises.push(annotation.getOperatorList(partialEvaluator, task, intent, annotationStorage).catch(reason => {
++        opListPromises.push(annotation.getOperatorList(partialEvaluator, task, intent, annotationStorage, this.resources).catch(reason => {
+           warn("getOperatorList - ignoring annotation data during " + `"${task.name}" task: "${reason}".`);
+           return {
+             opList: null,
+diff --git a/types/src/display/api.d.ts b/types/src/display/api.d.ts
+index 6ea28a65b05845ceff91cfcd1c061a8223ba1d76..d0a65bd67289d7beeed8c3805ca4eea648db8d3e 100644
+--- a/types/src/display/api.d.ts
++++ b/types/src/display/api.d.ts
+@@ -866,6 +866,8 @@ export class PDFDocumentLoadingTask {
+      * @type {Function}
+      */
+     onProgress: Function;
++    /** Quire: zero-based page index when the worker skips a raster for maxImageSize. */
++    onImageSizeLimit?: (pageIndex: number) => void;
+     /**
+      * Promise for document loading task completion.
+      * @type {Promise<PDFDocumentProxy>}

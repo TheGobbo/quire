@@ -1,13 +1,15 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { buildSampleFontZip, buildSamplePdf } from '../../e2e/fixtures';
 import { DEFAULT_FONT_FAMILY } from '@/client/fontSummary';
-import type { DuplexMode, SignaturePlan, VolumeSettingsView } from '@/client/types';
+import { matchedSheetPresetId, SHEET_PRESETS } from '@/client/sheetPresets';
+import { buildSignatureRuns, signatureSlot } from '@/features/canvas/signatureRuns';
+import type { DuplexMode, ImpositionPreviewResult, SignaturePlan, VolumeSettingsView } from '@/client/types';
 import {
   decodeOutputSide,
   encodeOutputSide,
-  resolveSelectedPages,
   sheetLocationForPage,
 } from '@/features/canvas/spreadMath';
 import { MISSING_GLYPH_SAMPLE_CAP } from '@/features/canvas/textViewCues';
@@ -29,7 +31,6 @@ import {
 import { markDash, markInk } from '@/features/imposeOptions/ImposePreview';
 import { frameAt } from '@/features/imposeOptions/imposePreviewStage';
 import { buildSignaturesMapSettingsSections } from '@/features/panels/SignaturesMapDialog';
-import { SHEET_PRESETS } from '@/features/ribbon/SheetControls';
 import {
   DEFAULT_IMPORT_BOUNDS,
   ENGINE_MAX_UNDO_DEPTH,
@@ -41,8 +42,8 @@ import { estimateSpineThicknessMm } from '@/state/store/renderSlice';
 import { TEST_CONTRACT_BOUNDS } from '@/state/store/testFixtures';
 import {
   WasmQuireSession,
-  check_font_conflicts,
   find_colliding_asset_name,
+  font_mime_for_name,
   font_upload_name,
   initSync,
   normalized_asset_key,
@@ -65,7 +66,7 @@ interface RustFoldCell {
 }
 
 function parseFoldTable(rustSource: string, constName: string): RustFoldCell[] {
-  const start = rustSource.indexOf(`const ${constName}: &[FoldCellTemplate]`);
+  const start = rustSource.indexOf(`const ${constName}:`);
   if (start < 0) throw new Error(`Missing Rust fold table: ${constName}`);
   const end = rustSource.indexOf('];', start);
   const block = rustSource.slice(start, end);
@@ -78,28 +79,6 @@ function parseFoldTable(rustSource: string, constName: string): RustFoldCell[] {
     });
   }
   return cells;
-}
-
-function rustOrderSides(
-  totalSheets: number,
-  duplexMode: DuplexMode,
-  reverseManualBacks: boolean,
-): Array<{ sheetNum: number; side: 'front' | 'back' }> {
-  const all: Array<{ sheetNum: number; side: 'front' | 'back' }> = [];
-  for (let s = 1; s <= totalSheets; s++) {
-    all.push({ sheetNum: s, side: 'front' }, { sheetNum: s, side: 'back' });
-  }
-  if (duplexMode === 'duplex') return all;
-  if (duplexMode === 'fronts_only') return all.filter((x) => x.side === 'front');
-  if (duplexMode === 'backs_only') {
-    const backs = all.filter((x) => x.side === 'back');
-    if (reverseManualBacks) backs.reverse();
-    return backs;
-  }
-  const fronts = all.filter((x) => x.side === 'front');
-  const backs = all.filter((x) => x.side === 'back');
-  if (reverseManualBacks) backs.reverse();
-  return [...fronts, ...backs];
 }
 
 describe('quire-core mirror parity', () => {
@@ -153,8 +132,8 @@ describe('quire-core mirror parity', () => {
     }
   });
 
-  it('matches spreadMath sheetLocationForPage against every Rust fold table in fold.rs', () => {
-    const rust = readRust('crates/quire-core/src/impose/fold.rs');
+  it('matches spreadMath sheetLocationForPage against every Rust fold table', () => {
+    const rust = readRust('crates/quire-core/src/impose/fold/cells.rs');
     const formats = [
       { name: 'FOLIO', pps: 4, sheetsPerSig: [4, 3] },
       { name: 'QUARTO', pps: 8, sheetsPerSig: [2, 2] },
@@ -183,6 +162,7 @@ describe('quire-core mirror parity', () => {
         leading_blank_pages: leadingBlanks,
         trailing_blank_pages: 2,
         sheets_per_sig: [...fmt.sheetsPerSig],
+        minimum_sheets: totalSheets,
         total_sheets: totalSheets,
       };
 
@@ -220,34 +200,86 @@ describe('quire-core mirror parity', () => {
     }
   });
 
-  it('matches decodeOutputSide, encodeOutputSide, and resolveSelectedPages against fold.rs and plan.rs', () => {
-    const foldRust = readRust('crates/quire-core/src/impose/fold.rs');
-    const orderFn = foldRust.slice(
-      foldRust.indexOf('pub fn order_sides_for_output'),
-      foldRust.indexOf('pub(super) fn primary_spine_fold_x'),
-    );
-    expect(orderFn).toContain('DuplexMode::Duplex => filtered');
-    expect(orderFn).toContain('DuplexMode::FrontsOnly => filtered.into_iter().filter(|s| !s.is_back)');
-    expect(orderFn).toContain('DuplexMode::BacksOnly =>');
-    expect(orderFn).toContain('DuplexMode::ManualDuplex =>');
-
-    const duplexModes: DuplexMode[] = ['duplex', 'fronts_only', 'backs_only', 'manual_duplex'];
-    for (const mode of duplexModes) {
-      for (const reverseBacks of [true, false]) {
-        const ordered = rustOrderSides(5, mode, reverseBacks);
-        ordered.forEach((entry, idx) => {
-          expect(decodeOutputSide(idx, 5, mode, reverseBacks)).toEqual(entry);
-          expect(encodeOutputSide(entry.sheetNum, entry.side, 5, mode, reverseBacks)).toBe(idx);
-        });
+  it('locates both sides of each sheet in the PDF actually emitted by every duplex pass', async () => {
+    const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
+    initSync({ module: readFileSync(path.join(REPO_ROOT, 'web/src/wasm-pkg/quire_wasm_bg.wasm')) });
+    const s = new WasmQuireSession();
+    try {
+      const run = (cmd: object) => JSON.parse(s.execute_command(JSON.stringify(cmd)));
+      s.import_source_named('sides.pdf', buildSamplePdf({ title: 'Probe', pages: 20 }));
+      const modes: DuplexMode[] = ['duplex', 'fronts_only', 'backs_only', 'manual_duplex'];
+      for (const mode of modes) {
+        for (const reverse of [true, false]) {
+          const patch = {
+            format: 'folio', sheets_per_signature: 3, duplex_mode: mode, reverse_manual_backs: reverse,
+          };
+          run({ set_imposition: { volume_id: 1, patch } });
+          const { plan } = run({ impose_pdf: { volume_id: 1 } }) as { plan: SignaturePlan };
+          const task = getDocument({ data: s.last_imposed_pdf(), useSystemFonts: true });
+          try {
+            const pdf = await task.promise;
+            const sheets = plan.total_sheets;
+            const single = mode === 'fronts_only' || mode === 'backs_only';
+            expect(pdf.numPages).toBe(sheets * (single ? 1 : 2));
+            for (let idx = 0; idx < pdf.numPages; idx++) {
+              const page = await pdf.getPage(idx + 1);
+              const { items } = await page.getTextContent();
+              const text = items.map(item => 'str' in item ? item.str : '').join(' ');
+              const labels = Array.from(text.matchAll(/Page (\d+)/g), m => Number(m[1]));
+              expect(labels, mode).toHaveLength(2);
+              const side = decodeOutputSide(idx, sheets, mode, reverse);
+              for (const number of labels) {
+                expect(sheetLocationForPage(plan, number), mode).toEqual(side);
+              }
+              expect(encodeOutputSide(side.sheetNum, side.side, sheets, mode, reverse)).toBe(idx);
+            }
+          } finally {
+            await task.destroy();
+          }
+        }
       }
+    } finally {
+      s.free();
     }
+  });
 
-    const planRust = readRust('crates/quire-core/src/impose/plan.rs');
-    expect(planRust).toContain('pub fn parse_page_range(raw: &str, total_pages: usize)');
-    expect(planRust).toContain('let end = seg.end.unwrap_or(total_pages);');
-    expect(resolveSelectedPages('2-4, 7-', 9)).toEqual([2, 3, 4, 7, 8, 9]);
-    expect(resolveSelectedPages('bad-range', 5)).toEqual([1, 2, 3, 4, 5]);
-    expect(resolveSelectedPages('', 4)).toEqual([1, 2, 3, 4]);
+  it('shows the source references the engine actually placed, including repeated and fallback pages', () => {
+    initSync({ module: readFileSync(path.join(REPO_ROOT, 'web/src/wasm-pkg/quire_wasm_bg.wasm')) });
+    const session = new WasmQuireSession();
+    try {
+      const all = Array.from({ length: 12 }, (_, index) => index + 1);
+      for (const [page_range, expected] of [
+        [null, all],
+        ['+7-+8, +3, 5-6', [7, 8, 3, 5, 6]],
+        ['10-, 5, 5-7, 7', [10, 11, 12, 5, 5, 6, 7, 7]],
+        ['2-13', all],
+        ['2-,'.repeat(1000) + '2-', all],
+      ] as const) {
+        for (const format of ['folio', 'quarto', 'octavo', 'sextodecimo']) {
+          const spec = {
+            ...makeTestVolumeSettings().imposition,
+            format, page_range, sheets_per_signature: 1, front_flyleaves: 1, back_flyleaves: 2,
+            blank_placement: 'split',
+          };
+          const { plan } = JSON.parse(session.execute_command(JSON.stringify({
+            preview_imposition: { spec, query: { logical_pages: all.length } },
+          }))) as ImpositionPreviewResult;
+          const runs = buildSignatureRuns(plan, { emptyLabel: 'blank' });
+          const slots = runs.flatMap((run) => {
+            const cells = Array.from({ length: run.pageCount }, (_, i) => signatureSlot(plan, run.pageOffset + i));
+            const pages = cells.filter((slot) => typeof slot === 'number');
+            expect(run.startPage).toBe(pages[0] ?? null);
+            return cells;
+          });
+          expect(slots.filter((slot) => typeof slot === 'number')).toEqual(expected);
+          expect(slots.filter((slot) => slot === 'blank')).toHaveLength(plan.blank_pages);
+          expect(slots.filter((slot) => slot === 'front_flyleaf')).toHaveLength(plan.front_flyleaf_pages);
+          expect(slots.filter((slot) => slot === 'back_flyleaf')).toHaveLength(plan.back_flyleaf_pages);
+        }
+      }
+    } finally {
+      session.free();
+    }
   });
 
   it('matches dialog Reset Defaults and DEFAULT_FONT_FAMILY against quire-core Default impls', () => {
@@ -346,11 +378,11 @@ describe('quire-core mirror parity', () => {
       impositionRust.indexOf('impl Default for SewingMarksSpec'),
       impositionRust.indexOf('impl SewingMarksSpec'),
     );
-    expect(sewingDefault).toContain('mode: SewingMarksMode::None');
+    expect(sewingDefault).toContain('BOUNDS.imposition.default_sewing_mode');
     expect(sewingDefault).toContain(`stations: ${defaultSewing.stations}`);
     expect(sewingDefault).toContain(`margin_mm: ${defaultSewing.margin_mm}.0`);
     expect(sewingDefault).toContain(`tape_width_mm: ${defaultSewing.tape_width_mm}.0`);
-    expect(sewingDefault).toContain('style: SewingMarkStyle::Crosshair');
+    expect(sewingDefault).toContain('BOUNDS.imposition.default_sewing_style');
 
     const imposeReset = buildImposeDialogResetPatch(TEST_CONTRACT_BOUNDS.imposition);
     const imposeDefault = impositionRust.slice(
@@ -390,20 +422,26 @@ describe('quire-core mirror parity', () => {
     expect(imposeDefault).toContain('mark_line_style: MarkLineStyle::Solid');
   });
 
-  it('keeps release.yml WASM stubs aligned with every quire.worker.ts import and signature', () => {
-    const workerSrc = readRust('web/src/client/quire.worker.ts');
+  it('keeps release WASM stubs aligned with named imports in the worker and typechecked tests', () => {
     const releaseYml = readRust('.github/workflows/release.yml');
     const realDts = readRust('web/src/wasm-pkg/quire_wasm.d.ts');
 
-    const importMatch = /import\s+\w+\s*,\s*\{([\s\S]*?)\}\s+from\s+['"]\.\.\/wasm-pkg\/quire_wasm\.js['"]/.exec(
-      workerSrc,
-    );
-    expect(importMatch).not.toBeNull();
-    const namedImports = importMatch![1]
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-    expect(namedImports.length).toBeGreaterThanOrEqual(4);
+    // The release build runs tsc over all of src, including tests that initialize WASM synchronously.
+    const src = path.join(REPO_ROOT, 'web/src');
+    const namedImports = new Set<string>();
+    const wasmImports = /import\s+(?:\w+\s*,\s*)?\{([^{}]+)\}\s*from\s*['"][^'"]+\/wasm-pkg\/quire_wasm\.js['"]/g;
+    for (const file of readdirSync(src, { recursive: true, encoding: 'utf8' })) {
+      if (!/\.tsx?$/.test(file)) continue;
+      const source = readFileSync(path.join(src, file), 'utf8');
+      for (const [, names] of source.matchAll(wasmImports)) {
+        for (const name of names.split(',')) {
+          const symbol = name.trim().split(/\s+as\s+/)[0];
+          if (symbol && !symbol.startsWith('type ')) namedImports.add(symbol);
+        }
+      }
+    }
+    expect(namedImports).toContain('initSync');
+    expect(namedImports).toContain('quire_version');
 
     const jsStubMatch = /cat <<'EOF' > src\/wasm-pkg\/quire_wasm\.js\n([\s\S]*?)\n\s*EOF/.exec(
       releaseYml,
@@ -474,6 +512,63 @@ describe('quire-core mirror parity', () => {
     }
   });
 
+  it('withholds oversized rasters from WASM previews while retaining the original files', () => {
+    initSync({ module: readFileSync(path.join(REPO_ROOT, 'web/src/wasm-pkg/quire_wasm_bg.wasm')) });
+    const s = new WasmQuireSession();
+    try {
+      // A one-pixel frame on a 9000 x 9000 GIF canvas.
+      const gif = 'R0lGODlhKCMoI4AAAAAAAP///ywAAAAAAQABAAACAUwAOw==';
+      // The PNG header describes a 16-bit RGBA frame too large for wasm32.
+      // The limit must be recognized before sizing the buffer or reading pixels.
+      const png = 'iVBORw0KGgoAAAANSUhEUgAAQHQAAEB0EAYAAACWSaby';
+      const embedded = (mime: string, data: string) => Buffer.from(
+        `<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><image href="data:${mime};base64,${data}"/></svg>`,
+      );
+      for (const [mime, bytes, side] of [
+        ['image/gif', Buffer.from(gif, 'base64'), 9000],
+        ['image/png', Buffer.from(png, 'base64'), 16500],
+        ['image/svg+xml', embedded('image/gif', gif), 9000],
+        ['image/svg+xml', embedded('image/png', png), 16500],
+      ] as const) {
+        const book = `# Maps\n\n![Map](data:${mime};base64,${bytes.toString('base64')} "Plate 1")\n`;
+        s.import_source_named('maps.md', new TextEncoder().encode(book));
+        const images = JSON.parse(
+          s.execute_command(JSON.stringify({ inspect_images: { volume_id: 1 } })),
+        ) as Array<{ asset_id: string }>;
+        expect(images).toHaveLength(1);
+        expect(images[0]).toMatchObject({ raster_overflow: { width_px: side, height_px: side } });
+        const id = images[0].asset_id;
+        expect(s.get_asset_mime(id)).toBe(mime);
+        expect(s.get_asset_bytes(id, true)).toBeUndefined();
+        expect(s.get_asset_bytes(id, false)).toEqual(new Uint8Array(bytes));
+      }
+    } finally {
+      s.free();
+    }
+  });
+
+  it('reports distinct font and archive admission failures with the native wire spellings', () => {
+    initSync({ module: readFileSync(path.join(REPO_ROOT, 'web/src/wasm-pkg/quire_wasm_bg.wasm')) });
+    const session = new WasmQuireSession();
+    try {
+      // One table entry with no usable face reaches the OpenType parser.
+      const sparse = new Uint8Array(28);
+      sparse.set([0, 1, 0, 0, 0, 1]);
+      sparse.set([90, 90, 90, 90], 12);
+      for (const [run, code] of [
+        [() => validate_font_upload(new Uint8Array([1, 2, 3])), 'invalid_container'],
+        [() => validate_font_upload(sparse), 'open_type_parse_failed'],
+        [() => session.extract_fonts_from_zip(sparse, [], [], false), 'zip_rejected'],
+      ] as const) {
+        expect(run).toThrow(expect.objectContaining({
+          structured: expect.objectContaining({ code: 'invalid_input', font_admission_code: code }),
+        }));
+      }
+    } finally {
+      session.free();
+    }
+  });
+
   it('runs browser asset-library keys and rules through the quire-core WASM exports', () => {
     initSync({ module: readFileSync(path.join(REPO_ROOT, 'web/src/wasm-pkg/quire_wasm_bg.wasm')) });
     const cases = JSON.parse(
@@ -494,9 +589,16 @@ describe('quire-core mirror parity', () => {
       }
       return 'ok';
     };
-    expect(codeOf(() => check_font_conflicts(['A.ttf'], false))).toBe('asset_exists');
-    expect(codeOf(() => check_font_conflicts(['A.ttf'], true))).toBe('ok');
-    expect(codeOf(() => validate_font_upload(new Uint8Array([1, 2, 3])))).toBe('invalid_input');
+
+    for (const [ext, mime] of [
+      ['otc', 'font/collection'],
+      ['ttc', 'font/collection'],
+      ['otf', 'font/otf'],
+      ['ttf', 'font/ttf'],
+    ] as const) {
+      expect(font_mime_for_name(`Book.${ext}`)).toBe(mime);
+      expect(font_mime_for_name(`Book.${ext.toUpperCase()}`)).toBe(mime);
+    }
 
     const signatures: Record<string, number[]> = {
       ttf: [0, 1, 0, 0],
@@ -512,12 +614,44 @@ describe('quire-core mirror parity', () => {
       if (stored !== undefined) {
         expect(font_upload_name(name, bytes), JSON.stringify(name)).toBe(stored);
       } else {
-        expect(codeOf(() => font_upload_name(name, bytes)), JSON.stringify(name)).toBe(code);
+        expect(() => font_upload_name(name, bytes), JSON.stringify(name)).toThrow(expect.objectContaining({
+          structured: expect.objectContaining({
+            code, font_admission_code: magic === 'none' ? 'invalid_container' : 'invalid_filename',
+          }),
+        }));
       }
     }
 
     const s = new WasmQuireSession();
     try {
+      const regular = readFileSync(path.join(REPO_ROOT, 'web/public/fonts/LiberationSerif-Regular.ttf'));
+      const zip = buildSampleFontZip('Book');
+      const check = (names: string[], aliases: string[], overwrite: boolean) =>
+        s.check_font_upload_capacity('Book-Regular.ttf', regular, names, aliases, overwrite);
+      const extract = (names: string[], aliases: string[], overwrite: boolean) =>
+        s.extract_fonts_from_zip(zip, names, aliases, overwrite) as {
+          fonts: Array<{ filename: string; bytes: Uint8Array; replaced?: string }>;
+        };
+      for (const run of [check, extract]) {
+        expect(codeOf(() => run(['old.bin'], [], true))).toBe('invalid_input');
+        expect(codeOf(() => run(['old.bin'], ['Book-Regular.ttf'], false))).toBe('asset_exists');
+        expect(codeOf(() => run(['BOOK-regular.TTF'], ['legacy.ttf'], false))).toBe('asset_exists');
+      }
+      const names = ['old.bin', 'BOOK-Italic.ttf'];
+      const aliases = ['Book-Regular.ttf', 'Book-Italic.ttf'];
+      expect(check([], [], false)).toBeUndefined();
+      expect(check(names, aliases, true)).toBe('old.bin');
+      expect(check([...names, 'Book-Regular.ttf'], [...aliases, 'other.ttf'], true)).toBe('Book-Regular.ttf');
+      const entries = extract(names, aliases, true).fonts;
+      expect(entries.map((e) => [e.filename, e.replaced])).toEqual([
+        ['Book-Italic.ttf', 'BOOK-Italic.ttf'],
+        ['Book-Regular.ttf', 'old.bin'],
+      ]);
+      expect(entries[0].bytes.buffer).not.toBe(entries[1].bytes.buffer);
+      expect(Buffer.from(entries[1].bytes).equals(regular)).toBe(true);
+      for (const { bytes } of entries) expect(bytes.byteLength).toBe(bytes.buffer.byteLength);
+      expect(s.archive_font_key()).toBe('[]');
+
       const stored = JSON.stringify({ ornaments: ['con'], initials: ['fleuron'] });
       const notAnImage = new Uint8Array([1, 2, 3]);
       // An invalid ID or image is reported before the collision it also has.
@@ -612,6 +746,7 @@ describe('quire-core mirror parity', () => {
       authorLine: 'Oscar Wilde',
       versoHead: 'Oscar Wilde',
       chapterTitle: 'The Ghost',
+      inlineTitle: 'The Garden',
       partTitle: null,
       labelWord: { before: 'Chapter ', after: '' },
       sampleDropLetter: 'T',
@@ -703,25 +838,22 @@ describe('quire-core mirror parity', () => {
     expect(flipped.cy(20)).toBeCloseTo(210 - -2.0 - 20, 6);
   });
 
-  it('keeps Studio numeric input bounds and sheetSizeSlug presets aligned with quire-core validate()', () => {
-    const layoutRust = readRust('crates/quire-core/src/model/layout.rs');
+  it('keeps the layout ranges exercised by the Studio controls equal to the engine contract', () => {
+    initSync({ module: readFileSync(path.join(REPO_ROOT, 'web/src/wasm-pkg/quire_wasm_bg.wasm')) });
+    const session = new WasmQuireSession();
+    try {
+      session.import_source_named('layout.md', new TextEncoder().encode('# Page\n\nText'));
+      const settings: VolumeSettingsView = JSON.parse(
+        session.execute_command(JSON.stringify({ get_volume_settings: { volume_id: 1 } })),
+      );
+      expect(TEST_CONTRACT_BOUNDS.layout).toEqual(settings.bounds.layout);
+    } finally {
+      session.free();
+    }
+  });
+
+  it('keeps Studio numeric input bounds aligned with quire-core validate()', () => {
     const impRust = readRust('crates/quire-core/src/model/imposition.rs');
-
-    const readBounds = (relPath: string, testId: string): { min: number; max: number } => {
-      const src = readRust(relPath);
-      const idx = src.indexOf(testId);
-      expect(idx, `${relPath} missing ${testId}`).toBeGreaterThan(-1);
-      const windowStart = Math.max(0, src.lastIndexOf('<Q', idx));
-      const slice = src.slice(windowStart, idx + 80);
-      const minMatch = /\bmin=\{(-?[0-9.]+)\}/.exec(slice);
-      const maxMatch = /\bmax=\{(-?[0-9.]+)\}/.exec(slice);
-      expect(minMatch, `${relPath} ${testId} missing literal min`).not.toBeNull();
-      expect(maxMatch, `${relPath} ${testId} missing literal max`).not.toBeNull();
-      return { min: Number(minMatch![1]), max: Number(maxMatch![1]) };
-    };
-
-    // validate() must check each field against its ContractBounds entry, that entry must name the
-    // bounds.rs constants, and the UI literals must sit inside their values.
     const boundsRust = readRust('crates/quire-core/src/model/bounds.rs');
     const boundConst = (name: string): number => {
       const m = new RegExp(`pub const ${name}: f64 = (-?[0-9.]+);`).exec(boundsRust);
@@ -745,51 +877,6 @@ describe('quire-core mirror parity', () => {
       return [boundConst(minConst), boundConst(maxConst)];
     };
 
-    const assertWithin = (ui: { min: number; max: number }, [rMin, rMax]: [number, number], label: string) => {
-      expect(ui.min, `${label} min`).toBeGreaterThanOrEqual(rMin);
-      expect(ui.max, `${label} max`).toBeLessThanOrEqual(rMax);
-    };
-
-    // TypesetTab.tsx bounds vs LayoutSpec::validate()
-    assertWithin(
-      readBounds('web/src/features/ribbon/TypesetTab.tsx', 'input-trim-width'),
-      validatedRange(layoutRust, 'trim_width_mm', 'TRIM_WIDTH_MIN_MM', 'TRIM_WIDTH_MAX_MM'),
-      'trim_width_mm',
-    );
-    assertWithin(
-      readBounds('web/src/features/ribbon/TypesetTab.tsx', 'input-trim-height'),
-      validatedRange(layoutRust, 'trim_height_mm', 'TRIM_HEIGHT_MIN_MM', 'TRIM_HEIGHT_MAX_MM'),
-      'trim_height_mm',
-    );
-    assertWithin(
-      readBounds('web/src/features/ribbon/TypesetTab.tsx', 'input-font-size'),
-      validatedRange(layoutRust, 'font_size_pt', 'FONT_SIZE_MIN_PT', 'FONT_SIZE_MAX_PT'),
-      'font_size_pt',
-    );
-    assertWithin(
-      readBounds('web/src/features/ribbon/TypesetTab.tsx', 'input-indent'),
-      validatedRange(layoutRust, 'indent_em', 'INDENT_MIN_EM', 'INDENT_MAX_EM'),
-      'indent_em',
-    );
-    // LayoutSpec::validate() requires every page margin >= 0 and horizontal/vertical sums to leave
-    // at least `minTextMm` on the page. Verify the Rust anchors and that UI bounds respect >= 0.
-    validatedRange(layoutRust, 'margin_inner_mm', 'MARGIN_MIN_MM', 'MARGIN_H_MAX_MM');
-    const marginMinMm = boundConst('MARGIN_MIN_MM');
-    const minTextMatch = /self\.margin_inner_mm \+ self\.margin_outer_mm > self\.trim_width_mm - ([0-9.]+)/.exec(layoutRust);
-    expect(minTextMatch).not.toBeNull();
-    const minTextMm = Number(minTextMatch![1]);
-    const trimWidthBounds = validatedRange(
-      layoutRust,
-      'trim_width_mm',
-      'TRIM_WIDTH_MIN_MM',
-      'TRIM_WIDTH_MAX_MM',
-    );
-    for (const tid of ['input-margin-inner', 'input-margin-outer', 'input-margin-top', 'input-margin-bottom']) {
-      const b = readBounds('web/src/features/ribbon/TypesetTab.tsx', tid);
-      expect(b.min, tid).toBeGreaterThanOrEqual(marginMinMm);
-      expect(b.max, tid).toBeLessThanOrEqual((trimWidthBounds[1] - minTextMm) / 2);
-    }
-
     // ContractBounds binding: Book Options binds every numeric field through QOptionsField +
     // ContractBounds['layout'], while Inspector and Split bind them directly on their inputs.
     const optionsFieldSrc = readRust('web/src/ui/options/QOptionsField.tsx');
@@ -803,7 +890,7 @@ describe('quire-core mirror parity', () => {
       bounds: TEST_CONTRACT_BOUNDS.layout,
       fontFamilies: ['Liberation Serif'],
       ornaments: ['vine'],
-      initials: ['A'],
+      initialsByLetter: { A: 'A' },
       artworkDiagnostics: [],
       defaultChapterLabel: { before: 'Chapter ', after: '' },
       bookHasGroups: false,
@@ -919,7 +1006,7 @@ describe('quire-core mirror parity', () => {
     const imposeSections = buildImposeOptionsSections({
       bounds: TEST_CONTRACT_BOUNDS.imposition,
       summary: null,
-      totalSheets: 8,
+      minimumSheets: 8,
       previewFresh: true,
       uprightSource: true,
       customSheetForced: false,
@@ -936,7 +1023,6 @@ describe('quire-core mirror parity', () => {
       onEditStack: () => {},
       onCaliperChange: () => {},
       onCustomSigsDraftChange: () => {},
-      onPageRangeDraftChange: () => {},
       onOpenSignaturesMap: () => {},
     });
     const numericImposeBounds: string[] = [];
@@ -998,34 +1084,21 @@ describe('quire-core mirror parity', () => {
     expect(widthTrackSrc).toContain('widthBounds.max');
     const bookPagesControlsSrc = readRust('web/src/features/bookPages/bookPages.options.ts');
     expect(bookPagesControlsSrc).toContain('bounds.page_artwork');
+  });
 
-    // Parse `crates/quire-core/src/impose/plan.rs::sheet_size_slug` directly so every Rust branch
-    // and every SheetControls preset stays in lockstep with `helpers.ts::sheetSizeSlug`.
-    const planRust = readRust('crates/quire-core/src/impose/plan.rs');
-    const slugFnMatch = /pub fn sheet_size_slug\b[\s\S]*?^\}/m.exec(planRust);
-    expect(slugFnMatch, 'missing sheet_size_slug in plan.rs').not.toBeNull();
-    const rustBranches = [
-      ...slugFnMatch![0].matchAll(
-        /near\(w,\s*([0-9.]+)\)\s*&&\s*near\(h,\s*([0-9.]+)\)\s*\{\s*"([^"]+)"\.into\(\)/g,
-      ),
-    ];
-    expect(rustBranches.length).toBeGreaterThanOrEqual(SHEET_PRESETS.length * 2);
-    for (const [, wStr, hStr, expectedSlug] of rustBranches) {
-      expect(
-        sheetSizeSlug({ sheet_width_mm: Number(wStr), sheet_height_mm: Number(hStr) }),
-        `plan.rs ${wStr}x${hStr} -> ${expectedSlug}`,
-      ).toBe(expectedSlug);
+  it('uses exact Rust paper dimensions for selectors and download names in either orientation', () => {
+    for (const { id, long, short } of SHEET_PRESETS) {
+      for (const [w, h] of [[long, short], [short, long]]) {
+        const sheet = { sheet_width_mm: w, sheet_height_mm: h };
+        expect(matchedSheetPresetId(sheet)).toBe(id);
+        expect(sheetSizeSlug(sheet)).toBe(w === long ? id : `${id}-portrait`);
+        for (const [x, y] of [[w - 0.4, h], [w, h + 0.5], [w + 0.125, h - 0.125]]) {
+          const custom = { sheet_width_mm: x, sheet_height_mm: y };
+          expect(matchedSheetPresetId(custom)).toBe('custom');
+          expect(sheetSizeSlug(custom)).toBe(`${x}x${y}mm`);
+        }
+      }
     }
-    for (const preset of SHEET_PRESETS) {
-      expect(sheetSizeSlug({ sheet_width_mm: preset.long, sheet_height_mm: preset.short })).toBe(
-        preset.id,
-      );
-      expect(sheetSizeSlug({ sheet_width_mm: preset.short, sheet_height_mm: preset.long })).toBe(
-        `${preset.id}-portrait`,
-      );
-    }
-    expect(slugFnMatch![0]).toContain('format!("{}x{}mm"');
-    expect(sheetSizeSlug({ sheet_width_mm: 250, sheet_height_mm: 180 })).toBe('250x180mm');
   });
 
   it('matches MISSING_GLYPH_SAMPLE_CAP against crates/quire-core/src/typeset/preflight.rs', () => {
