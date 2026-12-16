@@ -1428,7 +1428,14 @@ pub fn str_contains_cjk(s: &str) -> bool {
     if s.is_ascii() {
         return false;
     }
-    s.chars().any(|ch| {
+    // Every range below starts at or above U+1100, whose UTF-8 form opens with 0xE1. A whole
+    // manuscript is checked after each settings change, so accented letters are never decoded.
+    let mut candidates = s
+        .bytes()
+        .enumerate()
+        .filter(|&(_, byte)| byte >= 0xE1)
+        .filter_map(|(at, _)| s[at..].chars().next());
+    candidates.any(|ch| {
         matches!(
             ch as u32,
             0x1100..=0x11FF

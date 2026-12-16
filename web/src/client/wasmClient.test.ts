@@ -916,7 +916,7 @@ describe('WasmWorkerQuireClient font quarantine', () => {
         const out =
           data.method === 'init'
             ? { result: { version: '2026.12.08' } }
-            : data.method === 'activeUserFontRefs'
+            : data.method === 'activeUserFontRefs' || data.method === 'previewUserFontRefs'
               ? { result: activeRefs() }
               : CORE_TRANSITIONS.has(data.method)
                 ? { result: coreTransition(data.method, data.args) }
@@ -1521,6 +1521,9 @@ describe('WasmWorkerQuireClient font quarantine', () => {
       await client.imposePdf(3);
       const last = sent.filter((m) => m.method === 'activeUserFontRefs').at(-1);
       expect(last?.args).toEqual([3, []]);
+
+      await client.previewChapterSvg(3, 42);
+      expect(sent.filter((m) => m.method === 'previewUserFontRefs').map((m) => m.args)).toEqual([[3, 42]]);
       expect(sent.at(-1)?.method).toBe('finishCompileFontOwner');
       expect(storage.getItem(FONT_QUARANTINE_STORAGE_KEY)).toBeNull();
       await client.dispose();
