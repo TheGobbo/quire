@@ -86,7 +86,8 @@ a:where(:not([data-q-slot])):focus-visible {
   height: 7px;
 }
 
-::-webkit-scrollbar-track {
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
   background: transparent;
 }
 
