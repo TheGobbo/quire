@@ -107,6 +107,17 @@ async function expectNoticesCoverNothing(page: Page, where: string): Promise<voi
   expect([...audit.occludedControls, ...audit.overlayOverlaps], where).toEqual([]);
 }
 
+// A notice can outlast the whole highlight. Check immediately, before it could expire.
+async function expectSpacingChangesClear(page: Page) {
+  expect(await page.locator('[data-testid="toast-ok"]:visible').count()).toBe(0);
+  const changes = page.locator('[data-tutorial-change]');
+  await expect(changes).toHaveCount(2);
+  for (const row of await changes.all()) {
+    await expect(row).toBeInViewport({ ratio: 1 });
+    await expectReachableField(page, (await row.getAttribute('data-testid'))!);
+  }
+}
+
 /** The phone strip must spell out the setting value even while its dialog is open. */
 async function expectStripInstruction(page: Page, value: string) {
   const strip = page.getByTestId('tutorial-strip');
@@ -379,15 +390,7 @@ test.describe('Mobile & phone UX invariants', () => {
     await expectRingOn(page, 'inspector-nudge-preview');
     await page.getByTestId('inspector-nudge-preview').click();
     await applyPreviewedEndings(page);
-    // The Tighten spacing notice sits above the strip at the sheet's foot, never on it.
-    const tightenNotice = page.locator('[data-testid="toast-ok"]:visible').last();
-    await expect(tightenNotice).toBeVisible();
-    await expect
-      .poll(async () => {
-        const [n, s] = [await tightenNotice.boundingBox(), await strip.boundingBox()];
-        return n && s ? Math.round(n.y + n.height - s.y) : null;
-      })
-      .toBeLessThanOrEqual(0);
+    await expectSpacingChangesClear(page);
     await expectNoticesCoverNothing(page, 'step 5 inspector sheet');
     await expectTutorialStepDone(page, 5);
 
@@ -1434,6 +1437,27 @@ async function expectWholeWords(label: Locator) {
     return split;
   });
   expect(broken, label.toString()).toEqual([]);
+}
+
+for (const locale of ['de', 'es']) {
+  test.describe(`Spacing feedback on a short phone (${locale})`, () => {
+    test.use({ locale, hasTouch: true });
+
+    test('both changed chapters stay readable during the highlight', async ({ page }) => {
+      await openStudio(page, { width: 320, height: 568 });
+      await startTutorialFromWelcome(page);
+      await page.getByTestId('tutorial-step-button').tap();
+      await page.getByTestId('tutorial-step-list').getByRole('option').nth(4).tap();
+      await expectRingOn(page, 'status-inspector-toggle');
+      await page.getByTestId('status-inspector-toggle').tap();
+      // This is the first Inspector visit. It opens every section with findings.
+      await expect(page.getByTestId('inspector-tab-trailing')).toHaveAttribute('aria-expanded', 'true');
+      await page.getByTestId('inspector-nudge-apply').tap();
+      await expect(page.getByTestId('tutorial-result')).toContainText('2 → 0', { timeout: 40_000 });
+      await expectRingOn(page, 'tutorial-next');
+      await expectSpacingChangesClear(page);
+    });
+  });
 }
 
 for (const locale of ['fr', 'de']) {
