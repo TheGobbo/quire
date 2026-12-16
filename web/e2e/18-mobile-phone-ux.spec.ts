@@ -1472,6 +1472,39 @@ for (const locale of ['de', 'es']) {
       }).toBe(0);
       await expect.poll(() => spacingChangesClear(page)).toBe(true);
     });
+
+    test('a short landscape window leaves room for the Inspector, the status bar and Next', async ({ page }) => {
+      await tightenOnShortPhone(page);
+      await page.setViewportSize({ width: 568, height: 320 });
+      const tab = page.getByTestId('ribbon-tab-typeset');
+      await expect(tab).toHaveAttribute('aria-expanded', 'false');
+      const body = page.getByTestId('craft-inspector-body');
+      const status = page.getByTestId('status-bar');
+      const strip = page.getByTestId('tutorial-strip');
+      await expect(strip).toBeVisible();
+      for (const box of [await body.boundingBox(), await strip.boundingBox()]) {
+        expect(box!.y + box!.height).toBeLessThanOrEqual((await status.boundingBox())!.y + 1);
+      }
+      await expect(status).toBeInViewport({ ratio: 1 });
+      const row = (await page.locator('[data-tutorial-change]').first().boundingBox())!;
+      expect((await body.boundingBox())!.height, 'a changed chapter fits in the Inspector').toBeGreaterThanOrEqual(row.height);
+      const tune = page.locator('[data-tutorial-change]:not([aria-current]) [data-tutorial-target^="override-tune-"]').first();
+      await expectRingOn(page, (await tune.getAttribute('data-tutorial-target'))!);
+      for (const control of [tune, page.getByTestId('tutorial-next')]) {
+        const reached = await control.evaluate((el) => {
+          const r = el.getBoundingClientRect();
+          return el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+        });
+        expect(reached, `${control} can be pressed in place`).toBe(true);
+      }
+      // The fold is not a saved preference: a tab shows the ribbon, and it stays while the Inspector is closed.
+      await tab.click();
+      await expect(tab).toHaveAttribute('aria-expanded', 'true');
+      await page.getByTestId('craft-inspector-close').click();
+      await expect(tab).toHaveAttribute('aria-expanded', 'true');
+      await page.getByTestId('status-inspector-toggle').click();
+      await expect(tab).toHaveAttribute('aria-expanded', 'false');
+    });
   });
 }
 
