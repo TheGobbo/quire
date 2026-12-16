@@ -269,6 +269,7 @@ example top bar tabs over the title at narrow widths. Look at the screenshot for
 | `assets-dialog` | File | `ribbon-manage-assets` |
 | `assets-remove-inuse-confirm`, `assets-overwrite-confirm` | File | inside `assets-dialog` |
 | `tutorial-confirm-dialog` | File | `ribbon-tutorial-book` (book open) |
+| `tutorial-remove-dialog` | Landing, tutorial intro | `welcome-tutorial-remove` (tutorial in progress) or `tutorial-cancel` |
 | `replace-book-confirm` | File, top bar | `ribbon-open-file`, `ribbon-close-book`, or `btn-close-book-home` (unsaved book) |
 | `combine-import-dialog` (Combine Manuscripts) | File, landing | two or more files at once into `input-import-file` (landing or `ribbon-open-file`), or a drop |
 | `welcome-format-guide` | landing (first visit) | `welcome-format-guide-toggle` |
@@ -383,9 +384,13 @@ previews, and anything a bookbinder would not trust.
    the one-line strip (`tutorial-strip`) layered at the foot of an open dialog. The first two
    cards should keep page turns and keyboard shortcuts out of the book. Check the step count
    throughout. Activate the current row to locate its control, then use the control itself.
-   Discard a mistaken paragraph edit, remove only PIZZA, and save. Check that the result waits
-   for Next. Inspect a real widow and orphan, restore protection and compare the same spread
-   before fixing short chapter endings. Hold Enter on Next and verify it cannot also skip a step.
+   Find PIZZA in the first sentence on Spread, discard a mistaken edit in Text and save just
+   the deletion. Compare the real quotes before and after Smart Typography. Each change waits
+   for Next. Inspect a real widow and orphan, replay the marks and restore protection on the
+   same spread before fixing short chapter endings. Verify the marks never enter print output.
+   Check the center fold as soon as Sheets opens. Hold Enter on Next and verify it cannot also
+   skip a step. Try both finish choices and return from a cancelled close. Cancel a fresh lesson
+   and remove a paused one. An empty shelf offers both Open File and the tutorial again.
    Close the guide mid-way and reopen it from the top-bar toggle (`btn-tutorial`). Repeat with
    Skip step (`tutorial-next`) during pending work. Check the dock, strip, ring and notices stay
    clear of the target control and any live preview (`overlayOverlaps` with `target: "watch"`).

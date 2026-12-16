@@ -33,7 +33,8 @@ export interface LandingModel {
 export function deriveLanding(input: LandingInput): LandingModel {
   const { entries, progress, recoveredDraft, usage, native } = input;
 
-  if (entries.length === 0 && !progress && !recoveredDraft) {
+  // A finished tutorial leaves a done record. With nothing on the shelf, that is a first visit again.
+  if (entries.length === 0 && progress?.status !== 'active' && !recoveredDraft) {
     return {
       mode: 'first-visit',
       tutorial: 'start',

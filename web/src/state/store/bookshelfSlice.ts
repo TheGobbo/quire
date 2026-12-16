@@ -380,7 +380,17 @@ export function createBookshelfSlice(
         const seq = rt.draftWriteSeq;
         const targetKey = bookKey ?? entry?.bookKey;
         const res = await shelf.delete(projectId, targetKey);
-        if (rt.disposed || get().projectGen !== gen) return false;
+        if (rt.disposed) return false;
+        if (get().projectGen !== gen) {
+          // The book open now keeps its own save state. Only the deleted copy's tutorial record goes.
+          if (res.kind === 'deleted' || res.kind === 'not_found') {
+            forgetTutorialBook(
+              deps.localStorage, set, get().tutorialProgress, projectId, targetKey, get().tutorialBookOpen,
+            );
+            await h.refreshShelfState();
+          }
+          return false;
+        }
         if (activeBrowserBook && res.kind !== 'deleted' && res.kind !== 'not_found' && get().browserSave === 'pending') {
           const book = get().structure;
           if (book) h.scheduleDraftSnapshot(book.title, book.asset_bytes);
@@ -458,6 +468,13 @@ export function createBookshelfSlice(
       if (res.kind === 'locked_by_other_tab') {
         h.pushToast('warn', deps.i18n.t('toast.draftOpenInAnotherTab'));
         return;
+      }
+      if (res.kind === 'deleted' || res.kind === 'not_found') {
+        // A draft carries no library key, so this never matches a library book.
+        const { bookshelf, tutorialProgress, tutorialBookOpen } = get();
+        if (!bookshelf.some((b) => matchesTutorialBook(tutorialProgress, b.id, b.bookKey))) {
+          forgetTutorialBook(deps.localStorage, set, tutorialProgress, targetId, undefined, tutorialBookOpen);
+        }
       }
       await h.refreshNativeRecoveryDraft();
     },

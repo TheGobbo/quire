@@ -77,6 +77,26 @@
   pointer-events: none;
 }
 
+/* Screen-only mark over a widow or orphan. With reduced motion it stays still until the reader
+   leaves the spread, because global.css would end the fade at once. */
+.breakWash {
+  position: absolute;
+  pointer-events: none;
+  border-radius: var(--q-radius-xs);
+  outline: 1px solid color-mix(in srgb, var(--q-figure-accent) 50%, transparent);
+  background: color-mix(in srgb, var(--q-figure-accent) 24%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--q-figure-accent) 12%, transparent);
+}
+
+@keyframes break-wash {
+  0%, 100% { opacity: 0; }
+  9%, 70% { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .breakWash { animation: break-wash 3.2s ease-out both; }
+}
+
 /* Padding matches STAGE_PAD in canvasHooks.ts: the bottom keeps the canvas pill clear. */
 .spreadBook {
   display: flex;

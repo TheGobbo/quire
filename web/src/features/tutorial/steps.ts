@@ -184,11 +184,12 @@ function inspectorRing(
   s: TutorialSlice,
   section: 'trailing' | 'widows',
   target?: string,
+  fallback?: string,
 ): readonly string[] {
   if (!s.inspectorOpen) return ['status-inspector-toggle'];
   if (!s.diagnostics) return ['inspector-compile-btn'];
   if (!target || !s.inspectorOpenSections.includes(section)) return [`inspector-tab-${section}`];
-  return [target];
+  return fallback && fallback !== target ? [target, fallback] : [target];
 }
 
 function showsFinding(s: TutorialSlice, findings: readonly { page: number }[]): boolean {
@@ -196,6 +197,26 @@ function showsFinding(s: TutorialSlice, findings: readonly { page: number }[]): 
   const total = s.diagnostics.total_pages;
   const shown = spreadStart(s.activeSpreadPage, total);
   return findings.some((p) => spreadStart(p.page, total) === shown);
+}
+
+// Findings arrive in reading order. Earlier edits can leave extra widows before the
+// spread where the reader can compare both kinds of break at once.
+function breakIndex(diagnostics: TutorialSlice['diagnostics']) {
+  if (!diagnostics) return 0;
+  const { widows_and_orphans: issues, total_pages: pages } = diagnostics;
+  const pair = issues.findIndex((line, i) => {
+    const next = issues[i + 1];
+    return next && line.kind !== next.kind && spreadStart(line.page, pages) === spreadStart(next.page, pages);
+  });
+  return Math.max(0, pair);
+}
+
+export function breakExamples(diagnostics: NonNullable<TutorialSlice['diagnostics']>, page: number) {
+  const { widows_and_orphans: issues, total_pages: pages } = diagnostics;
+  const onSpread = (at: number) => issues.filter((line) => spreadStart(line.page, pages) === spreadStart(at, pages));
+  const current = onSpread(page);
+  if (current.length || !issues.length) return current;
+  return onSpread(issues[breakIndex(diagnostics)].page);
 }
 
 /** Keep the affected spread in view across both compiles of the page-break comparison. */
@@ -206,6 +227,19 @@ export function comparingPageBreaks(tutorialStep: number | null): boolean {
 function guardRing(s: TutorialSlice, env: RingEnv, enabled: boolean): readonly string[] {
   const ready = s.volumeSettings?.layout.widow_orphan_control === enabled;
   return ribbonCommand(s, env, 'typeset', ready ? 'ribbon-compile-book' : 'switch-widow-control');
+}
+
+/** Put the evidence on screen as soon as Sheets opens, including a direct jump to Download. */
+export function showSewingMarks(s: StudioStore, m: SampleManifest) {
+  const imposed = selectCurrentSheets(s);
+  if (!imposed?.plan) return;
+  const { plan, imposition: spec } = imposed;
+  const center = plan.sheets_per_sig[0];
+  const showMarks = center && spec.duplex_mode !== 'fronts_only' && spec.sewing_marks.mode === m.expected.sewingMode;
+  if (s.canvasView !== 'imposed') s.switchCanvasView('imposed', { syncPosition: !showMarks });
+  if (!showMarks) return;
+  const side = encodeOutputSide(center, 'back', plan.total_sheets, spec.duplex_mode, spec.reverse_manual_backs);
+  if (side !== s.activeSheetIndex) s.setActiveSheetIndex(side);
 }
 
 export const STEPS: readonly TutorialStep[] = [
@@ -240,16 +274,16 @@ export const STEPS: readonly TutorialStep[] = [
     body: 'tutorial.step.edit.body',
     teaches: ['paragraph_edit', 'ribbon_tab', 'smart_typography'],
     requires: ['text_view'],
-    // Opens Chapter I in the current view: the spread moves to its first page and its text loads,
-    // so Text view opens on the marked paragraph.
+    // Show the mistake on the page before asking the reader to open Text.
     starter: async (get) => {
+      get().switchCanvasView('spread', { syncPosition: false });
       const first = firstChapterId(get());
       if (first !== null) await get().selectNode(first, false);
     },
     rows: [
       {
         id: 'edit.fixParagraph',
-        label: 'tutorial.row.fixParagraph',
+        label: 'edit.removeMeHint',
         done: (s, { manifest }) => markerRemoved(s, manifest),
         // Reading another chapter does not undo the saved fix. A text revision needs fresh proof.
         recheck: (s, previous) =>
@@ -274,7 +308,8 @@ export const STEPS: readonly TutorialStep[] = [
       },
       {
         id: 'edit.applySmart',
-        label: 'edit.applySmart',
+        label: 'tutorial.row.openSmart',
+        labelParams: { tool: 'edit.smartTypography', tab: 'ribbon.tab.edit' },
         done: (s, { starter }) => s.smartTypographyCount > starter.smartTypographyCount,
         ring: (s, env) =>
           s.rightToolPanel === 'smart' && s.canvasView === 'edit'
@@ -389,7 +424,8 @@ export const STEPS: readonly TutorialStep[] = [
         },
         ring: (s, env) => s.volumeSettings?.layout.widow_orphan_control
           ? guardRing(s, env, false)
-          : inspectorRing(s, 'widows', 'widow-page-0'),
+          // The list can be capped before the preferred pair in an extensively edited sample.
+          : inspectorRing(s, 'widows', `widow-page-${breakIndex(s.diagnostics)}`, 'widow-page-0'),
       },
       {
         id: 'inspect.enableWidowControl',
@@ -515,16 +551,7 @@ export const STEPS: readonly TutorialStep[] = [
       if (!isCurrent()) return;
       const imposed = selectCurrentSheets(get()) ?? (await get().imposeActiveVolume());
       if (!isCurrent()) return;
-      const plan = imposed?.plan;
-      const spec = imposed?.imposition;
-      if (!plan || !spec) return;
-      // Only move to the centre sheet if its back actually shows the sewing marks.
-      const center = plan.sheets_per_sig[0];
-      const showMarks = center && spec.duplex_mode !== 'fronts_only' && spec.sewing_marks.mode === m.expected.sewingMode;
-      if (get().canvasView !== 'imposed') get().switchCanvasView('imposed', { syncPosition: !showMarks });
-      if (!showMarks) return;
-      const side = encodeOutputSide(center, 'back', plan.total_sheets, spec.duplex_mode, spec.reverse_manual_backs);
-      if (side !== get().activeSheetIndex) get().setActiveSheetIndex(side);
+      if (imposed) showSewingMarks(get(), m);
     },
     rows: [
       {
@@ -568,7 +595,7 @@ export const STEPS: readonly TutorialStep[] = [
       {
         id: 'search.chooseTrim',
         label: 'tutorial.row.chooseCommand',
-        labelParams: { command: 'palette.cmd.trim.label' },
+        labelParams: { value: 'tutorial.trim', command: 'palette.cmd.trim.label' },
         // Choosing Trim size in search closes it and points at the trim preset, which leaves the
         // pointer in `spotlight` for a few seconds: search is closed and its answer is on screen.
         done: (s) => s.activeModal === null && s.spotlight?.selector === TRIM_SPOTLIGHT,

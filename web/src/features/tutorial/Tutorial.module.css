@@ -78,7 +78,7 @@
   display: flex;
   flex-direction: column;
   /* Leave the chapter heading, marker and editable opening lines visible on short phones. */
-  max-height: clamp(45dvh, 100dvh - 360px, 58dvh);
+  max-height: clamp(39dvh, 100dvh - 360px, 58dvh);
   color: var(--q-ink-primary);
   background: var(--q-bg-surface);
   border-block-start: var(--q-border-w) solid var(--q-border-strong);
@@ -152,6 +152,7 @@
 
 /* The rail shares its header centre with the editor and review panes. */
 .rail .scroll {
+  flex: 0 1 auto;
   padding-block-start: var(--q-space-2);
 }
 
@@ -258,8 +259,7 @@
   margin-block: var(--q-space-1);
 }
 
-.phoneDock .progress,
-.pin .progress {
+.phoneDock .progress {
   margin: 0;
 }
 
@@ -289,7 +289,8 @@
   box-shadow: none;
 }
 
-.text {
+.text,
+.excerptLead {
   margin: 0;
   font-size: var(--q-text-md);
   line-height: var(--q-leading-md);
@@ -298,7 +299,8 @@
 
 /* Emphasise the setting value wherever its row appears. */
 .value {
-  color: var(--q-accent);
+  color: var(--q-ink-primary);
+  font-size: var(--q-text-md);
   font-weight: var(--q-weight-strong);
 }
 
@@ -331,15 +333,13 @@
   color: var(--q-ok);
 }
 
-.views,
-.diff {
+.views {
   display: grid;
   margin: 0;
   gap: var(--q-space-3);
 }
 
-.views dt,
-.diff dt {
+.views dt {
   display: flex;
   align-items: center;
   gap: var(--q-space-2);
@@ -377,29 +377,54 @@
 }
 
 .result {
+  display: grid;
+  gap: var(--q-space-2);
   color: var(--q-ink-primary);
   line-height: var(--q-leading-md);
   font-size: var(--q-text-md);
+  font-weight: var(--q-weight-regular);
 }
 
-.diff {
-  margin-top: var(--q-space-2);
-  gap: var(--q-space-1);
+.result .replay {
+  justify-self: start;
+  color: var(--q-accent);
 }
 
-.diff dt {
-  font-size: var(--q-text-sm);
-  color: var(--q-ink-secondary);
+.phoneDock :is(.excerptLead, .excerptTail) {
+  display: none;
 }
 
-.diff dd {
+.result strong {
+  font-weight: var(--q-weight-strong);
+}
+
+.excerpt {
   margin: 0;
+  border-inline-start: var(--q-border-w-strong) solid var(--q-accent);
+  padding: var(--q-space-1) var(--q-space-3);
   font-family: var(--q-font-display);
   font-size: var(--q-text-lg);
+  line-height: var(--q-leading-lg);
+  color: var(--q-ink-primary);
 }
 
-.diff del {
+.excerpt mark {
+  background: var(--q-selected-bg);
+  color: var(--q-ink-primary);
+  font-weight: var(--q-weight-strong);
+  box-shadow: 0 var(--q-border-w) 0 var(--q-accent);
+}
+
+.excerpt del {
   color: var(--q-danger);
+}
+
+.glyphs {
+  display: flex;
+  align-items: center;
+  gap: var(--q-space-4);
+  font-size: var(--q-text-display);
+  line-height: var(--q-leading-display);
 }
 
 .check[aria-current] {
@@ -418,23 +443,21 @@
   padding: var(--q-space-1) var(--q-space-2);
   text-align: start;
   white-space: normal;
-  font-size: inherit;
+  font-size: var(--q-text-md);
   font-weight: var(--q-weight-regular);
   color: var(--q-ink-primary);
-  line-height: var(--q-leading-sm);
+  line-height: var(--q-leading-md);
 }
 
 .check .locate {
   flex-direction: column;
   align-items: start;
   padding-block: var(--q-space-2);
-  font-size: var(--q-text-md);
-  background-color: var(--q-selected-bg);
-  border-color: var(--q-selected-edge);
+  border-color: var(--q-border-subtle);
 }
 
 .check .locate:hover:not(:disabled) {
-  background-color: var(--q-accent-active-subtle);
+  background-color: var(--q-bg-hover);
 }
 
 .show {
@@ -453,20 +476,20 @@
 
 .phoneDock .show {
   flex-direction: column;
+  max-width: 35%;
 }
 
-.phoneDock .checks[data-review] {
+.checks[data-review] {
   display: none;
 }
 
 .stripTask .locate,
 .pinTask .locate {
-  color: var(--q-accent);
-  font-weight: var(--q-weight-strong);
   padding-inline: var(--q-space-1);
 }
 
-.strip .pips:has(> :nth-child(8)) {
+.strip .pips:has(> :nth-child(8)),
+.strip[data-phone] .pips {
   display: none;
 }
 
@@ -583,10 +606,11 @@
   margin-inline-start: 0;
 }
 
-/* The finish footer wraps: when both labels do not fit the rail they stack full width. */
+/* Keep the two exit choices readable even in a translated, narrow dock. */
 .foot[data-finish],
 .pinFoot[data-finish] {
-  flex-wrap: wrap;
+  flex-direction: column;
+  align-items: stretch;
 }
 
 .foot[data-finish] > *,
@@ -618,35 +642,6 @@
   color: var(--q-accent);
 }
 
-.tipLine {
-  margin: 0;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  justify-content: center;
-  font-size: var(--q-text-sm);
-  color: var(--q-ink-secondary);
-}
-
-.tipIcon {
-  flex: none;
-  color: var(--q-ink-secondary);
-}
-
-.kbd {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 6px;
-  border: 1px solid var(--q-border-strong);
-  border-bottom-width: 2px;
-  border-radius: var(--q-radius-sm);
-  font-family: var(--q-font-mono);
-  font-size: var(--q-text-xs);
-  color: var(--q-ink-primary);
-  background: var(--q-bg-surface);
-}
-
 /* Strip */
 
 .strip {
@@ -657,7 +652,7 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  height: 42px;
+  min-height: 42px;
   min-width: 0;
   margin: 0;
   padding: 0 6px 0 14px;
@@ -691,12 +686,6 @@
   overflow-wrap: anywhere;
 }
 
-@media (max-width: 360px) {
-  .strip[data-phone] .pips {
-    display: none;
-  }
-}
-
 .stripSpacer {
   flex: none;
   height: 42px;
@@ -727,8 +716,8 @@
 .stripTask {
   flex: 1;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
+  overflow-wrap: anywhere;
   font-size: var(--q-text-sm);
   font-weight: var(--q-weight-strong);
   color: var(--q-ink-primary);
@@ -739,6 +728,30 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
+}
+
+.stripTask .result {
+  display: block;
+}
+
+.stripTask .result > span + span::before {
+  content: ' ';
+}
+
+.strip[data-phone]:has(.stripNav[data-finish]) :is(.stripStep, .stripTask) {
+  display: none;
+}
+
+.strip[data-phone] .stripNav[data-finish] {
+  flex: 1;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.stripNav[data-finish] > * {
+  flex: 1 1 auto;
+  white-space: normal;
+  justify-content: center;
 }
 
 .stripNav .next {
@@ -768,7 +781,7 @@
   inset-inline-start: 0;
   width: auto;
   /* Leave the chapter heading, marker and editable opening lines visible on short phones. */
-  max-height: clamp(45dvh, 100dvh - 360px, 58dvh);
+  max-height: clamp(39dvh, 100dvh - 360px, 58dvh);
 }
 
 /* Keep the guide cut out of the shade whether it sits in the layout or above a dialog. */

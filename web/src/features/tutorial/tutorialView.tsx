@@ -9,26 +9,24 @@ import {
   ChevronUp,
   Eye,
   Fleuron,
-  FolderOpen,
   GraduationCap,
-  Search,
   X,
 } from '@/ui/icons';
+import { TutorialRemoval } from '@/features/landing/TutorialRemoval';
+import type { QuoteExample } from './editEvidence';
 import { SAMPLE_MANIFEST } from './manifest';
 import { OrientationCard, type Orientation } from './Orientation';
 import type { ParagraphPractice } from './useParagraphPractice';
-import { STEPS, type TutorialRow, type TutorialStep } from './steps';
+import { STEPS, type TutorialRow, type TutorialSlice, type TutorialStep } from './steps';
 import styles from './Tutorial.module.css';
 
 /**
- * Presentational pieces of the tutorial guide. Every piece renders from props alone, so the
- * dock, the pinned card, the strip and the phone sheet share one body and the invariants (no
- * numbered marks, no callouts) can be checked without a browser.
+ * The dock, the pinned card, the strip and the phone sheet share the same instructions
+ * and results. Only the placement and the amount of surrounding context change.
  */
 
 export type MarkState = 'done' | 'current' | 'upcoming';
 
-/** Item states for a list where the first `current` items are done. */
 /** Marks for `count` rows with `current` passed; a `skipped` row keeps its unticked mark. */
 export function markStates(count: number, current: number, skipped: readonly number[] = []): MarkState[] {
   return Array.from({ length: count }, (_, i) =>
@@ -36,35 +34,18 @@ export function markStates(count: number, current: number, skipped: readonly num
   );
 }
 
-export function rowLabel(t: Translate, row: TutorialRow): string {
-  const params = row.labelParams
-    ? Object.fromEntries(Object.entries(row.labelParams).map(([name, key]) => [name, t(key)]))
-    : undefined;
-  return t(row.label, params);
-}
-
-/** Marks the setting value the learner must pick, apart from the control labels around it. */
-function ValueMark({ children }: { children: ReactNode }) {
-  return <span className={styles.value}>{children}</span>;
-}
-
-/** A row's label with its `{value}` placeholder rendered as the marked value. */
-function RowText({ row }: { row: TutorialRow }) {
+// Translate the sentence as a whole. Only the requested choices and literal text get quotes.
+function RowText({ row, label = row.label }: { row: TutorialRow; label?: MessageKey }) {
   const { t } = useI18n();
-  const valueKey = row.labelParams?.value;
-  if (!valueKey) return <>{rowLabel(t, row)}</>;
-  const slot = '\u0000';
-  const params = Object.fromEntries(
-    Object.entries(row.labelParams ?? {}).map(([name, key]) => [name, name === 'value' ? slot : t(key)]),
-  );
-  const [before, after = ''] = t(row.label, params).split(slot);
-  return (
-    <>
-      {before}
-      <ValueMark>{t(valueKey)}</ValueMark>
-      {after}
-    </>
-  );
+  return t(label).split(/\{(\w+)\}/u).map((part, i) => {
+    if (i % 2 === 0) return part;
+    const key = row.labelParams?.[part];
+    const text = part === 'marker' ? SAMPLE_MANIFEST.markerText : key && t(key);
+    if (!text) return `{${part}}`;
+    return part === 'value' || part === 'command' || part === 'marker'
+      ? <strong key={i} className={styles.value}>{t('tutorial.literal', { text })}</strong>
+      : text;
+  });
 }
 
 /** The search shortcut as the learner's keyboard labels it. */
@@ -85,13 +66,18 @@ export interface GuideState {
   result: MessageKey | null;
   breaks?: readonly WidowOrphanIssue[];
   practice?: ParagraphPractice['phase'];
+  quotes?: QuoteExample;
+  hasMarker?: boolean;
+  reviewing?: boolean;
+  options?: NonNullable<TutorialSlice['activeModal']>['kind'];
+  exported?: boolean;
   changingBook?: boolean;
   /** Rows of the current step that passed, in order. */
   latched: number;
   /** Rows below `latched` the learner never did (the step was completed another way). */
   skipped: readonly number[];
   listOpen: boolean;
-  /** Touch input: the search step and the finish tip name the search icon, not a shortcut. */
+  /** Touch input: the search step names the icon instead of a shortcut. */
   coarse: boolean;
   /** A Mac: the search shortcut reads Cmd+K, not Ctrl+K. */
   mac: boolean;
@@ -101,11 +87,12 @@ export interface GuideActions {
   back: () => void;
   next: () => void;
   locate: () => void;
+  showLines?: () => void;
   close: () => void;
   toggleList: () => void;
   jump: (index: number) => void;
   done: () => void;
-  importFile: (() => void) | undefined;
+  bookshelf: (() => void) | undefined;
 }
 
 function stepAt(index: number): TutorialStep | null {
@@ -139,9 +126,20 @@ function Instruction({ row, state, locate, compact }: {
   const { t } = useI18n();
   const practice = row.id === 'edit.fixParagraph' && state.practice;
   const text = () => {
+    if (row.id === 'typeset.compile' && state.options === 'bookOptions') {
+      return t('tutorial.row.closeOptions', { name: t('typeset.bookOptions') });
+    }
+    if (row.id === 'impose.imposeSheets' && state.options === 'imposeOptions') {
+      return t('tutorial.row.closeOptions', { name: t('impose.optionsButton') });
+    }
+    if (row.id === 'edit.applySmart' && state.reviewing) {
+      return compact ? t('edit.applySmart') : t('tutorial.row.compare', {
+        now: t('edit.resultViewNow'), after: t('edit.resultViewAfter'),
+      });
+    }
     switch (practice) {
-      case 'open': return t('tutorial.row.openText');
-      case 'remove': return t(state.coarse ? 'tutorial.row.fixParagraph' : 'tutorial.deleteSelection');
+      case 'open': return <RowText row={row} label="tutorial.row.openText" />;
+      case 'remove': return <RowText row={row} label={state.coarse ? row.label : 'tutorial.deleteSelection'} />;
       case 'wrong': return t('tutorial.wrongEdit');
       case 'undo': return t('topbar.undo');
       case 'saving':
@@ -168,33 +166,79 @@ function Instruction({ row, state, locate, compact }: {
   );
 }
 
-function resultText(t: Translate, message: MessageKey, issues?: readonly WidowOrphanIssue[]) {
-  if (message !== 'tutorial.result.break' || !issues) return t(message);
-  if (!issues.length) return t('inspector.noWidows');
-  const widow = issues.find((issue) => issue.kind === 'widow');
-  const orphan = issues.find((issue) => issue.kind === 'orphan');
-  return widow && orphan
-    ? t('tutorial.result.breakPages', { widow: widow.page, orphan: orphan.page })
-    : t(message);
+function MarkerExcerpt({ saved = false }: { saved?: boolean }) {
+  const { markerParagraph, markerText } = SAMPLE_MANIFEST;
+  const [left, right] = markerParagraph.split(markerText);
+  const [role, purchase] = right.split(',');
+  return (
+    <blockquote className={styles.excerpt} lang="en">
+      {left}{saved ? <del>{markerText}</del> : <mark>{markerText}</mark>}{role}
+      <span className={styles.excerptTail}>,{purchase}</span>…
+    </blockquote>
+  );
 }
 
-function LessonResult({ message, breaks }: { message: MessageKey; breaks?: GuideState['breaks'] }) {
-  const { t } = useI18n();
-  const saved = message === 'tutorial.result.saved';
-  const { markerParagraph, markerText } = SAMPLE_MANIFEST;
-  const [before, after] = markerParagraph.split(markerText);
-  const left = before.trimEnd().split(' ').at(-1);
-  const right = after.trimStart().split(' ').slice(0, 2).join(' ');
+function QuoteExcerpt({ quote, applied = false }: { quote: QuoteExample; applied?: boolean }) {
   return (
-    <div role="status" data-testid="tutorial-result" className={styles.result}>
-      {resultText(t, message, breaks)}
-      {saved && (
-        <dl className={styles.diff}>
-          <dt>{t('tutorial.before')}</dt><dd>…{left} <del>{markerText}</del> {right}…</dd>
-          <dt>{t('tutorial.after')}</dt><dd>…{left} {right}…</dd>
-        </dl>
+    <blockquote className={styles.excerpt} lang="en">
+      {applied && (
+        <span className={styles.glyphs} aria-hidden="true">
+          <del>&quot; &quot;</del><ArrowRight size={20} /><strong>{quote.open} {quote.close}</strong>
+        </span>
       )}
-    </div>
+      <mark>{quote.open}</mark>{quote.words}<mark>{quote.close}</mark>{quote.attribution}…
+    </blockquote>
+  );
+}
+
+function LessonContext({ step, state }: { step: TutorialStep; state: GuideState }) {
+  const { t } = useI18n();
+  if (step.id === 'inspect' && state.latched > 0) return null;
+  if (step.id === 'edit') {
+    if (state.practice === 'open' && !state.latched && state.hasMarker) return (
+      <>
+        <p className={styles.excerptLead}>{t('tutorial.strayWord')}</p>
+        <MarkerExcerpt />
+      </>
+    );
+    if (step.rows[state.latched]?.id !== 'edit.applySmart' || state.reviewing || !state.quotes) return null;
+    return (
+      <>
+        <p className={styles.text}>{stepBody(t, step, state)}</p>
+        <QuoteExcerpt quote={state.quotes} />
+      </>
+    );
+  }
+  return <p className={styles.text}>{stepBody(t, step, state)}</p>;
+}
+
+function LessonResult({ state, compact = false, showLines }: {
+  state: GuideState;
+  compact?: boolean;
+  showLines?: () => void;
+}) {
+  const { t } = useI18n();
+  const { result, quotes, breaks } = state;
+  if (!result) return null;
+  const changedQuotes = result === 'tutorial.result.edit' && quotes;
+  const lines = result === 'tutorial.result.break' && breaks;
+  const widow = lines && lines.find((issue) => issue.kind === 'widow');
+  const orphan = lines && lines.find((issue) => issue.kind === 'orphan');
+  const summary = changedQuotes ? t('tutorial.result.quotes')
+    : lines && !lines.length ? t('inspector.noWidows') : t(result);
+  const Container = compact ? 'span' : 'div';
+  return (
+    <Container role="status" data-testid="tutorial-result" className={styles.result}>
+      {widow && <span><strong>{t('tutorial.widow', { page: widow.page })}</strong> {t('tutorial.widowLine')}</span>}
+      {orphan && <span><strong>{t('tutorial.orphan', { page: orphan.page })}</strong> {t('tutorial.orphanLine')}</span>}
+      {!widow && !orphan && summary}
+      {!compact && result === 'tutorial.result.saved' && <MarkerExcerpt saved />}
+      {!compact && changedQuotes && <QuoteExcerpt quote={quotes} applied />}
+      {lines && showLines && (
+        <QButton variant="ghost" size="xs" icon={<Eye size={14} />} testId="tutorial-show-lines"
+          className={styles.replay} onClick={showLines}>{t('tutorial.showLines')}</QButton>
+      )}
+    </Container>
   );
 }
 
@@ -260,14 +304,15 @@ export function RowPips({
   );
 }
 
-function CurrentTask({ step, state, actions, expanded }: {
+function CurrentTask({ step, state, actions, expanded, pin }: {
   step: TutorialStep;
   state: GuideState;
   actions: GuideActions;
   expanded?: boolean;
+  pin?: boolean;
 }) {
   const { t } = useI18n();
-  if (state.result) return <span role="status">{resultText(t, state.result, state.breaks)}</span>;
+  if (state.result) return <LessonResult state={state} compact showLines={pin ? actions.showLines : undefined} />;
   const row = step.rows[state.latched];
   if (!row) return <>{t(step.title)}</>;
   return expanded ? <RowText row={row} /> : <Instruction row={row} state={state} locate={actions.locate} compact />;
@@ -396,7 +441,7 @@ function NextButton({ state, actions }: { state: GuideState; actions: GuideActio
 
 function BackButton({ state, actions }: { state: GuideState; actions: GuideActions }) {
   const { t } = useI18n();
-  if (state.orientation === 'intro') return null;
+  if (state.orientation === 'intro') return <TutorialRemoval intro />;
   return (
     <QButton
       variant="ghost"
@@ -414,25 +459,18 @@ function FinishButtons({ actions }: { actions: GuideActions }) {
   const { t } = useI18n();
   return (
     <>
-      <QButton variant="ghost" size="sm" testId="tutorial-finish-done" onClick={actions.done}>
-        {t('tutorial.finish.done')}
+      <QButton variant="primary" size="sm" testId="tutorial-finish-shelf"
+        disabled={!actions.bookshelf} onClick={actions.bookshelf}>
+        {t('tutorial.finish.shelf')}
       </QButton>
-      <QButton
-        variant="primary"
-        size="sm"
-        icon={<FolderOpen size={16} />}
-        className={styles.next}
-        testId="tutorial-finish-import"
-        disabled={!actions.importFile}
-        onClick={actions.importFile}
-      >
-        {t('file.openFile')}
+      <QButton variant="ghost" size="sm" testId="tutorial-finish-explore" onClick={actions.done}>
+        {t('tutorial.finish.explore')}
       </QButton>
     </>
   );
 }
 
-export function FinishCard({ coarse, mac }: { coarse: boolean; mac: boolean }) {
+export function FinishCard({ exported }: { exported?: boolean }) {
   const { t } = useI18n();
   return (
     <div className={styles.finish} data-testid="tutorial-finish">
@@ -440,14 +478,7 @@ export function FinishCard({ coarse, mac }: { coarse: boolean; mac: boolean }) {
       <h2 className={styles.title} tabIndex={-1} data-tutorial-title="" data-testid="tutorial-title">
         {t('tutorial.finish.title')}
       </h2>
-      <p className={styles.tipLine}>
-        {coarse ? (
-          <Search size={14} className={styles.tipIcon} />
-        ) : (
-          <kbd className={styles.kbd}>{searchShortcut(t, mac)}</kbd>
-        )}
-        <span>{t('palette.title')}</span>
-      </p>
+      {exported && <p className={styles.text}>{t('tutorial.finish.pdf')}</p>}
     </div>
   );
 }
@@ -487,8 +518,6 @@ export function GuideBody({
 }) {
   const { t } = useI18n();
   const step = stepAt(state.index);
-  const showBody = (step?.id !== 'inspect' || state.latched === 0) &&
-    (step?.id !== 'edit' || step.rows[state.latched]?.id === 'edit.applySmart');
   const title = step && (
     <h2 className={styles.title} tabIndex={-1} data-tutorial-title="" data-testid="tutorial-title">
       {t(state.orientation === 'intro' ? 'tutorial.intro.title' : state.orientation === 'map' ? 'tutorial.views.title' : step.title)}
@@ -511,20 +540,21 @@ export function GuideBody({
           <>
             {!inlineTitle && title}
             {state.orientation ? (
-              <OrientationCard stage={state.orientation} touch={state.coarse} />
+              <OrientationCard stage={state.orientation} touch={state.coarse}
+                suspended={state.options === 'tutorialRemove'} />
             ) : (
               <>
                 {state.result ? (
-                  <LessonResult message={state.result} breaks={state.breaks} />
+                  <LessonResult state={state} showLines={actions.showLines} />
                 ) : (
-                  showBody && <p className={styles.text}>{stepBody(t, step, state)}</p>
+                  <LessonContext step={step} state={state} />
                 )}
                 <RowChecklist step={step} state={state} actions={actions} />
               </>
             )}
           </>
         ) : (
-          <FinishCard coarse={state.coarse} mac={state.mac} />
+          <FinishCard exported={state.exported} />
         )}
       </div>
       <div className={styles.foot} data-finish={step ? undefined : ''}>
@@ -554,18 +584,16 @@ export function PinCard({ state, actions }: { state: GuideState; actions: GuideA
         </span>
       </div>
       {state.listOpen && <StepList index={state.index} onJump={actions.jump} />}
-      <ProgressLine index={state.index} />
       <h2 className={styles.pinTitle} tabIndex={-1} data-tutorial-title="" data-testid="tutorial-title">
         {t(step ? step.title : 'tutorial.finish.title')}
       </h2>
       {step && (
         <div className={styles.pinRow}>
           <span className={styles.pinTask}>
-            <CurrentTask step={step} state={state} actions={actions} />
+            <CurrentTask step={step} state={state} actions={actions} pin />
           </span>
         </div>
       )}
-      {step && <RowPips step={step} latched={state.latched} skipped={state.skipped} />}
       <div className={styles.pinFoot} data-finish={step ? undefined : ''}>
         {step ? (
           <>
@@ -612,16 +640,14 @@ export function StripBar({
       </span>
       {step && <RowPips step={step} latched={state.latched} skipped={state.skipped} />}
       {!expanded && (
-        <span className={styles.stripNav}>
+        <span className={styles.stripNav} data-finish={!step ? '' : undefined}>
           {step ? (
             <>
               {!phone && <BackButton state={state} actions={actions} />}
               <NextButton state={state} actions={actions} />
             </>
           ) : (
-            <QButton variant="primary" size="sm" testId="tutorial-finish-done" onClick={actions.done}>
-              {t('tutorial.finish.done')}
-            </QButton>
+            <FinishButtons actions={actions} />
           )}
         </span>
       )}

@@ -84,7 +84,7 @@ export interface BrowserDraftStore {
     isStillActive?: () => boolean,
   ): Promise<ShelfSaveResult>;
   read(docId: string): Promise<DraftReadResult>;
-  delete(docId: string): Promise<ShelfDeleteResult>;
+  delete(docId: string, isCurrent?: () => boolean): Promise<ShelfDeleteResult>;
   reserveNewDoc(): Promise<string>;
   startNewDoc(isStillCurrent?: () => boolean): Promise<string | null>;
   tryLockDoc(docId: string): Promise<DocLockAttempt>;
@@ -558,7 +558,7 @@ export function createBrowserDraftStore(env?: BrowserShelfEnv): BrowserDraftStor
     } catch (error) { return { kind: 'transient_error', error }; }
   };
 
-  const del = async (docId: string): Promise<ShelfDeleteResult> => {
+  const del = async (docId: string, isCurrent?: () => boolean): Promise<ShelfDeleteResult> => {
     if (!docId) return { kind: 'not_found' };
     const doc = active?.id === docId ? active : null;
     try {
@@ -569,7 +569,8 @@ export function createBrowserDraftStore(env?: BrowserShelfEnv): BrowserDraftStor
           let outcome: ShelfDeleteResult | undefined;
           const getReq = metaStore.get(docId);
           getReq.onsuccess = () => {
-            if (stale(doc, getReq.result)) {
+            // The caller may have lost ownership while this transaction waited for the lock.
+            if (stale(doc, getReq.result) || isCurrent?.() === false) {
               outcome = { kind: 'conflict' };
               return;
             }

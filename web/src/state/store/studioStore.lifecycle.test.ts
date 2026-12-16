@@ -3508,6 +3508,370 @@ describe('createStudioStore (guided tutorial progress)', () => {
     }
   });
 
+  describe('removeTutorial', () => {
+    const record = (bookId: string, over: Record<string, unknown> = {}) => JSON.stringify({
+      v: 1, bookId, step: 1, total: TUTORIAL_STEP_COUNT, status: 'active', updatedAt: 1, ...over,
+    });
+    const seeded = (over?: Record<string, unknown>) => {
+      const storage = memoryStorage();
+      storage.setItem(TUTORIAL_PROGRESS_KEY, record('sample', over));
+      const { browser, browserDraftStore } = browserStorage();
+      browser.idb.seedEntry('sample', 'Tutorial Book', new Uint8Array([1]), 1_700_000_000);
+      browser.idb.seedEntry('mine', 'My Book', new Uint8Array([2]), 1_700_000_001);
+      return { storage, browser, browserDraftStore };
+    };
+
+    it('deletes the sample and its progress from the browser shelf, and nothing else', async () => {
+      const { storage, browser, browserDraftStore } = seeded();
+      const handle = tutorialStore(storage, browserDraftStore);
+      const state = handle.store.getState;
+      try {
+        await state().connectClient();
+        expect(await state().removeTutorial()).toBe(true);
+        expect(browser.idb.ids()).toEqual(['mine']);
+        expect(state().bookshelf.map((b) => b.id)).toEqual(['mine']);
+        expect(state().tutorialProgress).toBeNull();
+        expect(storage.map.has(TUTORIAL_PROGRESS_KEY)).toBe(false);
+      } finally {
+        handle.dispose();
+      }
+    });
+
+    it('never touches a finished tutorial, or an active one behind another open book', async () => {
+      for (const over of [{ status: 'done' }, {}]) {
+        const { storage, browser, browserDraftStore } = seeded(over);
+        const handle = tutorialStore(storage, browserDraftStore);
+        const state = handle.store.getState;
+        try {
+          await state().connectClient();
+          if (!over.status) expect(await state().openFromBookshelf('mine')).toBe(true);
+          const before = storage.map.get(TUTORIAL_PROGRESS_KEY);
+          expect(await state().removeTutorial()).toBe(false);
+          expect(browser.idb.ids().sort()).toEqual(['mine', 'sample']);
+          expect(storage.map.get(TUTORIAL_PROGRESS_KEY)).toBe(before);
+        } finally {
+          handle.dispose();
+        }
+      }
+    });
+
+    it.each(['finished', 'restarted', 'detached', 'while-locking'])('refuses a stale removal when another tab changed the tutorial (%s)', async (when) => {
+      const { storage, browser, browserDraftStore } = seeded();
+      const handle = tutorialStore(storage, browserDraftStore);
+      const state = handle.store.getState;
+      const newer = when === 'restarted' ? record('new') : record('sample', { status: 'done' });
+      try {
+        await state().connectClient();
+        const change = () => when === 'detached'
+          ? storage.removeItem(TUTORIAL_PROGRESS_KEY)
+          : storage.setItem(TUTORIAL_PROGRESS_KEY, newer);
+        if (when === 'while-locking') {
+          const remove = browserDraftStore.delete;
+          vi.spyOn(browserDraftStore, 'delete').mockImplementationOnce((id, current) => {
+            change();
+            return remove(id, current);
+          });
+        } else change();
+        expect(await state().removeTutorial()).toBe(false);
+        expect(browser.idb.ids()).toContain('sample');
+        expect(storage.map.get(TUTORIAL_PROGRESS_KEY)).toBe(when === 'detached' ? undefined : newer);
+        expect(state().tutorialProgress).toEqual(when === 'detached' ? null : JSON.parse(newer));
+      } finally {
+        handle.dispose();
+      }
+    });
+
+    it.each(['startTutorial', 'resumeTutorial'] as const)(
+      'a stale %s cannot reclaim a manuscript that replaced the sample in another tab',
+      async (action) => {
+        const { storage, browser, browserDraftStore } = seeded();
+        const handle = tutorialStore(storage, browserDraftStore);
+        const state = handle.store.getState;
+        try {
+          await state().connectClient();
+          storage.removeItem(TUTORIAL_PROGRESS_KEY);
+          await state()[action]();
+          expect(state().tutorialProgress).toBeNull();
+          expect(state().tutorialStep).toBeNull();
+          expect(state().structure).toBeNull();
+          expect(browser.idb.ids().sort()).toEqual(['mine', 'sample']);
+          expect(storage.map.has(TUTORIAL_PROGRESS_KEY)).toBe(false);
+        } finally {
+          handle.dispose();
+        }
+      },
+    );
+
+    it.each(['deleted', 'unavailable'])('checks deletion directly when the shelf cannot be listed (%s)', async (outcome) => {
+      const { storage, browser, browserDraftStore } = seeded();
+      vi.spyOn(browserDraftStore, 'list').mockResolvedValue({ kind: 'transient_error' });
+      if (outcome === 'unavailable') vi.spyOn(browserDraftStore, 'delete').mockResolvedValue({ kind: 'error' });
+      const handle = tutorialStore(storage, browserDraftStore);
+      const state = handle.store.getState;
+      try {
+        await state().connectClient();
+        expect(state().bookshelf).toHaveLength(0);
+        expect(await state().removeTutorial()).toBe(outcome === 'deleted');
+        expect(browser.idb.ids().includes('sample')).toBe(outcome !== 'deleted');
+        expect(storage.map.has(TUTORIAL_PROGRESS_KEY)).toBe(outcome !== 'deleted');
+      } finally {
+        handle.dispose();
+      }
+    });
+
+    it('a replaced manuscript belongs to the reader and cannot be removed as a tutorial', async () => {
+      const storage = memoryStorage();
+      const { browserDraftStore } = browserStorage();
+      const handle = tutorialStore(storage, browserDraftStore);
+      const state = handle.store.getState;
+      try {
+        await state().connectClient();
+        await state().startTutorial();
+        const result = await state().applyReplaceManuscript({
+          stage_id: 'replace-1', expected_state_version: 1, source_digest: 'a'.repeat(64),
+        });
+        expect(result).toEqual({ ok: true });
+        expect(state().tutorialBookOpen).toBe(false);
+        expect(state().tutorialStep).toBeNull();
+        expect(storage.map.has(TUTORIAL_PROGRESS_KEY)).toBe(false);
+        expect(await state().removeTutorial()).toBe(false);
+        expect(state().structure).not.toBeNull();
+      } finally {
+        handle.dispose();
+      }
+    });
+
+    it('keeps the sample and its progress while another tab has it open', async () => {
+      const { storage, browser, browserDraftStore } = seeded();
+      expect(await peerTab(browser).tryLockDoc('sample')).toBe('acquired');
+      const handle = tutorialStore(storage, browserDraftStore);
+      const state = handle.store.getState;
+      try {
+        await state().connectClient();
+        expect(await state().removeTutorial()).toBe(false);
+        expect(browser.idb.ids()).toContain('sample');
+        expect(state().tutorialProgress).toMatchObject({ status: 'active', bookId: 'sample' });
+        expect(state().toasts.at(-1)?.tone).toBe('warn');
+      } finally {
+        handle.dispose();
+      }
+    });
+
+    it.each(['before', 'after'])('cancels an open browser tutorial %s its first autosave', async (when) => {
+      vi.useFakeTimers();
+      const storage = memoryStorage();
+      const { browser, browserDraftStore } = browserStorage();
+      const handle = tutorialStore(storage, browserDraftStore);
+      const state = handle.store.getState;
+      try {
+        await state().connectClient();
+        await state().startTutorial();
+        if (when === 'after') {
+          await vi.advanceTimersByTimeAsync(1400);
+          await settle();
+          expect(browser.idb.ids()).toHaveLength(1);
+        }
+        state().setTutorialRemoveOpen(true);
+        expect(await state().removeTutorial()).toBe(true);
+        expect(state()).toMatchObject({
+          structure: null, tutorialStep: null, tutorialProgress: null, activeModal: null, pendingReplace: null,
+        });
+        await vi.advanceTimersByTimeAsync(5000);
+        await settle();
+        expect(browser.idb.ids()).toEqual([]);
+        expect(storage.map.has(TUTORIAL_PROGRESS_KEY)).toBe(false);
+      } finally {
+        handle.dispose();
+        vi.useRealTimers();
+      }
+    });
+
+    it.each(['refused', 'edited'])('keeps the open tutorial when the delete is %s', async (outcome) => {
+      vi.useFakeTimers();
+      const storage = memoryStorage();
+      const { browserDraftStore } = browserStorage();
+      const handle = tutorialStore(storage, browserDraftStore);
+      const state = handle.store.getState;
+      try {
+        await state().connectClient();
+        await state().startTutorial();
+        await vi.advanceTimersByTimeAsync(1400);
+        await settle();
+        const remove = browserDraftStore.delete;
+        vi.spyOn(browserDraftStore, 'delete').mockImplementationOnce(async (id) => {
+          if (outcome === 'refused') return { kind: 'conflict' };
+          state().setTextDraft('1:0', 'Typed after the confirmation.');
+          return remove(id);
+        });
+        expect(await state().removeTutorial()).toBe(false);
+        expect(state().structure).not.toBeNull();
+        expect(state().tutorialBookOpen).toBe(true);
+        expect(state().tutorialProgress?.status).toBe('active');
+        if (outcome === 'edited') {
+          expect(state().textDrafts['1:0']).toBeDefined();
+          await vi.advanceTimersByTimeAsync(1400);
+          await settle();
+          expect(state().bookshelf).toHaveLength(1);
+          const bookId = state().bookshelf[0].id;
+          expect(state().tutorialProgress?.bookId).toBe(bookId);
+          await state().closeProject();
+          expect(state().tutorialProgress).toMatchObject({ status: 'active', bookId });
+          expect(await state().resumeTutorial()).toBe(true);
+          expect(state().activeShelfDocId).toBe(bookId);
+        }
+      } finally {
+        handle.dispose();
+        vi.useRealTimers();
+      }
+    });
+
+    it('a replaced working copy never takes the record of the run that replaced it', async () => {
+      const { storage, browserDraftStore } = seeded();
+      const handle = tutorialStore(storage, browserDraftStore);
+      const state = handle.store.getState;
+      try {
+        await state().connectClient();
+        const remove = browserDraftStore.delete;
+        vi.spyOn(browserDraftStore, 'delete').mockImplementationOnce(async (id) => {
+          await state().startTutorial();
+          return remove(id);
+        });
+        expect(await state().removeTutorial()).toBe(false);
+        expect(state().structure).not.toBeNull();
+        expect(state().tutorialProgress?.status).toBe('active');
+        expect(state().tutorialProgress?.bookId).not.toBe('sample');
+      } finally {
+        handle.dispose();
+      }
+    });
+
+    it('a delete that outlives the shelf still clears the record of the book it deleted', async () => {
+      const { storage, browserDraftStore } = seeded();
+      const handle = tutorialStore(storage, browserDraftStore);
+      const state = handle.store.getState;
+      try {
+        await state().connectClient();
+        const remove = browserDraftStore.delete;
+        vi.spyOn(browserDraftStore, 'delete').mockImplementationOnce(async (id) => {
+          await state().openFromBookshelf('mine');
+          return remove(id);
+        });
+        await state().deleteFromBookshelf('sample');
+        expect(state().structure).not.toBeNull();
+        expect(state().browserSave).toBe('saved');
+        expect(state().tutorialProgress).toBeNull();
+        expect(state().bookshelf.map((b) => b.id)).toEqual(['mine']);
+      } finally {
+        handle.dispose();
+      }
+    });
+
+    it('keeps the native library save and clears only the progress', async () => {
+      for (const open of [true, false]) {
+        const storage = memoryStorage();
+        const { browser, browserDraftStore } = browserStorage();
+        const { handle, client } = nativeTutorialStore(storage, browserDraftStore);
+        const state = handle.store.getState;
+        try {
+          await state().connectClient();
+          await state().startTutorial();
+          expect(await state().saveToBookshelf()).toBe(true);
+          if (!open) await state().closeProject();
+          expect(await state().removeTutorial()).toBe(true);
+          expect(client.deleteFromBookshelf).not.toHaveBeenCalled();
+          expect(state().bookshelf.map((b) => b.id)).toEqual([SLUG]);
+          expect(browser.idb.ids()).toEqual([]);
+          expect(state().structure).toBeNull();
+          expect(state().tutorialProgress).toBeNull();
+        } finally {
+          handle.dispose();
+        }
+      }
+    });
+
+    it('deletes the native recovery draft, never a book under a reused slug', async () => {
+      for (const target of ['sample', SLUG]) {
+        const { storage, browser, browserDraftStore } = seeded();
+        if (target === SLUG) {
+          storage.setItem(TUTORIAL_PROGRESS_KEY, record(SLUG, { bookKey: 'tutorial' }));
+        }
+        const { handle, client, saveOtherBook } = nativeTutorialStore(storage, browserDraftStore);
+        saveOtherBook();
+        const state = handle.store.getState;
+        try {
+          await state().connectClient();
+          expect(await state().removeTutorial()).toBe(true);
+          expect(client.deleteFromBookshelf).not.toHaveBeenCalled();
+          expect(state().bookshelf.map((b) => b.id)).toEqual([SLUG]);
+          expect(browser.idb.ids().sort()).toEqual(target === SLUG ? ['mine', 'sample'] : ['mine']);
+          expect(state().recoveredDraft?.id).toBe('mine');
+          expect(state().tutorialProgress).toBeNull();
+        } finally {
+          handle.dispose();
+        }
+      }
+    });
+
+    it('cancels an open native tutorial when recovery storage does not work at all', async () => {
+      const storage = memoryStorage();
+      const { browserDraftStore } = browserStorage();
+      const { handle } = nativeTutorialStore(storage, browserDraftStore);
+      const state = handle.store.getState;
+      try {
+        await state().connectClient();
+        await state().startTutorial();
+        vi.spyOn(browserDraftStore, 'delete').mockResolvedValue({ kind: 'error' });
+        vi.spyOn(browserDraftStore, 'list').mockResolvedValue({ kind: 'transient_error' });
+        expect(await state().removeTutorial()).toBe(true);
+        expect(state().structure).toBeNull();
+        expect(state().tutorialProgress).toBeNull();
+      } finally {
+        handle.dispose();
+      }
+    });
+
+    it('keeps the native card when its draft cannot be deleted', async () => {
+      const { storage, browser, browserDraftStore } = seeded();
+      const { handle } = nativeTutorialStore(storage, browserDraftStore);
+      const state = handle.store.getState;
+      try {
+        await state().connectClient();
+        vi.spyOn(browserDraftStore, 'delete').mockResolvedValue({ kind: 'error' });
+        expect(await state().removeTutorial()).toBe(false);
+        expect(browser.idb.ids()).toContain('sample');
+        expect(state().tutorialProgress).toMatchObject({ status: 'active', bookId: 'sample' });
+        expect(state().toasts).toHaveLength(1);
+      } finally {
+        handle.dispose();
+      }
+    });
+  });
+
+  it.each([
+    ['active', 'deleted', null],
+    ['done', 'deleted', { status: 'done', bookId: '' }],
+    ['active', 'error', { status: 'active', bookId: 'draft' }],
+  ])('discarding the native %s tutorial draft (%s) leaves no record of a missing book', async (status, kind, expected) => {
+    const storage = memoryStorage();
+    storage.setItem(TUTORIAL_PROGRESS_KEY, JSON.stringify({
+      v: 1, bookId: 'draft', step: 2, total: TUTORIAL_STEP_COUNT, status, updatedAt: 1,
+    }));
+    const { browser, browserDraftStore } = browserStorage();
+    browser.idb.seedEntry('draft', 'Tutorial Book', new Uint8Array([1]), 1_700_000_000);
+    const { handle } = nativeTutorialStore(storage, browserDraftStore);
+    const state = handle.store.getState;
+    try {
+      await state().connectClient();
+      if (kind === 'error') vi.spyOn(browserDraftStore, 'delete').mockResolvedValue({ kind: 'error' });
+      await state().discardDraft('draft');
+      if (expected) expect(readTutorialProgress(storage)).toMatchObject(expected);
+      else expect(storage.map.has(TUTORIAL_PROGRESS_KEY)).toBe(false);
+      expect(state().recoveredDraft?.id ?? null).toBe(kind === 'error' ? 'draft' : null);
+    } finally {
+      handle.dispose();
+    }
+  });
+
   it('refuses to resume without an active record', async () => {
     const storage = memoryStorage();
     const { browserDraftStore } = browserStorage();

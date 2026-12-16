@@ -53,3 +53,8 @@ export function useDialogOpener(alive: boolean, content: HTMLElement | null) {
   }, []);
   return { openerRef, onFocusCapture };
 }
+
+/** A lazy dialog or a chapter tree still loading has no interactive body or footer yet. */
+export function isDialogPlaceholder(body: Element | null, footer: Element | null): boolean {
+  return !footer && body?.childElementCount === 1 && body.firstElementChild?.getAttribute('aria-busy') === 'true';
+}

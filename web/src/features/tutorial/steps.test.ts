@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CoreCommand } from '@/client/generated/core';
 import type {
   BookDiagnostics,
@@ -24,8 +24,10 @@ import type { InspectorNudgeState } from '@/state/store/types';
 import { selectTextDraftCount, STUDIO_READ_CHAPTER_OPTS, TUTORIAL_BOOK_URL } from '@/state/store/helpers';
 import { createMockClient } from '@/state/store/testHarness';
 import { WasmQuireSession, initSync } from '@/wasm-pkg/quire_wasm.js';
+import { quoteExample } from './editEvidence';
 import { SAMPLE_MANIFEST as M } from './manifest';
 import {
+  breakExamples,
   checkRows,
   firstChapterId,
   latchRows,
@@ -546,9 +548,10 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
   let book: SampleBook;
   let w: Walk;
 
-  beforeAll(() => {
+  beforeEach(() => {
     book = new SampleBook();
     w = new Walk(book);
+    return () => book.free();
   }, COMPILE_TIMEOUT_MS);
 
   it(
@@ -584,36 +587,30 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
   );
 
   it('keeps the whole sample paragraph intact through an edit, a save and Smart Typography', () => {
-    const sample = new SampleBook();
-    try {
-      const walk = new Walk(sample);
-      walk.openFirstChapter();
-      walk.view('edit');
-      const key = `${firstChapterId(walk.s)}:${M.targets.markerBlock}`;
-      const target = () => row('edit.fixParagraph').ring(walk.s, { phone: false });
-      const edit = (value: string) => walk.set({ textDrafts: { [key]: { value, format: 'plain' } } });
-      expect(paragraphPhase(walk.s, M)).toBe('remove');
-      const corrected = M.markerParagraph.replace(M.markerText, '');
-      for (const value of [corrected.slice(1), corrected.slice(0, -1), corrected.slice(corrected.indexOf('Indeed'))]) {
-        edit(value);
-        expect(target()).toEqual(['tutorial-restore-paragraph']);
-        walk.saveMarkerFix();
-        expect(markerRemoved(walk.s, M)).toBe(false);
-        expect(target()).toEqual(['tutorial-restore-paragraph']);
-      }
-      edit(corrected);
-      expect(paragraphPhase(walk.s, M)).toBe('save');
-      expect(target()).toEqual([`save-block-${key.replace(':', '-')}`]);
-      walk.saveMarkerFix();
-      expect(markerRemoved(walk.s, M)).toBe(true);
-      const writing = { ...walk.s, savingText: { [key]: { value: corrected, format: 'plain' as const } } };
-      expect(markerRemoved(writing, M)).toBe(false);
-      walk.applySmartTypography();
-      expect(walk.markerBlock().text).toBe(M.markerParagraph.replace(`${M.markerText} `, ''));
-      expect(markerRemoved(walk.s, M)).toBe(true);
-    } finally {
-      sample.free();
+    w.openFirstChapter();
+    w.view('edit');
+    const key = `${firstChapterId(w.s)}:${M.targets.markerBlock}`;
+    const target = () => row('edit.fixParagraph').ring(w.s, { phone: false });
+    const edit = (value: string) => w.set({ textDrafts: { [key]: { value, format: 'plain' } } });
+    expect(paragraphPhase(w.s, M)).toBe('remove');
+    const corrected = M.markerParagraph.replace(M.markerText, '');
+    for (const value of [corrected.slice(1), corrected.slice(0, -1), corrected.slice(corrected.indexOf('Indeed'))]) {
+      edit(value);
+      expect(target()).toEqual(['tutorial-restore-paragraph']);
+      w.saveMarkerFix();
+      expect(markerRemoved(w.s, M)).toBe(false);
+      expect(target()).toEqual(['tutorial-restore-paragraph']);
     }
+    edit(corrected);
+    expect(paragraphPhase(w.s, M)).toBe('save');
+    expect(target()).toEqual([`save-block-${key.replace(':', '-')}`]);
+    w.saveMarkerFix();
+    expect(markerRemoved(w.s, M)).toBe(true);
+    const writing = { ...w.s, savingText: { [key]: { value: corrected, format: 'plain' as const } } };
+    expect(markerRemoved(writing, M)).toBe(false);
+    w.applySmartTypography();
+    expect(w.markerBlock().text).toBe(M.markerParagraph.replace(`${M.markerText} `, ''));
+    expect(markerRemoved(w.s, M)).toBe(true);
   }, COMPILE_TIMEOUT_MS);
 
   it(
@@ -653,7 +650,14 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
       w.saveMarkerFix();
       expect(fix.done(w.s, ctx)).toBe(true);
 
+      const original = starter.activeChapter;
+      const straight = quoteExample(original, w.s.activeChapter, false);
+      expect(straight).toMatchObject({ open: '"', close: '"', words: 'We have not cared to live in the place ourselves,' });
+      expect(quoteExample(original, w.s.activeChapter, true)).toBeUndefined();
       const report = w.applySmartTypography();
+      expect(quoteExample(original, w.s.activeChapter, true)).toEqual({ ...straight, open: '“', close: '”' });
+      expect(quoteExample(original, w.s.activeChapter, false)).toBeUndefined();
+      expect(quoteExample(original, away.activeChapter, true)).toBeUndefined();
       expect(report.blocks_modified).toBeGreaterThan(0);
       expect(w.s.smartTypographyCount).toBe(starter.smartTypographyCount + 1);
       expect(smart.done(w.s, ctx)).toBe(true);
@@ -710,6 +714,9 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
   it(
     'reveals both kinds of isolated line in one spread and clears them without losing the short endings',
     () => {
+      begin(w, 'edit');
+      for (const action of ACTIONS.edit) action.run(w);
+      w.setPageNumbers();
       const starter = begin(w, 'inspect');
       const ctx = w.ctx(starter);
       const inspect = step('inspect');
@@ -725,6 +732,14 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
         { kind: 'widow', page: M.expected.widowPage },
         { kind: 'orphan', page: M.expected.orphanPage },
       ]);
+      for (const issue of unguarded.widows_and_orphans) {
+        expect(issue.bounds).toBeTruthy();
+        const { top, left, width, height } = issue.bounds!;
+        expect(width).toBeGreaterThan(0);
+        expect(height).toBeGreaterThan(0);
+        expect(left + width).toBeLessThanOrEqual(1);
+        expect(top + height).toBeLessThanOrEqual(1);
+      }
       w.openInspector();
       w.expandWidows();
       const beforeJump = w.s;
@@ -764,6 +779,24 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
     },
     COMPILE_TIMEOUT_MS,
   );
+
+  it('guides a direct jump to a facing pair but explains the spread the reader chose', () => {
+    begin(w, 'inspect');
+    w.setWidowControl(false);
+    const diagnostics = w.compile();
+    w.openInspector();
+    w.expandWidows();
+    const issues = diagnostics.widows_and_orphans;
+    const pair = breakExamples(diagnostics, 1);
+    expect(pair.map((line) => line.kind)).toEqual(['widow', 'orphan']);
+    expect(row('inspect.showBreak').ring(w.s, { phone: false })[0]).toBe(`widow-page-${issues.indexOf(pair[0])}`);
+    for (const line of issues) {
+      const visible = breakExamples(diagnostics, line.page);
+      expect(visible).toContain(line);
+      for (const shown of visible) expect(Math.abs(shown.page - line.page)).toBeLessThanOrEqual(1);
+    }
+    expect(breakExamples({ ...diagnostics, widows_and_orphans: [] }, 1)).toEqual([]);
+  }, COMPILE_TIMEOUT_MS);
 
   it(
     'recognizes a short ending on either side of its current spread',
@@ -812,9 +845,6 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
   it(
     'accepts direct tightening only after exploring and restoring the widow guard',
     () => {
-      // A book of its own: tightening changes it for good.
-      const own = new SampleBook();
-      const w = new Walk(own);
       const st = step('inspect');
       const starter = begin(w, 'inspect');
       const ctx = () => w.ctx(starter);
@@ -858,7 +888,6 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
       expect(latched).toBe(st.rows.length);
       expect(w.s.diagnostics!.short_trailing_pages).toHaveLength(0);
       expect(w.s.diagnostics!.widows_and_orphans).toHaveLength(0);
-      own.free();
     },
     COMPILE_TIMEOUT_MS,
   );
@@ -935,6 +964,8 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
   it(
     'lists only the image notes in the step 6 export preflight, so Print Sheets PDF opens it and Download Anyway downloads',
     () => {
+      w.tightenSpacing();
+      w.setSewingMarks();
       const starter = begin(w, 'export');
       const ctx = w.ctx(starter);
       const download = row('export.download');
@@ -960,8 +991,6 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
     },
     COMPILE_TIMEOUT_MS,
   );
-
-  afterAll(() => book?.free());
 });
 
 describe('the step 4 starter on a store holding the real diagnostics', () => {
