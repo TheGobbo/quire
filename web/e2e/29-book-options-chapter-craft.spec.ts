@@ -285,6 +285,44 @@ test.describe('Book Options chapter craft', () => {
     }
   });
 
+  for (const viewport of [{ width: 1366, height: 768 }, { width: 390, height: 844 }]) {
+    test(`a narrow margin warning opens its Page Margins field beside the preview at ${viewport.width}x${viewport.height}`, async ({
+      page,
+    }) => {
+      await openStudio(page, { width: 1366, height: 768 });
+      await importEpubFromWelcome(page, 'chapter-craft.epub', CRAFT_EPUB, 'Chapter Craft');
+      await page.getByTestId('ribbon-tab-typeset').click();
+      for (const side of ['inner', 'top']) {
+        const input = page.getByTestId(`input-margin-${side}`);
+        await input.fill('2');
+        await input.press('Enter');
+        await expect(input).toHaveValue('2');
+      }
+      await page.getByTestId('ribbon-compile-book').click();
+      await expect(page.locator('[data-quire-studio]')).toHaveAttribute(
+        'data-quire-compile-state', 'ready', { timeout: 40_000 },
+      );
+      await page.setViewportSize(viewport);
+      for (const [side, name] of [['inner', 'Inner margin'], ['top', 'Top margin']] as const) {
+        await page.getByTestId('status-inspector-toggle').click();
+        const head = page.getByTestId('inspector-tab-warnings');
+        if ((await head.getAttribute('aria-expanded')) !== 'true') await head.click();
+        const section = page.getByTestId('inspector-section-warnings');
+        await section.getByRole('button', { name, exact: true }).first().click();
+        const input = page.getByTestId(`input-margin-${side}-dialog`);
+        await expect(input).toBeFocused();
+        await expect(input).toBeInViewport({ ratio: 1 });
+        const preview = page.getByTestId('book-options-preview');
+        await expect(preview).toHaveAttribute('data-view', 'body');
+        await expect(preview.locator('[data-link^="margin"][data-linked]')).toHaveCount(2);
+        await page.getByTestId('book-options-close').click();
+        await expect(page.getByTestId('typeset-craft-dialog')).toBeHidden();
+        const close = page.getByTestId('craft-inspector-close');
+        if (await close.isVisible()) await close.click();
+      }
+    });
+  }
+
   test('Reset on a page too small for the default margins keeps them and resets everything else in one undo step', async ({
     page,
   }) => {
