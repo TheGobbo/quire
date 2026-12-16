@@ -142,6 +142,7 @@
   "bookshelf.tutorialRestartTitle": "Recommencer le tutoriel ?",
   "bookshelf.tutorialRestartBody": "Repart de l'étape 1. Une copie neuve du livre d'exemple remplace la précédente.",
   "bookshelf.tutorialRestartBodyNative": "Repart de l'étape 1 et abandonne les modifications non enregistrées du tutoriel. Les livres enregistrés dans la bibliothèque locale sont conservés.",
+  "bookshelf.tutorialChanged": "Le tutoriel a changé dans un autre onglet. Consultez votre bibliothèque pour continuer.",
   "bookshelf.tutorialRemove": "Supprimer le tutoriel",
   "bookshelf.tutorialCancel": "Annuler le tutoriel",
   "bookshelf.tutorialRemoveTitle": "Supprimer le tutoriel ?",
