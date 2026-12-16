@@ -242,6 +242,7 @@ struct CachedFontRefs {
     state_version: u64,
     font_rev: u64,
     volume_id: Option<u32>,
+    chapter: Option<NodeId>,
     refs: Vec<ActiveFontRef>,
 }
 
@@ -267,7 +268,8 @@ pub struct QuireSession {
     /// Monotonic revision bumped whenever `rebuild_fonts()` updates `self.fonts`.
     font_rev: u64,
     /// Cached `referenced_active_font_refs` for `extra_families.is_empty()`, keyed by
-    /// `(state_version, font_rev, volume_id)` so repeated previews avoid rescanning full volumes.
+    /// `(state_version, font_rev, volume_id, chapter)` so repeated previews and exports of the same
+    /// text skip the scan.
     font_refs_cache: std::sync::Mutex<Option<CachedFontRefs>>,
     compiled_cache: BTreeMap<u32, CompiledBook>,
     /// `compile_limits_rev` active when each `compiled_cache` entry passed pre-compile guardrails.
@@ -922,6 +924,26 @@ impl QuireSession {
         volume_id: Option<u32>,
         extra_families: &[&str],
     ) -> Vec<ActiveFontRef> {
+        self.active_font_refs(volume_id, None, extra_families)
+    }
+
+    /// [`referenced_active_font_refs`](Self::referenced_active_font_refs) for a chapter preview.
+    /// The preview typesets only that chapter, so a long book's other chapters are not read again
+    /// after every edit. A title, divider or unnamed chapter keeps the whole volume's fonts.
+    pub fn preview_active_font_refs(
+        &self,
+        volume_id: u32,
+        node_id: Option<NodeId>,
+    ) -> Vec<ActiveFontRef> {
+        self.active_font_refs(Some(volume_id), node_id, &[])
+    }
+
+    fn active_font_refs(
+        &self,
+        volume_id: Option<u32>,
+        chapter: Option<NodeId>,
+        extra_families: &[&str],
+    ) -> Vec<ActiveFontRef> {
         let Some(project) = self.project.as_ref() else {
             return Vec::new();
         };
@@ -934,10 +956,11 @@ impl QuireSession {
             && cached.state_version == self.state_version
             && cached.font_rev == self.font_rev
             && cached.volume_id == volume_id
+            && cached.chapter == chapter
         {
             return cached.refs.clone();
         }
-        let target_volumes: Vec<&PhysicalBook> = match volume_id {
+        let mut target_volumes: Vec<&PhysicalBook> = match volume_id {
             Some(vid) => project.volumes.iter().filter(|v| v.id == vid).collect(),
             None => project.volumes.iter().collect(),
         };
@@ -947,12 +970,19 @@ impl QuireSession {
 
         let mut needed: HashSet<String> = HashSet::new();
         let node_map = work.node_map();
+        let previewed = chapter
+            .filter(|id| node_map.get(id).is_some_and(|node| !node.blocks.is_empty()))
+            .map(|id| crate::typeset::chapter_preview_book(target_volumes[0], id));
+        if let Some(book) = &previewed {
+            target_volumes = vec![book];
+        }
         let titles = work.resolved_titles();
         let text = crate::typeset::FontScanText::new(
             work,
             &titles,
             &project.image_overrides,
-            true,
+            // A chapter preview prints no divider pages.
+            previewed.is_none(),
             crate::typeset::SceneArtwork::Project(&project.custom_assets),
         );
         for book in target_volumes {
@@ -1015,6 +1045,7 @@ impl QuireSession {
                 state_version: self.state_version,
                 font_rev: self.font_rev,
                 volume_id,
+                chapter,
                 refs: out.clone(),
             });
         }

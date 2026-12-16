@@ -245,9 +245,9 @@ impl McpServer {
 
         self.ensure_cjk_fonts_if_needed(&[], false);
         let host = Arc::clone(&self.host);
-        let _font_guard = host
-            .assets()
-            .begin_compile_guard(&self.session, Some(volume_id), &[]);
+        let _font_guard =
+            host.assets()
+                .begin_preview_guard(&self.session, volume_id, parsed.node_id);
         let preview =
             match self
                 .session
