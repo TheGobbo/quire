@@ -19,10 +19,11 @@ import {
   warningChapter,
 } from '@/features/panels/inspectorWarnings';
 import { useImposeOptionsSpotlight, useRibbonSpotlight } from '@/features/ribbon/useRibbonSpotlight';
+import { useTutorialChanges } from '@/features/tutorial/TutorialRuntime';
 import { useI18n } from '@/i18n';
 import { nodeDisplayTitle } from '@/state/structureTree';
 import { type InspectorPeekItem, type InspectorTabId, useStudioShallow } from '@/state/studioStore';
-import { QBadge, QButton, QCollapsibleSection, QScrollCue, useVerticalScrollEdges } from '@/ui';
+import { QBadge, QButton, QCollapsibleSection, QScrollCue, scrollElementIntoContainer, useVerticalScrollEdges } from '@/ui';
 import {
   Check,
   Checklist,
@@ -339,6 +340,8 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
   const overrideCount = volumeSettings ? scope.printedCount : null;
   const bounds = volumeSettings?.bounds ?? structure?.bounds;
   const nudge = useNudgePreview();
+  const changedChapters = useTutorialChanges();
+  const revealedChanges = useRef<readonly number[] | undefined>(undefined);
 
   // When first compile completes and replaces the state card, move focus to the first section head
   // only if focus was inside the state card or on document.body (never steal focus from Left Pane/Ribbon).
@@ -359,10 +362,21 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
   // A phone sheet takes initial focus on mount. Reveal the requested row after that,
   // keeping the focused link and its warning clear of the sticky heading.
   useEffect(() => {
+    if (!changedChapters) revealedChanges.current = undefined;
     if (!inspectorReveal) return;
     const frame = window.requestAnimationFrame(() => {
       const { section, item } = inspectorReveal;
       const head = headRefs.current[section];
+      // The lesson points out saved values without focusing the editor or selecting a chapter.
+      if (section === 'overrides' && changedChapters?.length && revealedChanges.current !== changedChapters) {
+        const change = head?.parentElement?.querySelector('[data-tutorial-change]');
+        if (change) {
+          revealedChanges.current = changedChapters;
+          clearInspectorReveal();
+          scrollElementIntoContainer(change, { block: 'center', container: scrollerRef.current });
+          return;
+        }
+      }
       const { page, nodeId, blockIndex, row, kind } = item ?? {};
       const action = kind === 'text' ? 'edit' : 'page';
       const owner = nodeId === undefined ? '' : `[data-inspector-node="${nodeId}"]`;
@@ -380,7 +394,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
       target.scrollIntoView({ block: link ? 'nearest' : 'start', behavior: 'auto' });
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [inspectorReveal, clearInspectorReveal]);
+  }, [inspectorReveal, clearInspectorReveal, changedChapters]);
 
   const handleRunNudge = useCallback(
     async (dryRun: boolean) => {
@@ -773,6 +787,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
               chapterTitleById={chapterTitleById}
               openingLetterById={openingLetterById}
               scope={scope}
+              changedChapters={changedChapters}
               held={structuralBusy || isCompiling}
               holdTip={holdTip}
               onTuneChapter={(nodeId) => handleTuneChapter(nodeId)}

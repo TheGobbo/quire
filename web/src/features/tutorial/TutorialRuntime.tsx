@@ -22,7 +22,7 @@ import { quoteExample } from './editEvidence';
 import { lessonResult } from './lessonResults';
 import { useParagraphPractice, type ParagraphPractice } from './useParagraphPractice';
 import { SAMPLE_MANIFEST } from './manifest';
-import { breakExamples, checkRows, firstChapterId, type RowProgress, showSewingMarks, STEPS, type TutorialStep } from './steps';
+import { breakExamples, changedEndings, checkRows, firstChapterId, type RowProgress, showSewingMarks, STEPS, type TutorialStep } from './steps';
 import type { Orientation } from './Orientation';
 import type { GuideActions, GuideState } from './tutorialView';
 
@@ -178,6 +178,11 @@ export interface TutorialRuntime {
 }
 
 const TutorialContext = createContext<TutorialRuntime | null>(null);
+
+/** The Inspector is also used outside a guided Studio. */
+export function useTutorialChanges(): readonly number[] | undefined {
+  return useContext(TutorialContext)?.state.endings?.chapters;
+}
 
 export function useTutorial(): TutorialRuntime {
   const ctx = useContext(TutorialContext);
@@ -359,12 +364,31 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
   // Keep earned progress, but point the checklist and ring back to Check while the preview
   // is stale. Restoring the checked limits makes that preview usable again.
   const completed = current?.latched ?? 0;
-  const atTighten = step?.rows[completed]?.id === 'inspect.tightenSpacing';
+  const atTighten = step?.rows[completed]?.id === 'endings.tightenSpacing';
   const preview = useNudgePreview(atTighten)?.report;
   const needsCheck = atTighten && !(preview?.dry_run && preview.actions.some((a) => a.resolved));
   const latched = needsCheck ? completed - 1 : completed;
   const skipped = current?.skipped ?? NO_ROWS;
   const result = step && current ? lessonResult(step, current, current.reviewedThrough) : null;
+  const layout = useStudioShallow((s) => result === 'tutorial.result.endings' ? {
+    diagnostics: s.diagnostics,
+    volumeSettings: s.volumeSettings,
+    compileState: s.compileState,
+    typographyPending: s.typographyPending,
+  } : null);
+  const starter = current?.starter;
+  const endings = useMemo(() => layout && starter ? changedEndings(starter, layout) : undefined,
+    [starter, layout]);
+  // Reveal once, without pulling the reader back if they adjust a value or close the Inspector.
+  const revealed = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (!endings || revealed.current === arrivalKey) return;
+    const s = store.getState();
+    if (s.tutorialStep !== index || s.tutorialRunId !== tutorialRunId) return;
+    revealed.current = arrivalKey;
+    if (s.inspectorOpen) s.openInspector({ addSections: ['overrides'] });
+  }, [endings, arrivalKey, store, index, tutorialRunId]);
+
   const { breakDiagnostics, breakPage } = useStudioShallow((s) => ({
     breakDiagnostics: result === 'tutorial.result.break' ? s.diagnostics : null,
     breakPage: result === 'tutorial.result.break' ? s.activeSpreadPage : 0,
@@ -567,7 +591,7 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
     locate,
     practice,
     state: {
-      index, latched, skipped, listOpen, coarse, mac, orientation, result, breaks,
+      index, latched, skipped, listOpen, coarse, mac, orientation, result, breaks, endings,
       practice: practice.phase, changingBook, firstChapter, reopen, quotes, hasMarker, reviewing, options, exported,
     },
     actions,
