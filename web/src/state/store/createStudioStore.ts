@@ -419,7 +419,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
   // so a mark never comes back with a spread the reader has already left.
   store.subscribe((s) => {
     const cue = s.breakCue;
-    if (cue && (s.canvasView !== 'spread' || s.diagnostics !== cue.diagnostics ||
+    if (cue && (s.canvasView !== 'spread' || s.diagnostics?.widows_and_orphans !== cue.lines ||
       s.activeSpreadPage !== cue.page || s.selectedNodeId !== cue.nodeId)) {
       store.setState({ breakCue: null });
     }

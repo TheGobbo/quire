@@ -824,7 +824,7 @@ export function createUiSlice(
       const { canvasView, diagnostics, activeSpreadPage: page, selectedNodeId: nodeId } = get();
       if (canvasView !== 'spread' || !diagnostics) return;
       breakCueToken += 1;
-      set({ breakCue: { token: breakCueToken, diagnostics, page, nodeId } });
+      set({ breakCue: { token: breakCueToken, lines: diagnostics.widows_and_orphans, page, nodeId } });
     },
     setPreviewSpreadPage: (page: number) => {
       rt.spreadNavSeq += 1;

@@ -5,6 +5,7 @@ import { chapterOnPage } from '@/features/canvas/readingSync';
 import { encodeOutputSide } from '@/features/canvas/spreadMath';
 import { countedWarnings } from '@/features/panels/inspectorWarnings';
 import { preflightSources, printPreflight } from '@/features/panels/printPreflight';
+import { comparingPageBreaks } from '@/features/tutorial/steps';
 import {
   cacheCompiledVolume,
   imposedFilenameSuffix,
@@ -674,11 +675,11 @@ export function createRenderSlice(
     },
 
     compileActiveVolume: async (opts?: { preservePage?: boolean }) => {
+      const preservePage = opts?.preservePage ?? comparingPageBreaks(get().tutorialStep);
       const gen = get().projectGen;
       const volId = get().activeVolumeId;
       if (!(await waitForPrint()) || !h.isStillActive(gen, volId)) return null;
       const current = captureOutput();
-      const preservePage = opts?.preservePage === true;
       const requestedPage = preservePage ? get().activeSpreadPage : 1;
       set({ compileState: 'compiling' });
       const res = await runOutput(

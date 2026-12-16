@@ -5,7 +5,7 @@ import styles from './SpreadView.module.css';
 export function BreakWash({ page }: { page: number }) {
   const cue = useStudioSelector((s) => s.breakCue);
   if (!cue) return null;
-  return cue.diagnostics.widows_and_orphans.map(({ page: printed, kind, bounds }, index) =>
+  return cue.lines.map(({ page: printed, kind, bounds }, index) =>
     printed === page && bounds && (
       <span
         key={`${cue.token}-${index}`}

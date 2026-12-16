@@ -658,7 +658,7 @@ function CompiledSpread({
         scale={s}
         maxWidth={Math.round(pageSize.width * s)}
         maxHeight={Math.round(pageSize.height * s)}
-        overlay={<BreakWash page={p} />}
+        overlay={BreakWash}
       />
     ),
     [doc, pageSize, reload],

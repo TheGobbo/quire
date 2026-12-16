@@ -226,7 +226,8 @@ export interface InspectorPeekItem {
 export interface BreakCue {
   /** Restarts the mark when the same spread is asked for again. */
   token: number;
-  diagnostics: BookDiagnostics;
+  /** The marked list itself. Imposing replaces the diagnostics around it but keeps the list. */
+  lines: BookDiagnostics['widows_and_orphans'];
   page: number;
   nodeId: number | null;
 }
