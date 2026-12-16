@@ -98,7 +98,6 @@ export function resolveShelfUsage(usage: ShelfUsage | null, entries: readonly Sh
   return { count, maxEntries, totalBytes, atCapacity: maxEntries !== null && count >= maxEntries };
 }
 
-
 const mapNativeEntry = (e: BookshelfEntry): ShelfEntry => ({
   id: e.project_id,
   bookKey: e.book_key,

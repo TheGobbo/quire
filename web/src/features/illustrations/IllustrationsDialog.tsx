@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
-import { formatByteLimit } from '@/client/humanizeError';
+import { formatByteLimit, formatByteSize } from '@/client/humanizeError';
 import { imagePreviewLayout, imageTonePreview } from '@/features/panels/artworkFraming';
 import { assetLabels, pickIllustrationTargetNodeId } from '@/features/panels/assetNames';
 import { filterImagesForVolume, isIllustrationWarning } from '@/features/panels/inspectorWarnings';
@@ -510,8 +510,8 @@ export function IllustrationsDialog() {
             ? `${t('images.pixelSize', {
                 width: formatNumber(dimensions.width_px, 0),
                 height: formatNumber(dimensions.height_px, 0),
-              })} · ${formatByteLimit(selected.size_bytes, t)}`
-            : formatByteLimit(selected.size_bytes, t)}
+              })} · ${formatByteSize(selected.size_bytes, t, formatNumber)}`
+            : formatByteSize(selected.size_bytes, t, formatNumber)}
         </span>
       </div>
       <div className={styles.identityActions}>
