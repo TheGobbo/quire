@@ -1156,6 +1156,23 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await expect(tracking).toBeFocused();
     await page.keyboard.press('ArrowUp');
     await expect.poll(inView).toBe(true);
+
+    // A key the focused control does not use scrolls the Inspector, one step further each time.
+    const compile = page.getByTestId('inspector-compile-btn');
+    await compile.focus();
+    const scrolled = () => body.evaluate((el) => el.scrollTop);
+    await page.keyboard.press('Home');
+    await expect.poll(scrolled).toBe(0);
+    for (let i = 0, from = 0; i < 3; i++) {
+      await page.keyboard.press('ArrowDown');
+      await expect.poll(scrolled).toBeGreaterThan(from);
+      await expectStill(head);
+      from = await scrolled();
+    }
+    await page.keyboard.press('End');
+    await expect.poll(() => body.evaluate((el) => Math.round(el.scrollHeight - el.clientHeight - el.scrollTop))).toBe(0);
+    await expectStill(head);
+    expect(await body.evaluate((el) => Math.round(el.scrollHeight - el.clientHeight - el.scrollTop))).toBe(0);
   });
 
   test('a revision with identical page totals needs its own spacing check', async ({ page }) => {

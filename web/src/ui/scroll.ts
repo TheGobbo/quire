@@ -224,16 +224,13 @@ export function scrollElementIntoContainer(
 
 export type ScrollPlacement = NonNullable<Parameters<typeof scrollElementIntoContainer>[1]>;
 
-/** Keys that move focus or leave a field rather than edit it. */
-const NON_EDIT_KEYS = new Set(['Tab', 'Escape', 'Shift', 'Control', 'Alt', 'Meta']);
-
 /**
  * Keeps the reader's place in the scroller `container` while it or its contents change size: the
  * control holding keyboard focus inside it, or else the target the caller just scrolled into view
  * and passed to the returned `hold` with the same placement. The placement is repeated only for a
  * subject that was fully in view before the change, so a subject the reader scrolled away stays
  * away. A held target is kept only until the reader's next input; the focused control is kept
- * while it has focus, and an edit by keyboard brings it back into view.
+ * while it has focus, and a key it acts on brings it back into view. Any other key scrolls as usual.
  */
 export function useKeepInView(
   container: HTMLElement | null,
@@ -283,6 +280,15 @@ export function useKeepInView(
       const next = event.relatedTarget;
       if (subject.current?.focus && !(next instanceof Node && container.contains(next))) subject.current = null;
     };
+    const placeNextFrame = (wanted: () => boolean) => {
+      window.cancelAnimationFrame(frame);
+      frame = window.requestAnimationFrame(() => {
+        if (wanted()) place();
+      });
+    };
+    const onEdit = (event: Event) => {
+      if (subject.current?.focus && event.target === subject.current.target) placeNextFrame(() => true);
+    };
     const onInput = (event: Event) => {
       const s = subject.current;
       if (!s) return;
@@ -290,9 +296,9 @@ export function useKeepInView(
         subject.current = null;
         return;
       }
-      if (event instanceof KeyboardEvent && event.target === s.target && !NON_EDIT_KEYS.has(event.key)) {
-        window.cancelAnimationFrame(frame);
-        frame = window.requestAnimationFrame(place);
+      // A control that handles a key itself, such as a number field stepping, cancels its default.
+      if (event instanceof KeyboardEvent && event.target === s.target) {
+        placeNextFrame(() => event.defaultPrevented);
       }
     };
     const observer = new ResizeObserver(onResize);
@@ -306,6 +312,7 @@ export function useKeepInView(
     const inputs = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
     container.addEventListener('focusin', onFocusIn);
     container.addEventListener('focusout', onFocusOut);
+    container.addEventListener('input', onEdit);
     container.addEventListener('scroll', onScroll, { passive: true });
     for (const type of inputs) window.addEventListener(type, onInput, { capture: true, passive: true });
     return () => {
@@ -314,6 +321,7 @@ export function useKeepInView(
       mutations.disconnect();
       container.removeEventListener('focusin', onFocusIn);
       container.removeEventListener('focusout', onFocusOut);
+      container.removeEventListener('input', onEdit);
       container.removeEventListener('scroll', onScroll);
       for (const type of inputs) window.removeEventListener(type, onInput, { capture: true });
     };
