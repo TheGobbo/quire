@@ -142,6 +142,7 @@
   "bookshelf.tutorialRestartTitle": "Tutorial neu starten?",
   "bookshelf.tutorialRestartBody": "Beginnt wieder bei Schritt 1. Eine frische Kopie des Beispielbuchs ersetzt die frühere.",
   "bookshelf.tutorialRestartBodyNative": "Beginnt wieder bei Schritt 1 und verwirft ungespeicherte Änderungen am Tutorial. Gespeicherte Bücher bleiben im Buchregal.",
+  "bookshelf.tutorialChanged": "Das Tutorial hat sich in einem anderen Tab geändert. Schau in dein Buchregal, um fortzufahren.",
   "bookshelf.tutorialRemove": "Tutorial entfernen",
   "bookshelf.tutorialCancel": "Tutorial abbrechen",
   "bookshelf.tutorialRemoveTitle": "Tutorial entfernen?",

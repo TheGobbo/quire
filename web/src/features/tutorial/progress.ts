@@ -29,18 +29,11 @@ export function matchesTutorialBook(
   return Boolean(id) && progress?.bookId === id && progress?.bookKey === bookKey;
 }
 
-/**
- * The open book is the tutorial book the record names. `tutorialBookOpen` follows the book itself;
- * the id check also knows a tutorial book reopened straight from the browser shelf.
- */
+// A shelf id alone cannot tell whether another tab has replaced the sample's source.
 export function onTutorialBook(
-  s: Pick<
-    StudioState,
-    'structure' | 'isPdfProject' | 'tutorialProgress' | 'tutorialBookOpen' | 'activeShelfDocId'
-  >,
+  s: Pick<StudioState, 'structure' | 'isPdfProject' | 'tutorialProgress' | 'tutorialBookOpen'>,
 ): boolean {
-  if (s.structure === null || s.isPdfProject || s.tutorialProgress === null) return false;
-  return s.tutorialBookOpen || matchesTutorialBook(s.tutorialProgress, s.activeShelfDocId);
+  return !!s.structure && !s.isPdfProject && !!s.tutorialProgress && s.tutorialBookOpen;
 }
 
 function isPositiveInteger(value: unknown): value is number {
@@ -88,9 +81,11 @@ export function writeTutorialProgress(storage: StorageLike | null, p: TutorialPr
       status: p.status,
       updatedAt: p.updatedAt,
     };
-    storage?.setItem(TUTORIAL_PROGRESS_KEY, JSON.stringify(record));
+    if (!storage) return false;
+    storage.setItem(TUTORIAL_PROGRESS_KEY, JSON.stringify(record));
+    return true;
   } catch {
-    // Storage unavailable (private mode, blocked site data): keep in-memory state only.
+    return false;
   }
 }
 

@@ -2,7 +2,7 @@ import { createBrowserShelf } from '@/client/draftStore';
 import { QuireError } from '@/client/types';
 import { parseDraftKey } from '@/features/canvas/readingSync';
 import { matchesTutorialBook } from '@/features/tutorial/progress';
-import { commitTutorialProgress, forgetTutorialBook, slugFile } from './helpers';
+import { slugFile } from './helpers';
 import type { RuntimeHelpers } from './runtimeHelpers';
 import { outcomeUnknown, unconfirmedWrite } from './writeRecovery';
 import type {
@@ -89,9 +89,6 @@ export function createBookshelfSlice(
             markUnsaved: isUnsavedOpen,
           });
           if (!synced || !isLatest()) return false;
-          if (!opts.asCopy && matchesTutorialBook(get().tutorialProgress, id, opts.bookKey)) {
-            set({ tutorialBookOpen: true });
-          }
           if (opts.refreshMainShelf) {
             await h.refreshShelfState();
             set({ bookshelfOpen: false });
@@ -250,8 +247,8 @@ export function createBookshelfSlice(
         if (!current()) return false;
         // The library entry replaces the draft, so the tutorial record follows the book there.
         const progress = get().tutorialProgress;
-        if (progress && (get().tutorialBookOpen || matchesTutorialBook(progress, activeDraft))) {
-          commitTutorialProgress(deps.localStorage, set, {
+        if (progress && get().tutorialBookOpen) {
+          h.tutorial.update({
             ...progress,
             bookId: res.entry.id,
             bookKey: res.entry.bookKey,
@@ -264,7 +261,7 @@ export function createBookshelfSlice(
         set({ activeShelfDocId: res.entry.id, browserSave: 'saved' });
         const progress = get().tutorialProgress;
         if (progress && get().tutorialBookOpen && progress.bookId !== res.entry.id) {
-          commitTutorialProgress(deps.localStorage, set, {
+          h.tutorial.update({
             ...progress,
             bookId: res.entry.id,
             updatedAt: Date.now(),
@@ -384,9 +381,7 @@ export function createBookshelfSlice(
         if (get().projectGen !== gen) {
           // The book open now keeps its own save state. Only the deleted copy's tutorial record goes.
           if (res.kind === 'deleted' || res.kind === 'not_found') {
-            forgetTutorialBook(
-              deps.localStorage, set, get().tutorialProgress, projectId, targetKey, get().tutorialBookOpen,
-            );
+            h.tutorial.forget(projectId, targetKey, get().tutorialBookOpen);
             await h.refreshShelfState();
           }
           return false;
@@ -419,14 +414,7 @@ export function createBookshelfSlice(
         if (shelf.kind === 'browser_storage' && get().recoveredDraft?.id === projectId) {
           set({ recoveredDraft: null });
         }
-        forgetTutorialBook(
-          deps.localStorage,
-          set,
-          get().tutorialProgress,
-          projectId,
-          targetKey,
-          get().tutorialBookOpen,
-        );
+        h.tutorial.forget(projectId, targetKey, get().tutorialBookOpen);
         await h.refreshShelfState();
         h.pushToast('neutral', deps.i18n.t('toast.shelfDeleted', { title }));
         return true;
@@ -473,7 +461,7 @@ export function createBookshelfSlice(
         // A draft carries no library key, so this never matches a library book.
         const { bookshelf, tutorialProgress, tutorialBookOpen } = get();
         if (!bookshelf.some((b) => matchesTutorialBook(tutorialProgress, b.id, b.bookKey))) {
-          forgetTutorialBook(deps.localStorage, set, tutorialProgress, targetId, undefined, tutorialBookOpen);
+          h.tutorial.forget(targetId, undefined, tutorialBookOpen);
         }
       }
       await h.refreshNativeRecoveryDraft();

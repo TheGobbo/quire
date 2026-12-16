@@ -142,6 +142,7 @@
   "bookshelf.tutorialRestartTitle": "¿Reiniciar el tutorial?",
   "bookshelf.tutorialRestartBody": "Vuelve a empezar desde el paso 1. Una copia nueva del libro de ejemplo reemplaza la anterior.",
   "bookshelf.tutorialRestartBodyNative": "Vuelve al paso 1 y descarta los cambios del tutorial sin guardar. Los libros guardados en la estantería local se conservan.",
+  "bookshelf.tutorialChanged": "El tutorial cambió en otra pestaña. Revisa tu estantería para continuar.",
   "bookshelf.tutorialRemove": "Quitar tutorial",
   "bookshelf.tutorialCancel": "Cancelar tutorial",
   "bookshelf.tutorialRemoveTitle": "¿Quitar el tutorial?",

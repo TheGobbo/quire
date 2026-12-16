@@ -4,7 +4,6 @@ import { activeImageWarnings, collectCountedEngineWarnings } from '@/features/pa
 import {
   activeModalOf,
   closeModalPatch,
-  commitTutorialProgress,
   isDownloadPathname,
   trimCompiledVolumeCache,
   writeCompileLimitOverride,
@@ -863,11 +862,11 @@ export function createUiSlice(
       }
       set({ tutorialStep: step });
       const progress = get().tutorialProgress;
-      if (step === null || progress?.status !== 'active') return;
+      if (!get().tutorialBookOpen || step === null || progress?.status !== 'active') return;
       // The finish card ends the tutorial: the record is done from there on, so closing it or
       // reloading on it never offers to continue the last step again.
       if (step >= progress.total) {
-        commitTutorialProgress(deps.localStorage, set, {
+        h.tutorial.update({
           ...progress,
           step: progress.total,
           status: 'done',
@@ -877,13 +876,13 @@ export function createUiSlice(
       }
       const next = Math.max(step + 1, 1);
       if (next === progress.step) return;
-      commitTutorialProgress(deps.localStorage, set, { ...progress, step: next, updatedAt: Date.now() });
+      h.tutorial.update({ ...progress, step: next, updatedAt: Date.now() });
     },
     finishTutorial: () => {
       set({ tutorialStep: null });
       const progress = get().tutorialProgress;
-      if (!progress) return;
-      commitTutorialProgress(deps.localStorage, set, {
+      if (!get().tutorialBookOpen || !progress) return;
+      h.tutorial.update({
         ...progress,
         step: progress.total,
         status: 'done',
