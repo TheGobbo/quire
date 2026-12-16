@@ -1,5 +1,5 @@
 import { type RefObject, useEffect, useRef } from 'react';
-import { clipRectToScrollAncestors, type TrackedBox } from '@/ui';
+import { clipRectToScrollAncestors, isInScrollport, type TrackedBox, visibleScrollport } from '@/ui';
 
 /** The ring's line width: `--q-border-w-strong`. */
 const LINE = 2;
@@ -53,6 +53,28 @@ export function fitRing(target: Element): TrackedBox | null {
   const bottom = Math.round(Math.min(window.innerHeight, shown.bottom + dy));
   if (right <= left || bottom <= top) return null;
   return { top, left, width: right - left, height: bottom - top };
+}
+
+/** All of `target` shows inside its scrollports and nothing covers its centre, so a press lands on it. */
+export function reachable(target: Element): boolean {
+  if (!isInScrollport(target)) return false;
+  const r = target.getBoundingClientRect();
+  const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+  return !!hit && (hit === target || target.contains(hit));
+}
+
+/**
+ * The ring's `clip-path`, relative to its `box`: its halo and ping may spread past the box but
+ * never past the scrollports of `target`, so they never paint over a neighbouring bar or panel.
+ */
+export function ringClip(target: Element, box: TrackedBox): string {
+  const port = visibleScrollport(target);
+  if (!port) return '';
+  const top = port.top - box.top;
+  const right = box.left + box.width - port.right;
+  const bottom = box.top + box.height - port.bottom;
+  const left = port.left - box.left;
+  return `inset(${top}px ${right}px ${bottom}px ${left}px)`;
 }
 
 /** How long the ring waits for the learner, with no input, before it pings again. */
