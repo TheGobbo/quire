@@ -3577,6 +3577,7 @@ describe('createStudioStore (guided tutorial progress)', () => {
         expect(browser.idb.ids()).toContain('sample');
         expect(storage.map.get(TUTORIAL_PROGRESS_KEY)).toBe(when === 'detached' ? undefined : newer);
         expect(state().tutorialProgress).toEqual(when === 'detached' ? null : JSON.parse(newer));
+        expect(state().toasts.filter((toast) => toast.tone === 'warn')).toHaveLength(1);
       } finally {
         handle.dispose();
       }
@@ -3733,6 +3734,8 @@ describe('createStudioStore (guided tutorial progress)', () => {
         expect(await state().deleteFromBookshelf(SLUG, 'tutorial')).toBe(true);
         const sameBook = bookKey === 'tutorial';
         expect(state().tutorialBookOpen).toBe(sameBook);
+        expect(state().tutorialStep).toBeNull();
+        expect(state().toasts.filter((toast) => toast.tone === 'warn')).toHaveLength(1);
         expect(readTutorialProgress(storage)).toMatchObject({ bookId: sameBook ? '' : SLUG, step: 5 });
         await state().closeProject();
         if (sameBook) expect(readTutorialProgress(storage)).toBeNull();
@@ -3993,6 +3996,7 @@ describe('createStudioStore (guided tutorial progress)', () => {
         expect(state().structure).not.toBeNull();
         expect(state().tutorialBookOpen).toBe(true);
         expect(state().tutorialProgress?.status).toBe('active');
+        if (outcome === 'refused') expect(state().toasts.at(-1)?.tone).toBe('warn');
         if (outcome === 'edited') {
           expect(state().textDrafts['1:0']).toBeDefined();
           await vi.advanceTimersByTimeAsync(1400);
@@ -4031,8 +4035,9 @@ describe('createStudioStore (guided tutorial progress)', () => {
       }
     });
 
-    it('a delete that outlives the shelf still clears the record of the book it deleted', async () => {
+    it.each(['before opening', 'while deleting'])('deletion clears progress created %s only on the deleted book', async (timing) => {
       const { storage, browserDraftStore } = seeded();
+      if (timing === 'while deleting') storage.removeItem(TUTORIAL_PROGRESS_KEY);
       const handle = tutorialStore(storage, browserDraftStore);
       const state = handle.store.getState;
       try {
@@ -4040,12 +4045,15 @@ describe('createStudioStore (guided tutorial progress)', () => {
         const remove = browserDraftStore.delete;
         vi.spyOn(browserDraftStore, 'delete').mockImplementationOnce(async (id) => {
           await state().openFromBookshelf('mine');
+          if (timing === 'while deleting') storage.setItem(TUTORIAL_PROGRESS_KEY, record(id));
           return remove(id);
         });
         await state().deleteFromBookshelf('sample');
         expect(state().structure).not.toBeNull();
         expect(state().browserSave).toBe('saved');
         expect(state().tutorialProgress).toBeNull();
+        expect(readTutorialProgress(storage)).toBeNull();
+        expect(state().toasts.filter((toast) => toast.tone === 'warn')).toHaveLength(0);
         expect(state().bookshelf.map((b) => b.id)).toEqual(['mine']);
       } finally {
         handle.dispose();
