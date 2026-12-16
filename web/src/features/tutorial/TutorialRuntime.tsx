@@ -136,7 +136,10 @@ interface Arrival extends RowProgress {
 function visitSample(s: StudioStore, prev: Arrival | null): SampleManifest | null {
   const sameRun = prev?.starter.projectGen === s.projectGen && prev.starter.tutorialRunId === s.tutorialRunId;
   if (sameRun && prev.sample) return prev.sample;
-  return s.activeChapter?.node_id === firstChapterId(s) ? sampleFor(s.activeChapter) : null;
+  const first = firstChapterId(s);
+  if (s.activeChapter?.node_id !== first) return null;
+  const draft = s.textDrafts[`${first}:${SAMPLE_MANIFEST.targets.markerBlock}`];
+  return sampleFor(s.activeChapter, draft?.value);
 }
 
 // Both editions have the same corrected text and layout. An unknown edition can still
@@ -370,7 +373,8 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
     return store.subscribe((s, previous) => {
       setArrival((prev) => {
         if (!prev || prev.key !== currentKey) return prev;
-        const sample = s.activeChapter === previous.activeChapter ? prev.sample : visitSample(s, prev);
+        const sample = s.activeChapter === previous.activeChapter && s.textDrafts === previous.textDrafts
+          ? prev.sample : visitSample(s, prev);
         const visit = sample === prev.sample ? prev : { ...prev, sample };
         const progress = checkRows(step, visit, s, evidence(visit), previous);
         if (progress === visit) return visit;
