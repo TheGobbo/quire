@@ -384,13 +384,20 @@ previews, and anything a bookbinder would not trust.
    the one-line strip (`tutorial-strip`) layered at the foot of an open dialog. The first two
    cards should keep page turns and keyboard shortcuts out of the book. Check the step count
    throughout. Activate the current row to locate its control, then use the control itself.
-   Find PIZZA in the first sentence on Spread, discard a mistaken edit in Text and save just
+   Find PIZZA in the first sentence on Spread, discard a mistaken edit in Text and apply just
    the deletion. Compare the real quotes before and after Smart Typography. Each change waits
-   for Next. Go Back and check that the guide accepts the saved edit without asking to apply it
-   twice. Inspect a real widow and orphan, replay the marks and restore protection on the same
-   spread before fixing short chapter endings. Verify the marks never enter print output.
-   Check the center fold as soon as Sheets opens. Hold Enter on Next and verify it cannot also
-   skip a step. Try both finish choices and return from a cancelled close. Cancel a fresh lesson
+   for Next. Go Back and check that the guide accepts the applied edit without repeating it.
+   In step 4 inspect a real widow and orphan, replay the marks and restore protection on the
+   same spread. Verify the marks never enter print output. Press Next to start step 5. Check
+   the short chapter endings and preview the spacing changes. After Tighten spacing, verify
+   that Chapter Overrides opens, the affected rows come into view and the values match the
+   preview. Compare the before and after counts with the Inspector. In step 6 check the
+   center fold as soon as Sheets opens. In step 7 search for PDF, choose Print Sheets PDF
+   and cancel the notes. Confirm the guide still asks for the download. Retry, inspect the
+   downloaded PDF and check that the finish waits for Next. Repeat by downloading directly
+   from the ribbon, then by skipping the download. The finish should mention a PDF only when
+   one was downloaded. Hold Enter on Next and verify it cannot also skip a step.
+   Try both finish choices and return from a cancelled close. Cancel a fresh lesson
    and remove a paused one. An empty shelf offers both Open File and the tutorial again.
    Leave a removal confirmation open in a second tab. Finish the lesson or replace the sample's
    source in the first tab, then confirm in the second. Check the warning and reopen the saved

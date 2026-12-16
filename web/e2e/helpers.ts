@@ -521,7 +521,7 @@ export async function expectBackLayerReleased(page: Page) {
     .toBeNull();
 }
 
-/** Compare a real page break with and without the widow guard. Leave Short Trailing Pages ready. */
+/** Compare both page breaks, accept the repair, then start the separate chapter endings lesson. */
 export async function exerciseWidows(page: Page, expectedPages?: readonly [number, number]) {
   const id = (name: string) => page.getByTestId(name);
   const studio = page.locator('[data-quire-studio]');
@@ -549,7 +549,10 @@ export async function exerciseWidows(page: Page, expectedPages?: readonly [numbe
   await expect(example).toHaveCount(1);
   await follow((await example.getAttribute('data-testid'))!);
   await expect(studio).toHaveAttribute('data-quire-canvas-view', 'spread');
-  const spreadPage = () => page.evaluate(() => window.__quireAgent.getCraftTelemetry().activeSpreadPage);
+  const spreadPage = () => page.evaluate(() => {
+    const { __quireAgent } = window as unknown as { __quireAgent: { getCraftTelemetry(): { activeSpreadPage: number | null } } };
+    return __quireAgent.getCraftTelemetry().activeSpreadPage;
+  });
   const affected = await spreadPage();
   expect(affected).toBeGreaterThan(1);
   if (expectedPages) {
@@ -570,7 +573,37 @@ export async function exerciseWidows(page: Page, expectedPages?: readonly [numbe
   await expect(studio).toHaveAttribute('data-quire-widows', '0', { timeout: 40_000 });
   await expect.poll(spreadPage).toBe(affected);
   await expect(page.locator('[data-break-wash]')).toHaveCount(0);
-  await follow('tutorial-next');
+  await expect(id('tutorial-result')).toBeVisible();
+  await expectTutorialStepDone(page, 4);
   if (phone) await follow('status-inspector-toggle');
   await expectRingOn(page, 'inspector-tab-trailing');
+}
+
+/** The sample's preview names the chapters and spacing changes that should appear after applying. */
+export async function applyPreviewedEndings(page: Page) {
+  const apply = page.getByTestId('inspector-nudge-apply-previewed');
+  await expectRingOn(page, 'inspector-nudge-apply-previewed');
+  const preview = await page.getByTestId(/^trailing-row-/).evaluateAll((rows) => rows.map((row) => ({
+    id: row.getAttribute('data-testid')!.replace('trailing-row-', 'override-row-'),
+    deltas: row.textContent?.match(/−[\d.]+ (?:pt|em)/g) ?? [],
+  })));
+  expect(preview.length).toBeGreaterThan(0);
+  for (const row of preview) expect(row.deltas.length, row.id).toBeGreaterThan(0);
+  await apply.click();
+  await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-short-trailing', '0', {
+    timeout: 40_000,
+  });
+  await expect(page.getByTestId('inspector-tab-overrides')).toHaveAttribute('aria-expanded', 'true');
+  const changes = page.locator('[data-testid^="override-row-"][data-tutorial-change]');
+  await expect(changes).toHaveCount(preview.length);
+  await expect(changes.first()).toBeInViewport({ ratio: 1 });
+  for (const { id, deltas } of preview) {
+    const row = page.getByTestId(id);
+    await expect(row).toHaveAttribute('data-tutorial-change', '');
+    for (const delta of deltas) await expect(row).toContainText(delta);
+  }
+  const result = page.getByTestId('tutorial-result');
+  await expect(result).toContainText(`Short chapter endings · ${preview.length} → 0`);
+  await expect(result).toContainText('Chapter Overrides');
+  await expectRingOn(page, 'tutorial-next');
 }
