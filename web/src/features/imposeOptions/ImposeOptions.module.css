@@ -363,11 +363,13 @@
   overflow: visible;
 }
 
+/* Legend swatches sit on the bench, so each draws the bench ink that pairs with its figure's
+   paper ink (solid page outline, dotted non-printing guide, accent turn edge). */
 .legendLine {
   display: inline-block;
   width: var(--q-space-4);
   height: 0;
-  border-block-start: var(--q-border-w-strong) solid var(--q-paper-ink-secondary);
+  border-block-start: var(--q-border-w-strong) solid var(--q-ink-secondary);
 }
 
 .legendLineDotted {
@@ -376,7 +378,7 @@
 }
 
 .legendLineAccent {
-  border-block-start-color: var(--q-figure-accent);
+  border-block-start-color: var(--q-accent);
 }
 
 .legendOne {
