@@ -1016,7 +1016,7 @@ describe('quire-core mirror parity', () => {
       customSheetForced: false,
       stackSheets: 500,
       stackMm: 52.5,
-      stackRangeError: null,
+      stackNote: null,
       customSigsField: noopTextField,
       pageRangeField: noopTextField,
       t: (k) => k,

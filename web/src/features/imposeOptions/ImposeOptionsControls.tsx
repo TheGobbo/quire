@@ -86,7 +86,7 @@ export interface StackHeightInputProps {
   ariaLabel: string;
   title: string;
   unit: string;
-  rangeError: string | null;
+  note: { text: string; error: boolean } | null;
   onChange: (mm: number) => void;
 }
 
@@ -96,7 +96,7 @@ export function StackHeightInput({
   ariaLabel,
   title,
   unit,
-  rangeError,
+  note,
   onChange,
 }: StackHeightInputProps) {
   return (
@@ -112,7 +112,11 @@ export function StackHeightInput({
         testId="input-caliper-stack-mm"
         onChange={onChange}
       />
-      <QFieldNote text={rangeError} className={styles.fieldError} testId="caliper-stack-error" />
+      <QFieldNote
+        text={note?.text ?? null}
+        className={note?.error ? styles.fieldError : styles.fieldHint}
+        testId="caliper-stack-note"
+      />
     </div>
   );
 }
