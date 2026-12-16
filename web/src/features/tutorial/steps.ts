@@ -218,6 +218,12 @@ export function changedEndings(
   const before = starter.diagnostics?.short_trailing_pages;
   const after = s.diagnostics?.short_trailing_pages;
   if (!before || !after || after.length >= before.length || !isCompileCurrent(s)) return;
+  // A new short chapter belongs to a different layout. The previous adjustment
+  // cannot explain that result or tell us which chapter to inspect.
+  if (after.length) {
+    const original = new Set(before.map((p) => p.node_id));
+    if (after.some((p) => !original.has(p.node_id))) return;
+  }
   const prior = starter.volumeSettings?.layout.chapter_overrides;
   const saved = s.volumeSettings?.layout.chapter_overrides;
   const remaining = new Set(after.map((p) => p.node_id));

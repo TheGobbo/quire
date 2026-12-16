@@ -416,6 +416,7 @@ export function InspectorOverridesSection({
                     variant={foreign ? 'secondary' : 'ghost'}
                     size="xs"
                     icon={foreign ? undefined : <SlidersHorizontal size={13} />}
+                    tutorialTarget={`override-tune-${nodeId}`}
                     ariaLabel={tune}
                     title={tune}
                     onClick={() => onTuneChapter(nodeId)}

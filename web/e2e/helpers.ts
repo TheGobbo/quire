@@ -521,6 +521,13 @@ export async function expectBackLayerReleased(page: Page) {
     .toBeNull();
 }
 
+function activeSpreadPage(page: Page) {
+  return page.evaluate(() => {
+    const { __quireAgent } = window as unknown as { __quireAgent: { getCraftTelemetry(): { activeSpreadPage: number | null } } };
+    return __quireAgent.getCraftTelemetry().activeSpreadPage;
+  });
+}
+
 /** Compare both page breaks, accept the repair, then start the separate chapter endings lesson. */
 export async function exerciseWidows(page: Page, expectedPages?: readonly [number, number]) {
   const id = (name: string) => page.getByTestId(name);
@@ -549,10 +556,7 @@ export async function exerciseWidows(page: Page, expectedPages?: readonly [numbe
   await expect(example).toHaveCount(1);
   await follow((await example.getAttribute('data-testid'))!);
   await expect(studio).toHaveAttribute('data-quire-canvas-view', 'spread');
-  const spreadPage = () => page.evaluate(() => {
-    const { __quireAgent } = window as unknown as { __quireAgent: { getCraftTelemetry(): { activeSpreadPage: number | null } } };
-    return __quireAgent.getCraftTelemetry().activeSpreadPage;
-  });
+  const spreadPage = () => activeSpreadPage(page);
   const affected = await spreadPage();
   expect(affected).toBeGreaterThan(1);
   if (expectedPages) {
@@ -604,6 +608,22 @@ export async function applyPreviewedEndings(page: Page) {
   }
   const result = page.getByTestId('tutorial-result');
   await expect(result).toContainText(`Short chapter endings · ${preview.length} → 0`);
-  await expect(result).toContainText('Chapter Overrides');
+  await expect(result).toContainText('Chapter VI');
+  await expectRingOn(page, 'override-tune-6');
+}
+
+/** From the short ending in Chapter II, inspect VI without applying a second edit. */
+export async function inspectOtherChapter(page: Page) {
+  const previous = await activeSpreadPage(page);
+  await expectRingOn(page, 'override-tune-6');
+  const row = page.getByTestId('override-row-6');
+  const values = (await row.innerText()).match(/−[\d.]+/g)!.map((v) => -Number(v.slice(1)));
+  await row.getByRole('button', { name: /Tune.*Chapter VI/ }).click();
+  await expect(page.getByTestId('override-editor-6')).toBeInViewport();
+  await expect.poll(() => activeSpreadPage(page)).toBeGreaterThan(previous!);
+  for (const [i, key] of ['leading', 'tracking'].entries()) {
+    await expect.poll(async () => Number(await page.getByTestId(`override-${key}-input`).inputValue())).toBe(values[i]);
+  }
+  await expect(page.getByTestId('tutorial-result')).toContainText('only to this chapter');
   await expectRingOn(page, 'tutorial-next');
 }

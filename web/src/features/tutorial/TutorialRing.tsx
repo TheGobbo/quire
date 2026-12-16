@@ -391,7 +391,9 @@ export function TutorialRing() {
   const slice = useStudioShallow(ringSlice);
   const row = ringOn && step ? (step.rows[state.latched] ?? null) : null;
   const env = { phone, practice: state.practice };
-  const targets = returnToSheet ? ['phone-return-back'] : nextCue ? ['next'] : row?.ring(slice, env) ?? [];
+  const targets = returnToSheet ? ['phone-return-back']
+    : !nextCue ? row?.ring(slice, env) ?? []
+    : state.tuneChapter ? [`override-tune-${state.tuneChapter.node_id}`, 'next'] : ['next'];
   const key = ringOn && targets.length ? `${arrivalKey}:${orientation ?? state.latched}:${targets.join(' ')}` : null;
   const locating = useLocate(locate, key);
   const running = !returnToSheet && !nextCue && row !== null && commandRunning(row, slice, env);

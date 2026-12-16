@@ -4,6 +4,7 @@ import { buildSampleEpub } from './fixtures';
 import { whilePending } from './pendingOperation';
 import {
   applyPreviewedEndings,
+  inspectOtherChapter,
   closeTutorialGuide,
   exerciseWidows,
   expectRingOn,
@@ -605,6 +606,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
       `Tighten ${SAMPLE.shortTrailing} chapters`,
     );
     await applyPreviewedEndings(page);
+    await inspectOtherChapter(page);
     await expectTutorialStepDone(page, 5);
     await expect(studio).toHaveAttribute('data-quire-short-trailing', '0');
     await expect(studio).toHaveAttribute('data-quire-pages', SAMPLE.totalPages);
@@ -895,12 +897,18 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     // Returning to an already repaired book must not claim a fresh change or reopen the panel.
     await page.getByTestId('tutorial-prev').click();
     await expect(studio).toHaveAttribute('data-quire-tutorial-step', '5');
-    await expect(page.getByTestId('tutorial-result')).toHaveText('No short chapter endings remain.');
+    await expect(page.getByTestId('tutorial-result')).toContainText('No short chapter endings remain.');
+    await expect(page.getByTestId('tutorial-result')).not.toContainText('→');
     await expectRingOn(page, 'tutorial-next');
     await expect(page.getByTestId('craft-inspector')).toHaveCount(0);
     await page.getByTestId('status-inspector-toggle').click();
     await expect(page.getByTestId('craft-inspector')).toBeVisible();
     await expect(page.locator('[data-tutorial-change]')).toHaveCount(0);
+    await page.getByTestId('craft-inspector-close').click();
+    await page.getByTestId('tutorial-show-overrides').click();
+    await expect(page.locator('[data-tutorial-change]')).toHaveCount(2);
+    await expect(page.getByTestId('tutorial-result')).toContainText('Tune');
+    await expect(page.getByTestId('tutorial-result')).not.toContainText('→');
   });
 
   test('after skipping imposition, Ctrl+K can find the print command and only a download completes the lesson', async ({ page }) => {
@@ -1258,6 +1266,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await followRing('inspector-nudge-preview');
     await followRing('inspector-nudge-apply-previewed');
     await expect(page.locator('[data-testid^="override-row-"][data-tutorial-change]').first()).toBeInViewport();
+    await inspectOtherChapter(page);
     await expectTutorialStepDone(page, 5);
     await expect(page.getByTestId('tutorial-dock')).toBeVisible();
   });

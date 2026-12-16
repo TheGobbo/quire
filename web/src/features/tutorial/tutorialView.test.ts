@@ -291,14 +291,19 @@ describe('tutorial pieces', () => {
     for (const endings of [undefined, { before: 5, after: 2, chapters: [3, 4, 5] }]) {
       const props = { state: {
         ...state(index, STEPS[index].rows.length), result: 'tutorial.result.endings' as const, endings,
-      }, actions: ACTIONS };
+        tuneChapter: endings ? { node_id: 4, title: 'Chapter IV' } : undefined,
+      }, actions: endings ? ACTIONS : { ...ACTIONS, showOverrides: noop } };
       for (const node of [
         createElement(GuideBody, props), createElement(PinCard, props),
         createElement(StripBar, { ...props, phone: true, expanded: false, onExpand: noop }),
       ]) {
-        const result = text(render(node));
+        const html = render(node);
+        const result = text(html);
         expect(result).toContain(endings ? t('tutorial.endings.count', { before: 5, after: 2 }) : t('tutorial.result.endings'));
-        expect(result.includes(t('inspector.tab.overrides'))).toBe(!!endings);
+        expect(result.includes('Chapter IV')).toBe(!!endings);
+        expect(result.includes(t('inspector.overrideTune'))).toBe(!!endings);
+        expect(html.includes('tutorial-show-overrides')).toBe(!endings);
+        expect(html.includes(t('inspector.tab.overrides'))).toBe(!endings);
       }
     }
   });

@@ -127,6 +127,7 @@ interface Arrival extends RowProgress {
   sample: SampleManifest | null;
   /** A direct download can finish the lesson without opening Search. */
   searched: boolean;
+  spacing?: 'replay' | 'seen';
   /** Rows already reviewed on this visit, even if fresh proof is pending. */
   reviewedThrough: number;
 }
@@ -187,6 +188,8 @@ export interface TutorialRuntime {
   practice: ParagraphPractice;
   returnToSheet: boolean;
   onSpacingApplied?: (before: StudioStore) => void;
+  spacingChapters?: readonly number[];
+  onTuneOverride?: (nodeId: number) => void;
   state: GuideState;
   actions: GuideActions;
   /** Strip Expand: unfolds the dock when only a fold hid it, else raises the guide as a sheet. */
@@ -205,7 +208,11 @@ const TutorialContext = createContext<TutorialRuntime | null>(null);
 /** The Inspector is also used outside a guided Studio. */
 export function useTutorialSpacing() {
   const guide = useContext(TutorialContext);
-  return { changedChapters: guide?.state.endings?.chapters, onSpacingApplied: guide?.onSpacingApplied };
+  return {
+    changedChapters: guide?.spacingChapters,
+    onSpacingApplied: guide?.onSpacingApplied,
+    onTuneOverride: guide?.onTuneOverride,
+  };
 }
 
 export function useTutorial(): TutorialRuntime {
@@ -401,6 +408,7 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
     volumeSettings: s.volumeSettings,
     compileState: s.compileState,
     typographyPending: s.typographyPending,
+    overridesOpen: s.inspectorOpen && s.inspectorOpenSections.includes('overrides'),
   } : null);
   const starter = current?.starter;
   const endings = useMemo(() => layout && starter ? changedEndings(starter, layout) : undefined,
@@ -409,7 +417,7 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
   // since arrival, even if the number of short pages stayed the same.
   const onSpacingApplied = useCallback((before: StudioStore) => {
     setArrival((prev) => prev?.key === arrivalKey && sameVisit(before, prev.starter)
-      ? { ...prev, starter: before } : prev);
+      ? { ...prev, starter: before, spacing: undefined } : prev);
   }, [arrivalKey]);
   // Reveal each comparison once. Recompiling or closing the Inspector must not pull the reader back.
   const revealed = useRef(false);
@@ -421,6 +429,28 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
     revealed.current = true;
     if (s.inspectorOpen) s.openInspector({ addSections: ['overrides'], changedOverrides: true });
   }, [endings, arrivalKey, store, index, tutorialRunId]);
+
+  // On Back or resume only the printed overrides are evidence. Never reconstruct a
+  // before count from saved settings or include drop caps and other books' overrides.
+  const spacingChapters = useMemo(() => {
+    if (endings) return endings.chapters;
+    const overrides = layout?.volumeSettings?.layout.chapter_overrides;
+    return layout?.diagnostics?.chapters.flatMap(({ node_id: id }) => {
+      const saved = overrides?.[id];
+      return saved?.leading_delta_pt || saved?.tracking_em ? [id] : [];
+    });
+  }, [endings, layout]);
+  const inspecting = layout?.overridesOpen && !!(endings || current?.spacing);
+  const reviewingSpacing = inspecting && current?.spacing !== 'seen';
+  const tuneId = reviewingSpacing && spacingChapters
+    ? spacingChapters.find((id) => id !== starter?.selectedNodeId) ?? spacingChapters[0]
+    : undefined;
+  const tuneChapter = tuneId === undefined ? undefined
+    : layout?.diagnostics?.chapters.find((chapter) => chapter.node_id === tuneId);
+  const onTuneOverride = (nodeId: number) => {
+    if (!spacingChapters?.includes(nodeId)) return;
+    setArrival((prev) => prev && prev.starter === starter ? { ...prev, spacing: 'seen' } : prev);
+  };
 
   const { breakDiagnostics, breakPage } = useStudioShallow((s) => ({
     breakDiagnostics: result === 'tutorial.result.break' ? s.diagnostics : null,
@@ -586,6 +616,13 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
         if (practice.phase === 'remove') practice.selectMarker();
         setLocate((id) => id + 1);
       },
+      showOverrides: !inspecting && spacingChapters?.length && !modal && current ? () => {
+        const s = store.getState();
+        if (!sameVisit(s, current.starter) || s.diagnostics !== layout?.diagnostics || modalDialogOpen()) return;
+        setExpanded(false);
+        setArrival((prev) => prev?.starter === current.starter ? { ...prev, spacing: 'replay' } : prev);
+        s.openInspector({ addSections: ['overrides'], changedOverrides: true });
+      } : undefined,
       showLines: markedLine && !modal ? () => {
         const s = store.getState();
         if (!current || !sameVisit(s, current.starter) || s.diagnostics !== breakDiagnostics) return;
@@ -605,7 +642,8 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
         s.requestCloseProject();
       },
     }),
-    [index, navigate, finishTutorial, modal, canLeave, store, orientation, current, result, step, expanded, practice, breakDiagnostics, markedLine],
+    [index, navigate, finishTutorial, modal, canLeave, store, orientation, current, result, step, expanded, practice, breakDiagnostics, markedLine,
+      inspecting, spacingChapters, layout],
   );
 
   const unfoldable = folded && !modal && (phone || (!inspectorOpen && (!editReviewOpen || roomy)));
@@ -621,6 +659,8 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
     expanded,
     ringOn,
     returnToSheet,
+    spacingChapters: reviewingSpacing ? spacingChapters : undefined,
+    onTuneOverride: reviewingSpacing ? onTuneOverride : undefined,
     onSpacingApplied: step?.id === 'endings' && current ? onSpacingApplied : undefined,
     orientation: removing ? null : orientation,
     nextCue,
@@ -628,6 +668,7 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
     practice,
     state: {
       index, latched, skipped, listOpen, coarse, mac, orientation, result, breaks, endings, sewingSide,
+      tuneChapter, spacingSeen: inspecting && current?.spacing === 'seen',
       practice: practice.phase, changingBook, firstChapter, reopen, quotes, sample, hasMarker, reviewing, options, exported,
     },
     actions,

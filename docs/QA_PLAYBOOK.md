@@ -392,7 +392,10 @@ previews, and anything a bookbinder would not trust.
    the short chapter endings and preview the spacing changes. After Tighten spacing, verify
    that Chapter Overrides opens, the affected rows come into view and the values match the
    preview. Compare the before and after counts with the Inspector. On a short phone, check
-   that no notice covers the highlighted rows. In step 6 find the printed sewing marks at
+   that no notice covers the highlighted rows. Choose Tune for the other chapter. Check that
+   the editor and the canvas both follow that chapter without changing the saved values.
+   Next and Back must offer the saved overrides again without claiming a new adjustment.
+   In step 6 find the printed sewing marks at
    fit zoom. The fold guide should clear that face until Next and respect the Guides setting
    afterwards. In step 7 search for PDF. Choose the reading PDF first and follow the ring back
    to Search. Choose Print Sheets PDF and cancel the notes. Confirm the guide still asks

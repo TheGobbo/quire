@@ -2,6 +2,7 @@ import { expect, type Locator, type Page, test } from './test';
 import { buildSampleEpub, buildSamplePdf } from './fixtures';
 import {
   applyPreviewedEndings,
+  inspectOtherChapter,
   closeTutorialGuide,
   dismissVisibleNotices,
   exerciseWidows,
@@ -392,6 +393,7 @@ test.describe('Mobile & phone UX invariants', () => {
     await applyPreviewedEndings(page);
     await expectSpacingChangesClear(page);
     await expectNoticesCoverNothing(page, 'step 5 inspector sheet');
+    await inspectOtherChapter(page);
     await expectTutorialStepDone(page, 5);
 
     // Advancing closes the inspector sheet and brings the dock back.
@@ -1454,8 +1456,13 @@ for (const locale of ['de', 'es']) {
       await expect(page.getByTestId('inspector-tab-trailing')).toHaveAttribute('aria-expanded', 'true');
       await page.getByTestId('inspector-nudge-apply').tap();
       await expect(page.getByTestId('tutorial-result')).toContainText('2 → 0', { timeout: 40_000 });
-      await expectRingOn(page, 'tutorial-next');
+      const tune = page.locator('[data-tutorial-change]:not([aria-current]) [data-tutorial-target^="override-tune-"]').first();
+      await expectRingOn(page, (await tune.getAttribute('data-tutorial-target'))!);
       await expectSpacingChangesClear(page);
+      await tune.tap();
+      await expect(page.getByTestId('override-leading-input')).toBeInViewport();
+      await expect(page.getByTestId('override-tracking-input')).toBeInViewport();
+      await expectRingOn(page, 'tutorial-next');
     });
   });
 }
