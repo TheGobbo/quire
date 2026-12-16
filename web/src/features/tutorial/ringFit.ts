@@ -71,7 +71,7 @@ export function useRingRepeat(
   targetRef: RefObject<Element | null>,
   key: string | null,
   shown: boolean,
-  locate: number,
+  locate = 0,
 ) {
   const lastRequest = useRef(locate);
   useEffect(() => {
