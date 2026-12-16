@@ -24,9 +24,10 @@ make build     # WASM, Studio UI, and release native binary
 |---|---|
 | `make check` | Rust fmt, clippy, tests, the `ts-rs` contract and wasm32 typecheck, then TypeScript, Vitest, ESLint, and maintenance script tests. PR CI runs the same checks, builds `web/dist`, and gates the release WASM size. |
 | `make ts-bindings` | Regenerate `web/src/client/generated/core.ts` after you change a `quire-core` type that `crates/quire-core/tests/suite/ts_bindings.rs` exports. |
-| `make wasm` / `make front` / `make back` | Rebuild one part: the WASM package, `web/dist`, or the native binary (`DEV=1` for debug). `make wasm` fails above the `24.50 MiB` size budget. |
+| `make wasm` / `make front` / `make back` | Rebuild one part: the WASM package, `web/dist`, or the native binary (`DEV=1` for debug). `make wasm` fails above the `24.50 MiB` size budget, and `make front` above the first-visit transfer budget. |
 | `make prune-target` | Prune Cargo `target/` caches unused for `DAYS` (default `7`; `DRY_RUN=1` to preview; run with no active Cargo build). |
 | `make e2e` | Rebuild the WASM, `web/dist`, and the debug binary, then run Playwright against Browser WASM and Local Native. Local only: PR CI does not run it. |
+| `make bench` | Time import, split, typesetting, imposition, editing and the Studio previews on a 3,000-chapter book in both runtimes, and compare with `scripts/bench-baseline.json`. Run it on an idle machine (`ARGS="--update"` records a new baseline, `ARGS="--unlimited"` adds the one-volume stress test). Local only. |
 | `make serve` / `make dev-web` | Run the native server or the Vite dev server. |
 
 `make help` lists every target and option.

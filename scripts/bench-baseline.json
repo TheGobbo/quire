@@ -1,0 +1,67 @@
+{
+  "machine": "AMD Ryzen 7 5700U with Radeon Graphics, 16 threads, linux",
+  "metrics": {
+    "core": {
+      "compile_volume": 969.51,
+      "edit_to_preview": 199.99,
+      "epub_import": 673.8,
+      "impose_again": 17.52,
+      "impose_folio": 25.76,
+      "impose_quarto": 14.89,
+      "paragraph_edit": 0.03,
+      "pdf_import": 5.82,
+      "preview_chapter": 18.65,
+      "preview_next_window": 15.01,
+      "project_open": 397.6,
+      "project_save": 302.58,
+      "split_apply": 369.97,
+      "split_preview": 2.07,
+      "structure_report": 175.08
+    },
+    "browser-wasm": {
+      "boot": 362.2,
+      "import_to_first_spread": 2629.2,
+      "split_into_books": 957.3,
+      "chapter_switch": 114.9,
+      "preview_read_on": 46.1,
+      "paragraph_edit": 449.6,
+      "edit_to_preview": 492.6,
+      "switch_during_autosave": 460.8,
+      "compile_to_spread": 6529.6,
+      "compiled_page_turn": 25.7,
+      "impose_to_sheet": 153.3,
+      "sheet_turn": 10.2
+    },
+    "local-native": {
+      "boot": 229,
+      "import_to_first_spread": 2087.1,
+      "split_into_books": 477.5,
+      "chapter_switch": 134.2,
+      "preview_read_on": 47.1,
+      "paragraph_edit": 232.2,
+      "edit_to_preview": 276.3,
+      "switch_during_autosave": 155.7,
+      "compile_to_spread": 1402.9,
+      "compiled_page_turn": 26.4,
+      "impose_to_sheet": 157.7,
+      "sheet_turn": 11.4
+    },
+    "core peak MiB": {
+      "compile_volume": 630,
+      "edit_to_preview": 112,
+      "epub_import": 163,
+      "impose_again": 608,
+      "impose_folio": 618,
+      "impose_quarto": 607,
+      "paragraph_edit": 99,
+      "pdf_import": 605,
+      "preview_chapter": 114,
+      "preview_next_window": 114,
+      "project_open": 192,
+      "project_save": 193,
+      "split_apply": 128,
+      "split_preview": 127,
+      "structure_report": 99
+    }
+  }
+}
