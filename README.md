@@ -33,6 +33,15 @@ quire calibrate --out calibration-a4.pdf --flip short  # one A4 duplex sheet to 
 - **Windows:** if SmartScreen prompts on `quire.exe`, click **More info -> Run anyway**. `SHA256SUMS.txt` lists the checksums.
 - **Linux:** extract the tarball and run `./quire` (glibc 2.39+, Ubuntu 24.04 or newer). The tarball includes `quire.desktop` and `quire.svg` for your app menu.
 
+On a Mac, choose the build for your chip: **About This Mac** shows an Apple chip or an Intel
+processor. Mac browsers do not report the chip, so the Download page lists Apple Silicon first.
+
+### Updates
+
+The desktop app checks for a new release only when you click **Check for Updates** in Settings
+or on the Download page. In the browser, the Download page reads the site's release list when you
+open it, to show the current download links.
+
 ## Save and reopen a book
 
 Choose **File > Save** or press **Ctrl+S** (**Cmd+S** on Mac) in the book or ribbon.
@@ -54,6 +63,13 @@ Reopen saved books from the start screen or Bookshelf. **File > Download .quire*
 portable backup of the applied changes. It leaves the bookshelf and recovery draft unchanged.
 If the book changed in another tab, download your copy before discarding any edits.
 
+Browser Mode keeps books in one browser profile for one site address. Another browser,
+profile, or address does not see them. To move a book there or into the desktop app, download
+its `.quire` and open that file.
+
+Open the Studio once while online. The browser then stores it in the background, and the
+Studio reopens offline in that browser. The Download page needs a connection to list releases.
+
 ## What Quire is not
 
 Quire follows the [No AI Slop Manifesto](https://www.slopmanifesto.com/). The reasons for each
@@ -65,7 +81,7 @@ line are in [FOUNDATION.md](FOUNDATION.md#6-deliberate-tradeoffs--decision-ancho
 - **Not a prepress RIP or printer driver.** No PDF/X-4, spot colors, or CUPS/IPP.
 - **Not a cover, case, or non-folded binding tool.** Sewn folded signatures only.
 - **Not a font or clipart pack.** A few open-source book fonts; bring your own fonts and art.
-- **No telemetry or silent updates.** Update checks run only when you ask.
+- **No telemetry or silent updates.** The desktop app checks for updates only when you ask.
 - **Browser Mode is not for very large books.** Use the desktop app for 3,000+ chapters.
 
 ## Build from source

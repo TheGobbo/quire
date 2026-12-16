@@ -47,7 +47,8 @@ Local Native can use installed fonts. The browser uses bundled, uploaded and arc
 
 ### Download, Updates & Date Versioning
 - **Versioning:** ISO CalVer **`YYYY.MM.DD`** (e.g., `2026.11.25`, with `.2` only for same-day hotfixes). The root `Cargo.toml` `[workspace.package]` version is the single source; it strips leading zeros where Cargo requires it, while user-facing tags and `/release.json` use `YYYY.MM.DD`. `web/package.json` has no `version` field.
-- **Download & Check for Updates:** Static `/download` view links to GitHub Release binaries + checksums. An explicit, user-triggered **Check for Updates** button fetches a static `/release.json` from `bookbinder.party` (no silent phone-home) and compares `YYYY.MM.DD` strings.
+- **Download & Check for Updates:** Static `/download` view links to GitHub Release binaries + checksums. In Browser Mode, opening `/download` reads the site's own `/release.json` to fill in the links. Local Native never checks on its own: its **Check for Updates** button, in Settings and on `/download`, fetches `/release.json` from `bookbinder.party` only when clicked (no silent phone-home). Both compare `YYYY.MM.DD` strings. The view lists the visitor's platform first; Mac browsers do not report the chip, so every Mac sees the Apple Silicon build first and an Intel Mac picks the Intel build.
+- **Offline use & browser saves:** The first Studio visit must be online. The service worker then stores the Studio in the background, so `/studio` reopens offline in the same browser; it never caches `/release.json`. Browser saves live in IndexedDB for one browser profile and one site origin, and clearing site data removes them. A downloaded `.quire` is the portable copy, and both runtimes open it.
 
 ## 3. Core Domain Model (The Secret Sauce)
 
