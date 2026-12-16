@@ -274,8 +274,10 @@ export function IllustrationsStage({
   const stageH = stageSize.height || 440;
   // A fitted figure must clear the zoom bar, DPI notice and page inset at either pointer size.
   const sideTools = stageH < 200 && stageW >= 260;
-  const topSpace = sideTools ? 4 : view === 'image' ? 32 : 26;
-  const bottomSpace = sideTools ? 4 : STAGE_PAD.bottom;
+  // The crop's own fit leaves room for its handles, so beside the tools it can take the full height.
+  const sideToolsGap = view === 'image' ? 0 : 4;
+  const topSpace = sideTools ? sideToolsGap : view === 'image' ? 32 : 26;
+  const bottomSpace = sideTools ? sideToolsGap : STAGE_PAD.bottom;
   const availableHeight = Math.max(1, stageH - topSpace - bottomSpace);
   const pagePt = trimSizePt(layout);
   const insetW = Math.min(
@@ -283,8 +285,10 @@ export function IllustrationsStage({
     Math.round(stageW / 5),
     Math.floor((availableHeight * pagePt.width) / pagePt.height),
   );
-  const sideSpace = sideTools ? SIDE_TOOLS_WIDTH + 4 : view === 'image' ? insetW + 8 : 16;
-  const availableWidth = Math.max(1, stageW - 2 * sideSpace);
+  const toolsSpace = SIDE_TOOLS_WIDTH + 4;
+  const endSpace = view === 'image' ? insetW + 8 : sideTools ? toolsSpace : 16;
+  const startSpace = sideTools ? toolsSpace : endSpace;
+  const availableWidth = Math.max(1, stageW - startSpace - endSpace);
   const pageWidthScale = availableWidth / pagePt.width;
   const pageFitScale = Math.min(pageWidthScale, availableHeight / pagePt.height);
   // Viewport zoom enlarges the figure on screen. Print scale is `values.zoom`, and neither moves the other.
@@ -627,14 +631,14 @@ export function IllustrationsStage({
   const insetImgW = controlsFrame.frameW * insetScale;
   const insetImgH = controlsFrame.frameH * insetScale;
 
-  // The fitted sizes already leave room for the handles. A stepped zoom outgrows them, so its side
-  // pads grow for the handles to scroll clear of the page inset.
+  // The fitted sizes already leave room for the handles. A stepped zoom outgrows them, so its pads
+  // grow for the handles to scroll clear of the tools and the page inset.
   const handleRoom = view === 'image' && zoomState.mode === 'stepped' && relativeZoom > 1
     ? handleSize / 2 + SCROLLBAR_ROOM
     : 0;
   const contentPad: React.CSSProperties = {
-    paddingBlock: `${topSpace}px ${bottomSpace}px`,
-    paddingInline: sideSpace - SCROLLBAR_ROOM + handleRoom,
+    paddingBlock: `${Math.max(topSpace, handleRoom)}px ${Math.max(bottomSpace, handleRoom)}px`,
+    paddingInline: `${startSpace - SCROLLBAR_ROOM + handleRoom}px ${endSpace - SCROLLBAR_ROOM + handleRoom}px`,
   };
   // A crop that already shows the whole picture has nowhere to move, so a press pans the viewport.
   const cropMovable = !cropDisabled && (crop.canMoveX || crop.canMoveY);

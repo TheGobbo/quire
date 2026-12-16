@@ -640,6 +640,29 @@ test('zooming an illustration scrolls it under its tools and never changes the p
 test.describe('Illustrations on a short touch screen', () => {
   test.use({ hasTouch: true });
 
+  test('a fitted picture keeps its corner grips clear of the tools on every phone', async ({ page }) => {
+    const id = (name: string) => page.getByTestId(name);
+    await openStudio(page, { width: 320, height: 568 });
+    await importEpubFromWelcome(page, 'plate.epub', buildSampleEpub({
+      illustration: buildSamplePng(900, 700), chapters: 1, paragraphsPerChapter: 2,
+    }));
+    await id('ribbon-tab-edit').click();
+    await id('ribbon-open-images').click();
+    await id('image-tab-image').click();
+    for (const [width, height] of [[320, 568], [360, 640], [375, 667], [390, 844]]) {
+      await page.setViewportSize({ width, height });
+      for (const corner of ['nw', 'ne', 'sw', 'se']) {
+        const grip = id(`image-crop-handle-${corner}`);
+        await expect(grip, `${width}x${height}`).toBeVisible();
+        await expect.poll(() => grip.evaluate((el) => {
+          const b = el.getBoundingClientRect();
+          return [[1, 1], [b.width - 1, 1], [1, b.height - 1], [b.width - 1, b.height - 1]].every(([x, y]) =>
+            el.contains(document.elementFromPoint(b.x + x, b.y + y)));
+        }), `${corner} at ${width}x${height}`).toBe(true);
+      }
+    }
+  });
+
   test('both grips and the pan target stay reachable at either end of a narrow crop', async ({ page }) => {
     const id = (name: string) => page.getByTestId(name);
     await openStudio(page, { width: 320, height: 700 });
