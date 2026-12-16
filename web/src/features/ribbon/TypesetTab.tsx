@@ -4,6 +4,7 @@ import { DEFAULT_FONT_FAMILY } from '@/client/fontSummary';
 import { inchesFromMm } from '@/client/sheetPresets';
 import type { NumericBound } from '@/client/types';
 import styles from '@/components/studio.module.css';
+import { comparingPageBreaks } from '@/features/tutorial/steps';
 import { useI18n } from '@/i18n';
 import { isCompileCurrent } from '@/state/store/helpers';
 import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
@@ -44,6 +45,7 @@ export function TypesetTab({ fontFamilies }: { fontFamilies: string[] }) {
     setBookOptionsOpen,
     updateTypography,
     compileActiveVolume,
+    preservePage,
   } = useStudioShallow((s) => ({
     projectGen: s.projectGen,
     volumeId: s.activeVolumeId,
@@ -55,6 +57,7 @@ export function TypesetTab({ fontFamilies }: { fontFamilies: string[] }) {
     setBookOptionsOpen: s.setBookOptionsOpen,
     updateTypography: s.updateTypography,
     compileActiveVolume: s.compileActiveVolume,
+    preservePage: comparingPageBreaks(s.tutorialStep),
   }));
   const [customTrim, setCustomTrim] = useState<{ projectGen: number; volumeId: number } | null>(null);
 
@@ -332,6 +335,7 @@ export function TypesetTab({ fontFamilies }: { fontFamilies: string[] }) {
               checked={layout?.widow_orphan_control ?? true}
               disabled={disabled}
               testId="switch-widow-control"
+              tutorialTarget="switch-widow-control"
               onChange={(widow_orphan_control) => void updateTypography({ widow_orphan_control })}
             />
           </div>
@@ -357,7 +361,7 @@ export function TypesetTab({ fontFamilies }: { fontFamilies: string[] }) {
             disabled={disabled || structuralBusy || compileCurrent}
             busy={compileState === 'compiling'}
             testId="ribbon-compile-book"
-            onClick={() => void compileActiveVolume()}
+            onClick={() => void compileActiveVolume({ preservePage })}
             {...cmdLabel(compileState === 'compiling' ? t('typeset.compiling') : t('typeset.compileBook'))}
           />
         </QToolbarGroup>

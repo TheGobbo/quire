@@ -682,12 +682,13 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
       'tutorial-step-button',
       'tutorial-expand',
       'tutorial-close',
+      'tutorial-locate',
       'tutorial-prev',
       'tutorial-next',
     ]);
     await expect(page.getByTestId('tutorial-prev')).toBeDisabled();
     await expect(page.getByTestId('tutorial-prev')).toHaveText('Back');
-    await expect(page.getByTestId('tutorial-next')).toHaveText('Next');
+    await expect(page.getByTestId('tutorial-next')).toHaveText('Skip step');
 
     // A dialog opened mid-tutorial opens beside the rail, which stays lit and usable above the
     // backdrop; the ring moves to the dialog's exit, and touching the guide never closes it.

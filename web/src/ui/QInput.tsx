@@ -121,6 +121,7 @@ export type QTextareaProps = {
   ariaDescribedBy?: string;
   title?: string;
   testId?: string;
+  tutorialTarget?: string;
   className?: string;
   dir?: 'ltr' | 'rtl' | 'auto';
 } & (
@@ -145,6 +146,7 @@ export function QTextarea({
   ariaDescribedBy,
   title,
   testId,
+  tutorialTarget,
   className,
   dir,
 }: QTextareaProps) {
@@ -175,6 +177,7 @@ export function QTextarea({
         dir={dir}
         aria-label={ariaLabel ?? label}
         data-testid={testId}
+        data-tutorial-target={tutorialTarget}
         className={styles.textarea}
         onValueChange={onChange}
         onBlur={onBlur ? () => onBlur() : undefined}

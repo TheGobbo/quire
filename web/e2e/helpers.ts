@@ -60,6 +60,16 @@ export async function startTutorialFromWelcome(page: Page) {
   await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-tutorial-step', '1', {
     timeout: 40_000,
   });
+  await beginFirstLesson(page);
+}
+
+export async function beginFirstLesson(page: Page) {
+  const opening = page.getByTestId('tutorial-orientation');
+  for (const stage of ['intro', 'map']) {
+    await expect(opening).toHaveAttribute('data-stage', stage);
+    await page.getByTestId('tutorial-next').click();
+  }
+  await expect(opening).toHaveCount(0);
 }
 
 /** Every surface the tutorial guide can show on: the rail or phone dock, the pinned card, the strip, the ring. */
@@ -460,31 +470,21 @@ export async function failNextWorkerCallWithOom(page: Page, method: string) {
 }
 
 /**
- * Tutorial step `step` (1-based) is complete: on that step every checklist row or pip is done and
- * the ring has nothing left to point at, or the tutorial has already moved past it, which it does
- * only once every row is done. A completed step opens the next one after about a second, so the
- * done marks show only that long; this holds however slow the actions around it are.
+ * A completed step waits with every earned mark visible. Only the learner advances.
  */
 export async function expectTutorialStepDone(page: Page, step: number) {
-  await expect
-    .poll(
-      () =>
-        page.evaluate((n) => {
-          const now = Number(document.querySelector('[data-quire-studio]')?.getAttribute('data-quire-tutorial-step'));
-          if (now > n) return 'done';
-          if (now !== n) return `on step ${now}`;
-          const marks = Array.from(
-            document.querySelectorAll(
-              '[data-testid="tutorial-dock"] [data-testid^="tutorial-row-"], [data-testid="tutorial-pips"] [data-state]',
-            ),
-          ).map((el) => el.getAttribute('data-state'));
-          if (marks.length === 0) return 'no rows shown';
-          if (marks.some((state) => state !== 'done')) return marks.join(',');
-          return document.querySelector('[data-testid="tutorial-ring"]') ? 'ring still shown' : 'done';
-        }, step),
-      { message: `tutorial step ${step} done`, timeout: 30_000 },
-    )
-    .toBe('done');
+  const studio = page.locator('[data-quire-studio]');
+  await expect(studio).toHaveAttribute('data-quire-tutorial-step', String(step));
+  const marks = page.locator(
+    '[data-testid="tutorial-dock"] [data-testid^="tutorial-row-"], [data-testid="tutorial-pips"] [data-state]',
+  );
+  await expect.poll(() => marks.evaluateAll((nodes) =>
+    nodes.length > 0 && nodes.every((el) => el.getAttribute('data-state') === 'done'),
+  ), { timeout: 30_000 }).toBe(true);
+  await expectRingOn(page, 'tutorial-next');
+  await expect(studio).toHaveAttribute('data-quire-tutorial-step', String(step));
+  await page.getByTestId('tutorial-next').click();
+  await expect(studio).toHaveAttribute('data-quire-tutorial-step', String(step + 1));
 }
 
 /**
@@ -518,4 +518,47 @@ export async function expectBackLayerReleased(page: Page) {
       ),
     )
     .toBeNull();
+}
+
+/** Compare a real page break with and without the widow guard. Leave Short Trailing Pages ready. */
+export async function exerciseWidows(page: Page, expectedPages?: readonly [number, number]) {
+  const id = (name: string) => page.getByTestId(name);
+  const studio = page.locator('[data-quire-studio]');
+  const follow = async (name: string) => {
+    await expectRingOn(page, name);
+    await id(name).click();
+  };
+  await expect(studio).toHaveAttribute('data-quire-tutorial-step', '4');
+  await expect(studio).toHaveAttribute('data-quire-compile-state', 'ready', { timeout: 40_000 });
+  if (!(await id('switch-widow-control').isVisible())) await follow('ribbon-tab-typeset');
+  const phone = await id('phone-ribbon-sheet').isVisible();
+  await follow('switch-widow-control');
+  await follow('ribbon-compile-book');
+  await expect(studio).toHaveAttribute('data-quire-widows', /^[1-9]\d*$/, { timeout: 40_000 });
+  await follow('status-inspector-toggle');
+  await follow('inspector-tab-widows');
+  if (expectedPages) {
+    await expect(studio).toHaveAttribute('data-quire-widows', String(expectedPages.length));
+    for (const [i, expected] of expectedPages.entries()) {
+      await expect(id(`widow-page-${i}`)).toContainText(String(expected));
+    }
+  }
+  await follow('widow-page-0');
+  await expect(studio).toHaveAttribute('data-quire-canvas-view', 'spread');
+  const spreadPage = () => page.evaluate(() => window.__quireAgent.getCraftTelemetry().activeSpreadPage);
+  const affected = await spreadPage();
+  expect(affected).toBeGreaterThan(1);
+  if (phone) await follow('phone-return-back');
+  await follow('tutorial-next');
+  if (phone) {
+    await follow('craft-inspector-close');
+    await follow('ribbon-tab-typeset');
+  }
+  await follow('switch-widow-control');
+  await follow('ribbon-compile-book');
+  await expect(studio).toHaveAttribute('data-quire-widows', '0', { timeout: 40_000 });
+  await expect.poll(spreadPage).toBe(affected);
+  await follow('tutorial-next');
+  if (phone) await follow('status-inspector-toggle');
+  await expectRingOn(page, 'inspector-tab-trailing');
 }

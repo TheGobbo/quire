@@ -124,7 +124,7 @@ test.describe('SEO Static Landing Page & Route Split', () => {
     });
     await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-tutorial-step', '1');
     await expect(page.getByTestId('tutorial-dock')).toBeVisible();
-    await expect(page.getByTestId('tutorial-title')).toHaveText('Turn the pages');
+    await expect(page.getByTestId('tutorial-title')).toHaveText('From text to print');
     await expect(page).toHaveURL(/\/studio$/);
   });
 

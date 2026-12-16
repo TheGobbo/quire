@@ -224,6 +224,7 @@ function MissingGlyphNotice({ samples }: { samples: string | null }) {
 
 /** Center canvas column: oversize guidance, missing-glyph banner, the active view, side-by-side edit proofing, and busy card. */
 function CanvasArea() {
+  const { practice } = useTutorial();
   const { t } = useI18n();
   const { store, notifyLoadError, handleTutorialChunkError } = useChunkLoadRecovery();
   const isPhone = usePhoneLayout();
@@ -264,6 +265,7 @@ function CanvasArea() {
       {canvasView === 'edit' && canEditText ? (
         <LazySlot resetKey={canvasView} onError={handleCanvasViewError}>
           <TextEditView
+            practice={practice}
             dismissedCjkHintKey={dismissedCjkHintKey}
             onDismissCjkHint={setDismissedCjkHintKey}
           />

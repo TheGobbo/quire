@@ -1,17 +1,22 @@
-import type { ReactNode, Ref } from 'react';
-import { type Translate, useI18n } from '@/i18n';
+import { type ReactNode, type Ref, useLayoutEffect, useRef } from 'react';
+import type { WidowOrphanIssue } from '@/client/types';
+import { type MessageKey, type Translate, useI18n } from '@/i18n';
 import { QButton, type TrackedBox } from '@/ui';
 import {
   ArrowRight,
   Check,
   ChevronDown,
   ChevronUp,
+  Eye,
   Fleuron,
   FolderOpen,
   GraduationCap,
   Search,
   X,
 } from '@/ui/icons';
+import { SAMPLE_MANIFEST } from './manifest';
+import { OrientationCard, type Orientation } from './Orientation';
+import type { ParagraphPractice } from './useParagraphPractice';
 import { STEPS, type TutorialRow, type TutorialStep } from './steps';
 import styles from './Tutorial.module.css';
 
@@ -76,6 +81,11 @@ export function stepBody(t: Translate, step: TutorialStep, state: Pick<GuideStat
 /** What the guide shows: `index === STEPS.length` is the finish card. */
 export interface GuideState {
   index: number;
+  orientation: Orientation;
+  result: MessageKey | null;
+  breaks?: readonly WidowOrphanIssue[];
+  practice?: ParagraphPractice['phase'];
+  changingBook?: boolean;
   /** Rows of the current step that passed, in order. */
   latched: number;
   /** Rows below `latched` the learner never did (the step was completed another way). */
@@ -90,6 +100,7 @@ export interface GuideState {
 export interface GuideActions {
   back: () => void;
   next: () => void;
+  locate: () => void;
   close: () => void;
   toggleList: () => void;
   jump: (index: number) => void;
@@ -119,35 +130,114 @@ export function StepMark({ state, small = false }: { state: MarkState; small?: b
   );
 }
 
-/** The current step's rows. Screen readers hear the state in words, never a position. */
-export function RowChecklist({
-  step,
-  latched,
-  skipped,
-}: {
-  step: TutorialStep;
-  latched: number;
-  skipped?: readonly number[];
+function Instruction({ row, state, locate, compact }: {
+  row: TutorialRow;
+  state: GuideState;
+  locate: () => void;
+  compact?: boolean;
 }) {
   const { t } = useI18n();
-  const states = markStates(step.rows.length, latched, skipped);
+  const practice = row.id === 'edit.fixParagraph' && state.practice;
+  const text = () => {
+    switch (practice) {
+      case 'open': return t('tutorial.row.openText');
+      case 'remove': return t(state.coarse ? 'tutorial.row.fixParagraph' : 'tutorial.deleteSelection');
+      case 'wrong': return t('tutorial.wrongEdit');
+      case 'undo': return t('topbar.undo');
+      case 'saving':
+      case 'save': return t('common.save');
+      default: return <RowText row={row} />;
+    }
+  };
   return (
-    <ul className={styles.checks} aria-label={t('tutorial.yourTask')}>
-      {step.rows.map((row, i) => (
-        <li
-          key={row.id}
-          className={styles.check}
-          data-state={states[i]}
-          data-testid={`tutorial-row-${row.id}`}
-          aria-current={states[i] === 'current' ? 'step' : undefined}
-        >
-          <StepMark state={states[i]} />
-          <span className={styles.checkLabel}>
-            <RowText row={row} />
-          </span>
-          {states[i] === 'done' && <span className="q-sr-only">{t('tutorial.rowDone')}</span>}
-        </li>
-      ))}
+    <QButton
+      variant="ghost"
+      size="xs"
+      testId="tutorial-locate"
+      className={styles.locate}
+      onClick={locate}
+      disabled={practice === 'saving'}
+      title={compact ? t('tutorial.locate') : undefined}
+    >
+      <span>{text()}</span>
+      <span className={styles.show}>
+        <Eye size={15} />
+        <span className={compact ? 'q-sr-only' : undefined}>{t('tutorial.locate')}</span>
+      </span>
+    </QButton>
+  );
+}
+
+function resultText(t: Translate, message: MessageKey, issues?: readonly WidowOrphanIssue[]) {
+  if (message !== 'tutorial.result.break' || !issues) return t(message);
+  if (!issues.length) return t('inspector.noWidows');
+  const widow = issues.find((issue) => issue.kind === 'widow');
+  const orphan = issues.find((issue) => issue.kind === 'orphan');
+  return widow && orphan
+    ? t('tutorial.result.breakPages', { widow: widow.page, orphan: orphan.page })
+    : t(message);
+}
+
+function LessonResult({ message, breaks }: { message: MessageKey; breaks?: GuideState['breaks'] }) {
+  const { t } = useI18n();
+  const saved = message === 'tutorial.result.saved';
+  const { markerParagraph, markerText } = SAMPLE_MANIFEST;
+  const [before, after] = markerParagraph.split(markerText);
+  const left = before.trimEnd().split(' ').at(-1);
+  const right = after.trimStart().split(' ').slice(0, 2).join(' ');
+  return (
+    <div role="status" data-testid="tutorial-result" className={styles.result}>
+      {resultText(t, message, breaks)}
+      {saved && (
+        <dl className={styles.diff}>
+          <dt>{t('tutorial.before')}</dt><dd>…{left} <del>{markerText}</del> {right}…</dd>
+          <dt>{t('tutorial.after')}</dt><dd>…{left} {right}…</dd>
+        </dl>
+      )}
+    </div>
+  );
+}
+
+/** Keep the active instruction in view even when the inspector lesson fills a short rail. */
+export function RowChecklist({ step, state, actions }: {
+  step: TutorialStep;
+  state: GuideState;
+  actions: GuideActions;
+}) {
+  const { t } = useI18n();
+  const { latched, skipped, result, listOpen } = state;
+  const states = markStates(step.rows.length, latched, skipped);
+  const list = useRef<HTMLUListElement>(null);
+  useLayoutEffect(() => {
+    if (listOpen) return;
+    const current = list.current?.querySelector('[aria-current]');
+    if (result) list.current?.parentElement?.scrollTo({ top: 0 });
+    else current?.scrollIntoView({ block: 'nearest' });
+  }, [latched, result, listOpen]);
+  return (
+    <ul ref={list} className={styles.checks} aria-label={t('tutorial.yourTask')} data-review={result ? '' : undefined}>
+      {step.rows.map((row, i) => {
+        const active = states[i] === 'current' && !result;
+        return (
+          <li
+            key={row.id}
+            className={styles.check}
+            data-state={states[i]}
+            data-testid={`tutorial-row-${row.id}`}
+            aria-current={active ? 'step' : undefined}
+          >
+            {active ? (
+              <Instruction row={row} state={state} locate={actions.locate} />
+            ) : (
+              <>
+                <StepMark state={states[i]} />
+                <span className={styles.checkLabel}><RowText row={row} /></span>
+                {states[i] === 'done' && <span className="q-sr-only">{t('tutorial.rowDone')}</span>}
+              </>
+            )}
+          </li>
+        );
+      })}
     </ul>
   );
 }
@@ -170,11 +260,17 @@ export function RowPips({
   );
 }
 
-/** Label of the row the learner is on, or of the last row once every row passed. */
-function CurrentRowText({ step, latched }: { step: TutorialStep; latched: number }) {
+function CurrentTask({ step, state, actions, expanded }: {
+  step: TutorialStep;
+  state: GuideState;
+  actions: GuideActions;
+  expanded?: boolean;
+}) {
   const { t } = useI18n();
-  const row = step.rows[Math.min(latched, step.rows.length - 1)];
-  return row ? <RowText row={row} /> : <>{t(step.title)}</>;
+  if (state.result) return <span role="status">{resultText(t, state.result, state.breaks)}</span>;
+  const row = step.rows[state.latched];
+  if (!row) return <>{t(step.title)}</>;
+  return expanded ? <RowText row={row} /> : <Instruction row={row} state={state} locate={actions.locate} compact />;
 }
 
 /** One placement renders the guide at a time, so the step list's id is unique on the page. */
@@ -190,6 +286,7 @@ function StepButton({ state, actions }: { state: GuideState; actions: GuideActio
       title={t('tutorial.allSteps')}
       ariaExpanded={state.listOpen}
       ariaControls={state.listOpen ? STEP_LIST_ID : undefined}
+      tutorialTarget="steps"
       testId="tutorial-step-button"
       onClick={actions.toggleList}
     >
@@ -276,29 +373,35 @@ function ProgressLine({ index }: { index: number }) {
   );
 }
 
-function NextButton({ ready, actions }: { ready: boolean; actions: GuideActions }) {
+function NextButton({ state, actions }: { state: GuideState; actions: GuideActions }) {
   const { t } = useI18n();
+  const ready = !!(state.orientation || state.result);
+  const start = state.orientation === 'intro';
   return (
     <QButton
-      variant={ready ? 'primary' : 'secondary'}
+      key={state.orientation ?? state.result ?? state.index}
+      variant={ready ? 'primary' : 'ghost'}
       size="sm"
       className={styles.next}
       testId="tutorial-next"
+      tutorialTarget={ready ? 'next' : undefined}
+      disabled={!!state.changingBook && ready}
       onClick={actions.next}
     >
-      {t('tour.next')}
-      <ArrowRight size={14} />
+      {t(start ? 'tutorial.start' : ready ? 'tour.next' : 'tutorial.skip')}
+      {ready && <ArrowRight size={14} />}
     </QButton>
   );
 }
 
-function BackButton({ index, actions }: { index: number; actions: GuideActions }) {
+function BackButton({ state, actions }: { state: GuideState; actions: GuideActions }) {
   const { t } = useI18n();
+  if (state.orientation === 'intro') return null;
   return (
     <QButton
       variant="ghost"
       size="sm"
-      disabled={index === 0}
+      disabled={state.index === 0 && state.orientation !== 'map'}
       testId="tutorial-prev"
       onClick={actions.back}
     >
@@ -334,7 +437,7 @@ export function FinishCard({ coarse, mac }: { coarse: boolean; mac: boolean }) {
   return (
     <div className={styles.finish} data-testid="tutorial-finish">
       <Fleuron size={28} strokeWidth={1.5} className={styles.fleuron} />
-      <h2 className={styles.title} tabIndex={-1} data-testid="tutorial-title">
+      <h2 className={styles.title} tabIndex={-1} data-tutorial-title="" data-testid="tutorial-title">
         {t('tutorial.finish.title')}
       </h2>
       <p className={styles.tipLine}>
@@ -360,6 +463,7 @@ function FoldButton({ onFold }: { onFold: () => void }) {
       ariaLabel={t('tutorial.fold')}
       title={t('tutorial.fold')}
       ariaExpanded
+      tutorialTarget="expand"
       testId="tutorial-expand"
       onClick={onFold}
     />
@@ -383,9 +487,11 @@ export function GuideBody({
 }) {
   const { t } = useI18n();
   const step = stepAt(state.index);
+  const showBody = (step?.id !== 'inspect' || state.latched === 0) &&
+    (step?.id !== 'edit' || step.rows[state.latched]?.id === 'edit.applySmart');
   const title = step && (
-    <h2 className={styles.title} tabIndex={-1} data-testid="tutorial-title">
-      {t(step.title)}
+    <h2 className={styles.title} tabIndex={-1} data-tutorial-title="" data-testid="tutorial-title">
+      {t(state.orientation === 'intro' ? 'tutorial.intro.title' : state.orientation === 'map' ? 'tutorial.views.title' : step.title)}
     </h2>
   );
   return (
@@ -404,8 +510,18 @@ export function GuideBody({
         {step ? (
           <>
             {!inlineTitle && title}
-            <p className={styles.text}>{stepBody(t, step, state)}</p>
-            <RowChecklist step={step} latched={state.latched} skipped={state.skipped} />
+            {state.orientation ? (
+              <OrientationCard stage={state.orientation} touch={state.coarse} />
+            ) : (
+              <>
+                {state.result ? (
+                  <LessonResult message={state.result} breaks={state.breaks} />
+                ) : (
+                  showBody && <p className={styles.text}>{stepBody(t, step, state)}</p>
+                )}
+                <RowChecklist step={step} state={state} actions={actions} />
+              </>
+            )}
           </>
         ) : (
           <FinishCard coarse={state.coarse} mac={state.mac} />
@@ -414,8 +530,8 @@ export function GuideBody({
       <div className={styles.foot} data-finish={step ? undefined : ''}>
         {step ? (
           <>
-            <BackButton index={state.index} actions={actions} />
-            <NextButton ready={state.latched >= step.rows.length} actions={actions} />
+            <BackButton state={state} actions={actions} />
+            <NextButton state={state} actions={actions} />
           </>
         ) : (
           <FinishButtons actions={actions} />
@@ -439,22 +555,22 @@ export function PinCard({ state, actions }: { state: GuideState; actions: GuideA
       </div>
       {state.listOpen && <StepList index={state.index} onJump={actions.jump} />}
       <ProgressLine index={state.index} />
-      <h2 className={styles.pinTitle} tabIndex={-1} data-testid="tutorial-title">
+      <h2 className={styles.pinTitle} tabIndex={-1} data-tutorial-title="" data-testid="tutorial-title">
         {t(step ? step.title : 'tutorial.finish.title')}
       </h2>
       {step && (
         <div className={styles.pinRow}>
           <span className={styles.pinTask}>
-            <CurrentRowText step={step} latched={state.latched} />
+            <CurrentTask step={step} state={state} actions={actions} />
           </span>
-          <RowPips step={step} latched={state.latched} skipped={state.skipped} />
         </div>
       )}
+      {step && <RowPips step={step} latched={state.latched} skipped={state.skipped} />}
       <div className={styles.pinFoot} data-finish={step ? undefined : ''}>
         {step ? (
           <>
-            <BackButton index={state.index} actions={actions} />
-            <NextButton ready={state.latched >= step.rows.length} actions={actions} />
+            <BackButton state={state} actions={actions} />
+            <NextButton state={state} actions={actions} />
           </>
         ) : (
           <FinishButtons actions={actions} />
@@ -492,15 +608,15 @@ export function StripBar({
         {phone ? `${n}/${STEPS.length}` : t('tutorial.stepOf', { n, total: STEPS.length })}
       </span>
       <span className={styles.stripTask}>
-        {step ? <CurrentRowText step={step} latched={state.latched} /> : t('tutorial.finish.title')}
+        {step ? <CurrentTask step={step} state={state} actions={actions} expanded={expanded} /> : t('tutorial.finish.title')}
       </span>
       {step && <RowPips step={step} latched={state.latched} skipped={state.skipped} />}
       {!expanded && (
         <span className={styles.stripNav}>
           {step ? (
             <>
-              {!phone && <BackButton index={state.index} actions={actions} />}
-              <NextButton ready={state.latched >= step.rows.length} actions={actions} />
+              {!phone && <BackButton state={state} actions={actions} />}
+              <NextButton state={state} actions={actions} />
             </>
           ) : (
             <QButton variant="primary" size="sm" testId="tutorial-finish-done" onClick={actions.done}>
@@ -516,6 +632,7 @@ export function StripBar({
         ariaLabel={toggleLabel}
         title={toggleLabel}
         ariaExpanded={expanded}
+        tutorialTarget="expand"
         testId="tutorial-expand"
         onClick={onExpand}
       />

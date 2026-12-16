@@ -380,12 +380,15 @@ previews, and anything a bookbinder would not trust.
 2. **Tutorial end to end.** Start it from the landing or `/studio?tutorial=1` and run all seven
    steps to the finish card (`tutorial-finish`). Check each form: the rail (`tutorial-dock`), the
    phone dock, the pinned card above the Craft Inspector at 1280px and up (`tutorial-pin`), and
-   the one-line strip (`tutorial-strip`) layered at the foot of an open dialog. Rows latch in
-   order from store state, so do the real action each row asks for and check the ring
-   (`tutorial-ring`) sits on that control. Close it mid-way and reopen it from the top-bar toggle
-   (`btn-tutorial`). Then run it again clicking Next (`tutorial-next`) quickly while each step is
-   still moving. At each step, check the dock, strip, ring, or a notice does not cover its target
-   control or a live preview (`overlayOverlaps` with `target: "watch"`).
+   the one-line strip (`tutorial-strip`) layered at the foot of an open dialog. The first two
+   cards should keep page turns and keyboard shortcuts out of the book. Check the step count
+   throughout. Activate the current row to locate its control, then use the control itself.
+   Discard a mistaken paragraph edit, remove only PIZZA, and save. Check that the result waits
+   for Next. Inspect a real widow and orphan, restore protection and compare the same spread
+   before fixing short chapter endings. Hold Enter on Next and verify it cannot also skip a step.
+   Close the guide mid-way and reopen it from the top-bar toggle (`btn-tutorial`). Repeat with
+   Skip step (`tutorial-next`) during pending work. Check the dock, strip, ring and notices stay
+   clear of the target control and any live preview (`overlayOverlaps` with `target: "watch"`).
 3. **Illustrated captioned book and the Print Round-Trip Rule.** Import `illustrated.epub`.
    Open Images, read the figure caption, edit it, and save. Check the new caption in the Spread
    preview and in the Text view. Then export the Reading PDF (File > Reading PDF) and run

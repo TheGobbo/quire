@@ -1,5 +1,6 @@
+// @vitest-environment happy-dom
 import { describe, expect, it } from 'vitest';
-import { chooseRing, ringRadius, type RingModal } from './TutorialRing';
+import { chooseRing, resolveRingTarget, ringRadius, type RingModal } from './TutorialRing';
 
 const modal = (inside: readonly string[], confirmation: boolean): RingModal<string> => ({
   contains: (el) => inside.includes(el),
@@ -27,6 +28,39 @@ describe('chooseRing', () => {
     // A row that asks for a control inside the confirmation still gets it.
     expect(chooseRing('modal-cancel', confirm)).toBe('modal-cancel');
   });
+});
+
+it('keeps guide actions accessible beside a modal and yields to every confirmation', () => {
+  const host = document.createElement('div');
+  host.innerHTML = `
+    <section data-tutorial-guide data-q-persistent-overlay>
+      <button data-tutorial-target="next"></button>
+    </section>
+    <button data-tutorial-target="behind"></button>
+    <div role="dialog">
+      <button data-q-dialog-dismiss></button>
+      <button data-tutorial-target="requested"></button>
+    </div>
+  `;
+  for (const el of host.querySelectorAll<HTMLElement>('*')) {
+    el.getBoundingClientRect = () => new DOMRect(0, 0, 80, 32);
+  }
+  document.body.appendChild(host);
+  try {
+    const dialog = host.querySelector('[role="dialog"]')!;
+    const close = dialog.querySelector('[data-q-dialog-dismiss]');
+    expect(resolveRingTarget(['next'])).toBe(host.querySelector('section button'));
+    expect(resolveRingTarget(['behind'])).toBe(close);
+    for (const [attribute, value] of [['role', 'alertdialog'], ['data-q-confirm', 'true']]) {
+      dialog.setAttribute(attribute, value);
+      expect(resolveRingTarget(['next'])).toBeNull();
+      expect(resolveRingTarget(['behind'])).toBeNull();
+      expect(resolveRingTarget(['requested'])).toBe(dialog.lastElementChild);
+      dialog.setAttribute('role', 'dialog');
+    }
+  } finally {
+    host.remove();
+  }
 });
 
 /** Parses `ringRadius` output back to [x, y] per corner, in CSS order. */

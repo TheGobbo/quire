@@ -50,6 +50,8 @@ function TutorialStrip({ layered }: { layered: boolean }) {
       data-phone={phone ? '' : undefined}
       role="region"
       aria-label={t('file.tutorialBook')}
+      data-tutorial-guide=""
+      data-tutorial-strip=""
       data-testid="tutorial-strip"
       data-q-persistent-overlay={layered ? '' : undefined}
       data-q-toast-clear=""
@@ -62,7 +64,7 @@ function TutorialStrip({ layered }: { layered: boolean }) {
         onExpand={expand}
         sheet={
           expanded ? (
-            <div className={styles.sheet} data-testid="tutorial-dock">
+            <div className={styles.sheet} data-tutorial-guide="" data-tutorial-dock="" data-testid="tutorial-dock">
               <GuideBody state={state} actions={actions} />
             </div>
           ) : undefined

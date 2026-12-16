@@ -18,8 +18,11 @@ import { modalDialogOpen, useCoarsePointer, useMediaQuery, usePhoneLayout } from
 import { prefersReducedMotion } from './confetti';
 import { preloadConfettiSound, primeConfettiSound, releaseConfettiSound } from './confettiSound';
 import { useGuideDialogs } from './dialogPresence';
+import { lessonResult } from './lessonResults';
+import { useParagraphPractice, type ParagraphPractice } from './useParagraphPractice';
 import { SAMPLE_MANIFEST } from './manifest';
 import { checkRows, type RowProgress, STEPS, type TutorialStep } from './steps';
+import type { Orientation } from './Orientation';
 import type { GuideActions, GuideState } from './tutorialView';
 
 /** The one surface the guide shows on, so its controls never appear twice. */
@@ -115,8 +118,8 @@ interface Arrival extends RowProgress {
   key: string;
   /** The store once the step's starter finished. */
   starter: StudioStore;
-  /** Some row was still open on arrival, so completing them all moves the tutorial on. */
-  armed: boolean;
+  /** Rows already reviewed on this visit, even if fresh proof is pending. */
+  reviewedThrough: number;
 }
 
 const NO_ROWS: readonly number[] = [];
@@ -127,23 +130,12 @@ function keepGuideFocus() {
   window.requestAnimationFrame(() => {
     if (document.activeElement !== document.body || modalDialogOpen()) return;
     const target =
-      document.querySelector<HTMLElement>('[data-testid="tutorial-title"]') ??
-      document.querySelector<HTMLElement>('[data-testid="tutorial-expand"]') ??
+      document.querySelector<HTMLElement>('[data-tutorial-title]') ??
+      document.querySelector<HTMLElement>('[data-tutorial-target="expand"]') ??
       document.querySelector<HTMLElement>('[data-testid="btn-tutorial"]') ??
       document.querySelector<HTMLElement>('[data-testid^="ribbon-tab-"][aria-selected="true"]');
     target?.focus({ preventScroll: true });
   });
-}
-
-/** How long a just-completed step stays still, with its ticks drawn, before the next one opens. */
-export const ADVANCE_MS = 1100;
-
-/**
- * The step moves on by itself once the learner completed it on this visit. A step that was
- * already complete on arrival (the learner came back to it) waits for Next.
- */
-export function shouldAdvance(rows: number, arrival: Pick<Arrival, 'latched' | 'armed'>): boolean {
-  return arrival.armed && arrival.latched >= rows;
 }
 
 export interface TutorialRuntime {
@@ -161,6 +153,10 @@ export interface TutorialRuntime {
   expanded: boolean;
   /** Ring the control to touch next. */
   ringOn: boolean;
+  orientation: Orientation;
+  nextCue: boolean;
+  locate: number;
+  practice: ParagraphPractice;
   returnToSheet: boolean;
   state: GuideState;
   actions: GuideActions;
@@ -259,9 +255,15 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
   // Arriving at the finish card from a step celebrates, unless motion is reduced.
   const [openCount, setOpenCount] = useState(0);
   const [burst, setBurst] = useState<number | null>(null);
-  const [seen, setSeen] = useState({ active, index, surface: placement.surface });
-  if (seen.active !== active || seen.index !== index || seen.surface !== placement.surface) {
-    setSeen({ active, index, surface: placement.surface });
+  // A fresh run starts with a short orientation. Back, jumping and reopening the guide
+  // within a run must never take the learner through it again.
+  const [opening, setOpening] = useState<Orientation>(active && index === 0 ? 'intro' : null);
+  const [locate, setLocate] = useState(0);
+  const [seen, setSeen] = useState({ active, index, surface: placement.surface, tutorialRunId });
+  if (seen.active !== active || seen.index !== index || seen.surface !== placement.surface || seen.tutorialRunId !== tutorialRunId) {
+    setSeen({ active, index, surface: placement.surface, tutorialRunId });
+    if (!active || index !== 0) setOpening(null);
+    else if (seen.tutorialRunId !== tutorialRunId) setOpening('intro');
     setListOpen(false);
     setExpanded(false);
     if (active && !seen.active) {
@@ -272,6 +274,8 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
       setBurst((n) => (n ?? 0) + 1);
     }
   }
+  const orientation = !modal && !folded && !listOpen && (placement.surface === 'rail' || placement.surface === 'phoneDock')
+    ? opening : null;
   const endBurst = useCallback(() => setBurst(null), []);
 
   // The horn's output opens and its sample decodes on the last step, inside the learner's
@@ -322,7 +326,7 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
         key: arrivalKey,
         starter: snapshot,
         ...progress,
-        armed: progress.latched < step.rows.length,
+        reviewedThrough: progress.latched,
       });
     })();
     return cancel;
@@ -352,27 +356,19 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
   const needsCheck = atTighten && !(preview?.dry_run && preview.actions.some((a) => a.resolved));
   const latched = needsCheck ? completed - 1 : completed;
   const skipped = current?.skipped ?? NO_ROWS;
-  const advancing =
-    !changingBook && step !== null && current !== null && shouldAdvance(step.rows.length, current);
-  useEffect(() => {
-    if (!advancing) return;
-    const id = window.setTimeout(() => {
-      // A change can land after the last render but before effect cleanup.
-      const s = store.getState();
-      if (bookChanging(s) || !sameVisit(s, current.starter)) return;
-      const progress = checkRows(step, current, s, { starter: current.starter, manifest: SAMPLE_MANIFEST });
-      if (progress.latched === step.rows.length) setTutorialStep(index + 1);
-    }, ADVANCE_MS);
-    return () => window.clearTimeout(id);
-  }, [advancing, current, index, setTutorialStep, step, store]);
+  const result = step && current ? lessonResult(step, current, current.reviewedThrough) : null;
+  const breaks = useStudioSelector((s) =>
+    result === 'tutorial.result.break' ? s.diagnostics?.widows_and_orphans : undefined);
+  const nextCue = !!(orientation || result) && !listOpen && !changingBook;
+  const practice = useParagraphPractice(!starting && step?.rows[latched]?.id === 'edit.fixParagraph');
   // A phone bar replaces the guide, but Save and Return are still the learner's next targets.
   const returnToSheet = placement.surface === 'none' && peekActive;
   const savingMarker = phoneKeyBarActive && step?.rows[latched]?.id === 'edit.fixParagraph';
   // A raised guide covers the action beneath it. A top-layer ring would frame the guide's own controls.
   const ringOn =
-    step !== null && !starting && !expanded && (placement.surface !== 'none' || savingMarker || returnToSheet);
+    step !== null && !starting && !listOpen && !expanded && (placement.surface !== 'none' || savingMarker || returnToSheet);
 
-  // Automatic advances leave a dialog, a field being edited, or a spotlight target in control.
+  // Leave focus in a dialog, a field being edited, or a spotlight target.
   // A fold from inside the dock hands focus to the strip's Expand button once the strip shows,
   // so the keyboard never drops to the page. Both wait until the lazy tutorial surface mounts
   // before latching.
@@ -381,7 +377,7 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
   const notifySurfaceMount = useCallback(() => {
     if (focusStripRef.current && placement.surface === 'strip') {
       const expandBtn = document.querySelector<HTMLElement>(
-        '[data-testid="tutorial-strip"] [data-testid="tutorial-expand"]',
+        '[data-tutorial-strip] [data-tutorial-target="expand"]',
       );
       if (expandBtn) {
         focusStripRef.current = false;
@@ -400,7 +396,7 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
       focusedKeyRef.current = arrivalKey;
       return;
     }
-    const title = document.querySelector<HTMLElement>('[data-testid="tutorial-title"]');
+    const title = document.querySelector<HTMLElement>('[data-tutorial-title]');
     if (!title) return;
     focusedKeyRef.current = arrivalKey;
     title.focus({ preventScroll: true });
@@ -416,8 +412,9 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
   }, [active, notifySurfaceMount]);
 
   const foldFromDock = useCallback(() => {
-    const dock = document.querySelector('[data-testid="tutorial-dock"]');
+    const dock = document.querySelector('[data-tutorial-dock]');
     focusStripRef.current = dock !== null && dock.contains(document.activeElement);
+    setOpening(null);
     setFolded(true);
   }, []);
 
@@ -437,7 +434,7 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
       if (listOpen) {
         e.preventDefault();
         setListOpen(false);
-        document.querySelector<HTMLElement>('[data-testid="tutorial-step-button"]')?.focus();
+        document.querySelector<HTMLElement>('[data-tutorial-target="steps"]')?.focus();
       } else if (expanded) {
         e.preventDefault();
         keepGuideFocus();
@@ -454,6 +451,8 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
   const pickerRef = useRef<HTMLInputElement | null>(null);
   const navigate = useCallback(
     (to: number | null) => {
+      setOpening(null);
+      setListOpen(false);
       keepGuideFocus();
       setTutorialStep(to);
     },
@@ -461,8 +460,37 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
   );
   const actions = useMemo<GuideActions>(
     () => ({
-      back: () => navigate(Math.max(0, index - 1)),
-      next: () => navigate(Math.min(STEPS.length, index + 1)),
+      back: () => {
+        if (orientation === 'map') setOpening('intro');
+        else navigate(Math.max(0, index - 1));
+      },
+      next: () => {
+        if (orientation) {
+          keepGuideFocus();
+          setOpening(orientation === 'intro' ? 'map' : null);
+          return;
+        }
+        if (result && current && step) {
+          // Recheck across event boundaries. A changed choice must never turn an
+          // already-rendered Next button into an implicit Skip.
+          const s = store.getState();
+          if (bookChanging(s) || !sameVisit(s, current.starter)) return;
+          if (checkRows(step, current, s, { starter: current.starter, manifest: SAMPLE_MANIFEST }) !== current) return;
+          if (current.latched < step.rows.length) {
+            keepGuideFocus();
+            setArrival((prev) => prev === current
+              ? { ...prev, reviewedThrough: current.latched }
+              : prev);
+            return;
+          }
+        }
+        navigate(Math.min(STEPS.length, index + 1));
+      },
+      locate: () => {
+        if (expanded) setExpanded(false);
+        if (practice.phase === 'remove') practice.selectMarker();
+        setLocate((id) => id + 1);
+      },
       close: () => navigate(null),
       toggleList: () => setListOpen((open) => !open),
       jump: navigate,
@@ -477,7 +505,7 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
         finishTutorial();
       },
     }),
-    [index, navigate, finishTutorial, canImport, store],
+    [index, navigate, finishTutorial, canImport, store, orientation, current, result, step, expanded, practice],
   );
 
   const unfoldable = folded && !modal && (phone || (!inspectorOpen && (!editReviewOpen || roomy)));
@@ -493,7 +521,11 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
     expanded,
     ringOn,
     returnToSheet,
-    state: { index, latched, skipped, listOpen, coarse, mac },
+    orientation,
+    nextCue,
+    locate,
+    practice,
+    state: { index, latched, skipped, listOpen, coarse, mac, orientation, result, breaks, practice: practice.phase, changingBook },
     actions,
     expand: () => {
       // Unfolding re-enters the same step, including when a sheet opens above the strip.

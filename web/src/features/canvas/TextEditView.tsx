@@ -39,7 +39,9 @@ import type {
   TextFormat,
 } from '@/client/types';
 import { QuickFindBar } from '@/features/editReview/QuickFindBar';
+import { detectVisitorPlatform } from '@/features/panels/visitorPlatform';
 import { SAMPLE_MANIFEST } from '@/features/tutorial/manifest';
+import type { ParagraphPractice } from '@/features/tutorial/useParagraphPractice';
 import { type MessageKey, numberFormat, type Translate, useI18n } from '@/i18n';
 import { blockEnd, firstBlock } from '@/state/store/chapterWindow';
 import { remapDeletedBlockKey } from '@/state/store/runtimeHelpers';
@@ -54,6 +56,7 @@ import {
   QSegmentedControl,
   QTextarea,
   scrollElementIntoContainer,
+  useCoarsePointer,
   usePhoneLayout,
 } from '@/ui';
 import studioStyles from '@/components/studio.module.css';
@@ -224,6 +227,34 @@ function formatFeatureList(items: string[], locale: string): string {
   }
 }
 
+function ParagraphHint({ practice }: { practice: ParagraphPractice }) {
+  const { t } = useI18n();
+  const touch = useCoarsePointer();
+  const wrong = practice.phase === 'wrong';
+  const shortcut = t(detectVisitorPlatform()?.startsWith('macos') ? 'tutorial.undoMac' : 'tutorial.undo');
+  return (
+    <div className={styles.msMarkerTag} id="tutorial-edit-hint">
+      <span role="status">
+        {wrong
+          ? t('tutorial.wrongEdit')
+          : withStrong(t('edit.removeMeHint'), 'marker', SAMPLE_MANIFEST.markerText)}
+        {!touch && <> {t('tutorial.editUndo', { shortcut })}</>}
+      </span>
+      {wrong && (
+        <QButton
+          size="xs"
+          testId="tutorial-restore-paragraph"
+          tutorialTarget="tutorial-restore-paragraph"
+          icon={<Undo2 size={14} />}
+          onClick={practice.restore}
+        >
+          {t('tutorial.restoreParagraph')}
+        </QButton>
+      )}
+    </div>
+  );
+}
+
 interface BlockCardProps {
   nodeId: number;
   block: ReadableBlock;
@@ -248,7 +279,7 @@ interface BlockCardProps {
   footnoteLabel: string;
   showResult: boolean;
   isPhone: boolean;
-  tutorialActive: boolean;
+  practice?: ParagraphPractice;
   canTypeset: boolean;
   hasAnyDraft: boolean;
   structuralBusy: boolean;
@@ -303,7 +334,7 @@ const BlockCard = memo(function BlockCard({
   footnoteLabel,
   showResult,
   isPhone,
-  tutorialActive,
+  practice,
   canTypeset,
   hasAnyDraft,
   structuralBusy,
@@ -345,10 +376,10 @@ const BlockCard = memo(function BlockCard({
   // available until the user resolves it, just as the navigation guard does.
   const isDirty = draft !== undefined;
   const submitted = saving?.value === draftValue && saving.format === effectiveFormat;
-  const hasRemoveMe = tutorialActive && draftValue.includes(SAMPLE_MANIFEST.markerText);
+  const showHint = practice?.phase === 'remove' || practice?.phase === 'wrong';
   const isActive =
     isEditable &&
-    (isExplicitlyActive || isDirty || blockError !== null || showPlainEnterError || hasRemoveMe);
+    (isExplicitlyActive || isDirty || blockError !== null || showPlainEnterError || Boolean(practice));
 
   const assetId = block.kind === 'image' ? block.asset_id?.trim() || null : null;
   const imageOcc = imageItem?.occurrences?.find((occ) => occ.occurrence_key === draftKey);
@@ -422,6 +453,14 @@ const BlockCard = memo(function BlockCard({
     if (focused) {
       restoreEditFocus(focused);
     }
+  };
+
+  const discardEdit = () => {
+    if (!practice) return closeEditor(true);
+    // Discard resets the controlled value and moves the caret to the end. Select only after
+    // React has put the saved paragraph back, while the phone still has the tap's focus.
+    flushSync(() => closeEditor(true));
+    practice.selectMarker();
   };
 
   const commitDraft = async () => {
@@ -594,7 +633,7 @@ const BlockCard = memo(function BlockCard({
     <div
       className={`${styles.msBlock} ${isActive ? styles.msBlockEditing : ''} ${
         isDirty ? styles.msBlockDirty : ''
-      } ${hasRemoveMe ? styles.msBlockMarker : ''} ${isFocused ? styles.msBlockFocused : ''} ${
+      } ${showHint ? styles.msBlockMarker : ''} ${isFocused ? styles.msBlockFocused : ''} ${
         keptWithNext ? styles.msBlockKeepWithNext : ''
       } ${isSelected ? styles.msBlockSelected : ''}`}
       data-q-draft-key={isActive ? draftKey : undefined}
@@ -628,7 +667,7 @@ const BlockCard = memo(function BlockCard({
             e.preventDefault();
             e.stopPropagation();
             onSetPlainEnterErrorKey((cur) => (cur === draftKey ? null : cur));
-          } else if (!isDirty && !blockError && !hasRemoveMe) {
+          } else if (!isDirty && !blockError && !practice) {
             e.preventDefault();
             e.stopPropagation();
             closeEditor(false);
@@ -711,11 +750,7 @@ const BlockCard = memo(function BlockCard({
           onClick={() => onDeleteBlock(nodeId, block.index)}
         />
       </div>
-      {hasRemoveMe && (
-        <div className={styles.msMarkerTag}>
-          {withStrong(t('edit.removeMeHint'), 'marker', SAMPLE_MANIFEST.markerText)}
-        </div>
-      )}
+      {showHint && <ParagraphHint practice={practice} />}
       {parsedImage ? (
         <div
           className={styles.msImageCard}
@@ -795,6 +830,9 @@ const BlockCard = memo(function BlockCard({
               >
                 <QTextarea
                   value={draftValue}
+                  inputRef={practice?.inputRef}
+                  tutorialTarget={practice && `block-editor-${nodeId}-${block.index}`}
+                  ariaDescribedBy={showHint ? 'tutorial-edit-hint' : undefined}
                   rows={
                     isPreformatted
                       ? Math.min(12, Math.max(2, draftValue.split('\n').length))
@@ -968,20 +1006,21 @@ const BlockCard = memo(function BlockCard({
                     held={submitted}
                     ariaLabel={t('edit.saveBlockAria', { index: blockNumber })}
                     title={isDirty ? t('edit.saveBlockTip') : t('edit.tip.nothingToSave')}
+                    tutorialTarget={practice && `save-block-${nodeId}-${block.index}`}
                     testId={`save-block-${nodeId}-${block.index}`}
                     onClick={commitDraft}
                   >
                     {t('common.apply')}
                   </QButton>
                   <span className={styles.msExitSlot}>
-                    {(isDirty || !hasRemoveMe) && (
+                    {(isDirty || !practice) && (
                       <QButton
                         variant="ghost"
                         size="xs"
                         icon={<X size={13} />}
                         title={isDirty ? t('edit.discardBlockTip') : t('edit.closeBlockTip')}
                         testId={`cancel-block-${nodeId}-${block.index}`}
-                        onClick={() => closeEditor(true)}
+                        onClick={discardEdit}
                       >
                         {isDirty ? t('common.discard') : t('common.close')}
                       </QButton>
@@ -1045,10 +1084,11 @@ const BlockCard = memo(function BlockCard({
                       held={submitted}
                       ariaLabel={t('edit.saveBlockAria', { index: blockNumber })}
                       title={isDirty ? t('edit.saveBlockTip') : t('edit.tip.nothingToSave')}
+                      tutorialTarget={practice && `save-block-${nodeId}-${block.index}`}
                       testId={`save-block-${nodeId}-${block.index}`}
                       onClick={commitDraft}
                     />
-                    {(isDirty || !hasRemoveMe) && (
+                    {(isDirty || !practice) && (
                       <QButton
                         variant="ghost"
                         size="xs"
@@ -1056,7 +1096,7 @@ const BlockCard = memo(function BlockCard({
                         ariaLabel={isDirty ? t('common.discard') : t('common.close')}
                         title={isDirty ? t('edit.discardBlockTip') : t('edit.closeBlockTip')}
                         testId={`cancel-block-${nodeId}-${block.index}`}
-                        onClick={() => closeEditor(true)}
+                        onClick={discardEdit}
                       />
                     )}
                   </div>
@@ -1104,9 +1144,11 @@ const BlockCard = memo(function BlockCard({
 });
 
 export function TextEditView({
+  practice,
   dismissedCjkHintKey = null,
   onDismissCjkHint,
 }: {
+  practice?: ParagraphPractice;
   dismissedCjkHintKey?: string | null;
   onDismissCjkHint?: (key: string) => void;
 } = {}) {
@@ -1132,7 +1174,6 @@ export function TextEditView({
     textEditFormat,
     textBlockErrors,
     activeChapterMarks,
-    tutorialStep,
     setTextDraft,
     setTextEditFormat,
     clearTextBlockError,
@@ -1177,7 +1218,6 @@ export function TextEditView({
     textEditFormat: s.textEditFormat,
     textBlockErrors: s.textBlockErrors,
     activeChapterMarks: s.editTool.activeChapterMarks,
-    tutorialStep: s.tutorialStep,
     setTextDraft: s.setTextDraft,
     setTextEditFormat: s.setTextEditFormat,
     clearTextBlockError: s.clearTextBlockError,
@@ -1591,7 +1631,6 @@ export function TextEditView({
   const bookDir = volumeSettings?.layout.text_direction ?? 'ltr';
   const sceneBreakGlyph = volumeSettings?.layout.scene_break_glyph ?? '* * *';
   const footnoteLabel = t('edit.footnoteBadge');
-  const tutorialActive = tutorialStep !== null;
 
   const ownPreview = chapterPreview?.node_id === activeChapter.node_id ? chapterPreview : null;
   const cjkWarningSignature = browserCjkHintSignature({
@@ -1810,7 +1849,7 @@ export function TextEditView({
                   footnoteLabel={footnoteLabel}
                   showResult={showResult}
                   isPhone={isPhone}
-                  tutorialActive={tutorialActive}
+                  practice={practice?.key === draftKey ? practice : undefined}
                   canTypeset={isHeading ? canTypeset : false}
                   hasAnyDraft={isHeading ? hasAnyDraft : false}
                   structuralBusy={isHeading ? structuralBusy : false}

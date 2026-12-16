@@ -114,6 +114,18 @@ describe('tutorial step starters on a real store', () => {
     expect(get().canvasView).toBe('imposed');
   });
 
+  it('keeps the current sheet when there are no centre sewing marks to show', async () => {
+    const { get, client } = await openBook();
+    await get().compileActiveVolume();
+    await get().imposeActiveVolume();
+    get().switchCanvasView('imposed');
+    get().setActiveSheetIndex(1);
+    const side = get().activeSheetIndex;
+    await step('export').starter(get, M, always);
+    expect(get().activeSheetIndex).toBe(side);
+    expect(client.imposePdf).toHaveBeenCalledTimes(1);
+  });
+
   it('step 6 imposes nothing and keeps the view once the learner left the step mid-compile', async () => {
     const { get, client } = await openBook();
     let current = true;
