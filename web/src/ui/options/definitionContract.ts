@@ -133,7 +133,8 @@ const HELP_CONTROLS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Verifies every setting explains itself: a `title` tip on the field, or on each of its choices.
+ * Verifies every setting drawn by a built-in control explains itself: a `title` tip on the field,
+ * or on each of its choices. A `custom` control draws its own help, which a definition cannot show.
  * `selfEvident` lists the ids whose label alone says it all; listing a field that has a tip is a
  * violation too.
  */

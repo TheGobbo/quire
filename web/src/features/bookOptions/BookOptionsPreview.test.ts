@@ -211,6 +211,47 @@ describe('BookOptionsPreview schematic diagram', () => {
     expect(pagesHtml).toMatch(/data-link="toc"[^>]*data-linked=""/);
   });
 
+  it.each([
+    { w: 520, h: 380, phone: false },
+    { w: 320, h: 220, phone: true },
+    { w: 334, h: 138, phone: true },
+    { w: 368, h: 138, phone: true },
+  ])('keeps text under the chapter heading for the lead-in to point at in $w x $h', (box) => {
+    const html = renderHtml(
+      renderBookOptionsPreview({
+        ctx: {
+          view: 'chapter',
+          sectionId: 'openings',
+          values: {
+            ...baseValues(),
+            running_headers: true,
+            margin_top_mm: bounds.margin_top_mm.default,
+            margin_bottom_mm: bounds.margin_bottom_mm.default,
+            opening_lead_in: 'first_line',
+          },
+          box: { w: box.w, h: box.h },
+          phone: box.phone,
+          activePart: 'leadIn',
+          isLinked: (part) => (Array.isArray(part) ? part.includes('leadIn') : part === 'leadIn'),
+          onPartClick: () => {},
+          linkPartProps: (part) => ({ 'data-part': part, 'data-link': part, onClick: () => {} }),
+        },
+        bounds,
+        effectiveChapterBreakSpaceMm: 12,
+        defaultChapterLabel: { before: 'Chapter ', after: '' },
+        titlePageLines: null,
+        tocPreview: [],
+        headingArtUrl: null,
+        headingAspect: null,
+        sceneArtUrl: null,
+        sceneAspect: null,
+        t: fakeT,
+        locale: 'en',
+      }).figure,
+    );
+    expect(/<div[^>]*data-part="leadIn"[^>]*>/.exec(html)?.[0]).toContain('data-linked=""');
+  });
+
   // Desktop, and the stages left on 390x844, 375x667 and 360x740 phones.
   it.each([
     { w: 520, h: 380, phone: false },
