@@ -386,7 +386,7 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
     const s = store.getState();
     if (s.tutorialStep !== index || s.tutorialRunId !== tutorialRunId) return;
     revealed.current = arrivalKey;
-    if (s.inspectorOpen) s.openInspector({ addSections: ['overrides'] });
+    if (s.inspectorOpen) s.openInspector({ addSections: ['overrides'], changedOverrides: true });
   }, [endings, arrivalKey, store, index, tutorialRunId]);
 
   const { breakDiagnostics, breakPage } = useStudioShallow((s) => ({

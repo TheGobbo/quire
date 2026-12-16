@@ -1364,7 +1364,7 @@
   "tutorial.result.restored": "Der Schutz hält die Zeilen bei ihrem Absatz.",
   "tutorial.result.endings": "Kein Kapitel hat mehr ein kurzes Ende.",
   "tutorial.endings.count": "Kurze Enden · {before} → {after}",
-  "tutorial.endings.applied": "Nur diese Kapitel haben engere Abstände. Unter „{section}“ kannst du sie ändern oder zurücksetzen.",
+  "tutorial.endings.applied": "Nur diese Kapitel wurden geändert. Unter „{section}“ kannst du sie ändern oder zurücksetzen.",
   "tutorial.result.impose": "Die Heftmarken findest du auf der Rückseite des mittleren Bogens jeder Lage.",
   "tutorial.result.export": "Jede PDF-Seite entspricht einer Bogenseite.",
   "tutorial.stepOf": "Schritt {n} von {total}",
