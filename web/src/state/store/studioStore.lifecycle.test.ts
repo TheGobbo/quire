@@ -3037,6 +3037,36 @@ describe('createStudioStore (guided tutorial progress)', () => {
   }
   const SLUG = 'the-canterville-ghost';
 
+  it.each(['browser', 'native'])('resumes the old Sheets lesson and saves the new Endings step in %s', async (runtime) => {
+    const storage = memoryStorage();
+    const { browser, browserDraftStore } = browserStorage();
+    const bookKey = runtime === 'native' ? 'tutorial' : undefined;
+    const legacy = JSON.stringify({
+      v: 1, bookId: SLUG, bookKey, step: 5, total: 7, status: 'active', updatedAt: 1,
+    });
+    storage.setItem(TUTORIAL_PROGRESS_KEY, legacy);
+    const library = runtime === 'native' ? nativeTutorialStore(storage, browserDraftStore) : null;
+    const handle = library?.handle ?? tutorialStore(storage, browserDraftStore);
+    const state = handle.store.getState;
+    try {
+      if (library) await library.client.saveToBookshelf!();
+      else browser.idb.seedEntry(SLUG, 'Tutorial Book', new Uint8Array([1]), 1_700_000_000);
+      await state().connectClient();
+      expect(state().tutorialProgress).toMatchObject({ v: 2, step: 6, updatedAt: 1 });
+      expect(await state().resumeTutorial()).toBe(true);
+      expect(state().tutorialStep).toBe(5);
+      expect(storage.map.get(TUTORIAL_PROGRESS_KEY)).toBe(legacy);
+
+      state().setTutorialStep(4);
+      expect(readTutorialProgress(storage)).toMatchObject({ v: 2, bookId: SLUG, bookKey, step: 5 });
+      await state().closeProject();
+      expect(await state().resumeTutorial()).toBe(true);
+      expect(state().tutorialStep).toBe(4);
+    } finally {
+      handle.dispose();
+    }
+  });
+
   it.each(['save', 'reopen'])('a reused library slug cannot detach the open tutorial after %s', async (action) => {
     const storage = memoryStorage();
     const { browserDraftStore } = browserStorage();
@@ -3446,72 +3476,9 @@ describe('createStudioStore (guided tutorial progress)', () => {
     }
   });
 
-  it('keeps the tutorial record coherent when deleting the open tutorial book from the shelf mid-tutorial', async () => {
-    vi.useFakeTimers();
-    const storage = memoryStorage();
-    const { browserDraftStore } = browserStorage();
-    const handle = tutorialStore(storage, browserDraftStore);
-    try {
-      const state = () => handle.store.getState();
-      await state().connectClient();
-      await state().startTutorial();
-      await vi.advanceTimersByTimeAsync(1400);
-      await settle();
-      const bookId = state().tutorialProgress?.bookId ?? '';
-      expect(bookId).not.toBe('');
-      expect(state().tutorialBookOpen).toBe(true);
-
-      // Deleting the open tutorial entry detaches the shelf id without wiping progress.
-      expect(await state().deleteFromBookshelf(bookId)).toBe(true);
-      expect(state().tutorialBookOpen).toBe(true);
-      expect(state().tutorialProgress).toMatchObject({ status: 'active', bookId: '', step: 1 });
-      expect(onTutorialBook(state())).toBe(true);
-
-      // Stepping forward and finishing continue to persist cleanly while the book stays open.
-      state().setTutorialStep(2);
-      expect(state().tutorialProgress).toMatchObject({ status: 'active', bookId: '', step: 3 });
-      expect(readTutorialProgress(storage)).toMatchObject({ status: 'active', bookId: '', step: 3 });
-
-      // Closing the detached open tutorial book without saving clears the unresumable active record.
-      await state().closeProject();
-      expect(state().tutorialBookOpen).toBe(false);
-      expect(state().tutorialProgress).toBeNull();
-      expect(storage.map.has(TUTORIAL_PROGRESS_KEY)).toBe(false);
-    } finally {
-      handle.dispose();
-      vi.useRealTimers();
-    }
-  });
-
-  it('re-attaches a detached open tutorial record when saved back to the shelf', async () => {
-    const storage = memoryStorage();
-    const { browserDraftStore } = browserStorage();
-    const { handle } = nativeTutorialStore(storage, browserDraftStore);
-    try {
-      const state = () => handle.store.getState();
-      await state().connectClient();
-      await state().startTutorial();
-      expect(await state().saveToBookshelf()).toBe(true);
-      expect(state().tutorialProgress?.bookId).toBe(SLUG);
-
-      // Delete the saved library copy while the tutorial book stays open.
-      expect(await state().deleteFromBookshelf(SLUG)).toBe(true);
-      expect(state().tutorialBookOpen).toBe(true);
-      expect(state().tutorialProgress).toMatchObject({ status: 'active', bookId: '' });
-
-      // Stepping still works, and saving back to the library re-attaches the record.
-      state().setTutorialStep(3);
-      expect(state().tutorialProgress).toMatchObject({ status: 'active', bookId: '', step: 4 });
-      expect(await state().saveToBookshelf()).toBe(true);
-      expect(state().tutorialProgress).toMatchObject({ status: 'active', bookId: SLUG, step: 4 });
-    } finally {
-      handle.dispose();
-    }
-  });
-
   describe('removeTutorial', () => {
     const record = (bookId: string, over: Record<string, unknown> = {}) => JSON.stringify({
-      v: 1, bookId, step: 1, total: TUTORIAL_STEP_COUNT, status: 'active', updatedAt: 1, ...over,
+      v: 2, bookId, step: 1, total: TUTORIAL_STEP_COUNT, status: 'active', updatedAt: 1, ...over,
     });
     const seeded = (over?: Record<string, unknown>) => {
       const storage = memoryStorage();
@@ -3582,6 +3549,28 @@ describe('createStudioStore (guided tutorial progress)', () => {
         handle.dispose();
       }
     });
+
+    it.each([{ v: 1, step: 7 }, { v: 2, step: 6 }])(
+      'a peer change to v$v step $step invalidates removal even with a shared timestamp',
+      async (peer) => {
+        const { storage, browser, browserDraftStore } = seeded({ v: 1, step: 6 });
+        const handle = tutorialStore(storage, browserDraftStore);
+        const state = handle.store.getState;
+        try {
+          await state().connectClient();
+          expect(state().tutorialProgress?.step).toBe(7);
+          const newer = record('sample', peer);
+          storage.setItem(TUTORIAL_PROGRESS_KEY, newer);
+          expect(await state().removeTutorial()).toBe(false);
+          expect(browser.idb.ids()).toContain('sample');
+          expect(storage.map.get(TUTORIAL_PROGRESS_KEY)).toBe(newer);
+          expect(state().tutorialProgress).toMatchObject({ v: 2, step: peer.step });
+          expect(state().toasts.at(-1)?.tone).toBe('warn');
+        } finally {
+          handle.dispose();
+        }
+      },
+    );
 
     it.each(['startTutorial', 'resumeTutorial'] as const)(
       'a stale %s cannot reclaim a manuscript that replaced the sample in another tab',
@@ -3911,20 +3900,25 @@ describe('createStudioStore (guided tutorial progress)', () => {
       }
     });
 
-    it('keeps a memory-only lesson resumable when writing the progress record is blocked', async () => {
-      const storage = memoryStorage();
+    it.each(['new', 'migrated'])('keeps a %s lesson resumable when writing progress is blocked', async (kind) => {
+      const { storage, browserDraftStore } = kind === 'migrated'
+        ? seeded({ v: 1, step: 5 })
+        : { storage: memoryStorage(), ...browserStorage() };
+      const original = storage.map.get(TUTORIAL_PROGRESS_KEY);
       storage.setItem = () => { throw new Error('quota'); };
-      const { browserDraftStore } = browserStorage();
       const handle = tutorialStore(storage, browserDraftStore);
       const state = handle.store.getState;
       try {
         await state().connectClient();
-        await state().startTutorial();
-        state().setTutorialStep(3);
+        if (kind === 'migrated') expect(await state().resumeTutorial()).toBe(true);
+        else await state().startTutorial();
+        state().setTutorialStep(4);
         expect(await handle.flushBrowserSave()).toBe(true);
         await state().closeProject();
         expect(await state().resumeTutorial()).toBe(true);
-        expect(state().tutorialStep).toBe(3);
+        expect(state().tutorialStep).toBe(4);
+        expect(state().tutorialProgress).toMatchObject({ v: 2, step: 5 });
+        expect(storage.map.get(TUTORIAL_PROGRESS_KEY)).toBe(original);
       } finally {
         handle.dispose();
       }

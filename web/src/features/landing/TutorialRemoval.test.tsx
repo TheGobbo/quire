@@ -11,7 +11,7 @@ import { TutorialRemovalDialog } from './TutorialRemovalDialog';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const ACTIVE: TutorialProgress = { v: 1, bookId: 'sample', step: 1, total: 7, status: 'active', updatedAt: 1 };
+const ACTIVE: TutorialProgress = { v: 2, bookId: 'sample', step: 1, total: 7, status: 'active', updatedAt: 1 };
 const byId = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
 
 function Shell({ intro }: { intro: boolean }) {
