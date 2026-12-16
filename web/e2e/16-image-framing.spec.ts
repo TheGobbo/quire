@@ -387,7 +387,7 @@ test('replacing artwork two pages share says which framing resets, and Undo brin
   // Neither a saved framing nor another page is affected yet, so the prompt names neither.
   await id('page-design-file-input').setInputFiles(plate);
   await expect(prompt.locator('p')).toHaveCount(1);
-  await id('confirm-page-design-overwrite').click();
+  await prompt.getByRole('button', { name: 'Cancel' }).click();
   await expect(prompt).toBeHidden();
   await scale.fill('150');
   await scale.press('Enter');

@@ -342,8 +342,8 @@ fn a_chosen_cjk_language_asks_for_its_fonts() {
 
 #[test]
 fn a_book_added_by_append_is_set_in_its_own_language_until_one_is_chosen() {
-    use quire_core::importer::{AppendOptions, ImporterRegistry};
     use quire_core::diagnostics::WarningDetail;
+    use quire_core::importer::{AppendOptions, ImporterRegistry};
     let registry = ImporterRegistry::new().with_builtin_text_importers();
     for as_new_book in [true, false] {
         let mut session = two_books(Some("pt"), None);
