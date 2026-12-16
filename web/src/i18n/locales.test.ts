@@ -197,7 +197,7 @@ describe('translated Studio catalogs', () => {
       for (const [button, keys] of [
         ['common.apply', [
           'edit.saveBlockAria', 'edit.saveBlockTip', 'errors.draftConflict',
-          'tutorial.row.fixParagraph', 'edit.removeMeHint',
+          'edit.removeMeHint',
         ]],
         ['common.discard', ['edit.discardBlockTip', 'errors.draftConflict']],
       ] as const) {

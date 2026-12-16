@@ -154,7 +154,7 @@ function Instruction({ row, state, locate, compact }: {
       case 'undo': return t('topbar.undo');
       case 'lost': return t('tutorial.paragraphLost');
       case 'saving':
-      case 'save': return t('common.save');
+      case 'save': return t('common.apply');
       default: return <RowText row={row} />;
     }
   };

@@ -323,7 +323,7 @@ export function createProjectLifecycleSlice(
     // even though the engine has already accepted the document.
     const entry = opts?.savedShelfEntry;
     if (entry || preservedDocId) h.tutorial.sync(false);
-    const tutorialBookOpen = !isPdf && matchesTutorialBook(
+    const tutorialBookOpen = !isPdf && entry !== 'unknown' && matchesTutorialBook(
       get().tutorialProgress, entry?.id ?? preservedDocId, entry?.bookKey,
     );
     // The tree is clickable as soon as the structure is published below, so a node picked while
