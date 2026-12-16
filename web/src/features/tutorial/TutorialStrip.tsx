@@ -1,4 +1,4 @@
-import { type RefObject, useEffect, useLayoutEffect, useRef } from 'react';
+import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { useI18n } from '@/i18n';
 import { useTopLayer } from '@/ui';
 import { TutorialBurst } from './TutorialBurst';
@@ -13,19 +13,29 @@ import styles from './Tutorial.module.css';
  * sheets end above it.
  */
 function usePublishedDockBottom(ref: RefObject<HTMLElement | null>, on: boolean) {
+  const publish = useCallback(() => {
+    const el = ref.current;
+    if (!on || !el) return;
+    const style = document.documentElement.style;
+    const height = `${el.offsetHeight}px`;
+    if (style.getPropertyValue('--q-guide-dock-bottom') !== height) {
+      style.setProperty('--q-guide-dock-bottom', height);
+    }
+  }, [ref, on]);
+
+  // A result can wrap onto more lines. Reserve its space before the sheet scrolls to
+  // the changed rows next frame. ResizeObserver runs after that scroll.
+  useLayoutEffect(publish);
   useLayoutEffect(() => {
     const el = ref.current;
     if (!on || !el) return;
-    const root = document.documentElement;
-    const publish = () => root.style.setProperty('--q-guide-dock-bottom', `${el.offsetHeight}px`);
-    publish();
     const observer = new ResizeObserver(publish);
     observer.observe(el);
     return () => {
       observer.disconnect();
-      root.style.removeProperty('--q-guide-dock-bottom');
+      document.documentElement.style.removeProperty('--q-guide-dock-bottom');
     };
-  }, [ref, on]);
+  }, [ref, on, publish]);
 }
 
 /**
