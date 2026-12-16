@@ -1,6 +1,6 @@
 import { buildSampleEpub } from './fixtures';
 import {
-  dismissVisibleNotices, importEpubFromWelcome, openStudio, readDownloadBuffer,
+  closeTutorialGuide, dismissVisibleNotices, importEpubFromWelcome, openStudio, readDownloadBuffer,
   readDraftMetas, settleEdit, waitForDraftSaved,
 } from './helpers';
 import { whilePending } from './pendingOperation';
@@ -184,6 +184,24 @@ async function applyCorrection(page: Page) {
   await editor.press('Meta+Enter');
   await expect(page.getByTestId('block-prose-1-0')).toHaveText('Ready for binding');
 }
+
+test('opening the sample keeps the edited book with at most one confirmation', async ({ page }, info) => {
+  const id = (name: string) => page.getByTestId(name);
+  await openText(page);
+  await applyCorrection(page);
+  await id('ribbon-tab-file').click();
+  await id('ribbon-tutorial-book').click();
+  if (info.project.name === 'local-native') {
+    await expect(id('replace-book-save')).toBeEnabled();
+    await id('replace-book-save').click();
+  }
+  await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-tutorial-step', '1');
+  await closeTutorialGuide(page);
+  await id('btn-close-book-home').click();
+  await page.locator('[data-testid^="welcome-shelf-open-"]').filter({ hasText: title }).click();
+  await id('view-mode-edit').click();
+  await expect(id('block-prose-1-0')).toHaveText('Ready for binding');
+});
 
 async function retryExit(page: Page) {
   const save = page.getByTestId('replace-book-save');

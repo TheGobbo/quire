@@ -3095,13 +3095,25 @@ describe('createStudioStore (guided tutorial progress)', () => {
     }
   });
 
-  it.each(['applied', 'draft'])('uses one replacement prompt for a native sample with %s edits', async (change) => {
+  it.each([
+    ['open sample', 'applied'],
+    ['open sample', 'draft'],
+    ['ordinary book', 'applied'],
+    ['ordinary book', 'draft'],
+    ['ordinary book with a library sample', 'draft'],
+  ])('uses one prompt to replace a native %s with %s edits', async (book, change) => {
     const { browserDraftStore } = browserStorage();
     const { handle, client } = nativeTutorialStore(memoryStorage(), browserDraftStore);
     const state = handle.store.getState;
     try {
       await state().connectClient();
-      await state().startTutorial();
+      const librarySample = book === 'ordinary book with a library sample';
+      if (book === 'open sample' || librarySample) await state().startTutorial();
+      if (librarySample) expect(await state().saveToBookshelf()).toBe(true);
+      if (book !== 'open sample') {
+        await state().importManuscript(makeFile('proof.md', [65]));
+        expect(onTutorialBook(state())).toBe(false);
+      }
       const before = state().tutorialRunId;
       if (change === 'draft') state().setTextDraft('1:0', 'In progress');
       else await state().updateTypography({ font_size_pt: 15 }, false);
@@ -3116,12 +3128,52 @@ describe('createStudioStore (guided tutorial progress)', () => {
         expect(await state().confirmPendingReplace('discard')).toBe(true);
       }
       expect(state().tutorialRunId).toBe(before + 1);
-      expect(client.saveToBookshelf).toHaveBeenCalledTimes(change === 'applied' ? 1 : 0);
+      expect(client.saveToBookshelf).toHaveBeenCalledTimes(Number(librarySample) + Number(change === 'applied'));
+      if (librarySample) expect(state().bookshelf.map((b) => b.id)).toContain(SLUG);
       expect(client.deleteFromBookshelf).not.toHaveBeenCalled();
     } finally {
       handle.dispose();
     }
   });
+
+  it.each(['before the request', 'during Save & Open'])(
+    'only replaces a separate native recovery draft with consent when it appears %s',
+    async (when) => {
+      const storage = memoryStorage();
+      const draft = 'earlier-sample';
+      storage.setItem(TUTORIAL_PROGRESS_KEY, JSON.stringify({
+        v: 1, bookId: draft, step: 3, total: TUTORIAL_STEP_COUNT, status: 'active', updatedAt: 1,
+      }));
+      const { browser, browserDraftStore } = browserStorage();
+      browser.idb.seedEntry(draft, 'Tutorial Book', new Uint8Array([1]), 1_700_000_000);
+      const { handle } = nativeTutorialStore(storage, browserDraftStore);
+      const state = handle.store.getState;
+      try {
+        await state().connectClient();
+        await state().importManuscript(makeFile('proof.md', [65]));
+        // A library save refreshes the list of other recovery drafts.
+        const warned = when === 'before the request';
+        if (warned) expect(await state().saveToBookshelf()).toBe(true);
+        expect(state().recoveredDraft?.id).toBe(warned ? draft : undefined);
+        await state().updateTypography({ font_size_pt: 15 }, false);
+        state().requestTutorial();
+        if (warned) {
+          expect(state().activeModal?.kind).toBe('tutorialConfirm');
+          expect(state().pendingReplace).toBeNull();
+          await state().startTutorial();
+        }
+        await settle();
+        expect(state().activeModal).toBeNull();
+        expect(state().pendingReplace?.kind).toBe('replace');
+        expect(browser.idb.ids()).toContain(draft);
+        expect(await state().confirmPendingReplace('save')).toBe(true);
+        expect(state().tutorialRunId).toBe(1);
+        expect(browser.idb.ids().includes(draft)).toBe(!warned);
+      } finally {
+        handle.dispose();
+      }
+    },
+  );
 
   it.each(['active', 'done'])('preserves reused native slugs when the tutorial is %s', async (status) => {
     const storage = memoryStorage();
