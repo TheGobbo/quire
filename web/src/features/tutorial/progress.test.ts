@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { StorageLike } from '@/state/store/types';
 import {
   clearTutorialProgress,
+  currentTutorialProgress,
   readTutorialProgress,
   TUTORIAL_PROGRESS_KEY,
   TUTORIAL_STEP_COUNT,
@@ -21,7 +22,7 @@ function memoryStorage(initial?: string): StorageLike & { data: Map<string, stri
 }
 
 const VALID: TutorialProgress = {
-  v: 1,
+  v: 2,
   bookId: 'doc-1',
   step: 3,
   total: TUTORIAL_STEP_COUNT,
@@ -61,12 +62,25 @@ describe('tutorial progress persistence', () => {
     expect(readTutorialProgress(memoryStorage('7'))).toBeNull();
   });
 
-  it('rejects any record that is not exactly version 1', () => {
-    expect(readTutorialProgress(memoryStorage(withField({ v: 2 })))).toBeNull();
-    expect(readTutorialProgress(memoryStorage(withField({ v: undefined })))).toBeNull();
+  it.each([undefined, 'native-book'])('maps earlier lessons once without writing or changing identity (key %s)', (bookKey) => {
+    for (const [index, step] of [1, 2, 3, 4, 6, 7, 7].entries()) {
+      for (const status of ['active', 'done'] as const) {
+        const raw = withField({ v: 1, step: index + 1, status, bookKey });
+        const storage = memoryStorage(raw);
+        const progress = currentTutorialProgress(readTutorialProgress(storage));
+        expect(progress).toEqual({ ...VALID, step, status, bookKey });
+        expect(storage.data.get(TUTORIAL_PROGRESS_KEY)).toBe(raw);
+        expect(writeTutorialProgress(storage, progress!)).toBe(true);
+        expect(currentTutorialProgress(readTutorialProgress(storage))).toEqual(progress);
+      }
+    }
   });
 
-  it('rejects steps outside 1..total and non-integer counts', () => {
+  it.each([undefined, 0, 3, '1', '2'])('rejects an unknown version %s', (v) => {
+    expect(readTutorialProgress(memoryStorage(withField({ v })))).toBeNull();
+  });
+
+  it.each([1, 2])('rejects invalid steps and counts before mapping v%s', (v) => {
     for (const patch of [
       { step: 0 },
       { step: TUTORIAL_STEP_COUNT + 1 },
@@ -75,7 +89,7 @@ describe('tutorial progress persistence', () => {
       { total: 'x' },
       { step: null },
     ]) {
-      expect(readTutorialProgress(memoryStorage(withField(patch)))).toBeNull();
+      expect(readTutorialProgress(memoryStorage(withField({ ...patch, v })))).toBeNull();
     }
   });
 

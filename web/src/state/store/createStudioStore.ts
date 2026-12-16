@@ -1,7 +1,6 @@
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import { createBrowserDraftStore } from '@/client/draftStore';
 import { createQuireClient } from '@/client/factory';
-import { readTutorialProgress } from '@/features/tutorial/progress';
 import { defaultTranslator } from '@/i18n';
 import { createAssetsSlice } from './assetsSlice';
 import { createBookshelfSlice } from './bookshelfSlice';
@@ -180,6 +179,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       h.cancelDraftSnapshot();
       rt.draftBlockedByFull = false;
       rt.draftFullWarnedGen = null;
+      h.tutorial.releaseDraft();
       sliceSet({ activeShelfDocId: newDocId });
       const st = get().structure;
       if (rt.shelf?.kind === 'browser_storage') {
@@ -267,7 +267,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       downloadOpenedFromStudio: false,
       ribbonTab: 'file',
       ribbonCollapsed: readRibbonCollapsed(deps.localStorage),
-      tutorialProgress: readTutorialProgress(deps.localStorage),
+      tutorialProgress: h.tutorial.initial,
       ribbonSheetOpen: false,
       canvasView: 'spread',
       leftPaneTab: 'literary',
@@ -320,6 +320,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       shelfUsage: null,
       activeShelfDocId: null,
 
+      printPreparations: 0,
       compileState: 'idle',
       lastError: null,
       lastOversizeError: null,
@@ -330,6 +331,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       imposedOutput: null,
       reimposeOwed: false,
       activeSpreadPage: 1,
+      breakCue: null,
       activeSheetIndex: 0,
 
       recoveredDraft: null,
@@ -414,6 +416,16 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       ...render.actions,
     };
   });
+  // Pages turn, chapters open and books recompile through many actions. One rule covers them all,
+  // so a mark never comes back with a spread the reader has already left.
+  store.subscribe((s) => {
+    const cue = s.breakCue;
+    if (cue && (s.canvasView !== 'spread' || s.diagnostics?.widows_and_orphans !== cue.lines ||
+      s.activeSpreadPage !== cue.page || s.selectedNodeId !== cue.nodeId)) {
+      store.setState({ breakCue: null });
+    }
+  });
+
   let unsubDocRotation: (() => void) | null = null;
   const attachDocRotation = () => {
     if (unsubDocRotation) return;

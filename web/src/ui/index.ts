@@ -53,6 +53,7 @@ export {
   type SingleFlightDryRunOptions,
   type SingleFlightDryRunState,
 } from './useSingleFlightDryRun';
+export { isDialogPlaceholder } from './dialogFocus';
 export { useTopLayer } from './topLayer';
 export { useTrackedRect, type TrackedBox, type TrackedRectOptions } from './useTrackedRect';
 export { QInput, QTextarea, type QInputProps, type QTextareaProps } from './QInput';

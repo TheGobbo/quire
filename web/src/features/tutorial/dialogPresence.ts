@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import { bookFileSurface, type BookFileSurface } from '@/features/BookFileInput';
 
 /** Modal layers the guide yields to. The phone nav drawer is a dialog too, but never covers the guide. */
 const MODAL_QUERY = '[role="dialog"]:not([data-testid="left-pane-drawer"]), [role="alertdialog"]';
@@ -14,12 +13,8 @@ export function topModalDialog(): HTMLElement | null {
   return null;
 }
 
-/**
- * The guide stays interactive beside dialogs. Its final Open File action also needs to know
- * whether the mounted dialog accepts a file. Sample both once per frame while the guide is open.
- */
-export function useGuideDialogs(watch: boolean, finish: boolean) {
-  const [fileSurface, setFileSurface] = useState<BookFileSurface>('studio');
+/** The guide can share the screen with a dialog, but must yield its controls to confirmations. */
+export function useGuideDialogs(watch: boolean) {
   const [shown, setShown] = useState(false);
   // Unwatched, the last answer is stale: the next watch starts from "none shown" until checked.
   if (!watch && shown) setShown(false);
@@ -29,7 +24,6 @@ export function useGuideDialogs(watch: boolean, finish: boolean) {
     const check = () => {
       frame = 0;
       setShown(topModalDialog() !== null);
-      if (finish) setFileSurface(bookFileSurface());
     };
     const schedule = () => {
       if (frame === 0) frame = window.requestAnimationFrame(check);
@@ -48,6 +42,6 @@ export function useGuideDialogs(watch: boolean, finish: boolean) {
       observer.disconnect();
       window.removeEventListener('resize', schedule);
     };
-  }, [watch, finish]);
-  return { modal: watch && shown, fileSurface };
+  }, [watch]);
+  return watch && shown;
 }

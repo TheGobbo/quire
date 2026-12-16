@@ -51,3 +51,31 @@ it('centers a fitting target in the visible space only when padding would clip i
     }
   }
 });
+
+it('centers a fitting group above the scroll cue and keeps the first row visible when the group is too tall', () => {
+  const stage = document.createElement('div');
+  const first = document.createElement('div');
+  const last = document.createElement('div');
+  document.body.append(stage);
+  stage.append(first, last);
+  stage.style.scrollPaddingTop = '40px';
+  stage.style.scrollPaddingBottom = '44px';
+  Object.defineProperties(stage, { clientHeight: { value: 300 }, scrollHeight: { value: 1500 } });
+  stage.getBoundingClientRect = () => new DOMRect(0, 0, 300, 300);
+  stage.scrollTo = (options) => { stage.scrollTop = (options as ScrollToOptions).top!; };
+  for (const rowHeight of [48, 68, 92]) {
+    first.getBoundingClientRect = () => new DOMRect(0, 500 - stage.scrollTop, 270, rowHeight);
+    for (const gap of [6, 32, 600]) {
+      last.getBoundingClientRect = () => new DOMRect(0, first.getBoundingClientRect().bottom + gap, 270, rowHeight);
+      for (const from of [0, 900]) {
+        stage.scrollTop = from;
+        scrollElementIntoContainer(first, { block: 'center', container: stage, centerThrough: last });
+        const start = first.getBoundingClientRect().top;
+        const end = (2 * rowHeight + gap <= 300 - 40 - 44 ? last : first).getBoundingClientRect().bottom;
+        expect(start).toBeGreaterThanOrEqual(40);
+        expect(end).toBeLessThanOrEqual(300 - 44);
+        expect(start - 40).toBe(300 - 44 - end);
+      }
+    }
+  }
+});

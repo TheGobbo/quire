@@ -55,7 +55,17 @@ describe('tutorial step starters on a real store', () => {
     expect(latchRows(step('spreads'), 0, get(), ctx)).toBe(1);
   });
 
-  it('step 4 starts on the first spread with the inspector closed, so seeing a short page is the learner’s click', async () => {
+  it('the edit lesson opens the first chapter on the page even when entered from Text', async () => {
+    const { get } = await openBook();
+    get().switchCanvasView('edit');
+    get().setPreviewSpreadPage(3);
+    await step('edit').starter(get, M, always);
+    expect(get().canvasView).toBe('spread');
+    expect(get().previewSpreadPage).toBe(1);
+    expect(get().activeChapter?.node_id).toBe(get().structure?.volumes[0]?.first_node);
+  });
+
+  it('the page break lesson starts on the first spread with the inspector closed', async () => {
     const { get } = await openBook();
     await get().compileActiveVolume();
     get().openInspector();
@@ -67,6 +77,17 @@ describe('tutorial step starters on a real store', () => {
     expect(get().inspectorOpenSections).toEqual([]);
     expect(get().canvasView).toBe('spread');
     expect(get().activeSpreadPage).toBe(1);
+  });
+
+  it.each([true, false])('the endings lesson preserves the inspected page and panel state (open: %s)', async (open) => {
+    const { get } = await openBook();
+    await get().compileActiveVolume();
+    get().setInspectorOpen(open);
+    get().setActiveSpreadPage(4);
+    await step('endings').starter(get, M, always);
+    expect(get().inspectorOpen).toBe(open);
+    expect(get().activeSpreadPage).toBe(4);
+    expect(get().canvasView).toBe('spread');
   });
 
   it.each(['impose', 'export'] as const)('the %s starter closes the Craft Inspector', async (id) => {
@@ -103,7 +124,7 @@ describe('tutorial step starters on a real store', () => {
     expect(current()).toBe(true);
   });
 
-  it('step 6 imposes the book and shows the sheets', async () => {
+  it('the download lesson imposes the book and shows the sheets', async () => {
     const { get, client } = await openBook();
     await get().compileActiveVolume();
     expect(get().imposedOutput).toBeNull();
@@ -114,7 +135,19 @@ describe('tutorial step starters on a real store', () => {
     expect(get().canvasView).toBe('imposed');
   });
 
-  it('step 6 imposes nothing and keeps the view once the learner left the step mid-compile', async () => {
+  it('keeps the current sheet when there are no centre sewing marks to show', async () => {
+    const { get, client } = await openBook();
+    await get().compileActiveVolume();
+    await get().imposeActiveVolume();
+    get().switchCanvasView('imposed');
+    get().setActiveSheetIndex(1);
+    const side = get().activeSheetIndex;
+    await step('export').starter(get, M, always);
+    expect(get().activeSheetIndex).toBe(side);
+    expect(client.imposePdf).toHaveBeenCalledTimes(1);
+  });
+
+  it('the download lesson imposes nothing and keeps the view once the learner left the step mid-compile', async () => {
     const { get, client } = await openBook();
     let current = true;
     const running = step('export').starter(get, M, () => current);
@@ -153,7 +186,7 @@ describe('arrivalGuard', () => {
   });
 });
 
-describe('the Imposed PDF download count step 6 reads', () => {
+describe('the print PDF download count for the final lesson', () => {
   it('counts each delivered Imposed PDF and starts over when a book loads or closes', async () => {
     const triggerDownload = vi.fn();
     const { get } = await openBook(triggerDownload);

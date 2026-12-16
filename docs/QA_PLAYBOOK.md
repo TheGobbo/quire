@@ -269,6 +269,7 @@ example top bar tabs over the title at narrow widths. Look at the screenshot for
 | `assets-dialog` | File | `ribbon-manage-assets` |
 | `assets-remove-inuse-confirm`, `assets-overwrite-confirm` | File | inside `assets-dialog` |
 | `tutorial-confirm-dialog` | File | `ribbon-tutorial-book` (book open) |
+| `tutorial-remove-dialog` | Landing, tutorial intro | `welcome-tutorial-remove` (tutorial in progress) or `tutorial-cancel` |
 | `replace-book-confirm` | File, top bar | `ribbon-open-file`, `ribbon-close-book`, or `btn-close-book-home` (unsaved book) |
 | `combine-import-dialog` (Combine Manuscripts) | File, landing | two or more files at once into `input-import-file` (landing or `ribbon-open-file`), or a drop |
 | `welcome-format-guide` | landing (first visit) | `welcome-format-guide-toggle` |
@@ -380,12 +381,36 @@ previews, and anything a bookbinder would not trust.
 2. **Tutorial end to end.** Start it from the landing or `/studio?tutorial=1` and run all seven
    steps to the finish card (`tutorial-finish`). Check each form: the rail (`tutorial-dock`), the
    phone dock, the pinned card above the Craft Inspector at 1280px and up (`tutorial-pin`), and
-   the one-line strip (`tutorial-strip`) layered at the foot of an open dialog. Rows latch in
-   order from store state, so do the real action each row asks for and check the ring
-   (`tutorial-ring`) sits on that control. Close it mid-way and reopen it from the top-bar toggle
-   (`btn-tutorial`). Then run it again clicking Next (`tutorial-next`) quickly while each step is
-   still moving. At each step, check the dock, strip, ring, or a notice does not cover its target
-   control or a live preview (`overlayOverlaps` with `target: "watch"`).
+   the one-line strip (`tutorial-strip`) layered at the foot of an open dialog. The first two
+   cards should keep page turns and keyboard shortcuts out of the book. Check the step count
+   throughout. Activate the current row to locate its control, then use the control itself.
+   Find PIZZA in the first sentence on Spread, discard a mistaken edit in Text and apply just
+   the deletion. Compare the real quotes before and after Smart Typography. Each change waits
+   for Next. Go Back and check that the guide accepts the applied edit without repeating it.
+   In step 4 inspect a real widow and orphan, replay the marks and restore protection on the
+   same spread. Verify the marks never enter print output. Press Next to start step 5. Check
+   the short chapter endings and preview the spacing changes. After Tighten spacing, verify
+   that Chapter Overrides opens, the affected rows come into view and the values match the
+   preview. Compare the before and after counts with the Inspector. On a short phone, check
+   that no notice covers the highlighted rows. Choose Tune for the other chapter. Check that
+   the editor and the canvas both follow that chapter without changing the saved values.
+   Next and Back must offer the saved overrides again without claiming a new adjustment.
+   In step 6 find the printed sewing marks at
+   fit zoom. The fold guide should clear that face until Next and respect the Guides setting
+   afterwards. In step 7 search for PDF. Choose the reading PDF first and follow the ring back
+   to Search. Choose Print Sheets PDF and cancel the notes. Confirm the guide still asks
+   for the download. Retry, inspect the downloaded PDF and check that the finish waits for
+   Next. Repeat by downloading directly from the ribbon, then by skipping the download. The
+   finish should mention a PDF only when one was downloaded. Hold Enter on Next and verify
+   it cannot also skip a step.
+   Try both finish choices and return from a cancelled close. Cancel a fresh lesson
+   and remove a paused one. An empty shelf offers both Open File and the tutorial again.
+   Leave a removal confirmation open in a second tab. Finish the lesson or replace the sample's
+   source in the first tab, then confirm in the second. Check the warning and reopen the saved
+   book to verify its contents. Use a disposable test manuscript.
+   Close the guide mid-way and reopen it from the top-bar toggle (`btn-tutorial`). Repeat with
+   Skip step (`tutorial-next`) during pending work. Check the dock, strip, ring and notices stay
+   clear of the target control and any live preview (`overlayOverlaps` with `target: "watch"`).
 3. **Illustrated captioned book and the Print Round-Trip Rule.** Import `illustrated.epub`.
    Open Images, read the figure caption, edit it, and save. Check the new caption in the Spread
    preview and in the Text view. Then export the Reading PDF (File > Reading PDF) and run

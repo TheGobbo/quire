@@ -136,7 +136,8 @@ export type StudioModal =
   /** Split into Books, with an optional suggested pages-per-book target. */
   | { kind: 'splitBooks'; targetPages?: number }
   | { kind: 'commandPalette' }
-  | { kind: 'tutorialConfirm' };
+  | { kind: 'tutorialConfirm' }
+  | { kind: 'tutorialRemove' };
 
 export type StudioModalKind = StudioModal['kind'];
 
@@ -220,6 +221,15 @@ export interface InspectorPeekItem {
   page?: number;
   nodeId?: number;
   blockIndex?: number;
+}
+
+export interface BreakCue {
+  /** Restarts the mark when the same spread is asked for again. */
+  token: number;
+  /** The marked list itself. Imposing replaces the diagnostics around it but keeps the list. */
+  lines: BookDiagnostics['widows_and_orphans'];
+  page: number;
+  nodeId: number | null;
 }
 
 export interface InspectorPeekState {
@@ -379,7 +389,7 @@ export interface StudioState {
   /** True once the inspector has been opened in this project (preserves user's open set). */
   inspectorHasOpened: boolean;
   /** One-shot reveal target scrolled and focused when an opener jumps to a section. */
-  inspectorReveal: { section: InspectorTabId; token: number; item?: InspectorPeekItem } | null;
+  inspectorReveal: { section: InspectorTabId; token: number; item?: InspectorPeekItem; changedOverrides?: true } | null;
   inspectorPrintReport: (InspectorPrintReport & { volumeId: number; version: number }) | null;
   /** Persisted nudge limits (null = use `ContractBounds` default). */
   inspectorNudgeMaxLeading: number | null;
@@ -438,6 +448,8 @@ export interface StudioState {
   shelfUsage: ShelfUsage | null;
   activeShelfDocId: string | null;
 
+  /** Output requests still waiting for edits, settings or the native library. */
+  printPreparations: number;
   compileState: CompileState;
   lastError: string | null;
   lastOversizeError: OversizeErrorDetails | null;
@@ -448,6 +460,8 @@ export interface StudioState {
   imposedOutput: RenderedSheets | null;
   chapterPreview: ChapterPreview | null;
   activeSpreadPage: number;
+  /** Marks the widows and orphans on the open spread. Any navigation or new layout retires it. */
+  breakCue: BreakCue | null;
   activeSheetIndex: number;
 
   recoveredDraft: ShelfEntry | null;
@@ -578,6 +592,8 @@ export interface StudioActions {
     sections?: InspectorTabId[];
     addSections?: InspectorTabId[];
     reveal?: InspectorTabId;
+    /** Scroll to the changed rows without moving focus into a chapter editor. */
+    changedOverrides?: true;
     printReport?: InspectorPrintReport;
   }) => void;
   toggleInspectorSection: (section: InspectorTabId) => void;
@@ -630,6 +646,8 @@ export interface StudioActions {
   setActiveSpreadPage: (page: number) => void;
   /** Jump to a page of the compiled book, leaving any excluded chapter preview. */
   jumpToSpreadPage: (page: number, nodeId?: number, blockIndex?: number) => void;
+  /** Mark every widow and orphan on the open spread, again if it is already marked. */
+  showBreakLines: () => void;
   setActiveSheetIndex: (idx: number) => void;
   jumpToSignature: (signature: number) => Promise<void>;
   setPreviewSpreadPage: (page: number) => void;
@@ -637,12 +655,18 @@ export interface StudioActions {
   closeSplitEditor: () => void;
   requestTutorial: () => void;
   setTutorialConfirmOpen: (open: boolean) => void;
+  setTutorialRemoveOpen: (open: boolean) => void;
   startTutorial: () => Promise<void>;
   /**
    * Reopens the in-progress tutorial book at its saved step, from the shelf or from its recovered
    * draft, or restarts when the book is gone.
    */
   resumeTutorial: () => Promise<boolean>;
+  /**
+   * Deletes the working copy of the tutorial in progress and its record, closing it first when it
+   * is the open book. Local Native library saves stay. False when the tutorial stays in place.
+   */
+  removeTutorial: () => Promise<boolean>;
   /** Closes the tutorial and marks the stored tutorial record done. */
   finishTutorial: () => void;
   confirmPendingReplace: (choice: 'discard' | 'save') => Promise<boolean>;
@@ -814,7 +838,7 @@ export interface StudioActions {
     maxTrackingEm: number;
     dryRun: boolean;
     expectedStateVersion?: number;
-  }) => Promise<NudgeReport | null>;
+  }, onApplied?: (before: StudioStore) => void) => Promise<NudgeReport | null>;
 
   refreshAssets: () => Promise<void>;
   normalizeFontFilename: (file: File) => Promise<FontUploadName | null>;

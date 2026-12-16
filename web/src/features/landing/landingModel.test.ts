@@ -18,7 +18,7 @@ const entry = (id: string): ShelfEntry => ({
 });
 const entries = (n: number) => Array.from({ length: n }, (_, i) => entry(`b${i + 1}`));
 const progress = (status: 'active' | 'done', bookId: string): TutorialProgress => ({
-  v: 1,
+  v: 2,
   bookId,
   step: 4,
   total: 10,
@@ -36,14 +36,19 @@ const input = (over: Partial<LandingInput> = {}): LandingInput => ({
 const ids = (m: ReturnType<typeof deriveLanding>) => m.books.map((b) => b.entry.id);
 
 describe('deriveLanding mode', () => {
-  it('is first-visit only with no entries, no progress and no recovered draft', () => {
+  it('is first-visit with no entries, no active tutorial and no recovered draft', () => {
     const m = deriveLanding(input());
     expect(m.mode).toBe('first-visit');
     expect(m.tutorial).toBe('start');
     expect(m.trailing).toBe('import');
     expect(m.head).toEqual({ formatGuide: true, tutorial: false, manage: false });
     expect(deriveLanding(input({ entries: entries(1) })).mode).toBe('shelf');
-    expect(deriveLanding(input({ progress: progress('done', '') })).mode).toBe('shelf');
+    for (const bookId of ['', 'deleted-elsewhere']) {
+      expect(deriveLanding(input({ progress: progress('done', bookId) }))).toEqual(m);
+      expect(deriveLanding(input({ progress: progress('active', bookId) })).mode).toBe('shelf');
+    }
+    expect(deriveLanding(input({ progress: progress('done', ''), entries: entries(1) })).mode).toBe('shelf');
+    expect(deriveLanding(input({ progress: progress('done', ''), recoveredDraft: entry('r') })).mode).toBe('shelf');
     expect(deriveLanding(input({ recoveredDraft: entry('r') })).mode).toBe('shelf');
   });
 });

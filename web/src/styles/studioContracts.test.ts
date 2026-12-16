@@ -242,6 +242,7 @@ describe('L7 dialog dirty-guard and window/document keydown modal-guard contract
     'features/exportManuscript/ExportManuscriptDialog.tsx': 'Stateless manuscript export launcher dialog (no unsaved document edits to discard on close)',
     'features/panels/FontQuarantine.tsx': 'Confirmation alert dialog for removing a quarantined font',
     'features/landing/FormatGuide.tsx': 'Read-only list of the formats Import accepts',
+    'features/landing/TutorialRemovalDialog.tsx': 'Tutorial removal confirmation dialog',
     'features/tutorial/TutorialConfirmDialog.tsx': 'Tutorial start/restart confirmation dialog',
     'ui/LazySlot.tsx': 'Read-only loading shell. The requested dialog owns its draft after loading.',
     'ui/options/QOptionsDialog.tsx': 'Shared options dialog shell forwarding caller dirtyGuard to QDialog',

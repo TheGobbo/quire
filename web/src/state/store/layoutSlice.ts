@@ -1,6 +1,7 @@
 import { humanizeError, toStructuredList } from '@/client/humanizeError';
 import { BeforeCommandError, QuireError } from '@/client/types';
 import { isPrintedBindingWarning } from '@/features/panels/inspectorWarnings';
+import { changedEndings } from '@/features/tutorial/steps';
 import type {
   ImpositionPatch,
   QuireClient,
@@ -715,9 +716,9 @@ export function createLayoutSlice(
       maxTrackingEm: number;
       dryRun: boolean;
       expectedStateVersion?: number;
-    }) => {
-      const gen = get().projectGen;
-      const volId = get().activeVolumeId;
+    }, onApplied) => {
+      const { projectGen: gen, activeVolumeId: volId, tutorialStep } = get();
+      const lesson = !opts.dryRun && onApplied ? get() : null;
       const checked = h.captureOutput();
       await h.waitForPendingPatches();
       if (!checked()) return null;
@@ -734,6 +735,7 @@ export function createLayoutSlice(
             set({ dryRunSummary: null });
             // The core commits only the overrides that resolve a short page.
             if (!report.actions.some((action) => action.resolved)) return report;
+            if (lesson) onApplied?.(lesson);
             retireLayoutOutput(volId, 'compiling');
             const inspected = await inspectAfterWrite(client, gen);
             if (gen !== get().projectGen) return null;
@@ -779,6 +781,18 @@ export function createLayoutSlice(
               });
             } else {
               rt.compiledByVol.delete(volId);
+            }
+            // A duplicate notice would cover the chapter overrides revealed by the guide.
+            const after = get();
+            if (
+              lesson && after.activeVolumeId === volId &&
+              after.tutorialStep === tutorialStep && after.tutorialRunId === lesson.tutorialRunId
+            ) {
+              const comparison = changedEndings(lesson, after);
+              if (
+                comparison?.before === report.before_short_trailing &&
+                comparison.after === report.after_short_trailing
+              ) return report;
             }
             h.pushToast(
               'ok',

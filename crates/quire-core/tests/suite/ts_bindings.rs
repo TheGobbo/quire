@@ -12,7 +12,7 @@ use quire_core::command::{
     SetSessionLimitsArgs, SetTypographyArgs,
 };
 use quire_core::diagnostics::{
-    BookDiagnostics, BreakIssueKind, ChapterMetrics, ImportSplitRule, OverflowSide,
+    BookDiagnostics, BreakIssueKind, ChapterMetrics, ImportSplitRule, LineBounds, OverflowSide,
     PageRangeErrorKind, ShortTrailingPage, SignatureMargin, SourceBlock, SpecialPageKind,
     SpecialPageMarker, StructuredWarning, SystemFontSkipReason, TypstFontSkipReason, WarningCode,
     WarningDetail, WidowOrphanIssue,
@@ -275,6 +275,7 @@ fn render_core_ts() -> String {
     export_decl::<ChapterMetrics>(&cfg, &mut out);
     export_decl::<ShortTrailingPage>(&cfg, &mut out);
     export_decl::<BreakIssueKind>(&cfg, &mut out);
+    export_decl::<LineBounds>(&cfg, &mut out);
     export_decl::<WidowOrphanIssue>(&cfg, &mut out);
     export_decl::<SpecialPageKind>(&cfg, &mut out);
     export_decl::<SpecialPageMarker>(&cfg, &mut out);

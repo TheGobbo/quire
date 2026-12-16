@@ -172,6 +172,7 @@ export interface QDialogProps {
   /** `document` adds a tab stop to overflowing read-only text. `fill` leaves scrolling to children. */
   bodyLayout?: 'scroll' | 'document' | 'fill';
   testId?: string;
+  dismissTutorialTarget?: string;
   /**
    * Marks a confirmation: it asks before a destructive or replacing action. Window file drops
    * return early while one is open (`data-q-confirm`), so a dropped book never acts behind it.
@@ -332,6 +333,7 @@ export function QDialog({
   size,
   bodyLayout = 'scroll',
   testId,
+  dismissTutorialTarget,
   confirm = false,
   dismissDisabled = false,
   footer,
@@ -519,6 +521,7 @@ export function QDialog({
               type="button"
               aria-label={labels.dismissDialog}
               data-q-dialog-dismiss=""
+              data-tutorial-target={dismissTutorialTarget}
               disabled={dismissDisabled}
               className={`${btnStyles.btn} ${btnStyles['btn-ghost']} ${btnStyles['btn-xs']} ${btnStyles['btn-iconOnly']}`}
               onClick={requestClose}
@@ -986,7 +989,14 @@ if (typeof window !== 'undefined') {
           return;
         }
       }
-      if (document.querySelector(MODAL_DIALOG_QUERY) === null) return;
+      // An in-place guide can own shortcuts while the shell is inert. Its own
+      // Escape handler still needs to dismiss it, just like an open menu.
+      if (document.querySelector(MODAL_DIALOG_QUERY) === null) {
+        if (event.key !== 'Escape' && document.querySelector('[data-q-modal-shortcuts]')) {
+          modalOpenAtKeydown.add(event);
+        }
+        return;
+      }
       modalOpenAtKeydown.add(event);
       // WebKit can route Undo from a dialog button to the last edited field behind it.
       // Stop the shortcut before it consumes that field's undo entry.

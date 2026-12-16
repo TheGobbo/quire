@@ -207,6 +207,102 @@ describe('QToastStack DOM placement', () => {
     expect(onDismiss.mock.calls).toEqual([[imported.id]]);
   });
 
+  // A 390x844 phone whose full-screen dialog ends above a bottom bar, as the tutorial strip does.
+  describe.each([0, 32, 48, 56, 66, 106])('above a %ipx bar under a full-screen dialog', (barHeight) => {
+    const overlaps = (a: DOMRect, b: DOMRect) =>
+      a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+
+    function openDialog(actions: readonly (readonly [number, number])[]) {
+      const bottom = 844 - barHeight;
+      const dialog = document.createElement('div');
+      dialog.setAttribute('data-q-slot', 'dialog');
+      setBox(dialog, 0, 0, 390, bottom);
+      const body = document.createElement('div');
+      body.setAttribute('data-q-dialog-body', '');
+      setBox(body, 0, 48, 390, bottom - 48 - 56);
+      const footer = document.createElement('div');
+      footer.setAttribute('data-q-dialog-footer', '');
+      setBox(footer, 0, bottom - 56, 390, 56);
+      const buttons = actions.map(([left, width]) => {
+        const button = document.createElement('button');
+        setBox(button, left, bottom - 46, width, 36);
+        return button;
+      });
+      footer.append(...buttons);
+      dialog.append(body, footer);
+      document.body.append(dialog);
+      return buttons;
+    }
+
+    /** Lays the stack out from the styles the placement writes, resting 8px above the screen edge. */
+    function layOutStack(stack: HTMLElement) {
+      const px = (name: string, fallback: number) => {
+        const value = Number.parseFloat(stack.style.getPropertyValue(name));
+        return Number.isFinite(value) ? value : fallback;
+      };
+      stack.getBoundingClientRect = () => {
+        const height = stack.hasAttribute('data-q-toast-lane') ? 34 : 42;
+        const width = Math.min(300, px('--q-toast-max-w', 300));
+        const left = px('--q-toast-left', 0);
+        const right = 390 - px('--q-toast-right', 0);
+        return domRect((left + right - width) / 2, 844 - Math.max(8, px('--q-toast-lift', 0)) - height, width, height);
+      };
+    }
+
+    it.each([
+      ['room between the footer actions', [[12, 32], [310, 68]]],
+      ['a footer full of actions', [[12, 180], [200, 178]]],
+    ] as const)('keeps every notice clear of the dialog actions with %s', (_, actions) => {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: 844 });
+      const bar = document.createElement('div');
+      bar.setAttribute('data-q-toast-clear', '');
+      setBox(bar, 0, 844 - barHeight, 390, barHeight);
+
+      for (const origin of ['workspace', 'closed dialog', 'same dialog'] as const) {
+        const dismiss = vi.fn();
+        const saved = notice(1, 'Section updated');
+        const render = (toasts: ToastNotice[]) =>
+          act(() => root.render(<QToastStack toasts={toasts} onDismiss={dismiss} />));
+        render([]);
+        const stack = document.querySelector<HTMLElement>('[data-testid="toast-stack"]')!;
+        layOutStack(stack);
+
+        const earlier = document.createElement('div');
+        earlier.setAttribute('data-q-slot', 'dialog');
+        setBox(earlier, 20, 300, 350, 200);
+        if (origin === 'closed dialog') document.body.append(earlier);
+        if (origin !== 'same dialog') render([saved]);
+        // A closing dialog hands the notices back to the page before it leaves.
+        earlier.setAttribute('inert', '');
+        render(origin === 'same dialog' ? [] : [saved]);
+        earlier.remove();
+
+        document.body.append(bar);
+        const buttons = openDialog(actions);
+        render([saved]);
+
+        const hidden = stack.hasAttribute('data-q-toast-deferred');
+        const box = stack.getBoundingClientRect();
+        const label = `${origin}, ${hidden ? 'hidden' : 'shown'} at ${box.top}`;
+        // The reader is owed the result of an action in this dialog; earlier news may wait.
+        if (origin === 'same dialog') expect(hidden, label).toBe(false);
+        if (!hidden) {
+          for (const button of buttons) expect(overlaps(box, button.getBoundingClientRect()), label).toBe(false);
+          expect(overlaps(box, bar.getBoundingClientRect()), label).toBe(false);
+        }
+        // The bar moves the notice. It never changes whether the notice may stay.
+        const roomInFooter = actions[0][1] === 32;
+        expect(hidden, label).toBe(origin !== 'same dialog' && !roomInFooter);
+        expect(dismiss.mock.calls, label).toEqual(origin === 'workspace' && !roomInFooter ? [[saved.id]] : []);
+
+        render([]);
+        document.querySelectorAll('[data-q-slot="dialog"]').forEach((el) => el.remove());
+        bar.remove();
+      }
+    });
+  });
+
   it.each([true, false])('wraps focus inside a modal with or without a leading link (%s)', (withLink) => {
     const dialog = document.createElement('div');
     dialog.setAttribute('data-q-slot', 'dialog');

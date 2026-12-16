@@ -1,3 +1,4 @@
+import { createTutorialSession } from './tutorialSession';
 import { humanizeError } from '@/client/humanizeError';
 import { type ChapterView, type QuireClient, QuireError, type VolumeSettingsView } from '@/client/types';
 import type { ToastNotice } from '@/ui';
@@ -57,9 +58,12 @@ export function remapDeletedBlockKey(
   return `${nodeId}:${idx - shift}`;
 }
 
+type RecoveryState = 'ready' | 'locked' | 'unavailable';
+
 type NoticeContent = string | Pick<ToastNotice, 'message' | 'summary'>;
 
 export interface RuntimeHelpers extends ReturnType<typeof createWriteRecovery> {
+  tutorial: ReturnType<typeof createTutorialSession>;
   textWrites: ReturnType<typeof createTextWrites>;
   withBusy: <T>(label: string, fn: () => Promise<T>, kind?: BusyKind) => Promise<T>;
   withStructuralLock: <T>(fn: () => Promise<T>) => Promise<T>;
@@ -107,11 +111,11 @@ export interface RuntimeHelpers extends ReturnType<typeof createWriteRecovery> {
     preferredOomDocId?: string | null;
     isCancelled?: () => boolean;
     reportError?: boolean;
-  }) => Promise<void>;
+  }) => Promise<boolean>;
   refreshNativeRecoveryDraft: (
     isCancelled?: () => boolean,
     preferredDocId?: string | null,
-  ) => Promise<void>;
+  ) => Promise<RecoveryState>;
   hasPendingPatches: () => boolean;
   waitForPendingPatches: (options?: { releaseStaged?: boolean }) => Promise<void>;
   clearPendingPatches: () => void;
@@ -480,12 +484,12 @@ export function createRuntimeHelpers(
     preferredOomDocId?: string | null;
     isCancelled?: () => boolean;
     reportError?: boolean;
-  }): Promise<void> => {
+  }): Promise<boolean> => {
     const shelf = rt.shelf;
-    if (!shelf) return;
+    if (!shelf) return false;
     const seq = ++rt.shelfRefreshSeq;
     const listed = await shelf.list();
-    if (rt.disposed || opts?.isCancelled?.()) return;
+    if (rt.disposed || opts?.isCancelled?.()) return false;
     if (listed.kind !== 'ok') {
       if (opts?.reportError) {
         if (shelf.kind === 'browser_storage') {
@@ -494,10 +498,10 @@ export function createRuntimeHelpers(
           throw listed.error ?? new Error(deps.i18n.t('toast.draftStorageUnavailable'));
         }
       }
-      return;
+      return false;
     }
     const isLatestList = seq === rt.shelfRefreshSeq;
-    if (!isLatestList && !opts?.afterOom) return;
+    if (!isLatestList && !opts?.afterOom) return false;
     set((s) => {
       let nextRecovered = s.recoveredDraft;
       if (opts?.afterOom && !s.structure) {
@@ -517,12 +521,13 @@ export function createRuntimeHelpers(
           }
         : { recoveredDraft: nextRecovered };
     });
+    return isLatestList;
   };
 
   const refreshNativeRecoveryDraft = async (
     isCancelled?: () => boolean,
     preferredDocId?: string | null,
-  ): Promise<void> => {
+  ): Promise<RecoveryState> => {
     const seq = ++rt.nativeRecoveryRefreshSeq;
     const res = await deps.browserDraftStore.list();
     if (
@@ -531,13 +536,13 @@ export function createRuntimeHelpers(
       isCancelled?.() ||
       seq !== rt.nativeRecoveryRefreshSeq
     ) {
-      return;
+      return 'unavailable';
     }
-    const preferred = preferredDocId
-      ? res.entries.find((e) => e.id === preferredDocId && e.lockState !== 'other_tab')
-      : undefined;
-    const candidate = preferred ?? res.entries.find((e) => e.lockState !== 'other_tab') ?? null;
-    set({ recoveredDraft: candidate });
+    const preferred = preferredDocId ? res.entries.find((e) => e.id === preferredDocId) : undefined;
+    const locked = preferred?.lockState === 'other_tab';
+    const candidate = preferred && !locked ? preferred : res.entries.find((e) => e.lockState !== 'other_tab');
+    set({ recoveredDraft: candidate ?? null });
+    return locked ? 'locked' : 'ready';
   };
 
   const notifyDraftStorageFull = (maxEntries: number, includeManageAction = true) => {
@@ -675,8 +680,10 @@ export function createRuntimeHelpers(
   const isStillActive = (gen: number, volId: number) =>
     get().projectGen === gen && get().activeVolumeId === volId;
 
+  const tutorial = createTutorialSession(set, get, deps.localStorage, () =>
+    pushToast('warn', deps.i18n.t('bookshelf.tutorialChanged')));
   const persistence = createDraftPersistence(set, get, rt, deps, {
-    markSaved, refreshShelfState, notifyDraftStorageFull, pushToast, waitForOutput,
+    tutorial, markSaved, refreshShelfState, notifyDraftStorageFull, pushToast, waitForOutput,
     hasPendingPatches, pendingBookWrites,
   });
 
@@ -703,6 +710,7 @@ export function createRuntimeHelpers(
 
   return {
     ...createWriteRecovery(set, get, rt, internals, deps, reportProblem),
+    tutorial,
     textWrites: createTextWrites(set, get, rt),
     withBusy,
     withStructuralLock,

@@ -1,6 +1,7 @@
 import { expect, nativeLibraryEntries, type Page, test } from './test';
 import { buildSampleEpub } from './fixtures';
 import {
+  beginFirstLesson,
   closeTutorialGuide,
   openStudio,
   readDownloadBuffer,
@@ -144,7 +145,7 @@ async function writeTutorialRecord(
     ({ key, record, total }) =>
       window.localStorage.setItem(
         key,
-        JSON.stringify({ v: 1, total, updatedAt: Date.now(), ...record }),
+        JSON.stringify({ v: 2, total, updatedAt: Date.now(), ...record }),
       ),
     { key: TUTORIAL_KEY, record: { ...record, bookKey }, total: TUTORIAL_STEPS },
   );
@@ -166,6 +167,7 @@ async function closeBookToShelf(page: Page) {
  */
 async function keepTutorialBook(page: Page, projectName: string, savedCopies = 1) {
   await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-tutorial-step', '1');
+  await beginFirstLesson(page);
   if (!isNative(projectName)) {
     await waitForDraftSaved(page, TUTORIAL_TITLE);
     return;
@@ -688,6 +690,7 @@ test.describe('Studio landing bookshelf', () => {
       await writeTutorialRecord(page, { bookId: ids[0]!, step: 3, status: 'active' });
       await expectNameHoldsText('welcome-tutorial-resume', locale);
       await expectNameHoldsText('welcome-tutorial-restart', locale);
+      await expectNameHoldsText('welcome-tutorial-remove', locale);
       await expectTutorialFits(locale);
     }
   });
@@ -704,6 +707,60 @@ test.describe('Studio landing bookshelf', () => {
     await expect(page.getByTestId('tutorial-confirm-dialog')).toHaveCount(0);
     await expect(page.getByTestId('welcome-tutorial-resume')).toBeVisible();
     expect(await page.evaluate((key) => window.localStorage.getItem(key), TUTORIAL_KEY)).toBe(before);
+  });
+
+  test('an empty shelf shows the first-visit pair again after a finished tutorial', async ({ page }) => {
+    await openStudio(page, DESKTOP);
+    await writeTutorialRecord(page, { bookId: '', step: TUTORIAL_STEPS, status: 'done' });
+    await expect(page.getByTestId('welcome-dropzone')).toHaveAttribute('data-landing-state', 'first-visit');
+    await expect(page.locator('[data-first-visit-card]')).toHaveCount(2);
+    await page.getByTestId('welcome-tutorial-book').click();
+    await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-tutorial-step', '1', { timeout: 30_000 });
+  });
+
+  test('Remove tutorial asks first, then clears the progress and keeps the other books', async ({ page }, testInfo) => {
+    await openStudio(page, DESKTOP);
+    const ids = await seedShelf(page, testInfo.project.name, 2);
+    await writeTutorialRecord(page, { bookId: ids[0]!, step: 2, status: 'active' });
+    const remove = page.getByTestId('welcome-tutorial-remove');
+
+    await remove.click();
+    await expect(page.getByTestId('tutorial-remove-dialog')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('tutorial-remove-dialog')).toHaveCount(0);
+    await expect(remove).toBeFocused();
+
+    await remove.click();
+    await page.getByTestId('confirm-remove-tutorial').click();
+    await expect(page.getByTestId('welcome-tutorial-card')).toHaveCount(0);
+    await expect(page.getByTestId(`welcome-shelf-open-${ids[1]!}`)).toBeVisible();
+    // A book saved to the native library belongs to the user. The browser's sample copy is the tutorial's.
+    await expect(page.getByTestId(`welcome-shelf-open-${ids[0]!}`)).toHaveCount(isNative(testInfo.project.name) ? 1 : 0);
+    expect(await page.evaluate((key) => window.localStorage.getItem(key), TUTORIAL_KEY)).toBeNull();
+  });
+
+  test('a stale removal explains the conflict and keeps a tutorial finished in another tab', async ({ page }, testInfo) => {
+    await openStudio(page, DESKTOP);
+    const [bookId] = await seedShelf(page, testInfo.project.name, 1);
+    await writeTutorialRecord(page, { bookId, step: 2, status: 'active' });
+    await page.getByTestId('welcome-tutorial-remove').click();
+    const confirm = page.getByTestId('confirm-remove-tutorial');
+    await expect(confirm).toBeVisible();
+
+    const other = await page.context().newPage();
+    try {
+      await other.goto(page.url());
+      await writeTutorialRecord(other, { bookId, step: TUTORIAL_STEPS, status: 'done' });
+    } finally {
+      await other.close();
+    }
+    await confirm.click();
+    await expect(page.getByTestId('toast-stack')).toContainText('tutorial changed in another tab');
+    await expect(page.getByTestId('tutorial-remove-dialog')).toHaveCount(0);
+    await expect(page.getByTestId(`welcome-shelf-open-${bookId}`)).toBeVisible();
+    await page.reload();
+    await expect(page.getByTestId(`welcome-shelf-open-${bookId}`)).toBeVisible();
+    await expect(page.getByTestId('welcome-tutorial-card')).toHaveCount(0);
   });
 
   test('Continue reopens the tutorial where it stopped', async ({ page }, testInfo) => {
@@ -792,6 +849,7 @@ test.describe('Studio landing bookshelf', () => {
     await expect(page.getByTestId('project-title')).toHaveText(TUTORIAL_TITLE, { timeout: 30_000 });
     const studio = page.locator('[data-quire-studio]');
     await expect(studio).toHaveAttribute('data-quire-tutorial-step', '1');
+    await beginFirstLesson(page);
     await page.getByTestId('tutorial-next').click();
     await expect(studio).toHaveAttribute('data-quire-tutorial-step', '2');
     await page.getByTestId('tutorial-next').click();

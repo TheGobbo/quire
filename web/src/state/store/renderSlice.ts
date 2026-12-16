@@ -5,6 +5,7 @@ import { chapterOnPage } from '@/features/canvas/readingSync';
 import { encodeOutputSide } from '@/features/canvas/spreadMath';
 import { countedWarnings } from '@/features/panels/inspectorWarnings';
 import { preflightSources, printPreflight } from '@/features/panels/printPreflight';
+import { comparingPageBreaks } from '@/features/tutorial/steps';
 import {
   cacheCompiledVolume,
   imposedFilenameSuffix,
@@ -177,7 +178,19 @@ export function createRenderSlice(
     return () => current() && !h.hasPendingPatches();
   };
 
+  // A command can leave the ribbon before the first engine call. Keep that
+  // interval observable without changing the status of the current printed pages.
   const waitForPrint = async (current: () => boolean = () => true) => {
+    const { projectGen } = get();
+    set((s) => ({ printPreparations: s.printPreparations + 1 }));
+    try {
+      return await preparePrint(current);
+    } finally {
+      if (get().projectGen === projectGen) set((s) => ({ printPreparations: s.printPreparations - 1 }));
+    }
+  };
+
+  const preparePrint = async (current: () => boolean) => {
     await h.waitForOutput();
     if (!current() || !(await internals.ensureBookSelection()) || !current()) return false;
     // A cached reading PDF or held preflight could otherwise bypass the native
@@ -674,11 +687,11 @@ export function createRenderSlice(
     },
 
     compileActiveVolume: async (opts?: { preservePage?: boolean }) => {
+      const preservePage = opts?.preservePage ?? comparingPageBreaks(get().tutorialStep);
       const gen = get().projectGen;
       const volId = get().activeVolumeId;
       if (!(await waitForPrint()) || !h.isStillActive(gen, volId)) return null;
       const current = captureOutput();
-      const preservePage = opts?.preservePage === true;
       const requestedPage = preservePage ? get().activeSpreadPage : 1;
       set({ compileState: 'compiling' });
       const res = await runOutput(

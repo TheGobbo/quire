@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CoreCommand } from '@/client/generated/core';
 import type {
   BookDiagnostics,
@@ -20,19 +20,24 @@ import {
 } from '@/features/panels/inspectorWarnings';
 import { defaultTranslator } from '@/i18n';
 import { createStudioStore } from '@/state/store/createStudioStore';
-import type { InspectorNudgeState } from '@/state/store/types';
+import type { InspectorNudgeState, TextDraft } from '@/state/store/types';
 import { selectTextDraftCount, STUDIO_READ_CHAPTER_OPTS, TUTORIAL_BOOK_URL } from '@/state/store/helpers';
 import { createMockClient } from '@/state/store/testHarness';
 import { WasmQuireSession, initSync } from '@/wasm-pkg/quire_wasm.js';
+import { quoteExample, hasTypographicQuotes } from './editEvidence';
+import { lessonResult } from './lessonResults';
 import { SAMPLE_MANIFEST as M } from './manifest';
 import {
+  breakExamples,
+  changedEndings,
   checkRows,
   firstChapterId,
   latchRows,
   rowsSkipped,
+  sewingExample,
   markerRemoved,
+  paragraphPhase,
   STEPS,
-  TRIM_SPOTLIGHT,
   type CheckContext,
   type RowProgress,
   type StepId,
@@ -62,17 +67,19 @@ class SampleBook {
   readonly session: WasmQuireSession;
   readonly volumeId: number;
 
-  constructor() {
+  /** The bundled sample, or a book saved from it. */
+  constructor(archive?: Uint8Array) {
     if (!wasmReady) {
       initSync({ module: readFileSync(path.join(WEB_ROOT, 'src/wasm-pkg/quire_wasm_bg.wasm')) });
       wasmReady = true;
     }
     this.session = new WasmQuireSession();
     for (const font of workerDefaultFonts()) this.session.add_font_bytes(font);
-    const epub = readFileSync(path.join(WEB_ROOT, 'public', TUTORIAL_BOOK_URL));
-    const report = JSON.parse(
-      this.session.import_source_named(path.basename(TUTORIAL_BOOK_URL), epub),
-    ) as StructureReport;
+    const report = JSON.parse(archive
+      ? this.session.load_project_archive(archive)
+      : this.session.import_source_named(
+        path.basename(TUTORIAL_BOOK_URL), readFileSync(path.join(WEB_ROOT, 'public', TUTORIAL_BOOK_URL)),
+      )) as StructureReport;
     this.volumeId = report.volumes[0].volume_id;
   }
 
@@ -229,10 +236,7 @@ class Walk {
   /** The learner deletes the marker in the paragraph's editor, not saved yet. */
   draftMarkerFix() {
     const block = this.markerBlock();
-    const value = (block.markup ?? block.text)
-      .replace(M.markerText, '')
-      .replace(/<(\w+)><\/\1>/, '') // the marker's own emphasis, now empty
-      .replace('  ', ' ');
+    const value = (block.markup ?? block.text).replace(`${M.markerText} `, '');
     expect(value).not.toContain(M.markerText);
     this.set({
       textDrafts: { ...this.s.textDrafts, [this.markerKey()]: { value, format: 'markup' } },
@@ -290,15 +294,6 @@ class Walk {
     this.set({ activeModal: null });
   }
 
-  /** Search's Trim size: search closes, the Typeset tab opens, and a beat later the trim preset lights up. */
-  chooseTrimInSearch() {
-    this.set({ activeModal: null, ribbonTab: 'typeset' });
-  }
-
-  trimLightsUp() {
-    this.set({ spotlight: { selector: TRIM_SPOTLIGHT, label: 'Trim preset' } });
-  }
-
   /** Book Options writes the layout without a recompile, so the compile is dropped. */
   setPageNumbers(): VolumeSettingsView {
     const settings = this.book.setPageNumbers();
@@ -318,9 +313,30 @@ class Walk {
     if (this.s.compileState !== 'ready' || this.s.diagnostics === null) this.compile();
   }
 
+  setWidowControl(enabled: boolean) {
+    const volumeSettings = this.book.run<VolumeSettingsView>({
+      set_typography: {
+        volume_id: this.book.volumeId,
+        patch: { widow_orphan_control: enabled },
+        dry_run: false,
+      },
+    });
+    this.set({ volumeSettings });
+    this.dropCompiled();
+  }
+
   /** Opening after `setInspectorSections` keeps the sections as they are (test below). */
   openInspector() {
     this.set({ inspectorOpen: true });
+  }
+
+  expandWidows() {
+    this.set({ inspectorOpenSections: [...this.s.inspectorOpenSections, 'widows'] });
+  }
+
+  showBreak(index = 0) {
+    const page = this.s.diagnostics!.widows_and_orphans[index].page;
+    this.set({ canvasView: 'spread', activeSpreadPage: page });
   }
 
   expandTrailing() {
@@ -448,7 +464,12 @@ const STARTERS: Record<StepId, (w: Walk) => void> = {
     w.set({ inspectorOpen: false, inspectorOpenSections: [], canvasView: 'spread', activeSpreadPage: 1 });
     w.ensureCompiled();
   },
+  endings: (w) => {
+    w.view('spread');
+    w.ensureCompiled();
+  },
   impose: (w) => {
+    w.set({ inspectorOpen: false });
     if (w.s.canvasView === 'imposed') w.view('spread');
     w.ensureCompiled();
   },
@@ -457,7 +478,6 @@ const STARTERS: Record<StepId, (w: Walk) => void> = {
     if (w.s.imposedOutput === null) w.impose();
     w.view('imposed');
   },
-  search: (w) => w.set({ inspectorOpen: false }),
 };
 
 /** The learner's actions per step, in order. */
@@ -471,14 +491,13 @@ interface LearnerAction {
 const ACTIONS: Record<StepId, readonly LearnerAction[]> = {
   spreads: [
     { does: 'turn a page', run: (w) => w.turnPage(), latched: 1 },
-    { does: 'open Text view', run: (w) => w.view('edit'), latched: 2 },
-    { does: 'go back to Spread', run: (w) => w.view('spread'), latched: 3 },
   ],
   edit: [
     { does: 'open Text view', run: (w) => w.view('edit'), latched: 0 },
     { does: 'type the fix without saving', run: (w) => w.draftMarkerFix(), latched: 0 },
     { does: 'save the paragraph', run: (w) => w.saveMarkerFix(), latched: 1 },
     { does: 'apply Smart Typography', run: (w) => w.applySmartTypography(), latched: 2 },
+    { does: 'proof the correction in Spread', run: (w) => w.view('spread'), latched: 3 },
   ],
   typeset: [
     { does: 'open Book Options', run: (w) => w.openModal('bookOptions'), latched: 1 },
@@ -487,11 +506,19 @@ const ACTIONS: Record<StepId, readonly LearnerAction[]> = {
     { does: 'compile the book', run: (w) => w.compile(), latched: 3 },
   ],
   inspect: [
-    { does: 'open the Craft Inspector', run: (w) => w.openInspector(), latched: 1 },
-    { does: 'expand Short Trailing Pages', run: (w) => w.expandTrailing(), latched: 2 },
-    { does: 'click a short page', run: (w) => w.showShortPage(), latched: 3 },
-    { does: 'preview the tightening', run: (w) => w.previewTighten(), latched: 4 },
-    { does: 'tighten spacing', run: (w) => w.tightenSpacing(), latched: 5 },
+    { does: 'turn the widow guard off', run: (w) => w.setWidowControl(false), latched: 1 },
+    { does: 'typeset without the guard', run: (w) => w.compile(), latched: 2 },
+    { does: 'open the Craft Inspector', run: (w) => w.openInspector(), latched: 3 },
+    { does: 'expand Widows & Orphans', run: (w) => w.expandWidows(), latched: 4 },
+    { does: 'open a spread with an isolated line', run: (w) => w.showBreak(), latched: 5 },
+    { does: 'restore the widow guard', run: (w) => w.setWidowControl(true), latched: 6 },
+    { does: 'check the new page breaks', run: (w) => w.compile(), latched: 7 },
+  ],
+  endings: [
+    { does: 'expand Short Trailing Pages', run: (w) => w.expandTrailing(), latched: 1 },
+    { does: 'click a short page', run: (w) => w.showShortPage(), latched: 2 },
+    { does: 'preview the tightening', run: (w) => w.previewTighten(), latched: 3 },
+    { does: 'tighten spacing', run: (w) => w.tightenSpacing(), latched: 4 },
   ],
   impose: [
     { does: 'open Impose Options', run: (w) => w.openModal('imposeOptions'), latched: 1 },
@@ -500,15 +527,9 @@ const ACTIONS: Record<StepId, readonly LearnerAction[]> = {
     { does: 'impose the sheets', run: (w) => w.impose(), latched: 3 },
   ],
   export: [
-    { does: 'click Print Sheets PDF', run: (w) => w.requestImposedExport(), latched: 1 },
-    { does: 'choose Download Anyway', run: (w) => w.confirmExportPreflight(), latched: 2 },
-  ],
-  search: [
     { does: 'open search', run: (w) => w.openModal('commandPalette'), latched: 1 },
-    { does: 'close search without choosing', run: (w) => w.closeModal(), latched: 1 },
-    { does: 'open search again', run: (w) => w.openModal('commandPalette'), latched: 1 },
-    { does: 'choose Trim size', run: (w) => w.chooseTrimInSearch(), latched: 1 },
-    { does: 'see the trim preset light up', run: (w) => w.trimLightsUp(), latched: 2 },
+    { does: 'choose Print Sheets PDF', run: (w) => { w.closeModal(); w.requestImposedExport(); }, latched: 2 },
+    { does: 'choose Download Anyway', run: (w) => w.confirmExportPreflight(), latched: 3 },
   ],
 };
 
@@ -518,13 +539,46 @@ function begin(w: Walk, id: StepId): TutorialSlice {
   return w.s;
 }
 
+it('keeps the spread through a compile only while page breaks are compared, unless the caller says otherwise', async () => {
+  const handle = createStudioStore({
+    createClient: async () => createMockClient(),
+    localStorage: null,
+    sessionStorage: null,
+    triggerDownload: vi.fn(),
+  });
+  const state = () => handle.store.getState();
+  try {
+    await state().connectClient();
+    await state().importManuscript(
+      new File([new Uint8Array([0x50, 0x4b, 0x03, 0x04])], 'book.epub', { type: 'application/epub+zip' }),
+    );
+    const pageAfterCompile = async (opts?: { preservePage?: boolean }) => {
+      state().setActiveSpreadPage(4);
+      expect(await state().compileActiveVolume(opts)).not.toBeNull();
+      return state().activeSpreadPage;
+    };
+    // No tutorial, every lesson, then the finish card past the last one.
+    for (const index of [null, ...STEPS.keys(), STEPS.length]) {
+      const id = index === null ? 'no tutorial' : STEPS[index]?.id ?? 'finish card';
+      state().setTutorialStep(index);
+      expect(await pageAfterCompile(), id).toBe(id === 'inspect' ? 4 : 1);
+      expect(await pageAfterCompile({}), id).toBe(id === 'inspect' ? 4 : 1);
+      expect(await pageAfterCompile({ preservePage: true }), id).toBe(4);
+      expect(await pageAfterCompile({ preservePage: false }), id).toBe(1);
+    }
+  } finally {
+    handle.dispose();
+  }
+});
+
 describe('tutorial steps on the real engine and the bundled sample', () => {
   let book: SampleBook;
   let w: Walk;
 
-  beforeAll(() => {
+  beforeEach(() => {
     book = new SampleBook();
     w = new Walk(book);
+    return () => book.free();
   }, COMPILE_TIMEOUT_MS);
 
   it(
@@ -549,12 +603,200 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
 
       const first = book.chapter(firstChapterId(w.s)!);
       const marked = first.blocks.find((b) => b.index === M.targets.markerBlock);
-      expect(marked?.text).toContain(M.markerText);
+      expect(marked?.text).toBe(M.markerParagraph);
+      expect(marked?.markup).toBe(M.markerParagraph);
+      expect(M.markerParagraph.split(`${M.markerText} `)).toHaveLength(2);
       const titles = w.s.structure!.tree.map((n) => n.title);
       expect(titles.filter((t) => t.includes('(draft)'))).toEqual([]);
     },
     COMPILE_TIMEOUT_MS,
   );
+
+  it('keeps the whole sample paragraph intact through an edit, a save and Smart Typography', () => {
+    w.openFirstChapter();
+    w.view('edit');
+    const key = `${firstChapterId(w.s)}:${M.targets.markerBlock}`;
+    const target = () => row('edit.fixParagraph').ring(w.s, { phone: false });
+    const edit = (value: string) => w.set({ textDrafts: { [key]: { value, format: 'plain' } } });
+    expect(paragraphPhase(w.s, M)).toBe('remove');
+    const corrected = M.markerParagraph.replace(M.markerText, '');
+    for (const value of [corrected.slice(1), corrected.slice(0, -1), corrected.slice(corrected.indexOf('Indeed'))]) {
+      edit(value);
+      expect(target()).toEqual(['tutorial-restore-paragraph']);
+      w.saveMarkerFix();
+      expect(markerRemoved(w.s, M)).toBe(false);
+      expect(target()).toEqual(['tutorial-restore-paragraph']);
+    }
+    edit(corrected);
+    expect(paragraphPhase(w.s, M)).toBe('save');
+    expect(target()).toEqual([`save-block-${key.replace(':', '-')}`]);
+    w.saveMarkerFix();
+    expect(markerRemoved(w.s, M)).toBe(true);
+    const writing = { ...w.s, savingText: { [key]: { value: corrected, format: 'plain' as const } } };
+    expect(markerRemoved(writing, M)).toBe(false);
+    w.applySmartTypography();
+    expect(w.markerBlock().text).toBe(M.markerParagraph.replace(`${M.markerText} `, ''));
+    expect(markerRemoved(w.s, M)).toBe(true);
+  }, COMPILE_TIMEOUT_MS);
+
+  it('restores only the marked paragraph, whatever else was deleted or split around it', () => {
+    w.openFirstChapter();
+    w.view('edit');
+    const first = firstChapterId(w.s)!;
+    const key = `${first}:${M.targets.markerBlock}`;
+    const original = w.s.activeChapter!;
+    const structure = (undo_depth: number) => ({
+      ...w.s.structure!, undo_depth, undo_scope: undo_depth ? { affects_text: true, node_ids: [first] } : null,
+    });
+    const reindex = (texts: string[]): ChapterView => ({
+      ...original,
+      total_blocks: texts.length,
+      blocks: texts.map((text, index) => ({ ...original.blocks[1], index, text })),
+    });
+    const texts = original.blocks.map((b) => b.text);
+    const others = texts.slice(1);
+    const corrected = M.markerParagraph.replace(`${M.markerText} `, '');
+    const damaged = corrected.slice(corrected.indexOf('Indeed'));
+    const cut = corrected.indexOf('Indeed');
+    const look = (blocks: string[], draft?: TextDraft, undo = 1) => {
+      const s: TutorialSlice = {
+        ...w.s, activeChapter: reindex(blocks), structure: structure(undo), textDrafts: draft ? { [key]: draft } : {},
+      };
+      return [paragraphPhase(s, M), row('edit.fixParagraph').ring(s, { phone: false })];
+    };
+    const restore = ['wrong', ['tutorial-restore-paragraph']];
+    const undo = ['undo', ['btn-undo']];
+    const skip = ['lost', ['skip']];
+
+    // One fewer, the same and one more: deleting and splitting paragraphs after the marked one.
+    const half = others[0].length / 2;
+    const around = [
+      others.slice(1),
+      others,
+      [others[0].slice(0, half), others[0].slice(half), ...others.slice(1)],
+    ];
+    for (const rest of around) {
+      const count = rest.length + 1;
+      for (const target of [undefined, { count, kind: 'paragraph' }, { count: count + 1, kind: 'paragraph' }]) {
+        const draft = { value: damaged, format: 'plain' as const, target };
+        for (const saved of [M.markerParagraph, corrected]) {
+          expect(look([saved, ...rest], draft), `${count} blocks`).toEqual(restore);
+        }
+      }
+      expect(look([damaged, ...rest])).toEqual(restore);
+      // A misplaced draft of some other paragraph is never dropped, and nothing here needs Undo.
+      const foreign = { value: `${others[1]}!`, format: 'plain' as const, target: { count: count + 1, kind: 'paragraph' } };
+      expect(look([M.markerParagraph, ...rest], foreign)).toEqual(skip);
+      // The paragraph itself is gone or split in two. Restoring would overwrite or repeat text.
+      for (const blocks of [rest, [corrected.slice(0, cut), corrected.slice(cut), ...rest]]) {
+        for (const draft of [undefined, { value: corrected, format: 'plain' as const }]) {
+          expect(look(blocks, draft)).toEqual(undo);
+          expect(look(blocks, draft, 0)).toEqual(skip);
+        }
+      }
+    }
+
+    // The engine's own deletions agree: a neighbour first, then the marked paragraph.
+    const remove = (index: number) => {
+      const { total_blocks } = w.s.activeChapter!;
+      w.book.run({ edit_text: { delete_blocks: { node_id: first, block_indices: [index] } } });
+      w.set({ structure: w.book.structure() });
+      w.openFirstChapter();
+      expect(w.s.activeChapter!.total_blocks).toBe(total_blocks - 1);
+    };
+    remove(3);
+    w.set({ textDrafts: { [key]: { value: damaged, format: 'plain' } } });
+    expect(paragraphPhase(w.s, M)).toBe('wrong');
+    w.set({ textDrafts: {} });
+    expect(paragraphPhase(w.s, M)).toBe('remove');
+    remove(M.targets.markerBlock);
+    expect(paragraphPhase(w.s, M)).toBe('undo');
+    for (const undo_scope of [
+      null, { affects_text: false }, { affects_text: true }, { affects_text: true, node_ids: [first + 1] },
+      { affects_text: true, node_ids: [first], blocks: [M.targets.markerBlock + 1] },
+      { affects_text: true, node_ids: [first, first + 1] },
+    ]) {
+      const s = { ...w.s, structure: { ...w.s.structure!, undo_scope } };
+      expect(paragraphPhase(s, M)).toBe('lost');
+      expect(row('edit.fixParagraph').ring(s, { phone: false })).toEqual(['skip']);
+    }
+    // In the same session and after reopening, Undo would now revert page numbers.
+    const reopened = new SampleBook(w.book.session.export_project_archive());
+    try {
+      for (const saved of [w.book, reopened]) {
+        saved.setPageNumbers();
+        const s = { ...w.s, structure: saved.structure(), activeChapter: saved.chapter(first) };
+        expect(s.structure.undo_depth).toBeGreaterThan(0);
+        expect(s.structure.undo_scope?.affects_text).toBe(false);
+        expect(paragraphPhase(s, M)).toBe('lost');
+      }
+    } finally {
+      reopened.free();
+    }
+    w.set({ structure: structure(0) });
+    expect(paragraphPhase(w.s, M)).toBe('lost');
+  }, COMPILE_TIMEOUT_MS);
+
+  it('sends the learner back to the first chapter from any other one, and to Text from any other view', () => {
+    w.openFirstChapter();
+    const fix = row('edit.fixParagraph');
+    const first = firstChapterId(w.s)!;
+    for (const id of [null, ...w.s.structure!.tree.map((n) => n.id)]) {
+      const activeChapter = id === null ? null : book.chapter(id);
+      for (const canvasView of ['spread', 'edit'] as const) {
+        const s = { ...w.s, canvasView, activeChapter };
+        const away = id !== first;
+        expect(paragraphPhase(s, M) === 'chapter').toBe(away);
+        const ring = fix.ring(s, { phone: false });
+        if (canvasView === 'spread') expect(ring).toEqual(['view-mode-edit']);
+        else if (away) expect(ring).toEqual([`tree-node-${first}`, 'left-tab-literary', 'toggle-left-pane']);
+        else expect(ring).toEqual([`block-editor-${first}-${M.targets.markerBlock}`]);
+      }
+    }
+  }, COMPILE_TIMEOUT_MS);
+
+  it.each(['Back', 'reload'])('accepts the finished paragraph lesson again after %s, but never a fresh book', (how) => {
+    const edit = step('edit');
+    const arrive = (walk: Walk) => {
+      begin(walk, 'edit');
+      walk.view('spread');
+      return checkRows(edit, { latched: 0, skipped: [] }, walk.s, walk.ctx(walk.s));
+    };
+    expect(arrive(w).latched).toBe(0);
+    expect(hasTypographicQuotes(w.s.activeChapter)).toBe(false);
+    w.view('edit');
+    w.draftMarkerFix();
+    w.saveMarkerFix();
+    // The corrected paragraph alone still needs a pass.
+    const halfway = arrive(w);
+    expect(edit.rows[halfway.latched].id).toBe('edit.applySmart');
+    w.applySmartTypography();
+
+    const reopened = how === 'reload' ? new SampleBook(w.book.session.export_project_archive()) : null;
+    try {
+      const again = reopened ? new Walk(reopened) : w;
+      const count = again.s.smartTypographyCount;
+      if (reopened) expect(count).toBe(0);
+      const progress = arrive(again);
+      // No row is left to ring, so nothing points at an Apply with no changes to make.
+      expect(progress).toEqual({ latched: edit.rows.length, skipped: [] });
+      const report = again.applySmartTypography();
+      expect(report.blocks_modified + report.titles_modified).toBe(0);
+      expect(again.s.smartTypographyCount).toBe(count);
+      // The result is the corrected sentence. This visit changed no quotes, so it claims none.
+      expect(lessonResult(edit, progress)).toBe('tutorial.result.edit');
+      expect(quoteExample(again.s.activeChapter, again.s.activeChapter, true)).toBeUndefined();
+
+      // Curled quotes never stand in for the paragraph itself.
+      const wrong = { ...again.s, textDrafts: {
+        [`${firstChapterId(again.s)}:${M.targets.markerBlock}`]: { value: 'x', format: 'plain' as const },
+      } };
+      expect(checkRows(edit, { latched: 0, skipped: [] }, wrong, again.ctx(wrong)).latched).toBe(0);
+      expect(row('edit.applySmart').done(wrong, again.ctx(wrong))).toBe(false);
+    } finally {
+      reopened?.free();
+    }
+  }, COMPILE_TIMEOUT_MS);
 
   it(
     'passes Fix a paragraph only once the marker is saved away with no draft left on it, and Smart Typography only once a pass ran',
@@ -593,7 +835,25 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
       w.saveMarkerFix();
       expect(fix.done(w.s, ctx)).toBe(true);
 
+      const original = starter.activeChapter;
+      const straight = quoteExample(original, w.s.activeChapter, false);
+      expect(straight).toMatchObject({ open: '"', close: '"', words: 'We have not cared to live in the place ourselves,' });
+      expect(quoteExample(original, w.s.activeChapter, true)).toBeUndefined();
+      for (const [open, close] of [['„', '“'], ['„', '”'], ['«', '»'], ['“', '”'], ['"', '”'], ['“', '"']]) {
+        const chapter = w.s.activeChapter!;
+        const passage = {
+          ...chapter,
+          blocks: chapter.blocks.map((block) => block.index === M.targets.markerBlock + 1
+            ? { ...block, text: block.text.replace('"', open).replace(/" /u, close + ' ') } : block),
+        };
+        const complete = open !== '"' && close !== '"';
+        expect(hasTypographicQuotes(passage)).toBe(complete);
+        expect(quoteExample(original, passage, true)).toEqual(complete ? { ...straight, open, close } : undefined);
+      }
       const report = w.applySmartTypography();
+      expect(quoteExample(original, w.s.activeChapter, true)).toEqual({ ...straight, open: '“', close: '”' });
+      expect(quoteExample(original, w.s.activeChapter, false)).toBeUndefined();
+      expect(quoteExample(original, away.activeChapter, true)).toBeUndefined();
       expect(report.blocks_modified).toBeGreaterThan(0);
       expect(w.s.smartTypographyCount).toBe(starter.smartTypographyCount + 1);
       expect(smart.done(w.s, ctx)).toBe(true);
@@ -648,13 +908,115 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
   );
 
   it(
-    'ticks "See the short page" only once the canvas shows a page that was short on arrival',
+    'reveals both kinds of isolated line in one spread and clears them without losing the short endings',
     () => {
+      begin(w, 'edit');
+      for (const action of ACTIONS.edit) action.run(w);
+      w.setPageNumbers();
       const starter = begin(w, 'inspect');
       const ctx = w.ctx(starter);
-      const seeRow = row('inspect.showShortPage');
+      const inspect = step('inspect');
+      expect(starter.volumeSettings!.layout.widow_orphan_control).toBe(true);
+
+      w.setWidowControl(false);
+      // The optimistic switch moves before the engine retires the old layout.
+      const optimistic = { ...starter, volumeSettings: w.s.volumeSettings };
+      expect(latchRows(inspect, 0, optimistic, ctx)).toBe(0);
+      expect(latchRows(inspect, 0, w.s, ctx)).toBe(1);
+      const unguarded = w.compile();
+      expect(unguarded.widows_and_orphans).toMatchObject([
+        { kind: 'widow', page: M.expected.widowPage },
+        { kind: 'orphan', page: M.expected.orphanPage },
+      ]);
+      for (const issue of unguarded.widows_and_orphans) {
+        expect(issue.bounds).toBeTruthy();
+        const { top, left, width, height } = issue.bounds!;
+        expect(width).toBeGreaterThan(0);
+        expect(height).toBeGreaterThan(0);
+        expect(left + width).toBeLessThanOrEqual(1);
+        expect(top + height).toBeLessThanOrEqual(1);
+      }
+      w.openInspector();
+      w.expandWidows();
+      const beforeJump = w.s;
+      expect(latchRows(inspect, 1, w.s, ctx)).toBe(4);
+      // Resuming with protection already off needs no extra toggle or compile.
+      expect(latchRows(inspect, 0, beforeJump, w.ctx(beforeJump))).toBe(4);
+      const waiting = { latched: 4, skipped: [] };
+      const early = { ...beforeJump, volumeSettings: starter.volumeSettings, diagnostics: null };
+      expect(checkRows(inspect, waiting, early, ctx, beforeJump).latched).toBe(0);
+      const stale = { ...beforeJump, diagnostics: null };
+      expect(checkRows(inspect, waiting, stale, ctx, beforeJump).latched).toBe(1);
+      // Never inspect a stale list even if its spread is already on screen.
+      const pending = { ...beforeJump, typographyPending: true, activeSpreadPage: M.expected.widowPage };
+      expect(checkRows(inspect, waiting, pending, ctx, beforeJump).latched).toBe(1);
+      // No link to follow in an already clean layout. The learner can still restore the guard.
+      const clean = { ...beforeJump, diagnostics: { ...unguarded, widows_and_orphans: [] } };
+      expect(latchRows(inspect, 4, clean, ctx)).toBe(5);
+      for (const index of [0, 1]) {
+        w.showBreak(index);
+        expect(latchRows(inspect, 4, w.s, ctx)).toBe(5);
+        expect(latchRows(inspect, 4, { ...w.s, canvasView: 'edit' }, ctx)).toBe(4);
+        expect(latchRows(inspect, 4, { ...w.s, typographyPending: true }, ctx)).toBe(4);
+      }
+
+      w.setWidowControl(true);
+      expect(latchRows(inspect, 5, { ...beforeJump, volumeSettings: w.s.volumeSettings }, ctx)).toBe(5);
+      expect(latchRows(inspect, 5, w.s, ctx)).toBe(6);
+      const restored = w.compile();
+      expect(latchRows(inspect, 6, w.s, ctx)).toBe(7);
+      // Losing protection again asks for the switch, without replaying the discovery.
+      const undone = checkRows(inspect, { latched: 7, skipped: [] }, stale, ctx, w.s);
+      expect(inspect.rows[undone.latched].id).toBe('inspect.enableWidowControl');
+      expect(restored.widows_and_orphans).toEqual([]);
+      expect(restored.short_trailing_pages).toEqual(starter.diagnostics!.short_trailing_pages);
+      expect(restored.total_pages).toBe(M.expected.totalPages);
+      expect(restored.signature_plan.total_sheets).toBe(M.expected.totalSheets);
+    },
+    COMPILE_TIMEOUT_MS,
+  );
+
+  it('guides a direct jump to a facing pair but explains the spread the reader chose', () => {
+    begin(w, 'inspect');
+    w.setWidowControl(false);
+    const diagnostics = w.compile();
+    w.openInspector();
+    w.expandWidows();
+    const issues = diagnostics.widows_and_orphans;
+    const inspector = [...step('inspect').rows, ...step('endings').rows].filter((r) => r.reopen);
+    for (const action of inspector) {
+      const section = action.labelParams?.section === 'inspector.tab.trailing' ? 'trailing' : 'widows';
+      const closed = { ...w.s, inspectorOpen: false };
+      const collapsed = { ...w.s, inspectorOpenSections: [] };
+      const stale = { ...w.s, diagnostics: null };
+      for (const phone of [true, false]) {
+        expect(action.reopen!(closed)).toBe('tutorial.row.openInspector');
+        expect(action.ring(closed, { phone })).toEqual(['status-inspector-toggle']);
+        expect(action.reopen!(stale)).toBe('typeset.compileBook');
+        expect(action.ring(stale, { phone })).toEqual(['inspector-compile-btn']);
+        expect(action.reopen!(collapsed) ?? action.label).toBe('tutorial.row.expandTrailing');
+        expect(action.ring(collapsed, { phone })).toEqual([`inspector-tab-${section}`]);
+      }
+    }
+    const pair = breakExamples(diagnostics, 1);
+    expect(pair.map((line) => line.kind)).toEqual(['widow', 'orphan']);
+    expect(row('inspect.showBreak').ring(w.s, { phone: false })[0]).toBe(`widow-page-${issues.indexOf(pair[0])}`);
+    for (const line of issues) {
+      const visible = breakExamples(diagnostics, line.page);
+      expect(visible).toContain(line);
+      for (const shown of visible) expect(Math.abs(shown.page - line.page)).toBeLessThanOrEqual(1);
+    }
+    expect(breakExamples({ ...diagnostics, widows_and_orphans: [] }, 1)).toEqual([]);
+  }, COMPILE_TIMEOUT_MS);
+
+  it(
+    'recognizes a short ending on either side of its current spread',
+    () => {
+      const starter = begin(w, 'endings');
+      const ctx = w.ctx(starter);
+      const seeRow = row('endings.showShortPage');
       expect(starter.diagnostics!.short_trailing_pages).toHaveLength(M.expected.shortTrailing);
-      // The step opens on the first spread, so seeing a short page takes the learner's click.
+      // This visit starts on the first spread, so seeing a short page takes the learner's click.
       expect(seeRow.done(w.s, ctx)).toBe(false);
       for (const { page } of starter.diagnostics!.short_trailing_pages) {
         // Either page of the spread that holds the short page shows it.
@@ -673,10 +1035,10 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
     () => {
       const report = book.nudge(true);
       const meta = {} as InspectorNudgeState['meta'];
-      const previewRow = row('inspect.previewTighten');
+      const previewRow = row('endings.previewTighten');
       // A preview kept from an earlier visit is already in the starter: it does not count.
       w.set({ inspectorNudgeState: { report, meta } });
-      const starter = begin(w, 'inspect');
+      const starter = begin(w, 'endings');
       const ctx = w.ctx(starter);
       expect(previewRow.done(w.s, ctx)).toBe(false);
 
@@ -692,31 +1054,29 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
   );
 
   it(
-    'completes step 4 when Tighten spacing runs before the short page is seen or previewed, leaving those rows unticked',
+    'lets a resolved ending bypass only missing pages, independently of the page break lesson',
     () => {
-      // A book of its own: tightening changes it for good.
-      const own = new SampleBook();
-      const w = new Walk(own);
-      const st = step('inspect');
-      const starter = begin(w, 'inspect');
+      const st = step('endings');
+      const starter = begin(w, 'endings');
       const ctx = () => w.ctx(starter);
       w.openInspector();
       w.expandTrailing();
       const latched = latchRows(st, 0, w.s, ctx());
-      expect(latched).toBe(2);
+      expect(latched).toBe(1);
       const before = w.s;
       w.tightenSpacing();
       const shortcut = checkRows(st, { latched, skipped: [] }, w.s, ctx());
-      expect(shortcut).toEqual({ latched: st.rows.length, skipped: [2, 3] });
+      expect(shortcut).toEqual({ latched: st.rows.length, skipped: [latched, latched + 1] });
+      expect(latchRows(st, 0, w.s, ctx())).toBe(st.rows.length);
       expect(checkRows(st, shortcut, before, ctx())).toEqual({ latched, skipped: [] });
-      // No short page is left to see or preview: in order, the walk would stop at row 3 for good.
+      // No short page is left to see or preview.
       expect(w.s.diagnostics!.short_trailing_pages).toHaveLength(0);
-      expect(row('inspect.showShortPage').done(w.s, ctx())).toBe(false);
-      expect(row('inspect.previewTighten').done(w.s, ctx())).toBe(false);
+      expect(row('endings.showShortPage').done(w.s, ctx())).toBe(false);
+      expect(row('endings.previewTighten').done(w.s, ctx())).toBe(false);
       expect(latchRows(st, latched, w.s, ctx())).toBe(st.rows.length);
       expect(rowsSkipped(st, latched, w.s, ctx()).map((i) => st.rows[i].id)).toEqual([
-        'inspect.showShortPage',
-        'inspect.previewTighten',
+        'endings.showShortPage',
+        'endings.previewTighten',
       ]);
       // In order, nothing is skipped.
       expect(rowsSkipped(st, st.rows.length, w.s, ctx())).toEqual([]);
@@ -724,17 +1084,32 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
       for (const s of STEPS) {
         s.rows.slice(0, -1).forEach((r) => expect(r.completesStep, r.id).toBeUndefined());
       }
-      own.free();
+      // Returning to a book with both endings fixed still teaches page breaks.
+      const revisit = w.ctx(begin(w, 'inspect'));
+      const inspect = step('inspect');
+      let completed = latchRows(inspect, 0, w.s, revisit);
+      expect(completed).toBe(0);
+      for (const action of ACTIONS.inspect) {
+        action.run(w);
+        completed = latchRows(inspect, completed, w.s, revisit);
+        expect(completed).toBe(action.latched);
+      }
+      expect(completed).toBe(inspect.rows.length);
+      const clear = begin(w, 'endings');
+      expect(latchRows(st, 0, w.s, w.ctx(clear))).toBe(st.rows.length);
+      expect(changedEndings(clear, w.s)).toBeUndefined();
+      expect(w.s.diagnostics!.short_trailing_pages).toHaveLength(0);
+      expect(w.s.diagnostics!.widows_and_orphans).toHaveLength(0);
     },
     COMPILE_TIMEOUT_MS,
   );
 
   it(
-    'resolves both short trailing pages with step 4 Tighten spacing without changing pages or sheets',
+    'resolves both short trailing pages with step 5 Tighten spacing without changing pages or sheets',
     () => {
-      const starter = begin(w, 'inspect');
+      const starter = begin(w, 'endings');
       const ctx = w.ctx(starter);
-      const tightenRow = row('inspect.tightenSpacing');
+      const tightenRow = row('endings.tightenSpacing');
       expect(tightenRow.done(w.s, ctx)).toBe(false);
 
       const dry = book.nudge(true);
@@ -752,7 +1127,28 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
 
       w.openInspector();
       w.expandTrailing();
-      checkReport(w.tightenSpacing());
+      expect(changedEndings(starter, w.s)).toBeUndefined();
+      const applied = w.tightenSpacing();
+      checkReport(applied);
+      const chapters = applied.actions.map((action) => action.node_id);
+      expect(changedEndings(starter, w.s)).toEqual({ before: shortTrailing, after: 0, chapters });
+      expect(changedEndings(starter, { ...w.s, typographyPending: true })).toBeUndefined();
+      // Only changes to previously short chapters that actually resolved are evidence.
+      const [remaining] = starter.diagnostics!.short_trailing_pages;
+      const partial = { ...w.s, diagnostics: { ...w.s.diagnostics!, short_trailing_pages: [remaining] } };
+      expect(changedEndings(starter, partial)).toEqual({
+        before: shortTrailing, after: 1, chapters: chapters.filter((id) => id !== remaining.node_id),
+      });
+      expect(tightenRow.done(partial, ctx)).toBe(true);
+      const different = {
+        ...partial,
+        diagnostics: { ...partial.diagnostics, short_trailing_pages: [{ ...remaining, node_id: Math.max(...chapters) + 1 }] },
+      };
+      expect(changedEndings(starter, different)).toBeUndefined();
+      expect(tightenRow.done(different, ctx)).toBe(false);
+      const unchanged = { ...partial, volumeSettings: starter.volumeSettings };
+      expect(tightenRow.done(unchanged, ctx)).toBe(false);
+      expect(changedEndings(starter, unchanged)).toBeUndefined();
       expect(w.s.diagnostics!.short_trailing_pages).toHaveLength(0);
       expect(w.s.diagnostics!.total_pages).toBe(totalPages);
       expect(Object.keys(w.s.volumeSettings!.layout.chapter_overrides)).toHaveLength(shortTrailing);
@@ -762,7 +1158,7 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
   );
 
   it(
-    'imposes 2 signatures of 4 sheets with no blanks after step 5, and counts only sheets imposed with the sewing marks',
+    'imposes 2 signatures of 4 sheets with no blanks after step 6, and counts only sheets imposed with the sewing marks',
     () => {
       const starter = begin(w, 'impose');
       const ctx = () => w.ctx(starter);
@@ -786,6 +1182,21 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
 
       const imposed = w.impose();
       expect(imposed.plan?.sheets_per_sig).toEqual([4, 4]);
+      expect(sewingExample(w.s)).toBe(7);
+      expect(sewingExample({ ...w.s, imposedOutput: oldSheets })).toBeNull();
+      expect(sewingExample({ ...w.s, impositionPending: true })).toBeNull();
+      const output = w.s.imposedOutput!;
+      for (const [back, mode, expected] of [
+        [true, 'fronts_only', null], [true, 'backs_only', 4], [true, 'manual_duplex', 12],
+        [false, 'backs_only', null], [false, 'fronts_only', 3], [false, 'duplex', 6],
+      ] as const) {
+        const imposedOutput = {
+          ...output,
+          imposition: { ...output.imposition, duplex_mode: mode, reverse_manual_backs: true },
+          imposition_summary: { ...output.imposition_summary, centerfold_is_back: back },
+        };
+        expect(sewingExample({ ...w.s, imposedOutput })).toBe(expected);
+      }
       expect(imposed.plan?.total_sheets).toBe(M.expected.totalSheets);
       expect(imposed.plan?.blank_pages).toBe(M.expected.blankPages);
       expect(imposed.outputPdfPages).toBe(2 * M.expected.totalSheets);
@@ -799,16 +1210,28 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
   );
 
   it(
-    'lists only the image notes in the step 6 export preflight, so Print Sheets PDF opens it and Download Anyway downloads',
+    'lists only the image notes in the step 7 export preflight, so Print Sheets PDF opens it and Download Anyway downloads',
     () => {
+      w.tightenSpacing();
+      w.setSewingMarks();
       const starter = begin(w, 'export');
       const ctx = w.ctx(starter);
-      const download = row('export.download');
+      const download = row('export.chooseCommand');
       const anyway = row('export.downloadAnyway');
       expect(download.done(w.s, ctx)).toBe(false);
       expect(anyway.done(w.s, ctx)).toBe(false);
 
+      const lesson = step('export');
+      const start = { latched: 0, skipped: [] };
+      w.openModal('commandPalette');
+      const searching = checkRows(lesson, start, w.s, ctx);
+      expect(searching.latched).toBe(1);
+      w.closeModal();
+      expect(checkRows(lesson, searching, w.s, ctx)).toEqual(start);
       w.requestImposedExport();
+      const confirming = checkRows(lesson, start, w.s, ctx);
+      expect(confirming.latched).toBe(2);
+      expect(checkRows(lesson, confirming, { ...w.s, exportPreflight: null }, ctx)).toEqual(start);
       const notes = w.exportNotes();
       expect(notes.textDrafts).toBe(0);
       expect(notes.shortTrailing).toBe(0);
@@ -826,8 +1249,6 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
     },
     COMPILE_TIMEOUT_MS,
   );
-
-  afterAll(() => book?.free());
 });
 
 describe('the step 4 starter on a store holding the real diagnostics', () => {
@@ -866,18 +1287,58 @@ describe('the step 4 starter on a store holding the real diagnostics', () => {
     handle.dispose();
   });
 
-  it('leaves Expand Short Trailing Pages unticked by the first open after the starter', async () => {
+  it('keeps both inspector sections closed and prevents opening the inspector from skipping the guard exercise', async () => {
     const handle = await compiledStore();
     await step('inspect').starter(handle.store.getState, M, () => true);
     const starter = handle.store.getState();
     handle.store.getState().openInspector();
     const opened = handle.store.getState();
     expect(opened.inspectorOpen).toBe(true);
-    expect(opened.inspectorOpenSections).not.toContain('trailing');
+    expect(opened.inspectorOpenSections).toEqual([]);
     const ctx: CheckContext = { starter, manifest: M };
-    expect(latchRows(step('inspect'), 0, opened, ctx)).toBe(1);
+    expect(latchRows(step('inspect'), 0, opened, ctx)).toBe(0);
     handle.dispose();
   });
+});
+
+it('leaves a different PDF review via its dismiss button before asking to reopen Search', () => {
+  const base = freshStudioSlice();
+  const open = row('export.open');
+  const ctx = { starter: base, manifest: M };
+  for (const exportPreflight of [
+    { kind: 'reading' }, { kind: 'imposed', delivery: { type: 'all_signatures_zip' } },
+    { kind: 'imposed', delivery: { type: 'signature', signatureIndex: 0 } },
+  ] as const) {
+    const wrong = { ...base, exportPreflight };
+    expect(open.done(wrong, ctx)).toBe(false);
+    expect(open.reopen!(wrong)).toBe('tutorial.row.closeOtherReview');
+    for (const phone of [true, false]) {
+      expect(open.ring(wrong, { phone })).toEqual(['preflight-dismiss']);
+      expect(open.ring(base, { phone })).toEqual(['btn-command-palette']);
+    }
+  }
+  expect(open.reopen!(base)).toBeNull();
+});
+
+it('asks to reopen the dialog a row works in exactly while its ring points outside that dialog', () => {
+  const base = freshStudioSlice();
+  const inside: Record<string, Partial<TutorialSlice>> = {
+    'typeset.setPageNumbers': { activeModal: { kind: 'bookOptions' } },
+    'impose.setSewingMarks': { activeModal: { kind: 'imposeOptions' } },
+  };
+  const rows = STEPS.flatMap((st) => st.rows.map((r, i) => ({ r, opener: st.rows[i - 1] }))).filter(({ r }) => r.reopen);
+  const dialogs = rows.filter(({ r, opener }) => opener && !r.id.startsWith('inspect.') && !r.id.startsWith('endings.'));
+  expect(dialogs.map(({ r }) => r.id)).toEqual(Object.keys(inside));
+  for (const { r, opener } of dialogs) {
+    // Cancelling leads back through the row that opened the dialog.
+    for (const phone of [false, true]) {
+      expect(r.reopen!(base)).toBe(opener.label);
+      expect(r.ring(base, { phone })).toEqual(opener.ring(base, { phone }));
+      const open = { ...base, ...inside[r.id] };
+      expect(r.reopen!(open)).toBeNull();
+      expect(r.ring(open, { phone })).not.toEqual(opener.ring(open, { phone }));
+    }
+  }
 });
 
 describe('tutorial rows on a learner walk through the real engine', () => {
@@ -918,11 +1379,17 @@ describe('tutorial rows on a learner walk through the real engine', () => {
 
         // Replay every earlier snapshot during the completion delay. The lesson retains
         // its events, but the first result no longer present must become current again.
-        for (const [earlier, ctx] of seen) {
-          const restored = checkRows(st, progress, earlier, ctx, w.s);
-          const lost = st.rows.findIndex((r) => r.recheck && !r.done(earlier, ctx));
+        for (const [index, [earlier, ctx]] of seen.entries()) {
+          let restored = checkRows(st, progress, earlier, ctx, w.s);
+          const lost = st.rows.findIndex((r) =>
+            (r.recheck === true || r.recheck?.(earlier, w.s, () => true)) && !r.done(earlier, ctx));
           expect(restored.latched, st.id).toBe(lost < 0 ? st.rows.length : lost);
-          expect(checkRows(st, restored, w.s, ctx, earlier)).toEqual(progress);
+          // Recover through the same real transitions, including invalidated diagnostics
+          // between a setting change and its compile.
+          for (let i = index + 1; i < seen.length; i += 1) {
+            restored = checkRows(st, restored, seen[i][0], seen[i][1], seen[i - 1][0]);
+          }
+          expect(restored).toEqual(progress);
         }
 
         // latchRows, on every state of the step and every latched count: never lower, never past

@@ -209,6 +209,7 @@ export function TopBarStart({ bare = false }: { bare?: boolean }) {
             title={`${t('topbar.undo')} (${undoDepth})`}
             disabled={!hasStructure || undoDepth === 0}
             testId="btn-undo"
+            tutorialTarget="btn-undo"
             onClick={undo}
           />
           <QButton
@@ -376,7 +377,7 @@ export function CanvasViewSwitch() {
   ];
 
   return (
-    <div ref={switchWrapRef} className={styles.topViewSwitch}>
+    <div ref={switchWrapRef} className={styles.topViewSwitch} data-tutorial-views="">
       <QSegmentedControl<CanvasViewMode>
         ariaLabel={t('topbar.canvasViewAria')}
         value={canvasView}

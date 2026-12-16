@@ -1611,6 +1611,8 @@ export type ShortTrailingPage = { node_id: NodeId, title: string, page: number, 
 
 export type BreakIssueKind = "widow" | "orphan";
 
+export type LineBounds = { left: number, top: number, width: number, height: number, };
+
 export type WidowOrphanIssue = { page: number, kind: BreakIssueKind, snippet: string, 
 /**
  * Chapter node owning this page.
@@ -1619,7 +1621,7 @@ node_id?: NodeId | null,
 /**
  * Block index inside `node_id` matching the stranded line.
  */
-block_index?: number | null, };
+block_index?: number | null, bounds?: LineBounds | null, };
 
 export type SpecialPageKind = "title_page" | "contents_page" | "divider_page" | "added_page" | "end_page";
 

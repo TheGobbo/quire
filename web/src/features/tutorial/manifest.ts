@@ -1,4 +1,4 @@
-import type { PageNumberPosition, SewingMarksMode } from '@/client/types';
+import type { ChapterView, PageNumberPosition, SewingMarksMode } from '@/client/types';
 
 /**
  * Facts about the bundled tutorial book (`TUTORIAL_BOOK_URL`) that the tutorial copy and checks
@@ -8,6 +8,7 @@ import type { PageNumberPosition, SewingMarksMode } from '@/client/types';
 export interface SampleManifest {
   /** Literal planted in the first paragraph of Chapter I; step 2 asks the learner to delete it. */
   markerText: string;
+  markerParagraph: string;
   targets: {
     /** Block index, in the first chapter, of the paragraph that holds `markerText`. */
     markerBlock: number;
@@ -15,26 +16,32 @@ export interface SampleManifest {
   expected: {
     /** Page numbers value step 3 sets (the core default is `bottom_center`). */
     pageNumberPosition: PageNumberPosition;
-    /** Short trailing pages after the first compile; Tighten spacing in step 4 resolves all of them. */
+    /** Short trailing pages after the first compile; Tighten spacing in step 5 resolves all of them. */
     shortTrailing: number;
-    /** Sewing station marks mode step 5 sets (the core default is `none`). */
+    /** After the paragraph edit and Smart Typography, with the guard temporarily off. */
+    widowPage: number;
+    orphanPage: number;
+    /** Sewing station marks mode step 6 sets (the core default is `none`). */
     sewingMode: SewingMarksMode;
     /** 1-based sheet whose back holds signature 1's centre fold, where the sewing marks print. */
     centerfoldSheet: number;
     totalPages: number;
     totalSheets: number;
     blankPages: number;
-    /** Borderline-DPI illustrations, the only notes the step 6 export preflight lists. */
+    /** Borderline-DPI illustrations, the only notes the step 7 export preflight lists. */
     imageWarnings: number;
   };
 }
 
 export const SAMPLE_MANIFEST: SampleManifest = {
-  markerText: 'REMOVE ME',
+  markerText: 'PIZZA',
+  markerParagraph: 'When Mr. Hiram B. Otis, PIZZA the American Minister, bought Canterville Chase, every one told him he was doing a very foolish thing, as there was no doubt at all that the place was haunted. Indeed, Lord Canterville himself, who was a man of the most punctilious honour, had felt it his duty to mention the fact to Mr. Otis when they came to discuss terms.',
   targets: { markerBlock: 0 },
   expected: {
     pageNumberPosition: 'bottom_outer',
     shortTrailing: 2,
+    widowPage: 26,
+    orphanPage: 27,
     sewingMode: 'signature_center',
     centerfoldSheet: 4,
     totalPages: 32,
@@ -43,3 +50,22 @@ export const SAMPLE_MANIFEST: SampleManifest = {
     imageWarnings: 4,
   },
 };
+
+// Older shelf copies keep the original manuscript. Recognize only the exact planted
+// paragraph so an ordinary sentence containing these words never becomes an exercise.
+const legacyMarker = 'REMOVE ME';
+const previousSample: SampleManifest = {
+  ...SAMPLE_MANIFEST,
+  markerText: legacyMarker,
+  markerParagraph: SAMPLE_MANIFEST.markerParagraph.replace(SAMPLE_MANIFEST.markerText, legacyMarker),
+};
+
+function edition(text?: string): SampleManifest | null {
+  if (text === previousSample.markerParagraph) return previousSample;
+  return text === SAMPLE_MANIFEST.markerParagraph ? SAMPLE_MANIFEST : null;
+}
+
+export function sampleFor(chapter: ChapterView | null, draft?: string): SampleManifest | null {
+  const first = chapter?.blocks.find((block) => block.index === SAMPLE_MANIFEST.targets.markerBlock);
+  return edition(first?.text) ?? edition(draft);
+}

@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { createBrowserDraftStore } from '@/client/draftStore';
 import { createVirtualBrowser } from '@/client/testBrowserStorage';
 import { QuireError, type NudgeReport } from '@/client/types';
+import { STEPS } from '@/features/tutorial/steps';
+import { defaultTranslator } from '@/i18n';
 import { applyOptimisticImposition, applyOptimisticTypography } from './helpers';
 import { createStudioStore } from './createStudioStore';
 import { createMockClient, makeEpubReport } from './testHarness';
@@ -38,7 +40,7 @@ async function openSavedBook() {
   expect(state().compileState).toBe('ready');
   expect(state().browserSave).toBe('saved');
   return {
-    client, state, storage, triggerDownload, flush: handle.flushBrowserSave,
+    client, state, setState: handle.store.setState, storage, triggerDownload, flush: handle.flushBrowserSave,
     dispose() {
       handle.dispose();
       storage.dispose();
@@ -232,4 +234,50 @@ describe('saving accepted edits independently of their readback', () => {
       dispose();
     }
   });
+});
+
+describe('spacing feedback', () => {
+  it.each([
+    'same result', 'no guide', 'other lesson', 'no listener', 'guide closed during apply', 'other chapter', 'different counts',
+  ])(
+    'keeps the success notice unless the guide shows the same change (%s)',
+    async (scenario) => {
+      const { client, state, setState, dispose } = await openSavedBook();
+      try {
+        const lesson = scenario === 'other lesson' ? 'inspect' : 'endings';
+        const page = { node_id: 1, title: 'Chapter 1', page: 2, trailing_lines: 2, trailing_fill_ratio: 0.1 };
+        setState({
+          tutorialStep: scenario === 'no guide' ? null : STEPS.findIndex((step) => step.id === lesson),
+          diagnostics: { ...state().diagnostics!, short_trailing_pages: [page] },
+        });
+        const settings = state().volumeSettings!;
+        const node = scenario === 'other chapter' ? 2 : page.node_id;
+        vi.mocked(client.getVolumeSettings).mockResolvedValueOnce({
+          ...settings,
+          layout: {
+            ...settings.layout,
+            chapter_overrides: { [node]: { leading_delta_pt: -0.5, tracking_em: 0 } },
+          },
+        });
+        const report = nudgeReport(true);
+        if (scenario === 'different counts') report.before_short_trailing = 2;
+        vi.mocked(client.nudgeTrailingPages).mockImplementationOnce(async () => {
+          if (scenario === 'guide closed during apply') state().setTutorialStep(null);
+          return report;
+        });
+
+        const before = state();
+        const onApplied = before.tutorialStep !== null && lesson === 'endings' && scenario !== 'no listener'
+          ? vi.fn() : undefined;
+        expect(await state().nudgeTrailingPages(nudge, onApplied)).toEqual(report);
+        if (onApplied) expect(onApplied.mock.calls[0][0].diagnostics).toBe(before.diagnostics);
+        const notice = defaultTranslator.t('toast.nudgeResult', {
+          before: report.before_short_trailing, after: report.after_short_trailing,
+        });
+        expect(state().toasts.some((toast) => toast.message === notice)).toBe(scenario !== 'same result');
+      } finally {
+        dispose();
+      }
+    },
+  );
 });

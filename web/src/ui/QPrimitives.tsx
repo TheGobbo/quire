@@ -1,7 +1,7 @@
 import { createPortal } from 'react-dom';
 import { ChevronRight, X } from './icons';
 import React, { useEffect, useEffectEvent, useLayoutEffect, useRef } from 'react';
-import { firstDialogTabStop, isUsableFocusTarget, MODAL_LAYER_QUERY, MODAL_QUERY } from './dialogFocus';
+import { firstDialogTabStop, isDialogPlaceholder, isUsableFocusTarget, MODAL_LAYER_QUERY, MODAL_QUERY } from './dialogFocus';
 import { useUiLabels } from './labels';
 import { useTopLayer } from './topLayer';
 import btnStyles from './buttons.module.css';
@@ -110,6 +110,7 @@ export interface QCollapsibleSectionProps {
   countSlot?: React.ReactNode;
   headRef?: React.Ref<HTMLButtonElement>;
   headTestId?: string;
+  tutorialTarget?: string;
   bodyTestId?: string;
   className?: string;
   children: React.ReactNode;
@@ -130,6 +131,7 @@ export function QCollapsibleSection({
   countSlot,
   headRef,
   headTestId,
+  tutorialTarget,
   bodyTestId,
   className,
   children,
@@ -147,6 +149,7 @@ export function QCollapsibleSection({
         aria-label={ariaLabel ?? title}
         data-q-tip={tip || undefined}
         data-testid={headTestId}
+        data-tutorial-target={tutorialTarget}
         data-q-slot="panel-section-head"
         onClick={() => {
           if (!disabled) onToggle();
@@ -588,8 +591,7 @@ function useToastPlacement(
       const bodyTop = body?.getBoundingClientRect().top ?? 0;
       // A loading placeholder has no controls yet. Wait for the real footer
       // before deciding whether a previous success must be dismissed.
-      const loading = !footer && body?.childElementCount === 1 &&
-        body.firstElementChild?.getAttribute('aria-busy') === 'true';
+      const loading = isDialogPlaceholder(body, footer);
       const viewport = toastViewport(el);
       const key = [
         viewport.left, viewport.right, viewport.top, viewport.bottom,
@@ -615,6 +617,9 @@ function useToastPlacement(
       el.setAttribute('data-q-dialog-open', '');
       el.toggleAttribute('data-q-sheet-open', visibleAutoSheets.length > 0);
       capStackWidth(rect.width);
+      // A bar under the dialog can be taller than the stack, which then rests on the bar alone.
+      // Lift it first: what counts is whether it touches the dialog where it would show.
+      liftAboveSheets(visibleAutoSheets);
       // The stack is fixed in the top layer, so these measurements lay out the stack alone.
       const stackRect = el.getBoundingClientRect();
       const touchesDialog = toastStackTouchesDialog(stackRect, rect);

@@ -4,7 +4,6 @@ import { activeImageWarnings, collectCountedEngineWarnings } from '@/features/pa
 import {
   activeModalOf,
   closeModalPatch,
-  commitTutorialProgress,
   isDownloadPathname,
   trimCompiledVolumeCache,
   writeCompileLimitOverride,
@@ -89,9 +88,11 @@ export type UiSliceActions = Pick<
   | 'setSelectedImageAssetId'
   | 'setActiveSpreadPage'
   | 'setPreviewSpreadPage'
+  | 'showBreakLines'
   | 'openSplitEditor'
   | 'closeSplitEditor'
   | 'setTutorialConfirmOpen'
+  | 'setTutorialRemoveOpen'
   | 'setTutorialStep'
   | 'setDismissedOversize'
   | 'setLatestRelease'
@@ -208,6 +209,7 @@ export function createUiSlice(
   // return to the original value while the first request is still pending.
   type LimitChange = { memoryProfile: MemoryProfile } | { maxCompilePagesOverride: number | null };
   let pendingLimit: Promise<boolean> | null = null;
+  let breakCueToken = 0;
   const latest: { profile?: LimitChange; override?: LimitChange } = {};
   const changeLimit = (change: LimitChange) => {
     const key = 'memoryProfile' in change ? 'profile' : 'override';
@@ -472,7 +474,7 @@ export function createUiSlice(
         }
 
         const nextReveal = reveal
-          ? { section: reveal, token: (s.inspectorReveal?.token ?? 0) + 1 }
+          ? { section: reveal, token: (s.inspectorReveal?.token ?? 0) + 1, changedOverrides: opts?.changedOverrides }
           : s.inspectorReveal;
         return {
           inspectorOpen: true,
@@ -817,6 +819,12 @@ export function createUiSlice(
       rt.lastNavSource = 'spread';
       set({ activeSpreadPage: page });
     },
+    showBreakLines: () => {
+      const { canvasView, diagnostics, activeSpreadPage: page, selectedNodeId: nodeId } = get();
+      if (canvasView !== 'spread' || !diagnostics) return;
+      breakCueToken += 1;
+      set({ breakCue: { token: breakCueToken, lines: diagnostics.widows_and_orphans, page, nodeId } });
+    },
     setPreviewSpreadPage: (page: number) => {
       rt.spreadNavSeq += 1;
       rt.lastNavSource = 'spread';
@@ -839,6 +847,10 @@ export function createUiSlice(
       set((s) =>
         open ? { activeModal: { kind: 'tutorialConfirm' } } : closeModalPatch(s, 'tutorialConfirm'),
       ),
+    setTutorialRemoveOpen: (open: boolean) =>
+      set((s) =>
+        open ? { activeModal: { kind: 'tutorialRemove' } } : closeModalPatch(s, 'tutorialRemove'),
+      ),
     setTutorialStep: (step: number | null) => {
       const previous = get().tutorialStep;
       // The previous step's completed work is ticked in the guide. Its success
@@ -850,11 +862,11 @@ export function createUiSlice(
       }
       set({ tutorialStep: step });
       const progress = get().tutorialProgress;
-      if (step === null || progress?.status !== 'active') return;
+      if (!get().tutorialBookOpen || step === null || progress?.status !== 'active') return;
       // The finish card ends the tutorial: the record is done from there on, so closing it or
       // reloading on it never offers to continue the last step again.
       if (step >= progress.total) {
-        commitTutorialProgress(deps.localStorage, set, {
+        h.tutorial.update({
           ...progress,
           step: progress.total,
           status: 'done',
@@ -864,13 +876,13 @@ export function createUiSlice(
       }
       const next = Math.max(step + 1, 1);
       if (next === progress.step) return;
-      commitTutorialProgress(deps.localStorage, set, { ...progress, step: next, updatedAt: Date.now() });
+      h.tutorial.update({ ...progress, step: next, updatedAt: Date.now() });
     },
     finishTutorial: () => {
       set({ tutorialStep: null });
       const progress = get().tutorialProgress;
-      if (!progress) return;
-      commitTutorialProgress(deps.localStorage, set, {
+      if (!get().tutorialBookOpen || !progress) return;
+      h.tutorial.update({
         ...progress,
         step: progress.total,
         status: 'done',
