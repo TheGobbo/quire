@@ -262,7 +262,7 @@ test.describe('Book Options chapter craft', () => {
     await expect(unbroken).toHaveCount(0);
     await expect(heading).toHaveText('Sumário');
     await page.getByTestId('book-preview-chapter').click();
-    await expect(label).toHaveText('Capítulo 12');
+    await expect(label).toHaveText('CAPÍTULO 12');
     await page.getByTestId('book-options-close').click();
     await page.getByTestId('ribbon-compile-book').click();
     await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-compile-state', 'ready', {
