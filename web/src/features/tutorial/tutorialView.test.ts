@@ -306,6 +306,30 @@ describe('tutorial pieces', () => {
     }
   });
 
+  it('leaves the live instruction and replay to one surface when expanding the strip', () => {
+    for (const phone of [false, true]) {
+      for (const [index, step] of STEPS.entries()) {
+        const html = render(createElement(StripBar, {
+          state: state(index, 0), actions: ACTIONS, phone, expanded: true, onExpand: noop,
+        }));
+        expect(text(html)).toContain(t(step.title));
+        expect(html).not.toContain('tutorial-locate');
+      }
+      const inspect = STEPS.findIndex((step) => step.id === 'inspect');
+      const current = { ...state(inspect, 5), result: 'tutorial.result.break' as const,
+        breaks: [{ page: 6, kind: 'widow' as const, snippet: 'ending' }] };
+      const props = { state: current, actions: { ...ACTIONS, showLines: noop } };
+      for (const expanded of [false, true]) {
+        const html = render(createElement(StripBar, {
+          ...props, phone, expanded, onExpand: noop,
+          sheet: expanded ? createElement(GuideBody, props) : undefined,
+        }));
+        expect(html.match(/data-testid="tutorial-show-lines"/g)).toHaveLength(1);
+        expect(html).toContain(t('tutorial.showLines'));
+      }
+    }
+  });
+
   it('shows both exits on every surface and mentions a PDF only after an export', () => {
     for (const exported of [true, false]) {
       const props = { state: { ...state(STEPS.length, 0), exported }, actions: ACTIONS };

@@ -1722,6 +1722,29 @@ async function traceRing(page: Page) {
   return () => trace.evaluate((seen) => [...seen]);
 }
 
+test.describe('The translated opening fits the guide', () => {
+  test.use({ locale: 'fr' });
+
+  test('keeps both intro actions inside the compact rail and the view map visible on a short phone', async ({ page }) => {
+    const dock = page.getByTestId('tutorial-dock');
+    const next = dock.getByTestId('tutorial-next');
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await bootStudio(page);
+    await page.getByTestId('welcome-tutorial-book').click();
+    await expect(next).toHaveText('Commencer', { timeout: 40_000 });
+    for (const width of [1024, 760, 1121, 1200, 1366, 320]) {
+      await page.setViewportSize({ width, height: width === 320 ? 568 : 768 });
+      for (const button of [dock.getByTestId('tutorial-cancel'), next]) {
+        await expect(button).toBeInViewport({ ratio: 1 });
+        await expectInside(button, dock);
+      }
+    }
+    await next.click();
+    await expect(dock.getByTestId('tutorial-orientation')).toHaveAttribute('data-stage', 'map');
+    await expect(dock.locator('dd').last()).toBeInViewport({ ratio: 1 });
+  });
+});
+
 test.describe('The ring waits for a control that is on its way', () => {
   // A service worker would answer for the held chunk.
   test.use({ serviceWorkers: 'block' });
