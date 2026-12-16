@@ -191,7 +191,7 @@ function MarkerExcerpt({ saved = false }: { saved?: boolean }) {
 
 function QuoteExcerpt({ quote, applied = false }: { quote: QuoteExample; applied?: boolean }) {
   return (
-    <blockquote className={styles.excerpt} lang="en">
+    <blockquote className={styles.excerpt} data-quote="" lang="en">
       {applied && (
         <span className={styles.glyphs} aria-hidden="true">
           <del>&quot; &quot;</del><ArrowRight size={20} /><strong>{quote.open} {quote.close}</strong>
@@ -223,9 +223,10 @@ function LessonContext({ step, state }: { step: TutorialStep; state: GuideState 
   return <p className={styles.text}>{stepBody(t, step, state)}</p>;
 }
 
-function LessonResult({ state, compact = false, showLines }: {
+function LessonResult({ state, compact = false, strip = false, showLines }: {
   state: GuideState;
   compact?: boolean;
+  strip?: boolean;
   showLines?: () => void;
 }) {
   const { t } = useI18n();
@@ -247,7 +248,10 @@ function LessonResult({ state, compact = false, showLines }: {
       {!compact && changedQuotes && <QuoteExcerpt quote={quotes} applied />}
       {lines && showLines && (
         <QButton variant="ghost" size="xs" icon={<Eye size={14} />} testId="tutorial-show-lines"
-          className={styles.replay} onClick={showLines}>{t('tutorial.showLines')}</QButton>
+          ariaLabel={strip ? t('tutorial.showLines') : undefined} title={strip ? t('tutorial.showLines') : undefined}
+          className={styles.replay} onClick={showLines}>
+          {strip ? undefined : t('tutorial.showLines')}
+        </QButton>
       )}
     </Container>
   );
@@ -323,10 +327,12 @@ function CurrentTask({ step, state, actions, expanded, pin }: {
   pin?: boolean;
 }) {
   const { t } = useI18n();
-  if (state.result) return <LessonResult state={state} compact showLines={pin ? actions.showLines : undefined} />;
+  // The raised guide already owns the instruction or result, including any replay action.
+  if (expanded) return <>{t(step.title)}</>;
+  if (state.result) return <LessonResult state={state} compact strip={!pin} showLines={actions.showLines} />;
   const row = step.rows[state.latched];
   if (!row) return <>{t(step.title)}</>;
-  return expanded ? <RowText row={row} /> : <Instruction row={row} state={state} locate={actions.locate} compact />;
+  return <Instruction row={row} state={state} locate={actions.locate} compact />;
 }
 
 /** One placement renders the guide at a time, so the step list's id is unique on the page. */
@@ -568,7 +574,7 @@ export function GuideBody({
           <FinishCard exported={state.exported} />
         )}
       </div>
-      <div className={styles.foot} data-finish={step ? undefined : ''}>
+      <div className={styles.foot} data-finish={step ? undefined : ''} data-intro={state.orientation === 'intro' ? '' : undefined}>
         {step ? (
           <>
             <BackButton state={state} actions={actions} />

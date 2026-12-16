@@ -506,6 +506,10 @@ test.describe('Mobile & phone UX invariants', () => {
     await expect(sheet).toBeHidden();
     await expect(page.getByTestId('tutorial-finish')).toBeVisible();
     await expectNoticesCoverNothing(page, 'finish card');
+    await page.setViewportSize({ width: 320, height: 568 });
+    await expect(dock.getByTestId('tutorial-title')).toBeInViewport({ ratio: 1 });
+    await expect(dock.getByTestId('tutorial-finish').locator('p')).toBeInViewport({ ratio: 1 });
+    await expect(dock.getByTestId('tutorial-finish-explore')).toBeInViewport({ ratio: 1 });
 
     // Closing the tutorial clears the space it reserved at the foot of sheets.
     await closeTutorialGuide(page);
@@ -1557,6 +1561,8 @@ test.describe('French on a narrow touch screen', () => {
       await expect(visible).toHaveCount(1);
       await expect(visible).toHaveAttribute('aria-current', 'step');
       await expect(visible).toBeInViewport({ ratio: 1 });
+      await expect(dock.getByTestId('tutorial-title')).toBeInViewport({ ratio: 1 });
+      if (i === 2) await expect(dock.locator('blockquote mark')).toBeInViewport({ ratio: 1 });
       const rect = (await dock.boundingBox())!;
       expect(rect.height).toBeLessThan(568 * 0.4);
       const heading = (await dock.getByTestId('tutorial-title').boundingBox())!;

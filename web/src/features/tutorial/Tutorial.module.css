@@ -86,10 +86,29 @@
   box-shadow: var(--q-shadow-lg);
 }
 
-/* Keep the current action beside the book. */
+/* The intro and finish address the reader directly. While comparing quotes,
+   leave at least half of a short screen for the book. */
+.phoneDock:has(.excerpt[data-quote]) {
+  max-height: clamp(49dvh, 100dvh - 360px, 58dvh);
+}
+
+.phoneDock:has([data-stage], .finish) {
+  max-height: 58dvh;
+}
+
 .phoneDock .scroll {
   gap: var(--q-space-1);
-  padding-block: var(--q-space-1) var(--q-space-2);
+  padding-block: var(--q-space-1);
+}
+
+.phoneDock .excerpt {
+  padding: 0 var(--q-space-2);
+  line-height: var(--q-leading-md);
+}
+
+.phoneDock .finish {
+  padding: var(--q-space-2) 0;
+  gap: var(--q-space-1);
 }
 
 .phoneDock .head .title {
@@ -106,7 +125,7 @@
 }
 
 .phoneDock .foot {
-  padding-block: 6px;
+  padding-block: var(--q-space-1);
 }
 
 .phoneDock .check[data-state='upcoming'],
@@ -472,6 +491,9 @@
 .phoneDock .locate {
   flex-direction: row;
   align-items: center;
+  gap: var(--q-space-1);
+  padding-block: var(--q-space-1);
+  min-height: var(--q-action-h);
 }
 
 .phoneDock .show {
@@ -555,6 +577,15 @@
   gap: 8px;
   padding: var(--q-pane-footer-pad) var(--q-space-4);
   border-block-start: var(--q-border-w) solid var(--q-border-subtle);
+}
+
+/* Keep both controls inside the rail when translated labels need another line. */
+.foot:not([data-finish]) {
+  flex-wrap: wrap;
+}
+
+.foot[data-intro] > * {
+  padding-inline: var(--q-space-2);
 }
 
 /* Rail next (Natural): natural button width with --q-btn-min-w floor, aligned to the end of the row. */
@@ -732,6 +763,11 @@
 
 .stripTask .result {
   display: block;
+}
+
+.stripTask .replay {
+  vertical-align: middle;
+  margin-inline-start: var(--q-space-1);
 }
 
 .stripTask .result > span + span::before {
