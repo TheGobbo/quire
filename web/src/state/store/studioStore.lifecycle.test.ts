@@ -3095,6 +3095,34 @@ describe('createStudioStore (guided tutorial progress)', () => {
     }
   });
 
+  it.each(['applied', 'draft'])('uses one replacement prompt for a native sample with %s edits', async (change) => {
+    const { browserDraftStore } = browserStorage();
+    const { handle, client } = nativeTutorialStore(memoryStorage(), browserDraftStore);
+    const state = handle.store.getState;
+    try {
+      await state().connectClient();
+      await state().startTutorial();
+      const before = state().tutorialRunId;
+      if (change === 'draft') state().setTextDraft('1:0', 'In progress');
+      else await state().updateTypography({ font_size_pt: 15 }, false);
+      state().requestTutorial();
+      await settle();
+      expect(state().activeModal).toBeNull();
+      expect(state().pendingReplace?.kind).toBe('replace');
+      expect(await state().confirmPendingReplace('save')).toBe(change === 'applied');
+      if (change === 'draft') {
+        expect(state().tutorialRunId).toBe(before);
+        expect(state().textDrafts['1:0'].value).toBe('In progress');
+        expect(await state().confirmPendingReplace('discard')).toBe(true);
+      }
+      expect(state().tutorialRunId).toBe(before + 1);
+      expect(client.saveToBookshelf).toHaveBeenCalledTimes(change === 'applied' ? 1 : 0);
+      expect(client.deleteFromBookshelf).not.toHaveBeenCalled();
+    } finally {
+      handle.dispose();
+    }
+  });
+
   it.each(['active', 'done'])('preserves reused native slugs when the tutorial is %s', async (status) => {
     const storage = memoryStorage();
     const { browserDraftStore } = browserStorage();
@@ -3886,21 +3914,36 @@ describe('createStudioStore (edits, navigation and selection while a book opens 
     }
   });
 
-  it.each(['book', 'peer'])('a pending restore of %s cannot rotate away its own checkpoint', async (target) => {
+  it.each([
+    ['open', 'book', false],
+    ['open', 'peer', true],
+    ['import', 'peer', true],
+    ['deleted', 'peer', true],
+    ['unconfirmed', 'peer', false],
+  ] as const)('checks save eligibility for a %s book before restoring a checkpoint of %s', async (source, target, canSave) => {
     const { client, handle, state } = transactionStore('local_native', {
       saveToBookshelf: vi.fn(createShelfClient().saveToBookshelf!),
       openFromBookshelf: vi.fn(async () => makeEpubReport()),
+      deleteFromBookshelf: async () => true,
     });
     try {
       await state().connectClient();
-      await state().openFromBookshelf('book');
+      if (source === 'open' || source === 'deleted') await state().openFromBookshelf('book');
+      else await state().importManuscript(makeFile('book.epub', EPUB_BYTES));
       await state().updateTypography({ font_size_pt: 14 }, false);
+      if (source === 'deleted') expect(await state().deleteFromBookshelf('book')).toBe(true);
+      const save = vi.mocked(client.saveToBookshelf!);
+      if (source === 'unconfirmed') {
+        save.mockRejectedValueOnce(new QuireError('Reply lost', 'network_error'));
+        expect(await state().saveProject()).toBe(false);
+        save.mockClear();
+      }
       const prompt = state().openFromBookshelf(target, { checkpoint: 'first.quire' });
       expect(await prompt).toBe(false);
-      expect(await state().confirmPendingReplace('save')).toBe(target === 'peer');
-      if (target === 'book') {
-        expect(client.saveToBookshelf).not.toHaveBeenCalled();
-        expect(state().pendingReplace?.restoringCheckpoint).toBe(true);
+      expect(state().pendingReplace?.restoringCheckpoint).toBe(!canSave);
+      expect(await state().confirmPendingReplace('save')).toBe(canSave);
+      expect(save).toHaveBeenCalledTimes(canSave ? 1 : 0);
+      if (!canSave) {
         expect(await state().confirmPendingReplace('discard')).toBe(true);
       }
       expect(client.openFromBookshelf).toHaveBeenLastCalledWith(target, 'first.quire', undefined);
@@ -3973,7 +4016,7 @@ describe('createStudioStore (edits, navigation and selection while a book opens 
     }
   });
 
-  it.each(['retained', 'retyped', 'another chapter'])('cannot acknowledge a %s draft after a delayed paragraph reply', async (change) => {
+  it.each(['retained', 'retyped', 'another chapter', 'discarded'])('cannot acknowledge a %s draft after a delayed paragraph reply', async (change) => {
     const { client, handle, state } = transactionStore('local_native', {
       saveToBookshelf: createShelfClient().saveToBookshelf,
     });
@@ -3990,6 +4033,7 @@ describe('createStudioStore (edits, navigation and selection while a book opens 
       await hold.entered;
       if (change === 'retyped') state().setTextDraft('1:0', 'First');
       if (change === 'retained') state().setTextDraft('1:0', 'More edits');
+      if (change === 'discarded') state().setTextDraft('1:0', null);
       const key = change === 'another chapter' ? '2:0' : '1:0';
       const draft = state().textDrafts[key];
       hold.release();
@@ -3997,10 +4041,142 @@ describe('createStudioStore (edits, navigation and selection while a book opens 
       expect(state().textDrafts[key]).toBe(draft);
       expect(state().hasUnsavedChanges).toBe(true);
       expect(save).not.toHaveBeenCalled();
-      expect(state().toasts.at(-1)?.action).toBeTruthy();
+      if (change === 'discarded') {
+        expect(state().toasts.at(-1)?.message).toBe(defaultTranslator.t('toast.saveSuperseded'));
+      } else {
+        expect(state().toasts.at(-1)?.action).toBeTruthy();
+      }
     } finally {
       hold.release();
       handle.dispose();
+    }
+  });
+
+  it.each(['Home', 'Open', 'background', 'Save'] as const)(
+    '%s waits for a browser deletion before deciding whether to write the open book', async (action) => {
+      vi.useFakeTimers();
+      const bytes = new Uint8Array([2]);
+      const { state, handle, browserDraftStore } = transactionStore('browser_wasm', {
+        exportProjectArchive: async () => bytes,
+      });
+      const hold = holdFirstReply(browserDraftStore, 'delete', () => true);
+      try {
+        await state().connectClient();
+        await state().openFromBookshelf('book');
+        await state().updateTypography({ font_size_pt: 14 }, false);
+        const deleting = state().deleteFromBookshelf('book');
+        await hold.entered;
+        await settle();
+        expect((await browserDraftStore.read('book')).kind).toBe('missing');
+        const gen = state().projectGen;
+        const next = action === 'Home' ? state().requestCloseProject()
+          : action === 'Open' ? state().importManuscript(makeFile('next.epub', EPUB_BYTES))
+          : action === 'Save' ? state().saveProject()
+          : handle.flushBrowserSave();
+        await settle();
+        expect((await browserDraftStore.read('book')).kind).toBe('missing');
+        hold.release();
+        expect(await deleting).toBe(true);
+        const result = await next;
+        await settle();
+        expect(state().projectGen).toBe(gen);
+        if (action === 'Save') {
+          expect(result).toBe(true);
+          expect(await browserDraftStore.read('book')).toMatchObject({ bytes });
+          expect(state().hasUnsavedChanges).toBe(false);
+        } else {
+          expect((await browserDraftStore.read('book')).kind).toBe('missing');
+          expect(state().browserSave).toBe('deleted');
+          if (action !== 'background') expect(state().pendingReplace?.browserReason).toBe('deleted');
+        }
+      } finally {
+        hold.release();
+        handle.dispose();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  for (const leave of ['Home', 'Open', 'background'] as const) {
+    it.each(['saved', 'later edit', 'refused', 'lost reply'] as const)(
+      `browser ${leave} waits for Save and checks the latest working copy (%s)`, async (outcome) => {
+        vi.useFakeTimers();
+        let bytes = new Uint8Array([2]);
+        const { client, handle, state, browserDraftStore } = transactionStore('browser_wasm', {
+          exportProjectArchive: async () => bytes,
+        });
+        const hold = holdFirstReply(client, 'exportProjectArchive', () => true);
+        try {
+          await state().connectClient();
+          await state().openFromBookshelf('book');
+          await state().updateTypography({ font_size_pt: 14 }, false);
+          const gen = state().projectGen;
+          const write = browserDraftStore.save;
+          const writes = vi.spyOn(browserDraftStore, 'save');
+          const failed = outcome === 'refused' || outcome === 'lost reply';
+          if (failed) writes.mockImplementationOnce(async (...args) => {
+            if (outcome === 'lost reply') await write(...args);
+            return { kind: 'error', error: new Error('Storage did not confirm') };
+          });
+          const saving = state().saveProject();
+          await hold.entered;
+          if (outcome === 'later edit') {
+            await state().updateTypography({ font_size_pt: 15 }, false);
+            bytes = new Uint8Array([3]);
+          }
+          const leaving = leave === 'Home' ? state().requestCloseProject()
+            : leave === 'Open' ? state().importManuscript(makeFile('next.epub', EPUB_BYTES))
+            : handle.flushBrowserSave();
+          hold.release();
+          expect(await saving).toBe(outcome === 'saved');
+          const result = await leaving;
+          if (leave === 'background') expect(result).toBe(!failed);
+          await settle();
+          expect(writes).toHaveBeenCalledTimes(1);
+          expect(await browserDraftStore.read('book')).toMatchObject({
+            bytes: outcome === 'refused' ? new Uint8Array([1]) : bytes,
+          });
+          const stay = failed || leave === 'background';
+          expect(state().projectGen === gen).toBe(stay);
+          expect(state().pendingReplace?.browserReason).toBe(failed && leave !== 'background' ? 'storage' : undefined);
+          if (stay) expect(state().browserSave).toBe(failed ? 'failed' : 'saved');
+        } finally {
+          hold.release();
+          handle.dispose();
+          vi.useRealTimers();
+        }
+      },
+    );
+  }
+
+  it.each(['typing', 'another draft'])('background Save stores just the applied paragraph while %s remains', async (change) => {
+    vi.useFakeTimers();
+    const bytes = new Uint8Array([2]);
+    const { client, handle, state, browserDraftStore } = transactionStore('browser_wasm', {
+      exportProjectArchive: async () => bytes,
+    });
+    const hold = holdFirstReply(client, 'editBlock', () => true);
+    try {
+      await state().connectClient();
+      await state().openFromBookshelf('book');
+      await state().selectNode(1, true);
+      state().setCanvasView('edit');
+      state().setTextDraft('1:0', 'Submitted');
+      const saving = state().saveProject('1:0');
+      await hold.entered;
+      const key = change === 'typing' ? '1:0' : '2:0';
+      state().setTextDraft(key, 'Not submitted');
+      const flush = handle.flushBrowserSave();
+      hold.release();
+      expect(await saving).toBe(false);
+      expect(await flush).toBe(true);
+      expect(await browserDraftStore.read('book')).toMatchObject({ bytes });
+      expect(state().textDrafts[key].value).toBe('Not submitted');
+      expect(state().hasUnsavedChanges).toBe(true);
+    } finally {
+      hold.release();
+      handle.dispose();
+      vi.useRealTimers();
     }
   });
 
@@ -4046,7 +4222,11 @@ describe('createStudioStore (edits, navigation and selection while a book opens 
         expect(state().projectGen).toBe(gen);
         expect(state().pendingReplace).toBe(change === 'cancel' ? null : prompt);
         if (change !== 'cancel') expect(state().hasUnsavedChanges).toBe(true);
-        if (change === 'draft') expect(state().textDrafts['1:0'].value).toBe('Later draft');
+        if (change === 'draft') {
+          expect(state().textDrafts['1:0'].value).toBe('Later draft');
+          state().setTextDraft('1:0', null);
+          expect(state().hasUnsavedChanges).toBe(false);
+        }
       } finally {
         handle.dispose();
       }
