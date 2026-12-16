@@ -90,6 +90,9 @@ export function createTutorialSession(
   // A detached open sample can still be saved. A finished record survives deletion
   // without its id so a later book under the same native slug cannot be mistaken for it.
   const forget = (id: string, bookKey?: string, keepOpen = false) => {
+    // A deletion applies to every step of that book, even one advanced by a peer.
+    if (!matchesTutorialBook(get().tutorialProgress, id, bookKey)) return;
+    sync(false);
     const progress = get().tutorialProgress;
     if (!progress || !matchesTutorialBook(progress, id, bookKey)) return;
     if (progress.status === 'active' && !keepOpen) retire();
