@@ -1800,7 +1800,6 @@
   "edit.discardDraftConfirm": "Discard this draft?",
   "edit.copyAllDrafts": "Copy all",
   "edit.copyDraft": "Copy draft",
-  "edit.discardBlock": "Discard",
   "edit.discardBlockTip": "Discard unsaved edits to this block",
   "edit.closeBlockTip": "Close editor (Esc)",
   "edit.richInline.footnote": "footnotes",

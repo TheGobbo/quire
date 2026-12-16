@@ -983,7 +983,7 @@ const BlockCard = memo(function BlockCard({
                         testId={`cancel-block-${nodeId}-${block.index}`}
                         onClick={() => closeEditor(true)}
                       >
-                        {isDirty ? t('edit.discardBlock') : t('common.close')}
+                        {isDirty ? t('common.discard') : t('common.close')}
                       </QButton>
                     )}
                   </span>
@@ -1053,7 +1053,7 @@ const BlockCard = memo(function BlockCard({
                         variant="ghost"
                         size="xs"
                         icon={isDirty ? <Undo2 size={14} /> : <X size={14} />}
-                        ariaLabel={isDirty ? t('edit.discardBlock') : t('common.close')}
+                        ariaLabel={isDirty ? t('common.discard') : t('common.close')}
                         title={isDirty ? t('edit.discardBlockTip') : t('edit.closeBlockTip')}
                         testId={`cancel-block-${nodeId}-${block.index}`}
                         onClick={() => closeEditor(true)}

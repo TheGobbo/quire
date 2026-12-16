@@ -1800,7 +1800,6 @@
   "edit.discardDraftConfirm": "Diesen Entwurf verwerfen?",
   "edit.copyAllDrafts": "Alle kopieren",
   "edit.copyDraft": "Entwurf kopieren",
-  "edit.discardBlock": "Verwerfen",
   "edit.discardBlockTip": "Ungespeicherte Änderungen dieses Blocks verwerfen",
   "edit.closeBlockTip": "Editor schließen (Esc)",
   "edit.richInline.footnote": "Fußnoten",
