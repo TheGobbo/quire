@@ -10,7 +10,8 @@ import {
   Trash2,
 } from '@/ui/icons';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { formatShelfSize, resolveShelfUsage, type ShelfEntry } from '@/client/shelf';
+import { formatByteSize } from '@/client/humanizeError';
+import { resolveShelfUsage, type ShelfEntry } from '@/client/shelf';
 import styles from '@/components/studio.module.css';
 import { useDirtyGuard, useDirtyState } from '@/features/useDirtyGuard';
 import { type ShelfOrder, useShelfOrder } from '@/features/useShelfOrder';
@@ -263,7 +264,7 @@ export function BookshelfDialog() {
                         count: formatNumber(usage.count, 0),
                         max: formatNumber(usage.maxEntries, 0),
                       })}{' '}
-                      · {formatShelfSize(usage.totalBytes, t, formatNumber)}
+                      · {formatByteSize(usage.totalBytes, t, formatNumber)}
                     </QBadge>
                   )}
                   <QButton
@@ -407,7 +408,7 @@ export function BookshelfDialog() {
                                 </>
                               )}
                               <span data-testid={`bookshelf-size-${entry.id}`}>
-                                {formatShelfSize(entry.sizeBytes, t, formatNumber)}
+                                {formatByteSize(entry.sizeBytes, t, formatNumber)}
                               </span>{' '}
                               · {formatDate(entry.savedAtUnix)}
                             </div>
