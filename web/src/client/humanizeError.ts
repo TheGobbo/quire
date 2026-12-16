@@ -492,6 +492,16 @@ function signatureNumbers(first: number, rest: number[]): string {
   return rest.length > 3 ? sample + ', …' : sample;
 }
 
+/** A margin in mm. One that only rounds up to the minimum is marked as below it. */
+export function formatNarrowMargin(
+  value: number,
+  minimum: number,
+  formatNumber: I18nContextValue['formatNumber'],
+): string {
+  const shown = formatNumber(value, 3, 1);
+  return value < minimum && shown === formatNumber(minimum, 3, 1) ? '<' + shown : shown;
+}
+
 function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
   const { t, tp } = i18n;
   const fmt = i18n.formatNumber ?? defaultTranslator.formatNumber;
@@ -552,12 +562,7 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
         recommended: f1(detail.recommended_mm),
       });
     case 'outer_margins_narrow': {
-      const edge = (value: number) => {
-        const shown = fmt(value, 3, 1);
-        return value < detail.min_mm && shown === fmt(detail.min_mm, 3, 1)
-          ? '<' + shown
-          : shown;
-      };
+      const edge = (value: number) => formatNarrowMargin(value, detail.min_mm, fmt);
       return t('warn.outerMarginsNarrow', {
         outer: edge(detail.outer_mm),
         top: edge(detail.top_mm),

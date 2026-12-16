@@ -14,8 +14,10 @@ import type {
   ImageHeldBy,
   ImageRole,
   ImposedOutput,
+  ImpositionSpec,
   PrintExport,
   PreambleDecision,
+  SourceFormat,
   StructureDecision,
   StructurePolicy,
   StructureReport,
@@ -68,10 +70,25 @@ export function warningChapter(w: InspectorWarning): number | null {
   return w.detail?.kind === 'static_index_pages' ? w.detail.node_id : overrideWarningNode(w);
 }
 
+const MARGIN_EDGES = ['outer_mm', 'top_mm', 'bottom_mm'] as const;
+
+/** The edges below the minimum. Older reports may round a narrow edge up to it, so then all three. */
+export function narrowMarginEdges(
+  detail: Extract<WarningDetail, { kind: 'outer_margins_narrow' }>,
+): readonly (typeof MARGIN_EDGES)[number][] {
+  const narrow = MARGIN_EDGES.filter((edge) => detail[edge] < detail.min_mm);
+  return narrow.length ? narrow : MARGIN_EDGES;
+}
+
 export function warningActionsFor(
   warn: InspectorWarning,
   i18n: WarningI18n,
-  opts: { creepAuto?: boolean; customSignatures?: boolean; activeVolumeId?: number } = {},
+  opts: {
+    creepAuto?: boolean;
+    customSignatures?: boolean;
+    activeVolumeId?: number;
+    backOffset?: Pick<ImpositionSpec, 'back_offset_x_mm' | 'back_offset_y_mm'>;
+  } = {},
 ): ParsedWarning {
   const { t } = i18n;
   function imposeOption(label: string, testId: string, beaconLabel = label): GuidedWarningAction {
@@ -92,18 +109,13 @@ export function warningActionsFor(
 
   switch (warn.code) {
     case 'outer_margins_narrow': {
-      const edges = [
-        ['outer_mm', 'palette.cmd.marginOuter.beacon', 'input-margin-outer-dialog'],
-        ['top_mm', 'palette.cmd.marginTop.beacon', 'input-margin-top-dialog'],
-        ['bottom_mm', 'palette.cmd.marginBottom.beacon', 'input-margin-bottom-dialog'],
-      ] as const;
-      const { detail } = warn;
-      const narrow = detail?.kind === 'outer_margins_narrow'
-        ? edges.filter(([edge]) => detail[edge] < detail.min_mm)
-        : [];
-      // Older reports may round a narrow edge up to the minimum.
-      const targets = narrow.length ? narrow : edges;
-      return guided(...targets.map(([, label, field]) => bookOption(t(label), field)));
+      const fields = {
+        outer_mm: ['palette.cmd.marginOuter.beacon', 'input-margin-outer-dialog'],
+        top_mm: ['palette.cmd.marginTop.beacon', 'input-margin-top-dialog'],
+        bottom_mm: ['palette.cmd.marginBottom.beacon', 'input-margin-bottom-dialog'],
+      } as const;
+      const edges = warn.detail?.kind === 'outer_margins_narrow' ? narrowMarginEdges(warn.detail) : MARGIN_EDGES;
+      return guided(...edges.map((edge) => bookOption(t(fields[edge][0]), fields[edge][1])));
     }
     case 'mixed_page_sizes':
       return guided(imposeOption(t('impose.scalingMode'), 'select-scaling-mode'));
@@ -136,14 +148,14 @@ export function warningActionsFor(
       if (!clip || clip.vertical) actions.push(imposeOption(t('impose.offsetY'), 'input-offset-y'));
       return { text: formatStructuredWarning(warn, i18n), actions };
     }
-    case 'back_marks_clipped':
-      return {
-        text: formatStructuredWarning(warn, i18n),
-        actions: [
-          imposeOption(t('impose.offsetX'), 'input-offset-x'),
-          imposeOption(t('impose.offsetY'), 'input-offset-y'),
-        ],
-      };
+    case 'back_marks_clipped': {
+      // The report does not say which way the marks moved. An offset of zero cannot be the cause.
+      const { back_offset_x_mm: x = 0, back_offset_y_mm: y = 0 } = opts.backOffset ?? {};
+      return guided(
+        ...(x || !y ? [imposeOption(t('impose.offsetX'), 'input-offset-x')] : []),
+        ...(y || !x ? [imposeOption(t('impose.offsetY'), 'input-offset-y')] : []),
+      );
+    }
     case 'spine_bounds_suppressed':
       return {
         text: formatStructuredWarning(warn, i18n),
@@ -179,7 +191,7 @@ export function warningActionsFor(
             beaconLabel: t('inspector.beaconLargerSheet'),
           },
           {
-            label: t('inspector.actImposeOptions'),
+            label: t('impose.scalingMode'),
             tab: 'impose',
             selector: '[data-testid="select-scaling-mode"]',
             beaconLabel: t('inspector.beaconScalingMode'),
@@ -304,7 +316,7 @@ export function warningActionsFor(
         text: formatStructuredWarning(warn, i18n),
         actions: [
           imposeOption(
-            t('inspector.actAdjustCreep'),
+            t('impose.creep'),
             // Auto mode makes the manual input read-only.
             opts.creepAuto ? 'creep-mode-control' : 'input-creep-mm',
             t('inspector.beaconReduceCreep'),
@@ -316,7 +328,7 @@ export function warningActionsFor(
     case 'page_range_invalid':
       return {
         text: formatStructuredWarning(warn, i18n),
-        actions: [imposeOption(t('inspector.actImposeOptions'), 'input-page-range', t('inspector.beaconPageRange'))],
+        actions: [imposeOption(t('impose.pageRange'), 'input-page-range', t('inspector.beaconPageRange'))],
       };
     case 'empty_signature_pass':
       if (warn.detail?.kind === 'blank_signature_selection') {
@@ -348,7 +360,7 @@ export function warningActionsFor(
       return {
         text: formatStructuredWarning(warn, i18n),
         actions: [
-          imposeOption(t('inspector.actImposeOptions'), 'input-custom-signatures', t('inspector.beaconCustomSigs')),
+          imposeOption(t('impose.customSigs'), 'input-custom-signatures', t('inspector.beaconCustomSigs')),
         ],
       };
     case 'sheet_orientation_mismatch':
@@ -743,17 +755,21 @@ const PREAMBLE_KEYS = {
 /**
  * Label and value rows for the core's import structure decision, shared by the Craft Inspector
  * readout and the copied import report. Rows that carry no information (automatic policy, zero
- * counts, no preamble) are left out.
+ * counts, no preamble) are left out. Combined files can each have their own split rule and
+ * preamble, and the decision holds only one, so those rows are left out too.
  */
 export function structureDecisionRows(
   decision: StructureDecision,
   i18n: WarningI18n,
+  sourceFormat?: SourceFormat | null,
 ): StructureDecisionRow[] {
   const { t } = i18n;
   const fmt = (n: number) => (i18n.formatNumber ? i18n.formatNumber(n, 0) : String(n));
-  const rows: StructureDecisionRow[] = [
-    { label: t('inspector.structureRule'), value: formatImportSplitRule(decision.split_rule, t) },
-  ];
+  const combined = sourceFormat === 'combined';
+  const rows: StructureDecisionRow[] = [];
+  if (!combined) {
+    rows.push({ label: t('inspector.structureRule'), value: formatImportSplitRule(decision.split_rule, t) });
+  }
   if (decision.policy !== 'auto') {
     rows.push({
       label: t('inspector.structurePolicy'),
@@ -785,7 +801,7 @@ export function structureDecisionRows(
       value: fmt(decision.dropped_empty_sections),
     });
   }
-  if (decision.preamble !== 'none') {
+  if (!combined && decision.preamble !== 'none') {
     rows.push({ label: t('inspector.structurePreamble'), value: t(PREAMBLE_KEYS[decision.preamble]) });
   }
   const toc = decision.toc;
@@ -809,6 +825,26 @@ export function structureDecisionRows(
     }
   }
   return rows;
+}
+
+/** One line on how the manuscript was split, for example "10 chapters, using the table of contents". */
+export function structureDecisionSummary(
+  decision: StructureDecision,
+  i18n: WarningI18n,
+  sourceFormat?: SourceFormat | null,
+): string {
+  const { t, tp } = i18n;
+  const fmt = (n: number) => (i18n.formatNumber ? i18n.formatNumber(n, 0) : String(n));
+  const chapters = tp('warn.importChaptersCount', decision.chapter_count, { count: fmt(decision.chapter_count) });
+  const parts = decision.part_count > 0
+    ? tp('warn.importPartsCount', decision.part_count, { count: fmt(decision.part_count) })
+    : null;
+  // Combined files can each have their own rule. Their notes state it.
+  if (sourceFormat === 'combined') return parts ? `${parts} · ${chapters}` : chapters;
+  if (decision.split_rule === 'single_chapter') return chapters;
+  const rule = formatImportSplitRule(decision.split_rule, t);
+  if (!parts) return t('inspector.importSummary', { chapters, rule });
+  return t('inspector.importSummaryParts', { parts, chapters, rule });
 }
 
 /**
@@ -849,7 +885,7 @@ export function buildImportReport(
       ? [
           '',
           t('inspector.structureDecision'),
-          ...structureDecisionRows(structure.structure_decision, i18n).map(
+          ...structureDecisionRows(structure.structure_decision, i18n, structure.source_format).map(
             (row) => `- ${t('inspector.structureReportRow', { label: row.label, value: row.value })}`,
           ),
         ]

@@ -90,13 +90,13 @@ test.describe('Chapter Boundaries, Untitled Labels & Structure Decision', () => 
 
     // 2. Craft Inspector surfaces the observable StructureDecision readout.
     await page.getByTestId('status-inspector-toggle').click();
-    const decisionCard = page.getByTestId('inspector-structure-decision');
-    await expect(decisionCard).toBeVisible();
-    const rowValue = (label: string) =>
-      decisionCard.locator('dt', { hasText: new RegExp(`^${label}$`) }).locator('~ dd');
-    await expect(rowValue('Chapters')).toHaveText('4');
-    await expect(rowValue('Untitled chapters')).toHaveText('2');
-    await expect(rowValue('Empty subheadings removed')).toHaveText('1');
+    const decision = page.getByTestId('inspector-structure-decision');
+    await expect(decision).toContainText('4 chapters');
+    await decision.hover();
+    const tip = page.getByRole('tooltip');
+    for (const fact of ['Chapters: 4', 'Untitled chapters: 2', 'Empty subheadings removed: 1']) {
+      await expect(tip).toContainText(fact);
+    }
     await expectCleanAudit(page, 'inspector-light-desktop');
 
     await page.evaluate(() => {

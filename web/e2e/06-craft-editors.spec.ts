@@ -157,11 +157,11 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
 
     const warnings = page.getByTestId('inspector-tab-warnings');
     if (await warnings.getAttribute('aria-expanded') !== 'true') await warnings.click();
-    const skipped = page.getByText('Initial “init-a” skipped.', { exact: false });
-    await expect(skipped).toBeVisible();
-    const affected = skipped.locator('..');
+    const affected = page.locator('[data-testid^="inspector-warning-"]')
+      .filter({ hasText: 'Initial “init-a” skipped.' });
+    await expect(affected).toBeVisible();
     await expect(affected.getByTestId('inspector-warning-page')).toBeVisible();
-    await affected.getByRole('button', { name: 'Chapter Overrides' }).click();
+    await affected.getByRole('button', { name: 'Tune' }).click();
     await expect(page.getByTestId('override-dropcap-select')).toContainText('init-a');
 
     // Deleting an in-use initial warns, cleanly unlinks from typography, and keeps compile green.
@@ -182,7 +182,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
       { timeout: 40_000 },
     );
 
-    await expect(skipped).toHaveCount(0);
+    await expect(affected).toHaveCount(0);
     // Delete individual override cleanly
     await page.locator('[data-testid^="override-delete-"]').first().click();
     await expect(page.getByTestId('inspector-tab-overrides')).toContainText('0');
