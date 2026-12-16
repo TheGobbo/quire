@@ -186,7 +186,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
   const focusPlacement = useCallback((focused: Element) => ({
     stickyHeader: Object.values(headRefs.current).find((head) => head !== focused && head?.parentElement?.contains(focused)),
   }), []);
-  useKeepInView(scrollerEl, focusPlacement);
+  const holdInView = useKeepInView(scrollerEl, focusPlacement);
   const stateCardRef = useRef<HTMLDivElement | null>(null);
   const restoredScrollRef = useRef(false);
   const [nudgeBusyMode, setNudgeBusyMode] = useState<'preview' | 'apply' | null>(null);
@@ -383,9 +383,12 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
         const changes = head?.parentElement?.querySelectorAll('[data-tutorial-change]');
         if (changes?.length) {
           clearInspectorReveal();
-          scrollElementIntoContainer(changes[0], {
-            block: 'center', centerThrough: changes[changes.length - 1], container: scrollerRef.current,
-          });
+          const placement = {
+            block: 'center' as const, centerThrough: changes[changes.length - 1], container: scrollerRef.current,
+          };
+          scrollElementIntoContainer(changes[0], placement);
+          // The guide beside the Inspector can still grow with the result it explains.
+          holdInView(changes[0], placement);
           return;
         }
       }
@@ -413,7 +416,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
       }
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [inspectorReveal, clearInspectorReveal, changedChapters]);
+  }, [inspectorReveal, clearInspectorReveal, changedChapters, holdInView]);
 
   const handleRunNudge = useCallback(
     async (dryRun: boolean) => {
