@@ -940,6 +940,14 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     const stackSheets = page.getByTestId('input-caliper-stack-sheets');
     const stackMm = page.getByTestId('input-caliper-stack-mm');
     await expect(stackMm).toHaveValue('53.5');
+    await page.getByTestId('creep-mode-auto').click();
+    const creep = page.getByTestId('input-creep-mm');
+    const warnings = page.getByTestId('impose-options-warnings');
+    const figure = page.getByTestId('impose-options-preview').locator('[aria-busy="true"]');
+    await expect(creep).not.toHaveValue('0');
+    await expect(figure).toHaveCount(0);
+    const settled = async () => [await creep.inputValue(), await warnings.allInnerTexts()];
+    const book = await settled();
     await stackSheets.fill('100');
     await stackSheets.blur();
     await stackMm.fill('60');
@@ -950,6 +958,8 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     const creepCaption = page.getByTestId('impose-preview-caption');
     await expect(trial).toContainText('0.60 mm');
     const trialCreep = await creepCaption.innerText();
+    // The settings keep describing the book, whose paper has not changed.
+    expect(await settled()).toEqual(book);
     await page.getByTestId('impose-preview-duplex').click();
     await expect(trial).toBeHidden();
     await page.getByTestId('impose-preview-creep-tab').click();
