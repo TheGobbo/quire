@@ -8,7 +8,15 @@ export { LazyDialogSlot, LazySlot, type LazySlotProps, type LazySlotResetKey } f
 export { QButton, type QButtonProps, type QButtonSize, type QButtonVariant } from './QButton';
 export { HoverTipLayer } from './HoverTipLayer';
 export { QUiLabelsProvider, type QUiLabels } from './labels';
-export { clipRectToScrollAncestors, scrollElementIntoContainer, useRevealScroll } from './scroll';
+export {
+  clipRectToScrollAncestors,
+  isInScrollport,
+  scrollElementIntoContainer,
+  type ScrollPlacement,
+  useKeepInView,
+  useRevealScroll,
+  visibleScrollport,
+} from './scroll';
 export {
   useHorizontalScrollEdges,
   type HorizontalScrollEdges,
