@@ -1201,7 +1201,7 @@ test.describe('Impose & Sewing Options figures', () => {
     await expect(id('preflight-download-anyway')).toHaveCount(0);
     await id('preflight-inspect').click();
     await expect(id('inspector-warning-page')).toBeVisible();
-    await id('craft-inspector-body').getByRole('button', { name: 'Adjust Creep' }).click();
+    await id('craft-inspector-body').getByRole('button', { name: 'Creep', exact: true }).click();
     await setField(page, 'input-creep-mm', '0');
     await expect(id('impose-options-warnings')).toHaveCount(0);
     await openOptionsSection(page, 'signatures', 'impose-options-dialog');
@@ -1903,7 +1903,7 @@ test.describe('Export preflight decides from a compile of the current state', ()
       if (kind === 'reading') await page.keyboard.press('Escape');
     }
     await id('preflight-inspect').click();
-    await expect(id('craft-inspector-body')).toContainText('crosses the trim edge');
+    await expect(id('craft-inspector-body')).toContainText('Crosses the trim edge');
     await expect(id('inspector-warning-page').first()).toBeVisible();
   });
 
@@ -1971,7 +1971,8 @@ for (const width of [390, 1366]) {
     await expect(preflight).toBeHidden();
     await expect(page.getByTestId('signatures-dialog')).toBeHidden();
     await expect(page.getByTestId('impose-options-dialog')).toBeHidden();
-    const warning = page.getByTestId('craft-inspector-body').getByText(/U\+E000/).first();
+    const warning = page.locator('[data-testid^="inspector-warning-"]').filter({ hasText: 'U+E000' })
+      .getByRole('note');
     await expect(warning).toBeInViewport();
     await warning.click({ trial: true });
   });

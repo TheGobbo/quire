@@ -456,12 +456,9 @@ test.describe('Style & Imposition Presets and Staged Replace Manuscript Source',
     const warningsHead = page.getByTestId('inspector-tab-warnings');
     await expect(warningsHead).toHaveAttribute('aria-expanded', 'false');
     await warningsHead.click();
-    const decisionCard = page.getByTestId('inspector-structure-decision');
-    await expect(decisionCard).toBeVisible();
-    const decisionRow = (label: string) =>
-      decisionCard.locator('dt', { hasText: new RegExp(`^${label}$`) }).locator('~ dd');
-    await expect(decisionRow('Heading policy')).toHaveText('Level 1 chapters');
-    await expect(decisionRow('Chapters')).toHaveText('3');
+    const decision = page.getByTestId('inspector-structure-decision');
+    await expect(decision).toContainText('3 chapters');
+    await expect(decision).toHaveAttribute('data-q-tip', /Heading policy: Level 1 chapters · .*Chapters: 3/);
     await page.getByTestId('craft-inspector-close').click();
 
     // Undo restores v1 chapters cleanly!

@@ -23,11 +23,23 @@ export interface InspectorRowProps {
   /** Reserve a line for the result while an unchecked short page has no outcome yet. */
   outcomeSlot?: React.ReactNode;
   meta?: React.ReactNode;
+  /** Text that wraps, for findings described in words. */
+  detail?: React.ReactNode;
   quote?: string;
   actions?: React.ReactNode;
   current?: boolean;
   tutorialChange?: boolean;
   testId?: string;
+}
+
+/** A few words in a row or note. Hover, focus and long-press give the rest, and screen readers read both. */
+export function InspectorBrief({ text, tip, testId }: { text: string; tip: string; testId?: string }) {
+  return (
+    <span className={styles.rowBrief} role="note" tabIndex={0} data-q-tip={tip} data-testid={testId}>
+      {text}
+      <span className="q-sr-only"> {tip}</span>
+    </span>
+  );
 }
 
 /** Shared Craft Inspector finding row (`Inspector` spec 2.9). */
@@ -37,6 +49,7 @@ export function InspectorRow({
   filenameEdges: edges,
   outcomeSlot,
   meta,
+  detail,
   quote,
   actions,
   current = false,
@@ -65,6 +78,7 @@ export function InspectorRow({
           </div>
         )}
         {meta && <div className={styles.rowMeta}>{meta}</div>}
+        {detail && <div className={styles.rowDetail}>{detail}</div>}
         {quote && <div className={styles.rowQuote}>{`“${quote}”`}</div>}
       </div>
       {actions && <div className={styles.rowActions}>{actions}</div>}

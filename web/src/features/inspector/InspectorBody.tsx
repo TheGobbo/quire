@@ -1,7 +1,7 @@
 import { selectCurrentSheets } from '@/state/store/helpers';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { NodeSummary } from '@/client/types';
-import { formatStructuredWarning, isInformationalWarning } from '@/client/humanizeError';
+import { formatSourceFormatLabel, formatStructuredWarning, isInformationalWarning } from '@/client/humanizeError';
 import {
   computeOversizeSplitTarget,
   useOversizeInfo,
@@ -12,9 +12,11 @@ import {
   collectEngineWarnings,
   overrideWarningNode,
   countedWarnings,
+  type GuidedWarningAction,
   type InspectorWarning,
   selectedExclusionWarning,
   structureDecisionRows,
+  structureDecisionSummary,
   warningActionsFor,
   warningChapter,
 } from '@/features/panels/inspectorWarnings';
@@ -25,20 +27,23 @@ import { nodeDisplayTitle } from '@/state/structureTree';
 import { type InspectorPeekItem, type InspectorTabId, useStudioShallow } from '@/state/studioStore';
 import { QBadge, QButton, QCollapsibleSection, QScrollCue, scrollElementIntoContainer, useVerticalScrollEdges } from '@/ui';
 import {
+  Assets,
   Check,
   Checklist,
   Copy,
-  Info,
+  Eye,
   Pencil,
   Play,
   SlidersHorizontal,
+  Split,
 } from '@/ui/icons';
 import { InspectorImagesSection } from './InspectorImagesSection';
 import { InspectorOverridesSection } from './InspectorOverridesSection';
-import { CappedSectionList, InspectorRow } from './InspectorRow';
+import { CappedSectionList, InspectorBrief, InspectorRow } from './InspectorRow';
 import { InspectorTrailingSection } from './InspectorTrailingSection';
 import { overrideScope } from './overrideScope';
 import { useNudgePreview } from './useNudgePreview';
+import { needsEveryFix, warningRowText } from './warningRow';
 import styles from './Inspector.module.css';
 
 function collectChapterMaps(nodes: readonly NodeSummary[]): {
@@ -197,11 +202,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
   );
 
   const structureDecision = isPdfProject ? null : (structure?.structure_decision ?? null);
-  const decisionRows = useMemo(
-    () => (structureDecision ? structureDecisionRows(structureDecision, i18n) : []),
-    [structureDecision, i18n],
-  );
-
+  const sourceFormat = structure?.source_format;
   const handleCopyImportReport = useCallback(async () => {
     if (!structure || isPdfProject) return;
     const report = buildImportReport(structure, i18n);
@@ -327,8 +328,10 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
   // import notes so notes are never visually confused with warning rows.
   const activeWarnings = useMemo(() => countedWarnings(allWarnings), [allWarnings]);
   const infoNotes = useMemo(
-    () => allWarnings.filter((w) => isInformationalWarning(w)),
-    [allWarnings],
+    // The import line below the rows gives the structure summary of a single file.
+    () => allWarnings.filter((w) => isInformationalWarning(w) &&
+      !(structureDecision && !w.source_file && w.detail?.kind === 'import_structure_summary')),
+    [allWarnings, structureDecision],
   );
   const warnCount = activeWarnings.length;
 
@@ -511,6 +514,137 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     : t('inspector.tab.images');
   const hasCriticalImages = imageWarnings.some((i) => i.severity === 'critical');
   const creepAuto = volumeSettings?.imposition.creep_mode === 'auto';
+
+  const runWarningAction = (act: GuidedWarningAction) => {
+    if (act.dialog === 'imposeOptions') {
+      showImposeControl(act.selector, act.beaconLabel);
+    } else if (act.dialog) {
+      setRibbonTab(act.tab);
+      if (act.dialog === 'signatures') setSignaturesDialogOpen(true);
+      else if (act.dialog === 'bookOptions') setBookOptionsOpen(true);
+      else setAssetsOpen(true);
+      pulseSpotlight(act.selector, act.beaconLabel);
+    } else {
+      showRibbonControl(act.tab, act.selector, act.beaconLabel);
+    }
+  };
+
+  const renderWarning = (warn: InspectorWarning, idx: number) => {
+    const { actions, switchToVolume } = warningActionsFor(warn, i18n, {
+      activeVolumeId,
+      creepAuto,
+      customSignatures: Boolean(volumeSettings?.imposition.custom_signatures?.length),
+      backOffset: volumeSettings?.imposition,
+    });
+    const settings = canTypeset
+      ? actions
+      : actions.filter((act) => act.tab !== 'typeset' && act.tab !== 'edit' && act.tab !== 'structure');
+    const row = warningRowText(warn, settings, i18n);
+    const page = warningPage(warn);
+    const overrideNode = canTypeset ? overrideWarningNode(warn) : null;
+    const canSplit = warn.uiKind === 'oversize' || (canTypeset && warn.code === 'spine_thick');
+
+    // The main fix gets the icon. Any other setting follows the text as a link.
+    const fixes: { label: string; icon: React.ReactNode; hold?: string; run: () => void }[] = [];
+    if (overrideNode !== null) {
+      fixes.push({
+        label: t('inspector.overrideTune'),
+        icon: <SlidersHorizontal size={13} />,
+        run: () => handleTuneFinding(overrideNode),
+      });
+    }
+    if (canSplit) {
+      fixes.push({
+        label: t('structure.editSplits'),
+        icon: <Split size={13} />,
+        hold: structuralBusy ? t('busy.splits') : undefined,
+        run: () => openSplitEditor(warn.uiKind === 'oversize' ? oversizeInfo?.target : undefined),
+      });
+    }
+    if (warn.uiKind === 'excluded' && selectedNodeId !== null) {
+      fixes.push({
+        label: t('canvas.reincludeChapter'),
+        icon: <Eye size={13} />,
+        hold: structuralBusy ? holdTip : undefined,
+        run: () => void setNodeExcluded(selectedNodeId, false),
+      });
+    }
+    for (const act of settings) {
+      fixes.push({
+        label: act.label,
+        icon: act.dialog === 'assets' ? <Assets size={13} /> : <SlidersHorizontal size={13} />,
+        run: () => runWarningAction(act),
+      });
+    }
+    const [main, ...others] = fixes;
+    const [beforeFix, afterFix = ''] = t(needsEveryFix(warn) ? 'inspector.fixAlso' : 'inspector.fixOr').split('{fix}');
+    const context = warn.uiKind === 'preview'
+      ? `${t('canvas.quickPreviewBadge')} · ${chapterPreview?.title}`
+      : warn.printTarget == null ? null
+      : warn.printTarget === 'zip' ? t('preflight.zip') : t('preflight.signature', { sig: warn.printTarget });
+    const bodyFont = warn.code === 'missing_glyphs' ? volumeSettings?.layout.font_family : undefined;
+
+    return (
+      <InspectorRow
+        key={idx}
+        title={row.title}
+        current={page !== null && page === spreadPageForCurrent}
+        testId={`inspector-warning-${idx}`}
+        detail={
+          <>
+            {context && <p>{context}</p>}
+            <p>
+              {row.brief ? <InspectorBrief text={row.brief} tip={row.text} /> : row.text}
+              {page !== null && <>{row.brief ? ' · ' : ' '}{warningPageLink(warn)}</>}
+              {canTypeset && switchToVolume !== undefined && (
+                <>
+                  {' '}
+                  <button type="button" className={styles.rowLink} onClick={() => void selectVolume(switchToVolume)}>
+                    {t('pane.volBadge', { id: switchToVolume })}
+                  </button>
+                </>
+              )}
+            </p>
+            {row.quote && <p className={styles.rowQuote}>{`“${row.quote}”`}</p>}
+            {bodyFont && <p>{t('assets.usageBodyFont')} · {bodyFont}</p>}
+            {others.map((fix) => (
+              <p key={fix.label} className={styles.rowFix}>
+                {beforeFix}
+                <button type="button" className={styles.rowLink} onClick={fix.run}>{fix.label}</button>
+                {afterFix}
+              </p>
+            ))}
+          </>
+        }
+        actions={
+          <>
+            {main && (
+              <QButton
+                variant="ghost"
+                size="xs"
+                icon={main.icon}
+                ariaLabel={main.label}
+                title={main.hold ?? main.label}
+                held={main.hold !== undefined}
+                onClick={main.run}
+              />
+            )}
+            {capabilities.can_edit_text && warn.source_block && (
+              <QButton
+                variant="ghost"
+                size="xs"
+                icon={<Pencil size={13} />}
+                ariaLabel={t('inspector.editText')}
+                title={t('inspector.editText')}
+                testId={`inspector-warning-text-${idx}`}
+                onClick={() => showWarningSource(idx)}
+              />
+            )}
+          </>
+        }
+      />
+    );
+  };
 
   const renderCountBadge = (
     count: number,
@@ -825,36 +959,6 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
           headTestId="inspector-tab-warnings"
           bodyTestId="inspector-section-warnings"
         >
-          {decisionRows.length > 0 && (
-            <section
-              className={styles.structureDecision}
-              aria-label={t('inspector.structureDecision')}
-              data-testid="inspector-structure-decision"
-            >
-              <h4 className={styles.structureDecisionTitle}>{t('inspector.structureDecision')}</h4>
-              <dl className={styles.structureDecisionList}>
-                {decisionRows.map((row) => (
-                  <div key={row.label} className={styles.structureDecisionRow}>
-                    <dt>{row.label}</dt>
-                    <dd>{row.value}</dd>
-                  </div>
-                ))}
-              </dl>
-            </section>
-          )}
-          {hasImportWarnings && (
-            <div className={styles.importReportBar}>
-              <QButton
-                variant="secondary"
-                size="xs"
-                icon={importReportCopied ? <Check size={13} /> : <Copy size={13} />}
-                testId="inspector-copy-import-report"
-                onClick={() => void handleCopyImportReport()}
-              >
-                {importReportCopied ? t('common.copied') : t('inspector.copyImportReport')}
-              </QButton>
-            </div>
-          )}
           {warnCount === 0 && <p className={styles.emptyHint}>{t('inspector.noWarnings')}</p>}
           {activeWarnings.length > 0 && (
             <CappedSectionList
@@ -866,160 +970,52 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
                   warningPage(warning) === spreadPageForCurrent ? i : index, -1)}
               resetKey={resetKey}
               showMoreTestId="inspector-warnings-show-more"
-              renderRow={(warn, idx) => {
-                const parsed = warningActionsFor(warn, i18n, {
-                  activeVolumeId,
-                  creepAuto,
-                  customSignatures: Boolean(volumeSettings?.imposition.custom_signatures?.length),
-                });
-                const pageLink = warningPageLink(warn);
-                const hasSource = Boolean(capabilities.can_edit_text && warn.source_block);
-                const switchToVolume = canTypeset ? parsed.switchToVolume : undefined;
-                const overrideNode = canTypeset ? overrideWarningNode(warn) : null;
-                const canSplit = warn.uiKind === 'oversize' || (canTypeset && warn.code === 'spine_thick');
-                const isExcludedWarn = warn.uiKind === 'excluded' && selectedNodeId !== null;
-                const visibleActions = canTypeset
-                  ? parsed.actions
-                  : parsed.actions.filter(
-                      (act) =>
-                        act.tab !== 'typeset' && act.tab !== 'edit' && act.tab !== 'structure',
-                    );
-                const text =
-                  warn.detail || warn.code !== 'general'
-                    ? formatStructuredWarning(warn, i18n)
-                    : parsed.text;
-
-                return (
-                  <div
-                    key={idx}
-                    className={`${styles.row} ${styles.rowTextOnly}`}
-                  >
-                    {warn.uiKind === 'preview' && (
-                      <span className={styles.rowWarningContext} data-q-tip={chapterPreview?.title}>
-                        {t('canvas.quickPreviewBadge')} · {chapterPreview?.title}
-                      </span>
-                    )}
-                    {warn.printTarget != null && (
-                      <span className={styles.rowWarningContext}>
-                        {warn.printTarget === 'zip' ? t('preflight.zip') : t('preflight.signature', { sig: warn.printTarget })}
-                      </span>
-                    )}
-                    <span className={styles.rowWarningText}>{text}</span>
-                    {warn.code === 'missing_glyphs' && volumeSettings?.layout.font_family && (
-                      <span
-                        className={styles.rowWarningContext}
-                        data-q-tip={volumeSettings.layout.font_family}
-                      >
-                        {t('assets.usageBodyFont')} · {volumeSettings.layout.font_family}
-                      </span>
-                    )}
-                    {(pageLink || hasSource || overrideNode != null || switchToVolume != null ||
-                      visibleActions.length > 0 || canSplit || isExcludedWarn) && (
-                      <div className={styles.rowGuidedActions}>
-                        {pageLink}
-                        {hasSource && (
-                          <QButton
-                            variant="ghost"
-                            size="xs"
-                            icon={<Pencil size={13} />}
-                            ariaLabel={t('inspector.editText')}
-                            title={t('inspector.editText')}
-                            testId={`inspector-warning-text-${idx}`}
-                            onClick={() => showWarningSource(idx)}
-                          />
-                        )}
-                        {switchToVolume != null && (
-                          <QButton
-                            variant="secondary"
-                            size="xs"
-                            onClick={() => void selectVolume(switchToVolume)}
-                          >
-                            {t('pane.volBadge', { id: switchToVolume })}
-                          </QButton>
-                        )}
-                        {overrideNode != null && (
-                          <QButton
-                            variant="secondary"
-                            size="xs"
-                            onClick={() => handleTuneFinding(overrideNode)}
-                          >
-                            {t('inspector.tab.overrides')}
-                          </QButton>
-                        )}
-                        {canSplit && (
-                          <QButton
-                            variant="secondary"
-                            size="xs"
-                            held={structuralBusy}
-                            title={structuralBusy ? t('busy.splits') : undefined}
-                            onClick={() => openSplitEditor(warn.uiKind === 'oversize' ? oversizeInfo?.target : undefined)}
-                          >
-                            {t('structure.editSplits')}
-                          </QButton>
-                        )}
-                        {isExcludedWarn && selectedNodeId !== null && (
-                          <QButton
-                            variant="secondary"
-                            size="xs"
-                            held={structuralBusy}
-                            title={structuralBusy ? holdTip : undefined}
-                            onClick={() => void setNodeExcluded(selectedNodeId, false)}
-                          >
-                            {t('canvas.reincludeChapter')}
-                          </QButton>
-                        )}
-                        {visibleActions.map((act) => (
-                          <QButton
-                            key={act.label}
-                            variant="secondary"
-                            size="xs"
-                            onClick={() => {
-                              if (act.dialog === 'imposeOptions') {
-                                showImposeControl(act.selector, act.beaconLabel);
-                              } else if (act.dialog) {
-                                setRibbonTab(act.tab);
-                                if (act.dialog === 'signatures') setSignaturesDialogOpen(true);
-                                else if (act.dialog === 'bookOptions') setBookOptionsOpen(true);
-                                else setAssetsOpen(true);
-                                pulseSpotlight(act.selector, act.beaconLabel);
-                              } else {
-                                showRibbonControl(act.tab, act.selector, act.beaconLabel);
-                              }
-                            }}
-                          >
-                            {act.label}
-                          </QButton>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                );
-              }}
+              renderRow={renderWarning}
             />
           )}
-          {infoNotes.length > 0 && (
-            <section
-              className={styles.infoNotesSection}
-              aria-label={t('inspector.notesHeading')}
-              data-testid="inspector-info-notes"
-            >
-              <h4 className={styles.infoNotesTitle}>{t('inspector.notesHeading')}</h4>
-              <div className={styles.infoNotesList}>
-                {infoNotes.map((note, idx) => (
-                  <div
-                    key={idx}
-                    className={styles.infoNoteRow}
-                    data-testid={`inspector-info-note-${idx}`}
+          {(infoNotes.length > 0 || structureDecision || hasImportWarnings) && (
+            <div className={styles.importFoot}>
+              <div className={styles.rowDetail}>
+                {infoNotes.length > 0 && (
+                  <section
+                    className={styles.importNotes}
+                    aria-label={t('inspector.notesHeading')}
+                    data-testid="inspector-info-notes"
                   >
-                    <Info size={14} className={styles.infoNoteIcon} aria-hidden="true" />
-                    <span className={styles.infoNoteText}>
-                      {formatStructuredWarning(note, i18n)}
-                      {note.page && <> {warningPageLink(note)}</>}
-                    </span>
-                  </div>
-                ))}
+                    {infoNotes.map((note, idx) => (
+                      <p key={idx} data-testid={`inspector-info-note-${idx}`}>
+                        {formatStructuredWarning(note, i18n)}
+                        {note.page && <> {warningPageLink(note)}</>}
+                      </p>
+                    ))}
+                  </section>
+                )}
+                {structureDecision && (
+                  <p>
+                    <InspectorBrief
+                      text={structureDecisionSummary(structureDecision, i18n, sourceFormat)}
+                      tip={[
+                        ...(sourceFormat ? [formatSourceFormatLabel(sourceFormat, t)] : []),
+                        ...structureDecisionRows(structureDecision, i18n, sourceFormat)
+                          .map(({ label, value }) => t('inspector.structureReportRow', { label, value })),
+                      ].join(' · ')}
+                      testId="inspector-structure-decision"
+                    />
+                  </p>
+                )}
               </div>
-            </section>
+              {hasImportWarnings && (
+                <QButton
+                  variant="ghost"
+                  size="xs"
+                  icon={importReportCopied ? <Check size={13} /> : <Copy size={13} />}
+                  ariaLabel={importReportCopied ? t('common.copied') : t('inspector.copyImportReport')}
+                  title={importReportCopied ? t('common.copied') : t('inspector.copyImportReport')}
+                  testId="inspector-copy-import-report"
+                  onClick={() => void handleCopyImportReport()}
+                />
+              )}
+            </div>
           )}
         </QCollapsibleSection>
       </div>

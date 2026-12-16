@@ -21,6 +21,7 @@ import {
   imageWarningHint,
   overrideWarningNode,
   structureDecisionRows,
+  structureDecisionSummary,
   structurePolicyOptions,
   warningActionsFor,
 } from './inspectorWarnings';
@@ -136,6 +137,17 @@ describe('inspectorWarnings', () => {
         edges.filter((_, index) => mask & (1 << index)).map((edge) => `[data-testid="input-margin-${edge}-dialog"]`),
       );
     }
+  });
+
+  it('links only the back offsets that can move a mark', () => {
+    const selectors = (x: number, y: number) =>
+      warningActionsFor({ code: 'back_marks_clipped', message: '' }, enI18n, {
+        backOffset: { back_offset_x_mm: x, back_offset_y_mm: y },
+      }).actions.map((action) => action.selector);
+    const [offsetX, offsetY] = ['x', 'y'].map((axis) => `[data-testid="input-offset-${axis}"]`);
+    expect(selectors(2, 0)).toEqual([offsetX]);
+    expect(selectors(0, -9)).toEqual([offsetY]);
+    expect(selectors(2, -9)).toEqual([offsetX, offsetY]);
   });
 
   it('keeps text flow and binding separate and never points to another book’s controls', () => {
@@ -865,6 +877,19 @@ describe('inspectorWarnings', () => {
       value: t('inspector.structureLoneChapterUnwrappedValue'),
     });
 
+    expect(structureDecisionSummary(decision, enI18n)).toBe('3 chapters, using # headings');
+    expect(structureDecisionSummary(full, enI18n)).toBe('2 parts and 1,200 chapters, using # parts and ## chapters');
+    expect(structureDecisionSummary({ ...decision, split_rule: 'single_chapter', chapter_count: 1 }, enI18n))
+      .toBe('1 chapter');
+
+    // The decision for combined files carries the rule and preamble of one file only.
+    expect(structureDecisionSummary(full, enI18n, 'combined')).toBe('2 parts · 1,200 chapters');
+    expect(structureDecisionSummary(decision, enI18n, 'combined')).toBe('3 chapters');
+    const combinedLabels = structureDecisionRows(full, enI18n, 'combined').map((r) => r.label);
+    expect(combinedLabels).toEqual(
+      labels(full).filter((l) => l !== t('inspector.structureRule') && l !== t('inspector.structurePreamble')),
+    );
+
     const mockStructure = {
       title: 'Field Notes',
       source_format: 'markdown' as const,
@@ -880,6 +905,9 @@ describe('inspectorWarnings', () => {
       `- ${t('inspector.structureRule')}: ${t('import.splitRule.markdown_parts_and_chapters')}`,
     );
     expect(enReport).toContain(`- ${t('inspector.structureUntitledChapters')}: 4`);
+    expect(buildImportReport({ ...mockStructure, source_format: 'combined' }, enI18n)).not.toContain(
+      t('import.splitRule.markdown_parts_and_chapters'),
+    );
     expect(buildImportReport({ ...mockStructure, structure_decision: null }, enI18n)).not.toContain(
       t('inspector.structureDecision'),
     );

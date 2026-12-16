@@ -210,11 +210,6 @@
   .row[data-tutorial-change]::after { animation: change-wash 3.2s ease-out both; }
 }
 
-.rowTextOnly {
-  grid-template-columns: minmax(0, 1fr);
-  row-gap: 6px;
-}
-
 .rowMain {
   min-width: 0;
   display: flex;
@@ -325,19 +320,31 @@
   white-space: nowrap;
 }
 
-.rowWarningContext {
+.rowDetail {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
   font-size: var(--q-text-xs);
+  line-height: var(--q-leading-xs);
   color: var(--q-ink-secondary);
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 
-.rowWarningText {
-  font-size: var(--q-text-sm);
-  line-height: 1.4;
-  color: var(--q-ink-primary);
-  overflow-wrap: anywhere;
+.rowDetail p {
+  margin: 0;
+}
+
+/* Anchors the hidden full sentence, so it scrolls with its line. */
+.rowBrief {
+  position: relative;
+}
+
+.rowBrief:focus-visible {
+  outline: var(--q-focus-w) solid var(--q-focus-ring);
+  outline-offset: var(--q-focus-offset);
+  border-radius: var(--q-radius-xs);
+  box-shadow: var(--q-focus-shadow);
 }
 
 .rowActions {
@@ -345,12 +352,6 @@
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
-}
-
-.rowGuidedActions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
 }
 
 .emptyHint {
@@ -515,104 +516,25 @@
   padding-block-start: 2px;
 }
 
-/* Import structure decision: a compact label/value readout above the warning rows */
-.structureDecision {
-  margin-block-end: 8px;
-  padding: 8px 10px;
-  border-radius: var(--q-radius-sm);
-  border: 1px solid var(--q-border-subtle);
-  background: var(--q-bg-surface-subtle);
-}
-
-.structureDecisionTitle {
-  margin: 0 0 4px;
-  font-size: var(--q-text-xs);
-  font-weight: 650;
-  color: var(--q-ink-secondary);
-}
-
-.structureDecisionList {
-  margin: 0;
-  display: grid;
-  row-gap: 2px;
-}
-
-.structureDecisionRow {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  column-gap: 8px;
-  font-size: var(--q-text-sm);
-  line-height: 1.4;
-}
-
-.structureDecisionRow dt {
-  min-width: 0;
-  color: var(--q-ink-muted);
-  overflow-wrap: anywhere;
-}
-
-.structureDecisionRow dd {
-  margin: 0;
-  margin-inline-start: auto;
-  min-width: 0;
-  color: var(--q-ink-primary);
-  text-align: end;
-  overflow-wrap: anywhere;
-}
-
-.importReportBar {
+/* What the import did, below the warnings it has nothing to do with. */
+.importFoot {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
-  padding-block-end: 6px;
+  justify-content: space-between;
+  gap: var(--q-space-2);
+  padding: var(--q-space-1) var(--q-space-2) 0;
+  border-block-start: var(--q-border-w) solid var(--q-border-subtle);
 }
 
-/* Calm informational import notes, visually separated from layout warnings */
-.infoNotesSection {
-  margin-block-start: 10px;
-  padding-block-start: 10px;
-  border-block-start: 1px solid var(--q-border-subtle);
+.importFoot .rowDetail,
+.importNotes {
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
 
-.infoNotesTitle {
-  margin: 0;
-  font-size: var(--q-text-xs);
-  font-weight: 650;
-  color: var(--q-ink-secondary);
-}
-
-.infoNotesList {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.infoNoteRow {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 7px 10px;
-  border-radius: var(--q-radius-sm);
-  border: 1px solid var(--q-border-subtle);
-  background: var(--q-bg-surface-subtle);
-  color: var(--q-ink-secondary);
-}
-
-.infoNoteIcon {
-  flex-shrink: 0;
-  margin-top: 2px;
+.importFoot .rowDetail {
   color: var(--q-ink-muted);
-}
-
-.infoNoteText {
-  font-size: var(--q-text-xs);
-  line-height: 1.45;
-  color: var(--q-ink-secondary);
-  overflow-wrap: anywhere;
 }
 
 /* Show more pagination row */
@@ -664,6 +586,17 @@
     min-height: 36px;
     display: inline-flex;
     align-items: center;
+  }
+  /* Inside a sentence the target reaches past its line, so the lines stay close together. */
+  .rowDetail .rowLink {
+    margin-block: -6px;
+  }
+  /* Links on consecutive lines stay far enough apart for their targets not to overlap. */
+  p:has(.rowLink) + .rowFix {
+    padding-block-start: 10px;
+  }
+  .importNotes {
+    gap: 12px;
   }
   .overrideEditor {
     min-height: 214px;

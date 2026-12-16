@@ -470,11 +470,11 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
     await expect(warnBanner).toBeVisible();
     // Cell dimensions (mm) stay intact in the scale banner.
     await expect(warnBanner).toContainText(/148\.5×210\.0 mm/);
-    // Craft Inspector shows Impose Options fix button for PDF oversize warnings.
+    // Craft Inspector offers the print settings that fit an oversize PDF page.
     await page.getByTestId('status-inspector-toggle').click();
     await expect(page.getByTestId('craft-inspector')).toBeVisible();
     await expect(
-      page.getByTestId('craft-inspector').getByRole('button', { name: /Impose Options/i }).first(),
+      page.getByTestId('craft-inspector').getByRole('button', { name: 'Page scaling', exact: true }).first(),
     ).toBeVisible();
     await page.getByTestId('status-inspector-toggle').click();
 
