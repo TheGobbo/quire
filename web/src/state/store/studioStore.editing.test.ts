@@ -1252,6 +1252,163 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     handle.dispose();
   });
 
+  describe('picking an item from Sheets', () => {
+    const PDF = new Uint8Array([0x25, 0x50, 0x44, 0x46]);
+    const PART = 10;
+    const EXCLUDED = 3;
+    const occurrence = { occurrence_key: 'figure:1', node_id: 2, node_title: 'Chapter 2', block_index: 1 };
+    const STALE_PAGE = 3;
+
+    async function openSheets() {
+      const base = makeEpubReport();
+      const leaf = (id: number) => ({ ...base.tree[0], id, title: `Chapter ${id}` });
+      const report = makeEpubReport({
+        tree: [
+          leaf(1),
+          { ...base.tree[1], id: PART, kind: 'part', title: 'Part', block_count: 0, children: [leaf(2)] },
+          leaf(EXCLUDED),
+        ],
+      });
+      const client = createMockClient({
+        inspectStructure: vi.fn(async () => report),
+        previewChapterSvg: vi.fn(async (_vol: number, nodeId = 1) => makePreview(nodeId)),
+      });
+      const handle = createStudioStore({
+        createClient: async () => client, localStorage: null, sessionStorage: null,
+        triggerDownload: vi.fn(),
+      });
+      const state = handle.store.getState;
+      await state().connectClient();
+      await state().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+      const settings = makeTestVolumeSettings();
+      const metric = { page_span: 4, trailing_lines: 18, trailing_fill_ratio: 0.8 };
+      handle.store.setState({
+        structure: report,
+        canvasView: 'imposed',
+        ribbonTab: 'impose',
+        selectedNodeId: 1,
+        chapterPreview: null,
+        activeSpreadPage: STALE_PAGE,
+        activeSheetIndex: 0,
+        volumeSettings: settings,
+        compileState: 'ready',
+        compiledPdfBytes: PDF,
+        diagnostics: {
+          total_pages: 8,
+          blank_verso_pages: [],
+          estimated_spine_mm: 0.5,
+          signature_plan: BASE_SIGNATURE_PLAN,
+          chapters: [
+            { node_id: 1, title: 'Chapter 1', start_page: 1, end_page: 4, ...metric },
+            { node_id: 2, title: 'Chapter 2', start_page: 7, end_page: 8, ...metric },
+          ],
+          special_pages: [{ kind: 'divider_page', page: 5, title: 'Part', node_id: PART }],
+          image_pages: { [occurrence.occurrence_key]: 8 },
+          short_trailing_pages: [],
+          widows_and_orphans: [],
+          image_warnings: [],
+          warnings: [],
+          structured_warnings: [],
+        },
+        imposedOutput: {
+          imposition: settings.imposition,
+          imposition_summary: settings.imposition_summary,
+          pdfBytes: PDF, warnings: [], outputPdfPages: 4, plan: BASE_SIGNATURE_PLAN,
+        },
+        reimposeOwed: false,
+        impositionPending: false,
+      });
+      vi.mocked(client.previewChapterSvg).mockClear();
+      return { client, handle, state };
+    }
+
+    const noCurrentSheets = [
+      ['never imposed', { imposedOutput: null }],
+      ['a re-impose owed', { reimposeOwed: true }],
+      ['an imposition change pending', { impositionPending: true }],
+    ] as const;
+    const items = [
+      ['a chapter', 2, undefined, 7],
+      ['a divider', PART, undefined, 5],
+      ['an illustration', 2, { occurrence }, 8],
+    ] as const;
+    const cases = noCurrentSheets.flatMap(([sheets, patch]) =>
+      items.flatMap(([item, nodeId, opts, page]) =>
+        [PDF, null].map((pdf) => ({
+          sheets, patch, item, nodeId, opts, page, pdf, reading: pdf ? 'loaded' : 'released',
+        }))));
+
+    it.each(cases)('opens $item on its Spread page with $sheets and the reading PDF $reading', async ({
+      patch, nodeId, opts, page, pdf,
+    }) => {
+      const { client, handle, state } = await openSheets();
+      try {
+        handle.store.setState({ ...patch, compiledPdfBytes: pdf });
+        await state().selectNode(nodeId, false, opts);
+        expect(state()).toMatchObject({
+          canvasView: 'spread', ribbonTab: 'typeset', selectedNodeId: nodeId,
+          activeSpreadPage: page,
+        });
+        // With the PDF at hand, an illustration's chapter is read only when Text opens.
+        if (!pdf || !opts) expect(state().activeChapter?.node_id).toBe(2);
+        // A released reading PDF takes time to return, so the item's own preview stands in.
+        if (pdf) expect(client.previewChapterSvg).not.toHaveBeenCalled();
+        else expect(state().chapterPreview?.node_id).toBe(nodeId);
+      } finally {
+        handle.dispose();
+      }
+    });
+
+    it.each([PDF, null])('stays on current sheets whether or not the reading PDF is held', async (pdf) => {
+      const { client, handle, state } = await openSheets();
+      try {
+        handle.store.setState({ compiledPdfBytes: pdf });
+        await state().selectNode(2);
+        expect(state()).toMatchObject({
+          canvasView: 'imposed', ribbonTab: 'impose', selectedNodeId: 2, activeSpreadPage: STALE_PAGE,
+        });
+        expect(state().activeSheetIndex).not.toBe(0);
+        expect(client.previewChapterSvg).not.toHaveBeenCalled();
+      } finally {
+        handle.dispose();
+      }
+    });
+
+    it.each(noCurrentSheets)('stayOnCanvas changes only the selection with %s', async (_, patch) => {
+      const { client, handle, state } = await openSheets();
+      try {
+        handle.store.setState(patch);
+        await state().selectNode(2, false, { stayOnCanvas: true });
+        expect(state()).toMatchObject({
+          canvasView: 'imposed', selectedNodeId: 2, activeSpreadPage: STALE_PAGE, activeSheetIndex: 0,
+        });
+        expect(client.previewChapterSvg).not.toHaveBeenCalled();
+      } finally {
+        handle.dispose();
+      }
+    });
+
+    it.each([
+      ['an excluded chapter beside current sheets', EXCLUDED, {}],
+      ['an excluded chapter without sheets', EXCLUDED, { imposedOutput: null }],
+      ['a chapter of an uncompiled book', 2, {
+        imposedOutput: null, diagnostics: null, compiledPdfBytes: null, compileState: 'idle',
+      }],
+    ] as const)('previews %s in Spread', async (_, nodeId, patch) => {
+      const { handle, state } = await openSheets();
+      try {
+        handle.store.setState(patch);
+        await state().selectNode(nodeId);
+        expect(state()).toMatchObject({
+          canvasView: 'spread', selectedNodeId: nodeId, activeSpreadPage: STALE_PAGE,
+          chapterPreview: { node_id: nodeId },
+        });
+      } finally {
+        handle.dispose();
+      }
+    });
+  });
+
   it('opens a chapter preview on its last spread with atEnd and drops it when a newer selection wins', async () => {
     const totalPages: Record<number, number> = { 1: 9, 2: 3 };
     let holdEndWindow = false;

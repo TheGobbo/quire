@@ -1061,7 +1061,7 @@ export function createEditorSlice(
       if (opts?.stayOnCanvas && !switchToEdit) return;
       if (switchToEdit) get().switchCanvasView('edit', { syncPosition: false });
       const s = get();
-      const targetView: CanvasViewMode = switchToEdit ? 'edit' : s.canvasView;
+      let targetView: CanvasViewMode = switchToEdit ? 'edit' : s.canvasView;
       const compiled = Boolean(s.compiledPdfBytes && s.diagnostics);
       const curStruct = s.structure;
       const volId = s.activeVolumeId;
@@ -1086,100 +1086,99 @@ export function createEditorSlice(
         : undefined;
       const chapterMetric = s.diagnostics?.chapters.find((c) => c.node_id === leafId);
       const occurrence = opts?.occurrence;
-      const figurePage = occurrence && compiled
+      const figurePage = occurrence
         ? s.diagnostics?.image_pages?.[occurrence.occurrence_key]
         : undefined;
       const targetPage = figurePage ?? dividerMarker?.page ?? chapterMetric?.start_page;
+      const plan = selectCurrentSheets(s)?.plan;
+      if (targetView === 'imposed' && (targetPage === undefined || !plan)) {
+        // No current sheet shows this item, so Spread does, by its usual rules.
+        targetView = 'spread';
+        s.switchCanvasView('spread', { syncPosition: false });
+      }
 
-      if (targetView === 'spread' && figurePage !== undefined && occurrence) {
+      if (targetView === 'spread' && compiled && figurePage !== undefined && occurrence) {
         s.jumpToSpreadPage(figurePage, occurrence.node_id, occurrence.block_index);
         return;
       }
-      if (targetView === 'spread' && compiled && targetPage !== undefined) {
+      if (targetView === 'spread' && targetPage !== undefined) {
+        // Low Memory may still be fetching the reading PDF. It opens on this page when it lands.
         set({ activeSpreadPage: targetPage });
-      } else if (targetView === 'imposed') {
-        const plan = selectCurrentSheets(s)?.plan;
-        if (targetPage !== undefined && plan) {
-          const duplexMode = s.volumeSettings?.imposition.duplex_mode ?? 'duplex';
-          const reverseBacks = s.volumeSettings?.imposition.reverse_manual_backs ?? true;
-          const pageRange = s.volumeSettings?.imposition.page_range;
-          const outputSide = (page: number) => sheetIndexForPage(plan, page, duplexMode, reverseBacks);
-          let logicalPage = targetPage;
-          const selected = plan.source_page_indices;
-          if (selected) {
-            // A later copy can print even when the first falls on an omitted side.
-            const source = targetPage - 1;
-            const printed = selected.findIndex((index, i) => index === source && outputSide(i + 1) !== null);
-            logicalPage = (printed >= 0 ? printed : selected.indexOf(source)) + 1;
-          }
-          const loc = sheetLocationForPage(plan, logicalPage);
-          const sheetIdx = outputSide(logicalPage);
-          const labelTitle =
-            dividerMarker?.title ?? chapterMetric?.title ?? (summary ? nodeDisplayTitle(summary) : '');
-          if (sheetIdx !== null && loc) {
-            set({ activeSheetIndex: sheetIdx });
-            const side =
-              loc.side === 'back' ? deps.i18n.t('canvas.sheetBack') : deps.i18n.t('canvas.sheetFront');
-            h.pushToast(
-              'neutral',
-              deps.i18n.t('toast.sheetJump', {
-                title: labelTitle,
-                page: targetPage,
-                sheet: loc.sheetNum,
-                side,
-              }),
-            );
-          } else if (loc && (duplexMode === 'fronts_only' || duplexMode === 'backs_only')) {
-            const printedSide = duplexMode === 'fronts_only' ? 'front' : 'back';
-            const fallbackIdx = encodeOutputSide(
-              loc.sheetNum,
-              printedSide,
-              plan.total_sheets,
-              duplexMode,
-              reverseBacks,
-            );
-            set({ activeSheetIndex: fallbackIdx });
-            const omittedSide =
-              loc.side === 'back' ? deps.i18n.t('canvas.sheetBack') : deps.i18n.t('canvas.sheetFront');
-            const shownSide =
-              printedSide === 'back' ? deps.i18n.t('canvas.sheetBack') : deps.i18n.t('canvas.sheetFront');
-            const mode =
-              duplexMode === 'fronts_only'
-                ? deps.i18n.t('impose.duplexFronts')
-                : deps.i18n.t('impose.duplexBacks');
-            h.pushToast(
-              'neutral',
-              deps.i18n.t('toast.sheetJumpOmitted', {
-                title: labelTitle,
-                page: targetPage,
-                omittedSide,
-                mode,
-                sheet: loc.sheetNum,
-                shownSide,
-              }),
-            );
-          } else if (pageRange?.trim()) {
-            h.pushToast(
-              'neutral',
-              deps.i18n.t('toast.sheetJumpOutOfRange', {
-                title: labelTitle,
-                page: targetPage,
-                range: pageRange,
-              }),
-            );
-          }
-        } else {
-          // Not compiled/imposed yet: switch to Spread (and its Typeset tab) so the chapter/divider is visibly shown.
-          get().switchCanvasView('spread', { syncPosition: false });
+      } else if (targetView === 'imposed' && targetPage !== undefined && plan) {
+        const duplexMode = s.volumeSettings?.imposition.duplex_mode ?? 'duplex';
+        const reverseBacks = s.volumeSettings?.imposition.reverse_manual_backs ?? true;
+        const pageRange = s.volumeSettings?.imposition.page_range;
+        const outputSide = (page: number) => sheetIndexForPage(plan, page, duplexMode, reverseBacks);
+        let logicalPage = targetPage;
+        const selected = plan.source_page_indices;
+        if (selected) {
+          // A later copy can print even when the first falls on an omitted side.
+          const source = targetPage - 1;
+          const printed = selected.findIndex((index, i) => index === source && outputSide(i + 1) !== null);
+          logicalPage = (printed >= 0 ? printed : selected.indexOf(source)) + 1;
+        }
+        const loc = sheetLocationForPage(plan, logicalPage);
+        const sheetIdx = outputSide(logicalPage);
+        const labelTitle =
+          dividerMarker?.title ?? chapterMetric?.title ?? (summary ? nodeDisplayTitle(summary) : '');
+        if (sheetIdx !== null && loc) {
+          set({ activeSheetIndex: sheetIdx });
+          const side =
+            loc.side === 'back' ? deps.i18n.t('canvas.sheetBack') : deps.i18n.t('canvas.sheetFront');
+          h.pushToast(
+            'neutral',
+            deps.i18n.t('toast.sheetJump', {
+              title: labelTitle,
+              page: targetPage,
+              sheet: loc.sheetNum,
+              side,
+            }),
+          );
+        } else if (loc && (duplexMode === 'fronts_only' || duplexMode === 'backs_only')) {
+          const printedSide = duplexMode === 'fronts_only' ? 'front' : 'back';
+          const fallbackIdx = encodeOutputSide(
+            loc.sheetNum,
+            printedSide,
+            plan.total_sheets,
+            duplexMode,
+            reverseBacks,
+          );
+          set({ activeSheetIndex: fallbackIdx });
+          const omittedSide =
+            loc.side === 'back' ? deps.i18n.t('canvas.sheetBack') : deps.i18n.t('canvas.sheetFront');
+          const shownSide =
+            printedSide === 'back' ? deps.i18n.t('canvas.sheetBack') : deps.i18n.t('canvas.sheetFront');
+          const mode =
+            duplexMode === 'fronts_only'
+              ? deps.i18n.t('impose.duplexFronts')
+              : deps.i18n.t('impose.duplexBacks');
+          h.pushToast(
+            'neutral',
+            deps.i18n.t('toast.sheetJumpOmitted', {
+              title: labelTitle,
+              page: targetPage,
+              omittedSide,
+              mode,
+              sheet: loc.sheetNum,
+              shownSide,
+            }),
+          );
+        } else if (pageRange?.trim()) {
+          h.pushToast(
+            'neutral',
+            deps.i18n.t('toast.sheetJumpOutOfRange', {
+              title: labelTitle,
+              page: targetPage,
+              range: pageRange,
+            }),
+          );
         }
       }
 
       const isExcludedLeaf = volumeId === null;
 
       const previewTargetId = isContainer ? nodeId : leafId;
-      const previewIt =
-        (targetView === 'spread' || (targetView === 'imposed' && targetPage === undefined)) &&
-        (!compiled || isExcludedLeaf);
+      const previewIt = targetView === 'spread' && (!compiled || isExcludedLeaf);
       await h.withBusy(
         previewIt ? deps.i18n.t('busy.preview') : deps.i18n.t('busy.openChapter'),
         async () => {
