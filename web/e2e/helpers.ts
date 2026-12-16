@@ -314,7 +314,6 @@ export async function expectStill(locator: Locator) {
     .toBe(true);
 }
 
-/** All draft metadata snapshots kept in IndexedDB (both runtimes keep them in the browser). */
 /**
  * Lists every choice of a segmented control that loses part of its label, falls below a 24px
  * tap target, or is cut by a scroller or the window edge, which would also cut its inset focus
@@ -338,6 +337,7 @@ export function segmentedChoiceFaults(choices: Locator) {
   }));
 }
 
+/** All draft metadata snapshots kept in IndexedDB (both runtimes keep them in the browser). */
 export async function readDraftMetas(page: Page): Promise<Array<{ title: string; savedAtUnix: number }>> {
   return page.evaluate(async () => {
     const DB_NAME = 'quire-browser-drafts';
