@@ -1362,7 +1362,7 @@
   "tutorial.result.break": "Una viuda es la última línea de un párrafo sola al inicio de página. Una huérfana es la primera línea sola al final.",
   "tutorial.result.restored": "La protección mantiene las líneas junto a sus párrafos.",
   "tutorial.result.inspect": "Comprueba el final de los capítulos. El espaciado reducido devuelve líneas a la página anterior.",
-  "tutorial.result.impose": "Busca las marcas de costura en el reverso de la hoja central de cada cuadernillo.",
+  "tutorial.result.impose": "Busca las marcas de costura en el reverso del pliego central de cada cuadernillo.",
   "tutorial.result.export": "Cada página del PDF corresponde a una cara del pliego.",
   "tutorial.result.search": "La búsqueda muestra dónde cambiar el formato de página.",
   "tutorial.stepOf": "Paso {n} de {total}",
