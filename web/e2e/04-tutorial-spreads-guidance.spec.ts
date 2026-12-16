@@ -940,6 +940,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     const downloadButton = page.getByTestId('ribbon-impose-download');
     await downloadButton.click();
     await expectRingOn(page, 'preflight-download-anyway');
+    await expectRows(page, ['upcoming', 'upcoming', 'current']);
     await page.keyboard.press('Escape');
     await expect(page.getByTestId('export-preflight-dialog')).toHaveCount(0);
     await expectRingOn(page, 'btn-command-palette');
@@ -950,7 +951,9 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     const download = page.waitForEvent('download');
     await page.getByTestId('preflight-download-anyway').click();
     await download;
-    await expectTutorialStepDone(page, 7);
+    await expectRows(page, ['upcoming', 'upcoming', 'done']);
+    await expectRingOn(page, 'tutorial-next');
+    await page.getByTestId('tutorial-next').click();
     await expect(page.getByTestId('tutorial-finish')).toContainText('Your practice PDF is ready.');
   });
 

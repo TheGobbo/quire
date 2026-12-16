@@ -125,11 +125,15 @@ interface Arrival extends RowProgress {
   /** The store once the step's starter finished. */
   starter: StudioStore;
   manifest: SampleManifest;
+  /** A direct download can finish the lesson without opening Search. */
+  searched: boolean;
   /** Rows already reviewed on this visit, even if fresh proof is pending. */
   reviewedThrough: number;
 }
 
 const NO_ROWS: readonly number[] = [];
+const SEARCH_ROWS = STEPS.find((step) => step.id === 'export')!.rows
+  .flatMap((row, i) => row.id === 'export.open' || row.id === 'export.chooseCommand' ? [i] : []);
 
 /** When a guide button disappears, the next Tab should still start from the guide, even after a click. */
 function keepGuideFocus() {
@@ -339,6 +343,7 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
       setArrival({
         key: arrivalKey,
         starter: snapshot, manifest,
+        searched: snapshot.activeModal?.kind === 'commandPalette',
         ...progress,
         reviewedThrough: progress.latched,
       });
@@ -354,7 +359,9 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
       setArrival((prev) => {
         if (!prev || prev.key !== currentKey) return prev;
         const progress = checkRows(step, prev, s, prev, previous);
-        return progress === prev ? prev : { ...prev, ...progress };
+        if (progress === prev) return prev;
+        const searched = prev.searched || s.activeModal?.kind === 'commandPalette';
+        return { ...prev, ...progress, searched };
       });
     });
   }, [currentKey, step, store]);
@@ -366,7 +373,8 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
   const preview = useNudgePreview(atTighten)?.report;
   const needsCheck = atTighten && !(preview?.dry_run && preview.actions.some((a) => a.resolved));
   const latched = needsCheck ? completed - 1 : completed;
-  const skipped = current?.skipped ?? NO_ROWS;
+  const skipped = step?.id === 'export' && completed > 0 && !current?.searched
+    ? SEARCH_ROWS : current?.skipped ?? NO_ROWS;
   const result = step && current ? lessonResult(step, current, current.reviewedThrough) : null;
   const layout = useStudioShallow((s) => result === 'tutorial.result.endings' ? {
     diagnostics: s.diagnostics,
