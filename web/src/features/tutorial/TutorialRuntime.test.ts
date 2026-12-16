@@ -89,7 +89,7 @@ describe('lesson results', () => {
       for (let latched = 0; latched <= end; latched++) {
         const progress = { latched, skipped: [] };
         expect(!!lessonResult(step, progress)).toBe(latched === end);
-        const checkpoint = ['edit.fixParagraph', 'inspect.showBreak', 'inspect.compileRestored']
+        const checkpoint = ['edit.fixParagraph', 'inspect.showBreak']
           .includes(step.rows[latched - 1]?.id);
         const reviewed = Math.max(0, latched - 1);
         expect(!!lessonResult(step, progress, reviewed)).toBe(latched === end || checkpoint);
@@ -109,15 +109,13 @@ describe('lesson results', () => {
     }
   });
 
-  it('retains a comparison when another action was already done, until acknowledged or undone', () => {
+  it('holds the repaired spread for review at the end of the break lesson', () => {
     const step = STEPS.find((s) => s.id === 'inspect')!;
     const compile = step.rows.findIndex((row) => row.id === 'inspect.compileRestored');
-    const progress = { latched: compile + 2, skipped: [] };
+    const progress = { latched: compile + 1, skipped: [] };
     const result = lessonResult(step, progress, compile);
     expect(result).toBe('tutorial.result.restored');
-    const next = { ...progress, latched: progress.latched + 1 };
-    expect(lessonResult(step, next, compile)).toBe(result);
-    expect(lessonResult(step, next, progress.latched)).toBeNull();
+    expect(lessonResult(step, progress)).toBe(result);
     expect(lessonResult(step, { ...progress, latched: compile }, compile)).toBeNull();
   });
 });

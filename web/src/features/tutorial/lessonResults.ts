@@ -5,17 +5,16 @@ const outcomes = {
   spreads: 'tutorial.result.spreads',
   edit: 'tutorial.result.edit',
   typeset: 'tutorial.result.typeset',
-  inspect: 'tutorial.result.inspect',
+  inspect: 'tutorial.result.restored',
+  endings: 'tutorial.result.endings',
   impose: 'tutorial.result.impose',
   export: 'tutorial.result.export',
-  search: 'tutorial.result.search',
 } as const satisfies Record<StepId, MessageKey>;
 
 function checkpoint(row: string): MessageKey | null {
   switch (row) {
     case 'edit.fixParagraph': return 'tutorial.result.saved';
     case 'inspect.showBreak': return 'tutorial.result.break';
-    case 'inspect.compileRestored': return 'tutorial.result.restored';
     default: return null;
   }
 }

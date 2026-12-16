@@ -16,19 +16,19 @@ export interface SampleManifest {
   expected: {
     /** Page numbers value step 3 sets (the core default is `bottom_center`). */
     pageNumberPosition: PageNumberPosition;
-    /** Short trailing pages after the first compile; Tighten spacing in step 4 resolves all of them. */
+    /** Short trailing pages after the first compile; Tighten spacing in step 5 resolves all of them. */
     shortTrailing: number;
     /** After the paragraph edit and Smart Typography, with the guard temporarily off. */
     widowPage: number;
     orphanPage: number;
-    /** Sewing station marks mode step 5 sets (the core default is `none`). */
+    /** Sewing station marks mode step 6 sets (the core default is `none`). */
     sewingMode: SewingMarksMode;
     /** 1-based sheet whose back holds signature 1's centre fold, where the sewing marks print. */
     centerfoldSheet: number;
     totalPages: number;
     totalSheets: number;
     blankPages: number;
-    /** Borderline-DPI illustrations, the only notes the step 6 export preflight lists. */
+    /** Borderline-DPI illustrations, the only notes the step 7 export preflight lists. */
     imageWarnings: number;
   };
 }

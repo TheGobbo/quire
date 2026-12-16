@@ -42,7 +42,6 @@ function ringSlice(s: StudioStore): TutorialSlice {
     reimposeOwed: s.reimposeOwed,
     exportPreflight: s.exportPreflight,
     exportedImposedPdfCount: s.exportedImposedPdfCount,
-    spotlight: s.spotlight,
   };
 }
 
@@ -134,7 +133,6 @@ export function resolveRingTarget(targets: readonly string[], running = false): 
 const OUTPUT_COMMANDS: ReadonlySet<string> = new Set([
   'ribbon-compile-book',
   'ribbon-impose-view',
-  'ribbon-impose-download',
 ]);
 
 /**
@@ -142,8 +140,10 @@ const OUTPUT_COMMANDS: ReadonlySet<string> = new Set([
  * which leaves only the tab on screen: pressing it would reopen the sheet on a disabled command.
  */
 export function commandRunning(row: Pick<TutorialRow, 'ring'>, slice: TutorialSlice, env: RingEnv): boolean {
-  if (!env.phone || slice.ribbonSheetOpen) return false;
   if (!slice.printPreparations && slice.compileState !== 'compiling' && slice.compileState !== 'imposing') return false;
+  // Search closes before the print request is ready to show export notes.
+  if (row.ring(slice, env)[0] === 'btn-command-palette') return !slice.activeModal;
+  if (!env.phone || slice.ribbonSheetOpen) return false;
   const command = row.ring({ ...slice, ribbonSheetOpen: true }, env)[0];
   return command !== undefined && OUTPUT_COMMANDS.has(command);
 }

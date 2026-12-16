@@ -180,7 +180,7 @@ describe('tutorial pieces', () => {
   });
 
   it('names the search shortcut each device has, and on touch the search icon alone', () => {
-    const search = STEPS.findIndex((step) => step.id === 'search');
+    const search = STEPS.findIndex((step) => step.id === 'export');
     const devices = [
       { coarse: false, mac: false, shortcut: 'Ctrl+K' },
       { coarse: false, mac: true, shortcut: 'Cmd+K' },
@@ -191,7 +191,7 @@ describe('tutorial pieces', () => {
       const device = `coarse ${coarse}, mac ${mac}`;
       const s = { ...state(search, 0), coarse, mac };
       const guide = text(render(createElement(GuideBody, { state: s, actions: ACTIONS })));
-      expect(guide, device).toContain(t('tutorial.step.search.title'));
+      expect(guide, device).toContain(t('tutorial.step.export.title'));
       expect(guide, device).not.toContain('{shortcut}');
       for (const key of ['Ctrl+K', 'Cmd+K']) {
         expect(guide.includes(key), `${device} guide ${key}`).toBe(key === shortcut);
@@ -225,14 +225,15 @@ describe('tutorial pieces', () => {
     const render = (children: ReactElement) => renderToStaticMarkup(
       createElement(I18nProvider, { initialLocale: locale, initialMessages: messages, children }),
     );
-    expect(t('palette.cmd.trim.label').toLocaleLowerCase(locale)).toContain(t('tutorial.trim'));
+    expect(t('palette.cmd.downloadSheets.label')).toContain(t('sig.pdf'));
     const values = (html: string) =>
       [...html.matchAll(/<strong class="[^"]*value[^"]*">([^<]*)<\/strong>/g)].map((m) => m[1]);
     const targets: Record<string, string[]> = {
       'edit.fixParagraph': ['PIZZA'],
       'typeset.setPageNumbers': [t('typeset.pageNumberBottomOuter')],
       'impose.setSewingMarks': [t('impose.sewingCenter')],
-      'search.chooseTrim': [t('tutorial.trim'), t('palette.cmd.trim.label')],
+      'export.downloadAnyway': [t('preflight.downloadAnyway')],
+      'export.chooseCommand': [t('sig.pdf'), t('palette.cmd.downloadSheets.label')],
     };
     STEPS.forEach((step, index) => {
       const guide = render(createElement(GuideBody, { state: state(index, 0), actions: ACTIONS }));
@@ -279,11 +280,27 @@ describe('tutorial pieces', () => {
     expect(asks(fix, { practice: 'wrong' })).toBe(t('tutorial.wrongEdit', { marker: literal('PIZZA') }));
     expect(asks(fix, { practice: 'undo' })).toBe(t('topbar.undo'));
     expect(asks(fix, { practice: 'lost' })).toBe(t('tutorial.paragraphLost'));
-    expect(asks('export.downloadAnyway', { reopen: 'impose.downloadImposed' })).toBe(t('impose.downloadImposed'));
-    expect(asks('search.chooseTrim', { reopen: 'tutorial.row.openSearch' })).toBe(t('tutorial.row.openSearch'));
+    expect(asks(fix, { practice: 'save' })).toBe(t('common.apply'));
   });
 
-  it('shows the source sentence before editing and a single deletion after saving', () => {
+  it('reports actual ending counts on every surface and never claims a change on a clear revisit', () => {
+    const index = STEPS.findIndex((step) => step.id === 'endings');
+    for (const endings of [undefined, { before: 5, after: 2, chapters: [3, 4, 5] }]) {
+      const props = { state: {
+        ...state(index, STEPS[index].rows.length), result: 'tutorial.result.endings' as const, endings,
+      }, actions: ACTIONS };
+      for (const node of [
+        createElement(GuideBody, props), createElement(PinCard, props),
+        createElement(StripBar, { ...props, phone: true, expanded: false, onExpand: noop }),
+      ]) {
+        const result = text(render(node));
+        expect(result).toContain(endings ? t('tutorial.endings.count', { before: 5, after: 2 }) : t('tutorial.result.endings'));
+        expect(result.includes(t('inspector.tab.overrides'))).toBe(!!endings);
+      }
+    }
+  });
+
+  it('shows the source sentence before editing and a single deletion after applying', () => {
     const edit = STEPS.findIndex((s) => s.id === 'edit');
     const guide = (s: GuideState) => render(createElement(GuideBody, { state: s, actions: ACTIONS }));
     const before = guide({ ...state(edit, 0), practice: 'open', hasMarker: true });

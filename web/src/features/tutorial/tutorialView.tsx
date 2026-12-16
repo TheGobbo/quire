@@ -17,7 +17,7 @@ import type { QuoteExample } from './editEvidence';
 import { SAMPLE_MANIFEST } from './manifest';
 import { OrientationCard, type Orientation } from './Orientation';
 import type { ParagraphPractice } from './useParagraphPractice';
-import { STEPS, type TutorialRow, type TutorialSlice, type TutorialStep } from './steps';
+import { type changedEndings, STEPS, type TutorialRow, type TutorialSlice, type TutorialStep } from './steps';
 import styles from './Tutorial.module.css';
 
 /**
@@ -69,6 +69,7 @@ export interface GuideState {
   orientation: Orientation;
   result: MessageKey | null;
   breaks?: readonly WidowOrphanIssue[];
+  endings?: ReturnType<typeof changedEndings>;
   practice?: ParagraphPractice['phase'];
   /** Title of the chapter to return to, while another one is open in Text. */
   firstChapter?: string;
@@ -205,6 +206,7 @@ function QuoteExcerpt({ quote, applied = false }: { quote: QuoteExample; applied
 function LessonContext({ step, state }: { step: TutorialStep; state: GuideState }) {
   const { t } = useI18n();
   if (step.id === 'inspect' && state.latched > 0) return null;
+  if (step.id === 'export' && state.latched > 0) return null;
   if (step.id === 'edit') {
     if (state.practice === 'open' && !state.latched && state.hasMarker) return (
       <>
@@ -232,6 +234,7 @@ function LessonResult({ state, compact = false, strip = false, showLines }: {
   const { t } = useI18n();
   const { result, quotes, breaks } = state;
   if (!result) return null;
+  const endings = result === 'tutorial.result.endings' && state.endings;
   const changedQuotes = result === 'tutorial.result.edit' && quotes;
   const lines = result === 'tutorial.result.break' && breaks;
   const widow = lines && lines.find((issue) => issue.kind === 'widow');
@@ -243,7 +246,13 @@ function LessonResult({ state, compact = false, strip = false, showLines }: {
     <Container role="status" data-testid="tutorial-result" className={styles.result}>
       {widow && <span><strong>{t('tutorial.widow', { page: widow.page })}</strong> {t('tutorial.widowLine')}</span>}
       {orphan && <span><strong>{t('tutorial.orphan', { page: orphan.page })}</strong> {t('tutorial.orphanLine')}</span>}
-      {!widow && !orphan && summary}
+      {endings && (
+        <>
+          <span><strong>{t('tutorial.endings.count', { before: endings.before, after: endings.after })}</strong></span>
+          <span>{t('tutorial.endings.applied', { section: t('inspector.tab.overrides') })}</span>
+        </>
+      )}
+      {!endings && !widow && !orphan && summary}
       {!compact && result === 'tutorial.result.saved' && <MarkerExcerpt saved />}
       {!compact && changedQuotes && <QuoteExcerpt quote={quotes} applied />}
       {lines && showLines && (

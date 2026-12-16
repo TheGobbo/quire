@@ -145,12 +145,21 @@ describe('a control that is on its way is waited for, never replaced by a detour
     expect(resolveRingTarget(['command'])).toBeNull();
   });
 
+  it('waits for an export from search to finish preparing before offering search again', () => {
+    const row = STEPS.find((step) => step.id === 'export')!.rows[0];
+    const idle = { compileState: 'ready', activeModal: null } as TutorialSlice;
+    for (const phone of [true, false]) {
+      expect(commandRunning(row, idle, { phone })).toBe(false);
+      expect(commandRunning(row, { ...idle, printPreparations: 1 }, { phone })).toBe(true);
+      expect(commandRunning(row, { ...idle, compileState: 'imposing' }, { phone })).toBe(true);
+    }
+  });
+
   it('does not send a phone back to the tab of a command that closed its sheet and is still running', () => {
     const row = (id: string) => STEPS.flatMap((step) => step.rows).find((r) => r.id === id)!;
     const cases = [
       ['typeset.compile', 'typeset'],
       ['impose.imposeSheets', 'impose'],
-      ['export.download', 'impose'],
     ] as const;
     for (const [id, ribbonTab] of cases) {
       for (const compileState of ['idle', 'compiling', 'imposing', 'ready', 'error'] as const) {

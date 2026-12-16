@@ -68,7 +68,9 @@ describe('tutorial concept ledger', () => {
 
   it('reports a forward reference when impose and export swap places (the gate is not vacuous)', () => {
     const swapped = [...STEPS];
-    [swapped[4], swapped[5]] = [swapped[5], swapped[4]];
+    const sheets = swapped.findIndex((s) => s.id === 'impose');
+    const download = swapped.findIndex((s) => s.id === 'export');
+    [swapped[sheets], swapped[download]] = [swapped[download], swapped[sheets]];
     expect(validateLedger(swapped)).toContainEqual({
       kind: 'forwardReference',
       step: 'export',

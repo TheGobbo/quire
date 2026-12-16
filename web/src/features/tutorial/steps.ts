@@ -27,7 +27,7 @@ export type ConceptKey =
   | 'export_notes'
   | 'search';
 
-export type StepId = 'spreads' | 'edit' | 'typeset' | 'inspect' | 'impose' | 'export' | 'search';
+export type StepId = 'spreads' | 'edit' | 'typeset' | 'inspect' | 'endings' | 'impose' | 'export';
 
 /** Store fields the row checks and ring chains read. */
 export type TutorialSlice = Pick<
@@ -57,7 +57,6 @@ export type TutorialSlice = Pick<
   | 'reimposeOwed'
   | 'exportPreflight'
   | 'exportedImposedPdfCount'
-  | 'spotlight'
 >;
 
 /** What a row check compares against besides the live store. */
@@ -93,8 +92,8 @@ export interface TutorialRow {
    * For a control behind an open modal it points at the modal's exit.
    */
   ring: (s: TutorialSlice, env: RingEnv) => readonly string[];
-  /** The last row may bypass actions made impossible by its result, after this required row. */
-  completesAfter?: string;
+  /** The last row may bypass actions made impossible by its result. */
+  completesStep?: true;
 }
 
 export interface TutorialStep {
@@ -209,22 +208,36 @@ function ribbonCommand(
   return shown ? [testId, `ribbon-tab-${tab}`] : [`ribbon-tab-${tab}`];
 }
 
-/** Where search's Trim size command points (`CommandPalette`). */
-export const TRIM_SPOTLIGHT = '[data-testid="select-trim-preset"]';
-
-function shortTrailingCount(s: TutorialSlice): number | null {
-  return s.diagnostics ? s.diagnostics.short_trailing_pages.length : null;
+/** Compare the two compiled layouts. A Check preview, a pending reflow, or an unrelated
+ * override must never light up a chapter. A revisit with no short pages has no changes. */
+export function changedEndings(
+  starter: TutorialSlice,
+  s: Pick<TutorialSlice, 'diagnostics' | 'volumeSettings' | 'compileState' | 'typographyPending'>,
+) {
+  const before = starter.diagnostics?.short_trailing_pages;
+  const after = s.diagnostics?.short_trailing_pages;
+  if (!before || !after || after.length >= before.length || !isCompileCurrent(s)) return;
+  const prior = starter.volumeSettings?.layout.chapter_overrides;
+  const saved = s.volumeSettings?.layout.chapter_overrides;
+  const remaining = new Set(after.map((p) => p.node_id));
+  const chapters = before.flatMap(({ node_id: id }) => {
+    const change = saved?.[id];
+    if (remaining.has(id) || !change) return [];
+    return change.leading_delta_pt !== (prior?.[id]?.leading_delta_pt ?? 0) ||
+      change.tracking_em !== (prior?.[id]?.tracking_em ?? 0) ? [id] : [];
+  });
+  if (chapters.length) return { before: before.length, after: after.length, chapters };
 }
 
 /**
- * Steps 5 to 7 and the finish card need the full guide, which the Craft Inspector folds into a
+ * Steps 6 and 7 and the finish card need the full guide, which the Craft Inspector folds into a
  * card pinned above it.
  */
 function closeInspector(get: () => StudioStore) {
   if (get().inspectorOpen) get().setInspectorOpen(false);
 }
 
-/** Compiles when the shown diagnostics are missing or stale; steps 4 to 6 read them. */
+/** Compiles when the shown diagnostics are missing or stale; steps 4 to 7 read them. */
 async function ensureCompiled(get: () => StudioStore) {
   const s = get();
   if (s.compileState !== 'ready' || s.diagnostics === null) {
@@ -306,6 +319,12 @@ export function showSewingMarks(s: StudioStore, m: SampleManifest) {
   if (!showMarks) return;
   const side = encodeOutputSide(center, 'back', plan.total_sheets, spec.duplex_mode, spec.reverse_manual_backs);
   if (side !== s.activeSheetIndex) s.setActiveSheetIndex(side);
+}
+
+function sheetsRequested(s: TutorialSlice, { starter }: CheckContext): boolean {
+  const request = s.exportPreflight;
+  return (request?.kind === 'imposed' && !request.delivery) ||
+    s.exportedImposedPdfCount > starter.exportedImposedPdfCount;
 }
 
 export const STEPS: readonly TutorialStep[] = [
@@ -438,7 +457,7 @@ export const STEPS: readonly TutorialStep[] = [
     id: 'inspect',
     title: 'tutorial.step.inspect.title',
     body: 'tutorial.step.inspect.body',
-    teaches: ['craft_inspector', 'widows_orphans', 'short_trailing_page', 'tighten_spacing'],
+    teaches: ['craft_inspector', 'widows_orphans'],
     requires: ['compile'],
     starter: async (get) => {
       closeInspector(get);
@@ -507,18 +526,32 @@ export const STEPS: readonly TutorialStep[] = [
       },
       {
         id: 'inspect.compileRestored',
+        recheck: true,
         label: 'typeset.compileBook',
         done: (s) => s.volumeSettings?.layout.widow_orphan_control === true && isCompileCurrent(s),
         ring: (s, env) => guardRing(s, env, true),
       },
+    ],
+  },
+  {
+    id: 'endings',
+    title: 'tutorial.step.endings.title',
+    body: 'tutorial.step.endings.body',
+    teaches: ['short_trailing_page', 'tighten_spacing'],
+    requires: ['compile', 'craft_inspector'],
+    starter: async (get) => {
+      if (get().canvasView !== 'spread') get().switchCanvasView('spread');
+      await ensureCompiled(get);
+    },
+    rows: [
       {
-        id: 'inspect.expandTrailing',
+        id: 'endings.expandTrailing',
         label: 'tutorial.row.expandTrailing',
         ...inspectorAction('trailing'),
         done: (s) => s.inspectorOpen && s.inspectorOpenSections.includes('trailing'),
       },
       {
-        id: 'inspect.showShortPage',
+        id: 'endings.showShortPage',
         label: 'tutorial.row.showShortPage',
         done: (s) => showsFinding(s, s.diagnostics?.short_trailing_pages ?? []),
         ...inspectorAction('trailing', (s) => {
@@ -527,7 +560,7 @@ export const STEPS: readonly TutorialStep[] = [
         }),
       },
       {
-        id: 'inspect.previewTighten',
+        id: 'endings.previewTighten',
         label: 'inspector.nudgePreview',
         // A preview made in this visit that resolves at least one chapter.
         done: (s, { starter }) => {
@@ -542,24 +575,16 @@ export const STEPS: readonly TutorialStep[] = [
         ...inspectorAction('trailing', () => ['inspector-nudge-preview']),
       },
       {
-        id: 'inspect.tightenSpacing',
+        id: 'endings.tightenSpacing',
         recheck: true,
         label: 'inspector.nudgeApply',
         done: (s, { starter }) => {
-          const now = shortTrailingCount(s);
-          if (!isCompileCurrent(s) || now === null || !s.volumeSettings?.layout.widow_orphan_control) return false;
-          // A revisit can already be clear. An existing override can also be tightened further.
-          if (now === 0) return true;
-          const before = shortTrailingCount(starter);
-          const prior = starter.volumeSettings?.layout.chapter_overrides;
-          return before !== null && now < before &&
-            Object.entries(s.volumeSettings.layout.chapter_overrides ?? {}).some(([id, change]) =>
-              change.leading_delta_pt !== (prior?.[id]?.leading_delta_pt ?? 0) ||
-              change.tracking_em !== (prior?.[id]?.tracking_em ?? 0));
+          if (!isCompileCurrent(s) || !s.diagnostics) return false;
+          // A revisit can already be clear. A partial fix must affect a chapter we inspected.
+          return s.diagnostics.short_trailing_pages.length === 0 || changedEndings(starter, s) !== undefined;
         },
         ...inspectorAction('trailing', () => ['inspector-nudge-apply-previewed']),
-        // Tightening directly can remove the pages to inspect, but cannot teach the guard.
-        completesAfter: 'inspect.compileRestored',
+        completesStep: true,
       },
     ],
   },
@@ -612,9 +637,10 @@ export const STEPS: readonly TutorialStep[] = [
   {
     id: 'export',
     title: 'tutorial.step.export.title',
-    body: 'tutorial.step.export.body',
-    teaches: ['export_notes'],
-    requires: ['imposition', 'craft_inspector'],
+    body: 'tutorial.step.search.body',
+    bodyTouch: 'tutorial.step.search.bodyTouch',
+    teaches: ['search', 'export_notes'],
+    requires: ['ribbon_tab', 'imposition', 'craft_inspector'],
     starter: async (get, m, isCurrent) => {
       closeInspector(get);
       await ensureCompiled(get);
@@ -625,56 +651,26 @@ export const STEPS: readonly TutorialStep[] = [
     },
     rows: [
       {
-        id: 'export.download',
-        label: 'impose.downloadImposed',
-        done: (s, { starter }) =>
-          s.exportPreflight?.kind === 'imposed' ||
-          s.exportedImposedPdfCount > starter.exportedImposedPdfCount,
-        ring: (s, env) => ribbonCommand(s, env, 'impose', 'ribbon-impose-download'),
-      },
-      {
-        id: 'export.downloadAnyway',
-        label: 'preflight.downloadAnyway',
-        reopen: (s) => s.exportPreflight?.kind === 'imposed' ? null : 'impose.downloadImposed',
-        done: (s, { starter }) => s.exportedImposedPdfCount > starter.exportedImposedPdfCount,
-        ring: (s, env) =>
-          s.exportPreflight?.kind === 'imposed'
-            ? ['preflight-download-anyway']
-            : ribbonCommand(s, env, 'impose', 'ribbon-impose-download'),
-      },
-    ],
-  },
-  {
-    // Last, so the finish celebrates in the studio, after the learner came back from the
-    // browser's download and closed search: nothing covers it.
-    id: 'search',
-    title: 'tutorial.step.search.title',
-    body: 'tutorial.step.search.body',
-    bodyTouch: 'tutorial.step.search.bodyTouch',
-    teaches: ['search'],
-    requires: ['ribbon_tab'],
-    starter: async (get) => {
-      closeInspector(get);
-    },
-    rows: [
-      {
-        id: 'search.open',
+        id: 'export.open',
         label: 'tutorial.row.openSearch',
-        done: (s) => s.activeModal?.kind === 'commandPalette',
+        recheck: true,
+        done: (s, ctx) => s.activeModal?.kind === 'commandPalette' || sheetsRequested(s, ctx),
         ring: () => ['btn-command-palette'],
       },
       {
-        id: 'search.chooseTrim',
+        id: 'export.chooseCommand',
         label: 'tutorial.row.chooseCommand',
-        reopen: (s) => s.activeModal?.kind === 'commandPalette' ? null : 'tutorial.row.openSearch',
-        labelParams: { value: 'tutorial.trim', command: 'palette.cmd.trim.label' },
-        // Choosing Trim size in search closes it and points at the trim preset, which leaves the
-        // pointer in `spotlight` for a few seconds: search is closed and its answer is on screen.
-        done: (s) => s.activeModal === null && s.spotlight?.selector === TRIM_SPOTLIGHT,
-        ring: (s) =>
-          s.activeModal?.kind === 'commandPalette'
-            ? ['palette-item-trim', 'command-palette-input']
-            : ['btn-command-palette'],
+        labelParams: { value: 'sig.pdf', command: 'palette.cmd.downloadSheets.label' },
+        recheck: true,
+        done: sheetsRequested,
+        ring: () => ['palette-item-download-sheets', 'command-palette-input'],
+      },
+      {
+        id: 'export.downloadAnyway',
+        label: 'tutorial.row.downloadAnyway',
+        labelParams: { command: 'preflight.downloadAnyway' },
+        done: (s, { starter }) => s.exportedImposedPdfCount > starter.exportedImposedPdfCount,
+        ring: () => ['preflight-download-anyway'],
       },
     ],
   },
@@ -711,7 +707,7 @@ export function checkRows(
 
 /**
  * Rows latch in order: from `latched` on, each row that passes ticks, and the first one that
- * does not stops the walk, unless the last row passes after its required action and completes
+ * does not stops the walk, unless the last row can complete
  * the step. Returns the new latched count, never lower than `latched`.
  */
 export function latchRows(
@@ -721,11 +717,11 @@ export function latchRows(
   ctx: CheckContext,
 ): number {
   const n = walkRows(step, latched, s, ctx);
-  return n < step.rows.length && completedBy(step, n, s, ctx) ? step.rows.length : n;
+  return n < step.rows.length && completedBy(step, s, ctx) ? step.rows.length : n;
 }
 
 /**
- * The rows a `completesAfter` row passed over when it completed the step from `latched`: those
+ * The rows a `completesStep` row passed over when it completed the step from `latched`: those
  * that never passed. Empty when the rows passed in order.
  */
 export function rowsSkipped(
@@ -735,7 +731,7 @@ export function rowsSkipped(
   ctx: CheckContext,
 ): number[] {
   const n = walkRows(step, latched, s, ctx);
-  if (n >= step.rows.length || !completedBy(step, n, s, ctx)) return [];
+  if (n >= step.rows.length || !completedBy(step, s, ctx)) return [];
   const skipped: number[] = [];
   for (let i = n; i < step.rows.length - 1; i += 1) if (!step.rows[i].done(s, ctx)) skipped.push(i);
   return skipped;
@@ -747,9 +743,7 @@ function walkRows(step: TutorialStep, latched: number, s: TutorialSlice, ctx: Ch
   return n;
 }
 
-function completedBy(step: TutorialStep, latched: number, s: TutorialSlice, ctx: CheckContext): boolean {
+function completedBy(step: TutorialStep, s: TutorialSlice, ctx: CheckContext): boolean {
   const last = step.rows[step.rows.length - 1];
-  if (!last?.completesAfter) return false;
-  const required = step.rows.findIndex((row) => row.id === last.completesAfter);
-  return required >= 0 && latched > required && last.done(s, ctx);
+  return !!last?.completesStep && last.done(s, ctx);
 }

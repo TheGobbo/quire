@@ -29,6 +29,7 @@ import { lessonResult } from './lessonResults';
 import { SAMPLE_MANIFEST as M } from './manifest';
 import {
   breakExamples,
+  changedEndings,
   checkRows,
   firstChapterId,
   latchRows,
@@ -36,7 +37,6 @@ import {
   markerRemoved,
   paragraphPhase,
   STEPS,
-  TRIM_SPOTLIGHT,
   type CheckContext,
   type RowProgress,
   type StepId,
@@ -293,15 +293,6 @@ class Walk {
     this.set({ activeModal: null });
   }
 
-  /** Search's Trim size: search closes, the Typeset tab opens, and a beat later the trim preset lights up. */
-  chooseTrimInSearch() {
-    this.set({ activeModal: null, ribbonTab: 'typeset' });
-  }
-
-  trimLightsUp() {
-    this.set({ spotlight: { selector: TRIM_SPOTLIGHT, label: 'Trim preset' } });
-  }
-
   /** Book Options writes the layout without a recompile, so the compile is dropped. */
   setPageNumbers(): VolumeSettingsView {
     const settings = this.book.setPageNumbers();
@@ -472,7 +463,12 @@ const STARTERS: Record<StepId, (w: Walk) => void> = {
     w.set({ inspectorOpen: false, inspectorOpenSections: [], canvasView: 'spread', activeSpreadPage: 1 });
     w.ensureCompiled();
   },
+  endings: (w) => {
+    w.view('spread');
+    w.ensureCompiled();
+  },
   impose: (w) => {
+    w.set({ inspectorOpen: false });
     if (w.s.canvasView === 'imposed') w.view('spread');
     w.ensureCompiled();
   },
@@ -481,7 +477,6 @@ const STARTERS: Record<StepId, (w: Walk) => void> = {
     if (w.s.imposedOutput === null) w.impose();
     w.view('imposed');
   },
-  search: (w) => w.set({ inspectorOpen: false }),
 };
 
 /** The learner's actions per step, in order. */
@@ -517,10 +512,12 @@ const ACTIONS: Record<StepId, readonly LearnerAction[]> = {
     { does: 'open a spread with an isolated line', run: (w) => w.showBreak(), latched: 5 },
     { does: 'restore the widow guard', run: (w) => w.setWidowControl(true), latched: 6 },
     { does: 'check the new page breaks', run: (w) => w.compile(), latched: 7 },
-    { does: 'expand Short Trailing Pages', run: (w) => w.expandTrailing(), latched: 8 },
-    { does: 'click a short page', run: (w) => w.showShortPage(), latched: 9 },
-    { does: 'preview the tightening', run: (w) => w.previewTighten(), latched: 10 },
-    { does: 'tighten spacing', run: (w) => w.tightenSpacing(), latched: 11 },
+  ],
+  endings: [
+    { does: 'expand Short Trailing Pages', run: (w) => w.expandTrailing(), latched: 1 },
+    { does: 'click a short page', run: (w) => w.showShortPage(), latched: 2 },
+    { does: 'preview the tightening', run: (w) => w.previewTighten(), latched: 3 },
+    { does: 'tighten spacing', run: (w) => w.tightenSpacing(), latched: 4 },
   ],
   impose: [
     { does: 'open Impose Options', run: (w) => w.openModal('imposeOptions'), latched: 1 },
@@ -529,15 +526,9 @@ const ACTIONS: Record<StepId, readonly LearnerAction[]> = {
     { does: 'impose the sheets', run: (w) => w.impose(), latched: 3 },
   ],
   export: [
-    { does: 'click Print Sheets PDF', run: (w) => w.requestImposedExport(), latched: 1 },
-    { does: 'choose Download Anyway', run: (w) => w.confirmExportPreflight(), latched: 2 },
-  ],
-  search: [
     { does: 'open search', run: (w) => w.openModal('commandPalette'), latched: 1 },
-    { does: 'close search without choosing', run: (w) => w.closeModal(), latched: 1 },
-    { does: 'open search again', run: (w) => w.openModal('commandPalette'), latched: 1 },
-    { does: 'choose Trim size', run: (w) => w.chooseTrimInSearch(), latched: 1 },
-    { does: 'see the trim preset light up', run: (w) => w.trimLightsUp(), latched: 2 },
+    { does: 'choose Print Sheets PDF', run: (w) => { w.closeModal(); w.requestImposedExport(); }, latched: 2 },
+    { does: 'choose Download Anyway', run: (w) => w.confirmExportPreflight(), latched: 3 },
   ],
 };
 
@@ -991,7 +982,7 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
     w.openInspector();
     w.expandWidows();
     const issues = diagnostics.widows_and_orphans;
-    const inspector = step('inspect').rows.filter((r) => r.reopen);
+    const inspector = [...step('inspect').rows, ...step('endings').rows].filter((r) => r.reopen);
     for (const action of inspector) {
       const section = action.labelParams?.section === 'inspector.tab.trailing' ? 'trailing' : 'widows';
       const closed = { ...w.s, inspectorOpen: false };
@@ -1020,11 +1011,11 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
   it(
     'recognizes a short ending on either side of its current spread',
     () => {
-      const starter = begin(w, 'inspect');
+      const starter = begin(w, 'endings');
       const ctx = w.ctx(starter);
-      const seeRow = row('inspect.showShortPage');
+      const seeRow = row('endings.showShortPage');
       expect(starter.diagnostics!.short_trailing_pages).toHaveLength(M.expected.shortTrailing);
-      // The step opens on the first spread, so seeing a short page takes the learner's click.
+      // This visit starts on the first spread, so seeing a short page takes the learner's click.
       expect(seeRow.done(w.s, ctx)).toBe(false);
       for (const { page } of starter.diagnostics!.short_trailing_pages) {
         // Either page of the spread that holds the short page shows it.
@@ -1043,10 +1034,10 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
     () => {
       const report = book.nudge(true);
       const meta = {} as InspectorNudgeState['meta'];
-      const previewRow = row('inspect.previewTighten');
+      const previewRow = row('endings.previewTighten');
       // A preview kept from an earlier visit is already in the starter: it does not count.
       w.set({ inspectorNudgeState: { report, meta } });
-      const starter = begin(w, 'inspect');
+      const starter = begin(w, 'endings');
       const ctx = w.ctx(starter);
       expect(previewRow.done(w.s, ctx)).toBe(false);
 
@@ -1062,49 +1053,50 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
   );
 
   it(
-    'accepts direct tightening only after exploring and restoring the widow guard',
+    'lets a resolved ending bypass only missing pages, independently of the page break lesson',
     () => {
-      const st = step('inspect');
-      const starter = begin(w, 'inspect');
+      const st = step('endings');
+      const starter = begin(w, 'endings');
       const ctx = () => w.ctx(starter);
-      let latched = 0;
-      for (const action of ACTIONS.inspect) {
-        action.run(w);
-        latched = latchRows(st, latched, w.s, ctx());
-        if (st.rows[latched]?.id === 'inspect.showShortPage') break;
-      }
-      expect(latched).toBe(8);
+      w.openInspector();
+      w.expandTrailing();
+      const latched = latchRows(st, 0, w.s, ctx());
+      expect(latched).toBe(1);
       const before = w.s;
       w.tightenSpacing();
       const shortcut = checkRows(st, { latched, skipped: [] }, w.s, ctx());
       expect(shortcut).toEqual({ latched: st.rows.length, skipped: [latched, latched + 1] });
-      expect(latchRows(st, 0, w.s, ctx())).toBe(0);
+      expect(latchRows(st, 0, w.s, ctx())).toBe(st.rows.length);
       expect(checkRows(st, shortcut, before, ctx())).toEqual({ latched, skipped: [] });
       // No short page is left to see or preview.
       expect(w.s.diagnostics!.short_trailing_pages).toHaveLength(0);
-      expect(row('inspect.showShortPage').done(w.s, ctx())).toBe(false);
-      expect(row('inspect.previewTighten').done(w.s, ctx())).toBe(false);
+      expect(row('endings.showShortPage').done(w.s, ctx())).toBe(false);
+      expect(row('endings.previewTighten').done(w.s, ctx())).toBe(false);
       expect(latchRows(st, latched, w.s, ctx())).toBe(st.rows.length);
       expect(rowsSkipped(st, latched, w.s, ctx()).map((i) => st.rows[i].id)).toEqual([
-        'inspect.showShortPage',
-        'inspect.previewTighten',
+        'endings.showShortPage',
+        'endings.previewTighten',
       ]);
       // In order, nothing is skipped.
       expect(rowsSkipped(st, st.rows.length, w.s, ctx())).toEqual([]);
       // Only a step's last row can complete it.
       for (const s of STEPS) {
-        s.rows.slice(0, -1).forEach((r) => expect(r.completesAfter, r.id).toBeUndefined());
+        s.rows.slice(0, -1).forEach((r) => expect(r.completesStep, r.id).toBeUndefined());
       }
       // Returning to a book with both endings fixed still teaches page breaks.
       const revisit = w.ctx(begin(w, 'inspect'));
-      latched = 0;
+      const inspect = step('inspect');
+      let completed = latchRows(inspect, 0, w.s, revisit);
+      expect(completed).toBe(0);
       for (const action of ACTIONS.inspect) {
         action.run(w);
-        latched = latchRows(st, latched, w.s, revisit);
-        if (action.latched === 7) break;
-        expect(latched).toBe(action.latched);
+        completed = latchRows(inspect, completed, w.s, revisit);
+        expect(completed).toBe(action.latched);
       }
-      expect(latched).toBe(st.rows.length);
+      expect(completed).toBe(inspect.rows.length);
+      const clear = begin(w, 'endings');
+      expect(latchRows(st, 0, w.s, w.ctx(clear))).toBe(st.rows.length);
+      expect(changedEndings(clear, w.s)).toBeUndefined();
       expect(w.s.diagnostics!.short_trailing_pages).toHaveLength(0);
       expect(w.s.diagnostics!.widows_and_orphans).toHaveLength(0);
     },
@@ -1112,11 +1104,11 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
   );
 
   it(
-    'resolves both short trailing pages with step 4 Tighten spacing without changing pages or sheets',
+    'resolves both short trailing pages with step 5 Tighten spacing without changing pages or sheets',
     () => {
-      const starter = begin(w, 'inspect');
+      const starter = begin(w, 'endings');
       const ctx = w.ctx(starter);
-      const tightenRow = row('inspect.tightenSpacing');
+      const tightenRow = row('endings.tightenSpacing');
       expect(tightenRow.done(w.s, ctx)).toBe(false);
 
       const dry = book.nudge(true);
@@ -1134,7 +1126,22 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
 
       w.openInspector();
       w.expandTrailing();
-      checkReport(w.tightenSpacing());
+      expect(changedEndings(starter, w.s)).toBeUndefined();
+      const applied = w.tightenSpacing();
+      checkReport(applied);
+      const chapters = applied.actions.map((action) => action.node_id);
+      expect(changedEndings(starter, w.s)).toEqual({ before: shortTrailing, after: 0, chapters });
+      expect(changedEndings(starter, { ...w.s, typographyPending: true })).toBeUndefined();
+      // Only changes to previously short chapters that actually resolved are evidence.
+      const [remaining] = starter.diagnostics!.short_trailing_pages;
+      const partial = { ...w.s, diagnostics: { ...w.s.diagnostics!, short_trailing_pages: [remaining] } };
+      expect(changedEndings(starter, partial)).toEqual({
+        before: shortTrailing, after: 1, chapters: chapters.filter((id) => id !== remaining.node_id),
+      });
+      expect(tightenRow.done(partial, ctx)).toBe(true);
+      const unchanged = { ...partial, volumeSettings: starter.volumeSettings };
+      expect(tightenRow.done(unchanged, ctx)).toBe(false);
+      expect(changedEndings(starter, unchanged)).toBeUndefined();
       expect(w.s.diagnostics!.short_trailing_pages).toHaveLength(0);
       expect(w.s.diagnostics!.total_pages).toBe(totalPages);
       expect(Object.keys(w.s.volumeSettings!.layout.chapter_overrides)).toHaveLength(shortTrailing);
@@ -1144,7 +1151,7 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
   );
 
   it(
-    'imposes 2 signatures of 4 sheets with no blanks after step 5, and counts only sheets imposed with the sewing marks',
+    'imposes 2 signatures of 4 sheets with no blanks after step 6, and counts only sheets imposed with the sewing marks',
     () => {
       const starter = begin(w, 'impose');
       const ctx = () => w.ctx(starter);
@@ -1181,18 +1188,28 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
   );
 
   it(
-    'lists only the image notes in the step 6 export preflight, so Print Sheets PDF opens it and Download Anyway downloads',
+    'lists only the image notes in the step 7 export preflight, so Print Sheets PDF opens it and Download Anyway downloads',
     () => {
       w.tightenSpacing();
       w.setSewingMarks();
       const starter = begin(w, 'export');
       const ctx = w.ctx(starter);
-      const download = row('export.download');
+      const download = row('export.chooseCommand');
       const anyway = row('export.downloadAnyway');
       expect(download.done(w.s, ctx)).toBe(false);
       expect(anyway.done(w.s, ctx)).toBe(false);
 
+      const lesson = step('export');
+      const start = { latched: 0, skipped: [] };
+      w.openModal('commandPalette');
+      const searching = checkRows(lesson, start, w.s, ctx);
+      expect(searching.latched).toBe(1);
+      w.closeModal();
+      expect(checkRows(lesson, searching, w.s, ctx)).toEqual(start);
       w.requestImposedExport();
+      const confirming = checkRows(lesson, start, w.s, ctx);
+      expect(confirming.latched).toBe(2);
+      expect(checkRows(lesson, confirming, { ...w.s, exportPreflight: null }, ctx)).toEqual(start);
       const notes = w.exportNotes();
       expect(notes.textDrafts).toBe(0);
       expect(notes.shortTrailing).toBe(0);
@@ -1267,11 +1284,9 @@ it('asks to reopen the dialog a row works in exactly while its ring points outsi
   const inside: Record<string, Partial<TutorialSlice>> = {
     'typeset.setPageNumbers': { activeModal: { kind: 'bookOptions' } },
     'impose.setSewingMarks': { activeModal: { kind: 'imposeOptions' } },
-    'export.downloadAnyway': { exportPreflight: { kind: 'imposed' } },
-    'search.chooseTrim': { activeModal: { kind: 'commandPalette' } },
   };
   const rows = STEPS.flatMap((st) => st.rows.map((r, i) => ({ r, opener: st.rows[i - 1] }))).filter(({ r }) => r.reopen);
-  const dialogs = rows.filter(({ r }) => !r.id.startsWith('inspect.'));
+  const dialogs = rows.filter(({ r }) => !r.id.startsWith('inspect.') && !r.id.startsWith('endings.'));
   expect(dialogs.map(({ r }) => r.id)).toEqual(Object.keys(inside));
   for (const { r, opener } of dialogs) {
     // Cancelling leads back through the row that opened the dialog.
