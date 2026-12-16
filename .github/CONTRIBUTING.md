@@ -22,11 +22,11 @@ make build     # WASM, Studio UI, and release native binary
 
 | Target | Use |
 |---|---|
-| `make check` | Rust fmt, clippy, tests, the `ts-rs` contract and wasm32 typecheck, then TypeScript, Vitest, ESLint, and maintenance script tests. PR CI runs the same checks, builds `web/dist`, and gates the release WASM size. |
-| `make ts-bindings` | Regenerate `web/src/client/generated/core.ts` after you change a `quire-core` type that `crates/quire-core/tests/suite/ts_bindings.rs` exports. |
+| `make check` | Rust fmt, clippy, tests, the `ts-rs` contract and wasm32 typecheck, then TypeScript, Vitest, ESLint, and maintenance script tests. PR CI runs the same checks and builds `web/dist`. It builds the release WASM and gates its size only when a PR changes `crates/`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `web/scripts/build-wasm.mjs`, or `.github/workflows/ci.yml`; manual runs and release tags always do. |
+| `make ts-bindings` | Regenerate `web/src/client/generated/core.ts` from the types listed in `crates/quire-core/tests/suite/ts_bindings.rs`. Run it after you change one of them, and add a new shared type to that list first. |
 | `make wasm` / `make front` / `make back` | Rebuild one part: the WASM package, `web/dist`, or the native binary (`DEV=1` for debug). `make wasm` fails above the `24.50 MiB` size budget. |
 | `make prune-target` | Prune Cargo `target/` caches unused for `DAYS` (default `7`; `DRY_RUN=1` to preview; run with no active Cargo build). |
-| `make e2e` | Rebuild the WASM, `web/dist`, and the debug binary, then run Playwright against Browser WASM and Local Native. Local only: PR CI does not run it. |
+| `make e2e` | Rebuild the WASM, `web/dist`, and the debug binary, then run Playwright against Browser WASM and Local Native, plus the Firefox and WebKit smoke spec. Local only: PR CI does not run it. |
 | `make serve` / `make dev-web` | Run the native server or the Vite dev server. |
 
 `make help` lists every target and option.
@@ -47,14 +47,15 @@ plain `cargo` for formatting, clippy, WASM checks, CI, and release builds.
 
 The Rust types are the source of truth. `QuireSession` with `CoreCommand` and `CoreOutput`
 owns command semantics: the CLI, HTTP, and MCP adapters route commands through `CoreCommand`,
-and `quire-wasm` binds `QuireSession` methods directly. Change the type in `crates/quire-core`,
-run `make ts-bindings`, and commit the regenerated `core.ts` with the Rust change. `make check`
-fails when the two disagree.
+and `quire-wasm` passes the same commands as JSON through `execute_command`. A new
+`CoreCommand` variant therefore needs no `quire-wasm` binding. `quire-wasm` binds only binary
+transfers (commands that take or return bytes) and small JSON helpers for core asset and font
+rules. Change the type in `crates/quire-core`, run `make ts-bindings`, and commit the regenerated
+`core.ts` with the Rust change. `make check` fails when the two disagree.
 
 `schemars` derives each MCP tool input schema from its argument struct. A tool that takes a
-`quire-core` struct needs no separate edit. A tool with a `*McpArgs` wrapper (in
-`crates/quire-core/src/command.rs` or `crates/quire-cli/src/mcp/args.rs`) needs the new field added
-to the wrapper too. A new `QuireSession` method needs its `quire-wasm` binding.
+`quire-core` struct needs no separate edit. A tool with a `*McpArgs` wrapper in
+`crates/quire-cli/src/mcp/args.rs` needs the new field added to the wrapper too.
 
 ## Scope
 
