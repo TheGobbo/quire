@@ -886,9 +886,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await page.getByTestId('trailing-page-2').click();
     await page.getByTestId('inspector-nudge-apply').click();
     await expectRingOn(page, 'override-tune-6');
-    await page.getByTestId('view-mode-imposed').click();
-    await expect(page.getByTestId('imposed-empty-stage')).toBeVisible();
-    await inspectOtherChapter(page);
+    await inspectOtherChapter(page, 'emptySheets');
     await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-canvas-view', 'spread');
     await expect(page.getByTestId('craft-inspector-close')).toBeInViewport({ ratio: 1 });
     await page.getByTestId('tutorial-next').click();

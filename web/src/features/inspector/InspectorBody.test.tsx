@@ -2,7 +2,12 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
-import { I18nProvider } from '@/i18n';
+import { createTranslator, I18nProvider } from '@/i18n';
+import de from '@/i18n/locales/de.json';
+import en from '@/i18n/locales/en.json';
+import es from '@/i18n/locales/es.json';
+import fr from '@/i18n/locales/fr.json';
+import ptBR from '@/i18n/locales/pt-BR.json';
 import { createStudioStore } from '@/state/store/createStudioStore';
 import { makeTestVolumeSettings } from '@/state/store/testFixtures';
 import { createMockClient, makeEpubReport } from '@/state/store/testHarness';
@@ -129,6 +134,60 @@ it.each([false, true])('follows a saved override to its chapter but keeps the pa
     expect(store.getState()).toMatchObject({ selectedNodeId: 1, activeSpreadPage: 5, inspectorOpen: true });
     expect(store.getState().inspectorOverrideDrafts).toBe(draft);
     expect(store.getState().volumeSettings).toBe(volumeSettings);
+  } finally {
+    act(() => root.unmount());
+    handle.dispose();
+    host.remove();
+  }
+});
+
+const CATALOGS: Record<string, typeof en> = { en, 'pt-BR': ptBR, es, fr, de };
+
+it.each(Object.keys(CATALOGS))('explains every editable field, with its limits from the core (%s)', async (locale) => {
+  const host = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(host);
+  const handle = createStudioStore({ createClient: async () => createMockClient() });
+  const { store } = handle;
+  try {
+    const structure = makeEpubReport();
+    const volumeSettings = makeTestVolumeSettings();
+    // Values no catalog could hold, so a tip that repeats them read them from the contract.
+    const { nudge, chapter_override } = volumeSettings.bounds;
+    nudge.max_leading_delta_pt = { min: 0.11, max: 1.37, default: 0.5 };
+    nudge.max_tracking_em = { min: 0.001, max: 0.037, default: 0.01 };
+    chapter_override.leading_delta_pt = { min: -3.87, max: 4.13, default: 0 };
+    chapter_override.tracking_em = { min: -0.113, max: 0.217, default: 0 };
+    const { diagnostics, pdfBytes } = await createMockClient().compileBook(1);
+    diagnostics.short_trailing_pages = [{ node_id: 1, title: 'Chapter 1', page: 4, trailing_lines: 2, trailing_fill_ratio: 0.1 }];
+    store.setState({
+      structure, volumeSettings, capabilities: structure.capabilities, activeVolumeId: 1, selectedNodeId: 1,
+      diagnostics, compiledPdfBytes: pdfBytes, compileState: 'ready',
+      inspectorOpen: true, inspectorOpenSections: ['trailing', 'overrides'],
+    });
+    await act(async () => root.render(
+      <I18nProvider initialLocale={locale} initialMessages={CATALOGS[locale]}>
+        <StudioStoreContext.Provider value={store}>
+          <InspectorBody />
+        </StudioStoreContext.Provider>
+      </I18nProvider>,
+    ));
+    const { t, formatNumber } = createTranslator(locale, CATALOGS[locale]);
+    const tipOf = (testId: string) =>
+      host.querySelector(`[data-testid="${testId}"]`)?.closest('[data-q-tip]')?.getAttribute('data-q-tip') ?? '';
+    for (const [testId, bound, digits, key, unit] of [
+      ['inspector-max-leading', nudge.max_leading_delta_pt, 2, 'inspector.maxLeadingTip', 'unit.pt'],
+      ['inspector-max-tracking', nudge.max_tracking_em, 3, 'inspector.maxTrackingTip', 'unit.em'],
+      ['override-leading-input', chapter_override.leading_delta_pt, 2, 'inspector.overrideLeadingTip', 'unit.pt'],
+      ['override-tracking-input', chapter_override.tracking_em, 3, 'inspector.overrideTrackingTip', 'unit.em'],
+    ] as const) {
+      const [min, max] = [formatNumber(bound.min, digits), formatNumber(bound.max, digits)];
+      const tip = tipOf(testId);
+      expect(tip, testId).toBe(t(key, { min, max, unit: t(unit) }));
+      // The effect comes first, and the limits follow it.
+      expect(tip.indexOf(min), testId).toBeGreaterThan(tip.indexOf('.'));
+      expect(tip.lastIndexOf(max), testId).toBeGreaterThan(tip.indexOf(min));
+    }
+    expect(tipOf('override-dropcap-select')).toContain(t('inspector.overrideDropCapTip'));
   } finally {
     act(() => root.unmount());
     handle.dispose();

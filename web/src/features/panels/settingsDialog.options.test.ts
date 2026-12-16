@@ -6,6 +6,7 @@ import {
   verifyOptionsEnumSets,
   verifyOptionsFields,
   verifyOptionsRevealSelectors,
+  verifyOptionsHelp,
   verifyOptionsStructure,
 } from '@/ui/options/definitionContract';
 import { findOwnerForSelector } from '@/ui/options/useOptionsState';
@@ -75,6 +76,7 @@ describe('Studio Settings definition contract', () => {
   it('has unique ids and an accessible name on every field in both runtimes', () => {
     for (const isNative of [true, false]) {
       expect(verifyOptionsStructure(makeSections(isNative), values)).toEqual([]);
+      expect(verifyOptionsHelp(makeSections(isNative), values, ['theme', 'locale', 'mcpProvider'])).toEqual([]);
     }
   });
 

@@ -73,6 +73,18 @@ export function clamp(value: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, value));
 }
 
+/**
+ * Rises from `lo` at zero, follows the true value in between, and levels off below `hi`. Unlike
+ * `clamp` it has no flat end, so every step of a setting still moves the drawing. A floor that
+ * leaves too little room raises the ceiling (`hi >= lo * 1.4`), as in `mapSchematic`.
+ */
+export function softClamp(value: number, lo: number, hi: number): number {
+  const room = Math.max(hi, lo * 1.4) - lo;
+  if (!(value > 0) || !(room > 0)) return lo;
+  const rise = Math.hypot(lo, value) - lo;
+  return lo + rise / Math.hypot(1, rise / room);
+}
+
 /** Computes pixels per drawing unit (`pz >= 0.2`) fitting a `w x h` diagram inside `box`. */
 export function fitDiagramZoom(box: DiagramStageBox, w: number, h: number): number {
   if (!(w > 0) || !(h > 0) || !Number.isFinite(box.w) || !Number.isFinite(box.h)) {

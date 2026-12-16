@@ -37,6 +37,7 @@ import {
   letterWidth,
   mapSchematic,
   packText,
+  softClamp,
 } from '@/ui/diagram';
 import {
   type BookOptionsFormValues,
@@ -70,6 +71,8 @@ const PAGE_H = 210;
 const INLINE_CONTEXT_LINES = 2;
 /** Space for a millimetre label and its rule in the ornament gap. */
 const DIMENSION_BAND_PX = 80;
+/** Room for a margin's dimension line and its longest value, such as 18.125 mm. */
+const MARGIN_LABEL_PX = 64;
 
 export interface BookScaleSpecs {
   readonly sink: DiagramScaleSpec;
@@ -141,12 +144,9 @@ function boundProgress(value: number, bound: { min: number; max: number }): numb
   return span > 0 ? clamp((value - bound.min) / span, 0, 1) : 0;
 }
 
+/** States the size with the same precision as the number field that sets it. */
 function formatMm(value: number, unit: string, locale: Locale): string {
-  const rounded = Math.round(value * 10) / 10;
-  const formatted = new Intl.NumberFormat(locale, {
-    maximumFractionDigits: rounded % 1 === 0 ? 0 : 1,
-  }).format(rounded);
-  return `${formatted} ${unit}`;
+  return `${new Intl.NumberFormat(locale, { maximumFractionDigits: 3 }).format(value)} ${unit}`;
 }
 
 export interface BookPreviewTexts {
@@ -349,18 +349,25 @@ function buildSpreadGeometry(
   scale: DiagramScale,
   PW: number,
   single: boolean,
+  view: BookPreviewTab,
 ): SpreadGeometry {
+  // The body view owns the margins, so each step moves them. The other views keep that
+  // height for the heading and the text under it.
+  const body = view === 'body';
+  const fit = body ? softClamp : clamp;
   const s = PAGE_H / Math.max(60, layout.trim_height_mm);
   const line = scale.u(26);
   const edge = scale.u(8);
-  const top = clamp(
+  const top = fit(
     layout.margin_top_mm * s,
-    layout.running_headers || layout.page_number_position === 'top_outer' ? line : edge,
+    layout.running_headers || layout.page_number_position === 'top_outer'
+      ? line
+      : body ? scale.u(DIAGRAM_LABEL_PX) : edge,
     PAGE_H * 0.26,
   );
-  const bottom = clamp(layout.margin_bottom_mm * s, line, PAGE_H * 0.26);
-  const inner = clamp(layout.margin_inner_mm * s, edge, PW * 0.28);
-  const outer = clamp(layout.margin_outer_mm * s, edge, PW * 0.28);
+  const bottom = fit(layout.margin_bottom_mm * s, line, PAGE_H * 0.26);
+  const inner = fit(layout.margin_inner_mm * s, edge, PW * 0.28);
+  const outer = fit(layout.margin_outer_mm * s, edge, PW * 0.28);
   const BW = Math.max(24, PW - inner - outer);
   const rtlBook = layout.page_direction === 'rtl';
 
@@ -772,9 +779,26 @@ function renderChapterDiagram(args: RenderChapterArgs): ReactNode {
     g.BH - fixed - minLines * P,
   );
   let [sinkD, artD, gap1D, gap2D, afterD] = budgeted.sizes;
-  const totalStack = fixed + sinkD + artD + gap1D + gap2D + afterD;
-  if (totalStack > g.BH && totalStack > fixed) {
-    const k = Math.max(0, (g.BH - fixed) / (totalStack - fixed));
+  const gaps = [sinkD, artD, gap1D, gap2D, afterD].filter((d) => d > 0);
+  const totalGaps = gaps.reduce((sum, d) => sum + d, 0);
+  const filled = totalGaps > 0 ? clamp((g.BH - fixed) / totalGaps, 0, 1) : 1;
+  // Where the text starts with the gaps at `by` of their size. Art behind the heading takes only
+  // the height that shows past it.
+  const textTop = (by: number) => {
+    const heading = fixed + (gap1D + gap2D) * by;
+    if (!behind) return (sinkD + artD + afterD) * by + heading;
+    const artTop = Math.max(0, sinkD * by + (heading - artD * by) / 2);
+    return Math.max(sinkD * by + heading, artTop + artD * by) + afterD * by;
+  };
+  // Give up a little of each gap where that makes room for one line of text, but never more than
+  // half, and never so much that a part becomes too thin to see or press.
+  const lineFits = (by: number) => textTop(by) <= g.BH - P * 1.001;
+  const thinnest = Math.max(filled / 2, scale.u(4) / Math.min(...gaps));
+  let k = filled;
+  if (!notes.includes('openerFull') && !lineFits(filled) && thinnest < filled && lineFits(thinnest)) {
+    while (!lineFits(k)) k = Math.max(thinnest, k - 0.01);
+  }
+  if (k < 1) {
     sinkD *= k;
     artD *= k;
     gap1D *= k;
@@ -1277,6 +1301,67 @@ function renderChapterDiagram(args: RenderChapterArgs): ReactNode {
   );
 }
 
+/**
+ * The four page margins as bands around the text block of both facing pages. Only the recto carries
+ * the true value: side by side at the spine, two labels would collide.
+ */
+function renderMarginParts(
+  ctx: RenderBodyArgs['ctx'],
+  scale: DiagramScale,
+  g: SpreadGeometry,
+  unitMm: string,
+  locale: Locale,
+): ReactNode {
+  const layout = ctx.values;
+  const blockH = g.BOTTOM - g.top;
+  // On a small spread, a label inside the page would cover the running head or the page number.
+  const roomBeside = (scale.u(ctx.box.w) - 2 * g.PW) / 2 >= scale.u(MARGIN_LABEL_PX);
+  return (['verso', 'recto'] as const).map((side) => {
+    const x = side === 'verso' ? g.versoX : g.rectoX;
+    const outerAtStart = outerEdge(g, side) === 'start';
+    const innerAnchor = outerAtStart ? 'end' : 'start';
+    const outerAnchor = outerAtStart ? 'start' : 'end';
+    const pageX = outerAtStart ? x - g.outer : x - g.inner;
+    const before = { l: pageX, w: x - pageX };
+    const after = { l: x + g.BW, w: pageX + g.PW - x - g.BW };
+    const beside = { t: g.top, h: blockH, dim: 'h', dimPlacement: 'base' } as const;
+    const across = {
+      l: pageX,
+      w: g.PW,
+      dim: 'v',
+      dimPlacement: roomBeside ? 'out' : innerAnchor,
+      dimAnchor: roomBeside ? outerAnchor : undefined,
+    } as const;
+    const bands = [
+      {
+        part: 'marginInner',
+        mm: layout.margin_inner_mm,
+        ...beside,
+        ...(outerAtStart ? after : before),
+        dimAnchor: innerAnchor,
+      },
+      {
+        part: 'marginOuter',
+        mm: layout.margin_outer_mm,
+        ...beside,
+        ...(outerAtStart ? before : after),
+        dimAnchor: outerAnchor,
+      },
+      { part: 'marginTop', mm: layout.margin_top_mm, ...across, t: 0, h: g.top },
+      { part: 'marginBottom', mm: layout.margin_bottom_mm, ...across, t: g.BOTTOM, h: g.bottom },
+    ] as const;
+    return bands.map(({ mm, ...band }) => (
+      <DiagramPart
+        key={`part-${side}-${band.part}`}
+        {...band}
+        linked={ctx.isLinked(band.part)}
+        dimValue={side === 'recto' ? formatMm(mm, unitMm, locale) : undefined}
+        onClick={() => ctx.onPartClick(band.part)}
+      />
+    ));
+  });
+}
+
 interface RenderBodyArgs {
   ctx: OptionsPreviewRenderContext<BookOptionsFormValues, BookPreviewLink, BookPreviewTab>;
   bounds: ContractBounds['layout'];
@@ -1290,7 +1375,7 @@ interface RenderBodyArgs {
   locale: Locale;
 }
 
-/** Body spread diagram (`Body Spread` view): verso + recto running heads, folios, and scene break. */
+/** Body spread diagram (`Body Spread` view): margins, running heads, folios, and scene break. */
 function renderBodyDiagram({
   ctx,
   bounds,
@@ -1439,6 +1524,7 @@ function renderBodyDiagram({
       {renderFolio('body-verso-folio', layout, g, 'verso', VX, 24, false)}
       {renderFolio('body-recto-folio', layout, g, 'recto', RX, 25, false)}
 
+      {renderMarginParts(ctx, scale, g, unitMm, locale)}
       {layout.running_headers && (
         <>
           <DiagramPart
@@ -1598,7 +1684,7 @@ function renderPagesDiagram({ ctx, texts, PW, t }: PagesDiagramArgs): ReactNode 
     }
   }
   const { cols, rows, W, nameH, scale } = best!;
-  const g = buildSpreadGeometry(layout, scale, PW, true);
+  const g = buildSpreadGeometry(layout, scale, PW, true, 'pages');
   const headingsInked = isInked(layout, 'headings');
   const rulesInked = isInked(layout, 'rules');
 
@@ -1839,7 +1925,7 @@ export function renderBookOptionsPreview({
     PW * 2 * box.h > PAGE_H * box.w * 1.15;
   const W = single ? PW : PW * 2;
   const scale = createDiagramScale(box, W, PAGE_H);
-  const g = buildSpreadGeometry(layout, scale, PW, single);
+  const g = buildSpreadGeometry(layout, scale, PW, single, ctx.view);
 
   const notes = computeBookPreviewNotes(
     ctx.view,
