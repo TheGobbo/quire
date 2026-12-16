@@ -367,10 +367,12 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
       const head = headRefs.current[section];
       // The lesson points out saved values without focusing the editor or selecting a chapter.
       if (section === 'overrides' && inspectorReveal.changedOverrides && changedChapters?.length) {
-        const change = head?.parentElement?.querySelector('[data-tutorial-change]');
-        if (change) {
+        const changes = head?.parentElement?.querySelectorAll('[data-tutorial-change]');
+        if (changes?.length) {
           clearInspectorReveal();
-          scrollElementIntoContainer(change, { block: 'center', container: scrollerRef.current });
+          scrollElementIntoContainer(changes[0], {
+            block: 'center', centerThrough: changes[changes.length - 1], container: scrollerRef.current,
+          });
           return;
         }
       }
