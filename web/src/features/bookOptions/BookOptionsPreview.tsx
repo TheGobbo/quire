@@ -779,9 +779,26 @@ function renderChapterDiagram(args: RenderChapterArgs): ReactNode {
     g.BH - fixed - minLines * P,
   );
   let [sinkD, artD, gap1D, gap2D, afterD] = budgeted.sizes;
-  const totalStack = fixed + sinkD + artD + gap1D + gap2D + afterD;
-  if (totalStack > g.BH && totalStack > fixed) {
-    const k = Math.max(0, (g.BH - fixed) / (totalStack - fixed));
+  const gaps = [sinkD, artD, gap1D, gap2D, afterD].filter((d) => d > 0);
+  const totalGaps = gaps.reduce((sum, d) => sum + d, 0);
+  const filled = totalGaps > 0 ? clamp((g.BH - fixed) / totalGaps, 0, 1) : 1;
+  // Where the text starts with the gaps at `by` of their size. Art behind the heading takes only
+  // the height that shows past it.
+  const textTop = (by: number) => {
+    const heading = fixed + (gap1D + gap2D) * by;
+    if (!behind) return (sinkD + artD + afterD) * by + heading;
+    const artTop = Math.max(0, sinkD * by + (heading - artD * by) / 2);
+    return Math.max(sinkD * by + heading, artTop + artD * by) + afterD * by;
+  };
+  // Give up a little of each gap where that makes room for one line of text, but never more than
+  // half, and never so much that a part becomes too thin to see or press.
+  const lineFits = (by: number) => textTop(by) <= g.BH - P * 1.001;
+  const thinnest = Math.max(filled / 2, scale.u(4) / Math.min(...gaps));
+  let k = filled;
+  if (!notes.includes('openerFull') && !lineFits(filled) && thinnest < filled && lineFits(thinnest)) {
+    while (!lineFits(k)) k = Math.max(thinnest, k - 0.01);
+  }
+  if (k < 1) {
     sinkD *= k;
     artD *= k;
     gap1D *= k;
