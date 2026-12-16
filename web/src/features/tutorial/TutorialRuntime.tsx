@@ -22,7 +22,7 @@ import { quoteExample } from './editEvidence';
 import { lessonResult } from './lessonResults';
 import { useParagraphPractice, type ParagraphPractice } from './useParagraphPractice';
 import { SAMPLE_MANIFEST, sampleFor, type SampleManifest } from './manifest';
-import { breakExamples, changedEndings, checkRows, firstChapterId, type RowProgress, showSewingMarks, STEPS, type TutorialStep } from './steps';
+import { breakExamples, changedEndings, checkRows, firstChapterId, type RowProgress, sewingExample, showSewingMarks, STEPS, type TutorialStep } from './steps';
 import type { Orientation } from './Orientation';
 import type { GuideActions, GuideState } from './tutorialView';
 
@@ -431,6 +431,7 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
   const hasMarker = !!sample && chapter?.blocks.some((block) =>
     block.index === sample.targets.markerBlock && block.text === sample.markerParagraph);
 
+  const sewingSide = useStudioSelector((s) => result === 'tutorial.result.impose' ? sewingExample(s) : undefined);
   // Reveal the fold once. Turning a sheet while reading the result must still work.
   useLayoutEffect(() => {
     if (result !== 'tutorial.result.impose') return;
@@ -616,7 +617,7 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
     locate,
     practice,
     state: {
-      index, latched, skipped, listOpen, coarse, mac, orientation, result, breaks, endings,
+      index, latched, skipped, listOpen, coarse, mac, orientation, result, breaks, endings, sewingSide,
       practice: practice.phase, changingBook, firstChapter, reopen, quotes, sample, hasMarker, reviewing, options, exported,
     },
     actions,

@@ -417,7 +417,11 @@ test.describe('Mobile & phone UX invariants', () => {
     await expectRingOn(page, 'ribbon-impose-view');
     await page.getByTestId('ribbon-impose-view').click();
     await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible({ timeout: 30_000 });
+    const markedFace = page.getByTestId('imposed-side-8');
+    await expect(markedFace.locator('canvas')).toBeVisible({ timeout: 30_000 });
+    await expect(markedFace.getByTestId('sheet-fold-guides')).toHaveCount(0);
     await expectTutorialStepDone(page, 6);
+    await expect(markedFace.getByTestId('sheet-fold-guides')).toBeVisible();
 
     // The export lesson starts on the back of the centre-fold sheet.
     await step(7);

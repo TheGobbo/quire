@@ -75,6 +75,7 @@ export interface GuideState {
   orientation: Orientation;
   result: MessageKey | null;
   breaks?: readonly WidowOrphanIssue[];
+  sewingSide?: number | null;
   endings?: ReturnType<typeof changedEndings>;
   practice?: ParagraphPractice['phase'];
   /** Title of the chapter to return to, while another one is open in Text. */
@@ -247,6 +248,7 @@ function LessonResult({ state, compact = false, strip = false, showLines }: {
   const widow = lines && lines.find((issue) => issue.kind === 'widow');
   const orphan = lines && lines.find((issue) => issue.kind === 'orphan');
   const summary = changedQuotes ? t('tutorial.result.quotes')
+    : result === 'tutorial.result.impose' && state.sewingSide === null ? t('tutorial.result.omittedFold')
     : lines && !lines.length ? t('inspector.noWidows') : t(result);
   const Container = compact ? 'span' : 'div';
   return (

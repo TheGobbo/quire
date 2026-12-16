@@ -34,6 +34,7 @@ import {
   firstChapterId,
   latchRows,
   rowsSkipped,
+  sewingExample,
   markerRemoved,
   paragraphPhase,
   STEPS,
@@ -1175,6 +1176,21 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
 
       const imposed = w.impose();
       expect(imposed.plan?.sheets_per_sig).toEqual([4, 4]);
+      expect(sewingExample(w.s)).toBe(7);
+      expect(sewingExample({ ...w.s, imposedOutput: oldSheets })).toBeNull();
+      expect(sewingExample({ ...w.s, impositionPending: true })).toBeNull();
+      const output = w.s.imposedOutput!;
+      for (const [back, mode, expected] of [
+        [true, 'fronts_only', null], [true, 'backs_only', 4], [true, 'manual_duplex', 12],
+        [false, 'backs_only', null], [false, 'fronts_only', 3], [false, 'duplex', 6],
+      ] as const) {
+        const imposedOutput = {
+          ...output,
+          imposition: { ...output.imposition, duplex_mode: mode, reverse_manual_backs: true },
+          imposition_summary: { ...output.imposition_summary, centerfold_is_back: back },
+        };
+        expect(sewingExample({ ...w.s, imposedOutput })).toBe(expected);
+      }
       expect(imposed.plan?.total_sheets).toBe(M.expected.totalSheets);
       expect(imposed.plan?.blank_pages).toBe(M.expected.blankPages);
       expect(imposed.outputPdfPages).toBe(2 * M.expected.totalSheets);
