@@ -106,6 +106,8 @@ export function scrollElementIntoContainer(
     inline?: 'center' | 'start' | 'nearest';
     behavior?: ScrollBehavior;
     container?: HTMLElement | null;
+    /** The target's own heading when several sticky sections share a scroller. */
+    stickyHeader?: HTMLElement | null;
     /** Center a group of rows through this one if they fit, otherwise keep the first in view. */
     centerThrough?: Element;
     /** A fragment to center when the full target is taller than the visible scroll area. */
@@ -123,7 +125,7 @@ export function scrollElementIntoContainer(
     let padTop = Math.max(12, Number.parseFloat(cs.scrollPaddingTop) || 0);
     const padBottom = Math.max(12, Number.parseFloat(cs.scrollPaddingBottom) || 0);
     let stickyBottom = 0;
-    const stickyHeader = yContainer.querySelector<HTMLElement>('[data-sticky-header]');
+    const stickyHeader = opts.stickyHeader ?? yContainer.querySelector<HTMLElement>('[data-sticky-header]');
     if (stickyHeader) {
       const stickyCs = window.getComputedStyle(stickyHeader);
       if (stickyCs.position === 'sticky') {
