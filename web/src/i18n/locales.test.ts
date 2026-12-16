@@ -302,6 +302,8 @@ interface GlossaryRule {
   caseSensitive?: boolean;
   reason: string;
   allowKeys?: string[];
+  allowPhrases?: Record<string, string[]>;
+  rejects: string[];
 }
 
 interface GlossaryLocalePolicy {
@@ -348,6 +350,21 @@ function compileGlossaryRule(rule: GlossaryRule): RegExp {
   return new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, flags);
 }
 
+function stripGlossaryPlaceholders(value: string): string {
+  // Replace `{name}` with `{}` so variable names never trigger rules while preserving
+  // word boundaries and post-placeholder units such as `{inchH}"`.
+  return value.replace(PLACEHOLDER_RE, '{}');
+}
+
+function stripAllowedPhrases(text: string, phrases: readonly string[] | undefined): string {
+  if (!phrases || phrases.length === 0) return text;
+  let out = text;
+  for (const phrase of phrases) {
+    out = out.split(phrase).join('');
+  }
+  return out;
+}
+
 function scanGlossaryViolations(
   locale: string,
   catalog: Record<string, string>,
@@ -360,8 +377,10 @@ function scanGlossaryViolations(
       const allowed = new Set(rule.allowKeys ?? []);
       for (const [key, value] of Object.entries(catalog)) {
         if (allowed.has(key)) continue;
-        // Strip `{placeholder}` tokens so variable names such as `{signature}` never trigger false hits.
-        const prose = value.replace(PLACEHOLDER_RE, '');
+        const prose = stripAllowedPhrases(
+          stripGlossaryPlaceholders(value),
+          rule.allowPhrases?.[key],
+        );
         if (re.test(prose)) {
           violations.push(`${key} [${scope}]: matched "${rule.pattern}" (${rule.reason})`);
         }
@@ -387,6 +406,21 @@ describe('semantic bookbinding & typography glossary', () => {
     expect(rawGlossary).not.toContain('—');
     expect(Object.keys(glossary.locales).sort()).toEqual(supportedCodes);
 
+    const validateRule = (label: string, rule: GlossaryRule) => {
+      expect(rule.pattern.trim(), `${label}.pattern`).not.toBe('');
+      expect(rule.reason.trim(), `${label}.reason`).not.toBe('');
+      if (rule.match !== undefined) {
+        expect(VALID_MATCH_MODES.has(rule.match), `${label}.match`).toBe(true);
+      }
+      expect(Array.isArray(rule.rejects) && rule.rejects.length > 0, `${label}.rejects`).toBe(true);
+      const re = compileGlossaryRule(rule);
+      for (const sample of rule.rejects) {
+        expect(re.test(stripGlossaryPlaceholders(sample)), `${label} must reject "${sample}"`).toBe(
+          true,
+        );
+      }
+    };
+
     for (const code of supportedCodes) {
       const policy = glossary.locales[code];
       expect(policy.label.trim(), `${code}.label`).not.toBe('');
@@ -396,12 +430,7 @@ describe('semantic bookbinding & typography glossary', () => {
       expect(policy.rationale.trim(), `${code}.rationale`).not.toBe('');
       expect(Array.isArray(policy.registerChecks), `${code}.registerChecks`).toBe(true);
       for (const rule of policy.registerChecks) {
-        expect(rule.pattern.trim()).not.toBe('');
-        expect(rule.reason.trim()).not.toBe('');
-        if (rule.match !== undefined) {
-          expect(VALID_MATCH_MODES.has(rule.match), `${code}.registerChecks.match`).toBe(true);
-        }
-        expect(() => compileGlossaryRule(rule)).not.toThrow();
+        validateRule(`${code}.registerChecks(${rule.pattern})`, rule);
       }
     }
 
@@ -425,21 +454,32 @@ describe('semantic bookbinding & typography glossary', () => {
         for (const [code, rules] of Object.entries(term.forbidden)) {
           expect(supportedCodes, `${term.id}.forbidden locale "${code}"`).toContain(code);
           for (const rule of rules) {
-            expect(rule.pattern.trim()).not.toBe('');
-            expect(rule.reason.trim()).not.toBe('');
-            if (rule.match !== undefined) {
-              expect(VALID_MATCH_MODES.has(rule.match), `${term.id}.forbidden.${code}.match`).toBe(
-                true,
-              );
-            }
-            expect(() => compileGlossaryRule(rule)).not.toThrow();
+            validateRule(`${term.id}.forbidden.${code}(${rule.pattern})`, rule);
           }
         }
       }
     }
   });
 
-  it('keeps every glossary allowKeys entry live and matching its rule (no dead allowlists)', () => {
+  it('keeps every glossary preferred concept anchored in live catalogs', () => {
+    const ungrounded: string[] = [];
+    for (const code of supportedCodes) {
+      const studioCat = studio.get(code) as Record<string, string>;
+      const landingCat = flatten(landingCatalogs.get(code)) as Record<string, string>;
+      const corpus = [...Object.values(studioCat), ...Object.values(landingCat)]
+        .join('\n')
+        .toLowerCase();
+      for (const term of glossary.terms) {
+        const hit = term.preferred[code].some((pref) => corpus.includes(pref.toLowerCase()));
+        if (!hit) {
+          ungrounded.push(`${code}:${term.id} (${term.preferred[code].join(', ')})`);
+        }
+      }
+    }
+    expect(ungrounded).toEqual([]);
+  });
+
+  it('keeps every glossary allowKeys and allowPhrases entry live and necessary (no dead allowlists)', () => {
     const stale: string[] = [];
     for (const code of supportedCodes) {
       const studioCat = studio.get(code) as Record<string, string>;
@@ -456,8 +496,25 @@ describe('semantic bookbinding & typography glossary', () => {
           const text = studioCat[key] ?? landingCat[key];
           if (typeof text !== 'string') {
             stale.push(`${code}:${scope}:${key} (key does not exist)`);
-          } else if (!re.test(text.replace(PLACEHOLDER_RE, ''))) {
+          } else if (!re.test(stripGlossaryPlaceholders(text))) {
             stale.push(`${code}:${scope}:${key} (text no longer matches "${rule.pattern}")`);
+          }
+        }
+        for (const [key, phrases] of Object.entries(rule.allowPhrases ?? {})) {
+          const text = studioCat[key] ?? landingCat[key];
+          if (typeof text !== 'string') {
+            stale.push(`${code}:${scope}:${key} (allowPhrases key does not exist)`);
+            continue;
+          }
+          const prose = stripGlossaryPlaceholders(text);
+          if (!re.test(prose)) {
+            stale.push(`${code}:${scope}:${key} (allowPhrases key no longer matches "${rule.pattern}")`);
+            continue;
+          }
+          for (const phrase of phrases) {
+            if (!prose.includes(phrase)) {
+              stale.push(`${code}:${scope}:${key} (allowPhrase "${phrase}" not found in text)`);
+            }
           }
         }
       }
@@ -480,12 +537,23 @@ describe('semantic bookbinding & typography glossary', () => {
     });
   }
 
-  it('catches register clashes and false friends (ratchet is non-vacuous)', () => {
+  it('catches register clashes, phrase-level leaks, and false friends (ratchet is non-vacuous)', () => {
     expect(scanGlossaryViolations('de', { k: 'Wählen Sie eine Datei für Ihr Buch.' }, glossary)).not.toEqual([]);
-    expect(scanGlossaryViolations('de', { k: 'Die Verdrängung verschiebt Bögen.' }, glossary).length).toBeGreaterThanOrEqual(2);
-    expect(scanGlossaryViolations('fr', { k: 'Choisis ton cahier « test ».' }, glossary).length).toBeGreaterThanOrEqual(2);
+    // Phrase-level allowlist must still catch a formal Sie added elsewhere in the same string.
+    expect(
+      scanGlossaryViolations(
+        'de',
+        {
+          'warn.monospaceFontMissingGlyphsGeneric.other':
+            'Sie können in einer anderen Schrift erscheinen. Prüfen Sie die Datei.',
+        },
+        glossary,
+      ),
+    ).not.toEqual([]);
+    expect(scanGlossaryViolations('de', { k: 'Die Verdrängung verschiebt Druckbögen einer Signatur.' }, glossary).length).toBeGreaterThanOrEqual(3);
+    expect(scanGlossaryViolations('fr', { k: 'Choisis une police et vérifie « test ».' }, glossary).length).toBeGreaterThanOrEqual(2);
     expect(scanGlossaryViolations('fr', { k: 'Activer le sommaire et la collation.' }, glossary).length).toBeGreaterThanOrEqual(2);
-    expect(scanGlossaryViolations('es', { k: 'Elija usted el tracking en vista de Pliegos.' }, glossary).length).toBeGreaterThanOrEqual(3);
+    expect(scanGlossaryViolations('es', { k: 'Use otra fuente para el desmedro en vista de Pliegos.' }, glossary).length).toBeGreaterThanOrEqual(3);
     expect(scanGlossaryViolations('pt-BR', { k: 'Veja a pré-visualização da assinatura na goteira.' }, glossary).length).toBeGreaterThanOrEqual(3);
     expect(scanGlossaryViolations('en', { k: 'Load more nodes' }, glossary)).not.toEqual([]);
   });
