@@ -391,12 +391,15 @@ previews, and anything a bookbinder would not trust.
    same spread. Verify the marks never enter print output. Press Next to start step 5. Check
    the short chapter endings and preview the spacing changes. After Tighten spacing, verify
    that Chapter Overrides opens, the affected rows come into view and the values match the
-   preview. Compare the before and after counts with the Inspector. In step 6 check the
-   center fold as soon as Sheets opens. In step 7 search for PDF, choose Print Sheets PDF
-   and cancel the notes. Confirm the guide still asks for the download. Retry, inspect the
-   downloaded PDF and check that the finish waits for Next. Repeat by downloading directly
-   from the ribbon, then by skipping the download. The finish should mention a PDF only when
-   one was downloaded. Hold Enter on Next and verify it cannot also skip a step.
+   preview. Compare the before and after counts with the Inspector. On a short phone, check
+   that no notice covers the highlighted rows. In step 6 find the printed sewing marks at
+   fit zoom. The fold guide should clear that face until Next and respect the Guides setting
+   afterwards. In step 7 search for PDF. Choose the reading PDF first and follow the ring back
+   to Search. Choose Print Sheets PDF and cancel the notes. Confirm the guide still asks
+   for the download. Retry, inspect the downloaded PDF and check that the finish waits for
+   Next. Repeat by downloading directly from the ribbon, then by skipping the download. The
+   finish should mention a PDF only when one was downloaded. Hold Enter on Next and verify
+   it cannot also skip a step.
    Try both finish choices and return from a cancelled close. Cancel a fresh lesson
    and remove a paused one. An empty shelf offers both Open File and the tutorial again.
    Leave a removal confirmation open in a second tab. Finish the lesson or replace the sample's

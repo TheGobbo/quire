@@ -661,9 +661,12 @@ export const STEPS: readonly TutorialStep[] = [
       {
         id: 'export.open',
         label: 'tutorial.row.openSearch',
+        labelParams: { command: 'palette.cmd.downloadSheets.label' },
         recheck: true,
         done: (s, ctx) => s.activeModal?.kind === 'commandPalette' || sheetsRequested(s, ctx),
-        ring: () => ['btn-command-palette'],
+        // A different PDF's confirmation blocks Search. Only point at its safe dismissal.
+        reopen: (s) => s.exportPreflight ? 'tutorial.row.closeOtherReview' : null,
+        ring: (s) => s.exportPreflight ? ['preflight-dismiss'] : ['btn-command-palette'],
       },
       {
         id: 'export.chooseCommand',

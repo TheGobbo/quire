@@ -1401,6 +1401,7 @@
   "tutorial.row.openImposeOptions": "Abre Opciones de imposición.",
   "tutorial.row.setSewingMarks": "En {field}, elige {value}.",
   "tutorial.row.openSearch": "Abre la búsqueda.",
+  "tutorial.row.closeOtherReview": "Cierra esta revisión para elegir {command}.",
   "tutorial.row.chooseCommand": "Escribe {value}. Elige {command}.",
   "tutorial.row.downloadAnyway": "Lee las notas. Para una prueba, elige {command}.",
   "tutorial.rowDone": "Hecho",

@@ -1295,6 +1295,25 @@ describe('the step 4 starter on a store holding the real diagnostics', () => {
   });
 });
 
+it('leaves a different PDF review via its dismiss button before asking to reopen Search', () => {
+  const base = freshStudioSlice();
+  const open = row('export.open');
+  const ctx = { starter: base, manifest: M };
+  for (const exportPreflight of [
+    { kind: 'reading' }, { kind: 'imposed', delivery: { type: 'all_signatures_zip' } },
+    { kind: 'imposed', delivery: { type: 'signature', signatureIndex: 0 } },
+  ] as const) {
+    const wrong = { ...base, exportPreflight };
+    expect(open.done(wrong, ctx)).toBe(false);
+    expect(open.reopen!(wrong)).toBe('tutorial.row.closeOtherReview');
+    for (const phone of [true, false]) {
+      expect(open.ring(wrong, { phone })).toEqual(['preflight-dismiss']);
+      expect(open.ring(base, { phone })).toEqual(['btn-command-palette']);
+    }
+  }
+  expect(open.reopen!(base)).toBeNull();
+});
+
 it('asks to reopen the dialog a row works in exactly while its ring points outside that dialog', () => {
   const base = freshStudioSlice();
   const inside: Record<string, Partial<TutorialSlice>> = {
@@ -1302,7 +1321,7 @@ it('asks to reopen the dialog a row works in exactly while its ring points outsi
     'impose.setSewingMarks': { activeModal: { kind: 'imposeOptions' } },
   };
   const rows = STEPS.flatMap((st) => st.rows.map((r, i) => ({ r, opener: st.rows[i - 1] }))).filter(({ r }) => r.reopen);
-  const dialogs = rows.filter(({ r }) => !r.id.startsWith('inspect.') && !r.id.startsWith('endings.'));
+  const dialogs = rows.filter(({ r, opener }) => opener && !r.id.startsWith('inspect.') && !r.id.startsWith('endings.'));
   expect(dialogs.map(({ r }) => r.id)).toEqual(Object.keys(inside));
   for (const { r, opener } of dialogs) {
     // Cancelling leads back through the row that opened the dialog.

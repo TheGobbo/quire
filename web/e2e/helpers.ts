@@ -97,7 +97,7 @@ export async function expectRingOn(page: Page, testId: string) {
           if (ring.childElementCount !== 0 || ring.textContent !== '') return 'ring has content';
           const r = ring.getBoundingClientRect();
           // The ring stays inside the window, so it frames the part of the control on screen.
-          const shown = Array.from(document.querySelectorAll(`[data-testid="${id}"]`))
+          const shown = Array.from(document.querySelectorAll(`[data-testid="${id}"], [data-tutorial-target="${id}"]`))
             .map((el) => el.getBoundingClientRect())
             .filter((b) => b.width > 0 && b.height > 0)
             .map((b) => ({

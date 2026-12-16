@@ -100,6 +100,7 @@ export function ExportPreflightDialog() {
       size="md"
       bodyLayout="document"
       testId="export-preflight-dialog"
+      dismissTutorialTarget="preflight-dismiss"
       confirm
       footer={
         <>
