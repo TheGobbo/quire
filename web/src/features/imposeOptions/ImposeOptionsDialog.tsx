@@ -7,6 +7,7 @@ import {
 import { matchedSheetPresetId, SHEET_PRESETS } from '@/client/sheetPresets';
 import type {
   ImpositionFormat,
+  ImpositionPreviewQuery,
   SewingMarksMode,
 } from '@/client/types';
 import { isSheetImpositionOnlyWarning } from '@/features/panels/inspectorWarnings';
@@ -262,23 +263,31 @@ export function ImposeOptionsDialog() {
   const [renderedView, setRenderedView] = useState<ImposePreviewTab>('signatures');
 
   const isCreep = renderedView === 'creep';
-  const livePreview = useImpositionPreview(
-    imposeOptionsOpen ? imp ?? null : null,
-    {
-      logical_pages: logicalPages,
-      source_page_w_mm: sourcePage?.trim_width_mm ?? null,
-      source_page_h_mm: sourcePage?.trim_height_mm ?? null,
-      upright_source: uprightSource,
-      caliper_mm: isCreep && trialCaliperMm !== null ? trialCaliperMm : caliperMm,
-      margin_inner_mm: marginInnerMm,
-      margin_outer_mm: capabilities.can_typeset && layout ? layout.margin_outer_mm : null,
-      is_back: !isCreep && side === 'back',
-      sheet_target: isCreep ? 'innermost_of_largest' : innerSheet ? 'innermost' : undefined,
-      include_light_table: renderedView === 'duplex',
-    },
-    // Only the compiled book knows which versos and inserted leaves are blank.
-    pdf || compiledTotalPages ? activeVolumeId : undefined,
+  const previewQuery: ImpositionPreviewQuery = {
+    logical_pages: logicalPages,
+    source_page_w_mm: sourcePage?.trim_width_mm ?? null,
+    source_page_h_mm: sourcePage?.trim_height_mm ?? null,
+    upright_source: uprightSource,
+    caliper_mm: caliperMm,
+    margin_inner_mm: marginInnerMm,
+    margin_outer_mm: capabilities.can_typeset && layout ? layout.margin_outer_mm : null,
+    is_back: !isCreep && side === 'back',
+    sheet_target: isCreep ? 'innermost_of_largest' : innerSheet ? 'innermost' : undefined,
+    include_light_table: renderedView === 'duplex',
+  };
+  // Only the compiled book knows which versos and inserted leaves are blank.
+  const previewSource = pdf || compiledTotalPages ? activeVolumeId : undefined;
+  const livePreview = useImpositionPreview(imposeOptionsOpen ? imp ?? null : null, previewQuery, previewSource);
+  // Paper on trial changes only the Creep figure. Settings and warnings keep describing the book.
+  const onTrial = isCreep && trialCaliperMm !== null;
+  const trialPreview = useImpositionPreview(
+    imposeOptionsOpen && onTrial ? imp ?? null : null,
+    { ...previewQuery, caliper_mm: trialCaliperMm ?? caliperMm },
+    previewSource,
   );
+  const figurePreview = onTrial
+    ? { ...trialPreview, preview: trialPreview.preview ?? livePreview.preview }
+    : livePreview;
 
   const sheetsPerSig = livePreview.preview?.plan.sheets_per_sig.length
     ? livePreview.preview.plan.sheets_per_sig
@@ -489,7 +498,7 @@ export function ImposeOptionsDialog() {
   const tutorialWantsMarks =
     tutorialStep !== null && STEPS[tutorialStep]?.id === 'impose';
 
-  const stale = renderedView !== 'signatures' && !livePreview.fresh && !livePreview.error;
+  const stale = renderedView !== 'signatures' && !figurePreview.fresh && !figurePreview.error;
 
   return (
     <QOptionsDialog<ImposeOptionsFormValues, ImposePreviewLink, ImposePreviewTab>
@@ -564,9 +573,9 @@ export function ImposeOptionsDialog() {
             ctx,
             imp,
             bounds: effectiveBounds,
-            preview: livePreview.preview,
-            previewError: livePreview.error,
-            onRetry: livePreview.retry,
+            preview: figurePreview.preview,
+            previewError: figurePreview.error,
+            onRetry: figurePreview.retry,
             summary,
             sheetsPerSig,
             caliperMm,
