@@ -2,7 +2,7 @@
 //! remain after current.quire is replaced. Unpublished writes remove only the
 //! checkpoints created by this attempt, keeping the previous restore points.
 use super::{
-    BookshelfEntry, HostOpError, MAX_CHECKPOINTS, list_checkpoints, prune_old_checkpoints,
+    BookshelfEntry, HostOpError, checkpoint_retention, list_checkpoints, prune_old_checkpoints,
     unique_checkpoint_name,
 };
 use crate::host::{BackupFile, PendingFile, atomic_write};
@@ -50,10 +50,13 @@ impl<'a> PendingSave<'a> {
         current: Option<PendingFile>,
     ) -> Result<BookshelfEntry, HostOpError> {
         let dir = self.dir.join("checkpoints");
-        entry.checkpoints = list_checkpoints(&dir);
-        if !self.checkpoints.is_empty() {
-            entry.checkpoints.truncate(MAX_CHECKPOINTS);
-        }
+        let names = list_checkpoints(&dir);
+        let (retained, obsolete) = if self.checkpoints.is_empty() {
+            (names, Vec::new())
+        } else {
+            checkpoint_retention(names)
+        };
+        entry.checkpoints = retained;
         let bytes =
             serde_json::to_vec_pretty(&entry).map_err(|e| HostOpError::io(e.to_string()))?;
         let meta = self.dir.join("meta.json");
@@ -79,8 +82,8 @@ impl<'a> PendingSave<'a> {
             return Err(error);
         }
         self.published = true;
-        if !self.checkpoints.is_empty() {
-            prune_old_checkpoints(&dir, MAX_CHECKPOINTS);
+        if !obsolete.is_empty() {
+            prune_old_checkpoints(&dir, obsolete);
             entry.checkpoints = list_checkpoints(&dir);
         }
         Ok(entry)

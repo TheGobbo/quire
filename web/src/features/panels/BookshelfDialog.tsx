@@ -55,7 +55,10 @@ function parseCheckpointName(base: string): { unixSeconds: number; tag: string |
     return { unixSeconds: Date.UTC(y, mo - 1, d, h, mi, sec) / 1000, tag: dated[7] ?? null };
   }
   const cp = /^cp-(\d+)-(?:\d+-)?(.+)$/.exec(base);
-  return cp ? { unixSeconds: Number(cp[1]), tag: cp[2] === 'auto' ? null : cp[2] } : null;
+  if (!cp) return null;
+  // The shelf reserves "auto" for rolling history and escapes the same user label.
+  const tag = cp[2] === 'auto' ? null : cp[2] === '_auto' ? 'auto' : cp[2];
+  return { unixSeconds: Number(cp[1]), tag };
 }
 
 function formatCheckpointLabel(raw: string, includeSeconds: boolean, stamp: StampFormat): string {
