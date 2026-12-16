@@ -58,9 +58,9 @@
           ]
         },
         {
-          "pattern": "(?:^|[.!?;:]\\s+|[¡¿«(]\\s*|,\\s+|(?<![\\p{L}\\p{N}])(?:no|y|o)\\s+)(?:Abra|Ábra|Elija|Elíja|Seleccione|Haga|Use|Úse|Utilice|Guarde|Guárde|Cierre|Ciérre|Pulse|Púlse|Arrastre|Pruebe|Pruébe|Compruebe|Verifique|Revise|Revíse|Añada|Agregue|Elimine|Quite|Quíte|Cambie|Cámbie|Modifique|Aumente|Reduzca|Disminuya|Active|Desactive|Descargue|Importe|Exporte|Aplique|Aplíque|Copie|Cópie|Pegue|Pégue|Busque|Búsque|Escriba|Escríba|Introduzca|Ingrese|Mantenga|Deje|Déje|Vuelva|Intente|Inténte|Edite|Edíte|Cree|Mueva|Muéva|Recargue|Actualice|Configure|Establezca|Consulte|Reemplace|Combine|Divida|Separe|Suba|Confirme|Imprima|Espere)(?:l[oa]s?|les?|se)?(?![\\p{L}\\p{N}])",
+          "pattern": "(?:^|[.!?;:]\\s+|[¡¿«(]\\s*|,\\s+|(?<![\\p{L}\\p{N}])(?:no|y|e|o)\\s+)(?:Abra|Ábra|Elija|Elíja|Seleccione|Haga|Use|Úse|Utilice|Guarde|Guárde|Cierre|Ciérre|Pulse|Púlse|Arrastre|Pruebe|Pruébe|Compruebe|Verifique|Revise|Revíse|Añada|Agregue|Elimine|Quite|Quíte|Cambie|Cámbie|Modifique|Aumente|Reduzca|Disminuya|Active|Desactive|Descargue|Importe|Exporte|Aplique|Aplíque|Copie|Cópie|Pegue|Pégue|Busque|Búsque|Escriba|Escríba|Introduzca|Ingrese|Mantenga|Deje|Déje|Vuelva|Intente|Inténte|Edite|Edíte|Cree|Mueva|Muéva|Recargue|Actualice|Configure|Establezca|Consulte|Reemplace|Combine|Divida|Separe|Suba|Confirme|Imprima|Espere)(?:l[oa]s?|les?|se)?(?![\\p{L}\\p{N}])",
           "match": "regex",
-          "reason": "Use informal tú imperatives (abre, elige, guarda, usa), not formal usted imperatives.",
+          "reason": "Use informal tú imperatives (abre, elige, guarda, usa), not formal usted imperatives. (If a future string uses a valid 3rd-person subjunctive or noun phrase such as 'para que no cambie' or 'apertura y cierre', exempt that exact phrase with allowPhrases.)",
           "rejects": [
             "Use otra fuente",
             "¡Guarde ahora!",
@@ -68,7 +68,7 @@
             "Para continuar, elija otro formato",
             "Inténtelo de nuevo",
             "No use ese valor",
-            "Ajusta el margen y imprima",
+            "Ajusta el margen e imprima",
             "Guardar; confirme primero",
             "(Use un archivo EPUB)"
           ]
@@ -2598,12 +2598,13 @@
             ]
           },
           {
-            "pattern": "kurze[nr]?\\s+(?:Kapitel-)?Schlussseiten?",
+            "pattern": "kurze[nr]?\\s+(?:Kapitel-?)?Schlussseiten?",
             "match": "wordRegex",
             "reason": "'Schlussseite' is the End-of-Book page; use 'kurzes Kapitelende' / 'kurze Kapitelenden' for short trailing chapter pages.",
             "rejects": [
               "Kurze Schlussseiten",
               "Keine kurzen Kapitel-Schlussseiten",
+              "Kurze Kapitelschlussseiten",
               "1 kurze Schlussseite"
             ]
           }
@@ -2877,7 +2878,8 @@
             ]
           }
         ]
-      }
+      },
+      "notes": "English occasionally refers to a part/volume divider as a 'half-title divider', whereas non-English locales keep 'falso-rosto'/'Portadilla'/'Faux-titre'/'Schmutztitel' strictly for front-matter half-title pages to avoid ambiguity."
     },
     {
       "id": "end-page",
@@ -3709,11 +3711,12 @@
             ]
           },
           {
-            "pattern": "Bogenpl(?:an|äne?n?)",
+            "pattern": "Bogenpl(?:an(?:e?s)?|äne?n?)",
             "match": "wordRegex",
             "reason": "Use 'Lagenfolge' / 'Lagenfolgen' consistently for custom signature schedules.",
             "rejects": [
               "Bogenplan bearbeiten",
+              "Größe des Bogenplans",
               "benutzerdefinierte Bogenpläne",
               "mit eigenen Bogenplänen"
             ]
