@@ -1,16 +1,15 @@
 import {
   createContext,
   type ReactNode,
-  type RefObject,
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from 'react';
 import type { StoreApi } from 'zustand/vanilla';
-import { bookFilesAllowed, canReceiveBookFiles } from '@/features/BookFileInput';
 import { useNudgePreview } from '@/features/inspector/useNudgePreview';
 import { detectVisitorPlatform } from '@/features/panels/visitorPlatform';
 import { type StudioStore, useStudioSelector, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
@@ -18,10 +17,11 @@ import { modalDialogOpen, useCoarsePointer, useMediaQuery, usePhoneLayout } from
 import { prefersReducedMotion } from './confetti';
 import { preloadConfettiSound, primeConfettiSound, releaseConfettiSound } from './confettiSound';
 import { useGuideDialogs } from './dialogPresence';
+import { quoteExample } from './editEvidence';
 import { lessonResult } from './lessonResults';
 import { useParagraphPractice, type ParagraphPractice } from './useParagraphPractice';
 import { SAMPLE_MANIFEST } from './manifest';
-import { checkRows, type RowProgress, STEPS, type TutorialStep } from './steps';
+import { breakExamples, checkRows, type RowProgress, showSewingMarks, STEPS, type TutorialStep } from './steps';
 import type { Orientation } from './Orientation';
 import type { GuideActions, GuideState } from './tutorialView';
 
@@ -87,6 +87,11 @@ export function placeGuide(p: PlacementInput): GuidePlacement {
 /** Undo and Redo hold the text write queue even for a settings change with no busy overlay. */
 function bookChanging(s: StudioStore): boolean {
   return s.openingProject || s.structuralBusy || s.textRewrite !== null;
+}
+
+function canReturnHome(s: StudioStore): boolean {
+  return s.tutorialStep === STEPS.length && !bookChanging(s) && !s.pendingReplace &&
+    !s.activeModal && s.compileState !== 'compiling' && s.compileState !== 'imposing';
 }
 
 function sameVisit(
@@ -167,7 +172,6 @@ export interface TutorialRuntime {
   /** Identity of the finish celebration while it plays, else null. */
   burst: number | null;
   endBurst: () => void;
-  pickerRef: RefObject<HTMLInputElement | null>;
   /** Called by lazy tutorial surfaces after mounting so pending step/fold focus lands once ready. */
   notifySurfaceMount: () => void;
 }
@@ -228,8 +232,11 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
   const roomy = useMediaQuery('(min-width: 1121px)');
   const beside = useMediaQuery('(min-width: 1121px) and (min-height: 701px)');
   const finish = active && index === STEPS.length;
-  const { modal, fileSurface } = useGuideDialogs(active, finish);
-  const canImport = useStudioSelector((s) => finish && bookFilesAllowed(s, fileSurface));
+  // Keep the intro and its Cancel button mounted behind their own confirmation.
+  const removing = useStudioSelector((s) => active && s.activeModal?.kind === 'tutorialRemove');
+  const modal = useGuideDialogs(active && !removing);
+  const canLeave = useStudioSelector(canReturnHome);
+  const exported = useStudioSelector((s) => finish && s.exportedImposedPdfCount > 0);
 
   const [shortInspector, setShortInspector] = useState(false);
   const [folded, setFolded] = useState(false);
@@ -357,8 +364,30 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
   const latched = needsCheck ? completed - 1 : completed;
   const skipped = current?.skipped ?? NO_ROWS;
   const result = step && current ? lessonResult(step, current, current.reviewedThrough) : null;
-  const breaks = useStudioSelector((s) =>
-    result === 'tutorial.result.break' ? s.diagnostics?.widows_and_orphans : undefined);
+  const { breakDiagnostics, breakPage } = useStudioShallow((s) => ({
+    breakDiagnostics: result === 'tutorial.result.break' ? s.diagnostics : null,
+    breakPage: result === 'tutorial.result.break' ? s.activeSpreadPage : 0,
+  }));
+  const breaks = useMemo(() => breakDiagnostics ? breakExamples(breakDiagnostics, breakPage) : undefined,
+    [breakDiagnostics, breakPage]);
+  const markedLine = breaks?.find((issue) => issue.bounds);
+  const { chapter, reviewing, options } = useStudioShallow((s) => ({
+    chapter: step?.id === 'edit' ? s.activeChapter : null,
+    reviewing: step?.id === 'edit' && s.canvasView === 'edit' && s.rightToolPanel === 'smart',
+    options: active ? s.activeModal?.kind : undefined,
+  }));
+  const quotes = chapter && current ? quoteExample(current.starter.activeChapter, chapter, result === 'tutorial.result.edit') : undefined;
+
+  const hasMarker = chapter?.blocks.some((block) =>
+    block.index === SAMPLE_MANIFEST.targets.markerBlock && block.text === SAMPLE_MANIFEST.markerParagraph);
+
+  // Reveal the fold once. Turning a sheet while reading the result must still work.
+  useLayoutEffect(() => {
+    if (result !== 'tutorial.result.impose') return;
+    const s = store.getState();
+    if (s.tutorialStep === index && s.tutorialRunId === tutorialRunId) showSewingMarks(s, SAMPLE_MANIFEST);
+  }, [result, store, index, tutorialRunId]);
+
   const nextCue = !!(orientation || result) && !listOpen && !changingBook;
   const practice = useParagraphPractice(!starting && step?.rows[latched]?.id === 'edit.fixParagraph');
   // A phone bar replaces the guide, but Save and Return are still the learner's next targets.
@@ -366,7 +395,7 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
   const savingMarker = phoneKeyBarActive && step?.rows[latched]?.id === 'edit.fixParagraph';
   // A raised guide covers the action beneath it. A top-layer ring would frame the guide's own controls.
   const ringOn =
-    step !== null && !starting && !listOpen && !expanded && (placement.surface !== 'none' || savingMarker || returnToSheet);
+    step !== null && !starting && !removing && !listOpen && !expanded && (placement.surface !== 'none' || savingMarker || returnToSheet);
 
   // Leave focus in a dialog, a field being edited, or a spotlight target.
   // A fold from inside the dock hands focus to the strip's Expand button once the strip shows,
@@ -448,7 +477,6 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [active, listOpen, expanded, placement.surface, store, foldFromDock]);
 
-  const pickerRef = useRef<HTMLInputElement | null>(null);
   const navigate = useCallback(
     (to: number | null) => {
       setOpening(null);
@@ -491,6 +519,12 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
         if (practice.phase === 'remove') practice.selectMarker();
         setLocate((id) => id + 1);
       },
+      showLines: markedLine && !modal ? () => {
+        const s = store.getState();
+        if (!current || !sameVisit(s, current.starter) || s.diagnostics !== breakDiagnostics) return;
+        s.jumpToSpreadPage(markedLine.page, markedLine.node_id ?? undefined, markedLine.block_index ?? undefined);
+        s.showBreakLines();
+      } : undefined,
       close: () => navigate(null),
       toggleList: () => setListOpen((open) => !open),
       jump: navigate,
@@ -498,14 +532,13 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
         keepGuideFocus();
         finishTutorial();
       },
-      importFile: !canImport ? undefined : () => {
-        // A dialog can change before the guide's next frame.
-        if (!pickerRef.current || !canReceiveBookFiles(store.getState())) return;
-        pickerRef.current.click();
-        finishTutorial();
+      bookshelf: modal || !canLeave ? undefined : () => {
+        const s = store.getState();
+        if (!canReturnHome(s) || modalDialogOpen()) return;
+        s.requestCloseProject();
       },
     }),
-    [index, navigate, finishTutorial, canImport, store, orientation, current, result, step, expanded, practice],
+    [index, navigate, finishTutorial, modal, canLeave, store, orientation, current, result, step, expanded, practice, breakDiagnostics, markedLine],
   );
 
   const unfoldable = folded && !modal && (phone || (!inspectorOpen && (!editReviewOpen || roomy)));
@@ -521,11 +554,14 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
     expanded,
     ringOn,
     returnToSheet,
-    orientation,
+    orientation: removing ? null : orientation,
     nextCue,
     locate,
     practice,
-    state: { index, latched, skipped, listOpen, coarse, mac, orientation, result, breaks, practice: practice.phase, changingBook },
+    state: {
+      index, latched, skipped, listOpen, coarse, mac, orientation, result, breaks,
+      practice: practice.phase, changingBook, quotes, hasMarker, reviewing, options, exported,
+    },
     actions,
     expand: () => {
       // Unfolding re-enters the same step, including when a sheet opens above the strip.
@@ -541,7 +577,6 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
     fold: foldFromDock,
     burst,
     endBurst,
-    pickerRef,
     notifySurfaceMount,
   };
 

@@ -9,6 +9,7 @@ import { entryFact, joinMeta } from './entryMeta';
 import type { GridBook } from './landingModel';
 import styles from './StudioLanding.module.css';
 import { TitleLeaf } from './TitleLeaf';
+import { TutorialRemoval } from './TutorialRemoval';
 
 /** Read only visible covers. A missing or unreadable cover leaves the title in place. */
 function SavedCover({ entry }: { entry: GridBook['entry'] }) {
@@ -103,12 +104,13 @@ export function TutorialCard({ progress }: { progress: TutorialProgress }) {
             variant="ghost"
             size="xs"
             icon={<RotateCcw size={16} />}
-            className={styles.restart}
+            className={styles.cardAction}
             ariaLabel={t('bookshelf.tutorialRestart')}
             title={t('bookshelf.tutorialRestart')}
             testId="welcome-tutorial-restart"
             onClick={() => setTutorialConfirmOpen(true)}
           />
+          <TutorialRemoval />
         </div>
         <div className={styles.line2}>
           <p className={styles.meta}>

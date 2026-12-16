@@ -1,5 +1,4 @@
 import { type RefObject, useEffect, useLayoutEffect, useRef } from 'react';
-import { BookFileInput } from '@/features/BookFileInput';
 import { useI18n } from '@/i18n';
 import { useTopLayer } from '@/ui';
 import { TutorialBurst } from './TutorialBurst';
@@ -90,11 +89,10 @@ export function TutorialBottom() {
 
 /**
  * Hosted inside the always-mounted `tutorial-layer-host` container so open dialogs keep it usable:
- * the ring, the strip at a dialog's foot, the finish celebration, and the Finish card's file
- * picker, which must outlive the tutorial it closes.
+ * the ring, the strip at a dialog's foot and the finish celebration.
  */
 export function TutorialLayer() {
-  const { placement, pickerRef, burst, endBurst, notifySurfaceMount } = useTutorial();
+  const { placement, burst, endBurst, notifySurfaceMount } = useTutorial();
   useEffect(() => {
     notifySurfaceMount();
   }, [notifySurfaceMount]);
@@ -103,7 +101,6 @@ export function TutorialLayer() {
       <TutorialRing />
       {burst !== null && <TutorialBurst key={burst} onDone={endBurst} />}
       {placement.surface === 'strip' && placement.stripLayer && <TutorialStrip layered />}
-      <BookFileInput ref={pickerRef} testId="tutorial-input-file" />
     </>
   );
 }

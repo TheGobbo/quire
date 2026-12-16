@@ -470,7 +470,7 @@ export async function failNextWorkerCallWithOom(page: Page, method: string) {
 }
 
 /**
- * A completed step waits with every earned mark visible. Only the learner advances.
+ * A completed step waits for the learner. The pinned card shows its result without row marks.
  */
 export async function expectTutorialStepDone(page: Page, step: number) {
   const studio = page.locator('[data-quire-studio]');
@@ -478,7 +478,8 @@ export async function expectTutorialStepDone(page: Page, step: number) {
   const marks = page.locator(
     '[data-testid="tutorial-dock"] [data-testid^="tutorial-row-"], [data-testid="tutorial-pips"] [data-state]',
   );
-  await expect.poll(() => marks.evaluateAll((nodes) =>
+  const pinned = page.getByTestId('tutorial-pin').getByTestId('tutorial-result');
+  await expect.poll(async () => (await pinned.isVisible()) || marks.evaluateAll((nodes) =>
     nodes.length > 0 && nodes.every((el) => el.getAttribute('data-state') === 'done'),
   ), { timeout: 30_000 }).toBe(true);
   await expectRingOn(page, 'tutorial-next');
@@ -543,11 +544,21 @@ export async function exerciseWidows(page: Page, expectedPages?: readonly [numbe
       await expect(id(`widow-page-${i}`)).toContainText(String(expected));
     }
   }
-  await follow('widow-page-0');
+  // The unedited sample has earlier isolated lines. The guided pair is the same on a direct jump.
+  const example = page.getByTestId(/^widow-page-/).filter({ hasText: /\b26\b/ });
+  await expect(example).toHaveCount(1);
+  await follow((await example.getAttribute('data-testid'))!);
   await expect(studio).toHaveAttribute('data-quire-canvas-view', 'spread');
   const spreadPage = () => page.evaluate(() => window.__quireAgent.getCraftTelemetry().activeSpreadPage);
   const affected = await spreadPage();
   expect(affected).toBeGreaterThan(1);
+  if (expectedPages) {
+    for (const kind of ['widow', 'orphan']) {
+      await expect(page.locator(`[data-break-wash="${kind}"]`)).toHaveCount(1);
+    }
+    await id('tutorial-show-lines').click();
+    await expect.poll(spreadPage).toBe(affected);
+  }
   if (phone) await follow('phone-return-back');
   await follow('tutorial-next');
   if (phone) {
@@ -558,6 +569,7 @@ export async function exerciseWidows(page: Page, expectedPages?: readonly [numbe
   await follow('ribbon-compile-book');
   await expect(studio).toHaveAttribute('data-quire-widows', '0', { timeout: 40_000 });
   await expect.poll(spreadPage).toBe(affected);
+  await expect(page.locator('[data-break-wash]')).toHaveCount(0);
   await follow('tutorial-next');
   if (phone) await follow('status-inspector-toggle');
   await expectRingOn(page, 'inspector-tab-trailing');

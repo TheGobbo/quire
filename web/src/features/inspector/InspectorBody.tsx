@@ -110,6 +110,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     selectNode,
     jumpToBlock,
     jumpToSpreadPage,
+    showBreakLines,
     setAssetsOpen,
     setSignaturesDialogOpen,
     selectVolume,
@@ -155,6 +156,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     selectNode: s.selectNode,
     jumpToBlock: s.jumpToBlock,
     jumpToSpreadPage: s.jumpToSpreadPage,
+    showBreakLines: s.showBreakLines,
     setAssetsOpen: s.setAssetsOpen,
     setSignaturesDialogOpen: s.setSignaturesDialogOpen,
     selectVolume: s.selectVolume,
@@ -651,6 +653,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
                           data-q-tip={t('images.showInSpread')}
                           onClick={() => {
                             jumpToSpreadPage(item.page, item.node_id ?? undefined, item.block_index ?? undefined);
+                            showBreakLines();
                             enterPhonePeek(
                               widows.map((w, row) => ({
                                 kind: 'spread', page: w.page, nodeId: w.node_id ?? undefined,

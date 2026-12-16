@@ -52,6 +52,7 @@ import {
   usePillMoreSheet,
   ZoomControls,
 } from './CanvasPill';
+import { BreakWash } from './BreakWash';
 import { PdfDocumentError, PdfPageCanvas, usePdfDocument, usePdfPageSize } from './PdfPageCanvas';
 import { PdfPreviewNotice } from './PdfPreviewNotice';
 import {
@@ -493,7 +494,10 @@ function SpreadLayoutToggle({
   );
 }
 
-export function SpreadView() {
+export function SpreadView({ markBreaks = false }: {
+  /** Keep the widows and orphans marked on every spread opened while this is set. */
+  markBreaks?: boolean;
+}) {
   const {
     compiledPdfBytes,
     isPdfProject,
@@ -531,6 +535,7 @@ export function SpreadView() {
         numPages={numPages}
         skippedImagePages={skippedImagePages}
         missingResource={missingResource}
+        markBreaks={markBreaks}
       />
     );
   }
@@ -552,13 +557,14 @@ function specialPageDesignTarget(
 }
 
 function CompiledSpread({
-  doc, numPages, skippedImagePages, missingResource, reload,
+  doc, numPages, skippedImagePages, missingResource, reload, markBreaks,
 }: {
   doc: PDFDocumentProxy;
   reload: () => void;
   numPages: number;
   skippedImagePages?: ReadonlySet<number>;
   missingResource?: boolean;
+  markBreaks: boolean;
 }) {
   const { t } = useI18n();
   const store = useStudioStoreApi();
@@ -584,6 +590,10 @@ function CompiledSpread({
     ribbonSheetOpen: s.ribbonSheetOpen,
     leftPaneOpen: s.leftPaneOpen,
   }));
+  // An Inspector link marks the spread itself, so a guide opening on it must not restart the mark.
+  useEffect(() => {
+    if (markBreaks && !store.getState().breakCue) store.getState().showBreakLines();
+  }, [markBreaks, store, activeSpreadPage, diagnostics]);
   const [testPrintOpen, setTestPrintOpen] = useState(false);
   const [testPrintMounted, setTestPrintMounted] = useState(false);
   const openTestPrint = useCallback(() => {
@@ -648,6 +658,7 @@ function CompiledSpread({
         scale={s}
         maxWidth={Math.round(pageSize.width * s)}
         maxHeight={Math.round(pageSize.height * s)}
+        overlay={<BreakWash page={p} />}
       />
     ),
     [doc, pageSize, reload],

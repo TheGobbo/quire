@@ -500,7 +500,8 @@ test.describe('Mobile & phone UX invariants', () => {
     await expectTutorialStepDone(page, 7);
     await step(8);
     await expect(page.getByTestId('command-palette')).toHaveCount(0);
-    await expect(strip.getByTestId('tutorial-finish-done')).toBeVisible();
+    await expect(strip.getByTestId('tutorial-finish-shelf')).toBeVisible();
+    await expect(strip.getByTestId('tutorial-finish-explore')).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(sheet).toBeHidden();
     await expect(page.getByTestId('tutorial-finish')).toBeVisible();
@@ -879,7 +880,7 @@ test.describe('Mobile & phone UX invariants', () => {
       await startTutorialFromWelcome(page);
       await expect(page.getByTestId('preview-svg-page-1')).toBeVisible({ timeout: 30_000 });
 
-      // On a coarse pointer the finish card points at the Search button, not a Ctrl+K key.
+      // A skipped download does not promise a PDF. Both exits stay reachable on touch.
       const studio = page.locator('[data-quire-studio]');
       for (let step = 2; step <= TUTORIAL_STEP_COUNT + 1; step++) {
         await page.getByTestId('tutorial-next').click();
@@ -889,7 +890,9 @@ test.describe('Mobile & phone UX invariants', () => {
       await expect(finish).toBeVisible();
       await expect(finish.locator('kbd')).toHaveCount(0);
       await expect(finish).not.toContainText('Ctrl+K');
-      await expect(finish).toContainText('Find Feature or Setting');
+      await expect(finish).not.toContainText('PDF');
+      await expect(page.getByTestId('tutorial-finish-shelf')).toBeInViewport();
+      await expect(page.getByTestId('tutorial-finish-explore')).toBeInViewport();
       await closeTutorialGuide(page);
       // The export step left the Sheets view open; the checks below read the Spread pill.
       await page.getByTestId('view-mode-spread').click();

@@ -9,7 +9,7 @@
   --x-art-w-sm: 92px;
   --x-art-h-sm: 70px;
   --x-start-min: 208px;
-  --x-restart-h: max(var(--q-action-h-compact), var(--q-hit-min));
+  --x-card-action-h: max(var(--q-action-h-compact), var(--q-hit-min));
   --x-compact-cover-h: 192px;
   --x-chips-w: 320px;
   --x-cover-ratio: 4 / 5;
@@ -280,9 +280,9 @@
   box-shadow: var(--q-focus-shadow);
 }
 
-/* Reserve space for Restart on each book only when the tutorial is present. */
-.grid:has(.restart) {
-  --x-title-h: var(--x-restart-h);
+/* Reserve space for the card actions on each book only when the tutorial is present. */
+.grid:has(.cardAction) {
+  --x-title-h: var(--x-card-action-h);
 }
 
 .foot {
@@ -366,27 +366,34 @@
   color: var(--q-accent-hover);
 }
 
-/* Keep Restart clear of the stretched Continue target on touch screens. */
-.card .line .restart {
+/* Keep Restart and Remove clear of the stretched Continue target on touch screens. */
+.card .line .cardAction {
   position: relative;
   z-index: 1;
   flex: none;
-  width: var(--x-restart-h);
-  min-width: var(--x-restart-h);
-  height: var(--x-restart-h);
-  min-height: var(--x-restart-h);
-  margin-inline-end: calc(-1 * var(--q-space-1));
+  width: var(--x-card-action-h);
+  min-width: var(--x-card-action-h);
+  height: var(--x-card-action-h);
+  min-height: var(--x-card-action-h);
   padding: 0;
   color: var(--q-ink-muted);
 }
 
-.card .line .restart svg {
+.card .line .cardAction:last-child {
+  margin-inline-end: calc(-1 * var(--q-space-1));
+}
+
+.card .line .cardAction + .cardAction {
+  margin-inline-start: calc(-1 * var(--q-space-2));
+}
+
+.card .line .cardAction svg {
   width: var(--q-icon-size);
   height: var(--q-icon-size);
   color: currentColor;
 }
 
-.card .line .restart:hover {
+.card .line .cardAction:hover {
   color: var(--q-ink-primary);
 }
 
@@ -1030,4 +1037,10 @@
     flex-direction: column;
     align-items: stretch;
   }
+}
+
+.removeBody {
+  margin: 0;
+  font-size: var(--q-text-md);
+  color: var(--q-ink-secondary);
 }

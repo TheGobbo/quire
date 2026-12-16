@@ -5,12 +5,17 @@ import styles from './Tutorial.module.css';
 
 export type Orientation = 'intro' | 'map' | null;
 
-export function OrientationCard({ stage, touch }: { stage: NonNullable<Orientation>; touch: boolean }) {
+export function OrientationCard({ stage, touch, suspended }: {
+  stage: NonNullable<Orientation>;
+  touch: boolean;
+  suspended: boolean;
+}) {
   const { t } = useI18n();
   const card = useRef<HTMLDivElement>(null);
 
   // Only the illuminated guide takes input. Do not change a sibling already owned by a modal.
   useLayoutEffect(() => {
+    if (suspended) return;
     const guide = card.current?.closest('[data-tutorial-guide]');
     const shell = guide?.closest('[data-quire-studio]');
     if (!guide || !shell) return;
@@ -24,7 +29,7 @@ export function OrientationCard({ stage, touch }: { stage: NonNullable<Orientati
       }
     }
     return () => { for (const el of background) el.inert = false; };
-  }, []);
+  }, [suspended]);
 
   return (
     <div ref={card} data-q-modal-shortcuts="" data-testid="tutorial-orientation" data-stage={stage} aria-live="polite">

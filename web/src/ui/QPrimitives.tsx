@@ -1,7 +1,7 @@
 import { createPortal } from 'react-dom';
 import { ChevronRight, X } from './icons';
 import React, { useEffect, useEffectEvent, useLayoutEffect, useRef } from 'react';
-import { firstDialogTabStop, isUsableFocusTarget, MODAL_LAYER_QUERY, MODAL_QUERY } from './dialogFocus';
+import { firstDialogTabStop, isDialogPlaceholder, isUsableFocusTarget, MODAL_LAYER_QUERY, MODAL_QUERY } from './dialogFocus';
 import { useUiLabels } from './labels';
 import { useTopLayer } from './topLayer';
 import btnStyles from './buttons.module.css';
@@ -591,8 +591,7 @@ function useToastPlacement(
       const bodyTop = body?.getBoundingClientRect().top ?? 0;
       // A loading placeholder has no controls yet. Wait for the real footer
       // before deciding whether a previous success must be dismissed.
-      const loading = !footer && body?.childElementCount === 1 &&
-        body.firstElementChild?.getAttribute('aria-busy') === 'true';
+      const loading = isDialogPlaceholder(body, footer);
       const viewport = toastViewport(el);
       const key = [
         viewport.left, viewport.right, viewport.top, viewport.bottom,

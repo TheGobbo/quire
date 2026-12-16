@@ -330,6 +330,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       imposedOutput: null,
       reimposeOwed: false,
       activeSpreadPage: 1,
+      breakCue: null,
       activeSheetIndex: 0,
 
       recoveredDraft: null,
@@ -414,6 +415,16 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       ...render.actions,
     };
   });
+  // Pages turn, chapters open and books recompile through many actions. One rule covers them all,
+  // so a mark never comes back with a spread the reader has already left.
+  store.subscribe((s) => {
+    const cue = s.breakCue;
+    if (cue && (s.canvasView !== 'spread' || s.diagnostics !== cue.diagnostics ||
+      s.activeSpreadPage !== cue.page || s.selectedNodeId !== cue.nodeId)) {
+      store.setState({ breakCue: null });
+    }
+  });
+
   let unsubDocRotation: (() => void) | null = null;
   const attachDocRotation = () => {
     if (unsubDocRotation) return;

@@ -55,6 +55,16 @@ describe('tutorial step starters on a real store', () => {
     expect(latchRows(step('spreads'), 0, get(), ctx)).toBe(1);
   });
 
+  it('the edit lesson opens the first chapter on the page even when entered from Text', async () => {
+    const { get } = await openBook();
+    get().switchCanvasView('edit');
+    get().setPreviewSpreadPage(3);
+    await step('edit').starter(get, M, always);
+    expect(get().canvasView).toBe('spread');
+    expect(get().previewSpreadPage).toBe(1);
+    expect(get().activeChapter?.node_id).toBe(get().structure?.volumes[0]?.first_node);
+  });
+
   it('step 4 starts on the first spread with the inspector closed, so seeing a short page is the learner’s click', async () => {
     const { get } = await openBook();
     await get().compileActiveVolume();

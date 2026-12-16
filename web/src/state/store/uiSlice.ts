@@ -89,9 +89,11 @@ export type UiSliceActions = Pick<
   | 'setSelectedImageAssetId'
   | 'setActiveSpreadPage'
   | 'setPreviewSpreadPage'
+  | 'showBreakLines'
   | 'openSplitEditor'
   | 'closeSplitEditor'
   | 'setTutorialConfirmOpen'
+  | 'setTutorialRemoveOpen'
   | 'setTutorialStep'
   | 'setDismissedOversize'
   | 'setLatestRelease'
@@ -208,6 +210,7 @@ export function createUiSlice(
   // return to the original value while the first request is still pending.
   type LimitChange = { memoryProfile: MemoryProfile } | { maxCompilePagesOverride: number | null };
   let pendingLimit: Promise<boolean> | null = null;
+  let breakCueToken = 0;
   const latest: { profile?: LimitChange; override?: LimitChange } = {};
   const changeLimit = (change: LimitChange) => {
     const key = 'memoryProfile' in change ? 'profile' : 'override';
@@ -817,6 +820,12 @@ export function createUiSlice(
       rt.lastNavSource = 'spread';
       set({ activeSpreadPage: page });
     },
+    showBreakLines: () => {
+      const { canvasView, diagnostics, activeSpreadPage: page, selectedNodeId: nodeId } = get();
+      if (canvasView !== 'spread' || !diagnostics) return;
+      breakCueToken += 1;
+      set({ breakCue: { token: breakCueToken, diagnostics, page, nodeId } });
+    },
     setPreviewSpreadPage: (page: number) => {
       rt.spreadNavSeq += 1;
       rt.lastNavSource = 'spread';
@@ -838,6 +847,10 @@ export function createUiSlice(
     setTutorialConfirmOpen: (open: boolean) =>
       set((s) =>
         open ? { activeModal: { kind: 'tutorialConfirm' } } : closeModalPatch(s, 'tutorialConfirm'),
+      ),
+    setTutorialRemoveOpen: (open: boolean) =>
+      set((s) =>
+        open ? { activeModal: { kind: 'tutorialRemove' } } : closeModalPatch(s, 'tutorialRemove'),
       ),
     setTutorialStep: (step: number | null) => {
       const previous = get().tutorialStep;

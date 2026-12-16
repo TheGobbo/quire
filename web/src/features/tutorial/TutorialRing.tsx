@@ -2,6 +2,7 @@ import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from 're
 import { type StudioStore, useStudioShallow } from '@/state/studioStore';
 import {
   dialogExitButton,
+  isDialogPlaceholder,
   scrollElementIntoContainer,
   type TrackedBox,
   useTopLayer,
@@ -9,7 +10,7 @@ import {
 } from '@/ui';
 import { topModalDialog } from './dialogPresence';
 import { fitRing, useRingRepeat } from './ringFit';
-import type { TutorialSlice } from './steps';
+import type { RingEnv, TutorialRow, TutorialSlice } from './steps';
 import { useTutorial } from './TutorialRuntime';
 import { RingFrame } from './tutorialView';
 import styles from './Tutorial.module.css';
@@ -44,8 +45,8 @@ function ringSlice(s: StudioStore): TutorialSlice {
   };
 }
 
-function shownAndEnabled(el: Element): el is HTMLElement {
-  if (!(el instanceof HTMLElement) || el.matches(':disabled, [aria-disabled="true"]')) return false;
+function isShown(el: Element): el is HTMLElement {
+  if (!(el instanceof HTMLElement)) return false;
   const rect = el.getBoundingClientRect();
   if (rect.width <= 0 || rect.height <= 0) return false;
   return typeof el.checkVisibility !== 'function' || el.checkVisibility({ visibilityProperty: true });
@@ -56,6 +57,8 @@ export interface RingModal<E> {
   contains: (el: E) => boolean;
   /** A confirmation (`data-q-confirm`) or an alert dialog. */
   confirmation: boolean;
+  /** Only a placeholder so far: its controls are on their way. */
+  loading: boolean;
   /** The control that leaves the modal. */
   exit: () => E | null;
 }
@@ -63,54 +66,112 @@ export interface RingModal<E> {
 /**
  * Where the ring goes. A target behind an open modal cannot be touched, so the modal's own exit
  * takes the ring until it closes; a confirmation the row did not ask for gets no ring at all,
- * since its primary button is the destructive or replacing choice.
+ * since its primary button is the destructive or replacing choice. A modal still loading gets none
+ * either: what the row asks for may be about to appear in it.
  */
 export function chooseRing<E>(target: E | null, modal: RingModal<E> | null): E | null {
   if (!modal || (target !== null && modal.contains(target))) return target;
-  return modal.confirmation ? null : modal.exit();
+  return modal.confirmation || modal.loading ? null : modal.exit();
 }
 
-function firstShown(targets: readonly string[]): HTMLElement | null {
+/** A control on screen. One that is not `ready` is disabled, usually by the work it started. */
+interface ShownTarget {
+  el: HTMLElement;
+  ready: boolean;
+}
+
+/**
+ * The best target on screen. Later targets reveal an earlier one that is absent (its tab, its
+ * pane), so a shown but disabled control ends the search: revealing it again leads nowhere.
+ */
+function firstShown(targets: readonly string[]): ShownTarget | null {
   for (const id of targets) {
     const named = document.querySelectorAll(`[data-tutorial-target="${CSS.escape(id)}"]`);
     const candidates = named.length ? named : document.querySelectorAll(`[data-testid="${CSS.escape(id)}"]`);
+    let waiting: HTMLElement | null = null;
     for (const el of candidates) {
       // In a combobox, Enter runs the selected option. Keep guiding the learner to
       // the search field until the requested command is the one Enter would run.
-      if (el.matches('[role="option"][aria-selected="false"]')) continue;
-      if (shownAndEnabled(el)) return el;
+      if (el.matches('[role="option"][aria-selected="false"]') || !isShown(el)) continue;
+      if (!el.matches(':disabled, [aria-disabled="true"]')) return { el, ready: true };
+      waiting ??= el;
     }
+    if (waiting) return { el: waiting, ready: false };
   }
   return null;
 }
 
-/** The first shown, enabled control among `targets`, placed by `chooseRing`. */
-export function resolveRingTarget(targets: readonly string[]): HTMLElement | null {
-  const target = firstShown(targets);
+/**
+ * The control to ring among `targets`, placed by `chooseRing`. Null while the learner has nothing
+ * to touch: no target is on screen, or the one to touch waits for work to finish. `running` says
+ * that work started from a control no longer on screen (see `commandRunning`). A modal in front
+ * of a waiting control still offers its exit.
+ */
+export function resolveRingTarget(targets: readonly string[], running = false): HTMLElement | null {
+  const shown = firstShown(targets);
+  const target = shown?.el ?? null;
   // The phone ribbon leaves the header interactive, but its scrim intercepts
   // the canvas. The navigation drawer likewise covers a page turn.
   const dialog = topModalDialog() ??
     document.querySelector<HTMLElement>('[data-testid="left-pane-drawer"]') ??
     (target?.closest('[data-testid="top-bar"]') ? null : document.getElementById('phone-ribbon-sheet'));
-  if (!dialog) return target;
-  const confirmation = dialog.matches('[role="alertdialog"], [data-q-confirm="true"]');
-  return chooseRing(target, {
+  const confirmation = dialog?.matches('[role="alertdialog"], [data-q-confirm="true"]') ?? false;
+  const chosen = chooseRing(target, dialog && {
     // The guide stays accessible beside a dialog, but never takes precedence over confirmation.
     contains: (el) => dialog.contains(el) ||
       (!confirmation && !!el.closest('[data-tutorial-guide][data-q-persistent-overlay]')),
     confirmation,
+    loading: isDialogPlaceholder(
+      dialog.querySelector('[data-q-dialog-body]'), dialog.querySelector('[data-q-dialog-footer]'),
+    ),
     exit: () => dialogExitButton(dialog) ?? dialog.querySelector<HTMLElement>('[data-testid="left-pane-close"]'),
   });
+  return chosen === target && (running || !shown?.ready) ? null : chosen;
+}
+
+/** Ribbon commands that stay disabled while a book compiles or its sheets are imposed. */
+const OUTPUT_COMMANDS: ReadonlySet<string> = new Set([
+  'ribbon-compile-book',
+  'ribbon-impose-view',
+  'ribbon-impose-download',
+]);
+
+/**
+ * The row's command is already running out of sight. A phone closes the ribbon sheet on a press,
+ * which leaves only the tab on screen: pressing it would reopen the sheet on a disabled command.
+ */
+export function commandRunning(row: Pick<TutorialRow, 'ring'>, slice: TutorialSlice, env: RingEnv): boolean {
+  if (!env.phone || slice.ribbonSheetOpen) return false;
+  if (slice.compileState !== 'compiling' && slice.compileState !== 'imposing') return false;
+  const command = row.ring({ ...slice, ribbonSheetOpen: true }, env)[0];
+  return command !== undefined && OUTPUT_COMMANDS.has(command);
 }
 
 const GLIDE_MS = 320;
 /** A ring that left its target longer ago than this starts fresh at the next one. */
 const GLIDE_WINDOW_MS = 2000;
 
+interface Glide {
+  from: TrackedBox;
+  animation: Animation;
+}
+
 /**
- * Moves a ring that changed target from the old target's box to the new one, so the eye follows
- * it instead of losing it, and holds its landing ping until it arrives. Only a change of `key`
- * glides; a target that scrolls or resizes keeps its ring in step. Reduced motion jumps.
+ * Where a ring resting at `box` is drawn right now: part of the way there while it glides. The
+ * browser eases from `from` to the live resting box, so the same mix gives the painted frame.
+ */
+function drawnBox(box: TrackedBox, glide: Glide | null): TrackedBox {
+  const progress = glide?.animation.effect?.getComputedTiming().progress;
+  if (!glide || progress === null || progress === undefined) return box;
+  const mix = (side: keyof TrackedBox) => glide.from[side] + (box[side] - glide.from[side]) * progress;
+  return { top: mix('top'), left: mix('left'), width: mix('width'), height: mix('height') };
+}
+
+/**
+ * Moves a ring that changed target from where it is drawn to the new target's box, so the eye
+ * follows it instead of losing it, and holds its landing ping until it arrives. Only a change of
+ * target glides; a target that scrolls or resizes keeps its ring in step, also mid-glide. A
+ * target that changes again mid-glide turns the ring from where it is. Reduced motion jumps.
  */
 export function useRingGlide(
   ringRef: RefObject<HTMLElement | null>,
@@ -119,30 +180,37 @@ export function useRingGlide(
   targetRef: RefObject<Element | null>,
 ) {
   const last = useRef<{ rowKey: string; target: Element | null; box: TrackedBox; leftAt: number | null } | null>(null);
+  const glide = useRef<Glide | null>(null);
   useLayoutEffect(() => {
     const el = ringRef.current;
+    const prev = last.current;
     if (!box || rowKey === null || !el) {
-      if (last.current && last.current.leftAt === null) last.current.leftAt = performance.now();
+      if (prev && prev.leftAt === null) {
+        last.current = { ...prev, box: drawnBox(prev.box, glide.current), leftAt: performance.now() };
+        glide.current = null;
+      }
       return;
     }
     // A row can move the guide from a section tab to a field or from search to its result.
     const target = targetRef.current;
-    const prev = last.current;
     last.current = { rowKey, target, box, leftAt: null };
     if (!prev || (prev.rowKey === rowKey && prev.target === target)) return;
+    const from = drawnBox(prev.box, glide.current);
+    glide.current?.animation.cancel();
+    glide.current = null;
     if (prev.leftAt !== null && performance.now() - prev.leftAt > GLIDE_WINDOW_MS) return;
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    const frame = (b: TrackedBox) => ({
-      top: `${b.top}px`,
-      left: `${b.left}px`,
-      width: `${b.width}px`,
-      height: `${b.height}px`,
-    });
     el.style.setProperty('--ring-ping-delay', `${GLIDE_MS}ms`);
-    el.animate([frame(prev.box), frame(box)], {
-      duration: GLIDE_MS,
-      easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)',
-    });
+    // No last frame: the glide ends on the ring's own style, which follows a target still moving.
+    const start = {
+      offset: 0,
+      top: `${from.top}px`,
+      left: `${from.left}px`,
+      width: `${from.width}px`,
+      height: `${from.height}px`,
+    };
+    const animation = el.animate([start], { duration: GLIDE_MS, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)' });
+    glide.current = { from, animation };
   }, [ringRef, box, rowKey, targetRef]);
 }
 
@@ -324,6 +392,7 @@ export function TutorialRing() {
   const targets = returnToSheet ? ['phone-return-back'] : nextCue ? ['next'] : row?.ring(slice, { phone }) ?? [];
   const key = ringOn && targets.length ? `${arrivalKey}:${orientation ?? state.latched}:${targets.join(' ')}` : null;
   const locating = useLocate(locate, key);
+  const running = !returnToSheet && !nextCue && row !== null && commandRunning(row, slice, { phone });
   const ringRef = useRef<HTMLDivElement | null>(null);
   const targetRef = useRef<Element | null>(null);
   // The ring keeps its target scrolled into view inside its own scroller (a dialog that opens
@@ -349,7 +418,7 @@ export function TutorialRing() {
   const shown = useTrackedRect(
     key,
     () => {
-      const target = resolveRingTarget(targets);
+      const target = resolveRingTarget(targets, running);
       targetRef.current = target;
       return target;
     },
