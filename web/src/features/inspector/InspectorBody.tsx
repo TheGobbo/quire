@@ -415,7 +415,9 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     [nudge, nudgeTrailingPages, onSpacingApplied, setInspectorNudgeState],
   );
 
-  const handleTuneChapter = useCallback(
+  // A finding keeps its page in view while the reader adjusts it. Selecting a saved
+  // override follows the chapter, just like selecting it in the outline.
+  const handleTuneFinding = useCallback(
     (nodeId: number, seed?: { leadingDeltaPt: number; trackingEm: number }) => {
       void selectNode(nodeId, false, { stayOnCanvas: true });
       if (seed) {
@@ -425,7 +427,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
           trackingEm: seed.trackingEm,
         });
       }
-      openInspector({ addSections: ['overrides'], reveal: 'overrides' });
+      openInspector({ addSections: ['overrides'] });
     },
     [selectNode, seedInspectorOverride, openInspector],
   );
@@ -596,7 +598,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
                 held={structuralBusy || isCompiling}
                 holdTip={holdTip}
                 onRunNudge={handleRunNudge}
-                onTuneChapter={handleTuneChapter}
+                onTuneChapter={handleTuneFinding}
                 onPeek={phoneMode ? (items, index) => enterPhonePeek(items, index, 'trailing') : undefined}
                 activeSpreadPage={spreadPageForCurrent}
                 resetKey={resetKey}
@@ -687,7 +689,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
                               ariaLabel={t('inspector.overrideTune')}
                               title={t('inspector.overrideTune')}
                               testId={`widow-tune-${idx}`}
-                              onClick={() => handleTuneChapter(nodeId)}
+                              onClick={() => handleTuneFinding(nodeId)}
                             />
                             <QButton
                               variant="ghost"
@@ -759,7 +761,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
                 chapterTitles={chapterTitleById}
                 activeNodes={activeVolNodeSet}
                 resetKey={resetKey}
-                onTuneChapter={handleTuneChapter}
+                onTuneChapter={handleTuneFinding}
                 onPeek={phoneMode ? (items, index) => enterPhonePeek(items, index, 'images') : undefined}
               />
             )}
@@ -789,7 +791,10 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
               changedChapters={changedChapters}
               held={structuralBusy || isCompiling}
               holdTip={holdTip}
-              onTuneChapter={(nodeId) => handleTuneChapter(nodeId)}
+              onTuneChapter={(nodeId) => {
+                void selectNode(nodeId);
+                openInspector({ addSections: ['overrides'] });
+              }}
               resetKey={resetKey}
             />
           </QCollapsibleSection>
@@ -928,7 +933,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
                           <QButton
                             variant="secondary"
                             size="xs"
-                            onClick={() => handleTuneChapter(overrideNode)}
+                            onClick={() => handleTuneFinding(overrideNode)}
                           >
                             {t('inspector.tab.overrides')}
                           </QButton>
