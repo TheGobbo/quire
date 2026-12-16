@@ -23,7 +23,15 @@ import { useTutorialSpacing } from '@/features/tutorial/TutorialRuntime';
 import { useI18n } from '@/i18n';
 import { nodeDisplayTitle } from '@/state/structureTree';
 import { type InspectorPeekItem, type InspectorTabId, useStudioShallow } from '@/state/studioStore';
-import { QBadge, QButton, QCollapsibleSection, QScrollCue, scrollElementIntoContainer, useVerticalScrollEdges } from '@/ui';
+import {
+  QBadge,
+  QButton,
+  QCollapsibleSection,
+  QScrollCue,
+  scrollElementIntoContainer,
+  useKeepInView,
+  useVerticalScrollEdges,
+} from '@/ui';
 import {
   Check,
   Checklist,
@@ -174,6 +182,11 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
   }, []);
   const { canScrollBottom } = useVerticalScrollEdges(scrollerEl);
   const headRefs = useRef<Partial<Record<InspectorTabId, HTMLButtonElement | null>>>({});
+  // A focused control stays clear of its own section's pinned heading.
+  const focusPlacement = useCallback((focused: Element) => ({
+    stickyHeader: Object.values(headRefs.current).find((head) => head !== focused && head?.parentElement?.contains(focused)),
+  }), []);
+  useKeepInView(scrollerEl, focusPlacement);
   const stateCardRef = useRef<HTMLDivElement | null>(null);
   const restoredScrollRef = useRef(false);
   const [nudgeBusyMode, setNudgeBusyMode] = useState<'preview' | 'apply' | null>(null);

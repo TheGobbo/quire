@@ -1,8 +1,24 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it } from 'vitest';
-import { scrollElementIntoContainer } from './scroll';
+import { isInScrollport, scrollElementIntoContainer } from './scroll';
 
 afterEach(() => document.body.replaceChildren());
+
+it('counts an element in its scrollport only while every edge shows inside each clipping ancestor', () => {
+  const dock = document.body.appendChild(document.createElement('aside'));
+  dock.style.overflowY = 'hidden';
+  dock.getBoundingClientRect = () => new DOMRect(0, 80, 300, 400);
+  const stage = dock.appendChild(document.createElement('div'));
+  stage.style.overflowY = 'auto';
+  stage.getBoundingClientRect = () => new DOMRect(0, 100, 300, 500);
+  const row = stage.appendChild(document.createElement('div'));
+  for (const [top, height, inside] of [
+    [100, 40, true], [440, 40, true], [460, 40, false], [90, 40, false], [700, 40, false], [200, 300, false],
+  ] as const) {
+    row.getBoundingClientRect = () => new DOMRect(20, top, 100, height);
+    expect(isInScrollport(row), `${top}+${height}`).toBe(inside);
+  }
+});
 
 it('reveals a link below its own section heading without moving the outer panel', () => {
   const panel = document.body.appendChild(document.createElement('aside'));

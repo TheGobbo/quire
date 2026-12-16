@@ -9,6 +9,7 @@ import {
   buildShortTrailingEpub,
 } from './fixtures';
 import {
+  closeTutorialGuide,
   dismissVisibleNotices,
   expectStill,
   importEpubFromWelcome,
@@ -16,6 +17,7 @@ import {
   openOptionsSection,
   openStudio,
   readDownloadBuffer,
+  startTutorialFromWelcome,
 } from './helpers';
 
 const SAMPLE_EPUB = buildSampleEpub({ chapters: 4, paragraphsPerChapter: 4 });
@@ -1102,6 +1104,58 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
         expect(focused.y + focused.height).toBeLessThanOrEqual((await cue.boundingBox())!.y);
       }
     }
+  });
+
+  test('a focused Inspector field stays in view through resizes and keyboard edits but not against a scroll', async ({
+    page,
+  }) => {
+    await openStudio(page, { width: 1024, height: 768 });
+    await startTutorialFromWelcome(page);
+    await closeTutorialGuide(page);
+    await page.getByRole('treeitem', { name: /Chapter II\b/ }).first().click();
+    await page.getByTestId('status-inspector-toggle').click();
+    const body = page.getByTestId('craft-inspector-body');
+    const head = page.getByTestId('inspector-tab-overrides');
+    if ((await head.getAttribute('aria-expanded')) !== 'true') await head.click();
+    const tracking = page.getByTestId('override-tracking-input');
+    /** The field shows in full between its pinned heading and the bottom of the Inspector. */
+    const inView = () => tracking.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      const port = el.closest('[data-testid="craft-inspector-body"]')!.getBoundingClientRect();
+      const pinned = document.querySelector('[data-testid="inspector-tab-overrides"]')!.getBoundingClientRect();
+      return r.top >= Math.max(port.top, pinned.bottom) - 1 && r.bottom <= port.bottom + 1 &&
+        el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+    });
+    await page.getByTestId('override-leading-input').click();
+    await page.keyboard.press('Tab');
+    await expect(tracking).toBeFocused();
+
+    // The dock moves under the canvas and back beside it.
+    let value = 0;
+    for (const size of [{ width: 760, height: 700 }, { width: 1366, height: 425 }, { width: 1024, height: 768 }]) {
+      await page.setViewportSize(size);
+      await expect.poll(inView, `${size.width}x${size.height}`).toBe(true);
+      await page.keyboard.press('ArrowUp');
+      value += 0.005;
+      await expect.poll(async () => Number(await tracking.inputValue())).toBeCloseTo(value, 4);
+      await expect.poll(inView).toBe(true);
+    }
+
+    // A reader who scrolls the field away keeps that position through a resize, until editing it again.
+    await page.setViewportSize({ width: 760, height: 700 });
+    await expect.poll(inView).toBe(true);
+    await expect.poll(() => body.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+    await body.hover();
+    await page.mouse.wheel(0, -2000);
+    await expect.poll(() => body.evaluate((el) => el.scrollTop)).toBe(0);
+    await expect.poll(inView).toBe(false);
+    await page.setViewportSize({ width: 760, height: 640 });
+    await expect(page.getByTestId('craft-inspector')).toBeVisible();
+    expect(await body.evaluate((el) => el.scrollTop)).toBe(0);
+    expect(await inView()).toBe(false);
+    await expect(tracking).toBeFocused();
+    await page.keyboard.press('ArrowUp');
+    await expect.poll(inView).toBe(true);
   });
 
   test('a revision with identical page totals needs its own spacing check', async ({ page }) => {
