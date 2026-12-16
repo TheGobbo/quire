@@ -692,6 +692,11 @@ function renderInlineChapter(
   );
 }
 
+/** The smallest readable heading, for stages too short for the usual one. */
+const SMALL_TITLE_PX = 12;
+const SMALL_LABEL_PX = 11;
+const SMALL_LABEL_LH_PX = 12;
+
 /**
  * Chapter opener diagram (`Chapter` view): mirrors core's chapter stack (sink/inline gap, label,
  * title, ornament above/below/behind, ornamental rule, space below, drop cap, lead-in, folios).
@@ -750,61 +755,76 @@ function renderChapterDiagram(args: RenderChapterArgs): ReactNode {
     ttrack = Math.max(0, Math.round((ttrack - 0.05) * 100) / 100);
     tm = packTitle();
   }
-  const maxTitleLines = clamp(Math.floor((g.BH * scale.pz * 0.34) / Math.round(tpx * 1.25)), 2, 5);
-  const drawnTitleLines = Math.min(tm.lines, maxTitleLines);
-  const tlh = Math.round(tpx * 1.25);
-  const titleH = scale.u(tlh * drawnTitleLines) + scale.u(4);
-  const labelH = hasLabel ? scale.u(18) : 0;
-  const ruleH = hasRule ? scale.u(10) : 0;
-
   const sinkRaw = scale.scaled(specs.sink, layout.chapter_top_space_mm);
-  const sinkLo = scale.u(specs.sink.lo);
   const artRaw = hasArt ? scale.scaled(specs.art, layout.chapter_heading_ornament_height_mm) : 0;
   const gap1Raw = hasLabel ? scale.scaled(specs.gap, layout.chapter_ornament_gap_mm) : 0;
   const gap2Raw = hasArt && !behind ? scale.scaled(specs.gap, layout.chapter_ornament_gap_mm) : 0;
   const afterRaw = scale.scaled(specs.after, layout.chapter_after_space_mm);
 
+  const openerFull = notes.includes('openerFull');
   const capLines = layout.drop_cap.mode === 'none' ? 0 : layout.drop_cap.lines;
   const minLines = Math.max(ctx.phone ? 3 : 5, capLines + 1);
-  const fixed = labelH + titleH + ruleH;
 
-  const budgeted = budgetSchematic(
-    [
-      { d: sinkRaw, lo: sinkLo },
-      { d: artRaw, lo: scale.u(specs.art.lo) },
-      { d: gap1Raw, lo: scale.u(specs.gap.lo) },
-      { d: gap2Raw, lo: scale.u(specs.gap.lo) },
-      { d: afterRaw, lo: scale.u(specs.after.lo) },
-    ],
-    g.BH - fixed - minLines * P,
-  );
-  let [sinkD, artD, gap1D, gap2D, afterD] = budgeted.sizes;
-  const gaps = [sinkD, artD, gap1D, gap2D, afterD].filter((d) => d > 0);
-  const totalGaps = gaps.reduce((sum, d) => sum + d, 0);
-  const filled = totalGaps > 0 ? clamp((g.BH - fixed) / totalGaps, 0, 1) : 1;
-  // Where the text starts with the gaps at `by` of their size. Art behind the heading takes only
-  // the height that shows past it.
-  const textTop = (by: number) => {
-    const heading = fixed + (gap1D + gap2D) * by;
-    if (!behind) return (sinkD + artD + afterD) * by + heading;
-    const artTop = Math.max(0, sinkD * by + (heading - artD * by) / 2);
-    return Math.max(sinkD * by + heading, artTop + artD * by) + afterD * by;
+  // The heading at the current title size. `small` also draws the label and the rule closer.
+  const fitHeading = (small: boolean, titleLines = Infinity) => {
+    const tlh = Math.round(tpx * (small ? 1.15 : 1.25));
+    const maxTitleLines = clamp(Math.floor((g.BH * scale.pz * 0.34) / tlh), 2, 5);
+    const drawnTitleLines = Math.min(tm.lines, maxTitleLines, titleLines);
+    const titleH = scale.u(tlh * drawnTitleLines) + (small ? 0 : scale.u(4));
+    const labelH = hasLabel ? scale.u(small ? SMALL_LABEL_LH_PX : 18) : 0;
+    const ruleH = hasRule ? scale.u(small ? 5 : 10) : 0;
+    const fixed = labelH + titleH + ruleH;
+    const [sinkD, artD, gap1D, gap2D, afterD] = budgetSchematic(
+      [
+        { d: sinkRaw, lo: scale.u(specs.sink.lo) },
+        { d: artRaw, lo: scale.u(specs.art.lo) },
+        { d: gap1Raw, lo: scale.u(specs.gap.lo) },
+        { d: gap2Raw, lo: scale.u(specs.gap.lo) },
+        { d: afterRaw, lo: scale.u(specs.after.lo) },
+      ],
+      g.BH - fixed - minLines * P,
+    ).sizes;
+    const gaps = [sinkD, artD, gap1D, gap2D, afterD].filter((d) => d > 0);
+    const totalGaps = gaps.reduce((sum, d) => sum + d, 0);
+    const filled = totalGaps > 0 ? clamp((g.BH - fixed) / totalGaps, 0, 1) : 1;
+    // Where the text starts with the gaps at `by` of their size. Art behind the heading takes only
+    // the height that shows past it.
+    const textTop = (by: number) => {
+      const heading = fixed + (gap1D + gap2D) * by;
+      if (!behind) return (sinkD + artD + afterD) * by + heading;
+      const artTop = Math.max(0, sinkD * by + (heading - artD * by) / 2);
+      return Math.max(sinkD * by + heading, artTop + artD * by) + afterD * by;
+    };
+    // Give up a little of each gap where that makes room for one line of text, but never more than
+    // half, and never so much that a part becomes too thin to see or press.
+    const lineFits = (by: number) => textTop(by) <= g.BH - P * 1.001;
+    const thinnest = Math.max(filled / 2, scale.u(titleLines === 1 ? 3 : 4) / Math.min(...gaps));
+    let k = filled;
+    if (!openerFull && !lineFits(filled) && thinnest < filled && lineFits(thinnest)) {
+      while (!lineFits(k)) k = Math.max(thinnest, k - 0.01);
+    }
+    return {
+      small, tlh, drawnTitleLines, titleH, labelH, ruleH, showsText: lineFits(k),
+      sinkD: sinkD * k, artD: artD * k, gap1D: gap1D * k, gap2D: gap2D * k, afterD: afterD * k,
+    };
   };
-  // Give up a little of each gap where that makes room for one line of text, but never more than
-  // half, and never so much that a part becomes too thin to see or press.
-  const lineFits = (by: number) => textTop(by) <= g.BH - P * 1.001;
-  const thinnest = Math.max(filled / 2, scale.u(4) / Math.min(...gaps));
-  let k = filled;
-  if (!notes.includes('openerFull') && !lineFits(filled) && thinnest < filled && lineFits(thinnest)) {
-    while (!lineFits(k)) k = Math.max(thinnest, k - 0.01);
+
+  // On a short phone stage the heading alone can fill the page. Draw it smaller there, down to one
+  // title line, so the opening text still shows.
+  let heading = fitHeading(false);
+  if (!openerFull && !heading.showsText) {
+    const drawn = { tpx, tm };
+    let smaller = fitHeading(true);
+    while (!smaller.showsText && tpx > SMALL_TITLE_PX) {
+      tpx -= 1;
+      tm = packTitle();
+      smaller = fitHeading(true);
+    }
+    if (!smaller.showsText) smaller = fitHeading(true, 1);
+    if (smaller.showsText) heading = smaller;
+    else ({ tpx, tm } = drawn);
   }
-  if (k < 1) {
-    sinkD *= k;
-    artD *= k;
-    gap1D *= k;
-    gap2D *= k;
-    afterD *= k;
-  }
+  const { tlh, drawnTitleLines, titleH, labelH, ruleH, sinkD, artD, gap1D, gap2D, afterD } = heading;
 
   let turn = 0;
   const nextDimSide = (): 'start' | 'end' => (leftHeading || turn++ % 2 === 1 ? 'end' : 'start');
@@ -953,7 +973,10 @@ function renderChapterDiagram(args: RenderChapterArgs): ReactNode {
         h={labelH}
         align={headingAlign}
         caps={labelInfo.textCase}
-        trackEm={rtlText ? 0 : labelInfo.trackEm}
+        // The usual label is drawn without its tracking, and a small one has no room for it.
+        trackEm={rtlText || heading.small ? 0 : labelInfo.trackEm}
+        fsPx={heading.small ? SMALL_LABEL_PX : undefined}
+        lhPx={heading.small ? SMALL_LABEL_LH_PX : undefined}
         inked={headingsInked}
         quiet
         clip
@@ -1001,6 +1024,8 @@ function renderChapterDiagram(args: RenderChapterArgs): ReactNode {
         ? openerX + BW - tw + scale.u(3)
         : openerX + BW / 2 - tw / 2;
 
+  // A wrapping title on one line would break after its first words, so cut it at the edge instead.
+  const cutTitle = drawnTitleLines < Math.min(tm.lines, 2);
   headingElements.push(
     <DiagramWord
       key="chapter-title"
@@ -1013,7 +1038,8 @@ function renderChapterDiagram(args: RenderChapterArgs): ReactNode {
       align={headingAlign}
       caps={layout.chapter_title_case}
       inked={headingsInked}
-      wrap
+      wrap={!cutTitle}
+      clip={cutTitle}
       fsPx={tpx}
       lhPx={tlh}
       trackEm={ttrack}
@@ -1130,7 +1156,6 @@ function renderChapterDiagram(args: RenderChapterArgs): ReactNode {
   y += afterD;
 
   // Opening paragraph: drop cap, lead-in, and schematic text bars (absent when true opener overflows).
-  const openerFull = notes.includes('openerFull');
   const openLines = openerFull ? 0 : Math.max(0, Math.floor((g.BOTTOM - y) / P));
   if (openLines > 0) {
     const openingChildren: ReactNode[] = [];

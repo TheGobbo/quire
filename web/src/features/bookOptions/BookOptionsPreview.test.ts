@@ -216,42 +216,62 @@ describe('BookOptionsPreview schematic diagram', () => {
     { w: 320, h: 220, phone: true },
     { w: 334, h: 138, phone: true },
     { w: 368, h: 138, phone: true },
+    { w: 800, h: 132, phone: true },
     { w: 349, h: 116, phone: true },
     { w: 334, h: 116, phone: true },
   ])('keeps text under the chapter heading for the lead-in to point at in $w x $h', (box) => {
-    const html = renderHtml(
-      renderBookOptionsPreview({
-        ctx: {
-          view: 'chapter',
-          sectionId: 'openings',
-          values: {
-            ...baseValues(),
-            running_headers: true,
-            margin_top_mm: bounds.margin_top_mm.default,
-            margin_bottom_mm: bounds.margin_bottom_mm.default,
-            opening_lead_in: 'first_line',
-          },
-          box: { w: box.w, h: box.h },
-          phone: box.phone,
-          activePart: 'leadIn',
-          isLinked: (part) => (Array.isArray(part) ? part.includes('leadIn') : part === 'leadIn'),
-          onPartClick: () => {},
-          linkPartProps: (part) => ({ 'data-part': part, 'data-link': part, onClick: () => {} }),
-        },
-        bounds,
-        effectiveChapterBreakSpaceMm: 12,
-        defaultChapterLabel: { before: 'Chapter ', after: '' },
-        titlePageLines: null,
-        tocPreview: [],
-        headingArtUrl: null,
-        headingAspect: null,
-        sceneArtUrl: null,
-        sceneAspect: null,
-        t: fakeT,
-        locale: 'en',
-      }).figure,
-    );
-    expect(/<div[^>]*data-part="leadIn"[^>]*>/.exec(html)?.[0]).toContain('data-linked=""');
+    const art = (position: BookOptionsFormValues['chapter_heading_ornament_position']) =>
+      ({ chapter_heading_ornament_asset: 'art', chapter_heading_ornament_position: position });
+    const label = { chapter_label_mode: 'roman' } as const;
+    const ornamental = { chapter_heading_style: 'ornamental' } as const;
+    const headings: Partial<BookOptionsFormValues>[] = [
+      {}, label, ornamental, { ...label, ...ornamental }, art('above'), art('below'), art('behind'),
+      { ...label, ...art('above') }, { ...label, ...art('below') }, { ...label, ...art('behind') },
+      { ...label, ...ornamental, ...art('above') }, { ...label, ...ornamental, ...art('behind') },
+    ];
+    const missing: string[] = [];
+    for (const heading of headings) {
+      for (const chapter_title_size_pt of [bounds.chapter_title_size_pt.default, bounds.chapter_title_size_pt.max]) {
+        const html = renderHtml(
+          renderBookOptionsPreview({
+            ctx: {
+              view: 'chapter',
+              sectionId: 'openings',
+              values: {
+                ...baseValues(),
+                running_headers: true,
+                margin_top_mm: bounds.margin_top_mm.default,
+                margin_bottom_mm: bounds.margin_bottom_mm.default,
+                opening_lead_in: 'first_line',
+                ...heading,
+                chapter_title_size_pt,
+              },
+              box: { w: box.w, h: box.h },
+              phone: box.phone,
+              activePart: 'leadIn',
+              isLinked: (part) => (Array.isArray(part) ? part.includes('leadIn') : part === 'leadIn'),
+              onPartClick: () => {},
+              linkPartProps: (part) => ({ 'data-part': part, 'data-link': part, onClick: () => {} }),
+            },
+            bounds,
+            effectiveChapterBreakSpaceMm: 12,
+            defaultChapterLabel: { before: 'Chapter ', after: '' },
+            titlePageLines: null,
+            tocPreview: [],
+            headingArtUrl: null,
+            headingAspect: null,
+            sceneArtUrl: null,
+            sceneAspect: null,
+            t: fakeT,
+            locale: 'en',
+          }).figure,
+        );
+        if (!/<div[^>]*data-part="leadIn"[^>]*data-linked=""[^>]*>/.test(html)) {
+          missing.push(JSON.stringify({ ...heading, chapter_title_size_pt }));
+        }
+      }
+    }
+    expect(missing).toEqual([]);
   });
 
   // Desktop, and the stages left on 390x844, 375x667 and 360x740 phones.
