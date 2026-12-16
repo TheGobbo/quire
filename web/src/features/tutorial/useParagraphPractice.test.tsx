@@ -70,7 +70,7 @@ function GuidedEdit() {
 }
 
 describe('tutorial paragraph editor', () => {
-  it('offers a clean draft without inventing a phrase after a damaged paragraph is reopened', async () => {
+  it.each(['PIZZA', 'REMOVE ME'])('offers a clean draft and only names %s once the full phrase is back', async (marker) => {
     const { host, store, chapter, guide } = mountLesson();
     const damaged = sample.markerParagraph.replace('PIZZA', 'REMOVE');
     chapter.blocks[0].text = damaged;
@@ -85,6 +85,12 @@ describe('tutorial paragraph editor', () => {
     expect(store.getState().activeChapter?.blocks[0].text).toBe(damaged);
     expect(row()).toContain('Apply');
     expect(host.querySelector('[data-target]')?.getAttribute('data-target')).toBe('save-block-1-0');
+
+    act(() => store.getState().setTextDraft('1:0', sample.markerParagraph.replace('PIZZA', marker)));
+    expect(row()).toContain(marker);
+    expect(row()).not.toContain('{marker}');
+    expect(host.querySelector('#tutorial-edit-hint')?.textContent).toContain(marker);
+    expect(store.getState().activeChapter?.blocks[0].text).toBe(damaged);
   });
 
   it.each(['PIZZA', 'REMOVE ME'])('remembers %s across Apply, Back and Undo, but never across books', async (marker) => {
