@@ -14,6 +14,7 @@ import { findNodeDisplayTitle } from '@/state/structureTree';
 import {
   clearTutorialProgress,
   matchesTutorialBook,
+  onTutorialBook,
   TUTORIAL_STEP_COUNT,
 } from '@/features/tutorial/progress';
 import {
@@ -649,7 +650,7 @@ export function createProjectLifecycleSlice(
       // Saving can prune the very checkpoint the user wants to restore. After an
       // uncertain save we may no longer know which library entry owns the book.
       const restoringCheckpoint = checkpointBookId !== undefined &&
-        (!rt.savedShelfEntry || checkpointBookId === rt.savedShelfEntry.id);
+        (rt.savedShelfEntry === 'unknown' || checkpointBookId === rt.savedShelfEntry?.id);
       const request: NonNullable<StudioStore['pendingReplace']> = {
         kind: incomingName === undefined ? 'close' : 'replace',
         title: structure.title || deps.i18n.t('app.untitled'),
@@ -681,7 +682,8 @@ export function createProjectLifecycleSlice(
       return false;
     };
     const flushWorkingCopy = () => {
-      if (get().browserSave === 'saved' && !h.hasPendingPatches() && rt.editRevision === rt.savedRevision) {
+      if (get().browserSave === 'saved' && rt.editRevision === rt.savedRevision &&
+          !h.hasPendingPatches() && !h.pendingBookWrites()) {
         return true;
       }
       return h.withBusy(deps.i18n.t('busy.browserSave'), h.flushBrowserSave, 'structural');
@@ -697,7 +699,8 @@ export function createProjectLifecycleSlice(
     if (get().browserSave === 'deleted' && !h.hasPendingPatches()) return ask('deleted');
     const drafts = get().textDrafts;
     if (Object.keys(drafts).length) return ask('text');
-    if (!confirmed) return ask('storage');
+    // A later edit can supersede Save while its working copy is still pending.
+    if (!confirmed && get().browserSave === 'failed') return ask('storage');
     const saved = flushWorkingCopy();
     if (saved === true) return action();
     const ok = await saved;
@@ -1222,8 +1225,11 @@ export function createProjectLifecycleSlice(
     },
 
     requestTutorial: () => {
-      // Replacing the sample is deliberate. Ordinary browser books stay on the shelf.
-      if ((get().structure && !h.browserAutosaves()) || get().tutorialProgress?.bookId) {
+      // For the edited native sample, the save/discard prompt already confirms
+      // its replacement. An earlier, separate copy needs its own confirmation.
+      const nativeBook = get().structure && !h.browserAutosaves();
+      const replacingOpenSample = nativeBook && onTutorialBook(get()) && hasUnsavedWork();
+      if (!replacingOpenSample && (nativeBook || get().tutorialProgress?.bookId)) {
         get().setTutorialConfirmOpen(true);
       } else {
         void get().startTutorial();

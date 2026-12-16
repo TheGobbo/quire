@@ -982,11 +982,8 @@ export interface StudioRuntime {
   savedRevision: number;
   savedUndoDepth: number | null;
   lastUndoDepth: number | null;
-  /**
-   * The last confirmed shelf entry. A portable download leaves this anchor intact.
-   * Deleting the entry makes the open book unsaved again.
-   */
-  savedShelfEntry: Pick<ShelfEntry, 'id' | 'bookKey'> | null;
+  /** A new or detached book has no entry. A lost native reply may have bound one. */
+  savedShelfEntry: Pick<ShelfEntry, 'id' | 'bookKey'> | 'unknown' | null;
   structuralBusyStack: string[];
   previewBusyStack: string[];
   unlabeledStructuralCount: number;
