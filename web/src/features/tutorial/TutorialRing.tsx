@@ -30,6 +30,7 @@ function ringSlice(s: StudioStore): TutorialSlice {
     ribbonSheetOpen: s.ribbonSheetOpen,
     activeModal: s.activeModal,
     volumeSettings: s.volumeSettings,
+    printPreparations: s.printPreparations,
     compileState: s.compileState,
     diagnostics: s.diagnostics,
     typographyPending: s.typographyPending,
@@ -142,7 +143,7 @@ const OUTPUT_COMMANDS: ReadonlySet<string> = new Set([
  */
 export function commandRunning(row: Pick<TutorialRow, 'ring'>, slice: TutorialSlice, env: RingEnv): boolean {
   if (!env.phone || slice.ribbonSheetOpen) return false;
-  if (slice.compileState !== 'compiling' && slice.compileState !== 'imposing') return false;
+  if (!slice.printPreparations && slice.compileState !== 'compiling' && slice.compileState !== 'imposing') return false;
   const command = row.ring({ ...slice, ribbonSheetOpen: true }, env)[0];
   return command !== undefined && OUTPUT_COMMANDS.has(command);
 }

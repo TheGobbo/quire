@@ -101,6 +101,46 @@ describe('export preflight decides from a compile of the current state', () => {
     const reply = new Promise<void>((resolve) => { release = resolve; });
     return { reply, release };
   };
+  it.each(['finish', 'fail', 'close'])('counts overlapping preparations until the library checks %s', async (outcome) => {
+    const client = createMockClient();
+    const handle = createStudioStore({ createClient: async () => client });
+    const state = handle.store.getState;
+    const first = holdReply();
+    const both = holdReply();
+    const last = holdReply();
+    try {
+      await state().connectClient();
+      await state().importManuscript(makeFile('book.epub', [0x50, 0x4b]));
+      client.checkLibrary = vi.fn()
+        .mockImplementationOnce(() => first.reply)
+        .mockImplementationOnce(async () => {
+          both.release();
+          await last.reply;
+          if (outcome === 'fail') throw new Error('library unavailable');
+        });
+      const compile = state().compileActiveVolume();
+      expect(state().printPreparations).toBe(1);
+      const impose = state().imposeActiveVolume();
+      await both.reply;
+      expect(state().printPreparations).toBe(2);
+      expect(state().compileState).toBe('idle');
+      first.release();
+      await compile;
+      expect(state().printPreparations).toBe(1);
+      if (outcome === 'close') {
+        await state().closeProject();
+        expect(state().printPreparations).toBe(0);
+      }
+      last.release();
+      await impose;
+      expect(state().printPreparations).toBe(0);
+    } finally {
+      first.release();
+      last.release();
+      handle.dispose();
+    }
+  });
+
   const orders = ['accepted', 'refused', 'both before', 'second after'] as const;
   it.each(Object.keys(downloads).flatMap((kind) => orders.map((order) => ({ kind, order }))))(
     'binds $kind to the settings submitted at the click ($order)',

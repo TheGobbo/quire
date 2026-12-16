@@ -448,6 +448,8 @@ export interface StudioState {
   shelfUsage: ShelfUsage | null;
   activeShelfDocId: string | null;
 
+  /** Output requests still waiting for edits, settings or the native library. */
+  printPreparations: number;
   compileState: CompileState;
   lastError: string | null;
   lastOversizeError: OversizeErrorDetails | null;
