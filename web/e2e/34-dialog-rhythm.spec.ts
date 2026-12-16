@@ -1,6 +1,13 @@
 import { expect, type Locator, test } from './test';
+import { SUPPORTED_LOCALES } from '../src/i18n/registry';
 import { buildSampleEpub } from './fixtures';
-import { importEpubFromWelcome, openAssetsFromPalette, openOptionsSection, openStudio } from './helpers';
+import {
+  importEpubFromWelcome,
+  openAssetsFromPalette,
+  openOptionsSection,
+  openStudio,
+  segmentedChoiceFaults,
+} from './helpers';
 
 /** Both corners of the header follow the inner curve of the surrounding frame. */
 async function expectHeaderCurve(shell: Locator) {
@@ -98,27 +105,41 @@ test.describe('narrow touch dialogs', () => {
     }
   });
 
-  test('Local Native keeps every client choice visible without sideways scrolling', async ({ page }, testInfo) => {
+  test('Local Native keeps every client choice whole as language, width and text size change', async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== 'local-native', 'Local MCP is native only');
-    await page.addInitScript(() => localStorage.setItem('quire.locale', 'de'));
-    await openStudio(page, { width: 320, height: 844 });
+    await openStudio(page, { width: 401, height: 844 });
+    const rootSize = await page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize));
     await page.getByTestId('btn-settings').click();
-    await openOptionsSection(page, 'advanced', 'settings-dialog');
-    const picker = page.getByTestId('settings-mcp-provider');
-    await picker.scrollIntoViewIfNeeded();
-    const section = page.getByTestId('settings-dialog').locator('[data-q-slot="options-scroll"]');
-    expect(await section.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    const dialog = page.getByTestId('settings-dialog');
+    const section = dialog.locator('[data-q-slot="options-scroll"]');
+    const picker = dialog.getByTestId('settings-mcp-provider');
     const choices = picker.getByRole('radio');
-    await expect(choices).toHaveCount(4);
-    for (const choice of await choices.all()) {
-      await expect(choice).toBeInViewport({ ratio: 1 });
-      const cut = await choice
-        .locator('[data-q-slot="segmented-label"]')
-        .evaluate((el) => el.scrollWidth - el.clientWidth);
-      expect(cut).toBeLessThanOrEqual(1);
-      await choice.click();
-      const snippet = page.getByTestId('settings-mcp-url-block');
-      expect(await snippet.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    for (const { code, label } of SUPPORTED_LOCALES) {
+      await openOptionsSection(page, 'appearance', 'settings-dialog');
+      await dialog.getByTestId('settings-locale-select').click();
+      await page.getByRole('option', { name: label, exact: true }).click();
+      await expect(page.locator('html')).toHaveAttribute('lang', code);
+      await openOptionsSection(page, 'advanced', 'settings-dialog');
+      await expect(choices).toHaveCount(4);
+      for (const width of [320, 360, 390, 401]) {
+        for (const scale of [1, 1.25, 1.5]) {
+          await page.setViewportSize({ width, height: 844 });
+          await page.evaluate(async (px) => {
+            document.documentElement.style.fontSize = `${px}px`;
+            await document.fonts.ready;
+          }, rootSize * scale);
+          const where = `${code} at ${width}px, ${scale * 100}% text`;
+          expect(await section.evaluate((el) => el.scrollWidth - el.clientWidth), where).toBeLessThanOrEqual(1);
+          expect(await segmentedChoiceFaults(choices), where).toEqual([]);
+        }
+      }
+      await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
+      for (const choice of await choices.all()) {
+        await choice.click();
+        const snippet = page.getByTestId('settings-mcp-url-block');
+        expect(await snippet.evaluate((el) => el.scrollWidth - el.clientWidth), code).toBeLessThanOrEqual(1);
+      }
+      await choices.first().click();
     }
   });
 
