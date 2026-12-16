@@ -610,8 +610,9 @@ export function IllustrationsStage({
     filter: showOriginal ? 'none' : filterCss,
   });
 
-  // A zoom step keeps the point in the middle of the viewport. A new figure starts centred.
+  // Zooming and rotating keep the point in the middle of the viewport. A new figure starts centred.
   const figure = `${view}:${item.asset_id}`;
+  const [figureW, figureH] = view === 'image' ? [imageBox.w, imageBox.h] : [mockW, mockH];
   useLayoutEffect(() => {
     const el = viewportRef.current;
     if (!el) return;
@@ -619,16 +620,21 @@ export function IllustrationsStage({
     const held = last?.figure === figure && last.view.overflowing ? last.view : undefined;
     centerStageView(el, held);
     lastViewport.current = { figure, view: stageView(el) };
-  }, [figure, zoomState.mode, zoomState.zoom, stageW, stageH]);
+  }, [figure, figureW, figureH, stageW, stageH]);
 
   useCanvasGestures(viewportRef, { zoom: zoomState, relative: relativeZoom, ...NO_PAGE_TURNS });
 
   const insetImgW = controlsFrame.frameW * insetScale;
   const insetImgH = controlsFrame.frameH * insetScale;
 
+  // The fitted sizes already leave room for the handles. A stepped zoom outgrows them, so its side
+  // pads grow for the handles to scroll clear of the page inset.
+  const handleRoom = view === 'image' && zoomState.mode === 'stepped' && relativeZoom > 1
+    ? handleSize / 2 + SCROLLBAR_ROOM
+    : 0;
   const contentPad: React.CSSProperties = {
     paddingBlock: `${topSpace}px ${bottomSpace}px`,
-    paddingInline: sideSpace - SCROLLBAR_ROOM,
+    paddingInline: sideSpace - SCROLLBAR_ROOM + handleRoom,
   };
   // A crop that already shows the whole picture has nowhere to move, so a press pans the viewport.
   const cropMovable = !cropDisabled && (crop.canMoveX || crop.canMoveY);
