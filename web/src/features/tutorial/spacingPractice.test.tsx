@@ -1,0 +1,82 @@
+// @vitest-environment happy-dom
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { expect, it, vi } from 'vitest';
+import { InspectorBody } from '@/features/inspector/InspectorBody';
+import { I18nProvider } from '@/i18n';
+import { createStudioStore, StudioStoreContext } from '@/state/studioStore';
+import { createMockClient, makeEpubReport } from '@/state/store/testHarness';
+import { STEPS } from './steps';
+import { TutorialProvider, useTutorial } from './TutorialRuntime';
+import { GuideBody } from './tutorialView';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+function Guide() {
+  const { state, actions } = useTutorial();
+  return <GuideBody state={state} actions={actions} />;
+}
+
+it('compares each accepted spacing edit with the chapters just before it, even at equal counts', async () => {
+  const client = createMockClient();
+  const handle = createStudioStore({ createClient: async () => client, localStorage: null, sessionStorage: null });
+  const { store } = handle;
+  const host = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(host);
+  try {
+    await store.getState().connectClient();
+    const structure = makeEpubReport();
+    const settings = await client.getVolumeSettings(1);
+    const compiled = await client.compileBook(1);
+    const layout = (ids: number[]) => ({
+      ...compiled.diagnostics,
+      short_trailing_pages: ids.map((node_id) => ({
+        node_id, title: 'Chapter ' + node_id, page: 2 * node_id, trailing_lines: 2, trailing_fill_ratio: 0.1,
+      })),
+    });
+    store.setState({
+      structure, capabilities: structure.capabilities, activeVolumeId: 1, volumeSettings: settings, compileState: 'ready',
+      tutorialStep: STEPS.findIndex((s) => s.id === 'endings'), tutorialBookOpen: true,
+      inspectorOpen: true, inspectorOpenSections: ['trailing'], diagnostics: layout([1]),
+    });
+    await act(async () => root.render(
+      <I18nProvider initialLocale="en">
+        <StudioStoreContext.Provider value={store}>
+          <TutorialProvider><Guide /><InspectorBody phoneMode={false} /></TutorialProvider>
+        </StudioStoreContext.Provider>
+      </I18nProvider>,
+    ));
+
+    // A different trim can change which chapters run short. Resets can also repeat the exact set.
+    for (const [before, resolved] of [
+      [[2], [2]], [[1, 2], [2]], [[1], [1]], [[1], [1]], [[1, 2], [1, 2]],
+    ]) {
+      const remaining = before.filter((id) => !resolved.includes(id));
+      act(() => store.setState({
+        volumeSettings: settings, diagnostics: layout(before), inspectorOpenSections: ['trailing'], inspectorReveal: null,
+      }));
+      const actions = before.map((node_id) => ({
+        node_id, title: 'Chapter ' + node_id, before_trailing_lines: 2, resolved: resolved.includes(node_id),
+        leading_delta_pt: -0.5, tracking_em: 0,
+      }));
+      vi.mocked(client.nudgeTrailingPages).mockResolvedValueOnce({
+        dry_run: false, volume_id: 1, state_version: 1, before_pages: 8, after_pages: 8, before_sheets: 2, after_sheets: 2,
+        before_short_trailing: before.length, after_short_trailing: remaining.length, actions,
+      });
+      vi.mocked(client.compileBook).mockResolvedValueOnce({ ...compiled, diagnostics: layout(remaining) });
+      const chapter_overrides = Object.fromEntries(resolved.map((id) => [id, { leading_delta_pt: -0.5, tracking_em: 0 }]));
+      vi.mocked(client.getVolumeSettings).mockResolvedValueOnce({ ...settings, layout: { ...settings.layout, chapter_overrides } });
+      const button = host.querySelector<HTMLButtonElement>('[data-testid="inspector-nudge-apply"]');
+      expect(button).toBeTruthy();
+      await act(async () => button!.click());
+      expect(host.querySelector('[data-testid="tutorial-result"]')?.textContent).toContain(`${before.length} → ${remaining.length}`);
+      expect([...host.querySelectorAll<HTMLElement>('[data-tutorial-change]')].map((el) => el.dataset.testid))
+        .toEqual(resolved.map((id) => 'override-row-' + id));
+      expect(store.getState().inspectorOpenSections).toContain('overrides');
+    }
+  } finally {
+    act(() => root.unmount());
+    handle.dispose();
+    host.remove();
+  }
+});

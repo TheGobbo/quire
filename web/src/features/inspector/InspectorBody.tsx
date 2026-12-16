@@ -19,7 +19,7 @@ import {
   warningChapter,
 } from '@/features/panels/inspectorWarnings';
 import { useImposeOptionsSpotlight, useRibbonSpotlight } from '@/features/ribbon/useRibbonSpotlight';
-import { useTutorialChanges } from '@/features/tutorial/TutorialRuntime';
+import { useTutorialSpacing } from '@/features/tutorial/TutorialRuntime';
 import { useI18n } from '@/i18n';
 import { nodeDisplayTitle } from '@/state/structureTree';
 import { type InspectorPeekItem, type InspectorTabId, useStudioShallow } from '@/state/studioStore';
@@ -340,7 +340,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
   const overrideCount = volumeSettings ? scope.printedCount : null;
   const bounds = volumeSettings?.bounds ?? structure?.bounds;
   const nudge = useNudgePreview();
-  const changedChapters = useTutorialChanges();
+  const { changedChapters, onSpacingApplied } = useTutorialSpacing();
 
   // When first compile completes and replaces the state card, move focus to the first section head
   // only if focus was inside the state card or on document.body (never steal focus from Left Pane/Ribbon).
@@ -404,13 +404,13 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
           maxTrackingEm: meta.maxTracking,
           dryRun,
           expectedStateVersion: !dryRun && preview?.dry_run ? preview.state_version : undefined,
-        });
+        }, onSpacingApplied);
         if (report) setInspectorNudgeState({ report, meta });
       } finally {
         setNudgeBusyMode(null);
       }
     },
-    [nudge, nudgeTrailingPages, setInspectorNudgeState],
+    [nudge, nudgeTrailingPages, onSpacingApplied, setInspectorNudgeState],
   );
 
   const handleTuneChapter = useCallback(

@@ -22,7 +22,7 @@ import { quoteExample } from './editEvidence';
 import { lessonResult } from './lessonResults';
 import { useParagraphPractice, type ParagraphPractice } from './useParagraphPractice';
 import { SAMPLE_MANIFEST, sampleFor, type SampleManifest } from './manifest';
-import { breakExamples, changedEndings, checkRows, endingBaseline, firstChapterId, type RowProgress, sewingExample, showSewingMarks, STEPS, type TutorialStep } from './steps';
+import { breakExamples, changedEndings, checkRows, firstChapterId, type RowProgress, sewingExample, showSewingMarks, STEPS, type TutorialStep } from './steps';
 import type { Orientation } from './Orientation';
 import type { GuideActions, GuideState } from './tutorialView';
 
@@ -122,7 +122,7 @@ export function arrivalGuard(store: StoreApi<StudioStore>, index: number) {
 
 interface Arrival extends RowProgress {
   key: string;
-  /** The initial snapshot, refreshed if a reset brings back short chapter endings. */
+  /** The initial snapshot, or the layout just before the last accepted tightening. */
   starter: StudioStore;
   sample: SampleManifest | null;
   /** A direct download can finish the lesson without opening Search. */
@@ -186,6 +186,7 @@ export interface TutorialRuntime {
   locate: number;
   practice: ParagraphPractice;
   returnToSheet: boolean;
+  onSpacingApplied?: (before: StudioStore) => void;
   state: GuideState;
   actions: GuideActions;
   /** Strip Expand: unfolds the dock when only a fold hid it, else raises the guide as a sheet. */
@@ -202,8 +203,9 @@ export interface TutorialRuntime {
 const TutorialContext = createContext<TutorialRuntime | null>(null);
 
 /** The Inspector is also used outside a guided Studio. */
-export function useTutorialChanges(): readonly number[] | undefined {
-  return useContext(TutorialContext)?.state.endings?.chapters;
+export function useTutorialSpacing() {
+  const guide = useContext(TutorialContext);
+  return { changedChapters: guide?.state.endings?.chapters, onSpacingApplied: guide?.onSpacingApplied };
 }
 
 export function useTutorial(): TutorialRuntime {
@@ -375,9 +377,7 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
         if (!prev || prev.key !== currentKey) return prev;
         const sample = s.activeChapter === previous.activeChapter && s.textDrafts === previous.textDrafts
           ? prev.sample : visitSample(s, prev);
-        const starter = step.id === 'endings' && sameVisit(s, prev.starter)
-          ? endingBaseline(prev.starter, s) : prev.starter;
-        const visit = sample === prev.sample && starter === prev.starter ? prev : { ...prev, sample, starter };
+        const visit = sample === prev.sample ? prev : { ...prev, sample };
         const progress = checkRows(step, visit, s, evidence(visit), previous);
         if (progress === visit) return visit;
         const searched = visit.searched || s.activeModal?.kind === 'commandPalette';
@@ -405,6 +405,12 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
   const starter = current?.starter;
   const endings = useMemo(() => layout && starter ? changedEndings(starter, layout) : undefined,
     [starter, layout]);
+  // Take the same pre-edit layout as the notice. The reader may have changed the book
+  // since arrival, even if the number of short pages stayed the same.
+  const onSpacingApplied = useCallback((before: StudioStore) => {
+    setArrival((prev) => prev?.key === arrivalKey && sameVisit(before, prev.starter)
+      ? { ...prev, starter: before } : prev);
+  }, [arrivalKey]);
   // Reveal each comparison once. Recompiling or closing the Inspector must not pull the reader back.
   const revealed = useRef(false);
   useLayoutEffect(() => { revealed.current = false; }, [starter, arrivalKey]);
@@ -615,6 +621,7 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
     expanded,
     ringOn,
     returnToSheet,
+    onSpacingApplied: step?.id === 'endings' && current ? onSpacingApplied : undefined,
     orientation: removing ? null : orientation,
     nextCue,
     locate,

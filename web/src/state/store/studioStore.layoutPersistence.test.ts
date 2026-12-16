@@ -238,7 +238,7 @@ describe('saving accepted edits independently of their readback', () => {
 
 describe('spacing feedback', () => {
   it.each([
-    'same result', 'no guide', 'other lesson', 'guide closed during apply', 'other chapter', 'different counts',
+    'same result', 'no guide', 'other lesson', 'no listener', 'guide closed during apply', 'other chapter', 'different counts',
   ])(
     'keeps the success notice unless the guide shows the same change (%s)',
     async (scenario) => {
@@ -266,7 +266,11 @@ describe('spacing feedback', () => {
           return report;
         });
 
-        expect(await state().nudgeTrailingPages(nudge)).toEqual(report);
+        const before = state();
+        const onApplied = before.tutorialStep !== null && lesson === 'endings' && scenario !== 'no listener'
+          ? vi.fn() : undefined;
+        expect(await state().nudgeTrailingPages(nudge, onApplied)).toEqual(report);
+        if (onApplied) expect(onApplied.mock.calls[0][0].diagnostics).toBe(before.diagnostics);
         const notice = defaultTranslator.t('toast.nudgeResult', {
           before: report.before_short_trailing, after: report.after_short_trailing,
         });
