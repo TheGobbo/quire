@@ -90,7 +90,7 @@ describe('tutorial concept ledger', () => {
     });
   });
 
-  it('reports a forward mention when the impose body moves into step 1 (the scan is not vacuous)', () => {
+  it('reports a forward mention when the impose body moves into the first step (the scan is not vacuous)', () => {
     const impose = STEPS.find((s) => s.id === 'impose');
     if (!impose) throw new Error('impose step missing');
     const moved = [{ ...STEPS[0], body: impose.body }, ...STEPS.slice(1)];

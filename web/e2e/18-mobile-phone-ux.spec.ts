@@ -254,7 +254,7 @@ test.describe('Mobile & phone UX invariants', () => {
     await expect(page.getByTestId('preview-svg-page-2')).toBeVisible();
     await expectTutorialStepDone(page, 1);
 
-    // Step 2: the phone key bar takes the dock's slot, keeping the ring on Apply.
+    // edit: the phone key bar takes the dock's slot, keeping the ring on Apply.
     await step(2);
     await expectRingOn(page, 'view-mode-edit');
     await page.getByTestId('view-mode-edit').click();
@@ -282,7 +282,7 @@ test.describe('Mobile & phone UX invariants', () => {
     await expect.poll(rows).toEqual(['done']);
     await expectTutorialStepDone(page, 2);
 
-    // Step 3, Smart Typography: a phone ribbon command rings its tab until the tab's sheet shows it; the
+    // quotes, Smart Typography: a phone ribbon command rings its tab until the tab's sheet shows it; the
     // full-screen review sheet keeps the strip at its foot and Apply above the strip.
     await expectRingOn(page, 'ribbon-tab-edit');
     await page.getByTestId('ribbon-tab-edit').click();
@@ -329,7 +329,7 @@ test.describe('Mobile & phone UX invariants', () => {
     await page.keyboard.press('Escape');
     await expect(page.getByTestId('left-pane-drawer')).toHaveCount(0);
 
-    // Step 4: Typeset tab sheet, then Book Options as a full sheet with its preview pinned short.
+    // typeset: Typeset tab sheet, then Book Options as a full sheet with its preview pinned short.
     await step(4);
     await expectRingOn(page, 'ribbon-tab-typeset');
     await page.getByTestId('ribbon-tab-typeset').click();
@@ -485,7 +485,7 @@ test.describe('Mobile & phone UX invariants', () => {
       expect(wBox.height).toBeLessThanOrEqual(28);
     }
 
-    // Step 8 uses the magnifying glass to find Print Sheets PDF without a keyboard shortcut.
+    // export uses the magnifying glass to find Print Sheets PDF without a keyboard shortcut.
     await expectNoticesCoverNothing(page, 'step 8 sheets');
     await expectRingOn(page, 'btn-command-palette');
     await page.getByTestId('btn-command-palette').click();
@@ -728,7 +728,7 @@ test.describe('Mobile & phone UX invariants', () => {
     await expect(studio).toHaveAttribute('data-quire-tutorial-step', '2');
     await page.getByTestId('view-mode-edit').click();
     await expect(page.getByTestId('text-edit-view')).toBeVisible();
-    // Toggling the docked left pane while scrolled in Text view during Step 2 preserves scroll without looping.
+    // Toggling the docked left pane while scrolled in Text view during the edit step preserves scroll without looping.
     await page.getByTestId('text-edit-view').evaluate((el) => {
       el.scrollTop = 180;
     });
@@ -1509,7 +1509,7 @@ for (const locale of ['de', 'es']) {
   });
 }
 
-/** Step 6 at 320x568 with both short endings tightened from the Inspector sheet. */
+/** The endings step at 320x568 with both short endings tightened from the Inspector sheet. */
 async function tightenOnShortPhone(page: Page) {
   await openStudio(page, { width: 320, height: 568 });
   await startTutorialFromWelcome(page);

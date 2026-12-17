@@ -129,7 +129,7 @@ function stepAt(index: number): TutorialStep | null {
   return STEPS[index] ?? null;
 }
 
-/** 1-based step number for "Step n of 7"; the finish card counts as the last step. */
+/** 1-based step number for "Step n of total"; the finish card counts as the last step. */
 function stepNumber(index: number): number {
   return Math.min(index + 1, STEPS.length);
 }

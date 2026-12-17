@@ -17,7 +17,7 @@ function Guide() {
   return <GuideBody state={state} actions={actions} />;
 }
 
-/** Step 5 on a two-chapter book, with the guide and the Inspector mounted together. */
+/** The `endings` step on a two-chapter book, with the guide and the Inspector mounted together. */
 async function openSpacingLesson() {
   const client = createMockClient();
   const handle = createStudioStore({ createClient: async () => client, localStorage: null, sessionStorage: null });

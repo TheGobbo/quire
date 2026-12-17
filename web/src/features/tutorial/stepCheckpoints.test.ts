@@ -64,7 +64,7 @@ describe('step checkpoints', () => {
 
   it('counts a change as the step\'s own work only when it was made on that step and history still holds it', () => {
     const step = (depth: number, tutorialStep: number | null) => at(depth, 1, 1, tutorialStep);
-    // Each path walks the Undo depth with the step the learner was on, from a checkpoint at depth 2 for step 1.
+    // Each path walks the Undo depth with the step the learner was on, from a checkpoint at depth 2 for the step at index 1.
     const paths: [number, number | null][][] = [
       [[3, 2]],
       [[3, null]],

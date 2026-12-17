@@ -37,7 +37,7 @@ async function openBook(triggerDownload = vi.fn()) {
 const always = () => true;
 
 describe('tutorial step starters on a real store', () => {
-  it('step 1 starts on the first spread with no page turn pending from Text view', async () => {
+  it('the spreads step starts on the first spread with no page turn pending from Text view', async () => {
     const { get } = await openBook();
     get().switchCanvasView('edit');
     get().setActiveSpreadPage(5);

@@ -55,7 +55,7 @@ export async function startTutorialFromWelcome(page: Page) {
     .or(page.getByTestId('welcome-tutorial-replay'))
     .click();
   if (tutorialRecorded) await page.getByTestId('confirm-open-tutorial').click();
-  // Local Native shows the book before the tutorial starts, and step 1's starter then resets the
+  // Local Native shows the book before the tutorial starts, and the `spreads` starter then resets the
   // view, so a caller acts only once the tutorial runs.
   await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-tutorial-step', '1', {
     timeout: 40_000,
@@ -562,7 +562,7 @@ function activeSpreadPage(page: Page) {
 }
 
 /**
- * Turns widow protection on by hand, as step 5 would, for a test that skips that step. The sample
+ * Turns widow protection on by hand, as the `inspect` step would, for a test that skips it. The sample
  * opens with it off, and without it Tighten spacing cannot fix both short endings.
  */
 export async function turnOnWidowGuard(page: Page) {

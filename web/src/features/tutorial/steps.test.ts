@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -564,6 +564,14 @@ function begin(w: Walk, id: StepId): TutorialSlice {
   return w.s;
 }
 
+it('names steps by id in the tutorial code and tests, never by a number a reorder would change', () => {
+  const dir = path.dirname(fileURLToPath(import.meta.url));
+  // Progress records keep the numbering they were written in, so `progress.ts` names old step numbers.
+  for (const name of readdirSync(dir).filter((file) => /\.tsx?$/.test(file) && file !== 'progress.ts')) {
+    expect(readFileSync(path.join(dir, name), 'utf8').match(/\b[Ss]teps? [1-9]/g), name).toBeNull();
+  }
+});
+
 it('keeps the spread through a compile only while page breaks are compared, unless the caller says otherwise', async () => {
   const handle = createStudioStore({
     createClient: async () => createMockClient(),
@@ -934,7 +942,7 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
   );
 
   it(
-    'keeps 32 pages, 8 sheets and 2 short trailing pages when step 3 sets page numbers, and counts only a compile of that layout',
+    'keeps 32 pages, 8 sheets and 2 short trailing pages when the typeset step sets page numbers, and counts only a compile of that layout',
     () => {
       // A compile before the change, which must not satisfy the compile row.
       w.compile();
@@ -963,7 +971,7 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
       expect(diag.total_pages).toBe(M.expected.totalPages);
       expect(diag.signature_plan.total_sheets).toBe(M.expected.totalSheets);
       expect(diag.short_trailing_pages).toHaveLength(M.expected.shortTrailing);
-      // The guard stays off until step 4 turns it on.
+      // The guard stays off until the inspect step turns it on.
       expect(w.s.volumeSettings!.layout.widow_orphan_control).toBe(false);
       expect(diag.image_warnings).toHaveLength(M.expected.imageWarnings);
       expect(compileRow.done(w.s, ctx)).toBe(true);
@@ -1203,7 +1211,7 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
   );
 
   it(
-    'resolves both short trailing pages with step 5 Tighten spacing without changing pages or sheets',
+    'resolves both short trailing pages with Tighten spacing in the endings step without changing pages or sheets',
     () => {
       w.setWidowControl(true);
       const starter = begin(w, 'endings');
@@ -1257,7 +1265,7 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
   );
 
   it(
-    'imposes 2 signatures of 4 sheets with no blanks after step 6, and counts only sheets imposed with the sewing marks',
+    'imposes 2 signatures of 4 sheets with no blanks after the impose step, and counts only sheets imposed with the sewing marks',
     () => {
       const starter = begin(w, 'impose');
       const ctx = () => w.ctx(starter);
@@ -1309,7 +1317,7 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
   );
 
   it(
-    'lists only the image notes in the step 7 export preflight, so Print Sheets PDF opens it and Download Anyway downloads',
+    'lists only the image notes in the preflight of the export step, so Print Sheets PDF opens it and Download Anyway downloads',
     () => {
       w.setWidowControl(true);
       w.tightenSpacing();
@@ -1351,7 +1359,7 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
   );
 });
 
-describe('the step 4 starter on a store holding the real diagnostics', () => {
+describe('the inspect starter on a store holding the real diagnostics', () => {
   let book: SampleBook;
   let diagnostics: BookDiagnostics;
 
