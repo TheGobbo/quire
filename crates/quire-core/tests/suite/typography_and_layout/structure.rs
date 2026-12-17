@@ -1298,8 +1298,11 @@ fn toc_pdf_text_layer_omits_invisible_joiners_and_bidi_controls_across_styles_an
                         .expect("Chapter 2 diagnostic")
                         .start_page
                         .to_string();
+                    // Some Poppler versions print the number on the line of its entry.
                     assert!(
-                        toc_page_raw.lines().any(|l| l.trim() == ch2_page),
+                        toc_page_raw
+                            .lines()
+                            .any(|l| l.split_whitespace().next_back() == Some(ch2_page.as_str())),
                         "expected bare TOC page number {ch2_page:?} with no bidi/WJ wrapper in RTL pdftotext -raw:\n{toc_page_raw:?}"
                     );
                 }

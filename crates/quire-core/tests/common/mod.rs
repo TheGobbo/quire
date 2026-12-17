@@ -209,14 +209,20 @@ pub fn pdftotext(pdf: &[u8], flags: &[&str]) -> Option<String> {
 ///
 /// Xpdf ships tools with the same names that cannot read standard input, and Git for Windows puts
 /// one on PATH, so a tool that does not name Poppler in its version counts as absent.
+/// `QUIRE_REQUIRE_POPPLER=1` makes absence a failure, so CI cannot skip these checks unseen.
 pub fn poppler(tool: &str, args: &[&str], pdf: &[u8]) -> Option<String> {
     use std::io::{ErrorKind, Write};
     use std::process::{Command, Stdio};
-    let version = match Command::new(tool).arg("-v").output() {
-        Err(err) if err.kind() == ErrorKind::NotFound => return None,
-        version => version.unwrap_or_else(|err| panic!("start {tool}: {err}")),
+    let is_poppler = match Command::new(tool).arg("-v").output() {
+        Err(err) if err.kind() == ErrorKind::NotFound => false,
+        version => {
+            let version = version.unwrap_or_else(|err| panic!("start {tool}: {err}"));
+            String::from_utf8_lossy(&version.stderr).contains("Poppler")
+        }
     };
-    if !String::from_utf8_lossy(&version.stderr).contains("Poppler") {
+    if !is_poppler {
+        let required = std::env::var_os("QUIRE_REQUIRE_POPPLER").is_some_and(|v| v == "1");
+        assert!(!required, "{tool} from Poppler is required");
         return None;
     }
     let mut child = Command::new(tool)
