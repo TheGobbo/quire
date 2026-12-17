@@ -103,6 +103,7 @@ make help    # every target
 - [AGENTS.md](AGENTS.md): rules for coding and QA agents.
 - [docs/BINDING_STRUCTURES.md](docs/BINDING_STRUCTURES.md): hand-binding structures and the Quire settings for each.
 - [TODO.md](TODO.md): deferred work and known gaps.
+- [CHANGELOG.md](CHANGELOG.md): what changed in each release.
 
 ## Inspiration & Thanks
 

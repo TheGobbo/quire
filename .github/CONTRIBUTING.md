@@ -45,6 +45,12 @@ The `get_traces` MCP tool exports a privacy-safe diagnostic trace bundle, with n
 [`blaze`](https://github.com/alecmocatta/blaze) can speed up local `check` and `test` loops. Keep
 plain `cargo` for formatting, clippy, WASM checks, CI, and release builds.
 
+## Release Notes
+
+[CHANGELOG.md](../CHANGELOG.md) is the one source. When a change is one a binder would notice, say so
+in plain words under `## Unreleased`. `make release` stamps that section with the version and copies it
+into the tag, and the release workflow prints the tag body. It refuses to tag without notes.
+
 ## Contract Changes
 
 The Rust types are the source of truth. `QuireSession` with `CoreCommand` and `CoreOutput`
