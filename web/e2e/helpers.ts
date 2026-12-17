@@ -39,6 +39,31 @@ export async function chooseExport(page: Page, choice: ExportChoice): Promise<Lo
 }
 
 /**
+ * Opens Impose & Sewing Options from the Impose ribbon on `sectionId` and returns the dialog. The
+ * mark switches and the calibration sheet live there, not on the ribbon.
+ */
+export async function openImposeOptions(page: Page, sectionId: string): Promise<Locator> {
+  await page.getByTestId('ribbon-tab-impose').click();
+  await page.getByTestId('ribbon-impose-options').click();
+  const dialog = page.getByTestId('impose-options-dialog');
+  await expect(dialog).toBeVisible();
+  await openOptionsSection(page, sectionId, 'impose-options-dialog');
+  return dialog;
+}
+
+/** Downloads the calibration sheet from Impose Options > Printer & duplex and closes the dialog. */
+export async function downloadCalibrationSheet(page: Page): Promise<Download> {
+  const dialog = await openImposeOptions(page, 'duplex');
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    dialog.getByTestId('impose-options-calibration').click(),
+  ]);
+  await page.getByTestId('impose-options-close').click();
+  await expect(dialog).toBeHidden();
+  return download;
+}
+
+/**
  * Opens the asset library through the Command Palette. It is the one route that also exists
  * on the empty shell, which has no Ribbon.
  */

@@ -1268,7 +1268,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     const before = await page.evaluate(() => window.__quireAgent.getCraftTelemetry());
 
     await id('ribbon-tab-impose').click();
-    await id('switch-trim-marks').click();
+    await id('select-flip-edge').getByRole('radio', { name: 'Long edge' }).click();
     await expect(apply).toHaveCount(0);
     await expect(id('nudge-preview-summary')).toBeEmpty();
     await expect(studio).toHaveAttribute('data-quire-busy', '');
