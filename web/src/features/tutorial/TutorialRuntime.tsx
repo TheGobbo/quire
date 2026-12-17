@@ -27,7 +27,7 @@ import { SAMPLE_MANIFEST, sampleFor, type SampleManifest } from './manifest';
 import { settingsKey, StepCheckpoints } from './stepCheckpoints';
 import {
   breakExamples, changedEndings, checkRows, type Cue, firstChapterId, instructionFor, type RingEnv, type RingFind,
-  type RowProgress, sewingExample, showSewingMarks, STEPS, tutorialSlice, type TutorialStep,
+  type RowProgress, sewingExample, showSewingMarks, STEPS, type TutorialStep,
 } from './steps';
 import type { Orientation } from './Orientation';
 import type { GuideActions, GuideState } from './tutorialView';
@@ -562,12 +562,15 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
   const nextCue = !!(orientation || result) && !listOpen && !changingBook;
   const practice = useParagraphPractice(!starting && step?.rows[latched]?.id === 'edit.fixParagraph', sample);
   const row = step?.rows[latched];
-  const slice = useStudioShallow(tutorialSlice);
   const ringEnv = useMemo<RingEnv>(
     () => ({ phone, practice: practice.phase, touch: coarse, marker: sample !== null }),
     [phone, practice.phase, coarse, sample],
   );
-  const cues = useMemo(() => (row && !starting ? row.cues(slice, ringEnv) : NO_CUES), [row, starting, slice, ringEnv]);
+  // Every consumer of the guide renders with this provider, and the Studio always mounts it. The
+  // cues are read on each store change but kept as text, so an edit renders the guide only when
+  // it changes what the task asks, and a closed guide reads nothing.
+  const cueText = useStudioSelector((s) => (row && !starting ? JSON.stringify(row.cues(s, ringEnv)) : ''));
+  const cues = useMemo<readonly Cue[]>(() => (cueText ? JSON.parse(cueText) : NO_CUES), [cueText]);
   const [found, setFound] = useState<RingFind | null>(null);
   const onRingFound = useCallback((next: RingFind) => {
     setFound((prev) => (prev?.target === next.target && prev.label === next.label ? prev : next));
@@ -665,8 +668,9 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [active, listOpen, expanded, placement.surface, store, foldFromDock]);
 
-  const undoDepth = useStudioSelector((s) => s.structure?.undo_depth ?? null);
-  const redoFrom = step?.changesBook && result && current && !current.fresh && !changingBook
+  const redoable = !!step?.changesBook && !!result && !!current && !current.fresh && !changingBook;
+  const undoDepth = useStudioSelector((s) => (redoable ? s.structure?.undo_depth ?? null : null));
+  const redoFrom = redoable
     ? checkpoints.get(index, store.getState()) : null;
   const canRedoStep = !!redoFrom && undoDepth !== null && undoDepth > redoFrom.depth && !modal;
   const rewinding = useRef(false);
