@@ -662,6 +662,24 @@ mod tests {
         );
     }
 
+    /// A standalone HTML file never loses text silently to a raw-text element without its end
+    /// tag: the structure check refuses the file before the tree is built, so the EPUB warning
+    /// for text such an element hid has nothing to report here.
+    #[test]
+    fn html_importer_refuses_an_unclosed_raw_text_element() {
+        for element in ["script", "style", "title", "noscript"] {
+            for html in [
+                format!("<html><head><{element}>x</head><body><p>Words</p></body></html>"),
+                format!("<html><body><p>A</p><{element}>x<p>Words</p></body></html>"),
+                format!("<html><body><p>A</p><{element}>x</body></html>"),
+            ] {
+                let err = import_html(Some("page.html"), &html)
+                    .expect_err("an unclosed raw-text element must fail loud");
+                assert!(matches!(err, ImportError::TagSoup(_)), "{html}: {err}");
+            }
+        }
+    }
+
     #[test]
     fn html_importer_rejects_broken_html5_tag_soup_with_parse_error() {
         let soup = "<html><body><div><p><b><i>Cross-nested</div></b></i></body></html>";

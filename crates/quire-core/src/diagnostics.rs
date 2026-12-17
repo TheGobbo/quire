@@ -280,7 +280,7 @@ fn collect_imposition_structured_warnings(
     out
 }
 
-fn visit_markers(
+pub(crate) fn visit_markers(
     document: &PagedDocument,
     mut visit: impl FnMut(Option<&str>, &Dict, PagedPosition),
 ) {

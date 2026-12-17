@@ -1,28 +1,44 @@
-//! Check shaped text against physical trim and chapter headings against printed folios.
+//! Check shaped text against physical trim, chapter headings against printed folios, and the
+//! text of an added page against its text area.
 
+use std::collections::HashMap;
 use std::ops::Range;
 
+use typst::foundations::Value;
 use typst::introspection::{Location, Tag};
 use typst::layout::{Abs, Frame, FrameItem, Point, Rect, Transform};
 use typst::pdf::{ArtifactElem, ArtifactKind};
 use typst::text::TextItem;
 use typst_layout::PagedDocument;
 
-use crate::diagnostics::{StructuredWarning, truncate_snippet};
+use crate::diagnostics::{StructuredWarning, truncate_snippet, visit_markers};
+use crate::model::{AddedPage, LayoutSpec};
 
+/// `layout` is the one the document was typeset with: its margins bound the text area, and its
+/// added pages name the pages that markers place.
 pub(super) fn check_text_bounds(
     document: &PagedDocument,
+    layout: &LayoutSpec,
     window: Range<usize>,
     page_base: usize,
     out: &mut Vec<StructuredWarning>,
 ) {
+    let added = added_pages_by_index(document, layout);
+    // Only the top and bottom margin lines count: too much text grows up or down, while its
+    // lines wrap between the side margins.
+    let area = (
+        Abs::mm(layout.margin_top_mm),
+        Abs::mm(layout.trim_height_mm - layout.margin_bottom_mm),
+    );
     // A heading can start before a preview window and finish inside it. Follow
     // the tags from the start of the slice, but check only the rendered pages.
     let mut heading = None;
     for (idx, page) in document.pages().iter().take(window.end).enumerate() {
+        let added_page = added.get(&idx).copied();
         let mut ink = PageInk {
             heading,
             trim: page.frame.size().to_point(),
+            area: added_page.map(|_| area),
             ..Default::default()
         };
         ink.walk(&page.frame, Transform::identity(), idx >= window.start);
@@ -33,6 +49,13 @@ pub(super) fn check_text_bounds(
                 page_number,
                 truncate_snippet(text, 48),
             ));
+        } else if let (Some(text), Some(added_page)) = (ink.past_area, added_page) {
+            out.push(StructuredWarning::added_page_text_overflow(
+                page_number,
+                added_page.id.clone(),
+                added_page.kind,
+                truncate_snippet(text, 48),
+            ));
         }
         if let Some(text) = ink.overlap {
             out.push(StructuredWarning::chapter_folio_overlap(
@@ -41,6 +64,29 @@ pub(super) fn check_text_bounds(
             ));
         }
     }
+}
+
+/// The added page each marked page shows, by page index in `document`. An added page sets its
+/// text in one unbreakable block, so the text never continues on another page.
+fn added_pages_by_index<'a>(
+    document: &PagedDocument,
+    layout: &'a LayoutSpec,
+) -> HashMap<usize, &'a AddedPage> {
+    let mut pages = HashMap::new();
+    if layout.added_pages.is_empty() {
+        return pages;
+    }
+    visit_markers(document, |kind, dict, pos| {
+        if kind != Some("added-page") {
+            return;
+        }
+        if let Ok(Value::Str(id)) = dict.get("added_id")
+            && let Some(page) = layout.added_pages.iter().find(|p| p.id == id.as_str())
+        {
+            pages.insert(pos.page.get() - 1, page);
+        }
+    });
+    pages
 }
 
 /// Recheck the margin candidate on a page with known trim loss. Another line
@@ -57,10 +103,13 @@ pub(crate) fn run_crosses_trim(run: &TextItem, local: Transform, trim: Point) ->
 #[derive(Default)]
 struct PageInk<'a> {
     trim: Point,
+    /// The top and bottom of the text area, on an added page only.
+    area: Option<(Abs, Abs)>,
     heading: Option<Location>,
     marginal: Option<(Location, ArtifactKind)>,
     title_ink: Vec<(Rect, &'a str)>,
     outside: Option<&'a str>,
+    past_area: Option<&'a str>,
     overlap: Option<&'a str>,
 }
 
@@ -125,7 +174,7 @@ impl<'a> PageInk<'a> {
             let offset = Point::new(glyph.x_offset.at(run.size), -glyph.y_offset.at(run.size));
             let pos = (pen + offset).transform(local);
             pen += Point::new(glyph.x_advance.at(run.size), -glyph.y_advance.at(run.size));
-            if !heading && !footer && !self.spills(bounds, pos) {
+            if !heading && !footer && !self.spills(bounds, pos) && !self.leaves_area(bounds, pos) {
                 continue;
             }
             let Some(raw) = face.glyph_bounding_box(ttf_parser::GlyphId(glyph.id)) else {
@@ -137,6 +186,9 @@ impl<'a> PageInk<'a> {
             let ink = ink_bounds(raw, unit, linear);
             if self.outside.is_none() && self.spills(ink, pos) {
                 self.outside = Some(&run.text);
+            }
+            if self.past_area.is_none() && self.leaves_area(ink, pos) {
+                self.past_area = Some(&run.text);
             }
             let rect = Rect::new(ink.min + pos, ink.max + pos);
             if heading {
@@ -159,6 +211,12 @@ impl<'a> PageInk<'a> {
         let min = pos + bounds.min;
         let max = pos + bounds.max;
         min.x < Abs::zero() || min.y < Abs::zero() || max.x > self.trim.x || max.y > self.trim.y
+    }
+
+    fn leaves_area(&self, bounds: Rect, pos: Point) -> bool {
+        self.area.is_some_and(|(top, bottom)| {
+            pos.y + bounds.min.y < top || pos.y + bounds.max.y > bottom
+        })
     }
 }
 

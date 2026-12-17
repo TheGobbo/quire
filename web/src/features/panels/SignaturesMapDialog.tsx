@@ -8,7 +8,7 @@ import type {
   SignaturePlan,
 } from '@/client/types';
 import { pageRefFormatter, useI18n, type Translate } from '@/i18n';
-import { selectCurrentSheets, selectTextDraftCount } from '@/state/store/helpers';
+import { holdsOutputButtons, selectCurrentSheets, selectTextDraftCount } from '@/state/store/helpers';
 import { useStudioShallow } from '@/state/studioStore';
 import {
   type OptionsSectionDef,
@@ -186,7 +186,7 @@ export function SignaturesMapDialog() {
     imposedOutput,
     impositionPending,
     diagnostics,
-    compileState,
+    held,
     canvasView,
     jumpToSignature,
     switchCanvasView,
@@ -204,7 +204,7 @@ export function SignaturesMapDialog() {
     imposedOutput: selectCurrentSheets(s),
     impositionPending: s.impositionPending,
     diagnostics: s.diagnostics,
-    compileState: s.compileState,
+    held: holdsOutputButtons(s),
     canvasView: s.canvasView,
     jumpToSignature: s.jumpToSignature,
     switchCanvasView: s.switchCanvasView,
@@ -262,7 +262,8 @@ export function SignaturesMapDialog() {
   const duplexMode = imp?.duplex_mode ?? 'duplex';
   const pass = printPass(t, duplexMode);
   const totalSheets = plan.total_sheets;
-  const busy = impositionPending || compileState === 'imposing' || compileState === 'compiling';
+  // A settings change still on its way may renumber the rows. A redraw of the sheets does not.
+  const busy = impositionPending || held;
   const flyleafPages = (plan.front_flyleaf_pages ?? 0) + (plan.back_flyleaf_pages ?? 0);
 
   const viewSignature = (signature: number) => {

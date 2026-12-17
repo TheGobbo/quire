@@ -832,7 +832,7 @@ export const STEPS: readonly TutorialStep[] = [
       {
         id: 'export.downloadAnyway',
         done: (s, { starter }) => s.exportedImposedPdfCount > starter.exportedImposedPdfCount,
-        cues: () => [cue('preflight-download-anyway', 'tutorial.row.downloadAnyway', { command: 'preflight.downloadAnyway' })],
+        cues: () => [cue('preflight-download-anyway', 'tutorial.row.checkPrint', { command: 'common.download' })],
       },
     ],
   },

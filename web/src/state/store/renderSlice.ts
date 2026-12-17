@@ -359,7 +359,9 @@ export function createRenderSlice(
     const { count, blocked } = printPreflight(preflight, sources, deps.i18n);
     // The Signatures Map already lists drafts beside its download controls.
     const showDrafts = !preflight.delivery || get().activeModal?.kind !== 'signatures';
-    return { blocked, due: count > 0 || (showDrafts && sources.textDraftCount > 0) };
+    // The whole sheets PDF always shows the print choices it was made with before it downloads.
+    const sheets = preflight.kind === 'imposed' && !preflight.delivery;
+    return { blocked, due: sheets || count > 0 || (showDrafts && sources.textDraftCount > 0) };
   };
 
   // A confirmation only covers the revision whose warnings the user inspected.

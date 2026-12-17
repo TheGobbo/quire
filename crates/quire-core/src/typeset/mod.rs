@@ -948,6 +948,7 @@ pub(crate) fn preview_chapter_window_with_cache(
     );
     text_bounds::check_text_bounds(
         &document,
+        &preview_book.layout,
         window.clone(),
         approx_page_base,
         &mut structured_warnings,
@@ -1162,6 +1163,7 @@ pub(crate) fn preview_divider_page_with_cache(
 
     render_named_preview(
         document,
+        &book.layout,
         container.id,
         container_display_title,
         format,
@@ -1324,6 +1326,7 @@ pub(crate) fn preview_special_page_with_cache(
 
     render_named_preview(
         document,
+        &book.layout,
         NodeId(0),
         title,
         format,
@@ -1462,6 +1465,7 @@ pub(crate) fn preview_added_page_with_cache(
 
     render_named_preview(
         document,
+        &book.layout,
         NodeId(0),
         page.name.clone(),
         format,
@@ -1473,8 +1477,10 @@ pub(crate) fn preview_added_page_with_cache(
 
 /// A title can wrap across pages on a small trim, and a blank leaf has two sides.
 /// Named previews always start at the first page and report the whole typeset span.
+#[allow(clippy::too_many_arguments)]
 fn render_named_preview(
     document: PagedDocument,
+    layout: &LayoutSpec,
     node_id: NodeId,
     title: String,
     format: PreviewFormat,
@@ -1484,7 +1490,13 @@ fn render_named_preview(
 ) -> Result<ChapterPreview, TypesetError> {
     let total_chapter_pages = document.pages().len();
     let rendered_pages = total_chapter_pages.min(max_pages);
-    text_bounds::check_text_bounds(&document, 0..rendered_pages, 0, &mut structured_warnings);
+    text_bounds::check_text_bounds(
+        &document,
+        layout,
+        0..rendered_pages,
+        0,
+        &mut structured_warnings,
+    );
 
     let res = match format {
         PreviewFormat::Svg => {
@@ -1823,6 +1835,7 @@ fn compile_document_with_cache(
     );
     text_bounds::check_text_bounds(
         &document,
+        &book.layout,
         0..document.pages().len(),
         0,
         &mut structured_warnings,

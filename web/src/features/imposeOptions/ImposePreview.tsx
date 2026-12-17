@@ -57,6 +57,7 @@ import {
 import { type CreepView, renderCreepDiagram } from './ImposeCreepFigures';
 import { ImposeSheetFigure, SheetGuides, SheetNumber } from './ImposeFigure';
 import {
+  faceForImposeLink,
   gatheringMode,
   type ImposeOptionsFormValues,
   type ImposePreviewLink,
@@ -64,7 +65,12 @@ import {
   type ImposePreviewTab,
 } from './imposeOptionsModel';
 import { linkOf } from './imposePreviewStage';
-import { SignatureDiagram3D } from './SignatureDiagram3D';
+import {
+  SignatureDiagram3D,
+  type SignatureDiagram3DProps,
+  SignatureDiagramHead,
+  signatureWordsTooSmall,
+} from './SignatureDiagram3D';
 import styles from './ImposeOptions.module.css';
 
 export type { CreepView };
@@ -360,6 +366,8 @@ export interface ImposePreviewRenderInput {
   side: ImposePreviewSide;
   onSideChange: (side: ImposePreviewSide) => void;
   innerSheet: boolean;
+  /** Picks the sheet Sheet layout shows when the previewed signature has more than one. */
+  onInnerSheetChange: (inner: boolean) => void;
   rotated: boolean;
   onToggleRotated: () => void;
   showGuides: boolean;
@@ -385,6 +393,7 @@ export function renderImposeOptionsPreview({
   side,
   onSideChange,
   innerSheet,
+  onInnerSheetChange,
   rotated,
   onToggleRotated,
   showGuides,
@@ -429,6 +438,14 @@ export function renderImposeOptionsPreview({
     />
   );
 
+  // The face that shows the pointed setting's marks: its controls are outlined while another shows.
+  const hasInnerSheet = (sheetsPerSig[0] ?? 1) > 1;
+  const pointedFace = ctx.activePart
+    ? faceForImposeLink(ctx.activePart, imp, effectiveSummary?.centerfold_is_back ?? false)
+    : null;
+  const sideOffFace = pointedFace !== null && pointedFace.side !== side;
+  const sheetOffFace = pointedFace !== null && hasInnerSheet && pointedFace.inner !== innerSheet;
+
   const backTool = (
     <QButton
       variant="ghost"
@@ -439,11 +456,28 @@ export function renderImposeOptionsPreview({
       pressed={side === 'back'}
       active={side === 'back'}
       testId="impose-preview-side"
+      className={sideOffFace ? styles.offFace : undefined}
       onClick={() => onSideChange(side === 'back' ? 'front' : 'back')}
-    >
-      {t('impose.preview.back')}
-    </QButton>
+    />
   );
+
+  // Pressed, like Back, while the figure shows the face it names. Both stay short so the tools keep
+  // one row beside the view tabs at 1024 px in every language; the tips give the full names.
+  const sheetTool = hasInnerSheet ? (
+    <QButton
+      variant="ghost"
+      size="xs"
+      ariaLabel={t('impose.preview.legendInner')}
+      title={t('impose.preview.legendInner')}
+      pressed={innerSheet}
+      active={innerSheet}
+      testId="impose-preview-inner-sheet"
+      className={sheetOffFace ? styles.offFace : undefined}
+      onClick={() => onInnerSheetChange(!innerSheet)}
+    >
+      {t('impose.preview.sheetInner')}
+    </QButton>
+  ) : null;
 
   const rotateTool = (
     <QButton
@@ -494,30 +528,39 @@ export function renderImposeOptionsPreview({
     const numSigs = Math.max(1, sheetsPerSig.length);
     const firstSigSheets = Math.max(1, sheetsPerSig[0] ?? imp.sheets_per_signature);
     const totalSheets = sheetsPerSig.reduce((a, b) => a + b, 0) || firstSigSheets;
+    const diagram: SignatureDiagram3DProps = {
+      sigCount: numSigs,
+      sheetsPerSig: imp.sheets_per_signature,
+      sheetsPerSigList: sheetsPerSig,
+      totalSheets,
+      format,
+      pagesPerSheet: effectiveSummary?.pages_per_sheet ?? 4,
+      spineFoldLayers: effectiveSummary?.spine_fold_layers ?? 1,
+      gatheringMode: gatheringMode(imp),
+      sewingLayout,
+      collationMarks: imp.collation_marks,
+      collationInk: markInk(imp.mark_tone ?? 'black'),
+      creepMm: effectiveSummary?.effective_creep_mm ?? 0,
+    };
+    const fit = signatureWordsTooSmall(ctx.box);
+    // On a phone the stage's foot always shows (for "Not to scale"), so the title there costs little height.
+    const headOutside = fit && ctx.phone;
 
     return {
       figure: (
         <SignaturesFigure activePart={ctx.activePart} onPartClick={ctx.onPartClick}>
           {(linked) => (
             <SignatureDiagram3D
-              sigCount={numSigs}
-              sheetsPerSig={imp.sheets_per_signature}
-              sheetsPerSigList={sheetsPerSig}
-              totalSheets={totalSheets}
-              format={format}
-              pagesPerSheet={effectiveSummary?.pages_per_sheet ?? 4}
-              spineFoldLayers={effectiveSummary?.spine_fold_layers ?? 1}
-              gatheringMode={gatheringMode(imp)}
-              sewingLayout={sewingLayout}
-              collationMarks={imp.collation_marks}
-              collationInk={markInk(imp.mark_tone ?? 'black')}
-              creepMm={effectiveSummary?.effective_creep_mm ?? 0}
+              {...diagram}
               linked={linked}
               className={styles.sig3dSvg}
+              fit={fit}
+              headOutside={headOutside}
             />
           )}
         </SignaturesFigure>
       ),
+      note: headOutside ? <SignatureDiagramHead {...diagram} /> : undefined,
       notToScale: true,
       notToScaleLabel: t('impose.preview.notToScale'),
       notToScaleTestId: 'impose-preview-not-to-scale',
@@ -1009,17 +1052,20 @@ export function renderImposeOptionsPreview({
   const sheetTools = (
     <ToolRow>
       {guidesTool}
+      {sheetTool}
       {backTool}
       {rotateTool}
     </ToolRow>
   );
 
+  const showsInner = innerSheet && hasInnerSheet;
   const sheetCaption = (
-    <span data-testid={innerSheet ? 'impose-preview-inner-caption' : 'impose-preview-caption'}>
+    <span data-testid={showsInner ? 'impose-preview-inner-caption' : 'impose-preview-caption'}>
       {showGuides
         ? t(side === 'back' ? 'impose.preview.captionSheetBack' : 'impose.preview.captionSheetFront')
         : sideLabel}
-      {innerSheet ? ` · ${t('impose.preview.innerSheet')}` : ''}
+      {/* With a sheet to pick, the caption always names the one shown: the Inner button alone does not. */}
+      {hasInnerSheet ? ` · ${t(innerSheet ? 'impose.preview.legendInner' : 'impose.preview.legendOuter')}` : ''}
     </span>
   );
 

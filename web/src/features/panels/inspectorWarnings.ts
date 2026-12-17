@@ -1,8 +1,10 @@
 import {
+  ADDED_KIND_LABEL_KEYS,
   formatImportSplitRule,
   formatSourceFormatLabel,
   formatStructuredWarning,
   isInformationalWarning,
+  STRUCTURE_POLICY_KEYS,
   toStructuredList,
   type WarningI18n,
 } from '@/client/humanizeError';
@@ -29,16 +31,19 @@ import type {
 } from '@/client/types';
 import type { I18nContextValue } from '@/i18n';
 import { chapterLocation, nodeDisplayTitle } from '@/state/structureTree';
-import type { ExportPreflightDelivery, InspectorPrintReport } from '@/state/store/types';
+import type { ExportPreflightDelivery, InspectorPrintReport, PageDesignTarget } from '@/state/store/types';
 import type { RibbonTabId } from '@/state/studioStore';
 
-export interface GuidedWarningAction {
+export type GuidedWarningAction = {
   label: string;
   tab: RibbonTabId;
   selector: string;
   beaconLabel: string;
-  dialog?: 'imposeOptions' | 'bookOptions' | 'assets' | 'signatures';
-}
+} & (
+  | { dialog?: 'imposeOptions' | 'bookOptions' | 'assets' | 'signatures' | 'replaceSource' }
+  /** Book Pages opens on `bookPage`. */
+  | { dialog: 'bookPages'; bookPage: PageDesignTarget }
+);
 
 export interface ParsedWarning {
   text: string;
@@ -123,6 +128,15 @@ export function warningActionsFor(
       return guided(imposeOption(t('impose.scalingMode'), 'select-scaling-mode'));
     case 'vertical_writing_fallback':
       return guided(pageDirection());
+    case 'line_overflow':
+      if (warn.detail?.kind === 'added_page_text_overflow') {
+        const label = t(ADDED_KIND_LABEL_KEYS[warn.detail.page_kind]);
+        return guided({
+          label, tab: 'edit', selector: '[data-testid="page-design-added-text"]', beaconLabel: label,
+          dialog: 'bookPages', bookPage: { kind: 'added_page', id: warn.detail.added_page_id },
+        });
+      }
+      return guided();
     case 'chapter_folio_overlap':
       return guided(
         bookOption(t('errors.field.chapterTitleSize'), 'input-chapter-title-size'),
@@ -275,6 +289,14 @@ export function warningActionsFor(
         case 'combine_direction_mismatch':
         case 'text_page_direction_mismatch':
           return guided(textDirection(), pageDirection());
+        case 'import_policy_levels_missing': {
+          // The policy is chosen when the file is read, so it changes by reading the file again.
+          const label = t('import.structurePolicyLabel');
+          return guided({
+            label, tab: 'file', selector: '[data-testid="replace-opt-structure-policy"]', beaconLabel: label,
+            dialog: 'replaceSource',
+          });
+        }
       }
       const text = formatStructuredWarning(warn, i18n);
       if (
@@ -529,8 +551,8 @@ export function blocksPrint(warning: InspectorWarning, delivery?: ExportPrefligh
 
 /** The warnings that count toward any warning total: `warnings` without informational notices. */
 export function countedWarnings(warnings: InspectorWarning[]): InspectorWarning[] {
-  // The download dialog shows only the first few items. Keep missing content in view
-  // there and at the top of the Inspector, preserving the engine order within each group.
+  // Keep missing content at the top of the Inspector, preserving the engine order within
+  // each group.
   const blocked: InspectorWarning[] = [];
   const missing: InspectorWarning[] = [];
   const others: InspectorWarning[] = [];
@@ -637,7 +659,12 @@ export function selectedExclusionWarning(
   const { summary, volumeId, container } = chapterLocation(structure, selectedNodeId);
   if (container || volumeId !== null || !structure.volumes.some((v) => v.node_ids?.length)) return null;
   const title = (summary && nodeDisplayTitle(summary)) || t('structure.sectionFallback', { id: selectedNodeId });
-  return { code: 'general', uiKind: 'excluded', message: t('inspector.excludedWarn', { title }) };
+  // A title page from the source is left out for a reason the user should see: Quire prints its own.
+  const titlePage = structure.boilerplate_candidates.some(
+    (c) => c.node_id === selectedNodeId && c.skip_in_bulk_exclusion,
+  );
+  const key = titlePage ? 'inspector.excludedTitlePageWarn' : 'inspector.excludedWarn';
+  return { code: 'general', uiKind: 'excluded', message: t(key, { title }) };
 }
 
 /**
@@ -668,7 +695,10 @@ export function exportPreflightEngineWarnings(
 /** Keep the same groups as a full export, narrowing a reprint to its own signature. */
 function imposedWarningForDelivery(warning: InspectorWarning, delivery?: ExportPreflightDelivery): InspectorWarning[] {
   const { detail } = warning;
-  if (detail?.kind === 'text_outside_trim' || detail?.kind === 'chapter_folio_overlap') {
+  if (
+    detail?.kind === 'text_outside_trim' || detail?.kind === 'chapter_folio_overlap'
+    || detail?.kind === 'added_page_text_overflow'
+  ) {
     return includesSignature(detail.signatures, delivery) ? [warning] : [];
   }
   if (delivery?.type !== 'signature') return [warning];
@@ -739,13 +769,6 @@ export interface StructureDecisionRow {
   label: string;
   value: string;
 }
-
-const STRUCTURE_POLICY_KEYS = {
-  h1_parts_h2_chapters: 'import.structurePolicy.h1_parts_h2_chapters',
-  h1_chapters: 'import.structurePolicy.h1_chapters',
-  h2_chapters: 'import.structurePolicy.h2_chapters',
-  single_chapter: 'import.structurePolicy.single_chapter',
-} as const satisfies Record<Exclude<StructurePolicy, 'auto'>, string>;
 
 /**
  * Picker options for the import structure policy, `auto` first. The labels are the ones the

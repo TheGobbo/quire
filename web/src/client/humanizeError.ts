@@ -1,5 +1,6 @@
 import {
   QuireError,
+  type AddedPageKind,
   type ErrorReason,
   type ImageRole,
   type ImportSplitRule,
@@ -10,6 +11,7 @@ import {
   type RangeViolation,
   type SourceFormat,
   type StructuredWarning,
+  type StructurePolicy,
   type WarningDetail,
 } from '@/client/types';
 import { defaultTranslator, type I18nContextValue, type MessageKey, type Translate } from '@/i18n';
@@ -459,6 +461,23 @@ export function formatSourceFormatLabel(format: SourceFormat, t: Translate): str
   return String(_exhaustive);
 }
 
+/** The label of each kind of added page, as Book Pages and the warnings about a page show it. */
+export const ADDED_KIND_LABEL_KEYS = {
+  half_title: 'pageDesign.kind.half_title',
+  dedication: 'pageDesign.kind.dedication',
+  epigraph: 'pageDesign.kind.epigraph',
+  credits: 'pageDesign.kind.colophon',
+  blank_leaf: 'pageDesign.kind.blank_leaf',
+} as const satisfies Record<AddedPageKind, MessageKey>;
+
+/** The label of each chosen import heading policy, as the import pickers and reports show it. */
+export const STRUCTURE_POLICY_KEYS = {
+  h1_parts_h2_chapters: 'import.structurePolicy.h1_parts_h2_chapters',
+  h1_chapters: 'import.structurePolicy.h1_chapters',
+  h2_chapters: 'import.structurePolicy.h2_chapters',
+  single_chapter: 'import.structurePolicy.single_chapter',
+} as const satisfies Record<Exclude<StructurePolicy, 'auto'>, MessageKey>;
+
 export function formatImportSplitRule(rule: ImportSplitRule, t: Translate): string {
   switch (rule) {
     case 'single_chapter':
@@ -800,6 +819,8 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
       return t('warn.textOutsideTrim', { sample: detail.sample });
     case 'chapter_folio_overlap':
       return t('warn.chapterFolioOverlap', { sample: detail.sample });
+    case 'added_page_text_overflow':
+      return t('warn.addedPageTextOverflow', { page: t(ADDED_KIND_LABEL_KEYS[detail.page_kind]) });
     case 'line_overflow': {
       const margin = detail.side === 'left' ? t('warn.marginLeft') : t('warn.marginRight');
       return detail.clipped
@@ -896,6 +917,12 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
       return t('warn.epubUnrecognizedWritingMode', { value: detail.value });
     case 'epub_malformed_data_image':
       return t('warn.epubMalformedDataImage', { path: detail.path });
+    case 'import_text_hidden_by_unclosed_tag':
+      return tp('warn.importTextHiddenByUnclosedTag', detail.words, {
+        count: fi(detail.words),
+        path: detail.path,
+        element: detail.element,
+      });
     case 'import_remote_image_omitted':
       return t('warn.epubRemoteImageOmitted', { path: detail.path, url: detail.url });
     case 'import_missing_image':
@@ -1042,6 +1069,16 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
         return t('warn.importStructurePartsAndChapters', { format, parts, chapters, rule });
       }
       return t('warn.importStructureChapters', { format, chapters, rule });
+    }
+    case 'import_policy_levels_missing': {
+      const policy = detail.policy === 'auto'
+        ? t('import.structurePolicyAuto')
+        : t(STRUCTURE_POLICY_KEYS[detail.policy]);
+      const levels = detail.present_levels.map((level) => fi(level)).join(', ');
+      const key = detail.format === 'epub'
+        ? 'warn.importPolicyLevelsMissingEpub'
+        : 'warn.importPolicyLevelsMissing';
+      return tp(key, detail.present_levels.length, { policy, levels });
     }
     case 'import_untitled_headings': {
       const { untitled_chapters: chapterCount, untitled_parts: partCount } = detail;

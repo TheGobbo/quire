@@ -92,6 +92,7 @@ fn page_content_warnings(
                     | WarningDetail::UnreadableLayoutAsset { .. }
                     | WarningDetail::TextOutsideTrim { .. }
                     | WarningDetail::ChapterFolioOverlap { .. }
+                    | WarningDetail::AddedPageTextOverflow { .. }
             )
         )
     })
@@ -109,7 +110,8 @@ fn content_warnings(
         .filter(move |warning| match &warning.detail {
             Some(
                 WarningDetail::TextOutsideTrim { signatures, .. }
-                | WarningDetail::ChapterFolioOverlap { signatures, .. },
+                | WarningDetail::ChapterFolioOverlap { signatures, .. }
+                | WarningDetail::AddedPageTextOverflow { signatures, .. },
             ) => PrintTarget::Sheets(signature).includes_page(signatures),
             _ => true,
         })

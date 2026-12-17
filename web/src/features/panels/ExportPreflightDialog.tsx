@@ -1,25 +1,26 @@
+import { type ReactNode, useId } from 'react';
 import { formatStructuredWarningAtPage } from '@/client/humanizeError';
-import { exportDetails, PrintDetails } from '@/features/printSummary';
+import { exportFileLine, printFold, printPaper, printSides, printSize } from '@/features/printSummary';
+import { useImposeOptionsSpotlight } from '@/features/ribbon/useRibbonSpotlight';
 import { useI18n } from '@/i18n';
 import { preflightSources, printPreflight } from './printPreflight';
 import { type InspectorTabId, useStudioShallow } from '@/state/studioStore';
 import { QBadge, QButton, QDialog } from '@/ui';
-import styles from '@/components/studio.module.css';
-import {
-  dpiSeverityLabel,
-  imageRoleLabel,
-  imageWarningHint,
-  isOversizedImage,
-} from './inspectorWarnings';
+import studioStyles from '@/components/studio.module.css';
+import styles from './ExportPreflightDialog.module.css';
+import { blocksPrint, imageWarningHint, isOversizedImage } from './inspectorWarnings';
 
 /**
- * Preflight check shown before downloading Reading PDF or Imposed Sheets PDF
- * whenever Craft Inspector has open layout, image DPI, or (for Imposed PDF) binding warnings,
- * or Text view has unsaved drafts the PDF will leave out.
+ * The last check before a PDF download. Print Sheets PDF always opens it, to confirm the print
+ * choices the sheets were made with. The Reading PDF and the Signatures Map downloads open it
+ * when Craft Inspector has findings, a finding blocks the print, or Text view has unsaved drafts
+ * the PDF leaves out.
  */
 export function ExportPreflightDialog() {
   const i18n = useI18n();
-  const { t, tp } = i18n;
+  const { t, tp, formatNumber } = i18n;
+  const rowId = useId();
+  const showImposeControl = useImposeOptionsSpotlight();
   const sources = useStudioShallow((s) => ({
     ...preflightSources(s),
     exportPreflight: s.exportPreflight,
@@ -36,54 +37,80 @@ export function ExportPreflightDialog() {
   const {
     shortItems, widowItems, imageItems, engineWarnings, oversized, blocker, blocked, count,
   } = printPreflight(exportPreflight, sources, i18n);
-
-  const shortCount = shortItems.length;
-  const widowCount = widowItems.length;
-  const imageCount = imageItems.length;
-  const warnCount = engineWarnings.length;
-
-  const limit = 5;
-  const shownItems = oversized.slice(0, limit).map((img) => t('common.colonPair', {
-    a: img.export_name || img.asset_id.split('/').pop() || img.asset_id,
-    b: imageWarningHint(img, t) ?? t('images.statusTooLarge'),
-  }));
-  for (const w of engineWarnings.slice(0, limit - shownItems.length)) {
-    shownItems.push(formatStructuredWarningAtPage(w, i18n));
-  }
-  for (const img of imageItems.filter((i) => !isOversizedImage(i)).slice(0, limit - shownItems.length)) {
-    const severity = dpiSeverityLabel(img.severity, t);
-    const dpi =
-      img.effective_dpi != null
-        ? `${t('images.dpiValue', { dpi: Math.floor(img.effective_dpi) })} (${severity})`
-        : severity;
-    const name = img.asset_id.split('/').pop() ?? img.asset_id;
-    const role = imageRoleLabel(img.role, t);
-    shownItems.push(t('common.colonPair', { a: role ? `${role} (${name})` : name, b: dpi }));
-  }
-  for (const s of shortItems.slice(0, limit - shownItems.length)) {
-    shownItems.push(tp('preflight.shortItem', s.trailing_lines, { title: s.title, page: s.page }));
-  }
-  for (const w of widowItems.slice(0, limit - shownItems.length)) {
-    const kind = w.kind === 'orphan' ? t('inspector.breakOrphan') : t('inspector.breakWidow');
-    shownItems.push(t('preflight.breakItem', { kind, page: w.page }));
-  }
-
-  const overflowCount = count - shownItems.length;
+  const { kind, delivery } = exportPreflight;
 
   const listedSections: InspectorTabId[] = [];
-  if (warnCount > 0) listedSections.push('warnings');
-  if (imageCount > 0) listedSections.push('images');
-  if (shortCount > 0) listedSections.push('trailing');
-  if (widowCount > 0) listedSections.push('widows');
+  if (engineWarnings.length > 0) listedSections.push('warnings');
+  if (imageItems.length > 0) listedSections.push('images');
+  if (shortItems.length > 0) listedSections.push('trailing');
+  if (widowItems.length > 0) listedSections.push('widows');
   const firstTab: InspectorTabId = oversized.length ? 'images' : listedSections[0] ?? 'warnings';
-  // Open drafts alone also open the preflight; then Craft Inspector has nothing to show.
-  const hasCraftNotes = count > 0;
-  const draftsOnly = !hasCraftNotes && textDraftCount > 0;
   const title = oversized.length
     ? 'preflight.titleOversized'
     : blocker?.code === 'text_outside_trim' ? 'preflight.titleClipped'
     : blocker ? 'preflight.titleHidden'
-    : draftsOnly ? 'preflight.titleDraftsOnly' : 'preflight.title';
+    : kind === 'reading' ? 'preflight.titleReading' : 'preflight.title';
+
+  // What stops the print is named in full. Every other finding is counted once, by kind.
+  const stopping = engineWarnings.filter((w) => blocksPrint(w, delivery));
+  const problems = [
+    ...oversized.map((img) => t('common.colonPair', {
+      a: img.export_name || img.asset_id.split('/').pop() || img.asset_id,
+      b: imageWarningHint(img, t) ?? t('images.statusTooLarge'),
+    })),
+    ...stopping.map((w) => formatStructuredWarningAtPage(w, i18n)),
+  ];
+  const gist = ([
+    [engineWarnings.length - stopping.length, 'preflight.gistLayout'],
+    [imageItems.filter((img) => !isOversizedImage(img)).length, 'preflight.gistImages'],
+    [shortItems.length, 'preflight.gistShortEnds'],
+    [widowItems.length, 'preflight.gistLoneLines'],
+  ] as const).filter(([n]) => n > 0);
+
+  const imposition = kind === 'imposed' ? volumeSettings?.imposition : undefined;
+  const mode = imposition?.duplex_mode;
+  const reversed = imposition?.reverse_manual_backs && (mode === 'manual_duplex' || mode === 'backs_only');
+  const highlight = [
+    mode === 'fronts_only' && t('preflight.frontsOnlyNote'),
+    mode === 'backs_only' && t('preflight.backsOnlyNote'),
+    mode === 'manual_duplex' && t('preflight.manualDuplexNote'),
+    reversed && t('preflight.reversedBacksNote'),
+  ].filter(Boolean).join(' ');
+
+  // A single signature's findings come from that file and from the whole book.
+  const scope = delivery?.type === 'signature' && (
+    <span className={studioStyles.optLabel}>{t('preflight.bookScope')}</span>
+  );
+  const head = (heading: string, aside?: ReactNode) => (
+    <div className={styles.head}>
+      <h3>{heading}</h3>
+      {aside}
+    </div>
+  );
+  // Each Change opens Impose & Sewing Options on the section that holds its setting. Only the
+  // whole sheets PDF comes back here after they close.
+  const choice = (row: string, label: string, value: string, selector: string) => (
+    <>
+      <dt id={`${rowId}-${row}`}>{label}</dt>
+      <dd>
+        <span>{value}</span>
+        {!delivery && (
+          <QButton
+            variant="secondary"
+            size="xs"
+            testId={`preflight-change-${row}`}
+            ariaDescribedBy={`${rowId}-${row}`}
+            onClick={() => {
+              cancelExportPreflight();
+              showImposeControl(selector, label, { returnToPrintCheck: true });
+            }}
+          >
+            {t('preflight.change')}
+          </QButton>
+        )}
+      </dd>
+    </>
+  );
 
   return (
     <QDialog
@@ -92,11 +119,7 @@ export function ExportPreflightDialog() {
         if (!open) cancelExportPreflight();
       }}
       title={t(title)}
-      description={
-        <PrintDetails
-          items={exportDetails(i18n, exportPreflight, diagnostics, volumeSettings, structure?.volumes.length ?? 0)}
-        />
-      }
+      description={exportFileLine(i18n, exportPreflight, diagnostics, volumeSettings, structure?.volumes.length ?? 0)}
       size="md"
       bodyLayout="document"
       testId="export-preflight-dialog"
@@ -104,23 +127,22 @@ export function ExportPreflightDialog() {
       confirm
       footer={
         <>
-          {hasCraftNotes && (
+          {count > 0 && (
             <QButton
               variant={blocked ? 'primary' : 'secondary'}
               size="sm"
               testId="preflight-inspect"
               onClick={() => {
                 cancelExportPreflight();
-                if (exportPreflight.delivery) {
+                if (delivery) {
                   setSignaturesDialogOpen(false, { returnToImposeOptions: false });
                 }
                 openInspector({
                   sections: listedSections,
                   reveal: firstTab,
-                  printReport: exportPreflight.delivery?.file && {
-                    target: exportPreflight.delivery.type === 'signature'
-                      ? exportPreflight.delivery.signatureIndex : 'zip',
-                    warnings: exportPreflight.delivery.file.structured_warnings,
+                  printReport: delivery?.file && {
+                    target: delivery.type === 'signature' ? delivery.signatureIndex : 'zip',
+                    warnings: delivery.file.structured_warnings,
                   },
                 });
               }}
@@ -135,42 +157,71 @@ export function ExportPreflightDialog() {
               testId="preflight-download-anyway"
               onClick={() => void confirmExportPreflight()}
             >
-              {t('preflight.downloadAnyway')}
+              {t('common.download')}
             </QButton>
           )}
         </>
       }
     >
-      {textDraftCount > 0 && (
-        <p
-          role="note"
-          data-testid="export-preflight-drafts-note"
-          className={`${styles.optHint} ${styles.optHintWarn}`}
-        >
-          {tp('edit.unsavedDraftsExcluded', textDraftCount)}
-        </p>
-      )}
-      {hasCraftNotes && (
-        <>
-          <div className={styles.preflightSummary}>
-            {exportPreflight.delivery?.type === 'signature' && (
-              <span className={styles.optLabel}>{t('preflight.bookScope')}</span>
-            )}
-            {warnCount > 0 && <QBadge tone="warn">{tp('status.layoutWarnings', warnCount)}</QBadge>}
-            {imageCount > 0 && <QBadge tone="warn">{tp(oversized.length ? 'images.warningCount' : 'preflight.imageDpiBadge', imageCount)}</QBadge>}
-            {shortCount > 0 && <QBadge>{tp('status.shortEnds', shortCount)}</QBadge>}
-            {widowCount > 0 && <QBadge>{tp('status.widows', widowCount)}</QBadge>}
-          </div>
-          <ul className={styles.preflightList}>
-            {shownItems.map((line, i) => (
-              <li key={i}>{line}</li>
-            ))}
-          </ul>
-          {overflowCount > 0 && (
-            <p className={styles.preflightMore}>{t('preflight.moreInInspector', { count: overflowCount })}</p>
-          )}
-        </>
-      )}
+      <div className={styles.body}>
+        {blocked && (
+          <section className={styles.section} data-testid="preflight-problems">
+            {head(t('preflight.fixFirst'), gist.length === 0 && scope)}
+            <ul className={styles.problems}>
+              {problems.map((line, i) => <li key={i}>{line}</li>)}
+            </ul>
+          </section>
+        )}
+        {textDraftCount > 0 && (
+          <p
+            role="note"
+            data-testid="export-preflight-drafts-note"
+            className={`${studioStyles.optHint} ${studioStyles.optHintWarn}`}
+          >
+            {tp('edit.unsavedDraftsExcluded', textDraftCount)}
+          </p>
+        )}
+        {!blocked && highlight && (
+          <p
+            role="note"
+            data-testid="preflight-highlight"
+            className={`${studioStyles.optHint} ${studioStyles.optHintWarn}`}
+          >
+            {highlight}
+          </p>
+        )}
+        {!blocked && imposition && (
+          <section className={styles.section} data-testid="preflight-choices">
+            {head(t('preflight.choices'))}
+            <dl className={styles.rows}>
+              {choice('sides', t('preflight.sides'), printSides(t, imposition), '[data-testid="select-duplex-mode"]')}
+              {choice('paper', t('preflight.paper'), printPaper(i18n, imposition), '[data-testid="select-sheet-preset-dialog"]')}
+              {choice('fold', t('impose.format'), printFold(t, imposition), '[data-testid="select-impose-format-dialog"]')}
+            </dl>
+            <p className={styles.quiet}>{t('preflight.printerNote')}</p>
+          </section>
+        )}
+        {!blocked && kind === 'reading' && volumeSettings && (
+          <section className={styles.section} data-testid="preflight-choices">
+            <dl className={styles.rows}>
+              <dt>{t('preflight.pageSize')}</dt><dd><span>{printSize(i18n, volumeSettings.layout)}</span></dd>
+            </dl>
+          </section>
+        )}
+        {gist.length > 0 && (
+          <section className={styles.section} data-testid="preflight-findings">
+            {head(t('preflight.inspectorShows'), scope)}
+            <ul className={styles.counts}>
+              {gist.map(([n, key]) => (
+                <li key={key}>
+                  <QBadge tone="warn">{formatNumber(n, 0)}</QBadge>
+                  <span>{tp(key, n)}</span>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+      </div>
     </QDialog>
   );
 }

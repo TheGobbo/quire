@@ -91,6 +91,23 @@ describe('splitsModel', () => {
     expect(includeAll(moved)).toEqual([[1, 2, 3, 4, 5, 6, 7], [8, 9, 10], [11, 12]]);
   });
 
+  it.each([
+    ['a title page', [true, false]],
+    ['other listed pages', [false, false]],
+    ['only title pages', [true, true]],
+  ])('keeps every listed node out of a book given by its range, with %s', (_, titlePages) => {
+    const report = makeEpubReport();
+    const leaves = makeLeaves(6);
+    const [book] = report.volumes;
+    report.volumes = [{ ...book, node_ids: [], first_node: 1, last_node: 6, node_count: 4 }];
+    report.boilerplate_candidates = titlePages.map((skip, i) => ({
+      node_id: i + 1, title: `Front ${i + 1}`, kind: 'front_matter' as const, word_count: 20,
+      reason: 'listed', skip_in_bulk_exclusion: skip,
+    }));
+    const { draft } = buildInitialSplitDraft(report, leaves, 'Book {n}');
+    expect(draftToSpecs(draft, leaves, report.title).map((spec) => spec.node_ids)).toEqual([[3, 4, 5, 6]]);
+  });
+
   it('leaves a single book unnumbered unless the binder set a pattern for it', () => {
     const report = makeEpubReport();
     const leaves = makeLeaves(2);

@@ -5,6 +5,7 @@ import type { ChapterView, StructureReport } from '@/client/types';
 import { createStudioStore } from './createStudioStore';
 import { BASE_SIGNATURE_PLAN, makeTestImageDiagnostic } from './testFixtures';
 import {
+  answerPrintCheck,
   createMockClient,
   createReplyQueue,
   makeEpubReport,
@@ -48,7 +49,7 @@ const FIXTURE_TREE = ALL_FIXTURE_IDS.map((id) => ({
   can_merge_with_previous: id > 1,
 }));
 const FIXTURE_BOILERPLATE = [
-  { node_id: 3, title: 'Chapter 3', kind: 'chapter' as const, word_count: 20, reason: 'copyright' },
+  { node_id: 3, title: 'Chapter 3', kind: 'chapter' as const, word_count: 20, reason: 'copyright', skip_in_bulk_exclusion: false },
 ];
 const EMPTY_SET = new Set<number>();
 const DEFAULT_FIXTURE_REPORT = buildFixtureReport(BOOKS);
@@ -1244,6 +1245,7 @@ describe('a book picked while the books are being renumbered', () => {
         await s().requestExportPdf('imposed');
         expect(triggerDownload).not.toHaveBeenCalled();
         await s().requestExportPdf('imposed');
+        await answerPrintCheck(s);
         expect(s().volumeSettings?.imposition.duplex_mode).toBe('backs_only');
         expect(triggerDownload).toHaveBeenCalledTimes(1);
         expect(triggerDownload.mock.calls[0]?.[1]).toContain('-backs-');
