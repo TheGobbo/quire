@@ -551,8 +551,8 @@ export function blocksPrint(warning: InspectorWarning, delivery?: ExportPrefligh
 
 /** The warnings that count toward any warning total: `warnings` without informational notices. */
 export function countedWarnings(warnings: InspectorWarning[]): InspectorWarning[] {
-  // The download dialog shows only the first few items. Keep missing content in view
-  // there and at the top of the Inspector, preserving the engine order within each group.
+  // Keep missing content at the top of the Inspector, preserving the engine order within
+  // each group.
   const blocked: InspectorWarning[] = [];
   const missing: InspectorWarning[] = [];
   const others: InspectorWarning[] = [];
