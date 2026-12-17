@@ -498,6 +498,13 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
       expect(Math.max(...centres) - Math.min(...centres), ids.join(', ')).toBeLessThanOrEqual(0.5);
       expect(new Set(boxes.map((box) => box!.height)).size).toBe(1);
     }
+    // The review opens on Now, with the quotes to change marked; After is one press away.
+    const resultView = (name: 'Now' | 'After') =>
+      page.getByTestId('text-result-view').getByRole('radio', { name, exact: true });
+    await expect(resultView('Now')).toBeChecked();
+    await resultView('After').click();
+    await expect(resultView('After')).toBeChecked();
+    await expectRingOn(page, 'btn-smart-apply');
     await page.getByTestId('btn-smart-apply').click();
     await expectRingOn(page, 'view-mode-spread');
     await page.getByTestId('view-mode-spread').click();
