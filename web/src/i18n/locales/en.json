@@ -1496,7 +1496,7 @@
   "inspector.tab.overrides": "Chapter Overrides",
   "inspector.tab.warnings": "Layout & Binding",
   "inspector.overridesEmpty": "Select a chapter to tune it.",
-  "inspector.overrideLeading": "Leading Δ",
+  "inspector.overrideLeading": "Leading",
   "inspector.overrideLeadingTip": "Line spacing in this chapter, added to the book’s leading. Negative tightens, positive loosens, 0 follows the book ({min} to {max} {unit}).",
   "inspector.overrideTracking": "Tracking",
   "inspector.overrideTrackingTip": "Letter spacing in this chapter. Negative tightens, positive loosens, 0 is normal ({min} to {max} {unit}).",

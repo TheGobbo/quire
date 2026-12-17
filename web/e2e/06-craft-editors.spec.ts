@@ -1299,6 +1299,69 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     }
   });
 
+  // One letter each: a local worker keeps its assets between tests and would ask to overwrite.
+  for (const [locale, letter] of [['fr', 'y'], ['de', 'z']]) {
+    test(`Inspector rows keep their place when Check reports and a letter note appears (${locale})`, async ({ page }) => {
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      await page.addInitScript((lang) => localStorage.setItem('quire.locale', lang), locale);
+      const id = (name: string) => page.getByTestId(name);
+      await openStudio(page, { width: 1366, height: 1000 });
+      await importEpubFromWelcome(page, 'tails.epub', buildShortTrailingEpub(), 'Short Trailing Study');
+      await openAssetsFromPalette(page);
+      await id('assets-initials-bulk-file').setInputFiles([{ name: `${letter}.png`, mimeType: 'image/png', buffer: SAMPLE_PNG }]);
+      await expect(id(`asset-thumb-initials-init-${letter}`)).toBeVisible();
+      await page.keyboard.press('Escape');
+      // Chapters that start on the next page give a whole page back, so the result has a total.
+      await id('ribbon-tab-typeset').click();
+      await id('btn-more-typeset-options').click();
+      await openOptionsSection(page, 'opener');
+      await id('select-chapter-start').click();
+      await page.getByRole('option').nth(1).click();
+      await page.keyboard.press('Escape');
+      await id('ribbon-compile-book').click();
+      await expect(id('spread-toolbar')).toBeVisible();
+      await id('status-inspector-toggle').click();
+      for (const section of ['trailing', 'overrides']) {
+        const head = id(`inspector-tab-${section}`);
+        if (await head.getAttribute('aria-expanded') !== 'true') await head.click();
+      }
+      const summary = id('nudge-preview-summary');
+      const editor = page.locator('[data-testid^="override-editor-"]');
+      const note = id('override-letter-mismatch');
+      const heightOf = (el: Locator) => el.evaluate((node) => node.getBoundingClientRect().height);
+      const rootPx = await page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize));
+
+      for (const [width, scale, limit] of [[1366, 1, '1'], [1000, 1, '0.95'], [1366, 1.25, '0.9'], [1000, 1.25, '0.85']] as const) {
+        await page.setViewportSize({ width, height: 1000 });
+        await page.evaluate((px) => { document.documentElement.style.fontSize = `${px}px`; }, rootPx * scale);
+        const at = `${width}px at ${scale * 100}%`;
+        // A limit of its own retires the last result, so each pass starts with an empty line.
+        await id('inspector-max-leading').fill(limit);
+        await id('inspector-max-leading').blur();
+        await expect(summary).toBeEmpty();
+        await expect(note).toHaveCount(0);
+        const idle = [await heightOf(summary), await heightOf(editor)];
+
+        await id('inspector-nudge-preview').click();
+        await expect(summary).toContainText('→');
+        expect(await heightOf(summary), `result, ${at}`).toBeCloseTo(idle[0]!, 0);
+
+        await id('override-dropcap-select').click();
+        await page.getByRole('option', { name: new RegExp(`init-${letter}`) }).click();
+        await expect(note).toBeVisible();
+        expect(await heightOf(editor), `note, ${at}`).toBeCloseTo(idle[1]!, 0);
+        const [noteBox, reset] = [(await note.boundingBox())!, (await id('override-reset-btn').boundingBox())!];
+        expect(noteBox.x + noteBox.width, `note beside Reset, ${at}`).toBeLessThanOrEqual(reset.x);
+        await id('override-dropcap-select').click();
+        await page.getByRole('option').first().click();
+        await expect(note).toHaveCount(0);
+      }
+      // The last pass must have wrapped, or the loop never tested a result that needs more room.
+      const lines = await summary.evaluate((el) => el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight));
+      expect(lines).toBeGreaterThan(2);
+    });
+  }
+
   test('Short Trailing Pages preview breakdown, cached apply, and stale-summary invalidation', async ({
     page,
   }) => {
