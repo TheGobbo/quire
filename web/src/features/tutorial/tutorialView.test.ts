@@ -387,6 +387,8 @@ describe('tutorial pieces', () => {
         const button = html.match(/<button[^>]*data-testid="tutorial-redo-step"[^>]*>/g) ?? [];
         expect(button).toHaveLength(redoStep ? 1 : 0);
         if (redoStep) expect(html).toContain(t('tutorial.redoStepTip'));
+        // Next sits below Redo step, so its tip opens above.
+        if (redoStep) expect(button[0]).toContain('data-q-tip-place="above"');
       }
     }
   });
