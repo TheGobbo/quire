@@ -25,7 +25,10 @@ import { lessonResult } from './lessonResults';
 import { useParagraphPractice, type ParagraphPractice } from './useParagraphPractice';
 import { SAMPLE_MANIFEST, sampleFor, type SampleManifest } from './manifest';
 import { settingsKey, StepCheckpoints } from './stepCheckpoints';
-import { breakExamples, changedEndings, checkRows, firstChapterId, type RowProgress, sewingExample, showSewingMarks, STEPS, type TutorialStep } from './steps';
+import {
+  breakExamples, changedEndings, checkRows, type Cue, firstChapterId, instructionFor, type RingEnv, type RingFind,
+  type RowProgress, sewingExample, showSewingMarks, STEPS, tutorialSlice, type TutorialStep,
+} from './steps';
 import type { Orientation } from './Orientation';
 import type { GuideActions, GuideState } from './tutorialView';
 
@@ -157,6 +160,7 @@ function evidence({ starter, sample }: Pick<Arrival, 'starter' | 'sample'>) {
 }
 
 const NO_ROWS: readonly number[] = [];
+const NO_CUES: readonly Cue[] = [];
 const ALL_ROWS = (step: TutorialStep) => ({ latched: step.rows.length, skipped: NO_ROWS });
 
 /** True when every row passes as the step stands, so the arrival finds it done. */
@@ -196,6 +200,11 @@ export interface TutorialRuntime {
   expanded: boolean;
   /** Ring the control to touch next. */
   ringOn: boolean;
+  /** The current task's cues, in order of preference, and what they were read with. */
+  cues: readonly Cue[];
+  ringEnv: RingEnv;
+  /** The ring tells which control it found, so the guide names it. */
+  onRingFound: (found: RingFind) => void;
   orientation: Orientation;
   nextCue: boolean;
   locate: number;
@@ -553,7 +562,17 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
   const nextCue = !!(orientation || result) && !listOpen && !changingBook;
   const practice = useParagraphPractice(!starting && step?.rows[latched]?.id === 'edit.fixParagraph', sample);
   const row = step?.rows[latched];
-  const reopen = useStudioSelector((s) => row?.reopen?.(s) ?? null);
+  const slice = useStudioShallow(tutorialSlice);
+  const ringEnv = useMemo<RingEnv>(
+    () => ({ phone, practice: practice.phase, touch: coarse, marker: sample !== null }),
+    [phone, practice.phase, coarse, sample],
+  );
+  const cues = useMemo(() => (row && !starting ? row.cues(slice, ringEnv) : NO_CUES), [row, starting, slice, ringEnv]);
+  const [found, setFound] = useState<RingFind | null>(null);
+  const onRingFound = useCallback((next: RingFind) => {
+    setFound((prev) => (prev?.target === next.target && prev.label === next.label ? prev : next));
+  }, []);
+  const instruction = instructionFor(cues, found);
   const firstChapter = useStudioSelector((s) => {
     const node = practice.phase === 'chapter' && s.structure
       ? findNodeSummary(s.structure.tree, firstChapterId(s)) : null;
@@ -759,6 +778,9 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
     setShortInspector,
     expanded,
     ringOn,
+    cues,
+    ringEnv,
+    onRingFound,
     returnToSheet,
     spacingChapters: reviewingSpacing ? spacingChapters : undefined,
     onTuneOverride: reviewingSpacing ? onTuneOverride : undefined,
@@ -771,7 +793,7 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
       index, latched, skipped, listOpen, coarse, mac, orientation, result, breaks, endings, sewingSide,
       isolatedPages: result === 'tutorial.result.restored' ? isolated : undefined,
       tuneChapter, spacingSeen: viewed && selectedOverride && !draft,
-      practice: practice.phase, changingBook, firstChapter, reopen, quotes, sample, hasMarker, reviewing, options, exported,
+      practice: practice.phase, changingBook, firstChapter, instruction, quotes, sample, hasMarker, reviewing, options, exported,
     },
     actions,
     expand: () => {

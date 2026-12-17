@@ -18,7 +18,7 @@ import type { QuoteExample } from './editEvidence';
 import { SAMPLE_MANIFEST, type SampleManifest } from './manifest';
 import { OrientationCard, type Orientation } from './Orientation';
 import type { ParagraphPractice } from './useParagraphPractice';
-import { type changedEndings, STEPS, type TutorialRow, type TutorialSlice, type TutorialStep } from './steps';
+import { type changedEndings, type Instruction, STEPS, type TutorialSlice, type TutorialStep } from './steps';
 import styles from './Tutorial.module.css';
 
 /**
@@ -35,28 +35,33 @@ export function markStates(count: number, current: number, skipped: readonly num
   );
 }
 
+/** Placeholders that stand for text the learner must find or type: quoted and set in bold. */
+const QUOTED = new Set(['value', 'command', 'marker', 'chapter', 'from', 'to']);
+
 // Translate the sentence as a whole. Only the requested choices and literal text get quotes.
-function RowText({ row, label = row.label, chapter, sample = SAMPLE_MANIFEST }: {
-  sample?: SampleManifest | null;
-  row: TutorialRow;
-  label?: MessageKey;
+function SayText({ instruction: { say, command }, chapter, sample }: {
+  instruction: Instruction;
   chapter?: string;
+  sample?: SampleManifest | null;
 }) {
   const { t } = useI18n();
-  if (row.id === 'edit.fixParagraph' && sample === null) {
-    if (label === 'tutorial.row.openText') return t('topbar.viewEdit');
-    if (label === 'tutorial.wrongEdit') return t('tutorial.restoreParagraph');
-    if (label === row.label) return t('tutorial.step.edit.title');
-  }
-  return t(label).split(/\{(\w+)\}/u).map((part, i) => {
+  const fill = (key: MessageKey) => t(key).split(/\{(\w+)\}/u).map((part, i) => {
     if (i % 2 === 0) return part;
-    const key = row.labelParams?.[part];
-    const text = part === 'marker' ? sample?.markerText : part === 'chapter' ? chapter : key && t(key);
+    const param = say.params?.[part];
+    const text = part === 'marker' ? (sample ?? SAMPLE_MANIFEST).markerText : part === 'chapter' ? chapter
+      : part === 'command' && command ? command : param && t(param);
     if (!text) return `{${part}}`;
-    return part === 'value' || part === 'command' || part === 'marker' || part === 'chapter'
+    return QUOTED.has(part)
       ? <strong key={i} className={styles.value}>{t('tutorial.literal', { text })}</strong>
       : text;
   });
+  if (!say.spoken) return <>{fill(say.key)}</>;
+  return (
+    <>
+      <span aria-hidden="true">{fill(say.key)}</span>
+      <span className="q-sr-only">{fill(say.spoken)}</span>
+    </>
+  );
 }
 
 /** The search shortcut as the learner's keyboard labels it. */
@@ -85,8 +90,8 @@ export interface GuideState {
   practice?: ParagraphPractice['phase'];
   /** Title of the chapter to return to, while another one is open in Text. */
   firstChapter?: string;
-  /** What opens the dialog the current row works in, while that dialog is closed. */
-  reopen?: MessageKey | null;
+  /** The current task's one instruction, for the control the ring is on. */
+  instruction?: Instruction | null;
   quotes?: QuoteExample;
   sample?: SampleManifest | null;
   hasMarker?: boolean;
@@ -142,39 +147,13 @@ export function StepMark({ state, small = false }: { state: MarkState; small?: b
   );
 }
 
-function Instruction({ row, state, locate, compact }: {
-  row: TutorialRow;
+function InstructionButton({ instruction, state, locate, compact }: {
+  instruction: Instruction;
   state: GuideState;
   locate: () => void;
   compact?: boolean;
 }) {
   const { t } = useI18n();
-  const practice = row.id === 'edit.fixParagraph' && state.practice;
-  const text = () => {
-    if (row.id === 'typeset.compile' && state.options === 'bookOptions') {
-      return t('tutorial.row.closeOptions', { name: t('typeset.bookOptions') });
-    }
-    if (row.id === 'impose.imposeSheets' && state.options === 'imposeOptions') {
-      return t('tutorial.row.closeOptions', { name: t('impose.optionsButton') });
-    }
-    if (row.id === 'quotes.applySmart' && state.reviewing) {
-      return compact ? t('edit.applySmart') : t('tutorial.row.compare', {
-        now: t('edit.resultViewNow'), after: t('edit.resultViewAfter'),
-      });
-    }
-    if (state.reopen) return <RowText sample={state.sample} row={row} label={state.reopen} />;
-    switch (practice) {
-      case 'open': return <RowText sample={state.sample} row={row} label="tutorial.row.openText" />;
-      case 'chapter': return <RowText sample={state.sample} row={row} label="tutorial.row.openChapter" chapter={state.firstChapter} />;
-      case 'remove': return <RowText sample={state.sample} row={row} label={state.coarse ? row.label : 'tutorial.deleteSelection'} />;
-      case 'wrong': return <RowText sample={state.sample} row={row} label="tutorial.wrongEdit" />;
-      case 'undo': return t('topbar.undo');
-      case 'lost': return t('tutorial.paragraphLost');
-      case 'saving':
-      case 'save': return t('common.apply');
-      default: return <RowText sample={state.sample} row={row} />;
-    }
-  };
   return (
     <QButton
       variant="ghost"
@@ -182,10 +161,10 @@ function Instruction({ row, state, locate, compact }: {
       testId="tutorial-locate"
       className={styles.locate}
       onClick={locate}
-      disabled={practice === 'saving'}
+      disabled={state.practice === 'saving'}
       title={compact ? t('tutorial.locate') : undefined}
     >
-      <span>{text()}</span>
+      <span><SayText instruction={instruction} chapter={state.firstChapter} sample={state.sample} /></span>
       <span className={styles.show}>
         <Eye size={15} />
         <span className={compact ? 'q-sr-only' : undefined}>{t('tutorial.locate')}</span>
@@ -329,11 +308,12 @@ export function RowPips({
 
 /** The current task alone: its place among the step's tasks, then its one instruction. */
 function TaskLine({ step, state, actions }: { step: TutorialStep; state: GuideState; actions: GuideActions }) {
-  const row = step.rows[state.latched];
   return (
     <div className={styles.task}>
       <RowPips step={step} latched={state.latched} skipped={state.skipped} />
-      {!state.result && row && <Instruction row={row} state={state} locate={actions.locate} />}
+      {!state.result && state.instruction && (
+        <InstructionButton instruction={state.instruction} state={state} locate={actions.locate} />
+      )}
     </div>
   );
 }
@@ -349,9 +329,8 @@ function CurrentTask({ step, state, actions, expanded, pin }: {
   // The raised guide already owns the instruction or result, including any replay action.
   if (expanded) return <>{t(step.title)}</>;
   if (state.result) return <LessonResult state={state} compact strip={!pin} actions={actions} />;
-  const row = step.rows[state.latched];
-  if (!row) return <>{t(step.title)}</>;
-  return <Instruction row={row} state={state} locate={actions.locate} compact />;
+  if (!state.instruction) return <>{t(step.title)}</>;
+  return <InstructionButton instruction={state.instruction} state={state} locate={actions.locate} compact />;
 }
 
 /** One placement renders the guide at a time, so the step list's id is unique on the page. */
@@ -703,13 +682,16 @@ export function StripBar({
   );
 }
 
-/** The ring around the control to touch next: an empty frame that never takes a click. */
-export function RingFrame({ box, ref }: { box: TrackedBox; ref?: Ref<HTMLDivElement> }) {
+/**
+ * The ring around the control to touch next: an empty frame that never takes a click. An `equal`
+ * frame rings a second control that does exactly the same.
+ */
+export function RingFrame({ box, ref, equal = false }: { box: TrackedBox; ref?: Ref<HTMLDivElement>; equal?: boolean }) {
   return (
     <div
       ref={ref}
       className={styles.ring}
-      data-testid="tutorial-ring"
+      data-testid={equal ? 'tutorial-ring-equal' : 'tutorial-ring'}
       aria-hidden="true"
       style={{ top: box.top, left: box.left, width: box.width, height: box.height }}
     />

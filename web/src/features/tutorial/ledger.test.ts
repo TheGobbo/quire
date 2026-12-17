@@ -3,8 +3,9 @@ import {
   CONCEPT_LEXICON,
   type LocaleCode,
   type LocaleMessageMap,
-  rowLabel,
+  rowTexts,
   scanMentions,
+  studioProbes,
   validateLedger,
 } from './ledger';
 import { STEPS } from './steps';
@@ -20,6 +21,8 @@ const MESSAGES = Object.fromEntries(
 ) as Record<LocaleCode, LocaleMessageMap>;
 const LOCALES = Object.keys(MESSAGES) as LocaleCode[];
 
+const PROBES = studioProbes();
+
 describe('tutorial concept ledger', () => {
   it('loads all five catalogs', () => {
     expect([...LOCALES].sort()).toEqual(['de', 'en', 'es', 'fr', 'pt-BR']);
@@ -29,8 +32,8 @@ describe('tutorial concept ledger', () => {
     expect(validateLedger(STEPS)).toEqual([]);
   });
 
-  it('names no concept before its step, in any locale (title, cue, rows, finish)', () => {
-    expect(scanMentions(STEPS, MESSAGES, CONCEPT_LEXICON)).toEqual([]);
+  it('names no concept before its step, in any locale (title, body, instructions, finish)', () => {
+    expect(scanMentions(STEPS, MESSAGES, PROBES, CONCEPT_LEXICON)).toEqual([]);
   });
 
   it('teaches each concept in the heading, cue or actions on every device and in every locale', () => {
@@ -42,7 +45,7 @@ describe('tutorial concept ledger', () => {
           const copy = [
             messages[step.title],
             messages[key],
-            ...step.rows.map((row) => rowLabel(row, messages).text),
+            ...step.rows.flatMap((row) => rowTexts(row, messages, PROBES).map(({ text }) => text)),
           ].join(' ');
           for (const concept of step.teaches) {
             if (!CONCEPT_LEXICON[concept][locale].test(copy)) {
@@ -91,7 +94,7 @@ describe('tutorial concept ledger', () => {
     const impose = STEPS.find((s) => s.id === 'impose');
     if (!impose) throw new Error('impose step missing');
     const moved = [{ ...STEPS[0], body: impose.body }, ...STEPS.slice(1)];
-    const issues = scanMentions(moved, MESSAGES, CONCEPT_LEXICON);
+    const issues = scanMentions(moved, MESSAGES, PROBES, CONCEPT_LEXICON);
     for (const locale of LOCALES) {
       expect(issues).toContainEqual({
         kind: 'forwardMention',
@@ -103,13 +106,13 @@ describe('tutorial concept ledger', () => {
     }
   });
 
-  it('resolves row placeholders from the studio labels before scanning', () => {
+  it('resolves instruction placeholders from the studio labels before scanning', () => {
     const early = STEPS.map((s) =>
       s.id === 'spreads'
         ? { ...s, rows: [...s.rows, STEPS.find((x) => x.id === 'impose')!.rows[1]] }
         : s,
     );
-    const issues = scanMentions(early, MESSAGES, CONCEPT_LEXICON);
+    const issues = scanMentions(early, MESSAGES, PROBES, CONCEPT_LEXICON);
     expect(issues).toContainEqual(
       expect.objectContaining({ step: 'spreads', concept: 'sewing_marks', locale: 'de' }),
     );

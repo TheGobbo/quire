@@ -838,18 +838,32 @@
   box-shadow: 0 0 0 var(--q-border-w-strong) var(--q-target-ring), 0 0 0 100vmax var(--q-bg-backdrop);
 }
 
-/* Only the cutout is feathered. The book, control and guide remain sharp. */
-.shade[data-mode='locate'] .window {
-  box-shadow: none;
+/*
+ * One dimmer with a feathered hole for each ringed control, so two holes never dim each other.
+ * Only the holes are feathered. The book, controls and guide remain sharp.
+ */
+.holes {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
 }
 
-.shade[data-mode='locate'] .window::before {
-  content: '';
-  position: absolute;
-  inset: calc(-1 * var(--q-space-3));
-  border-radius: var(--q-radius-lg);
-  box-shadow: 0 0 0 100vmax var(--q-bg-backdrop);
+/* Mask luminance, not colour: white keeps the dimmer, black cuts a hole. */
+.keep {
+  fill: white;
+}
+
+.hole {
+  fill: black;
+  stroke: black;
+  stroke-width: calc(2 * var(--q-space-3));
+  stroke-linejoin: round;
   filter: blur(var(--q-space-3));
+}
+
+.dim {
+  fill: var(--q-bg-backdrop);
 }
 
 /*
@@ -889,7 +903,7 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .shade[data-mode='locate'] .window {
+  .holes {
     animation-name: shadeFade;
     animation-timing-function: var(--q-ease);
     animation-fill-mode: forwards;

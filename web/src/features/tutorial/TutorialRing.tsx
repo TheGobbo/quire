@@ -1,5 +1,5 @@
-import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { type StudioStore, useStudioShallow } from '@/state/studioStore';
+import { type RefObject, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useStudioShallow } from '@/state/studioStore';
 import {
   dialogExitButton,
   isDialogPlaceholder,
@@ -10,40 +10,10 @@ import {
 } from '@/ui';
 import { topModalDialog } from './dialogPresence';
 import { fitRing, reachable, type RingBox, useRingRepeat } from './ringFit';
-import type { RingEnv, TutorialRow, TutorialSlice } from './steps';
+import { RING_EXIT, type RingEnv, type TutorialRow, type TutorialSlice, tutorialSlice } from './steps';
 import { useTutorial } from './TutorialRuntime';
 import { RingFrame } from './tutorialView';
 import styles from './Tutorial.module.css';
-
-function ringSlice(s: StudioStore): TutorialSlice {
-  return {
-    structure: s.structure,
-    activeSpreadPage: s.activeSpreadPage,
-    previewSpreadPage: s.previewSpreadPage,
-    canvasView: s.canvasView,
-    activeChapter: s.activeChapter,
-    textDrafts: s.textDrafts,
-    savingText: s.savingText,
-    smartTypographyCount: s.smartTypographyCount,
-    rightToolPanel: s.rightToolPanel,
-    ribbonTab: s.ribbonTab,
-    ribbonSheetOpen: s.ribbonSheetOpen,
-    activeModal: s.activeModal,
-    volumeSettings: s.volumeSettings,
-    printPreparations: s.printPreparations,
-    compileState: s.compileState,
-    diagnostics: s.diagnostics,
-    typographyPending: s.typographyPending,
-    inspectorOpen: s.inspectorOpen,
-    inspectorOpenSections: s.inspectorOpenSections,
-    inspectorNudgeState: s.inspectorNudgeState,
-    imposedOutput: s.imposedOutput,
-    impositionPending: s.impositionPending,
-    reimposeOwed: s.reimposeOwed,
-    exportPreflight: s.exportPreflight,
-    exportedImposedPdfCount: s.exportedImposedPdfCount,
-  };
-}
 
 function isShown(el: Element): el is HTMLElement {
   if (!(el instanceof HTMLElement)) return false;
@@ -74,6 +44,35 @@ export function chooseRing<E>(target: E | null, modal: RingModal<E> | null): E |
   return modal.confirmation || modal.loading ? null : modal.exit();
 }
 
+/** The elements a target id names: by `data-tutorial-target`, else by `data-testid`. */
+function named(id: string): NodeListOf<Element> {
+  const marked = document.querySelectorAll(`[data-tutorial-target="${CSS.escape(id)}"]`);
+  return marked.length ? marked : document.querySelectorAll(`[data-testid="${CSS.escape(id)}"]`);
+}
+
+/**
+ * In a search field's list, Enter runs the highlighted option. Keep guiding the learner to the
+ * field until the requested option is the one Enter would run. A select's own list has no field.
+ */
+function waitsForTyping(el: Element): boolean {
+  const list = el.matches('[role="option"]') ? el.closest('[role="listbox"]') : null;
+  const field = list?.id ? document.querySelector(`input[aria-controls="${CSS.escape(list.id)}"]`) : null;
+  return !!field && field.getAttribute('aria-activedescendant') !== el.id;
+}
+
+/** A control's name as the learner reads it: its first line of text, else its accessible name. */
+export function visibleLabel(el: Element): string {
+  const text = el instanceof HTMLElement ? el.innerText : el.textContent ?? '';
+  const line = text.split('\n').map((part) => part.trim()).find(Boolean);
+  return line ?? el.getAttribute('aria-label')?.trim() ?? '';
+}
+
+/** The id a found control answers to among `ids`, or `RING_EXIT` for a dialog's exit. */
+function foundId(el: Element, ids: readonly string[]): string {
+  return ids.find((id) => el.getAttribute('data-tutorial-target') === id || el.getAttribute('data-testid') === id)
+    ?? RING_EXIT;
+}
+
 /** A control on screen. One that is not `ready` is disabled, usually by the work it started. */
 interface ShownTarget {
   el: HTMLElement;
@@ -86,13 +85,9 @@ interface ShownTarget {
  */
 function firstShown(targets: readonly string[], reachable: (el: HTMLElement) => boolean): ShownTarget | null {
   for (const id of targets) {
-    const named = document.querySelectorAll(`[data-tutorial-target="${CSS.escape(id)}"]`);
-    const candidates = named.length ? named : document.querySelectorAll(`[data-testid="${CSS.escape(id)}"]`);
     let waiting: HTMLElement | null = null;
-    for (const el of candidates) {
-      // In a combobox, Enter runs the selected option. Keep guiding the learner to
-      // the search field until the requested command is the one Enter would run.
-      if (el.matches('[role="option"][aria-selected="false"]') || !isShown(el) || !reachable(el)) continue;
+    for (const el of named(id)) {
+      if (waitsForTyping(el) || !isShown(el) || !reachable(el)) continue;
       if (!el.matches(':disabled, [aria-disabled="true"]')) return { el, ready: true };
       waiting ??= el;
     }
@@ -144,13 +139,13 @@ const OUTPUT_COMMANDS: ReadonlySet<string> = new Set([
  * The row's command is already running out of sight. A phone closes the ribbon sheet on a press,
  * which leaves only the tab on screen: pressing it would reopen the sheet on a disabled command.
  */
-export function commandRunning(row: Pick<TutorialRow, 'ring'>, slice: TutorialSlice, env: RingEnv): boolean {
+export function commandRunning(row: Pick<TutorialRow, 'cues'>, slice: TutorialSlice, env: RingEnv): boolean {
   if (!slice.printPreparations && slice.compileState !== 'compiling' && slice.compileState !== 'imposing') return false;
   // Search closes before the print request is ready to show export notes.
-  if (row.ring(slice, env)[0] === 'btn-command-palette') return !slice.activeModal;
+  if (row.cues(slice, env)[0]?.target === 'btn-command-palette') return !slice.activeModal;
   if (!env.phone || slice.ribbonSheetOpen) return false;
-  const command = row.ring({ ...slice, ribbonSheetOpen: true }, env)[0];
-  return command !== undefined && OUTPUT_COMMANDS.has(command);
+  const command = row.cues({ ...slice, ribbonSheetOpen: true }, env)[0]?.target;
+  return !!command && OUTPUT_COMMANDS.has(command);
 }
 
 const GLIDE_MS = 320;
@@ -342,13 +337,17 @@ function useLocate(locate: number, key: string | null) {
   return request.key !== null;
 }
 
-/** One hole for the guide itself, one for the control. No changes to the control's stacking or focus. */
-function TutorialShade({ mode, target, locate }: {
+/**
+ * One hole for the guide itself and one for each control. No changes to the controls' stacking
+ * or focus. "Show me where" feathers its holes; the orientation's hole is sharp.
+ */
+function TutorialShade({ mode, targets, locate }: {
   mode: 'intro' | 'map' | 'locate';
-  target: TrackedBox | null;
+  targets: readonly TrackedBox[];
   locate: number;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const maskId = useId();
   const guide = useTrackedRect('guide', () => document.querySelector('[data-tutorial-guide]'), {
     ignore: ref,
     measure: (el) => {
@@ -362,8 +361,7 @@ function TutorialShade({ mode, target, locate }: {
     () => document.querySelector('[data-tutorial-views] [data-q-slot="segmented-control"]'),
     { ignore: ref },
   );
-  const hole = mode === 'map' ? views : mode === 'locate' ? target : null;
-  const visible = !!guide && (mode === 'intro' || !!hole);
+  const visible = !!guide && (mode === 'intro' || (mode === 'map' ? !!views : targets.length > 0));
   useTopLayer(ref, visible, 0.5);
   if (!visible) return null;
   return (
@@ -378,33 +376,56 @@ function TutorialShade({ mode, target, locate }: {
         maskSize: `100% 100%, ${guide.width}px ${guide.height}px`,
       }}
     >
-      {hole && (
-        <div
-          key={locate}
-          className={styles.window}
-          data-testid="tutorial-window"
-          style={{ ...hole, animationDuration: mode === 'locate' ? `${LOCATE_MS}ms` : undefined }}
-        />
+      {mode === 'map' && views && <div className={styles.window} data-testid="tutorial-window" style={views} />}
+      {mode === 'locate' && (
+        <svg key={locate} className={styles.holes} data-testid="tutorial-window" style={{ animationDuration: `${LOCATE_MS}ms` }}>
+          <mask id={maskId}>
+            <rect width="100%" height="100%" className={styles.keep} />
+            {targets.map((box, i) => (
+              <rect key={i} className={styles.hole} x={box.left} y={box.top} width={box.width} height={box.height} />
+            ))}
+          </mask>
+          <rect width="100%" height="100%" className={styles.dim} mask={`url(#${maskId})`} />
+        </svg>
       )}
     </div>
   );
 }
 
+/** A control that does exactly what the ringed one does, ringed beside it while it shows. */
+function useEqualRing(key: string | null, equals: readonly string[]) {
+  const ringRef = useRef<HTMLDivElement | null>(null);
+  const targetRef = useRef<Element | null>(null);
+  const box = useTrackedRect<RingBox>(
+    key && equals.length ? `${key}:${equals.join(' ')}` : null,
+    () => {
+      const shown = firstShown(equals, reachable);
+      targetRef.current = shown?.ready ? shown.el : null;
+      return targetRef.current;
+    },
+    { ignore: ringRef, measure: fitRing },
+  );
+  return { ringRef, targetRef, box };
+}
+
 /**
- * Rings the control the current row asks for. It has no content, takes no clicks, and sits in
- * the top layer, so it shows on controls inside dialogs and full-screen sheets too.
+ * Rings the control the current task asks for, and any equal of it on screen. A ring has no
+ * content, takes no clicks, and sits in the top layer, so it shows on controls inside dialogs and
+ * full-screen sheets too. It tells the guide which cue's control it found, so the instruction
+ * names what is ringed.
  */
 export function TutorialRing() {
-  const { step, state, ringOn, returnToSheet, phone, arrivalKey, orientation, nextCue, locate } = useTutorial();
-  const slice = useStudioShallow(ringSlice);
+  const {
+    step, state, ringOn, returnToSheet, arrivalKey, orientation, nextCue, locate, cues, ringEnv, onRingFound,
+  } = useTutorial();
+  const slice = useStudioShallow(tutorialSlice);
   const row = ringOn && step ? (step.rows[state.latched] ?? null) : null;
-  const env = { phone, practice: state.practice };
   const targets = returnToSheet ? ['phone-return-back']
-    : !nextCue ? row?.ring(slice, env) ?? []
+    : !nextCue ? (row ? cues.flatMap((cue) => (cue.target ? [cue.target] : [])) : [])
     : state.tuneChapter ? [`override-tune-${state.tuneChapter.node_id}`, 'next'] : ['next'];
   const key = ringOn && targets.length ? `${arrivalKey}:${orientation ?? state.latched}:${targets.join(' ')}` : null;
   const locating = useLocate(locate, key);
-  const running = !returnToSheet && !nextCue && row !== null && commandRunning(row, slice, env);
+  const running = !returnToSheet && !nextCue && row !== null && commandRunning(row, slice, ringEnv);
   const ringRef = useRef<HTMLDivElement | null>(null);
   const targetRef = useRef<Element | null>(null);
   // The ring keeps its target scrolled into view inside its own scroller (a dialog that opens
@@ -445,15 +466,39 @@ export function TutorialRing() {
       },
     },
   );
-  useTopLayer(ringRef, shown !== null, 1);
+  // Only a task's own control is named to the guide; Next and Return speak for themselves.
+  // While the ring is off, the guide keeps the last control it named.
+  const [equalIds, setEqualIds] = useState('');
+  const [found, setFound] = useState('');
+  const naming = !!row && !nextCue && !returnToSheet;
+  useLayoutEffect(() => {
+    const el = shown && naming ? targetRef.current : null;
+    if (!el) return;
+    const ids = cues.flatMap((cue) => (cue.target ? [cue.target, ...(cue.equals ?? [])] : []));
+    const target = foundId(el, ids);
+    onRingFound({ target, label: visibleLabel(el) });
+    setFound(target);
+    setEqualIds((cues.find((cue) => cue.target === target)?.equals ?? NO_EQUALS).join(' '));
+  }, [shown, naming, cues, onRingFound, key]);
+  const equals = equalIds ? equalIds.split(' ') : NO_EQUALS;
+  const { ringRef: equalRingRef, targetRef: equalTargetRef, box: equalBox } = useEqualRing(key, equals);
+  // An option in a list opened after the ring needs the ring lifted above the list.
+  useTopLayer(ringRef, shown !== null, 1, found);
+  useTopLayer(equalRingRef, equalBox !== null, 1);
   useRingGlide(ringRef, shown, key, targetRef);
   useRingShape(ringRef, targetRef, shown);
+  useRingShape(equalRingRef, equalTargetRef, equalBox);
   useRingRepeat(ringRef, targetRef, key, shown !== null, locate);
+  useRingRepeat(equalRingRef, equalTargetRef, key, equalBox !== null, locate);
   const mode = orientation ?? (locating ? 'locate' : null);
+  const holes = [shown, equalBox].filter((box): box is RingBox => box !== null);
   return (
     <>
-      {mode && <TutorialShade locate={locate} mode={mode} target={shown} />}
+      {mode && <TutorialShade locate={locate} mode={mode} targets={holes} />}
       {shown && <RingFrame ref={ringRef} box={shown} />}
+      {equalBox && <RingFrame ref={equalRingRef} box={equalBox} equal />}
     </>
   );
 }
+
+const NO_EQUALS: readonly string[] = [];

@@ -85,7 +85,8 @@ export async function closeTutorialGuide(page: Page) {
 
 /**
  * Waits until the tutorial ring frames the shown control `testId` and holds nothing: no text and
- * no child elements.
+ * no child elements. While the guide shows an instruction, it names the control by its own
+ * visible label.
  */
 export async function expectRingOn(page: Page, testId: string) {
   await expect
@@ -118,7 +119,19 @@ export async function expectRingOn(page: Page, testId: string) {
             );
             return covered >= target * 0.95 && area(r.width, r.height) <= target * 2.5;
           });
-          return framed ? 'framed' : `ring at ${Math.round(r.left)},${Math.round(r.top)} misses ${id}`;
+          if (!framed) return `ring at ${Math.round(r.left)},${Math.round(r.top)} misses ${id}`;
+          // The instruction on screen names the ringed control by the label it shows.
+          const flat = (text: string) => text.replace(/\s+/g, ' ').trim().toLowerCase();
+          const instruction = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="tutorial-locate"]'))
+            .find((el) => el.getBoundingClientRect().width > 0);
+          const control = Array.from(document.querySelectorAll<HTMLElement>(`[data-testid="${id}"], [data-tutorial-target="${id}"]`))
+            .find((el) => el.getBoundingClientRect().width > 0);
+          const label = control && !control.matches('input, textarea')
+            ? (control.innerText.split('\n').map((line) => line.trim()).find(Boolean) ?? '') : '';
+          if (instruction && label && !flat(instruction.innerText).includes(flat(label))) {
+            return `instruction "${flat(instruction.innerText)}" does not name "${label}"`;
+          }
+          return 'framed';
         }, testId),
       { message: `ring on ${testId}` },
     )
