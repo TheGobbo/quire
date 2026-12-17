@@ -19,7 +19,7 @@ export interface WarningRowText {
 }
 
 /** Kinds that only the manuscript importers report. */
-const IMPORT_KIND = /^(archive|docx(?!_export)|epub|html|import|markdown)_|^dropped_content$/;
+const IMPORT_KIND = /^(archive|docx(?!_export)|epub|html|import|markdown)_/;
 
 /** The subject of a warning that no single setting names. */
 function warningTopic(warn: InspectorWarning, { t }: WarningI18n): string | undefined {

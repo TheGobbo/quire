@@ -76,6 +76,7 @@ it('gives a rarer warning its subject and its whole sentence', () => {
   expect(rowOf(warn({ kind: 'body_font_no_coverage', font_family: 'Folio' } as WarningDetail)).title).toBe('Body typeface');
   // Neither a setting nor the import: the sentence stands alone instead of borrowing a wrong subject.
   expect(rowOf(warn({ kind: 'undo_budget_exceeded' } as WarningDetail)).title).toBeUndefined();
+  expect(rowOf(warn({ kind: 'dropped_content', detail: 'Table' }, 'dropped_content')).title).toBeUndefined();
   // An older report can round the narrow edge up to the minimum. No edge is then safe to quote.
   const rounded = rowOf(warn({ kind: 'outer_margins_narrow', outer_mm: 12, top_mm: 5, bottom_mm: 12, min_mm: 5 }, 'outer_margins_narrow'));
   expect(rounded.brief).toBeUndefined();
