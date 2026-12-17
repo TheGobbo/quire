@@ -9,9 +9,9 @@ use crate::edit::EditError;
 use crate::error::SpecError;
 use crate::impose::{SignaturePlan, plan_signatures_for_document};
 use crate::model::{
-    AddedPage, AddedPageKind, AddedPagePosition, AddedPageStart, AssetId, Block, ChapterStart,
-    ContractBounds, DEFAULT_PAPER_CALIPER_MM, Inline, LayoutSpec, LiteraryNode, MM_TO_PT, NodeId,
-    NodeKind, PhysicalBook, Project, TocConfig, TocStyle, Work,
+    AddedPage, AddedPageKind, AddedPagePosition, AddedPageStart, AssetId, Block, ChapterNumbers,
+    ChapterStart, ContractBounds, DEFAULT_PAPER_CALIPER_MM, Inline, LayoutSpec, LiteraryNode,
+    MM_TO_PT, NodeId, NodeKind, PhysicalBook, Project, TocConfig, TocStyle, Work,
     bounds::{
         MAX_PAGE_SUBTITLE_CHARS, MAX_PAGE_TITLE_CHARS, SPLIT_TARGET_PAGES_MAX,
         SPLIT_TARGET_PAGES_MIN,
@@ -135,9 +135,9 @@ pub struct LeafEstimateTable {
 }
 
 impl LeafEstimateTable {
-    pub fn build(work: &Work, layout: &LayoutSpec) -> Self {
+    pub fn build(work: &Work, layout: &LayoutSpec, chapter_numbers: &ChapterNumbers) -> Self {
         let reading = work.reading_order_nodes();
-        let resolved_titles = work.resolved_titles_for(layout);
+        let resolved_titles = work.resolved_titles_for(layout, chapter_numbers);
         let ancestors_map = work.resolved_ancestor_containers_map(&resolved_titles);
         let mut rows = Vec::with_capacity(reading.len());
         let mut by_id = HashMap::with_capacity(reading.len());
@@ -1081,7 +1081,14 @@ fn build_draft_volumes(
 
     let total_books = specs.len();
     let mut pattern = subtitle_pattern
-        .map(|text| subtitles::Pattern::new(work, text, total_books))
+        .map(|text| {
+            let printed = specs
+                .iter()
+                .filter_map(|spec| Work::expand_node_ids_with_map(&spec.node_ids, node_map).ok())
+                .flatten()
+                .collect();
+            subtitles::Pattern::new(work, text, total_books, work.chapter_numbers(&printed))
+        })
         .transpose()?;
     let mut generated = Vec::with_capacity(total_books);
     let mut seen_across_books: HashSet<NodeId> = HashSet::new();
@@ -2148,8 +2155,26 @@ pub fn estimate_volume_pagination(
     scale: f64,
     continued_containers: &BTreeSet<NodeId>,
 ) -> VolumePaginationEstimate {
+    estimate_volume_pagination_numbered(
+        work,
+        vol,
+        scale,
+        continued_containers,
+        &work.whole_work_chapter_numbers(),
+    )
+}
+
+/// [`estimate_volume_pagination`] with the project's chapter numbers
+/// (`Project::chapter_numbers`), so untitled chapters read as the compiled book prints them.
+pub fn estimate_volume_pagination_numbered(
+    work: &Work,
+    vol: &PhysicalBook,
+    scale: f64,
+    continued_containers: &BTreeSet<NodeId>,
+    chapter_numbers: &ChapterNumbers,
+) -> VolumePaginationEstimate {
     let node_map = work.node_map();
-    let resolved_titles = work.resolved_titles_for(&vol.layout);
+    let resolved_titles = work.resolved_titles_for(&vol.layout, chapter_numbers);
     let ancestors_map = work.resolved_ancestor_containers_map(&resolved_titles);
     estimate_volume_pagination_indexed(
         vol,
@@ -2574,6 +2599,7 @@ pub fn build_book_pages_sequence(
     work: &Work,
     vol: &PhysicalBook,
     continued_containers: &BTreeSet<NodeId>,
+    chapter_numbers: &ChapterNumbers,
     active_plan: &SignaturePlan,
     compiled: Option<&BookDiagnostics>,
     estimated_positions: Option<&EstimatedBookPagePositions>,
@@ -2728,7 +2754,7 @@ pub fn build_book_pages_sequence(
     // Walk the volume's chapters in reading order to emit printing container dividers (depth <= 2,
     // skipping continued containers), their `AfterDivider` inserts, and chapter-gap counts.
     let node_map = work.node_map();
-    let resolved_titles = work.resolved_titles_for(&vol.layout);
+    let resolved_titles = work.resolved_titles_for(&vol.layout, chapter_numbers);
     let ancestors_map = work.resolved_ancestor_containers_map(&resolved_titles);
     let expanded = Work::expand_node_ids_with_map(&vol.node_ids, &node_map)
         .unwrap_or_else(|_| vol.node_ids.clone());
@@ -2864,9 +2890,10 @@ pub fn build_compiled_toc_preview(
     vol: &PhysicalBook,
     diagnostics: &BookDiagnostics,
     continued_containers: &BTreeSet<NodeId>,
+    chapter_numbers: &ChapterNumbers,
 ) -> Vec<TocPreviewEntry> {
     let node_map = work.node_map();
-    let resolved_titles = work.resolved_titles_for(&vol.layout);
+    let resolved_titles = work.resolved_titles_for(&vol.layout, chapter_numbers);
     let ancestors_map = work.resolved_ancestor_containers_map(&resolved_titles);
     let expanded = Work::expand_node_ids_with_map(&vol.node_ids, &node_map)
         .unwrap_or_else(|_| vol.node_ids.clone());
@@ -3533,7 +3560,7 @@ pub(crate) fn auto_split_physical_books_with_exclusions(
         .map(|v| v.layout.clone())
         .unwrap_or_default();
     let scale = calibration_scale.unwrap_or(1.0).clamp(0.5, 2.0);
-    let table = LeafEstimateTable::build(work, &layout);
+    let table = LeafEstimateTable::build(work, &layout, &project.chapter_numbers());
     let planned = plan_auto_splits_from_table(
         work,
         &project.volumes,

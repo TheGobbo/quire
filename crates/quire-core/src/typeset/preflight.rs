@@ -6,10 +6,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use crate::diagnostics::StructuredWarning;
 use crate::images::{ImageRole, plate_frame_mm_with_caption};
 use crate::model::{
-    AddedPageKind, AssetId, Block, Caption, ChapterHeadingOrnamentPosition, DropCapStyle,
-    ImagePlacement, ImageSpec, Inline, LayoutSpec, LiteraryNode, NodeId, OpeningLeadIn,
-    OpeningLeadInStyle, PageDirection, PhysicalBook, SourceWritingMode, TextCase, TextDirection,
-    Work, is_cjk_traditionally_vertical_language, is_rtl_language,
+    AddedPageKind, AssetId, Block, Caption, ChapterHeadingOrnamentPosition, ChapterNumbers,
+    DropCapStyle, ImagePlacement, ImageSpec, Inline, LayoutSpec, LiteraryNode, NodeId,
+    OpeningLeadIn, OpeningLeadInStyle, PageDirection, PhysicalBook, SourceWritingMode, TextCase,
+    TextDirection, Work, is_cjk_traditionally_vertical_language, is_rtl_language,
 };
 
 use super::fonts::FontRegistry;
@@ -208,6 +208,7 @@ pub(super) fn collect_content_warnings(
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
     prepared_assets: &HashMap<AssetId, PreparedAsset>,
     bad_assets: &HashMap<AssetId, String>,
+    chapter_numbers: &ChapterNumbers,
 ) -> Vec<StructuredWarning> {
     let layout = &book.layout;
     // Filter out any legacy static CJK LTR-default hint saved inside older `.quire` archives
@@ -553,13 +554,14 @@ pub(super) fn collect_content_warnings(
             hg.scan_str(fonts, toc_title);
         }
     }
-    let resolved_titles = work.resolved_titles_for(&book.layout);
+    let resolved_titles = work.resolved_titles_for(&book.layout, chapter_numbers);
     let text = FontScanText::new(
         work,
         &resolved_titles,
         image_overrides,
         emit_dividers,
         super::SceneArtwork::Prepared(prepared_assets),
+        chapter_numbers,
     );
     if emit_dividers {
         let mut seen_dividers = HashSet::new();

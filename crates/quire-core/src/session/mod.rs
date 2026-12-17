@@ -21,8 +21,9 @@ use crate::error::SessionError;
 use crate::images::validate_and_decode_image_asset;
 use crate::impose::{ImpositionSpec, LoadedPdf, SourceRotation};
 use crate::model::{
-    Asset, AssetId, AssetStore, Block, ChapterExclusions, ImageSpec, Inline, LiteraryNode, NodeId,
-    NodeKind, PageDirection, PhysicalBook, Project, SourceFormat, SourceWritingMode, WorkMetadata,
+    Asset, AssetId, AssetStore, Block, ChapterExclusions, ChapterNumbers, ImageSpec, Inline,
+    LiteraryNode, NodeId, NodeKind, PageDirection, PhysicalBook, Project, SourceFormat,
+    SourceWritingMode, WorkMetadata,
 };
 use crate::trace::{DiagnosticBundle, Stopwatch, TraceBuffer};
 use crate::typeset::fonts::{FontShadowState, font_mime_for_name};
@@ -228,8 +229,9 @@ fn extend_archive_fallbacks(
     families: &mut HashSet<String>,
 ) {
     let node_map = work.node_map();
+    let numbers = work.chapter_numbers_in(volumes);
     let titles = work.resolved_titles_across(volumes);
-    let text = crate::typeset::FontScanText::new(work, &titles, overrides, true, artwork);
+    let text = crate::typeset::FontScanText::new(work, &titles, overrides, true, artwork, &numbers);
     for book in volumes {
         let nodes = volume_font_nodes(book, &node_map);
         let fallbacks =
@@ -404,7 +406,11 @@ impl QuireSession {
                 .first()
                 .map(|v| v.layout.clone())
                 .unwrap_or_default();
-            let table = crate::structure::LeafEstimateTable::build(work, &layout);
+            let table = crate::structure::LeafEstimateTable::build(
+                work,
+                &layout,
+                &project.chapter_numbers(),
+            );
             self.leaf_estimate_cache = Some((ver, table));
         }
         Ok(&self
@@ -978,8 +984,9 @@ impl QuireSession {
         }
         // A preview prints generated titles in its volume's language, even for a chapter that no
         // volume holds.
+        let numbers = project.chapter_numbers();
         let titles = match &previewed {
-            Some(book) => work.resolved_titles_for(&book.layout),
+            Some(book) => work.resolved_titles_for(&book.layout, &numbers),
             None => work.resolved_titles_across(&project.volumes),
         };
         let text = crate::typeset::FontScanText::new(
@@ -989,6 +996,7 @@ impl QuireSession {
             // A chapter preview prints no divider pages.
             previewed.is_none(),
             crate::typeset::SceneArtwork::Project(&project.custom_assets),
+            &numbers,
         );
         for book in target_volumes {
             let nodes = volume_font_nodes(book, &node_map);
@@ -1193,6 +1201,42 @@ impl QuireSession {
                 .filter_map(|(vid, continued)| {
                     (after.get(vid).unwrap_or(&empty) != continued).then_some(*vid)
                 })
+                .collect()
+        };
+        for vid in changed {
+            self.invalidate_compiled_volume(vid);
+        }
+    }
+
+    /// Drops cached compiles of volumes that print a chapter whose number differs from `before`,
+    /// in its contents, its label, or a running head.
+    fn evict_renumbered_volumes(&mut self, before: &ChapterNumbers) {
+        let changed: Vec<u32> = {
+            let Some(project) = self.project.as_ref() else {
+                return;
+            };
+            let Some(work) = project.work() else {
+                return;
+            };
+            let after = project.chapter_numbers();
+            let node_map = work.node_map();
+            let ancestors = work.ancestor_containers_map();
+            let renumbered = |id: &NodeId| before.get(*id) != after.get(*id);
+            project
+                .volumes
+                .iter()
+                .filter(|vol| {
+                    crate::model::Work::expand_node_ids_with_map(&vol.node_ids, &node_map)
+                        .unwrap_or_else(|_| vol.node_ids.clone())
+                        .iter()
+                        .any(|leaf| {
+                            renumbered(leaf)
+                                || ancestors
+                                    .get(leaf)
+                                    .is_some_and(|trail| trail.iter().any(|(id, _)| renumbered(id)))
+                        })
+                })
+                .map(|vol| vol.id)
                 .collect()
         };
         for vid in changed {
@@ -2450,6 +2494,113 @@ mod tests {
         session.undo().unwrap();
         let volumes = &session.project().unwrap().volumes;
         assert!(volumes.iter().any(|v| v.node_ids.contains(&NodeId(2))));
+    }
+
+    /// The markup each book prints, by book id.
+    fn printed_markup(session: &QuireSession) -> BTreeMap<u32, String> {
+        let project = session.project().unwrap();
+        let work = project.work().unwrap();
+        let numbers = project.chapter_numbers();
+        project
+            .volumes
+            .iter()
+            .map(|book| {
+                let nodes: Vec<&LiteraryNode> = work
+                    .expand_node_ids(&book.node_ids)
+                    .unwrap()
+                    .iter()
+                    .map(|id| work.find_node(*id).unwrap())
+                    .collect();
+                let markup = crate::typeset::markup::generate_typst_source_with_options(
+                    work,
+                    book,
+                    &nodes,
+                    &HashMap::new(),
+                    &BTreeMap::new(),
+                    true,
+                    None,
+                    &project.containers_continued_in(book.id),
+                    false,
+                    &numbers,
+                )
+                .markup;
+                (book.id, markup)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn leaving_out_a_chapter_drops_every_cached_book_whose_print_changes() {
+        crate::testkit::run_seeded("exclusion_cache_follows_numbers", 32, |_, rng| {
+            let mut next_id = 1u32;
+            let mut tree = Vec::new();
+            for _ in 0..2 + rng.range(5) {
+                let mut chapter = || {
+                    next_id += 1;
+                    LiteraryNode {
+                        id: NodeId(next_id),
+                        kind: NodeKind::Chapter,
+                        // An untitled chapter prints its number in its title.
+                        title: String::new(),
+                        blocks: vec![Block::paragraph(vec![Inline::Text("Text.".into())])],
+                        children: Vec::new(),
+                    }
+                };
+                if rng.bool_pct(30) {
+                    let children = vec![chapter(), chapter()];
+                    tree.push(LiteraryNode {
+                        id: NodeId(1000 + tree.len() as u32),
+                        kind: NodeKind::Part,
+                        title: "A Part".into(),
+                        blocks: Vec::new(),
+                        children,
+                    });
+                } else {
+                    tree.push(chapter());
+                }
+            }
+            let work = Work {
+                tree,
+                ..Default::default()
+            };
+            let leaves: Vec<NodeId> = work.reading_order_nodes().iter().map(|n| n.id).collect();
+            let mut project = Project::from_work(work);
+            let template = project.volumes[0].clone();
+            let cut = 1 + rng.range(leaves.len() - 1);
+            project.volumes = [&leaves[..cut], &leaves[cut..]]
+                .iter()
+                .enumerate()
+                .map(|(i, ids)| PhysicalBook {
+                    id: i as u32 + 1,
+                    node_ids: ids.to_vec(),
+                    ..template.clone()
+                })
+                .collect();
+            let archive = export_project_archive(&project).unwrap();
+            let mut session = QuireSession::new();
+            session.load_project_archive(&archive).unwrap();
+
+            for _ in 0..4 {
+                let before = printed_markup(&session);
+                // Stand in for a compiled book in each slot; eviction clears both maps together.
+                for id in before.keys() {
+                    session.compiled_limits_rev.insert(*id, 0);
+                }
+                let node = *rng.choose(&leaves);
+                let excluded = rng.bool_pct(60);
+                let _ = session.update_node(node, None, None, Some(excluded));
+                let after = printed_markup(&session);
+                for (id, markup) in &before {
+                    if after.get(id) != Some(markup) {
+                        assert!(
+                            !session.compiled_limits_rev.contains_key(id),
+                            "book {id} kept a stale compile after node {} became excluded={excluded}",
+                            node.0
+                        );
+                    }
+                }
+            }
+        });
     }
 
     #[test]
