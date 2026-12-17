@@ -7,10 +7,11 @@ import type {
   ChapterLabelWord,
   ContractBounds,
   ImageDiagnostic,
+  PageNumberPosition,
   TocConfig,
   TypographyPatch,
 } from '@/client/types';
-import type { useI18n } from '@/i18n';
+import type { MessageKey, useI18n } from '@/i18n';
 import { languageName } from '@/i18n/languageName';
 import type {
   OptionsFieldDef,
@@ -46,6 +47,13 @@ import {
 
 export type Translate = ReturnType<typeof useI18n>['t'];
 export type TranslatePlural = ReturnType<typeof useI18n>['tp'];
+
+/** The page number choices and their labels, also named by the tutorial. */
+export const PAGE_NUMBER_POSITIONS = [
+  { value: 'bottom_center', label: 'typeset.pageNumberBottomCenter' },
+  { value: 'bottom_outer', label: 'typeset.pageNumberBottomOuter' },
+  { value: 'top_outer', label: 'typeset.pageNumberTopOuter' },
+] as const satisfies readonly { value: PageNumberPosition; label: MessageKey }[];
 
 function changedMembers<T extends object>(before: T, after: T): Partial<T> | null {
   const changed: Partial<T> = {};
@@ -827,11 +835,7 @@ export function buildBookOptionsSections(
           part: 'pageNumbers',
           partTarget: true,
           testId: 'select-page-number-position',
-          options: [
-            { value: 'bottom_center', label: t('typeset.pageNumberBottomCenter') },
-            { value: 'bottom_outer', label: t('typeset.pageNumberBottomOuter') },
-            { value: 'top_outer', label: t('typeset.pageNumberTopOuter') },
-          ],
+          options: PAGE_NUMBER_POSITIONS.map(({ value, label }) => ({ value, label: t(label) })),
         },
       ],
     },
