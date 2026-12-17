@@ -896,6 +896,12 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
       return t('warn.epubUnrecognizedWritingMode', { value: detail.value });
     case 'epub_malformed_data_image':
       return t('warn.epubMalformedDataImage', { path: detail.path });
+    case 'import_text_hidden_by_unclosed_tag':
+      return tp('warn.importTextHiddenByUnclosedTag', detail.words, {
+        count: fi(detail.words),
+        path: detail.path,
+        element: detail.element,
+      });
     case 'import_remote_image_omitted':
       return t('warn.epubRemoteImageOmitted', { path: detail.path, url: detail.url });
     case 'import_missing_image':

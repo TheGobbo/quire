@@ -1994,6 +1994,8 @@
   "warn.epubLegacyEncoding": "„{path}“ enthielt Nicht-UTF-8-Bytes und wurde als Windows-1252 / Latin-1 dekodiert.",
   "warn.epubDuplicateSpineItem": "Die EPUB-Lesereihenfolge wiederholt den Eintrag „{idref}“; doppelter Kapitelinhalt wurde importiert.",
   "warn.epubMissingSpineFile": "Die Datei „{path}“ aus der EPUB-Lesereihenfolge fehlt im Archiv und wurde übersprungen.",
+  "warn.importTextHiddenByUnclosedTag.one": "{count} Wort in „{path}“ fehlt: Ein <{element}>-Tag davor wird nie geschlossen. Schließe es in der Datei und importiere sie erneut.",
+  "warn.importTextHiddenByUnclosedTag.other": "{count} Wörter in „{path}“ fehlen: Ein <{element}>-Tag davor wird nie geschlossen. Schließe es in der Datei und importiere sie erneut.",
   "warn.epubUnknownSpineIdref": "Der Eintrag „{idref}“ der EPUB-Lesereihenfolge fehlt im Paketmanifest und wurde übersprungen.",
   "warn.epubStructurePolicyIgnored": "Die Ein-Kapitel-Regel gilt nicht für EPUB; das Inhaltsverzeichnis hat die Kapitel festgelegt.",
   "warn.epubStructurePolicyWithoutToc": "Das Buch hat kein Inhaltsverzeichnis, daher wurde die gewählte Strukturregel nicht angewendet.",

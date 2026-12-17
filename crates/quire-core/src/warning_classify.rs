@@ -449,6 +449,13 @@ pub enum WarningDetail {
     EpubMalformedDataImage {
         path: String,
     },
+    /// Text after an HTML element whose content is raw text (`script`, `style`, `title`,
+    /// `noscript`) and whose end tag is missing: the element hid `words` words of it.
+    ImportTextHiddenByUnclosedTag {
+        path: String,
+        element: String,
+        words: usize,
+    },
     #[serde(alias = "epub_remote_image_omitted")]
     ImportRemoteImageOmitted {
         path: String,
@@ -811,6 +818,7 @@ impl WarningDetail {
             | Self::EpubUnrecognizedDirection { .. }
             | Self::EpubUnrecognizedWritingMode { .. }
             | Self::EpubMalformedDataImage { .. }
+            | Self::ImportTextHiddenByUnclosedTag { .. }
             | Self::ImportRemoteImageOmitted { .. }
             | Self::ImportMissingImage { .. }
             | Self::MarkdownLocalImageOmitted { .. }
@@ -1186,6 +1194,25 @@ impl StructuredWarning {
             WarningCode::General,
             format!("{path}: unsupported or malformed data: URI image was omitted"),
             Some(WarningDetail::EpubMalformedDataImage { path }),
+        )
+    }
+
+    pub fn import_text_hidden_by_unclosed_tag(path: String, element: String, words: usize) -> Self {
+        let (count, it) = if words == 1 {
+            ("1 word is".to_string(), "it")
+        } else {
+            (format!("{words} words are"), "them")
+        };
+        Self::new(
+            WarningCode::DroppedContent,
+            format!(
+                "{count} missing from '{path}': a <{element}> tag before {it} is never closed; close it in the file and import again"
+            ),
+            Some(WarningDetail::ImportTextHiddenByUnclosedTag {
+                path,
+                element,
+                words,
+            }),
         )
     }
 
@@ -3292,6 +3319,7 @@ mod tests {
             ("import_preformatted_blocks_flattened", false),
             ("import_remote_image_omitted", false),
             ("import_structure_summary", true),
+            ("import_text_hidden_by_unclosed_tag", false),
             ("import_untitled_headings", false),
             ("inner_gutter_narrow", false),
             ("printed_gutter_narrow", false),
@@ -3629,6 +3657,11 @@ mod tests {
             },
             WarningDetail::EpubMalformedDataImage {
                 path: "ch1.md".into(),
+            },
+            WarningDetail::ImportTextHiddenByUnclosedTag {
+                path: "ch1.xhtml".into(),
+                element: "script".into(),
+                words: 120,
             },
             WarningDetail::ImportRemoteImageOmitted {
                 path: "ch1.md".into(),

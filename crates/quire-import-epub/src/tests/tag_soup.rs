@@ -633,3 +633,69 @@ fn tag_soup_import_time_grows_linearly_with_the_chapter() {
         "4x the soup took {quadrupled:?} against {base:?}"
     );
 }
+
+/// A spine file whose `<script>`, `<style>`, `<title>`, or `<noscript>` lacks its end tag loses
+/// the text after it. The import keeps that loss as it is and reports it once per file, naming
+/// the file, the element, and the words hidden. A file that loses nothing reports nothing.
+#[test]
+fn text_hidden_by_an_unclosed_raw_text_element_is_reported_per_file() {
+    let opf = br#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Hidden</dc:title><dc:language>en</dc:language></metadata><manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/><item id="c2" href="ch2.xhtml" media-type="application/xhtml+xml"/><item id="c3" href="ch3.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/><itemref idref="c2"/><itemref idref="c3"/></spine></package>"#;
+    let page = |head: &str, body: &str| {
+        format!(
+            r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>T</title>{head}</head><body>{body}</body></html>"#
+        )
+    };
+    let ch1 = page(
+        "",
+        "<p>Kept</p>\n<script>var a = 1;\n<p>Lost words here</p>\n<p>And more</p>\n<script>b</script>",
+    );
+    let ch2 = page(
+        "<style>p {}</style>",
+        "<p>Nothing lost</p>\n<script>c</script>",
+    );
+    let ch3 = r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>T</title><noscript>Turn on scripts<link rel="x"/>
+<body><p>Every word after it</p></body></html>"#;
+    let work = EpubImporter
+        .import(&build_epub(&[
+            ("OEBPS/content.opf", opf),
+            ("OEBPS/ch1.xhtml", ch1.as_bytes()),
+            ("OEBPS/ch2.xhtml", ch2.as_bytes()),
+            ("OEBPS/ch3.xhtml", ch3.as_bytes()),
+        ]))
+        .expect("import keeps the files it can read");
+    let hidden: Vec<_> = work
+        .structured_import_warnings
+        .iter()
+        .filter_map(|w| match &w.detail {
+            Some(quire_core::diagnostics::WarningDetail::ImportTextHiddenByUnclosedTag {
+                path,
+                element,
+                words,
+            }) => {
+                assert_eq!(w.code, quire_core::diagnostics::WarningCode::DroppedContent);
+                Some((path.as_str(), element.as_str(), *words))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        hidden,
+        [
+            ("OEBPS/ch1.xhtml", "script", 5),
+            ("OEBPS/ch3.xhtml", "noscript", 4)
+        ]
+    );
+    let text: String = work
+        .tree
+        .iter()
+        .flat_map(|n| block_texts(&n.blocks))
+        .collect();
+    assert!(
+        text.contains("Kept") && text.contains("Nothing lost"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("Lost words") && !text.contains("Every word"),
+        "{text}"
+    );
+}

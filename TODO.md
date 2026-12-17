@@ -5,7 +5,6 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
 
 ## Before release
 
-- **Hidden text after an unclosed `<script>` or `<style>`.** Warn; do not change where the hidden text ends.
 - **Heading policy without its level.** Keep the chosen policy and add a counted warning that names the
   levels the file has. Plain text and Markdown must treat `h1_parts_h2_chapters` alike, and
   `every_importer_applies_or_reports_the_structure_policy` needs a file without the chosen level.

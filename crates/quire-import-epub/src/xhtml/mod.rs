@@ -76,6 +76,8 @@ pub(crate) struct XhtmlDocMeta {
     pub(crate) reopened_formatting_count: usize,
     /// Note definitions left unclosed at EOF and therefore not indexed as footnotes.
     pub(crate) unclosed_note_defs_at_eof: usize,
+    /// Text that a raw-text element without its end tag hid.
+    pub(crate) hidden_by_unclosed: Option<dom::HiddenText>,
 }
 
 /// What the parser knows about an emitted block that the block itself cannot carry. One entry
@@ -380,6 +382,7 @@ pub(crate) fn parse_xhtml_sections<'b, 'a>(
         return Err(ImportError::Parse(err));
     }
     let reopened_formatting_count = built.reopened_formatting;
+    let hidden_by_unclosed = built.hidden_by_unclosed;
     let dom = built.dom;
     let index = match index {
         Some(index) => index,
@@ -435,6 +438,7 @@ pub(crate) fn parse_xhtml_sections<'b, 'a>(
     meta.missing_split_anchors = counts.missing_split_anchors;
     meta.reopened_formatting_count = reopened_formatting_count;
     meta.unclosed_note_defs_at_eof = unclosed_note_defs_at_eof;
+    meta.hidden_by_unclosed = hidden_by_unclosed;
     let title = collapse_ws(&head.title);
     if !title.is_empty() {
         meta.title = Some(title);
