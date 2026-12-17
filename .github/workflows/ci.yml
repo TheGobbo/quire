@@ -31,9 +31,11 @@ jobs:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Install Poppler
-        # Tests that read text back from real PDFs skip themselves without it.
+        # Tests that read text back from real PDFs skip themselves where it is not required.
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends poppler-utils
       - name: Format, Clippy, Tests, TS Contracts & WASM Check
+        env:
+          QUIRE_REQUIRE_POPPLER: 1
         run: |
           cargo fmt --all -- --check
           cargo clippy --locked --workspace --all-targets --features quire-core/ts-rs,quire-core/schemars -- -D warnings
