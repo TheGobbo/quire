@@ -393,9 +393,9 @@ previews, and anything a bookbinder would not trust.
    apply just the deletion. In step 3 compare the real quotes before and after Smart
    Typography, then return to Spread. Each change waits for Next. Go Back and check that the
    guide shows the applied edit as done without repeating it and that Back never changes the
-   book. On a finished step that changed the book, Redo step (`tutorial-redo-step`) undoes
+   book. On a finished step that changed the book, Repeat step (`tutorial-redo-step`) undoes
    every change since that step began, with one notice, and starts the step again; Redo in the
-   top bar brings the changes back. With a text draft waiting, Redo step asks for the draft
+   top bar brings the changes back. With a text draft waiting, Repeat step asks for the draft
    first. The sample opens with widow protection off and nothing to undo. In step 5 open the
    Inspector, find a real widow and orphan on one spread, replay the marks, turn protection on
    and compile. The result names the pages and the same spread stays in view. On a copy that

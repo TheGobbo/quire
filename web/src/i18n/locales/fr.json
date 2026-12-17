@@ -1340,7 +1340,7 @@
   "oversize.reopen": "Livre trop épais",
   "tutorial.start": "Commencer",
   "tutorial.skip": "Passer",
-  "tutorial.redoStep": "Refaire l’étape",
+  "tutorial.redoStep": "Recommencer l’étape",
   "tutorial.redoStepTip": "Annule toutes les modifications faites depuis le début de cette étape, y compris les vôtres, et Rétablir les remet.",
   "tutorial.locate": "Montrer où",
   "tutorial.intro.title": "Du texte à l’impression",

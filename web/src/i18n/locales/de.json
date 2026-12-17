@@ -1340,7 +1340,7 @@
   "oversize.reopen": "Buch zu dick",
   "tutorial.start": "Starten",
   "tutorial.skip": "Überspringen",
-  "tutorial.redoStep": "Schritt wiederholen",
+  "tutorial.redoStep": "Schritt neu beginnen",
   "tutorial.redoStepTip": "Macht alle Änderungen seit Beginn dieses Schritts rückgängig, auch deine eigenen, und Wiederholen stellt sie wieder her.",
   "tutorial.locate": "Zeigen",
   "tutorial.intro.title": "Vom Text zum Druck",

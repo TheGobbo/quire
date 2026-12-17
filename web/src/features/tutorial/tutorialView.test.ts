@@ -374,7 +374,7 @@ describe('tutorial pieces', () => {
     }
   });
 
-  it('offers Redo step with its tip on every surface exactly while the runtime allows it', () => {
+  it('offers Repeat step with its tip on every surface exactly while the runtime allows it', () => {
     const typeset = STEPS.findIndex((step) => step.id === 'typeset');
     const current = { ...state(typeset, STEPS[typeset].rows.length), result: 'tutorial.result.typeset' as const };
     for (const redoStep of [noop, undefined]) {
@@ -387,7 +387,7 @@ describe('tutorial pieces', () => {
         const button = html.match(/<button[^>]*data-testid="tutorial-redo-step"[^>]*>/g) ?? [];
         expect(button).toHaveLength(redoStep ? 1 : 0);
         if (redoStep) expect(html).toContain(t('tutorial.redoStepTip'));
-        // Next sits below Redo step, so its tip opens above.
+        // Next sits below Repeat step, so its tip opens above.
         if (redoStep) expect(button[0]).toContain('data-q-tip-place="above"');
       }
     }
