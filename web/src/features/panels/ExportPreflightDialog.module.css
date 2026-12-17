@@ -87,7 +87,7 @@
 
 .counts li {
   display: grid;
-  grid-template-columns: 2.5em minmax(0, 1fr);
+  grid-template-columns: minmax(2.5em, max-content) minmax(0, 1fr);
   align-items: center;
   gap: var(--q-space-2);
   font-size: var(--q-text-sm);
