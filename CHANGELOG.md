@@ -8,10 +8,6 @@ into the release tag, which is where the GitHub release notes come from.
 
 ### Before you update
 
-- **Quire moved to [bookbinder.party](https://bookbinder.party).** The old address,
-  quire.magician.party, no longer works, and work saved in the browser there does not move by itself.
-  "Check for Updates" in the 2026.11.29 desktop app still asks the old address, so download this
-  version yourself.
 - **Finish a book you are halfway through printing from the PDF you started with.** Line breaks, page
   counts and signatures can differ when this version typesets the same book. Keep that PDF, or keep the
   old desktop app until the book is done.
