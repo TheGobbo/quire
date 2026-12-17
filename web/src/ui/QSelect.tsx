@@ -12,7 +12,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@ui-sdk/react/select';
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { Check, ChevronDown } from './icons';
 import { useToolbarContext } from './QToolbar';
 import { useCtrlWheelStep } from './scroll';
@@ -23,6 +23,11 @@ export interface QSelectOption<T extends string = string> {
   label: string;
   disabled?: boolean;
   group?: string;
+  /**
+   * A short note on what this option gives, drawn as a quiet second line in the open list and
+   * read as the option's description. Only for an option whose label and preview leave it unclear.
+   */
+  hint?: string;
 }
 
 interface QSelectSection<T extends string> {
@@ -99,6 +104,7 @@ export function QSelect<T extends string = string>({
   userText = false,
 }: QSelectProps<T>) {
   const [controller] = useState(() => createSelectController<T>());
+  const hintIdBase = useId();
   const [triggerEl, setTriggerEl] = useState<HTMLButtonElement | null>(null);
   const { variant: toolbarVariant } = useToolbarContext();
   const inSheet = toolbarVariant === 'sheet';
@@ -132,19 +138,34 @@ export function QSelect<T extends string = string>({
       ? section.options.map(toItem)
       : [{ type: 'group' as const, label: section.group, items: section.options.map(toItem) }],
   );
-  const renderItem = (opt: QSelectOption<T>) => (
-    <SelectItem
-      key={opt.value}
-      value={opt.value}
-      disabled={opt.disabled}
-      className={styles.selectItem}
-    >
-      <SelectItemText>{opt.label}</SelectItemText>
-      <SelectItemIndicator>
-        <Check size={13} aria-hidden="true" />
-      </SelectItemIndicator>
-    </SelectItem>
-  );
+  const renderItem = (opt: QSelectOption<T>) => {
+    // The hint describes the option and stays out of its name, which remains the label.
+    const hintId = opt.hint ? `${hintIdBase}-hint-${options.indexOf(opt)}` : undefined;
+    return (
+      <SelectItem
+        key={opt.value}
+        value={opt.value}
+        disabled={opt.disabled}
+        className={styles.selectItem}
+        aria-label={hintId ? opt.label : undefined}
+        aria-describedby={hintId}
+      >
+        {hintId ? (
+          <span className={styles.selectItemBody}>
+            <SelectItemText>{opt.label}</SelectItemText>
+            <span id={hintId} className={styles.selectItemHint}>
+              {opt.hint}
+            </span>
+          </span>
+        ) : (
+          <SelectItemText>{opt.label}</SelectItemText>
+        )}
+        <SelectItemIndicator>
+          <Check size={13} aria-hidden="true" />
+        </SelectItemIndicator>
+      </SelectItem>
+    );
+  };
 
   return (
     <div

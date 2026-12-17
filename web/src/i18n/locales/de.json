@@ -683,6 +683,8 @@
   "impose.presetStandard": "Standard",
   "impose.presetBooklet": "Einzelheft",
   "impose.presetPerfect": "Klebebindung",
+  "impose.presetBookletHint": "Alle Bogen liegen in einer Lage, im Falz geheftet oder genäht.",
+  "impose.presetPerfectHint": "Ein gefalzter Bogen je Lage, für einen geklebten Rücken.",
   "impose.presetCustom": "Eigene",
   "impose.preview.tabsLabel": "Vorschau",
   "impose.preview.tabSheet": "Vorder- / Rückseite",

@@ -683,6 +683,8 @@
   "impose.presetStandard": "Standard",
   "impose.presetBooklet": "Single Booklet",
   "impose.presetPerfect": "Perfect Bound",
+  "impose.presetBookletHint": "All sheets nest in one signature, sewn or stapled through the fold.",
+  "impose.presetPerfectHint": "One folded sheet per signature, for a glued spine.",
   "impose.presetCustom": "Custom",
   "impose.preview.tabsLabel": "Preview",
   "impose.preview.tabSheet": "Front / Back",

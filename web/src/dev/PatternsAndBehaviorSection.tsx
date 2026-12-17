@@ -163,6 +163,7 @@ export function PatternsAndBehaviorSection({ onRaiseToast, replay }: PatternsAnd
     notice?.text === 'token' ? sampleText.token : 'The Canterville Ghost',
   );
   const [sheetPreset, setSheetPreset] = useState('a4');
+  const [bindingPreset, setBindingPreset] = useState('standard');
   const [marginMm, setMarginMm] = useState(12);
   const [sliderScale, setSliderScale] = useState(100);
   const [checkEnabled, setCheckEnabled] = useState(true);
@@ -578,7 +579,7 @@ export function PatternsAndBehaviorSection({ onRaiseToast, replay }: PatternsAnd
         <div className={styles.patternBox}>
           <div className={styles.kicker}>
             <span>Form Controls &amp; Disabled Parity</span>
-            <span className={styles.kickerNote}>Localized labels, fitOptions, opacity + not-allowed</span>
+            <span className={styles.kickerNote}>Localized labels, fitOptions, option hints, opacity + not-allowed</span>
           </div>
           <div className={styles.fieldRow}>
             <QSelect
@@ -619,6 +620,19 @@ export function PatternsAndBehaviorSection({ onRaiseToast, replay }: PatternsAnd
               checked={checkEnabled}
               testId="ks-checkbox-headers"
               onChange={setCheckEnabled}
+            />
+            <QSelect
+              label={t('impose.sigPresets')}
+              ariaLabel={t('impose.sigPresets')}
+              value={bindingPreset}
+              fitOptions
+              testId="ks-select-hints"
+              onChange={setBindingPreset}
+              options={[
+                { value: 'standard', label: t('impose.presetStandard') },
+                { value: 'booklet', label: t('impose.presetBooklet'), hint: t('impose.presetBookletHint') },
+                { value: 'perfect', label: t('impose.presetPerfect'), hint: t('impose.presetPerfectHint') },
+              ]}
             />
           </div>
           <QSlider
