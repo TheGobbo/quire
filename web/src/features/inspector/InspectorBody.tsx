@@ -756,6 +756,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
             {nudge && bounds && (
               <InspectorTrailingSection
                 items={shortTrailing}
+                totalPages={diagnostics?.total_pages ?? 0}
                 bounds={bounds.nudge}
                 maxLeading={nudge.meta.maxLeading}
                 maxTracking={nudge.meta.maxTracking}

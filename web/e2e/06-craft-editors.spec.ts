@@ -1191,7 +1191,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await id('ribbon-tab-typeset').click();
     await id('inspector-nudge-preview').click();
     await apply.click();
-    await expect(id('nudge-preview-summary')).toContainText('Applied');
+    await expect(id('nudge-preview-summary')).toContainText('Done:');
   });
 
   for (const locale of ['fr', 'pt-BR']) {
@@ -1342,7 +1342,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     // Preview Nudge shows per-row outcome pills and seeds Tune inside Chapter Overrides.
     await page.getByTestId('inspector-nudge-preview').click();
     const summary = page.getByTestId('nudge-preview-summary');
-    await expect(summary).toContainText(/Dry-run:/, { timeout: 45_000 });
+    await expect(summary).toContainText(/Preview:/, { timeout: 45_000 });
     await expect(page.locator('[data-testid^="trailing-outcome-"]').first()).toBeVisible();
     await expect(page.getByTestId('inspector-tab-overrides')).toContainText('0');
 
@@ -1378,7 +1378,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await expect(applyPreviewed).toBeVisible({ timeout: 45_000 });
     await applyPreviewed.click();
 
-    await expect(summary).toContainText(/Applied:/, { timeout: 45_000 });
+    await expect(summary).toContainText(/Done:/, { timeout: 45_000 });
     const shortAfter = Number((await studio.getAttribute('data-quire-short-trailing')) ?? '999');
     expect(shortAfter).toBeLessThan(shortBefore);
     await expect(page.getByTestId('inspector-tab-overrides')).not.toContainText('0');
@@ -1395,7 +1395,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await expect(studio).toHaveAttribute('data-quire-compile-state', 'ready', {
       timeout: 45_000,
     });
-    await expect(page.getByTestId('craft-inspector')).not.toContainText(/Applied:/);
+    await expect(page.getByTestId('craft-inspector')).not.toContainText(/Done:/);
 
     // Test Print shows blank versos explicitly rather than silently skipping them.
     await page.getByTestId('craft-inspector-close').click();

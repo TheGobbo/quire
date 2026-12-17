@@ -5,15 +5,17 @@ import type {
   ShortTrailingPage,
 } from '@/client/types';
 import { formatStructuredWarning } from '@/client/humanizeError';
+import { shortPagesFixed } from '@/features/panels/inspectorWarnings';
 import { useI18n } from '@/i18n';
 import { type InspectorPeekItem, useStudioShallow } from '@/state/studioStore';
 import { QBadge, QButton, QNumberInput } from '@/ui';
 import { FoldVertical, Pencil, SlidersHorizontal, TriangleAlert } from '@/ui/icons';
-import { CappedSectionList, formatSignedDelta, InspectorRow } from './InspectorRow';
+import { CappedSectionList, formatSignedDelta, InspectorBrief, InspectorRow } from './InspectorRow';
 import styles from './Inspector.module.css';
 
 export interface InspectorTrailingSectionProps {
   items: readonly ShortTrailingPage[];
+  totalPages: number;
   bounds: NudgeBounds;
   maxLeading: number;
   maxTracking: number;
@@ -32,10 +34,11 @@ export interface InspectorTrailingSectionProps {
 /**
  * Craft Inspector "Short Trailing Pages" section (`Inspector` spec 2.7):
  * - Bounds and defaults from core `ContractBounds`.
- * - Reserve two lines for the summary and space for each chapter's outcome badge.
+ * - Reserve the longest summary and space for each chapter's outcome badge, so Check moves no row.
  */
 export function InspectorTrailingSection({
   items,
+  totalPages,
   bounds,
   maxLeading,
   maxTracking,
@@ -65,29 +68,51 @@ export function InspectorTrailingSection({
   const resolvedCount = nudgePreview?.actions.filter((a) => a.resolved).length ?? 0;
   const noneResolved = isPreviewResult && resolvedCount === 0;
 
+  // Only the book totals the run changed. The first fits on the line, and its tip adds the other.
+  const totals = ([
+    ['inspector.nudgePages', nudgePreview?.before_pages ?? 0, nudgePreview?.after_pages ?? 0],
+    ['inspector.nudgeSheets', nudgePreview?.before_sheets ?? 0, nudgePreview?.after_sheets ?? 0],
+  ] as const)
+    .filter(([, before, after]) => before !== after)
+    .map(([key, before, after]) => t(key, { before: formatNumber(before, 0), after: formatNumber(after, 0) }));
+
+  const pages = formatNumber(totalPages, 0);
   const nudgeSummarySlot = (
     <div
       className={nudgePreview ? `${styles.nudgeResult} ${styles.nudgeResultShown}` : styles.nudgeResult}
       role="status"
       data-testid="nudge-preview-summary"
     >
+      {items.length > 0 && (
+        <div aria-hidden="true" className={styles.nudgeResultLine}>
+          <span>
+            <span className={styles.nudgeResultLabel} data-caption={t('inspector.nudgeDryRun')} />{' '}
+            <span
+              data-caption={shortPagesFixed(
+                { before_short_trailing: items.length, after_short_trailing: items.length > 1 ? 1 : 0 }, i18n,
+              )}
+            />
+          </span>
+          <span data-caption={t('inspector.nudgePages', { before: pages, after: pages })} />
+        </div>
+      )}
       {nudgePreview && (
-        <>
-          <div>
-            <span className={styles.nudgeResultLabel}>
-              {nudgePreview.dry_run ? t('inspector.nudgeDryRun') : t('inspector.nudgeApplied')}
-            </span>{' '}
-            {resolvedCount === 0 ? (
-              <span className={styles.nudgeWarnNote}>{t('inspector.nudgeNoResolved')}</span>
-            ) : (
-              t('inspector.nudgeSummary', {
-                beforePages: nudgePreview.before_pages,
-                afterPages: nudgePreview.after_pages,
-                beforeShort: nudgePreview.before_short_trailing,
-                afterShort: nudgePreview.after_short_trailing,
-                beforeSheets: nudgePreview.before_sheets,
-                afterSheets: nudgePreview.after_sheets,
-              })
+        <div className={styles.nudgeResultText}>
+          <div className={styles.nudgeResultLine}>
+            <span>
+              <span className={styles.nudgeResultLabel}>
+                {nudgePreview.dry_run ? t('inspector.nudgeDryRun') : t('inspector.nudgeApplied')}
+              </span>{' '}
+              {resolvedCount === 0 ? (
+                <span className={styles.nudgeWarnNote}>{t('inspector.nudgeNoResolved')}</span>
+              ) : (
+                shortPagesFixed(nudgePreview, i18n)
+              )}
+            </span>
+            {totals.length > 0 && (
+              <span className={styles.nudgeTotals}>
+                {totals.length > 1 ? <InspectorBrief text={totals[0]} tip={totals[1]} /> : totals[0]}
+              </span>
             )}
           </div>
           {(nudgePreview.structured_warnings ?? []).map((w, idx) => (
@@ -95,7 +120,7 @@ export function InspectorTrailingSection({
               {formatStructuredWarning(w, i18n)}
             </span>
           ))}
-        </>
+        </div>
       )}
     </div>
   );
