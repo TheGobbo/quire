@@ -1109,10 +1109,18 @@ fn craft_removal_target(root: &Path, category: &str, name_or_id: &str) -> Option
     find_asset_file_by_id(&dir, name_or_id)
 }
 
-/// Removes `old_path` after an overwrite only when `dir` holds both `old_path`'s entry and a
-/// distinct entry for `new_name`. Comparing `new_name` via `normalized_asset_key` also handles HFS+
-/// (which stores NFD names), while never deleting the freshly written file when an insensitive
-/// filesystem replaced the entry in place.
+/// A case- or normalization-insensitive filesystem that replaces `old` in place keeps its spelling,
+/// so the library would go on listing the old name. Renaming the entry gives it the new one.
+fn adopt_spelling(old: &Path, new: &Path) {
+    if old != new {
+        let _ = fs::rename(old, new);
+    }
+}
+
+/// Leaves one file in `dir` after an overwrite, spelled `new_name`. Removes `old_path` only when
+/// `dir` also holds a distinct entry for `new_name`, never the freshly written file when an
+/// insensitive filesystem replaced the entry in place. Comparing `new_name` via
+/// `normalized_asset_key` also handles HFS+ (which stores NFD names).
 fn remove_superseded_file(dir: &Path, old_path: &Path, new_name: &str) {
     let Some(old_name) = old_path.file_name().and_then(|n| n.to_str()) else {
         return;
@@ -1138,6 +1146,8 @@ fn remove_superseded_file(dir: &Path, old_path: &Path, new_name: &str) {
     }
     if saw_old && saw_other_new {
         let _ = fs::remove_file(old_path);
+    } else if saw_old {
+        adopt_spelling(old_path, &dir.join(new_name));
     }
 }
 
