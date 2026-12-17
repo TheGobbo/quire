@@ -452,10 +452,10 @@ export function useOptionsState<V, TPart extends string = string, TView extends 
       viewOverride?: OptionsViewResolver<V, TView>,
     ) => {
       const parts = normalizeLinkParts(field.part);
-      setHoveredPart(null);
-      // Focus that returns to a control after a mouse choice in its open list is not a new link:
-      // the pointer is elsewhere, and only hovering the row links it again.
-      if (!pressedOutside(field.id)) {
+      // A mouse links a part by hover alone, so the mark ends when the pointer leaves. Focus
+      // that follows a mouse press links nothing, nor ends a link a preview part's press made.
+      if (!lastPress.current.mouse) {
+        setHoveredPart(null);
         setFocusedPart((prev) => {
           if (partOverride !== undefined) return partOverride;
           if (prev && parts.includes(prev)) return prev;
@@ -468,7 +468,7 @@ export function useOptionsState<V, TPart extends string = string, TView extends 
         followFieldView(field, section);
       }
     },
-    [followFieldView, pressedOutside],
+    [followFieldView],
   );
 
   const handleFieldChange = useCallback(
@@ -482,8 +482,8 @@ export function useOptionsState<V, TPart extends string = string, TView extends 
       // in a list that opens outside the row leaves the pointer elsewhere.
       const press = lastPress.current;
       if (press.mouse) {
-        // The press focused the control, which moved the link from hover to focus. Hand it back
-        // to hover, on the part under the pointer (a chip carries its own).
+        // The link stays with hover, on the part under the pointer (a chip carries its own), and
+        // a link left by focus or a preview part's press ends.
         const pressed = press.target instanceof Element ? press.target : null;
         const chipPart = pressed?.closest('[data-part]')?.getAttribute('data-part') as TPart | undefined;
         setHoveredPart(pressedOutside(field.id) ? null : chipPart ?? normalizeLinkParts(field.part)[0] ?? null);
