@@ -1416,8 +1416,6 @@
   "tutorial.row.choose": "{field} : {from} → {to}.",
   "tutorial.row.chooseSpoken": "Pour {field}, remplacez {from} par {to}.",
   "tutorial.row.chooseValue": "Pour {field}, choisissez {to}.",
-  "tutorial.row.showBreakAt": "Affichez une ligne isolée : cliquez sur {command}.",
-  "tutorial.row.showShortPageAt": "Affichez la page courte : cliquez sur {command}.",
   "tutorial.row.typeQuery": "Saisissez {value}.",
   "tutorial.row.openInspector": "Ouvrez l’Inspecteur éditorial.",
   "tutorial.row.showShortPage": "Affichez la page courte.",

@@ -605,15 +605,15 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expectRingOn(page, 'inspector-tab-trailing');
     await trailingHead.click();
     // See the short page first: the ring frames its "lines on p." link, not the whole row.
-    await expectPinnedTask(page, 'See the short page');
     const shortPage = await firstShortPageLink(page);
     await expectRingOn(page, shortPage);
+    await expectPinnedTask(page, `Click “${await page.getByTestId(shortPage).innerText()}”.`);
     await page.getByTestId(shortPage).click();
     // Then see what each chapter would change, before the book changes.
     await expectPinnedTask(page, 'Check');
     await expectRingOn(page, 'inspector-nudge-preview');
     await page.getByTestId('inspector-nudge-preview').click();
-    await expectPinnedTask(page, 'Tighten spacing');
+    await expectPinnedTask(page, `Click “Tighten ${SAMPLE.shortTrailing} chapters”.`);
     await expectRingOn(page, 'inspector-nudge-apply-previewed');
     await expect(page.getByTestId('inspector-nudge-apply-previewed')).toHaveText(
       `Tighten ${SAMPLE.shortTrailing} chapters`,
@@ -902,7 +902,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await limit.fill(original);
     await limit.blur();
     await expectRingOn(page, 'inspector-nudge-apply-previewed');
-    await expectPinnedTask(page, 'Tighten spacing');
+    await expectPinnedTask(page, `Click “Tighten ${SAMPLE.shortTrailing} chapters”.`);
   });
 
   test('Tune keeps the editor and Next reachable and follows the chapter from empty Sheets', async ({ page }) => {

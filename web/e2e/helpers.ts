@@ -121,7 +121,7 @@ export async function expectRingOn(page: Page, testId: string) {
           });
           if (!framed) return `ring at ${Math.round(r.left)},${Math.round(r.top)} misses ${id}`;
           // The instruction on screen names the ringed control by the label it shows.
-          const flat = (text: string) => text.replace(/\s+/g, ' ').trim().toLowerCase();
+          const flat = (text: string) => text.replace(/\u00ad/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
           const instruction = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="tutorial-locate"]'))
             .find((el) => el.getBoundingClientRect().width > 0);
           const control = Array.from(document.querySelectorAll<HTMLElement>(`[data-testid="${id}"], [data-tutorial-target="${id}"]`))
