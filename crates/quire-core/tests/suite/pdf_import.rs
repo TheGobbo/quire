@@ -1268,31 +1268,12 @@ fn damaged_or_truncated_pdf_repairs_reading_pdf_while_keeping_intact_pdfs_verbat
     let parsed = Document::load_mem(reading_pdf).expect("strict load_mem on repaired PDF");
     assert_eq!(parsed.get_pages().len(), 4);
 
-    // If poppler's `pdfinfo` is installed on the host, confirm it reads the repaired Reading PDF
-    // cleanly (whereas it fails on the truncated source bytes).
-    if let Ok(mut child) = std::process::Command::new("pdfinfo")
-        .arg("-")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-    {
-        use std::io::Write;
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(reading_pdf);
-        }
-        let out = child.wait_with_output().expect("wait pdfinfo");
+    // Poppler's `pdfinfo` fails on the truncated source bytes, but must read the repaired PDF.
+    if let Some(info) = crate::common::poppler("pdfinfo", &["-"], reading_pdf) {
         assert!(
-            out.status.success(),
-            "pdfinfo failed on repaired Reading PDF: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        assert!(
-            stdout
-                .lines()
+            info.lines()
                 .any(|l| l.starts_with("Pages:") && l.ends_with(" 4")),
-            "expected pdfinfo to report 4 pages, got:\n{stdout}"
+            "expected pdfinfo to report 4 pages, got:\n{info}"
         );
     }
 
