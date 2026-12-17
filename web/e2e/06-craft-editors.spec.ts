@@ -1257,6 +1257,48 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     });
   }
 
+  test('a chapter override never changes out of sight', async ({ page }) => {
+    await openStudio(page, { width: 1024, height: 768 });
+    await importEpubFromWelcome(page, 'craft.epub', SAMPLE_EPUB, 'The Bindery Chronicles');
+    await page.getByTestId('status-inspector-toggle').click();
+    const head = page.getByTestId('inspector-tab-overrides');
+    if (await head.getAttribute('aria-expanded') !== 'true') await head.click();
+    const body = page.getByTestId('craft-inspector-body');
+    const tracking = page.getByTestId('override-tracking-input');
+    // The pinned heading can cover a field that still counts as inside the viewport.
+    const clear = async () => {
+      const [view, title, field] = await Promise.all([body, head, tracking].map((el) => el.boundingBox()));
+      return field!.y >= title!.y + title!.height && field!.y + field!.height <= view!.y + view!.height;
+    };
+    await page.getByTestId('override-leading-input').focus();
+    await page.keyboard.press('Tab');
+    await expect(tracking).toBeFocused();
+
+    // The dock becomes a short strip below the page and must bring the field along.
+    await page.setViewportSize({ width: 760, height: 700 });
+    await expect(tracking).toBeFocused();
+    await expect.poll(clear).toBe(true);
+    const before = Number(await tracking.inputValue());
+
+    // Scrolling away is fine until a key edits the value.
+    const scrollAway = async (top: number) => {
+      await body.evaluate((el, y) => { el.scrollTop = y; }, top);
+      await expect.poll(clear).toBe(false);
+    };
+    await scrollAway(0);
+    await page.keyboard.press('Shift');
+    expect(await body.evaluate((el) => el.scrollTop)).toBe(0);
+    await page.keyboard.press('ArrowUp');
+    await expect.poll(clear).toBe(true);
+    expect(Number(await tracking.inputValue())).toBeGreaterThan(before);
+    const reach = await body.evaluate((el) => el.scrollHeight - el.clientHeight);
+    for (const [top, key] of [[0, '5'], [reach, 'Backspace']] as const) {
+      await scrollAway(top);
+      await page.keyboard.press(key);
+      await expect.poll(clear, key).toBe(true);
+    }
+  });
+
   test('Short Trailing Pages preview breakdown, cached apply, and stale-summary invalidation', async ({
     page,
   }) => {
@@ -1312,6 +1354,11 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await page.locator('[data-testid^="trailing-tune-"]').first().click();
     const seededLeading = await page.getByTestId('override-leading-input').inputValue();
     expect(Number(seededLeading)).toBeLessThan(0);
+    // The seeded field keeps focus while the section scrolls into view, so Tab goes on from it.
+    await expect(page.getByTestId('override-leading-input')).toBeFocused();
+    await expect(page.getByTestId('override-leading-input')).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press('Tab');
+    await expect(page.getByTestId('override-tracking-input')).toBeFocused();
 
     // Applying a manual override on a compiled book keeps the book compiled instead of dropping back to Preview.
     await page.getByTestId('override-apply-btn').click();
