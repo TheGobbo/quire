@@ -321,6 +321,7 @@ fn publish_fonts(
     fs::create_dir_all(dir).map_err(|e| HostOpError::io(format!("create fonts dir: {e}")))?;
     let mut writes = Vec::with_capacity(prepared.len());
     let mut superseded = Vec::new();
+    let mut respelled = Vec::new();
     for ((name, bytes), existing) in prepared.iter().zip(existing_paths) {
         let dst = dir.join(name);
         let pending = stage(&dst, bytes)?;
@@ -332,6 +333,7 @@ fn publish_fonts(
                 .try_exists()
                 .map_err(|e| HostOpError::io(format!("stat font destination: {e}")))?
             {
+                respelled.push((old, dst));
                 Undo::Restore(backup)
             } else {
                 superseded.push((old, backup));
@@ -342,7 +344,11 @@ fn publish_fonts(
         };
         writes.push((pending, undo));
     }
-    publish_font_files(writes, superseded, finish)
+    publish_font_files(writes, superseded, finish)?;
+    for (old, new) in respelled {
+        adopt_spelling(&old, &new);
+    }
+    Ok(())
 }
 
 pub(super) fn delete_font_files(
