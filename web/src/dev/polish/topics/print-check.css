@@ -37,3 +37,14 @@
 .ppc-gist { padding-inline-start: 18px; display: flex; flex-direction: column; gap: 4px; }
 
 .ppc-none { padding: 96px 16px; text-align: center; }
+
+.ppc-counts { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
+.ppc-counts li {
+  display: grid;
+  grid-template-columns: 2.5em minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  font-size: var(--q-text-sm);
+  color: var(--q-ink-primary);
+}
+.ppc-counts li > :first-child { justify-self: start; }

@@ -169,7 +169,8 @@ const topic: PolishTopic = {
   title: 'Signature diagram text on a phone',
   finding:
     'On a phone the Signatures figure shrinks until its words measure 4 to 6 px. Nobody can read ' +
-    'them. Switch the case and the language at the top of the frame.',
+    'them. Judge on Phone: on wider screens the words already measure about 12 px, so every ' +
+    'candidate leaves them as they are. Switch the case and the language at the top of the frame.',
   layout: 'frames',
   screen: 'phone',
   candidates: [

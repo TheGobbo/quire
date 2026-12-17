@@ -11,7 +11,7 @@ import { I18nProvider, useI18n } from '@/i18n';
 import ptBR from '@/i18n/locales/pt-BR.json';
 import type { StudioStore } from '@/state/store/types';
 import { StudioStoreContext, useStudioShallow } from '@/state/studioStore';
-import { QButton, QDialog, QSegmentedControl } from '@/ui';
+import { QBadge, QButton, QDialog, QSegmentedControl } from '@/ui';
 import { useTopLayer } from '@/ui/topLayer';
 import type { PolishTopic } from '../topic';
 import './print-check.css';
@@ -36,9 +36,9 @@ const COPY = {
     quiet: 'Use the same sides and paper in your printer, at actual size (100%). Print one sheet first to check.',
     inspector: 'Craft Inspector still shows',
     blockedHead: 'Fix this first',
-    images: (n: number) => `${n} images that may print blurry`,
-    short: (n: number) => (n === 1 ? '1 chapter that ends with only a few lines' : `${n} chapters that end with only a few lines`),
-    lone: (n: number) => (n === 1 ? '1 line left alone at a page break' : `${n} lines left alone at a page break`),
+    images: (n: number) => (n === 1 ? 'image that may print blurry' : 'images that may print blurry'),
+    short: (n: number) => (n === 1 ? 'chapter that ends with only a few lines' : 'chapters that end with only a few lines'),
+    lone: (n: number) => (n === 1 ? 'line left alone at a page break' : 'lines left alone at a page break'),
     open: 'Open Craft Inspector',
     download: 'Download',
   },
@@ -58,9 +58,9 @@ const COPY = {
     quiet: 'Use os mesmos lados e papel na impressora, em tamanho real (100%). Imprima uma folha antes para conferir.',
     inspector: 'O Inspetor de Acabamento ainda mostra',
     blockedHead: 'Corrija isto primeiro',
-    images: (n: number) => `${n} imagens que podem sair borradas`,
-    short: (n: number) => (n === 1 ? '1 capítulo que termina com poucas linhas' : `${n} capítulos que terminam com poucas linhas`),
-    lone: (n: number) => (n === 1 ? '1 linha sozinha na quebra de página' : `${n} linhas sozinhas na quebra de página`),
+    images: (n: number) => (n === 1 ? 'imagem que pode sair borrada' : 'imagens que podem sair borradas'),
+    short: (n: number) => (n === 1 ? 'capítulo que termina com poucas linhas' : 'capítulos que terminam com poucas linhas'),
+    lone: (n: number) => (n === 1 ? 'linha sozinha na quebra de página' : 'linhas sozinhas na quebra de página'),
     open: 'Abrir o Inspetor de Acabamento',
     download: 'Baixar',
   },
@@ -131,15 +131,26 @@ function PrintCheck({ short }: { short: boolean }) {
   const side = t(imp.sheet_width_mm > imp.sheet_height_mm ? 'impose.orientationLandscape' : 'impose.orientationPortrait');
   const size = printSize(i18n, imp);
   const problems = engineWarnings.map((w) => formatStructuredWarningAtPage(w, i18n));
-  const gist = [
-    imageItems.length > 0 && c.images(imageItems.length),
-    shortItems.length > 0 && c.short(shortItems.length),
-    widowItems.length > 0 && c.lone(widowItems.length),
-  ].filter(Boolean);
+  // Each kind of finding with its count in a warning chip, as the Craft Inspector counts it.
+  const gist = ([
+    [imageItems.length, c.images],
+    [shortItems.length, c.short],
+    [widowItems.length, c.lone],
+  ] as const).filter(([n]) => n > 0);
   const list = (heading: string, lines: ReactNode[]) => (
     <section className="ppc-section">
       <div className="ppc-head"><h3>{heading}</h3></div>
       <ul className="ppc-gist">{lines.map((line, i) => <li key={i}>{line}</li>)}</ul>
+    </section>
+  );
+  const counted = (
+    <section className="ppc-section">
+      <div className="ppc-head"><h3>{c.inspector}</h3></div>
+      <ul className="ppc-counts">
+        {gist.map(([n, text]) => (
+          <li key={text(n)}><QBadge tone="warn">{i18n.formatNumber(n, 0)}</QBadge><span>{text(n)}</span></li>
+        ))}
+      </ul>
     </section>
   );
   const change = <QButton variant="secondary" size="xs" onClick={noop}>{c.change}</QButton>;
@@ -178,7 +189,7 @@ function PrintCheck({ short }: { short: boolean }) {
             <p className="ppc-quiet">{c.quiet}</p>
           </section>
         )}
-        {gist.length > 0 && list(c.inspector, gist)}
+        {gist.length > 0 && counted}
       </div>
     </QDialog>
   );
