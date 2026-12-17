@@ -57,6 +57,7 @@ import {
 import { type CreepView, renderCreepDiagram } from './ImposeCreepFigures';
 import { ImposeSheetFigure, SheetGuides, SheetNumber } from './ImposeFigure';
 import {
+  faceForImposeLink,
   gatheringMode,
   type ImposeOptionsFormValues,
   type ImposePreviewLink,
@@ -340,6 +341,18 @@ function signatureFitCandidate(): { fit: SignatureFit; outside: SignatureWordsOu
 }
 
 /**
+ * Open polish decision `sheet-marks` (the dev polish topic of that name): true when the user picks
+ * the outer or inner sheet the Sheet layout figure shows, and each section and setting brings up
+ * the face it is about. Read at the moment of use. Remove with the topic.
+ */
+export function sheetPickerCandidate(): boolean {
+  return document.documentElement.getAttribute('data-polish-sheet-marks') === 'b';
+}
+
+/** Global class of a face control the pointed setting's marks need (`sheet-marks` topic CSS). */
+const OFF_FACE_CLASS = 'impose-off-face';
+
+/**
  * The Signatures figure. The part under the pointer takes the accent, as a field's parts do while
  * the field is hovered or focused, and a click on it takes the user to its field.
  */
@@ -384,6 +397,8 @@ export interface ImposePreviewRenderInput {
   side: ImposePreviewSide;
   onSideChange: (side: ImposePreviewSide) => void;
   innerSheet: boolean;
+  /** Picks the sheet Sheet layout shows when the previewed signature has more than one. */
+  onInnerSheetChange: (inner: boolean) => void;
   rotated: boolean;
   onToggleRotated: () => void;
   showGuides: boolean;
@@ -409,6 +424,7 @@ export function renderImposeOptionsPreview({
   side,
   onSideChange,
   innerSheet,
+  onInnerSheetChange,
   rotated,
   onToggleRotated,
   showGuides,
@@ -453,6 +469,16 @@ export function renderImposeOptionsPreview({
     />
   );
 
+  // The face that shows the pointed setting's marks: its controls are outlined while another shows.
+  const picker = sheetPickerCandidate();
+  const hasInnerSheet = picker && (sheetsPerSig[0] ?? 1) > 1;
+  const pointedFace =
+    picker && ctx.activePart
+      ? faceForImposeLink(ctx.activePart, imp, effectiveSummary?.centerfold_is_back ?? false)
+      : null;
+  const sideOffFace = pointedFace !== null && pointedFace.side !== side;
+  const sheetOffFace = pointedFace !== null && hasInnerSheet && pointedFace.inner !== innerSheet;
+
   const backTool = (
     <QButton
       variant="ghost"
@@ -463,11 +489,26 @@ export function renderImposeOptionsPreview({
       pressed={side === 'back'}
       active={side === 'back'}
       testId="impose-preview-side"
+      className={sideOffFace ? OFF_FACE_CLASS : undefined}
       onClick={() => onSideChange(side === 'back' ? 'front' : 'back')}
     >
       {t('impose.preview.back')}
     </QButton>
   );
+
+  const sheetTool = hasInnerSheet ? (
+    <QSegmentedControl<'outer' | 'inner'>
+      ariaLabel={t('impose.group.sheet')}
+      value={innerSheet ? 'inner' : 'outer'}
+      testId="impose-preview-sheet-pick"
+      linkedValue={sheetOffFace ? (innerSheet ? 'outer' : 'inner') : null}
+      onChange={(next) => onInnerSheetChange(next === 'inner')}
+      options={[
+        { value: 'outer', label: t('impose.preview.legendOuter'), testId: 'impose-preview-sheet-outer' },
+        { value: 'inner', label: t('impose.preview.legendInner'), testId: 'impose-preview-sheet-inner' },
+      ]}
+    />
+  ) : null;
 
   const rotateTool = (
     <QButton
@@ -1043,17 +1084,19 @@ export function renderImposeOptionsPreview({
   const sheetTools = (
     <ToolRow>
       {guidesTool}
+      {sheetTool}
       {backTool}
       {rotateTool}
     </ToolRow>
   );
 
+  const showsInner = innerSheet && (!picker || hasInnerSheet);
   const sheetCaption = (
-    <span data-testid={innerSheet ? 'impose-preview-inner-caption' : 'impose-preview-caption'}>
+    <span data-testid={showsInner ? 'impose-preview-inner-caption' : 'impose-preview-caption'}>
       {showGuides
         ? t(side === 'back' ? 'impose.preview.captionSheetBack' : 'impose.preview.captionSheetFront')
         : sideLabel}
-      {innerSheet ? ` · ${t('impose.preview.innerSheet')}` : ''}
+      {showsInner ? ` · ${t('impose.preview.innerSheet')}` : ''}
     </span>
   );
 

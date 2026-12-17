@@ -1,14 +1,24 @@
 import type {
   ContractBounds,
   ImpositionPatch,
+  ImpositionPreviewQuery,
   ImpositionSpec,
   IntBound,
   SourceRotation,
 } from '@/client/types';
 import type { I18nContextValue, MessageKey } from '@/i18n';
-import type { ImposePreviewLink, ImposePreviewTab } from './imposePreviewStage';
+import type {
+  ImposePreviewLink,
+  ImposePreviewTab,
+  ImposeSheetFace,
+} from './imposePreviewStage';
 
-export type { ImposePreviewLink, ImposePreviewSide, ImposePreviewTab } from './imposePreviewStage';
+export type {
+  ImposePreviewLink,
+  ImposePreviewSide,
+  ImposePreviewTab,
+  ImposeSheetFace,
+} from './imposePreviewStage';
 export { IMPOSE_PREVIEW_LINKS } from './imposePreviewStage';
 
 export type SigPresetId = 'standard' | 'booklet' | 'perfect' | 'custom';
@@ -240,6 +250,62 @@ export function viewForImposeLink(
     case 'creep':
       return currentView === 'creep' ? null : 'creep';
   }
+}
+
+const OUTER_FRONT: ImposeSheetFace = { inner: false, side: 'front' };
+
+/**
+ * The one face of a signature that carries `link`'s printed marks, or `null` when they print on
+ * every sheet, on every front, or nowhere. The Sheet layout figure shows one face at a time, so
+ * this is the face it must offer while the user points at the setting.
+ */
+// mirrors crates/quire-core/src/impose/geometry.rs (compute_sheet_marks_mm)
+export function faceForImposeLink(
+  link: ImposePreviewLink,
+  imp: Pick<ImpositionSpec, 'sewing_marks'>,
+  centerfoldIsBack: boolean,
+): ImposeSheetFace | null {
+  switch (link) {
+    case 'collation':
+    case 'spineTicks':
+      return OUTER_FRONT;
+    case 'sewing':
+      if (imp.sewing_marks?.mode === 'spine_outside') return OUTER_FRONT;
+      if (imp.sewing_marks?.mode === 'signature_center') {
+        return { inner: true, side: centerfoldIsBack ? 'back' : 'front' };
+      }
+      return null;
+    default:
+      return null;
+  }
+}
+
+/** The faces that carry marks the book prints on no other face. */
+export function singleFaceMarks(
+  imp: Pick<ImpositionSpec, 'collation_marks' | 'spine_bounds_marks' | 'sewing_marks'>,
+  centerfoldIsBack: boolean,
+): ImposeSheetFace[] {
+  const links: ImposePreviewLink[] = ['sewing'];
+  if (imp.collation_marks) links.push('collation');
+  if (imp.spine_bounds_marks) links.push('spineTicks');
+  return links.flatMap((link) => faceForImposeLink(link, imp, centerfoldIsBack) ?? []);
+}
+
+/** The Printed marks setting behind each spec field, for faces a change or a press should show. */
+const MARK_FIELD_LINKS: Partial<Record<string, ImposePreviewLink>> = {
+  collation_marks: 'collation',
+  spine_bounds_marks: 'spineTicks',
+  sewing_marks: 'sewing',
+};
+
+/** The link of a spec field or a sheet field id (`sewing_marks.stations`) whose marks sit on one face. */
+export function markLinkOfField(field: string): ImposePreviewLink | null {
+  return MARK_FIELD_LINKS[field.split('.')[0]] ?? null;
+}
+
+/** The part of a preview query that picks the face the Sheet layout and Duplex figures draw. */
+export function sheetFaceQuery(face: ImposeSheetFace): Pick<ImpositionPreviewQuery, 'is_back' | 'sheet_target'> {
+  return { is_back: face.side === 'back', sheet_target: face.inner ? 'innermost' : undefined };
 }
 
 /** Snaps a creep shift in mm to 0.001 mm, stripping IEEE-754 noise so sibling pages round alike. */
