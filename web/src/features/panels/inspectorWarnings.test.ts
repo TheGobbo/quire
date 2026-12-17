@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { toStructuredList } from '@/client/humanizeError';
+import { ADDED_KIND_LABEL_KEYS, toStructuredList } from '@/client/humanizeError';
 import type { ImageDiagnostic, StructureDecision, WarningCode, WarningDetail } from '@/client/types';
 import { createTranslator, defaultTranslator } from '@/i18n';
 import deMessages from '@/i18n/locales/de.json';
@@ -195,6 +195,23 @@ describe('inspectorWarnings', () => {
           expect(text).toContain(i18n.t(`import.structurePolicy.${policy}`));
           expect(text).toContain('3');
         }
+      }
+    }
+  });
+
+  it('opens the settings of an added page whose text runs into the margin', () => {
+    for (const kind of ['half_title', 'dedication', 'epigraph', 'credits'] as const) {
+      const detail = {
+        kind: 'added_page_text_overflow', added_page_id: `id-${kind}`, page_kind: kind, sample: 'Line', signatures: [],
+      } as const;
+      const label = t(ADDED_KIND_LABEL_KEYS[kind]);
+      expect(warningActionsFor({ code: 'line_overflow', message: '', detail }, enI18n).actions).toEqual([{
+        label, tab: 'edit', selector: '[data-testid="page-design-added-text"]', beaconLabel: label,
+        dialog: 'bookPages', bookPage: { kind: 'added_page', id: `id-${kind}` },
+      }]);
+      for (const i18n of [enI18n, ptI18n, esI18n, frI18n, deI18n]) {
+        const text = warningActionsFor({ code: 'line_overflow', message: '', detail }, i18n).text;
+        expect(text).toContain(i18n.t(ADDED_KIND_LABEL_KEYS[kind]));
       }
     }
   });

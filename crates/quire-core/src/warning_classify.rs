@@ -3,8 +3,8 @@ use serde::{Deserialize, Serialize};
 use crate::images::ImageRole;
 use crate::importer::StructurePolicy;
 use crate::model::{
-    ImpositionFormat, NumericBound, PageDirection, PhysicalBook, SourceFormat, TextDirection,
-    is_rtl_language,
+    AddedPageKind, ImpositionFormat, NumericBound, PageDirection, PhysicalBook, SourceFormat,
+    TextDirection, is_rtl_language,
 };
 
 /// Machine-readable warning classification emitted alongside human-readable warning strings
@@ -368,6 +368,17 @@ pub enum WarningDetail {
         signatures: Vec<usize>,
     },
     ChapterFolioOverlap {
+        sample: String,
+        #[serde(default)]
+        signatures: Vec<usize>,
+    },
+    /// The text of an added page runs past the top or bottom of its text area, into the
+    /// margin, while staying inside the trim (past the trim it is `TextOutsideTrim` instead).
+    /// `sample` is the first line outside the text area; `added_page_id` names the page in
+    /// `LayoutSpec::added_pages`. `signatures` lists the printed signatures that hold the page.
+    AddedPageTextOverflow {
+        added_page_id: String,
+        page_kind: AddedPageKind,
         sample: String,
         #[serde(default)]
         signatures: Vec<usize>,
@@ -803,6 +814,7 @@ impl WarningDetail {
             | Self::LineOverflow { .. }
             | Self::TextOutsideTrim { .. }
             | Self::ChapterFolioOverlap { .. }
+            | Self::AddedPageTextOverflow { .. }
             | Self::LineOverflowSummary { .. }
             | Self::SourcePdfDamaged { .. }
             | Self::SourcePdfUnflattenedAnnotations { .. }
@@ -2716,6 +2728,26 @@ impl StructuredWarning {
         ).on_page(Some(page))
     }
 
+    pub(crate) fn added_page_text_overflow(
+        page: usize,
+        added_page_id: String,
+        page_kind: AddedPageKind,
+        sample: String,
+    ) -> Self {
+        let name = page_kind.default_name().to_lowercase();
+        Self::new(
+            WarningCode::LineOverflow,
+            format!("the {name} text on page {page} is too long for its page and runs into the margin ({sample}). Shorten the text"),
+            Some(WarningDetail::AddedPageTextOverflow {
+                added_page_id,
+                page_kind,
+                sample,
+                signatures: Vec::new(),
+            }),
+        )
+        .on_page(Some(page))
+    }
+
     pub(crate) fn line_overflow_summary(additional_pages: usize, max_reported: usize) -> Self {
         Self::new(
             WarningCode::LineOverflow,
@@ -3378,6 +3410,7 @@ mod tests {
             ("line_overflow", false),
             ("text_outside_trim", false),
             ("chapter_folio_overlap", false),
+            ("added_page_text_overflow", false),
             ("line_overflow_summary", false),
             ("markdown_code_blocks_flattened", false),
             ("markdown_complex_table_truncated", false),
@@ -3884,6 +3917,7 @@ mod tests {
             "line_overflow",
             "text_outside_trim",
             "chapter_folio_overlap",
+            "added_page_text_overflow",
             "line_overflow_summary",
             "missing_glyphs",
             "mixed_page_sizes",

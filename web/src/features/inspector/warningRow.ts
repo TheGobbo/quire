@@ -1,4 +1,9 @@
-import { formatNarrowMargin, formatStructuredWarning, type WarningI18n } from '@/client/humanizeError';
+import {
+  ADDED_KIND_LABEL_KEYS,
+  formatNarrowMargin,
+  formatStructuredWarning,
+  type WarningI18n,
+} from '@/client/humanizeError';
 import { defaultTranslator } from '@/i18n';
 import {
   type GuidedWarningAction,
@@ -51,6 +56,8 @@ function warningTopic(warn: InspectorWarning, { t }: WarningI18n): string | unde
       return t('inspector.tab.overrides');
     case 'static_index_pages':
       return detail.title;
+    case 'added_page_text_overflow':
+      return t(ADDED_KIND_LABEL_KEYS[detail.page_kind]);
     case 'line_overflow':
     case 'line_overflow_summary':
     case 'text_outside_trim':
@@ -143,6 +150,8 @@ function warningBrief(warn: InspectorWarning, i18n: WarningI18n): Pick<WarningRo
       return { brief: t('inspector.briefOutsideTrim'), quote: detail.sample };
     case 'chapter_folio_overlap':
       return { brief: t('inspector.briefFolioOverlap'), quote: detail.sample };
+    case 'added_page_text_overflow':
+      return { brief: t('inspector.briefAddedPageOverflow'), quote: detail.sample };
     default:
       return {};
   }

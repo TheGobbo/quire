@@ -30,7 +30,8 @@ pub(crate) fn locate_text_warnings(
     for warning in warnings {
         if let Some(
             WarningDetail::TextOutsideTrim { signatures, .. }
-            | WarningDetail::ChapterFolioOverlap { signatures, .. },
+            | WarningDetail::ChapterFolioOverlap { signatures, .. }
+            | WarningDetail::AddedPageTextOverflow { signatures, .. },
         ) = &mut warning.detail
             && let Some(page) = warning.page
         {

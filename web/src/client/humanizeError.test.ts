@@ -780,6 +780,7 @@ describe('humanizeError', () => {
       { kind: 'chapter_leading_limited', node_id: 4, requested_pt: 9.998, effective_pt: 10 },
       { kind: 'text_outside_trim', sample: 'Chapter 1', signatures: [1, 4] },
       { kind: 'chapter_folio_overlap', sample: 'Edition', signatures: [] },
+      { kind: 'added_page_text_overflow', added_page_id: 'p1', page_kind: 'credits', sample: 'Printed', signatures: [2] },
       { kind: 'line_overflow', page: 12, overflow_mm: 2.3, clipped: false, side: 'right', snippet: 'superlongtoken' },
       { kind: 'line_overflow', page: 14, overflow_mm: 4.5, clipped: true, side: 'left', snippet: 'anotherlongtoken' },
       { kind: 'line_overflow_summary', additional_pages: 1 },

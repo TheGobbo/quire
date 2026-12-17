@@ -31,14 +31,6 @@ export const ADDED_PAGE_KINDS: readonly AddedPageKind[] = [
   'blank_leaf',
 ];
 
-export const ADDED_KIND_LABEL_KEYS: Record<AddedPageKind, MessageKey> = {
-  half_title: 'pageDesign.kind.half_title',
-  dedication: 'pageDesign.kind.dedication',
-  epigraph: 'pageDesign.kind.epigraph',
-  credits: 'pageDesign.kind.colophon',
-  blank_leaf: 'pageDesign.kind.blank_leaf',
-};
-
 export const ADDED_KIND_TIP_KEYS: Record<AddedPageKind, MessageKey> = {
   half_title: 'pageDesign.kind.half_title.tip',
   dedication: 'pageDesign.kind.dedication.tip',

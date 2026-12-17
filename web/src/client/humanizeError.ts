@@ -1,5 +1,6 @@
 import {
   QuireError,
+  type AddedPageKind,
   type ErrorReason,
   type ImageRole,
   type ImportSplitRule,
@@ -460,6 +461,15 @@ export function formatSourceFormatLabel(format: SourceFormat, t: Translate): str
   return String(_exhaustive);
 }
 
+/** The label of each kind of added page, as Book Pages and the warnings about a page show it. */
+export const ADDED_KIND_LABEL_KEYS = {
+  half_title: 'pageDesign.kind.half_title',
+  dedication: 'pageDesign.kind.dedication',
+  epigraph: 'pageDesign.kind.epigraph',
+  credits: 'pageDesign.kind.colophon',
+  blank_leaf: 'pageDesign.kind.blank_leaf',
+} as const satisfies Record<AddedPageKind, MessageKey>;
+
 /** The label of each chosen import heading policy, as the import pickers and reports show it. */
 export const STRUCTURE_POLICY_KEYS = {
   h1_parts_h2_chapters: 'import.structurePolicy.h1_parts_h2_chapters',
@@ -809,6 +819,8 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
       return t('warn.textOutsideTrim', { sample: detail.sample });
     case 'chapter_folio_overlap':
       return t('warn.chapterFolioOverlap', { sample: detail.sample });
+    case 'added_page_text_overflow':
+      return t('warn.addedPageTextOverflow', { page: t(ADDED_KIND_LABEL_KEYS[detail.page_kind]) });
     case 'line_overflow': {
       const margin = detail.side === 'left' ? t('warn.marginLeft') : t('warn.marginRight');
       return detail.clipped
