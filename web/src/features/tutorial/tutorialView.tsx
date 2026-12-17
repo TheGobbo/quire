@@ -75,6 +75,8 @@ export interface GuideState {
   orientation: Orientation;
   result: MessageKey | null;
   breaks?: readonly WidowOrphanIssue[];
+  /** Pages whose isolated lines the learner saw before turning the guard on. */
+  isolatedPages?: readonly number[];
   sewingSide?: number | null;
   endings?: ReturnType<typeof changedEndings>;
   tuneChapter?: Pick<ChapterMetrics, 'node_id' | 'title'>;
@@ -228,14 +230,24 @@ function LessonContext({ step, state }: { step: TutorialStep; state: GuideState 
   return body;
 }
 
+/** "26 and 27" in the reader's language. */
+function pageList(pages: readonly number[], locale: string): string {
+  const items = pages.map(String);
+  try {
+    return new Intl.ListFormat(locale, { style: 'long', type: 'conjunction' }).format(items);
+  } catch {
+    return items.join(', ');
+  }
+}
+
 function LessonResult({ state, compact = false, strip = false, actions }: {
   state: GuideState;
   compact?: boolean;
   strip?: boolean;
   actions: GuideActions;
 }) {
-  const { t } = useI18n();
-  const { result, quotes, breaks } = state;
+  const { t, tp, locale } = useI18n();
+  const { result, quotes, breaks, isolatedPages } = state;
   if (!result) return null;
   const spacing = result === 'tutorial.result.endings';
   const { endings, tuneChapter, spacingSeen } = state;
@@ -246,6 +258,8 @@ function LessonResult({ state, compact = false, strip = false, actions }: {
   const widow = lines && lines.find((issue) => issue.kind === 'widow');
   const orphan = lines && lines.find((issue) => issue.kind === 'orphan');
   const summary = result === 'tutorial.result.impose' && state.sewingSide === null ? t('tutorial.result.omittedFold')
+    : result === 'tutorial.result.restored' && isolatedPages?.length
+      ? tp('tutorial.result.restoredPages', isolatedPages.length, { pages: pageList(isolatedPages, locale) })
     : lines && !lines.length ? t('inspector.noWidows') : t(result);
   const Container = compact ? 'span' : 'div';
   return (

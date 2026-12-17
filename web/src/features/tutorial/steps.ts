@@ -271,7 +271,7 @@ function inspectorAction(
   return {
     labelParams: {
       section: section === 'widows' ? 'inspector.tab.widows' : 'inspector.tab.trailing',
-      field: 'typeset.widowControl',
+      value: 'typeset.widowControl',
     },
     reopen: (s) => needsGuardOff(s) ? 'tutorial.row.disableWidowControl' : next(s)?.label ?? null,
     ring: (s, env) => needsGuardOff(s) ? guardRing(s, env, false) : next(s)?.targets ?? targets?.(s) ?? tab,
@@ -496,27 +496,6 @@ export const STEPS: readonly TutorialStep[] = [
     },
     rows: [
       {
-        id: 'inspect.disableWidowControl',
-        // Turning protection back on is the goal only after inspecting the unguarded spread.
-        recheck: (s, _previous, earned) => !earned('inspect.showBreak') &&
-          s.volumeSettings?.layout.widow_orphan_control === true && !s.diagnostics,
-        label: 'tutorial.row.disableWidowControl',
-        labelParams: { field: 'typeset.widowControl' },
-        // The switch moves optimistically before the write retires the old diagnostics.
-        done: (s, { starter }) =>
-          s.volumeSettings?.layout.widow_orphan_control === false &&
-          (!s.diagnostics || (starter.volumeSettings?.layout.widow_orphan_control === false &&
-            s.diagnostics === starter.diagnostics)),
-        ring: (s, env) => guardRing(s, env, false),
-      },
-      {
-        id: 'inspect.compileBreaks',
-        recheck: (_s, _previous, earned) => !earned('inspect.showBreak'),
-        label: 'typeset.compileBook',
-        done: (s) => s.volumeSettings?.layout.widow_orphan_control === false && isCompileCurrent(s),
-        ring: (s, env) => guardRing(s, env, false),
-      },
-      {
         id: 'inspect.openInspector',
         label: 'tutorial.row.openInspector',
         done: (s) => s.inspectorOpen,
@@ -529,6 +508,8 @@ export const STEPS: readonly TutorialStep[] = [
         done: (s) => s.inspectorOpen && s.inspectorOpenSections.includes('widows'),
       },
       {
+        // The sample opens with the guard off. An older copy, or a learner who turned it on,
+        // is asked to turn it off here first.
         id: 'inspect.showBreak',
         label: 'tutorial.row.showBreak',
         done: (s) => {
@@ -547,7 +528,7 @@ export const STEPS: readonly TutorialStep[] = [
         id: 'inspect.enableWidowControl',
         recheck: (s) => s.volumeSettings?.layout.widow_orphan_control === false && !s.diagnostics,
         label: 'tutorial.row.enableWidowControl',
-        labelParams: { field: 'typeset.widowControl' },
+        labelParams: { value: 'typeset.widowControl' },
         done: (s) => s.volumeSettings?.layout.widow_orphan_control === true && !s.diagnostics,
         ring: (s, env) => guardRing(s, env, true),
       },
