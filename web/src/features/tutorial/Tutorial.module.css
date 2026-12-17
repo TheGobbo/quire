@@ -879,18 +879,12 @@
 }
 
 /*
- * The fitted line follows the target. The soft halo remains with motion off. The ping spreads into
- * the room on each side of the target (`--ring-reach-*`) and the halo as far as the least of them,
- * so neither crosses a neighbour's label or leaves the target's scrollport.
+ * The fitted line follows the target. The soft halo remains with motion off. Nothing clips the
+ * ring: its halo and ping may pass over neighbours for a moment, and only the window edge cuts them.
  */
 .ring {
-  --ring-reach-top: 0px;
-  --ring-reach-right: 0px;
-  --ring-reach-bottom: 0px;
-  --ring-reach-left: 0px;
-  --ring-glow: min(var(--ring-reach-top), var(--ring-reach-right), var(--ring-reach-bottom), var(--ring-reach-left), 18px);
-  --ring-halo: 0 0 min(3px, calc(var(--ring-glow) * 0.75)) min(1px, calc(var(--ring-glow) * 0.25)) var(--q-bg-surface),
-    0 0 calc(var(--ring-glow) * 0.78) calc(var(--ring-glow) * 0.22) color-mix(in oklch, var(--q-accent-fill) 48%, transparent);
+  --ring-halo: 0 0 3px 1px var(--q-bg-surface),
+    0 0 14px 4px color-mix(in oklch, var(--q-accent-fill) 48%, transparent);
   position: fixed;
   inset: auto;
   box-sizing: border-box;
@@ -947,24 +941,12 @@
 
 @keyframes ringPing {
   from { inset: calc(-1 * var(--q-border-w-strong)); opacity: 1; }
-  80%, to {
-    inset: calc(-1 * (var(--q-border-w-strong) + var(--ring-reach-top)))
-      calc(-1 * (var(--q-border-w-strong) + var(--ring-reach-right)))
-      calc(-1 * (var(--q-border-w-strong) + var(--ring-reach-bottom)))
-      calc(-1 * (var(--q-border-w-strong) + var(--ring-reach-left)));
-    opacity: 0;
-  }
+  80%, to { inset: -38px; opacity: 0; }
 }
 
 @keyframes ringPingAgain {
   from { inset: calc(-1 * var(--q-border-w-strong)); opacity: 1; }
-  80%, to {
-    inset: calc(-1 * (var(--q-border-w-strong) + var(--ring-reach-top)))
-      calc(-1 * (var(--q-border-w-strong) + var(--ring-reach-right)))
-      calc(-1 * (var(--q-border-w-strong) + var(--ring-reach-bottom)))
-      calc(-1 * (var(--q-border-w-strong) + var(--ring-reach-left)));
-    opacity: 0;
-  }
+  80%, to { inset: -38px; opacity: 0; }
 }
 
 @media (prefers-reduced-motion: no-preference) {

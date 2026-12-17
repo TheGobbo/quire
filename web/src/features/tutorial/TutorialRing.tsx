@@ -10,7 +10,7 @@ import {
 } from '@/ui';
 import { prefersReducedMotion } from './confetti';
 import { topModalDialog } from './dialogPresence';
-import { fitRing, RING_REPEAT_MS, reachable, type RingBox, useRingRepeat } from './ringFit';
+import { fitRing, RING_REPEAT_MS, reachable, useRingRepeat } from './ringFit';
 import { RING_EXIT, type RingEnv, type TutorialRow, type TutorialSlice, tutorialSlice } from './steps';
 import { useTutorial } from './TutorialRuntime';
 import { RingFrame } from './tutorialView';
@@ -284,11 +284,11 @@ function round(n: number): number {
   return Math.round(n * 100) / 100;
 }
 
-/** Gives the ring its target's corner shape and its room to spread whenever the ring's box changes. */
+/** Gives the ring its target's corner shape whenever the ring's box changes. */
 function useRingShape(
   ringRef: RefObject<HTMLElement | null>,
   targetRef: RefObject<Element | null>,
-  box: RingBox | null,
+  box: TrackedBox | null,
 ) {
   useLayoutEffect(() => {
     const ring = ringRef.current;
@@ -299,9 +299,6 @@ function useRingShape(
       'data-filled',
       target.matches('[data-q-variant="primary"], [data-q-variant="ribbonPrimary"]'),
     );
-    for (const [side, reach] of [
-      ['top', box.reachTop], ['right', box.reachRight], ['bottom', box.reachBottom], ['left', box.reachLeft],
-    ] as const) ring.style.setProperty(`--ring-reach-${side}`, `${reach}px`);
     ring.style.borderRadius = ringRadius(target.getBoundingClientRect(), box, [
       cs.borderTopLeftRadius,
       cs.borderTopRightRadius,
@@ -463,7 +460,7 @@ function TutorialShade({ mode, targets, dim }: {
 function useEqualRing(key: string | null, equals: readonly string[]) {
   const ringRef = useRef<HTMLDivElement | null>(null);
   const targetRef = useRef<Element | null>(null);
-  const box = useTrackedRect<RingBox>(
+  const box = useTrackedRect(
     key && equals.length ? `${key}:${equals.join(' ')}` : null,
     () => {
       const shown = firstShown(equals, reachable);
@@ -516,7 +513,7 @@ export function TutorialRing() {
       for (const type of events) window.removeEventListener(type, own, { capture: true });
     };
   }, [key, locate]);
-  const shown = useTrackedRect<RingBox>(
+  const shown = useTrackedRect(
     key,
     () => {
       const target = resolveRingTarget(targets, running, (el) => !ownedRef.current.has(el) || reachable(el));
@@ -560,7 +557,7 @@ export function TutorialRing() {
   useRingRepeat(ringRef, targetRef, key, shown !== null, locate);
   useRingRepeat(equalRingRef, equalTargetRef, key, equalBox !== null, locate);
   const mode = orientation ?? (locating || dim.on ? 'locate' : null);
-  const holes = [shown, equalBox].filter((box): box is RingBox => box !== null);
+  const holes = [shown, equalBox].filter((box): box is TrackedBox => box !== null);
   return (
     <>
       {mode && <TutorialShade dim={`${locate}:${dim.count}`} mode={mode} targets={holes} />}
