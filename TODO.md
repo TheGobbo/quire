@@ -6,6 +6,7 @@ Remove an item when it is done. Do not keep a record of completed work here.
 
 - **PDF copy and search (Medium, L1/L3/L4).** Combining marks in Bengali `বুক` or Thai `เช้า` can print correctly yet duplicate text or break search. Track [Typst 4225](https://github.com/typst/typst/issues/4225) and PDF.js. Check exact paste and search counts, including genuine repeated words, in Poppler and PDF.js on reading and imposed PDFs from both runtimes. Preserve glyph positions and ink.
 - **Chapter spacing test under load (Low, L8).** With Playwright and other builds running, `spacingPractice.test.tsx` exceeded its 15-second limit. Profile the repeated edits and renders, then verify the test under load with the same timeout and coverage for resets, partial fixes and equal counts.
+- **Skip step during a write (Low, L7, `web/src/features/tutorial/stepCheckpoints.ts`).** A change still being written when the learner presses Skip step lands after the step moved, so it counts as the next step's work. Repeat step on that step then undoes both changes; the notice says so and Redo brings them back. Repro: on Fix a paragraph, press Apply and Skip step at once, finish Fix the quotes, then Next, Back and Repeat step.
 
 ## Level 3 Convergence Residuals
 
