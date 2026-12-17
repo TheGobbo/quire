@@ -394,9 +394,9 @@ function inspectorCues(
   };
 }
 
-/** A row link in an Inspector list, named by its own label once the ring finds it. */
-function rowLink(target: string, key: MessageKey, named: MessageKey): Cue {
-  return { target, say: { key }, named };
+/** A row link in an Inspector list: what it shows, then a click on its own label once the ring finds it. */
+function rowLink(target: string, key: MessageKey): Cue {
+  return { target, say: { key }, named: 'tutorial.row.press' };
 }
 
 function showsFinding(s: TutorialSlice, findings: readonly { page: number }[]): boolean {
@@ -658,7 +658,7 @@ export const STEPS: readonly TutorialStep[] = [
         cues: inspectorCues('widows', (s) => {
           // The list can be capped before the preferred pair in an extensively edited sample.
           const index = breakIndex(s.diagnostics);
-          const line = (i: number) => rowLink(`widow-page-${i}`, 'tutorial.row.showBreak', 'tutorial.row.showBreakAt');
+          const line = (i: number) => rowLink(`widow-page-${i}`, 'tutorial.row.showBreak');
           return index ? [line(index), line(0)] : [line(0)];
         }),
       },
@@ -699,7 +699,7 @@ export const STEPS: readonly TutorialStep[] = [
         cues: inspectorCues('trailing', (s) => {
           const first = s.diagnostics?.short_trailing_pages[0];
           return first
-            ? [rowLink(`trailing-page-${first.node_id}`, 'tutorial.row.showShortPage', 'tutorial.row.showShortPageAt')]
+            ? [rowLink(`trailing-page-${first.node_id}`, 'tutorial.row.showShortPage')]
             : [open('inspector-tab-trailing', 'inspector.tab.trailing')];
         }),
       },

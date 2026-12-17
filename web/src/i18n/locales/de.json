@@ -1416,8 +1416,6 @@
   "tutorial.row.choose": "{field}: {from} → {to}.",
   "tutorial.row.chooseSpoken": "Ändere {field} von {from} auf {to}.",
   "tutorial.row.chooseValue": "Wähle für {field} die Option {to}.",
-  "tutorial.row.showBreakAt": "Zeige eine einzelne Zeile: Klicke auf {command}.",
-  "tutorial.row.showShortPageAt": "Sieh dir die kurze Seite an: Klicke auf {command}.",
   "tutorial.row.typeQuery": "Gib {value} ein.",
   "tutorial.row.openInspector": "Öffne den Satzprüfer.",
   "tutorial.row.showShortPage": "Sieh dir die kurze Seite an.",

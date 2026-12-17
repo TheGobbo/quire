@@ -1416,8 +1416,6 @@
   "tutorial.row.choose": "{field}: {from} → {to}.",
   "tutorial.row.chooseSpoken": "Change {field} from {from} to {to}.",
   "tutorial.row.chooseValue": "Set {field} to {to}.",
-  "tutorial.row.showBreakAt": "Show an isolated line: click {command}.",
-  "tutorial.row.showShortPageAt": "See the short page: click {command}.",
   "tutorial.row.typeQuery": "Type {value}.",
   "tutorial.row.openInspector": "Open Craft Inspector.",
   "tutorial.row.showShortPage": "See the short page.",
