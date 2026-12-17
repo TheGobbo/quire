@@ -7,6 +7,7 @@ import {
   inspectOtherChapter,
   closeTutorialGuide,
   exerciseWidows,
+  turnOnWidowGuard,
   expectRingOn,
   expectTutorialStepDone,
   expectValidPdfBuffer,
@@ -889,6 +890,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
 
   test('Tune keeps the editor and Next reachable and follows the chapter from empty Sheets', async ({ page }) => {
     await openTutorialBook(page, { width: 1366, height: 768 });
+    await turnOnWidowGuard(page);
     await jumpToStep(page, 6);
     await expectRingOn(page, 'status-inspector-toggle');
     await page.getByTestId('status-inspector-toggle').click();
@@ -906,6 +908,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
 
   test('the Tune ring stays on a reachable control inside the Inspector wherever the reader scrolls', async ({ page }) => {
     await openTutorialBook(page, { width: 1280, height: 800 });
+    await turnOnWidowGuard(page);
     await jumpToStep(page, 6);
     await expectRingOn(page, 'status-inspector-toggle');
     await page.getByTestId('status-inspector-toggle').click();

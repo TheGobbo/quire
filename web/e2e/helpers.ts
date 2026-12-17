@@ -552,6 +552,19 @@ function activeSpreadPage(page: Page) {
 }
 
 /**
+ * Turns widow protection on by hand, as step 5 would, for a test that skips that step. The sample
+ * opens with it off, and without it Tighten spacing cannot fix both short endings.
+ */
+export async function turnOnWidowGuard(page: Page) {
+  const tab = page.getByTestId('ribbon-tab-typeset');
+  const guard = page.getByTestId('switch-widow-control');
+  if (!(await guard.isVisible())) await tab.click();
+  await guard.click();
+  await expect(guard).toBeChecked();
+  if (await page.getByTestId('phone-ribbon-sheet').isVisible()) await tab.click();
+}
+
+/**
  * Compare both page breaks, turn widow protection on, then start the separate chapter endings
  * lesson. The sample opens with protection off, so the Inspector already lists isolated lines.
  */

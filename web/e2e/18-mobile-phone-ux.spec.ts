@@ -6,6 +6,7 @@ import {
   closeTutorialGuide,
   dismissVisibleNotices,
   exerciseWidows,
+  turnOnWidowGuard,
   expectBackLayerReleased,
   expectOverrideInReach,
   expectRingOn,
@@ -1512,6 +1513,7 @@ for (const locale of ['de', 'es']) {
 async function tightenOnShortPhone(page: Page) {
   await openStudio(page, { width: 320, height: 568 });
   await startTutorialFromWelcome(page);
+  await turnOnWidowGuard(page);
   await page.getByTestId('tutorial-step-button').tap();
   await page.getByTestId('tutorial-step-list').getByRole('option').nth(5).tap();
   await expectRingOn(page, 'status-inspector-toggle');
