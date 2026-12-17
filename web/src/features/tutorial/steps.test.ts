@@ -809,10 +809,9 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
         for (let i = 0; i < changes; i += 1) w.undo();
         expect(checkRows(st, progress, w.s, w.ctx(starter), done).latched, `${st.id}, same visit`)
           .toBeLessThan(st.rows.length);
-        // On return, neither a finished mark nor the rows walked from the start may show the result.
+        // On return the finished mark no longer counts (stepCheckpoints.test.ts), so the rows are
+        // walked from the start, and may not show the result either.
         const back = begin(w, st.id);
-        expect(checkRows(st, finished(st), back, w.ctx(back)).latched, `${st.id}, finished mark`)
-          .toBeLessThan(st.rows.length);
         progress = checkRows(st, { latched: 0, skipped: [] }, back, w.ctx(back));
         expect(progress.latched, `${st.id}, on return`).toBeLessThan(st.rows.length);
         for (const action of ACTIONS[st.id]) {
@@ -899,6 +898,9 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
         expect(walk.s.smartTypographyCount, how).toBe(starter.smartTypographyCount + 1);
         expect(curledPassage(walk.s), how).toBe(false);
         const progress = checkRows(quotes, { latched: 0, skipped: [] }, walk.s, ctx, before);
+        // A return with the finished mark shows the result, though the new visit made no pass.
+        expect(checkRows(quotes, { latched: quotes.rows.length, skipped: [] }, walk.s, walk.ctx(walk.s)).latched, `${how}, on return`)
+          .toBe(quotes.rows.length);
         expect(progress.latched, how).toBeGreaterThan(0);
         const done = walk.s;
         walk.undo();

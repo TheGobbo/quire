@@ -570,7 +570,7 @@ export const STEPS: readonly TutorialStep[] = [
         // can leave no curled passage to see. The bundled book starts with straight quotes.
         done: (s, { starter }) => curledPassage(s) ||
           (s.smartTypographyCount > starter.smartTypographyCount && undoDepth(s) > undoDepth(starter)),
-        recheck: (s, previous) => s.activeChapter?.node_id === firstChapterId(s) || undoDepth(s) < undoDepth(previous),
+        recheck: (s, previous) => undoDepth(s) < undoDepth(previous),
         cues: (s, env) =>
           s.rightToolPanel === 'smart' && s.canvasView === 'edit'
             ? [{
