@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { expect, test, type Page } from './test';
 import { buildContentReferencesPdf, buildFontProofPdf, buildPageTreePdf, buildSampleEpub, buildSamplePdf, extractZipEntries } from './fixtures';
-import { importPdfFromWelcome, openOptionsSection, readDownloadBuffer } from './helpers';
+import { confirmPrintCheck, importPdfFromWelcome, openOptionsSection, readDownloadBuffer } from './helpers';
 import { withImpositionReplies } from './impositionReplies';
 import { whilePending } from './pendingOperation';
 
@@ -397,12 +397,11 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
     await page.keyboard.press('Escape');
     await expect(page.getByTestId('impose-options-dialog')).toBeHidden();
 
-    // 7. Download Imposed Sheets PDF (A5 on Quarto triggers scale preflight warning -> confirm Download Anyway)
-    await page.getByTestId('ribbon-impose-download').click();
-    const preflightDialog = page.getByRole('dialog', { name: /Review Before Download/i });
-    await expect(preflightDialog).toBeVisible();
+    // 7. Download Imposed Sheets PDF through its check
     const imposedDlPromise = page.waitForEvent('download');
-    await preflightDialog.getByRole('button', { name: /Download Anyway/i }).click();
+    await page.getByTestId('ribbon-impose-download').click();
+    await expect(page.getByRole('dialog', { name: 'Check before you print' })).toBeVisible();
+    await confirmPrintCheck(page);
     const imposedDl = await imposedDlPromise;
     expect(imposedDl.suggestedFilename()).toMatch(/\.pdf$/);
     const imposedBytes = await readFile((await imposedDl.path())!);
@@ -704,7 +703,7 @@ test('repaired PDF pages link to the source and only affect downloads that inclu
   expect((await readDownloadBuffer(clean)).subarray(0, 5).toString()).toBe('%PDF-');
   await id('sig-dialog-download-2').click();
   const warning = 'Source PDF page 18 has missing or invalid content';
-  await expect(id('export-preflight-dialog')).toContainText(warning);
+  await expect(id('preflight-findings')).toContainText(/1\s*layout or binding warning/);
   await id('preflight-inspect').click();
   const panel = id('craft-inspector-body');
   await expect(panel).toContainText(warning);

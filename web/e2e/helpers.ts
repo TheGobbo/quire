@@ -554,6 +554,17 @@ export async function expectBackLayerReleased(page: Page) {
     .toBeNull();
 }
 
+/**
+ * Print Sheets PDF opens its check every time, before the file. Answers it with Download, the
+ * user's last step; start waiting for the download before the click that asks for the file.
+ */
+export async function confirmPrintCheck(page: Page) {
+  const check = page.getByTestId('export-preflight-dialog');
+  await expect(check).toBeVisible({ timeout: 60_000 });
+  await page.getByTestId('preflight-download-anyway').click();
+  await expect(check).toHaveCount(0);
+}
+
 function activeSpreadPage(page: Page) {
   return page.evaluate(() => {
     const { __quireAgent } = window as unknown as { __quireAgent: { getCraftTelemetry(): { activeSpreadPage: number | null } } };
