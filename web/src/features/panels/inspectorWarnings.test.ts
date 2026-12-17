@@ -20,6 +20,7 @@ import {
   imageRoleLabel,
   imageWarningHint,
   overrideWarningNode,
+  selectedExclusionWarning,
   structureDecisionRows,
   structureDecisionSummary,
   structurePolicyOptions,
@@ -982,5 +983,31 @@ describe('inspectorWarnings', () => {
       expect(i18n.t('import.structurePolicyTip')).toContain('.txt');
       expect(structurePolicyOptions(i18n.t)[0].label).toBe(i18n.t('import.structurePolicyAuto'));
     }
+  });
+});
+
+describe('a chapter left out of print', () => {
+  // Chapter 2 sits in no book: once as plain boilerplate, once as a title page from the source.
+  const report = (skip: boolean) => makeEpubReport({
+    volumes: makeEpubReport().volumes.map((v) => ({ ...v, node_ids: [1], last_node: 1 })),
+    boilerplate_candidates: [{
+      node_id: 2, title: 'Chapter 2', kind: 'chapter', word_count: 7,
+      reason: 'Title page or half title from the source (Quire prints its own title page)',
+      skip_in_bulk_exclusion: skip,
+    }],
+  });
+
+  it('says a title page from the source is out because Quire prints its own, in every language', () => {
+    for (const i18n of [enI18n, ptI18n, esI18n, frI18n, deI18n]) {
+      const titlePage = selectedExclusionWarning(report(true), 2, i18n)!.message;
+      const other = selectedExclusionWarning(report(false), 2, i18n)!.message;
+      expect(titlePage).toBe(i18n.t('inspector.excludedTitlePageWarn', { title: 'Chapter 2' }));
+      expect(other).toBe(i18n.t('inspector.excludedWarn', { title: 'Chapter 2' }));
+      expect(titlePage).not.toBe(other);
+    }
+  });
+
+  it('says nothing about a chapter that is in a book', () => {
+    expect(selectedExclusionWarning(report(true), 1, enI18n)).toBeNull();
   });
 });
