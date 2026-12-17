@@ -1993,7 +1993,7 @@
       "description": "Vertical distance from one line's baseline to the next line's baseline, measured in points.",
       "preferred": {
         "en": [
-          "Leading"
+          "Line spacing"
         ],
         "pt-BR": [
           "Entrelinha"
@@ -2009,6 +2009,26 @@
         ]
       },
       "forbidden": {
+        "en": [
+          {
+            "pattern": "leading",
+            "match": "wordRegex",
+            "reason": "Trade term: English labels and prose say 'Line spacing'; 'leading' stays in the controls' hover help and the Ctrl+K keywords.",
+            "allowKeys": [
+              "tip.leading",
+              "inspector.overrideLeadingTip"
+            ],
+            "allowPhrases": {
+              "assets.invalidOrnamentId": [
+                "leading hyphen"
+              ]
+            },
+            "rejects": [
+              "Leading (pt)",
+              "leading +0.25 pt"
+            ]
+          }
+        ],
         "fr": [
           {
             "pattern": "interlignes?",
@@ -2021,7 +2041,7 @@
           }
         ]
       },
-      "notes": "In German, 'Zeilenabstand' is preferred over metal-type 'Durchschuss' because Quire sets baseline-to-baseline height (line height) rather than extra lead strip thickness."
+      "notes": "Hobby term first in English: labels and sentences say 'line spacing', and 'leading' appears only in the controls' hover help and the English Ctrl+K keywords. The other languages already name it in plain words (Entrelinha, Interlineado, Interlignage, Zeilenabstand). In German, 'Zeilenabstand' is preferred over metal-type 'Durchschuss' because Quire sets baseline-to-baseline height (line height) rather than extra lead strip thickness."
     },
     {
       "id": "tracking",
