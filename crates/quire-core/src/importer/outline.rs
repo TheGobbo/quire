@@ -638,8 +638,10 @@ impl<'a> TreeBuilder<'a> {
         self.decision.chapter_count = self.decision.chapter_count.saturating_add(1);
         // The opening holds whatever comes before the first chapter, so its first heading names
         // it only when the section still prints: a Preface may follow a contents list.
-        let mut named = preamble.clone();
-        if !single_chapter && let Some(title) = named.take_opening_title(self.fallback_title) {
+        if !single_chapter
+            && let mut named = preamble.clone()
+            && let Some(title) = named.take_opening_title(self.fallback_title)
+        {
             let (kind, decision) = classify_preamble_kind(&named.blocks, &title);
             let mut node = LiteraryNode {
                 id,
