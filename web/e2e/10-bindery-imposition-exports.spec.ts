@@ -1593,6 +1593,38 @@ test.describe('Impose & Sewing Options figures', () => {
     await expectReadable(5);
   });
 
+  test('at 1024 the Sheet layout tools keep one row beside the view tabs in every language', async ({ page }) => {
+    await openTutorialImpose(page, { width: 1024, height: 768 });
+    for (const locale of ['en', 'pt-BR', 'es', 'fr', 'de']) {
+      if (locale !== 'en') {
+        await page.getByTestId('impose-options-close').click();
+        await page.getByTestId('btn-settings').click();
+        await openOptionsSection(page, 'appearance', 'settings-dialog');
+        await page.getByTestId('settings-locale-select').click();
+        await page.getByTestId(`settings-locale-select-${locale}`).click();
+        await expect(page.locator('html')).toHaveAttribute('lang', locale);
+        await page.keyboard.press('Escape');
+        await expect(page.getByTestId('settings-dialog')).toBeHidden();
+        await page.getByTestId('ribbon-impose-options').click();
+      }
+      await page.getByTestId('impose-preview-sheet').click();
+      // A signature of several sheets adds the inner sheet toggle, the widest tool set.
+      await expect(page.getByTestId('impose-preview-inner-sheet')).toBeVisible();
+      const tools = await page.getByTestId('impose-preview-mode').evaluate((tabs) => {
+        const middle = (el: Element) => {
+          const r = el.getBoundingClientRect();
+          return r.top + r.height / 2;
+        };
+        return Array.from(document.querySelector('[data-testid="impose-preview-corner"]')!.children, (tool) => ({
+          tool: tool.getAttribute('data-testid'),
+          off: Math.abs(middle(tool) - middle(tabs)) > 1,
+        }));
+      });
+      expect(tools.length, locale).toBe(4);
+      expect(tools.filter(({ off }) => off), `${locale}: tools off the row of the view tabs`).toEqual([]);
+    }
+  });
+
   test('linked dimensions fit beside the page numbers without moving the paper', async ({ page }) => {
     await openTutorialImpose(page, { width: 390, height: 844 }, /Folio/);
     const id = (name: string) => page.getByTestId(name);

@@ -698,6 +698,7 @@
   "impose.preview.front": "Vorderseite",
   "impose.preview.back": "Rückseite",
   "impose.preview.innerSheet": "Innerer Bogen",
+  "impose.preview.sheetInner": "Innen",
   "impose.preview.creepViewLabel": "Bundzuwachs-Ansicht",
   "impose.preview.creepViewSheet": "Bogen",
   "impose.preview.creepViewStacked": "Gestapelt",
