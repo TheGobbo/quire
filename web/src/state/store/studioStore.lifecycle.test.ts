@@ -29,6 +29,7 @@ import {
   TUTORIAL_STEP_COUNT,
 } from '@/features/tutorial/progress';
 import { defaultTranslator } from '@/i18n';
+import { noticeReadMs, readingLetters } from '@/ui/readingTime';
 import { createStudioStore } from './createStudioStore';
 import {
   cacheCompiledVolume,
@@ -2729,23 +2730,30 @@ describe('createStudioStore (guided tutorial progress)', () => {
     });
   }
 
-  it('a tutorial step change clears only plain success notices from the previous step', () => {
+  it('a tutorial step change leaves every notice its full reading time', () => {
+    vi.useFakeTimers();
     const { browserDraftStore } = browserStorage();
     const handle = tutorialStore(memoryStorage(), browserDraftStore);
     try {
       const state = () => handle.store.getState();
+      const notices = [['ok', 'Done'], ['neutral', 'Tightened spacing in chapter three to fix two short pages'], ['warn', 'Check settings']] as const;
+      const shown = () => state().toasts.map((t) => t.message);
       state().setTutorialStep(0);
-      state().pushToast('ok', 'Done');
-      state().pushToast('ok', 'Saved', { label: 'View', onClick: vi.fn() });
-      state().pushToast('warn', 'Check settings');
-      state().setToastsPaused(true);
-      state().setTutorialStep(1);
-      expect(state().toasts).toHaveLength(3);
-      state().setToastsPaused(false);
-      state().setTutorialStep(2);
-      expect(state().toasts.map((t) => t.message)).toEqual(['Saved', 'Check settings']);
+      for (const [tone, message] of notices) state().pushToast(tone, message);
+      for (const step of [1, 2, 3]) state().setTutorialStep(step);
+      expect(shown()).toEqual(notices.map(([, message]) => message));
+      let elapsed = 0;
+      for (const [tone, message] of notices) {
+        const readMs = noticeReadMs(tone, readingLetters(message));
+        vi.advanceTimersByTime(readMs - 1 - elapsed);
+        expect(shown()).toContain(message);
+        vi.advanceTimersByTime(1);
+        expect(shown()).not.toContain(message);
+        elapsed = readMs;
+      }
     } finally {
       handle.dispose();
+      vi.useRealTimers();
     }
   });
 
