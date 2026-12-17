@@ -5,14 +5,6 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
 
 ## Before release
 
-- **The local server loses its upload folder.** If something cleans the temp folder, every import fails
-  until a restart. One session can also evict another session's unread upload or unfetched output
-  (`crates/quire-cli/src/files.rs`).
-- **Left-out chapters use up a number.** Leaving out a translator's note makes the first chapter "2". A
-  left-out chapter, also inside a left-out Part, uses no number; later volumes keep counting.
-- **Split into Books by keyboard.** After a mouse scroll, Tab can skip the list. The grid has no cells for
-  a screen reader, the page estimate is a button that does nothing, and focus is lost when a handle is
-  deleted.
 - **Hidden text after an unclosed `<script>` or `<style>`.** Warn; do not change where the hidden text ends.
 - **Heading policy without its level.** Keep the chosen policy and add a counted warning that names the
   levels the file has. Plain text and Markdown must treat `h1_parts_h2_chapters` alike, and
@@ -24,7 +16,7 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
 - **Signature diagram text on phones.** Labels and numbers inside the drawing are 4 to 6 px tall at 390 px.
   Move the labels below the drawing as text that wraps, and make the numbers readable. Compare on `/polish`.
 
-The last five add text in every locale, so they wait for the tutorial branch to merge.
+These add text in every locale or touch options dialogs, so they wait for the tutorial branch to merge.
 
 ## Release checks
 
