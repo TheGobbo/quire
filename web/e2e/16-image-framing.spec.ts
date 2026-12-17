@@ -1,6 +1,7 @@
 import type { PreviewChapterArgs, SetTypographyArgs } from '../src/client/generated/core';
 import { buildSampleEpub, buildSamplePng, buildZip, extractZipEntries } from './fixtures';
 import {
+  chooseExport,
   closeTutorialGuide,
   dismissVisibleNotices,
   importEpubFromWelcome,
@@ -306,8 +307,7 @@ test('delayed artwork cannot restore a removed page or roll back another insert'
   await id('book-pages-tab-artwork').click();
   await afterRemoval();
   await id('book-pages-close').click();
-  await id('ribbon-tab-file').click();
-  const [archive] = await Promise.all([page.waitForEvent('download'), id('ribbon-export-archive').click()]);
+  const [archive] = await Promise.all([page.waitForEvent('download'), (await chooseExport(page, 'quire')).click()]);
   const entries = extractZipEntries(await readDownloadBuffer(archive));
   const manifest = JSON.parse(entries.find((e) => e.name === 'project.json')!.data.toString());
   expect(manifest.volumes[0].layout.added_pages).toMatchObject([{ kind: 'dedication', text: inscription }]);
@@ -350,8 +350,7 @@ test('a drag belongs to the artwork in view even if a peer replaces it before co
   await expect(y).toHaveValue('0');
   await frame.press('Shift+ArrowRight');
   await page.getByTestId('book-pages-close').click();
-  await page.getByTestId('ribbon-tab-file').click();
-  const [archive] = await Promise.all([page.waitForEvent('download'), page.getByTestId('ribbon-export-archive').click()]);
+  const [archive] = await Promise.all([page.waitForEvent('download'), (await chooseExport(page, 'quire')).click()]);
   const files = extractZipEntries(await readDownloadBuffer(archive));
   const manifest = JSON.parse(files.find((f) => f.name === 'project.json')!.data.toString());
   expect(manifest.volumes[0].layout.title_page_framing).toMatchObject({ offset_y: 0, offset_x: 0.2 });
@@ -362,8 +361,7 @@ test('replacing artwork two pages share says which framing resets, and Undo brin
   const id = (name: string) => page.getByTestId(name);
   const framings = async () => {
     await id('book-pages-close').click();
-    await id('ribbon-tab-file').click();
-    const [archive] = await Promise.all([page.waitForEvent('download'), id('ribbon-export-archive').click()]);
+    const [archive] = await Promise.all([page.waitForEvent('download'), (await chooseExport(page, 'quire')).click()]);
     const files = extractZipEntries(await readDownloadBuffer(archive));
     const { title_page_framing, end_page_framing } =
       JSON.parse(files.find((f) => f.name === 'project.json')!.data.toString()).volumes[0].layout;
@@ -473,8 +471,7 @@ test('a narrow plate crop moves in opposite directions on the source and the pri
   await id('ribbon-tab-edit').click();
   const savedOffset = async () => {
     await id('images-close').click();
-    await id('ribbon-tab-file').click();
-    const [download] = await Promise.all([page.waitForEvent('download'), id('ribbon-export-archive').click()]);
+    const [download] = await Promise.all([page.waitForEvent('download'), (await chooseExport(page, 'quire')).click()]);
     const files = extractZipEntries(await readDownloadBuffer(download));
     const project = JSON.parse(files.find((f) => f.name === 'project.json')!.data.toString());
     return project.image_overrides['OEBPS/plate.png'];

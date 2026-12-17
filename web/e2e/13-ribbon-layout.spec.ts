@@ -3,6 +3,7 @@ import { SUPPORTED_LOCALES } from '../src/i18n/registry';
 import { expect, type Locator, type Page, test } from './test';
 import { buildSampleEpub, buildZip, extractZipEntries } from './fixtures';
 import {
+  chooseExport,
   closeTutorialGuide,
   dismissVisibleNotices,
   importEpubFromWelcome,
@@ -363,9 +364,8 @@ test('reopened fractional values fit each ribbon and survive leaving the fields'
     expect(widths.filter((field) => field.overflow > 0), where).toEqual([]);
   };
   const exportBook = async () => {
-    await id('ribbon-tab-file').click();
     const [download] = await Promise.all([
-      page.waitForEvent('download'), id('ribbon-export-archive').click(),
+      page.waitForEvent('download'), (await chooseExport(page, 'quire')).click(),
     ]);
     const entries = extractZipEntries(await readDownloadBuffer(download));
     return { entries, manifest: entries.find((entry) => entry.name === 'project.json')! };

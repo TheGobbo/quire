@@ -1,6 +1,7 @@
 import { expect, type Locator, type Page, test } from './test';
 import { buildSampleEpub, buildSamplePdf } from './fixtures';
 import {
+  chooseExport,
   dismissVisibleNotices,
   importEpubFromWelcome,
   importPdfFromWelcome,
@@ -114,8 +115,7 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
         };
         document.addEventListener('click', blockArchive, true);
       });
-      await page.getByTestId('ribbon-tab-file').click();
-      await page.getByTestId('ribbon-export-archive').click();
+      await (await chooseExport(page, 'quire')).click();
       await expect(page.locator('body')).toHaveAttribute('data-blocked-archive', /\.quire$/);
       await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-busy', '');
     }
@@ -575,10 +575,9 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     await id('block-prose-2-0').click();
     await id('block-editor-2-0').fill('Snowdrop in the garden.');
     await id('save-block-2-0').click();
-    await id('ribbon-tab-file').click();
     const [download] = await Promise.all([
       page.waitForEvent('download'),
-      id('ribbon-export-reading-pdf').click(),
+      (await chooseExport(page, 'reading_pdf')).click(),
     ]);
     expect(download.suggestedFilename()).toMatch(/-vol1-reading\.pdf$/);
     const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');

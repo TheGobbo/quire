@@ -22,6 +22,22 @@ export async function openStudio(
   return page.locator('[data-quire-studio]');
 }
 
+/** A card in the Export dialog, named by its `export-format-*` test id. */
+export type ExportChoice = 'quire' | 'reading_pdf' | 'epub' | 'docx' | 'markdown' | 'typst_bundle';
+
+/**
+ * Opens File > Export and picks `choice`. Returns the dialog's export button, unclicked, so a
+ * caller can click it inside `Promise.all([page.waitForEvent('download'), button.click()])`.
+ */
+export async function chooseExport(page: Page, choice: ExportChoice): Promise<Locator> {
+  await page.getByTestId('ribbon-tab-file').click();
+  await page.getByTestId('ribbon-export').click();
+  const card = page.getByTestId('export-manuscript-dialog').getByTestId(`export-format-${choice}`);
+  await card.click();
+  await expect(card).toHaveAttribute('aria-checked', 'true');
+  return page.getByTestId('export-manuscript-submit');
+}
+
 /**
  * Opens the asset library through the Command Palette. It is the one route that also exists
  * on the empty shell, which has no Ribbon.

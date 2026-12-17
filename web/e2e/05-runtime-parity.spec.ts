@@ -1,6 +1,7 @@
 import { expect, type Page, test } from './test';
 import { buildRenamedTestFontTtf, buildSampleEpub, buildSamplePng, buildZip, extractZipEntries } from './fixtures';
 import {
+  chooseExport,
   importEpubFromWelcome, openAssetsFromPalette, openOptionsSection, openStudio, readDownloadBuffer, waitForDraftSaved,
 } from './helpers';
 
@@ -375,9 +376,8 @@ test.describe('Dual-Runtime Parity (Browser WASM vs Local Native)', () => {
       name: `Guarded-${face}.ttf`, data: buildRenamedTestFontTtf(family, face),
     }));
     const save = async () => {
-      await page.getByTestId('ribbon-tab-file').click();
       const download = page.waitForEvent('download');
-      await page.getByTestId('ribbon-export-archive').click();
+      await (await chooseExport(page, 'quire')).click();
       return readDownloadBuffer(await download);
     };
     await openStudio(page);

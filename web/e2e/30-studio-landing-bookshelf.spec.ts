@@ -2,6 +2,7 @@ import { expect, nativeLibraryEntries, type Page, test } from './test';
 import { buildSampleEpub } from './fixtures';
 import {
   beginFirstLesson,
+  chooseExport,
   closeTutorialGuide,
   openStudio,
   readDownloadBuffer,
@@ -87,9 +88,8 @@ async function exportSampleQuire(page: Page): Promise<Buffer> {
     buffer: SAMPLE_EPUB,
   });
   await expect(page.getByTestId('project-title')).toHaveText(SAMPLE_TITLE, { timeout: 30_000 });
-  await page.getByTestId('ribbon-tab-file').click();
   const download = page.waitForEvent('download');
-  await page.getByTestId('ribbon-export-archive').click();
+  await (await chooseExport(page, 'quire')).click();
   const archive = await readDownloadBuffer(await download);
   await page.getByTestId('ribbon-close-book').click();
   await expect(page.getByTestId('welcome-dropzone')).toBeVisible();

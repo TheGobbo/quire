@@ -1,6 +1,6 @@
 import type { Locator } from '@playwright/test';
 import { buildSampleEpub, buildZip, extractZipEntries } from './fixtures';
-import { importEpubFromWelcome, openStudio, readDownloadBuffer, waitForDraftSaved } from './helpers';
+import { chooseExport, importEpubFromWelcome, openStudio, readDownloadBuffer, waitForDraftSaved } from './helpers';
 import { whilePending } from './pendingOperation';
 import { expect, test } from './test';
 
@@ -126,8 +126,7 @@ test('editing a book again while its preview is pending keeps the latest title a
 test('a missing book title stays empty until the binder corrects it and retries the preview', async ({ page }) => {
   const id = (name: string) => page.getByTestId(name);
   await waitForDraftSaved(page, 'Folio study');
-  await id('ribbon-tab-file').click();
-  const [backup] = await Promise.all([page.waitForEvent('download'), id('ribbon-export-archive').click()]);
+  const [backup] = await Promise.all([page.waitForEvent('download'), (await chooseExport(page, 'quire')).click()]);
   const entries = extractZipEntries(await readDownloadBuffer(backup));
   const manifest = entries.find((entry) => entry.name === 'project.json')!;
   const project = JSON.parse(manifest.data.toString());
@@ -298,7 +297,7 @@ for (const action of ['rename-node', 'group-nodes']) {
 test('manuscript export keeps both exits locked until the report arrives', async ({ page }) => {
   const id = (name: string) => page.getByTestId(name);
   await id('ribbon-tab-file').click();
-  await id('ribbon-export-manuscript').click();
+  await id('ribbon-export').click();
   const dialog = id('export-manuscript-dialog');
   const dismiss = dialog.locator('[data-q-dialog-dismiss]');
   await id('export-format-markdown').click();
