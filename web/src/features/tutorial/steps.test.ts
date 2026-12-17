@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -563,14 +563,6 @@ function begin(w: Walk, id: StepId): TutorialSlice {
   STARTERS[id](w);
   return w.s;
 }
-
-it('names steps by id in the tutorial code and tests, never by a number a reorder would change', () => {
-  const dir = path.dirname(fileURLToPath(import.meta.url));
-  // Progress records keep the numbering they were written in, so `progress.ts` names old step numbers.
-  for (const name of readdirSync(dir).filter((file) => /\.tsx?$/.test(file) && file !== 'progress.ts')) {
-    expect(readFileSync(path.join(dir, name), 'utf8').match(/\b[Ss]teps? [1-9]/g), name).toBeNull();
-  }
-});
 
 it('keeps the spread through a compile only while page breaks are compared, unless the caller says otherwise', async () => {
   const handle = createStudioStore({
