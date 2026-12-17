@@ -521,7 +521,7 @@ test.describe('Mobile & phone UX invariants', () => {
     await page.setViewportSize({ width: 320, height: 568 });
     await expect(dock.getByTestId('tutorial-title')).toBeInViewport({ ratio: 1 });
     await expect(dock.getByTestId('tutorial-finish').locator('p')).toBeInViewport({ ratio: 1 });
-    await expect(dock.getByTestId('tutorial-finish-explore')).toBeInViewport({ ratio: 1 });
+    await expect(dock.getByTestId('tutorial-finish-shelf')).toBeInViewport({ ratio: 1 });
 
     // Closing the tutorial clears the space it reserved at the foot of sheets.
     await closeTutorialGuide(page);

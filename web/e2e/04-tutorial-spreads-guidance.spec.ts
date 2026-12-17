@@ -861,8 +861,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await page.getByTestId('tutorial-next').press('Enter');
     await expect(page.getByTestId('tutorial-finish')).toBeVisible();
     await expect(title).toBeFocused();
-    await page.keyboard.press('Tab');
-    await expect(page.getByTestId('tutorial-finish-shelf')).toBeFocused();
+    // Keep exploring is the primary exit, so it comes first.
     await page.keyboard.press('Tab');
     await expect(page.getByTestId('tutorial-finish-explore')).toBeFocused();
     await page.keyboard.press('Enter');

@@ -747,8 +747,8 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
       'tutorial-step-button',
       'tutorial-expand',
       'tutorial-close',
-      'tutorial-finish-shelf',
       'tutorial-finish-explore',
+      'tutorial-finish-shelf',
     ]);
   });
 });
