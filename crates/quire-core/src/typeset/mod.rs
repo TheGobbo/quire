@@ -3084,6 +3084,17 @@ mod tests {
                 }
             }
             assert_eq!(read, (1..=printed.len()).collect::<Vec<_>>());
+            // Parts follow the same rule: one with nothing in print takes no number.
+            let mut parts = 0;
+            for part in work.tree.iter().filter(|n| n.kind == NodeKind::Part) {
+                let label = if part.children.iter().any(|c| printed.contains(&c.id)) {
+                    parts += 1;
+                    format!("Part {parts}")
+                } else {
+                    "Part".into()
+                };
+                assert_eq!(across[&part.id], label);
+            }
         });
     }
 }

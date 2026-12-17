@@ -1208,8 +1208,8 @@ impl QuireSession {
         }
     }
 
-    /// Drops cached compiles of volumes that print a chapter whose number differs from `before`,
-    /// in its contents, its label, or a running head.
+    /// Drops cached compiles of volumes that print a chapter or part whose number differs from
+    /// `before`, in its contents, its label, its divider, or a running head.
     fn evict_renumbered_volumes(&mut self, before: &ChapterNumbers) {
         let changed: Vec<u32> = {
             let Some(project) = self.project.as_ref() else {
@@ -1221,7 +1221,7 @@ impl QuireSession {
             let after = project.chapter_numbers();
             let node_map = work.node_map();
             let ancestors = work.ancestor_containers_map();
-            let renumbered = |id: &NodeId| before.get(*id) != after.get(*id);
+            let renumbered = |id: &NodeId| before.of_any_kind(*id) != after.of_any_kind(*id);
             project
                 .volumes
                 .iter()
