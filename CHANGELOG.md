@@ -8,15 +8,20 @@ into the release tag, which is where the GitHub release notes come from.
 
 ### Before you update
 
-- **Finish a book you are halfway through printing in the version you started it with.** Line breaks,
-  page counts and signatures can differ when this version typesets the same book.
+- **Quire moved to [bookbinder.party](https://bookbinder.party).** The old address,
+  quire.magician.party, no longer works, and work saved in the browser there does not move by itself.
+  "Check for Updates" in the 2026.11.29 desktop app still asks the old address, so download this
+  version yourself.
+- **Finish a book you are halfway through printing from the PDF you started with.** Line breaks, page
+  counts and signatures can differ when this version typesets the same book. Keep that PDF, or keep the
+  old desktop app until the book is done.
 - **`quire serve --lan` and its access token are gone.** The local server now answers only on your own
   computer. To use it from another device, open an SSH tunnel or use `adb reverse`. "Run it" in the
   README links the commands.
 - **MCP tools changed.** Several tools were split or renamed, and their fields are stricter. Let your
   client read the tool list again.
-- A `.quire` file saved here may not open in an older Quire. From now on, Quire tells you when a file
-  comes from a newer version.
+- A `.quire` file saved here may not open in an older Quire. From now on, when Quire cannot read a file
+  because it comes from a newer version, it says so.
 
 ### Bring in more kinds of manuscript
 
@@ -25,7 +30,7 @@ into the release tag, which is where the GitHub release notes come from.
 - Replace the manuscript with a corrected copy and keep your settings, pictures and captions. Quire
   shows what it can carry over and asks about anything it is unsure of.
 - Fix chapters that came in wrong: merge one into the chapter before it, or split it at a heading.
-- EPUB import copes with more real books: damaged markup, footnotes, declared covers, aligned text,
+- EPUB import copes with more real books: damaged markup, footnotes, cover pictures, aligned text,
   verse and preformatted text.
 - Export the edited manuscript as EPUB, Word, Markdown or Typst source.
 
