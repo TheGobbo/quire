@@ -9,3 +9,13 @@
   background: var(--q-bg-surface);
   border-block-end: var(--q-border-w) solid var(--q-border-subtle);
 }
+
+/*
+ * A short panel keeps its height for the work, as its own sticky heads and totals give way:
+ * the intro yields where the nearest panel that measures its height is short.
+ */
+@container (max-height: 20rem) {
+  .intro {
+    display: none;
+  }
+}
