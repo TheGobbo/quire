@@ -5,6 +5,7 @@ import type { ChapterView, StructureReport } from '@/client/types';
 import { createStudioStore } from './createStudioStore';
 import { BASE_SIGNATURE_PLAN, makeTestImageDiagnostic } from './testFixtures';
 import {
+  answerPrintCheck,
   createMockClient,
   createReplyQueue,
   makeEpubReport,
@@ -1244,6 +1245,7 @@ describe('a book picked while the books are being renumbered', () => {
         await s().requestExportPdf('imposed');
         expect(triggerDownload).not.toHaveBeenCalled();
         await s().requestExportPdf('imposed');
+        await answerPrintCheck(s);
         expect(s().volumeSettings?.imposition.duplex_mode).toBe('backs_only');
         expect(triggerDownload).toHaveBeenCalledTimes(1);
         expect(triggerDownload.mock.calls[0]?.[1]).toContain('-backs-');

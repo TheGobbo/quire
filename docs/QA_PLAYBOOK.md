@@ -280,7 +280,7 @@ example top bar tabs over the title at narrow widths. Look at the screenshot for
 | `replace-source-dialog` | File | `ribbon-replace-source` |
 | `preset-dialog` (Style & Imposition Presets) | File | `ribbon-style-presets` |
 | `export-manuscript-dialog` | File | `ribbon-export-manuscript` |
-| `export-preflight-dialog` | File, Impose | `ribbon-export-reading-pdf`, `ribbon-impose-download` (when warnings exist) |
+| `export-preflight-dialog` | File, Impose | `ribbon-impose-download` (always), `ribbon-export-reading-pdf` (when warnings exist) |
 | `split-books-dialog` (Split into Books) | Structure | `ribbon-split-books` |
 | `group-nodes-dialog` | Structure | `ribbon-group-nodes` |
 | `rename-node-dialog` | Structure | `ribbon-rename-node` |

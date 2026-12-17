@@ -1,5 +1,7 @@
+import { matchedSheetPresetId, SHEET_PRESETS } from '@/client/sheetPresets';
 import type {
   BookDiagnostics,
+  ImpositionFormat,
   ImpositionSpec,
   ImpositionSummary,
   LayoutSpec,
@@ -77,7 +79,7 @@ export function printMode(t: Translate, imp: Pick<ImpositionSpec, 'duplex_mode' 
 }
 
 /** A single signature is a subset of the plan. Its warnings still cover the book. */
-export function exportDetails(
+export function exportFileLine(
   i18n: PrintLabels,
   { kind, delivery, imposed }: ExportPreflightState,
   diagnostics: Pick<BookDiagnostics, 'total_pages' | 'signature_plan'> | null,
@@ -89,12 +91,8 @@ export function exportDetails(
     ? t('status.volumeOf', { id: settings.volume_id, total: volumeCount })
     : null;
   if (kind === 'reading') {
-    return [
-      t('file.exportReadingPdf'),
-      volume,
-      diagnostics && t('status.pages', { pages: formatNumber(diagnostics.total_pages, 0) }),
-      settings && printSize(i18n, settings.layout),
-    ];
+    const pages = diagnostics && t('status.pages', { pages: formatNumber(diagnostics.total_pages, 0) });
+    return [t('file.exportReadingPdf'), volume, pages].filter(Boolean).join(', ');
   }
   const plan = imposed?.output.plan ?? diagnostics?.signature_plan;
   const single = delivery?.type === 'signature';
@@ -102,14 +100,38 @@ export function exportDetails(
   const target = single
     ? t('preflight.signature', { sig: delivery.signatureIndex })
     : delivery ? t('preflight.zip') : t('impose.downloadImposed');
-  const imp = settings?.imposition;
-  return [
-    target,
-    volume,
-    sheets != null ? tp('sig.sheetCount', sheets) : null,
-    imp && printSize(i18n, imp),
-    imp && printMode(t, imp),
-  ];
+  return [target, volume, sheets != null ? tp('sig.sheetCount', sheets) : null].filter(Boolean).join(', ');
+}
+
+/** The sides the printer prints, as the user chose them. */
+export function printSides(t: Translate, imp: Pick<ImpositionSpec, 'duplex_mode' | 'flip_edge'>) {
+  const short = imp.flip_edge === 'short_edge';
+  switch (imp.duplex_mode) {
+    case 'fronts_only': return t('impose.duplexFronts');
+    case 'backs_only': return t('impose.duplexBacks');
+    case 'manual_duplex': return t(short ? 'preflight.sidesManualShort' : 'preflight.sidesManualLong');
+    default: return t(short ? 'preflight.sidesShort' : 'preflight.sidesLong');
+  }
+}
+
+/** A known sheet names its size and turn; a custom one shows only its measurements. */
+export function printPaper(i18n: PrintLabels, imp: ImpositionSpec) {
+  const size = printSize(i18n, imp);
+  const preset = SHEET_PRESETS.find((p) => p.id === matchedSheetPresetId(imp));
+  if (!preset) return size;
+  const landscape = imp.sheet_width_mm > imp.sheet_height_mm;
+  return i18n.t(landscape ? 'preflight.paperLandscape' : 'preflight.paperPortrait', { name: preset.name, size });
+}
+
+const FOLDS = {
+  folio: 'preflight.foldFolio',
+  quarto: 'preflight.foldQuarto',
+  octavo: 'preflight.foldOctavo',
+  sextodecimo: 'preflight.foldSextodecimo',
+} as const satisfies Record<ImpositionFormat, string>;
+
+export function printFold(t: Translate, imp: Pick<ImpositionSpec, 'format'>) {
+  return t(FOLDS[imp.format]);
 }
 
 /** Keep dimensions, counts and printer instructions together when a narrow dialog wraps. */

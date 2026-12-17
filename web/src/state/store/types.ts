@@ -129,9 +129,13 @@ export type StudioModal =
   | { kind: 'assets'; returnToBookOptions: boolean }
   | { kind: 'images'; target?: { assetId: string; occurrenceKey?: string } }
   | { kind: 'bookOptions' }
-  | { kind: 'imposeOptions' }
-  /** `returnToImposeOptions` reopens Impose Options when the Signatures Map closes. */
-  | { kind: 'signatures'; returnToImposeOptions: boolean }
+  /** `returnToPrintCheck` asks for Print Sheets PDF again, which opens its check, when it closes. */
+  | { kind: 'imposeOptions'; returnToPrintCheck?: true }
+  /**
+   * `returnToImposeOptions` reopens Impose Options when the Signatures Map closes, with the
+   * `returnToPrintCheck` it had.
+   */
+  | { kind: 'signatures'; returnToImposeOptions: boolean; returnToPrintCheck?: true }
   | { kind: 'pageDesign'; target: PageDesignTarget }
   /** Split into Books, with an optional suggested pages-per-book target. */
   | { kind: 'splitBooks'; targetPages?: number }
@@ -631,7 +635,7 @@ export interface StudioActions {
   /** Opening the Illustrations gallery re-reads the image list first. */
   setImagesModalOpen: (open: boolean, focusAssetId?: string | null, focusOccurrenceKey?: string) => void;
   setBookOptionsOpen: (open: boolean) => void;
-  setImposeOptionsOpen: (open: boolean) => void;
+  setImposeOptionsOpen: (open: boolean, options?: { returnToPrintCheck?: boolean }) => void;
   setSignaturesDialogOpen: (open: boolean, options?: { returnToImposeOptions?: boolean }) => void;
   setPageDesignTarget: (
     target: PageDesignTarget | null,

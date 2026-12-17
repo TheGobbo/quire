@@ -1637,12 +1637,6 @@
   overflow-wrap: anywhere;
 }
 
-.preflightMore {
-  margin: 0;
-  font-size: var(--q-text-xs);
-  color: var(--q-ink-secondary);
-}
-
 /* Visual Node Picker (Explicit Splits & Group Nodes) */
 .nodePicker {
   display: flex;
