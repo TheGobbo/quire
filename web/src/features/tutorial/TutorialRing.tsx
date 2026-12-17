@@ -397,6 +397,9 @@ function useDimCandidate(arrivalKey: string, index: number, task: boolean) {
   return { count: dim.count, on: dim.on && task };
 }
 
+/** A production build plays no candidate dim and drops the code above. */
+const useDim = import.meta.env.DEV ? useDimCandidate : () => ({ count: 0, on: false });
+
 /**
  * One hole for the guide itself and one for each control. No changes to the controls' stacking
  * or focus. "Show me where" feathers its holes; the orientation's hole is sharp.
@@ -548,7 +551,7 @@ export function TutorialRing() {
   useRingGlide(ringRef, shown, key, targetRef);
   useRingShape(ringRef, targetRef, shown);
   useRingShape(equalRingRef, equalTargetRef, equalBox);
-  const dim = useDimCandidate(arrivalKey, index, !!row && !nextCue && !returnToSheet && shown !== null);
+  const dim = useDim(arrivalKey, index, !!row && !nextCue && !returnToSheet && shown !== null);
   useRingRepeat(ringRef, targetRef, key, shown !== null, locate + dim.count);
   useRingRepeat(equalRingRef, equalTargetRef, key, equalBox !== null, locate + dim.count);
   const mode = orientation ?? (locating || dim.on ? 'locate' : null);

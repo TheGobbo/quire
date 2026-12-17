@@ -13,7 +13,8 @@ import styles from './Tutorial.module.css';
 export function TutorialBurst({ onDone }: { onDone: () => void }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   // Candidate hook for the open `tutorial-finish` decision: B and C add a second volley.
-  const [encore] = useState(() => document.documentElement.getAttribute('data-polish-tutorial-finish') !== null);
+  const [encore] = useState(() =>
+    import.meta.env.DEV && document.documentElement.getAttribute('data-polish-tutorial-finish') !== null);
   const encoreRef = useRef<HTMLCanvasElement | null>(null);
   useTopLayer(canvasRef, true, 2);
   useTopLayer(encoreRef, encore, 2);

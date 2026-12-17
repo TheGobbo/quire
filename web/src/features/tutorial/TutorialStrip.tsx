@@ -112,7 +112,7 @@ export function TutorialLayer() {
       <TutorialRing />
       {burst !== null && <TutorialBurst key={burst} onDone={endBurst} />}
       {/* data-polish-tutorial-finish hook */}
-      <FinishDialogCandidate />
+      {import.meta.env.DEV && <FinishDialogCandidate />}
       {placement.surface === 'strip' && placement.stripLayer && <TutorialStrip layered />}
     </>
   );

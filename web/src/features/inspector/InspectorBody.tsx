@@ -688,7 +688,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
   return (
     <div className={styles.bodyWrap}>
       {/* data-polish-tool-intro hook */}
-      <ToolIntroCandidate tool="inspector" />
+      {import.meta.env.DEV && <ToolIntroCandidate tool="inspector" />}
       <div
         ref={handleScrollerRef}
         className={styles.bodyScroller}
