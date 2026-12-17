@@ -21,11 +21,9 @@ const CATALOGS: ReadonlyArray<readonly [string, Record<string, string>]> = [
 const RIBBON_KEYS = [
   'file.openFile',
   'file.tutorialBook',
-  'file.exportArchive',
+  'file.export',
   'file.replaceSource',
   'file.stylePresets',
-  'file.exportReadingPdf',
-  'file.exportManuscript',
   'file.closeBook',
   'file.bookshelfOpen',
   'file.manageAssets',

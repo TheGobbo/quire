@@ -800,13 +800,13 @@ export function CommandPalette() {
         run: () => void requestExportPdf('reading'),
       },
       {
-        id: 'export-manuscript',
-        label: t('palette.cmd.exportManuscript.label'),
+        // An imported PDF opens it too, with the .quire file as its one choice.
+        id: 'export',
+        label: t('file.export'),
         group: gFile,
-        hint: t('palette.cmd.exportManuscript.hint'),
-        keywords: 'export manuscript epub docx word affinity markdown typst source zip download',
+        hint: t('tip.export'),
+        keywords: 'export manuscript source epub docx word affinity markdown typst zip download copy .quire backup archive reading pdf',
         requiresBook: true,
-        requiresCapability: 'can_typeset',
         run: () => setExportManuscriptOpen(true),
       },
       {
@@ -833,7 +833,7 @@ export function CommandPalette() {
         label: t('palette.cmd.assets.label'),
         group: gFile,
         hint: t('palette.cmd.assets.hint'),
-        keywords: 'fonts ornaments woodcut initials assets ttf otf fleuron bulk upload',
+        keywords: 'fonts ornaments woodcut initials assets library ttf otf fleuron bulk upload',
         run: () => setAssetsOpen(true),
       },
       {
@@ -869,7 +869,7 @@ export function CommandPalette() {
         label: t(isLocalBookshelf ? 'palette.cmd.bookshelf.label' : 'palette.cmd.browserShelf.label'),
         group: gFile,
         hint: t(isLocalBookshelf ? 'palette.cmd.bookshelf.hint' : 'palette.cmd.browserShelf.hint'),
-        keywords: 'bookshelf browser storage drafts save checkpoints restore project',
+        keywords: 'bookshelf library browser storage drafts save checkpoints restore project',
         run: () => setBookshelfOpen(true),
       },
       {
