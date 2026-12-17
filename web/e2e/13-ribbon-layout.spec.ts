@@ -194,6 +194,19 @@ function measureTab(page: Page, tab: string): Promise<TabMetrics> {
   }, tab);
 }
 
+/** Waits for the track to stop: scrolling is smooth, and labels refit in the next frame. */
+async function settledRibbon(track: Locator) {
+  let last = '';
+  await expect
+    .poll(async () => {
+      const now = await track.evaluate((el) => `${el.scrollLeft} ${el.scrollWidth} ${el.clientWidth}`);
+      const settled = now === last;
+      last = now;
+      return settled;
+    })
+    .toBe(true);
+}
+
 for (const viewport of [
   { width: 1366, height: 768 },
   { width: 1024, height: 768 },
@@ -779,18 +792,7 @@ for (const locale of ALL_LOCALES) {
           return r.left >= t.left - 1 && r.right <= t.right + 1;
         });
       expect(await inTrack(), 'last command starts hidden').toBe(false);
-      // Scrolling is smooth, and the button it moves toward goes away at the end of the track.
-      const settle = async () => {
-        let last = Number.NaN;
-        await expect
-          .poll(async () => {
-            const now = await track.evaluate((el) => el.scrollLeft);
-            const settled = now === last;
-            last = now;
-            return settled;
-          })
-          .toBe(true);
-      };
+      const settle = () => settledRibbon(track);
       await next.click();
       await settle();
       await expect(prev).toBeVisible();
@@ -1074,3 +1076,108 @@ test('returning to a fitting width releases the ribbon scroll buttons', async ({
     await page.setViewportSize({ width: 1024, height: 768 });
   }
 });
+
+/**
+ * Makes every label in the open ribbon tab about 40% longer, all of it in its longest word. The font
+ * name stays: it is the reader's own data, of any length, and ends in an ellipsis.
+ */
+function lengthenRibbonLabels(page: Page, tab: string) {
+  return page.getByTestId(`ribbon-panel-${tab}`).evaluate((panel) => {
+    const walker = document.createTreeWalker(panel, NodeFilter.SHOW_TEXT);
+    const nodes: Text[] = [];
+    while (walker.nextNode()) {
+      const node = walker.currentNode as Text;
+      if (!/\p{L}{2}/u.test(node.data)) continue;
+      if (!node.parentElement!.closest('[data-testid="select-font-family"]')) nodes.push(node);
+    }
+    for (const node of nodes) {
+      const word = node.data.split(/\s+/).sort((a, b) => b.length - a.length)[0];
+      const extra = 'enunge'.repeat(10).slice(0, Math.ceil(node.data.trim().length * 0.4));
+      node.data = node.data.replace(word, word + extra);
+    }
+    return nodes.length;
+  });
+}
+
+/** What the open ribbon tab shows now: controls wholly in view, text outside its box, and controls that overlap. */
+function inspectRibbon(page: Page, tab: string) {
+  return page.getByTestId(`ribbon-panel-${tab}`).evaluate((panel) => {
+    const selector =
+      '[data-q-slot="button"], [data-q-slot="select"], [data-q-slot="number-input"], [data-q-slot="switch"], [data-q-slot="segmented-control"]';
+    const controls = [...panel.querySelectorAll<HTMLElement>(`[data-q-slot="ribbon-group"] :is(${selector})`)]
+      .filter((el) => !el.parentElement!.closest(selector) && el.getClientRects().length > 0);
+    const name = (el: HTMLElement) =>
+      el.dataset.testid ?? el.querySelector('[data-testid]')?.getAttribute('data-testid') ?? el.textContent ?? '';
+    const frame = panel.getBoundingClientRect();
+    const boxes = controls.map((el) => {
+      const full = el.getBoundingClientRect();
+      const view = el.closest('[data-q-slot="ribbon-track"]')?.getBoundingClientRect() ?? frame;
+      // Only what shows counts: the track clips a control scrolled past its edge.
+      const box = { left: Math.max(full.left, view.left), right: Math.min(full.right, view.right), top: full.top, bottom: full.bottom };
+      const shown = box.right - box.left > 1;
+      const whole = full.left >= view.left - 1 && full.right <= view.right + 1;
+      return { name: name(el), box, shown, whole };
+    });
+    const overlaps: string[] = [];
+    boxes.forEach((a, i) => {
+      for (const b of boxes.slice(i + 1)) {
+        if (!a.shown || !b.shown) continue;
+        const across = Math.min(a.box.right, b.box.right) - Math.max(a.box.left, b.box.left);
+        const down = Math.min(a.box.bottom, b.box.bottom) - Math.max(a.box.top, b.box.top);
+        if (across > 1 && down > 1) overlaps.push(`${a.name} / ${b.name}`);
+      }
+    });
+    const texts = [...panel.querySelectorAll<HTMLElement>('[data-q-slot="ribbon-group"] *')]
+      .filter((el) => [...el.childNodes].some((n) => n.nodeType === Node.TEXT_NODE && /\p{L}{2}/u.test(n.textContent ?? '')));
+    const spilled = texts.flatMap((el) => {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const text = range.getBoundingClientRect();
+      if (!text.width) return [];
+      for (let box: Element | null = el; box && !box.matches('[data-q-slot="ribbon-track"]') && box !== panel; box = box.parentElement) {
+        // A control holds its own label, whether or not it would cut it off.
+        if (getComputedStyle(box).overflow === 'visible' && !box.matches(selector)) continue;
+        const r = box.getBoundingClientRect();
+        if (text.left < r.left - 1 || text.right > r.right + 1 || text.top < r.top - 1 || text.bottom > r.bottom + 1) {
+          return [el.textContent ?? ''];
+        }
+      }
+      return [];
+    });
+    const inView = boxes.filter((b) => b.whole);
+    return { all: boxes.map((b) => b.name), inView: inView.map((b) => b.name), overlaps, spilled };
+  });
+}
+
+for (const viewport of [{ width: 1366, height: 768 }, { width: 1024, height: 768 }, { width: 760, height: 700 }]) {
+  test(`labels 40% longer stay whole and reachable at ${viewport.width}px`, async ({ page }) => {
+    await openTutorial(page, viewport);
+    for (const tab of TABS) {
+      await page.getByTestId(`ribbon-tab-${tab}`).click();
+      expect(await lengthenRibbonLabels(page, tab), `${tab}: labels made longer`).toBeGreaterThan(0);
+      const panel = page.getByTestId(`ribbon-panel-${tab}`);
+      const track = panel.locator('[data-q-slot="ribbon-track"]');
+      const settle = () => settledRibbon(track);
+      await settle();
+      const next = panel.locator('[data-q-slot="ribbon-scroll-next"]');
+      const seen = new Set<string>();
+      let lastScroll = -1;
+      for (;;) {
+        const now = await inspectRibbon(page, tab);
+        expect(now.overlaps, `${tab}: controls that overlap`).toEqual([]);
+        expect(now.spilled, `${tab}: text outside its box`).toEqual([]);
+        now.inView.forEach((name) => seen.add(name));
+        if (!(await next.isVisible())) {
+          expect(now.all.filter((name) => !seen.has(name)), `${tab}: never in view`).toEqual([]);
+          break;
+        }
+        // An arrow that no longer moves the track would loop forever: fail on it instead.
+        const scroll = await track.evaluate((el) => Math.abs(el.scrollLeft));
+        expect(scroll, `${tab}: the scroll arrow moves the track`).toBeGreaterThan(lastScroll);
+        lastScroll = scroll;
+        await next.click();
+        await settle();
+      }
+    }
+  });
+}

@@ -115,6 +115,8 @@ export function buildInitialSplitDraft(
   const leafIndexById = new Map<number, number>();
   leaves.forEach((l, i) => leafIndexById.set(l.node.id, i));
 
+  // Every listed node is out of the volume it sits in, title pages included: the rebuild below
+  // drops them all, unlike the one-go action, which leaves title pages alone.
   const boilerplate = new Set(structure.boilerplate_candidates.map((b) => b.node_id));
   const assignedIds = new Set<number>();
   const rawBooks: Array<{

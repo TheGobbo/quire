@@ -1,4 +1,5 @@
 import { createElement } from 'react';
+import { ADDED_KIND_LABEL_KEYS } from '@/client/humanizeError';
 import type {
   AddedPage,
   AddedPageKind,
@@ -31,7 +32,6 @@ import {
 } from '@/ui';
 import { ChevronDown, ChevronUp, RotateCcw, RotateCw, Trash2, Upload } from '@/ui/icons';
 import {
-  ADDED_KIND_LABEL_KEYS,
   ADDED_PAGE_KINDS,
   type BookPagesView,
   buildAddedPagePositionOptions,

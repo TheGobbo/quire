@@ -550,7 +550,7 @@ pub fn count_script_words(text: &str) -> usize {
 /// the next (`un<em>believ</em>able`), and a book report counts every paragraph, so the pieces
 /// are read in place and never joined into one string.
 #[derive(Default)]
-struct ScriptWordCounter {
+pub struct ScriptWordCounter {
     words: usize,
     in_token: bool,
     cjk_chars: usize,
@@ -559,7 +559,7 @@ struct ScriptWordCounter {
 }
 
 impl ScriptWordCounter {
-    fn push(&mut self, text: &str) {
+    pub fn push(&mut self, text: &str) {
         for ch in text.chars() {
             if ch.is_whitespace() {
                 self.end_token();
@@ -593,7 +593,7 @@ impl ScriptWordCounter {
         };
     }
 
-    fn finish(mut self) -> usize {
+    pub fn finish(mut self) -> usize {
         self.end_token();
         self.words
     }
@@ -1606,6 +1606,14 @@ fn is_cover_title(title_low: &str) -> bool {
         || trimmed.ends_with("_cover")
 }
 
+/// Whether `title` names a half title or title page. Quire can print its own title page.
+pub(crate) fn is_title_page_title(title: &str) -> bool {
+    matches!(
+        title.trim().to_ascii_lowercase().as_str(),
+        "half title" | "title page"
+    )
+}
+
 fn is_sparse_front_boilerplate(title_low: &str, sample: &str) -> bool {
     let trimmed = title_low.trim_matches(|c: char| matches!(c, '"' | '\'' | '“' | '”'));
     is_cover_title(title_low)
@@ -1680,6 +1688,11 @@ pub fn auto_exclusion_reason(node: &LiteraryNode) -> Option<&'static str> {
                 && (node.has_fewer_words_than(1)
                     || is_sparse_front_boilerplate(&title_low, &sample))))
     {
+        if is_title_page_title(&title_low) {
+            return Some(
+                "Title page or half title from the source (Quire can print its own title page)",
+            );
+        }
         return Some("Sparse front-matter wrapper (e.g. cover image wrapper)");
     }
     if title_low.contains("transcriber") {

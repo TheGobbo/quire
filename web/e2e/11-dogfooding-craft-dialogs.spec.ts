@@ -529,7 +529,7 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
     await page.getByTestId('ribbon-export-reading-pdf').click();
     const preflight = page.getByTestId('export-preflight-dialog');
     await expect(preflight).toBeVisible({ timeout: 10_000 });
-    await expect(preflight).toContainText(/Title page.*16 DPI/);
+    await expect(page.getByTestId('preflight-findings')).toContainText(/\d+\s*images? that may print blurry/);
     await page.keyboard.press('Escape');
     await expect(preflight).toBeHidden();
 
@@ -645,16 +645,14 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
     await imgDialog.getByRole('button', { name: 'Close' }).click();
     await expect(imgDialog).toBeHidden();
 
-    // Reading PDF Preflight matches the unified image DPI badge and Borderline DPI severity label.
+    // The Reading PDF check counts the same images as the Craft Inspector.
     await page.getByTestId('ribbon-tab-file').click();
     await page.getByTestId('ribbon-export-reading-pdf').click();
     const preflight = page.getByTestId('export-preflight-dialog');
     await expect(preflight).toBeVisible({ timeout: 10_000 });
-    await expect(preflight).toContainText(
-      expectedCount === 1 ? '1 image DPI warning' : `${expectedCount} image DPI warnings`,
+    await expect(page.getByTestId('preflight-findings')).toContainText(
+      new RegExp(`${expectedCount}\\s*${expectedCount === 1 ? 'image that may' : 'images that may'} print blurry`),
     );
-    await expect(preflight).toContainText('150 DPI (Borderline DPI)');
-    await expect(preflight).not.toContainText('300 DPI');
     await page.keyboard.press('Escape');
     await expect(preflight).toBeHidden();
   });

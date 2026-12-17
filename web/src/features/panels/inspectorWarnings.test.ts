@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { toStructuredList } from '@/client/humanizeError';
+import { ADDED_KIND_LABEL_KEYS, toStructuredList } from '@/client/humanizeError';
 import type { ImageDiagnostic, StructureDecision, WarningCode, WarningDetail } from '@/client/types';
 import { createTranslator, defaultTranslator } from '@/i18n';
 import deMessages from '@/i18n/locales/de.json';
@@ -20,6 +20,7 @@ import {
   imageRoleLabel,
   imageWarningHint,
   overrideWarningNode,
+  selectedExclusionWarning,
   structureDecisionRows,
   structureDecisionSummary,
   structurePolicyOptions,
@@ -176,6 +177,44 @@ describe('inspectorWarnings', () => {
     }
     expect(target({ kind: 'book_rtl_direction_mismatch', lang: 'ar', volume_id: 1 }))
       .toMatchObject({ switchToVolume: 1, actions: [] });
+  });
+
+  it('sends a missing heading level to the heading policy of a new reading of the file', () => {
+    for (const format of ['markdown', 'epub'] as const) {
+      for (const policy of ['h1_parts_h2_chapters', 'h1_chapters', 'h2_chapters'] as const) {
+        const detail: WarningDetail = { kind: 'import_policy_levels_missing', format, policy, present_levels: [3] };
+        const parsed = warningActionsFor({ code: 'general', message: '', detail }, enI18n);
+        expect(parsed.actions).toEqual([{
+          label: t('import.structurePolicyLabel'),
+          tab: 'file',
+          selector: '[data-testid="replace-opt-structure-policy"]',
+          beaconLabel: t('import.structurePolicyLabel'),
+          dialog: 'replaceSource',
+        }]);
+        for (const i18n of [enI18n, ptI18n, esI18n, frI18n, deI18n]) {
+          const text = warningActionsFor({ code: 'general', message: '', detail }, i18n).text;
+          expect(text).toContain(i18n.t(`import.structurePolicy.${policy}`));
+          expect(text).toContain('3');
+        }
+      }
+    }
+  });
+
+  it('opens the settings of an added page whose text runs into the margin', () => {
+    for (const kind of ['half_title', 'dedication', 'epigraph', 'credits'] as const) {
+      const detail: WarningDetail = {
+        kind: 'added_page_text_overflow', added_page_id: `id-${kind}`, page_kind: kind, sample: 'Line', signatures: [],
+      };
+      const label = t(ADDED_KIND_LABEL_KEYS[kind]);
+      expect(warningActionsFor({ code: 'line_overflow', message: '', detail }, enI18n).actions).toEqual([{
+        label, tab: 'edit', selector: '[data-testid="page-design-added-text"]', beaconLabel: label,
+        dialog: 'bookPages', bookPage: { kind: 'added_page', id: `id-${kind}` },
+      }]);
+      for (const i18n of [enI18n, ptI18n, esI18n, frI18n, deI18n]) {
+        const text = warningActionsFor({ code: 'line_overflow', message: '', detail }, i18n).text;
+        expect(text).toContain(i18n.t(ADDED_KIND_LABEL_KEYS[kind]));
+      }
+    }
   });
 
   it('names unavailable families and offers font upload for the affected role or style', () => {
@@ -944,5 +983,31 @@ describe('inspectorWarnings', () => {
       expect(i18n.t('import.structurePolicyTip')).toContain('.txt');
       expect(structurePolicyOptions(i18n.t)[0].label).toBe(i18n.t('import.structurePolicyAuto'));
     }
+  });
+});
+
+describe('a chapter left out of print', () => {
+  // Chapter 2 sits in no book: once as plain boilerplate, once as a title page from the source.
+  const report = (skip: boolean) => makeEpubReport({
+    volumes: makeEpubReport().volumes.map((v) => ({ ...v, node_ids: [1], last_node: 1 })),
+    boilerplate_candidates: [{
+      node_id: 2, title: 'Chapter 2', kind: 'chapter', word_count: 7,
+      reason: 'Title page or half title from the source (Quire can print its own title page)',
+      skip_in_bulk_exclusion: skip,
+    }],
+  });
+
+  it('says a title page from the source is out because Quire prints its own, in every language', () => {
+    for (const i18n of [enI18n, ptI18n, esI18n, frI18n, deI18n]) {
+      const titlePage = selectedExclusionWarning(report(true), 2, i18n)!.message;
+      const other = selectedExclusionWarning(report(false), 2, i18n)!.message;
+      expect(titlePage).toBe(i18n.t('inspector.excludedTitlePageWarn', { title: 'Chapter 2' }));
+      expect(other).toBe(i18n.t('inspector.excludedWarn', { title: 'Chapter 2' }));
+      expect(titlePage).not.toBe(other);
+    }
+  });
+
+  it('says nothing about a chapter that is in a book', () => {
+    expect(selectedExclusionWarning(report(true), 1, enI18n)).toBeNull();
   });
 });

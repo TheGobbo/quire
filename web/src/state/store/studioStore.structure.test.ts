@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { QuireError, type LiteraryMergeResult, type QuireClient } from '@/client/types';
+import { bulkBoilerplateIds } from '@/state/structureTree';
 import { createStudioStore } from './createStudioStore';
-import { createMockClient, createReplyQueue, makeFile } from './testHarness';
+import { answerPrintCheck, createMockClient, createReplyQueue, makeFile } from './testHarness';
 import type { StudioStore } from './types';
 
 async function openStore(overrides?: Partial<QuireClient>, filename = 'book.epub') {
@@ -66,7 +67,7 @@ describe('structural writes', () => {
         const before = store.getState().structure!;
         store.setState({ structure: {
           ...before, state_version: 1,
-          boilerplate_candidates: [{ node_id: 1, title: 'Front', reason: 'copyright', kind: 'front_matter', word_count: 10 }],
+          boilerplate_candidates: [{ node_id: 1, title: 'Front', reason: 'copyright', kind: 'front_matter', word_count: 10, skip_in_bulk_exclusion: false }],
         } });
         vi.mocked(client.inspectStructure).mockResolvedValueOnce(store.getState().structure!).mockResolvedValue({
           ...before, state_version: 2, undo_depth: 1, volumes: [{ ...before.volumes[0], node_ids: [1] }],
@@ -92,7 +93,7 @@ describe('structural writes', () => {
         try {
           const state = store.getState;
           const shown = state().structure!;
-          const candidates = [{ node_id: 1, title: 'Front', reason: 'copyright', kind: 'front_matter' as const, word_count: 10 }];
+          const candidates = [{ node_id: 1, title: 'Front', reason: 'copyright', kind: 'front_matter' as const, word_count: 10, skip_in_bulk_exclusion: false }];
           store.setState({ structure: { ...shown, boilerplate_candidates: candidates } });
           const live = {
             ...state().structure!, state_version: 2,
@@ -176,6 +177,7 @@ describe('structural writes', () => {
         expect(state().activeVolumeId).toBe(2);
         expect(triggerDownload).not.toHaveBeenCalled();
         await state().requestExportPdf(kind);
+        await answerPrintCheck(state);
         expect(triggerDownload).toHaveBeenCalledTimes(1);
         expect(vi.mocked(client.compileBook).mock.calls.map(([id]) => id)).toEqual([2]);
         expect(client.setPhysicalSplits).toHaveBeenCalledTimes(1);
@@ -307,7 +309,7 @@ describe('createStudioStore (chapter boundaries)', () => {
     store.setState({ structure: {
       ...structure,
       volumes,
-      boilerplate_candidates: [{ node_id: 3, title: 'Front', reason: 'copyright', kind: 'front_matter', word_count: 10 }],
+      boilerplate_candidates: [{ node_id: 3, title: 'Front', reason: 'copyright', kind: 'front_matter', word_count: 10, skip_in_bulk_exclusion: false }],
     } });
     vi.mocked(client.inspectStructure).mockResolvedValueOnce(store.getState().structure!);
     await store.getState().excludeBoilerplate();
@@ -316,6 +318,33 @@ describe('createStudioStore (chapter boundaries)', () => {
     expect(cleaned.map((s) => s.node_ids)).toEqual([[1, 2], [4]]);
     expect(cleaned.map((s) => s.subtitle)).toEqual(['Book 2', undefined]);
     handle.dispose();
+  });
+
+  it('keeps every title page put back in its book when all boilerplate is left out in one go', async () => {
+    // Nodes 1 to 3 are title pages from the source, 4 and 5 other boilerplate, 6 the story. Put
+    // back any of them: the bulk action takes only the other boilerplate, and its count agrees.
+    const titlePages = [1, 2, 3];
+    const candidates = [1, 2, 3, 4, 5].map((node_id) => ({
+      node_id, title: titlePages.includes(node_id) ? 'Title Page' : 'Copyright', reason: 'left out',
+      kind: 'front_matter' as const, word_count: 3, skip_in_bulk_exclusion: titlePages.includes(node_id),
+    }));
+    for (let mask = 0; mask < 32; mask += 1) {
+      const { client, handle, store } = await openStore();
+      try {
+        const putBack = [1, 2, 3, 4, 5].filter((id) => mask & (1 << (id - 1)));
+        const structure = store.getState().structure!;
+        const volumes = [{ ...structure.volumes[0], node_ids: [...putBack, 6] }];
+        store.setState({ structure: { ...structure, volumes, boilerplate_candidates: candidates } });
+        vi.mocked(client.inspectStructure).mockResolvedValue(store.getState().structure!);
+        await store.getState().excludeBoilerplate();
+        const calls = vi.mocked(client.setPhysicalSplits).mock.calls;
+        const kept = calls.length ? calls[0][0].flatMap((spec) => spec.node_ids) : volumes[0].node_ids;
+        expect(kept, `put back ${putBack}`).toEqual([...putBack.filter((id) => titlePages.includes(id)), 6]);
+        expect(bulkBoilerplateIds(candidates)).toEqual(new Set([4, 5]));
+      } finally {
+        handle.dispose();
+      }
+    }
   });
 
   it('merges into the previous chapter and selects the merge target with its text reloaded', async () => {

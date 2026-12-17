@@ -1,9 +1,10 @@
 use serde::{Deserialize, Serialize};
 
 use crate::images::ImageRole;
+use crate::importer::StructurePolicy;
 use crate::model::{
-    ImpositionFormat, NumericBound, PageDirection, PhysicalBook, SourceFormat, TextDirection,
-    is_rtl_language,
+    AddedPageKind, ImpositionFormat, NumericBound, PageDirection, PhysicalBook, SourceFormat,
+    TextDirection, is_rtl_language,
 };
 
 /// Machine-readable warning classification emitted alongside human-readable warning strings
@@ -371,6 +372,17 @@ pub enum WarningDetail {
         #[serde(default)]
         signatures: Vec<usize>,
     },
+    /// The text of an added page runs past the top or bottom of its text area, into the
+    /// margin, while staying inside the trim (past the trim it is `TextOutsideTrim` instead).
+    /// `sample` is the first line outside the text area; `added_page_id` names the page in
+    /// `LayoutSpec::added_pages`. `signatures` lists the printed signatures that hold the page.
+    AddedPageTextOverflow {
+        added_page_id: String,
+        page_kind: AddedPageKind,
+        sample: String,
+        #[serde(default)]
+        signatures: Vec<usize>,
+    },
     LineOverflowSummary {
         additional_pages: usize,
     },
@@ -448,6 +460,13 @@ pub enum WarningDetail {
     },
     EpubMalformedDataImage {
         path: String,
+    },
+    /// Text after an HTML element whose content is raw text (`script`, `style`, `title`,
+    /// `noscript`) and whose end tag is missing: the element hid `words` words of it.
+    ImportTextHiddenByUnclosedTag {
+        path: String,
+        element: String,
+        words: usize,
     },
     #[serde(alias = "epub_remote_image_omitted")]
     ImportRemoteImageOmitted {
@@ -630,6 +649,14 @@ pub enum WarningDetail {
         untitled_chapters: usize,
         untitled_parts: usize,
     },
+    /// The chosen `policy` splits at a level the source has nothing at. It was kept as chosen.
+    /// `present_levels` are the levels the source has, in order: heading levels, or
+    /// contents-list levels in an EPUB.
+    ImportPolicyLevelsMissing {
+        format: SourceFormat,
+        policy: StructurePolicy,
+        present_levels: Vec<u8>,
+    },
     EpubRemoteSpineItemOmitted {
         idref: String,
         url: String,
@@ -787,6 +814,7 @@ impl WarningDetail {
             | Self::LineOverflow { .. }
             | Self::TextOutsideTrim { .. }
             | Self::ChapterFolioOverlap { .. }
+            | Self::AddedPageTextOverflow { .. }
             | Self::LineOverflowSummary { .. }
             | Self::SourcePdfDamaged { .. }
             | Self::SourcePdfUnflattenedAnnotations { .. }
@@ -811,6 +839,7 @@ impl WarningDetail {
             | Self::EpubUnrecognizedDirection { .. }
             | Self::EpubUnrecognizedWritingMode { .. }
             | Self::EpubMalformedDataImage { .. }
+            | Self::ImportTextHiddenByUnclosedTag { .. }
             | Self::ImportRemoteImageOmitted { .. }
             | Self::ImportMissingImage { .. }
             | Self::MarkdownLocalImageOmitted { .. }
@@ -866,6 +895,7 @@ impl WarningDetail {
             | Self::EditCaptionHidden { .. }
             | Self::ImportNoHeadingsSingleChapter { .. }
             | Self::ImportUntitledHeadings { .. }
+            | Self::ImportPolicyLevelsMissing { .. }
             | Self::EpubRemoteSpineItemOmitted { .. }
             | Self::EpubComplexCssBudgetReached { .. }
             | Self::EpubCssRuleLimitReached { .. }
@@ -1186,6 +1216,25 @@ impl StructuredWarning {
             WarningCode::General,
             format!("{path}: unsupported or malformed data: URI image was omitted"),
             Some(WarningDetail::EpubMalformedDataImage { path }),
+        )
+    }
+
+    pub fn import_text_hidden_by_unclosed_tag(path: String, element: String, words: usize) -> Self {
+        let (count, it) = if words == 1 {
+            ("1 word is".to_string(), "it")
+        } else {
+            (format!("{words} words are"), "them")
+        };
+        Self::new(
+            WarningCode::DroppedContent,
+            format!(
+                "{count} missing from '{path}': a <{element}> tag before {it} is never closed; close it in the file and import again"
+            ),
+            Some(WarningDetail::ImportTextHiddenByUnclosedTag {
+                path,
+                element,
+                words,
+            }),
         )
     }
 
@@ -1796,6 +1845,47 @@ impl StructuredWarning {
                 split_rule,
                 part_count,
                 chapter_count,
+            }),
+        )
+    }
+
+    pub fn import_policy_levels_missing(
+        format: SourceFormat,
+        policy: StructurePolicy,
+        present_levels: Vec<u8>,
+    ) -> Self {
+        let rule = match policy {
+            StructurePolicy::H1PartsH2Chapters => "level 1 parts, level 2 chapters",
+            StructurePolicy::H1Chapters => "level 1 chapters",
+            StructurePolicy::H2Chapters => "level 2 chapters",
+            StructurePolicy::Auto | StructurePolicy::SingleChapter => "automatic",
+        };
+        let numbers = present_levels
+            .iter()
+            .map(u8::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+        let levels = if present_levels.len() == 1 {
+            format!("level {numbers}")
+        } else {
+            format!("levels {numbers}")
+        };
+        let message = if format == SourceFormat::Epub {
+            format!(
+                "the chosen heading policy ({rule}) needs a contents-list level the book does not have; its contents list has {levels} only"
+            )
+        } else {
+            format!(
+                "the chosen heading policy ({rule}) needs a heading level the file does not have; its headings are at {levels} only"
+            )
+        };
+        Self::new(
+            WarningCode::General,
+            message,
+            Some(WarningDetail::ImportPolicyLevelsMissing {
+                format,
+                policy,
+                present_levels,
             }),
         )
     }
@@ -2638,6 +2728,26 @@ impl StructuredWarning {
         ).on_page(Some(page))
     }
 
+    pub(crate) fn added_page_text_overflow(
+        page: usize,
+        added_page_id: String,
+        page_kind: AddedPageKind,
+        sample: String,
+    ) -> Self {
+        let name = page_kind.default_name().to_lowercase();
+        Self::new(
+            WarningCode::LineOverflow,
+            format!("the {name} text on page {page} is too long for its page and runs into the margin ({sample}). Shorten the text"),
+            Some(WarningDetail::AddedPageTextOverflow {
+                added_page_id,
+                page_kind,
+                sample,
+                signatures: Vec::new(),
+            }),
+        )
+        .on_page(Some(page))
+    }
+
     pub(crate) fn line_overflow_summary(additional_pages: usize, max_reported: usize) -> Self {
         Self::new(
             WarningCode::LineOverflow,
@@ -3289,15 +3399,18 @@ mod tests {
             ("html_structure_policy_ignored", false),
             ("import_missing_image", false),
             ("import_no_headings_single_chapter", false),
+            ("import_policy_levels_missing", false),
             ("import_preformatted_blocks_flattened", false),
             ("import_remote_image_omitted", false),
             ("import_structure_summary", true),
+            ("import_text_hidden_by_unclosed_tag", false),
             ("import_untitled_headings", false),
             ("inner_gutter_narrow", false),
             ("printed_gutter_narrow", false),
             ("line_overflow", false),
             ("text_outside_trim", false),
             ("chapter_folio_overlap", false),
+            ("added_page_text_overflow", false),
             ("line_overflow_summary", false),
             ("markdown_code_blocks_flattened", false),
             ("markdown_complex_table_truncated", false),
@@ -3630,6 +3743,11 @@ mod tests {
             WarningDetail::EpubMalformedDataImage {
                 path: "ch1.md".into(),
             },
+            WarningDetail::ImportTextHiddenByUnclosedTag {
+                path: "ch1.xhtml".into(),
+                element: "script".into(),
+                words: 120,
+            },
             WarningDetail::ImportRemoteImageOmitted {
                 path: "ch1.md".into(),
                 url: "https://example.test/a.png".into(),
@@ -3733,6 +3851,11 @@ mod tests {
                 untitled_chapters: 3,
                 untitled_parts: 1,
             },
+            WarningDetail::ImportPolicyLevelsMissing {
+                format: SourceFormat::Markdown,
+                policy: StructurePolicy::H1PartsH2Chapters,
+                present_levels: vec![2, 3],
+            },
             WarningDetail::EpubRemoteSpineItemOmitted {
                 idref: "ext".into(),
                 url: "https://example.test/ext.xhtml".into(),
@@ -3794,6 +3917,7 @@ mod tests {
             "line_overflow",
             "text_outside_trim",
             "chapter_folio_overlap",
+            "added_page_text_overflow",
             "line_overflow_summary",
             "missing_glyphs",
             "mixed_page_sizes",

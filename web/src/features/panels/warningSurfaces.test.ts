@@ -301,12 +301,18 @@ describe('warning surfaces', () => {
     expect(exportPreflightEngineWarnings('reading', sources, defaultTranslator)).toEqual([]);
   });
 
-  it.each(['text_outside_trim', 'chapter_folio_overlap'] as const)(
-    'keeps separate %s page links and selects only the pages in the requested file',
-    (code) => {
+  it.each([
+    ['text_outside_trim', 'text_outside_trim'],
+    ['chapter_folio_overlap', 'chapter_folio_overlap'],
+    ['line_overflow', 'added_page_text_overflow'],
+  ] as const)(
+    'keeps separate %s page links (%s) and selects only the pages in the requested file',
+    (code, kind) => {
       const onPage = (page: number, signatures: number[]): StructuredWarning => ({
         code, message: 'Title', page, informational: false,
-        detail: { kind: code, sample: 'Title', signatures },
+        detail: kind === 'added_page_text_overflow'
+          ? { kind, added_page_id: 'p1', page_kind: 'dedication', sample: 'Title', signatures }
+          : { kind, sample: 'Title', signatures },
       });
       const diagnostics = {
         warnings: [],

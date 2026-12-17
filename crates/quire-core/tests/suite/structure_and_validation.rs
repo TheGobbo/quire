@@ -8525,12 +8525,11 @@ fn named_matter_titles_import_as_matter_and_leave_chapter_numbers_to_chapters_pr
     });
 }
 
-/// The structure report explains every node left out of the default volume except a half title
-/// or title page: each one is a boilerplate candidate with a reason, and the default volume holds
-/// exactly the other nodes. A half title or title page is never a boilerplate candidate, so
-/// excluding the listed boilerplate keeps one the user put back. The node shapes cover the
-/// boilerplate titles and texts, short and long, with and without an image, under every
-/// top-level kind.
+/// The structure report explains every node left out of the default volume: each one is a
+/// boilerplate candidate with a reason, and the default volume holds exactly the other nodes. A
+/// half title or title page is marked to be skipped when every listed node is left out in one
+/// go, and a printed one is never listed. The node shapes cover the boilerplate titles and texts,
+/// short and long, with and without an image, under every top-level kind.
 #[test]
 fn every_node_left_out_of_the_default_volume_is_listed_with_a_reason() {
     use quire_core::model::AssetId;
@@ -8626,15 +8625,16 @@ fn every_node_left_out_of_the_default_volume_is_listed_with_a_reason() {
                 .boilerplate_candidates
                 .iter()
                 .find(|c| c.node_id == node.id);
-            if matches!(node.title.as_str(), "Half Title" | "Title Page") {
-                assert!(
-                    listed.is_none(),
-                    "{:?} is offered as boilerplate: {shapes:?}",
-                    node.title
-                );
-                continue;
+            let title_page = matches!(node.title.as_str(), "Half Title" | "Title Page");
+            if let Some(candidate) = listed {
+                assert_eq!(candidate.skip_in_bulk_exclusion, title_page, "{shapes:?}");
             }
             if kept.contains(&node.id) {
+                assert!(
+                    !title_page || listed.is_none(),
+                    "printed {:?} is listed as left out: {shapes:?}",
+                    node.title
+                );
                 continue;
             }
             assert!(
@@ -8651,6 +8651,122 @@ fn every_node_left_out_of_the_default_volume_is_listed_with_a_reason() {
         };
         assert_eq!(in_volume, kept, "{shapes:?}");
         assert_eq!(volume.node_count, kept.len(), "{shapes:?}");
+    });
+}
+
+/// For any mix of title pages and other boilerplate, put back any of them, then leave out every
+/// listed node that the bulk exclusion may take, as the ribbon button and an agent on MCP do: a
+/// title page put back stays in its book, and the report never lists it as left out.
+#[test]
+fn leaving_out_all_listed_boilerplate_keeps_the_title_pages_put_back() {
+    use quire_core::command::{CoreCommand, OrganizeLiteraryCommand};
+    use quire_core::testkit::run_seeded;
+
+    const SHAPES: &[(&str, &str)] = &[
+        ("Title Page", "Harbor"),
+        ("Half Title", ""),
+        ("Title Page", ""),
+        (
+            "Copyright",
+            "Copyright 2026 Ann Author. All rights reserved.",
+        ),
+        ("Contents", "Harbor Quay"),
+        ("Cover", ""),
+    ];
+    let story = "The wind came off the water and found every open door along the quay.";
+    run_seeded("boilerplate-put-back", 48, |_seed, rng| {
+        let mut tree: Vec<LiteraryNode> = (0..1 + rng.range(5))
+            .map(|i| {
+                let (title, text) = *rng.choose(SHAPES);
+                LiteraryNode {
+                    id: NodeId(i as u32 + 1),
+                    kind: NodeKind::FrontMatter,
+                    title: title.into(),
+                    blocks: if text.is_empty() {
+                        Vec::new()
+                    } else {
+                        vec![Block::paragraph(vec![Inline::Text(text.into())])]
+                    },
+                    children: Vec::new(),
+                }
+            })
+            .collect();
+        let next = tree.len() as u32 + 1;
+        tree.push(LiteraryNode {
+            id: NodeId(next),
+            kind: NodeKind::Chapter,
+            title: "Harbor".into(),
+            blocks: vec![Block::paragraph(vec![Inline::Text(story.into())])],
+            children: Vec::new(),
+        });
+        let titles: Vec<String> = tree.iter().map(|n| n.title.clone()).collect();
+        let work = Work {
+            metadata: WorkMetadata {
+                title: "Shapes".into(),
+                ..Default::default()
+            },
+            tree,
+            ..Default::default()
+        };
+        let mut sess = common::make_session(work, false).unwrap();
+        let exclude = |sess: &mut QuireSession, id: NodeId, excluded: bool| {
+            sess.execute(CoreCommand::OrganizeLiterary(
+                OrganizeLiteraryCommand::Update {
+                    node_id: id,
+                    title: None,
+                    kind: None,
+                    excluded: Some(excluded),
+                },
+            ))
+            .unwrap();
+        };
+        let printed = |sess: &QuireSession| -> Vec<NodeId> {
+            let report = sess.inspect_structure(0, 1000).unwrap();
+            report
+                .volumes
+                .iter()
+                .flat_map(|v| v.node_ids.clone())
+                .collect()
+        };
+        let mut put_back = Vec::new();
+        for id in (1..=titles.len() as u32).map(NodeId) {
+            if !printed(&sess).contains(&id) && rng.range(2) == 0 {
+                exclude(&mut sess, id, false);
+                put_back.push(id);
+            }
+        }
+        let report = sess.inspect_structure(0, 1000).unwrap();
+        let title_pages_back: Vec<NodeId> = put_back
+            .iter()
+            .copied()
+            .filter(|id| {
+                matches!(
+                    titles[id.0 as usize - 1].as_str(),
+                    "Title Page" | "Half Title"
+                )
+            })
+            .collect();
+        for id in &title_pages_back {
+            assert!(
+                report
+                    .boilerplate_candidates
+                    .iter()
+                    .all(|c| c.node_id != *id),
+                "{titles:?}: a title page put back is listed as left out"
+            );
+        }
+        for candidate in &report.boilerplate_candidates {
+            if !candidate.skip_in_bulk_exclusion && printed(&sess).contains(&candidate.node_id) {
+                exclude(&mut sess, candidate.node_id, true);
+            }
+        }
+        let after = printed(&sess);
+        for id in &title_pages_back {
+            assert!(
+                after.contains(id),
+                "{titles:?}: put back {id:?} was left out again"
+            );
+        }
     });
 }
 

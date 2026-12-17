@@ -11,10 +11,10 @@ import en from '@/i18n/locales/en.json';
 import es from '@/i18n/locales/es.json';
 import fr from '@/i18n/locales/fr.json';
 import ptBR from '@/i18n/locales/pt-BR.json';
-import { createStudioStore } from '@/state/store/createStudioStore';
+import { createStudioStore, type StudioStoreHandle } from '@/state/store/createStudioStore';
 import { makeTestVolumeSettings } from '@/state/store/testFixtures';
 import { createMockClient, makeEpubReport } from '@/state/store/testHarness';
-import { StudioStoreContext } from '@/state/studioStore';
+import { selectPageDesignTarget, StudioStoreContext } from '@/state/studioStore';
 import * as scroll from '@/ui/scroll';
 import { InspectorBody } from './InspectorBody';
 import { INSPECTOR_PAGE_STEP } from './InspectorRow';
@@ -209,7 +209,7 @@ async function withWarnings(
     offsetY?: number;
     pdf?: boolean;
   },
-  check: (host: HTMLElement) => void,
+  check: (host: HTMLElement, store: StudioStoreHandle['store']) => void,
 ) {
   const host = document.body.appendChild(document.createElement('div'));
   const root = createRoot(host);
@@ -232,7 +232,7 @@ async function withWarnings(
         </StudioStoreContext.Provider>
       </I18nProvider>,
     ));
-    check(host);
+    check(host, store);
   } finally {
     act(() => root.unmount());
     handle.dispose();
@@ -272,6 +272,17 @@ it('offers the main fix as a button and every other setting in words', async () 
     layout: [notice('outer_margins_narrow', { kind: 'outer_margins_narrow', outer_mm: 12, top_mm: 4, bottom_mm: 3, min_mm: 5 })],
   }, (host) => {
     expect(fixesOf(host)).toEqual({ title: 'Top margin', main: ['Top margin'], others: ['also Bottom margin'] });
+  });
+});
+
+it('opens Book Pages on the added page whose text runs into the margin', async () => {
+  const layout = [notice('line_overflow', {
+    kind: 'added_page_text_overflow', added_page_id: 'p7', page_kind: 'dedication', sample: 'For', signatures: [],
+  })];
+  await withWarnings({ layout }, (host, store) => {
+    expect(fixesOf(host)).toEqual({ title: 'Dedication', main: ['Dedication'], others: [] });
+    act(() => host.querySelector<HTMLButtonElement>('[data-testid="inspector-warning-0"] button[aria-label="Dedication"]')!.click());
+    expect(selectPageDesignTarget(store.getState())).toEqual({ kind: 'added_page', id: 'p7' });
   });
 });
 

@@ -5,7 +5,7 @@ import { defaultTranslator } from '@/i18n';
 import { createStudioStore } from './createStudioStore';
 import { applyOptimisticImposition, isCompileCurrent, isImposedViewCurrent } from './helpers';
 import { BASE_SIGNATURE_PLAN, makeTestImageDiagnostic, makeTestVolumeSettings } from './testFixtures';
-import { createMockClient, makeEpubReport, makeFile } from './testHarness';
+import { answerPrintCheck, createMockClient, makeEpubReport, makeFile } from './testHarness';
 import type { StudioStore } from './types';
 
 type ExportKind = 'reading' | 'imposed';
@@ -170,6 +170,7 @@ describe('export preflight decides from a compile of the current state', () => {
         if (order === 'second after') change();
         held.release();
         await request;
+        await answerPrintCheck(state);
         const accepted = order !== 'refused';
         expect(await Promise.all(writes)).toEqual(writes.map(() => accepted));
         const send = accepted && order !== 'second after';
@@ -229,16 +230,16 @@ describe('export preflight decides from a compile of the current state', () => {
           expect(state().compileState).toBe('error');
           expect(triggerDownload).not.toHaveBeenCalled();
           await print();
-        } else if (order === 'review') {
-          expect(state().exportPreflight?.imposed?.output).toBe(state().imposedOutput);
-          expect(triggerDownload).not.toHaveBeenCalled();
-          await state().confirmExportPreflight();
         }
+        expect(state().exportPreflight?.imposed?.output).toBe(state().imposedOutput);
+        expect(triggerDownload).not.toHaveBeenCalled();
+        await state().confirmExportPreflight();
         expect(triggerDownload).toHaveBeenCalledOnce();
         expect(triggerDownload.mock.calls[0][0]).toBe(state().imposedOutput?.pdfBytes);
         expect(state().compileState).toBe('ready');
         expect(impose).toHaveBeenCalledTimes(order === 'failure' ? 2 : 1);
-        expect(check).toHaveBeenCalledTimes(order === 'failure' || order === 'review' ? 3 : 2);
+        // Download on the check prepares the print once more.
+        expect(check).toHaveBeenCalledTimes(order === 'failure' ? 4 : 3);
       } finally {
         checking.release();
         rendering.release();
@@ -315,6 +316,7 @@ describe('export preflight decides from a compile of the current state', () => {
           expect(state().compileState).toBe(later === 'retry' ? 'error' : 'ready');
           await state().requestExportPdf('imposed');
         }
+        await answerPrintCheck(state);
         if (later === 'row' || later === 'turn') {
           expect(state().activeSheetIndex).toBe(later === 'row' ? 1 : total - 2);
         }
@@ -382,6 +384,7 @@ describe('export preflight decides from a compile of the current state', () => {
         await state().requestExportPdf('imposed');
         held.release();
         expect(await old).toBeNull();
+        await answerPrintCheck(state);
         expect(impose).toHaveBeenCalledTimes(2);
         expect(triggerDownload).toHaveBeenCalledOnce();
         expect(triggerDownload.mock.calls[0][0]).toBe(state().imposedOutput?.pdfBytes);
@@ -435,6 +438,7 @@ describe('export preflight decides from a compile of the current state', () => {
           await state().jumpToSignature(2);
         } else if (later === 'canvas') {
           await state().requestExportPdf('imposed');
+          await answerPrintCheck(state);
           expect(triggerDownload).toHaveBeenCalledOnce();
           state().setActiveSheetIndex(2);
         } else if (later === 'book round trip') {
@@ -1162,6 +1166,7 @@ describe('export retries, signature preflight, and no-op preset application', ()
       await state().connectClient();
       await state().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
       await state().requestExportPdf('imposed');
+      await answerPrintCheck(state);
       await state().downloadSignaturePdf(1);
       await state().downloadAllSignaturesZip();
       expect(triggerDownload.mock.calls.map(([, name]) => name)).toEqual([

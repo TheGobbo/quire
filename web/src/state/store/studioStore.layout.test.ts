@@ -11,7 +11,7 @@ import { defaultTranslator } from '@/i18n';
 import { createStudioStore } from './createStudioStore';
 import { applyOptimisticImposition, applyOptimisticTypography, isImposedViewCurrent, selectCurrentSheets } from './helpers';
 import { BASE_SIGNATURE_PLAN, makeTestVolumeSettings } from './testFixtures';
-import { createMockClient, makeEpubReport, makeFile } from './testHarness';
+import { answerPrintCheck, createMockClient, makeEpubReport, makeFile } from './testHarness';
 
 async function openImposeOptions() {
   let settings = makeTestVolumeSettings();
@@ -214,6 +214,7 @@ describe('Output tracks the accepted book revision', () => {
       expect(triggerDownload).not.toHaveBeenCalled();
       vi.mocked(client.getVolumeSettings).mockResolvedValue(next);
       await state().requestExportPdf('imposed');
+      await answerPrintCheck(state);
       expect(state().volumeSettings).toEqual(next);
       expect(triggerDownload).toHaveBeenCalledTimes(1);
       expect(triggerDownload.mock.calls[0]?.[1]).toContain('-backs-');

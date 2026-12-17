@@ -650,24 +650,33 @@ export function createUiSlice(
       if (closeModal('bookOptions')) flushDeferredPreview();
     },
 
-    setImposeOptionsOpen: (open: boolean) => {
+    setImposeOptionsOpen: (open: boolean, options?: { returnToPrintCheck?: boolean }) => {
       if (open) {
-        set({ activeModal: { kind: 'imposeOptions' } });
+        set({
+          activeModal: options?.returnToPrintCheck
+            ? { kind: 'imposeOptions', returnToPrintCheck: true }
+            : { kind: 'imposeOptions' },
+        });
         return;
       }
       // Handing off to the Signatures Map replaces this dialog first, so this close is then a
       // no-op and the deferred work waits for the map to close.
-      if (closeModal('imposeOptions')) flushDeferredImposeWork();
+      const closed = closeModal('imposeOptions');
+      if (!closed) return;
+      flushDeferredImposeWork();
+      // The new request waits for the changed settings and renders the sheets they make.
+      if (closed.returnToPrintCheck) void get().requestExportPdf('imposed');
     },
 
     setSignaturesDialogOpen: (open: boolean, options?: { returnToImposeOptions?: boolean }) => {
       if (open) {
         internals.flushImposition();
+        const back = Boolean(options?.returnToImposeOptions);
+        const check = back && activeModalOf(get(), 'imposeOptions')?.returnToPrintCheck;
         set({
-          activeModal: {
-            kind: 'signatures',
-            returnToImposeOptions: Boolean(options?.returnToImposeOptions),
-          },
+          activeModal: check
+            ? { kind: 'signatures', returnToImposeOptions: back, returnToPrintCheck: true }
+            : { kind: 'signatures', returnToImposeOptions: back },
         });
         return;
       }
@@ -675,7 +684,7 @@ export function createUiSlice(
       if (!closed) return;
       if (options?.returnToImposeOptions !== false && closed.returnToImposeOptions) {
         // Impose Options flushes any deferred preview refresh or re-impose when it closes itself.
-        get().setImposeOptionsOpen(true);
+        get().setImposeOptionsOpen(true, { returnToPrintCheck: closed.returnToPrintCheck });
         return;
       }
       flushDeferredImposeWork();

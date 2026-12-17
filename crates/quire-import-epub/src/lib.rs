@@ -14,7 +14,7 @@ use quire_core::diagnostics::{ImportSplitRule, StructuredWarning};
 use quire_core::importer::budget::{ImportContentBudget, short_path};
 use quire_core::importer::outline::{
     OutlineMeta, PreambleDecision, StructureDecision, StructurePolicy, build_outline_tree,
-    split_heading_title_and_footnotes,
+    policy_levels_notice, split_heading_title_and_footnotes,
 };
 use quire_core::importer::postprocess::{
     classify_node, duplicate_leading_heading_range, is_toc_title, normalize_heading_compare,
@@ -330,6 +330,15 @@ impl Importer for EpubImporter {
             }
             unclosed_note_defs_at_eof =
                 unclosed_note_defs_at_eof.saturating_add(doc_meta.unclosed_note_defs_at_eof);
+            if let Some(hidden) = doc_meta.hidden_by_unclosed {
+                import_warnings.push_structured_with(|| {
+                    StructuredWarning::import_text_hidden_by_unclosed_tag(
+                        short_path(&item.path).into_owned(),
+                        hidden.element.into(),
+                        hidden.words,
+                    )
+                });
+            }
             let has_prose_blocks = sections.iter().any(|s| {
                 s.blocks.iter().any(|b| {
                     matches!(
@@ -660,6 +669,11 @@ impl Importer for EpubImporter {
             } else {
                 StructuredWarning::epub_structure_policy_without_toc()
             });
+        }
+        if let Some(counts) = toc_plan.level_counts()
+            && let Some(notice) = policy_levels_notice(SourceFormat::Epub, decision.policy, counts)
+        {
+            import_warnings.push_structured_summary(notice);
         }
         if nav_lists_skipped > 0 {
             import_warnings

@@ -14,7 +14,8 @@ use crate::model::{
     AssetId, Block, Caption, ImagePlacement, ImageSpec, Inline, LiteraryNode,
     MAX_IMAGE_CAPTION_CHARS, NodeId, NodeKind, PlainInlineSpan, PlainSpanKind, TextAlign, Work,
     auto_exclusion_reason, boilerplate_sample, collect_plain_inline_spans, format_image_plain_text,
-    image_source_caption, normalize_preformatted, preformatted_plain_text, validate_text_field,
+    image_source_caption, is_title_page_title, normalize_preformatted, preformatted_plain_text,
+    validate_text_field,
 };
 
 use crate::diagnostics::StructuredWarning;
@@ -225,6 +226,12 @@ pub struct BoilerplateCandidate {
     pub kind: NodeKind,
     pub word_count: usize,
     pub reason: String,
+    /// True for a title page or half title from the source. Leaving out every listed node in one
+    /// go must leave this one alone: Quire leaves it out of a new book only because Quire can print
+    /// its own title page, and a user who puts it back wants it printed. The structure report
+    /// lists it only while it is out of every book.
+    #[serde(default)]
+    pub skip_in_bulk_exclusion: bool,
 }
 
 /// Returns a numbered slice of blocks in a node, with `image_overrides` applied to image captions.
@@ -1045,14 +1052,11 @@ pub fn delete_blocks(
 /// webnovel scraper colophons, generated HTML TOCs) without falsely flagging real story
 /// chapters, Glossaries, Indexes, or illustrated plate pages. Every node left out of default
 /// volumes is listed, and a few more that only look like boilerplate are flagged but kept. A half
-/// title or title page is never listed, so excluding the listed boilerplate keeps a title page
-/// the user put back.
+/// title or title page is listed with `skip_in_bulk_exclusion`, so leaving out the listed
+/// boilerplate in one go keeps a title page the user put back.
 pub fn detect_boilerplate(work: &Work) -> Vec<BoilerplateCandidate> {
     let mut out = Vec::new();
     for node in work.reading_order_nodes() {
-        if is_title_page_title(&node.title) {
-            continue;
-        }
         let reason = auto_exclusion_reason(node).or_else(|| suspected_boilerplate_reason(node));
         if let Some(r) = reason {
             out.push(BoilerplateCandidate {
@@ -1061,18 +1065,11 @@ pub fn detect_boilerplate(work: &Work) -> Vec<BoilerplateCandidate> {
                 kind: node.kind,
                 word_count: node.word_count(),
                 reason: r.to_string(),
+                skip_in_bulk_exclusion: is_title_page_title(&node.title),
             });
         }
     }
     out
-}
-
-/// Whether `title` names a half title or title page, which the boilerplate list never offers.
-fn is_title_page_title(title: &str) -> bool {
-    matches!(
-        title.trim().to_ascii_lowercase().as_str(),
-        "half title" | "title page"
-    )
 }
 
 /// Boilerplate a node only looks like: flagged in the structure report, kept in default volumes.

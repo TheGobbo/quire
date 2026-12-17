@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { humanizeError } from '@/client/humanizeError';
+import { ADDED_KIND_LABEL_KEYS, humanizeError } from '@/client/humanizeError';
 import type {
   AddedPage,
   AddedPageKind,
@@ -21,7 +21,6 @@ import {
 } from '@/ui';
 import { ChevronDown, ExternalLink, StackedPages } from '@/ui/icons';
 import {
-  ADDED_KIND_LABEL_KEYS,
   ADDED_KIND_TIP_KEYS,
   ADDED_PAGE_KINDS,
   buildAddedPagePositionOptions,

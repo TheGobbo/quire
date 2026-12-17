@@ -1,0 +1,99 @@
+.body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--q-space-3);
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--q-space-2);
+}
+
+/* A rule parts each section from whatever comes before it: a section, the drafts note, or the
+   highlighted line. */
+.section:not(:first-child) {
+  border-block-start: var(--q-border-w) solid var(--q-border-subtle);
+  padding-block-start: var(--q-space-3);
+}
+
+.head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--q-space-1) var(--q-space-3);
+}
+
+.head h3 {
+  margin: 0;
+  font-size: var(--q-text-sm);
+  font-weight: var(--q-weight-strong);
+  color: var(--q-ink-primary);
+}
+
+.rows {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--q-space-2) var(--q-space-4);
+  margin: 0;
+}
+
+.rows dt {
+  font-size: var(--q-text-sm);
+  color: var(--q-ink-secondary);
+}
+
+.rows dd {
+  display: flex;
+  align-items: center;
+  gap: var(--q-space-2);
+  margin: 0;
+  font-size: var(--q-text-sm);
+  font-weight: var(--q-weight-strong);
+  color: var(--q-ink-primary);
+}
+
+.rows dd > span {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.quiet,
+.problems {
+  margin: 0;
+  font-size: var(--q-text-sm);
+  line-height: 1.45;
+  color: var(--q-ink-secondary);
+}
+
+.problems {
+  padding-inline-start: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--q-space-1);
+  overflow-wrap: anywhere;
+}
+
+.counts {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.counts li {
+  display: grid;
+  grid-template-columns: minmax(2.5em, max-content) minmax(0, 1fr);
+  align-items: center;
+  gap: var(--q-space-2);
+  font-size: var(--q-text-sm);
+  color: var(--q-ink-primary);
+}
+
+.counts li > :first-child {
+  justify-self: start;
+}

@@ -332,6 +332,296 @@ fn single_page_inserts_report_actual_clipping_at_either_edge_in_previews_and_boo
     }
 }
 
+/// Where the ink of a laid-out page sits: past the trim, or only outside the text area between
+/// the top and bottom margins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InsertInk {
+    Inside,
+    InMargin,
+    PastTrim,
+}
+
+fn insert_ink(page: &typst_layout::Page, top_mm: f64, bottom_mm: f64) -> InsertInk {
+    use typst::layout::{Abs, Frame, FrameItem, Point, Transform};
+
+    fn walk(frame: &Frame, transform: Transform, out: &mut Vec<(Point, Point)>) {
+        for (pos, item) in frame.items() {
+            let local = transform.pre_concat(Transform::translate(pos.x, pos.y));
+            match item {
+                FrameItem::Group(group) => {
+                    walk(&group.frame, local.pre_concat(group.transform), out)
+                }
+                FrameItem::Text(run) if !run.text.trim().is_empty() => {
+                    let face = run.font.ttf();
+                    let unit = run.size / run.font.units_per_em();
+                    let mut pen = Abs::zero();
+                    for glyph in &run.glyphs {
+                        let x = pen + glyph.x_offset.at(run.size);
+                        pen += glyph.x_advance.at(run.size);
+                        let Some(b) = face.glyph_bounding_box(ttf_parser::GlyphId(glyph.id)) else {
+                            continue;
+                        };
+                        let corner = |gx: i16, gy: i16| {
+                            Point::new(x + unit * f64::from(gx), -unit * f64::from(gy))
+                                .transform(local)
+                        };
+                        let a = corner(b.x_min, b.y_max);
+                        let c = corner(b.x_max, b.y_min);
+                        out.push((a.min(c), a.max(c)));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut ink = Vec::new();
+    walk(&page.frame, Transform::identity(), &mut ink);
+    let size = page.frame.size();
+    let (top, bottom) = (Abs::mm(top_mm), size.y - Abs::mm(bottom_mm));
+    if ink.iter().any(|(min, max)| {
+        min.x < Abs::zero() || min.y < Abs::zero() || max.x > size.x || max.y > size.y
+    }) {
+        InsertInk::PastTrim
+    } else if ink.iter().any(|(min, max)| min.y < top || max.y > bottom) {
+        InsertInk::InMargin
+    } else {
+        InsertInk::Inside
+    }
+}
+
+fn added_page_overflows(warnings: &[StructuredWarning]) -> Vec<(usize, &str, AddedPageKind)> {
+    warnings
+        .iter()
+        .filter_map(|w| match &w.detail {
+            Some(WarningDetail::AddedPageTextOverflow {
+                added_page_id,
+                page_kind,
+                ..
+            }) => Some((
+                w.page.expect("physical page"),
+                added_page_id.as_str(),
+                *page_kind,
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Text of any length up to the limit, at any page size, margin, font size, binding side, and
+/// writing direction: an added page whose ink stays inside its text area gets no warning, and one
+/// whose ink leaves it gets exactly one, the trim warning when the ink also passes the trim.
+#[test]
+fn added_page_text_is_inside_its_text_area_or_reported_exactly_once() {
+    use AddedPageKind::{Credits, Dedication, Epigraph, HalfTitle};
+    use quire_core::impose::ImpositionSpec;
+    use quire_core::model::{
+        LayoutSpec, PhysicalBook, TextDirection, TocConfig, bounds::MAX_ADDED_PAGE_TEXT_CHARS,
+    };
+    use quire_core::typeset::{compile_document_with_library, new_library};
+
+    let Some(fonts) = common::load_test_font() else {
+        return;
+    };
+    let library = new_library();
+    let words = [
+        "for", "the", "first", "readers", "who", "stayed", "until", "morning", "and", "light",
+    ];
+    let mut seed = 0x2545_f491_u64;
+    let mut next = |n: usize| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        usize::try_from(seed >> 33).unwrap() % n
+    };
+    let mut seen = [0; 3];
+    // Every few characters, so many pages end close to the bottom of the text area.
+    let mut lengths: Vec<usize> = (0..300).map(|i| 1 + i * 7).collect();
+    lengths.push(MAX_ADDED_PAGE_TEXT_CHARS);
+    for len in lengths {
+        let mut text = String::new();
+        while text.chars().count() < len {
+            let word = words[next(words.len())];
+            if !text.is_empty() {
+                text.push(if next(9) == 0 { '\n' } else { ' ' });
+            }
+            text.push_str(word);
+        }
+        let text: String = text
+            .chars()
+            .take(len.min(MAX_ADDED_PAGE_TEXT_CHARS))
+            .collect();
+        let (width, height) = [
+            (74., 105.),
+            (105., 148.),
+            (127., 203.),
+            (148., 210.),
+            (210., 297.),
+        ][next(5)];
+        let (top, bottom) = [(8., 10.), (15., 20.), (22., 30.)][next(3)];
+        let mut inserts =
+            [HalfTitle, Dedication, Epigraph, Credits].map(|kind| insert(kind, &text));
+        inserts[1].heading = Some("For".into());
+        inserts[2].source = Some("A letter".into());
+        let book = PhysicalBook {
+            id: 1,
+            title: "At sea".into(),
+            subtitle: None,
+            subtitle_pattern: None,
+            author_line: None,
+            node_ids: vec![NodeId(1)],
+            toc: TocConfig::default(),
+            layout: LayoutSpec {
+                trim_width_mm: width,
+                trim_height_mm: height,
+                margin_top_mm: top,
+                margin_bottom_mm: bottom,
+                font_size_pt: [9., 11., 14.][next(3)],
+                page_direction: [PageDirection::Ltr, PageDirection::Rtl][next(2)],
+                text_direction: [TextDirection::Ltr, TextDirection::Rtl][next(2)],
+                include_title_page: false,
+                added_pages: inserts.to_vec(),
+                ..Default::default()
+            },
+            imposition: ImpositionSpec::default(),
+            paper_caliper_mm: 0.1,
+        };
+        let work = Work {
+            metadata: WorkMetadata {
+                title: "At sea".into(),
+                ..Default::default()
+            },
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Beacon".into(),
+                blocks: vec![Block::paragraph(vec![Inline::Text(
+                    "A distant light.".into(),
+                )])],
+                children: vec![],
+            }],
+            ..Default::default()
+        };
+        let (document, diagnostics, _) = compile_document_with_library(
+            &work,
+            &book,
+            &fonts,
+            &library,
+            &Default::default(),
+            &Default::default(),
+            &book.imposition,
+        )
+        .unwrap();
+        let clipped = issues(&diagnostics.structured_warnings);
+        let overflows = added_page_overflows(&diagnostics.structured_warnings);
+        for marker in &diagnostics.special_pages {
+            let Some(id) = marker.added_page_id.as_deref() else {
+                continue;
+            };
+            let kind = inserts.iter().find(|p| p.id == id).unwrap().kind;
+            let ink = insert_ink(&document.pages()[marker.page - 1], top, bottom);
+            seen[ink as usize] += 1;
+            let trim: Vec<_> = clipped.iter().filter(|w| w.0 == marker.page).collect();
+            let margin: Vec<_> = overflows.iter().filter(|w| w.0 == marker.page).collect();
+            let case = format!("{kind:?} {len} chars on {width}x{height}, margins {top}/{bottom}");
+            match ink {
+                InsertInk::Inside => assert!(trim.is_empty() && margin.is_empty(), "{case}"),
+                InsertInk::PastTrim => assert!(trim.len() == 1 && margin.is_empty(), "{case}"),
+                InsertInk::InMargin => {
+                    assert!(trim.is_empty(), "{case}");
+                    assert_eq!(margin, [&(marker.page, id, kind)], "{case}");
+                }
+            }
+        }
+    }
+    assert!(
+        seen.iter().all(|&n| n > 0),
+        "every outcome was tried: {seen:?}"
+    );
+}
+
+#[test]
+fn added_page_text_in_the_margin_is_reported_in_previews_the_book_and_its_sheets() {
+    // Long enough for a second signature, which does not hold the added page.
+    let paragraph = Block::paragraph(vec![Inline::Text("A distant light. ".repeat(40))]);
+    let mut session = book_with_blocks(vec![paragraph; 60]);
+    let mut lines = 1;
+    let compiled = loop {
+        let text = (1..=lines)
+            .map(|i| format!("Line{i:03}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut dedication = insert(AddedPageKind::Dedication, &text);
+        dedication.list_in_contents = false;
+        session
+            .set_typography(
+                1,
+                TypographyPatch {
+                    trim_width_mm: Some(105.),
+                    trim_height_mm: Some(148.),
+                    added_pages: Some(vec![dedication]),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let compiled = session.compile_and_inspect(1).unwrap();
+        if !added_page_overflows(&compiled.structured_warnings).is_empty() {
+            break compiled;
+        }
+        assert!(issues(&compiled.structured_warnings).is_empty());
+        lines += 1;
+        assert!(lines < 60, "a dedication this long leaves its text area");
+    };
+    assert!(issues(&compiled.structured_warnings).is_empty());
+    assert_eq!(
+        added_page_overflows(&compiled.structured_warnings),
+        [(1, "dedication", AddedPageKind::Dedication)]
+    );
+    // Text in the margin still prints, so it never stops a print.
+    session.ensure_print_ready(1).unwrap();
+    session.ensure_imposed_print_ready(1, None).unwrap();
+    for format in [PreviewFormat::Svg, PreviewFormat::Pdf] {
+        let preview = session
+            .preview_chapter_with_selector(
+                1,
+                None,
+                1,
+                0,
+                false,
+                format,
+                Some(PreviewPageKind::AddedPage),
+                Some("dedication"),
+            )
+            .unwrap();
+        assert_eq!(
+            added_page_overflows(&preview.structured_warnings),
+            [(1, "dedication", AddedPageKind::Dedication)]
+        );
+    }
+    let sheets = session.impose_volume(1).unwrap();
+    assert_eq!(added_page_overflows(&sheets.structured_warnings).len(), 1);
+    let holding = session
+        .compiled_diagnostics(1)
+        .unwrap()
+        .structured_warnings
+        .iter()
+        .find_map(|w| match &w.detail {
+            Some(WarningDetail::AddedPageTextOverflow { signatures, .. }) => {
+                Some(signatures.clone())
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(holding, [1]);
+    assert!(sheets.plan.sheets_per_sig.len() > 1);
+    for sig in 1..=sheets.plan.sheets_per_sig.len() {
+        let file = session.impose_volume_signature(1, Some(sig)).unwrap();
+        assert_eq!(
+            added_page_overflows(&file.structured_warnings).len(),
+            usize::from(holding.contains(&sig)),
+            "signature {sig}"
+        );
+    }
+}
+
 #[test]
 fn named_previews_report_the_printed_span_and_check_only_rendered_pages() {
     let mut session = book();

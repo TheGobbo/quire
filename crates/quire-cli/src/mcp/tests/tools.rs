@@ -2113,7 +2113,10 @@ fn mcp_preview_chapter_inline_svg_skips_file_store_writes() {
 
 /// Every literary importer either applies a chosen structure policy (its structure decision
 /// records that policy) or reports exactly one typed notice that it did not. None drops it
-/// silently, and a combined import keeps each file's notice.
+/// silently, and a combined import keeps each file's notice. A policy it applies to a source
+/// that lacks one of the policy's levels stays applied and reports exactly one notice naming
+/// the levels the source has, unless the source has no headings at all, which its own notice
+/// already says.
 #[test]
 fn every_importer_applies_or_reports_the_structure_policy() {
     use quire_core::diagnostics::{ImportSplitRule, StructuredWarning, WarningDetail};
@@ -2139,19 +2142,34 @@ fn every_importer_applies_or_reports_the_structure_policy() {
                 <h1>Part One</h1><h2>Opening</h2><p>Alpha text.</p><h2>Middle</h2>\
                 <p>Beta text.</p><h1>Part Two</h1><h2>Close</h2><p>Gamma text.</p>\
                 </body></html>";
-    let project = Project::from_work(MarkdownImporter.import(md.as_bytes()).unwrap());
-    let epub_bytes = epub::export_epub(
-        &project,
-        &ExportManuscriptArgs::new(ExportManuscriptFormat::Epub),
-    )
-    .unwrap()
-    .bytes;
-    let docx_bytes = docx::export_docx(
-        &project,
-        &ExportManuscriptArgs::new(ExportManuscriptFormat::Docx),
-    )
-    .unwrap()
-    .bytes;
+    // The same text with only level 1 headings, only level 2 headings, and no headings.
+    let flat_md = "# Opening\n\nAlpha text.\n\n# Middle\n\nBeta text.\n";
+    let lower_md = "## Opening\n\nAlpha text.\n\n## Middle\n\nBeta text.\n";
+    let plain_md = "Alpha text.\n\nBeta text.\n";
+    let page = |body: &str| {
+        format!("<!DOCTYPE html><html><head><title>Book</title></head><body>{body}</body></html>")
+    };
+    let flat_html = page("<h1>Opening</h1><p>Alpha text.</p><h1>Middle</h1><p>Beta text.</p>");
+    let lower_html = page("<h2>Opening</h2><p>Alpha text.</p><h2>Middle</h2><p>Beta text.</p>");
+    let plain_html = page("<p>Alpha text.</p><p>Beta text.</p>");
+    let export = |source: &str| {
+        let project = Project::from_work(MarkdownImporter.import(source.as_bytes()).unwrap());
+        let epub = epub::export_epub(
+            &project,
+            &ExportManuscriptArgs::new(ExportManuscriptFormat::Epub),
+        )
+        .unwrap()
+        .bytes;
+        let docx = docx::export_docx(
+            &project,
+            &ExportManuscriptArgs::new(ExportManuscriptFormat::Docx),
+        )
+        .unwrap()
+        .bytes;
+        (epub, docx)
+    };
+    let (epub_bytes, docx_bytes) = export(md);
+    let (flat_epub, flat_docx) = export(flat_md);
     // The same EPUB with no contents list: its package names no navigation document.
     let untocked_epub = {
         use std::io::{Read, Write};
@@ -2176,13 +2194,26 @@ fn every_importer_applies_or_reports_the_structure_policy() {
         zw.finish().unwrap();
         out.into_inner()
     };
-    let sources: [(&str, &[u8]); 6] = [
-        ("book.md", md.as_bytes()),
-        ("book.txt", md.as_bytes()),
-        ("book.html", html.as_bytes()),
-        ("book.epub", &epub_bytes),
-        ("untocked.epub", &untocked_epub),
-        ("book.docx", &docx_bytes),
+    // Each source with the levels it has: heading levels, or contents-list levels in an EPUB.
+    // A `.txt` file knows only `# ` headings, so its `## ` lines are text.
+    let sources: [(&str, &[u8], &[u8]); 17] = [
+        ("book.md", md.as_bytes(), &[1, 2]),
+        ("book.txt", md.as_bytes(), &[1]),
+        ("book.html", html.as_bytes(), &[1, 2]),
+        ("book.epub", &epub_bytes, &[1, 2]),
+        ("untocked.epub", &untocked_epub, &[1, 2]),
+        ("book.docx", &docx_bytes, &[1, 2]),
+        ("flat.md", flat_md.as_bytes(), &[1]),
+        ("lower.md", lower_md.as_bytes(), &[2]),
+        ("plain.md", plain_md.as_bytes(), &[]),
+        ("flat.txt", flat_md.as_bytes(), &[1]),
+        ("lower.txt", lower_md.as_bytes(), &[]),
+        ("flat.html", flat_html.as_bytes(), &[1]),
+        ("lower.html", lower_html.as_bytes(), &[2]),
+        ("plain.html", plain_html.as_bytes(), &[]),
+        ("flat.epub", &flat_epub, &[1]),
+        ("flat.docx", &flat_docx, &[1]),
+        ("plain.txt", plain_md.as_bytes(), &[]),
     ];
 
     let is_not_applied = |w: &StructuredWarning| {
@@ -2196,9 +2227,16 @@ fn every_importer_applies_or_reports_the_structure_policy() {
         )
     };
 
+    let levels_notice = |w: &StructuredWarning| match &w.detail {
+        Some(WarningDetail::ImportPolicyLevelsMissing { present_levels, .. }) => {
+            Some(present_levels.clone())
+        }
+        _ => None,
+    };
+
     let registry = crate::mcp::tools::full_importer_registry();
     let mut formats_seen = Vec::new();
-    for (filename, bytes) in sources {
+    for (filename, bytes, levels) in sources {
         let Ok(SniffedSource::Literary(importer)) = registry.sniff(Some(filename), bytes) else {
             panic!("{filename} must sniff as a literary source");
         };
@@ -2217,8 +2255,16 @@ fn every_importer_applies_or_reports_the_structure_policy() {
             let work = importer
                 .import_with_context(bytes, &mut ctx)
                 .unwrap_or_else(|e| panic!("{filename} with {policy:?}: {e}"));
-            let notices: Vec<WarningDetail> = warnings
-                .into_structured_vec()
+            let all_warnings = warnings.into_structured_vec();
+            let level_notices: Vec<Vec<u8>> =
+                all_warnings.iter().filter_map(levels_notice).collect();
+            let no_headings = all_warnings.iter().any(|w| {
+                matches!(
+                    w.detail,
+                    Some(WarningDetail::ImportNoHeadingsSingleChapter { .. })
+                )
+            });
+            let notices: Vec<WarningDetail> = all_warnings
                 .into_iter()
                 .filter(is_not_applied)
                 .filter_map(|w| w.detail)
@@ -2249,6 +2295,23 @@ fn every_importer_applies_or_reports_the_structure_policy() {
             }
             let recorded = work.structure_decision.as_ref().map(|d| d.policy);
             let applied = recorded == Some(policy);
+            let lacks_level = applied
+                && !levels.is_empty()
+                && policy.split_levels().iter().any(|l| !levels.contains(l));
+            let expected_levels = if lacks_level {
+                vec![levels.to_vec()]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(
+                level_notices, expected_levels,
+                "{filename} with {policy:?}: a missing level is reported once, with the levels \
+                 the source has"
+            );
+            assert!(
+                level_notices.is_empty() || !no_headings,
+                "{filename} with {policy:?}: one notice says there are no headings"
+            );
             if policy == StructurePolicy::Auto {
                 assert_eq!(
                     not_applied, 0,
@@ -2290,6 +2353,22 @@ fn every_importer_applies_or_reports_the_structure_policy() {
                     },
                 )
                 .unwrap_or_else(|e| panic!("combine {filename} with {policy:?}: {e}"));
+            let combined_levels: Vec<_> = report
+                .structured_import_warnings
+                .iter()
+                .filter(|w| levels_notice(w).is_some())
+                .collect();
+            assert_eq!(
+                combined_levels.len(),
+                level_notices.len(),
+                "combine {filename} with {policy:?} keeps the file's own missing-level notice"
+            );
+            assert!(
+                combined_levels
+                    .iter()
+                    .all(|w| w.source_file.as_deref() == Some(filename)),
+                "combine {filename} with {policy:?} attributes the missing-level notice to its file"
+            );
             let combined: Vec<_> = report
                 .structured_import_warnings
                 .iter()
@@ -2309,7 +2388,8 @@ fn every_importer_applies_or_reports_the_structure_policy() {
         }
     }
     formats_seen.sort_unstable();
-    assert_eq!(formats_seen, ["docx", "epub", "epub", "html", "md", "txt"]);
+    formats_seen.dedup();
+    assert_eq!(formats_seen, ["docx", "epub", "html", "md", "txt"]);
 }
 
 #[test]

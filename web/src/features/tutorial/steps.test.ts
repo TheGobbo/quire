@@ -453,18 +453,10 @@ class Walk {
     };
   }
 
-  /** Print Sheets PDF: the preflight opens when there are notes, otherwise the file downloads. */
+  /** Print Sheets PDF: the check opens every time, notes or not. */
   requestImposedExport() {
     this.impose();
-    const n = this.exportNotes();
-    const hasNotes =
-      n.textDrafts > 0 ||
-      n.shortTrailing > 0 ||
-      n.widows > 0 ||
-      n.images.length > 0 ||
-      n.engine.length > 0;
-    if (hasNotes) this.set({ exportPreflight: { kind: 'imposed' } });
-    else this.downloaded();
+    this.set({ exportPreflight: { kind: 'imposed' } });
   }
 
   confirmExportPreflight() {
@@ -569,7 +561,7 @@ const ACTIONS: Record<StepId, readonly LearnerAction[]> = {
   export: [
     { does: 'open search', run: (w) => w.openModal('commandPalette'), latched: 1 },
     { does: 'choose Print Sheets PDF', run: (w) => { w.closeModal(); w.requestImposedExport(); }, latched: 2 },
-    { does: 'choose Download Anyway', run: (w) => w.confirmExportPreflight(), latched: 3 },
+    { does: 'choose Download', run: (w) => w.confirmExportPreflight(), latched: 3 },
   ],
 };
 
@@ -1356,7 +1348,7 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
   );
 
   it(
-    'lists only the image notes in the preflight of the export step, so Print Sheets PDF opens it and Download Anyway downloads',
+    'lists only the image notes in the check of the export step, which Print Sheets PDF opens and Download answers',
     () => {
       w.setWidowControl(true);
       w.tightenSpacing();

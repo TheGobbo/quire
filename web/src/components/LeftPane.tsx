@@ -5,7 +5,7 @@ import type { NodeSummary, StructureReport, VolumeEstimate } from '@/client/type
 import { buildSignatureRuns } from '@/features/canvas/signatureRuns';
 import { revealCurrentSignature, useActiveSignature } from '@/features/canvas/useActiveSignature';
 import { pageRefFormatter, useI18n } from '@/i18n';
-import { findAncestorIds, nodeDisplayTitle } from '@/state/structureTree';
+import { bulkBoilerplateIds, findAncestorIds, nodeDisplayTitle } from '@/state/structureTree';
 import { type LeftPaneTab, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import { LazySlot, QBadge, QButton, QPendingSpinner, QSegmentedControl, QTree, QTreeItem } from '@/ui';
 import styles from './LeftPane.module.css';
@@ -705,7 +705,11 @@ function ChaptersView({
   const pendingExcludeRef = useRef(new Set<number>());
 
   const boilerplateIds = useMemo(
-    () => new Set(structure.boilerplate_candidates.map((b) => b.node_id)),
+    () => bulkBoilerplateIds(structure.boilerplate_candidates),
+    [structure.boilerplate_candidates],
+  );
+  const sourceTitlePageIds = useMemo(
+    () => new Set(structure.boilerplate_candidates.filter((c) => c.skip_in_bulk_exclusion).map((c) => c.node_id)),
     [structure.boilerplate_candidates],
   );
   const assignedNodeIds = useMemo(() => {
@@ -753,6 +757,7 @@ function ChaptersView({
         words={opts.words ?? node.word_count}
         active={selectedNodeId === node.id && !opts.cont}
         boilerplate={boilerplateIds.has(node.id)}
+        sourceTitlePage={sourceTitlePageIds.has(node.id)}
         pending={pendingExclude.has(node.id)}
         matchCount={showMatchBadges ? (nodeMatchCounts[node.id] ?? 0) : null}
         muteZeroMatch={hasAnyMatchCounts && (nodeMatchCounts[node.id] ?? 0) === 0}
@@ -763,6 +768,7 @@ function ChaptersView({
     [
       selectedNodeId,
       boilerplateIds,
+      sourceTitlePageIds,
       pendingExclude,
       showMatchBadges,
       nodeMatchCounts,
@@ -1023,6 +1029,8 @@ interface ChapterRowProps {
   words: number;
   active: boolean;
   boilerplate: boolean;
+  /** A title page from the source, left out because Quire prints its own. */
+  sourceTitlePage: boolean;
   pending: boolean;
   matchCount: number | null;
   muteZeroMatch: boolean;
@@ -1043,6 +1051,7 @@ const ChapterRow = memo(function ChapterRow({
   words,
   active,
   boilerplate,
+  sourceTitlePage,
   pending,
   matchCount,
   muteZeroMatch,
@@ -1073,7 +1082,12 @@ const ChapterRow = memo(function ChapterRow({
           {excluded && badge && (
             <span className={styles.treeExcludedTag}>
               <span className="q-sr-only"> · </span>
-              <QBadge tone="neutral" testId={`excluded-badge-${node.id}`}>
+              <QBadge
+                tone="neutral"
+                testId={`excluded-badge-${node.id}`}
+                title={sourceTitlePage ? t('pane.excludedTitlePageTip') : undefined}
+                focusable={sourceTitlePage}
+              >
                 {t('pane.excludedTag')}
               </QBadge>
             </span>

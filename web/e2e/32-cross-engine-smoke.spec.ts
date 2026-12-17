@@ -66,7 +66,8 @@ test.describe('Cross-engine Studio smoke', () => {
       await expect(next).toBeFocused();
 
       await page.setViewportSize({ width: 760, height: 320 });
-      await expect(body).toHaveAccessibleName(await dialog.getByRole('heading').innerText());
+      // The dialog title comes first; a dialog's own section headings follow it.
+      await expect(body).toHaveAccessibleName(await dialog.getByRole('heading').first().innerText());
       await dismiss.press('Tab');
       await expect(body).toBeFocused();
       await page.keyboard.press('End');
@@ -95,7 +96,8 @@ test.describe('Cross-engine Studio smoke', () => {
     const pdf = buildSamplePdf({ pages: 8, missingStampPages: [1, 2, 3, 4, 5, 6] });
     await importPdfFromWelcome(page, 'stamps.pdf', pdf, 'The Typeset Monograph');
     await expect(id('imposed-sheet-stage')).toBeVisible({ timeout: 40_000 });
-    await checkReadingOrder(id('ribbon-impose-download'), id('export-preflight-dialog'), id('preflight-inspect'));
+    // Change, beside the first print choice, is the first action in the check's body.
+    await checkReadingOrder(id('ribbon-impose-download'), id('export-preflight-dialog'), id('preflight-change-sides'));
   });
 
   test('holding Enter or Escape cannot activate the next dialog or its opener', async ({ page }) => {

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { SplitPreviewReport, StructureReport, VolumeEstimate } from '@/client/types';
 import { useI18n } from '@/i18n';
-import { collectLeafNodes } from '@/state/structureTree';
+import { bulkBoilerplateIds, collectLeafNodes } from '@/state/structureTree';
 import { useStudioShallow } from '@/state/studioStore';
 import { type QWindowedListHandle, scrollElementIntoContainer, useSingleFlightDryRun } from '@/ui';
 import {
@@ -73,7 +73,7 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
     return m;
   }, [leaves]);
   const boilerplateIds = useMemo(
-    () => new Set(structure.boilerplate_candidates.map((b) => b.node_id)),
+    () => bulkBoilerplateIds(structure.boilerplate_candidates),
     [structure.boilerplate_candidates],
   );
   const targetBounds = structure.bounds.split_target_pages;
