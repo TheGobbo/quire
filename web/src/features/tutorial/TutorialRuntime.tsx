@@ -475,11 +475,12 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
     [breakDiagnostics, breakPage]);
   const markedLine = breaks?.find((issue) => issue.bounds);
   const { chapter, reviewing, options } = useStudioShallow((s) => ({
-    chapter: step?.id === 'edit' ? s.activeChapter : null,
-    reviewing: step?.id === 'edit' && s.canvasView === 'edit' && s.rightToolPanel === 'smart',
+    chapter: step?.id === 'edit' || step?.id === 'quotes' ? s.activeChapter : null,
+    reviewing: step?.id === 'quotes' && s.canvasView === 'edit' && s.rightToolPanel === 'smart',
     options: active ? s.activeModal?.kind : undefined,
   }));
-  const quotes = chapter && current ? quoteExample(current.starter.activeChapter, chapter, result === 'tutorial.result.edit') : undefined;
+  const quotes = step?.id === 'quotes' && chapter && current
+    ? quoteExample(current.starter.activeChapter, chapter, result === 'tutorial.result.quotes') : undefined;
 
   const sample = current?.sample ?? null;
   const hasMarker = !!sample && chapter?.blocks.some((block) =>

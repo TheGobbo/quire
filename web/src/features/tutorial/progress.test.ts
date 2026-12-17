@@ -9,6 +9,7 @@ import {
   type TutorialProgress,
   writeTutorialProgress,
 } from './progress';
+import { STEPS, type StepId } from './steps';
 
 function memoryStorage(initial?: string): StorageLike & { data: Map<string, string> } {
   const data = new Map<string, string>();
@@ -22,7 +23,7 @@ function memoryStorage(initial?: string): StorageLike & { data: Map<string, stri
 }
 
 const VALID: TutorialProgress = {
-  v: 2,
+  v: 3,
   bookId: 'doc-1',
   step: 3,
   total: TUTORIAL_STEP_COUNT,
@@ -62,34 +63,48 @@ describe('tutorial progress persistence', () => {
     expect(readTutorialProgress(memoryStorage('7'))).toBeNull();
   });
 
-  it.each([undefined, 'native-book'])('maps earlier lessons once without writing or changing identity (key %s)', (bookKey) => {
-    for (const [index, step] of [1, 2, 3, 4, 6, 7, 7].entries()) {
-      for (const status of ['active', 'done'] as const) {
-        const raw = withField({ v: 1, step: index + 1, status, bookKey });
-        const storage = memoryStorage(raw);
-        const progress = currentTutorialProgress(readTutorialProgress(storage));
-        expect(progress).toEqual({ ...VALID, step, status, bookKey });
-        expect(storage.data.get(TUTORIAL_PROGRESS_KEY)).toBe(raw);
-        expect(writeTutorialProgress(storage, progress!)).toBe(true);
-        expect(currentTutorialProgress(readTutorialProgress(storage))).toEqual(progress);
+  // Each old step and the lesson it covered, in the current numbering. Version 1 and version 2
+  // records counted seven steps.
+  const OLD_STEPS: Record<1 | 2, readonly StepId[]> = {
+    1: ['spreads', 'edit', 'typeset', 'inspect', 'impose', 'export', 'export'],
+    2: ['spreads', 'edit', 'typeset', 'inspect', 'endings', 'impose', 'export'],
+  };
+
+  it.each([undefined, 'native-book'])('maps every old step to its lesson once without writing or changing identity (key %s)', (bookKey) => {
+    for (const v of [1, 2] as const) {
+      for (const [index, lesson] of OLD_STEPS[v].entries()) {
+        for (const status of ['active', 'done'] as const) {
+          const raw = withField({ v, step: index + 1, total: 7, status, bookKey });
+          const storage = memoryStorage(raw);
+          const progress = currentTutorialProgress(readTutorialProgress(storage));
+          const where = `v${v} step ${index + 1}`;
+          expect(STEPS[progress!.step - 1].id, where).toBe(lesson);
+          expect(progress, where).toEqual({ ...VALID, step: progress!.step, status, bookKey });
+          expect(storage.data.get(TUTORIAL_PROGRESS_KEY)).toBe(raw);
+          expect(writeTutorialProgress(storage, progress!)).toBe(true);
+          expect(currentTutorialProgress(readTutorialProgress(storage))).toEqual(progress);
+        }
       }
+      // A finished record stays finished at the last step.
+      const done = currentTutorialProgress(readTutorialProgress(memoryStorage(withField({ v, step: 7, total: 7, status: 'done' }))));
+      expect(done).toMatchObject({ step: TUTORIAL_STEP_COUNT, total: TUTORIAL_STEP_COUNT, status: 'done' });
     }
   });
 
-  it.each([undefined, 0, 3, '1', '2'])('rejects an unknown version %s', (v) => {
+  it.each([undefined, 0, 4, '1', '2', '3'])('rejects an unknown version %s', (v) => {
     expect(readTutorialProgress(memoryStorage(withField({ v })))).toBeNull();
   });
 
-  it.each([1, 2])('rejects invalid steps and counts before mapping v%s', (v) => {
+  it.each([[1, 7], [2, 7], [3, TUTORIAL_STEP_COUNT]])('rejects invalid steps and counts before mapping v%s', (v, total) => {
     for (const patch of [
       { step: 0 },
-      { step: TUTORIAL_STEP_COUNT + 1 },
+      { step: total + 1 },
       { step: 2.5 },
       { total: 0, step: 0 },
       { total: 'x' },
       { step: null },
     ]) {
-      expect(readTutorialProgress(memoryStorage(withField({ ...patch, v })))).toBeNull();
+      expect(readTutorialProgress(memoryStorage(withField({ total, ...patch, v })))).toBeNull();
     }
   });
 
@@ -105,10 +120,10 @@ describe('tutorial progress persistence', () => {
     expect(readTutorialProgress(memoryStorage(JSON.stringify(done)))).toEqual(done);
   });
 
-  it('reads a record written for another step count as none', () => {
-    for (const total of [TUTORIAL_STEP_COUNT - 1, TUTORIAL_STEP_COUNT + 1, 10]) {
+  it('reads a record whose step count does not match its version as none', () => {
+    for (const [v, total] of [[3, 7], [3, 10], [2, 8], [1, 8], [2, 6]]) {
       for (const status of ['active', 'done'] as const) {
-        const stale = withField({ total, step: Math.min(3, total), status });
+        const stale = withField({ v, total, step: Math.min(3, total), status });
         expect(readTutorialProgress(memoryStorage(stale))).toBeNull();
       }
     }

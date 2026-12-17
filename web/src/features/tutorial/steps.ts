@@ -27,7 +27,7 @@ export type ConceptKey =
   | 'export_notes'
   | 'search';
 
-export type StepId = 'spreads' | 'edit' | 'typeset' | 'inspect' | 'endings' | 'impose' | 'export';
+export type StepId = 'spreads' | 'edit' | 'quotes' | 'typeset' | 'inspect' | 'endings' | 'impose' | 'export';
 
 /** Store fields the row checks and ring chains read. */
 export type TutorialSlice = Pick<
@@ -371,7 +371,7 @@ export const STEPS: readonly TutorialStep[] = [
     id: 'edit',
     title: 'tutorial.step.edit.title',
     body: 'tutorial.step.edit.body',
-    teaches: ['paragraph_edit', 'ribbon_tab', 'smart_typography'],
+    teaches: ['paragraph_edit'],
     requires: ['text_view'],
     // Show the mistake on the page before asking the reader to open Text.
     starter: async (get) => {
@@ -404,22 +404,35 @@ export const STEPS: readonly TutorialStep[] = [
           }
         },
       },
+    ],
+  },
+  {
+    id: 'quotes',
+    title: 'tutorial.step.quotes.title',
+    body: 'tutorial.step.quotes.body',
+    teaches: ['ribbon_tab', 'smart_typography'],
+    requires: ['text_view'],
+    // The quotation to compare sits in the first chapter, in whichever view the reader is in.
+    starter: async (get) => {
+      const first = firstChapterId(get());
+      if (first !== null && get().activeChapter?.node_id !== first) await get().selectNode(first, false);
+    },
+    rows: [
       {
-        id: 'edit.applySmart',
+        id: 'quotes.applySmart',
         label: 'tutorial.row.openSmart',
         labelParams: { tool: 'edit.smartTypography', tab: 'ribbon.tab.edit' },
-        // A finished lesson leaves nothing to apply, so the corrected passage itself counts when
-        // the learner comes back. The bundled book starts with straight quotes and needs a pass.
-        done: (s, { starter, manifest }) =>
-          s.smartTypographyCount > starter.smartTypographyCount ||
-          (markerRemoved(s, manifest) && hasTypographicQuotes(s.activeChapter)),
+        // A finished lesson leaves nothing to apply, so curled quotes count when the learner
+        // comes back. The bundled book starts with straight quotes and needs a pass.
+        done: (s, { starter }) =>
+          s.smartTypographyCount > starter.smartTypographyCount || hasTypographicQuotes(s.activeChapter),
         ring: (s, env) =>
           s.rightToolPanel === 'smart' && s.canvasView === 'edit'
             ? ['btn-smart-apply']
             : ribbonCommand(s, env, 'edit', 'ribbon-smart-typography'),
       },
       {
-        id: 'edit.backToSpread',
+        id: 'quotes.backToSpread',
         label: 'tutorial.row.backToSpread',
         done: (s) => s.canvasView === 'spread',
         ring: () => ['view-mode-spread'],

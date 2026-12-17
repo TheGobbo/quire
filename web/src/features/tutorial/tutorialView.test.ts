@@ -314,7 +314,7 @@ describe('tutorial pieces', () => {
       markerParagraph: SAMPLE_MANIFEST.markerParagraph.replace(SAMPLE_MANIFEST.markerText, 'REMOVE ME') };
     for (const saved of [false, true]) {
       const current: GuideState = { ...state(index, saved ? 1 : 0), sample, hasMarker: !saved,
-        practice: saved ? 'saved' : 'open', result: saved ? 'tutorial.result.saved' : null };
+        practice: saved ? 'saved' : 'open', result: saved ? 'tutorial.result.edit' : null };
       const html = render(createElement(GuideBody, { state: current, actions: ACTIONS }));
       expect(html).not.toContain('PIZZA');
       expect(html).toContain(saved ? '<del>REMOVE ME</del>' : '<mark>REMOVE ME</mark>');
@@ -328,7 +328,7 @@ describe('tutorial pieces', () => {
     const before = guide({ ...state(edit, 0), practice: 'open', hasMarker: true });
     expect(before).toContain('Otis, <mark>PIZZA</mark> the American Minister');
     expect(guide({ ...state(edit, 0), practice: 'open', hasMarker: false })).not.toContain('<blockquote');
-    const saved = guide({ ...state(edit, 1), result: 'tutorial.result.saved' });
+    const saved = guide({ ...state(edit, 1), result: 'tutorial.result.edit' });
     expect(saved.match(/<blockquote/g)).toHaveLength(1);
     expect(saved).toContain('Otis, <del>PIZZA</del> the American Minister');
   });
