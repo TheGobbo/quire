@@ -728,7 +728,7 @@ export function PatternsAndBehaviorSection({ onRaiseToast, replay }: PatternsAnd
                 true,
               )}
             >
-              Raise Toast ({pages ? t('bookshelf.pdfPages', { pages }) : '4.5s'})
+              Raise Toast{pages ? ` (${t('bookshelf.pdfPages', { pages })})` : ''}
             </QButton>
           </div>
 
@@ -858,7 +858,7 @@ export function PatternsAndBehaviorSection({ onRaiseToast, replay }: PatternsAnd
               testId="ks-dialog-raise-ok"
               onClick={() => onRaiseToast('ok', t('common.copied'), true)}
             >
-              Raise OK Toast (4.5s)
+              Raise OK Toast
             </QButton>
             <QButton
               variant="danger"
@@ -866,7 +866,7 @@ export function PatternsAndBehaviorSection({ onRaiseToast, replay }: PatternsAnd
               testId="ks-dialog-raise-danger"
               onClick={() => onRaiseToast('danger', t('settings.clipboardUnavailable'), true)}
             >
-              Raise Danger Toast (7s)
+              Raise Danger Toast
             </QButton>
           </div>
         </div>
