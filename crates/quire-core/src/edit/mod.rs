@@ -227,7 +227,7 @@ pub struct BoilerplateCandidate {
     pub word_count: usize,
     pub reason: String,
     /// True for a title page or half title from the source. Leaving out every listed node in one
-    /// go must leave this one alone: Quire leaves it out of a new book only because Quire prints
+    /// go must leave this one alone: Quire leaves it out of a new book only because Quire can print
     /// its own title page, and a user who puts it back wants it printed. The structure report
     /// lists it only while it is out of every book.
     #[serde(default)]
