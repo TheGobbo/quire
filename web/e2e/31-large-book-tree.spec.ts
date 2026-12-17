@@ -204,11 +204,8 @@ test.describe('Large book chapter tree', () => {
     const member300 = picker.getByRole('checkbox', { name: /^Chapter 300:/ });
     // The picker lists Book 1's chapters in order, in rows of one height: scroll to the 300th.
     await picker.evaluate((el) => {
-      const rows = el.firstElementChild?.firstElementChild?.children;
-      const pitch =
-        rows && rows.length > 1
-          ? rows[1].getBoundingClientRect().top - rows[0].getBoundingClientRect().top
-          : 0;
+      const boxes = [...el.querySelectorAll('[role="checkbox"]')].map((c) => c.getBoundingClientRect());
+      const pitch = boxes[1].top - boxes[0].top;
       el.scrollTop = 299 * pitch - el.clientHeight / 2;
     });
     await member300.click();
