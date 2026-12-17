@@ -9,7 +9,7 @@ import {
   useTrackedRect,
 } from '@/ui';
 import { topModalDialog } from './dialogPresence';
-import { fitRing, reachable, ringClip, useRingRepeat } from './ringFit';
+import { fitRing, reachable, type RingBox, useRingRepeat } from './ringFit';
 import type { RingEnv, TutorialRow, TutorialSlice } from './steps';
 import { useTutorial } from './TutorialRuntime';
 import { RingFrame } from './tutorialView';
@@ -288,11 +288,11 @@ function round(n: number): number {
   return Math.round(n * 100) / 100;
 }
 
-/** Gives the ring its target's corner shape and scrollport clip whenever the ring's box changes. */
+/** Gives the ring its target's corner shape and its room to spread whenever the ring's box changes. */
 function useRingShape(
   ringRef: RefObject<HTMLElement | null>,
   targetRef: RefObject<Element | null>,
-  box: TrackedBox | null,
+  box: RingBox | null,
 ) {
   useLayoutEffect(() => {
     const ring = ringRef.current;
@@ -303,7 +303,9 @@ function useRingShape(
       'data-filled',
       target.matches('[data-q-variant="primary"], [data-q-variant="ribbonPrimary"]'),
     );
-    ring.style.clipPath = ringClip(target, box);
+    for (const [side, reach] of [
+      ['top', box.reachTop], ['right', box.reachRight], ['bottom', box.reachBottom], ['left', box.reachLeft],
+    ] as const) ring.style.setProperty(`--ring-reach-${side}`, `${reach}px`);
     ring.style.borderRadius = ringRadius(target.getBoundingClientRect(), box, [
       cs.borderTopLeftRadius,
       cs.borderTopRightRadius,
@@ -426,7 +428,7 @@ export function TutorialRing() {
       for (const type of events) window.removeEventListener(type, own, { capture: true });
     };
   }, [key, locate]);
-  const shown = useTrackedRect(
+  const shown = useTrackedRect<RingBox>(
     key,
     () => {
       const target = resolveRingTarget(targets, running, (el) => !ownedRef.current.has(el) || reachable(el));
