@@ -20,7 +20,7 @@ Version defaults to today's UTC date.
 Options:
   --push      Atomically push main and the tag to origin after tagging
   --dry-run   Print the planned edits and commands; change nothing
-  --no-check  Skip \`make check\`
+  --no-check  Skip \`make audit\` and \`make check\`
   -h, --help  Show this help`;
 
 const log = (msg) => console.log(`[release] ${msg}`);
@@ -192,7 +192,7 @@ function main() {
     }
 
     run(dryRun, 'cargo', ['update', '--workspace']);
-    if (opts.check) run(dryRun, 'make', ['check']);
+    if (opts.check) run(dryRun, 'make', ['audit', 'check']);
     run(dryRun, 'git', ['add', ...tracked]);
     run(dryRun, 'git', ['commit', '-m', `release: ${version}`]);
     committed = true;
