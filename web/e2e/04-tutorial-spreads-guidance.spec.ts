@@ -962,19 +962,16 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
       await expectRingOn(page, reachable ? 'override-tune-6' : 'tutorial-next');
       expect(await body.evaluate((el) => el.scrollTop), `the ring keeps the reader's scroll (${shown}px)`).toBe(scrollTop);
       if (!reachable) continue;
-      // Its halo and ping may spread past the ring's box, as far as its reach, but not past the Inspector.
+      // The ring's line frames the visible part of Tune, inside the Inspector. Nothing clips the ring.
       const paint = await page.getByTestId('tutorial-ring').evaluate((ring) => {
         const r = ring.getBoundingClientRect();
-        const reach = (side: string) => Number.parseFloat(ring.style.getPropertyValue(`--ring-reach-${side}`));
-        const [top, right, bottom, left] = ['top', 'right', 'bottom', 'left'].map(reach);
-        return [top, right, bottom, left].every(Number.isFinite)
-          ? { top: r.top - top!, right: r.right + right!, bottom: r.bottom + bottom!, left: r.left - left! } : null;
+        return { top: r.top, right: r.right, bottom: r.bottom, left: r.left, clip: ring.style.clipPath };
       });
-      expect(paint, 'the ring has a reach on every side').toBeTruthy();
-      expect(paint!.top).toBeGreaterThanOrEqual(view.y - 0.5);
-      expect(paint!.bottom).toBeLessThanOrEqual(view.y + view.height + 0.5);
-      expect(paint!.left).toBeGreaterThanOrEqual(view.x - 0.5);
-      expect(paint!.right).toBeLessThanOrEqual(view.x + view.width + 0.5);
+      expect(paint.clip, 'the ring is not clipped').toBe('');
+      expect(paint.top).toBeGreaterThanOrEqual(view.y - 0.5);
+      expect(paint.bottom).toBeLessThanOrEqual(view.y + view.height + 0.5);
+      expect(paint.left).toBeGreaterThanOrEqual(view.x - 0.5);
+      expect(paint.right).toBeLessThanOrEqual(view.x + view.width + 0.5);
     }
   });
 

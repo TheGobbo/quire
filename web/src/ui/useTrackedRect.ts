@@ -24,11 +24,10 @@ const WATCHED_ATTRIBUTES = [
   'aria-expanded',
 ];
 
-/** Every field alike, including any a custom `measure` adds to the box. */
 function sameBox(a: TrackedBox | null, b: TrackedBox | null): boolean {
-  if (a === null || b === null) return a === b;
-  const keys = Object.keys(a) as (keyof TrackedBox)[];
-  return keys.length === Object.keys(b).length && keys.every((k) => a[k] === b[k]);
+  return a === null
+    ? b === null
+    : b !== null && a.top === b.top && a.left === b.left && a.width === b.width && a.height === b.height;
 }
 
 /** The padded box around `el`, cut to its scroll containers and clamped inside the viewport. */
@@ -50,11 +49,11 @@ function boxAround(el: Element): TrackedBox | null {
   };
 }
 
-export interface TrackedRectOptions<B extends TrackedBox = TrackedBox> {
+export interface TrackedRectOptions {
   /** Runs on every measure that found the target, before its box is read (scroll it here). */
   onResolve?: (el: Element) => void;
   /** Fit a custom outline in the same measurement as the reveal, before layout can move the target again. */
-  measure?: (el: Element) => B | null;
+  measure?: (el: Element) => TrackedBox | null;
   /** The overlay itself: mutations inside it never trigger a measure. */
   ignore?: RefObject<HTMLElement | null>;
 }
@@ -65,12 +64,12 @@ export interface TrackedRectOptions<B extends TrackedBox = TrackedBox> {
  * the page, a scroll, or a finished transition, so a still page costs nothing. `key` restarts the
  * tracking and `null` stops it; `resolve` and `onResolve` may change on every render.
  */
-export function useTrackedRect<B extends TrackedBox = TrackedBox>(
+export function useTrackedRect(
   key: string | null,
   resolve: () => Element | null,
-  options: TrackedRectOptions<B> = {},
-): B | null {
-  const [tracked, setTracked] = useState<{ key: string; box: B | null } | null>(null);
+  options: TrackedRectOptions = {},
+): TrackedBox | null {
+  const [tracked, setTracked] = useState<{ key: string; box: TrackedBox | null } | null>(null);
   const resolveRef = useRef(resolve);
   const optionsRef = useRef(options);
   const scheduleRef = useRef<(() => void) | null>(null);
@@ -98,10 +97,9 @@ export function useTrackedRect<B extends TrackedBox = TrackedBox>(
         if (el) targetObserver.observe(el);
         observed = el;
       }
-      const { onResolve, measure } = optionsRef.current;
+      const { onResolve, measure: fit = boxAround } = optionsRef.current;
       if (el) onResolve?.(el);
-      // Without `measure`, `B` is the default `TrackedBox`.
-      const box = el ? (measure ? measure(el) : (boxAround(el) as B | null)) : null;
+      const box = el ? fit(el) : null;
       setTracked((prev) => (!changed && prev?.key === key && sameBox(prev.box, box) ? prev : { key, box }));
     };
     const schedule = () => {
