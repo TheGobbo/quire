@@ -959,6 +959,9 @@ export function CommandPalette() {
     // A full word in the title wins over a partial match ("In-folio" vs "Folios" in French).
     const exact: CommandItem[] = [];
     const named: CommandItem[] = [];
+    // The words as typed, together, win over the same words scattered through the help.
+    const phrase = terms.join(' ');
+    const phrased: CommandItem[] = [];
     const related: CommandItem[] = [];
     for (const { cmd, label, words, text } of haystacks) {
       if (cmd.requiresBook && !hasBook) continue;
@@ -966,9 +969,10 @@ export function CommandPalette() {
       if (cmd.requiresCapability && !capabilities[cmd.requiresCapability]) continue;
       if (terms.every((term) => words.includes(term))) exact.push(cmd);
       else if (terms.every((term) => label.includes(term))) named.push(cmd);
+      else if (text.includes(phrase)) phrased.push(cmd);
       else if (terms.every((term) => text.includes(term))) related.push(cmd);
     }
-    return exact.concat(named, related);
+    return exact.concat(named, phrased, related);
   }, [haystacks, terms, hasBook, hasPdf, capabilities]);
 
   const clampedIdx = Math.min(activeIdx, Math.max(0, filtered.length - 1));
