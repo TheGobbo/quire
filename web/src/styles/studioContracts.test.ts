@@ -253,7 +253,7 @@ describe('L7 dialog dirty-guard and window/document keydown modal-guard contract
     'features/illustrations/IllustrationsDialog.tsx': 'Instant-apply commit-on-blur illustrations dialog (flushes caption on close)',
     'features/illustrations/ReplaceAllDialog.tsx': 'Staged batch replacement preview dialog (apply or discard without local form draft)',
     'features/bookPages/BookPagesDialog.tsx': 'Instant-apply commit-on-blur book pages dialog (flushes text on close) plus overwrite alert',
-    'features/exportManuscript/ExportManuscriptDialog.tsx': 'Stateless manuscript export launcher dialog (no unsaved document edits to discard on close)',
+    'features/exportManuscript/ExportManuscriptDialog.tsx': 'Stateless export launcher dialog (no unsaved document edits to discard on close)',
     'features/panels/FontQuarantine.tsx': 'Confirmation alert dialog for removing a quarantined font',
     'features/landing/FormatGuide.tsx': 'Read-only list of the formats Import accepts',
     'features/landing/TutorialRemovalDialog.tsx': 'Tutorial removal confirmation dialog',

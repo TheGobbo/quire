@@ -1,102 +1,162 @@
 import { copyTextToClipboard } from '@/ui/clipboard';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import type { ExportManuscriptFormat } from '@/client/types';
+import {
+  type KeyboardEvent,
+  type ReactNode,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { useI18n } from '@/i18n';
 import type { ManuscriptDownload } from '@/state/store/types';
 import { QBadge, QButton, scrollElementIntoContainer } from '@/ui';
-import { BookOpen, Check, Code2, Copy, FileEdit, FileText, TriangleAlert } from '@/ui/icons';
 import {
-  EXPORT_FORMATS,
+  BookOpen,
+  Check,
+  Code2,
+  Copy,
+  Download,
+  FileDown,
+  FileEdit,
+  FileText,
+  TriangleAlert,
+} from '@/ui/icons';
+import {
+  type ExportChoice,
   formatExportReportText,
+  isChoiceAvailable,
   localizeExportReportLines,
 } from './exportManuscriptModel';
 import styles from './ExportManuscript.module.css';
 
 export interface ExportFormatCardsProps {
-  format: ExportManuscriptFormat;
+  format: ExportChoice;
   bundleImages: boolean;
   disabled: boolean;
-  onSelect: (format: ExportManuscriptFormat) => void;
+  /** False for an imported PDF: every choice but the `.quire` file shows its reason instead. */
+  canTypeset: boolean;
+  onSelect: (format: ExportChoice) => void;
 }
 
-/** The four export formats as one radiogroup of cards; the arrow keys move the choice. */
-export function ExportFormatCards({ format, bundleImages, disabled, onSelect }: ExportFormatCardsProps) {
+/** The six export choices as one radiogroup of equal cards; the arrow keys move the choice. */
+export function ExportFormatCards({
+  format,
+  bundleImages,
+  disabled,
+  canTypeset,
+  onSelect,
+}: ExportFormatCardsProps) {
   const { t } = useI18n();
-  const groupRef = useRef<HTMLDivElement | null>(null);
+  const cardRefs = useRef(new Map<ExportChoice, HTMLButtonElement>());
 
-  const cards = useMemo(
-    () =>
-      [
-        {
-          id: 'epub',
-          label: t('exportManuscript.format.epub.label'),
-          ext: '.epub',
-          desc: t('exportManuscript.format.epub.desc'),
-          icon: <BookOpen size={16} className={styles.formatIcon} />,
-        },
-        {
-          id: 'docx',
-          label: t('exportManuscript.format.docx.label'),
-          ext: '.docx',
-          desc: t('exportManuscript.format.docx.desc'),
-          icon: <FileText size={16} className={styles.formatIcon} />,
-        },
-        {
-          id: 'markdown',
-          label: t('exportManuscript.format.markdown.label'),
-          ext: bundleImages ? '.md / .zip' : '.md',
-          desc: t('exportManuscript.format.markdown.desc'),
-          icon: <FileEdit size={16} className={styles.formatIcon} />,
-        },
-        {
-          id: 'typst_bundle',
-          label: t('exportManuscript.format.typst.label'),
-          ext: '.zip',
-          desc: t('exportManuscript.format.typst.desc'),
-          icon: <Code2 size={16} className={styles.formatIcon} />,
-        },
-      ] as const,
-    [t, bundleImages],
-  );
+  const cards = useMemo(() => {
+    const manuscriptOff = canTypeset ? undefined : t('tip.exportManuscriptDisabledPdf');
+    const list: {
+      id: ExportChoice;
+      label: string;
+      ext: string;
+      desc: string;
+      icon: ReactNode;
+      /** Why the choice is off for an imported PDF; absent while it can be chosen. */
+      offReason?: string;
+    }[] = [
+      {
+        id: 'quire',
+        label: t('exportManuscript.format.quire.label'),
+        ext: '.quire',
+        desc: t('exportManuscript.format.quire.desc'),
+        icon: <Download size={16} className={styles.formatIcon} />,
+      },
+      {
+        id: 'reading_pdf',
+        label: t('file.exportReadingPdf'),
+        ext: '.pdf',
+        desc: t('tip.readingPdf'),
+        icon: <FileDown size={16} className={styles.formatIcon} />,
+        offReason: canTypeset ? undefined : t('tip.readingPdfDisabledPdf'),
+      },
+      {
+        id: 'epub',
+        label: t('exportManuscript.format.epub.label'),
+        ext: '.epub',
+        desc: t('exportManuscript.format.epub.desc'),
+        icon: <BookOpen size={16} className={styles.formatIcon} />,
+        offReason: manuscriptOff,
+      },
+      {
+        id: 'docx',
+        label: t('exportManuscript.format.docx.label'),
+        ext: '.docx',
+        desc: t('exportManuscript.format.docx.desc'),
+        icon: <FileText size={16} className={styles.formatIcon} />,
+        offReason: manuscriptOff,
+      },
+      {
+        id: 'markdown',
+        label: t('exportManuscript.format.markdown.label'),
+        ext: bundleImages ? '.md / .zip' : '.md',
+        desc: t('exportManuscript.format.markdown.desc'),
+        icon: <FileEdit size={16} className={styles.formatIcon} />,
+        offReason: manuscriptOff,
+      },
+      {
+        id: 'typst_bundle',
+        label: t('exportManuscript.format.typst.label'),
+        ext: '.zip',
+        desc: t('exportManuscript.format.typst.desc'),
+        icon: <Code2 size={16} className={styles.formatIcon} />,
+        offReason: manuscriptOff,
+      },
+    ];
+    return list;
+  }, [t, bundleImages, canTypeset]);
 
-  const handleKeyDown = (idx: number, e: KeyboardEvent<HTMLButtonElement>) => {
+  const choosable = cards.filter((card) => isChoiceAvailable(card.id, canTypeset)).map((c) => c.id);
+
+  const handleKeyDown = (id: ExportChoice, e: KeyboardEvent<HTMLButtonElement>) => {
     if (disabled) return;
-    let nextIdx: number | null = null;
-    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
-      nextIdx = (idx + 1) % EXPORT_FORMATS.length;
-    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
-      nextIdx = (idx - 1 + EXPORT_FORMATS.length) % EXPORT_FORMATS.length;
-    }
-    if (nextIdx === null) return;
+    const step =
+      e.key === 'ArrowRight' || e.key === 'ArrowDown'
+        ? 1
+        : e.key === 'ArrowLeft' || e.key === 'ArrowUp'
+          ? -1
+          : 0;
+    if (step === 0) return;
     e.preventDefault();
-    const nextFmt = EXPORT_FORMATS[nextIdx]!;
-    onSelect(nextFmt);
-    groupRef.current
-      ?.querySelector<HTMLButtonElement>(`[data-testid="export-format-${nextFmt}"]`)
-      ?.focus();
+    const idx = choosable.indexOf(id);
+    const next = choosable[(Math.max(idx, 0) + step + choosable.length) % choosable.length];
+    if (next === undefined) return;
+    onSelect(next);
+    cardRefs.current.get(next)?.focus();
   };
 
   return (
-    <div
-      ref={groupRef}
-      className={styles.formatGrid}
-      role="radiogroup"
-      aria-label={t('exportManuscript.formatHeading')}
-    >
-      {cards.map((card, idx) => {
+    <div className={styles.formatGrid} role="radiogroup" aria-label={t('exportManuscript.formatHeading')}>
+      {cards.map((card) => {
         const selected = format === card.id;
+        const off = !isChoiceAvailable(card.id, canTypeset);
         return (
           <button
             key={card.id}
+            ref={(el) => {
+              if (el) cardRefs.current.set(card.id, el);
+              else cardRefs.current.delete(card.id);
+            }}
             type="button"
             role="radio"
             aria-checked={selected}
+            // An unavailable choice stays hoverable and focusable for its reason tip.
+            aria-disabled={off || undefined}
+            data-q-tip={off ? card.offReason : undefined}
             tabIndex={selected ? 0 : -1}
             disabled={disabled}
             data-testid={`export-format-${card.id}`}
             className={selected ? `${styles.formatCard} ${styles.formatCardSelected}` : styles.formatCard}
-            onClick={() => onSelect(card.id)}
-            onKeyDown={(e) => handleKeyDown(idx, e)}
+            onClick={() => {
+              if (!off) onSelect(card.id);
+            }}
+            onKeyDown={(e) => handleKeyDown(card.id, e)}
           >
             <span className={styles.formatHeader}>
               <span className={styles.formatTitleRow}>

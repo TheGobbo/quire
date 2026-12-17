@@ -562,7 +562,7 @@ export function createUiSlice(
     setExportManuscriptOpen: (open: boolean) =>
       set((s) => {
         if (!open) return closeModalPatch(s, 'exportManuscript');
-        if (!s.structure || !s.capabilities.can_typeset) return s;
+        if (!s.structure) return s;
         return { activeModal: { kind: 'exportManuscript' }, ribbonSheetOpen: false };
       }),
     setPresetDialogOpen: (open: boolean) =>

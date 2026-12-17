@@ -1,15 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import type { ManuscriptExportReport } from '@/client/types';
+import type { ExportManuscriptFormat, ManuscriptExportReport } from '@/client/types';
 import { testCatalogs } from '@/i18n/testCatalogs';
 import {
   buildExportPayload,
+  EXPORT_CHOICES,
+  EXPORT_FORMATS,
   formatExportReportText,
+  isChoiceAvailable,
+  isManuscriptFormat,
   localizeExportReportLines,
   resolveEffectiveScope,
   type ExportManuscriptFormState,
 } from './exportManuscriptModel';
 
-const baseState: ExportManuscriptFormState = {
+const baseState: ExportManuscriptFormState<ExportManuscriptFormat> = {
   format: 'epub',
   scope: 'work',
   volumeId: 2,
@@ -20,6 +24,16 @@ const baseState: ExportManuscriptFormState = {
 };
 
 describe('Export Manuscript model', () => {
+  it('offers the .quire file, the Reading PDF, then every manuscript format', () => {
+    expect([...EXPORT_CHOICES]).toEqual(['quire', 'reading_pdf', ...EXPORT_FORMATS]);
+    expect(EXPORT_CHOICES.filter(isManuscriptFormat)).toEqual([...EXPORT_FORMATS]);
+  });
+
+  it('leaves only the .quire file to an imported PDF and every choice to a manuscript', () => {
+    expect(EXPORT_CHOICES.filter((c) => isChoiceAvailable(c, false))).toEqual(['quire']);
+    expect(EXPORT_CHOICES.filter((c) => isChoiceAvailable(c, true))).toEqual([...EXPORT_CHOICES]);
+  });
+
   it('forces volume scope for typst_bundle while honoring selected scope for manuscript formats', () => {
     expect(resolveEffectiveScope('typst_bundle', 'work')).toBe('volume');
     expect(resolveEffectiveScope('epub', 'work')).toBe('work');
