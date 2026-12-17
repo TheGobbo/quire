@@ -147,11 +147,12 @@ jobs:
           {
             echo "wasm=$(changed crates Cargo.toml Cargo.lock rust-toolchain.toml \
               web/scripts/build-wasm.mjs .github/workflows/ci.yml)"
-            echo "deps=$(changed Cargo.lock deny.toml web/pnpm-lock.yaml .github/workflows/ci.yml)"
+            echo "deps=$(changed Cargo.lock deny.toml web/pnpm-lock.yaml web/pnpm-workspace.yaml \
+              Makefile .github/workflows/ci.yml)"
           } >> "$GITHUB_OUTPUT"
 
   # A new advisory must not fail a pull request that leaves the dependencies alone, so this runs on
-  # pull requests that change them, on manual runs, and before every release.
+  # pull requests that change them or the rules here, on manual runs, and before every release.
   audit:
     needs: changes
     if: needs.changes.outputs.deps == 'true'

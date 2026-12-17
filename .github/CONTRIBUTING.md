@@ -25,7 +25,7 @@ make build     # WASM, Studio UI, and release native binary
 | `make check` | Rust fmt, clippy, tests, the `ts-rs` contract and wasm32 typecheck, then TypeScript, Vitest, ESLint, and maintenance script tests. PR CI runs the same checks and builds `web/dist`. It builds the release WASM and gates its size only when a PR changes `crates/`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `web/scripts/build-wasm.mjs`, or `.github/workflows/ci.yml`; manual runs and release tags always do. |
 | `make ts-bindings` | Regenerate `web/src/client/generated/core.ts` from the types listed in `crates/quire-core/tests/suite/ts_bindings.rs`. Run it after you change one of them, and add a new shared type to that list first. |
 | `make wasm` / `make front` / `make back` | Rebuild one part: the WASM package, `web/dist`, or the native binary (`DEV=1` for debug). `make wasm` fails above the `24.50 MiB` size budget, and `make front` above the first-visit transfer budget. |
-| `make audit` | Check the Rust and web dependencies for security advisories and licenses. Needs [`cargo-deny`](https://github.com/EmbarkStudios/cargo-deny) and the network. Run it before a release: a new advisory stops the release workflow. PR CI runs it only when `Cargo.lock`, `deny.toml`, `web/pnpm-lock.yaml` or `ci.yml` change. To accept an advisory, add it to `deny.toml` (Rust) or `auditConfig` in `web/pnpm-workspace.yaml` (web) with the reason. |
+| `make audit` | Check the Rust and web dependencies for security advisories and licenses. Needs [`cargo-deny`](https://github.com/EmbarkStudios/cargo-deny) and the network. `make release` runs it, because a new advisory stops the release workflow. PR CI runs it only when `Cargo.lock`, `deny.toml`, `web/pnpm-lock.yaml`, `web/pnpm-workspace.yaml`, `Makefile` or `ci.yml` change. To accept an advisory, add it to `deny.toml` (Rust) or `auditConfig` in `web/pnpm-workspace.yaml` (web) with the reason. |
 | `make prune-target` | Prune Cargo `target/` caches unused for `DAYS` (default `7`; `DRY_RUN=1` to preview; run with no active Cargo build). |
 | `make e2e` | Rebuild the WASM, `web/dist`, and the debug binary, then run Playwright against Browser WASM and Local Native, plus the Firefox and WebKit smoke spec. Local only: PR CI does not run it. |
 | `make bench` | Optional. Time import, split, typesetting, imposition, editing and the Studio previews on a 3,000-chapter book in both runtimes, and compare with `scripts/bench-baseline.json`. Takes about 6 minutes on an idle machine. Run it when a change touches one of those paths and before a release. It is not part of `make check` or CI. `ARGS="--core"` skips the Studio, `ARGS="--unlimited"` adds the one-volume stress test, and `ARGS="--update"` records a new baseline after a deliberate change. |
@@ -49,7 +49,8 @@ plain `cargo` for formatting, clippy, WASM checks, CI, and release builds.
 
 [CHANGELOG.md](../CHANGELOG.md) is the one source. When a change is one a binder would notice, say so
 in plain words under `## Unreleased`. `make release` stamps that section with the version and copies it
-into the tag, and the release workflow prints the tag body. It refuses to tag without notes.
+into the tag, and the release workflow prints the tag body. It refuses to tag without notes. Wrap lines
+as you like: GitHub keeps line breaks in a release, so the script joins wrapped lines first.
 
 ## Contract Changes
 
