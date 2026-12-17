@@ -313,6 +313,11 @@ impl TocPlan<'_> {
         self.structure.is_some()
     }
 
+    /// Entries per contents-list level, when the TOC set the structure.
+    pub(crate) fn level_counts(&self) -> Option<&[usize; 6]> {
+        self.structure.as_ref().map(|s| &s.depth_counts)
+    }
+
     /// The TOC kept some headings in-text, which no heading-based split may undo.
     pub(crate) fn keeps_in_text_headings(&self) -> bool {
         self.structure

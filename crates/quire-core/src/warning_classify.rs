@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::images::ImageRole;
+use crate::importer::StructurePolicy;
 use crate::model::{
     ImpositionFormat, NumericBound, PageDirection, PhysicalBook, SourceFormat, TextDirection,
     is_rtl_language,
@@ -637,6 +638,14 @@ pub enum WarningDetail {
         untitled_chapters: usize,
         untitled_parts: usize,
     },
+    /// The chosen `policy` splits at a level the source has nothing at. It was kept as chosen.
+    /// `present_levels` are the levels the source has, in order: heading levels, or
+    /// contents-list levels in an EPUB.
+    ImportPolicyLevelsMissing {
+        format: SourceFormat,
+        policy: StructurePolicy,
+        present_levels: Vec<u8>,
+    },
     EpubRemoteSpineItemOmitted {
         idref: String,
         url: String,
@@ -874,6 +883,7 @@ impl WarningDetail {
             | Self::EditCaptionHidden { .. }
             | Self::ImportNoHeadingsSingleChapter { .. }
             | Self::ImportUntitledHeadings { .. }
+            | Self::ImportPolicyLevelsMissing { .. }
             | Self::EpubRemoteSpineItemOmitted { .. }
             | Self::EpubComplexCssBudgetReached { .. }
             | Self::EpubCssRuleLimitReached { .. }
@@ -1823,6 +1833,47 @@ impl StructuredWarning {
                 split_rule,
                 part_count,
                 chapter_count,
+            }),
+        )
+    }
+
+    pub fn import_policy_levels_missing(
+        format: SourceFormat,
+        policy: StructurePolicy,
+        present_levels: Vec<u8>,
+    ) -> Self {
+        let rule = match policy {
+            StructurePolicy::H1PartsH2Chapters => "level 1 parts, level 2 chapters",
+            StructurePolicy::H1Chapters => "level 1 chapters",
+            StructurePolicy::H2Chapters => "level 2 chapters",
+            StructurePolicy::Auto | StructurePolicy::SingleChapter => "automatic",
+        };
+        let numbers = present_levels
+            .iter()
+            .map(u8::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+        let levels = if present_levels.len() == 1 {
+            format!("level {numbers}")
+        } else {
+            format!("levels {numbers}")
+        };
+        let message = if format == SourceFormat::Epub {
+            format!(
+                "the chosen heading policy ({rule}) needs a contents-list level the book does not have; its contents list has {levels} only"
+            )
+        } else {
+            format!(
+                "the chosen heading policy ({rule}) needs a heading level the file does not have; its headings are at {levels} only"
+            )
+        };
+        Self::new(
+            WarningCode::General,
+            message,
+            Some(WarningDetail::ImportPolicyLevelsMissing {
+                format,
+                policy,
+                present_levels,
             }),
         )
     }
@@ -3316,6 +3367,7 @@ mod tests {
             ("html_structure_policy_ignored", false),
             ("import_missing_image", false),
             ("import_no_headings_single_chapter", false),
+            ("import_policy_levels_missing", false),
             ("import_preformatted_blocks_flattened", false),
             ("import_remote_image_omitted", false),
             ("import_structure_summary", true),
@@ -3765,6 +3817,11 @@ mod tests {
             WarningDetail::ImportUntitledHeadings {
                 untitled_chapters: 3,
                 untitled_parts: 1,
+            },
+            WarningDetail::ImportPolicyLevelsMissing {
+                format: SourceFormat::Markdown,
+                policy: StructurePolicy::H1PartsH2Chapters,
+                present_levels: vec![2, 3],
             },
             WarningDetail::EpubRemoteSpineItemOmitted {
                 idref: "ext".into(),

@@ -10,6 +10,7 @@ import {
   type RangeViolation,
   type SourceFormat,
   type StructuredWarning,
+  type StructurePolicy,
   type WarningDetail,
 } from '@/client/types';
 import { defaultTranslator, type I18nContextValue, type MessageKey, type Translate } from '@/i18n';
@@ -458,6 +459,14 @@ export function formatSourceFormatLabel(format: SourceFormat, t: Translate): str
   const _exhaustive: never = format;
   return String(_exhaustive);
 }
+
+/** The label of each chosen import heading policy, as the import pickers and reports show it. */
+export const STRUCTURE_POLICY_KEYS = {
+  h1_parts_h2_chapters: 'import.structurePolicy.h1_parts_h2_chapters',
+  h1_chapters: 'import.structurePolicy.h1_chapters',
+  h2_chapters: 'import.structurePolicy.h2_chapters',
+  single_chapter: 'import.structurePolicy.single_chapter',
+} as const satisfies Record<Exclude<StructurePolicy, 'auto'>, MessageKey>;
 
 export function formatImportSplitRule(rule: ImportSplitRule, t: Translate): string {
   switch (rule) {
@@ -1048,6 +1057,16 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
         return t('warn.importStructurePartsAndChapters', { format, parts, chapters, rule });
       }
       return t('warn.importStructureChapters', { format, chapters, rule });
+    }
+    case 'import_policy_levels_missing': {
+      const policy = detail.policy === 'auto'
+        ? t('import.structurePolicyAuto')
+        : t(STRUCTURE_POLICY_KEYS[detail.policy]);
+      const levels = detail.present_levels.map((level) => fi(level)).join(', ');
+      const key = detail.format === 'epub'
+        ? 'warn.importPolicyLevelsMissingEpub'
+        : 'warn.importPolicyLevelsMissing';
+      return tp(key, detail.present_levels.length, { policy, levels });
     }
     case 'import_untitled_headings': {
       const { untitled_chapters: chapterCount, untitled_parts: partCount } = detail;

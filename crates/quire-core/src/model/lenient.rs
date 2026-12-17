@@ -175,6 +175,7 @@ macro_rules! lenient_compounds {
 }
 lenient_compounds!(
     Vec<StructuredWarning>,
+    Vec<u8>,
     [usize; 6],
     StructuredWarning,
     StructureDecision,
@@ -189,6 +190,20 @@ impl Compound for Vec<StructuredWarning> {
             out.extend(item.0);
         }
         Ok(Some(out))
+    }
+}
+
+impl Compound for Vec<u8> {
+    fn from_seq<'de, A: SeqAccess<'de>>(mut seq: A) -> Result<Option<Self>, A::Error> {
+        let mut out = Vec::new();
+        let mut ok = true;
+        while let Some(v) = seq.next_element::<Lenient<u8>>()? {
+            match v.0 {
+                Some(n) => out.push(n),
+                None => ok = false,
+            }
+        }
+        Ok(ok.then_some(out))
     }
 }
 
@@ -367,6 +382,8 @@ impl Compound for WarningDetail {
             missing_pages: usize,
             element: String,
             words: usize,
+            policy: StructurePolicy,
+            present_levels: Vec<u8>,
         );
         Ok(match kind.as_deref() {
             Some("epub_drm_detected") => Some(WarningDetail::EpubDrmDetected),
@@ -616,6 +633,16 @@ impl Compound for WarningDetail {
                     _ => None,
                 }
             }
+            Some("import_policy_levels_missing") => match (format, policy, present_levels) {
+                (Some(format), Some(policy), Some(present_levels)) => {
+                    Some(WarningDetail::ImportPolicyLevelsMissing {
+                        format,
+                        policy,
+                        present_levels,
+                    })
+                }
+                _ => None,
+            },
             Some("import_untitled_headings") => match (untitled_chapters, untitled_parts) {
                 (Some(untitled_chapters), Some(untitled_parts)) => {
                     Some(WarningDetail::ImportUntitledHeadings {
