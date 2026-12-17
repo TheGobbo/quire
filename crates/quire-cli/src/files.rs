@@ -400,7 +400,6 @@ impl FileStore {
         inflight_reserved: usize,
     ) -> Result<(String, StoredFile), HostOpError> {
         let now = entry.created_at;
-        let session_id = entry.session_id.as_str();
         let mut removed_paths = Vec::new();
         {
             let mut inner = match self.inner.lock() {
@@ -413,10 +412,10 @@ impl FileStore {
             inner.inflight_bytes = inner.inflight_bytes.saturating_sub(inflight_reserved);
             evict_expired(&mut inner, now, &mut removed_paths);
             let limits = (self.max_files, self.max_total_bytes);
-            let mut victims = select_eviction_victims(&inner, session_id, limits, entry.size);
+            let mut victims = select_eviction_victims(&inner, limits, &entry);
             if victims.as_ref().is_none_or(|v| !v.is_empty()) {
                 forget_missing(&mut inner);
-                victims = select_eviction_victims(&inner, session_id, limits, entry.size);
+                victims = select_eviction_victims(&inner, limits, &entry);
             }
             let Some(victims) = victims else {
                 drop(inner);
@@ -600,9 +599,17 @@ impl Drop for FileStore {
     }
 }
 
-/// Picks the entries to evict so an `incoming`-byte entry from `session_id` fits, or `None` when
-/// it cannot fit without taking another session's unread upload or unfetched output. Expired
-/// entries are already gone. Order, oldest first within each class:
+/// The most of a store limit that one session's outputs may hold: two thirds, rounded up.
+fn share(limit: usize) -> usize {
+    limit - limit / 3
+}
+
+/// Picks the entries to evict so `incoming` fits, or `None` when it cannot fit without taking
+/// another session's unread upload or unfetched output. Expired entries are already gone.
+///
+/// The outputs of one session never hold more than their [`share`] of the store, so a session that does not
+/// fetch its outputs leaves room for the others: its own oldest outputs go first. Then, while
+/// the store is full, oldest first within each class:
 /// 1. the caller's outputs, 2. the caller's consumed uploads, 3. other sessions' fetched outputs,
 /// 4. other sessions' consumed uploads, 5. the caller's unread uploads.
 ///
@@ -611,21 +618,45 @@ impl Drop for FileStore {
 /// closes or the session table reaps it.
 fn select_eviction_victims(
     inner: &StoreInner,
-    session_id: &str,
     (max_files, max_total_bytes): (usize, usize),
-    incoming: usize,
+    incoming: &StoredFile,
 ) -> Option<Vec<String>> {
+    let session_id = incoming.session_id.as_str();
     let mut files = inner.entries.len();
     let mut bytes = inner.total_bytes;
     let fits = |files: usize, bytes: usize| {
-        files < max_files && bytes.saturating_add(incoming) <= max_total_bytes
+        files < max_files && bytes.saturating_add(incoming.size) <= max_total_bytes
     };
+    let is_output = |e: &StoredFile| matches!(e.role, FileRole::Output { .. });
     let mut victims = Vec::new();
+    if is_output(incoming) {
+        let own_outputs: Vec<(&String, usize)> = inner
+            .order
+            .iter()
+            .filter_map(|tok| Some((tok, inner.entries.get(tok)?)))
+            .filter(|(_, e)| e.session_id == session_id && is_output(e))
+            .map(|(tok, e)| (tok, e.size))
+            .collect();
+        let mut own_files = own_outputs.len();
+        let mut own_bytes: usize = own_outputs.iter().map(|(_, size)| size).sum();
+        for (tok, size) in own_outputs {
+            if own_files < share(max_files)
+                && own_bytes.saturating_add(incoming.size) <= share(max_total_bytes)
+            {
+                break;
+            }
+            victims.push(tok.clone());
+            own_files -= 1;
+            own_bytes -= size;
+            files -= 1;
+            bytes = bytes.saturating_sub(size);
+        }
+    }
     if fits(files, bytes) {
         return Some(victims);
     }
     let classes: [&dyn Fn(&StoredFile) -> bool; 5] = [
-        &|e| e.session_id == session_id && matches!(e.role, FileRole::Output { .. }),
+        &|e| e.session_id == session_id && is_output(e),
         &|e| e.session_id == session_id && e.role == FileRole::Upload { consumed: true },
         &|e| e.session_id != session_id && e.role == FileRole::Output { fetched: true },
         &|e| e.session_id != session_id && e.role == FileRole::Upload { consumed: true },
@@ -636,6 +667,9 @@ fn select_eviction_victims(
             let Some(entry) = inner.entries.get(tok).filter(|e| class(e)) else {
                 continue;
             };
+            if victims.contains(tok) {
+                continue;
+            }
             victims.push(tok.clone());
             files -= 1;
             bytes = bytes.saturating_sub(entry.size);
@@ -769,7 +803,12 @@ fn prune_stale_temp_dirs(own_root: &Path) {
 }
 
 fn is_abandoned(dir: &Path, name: &str, meta: &fs::Metadata) -> bool {
-    match fs::File::open(dir.join(OWNER_LOCK_FILE)) {
+    let path = dir.join(OWNER_LOCK_FILE);
+    // Anyone can put a folder here, and opening a pipe named like the lock would wait forever.
+    if fs::symlink_metadata(&path).is_ok_and(|lock| !lock.file_type().is_file()) {
+        return false;
+    }
+    match fs::File::open(path) {
         Ok(lock) => lock.try_lock().is_ok(),
         // Folders from servers that predate the owner lock: fall back to the PID, but only for
         // folders untouched for longer than any entry can live.
@@ -1505,7 +1544,18 @@ mod tests {
                     _ => None,
                 };
                 let after = snapshot(&store);
-                assert!(store.inner.lock().unwrap().entries.len() <= MAX_FILES);
+                {
+                    let inner = store.inner.lock().unwrap();
+                    assert!(inner.entries.len() <= MAX_FILES);
+                    // A session that fetches nothing still leaves room for the others.
+                    let outputs = || {
+                        inner.entries.values().filter(|e| {
+                            e.session_id == sid && matches!(e.role, FileRole::Output { .. })
+                        })
+                    };
+                    assert!(outputs().count() <= share(MAX_FILES));
+                    assert!(outputs().map(|e| e.size).sum::<usize>() <= share(MAX_BYTES));
+                }
                 if folder_removed {
                     continue;
                 }
@@ -1610,6 +1660,16 @@ mod tests {
         let killed = dir("killed");
         drop(create_owner_lock(&killed).unwrap());
         let unlocked_fresh = dir("fresh");
+        // Another user can put anything here: opening a pipe would wait for a writer forever.
+        #[cfg(unix)]
+        let piped = {
+            let piped = dir("piped");
+            let made = std::process::Command::new("mkfifo")
+                .arg(piped.join(OWNER_LOCK_FILE))
+                .status();
+            assert!(made.is_ok_and(|status| status.success()));
+            piped
+        };
 
         let store = FileStore::new().unwrap();
         assert!(
@@ -1622,6 +1682,11 @@ mod tests {
             "a folder too new to have its lock is kept"
         );
         assert!(store.root_dir().is_dir());
+        #[cfg(unix)]
+        {
+            assert!(piped.is_dir(), "a folder with no real lock is left alone");
+            let _ = fs::remove_dir_all(&piped);
+        }
 
         drop(held);
         prune_stale_temp_dirs(store.root_dir());
