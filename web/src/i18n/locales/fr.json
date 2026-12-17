@@ -1994,6 +1994,8 @@
   "warn.epubLegacyEncoding": "« {path} » contenait des octets hors UTF-8 et a été décodé en Windows-1252 / Latin-1.",
   "warn.epubDuplicateSpineItem": "L'ordre de lecture EPUB répète l'élément « {idref} » ; le contenu de chapitre en double a été importé.",
   "warn.epubMissingSpineFile": "Le fichier « {path} » de l'ordre de lecture EPUB est absent de l'archive et a été ignoré.",
+  "warn.importTextHiddenByUnclosedTag.one": "{count} mot manque dans « {path} » : une balise <{element}> placée avant n'est jamais fermée. Fermez-la dans le fichier et importez-le à nouveau.",
+  "warn.importTextHiddenByUnclosedTag.other": "{count} mots manquent dans « {path} » : une balise <{element}> placée avant n'est jamais fermée. Fermez-la dans le fichier et importez-le à nouveau.",
   "warn.epubUnknownSpineIdref": "L'élément « {idref} » de l'ordre de lecture EPUB est absent du manifeste du paquet et a été ignoré.",
   "warn.epubStructurePolicyIgnored": "La règle du chapitre unique ne s'applique pas à l'EPUB ; la table des matières a fixé les chapitres.",
   "warn.epubStructurePolicyWithoutToc": "Le livre n'a pas de table des matières, la règle de structure choisie n'a donc pas été appliquée.",

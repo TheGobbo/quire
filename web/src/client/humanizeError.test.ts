@@ -814,6 +814,8 @@ describe('humanizeError', () => {
       { kind: 'epub_unrecognized_direction', value: 'btt' },
       { kind: 'epub_unrecognized_writing_mode', value: 'sideways-lr' },
       { kind: 'epub_malformed_data_image', path: 'OEBPS/ch1.xhtml' },
+      { kind: 'import_text_hidden_by_unclosed_tag', path: 'OEBPS/ch1.xhtml', element: 'script', words: 1 },
+      { kind: 'import_text_hidden_by_unclosed_tag', path: 'OEBPS/ch1.xhtml', element: 'style', words: 2400 },
       { kind: 'import_remote_image_omitted', path: 'OEBPS/ch1.xhtml', url: 'https://example.test/a.png' },
       { kind: 'import_missing_image', path: 'OEBPS/ch1.xhtml', image_path: 'images/fig1.png' },
       { kind: 'markdown_local_image_omitted', path: './images/plate.png' },

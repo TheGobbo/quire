@@ -365,6 +365,8 @@ impl Compound for WarningDetail {
             supported_version: u32,
             page: usize,
             missing_pages: usize,
+            element: String,
+            words: usize,
         );
         Ok(match kind.as_deref() {
             Some("epub_drm_detected") => Some(WarningDetail::EpubDrmDetected),
@@ -421,6 +423,16 @@ impl Compound for WarningDetail {
             Some("epub_malformed_data_image") => {
                 path.map(|path| WarningDetail::EpubMalformedDataImage { path })
             }
+            Some("import_text_hidden_by_unclosed_tag") => match (path, element, words) {
+                (Some(path), Some(element), Some(words)) => {
+                    Some(WarningDetail::ImportTextHiddenByUnclosedTag {
+                        path,
+                        element,
+                        words,
+                    })
+                }
+                _ => None,
+            },
             Some("import_remote_image_omitted" | "epub_remote_image_omitted") => path
                 .zip(url)
                 .map(|(path, url)| WarningDetail::ImportRemoteImageOmitted { path, url }),

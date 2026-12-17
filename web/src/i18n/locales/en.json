@@ -1994,6 +1994,8 @@
   "warn.epubLegacyEncoding": "\"{path}\" contained non-UTF-8 bytes and was decoded as Windows-1252 / Latin-1.",
   "warn.epubDuplicateSpineItem": "EPUB reading order repeats item \"{idref}\"; duplicate chapter content was imported.",
   "warn.epubMissingSpineFile": "EPUB reading-order file \"{path}\" is missing from the archive and was skipped.",
+  "warn.importTextHiddenByUnclosedTag.one": "{count} word in \"{path}\" is missing: a <{element}> tag before it is never closed. Close it in the file and import again.",
+  "warn.importTextHiddenByUnclosedTag.other": "{count} words in \"{path}\" are missing: a <{element}> tag before them is never closed. Close it in the file and import again.",
   "warn.epubUnknownSpineIdref": "EPUB reading-order item \"{idref}\" is not in the package manifest and was skipped.",
   "warn.epubStructurePolicyIgnored": "The single-chapter rule does not apply to EPUB; the table of contents set the chapters.",
   "warn.epubStructurePolicyWithoutToc": "The book has no contents list, so the chosen structure rule was not applied.",

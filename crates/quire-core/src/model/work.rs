@@ -550,7 +550,7 @@ pub fn count_script_words(text: &str) -> usize {
 /// the next (`un<em>believ</em>able`), and a book report counts every paragraph, so the pieces
 /// are read in place and never joined into one string.
 #[derive(Default)]
-struct ScriptWordCounter {
+pub struct ScriptWordCounter {
     words: usize,
     in_token: bool,
     cjk_chars: usize,
@@ -559,7 +559,7 @@ struct ScriptWordCounter {
 }
 
 impl ScriptWordCounter {
-    fn push(&mut self, text: &str) {
+    pub fn push(&mut self, text: &str) {
         for ch in text.chars() {
             if ch.is_whitespace() {
                 self.end_token();
@@ -593,7 +593,7 @@ impl ScriptWordCounter {
         };
     }
 
-    fn finish(mut self) -> usize {
+    pub fn finish(mut self) -> usize {
         self.end_token();
         self.words
     }

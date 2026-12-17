@@ -330,6 +330,15 @@ impl Importer for EpubImporter {
             }
             unclosed_note_defs_at_eof =
                 unclosed_note_defs_at_eof.saturating_add(doc_meta.unclosed_note_defs_at_eof);
+            if let Some(hidden) = doc_meta.hidden_by_unclosed {
+                import_warnings.push_structured_with(|| {
+                    StructuredWarning::import_text_hidden_by_unclosed_tag(
+                        short_path(&item.path).into_owned(),
+                        hidden.element.into(),
+                        hidden.words,
+                    )
+                });
+            }
             let has_prose_blocks = sections.iter().any(|s| {
                 s.blocks.iter().any(|b| {
                     matches!(

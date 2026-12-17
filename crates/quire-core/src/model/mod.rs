@@ -54,9 +54,9 @@ pub(crate) use page_range::{PageRangeSegment, RangeLimit, expand_page_range};
 pub use work::{
     Asset, AssetId, AssetStore, Block, Caption, ChapterLabelWord, ChapterNumbers, Inline,
     LiteraryNode, MAX_TREE_DEPTH, NodeId, NodeKind, OrderedListStyle, PlainInlineSpan,
-    PlainSpanKind, SourceFormat, TextAlign, Work, WorkMetadata, auto_exclusion_reason,
-    collect_plain_inline_spans, count_inline_words, count_script_words, has_visible_text,
-    image_source_caption, is_auto_excluded_boilerplate, is_short_figure_caption,
+    PlainSpanKind, ScriptWordCounter, SourceFormat, TextAlign, Work, WorkMetadata,
+    auto_exclusion_reason, collect_plain_inline_spans, count_inline_words, count_script_words,
+    has_visible_text, image_source_caption, is_auto_excluded_boilerplate, is_short_figure_caption,
 };
 pub(crate) use work::{boilerplate_sample, format_image_plain_text};
 

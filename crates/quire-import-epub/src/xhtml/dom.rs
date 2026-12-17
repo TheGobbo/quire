@@ -56,6 +56,12 @@
 //!
 //! Each element records whether its own end tag closed it, so later passes can tell a closed
 //! `<table>` from one that the document left open.
+//!
+//! A raw-text element (`<script>`, `<style>`, `<title>`, `<noscript>`) that its own end tag does
+//! not close hides what follows it until the rules above end it, which may be the end of the
+//! file. In HTML its content is raw text, so the words after a tag inside it are text the
+//! missing end tag hid. Words before the first tag cannot be told from its own content and are
+//! not counted. `Built::hidden_by_unclosed` holds the count so the import can report it.
 
 use std::collections::BTreeMap;
 
@@ -64,6 +70,7 @@ use quick_xml::events::{BytesStart, Event};
 
 use quire_core::importer::ImportError;
 use quire_core::importer::budget::ImportContentBudget;
+use quire_core::model::ScriptWordCounter;
 use quire_core::policy::{MAX_NESTING_DEPTH, MAX_REOPENED_FORMATTING_PER_NAME};
 
 use crate::opf::{format_xml_error, local_name};
@@ -391,6 +398,38 @@ pub(super) struct Built {
     pub(super) error: Option<String>,
     /// Number of times formatting closed across a block boundary was reopened as copies.
     pub(super) reopened_formatting: usize,
+    /// Text that raw-text elements without their own end tag hid, if any.
+    pub(super) hidden_by_unclosed: Option<HiddenText>,
+}
+
+/// Words that raw-text elements left open hid from the flow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct HiddenText {
+    /// The first such element, as written in the source (`script`, `style`, ...).
+    pub(crate) element: &'static str,
+    pub(crate) words: usize,
+}
+
+/// An open raw-text element that no pruned element encloses, and what has come inside it.
+struct RawWatch {
+    /// Its index on the open-element stack.
+    depth: usize,
+    node: NodeId,
+    element: &'static str,
+    /// A start tag came inside it, so the text from here on was meant to follow it.
+    saw_markup: bool,
+    words: ScriptWordCounter,
+}
+
+/// The elements whose content is raw text in HTML, as their source name.
+fn raw_text_name(tag: Tag) -> Option<&'static str> {
+    match tag {
+        Tag::Script => Some("script"),
+        Tag::Style => Some("style"),
+        Tag::Title => Some("title"),
+        Tag::Noscript => Some("noscript"),
+        _ => None,
+    }
 }
 
 /// Open elements at most, so a deeper element's leaf sits at `MAX_NESTING_DEPTH`.
@@ -459,6 +498,8 @@ struct Builder {
     reopen: Vec<NodeId>,
     /// Count of formatting reopen events during tree construction.
     reopened_formatting: usize,
+    raw_watch: Option<RawWatch>,
+    hidden_by_unclosed: Option<HiddenText>,
 }
 
 /// Builds the tree of one document, charging every start and empty tag, every stray end
@@ -491,6 +532,8 @@ impl Builder {
             pruned_overflow: None,
             reopen: Vec::new(),
             reopened_formatting: 0,
+            raw_watch: None,
+            hidden_by_unclosed: None,
         }
     }
 
@@ -564,6 +607,7 @@ impl Builder {
         for open in self.stack.iter().map(|o| o.node).chain(self.deep) {
             self.dom.node_mut(open).set_flag(OPEN_AT_EOF);
         }
+        self.end_raw_watch();
         self.dom.nodes.shrink_to_fit();
         self.dom.strings.shrink_to_fit();
         self.dom.attrs.shrink_to_fit();
@@ -572,7 +616,24 @@ impl Builder {
             dom: self.dom,
             error,
             reopened_formatting: self.reopened_formatting,
+            hidden_by_unclosed: self.hidden_by_unclosed,
         }
+    }
+
+    /// Records the words the watched raw-text element hid, unless its own end tag closed it.
+    fn end_raw_watch(&mut self) {
+        let Some(watch) = self.raw_watch.take() else {
+            return;
+        };
+        let words = watch.words.finish();
+        if words == 0 || self.dom.closed_by_end_tag(watch.node) {
+            return;
+        }
+        let hidden = self.hidden_by_unclosed.get_or_insert(HiddenText {
+            element: watch.element,
+            words: 0,
+        });
+        hidden.words = hidden.words.saturating_add(words);
     }
 
     fn in_pruned(&self) -> bool {
@@ -693,6 +754,9 @@ impl Builder {
         if len >= self.stack.len() {
             return;
         }
+        if self.raw_watch.as_ref().is_some_and(|w| w.depth >= len) {
+            self.end_raw_watch();
+        }
         for open in self.stack.drain(len..) {
             let count = &mut self.open_names[open.name as usize];
             *count -= 1;
@@ -724,6 +788,9 @@ impl Builder {
         let qname = e.name();
         let name = ascii_lowercase(local_name(qname.as_ref()));
         let tag = Tag::from_name(&name);
+        if let Some(watch) = &mut self.raw_watch {
+            watch.saw_markup = true;
+        }
         if self.pruned_overflow.is_some() {
             if !self_closed && !tag.is_void() {
                 self.overflow += 1;
@@ -809,8 +876,18 @@ impl Builder {
         if tag == Tag::Head {
             self.head = Some(self.stack.len());
         }
-        let in_pruned = self.in_pruned() || self.dom.pruned(node);
+        let enclosed = self.in_pruned();
+        let in_pruned = enclosed || self.dom.pruned(node);
         self.push(node, tag, name_id, in_svg, in_pruned);
+        if let Some(element) = raw_text_name(tag).filter(|_| !enclosed) {
+            self.raw_watch = Some(RawWatch {
+                depth: self.stack.len() - 1,
+                node,
+                element,
+                saw_markup: false,
+                words: ScriptWordCounter::default(),
+            });
+        }
         Ok(())
     }
 
@@ -1041,6 +1118,14 @@ impl Builder {
     }
 
     fn text(&mut self, txt: &str, budget: &mut ImportContentBudget) -> Result<(), ImportError> {
+        if let Some(watch) = self.raw_watch.as_mut().filter(|w| w.saw_markup)
+            // Text in an element pruned on its own never reaches the flow, end tag or not.
+            && self.stack[watch.depth + 1..]
+                .iter()
+                .all(|o| !self.dom.pruned(o.node))
+        {
+            watch.words.push(txt);
+        }
         if txt.is_empty() || self.pruned_overflow.is_some() {
             return Ok(());
         }
@@ -1569,5 +1654,63 @@ mod tests {
             .map(|c| built.dom.text(c))
             .collect();
         assert_eq!(text_children, vec!["xyz"]);
+    }
+
+    /// Every word that a missing raw-text end tag keeps out of the flow after a tag is reported,
+    /// and nothing is reported when the flow lost no words. The loss is what the same file with
+    /// the end tag written in brings to the flow and this one does not.
+    #[test]
+    fn an_unclosed_raw_text_element_reports_every_word_it_hides() {
+        fn flow_words(dom: &Dom, n: NodeId, words: &mut ScriptWordCounter) {
+            for child in dom.children(n) {
+                if dom.is_text(child) {
+                    words.push(dom.text(child));
+                    words.push(" ");
+                } else if !dom.pruned(child) {
+                    flow_words(dom, child, words);
+                }
+            }
+        }
+        fn read(xhtml: &str) -> (usize, Option<HiddenText>) {
+            let built = build(xhtml, "t.xhtml", &mut ImportContentBudget::new()).unwrap();
+            let mut words = ScriptWordCounter::default();
+            flow_words(&built.dom, ROOT, &mut words);
+            (words.finish(), built.hidden_by_unclosed)
+        }
+        // `{raw}` stands where the element opens, `{end}` where its end tag belongs.
+        let contexts = [
+            "<html><head>{raw}var a = 1;{end}<meta charset=\"utf-8\"/>\n<body><p>One two three</p>\n<p>four</p></body></html>",
+            "<html><head>{raw}var a = 1;{end}</head><body><p>One two</p></body></html>",
+            "<html><head><title>T</title>{raw}x{end}\n<link rel=\"a\"/>\n</head><body><p>One</p></body></html>",
+            "<html><body><p>Lead</p>\n{raw}var a = 1;{end}\n<p>One two three</p>\n<p>four <script>x y</script>five</p></body></html>",
+            "<html><body><div><p>Lead</p>\n{raw}p {{}}{end}\n<p>One two</p>\n<p>three</p></div>\n<p>After</p></body></html>",
+            "<html><body><p>Lead {raw}x{end} <em>tail</em> end</p>\n<p>One two</p></body></html>",
+            "<html><body><p>Lead</p>\n{raw}x{end}</body></html>",
+            "<html><body><p>Lead</p>\n{raw}x{end}\n<p>Ends in the open \u{4e00}\u{4e8c}\u{4e09}\u{56db}",
+        ];
+        let mut reported = 0;
+        for element in ["script", "style", "title", "noscript"] {
+            for context in contexts {
+                let fill = |end: &str| {
+                    context
+                        .replace("{raw}", &format!("<{element}>"))
+                        .replace("{end}", end)
+                        .replace("{{}}", "{}")
+                };
+                let (closed_words, closed_hidden) = read(&fill(&format!("</{element}>")));
+                let (open_words, open_hidden) = read(&fill(""));
+                assert_eq!(closed_hidden, None, "{element} in {context}");
+                let lost = closed_words - open_words;
+                let expected = (lost > 0).then_some(HiddenText {
+                    element,
+                    words: lost,
+                });
+                assert_eq!(open_hidden, expected, "{element} in {context}");
+                reported += usize::from(expected.is_some());
+            }
+        }
+        assert!(reported >= 12, "only {reported} cases hid text");
+        // Text before the first tag inside the element cannot be told from its own content.
+        assert_eq!(read("<p>Lead <script>x tail</p>").1, None);
     }
 }
