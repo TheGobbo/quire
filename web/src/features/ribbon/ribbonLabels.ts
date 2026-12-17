@@ -25,19 +25,19 @@ const SHY_WORDS: Record<string, Readonly<Record<string, string>>> = {
  * space so they move down together instead of dangling at the end of line 1.
  */
 const KEEP_PHRASES: Record<string, readonly string[]> = {
-  en: ['& Replace'],
-  de: ['& Ersetzen'],
-  es: ['de imposición', 'de lectura', 'y reemplazar', 'del libro'],
+  en: ['& Replace', '& Ornaments'],
+  de: ['& Ersetzen', '& Ornamente'],
+  es: ['de imposición', 'y reemplazar', 'y ornamentos', 'del libro'],
   fr: [
     'un fichier',
     'des cahiers',
-    'de lecture',
     'et remplacer',
+    'et fleurons',
     'le livre',
     'les livres',
     'du livre',
   ],
-  pt: ['de imposição', 'de cadernos', 'de leitura', 'e substituir', 'do livro'],
+  pt: ['de imposição', 'de cadernos', 'e substituir', 'e ornamentos', 'do livro'],
 };
 
 export interface FormattedRibbonLabel {

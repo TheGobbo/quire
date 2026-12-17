@@ -1,11 +1,9 @@
 import {
   Assets,
   BookMarked,
-  Download,
   FileDown,
   FolderOpen,
   GraduationCap,
-  Package,
   Replace,
   Save,
   SlidersHorizontal,
@@ -17,22 +15,19 @@ import { QButton, QToolbar, QToolbarGroup, QToolbarSeparator } from '@/ui';
 import { ribbonCmdProps } from './ribbonLabels';
 
 export function FileTab({ onOpen }: { onOpen: () => void }) {
-  const { locale, t, tp } = useI18n();
+  const { locale, t } = useI18n();
   const cmdLabel = (label: string) => ribbonCmdProps(label, locale);
   const {
     hasProject,
     canTypeset,
     isLocalBookshelf,
-    textDraftCount,
     saveProject,
     savingProject,
-    exportArchive,
     setExportManuscriptOpen,
     setPresetDialogOpen,
     setReplaceSourceOpen,
     setBookshelfOpen,
     setAssetsOpen,
-    requestExportPdf,
     requestTutorial,
     requestCloseProject,
     structuralBusy,
@@ -40,16 +35,13 @@ export function FileTab({ onOpen }: { onOpen: () => void }) {
     hasProject: s.structure !== null,
     canTypeset: s.capabilities.can_typeset,
     isLocalBookshelf: s.runtime?.capabilities.bookshelf ?? false,
-    textDraftCount: Object.keys(s.textDrafts).length,
     saveProject: s.saveProject,
     savingProject: s.savingProject,
-    exportArchive: s.exportArchive,
     setExportManuscriptOpen: s.setExportManuscriptOpen,
     setPresetDialogOpen: s.setPresetDialogOpen,
     setReplaceSourceOpen: s.setReplaceSourceOpen,
     setBookshelfOpen: s.setBookshelfOpen,
     setAssetsOpen: s.setAssetsOpen,
-    requestExportPdf: s.requestExportPdf,
     requestTutorial: s.requestTutorial,
     requestCloseProject: s.requestCloseProject,
     structuralBusy: s.structuralBusy,
@@ -74,6 +66,14 @@ export function FileTab({ onOpen }: { onOpen: () => void }) {
         />
         <QButton
           variant="ribbon"
+          icon={<BookMarked />}
+          title={t(isLocalBookshelf ? 'tip.bookshelf' : 'tip.browserShelf')}
+          testId="ribbon-open-bookshelf"
+          onClick={() => setBookshelfOpen(true)}
+          {...cmdLabel(t('file.bookshelfOpen'))}
+        />
+        <QButton
+          variant="ribbon"
           icon={<GraduationCap />}
           title={t('tip.tutorial')}
           disabled={structuralBusy}
@@ -85,7 +85,7 @@ export function FileTab({ onOpen }: { onOpen: () => void }) {
 
       <QToolbarSeparator />
 
-      <QToolbarGroup label={t('file.group.book')} disabled={!hasProject}>
+      <QToolbarGroup label={t('file.group.saveExport')} disabled={!hasProject}>
         <QButton
           variant="ribbon"
           icon={<Save />}
@@ -96,19 +96,21 @@ export function FileTab({ onOpen }: { onOpen: () => void }) {
           onClick={saveProject}
           {...cmdLabel(t('common.save'))}
         />
+        {/* An imported PDF opens it too: the .quire file is the one choice left to it. */}
         <QButton
           variant="ribbon"
-          icon={<Download />}
-          title={
-            textDraftCount > 0
-              ? `${t('tip.exportArchive')} (${tp('edit.unsavedDraftsExcluded', textDraftCount)})`
-              : t('tip.exportArchive')
-          }
+          icon={<FileDown />}
+          title={t('tip.export')}
           disabled={!hasProject}
-          testId="ribbon-export-archive"
-          onClick={exportArchive}
-          {...ribbonCmdProps(t('bookshelf.downloadQuire'), locale, t('file.exportArchive'))}
+          testId="ribbon-export"
+          onClick={() => setExportManuscriptOpen(true)}
+          {...cmdLabel(t('file.export'))}
         />
+      </QToolbarGroup>
+
+      <QToolbarSeparator />
+
+      <QToolbarGroup label={t('file.group.book')} disabled={!hasProject}>
         <QButton
           variant="ribbon"
           icon={<Replace />}
@@ -133,25 +135,11 @@ export function FileTab({ onOpen }: { onOpen: () => void }) {
         />
         <QButton
           variant="ribbon"
-          icon={<FileDown />}
-          title={!canTypeset && hasProject ? t('tip.readingPdfDisabledPdf') : t('tip.readingPdf')}
-          disabled={!hasProject || !canTypeset}
-          testId="ribbon-export-reading-pdf"
-          onClick={() => void requestExportPdf('reading')}
-          {...cmdLabel(t('file.exportReadingPdf'))}
-        />
-        <QButton
-          variant="ribbon"
-          icon={<Package />}
-          title={
-            !canTypeset && hasProject
-              ? t('tip.exportManuscriptDisabledPdf')
-              : t('tip.exportManuscript')
-          }
-          disabled={!hasProject || !canTypeset}
-          testId="ribbon-export-manuscript"
-          onClick={() => setExportManuscriptOpen(true)}
-          {...cmdLabel(t('file.exportManuscript'))}
+          icon={<Assets />}
+          title={t('tip.assets')}
+          testId="ribbon-manage-assets"
+          onClick={() => setAssetsOpen(true)}
+          {...cmdLabel(t('file.manageAssets'))}
         />
         <QButton
           variant="ribbon"
@@ -161,27 +149,6 @@ export function FileTab({ onOpen }: { onOpen: () => void }) {
           testId="ribbon-close-book"
           onClick={requestCloseProject}
           {...cmdLabel(t('file.closeBook'))}
-        />
-      </QToolbarGroup>
-
-      <QToolbarSeparator />
-
-      <QToolbarGroup label={t('file.group.library')}>
-        <QButton
-          variant="ribbon"
-          icon={<BookMarked />}
-          title={t(isLocalBookshelf ? 'tip.bookshelf' : 'tip.browserShelf')}
-          testId="ribbon-open-bookshelf"
-          onClick={() => setBookshelfOpen(true)}
-          {...cmdLabel(t('file.bookshelfOpen'))}
-        />
-        <QButton
-          variant="ribbon"
-          icon={<Assets />}
-          title={t('tip.assets')}
-          testId="ribbon-manage-assets"
-          onClick={() => setAssetsOpen(true)}
-          {...cmdLabel(t('file.manageAssets'))}
         />
       </QToolbarGroup>
     </QToolbar>
