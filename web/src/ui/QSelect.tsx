@@ -12,7 +12,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@ui-sdk/react/select';
-import { useId, useState } from 'react';
+import { useState } from 'react';
 import { Check, ChevronDown } from './icons';
 import { useToolbarContext } from './QToolbar';
 import { useCtrlWheelStep } from './scroll';
@@ -23,11 +23,6 @@ export interface QSelectOption<T extends string = string> {
   label: string;
   disabled?: boolean;
   group?: string;
-  /**
-   * What choosing this option does beyond its label. The field's help adds it while this option
-   * is selected; the open list shows labels only.
-   */
-  note?: string;
 }
 
 interface QSelectSection<T extends string> {
@@ -110,19 +105,13 @@ export function QSelect<T extends string = string>({
   const visibleLabel = label ?? (inSheet ? ariaLabel : undefined);
   const effectiveCompact = inSheet ? false : compact;
   const effectiveMinWidth = inSheet ? undefined : minWidth;
-  const selected = options.find((opt) => opt.value === value);
-  const selectedLabel = selected?.label;
-  const fieldTip =
+  const selectedLabel = options.find((opt) => opt.value === value)?.label;
+  const tip =
     userText && selectedLabel
       ? title
         ? `${title} · ${selectedLabel}`
         : selectedLabel
       : title;
-  // The help says what the field does, then what the selected option does. It never describes
-  // another option. A screen reader hears the note as the trigger's description.
-  const note = selected?.note;
-  const noteId = useId();
-  const tip = note ? (fieldTip ? `${fieldTip} ${note}` : note) : fieldTip;
 
   // Ctrl + wheel steps one enabled option per notch (up = previous, down = next) without wrap-around,
   // only while the pointer is on the trigger and the select is enabled.
@@ -179,7 +168,6 @@ export function QSelect<T extends string = string>({
         <SelectTrigger
           ref={setTriggerEl}
           aria-label={ariaLabel ?? label}
-          aria-describedby={note ? noteId : undefined}
           data-testid={testId}
           data-q-user-text={userText ? '' : undefined}
           className={`${styles.selectTrigger} ${effectiveCompact ? styles.selectTriggerSm : ''}`}
@@ -198,7 +186,6 @@ export function QSelect<T extends string = string>({
           )}
           <ChevronDown size={13} aria-hidden="true" />
         </SelectTrigger>
-        {note && <span id={noteId} className="q-sr-only">{note}</span>}
         <SelectContent
           className={styles.selectContent}
           data-q-slot="select-content"

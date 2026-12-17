@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { warningActionsFor } from '@/features/panels/inspectorWarnings';
-import { defaultTranslator } from '@/i18n';
+import { createTranslator, defaultTranslator, type LocaleMessages } from '@/i18n';
 import { walkShownFields } from '@/ui/options/useOptionsState';
 import { makeTestVolumeSettings, TEST_CONTRACT_BOUNDS } from '@/state/store/testFixtures';
 import {
@@ -36,7 +36,11 @@ const noopText = {
   cancel: () => {},
 };
 
-function makeBookSections(bookHasGroups = false, language = makeTestVolumeSettings().language ?? null) {
+function makeBookSections(
+  bookHasGroups = false,
+  language = makeTestVolumeSettings().language ?? null,
+  translate: Pick<ReturnType<typeof createTranslator>, 't' | 'tp'> = { t: (k) => k, tp: (k) => k },
+) {
   const settings = makeTestVolumeSettings();
   const values: BookOptionsFormValues = { ...settings.layout, toc: settings.toc };
   const sections = buildBookOptionsSections({
@@ -56,8 +60,8 @@ function makeBookSections(bookHasGroups = false, language = makeTestVolumeSettin
     inkField: noopText,
     sceneBreakField: noopText,
     tocTitleField: noopText,
-    t: (k) => k,
-    tp: (k) => k,
+    t: translate.t,
+    tp: translate.tp,
     onOpenAssets: () => {},
     onOpenBookPages: () => {},
   });
@@ -119,6 +123,15 @@ describe('Book Options definition contract', () => {
     expect(res.violations).toEqual([]);
     expect(res.boundKeys.length).toBeGreaterThanOrEqual(14);
   });
+
+  const catalogs = import.meta.glob<{ default: LocaleMessages }>('../../i18n/locales/*.json', { eager: true });
+  it.each(Object.entries(catalogs).map(([file, catalog]) => [file.split('/').at(-1)!.replace('.json', ''), catalog.default] as const))(
+    'keeps each select help free of its own option names in %s',
+    (locale, messages) => {
+      const { sections, values } = makeBookSections(false, undefined, createTranslator(locale, messages));
+      expect(verifyOptionsHelp(sections, values)).toEqual([]);
+    },
+  );
 
   it('explains every built-in control and keeps body type on the Typeset tab', () => {
     const { sections, values } = makeBookSections();
