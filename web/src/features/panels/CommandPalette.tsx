@@ -38,7 +38,7 @@ export type BinderyMark = 'fold' | 'trim' | 'collation';
 
 /**
  * The bindery mark a search names: by its English name, or by a word its names in the locale
- * start with (the switch's label, and for collation the trade term its help gives). Trim when
+ * start with (the switch's label, and for collation its plain name). Trim when
  * the search names none.
  */
 export function binderyMarkFor(terms: readonly string[], names: Record<BinderyMark, readonly string[]>): BinderyMark {
@@ -509,15 +509,15 @@ export function CommandPalette() {
         label: t('palette.cmd.marks.label'),
         group: gImpose,
         hint: t('palette.cmd.marks.hint'),
-        // The collation switch is labelled in hobby words; its trade term still finds it.
-        keywords: `fold marks trim marks collation marks bindery crop cut guides ${t('impose.collationMarksTerm')}`,
+        // The collation switch keeps its short trade word; its plain name finds it too.
+        keywords: `fold marks trim marks collation marks bindery crop cut guides ${t('impose.collationMarksPlain')}`,
         requiresBook: true,
         run: (terms) => {
           // Keep a single Bindery marks result, but aim it at the mark the user named.
           const mark = binderyMarkFor(terms, {
             fold: [t('impose.foldMarks')],
             trim: [t('impose.trimMarks')],
-            collation: [t('impose.collationMarks'), t('impose.collationMarksTerm')],
+            collation: [t('impose.collationMarks'), t('impose.collationMarksPlain')],
           });
           const selectors = {
             fold: '[data-testid="switch-fold-marks-dialog"]',
