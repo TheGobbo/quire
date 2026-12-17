@@ -185,7 +185,7 @@ test.describe('Book Options code font', () => {
 });
 
 test.describe('Informational import notes are not warnings', () => {
-  test('a pandoc-style EPUB shows no warning and exports without a preflight, while the Inspector lists its notes', async ({
+  test('a pandoc-style EPUB shows no warning and downloads its Reading PDF without a check, while the Inspector lists its notes', async ({
     page,
   }) => {
     await openStudio(page, { width: 1366, height: 768 });
@@ -256,7 +256,7 @@ test.describe('Informational import notes are not warnings', () => {
     await page.getByTestId('ribbon-export-reading-pdf').click();
     const preflight = page.getByTestId('export-preflight-dialog');
     await expect(preflight).toBeVisible({ timeout: 60_000 });
-    await expect(preflight).toContainText('U+E000');
+    await expect(page.getByTestId('preflight-findings')).toContainText(/1\s*layout or binding warning/);
     await page.keyboard.press('Escape');
     await expect(preflight).toBeHidden();
 

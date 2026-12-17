@@ -1,5 +1,7 @@
 import { buildMonochromePng, buildSampleEpub, buildSamplePdf, buildSamplePng } from './fixtures';
-import { importEpubFromWelcome, importPdfFromWelcome, openOptionsSection, openStudio, readDownloadBuffer } from './helpers';
+import {
+  confirmPrintCheck, importEpubFromWelcome, importPdfFromWelcome, openOptionsSection, openStudio, readDownloadBuffer,
+} from './helpers';
 import { expect, type Page, test } from './test';
 
 // The square sits in the lower left of page 1, the right half of the first folio.
@@ -63,6 +65,7 @@ test('PDF previews report scans beyond the current memory profile without blocki
   await expect(notice).toContainText('Front');
   const output = page.waitForEvent('download');
   await id('ribbon-impose-download').click();
+  await confirmPrintCheck(page);
   const imposed = await readDownloadBuffer(await output);
   expect(imposed.toString('latin1')).toMatch(/\/Width\s+2001\b/);
 
@@ -135,7 +138,7 @@ test('a small compressed scan over the pixel budget stays recoverable and blocks
   await id('ribbon-export-reading-pdf').click();
   const preflight = id('export-preflight-dialog');
   await expect(preflight).toBeVisible();
-  await expect(preflight).toContainText('64 MP');
+  await expect(id('preflight-problems')).toContainText('64 MP');
   await expect(preflight.locator('li')).toHaveCount(1);
   await expect(id('preflight-download-anyway')).toHaveCount(0);
   await id('preflight-inspect').click();

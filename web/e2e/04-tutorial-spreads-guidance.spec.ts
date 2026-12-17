@@ -710,8 +710,10 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expect(palette).toHaveCount(0);
     const preflight = page.getByTestId('export-preflight-dialog');
     await expect(preflight).toBeVisible();
-    // The sample's borderline illustrations are the only open notes.
-    await expect(preflight.locator('li')).toHaveCount(SAMPLE.imageWarnings);
+    // The sample's borderline illustrations are the only open notes, counted in one row.
+    await expect(preflight.getByTestId('preflight-findings').locator('li')).toHaveText([
+      new RegExp(`^${SAMPLE.imageWarnings}images? that may print blurry$`),
+    ]);
     await expect(studio).toHaveAttribute('data-quire-image-warnings', String(SAMPLE.imageWarnings));
     await expectRows(page, ['done', 'done', 'current']);
     await expectRingOn(page, 'preflight-download-anyway');
@@ -1029,7 +1031,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await query.fill('PDF');
     await page.getByTestId('palette-item-reading-pdf').click();
     await expectRingOn(page, 'preflight-dismiss');
-    await expect(page.getByTestId('tutorial-locate')).toContainText('Close this review');
+    await expect(page.getByTestId('tutorial-locate')).toContainText('Close this check');
     await page.getByTestId('export-preflight-dialog').locator('[data-q-dialog-dismiss]').click();
     await expectRingOn(page, 'btn-command-palette');
     await page.keyboard.press('Control+k');

@@ -3,6 +3,7 @@ import { expect, type Locator, type Page, test } from './test';
 import { buildLayeredPdf, buildSampleEpub, buildSamplePdf, loadGrandChronicleEpub } from './fixtures';
 import {
   closeTutorialGuide,
+  confirmPrintCheck,
   dismissVisibleNotices,
   expectBackLayerReleased,
   expectValidPdfBuffer,
@@ -700,8 +701,9 @@ test('a uniform schedule shows its extra paper and leads straight back to the sw
   await expect(id('sig-dialog-uniform-sigs')).toBeChecked();
   await id('signatures-dialog').getByRole('button', { name: 'Close' }).click();
   await id('ribbon-impose-download').click();
-  await expect(id('export-preflight-dialog')).toContainText('3 extra sheets to the book (12 blank pages)');
+  await expect(id('preflight-findings')).toContainText(/1\s*layout or binding warning/);
   await id('preflight-inspect').click();
+  await expect(id('craft-inspector-body')).toContainText('3 extra sheets to the book (12 blank pages)');
   await id('craft-inspector-body').getByRole('button', { name: 'Uniform signatures' }).click();
   await expect(id('sig-dialog-uniform-sigs')).toBeInViewport({ ratio: 1 });
   await id('sig-dialog-uniform-sigs').click();
@@ -730,8 +732,8 @@ test('signature downloads review only the printable annotations in that file whi
   for (const target of ['sig-dialog-download-2', 'btn-download-all-sigs-zip']) {
     const previous = downloads.length;
     await id(target).click();
-    await expect(id('export-preflight-dialog')).toContainText('Page 18 is missing 1 printable annotation');
-    await expect(id('export-preflight-dialog')).toContainText('Page 20 has 1 field that may print blank');
+    // The missing annotation on page 18 and the stale field on page 20, counted once each.
+    await expect(id('preflight-findings')).toContainText(/2\s*layout and binding warnings/);
     await expect(id('export-preflight-dialog')).not.toContainText(/(?:DRAFT|FINAL) VALUE/);
     expect(downloads).toHaveLength(previous);
     const [file] = await Promise.all([
@@ -747,7 +749,7 @@ test('signature downloads review only the printable annotations in that file whi
   expect(downloads).toHaveLength(3);
   await id('signatures-dialog').getByRole('button', { name: 'Close' }).click();
   await id('ribbon-impose-download').click();
-  await expect(id('export-preflight-dialog')).toContainText('Page 20 has 1 field that may print blank');
+  await expect(id('preflight-findings')).toContainText(/2\s*layout and binding warnings/);
   await id('preflight-inspect').click();
   await expect(id('craft-inspector-body')).toContainText('Page 20 has 1 field that may print blank');
   expect(downloads).toHaveLength(3);
@@ -770,10 +772,11 @@ test('inspect keeps the reprint page when the book clips a different page', asyn
   await setField(page, 'input-custom-signatures', '1, 1, 1, 1');
   await id('impose-options-open-signatures-map').click();
   await id('sig-dialog-download-3').click();
-  await expect(id('export-preflight-dialog')).toContainText(/10 · Back offset clips a page/);
+  await expect(id('preflight-findings')).toContainText(/3\s*layout and binding warnings/);
   await id('preflight-inspect').click();
   const inspector = id('craft-inspector-body');
   await expect(inspector).toContainText('Signature 3 PDF');
+  await expect(inspector).toContainText('Back offset clips a page');
   const links = inspector.getByTestId('inspector-warning-page');
   await expect(links.filter({ hasText: /\b2$/ }).first()).toBeVisible();
   await links.filter({ hasText: /\b10$/ }).first().click();
@@ -798,9 +801,10 @@ test('a blank print pass warns only on the affected reprint and locates its sour
   const [first] = await Promise.all([page.waitForEvent('download'), id('sig-dialog-download-1').click()]);
   expectValidPdfBuffer(await readDownloadBuffer(first));
   await id('sig-dialog-download-2').click();
-  await expect(id('export-preflight-dialog')).toContainText(message);
+  await expect(id('preflight-findings')).toContainText(/1\s*layout or binding warning/);
   await id('preflight-inspect').click();
   const inspector = id('craft-inspector-body');
+  await expect(inspector).toContainText(message);
   await expect(inspector.getByTestId('inspector-warning-page')).toContainText('9');
   await inspector.getByRole('button', { name: 'Printer mode' }).click();
   await expect(id('select-duplex-mode')).toBeInViewport({ ratio: 1 });
@@ -858,12 +862,37 @@ test('changing the print pass during a download requires a fresh click', async (
     await id('command-palette-input').fill('download print');
     const retry = id('palette-item-download-sheets');
     await expect(retry).toContainText('Backs only');
-    const [file] = await Promise.all([page.waitForEvent('download'), retry.click()]);
-    expectValidPdfBuffer(await readDownloadBuffer(file));
+    const download = page.waitForEvent('download');
+    await retry.click();
+    await expect(id('export-preflight-dialog')).toContainText('Backs only');
+    await confirmPrintCheck(page);
+    expectValidPdfBuffer(await readDownloadBuffer(await download));
     expect(downloads).toEqual([expect.stringContaining('-backs-')]);
   });
   expect(replies.map(({ patch }) => patch.duplex_mode)).toEqual(['fronts_only', 'backs_only']);
   expect(replies.map(({ ok }) => ok)).toEqual([true, true]);
+});
+
+test('Change on the print check comes back to it with the new choices, and Download prints them', async ({ page }) => {
+  const id = (name: string) => page.getByTestId(name);
+  await openStudio(page);
+  await importPdfFromWelcome(page, 'change.pdf', buildSamplePdf({ pages: 16, title: 'Change' }), 'Change');
+  await expect(id('imposed-sheet-stage')).toBeVisible();
+  await id('ribbon-impose-download').click();
+  await expect(id('preflight-choices')).toContainText(/Both sides, flip on (?:short|long) edge/);
+  await expect(id('preflight-highlight')).toHaveCount(0);
+  await id('preflight-change').click();
+  await expect(id('export-preflight-dialog')).toHaveCount(0);
+  await openOptionsSection(page, 'duplex', 'impose-options-dialog');
+  await pickOption(page, 'select-duplex-mode', 'Fronts only');
+  const download = page.waitForEvent('download');
+  await id('impose-options-close').click();
+  await expect(id('preflight-choices')).toContainText('Fronts only', { timeout: 60_000 });
+  await expect(id('preflight-highlight')).toHaveText(
+    'This file has one side of each sheet. Download the backs separately.',
+  );
+  await confirmPrintCheck(page);
+  expect((await download).suggestedFilename()).toContain('-fronts-');
 });
 
 test('the active print pass is visible before the first sheet or one-click export', async ({ page }) => {
@@ -1141,7 +1170,7 @@ test.describe('Impose & Sewing Options figures', () => {
     await expectBackLayerReleased(page);
     await id('ribbon-tab-impose').click();
     await id('ribbon-impose-download').click();
-    await expect(id('export-preflight-dialog')).toContainText('Sewing marks omitted');
+    await expect(id('preflight-findings')).toContainText(/1\s*layout or binding warning/);
     await id('preflight-inspect').click();
     const inspector = id('craft-inspector-body');
     await inspector.getByRole('button', { name: 'Sewing station marks' }).click();
@@ -1177,8 +1206,9 @@ test.describe('Impose & Sewing Options figures', () => {
     await id('impose-options-close').click();
     await id('status-open-signatures-map').click();
     await id('sig-dialog-download-6').click();
-    await expect(id('export-preflight-dialog')).toContainText(warning);
+    await expect(id('preflight-findings')).toContainText(/1\s*layout or binding warning/);
     await id('preflight-inspect').click();
+    await expect(id('craft-inspector-body')).toContainText(warning);
     await id('craft-inspector-body').getByRole('button', { name: 'Sewing station marks' }).click();
     await expect(id('select-sewing-mode')).toBeInViewport();
     await pickOption(page, 'select-sewing-mode', 'Signature centerfold');
@@ -1215,9 +1245,10 @@ test.describe('Impose & Sewing Options figures', () => {
     await expect(table.locator('[data-linked]')).toHaveCount(0);
     await id('impose-options-close').click();
     await id('ribbon-impose-download').click();
-    await expect(id('export-preflight-dialog')).toContainText('Back offset clips marks');
+    await expect(id('preflight-findings')).toContainText(/1\s*layout or binding warning/);
     await id('preflight-inspect').click();
     const inspector = id('craft-inspector-body');
+    await expect(inspector).toContainText('Back offset clips marks');
     await inspector.getByRole('button', { name: 'Back ΔY' }).click();
     await expect(id('input-offset-y')).toBeInViewport({ ratio: 1 });
     await setField(page, 'input-offset-y', '0');
@@ -2104,9 +2135,12 @@ test.describe('Export preflight decides from a compile of the current state', ()
         .not.toBe('ready');
       await requestExport();
       await expect(preflight).toBeVisible({ timeout: 60_000 });
-      await expect(preflight).toContainText('U+E000');
+      await expect(page.getByTestId('preflight-findings')).toContainText(/1\s*layout or binding warning/);
       await expect(preflight).toHaveAccessibleDescription(
-        kind === 'reading' ? /Reading PDF.*\d+ pp.*148\s×\s210\smm/ : /Print Sheets PDF.*\d+ sheets?.*297\s×\s210\smm/,
+        kind === 'reading' ? /^Reading PDF, \d+ pp$/ : /^Print Sheets PDF, \d+ sheets?$/,
+      );
+      await expect(page.getByTestId('preflight-choices')).toContainText(
+        kind === 'reading' ? /148\s×\s210\smm/ : /297\s×\s210\smm/,
       );
       await page.keyboard.press('Escape');
       await expect(preflight).toBeHidden();
@@ -2123,7 +2157,7 @@ test.describe('Export preflight decides from a compile of the current state', ()
       }
       await requestExport();
       await expect(preflight).toBeVisible({ timeout: 60_000 });
-      await expect(preflight).toContainText('U+E000');
+      await expect(page.getByTestId('preflight-findings')).toContainText(/1\s*layout or binding warning/);
       expect(downloads, 'no download starts before the preflight is answered').toBe(0);
 
       const [download] = await Promise.all([
@@ -2209,7 +2243,7 @@ test.describe('Export preflight says an unsaved text draft is left out of the PD
       .toBe(0);
     // The missing glyph still opens the preflight; the draft note is gone with the draft.
     await requestReadingPdf();
-    await expect(preflight).toContainText('U+E000');
+    await expect(page.getByTestId('preflight-findings')).toContainText(de['preflight.gistLayout.one']);
     await expect(note).toHaveCount(0);
   });
 });
