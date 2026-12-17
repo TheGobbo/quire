@@ -441,13 +441,14 @@ test.describe('Locale: Studio Settings and Command Palette', () => {
     await closeTutorialGuide(page);
     const input = page.getByTestId('command-palette-input');
     const unaccented = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-    for (const [label, code, catalog] of [
-      ['English', 'en', en], ['Português (Brasil)', 'pt-BR', pt], ['Español', 'es', es],
-      ['Français', 'fr', fr], ['Deutsch', 'de', de],
+    for (const [label, code, catalog, tracking] of [
+      ['English', 'en', en, 'tracking'], ['Português (Brasil)', 'pt-BR', pt, 'tracking'],
+      ['Español', 'es', es, 'interletraje'], ['Français', 'fr', fr, 'approche'], ['Deutsch', 'de', de, 'Laufweite'],
     ] as const) {
       await switchInSettings(page, label, code, catalog);
       const searches = [
         { item: 'marks', terms: [catalog['impose.collationMarks'], catalog['impose.collationMarksTerm']] },
+        { item: 'chapter-overrides', terms: [catalog['inspector.overrideTracking'], tracking] },
       ];
       for (const { item, terms } of searches) {
         for (const term of terms.flatMap((t) => [t, unaccented(t)])) {
