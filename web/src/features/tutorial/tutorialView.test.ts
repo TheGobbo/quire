@@ -232,6 +232,7 @@ describe('tutorial pieces', () => {
     const targets: Record<string, string[]> = {
       'edit.fixParagraph': ['PIZZA'],
       'typeset.setPageNumbers': [t('typeset.pageNumberBottomOuter')],
+      'inspect.enableWidowControl': [t('typeset.widowControl')],
       'impose.setSewingMarks': [t('impose.sewingCenter')],
       'export.downloadAnyway': [t('preflight.downloadAnyway')],
       'export.chooseCommand': [t('sig.pdf'), t('palette.cmd.downloadSheets.label')],

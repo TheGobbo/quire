@@ -10,6 +10,7 @@ import {
   useState,
 } from 'react';
 import type { StoreApi } from 'zustand/vanilla';
+import { spreadStart } from '@/features/canvas/spreadMath';
 import { useNudgePreview } from '@/features/inspector/useNudgePreview';
 import { detectVisitorPlatform } from '@/features/panels/visitorPlatform';
 import { type StudioStore, useStudioSelector, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
@@ -130,6 +131,8 @@ interface Arrival extends RowProgress {
   spacing?: 'replay' | 'seen';
   /** Rows already reviewed on this visit, even if fresh proof is pending. */
   reviewedThrough: number;
+  /** Pages of the isolated lines the learner was shown, kept for the result after the fix. */
+  isolated?: readonly number[];
 }
 
 // Applying the exercise erases the one difference between the two sample editions.
@@ -474,6 +477,22 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
   const breaks = useMemo(() => breakDiagnostics ? breakExamples(breakDiagnostics, breakPage) : undefined,
     [breakDiagnostics, breakPage]);
   const markedLine = breaks?.find((issue) => issue.bounds);
+  // Once the guard is back on, the engine reports no position for the lines it moved, so the
+  // result names their pages and the spread returns to view instead of marking them.
+  const shownPages = useMemo(() => breaks?.length
+    ? [...new Set(breaks.map((line) => line.page))].sort((a, b) => a - b) : undefined, [breaks]);
+  if (shownPages && current && current.isolated?.join() !== shownPages.join()) {
+    setArrival({ ...current, isolated: shownPages });
+  }
+  const isolated = current?.isolated;
+  const restored = result === 'tutorial.result.restored' && !!isolated?.length;
+  useLayoutEffect(() => {
+    if (!restored || !isolated) return;
+    const s = store.getState();
+    if (s.tutorialStep !== index || s.tutorialRunId !== tutorialRunId || s.canvasView !== 'spread') return;
+    const total = s.diagnostics?.total_pages ?? 0;
+    if (spreadStart(s.activeSpreadPage, total) !== spreadStart(isolated[0], total)) s.setActiveSpreadPage(isolated[0]);
+  }, [restored, isolated, store, index, tutorialRunId]);
   const { chapter, reviewing, options } = useStudioShallow((s) => ({
     chapter: step?.id === 'edit' || step?.id === 'quotes' ? s.activeChapter : null,
     reviewing: step?.id === 'quotes' && s.canvasView === 'edit' && s.rightToolPanel === 'smart',
@@ -684,6 +703,7 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
     practice,
     state: {
       index, latched, skipped, listOpen, coarse, mac, orientation, result, breaks, endings, sewingSide,
+      isolatedPages: result === 'tutorial.result.restored' ? isolated : undefined,
       tuneChapter, spacingSeen: viewed && selectedOverride && !draft,
       practice: practice.phase, changingBook, firstChapter, reopen, quotes, sample, hasMarker, reviewing, options, exported,
     },

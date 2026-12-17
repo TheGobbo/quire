@@ -18,7 +18,7 @@ export interface SampleManifest {
     pageNumberPosition: PageNumberPosition;
     /** Short trailing pages after the first compile; Tighten spacing in step 5 resolves all of them. */
     shortTrailing: number;
-    /** After the paragraph edit and Smart Typography, with the guard temporarily off. */
+    /** The pair step 4 shows: the sample opens with the guard off, so these hold after steps 2 to 3. */
     widowPage: number;
     orphanPage: number;
     /** Sewing station marks mode step 6 sets (the core default is `none`). */
