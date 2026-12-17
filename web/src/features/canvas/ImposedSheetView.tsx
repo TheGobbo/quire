@@ -10,6 +10,7 @@ import { useStudioShallow } from '@/state/studioStore';
 import { QBadge, QButton, QPendingSpinner, QSheet, QSwitch, useDelayedPending, usePhoneLayout } from '@/ui';
 import styles from '@/components/studio.module.css';
 import {
+  PX_PER_PT,
   STAGE_PAD,
   useElementSize,
   useFitZoom,
@@ -531,7 +532,7 @@ export function ImposedSheetView({ sewingSide }: { sewingSide?: number | null })
               <PillDivider />
               <ZoomControls
                 zoomState={zoomState}
-                scale={scale}
+                shown={scale / PX_PER_PT}
                 relative={relative}
                 fitWidth
                 fitLabel={t('canvas.zoomFitSheet')}
@@ -564,7 +565,7 @@ export function ImposedSheetView({ sewingSide }: { sewingSide?: number | null })
               <div className={styles.pillMoreZoomRow} data-testid="pill-more-zoom-row">
                 <ZoomControls
                   zoomState={zoomState}
-                  scale={scale}
+                  shown={scale / PX_PER_PT}
                   relative={relative}
                   fitLabel={t('canvas.zoomFitSheet')}
                 />

@@ -9,6 +9,7 @@ import {
   buildShortTrailingEpub,
 } from './fixtures';
 import {
+  closeTutorialGuide,
   dismissVisibleNotices,
   expectStill,
   importEpubFromWelcome,
@@ -16,6 +17,7 @@ import {
   openOptionsSection,
   openStudio,
   readDownloadBuffer,
+  startTutorialFromWelcome,
 } from './helpers';
 
 const SAMPLE_EPUB = buildSampleEpub({ chapters: 4, paragraphsPerChapter: 4 });
@@ -1165,6 +1167,88 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     }
   });
 
+  test('a focused Inspector field stays in view through resizes and keyboard edits but not against a scroll', async ({
+    page,
+  }) => {
+    await openStudio(page, { width: 1024, height: 768 });
+    await startTutorialFromWelcome(page);
+    await closeTutorialGuide(page);
+    await page.getByRole('treeitem', { name: /Chapter II\b/ }).first().click();
+    await page.getByTestId('status-inspector-toggle').click();
+    const body = page.getByTestId('craft-inspector-body');
+    const head = page.getByTestId('inspector-tab-overrides');
+    if ((await head.getAttribute('aria-expanded')) !== 'true') await head.click();
+    const tracking = page.getByTestId('override-tracking-input');
+    /** The field shows in full between its pinned heading and the bottom of the Inspector. */
+    const inView = () => tracking.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      const port = el.closest('[data-testid="craft-inspector-body"]')!.getBoundingClientRect();
+      const pinned = document.querySelector('[data-testid="inspector-tab-overrides"]')!.getBoundingClientRect();
+      return r.top >= Math.max(port.top, pinned.bottom) - 1 && r.bottom <= port.bottom + 1 &&
+        el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+    });
+    await page.getByTestId('override-leading-input').click();
+    await page.keyboard.press('Tab');
+    await expect(tracking).toBeFocused();
+
+    // The dock moves under the canvas and back beside it.
+    let value = 0;
+    for (const size of [{ width: 760, height: 700 }, { width: 1366, height: 425 }, { width: 1024, height: 768 }]) {
+      await page.setViewportSize(size);
+      await expect.poll(inView, `${size.width}x${size.height}`).toBe(true);
+      await page.keyboard.press('ArrowUp');
+      value += 0.005;
+      await expect.poll(async () => Number(await tracking.inputValue())).toBeCloseTo(value, 4);
+      await expect.poll(inView).toBe(true);
+    }
+
+    // A reader who scrolls the field away keeps that position through a resize, until editing it again.
+    await page.setViewportSize({ width: 760, height: 700 });
+    await expect.poll(inView).toBe(true);
+    await expect.poll(() => body.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+    await body.hover();
+    await page.mouse.wheel(0, -2000);
+    await expect.poll(() => body.evaluate((el) => el.scrollTop)).toBe(0);
+    await expect.poll(inView).toBe(false);
+    await page.setViewportSize({ width: 760, height: 640 });
+    await expect(page.getByTestId('craft-inspector')).toBeVisible();
+    expect(await body.evaluate((el) => el.scrollTop)).toBe(0);
+    expect(await inView()).toBe(false);
+    await expect(tracking).toBeFocused();
+    // A key that edits nothing leaves the Inspector where the reader scrolled it.
+    await body.evaluate((el) => { el.scrollTop = 0; });
+    await page.keyboard.press('Shift');
+    await expectStill(head);
+    expect(await body.evaluate((el) => el.scrollTop)).toBe(0);
+
+    // Typing edits the value too, from above the field and from below it.
+    const bottom = await body.evaluate((el) => el.scrollHeight - el.clientHeight);
+    for (const [top, key] of [[0, 'ArrowUp'], [0, '5'], [bottom, 'Backspace']] as const) {
+      await body.evaluate((el, y) => { el.scrollTop = y; }, top);
+      await expect.poll(inView, `before ${key}`).toBe(false);
+      await page.keyboard.press(key);
+      await expect.poll(inView, key).toBe(true);
+    }
+
+    // A key the focused control does not use scrolls the Inspector, one step further each time.
+    const compile = page.getByTestId('inspector-compile-btn');
+    await compile.focus();
+    const scrolled = () => body.evaluate((el) => el.scrollTop);
+    await page.keyboard.press('Home');
+    await expect.poll(scrolled).toBe(0);
+    await expectStill(head);
+    for (let i = 0, from = 0; i < 3; i++) {
+      await page.keyboard.press('ArrowDown');
+      await expect.poll(scrolled).toBeGreaterThan(from);
+      await expectStill(head);
+      from = await scrolled();
+    }
+    await page.keyboard.press('End');
+    await expect.poll(() => body.evaluate((el) => Math.round(el.scrollHeight - el.clientHeight - el.scrollTop))).toBe(0);
+    await expectStill(head);
+    expect(await body.evaluate((el) => Math.round(el.scrollHeight - el.clientHeight - el.scrollTop))).toBe(0);
+  });
+
   test('a revision with identical page totals needs its own spacing check', async ({ page }) => {
     const id = (name: string) => page.getByTestId(name);
     const studio = await openStudio(page, { width: 1366, height: 860 });
@@ -1257,48 +1341,6 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     });
   }
 
-  test('a chapter override never changes out of sight', async ({ page }) => {
-    await openStudio(page, { width: 1024, height: 768 });
-    await importEpubFromWelcome(page, 'craft.epub', SAMPLE_EPUB, 'The Bindery Chronicles');
-    await page.getByTestId('status-inspector-toggle').click();
-    const head = page.getByTestId('inspector-tab-overrides');
-    if (await head.getAttribute('aria-expanded') !== 'true') await head.click();
-    const body = page.getByTestId('craft-inspector-body');
-    const tracking = page.getByTestId('override-tracking-input');
-    // The pinned heading can cover a field that still counts as inside the viewport.
-    const clear = async () => {
-      const [view, title, field] = await Promise.all([body, head, tracking].map((el) => el.boundingBox()));
-      return field!.y >= title!.y + title!.height && field!.y + field!.height <= view!.y + view!.height;
-    };
-    await page.getByTestId('override-leading-input').focus();
-    await page.keyboard.press('Tab');
-    await expect(tracking).toBeFocused();
-
-    // The dock becomes a short strip below the page and must bring the field along.
-    await page.setViewportSize({ width: 760, height: 700 });
-    await expect(tracking).toBeFocused();
-    await expect.poll(clear).toBe(true);
-    const before = Number(await tracking.inputValue());
-
-    // Scrolling away is fine until a key edits the value.
-    const scrollAway = async (top: number) => {
-      await body.evaluate((el, y) => { el.scrollTop = y; }, top);
-      await expect.poll(clear).toBe(false);
-    };
-    await scrollAway(0);
-    await page.keyboard.press('Shift');
-    expect(await body.evaluate((el) => el.scrollTop)).toBe(0);
-    await page.keyboard.press('ArrowUp');
-    await expect.poll(clear).toBe(true);
-    expect(Number(await tracking.inputValue())).toBeGreaterThan(before);
-    const reach = await body.evaluate((el) => el.scrollHeight - el.clientHeight);
-    for (const [top, key] of [[0, '5'], [reach, 'Backspace']] as const) {
-      await scrollAway(top);
-      await page.keyboard.press(key);
-      await expect.poll(clear, key).toBe(true);
-    }
-  });
-
   // One letter each: a local worker keeps its assets between tests and would ask to overwrite.
   for (const [locale, letter] of [['fr', 'y'], ['de', 'z']]) {
     test(`Inspector rows keep their place when Check reports and a letter note appears (${locale})`, async ({ page }) => {
@@ -1362,6 +1404,28 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     });
   }
 
+  test('Tune on a phone shows the suggested values without opening the keyboard', async ({ page }) => {
+    const id = (name: string) => page.getByTestId(name);
+    await openStudio(page, { width: 1366, height: 860 });
+    await importEpubFromWelcome(page, 'short-trailing.epub', buildShortTrailingEpub(), 'Short Trailing Study');
+    await id('ribbon-tab-typeset').click();
+    await id('ribbon-compile-book').click();
+    await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-compile-state', 'ready', { timeout: 45_000 });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await id('status-inspector-toggle').click();
+    const trailing = id('inspector-tab-trailing');
+    if (await trailing.getAttribute('aria-expanded') !== 'true') await trailing.click();
+    await id('inspector-max-leading').fill('1');
+    await id('inspector-max-leading').blur();
+    await id('inspector-nudge-preview').click();
+    await expect(id('inspector-nudge-apply-previewed')).toBeVisible({ timeout: 45_000 });
+
+    await page.locator('[data-testid^="trailing-tune-"]').first().click();
+    await expect.poll(async () => Number(await id('override-leading-input').inputValue())).toBeLessThan(0);
+    await expect(id('inspector-tab-overrides')).toBeFocused();
+    await expect(id('override-leading-input')).toBeInViewport({ ratio: 1 });
+  });
+
   test('Short Trailing Pages preview breakdown, cached apply, and stale-summary invalidation', async ({
     page,
   }) => {
@@ -1413,11 +1477,11 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await expect(applyPreviewed).toBeVisible();
     await expect(page.getByTestId('inspector-nudge-apply')).toHaveCount(0);
 
-    // Clicking Tune on a trailing row seeds the Chapter Override editor with its suggested delta.
+    // Clicking Tune on a trailing row seeds the Chapter Override editor with its suggested delta
+    // and leaves focus on the first seeded field, so Tab continues from there.
     await page.locator('[data-testid^="trailing-tune-"]').first().click();
     const seededLeading = await page.getByTestId('override-leading-input').inputValue();
     expect(Number(seededLeading)).toBeLessThan(0);
-    // The seeded field keeps focus while the section scrolls into view, so Tab goes on from it.
     await expect(page.getByTestId('override-leading-input')).toBeFocused();
     await expect(page.getByTestId('override-leading-input')).toBeInViewport({ ratio: 1 });
     await page.keyboard.press('Tab');

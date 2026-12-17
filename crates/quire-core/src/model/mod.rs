@@ -1,6 +1,7 @@
 mod binding;
 pub mod bounds;
 pub mod imposition;
+mod language;
 pub mod layout;
 mod lenient;
 pub mod lines;
@@ -28,7 +29,10 @@ pub use imposition::{
     MarkLineStyle, MarkTone, PagePositioning, ScalingMode, SewingMarkStyle, SewingMarksMode,
     SewingMarksSpec, SignaturePlan, SourceRotation, TRIM_MIN_MARGIN_MM, validate_page_range_syntax,
 };
-pub(crate) use layout::deserialize_double_option;
+pub(crate) use language::typst_lang;
+pub use language::{
+    BookLanguage, is_cjk_traditionally_vertical_language, is_rtl_language, primary_lang_subtag,
+};
 pub use layout::{
     AccentTargets, AccentTargetsPatch, AddedPage, AddedPageKind, AddedPagePosition, AddedPageStart,
     ChapterHeadingOrnamentPosition, ChapterHeadingStyle, ChapterLabelMode, ChapterOverride,
@@ -39,6 +43,7 @@ pub use layout::{
     TextDirection, TocConfig, TocStyle, format_f64_compact, initial_asset_letter,
     normalize_hex_color, validate_text_field,
 };
+pub(crate) use layout::{checked_language_tag, deserialize_double_option};
 pub use lines::{
     LastLineMeasure, TAB_STOP_COLUMNS, code_language_hint, display_columns, expand_tabs,
     expanded_tabs_len, is_verse_paragraph, last_line_columns, next_tab_stop, normalize_inlines,
@@ -50,9 +55,8 @@ pub use work::{
     Asset, AssetId, AssetStore, Block, Caption, ChapterLabelWord, Inline, LiteraryNode,
     MAX_TREE_DEPTH, NodeId, NodeKind, OrderedListStyle, PlainInlineSpan, PlainSpanKind,
     SourceFormat, TextAlign, Work, WorkMetadata, auto_exclusion_reason, collect_plain_inline_spans,
-    count_script_words, has_visible_text, image_source_caption, is_auto_excluded_boilerplate,
-    is_cjk_traditionally_vertical_language, is_rtl_language, is_short_figure_caption,
-    primary_lang_subtag,
+    count_inline_words, count_script_words, has_visible_text, image_source_caption,
+    is_auto_excluded_boilerplate, is_short_figure_caption,
 };
 pub(crate) use work::{boilerplate_sample, format_image_plain_text};
 
@@ -1067,6 +1071,125 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::QUIRE_VERSION;
+
+    /// The counter reads inlines in place, so a word split across inlines must still count once and
+    /// every script must count as it does in the joined text.
+    #[test]
+    fn inline_words_match_the_words_of_the_joined_text() {
+        use super::{Inline, count_inline_words, count_script_words};
+
+        let text = |s: &str| Inline::Text(s.into());
+        let cases: [(Vec<Inline>, usize); 9] = [
+            (vec![], 0),
+            (vec![text("  \u{3000}\n ")], 0),
+            (
+                vec![
+                    text("un"),
+                    Inline::Emphasis(vec![text("believ")]),
+                    text("able"),
+                ],
+                1,
+            ),
+            (vec![text("one"), Inline::LineBreak, text("two")], 2),
+            (
+                vec![text("note"), Inline::Footnote(vec![text("see above")])],
+                3,
+            ),
+            (
+                vec![text("H"), Inline::Subscript("2".into()), text("O ...")],
+                2,
+            ),
+            // Three ideographs across two inlines are one run of three, not a pair and a single.
+            (vec![text("漢字"), Inline::Strong(vec![text("文")])], 2),
+            (vec![text("漢字"), text("PDF"), text("สวัสดี")], 4),
+            (
+                vec![Inline::Ruby {
+                    base: "漢字".into(),
+                    annotation: "かんじ".into(),
+                }],
+                1,
+            ),
+        ];
+        for (inlines, expected) in &cases {
+            let mut joined = String::new();
+            for inline in inlines {
+                inline.plain_text(&mut joined);
+            }
+            assert_eq!(count_inline_words(inlines), *expected, "{joined:?}");
+            assert_eq!(count_script_words(&joined), *expected, "{joined:?}");
+        }
+    }
+
+    #[test]
+    fn a_word_limit_check_agrees_with_the_full_count() {
+        use super::{Block, Inline, LiteraryNode, NodeId, NodeKind, Work};
+
+        let node = |id: u32, texts: &[&str], children: Vec<LiteraryNode>| LiteraryNode {
+            id: NodeId(id),
+            kind: NodeKind::Chapter,
+            title: String::new(),
+            blocks: texts
+                .iter()
+                .map(|t| Block::paragraph(vec![Inline::Text((*t).into())]))
+                .collect(),
+            children,
+        };
+        let tree = node(
+            1,
+            &["one two", "three"],
+            vec![
+                node(2, &[], vec![node(3, &["four five six"], Vec::new())]),
+                node(4, &["seven"], Vec::new()),
+            ],
+        );
+        let empty = node(5, &[], Vec::new());
+        assert_eq!(tree.word_count(), 7);
+        for limit in 0..10 {
+            assert_eq!(tree.has_fewer_words_than(limit), 7 < limit, "limit {limit}");
+            assert_eq!(
+                empty.has_fewer_words_than(limit),
+                0 < limit,
+                "limit {limit}"
+            );
+        }
+
+        let cell = |s: &str| vec![Inline::Text(s.into())];
+        let structured = Block::BlockQuote(vec![
+            Block::List {
+                ordered: false,
+                start: None,
+                list_style: None,
+                items: vec![cell("one two"), cell("three")],
+            },
+            Block::SceneBreak,
+            // Neighbouring cells hold separate words, even with no space between them.
+            Block::Table {
+                headers: vec![cell("four"), cell("five")],
+                rows: vec![
+                    vec![cell("six"), cell("漢字文")],
+                    vec![cell(""), cell("nine")],
+                ],
+            },
+            Block::Image {
+                asset_id: super::AssetId("plate".into()),
+                alt: "not counted".into(),
+                caption: Some("ten eleven".into()),
+            },
+        ]);
+        assert_eq!(structured.word_count(), 3 + 2 + 3 + 1 + 2);
+
+        let work = Work {
+            tree: vec![tree, empty],
+            ..Default::default()
+        };
+        let mut own: Vec<_> = work
+            .own_word_counts()
+            .into_iter()
+            .map(|(id, words)| (id.0, words))
+            .collect();
+        own.sort_unstable();
+        assert_eq!(own, [(1, 3), (2, 0), (3, 3), (4, 1), (5, 0)]);
+    }
 
     #[test]
     fn quire_version_is_iso_calver() {

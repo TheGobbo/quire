@@ -1,4 +1,4 @@
-import { type RefObject, useEffect, useLayoutEffect, useRef } from 'react';
+import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 
 export interface ScrollRectLike {
   top: number;
@@ -93,6 +93,20 @@ export function clipRectToScrollAncestors(
   }
 
   return { top, left, right, bottom, width: right - left, height: bottom - top };
+}
+
+/** The part of the window that `el`'s scrollports leave visible, or null when they hide all of it. */
+export function visibleScrollport(el: Element): ScrollRectLike | null {
+  const { innerWidth: width, innerHeight: height } = window;
+  return clipRectToScrollAncestors(el, { top: 0, left: 0, right: width, bottom: height, width, height });
+}
+
+/** True when all of `el` lies inside the visible part of its scrollports. */
+export function isInScrollport(el: Element): boolean {
+  const rect = el.getBoundingClientRect();
+  const port = visibleScrollport(el);
+  return !!port && rect.top >= port.top - 1 && rect.bottom <= port.bottom + 1 &&
+    rect.left >= port.left - 1 && rect.right <= port.right + 1;
 }
 
 /**
@@ -206,6 +220,117 @@ export function scrollElementIntoContainer(
       }
     }
   }
+}
+
+export type ScrollPlacement = NonNullable<Parameters<typeof scrollElementIntoContainer>[1]>;
+
+/**
+ * Keeps the reader's place in the scroller `container` while it or its contents change size: the
+ * control holding keyboard focus inside it, or else the target the caller just scrolled into view
+ * and passed to the returned `hold` with the same placement. The placement is repeated only for a
+ * subject that was fully in view before the change, so a subject the reader scrolled away stays
+ * away. A held target is kept only until the reader's next input; the focused control is kept
+ * while it has focus, and a key it acts on brings it back into view. Any other key scrolls as usual.
+ */
+export function useKeepInView(
+  container: HTMLElement | null,
+  focusPlacement: (focused: Element) => ScrollPlacement = () => ({}),
+): (target: Element, placement: ScrollPlacement) => void {
+  const subject = useRef<{ target: Element; placement: ScrollPlacement; focus: boolean; shown: boolean } | null>(null);
+  const focusPlacementRef = useRef(focusPlacement);
+  useLayoutEffect(() => {
+    focusPlacementRef.current = focusPlacement;
+  }, [focusPlacement]);
+
+  useEffect(() => {
+    if (!container) return;
+    let frame = 0;
+    const size = () => `${container.clientWidth}x${container.clientHeight}:${container.scrollHeight}`;
+    let measured = size();
+    const check = () => {
+      measured = size();
+      const s = subject.current;
+      if (s) s.shown = s.target.isConnected && container.contains(s.target) && isInScrollport(s.target);
+    };
+    // A browser clamps the scroll position when the scroller shrinks, which can be reported
+    // before the resize. Only a scroll at the measured size can move the subject away.
+    const onScroll = () => {
+      if (size() === measured) check();
+    };
+    const place = () => {
+      const s = subject.current;
+      if (!s?.target.isConnected || !container.contains(s.target)) return;
+      // A pinned heading is always in view. Placing it below its own pinned edge would creep.
+      if (window.getComputedStyle(s.target).position !== 'sticky') {
+        scrollElementIntoContainer(s.target, { ...s.placement, container });
+      }
+      check();
+    };
+    const onResize = () => {
+      if (subject.current?.shown) place();
+      else check();
+    };
+    const onFocusIn = (event: FocusEvent) => {
+      if (!(event.target instanceof Element)) return;
+      const placement = { block: 'nearest' as const, ...focusPlacementRef.current(event.target) };
+      subject.current = { target: event.target, placement, focus: true, shown: false };
+      check();
+    };
+    const onFocusOut = (event: FocusEvent) => {
+      const next = event.relatedTarget;
+      if (subject.current?.focus && !(next instanceof Node && container.contains(next))) subject.current = null;
+    };
+    const placeNextFrame = (wanted: () => boolean) => {
+      window.cancelAnimationFrame(frame);
+      frame = window.requestAnimationFrame(() => {
+        if (wanted()) place();
+      });
+    };
+    const onEdit = (event: Event) => {
+      if (subject.current?.focus && event.target === subject.current.target) placeNextFrame(() => true);
+    };
+    const onInput = (event: Event) => {
+      const s = subject.current;
+      if (!s) return;
+      if (!s.focus) {
+        subject.current = null;
+        return;
+      }
+      // A control that handles a key itself, such as a number field stepping, cancels its default.
+      if (event instanceof KeyboardEvent && event.target === s.target) {
+        placeNextFrame(() => event.defaultPrevented);
+      }
+    };
+    const observer = new ResizeObserver(onResize);
+    const observeChildren = () => {
+      for (const child of container.children) observer.observe(child);
+    };
+    observer.observe(container);
+    observeChildren();
+    const mutations = new MutationObserver(observeChildren);
+    mutations.observe(container, { childList: true });
+    const inputs = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
+    container.addEventListener('focusin', onFocusIn);
+    container.addEventListener('focusout', onFocusOut);
+    container.addEventListener('input', onEdit);
+    container.addEventListener('scroll', onScroll, { passive: true });
+    for (const type of inputs) window.addEventListener(type, onInput, { capture: true, passive: true });
+    return () => {
+      window.cancelAnimationFrame(frame);
+      observer.disconnect();
+      mutations.disconnect();
+      container.removeEventListener('focusin', onFocusIn);
+      container.removeEventListener('focusout', onFocusOut);
+      container.removeEventListener('input', onEdit);
+      container.removeEventListener('scroll', onScroll);
+      for (const type of inputs) window.removeEventListener(type, onInput, { capture: true });
+    };
+  }, [container]);
+
+  return useCallback((target: Element, placement: ScrollPlacement) => {
+    if (subject.current?.focus && subject.current.target === document.activeElement) return;
+    subject.current = { target, placement, focus: false, shown: isInScrollport(target) };
+  }, []);
 }
 
 /** Scrolls the referenced element into its scroller when `shown` flips from false to true. */

@@ -106,6 +106,7 @@ export function warningActionsFor(
   }
   const pageDirection = () => bookOption(t('typeset.direction'), 'select-page-direction');
   const textDirection = () => bookOption(t('palette.cmd.textDirection.beacon'), 'select-text-direction');
+  const bookLanguage = () => bookOption(t('bookOpt.language'), 'select-book-language');
   const codeFont = () => bookOption(t('bookOpt.monospaceFont'), 'select-code-font');
 
   switch (warn.code) {
@@ -267,6 +268,9 @@ export function warningActionsFor(
           if (warn.detail.text_rtl) return guided(pageDirection());
           if (warn.detail.page_rtl) return guided(textDirection());
           return guided(textDirection(), pageDirection());
+        case 'epub_language_mismatch':
+        case 'combine_language_mismatch':
+          return guided(bookLanguage());
         case 'epub_rtl_direction_conflict':
         case 'combine_direction_mismatch':
         case 'text_page_direction_mismatch':

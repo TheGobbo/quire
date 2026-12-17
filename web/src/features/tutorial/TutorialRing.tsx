@@ -9,7 +9,7 @@ import {
   useTrackedRect,
 } from '@/ui';
 import { topModalDialog } from './dialogPresence';
-import { fitRing, useRingRepeat } from './ringFit';
+import { fitRing, reachable, ringClip, useRingRepeat } from './ringFit';
 import type { RingEnv, TutorialRow, TutorialSlice } from './steps';
 import { useTutorial } from './TutorialRuntime';
 import { RingFrame } from './tutorialView';
@@ -84,7 +84,7 @@ interface ShownTarget {
  * The best target on screen. Later targets reveal an earlier one that is absent (its tab, its
  * pane), so a shown but disabled control ends the search: revealing it again leads nowhere.
  */
-function firstShown(targets: readonly string[]): ShownTarget | null {
+function firstShown(targets: readonly string[], reachable: (el: HTMLElement) => boolean): ShownTarget | null {
   for (const id of targets) {
     const named = document.querySelectorAll(`[data-tutorial-target="${CSS.escape(id)}"]`);
     const candidates = named.length ? named : document.querySelectorAll(`[data-testid="${CSS.escape(id)}"]`);
@@ -92,7 +92,7 @@ function firstShown(targets: readonly string[]): ShownTarget | null {
     for (const el of candidates) {
       // In a combobox, Enter runs the selected option. Keep guiding the learner to
       // the search field until the requested command is the one Enter would run.
-      if (el.matches('[role="option"][aria-selected="false"]') || !isShown(el)) continue;
+      if (el.matches('[role="option"][aria-selected="false"]') || !isShown(el) || !reachable(el)) continue;
       if (!el.matches(':disabled, [aria-disabled="true"]')) return { el, ready: true };
       waiting ??= el;
     }
@@ -105,10 +105,15 @@ function firstShown(targets: readonly string[]): ShownTarget | null {
  * The control to ring among `targets`, placed by `chooseRing`. Null while the learner has nothing
  * to touch: no target is on screen, or the one to touch waits for work to finish. `running` says
  * that work started from a control no longer on screen (see `commandRunning`). A modal in front
- * of a waiting control still offers its exit.
+ * of a waiting control still offers its exit. A target that is not `reachable` passes the ring
+ * on to the next one.
  */
-export function resolveRingTarget(targets: readonly string[], running = false): HTMLElement | null {
-  const shown = firstShown(targets);
+export function resolveRingTarget(
+  targets: readonly string[],
+  running = false,
+  reachable: (el: HTMLElement) => boolean = () => true,
+): HTMLElement | null {
+  const shown = firstShown(targets, reachable);
   const target = shown?.el ?? null;
   // The phone ribbon leaves the header interactive, but its scrim intercepts
   // the canvas. The navigation drawer likewise covers a page turn.
@@ -283,7 +288,7 @@ function round(n: number): number {
   return Math.round(n * 100) / 100;
 }
 
-/** Gives the ring its target's corner shape whenever the ring's box changes. */
+/** Gives the ring its target's corner shape and scrollport clip whenever the ring's box changes. */
 function useRingShape(
   ringRef: RefObject<HTMLElement | null>,
   targetRef: RefObject<Element | null>,
@@ -298,6 +303,7 @@ function useRingShape(
       'data-filled',
       target.matches('[data-q-variant="primary"], [data-q-variant="ribbonPrimary"]'),
     );
+    ring.style.clipPath = ringClip(target, box);
     ring.style.borderRadius = ringRadius(target.getBoundingClientRect(), box, [
       cs.borderTopLeftRadius,
       cs.borderTopRightRadius,
@@ -402,16 +408,17 @@ export function TutorialRing() {
   // The ring keeps its target scrolled into view inside its own scroller (a dialog that opens
   // may reset its scroll after the first measure) until the learner wheels, touches, clicks or
   // types. A single row can switch from a section tab to a field in a different
-  // scroller, so manual scrolling belongs to the particular target.
-  const ownedRef = useRef<Element | null>(null);
+  // scroller, so manual scrolling belongs to the particular target. Once the learner has moved
+  // a target out of reach, the ring passes on to the next target instead of scrolling back.
+  const ownedRef = useRef(new Set<Element>());
   useEffect(() => {
-    ownedRef.current = null;
+    ownedRef.current = new Set();
     if (key === null) {
       targetRef.current = null;
       return;
     }
     const own = () => {
-      ownedRef.current = targetRef.current;
+      if (targetRef.current) ownedRef.current.add(targetRef.current);
     };
     const events = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
     for (const type of events) window.addEventListener(type, own, { capture: true, passive: true });
@@ -422,7 +429,7 @@ export function TutorialRing() {
   const shown = useTrackedRect(
     key,
     () => {
-      const target = resolveRingTarget(targets, running);
+      const target = resolveRingTarget(targets, running, (el) => !ownedRef.current.has(el) || reachable(el));
       targetRef.current = target;
       return target;
     },
@@ -432,7 +439,7 @@ export function TutorialRing() {
       measure: (el) => el.matches('textarea') && !locating ? null : fitRing(el),
       onResolve: (el) => {
         targetRef.current = el;
-        if (ownedRef.current !== el) scrollElementIntoContainer(el, { block: 'nearest', inline: 'nearest' });
+        if (!ownedRef.current.has(el)) scrollElementIntoContainer(el, { block: 'nearest', inline: 'nearest' });
       },
     },
   );

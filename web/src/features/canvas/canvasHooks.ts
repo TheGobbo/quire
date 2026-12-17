@@ -95,6 +95,27 @@ export function stepZoomOut(mode: FitMode, zoom: number, current?: number): numb
   return [...ZOOM_STEPS].reverse().find((s) => s < threshold) ?? ZOOM_STEPS[0];
 }
 
+export interface StageView {
+  /** Viewport centre as a fraction of the scrolled content. */
+  cx: number;
+  cy: number;
+  overflowing: boolean;
+}
+
+export function stageView(el: HTMLElement): StageView {
+  return {
+    cx: (el.scrollLeft + el.clientWidth / 2) / Math.max(1, el.scrollWidth),
+    cy: (el.scrollTop + el.clientHeight / 2) / Math.max(1, el.scrollHeight),
+    overflowing: el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1,
+  };
+}
+
+/** Puts a point of the scrolled content, by default its middle, at the centre of the viewport. */
+export function centerStageView(el: HTMLElement, { cx, cy } = { cx: 0.5, cy: 0.5 }): void {
+  el.scrollLeft = Math.round(cx * el.scrollWidth - el.clientWidth / 2);
+  el.scrollTop = Math.round(cy * el.scrollHeight - el.clientHeight / 2);
+}
+
 /** Canvas zoom state: a fit mode plus a zoom step relative to "fit spread" (1 = Fit). */
 export function useFitZoom() {
   const [state, setState] = useState<{ mode: FitMode; zoom: number }>({
@@ -162,10 +183,15 @@ const OPEN_OVERLAY_SELECTOR = '[role="dialog"], [role="alertdialog"], [data-q-mo
  * Returns true only when an overlay matching `OPEN_OVERLAY_SELECTOR` is actually visible on screen.
  * Select components keep a closed `[role="listbox"]` mounted in the DOM; checking layout visibility
  * ensures arrow / PageUp / PageDown sheet navigation stays active after closing any dropdown.
+ * A dialog that holds `stage` does not cover it, and neither does a list beside it in that dialog:
+ * popups are mounted outside the dialog.
  */
-export function hasVisibleOverlay(): boolean {
+export function hasVisibleOverlay(stage?: Element): boolean {
   const nodes = document.querySelectorAll(OPEN_OVERLAY_SELECTOR);
+  const host = stage?.closest('[role="dialog"], [role="alertdialog"]');
   for (const el of nodes) {
+    if (stage && el.contains(stage)) continue;
+    if (host?.contains(el)) continue;
     if (el.getAttribute('aria-hidden') === 'true' || el.hasAttribute('hidden')) continue;
     const style = window.getComputedStyle(el);
     if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
@@ -308,7 +334,7 @@ export function useSwipeTurn(
         tracking = null;
         return;
       }
-      if (el.scrollWidth > el.clientWidth + 2 || hasVisibleOverlay()) return;
+      if (el.scrollWidth > el.clientWidth + 2 || hasVisibleOverlay(el)) return;
       const target = e.target as Element | null;
       if (target?.closest?.(SWIPE_IGNORE_SELECTOR)) return;
       multiTouch = false;
@@ -328,7 +354,7 @@ export function useSwipeTurn(
       const dy = e.clientY - tracking.startY;
       const dt = performance.now() - tracking.startAt;
       tracking = null;
-      if (el.scrollWidth > el.clientWidth + 2 || hasVisibleOverlay()) return;
+      if (el.scrollWidth > el.clientWidth + 2 || hasVisibleOverlay(el)) return;
       const turn = classifySwipeTurn(dx, dy, dt, dir);
       if (turn === 'next') onNext();
       else if (turn === 'prev') onPrev();

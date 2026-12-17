@@ -161,6 +161,9 @@ describe('inspectorWarnings', () => {
     expect(selectors({ kind: 'text_page_direction_mismatch', rtl_text: true })).toEqual([text, binding]);
     expect(selectors({ kind: 'book_rtl_direction_mismatch', lang: 'ar', volume_id: 2 })).toEqual([text, binding]);
     expect(selectors({ kind: 'book_rtl_text_direction_mismatch', lang: 'ar' })).toEqual([text]);
+    const language = ['[data-testid="select-book-language"]'];
+    expect(selectors({ kind: 'epub_language_mismatch', opf_lang: 'en', xhtml_lang: 'pt' })).toEqual(language);
+    expect(selectors({ kind: 'combine_language_mismatch', primary_lang: 'en', other_lang: 'pt' })).toEqual(language);
     for (const [text_rtl, page_rtl] of [[false, true], [true, false], [false, false]]) {
       const detail = { kind: 'book_rtl_direction_mismatch', lang: 'ar', volume_id: 2, text_rtl, page_rtl } as const;
       const expected = [text_rtl ? null : text, page_rtl ? null : binding].filter(Boolean);

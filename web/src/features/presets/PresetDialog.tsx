@@ -188,7 +188,8 @@ export function PresetDialog() {
       const res = await applyPreset(parsedPreset.rawJson, opts);
       if (!res) return;
       setApplyDirty(false);
-      const hasNotes = res.structured_warnings.length > 0 || res.warnings.length > 0;
+      const hasNotes =
+        res.structured_warnings.length > 0 || res.warnings.length > 0 || res.kept.length > 0;
       if (hasNotes) {
         setAppliedEntry({ gen: submitGen, report: res });
       } else {

@@ -2,7 +2,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::images::ImageRole;
 use crate::model::{
-    ImpositionFormat, PageDirection, PhysicalBook, SourceFormat, TextDirection, is_rtl_language,
+    ImpositionFormat, NumericBound, PageDirection, PhysicalBook, SourceFormat, TextDirection,
+    is_rtl_language,
 };
 
 /// Machine-readable warning classification emitted alongside human-readable warning strings
@@ -274,6 +275,12 @@ pub enum WarningDetail {
     CreepExcessive {
         creep_mm: f64,
         margin_inner_mm: f64,
+    },
+    /// A preview of stock outside the thickness range a book can store.
+    CaliperPreviewOnly {
+        caliper_mm: f64,
+        min_mm: f64,
+        max_mm: f64,
     },
     PageRangeDuplicates {
         duplicate_count: usize,
@@ -761,6 +768,7 @@ impl WarningDetail {
             | Self::FontMissingStyleFace { .. }
             | Self::UnreadableLayoutAsset { .. }
             | Self::CreepExcessive { .. }
+            | Self::CaliperPreviewOnly { .. }
             | Self::PageRangeDuplicates { .. }
             | Self::PageRangeSelection { .. }
             | Self::PageRangeInvalid { .. }
@@ -2318,6 +2326,22 @@ impl StructuredWarning {
         )
     }
 
+    pub(crate) fn caliper_preview_only(caliper_mm: f64, saved: &NumericBound) -> Self {
+        let (min_mm, max_mm) = (saved.min, saved.max);
+        Self::new(
+            WarningCode::General,
+            format!(
+                "Paper caliper {} mm is for this preview only. A book saves {min_mm:.2} to {max_mm:.2} mm.",
+                crate::model::format_f64_compact(caliper_mm)
+            ),
+            Some(WarningDetail::CaliperPreviewOnly {
+                caliper_mm,
+                min_mm,
+                max_mm,
+            }),
+        )
+    }
+
     pub(crate) fn page_range_duplicates(duplicate_count: usize, sample_pages: Vec<usize>) -> Self {
         let sample: Vec<String> = sample_pages.iter().map(|p| format!("p. {p}")).collect();
         Self::new(
@@ -3196,6 +3220,7 @@ mod tests {
             ("combine_direction_mismatch", false),
             ("combine_language_mismatch", false),
             ("creep_excessive", false),
+            ("caliper_preview_only", false),
             ("custom_signatures_extra", false),
             ("custom_signatures_short", false),
             ("empty_signature_pass", false),
@@ -3743,6 +3768,7 @@ mod tests {
             "collation_marks_dense",
             "collation_marks_obscured",
             "creep_excessive",
+            "caliper_preview_only",
             "custom_signatures_extra",
             "custom_signatures_short",
             "empty_signature_pass",

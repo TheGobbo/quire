@@ -1446,23 +1446,89 @@ for (const locale of ['de', 'es']) {
     test.use({ locale, hasTouch: true });
 
     test('both changed chapters stay readable during the highlight', async ({ page }) => {
-      await openStudio(page, { width: 320, height: 568 });
-      await startTutorialFromWelcome(page);
-      await page.getByTestId('tutorial-step-button').tap();
-      await page.getByTestId('tutorial-step-list').getByRole('option').nth(4).tap();
-      await expectRingOn(page, 'status-inspector-toggle');
-      await page.getByTestId('status-inspector-toggle').tap();
-      // This is the first Inspector visit. It opens every section with findings.
-      await expect(page.getByTestId('inspector-tab-trailing')).toHaveAttribute('aria-expanded', 'true');
-      await page.getByTestId('inspector-nudge-apply').tap();
-      await expect(page.getByTestId('tutorial-result')).toContainText('2 → 0', { timeout: 40_000 });
+      await tightenOnShortPhone(page);
       const tune = page.locator('[data-tutorial-change]:not([aria-current]) [data-tutorial-target^="override-tune-"]').first();
       await expectRingOn(page, (await tune.getAttribute('data-tutorial-target'))!);
       await expectSpacingChangesClear(page);
       await tune.tap();
       await expectOverrideInReach(page);
     });
+
+    test('showing the changes again keeps both rows above the scroll cue after the guide grows', async ({ page }) => {
+      await tightenOnShortPhone(page);
+      await page.getByTestId('craft-inspector-close').tap();
+      await page.getByTestId('tutorial-next').tap();
+      await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-tutorial-step', '6');
+      await page.getByTestId('tutorial-prev').tap();
+      await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-tutorial-step', '5');
+      await page.getByTestId('tutorial-show-overrides').tap();
+      // The guide folds to a strip at the foot of the sheet and then gains the Tune instruction.
+      const strip = page.getByTestId('tutorial-strip');
+      await expect(page.getByTestId('tutorial-result')).toContainText('Chapter II');
+      await expect.poll(async () => {
+        const sheet = (await page.getByTestId('craft-inspector').boundingBox())!;
+        return Math.round(sheet.y + sheet.height) - Math.round((await strip.boundingBox())!.y);
+      }).toBe(0);
+      await expect.poll(() => spacingChangesClear(page)).toBe(true);
+    });
+
+    test('a short landscape window leaves room for the Inspector, the status bar and Next', async ({ page }) => {
+      await tightenOnShortPhone(page);
+      await page.setViewportSize({ width: 568, height: 320 });
+      const tab = page.getByTestId('ribbon-tab-typeset');
+      await expect(tab).toHaveAttribute('aria-expanded', 'false');
+      const body = page.getByTestId('craft-inspector-body');
+      const status = page.getByTestId('status-bar');
+      const strip = page.getByTestId('tutorial-strip');
+      await expect(strip).toBeVisible();
+      for (const box of [await body.boundingBox(), await strip.boundingBox()]) {
+        expect(box!.y + box!.height).toBeLessThanOrEqual((await status.boundingBox())!.y + 1);
+      }
+      await expect(status).toBeInViewport({ ratio: 1 });
+      const row = (await page.locator('[data-tutorial-change]').first().boundingBox())!;
+      expect((await body.boundingBox())!.height, 'a changed chapter fits in the Inspector').toBeGreaterThanOrEqual(row.height);
+      const tune = page.locator('[data-tutorial-change]:not([aria-current]) [data-tutorial-target^="override-tune-"]').first();
+      await expectRingOn(page, (await tune.getAttribute('data-tutorial-target'))!);
+      for (const control of [tune, page.getByTestId('tutorial-next')]) {
+        const reached = await control.evaluate((el) => {
+          const r = el.getBoundingClientRect();
+          return el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+        });
+        expect(reached, `${control} can be pressed in place`).toBe(true);
+      }
+      // The fold is not a saved preference: a tab shows the ribbon, and it stays while the Inspector is closed.
+      await tab.click();
+      await expect(tab).toHaveAttribute('aria-expanded', 'true');
+      await page.getByTestId('craft-inspector-close').click();
+      await expect(tab).toHaveAttribute('aria-expanded', 'true');
+      await page.getByTestId('status-inspector-toggle').click();
+      await expect(tab).toHaveAttribute('aria-expanded', 'false');
+    });
   });
+}
+
+/** Step 5 at 320x568 with both short endings tightened from the Inspector sheet. */
+async function tightenOnShortPhone(page: Page) {
+  await openStudio(page, { width: 320, height: 568 });
+  await startTutorialFromWelcome(page);
+  await page.getByTestId('tutorial-step-button').tap();
+  await page.getByTestId('tutorial-step-list').getByRole('option').nth(4).tap();
+  await expectRingOn(page, 'status-inspector-toggle');
+  await page.getByTestId('status-inspector-toggle').tap();
+  // This is the first Inspector visit. It opens every section with findings.
+  await expect(page.getByTestId('inspector-tab-trailing')).toHaveAttribute('aria-expanded', 'true');
+  await page.getByTestId('inspector-nudge-apply').tap();
+  await expect(page.getByTestId('tutorial-result')).toContainText('2 → 0', { timeout: 40_000 });
+}
+
+/** Every highlighted change shows above the Inspector's scroll cue and takes a tap through its full height. */
+async function spacingChangesClear(page: Page) {
+  return page.locator('[data-tutorial-change]').evaluateAll((rows) => rows.length === 2 && rows.every((el) => {
+    const r = el.getBoundingClientRect();
+    const cue = el.closest('[data-q-slot="dialog"]')?.querySelector('[data-testid="dialog-scroll-cue"]');
+    return (!cue || r.bottom <= cue.getBoundingClientRect().top) &&
+      [r.top + 2, r.bottom - 2].every((y) => el.contains(document.elementFromPoint(r.left + r.width / 2, y)));
+  }));
 }
 
 for (const locale of ['fr', 'de']) {

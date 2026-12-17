@@ -358,7 +358,7 @@ fn collect_bundle_asset_warnings(
     let mut scanner = BundleAssetScanner {
         work,
         project,
-        resolved_titles: work.resolved_titles(),
+        resolved_titles: work.resolved_titles_for(&book.layout),
         bad_assets,
         warned_bad: HashSet::new(),
         warned_missing: HashSet::new(),
@@ -426,7 +426,7 @@ pub(crate) fn prepare_typst_volume(
     let font_stack = resolve_volume_font_stack(
         &crate::typeset::FontScanText::new(
             work,
-            &work.resolved_titles(),
+            &work.resolved_titles_for(&book.layout),
             &project.image_overrides,
             true,
             crate::typeset::SceneArtwork::Prepared(&prepared_assets),

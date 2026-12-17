@@ -1414,6 +1414,7 @@ describe('export retries, signature preflight, and no-op preset application', ()
       applyPreset: vi.fn(async () => ({
         preset_name: 'Already Applied',
         volumes_updated: [],
+        kept: [],
         direction_applied: false,
         pdf_imposition_only: false,
         state_version: 1,

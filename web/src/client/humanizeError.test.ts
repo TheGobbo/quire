@@ -11,6 +11,7 @@ import {
   countReportWarnings,
   formatBookChanges,
   formatByteLimit,
+  formatByteSize,
   formatStructuredWarning,
   formatStructuredWarningAtPage,
   humanizeError,
@@ -745,6 +746,7 @@ describe('humanizeError', () => {
       { kind: 'unreadable_layout_asset', role: 'chapter_heading_ornament', asset_id: 'ch-orn.png' },
       { kind: 'unreadable_layout_asset', role: 'drop_cap', asset_id: 'init-a.png', letter: 'A' },
       { kind: 'creep_excessive', creep_mm: 4.2, margin_inner_mm: 6.0 },
+      { kind: 'caliper_preview_only', caliper_mm: 0.6, min_mm: 0.04, max_mm: 0.4 },
       { kind: 'page_range_selection', selected_pages: 7, total_pages: 13, reordered: false, only_blank: false },
       { kind: 'page_range_selection', selected_pages: 13, total_pages: 13, reordered: true, only_blank: false },
       { kind: 'page_range_selection', selected_pages: 2, total_pages: 13, reordered: true, only_blank: true },
@@ -1486,6 +1488,26 @@ describe('formatSmartTypographyToast', () => {
         }
       }
 
+    }
+  });
+});
+
+describe('formatByteSize', () => {
+  // Reads a formatted English size back into bytes at its shown precision.
+  const shownBytes = (label: string) => {
+    const [, value, unit] = /^([\d,.]+) (KB|MB)$/.exec(label)!;
+    return Number(value!.replace(/,/g, '')) * (unit === 'MB' ? 1024 * 1024 : 1024);
+  };
+
+  it('reads zero only for no bytes and never shrinks as bytes grow', () => {
+    const sizes = [0, 1, 511, 512, 1023, 1024, 1536, 600_000, 1024 * 1024 - 1, 1024 * 1024, 7_340_032, 300 * 1024 * 1024];
+    let previous = -1;
+    for (const bytes of sizes) {
+      const label = formatByteSize(bytes, en.t, en.formatNumber);
+      const shown = shownBytes(label);
+      expect(shown === 0, `${bytes} B as ${label}`).toBe(bytes === 0);
+      expect(shown, `${bytes} B as ${label}`).toBeGreaterThanOrEqual(previous);
+      previous = shown;
     }
   });
 });

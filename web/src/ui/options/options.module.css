@@ -1078,9 +1078,10 @@
   min-width: 0;
 }
 
-/* A segmented control needs enough width for every label. */
+/* Choices that do not fit on one line wrap whole to the next, whatever the width, language or
+   text size; a label longer than the line breaks between words instead of being cut. */
 .optControl > [data-q-slot='segmented-control'] {
-  min-width: max-content;
+  flex-wrap: wrap;
 }
 
 /* A select value can be a name the user chose (an ornament, a volume title) longer than any row:
@@ -1092,15 +1093,10 @@
 
 .optControl > [data-q-slot='segmented-control'] > [data-q-slot='segmented-item'] {
   flex: 1 1 auto;
-  min-width: 0;
+  min-width: min-content;
   justify-content: center;
   padding-inline: var(--q-space-1);
-}
-
-.optControl > [data-q-slot='segmented-control'] [data-q-slot='segmented-label'] {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
 }
 
 .optControl > [data-q-slot='number-input'] {
@@ -1116,6 +1112,12 @@
 
 .optControl > [data-q-slot='button'] {
   flex: none;
+}
+
+/* A translated action at a large text size wraps its label instead of running past the row. */
+.optControl [data-q-slot='button'] {
+  max-width: 100%;
+  white-space: normal;
 }
 
 .optChips {
@@ -1378,15 +1380,6 @@
 
   .optFixedCompact .optRow:not(.optRowWide) > .optLabel {
     min-height: 0;
-  }
-}
-
-/* Four full labels can exceed even a stacked row inside an indented group. */
-@media (max-width: 400px) {
-  .optFixedCompact .optControl > [data-q-slot='segmented-control']:has(> :nth-child(4 of [data-q-slot='segmented-item'])) {
-    min-width: 0;
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 

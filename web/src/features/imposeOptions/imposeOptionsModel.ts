@@ -3,8 +3,9 @@ import type {
   ImpositionPatch,
   ImpositionSpec,
   IntBound,
+  SourceRotation,
 } from '@/client/types';
-import type { I18nContextValue } from '@/i18n';
+import type { I18nContextValue, MessageKey } from '@/i18n';
 import type { ImposePreviewLink, ImposePreviewTab } from './imposePreviewStage';
 
 export type { ImposePreviewLink, ImposePreviewSide, ImposePreviewTab } from './imposePreviewStage';
@@ -15,6 +16,15 @@ export type SigPresetId = 'standard' | 'booklet' | 'perfect' | 'custom';
 /** Named bookbinding gathering presets (distinct from core input bounds/defaults). */
 export const PRESET_STANDARD_SHEETS = 4;
 export const PRESET_PERFECT_SHEETS = 1;
+
+/** Labels for how a PDF's source pages turn, in the order Impose Options lists them. */
+export const SOURCE_ROTATION_LABELS = {
+  none: 'impose.rotNone',
+  cw90: 'impose.rotCw',
+  ccw90: 'impose.rotCcw',
+  odd_cw_even_ccw: 'impose.rotOddCw',
+  odd_ccw_even_cw: 'impose.rotOddCcw',
+} as const satisfies Record<SourceRotation, MessageKey>;
 
 /** Form values bound by Impose Options (`ImpositionSpec` + volume caliper and ruler-stack state). */
 export type ImposeOptionsFormValues = ImpositionSpec & {

@@ -175,6 +175,8 @@ export function buildSampleEpub(opts?: {
   title?: string;
   author?: string;
   rtl?: boolean;
+  /** Language the OPF and every chapter name (default `en`, or `ar` with `rtl`). */
+  lang?: string;
   chapters?: number;
   paragraphsPerChapter?: number;
   includeBoilerplate?: boolean;
@@ -192,7 +194,7 @@ export function buildSampleEpub(opts?: {
   const rtl = opts?.rtl ?? false;
   const chapterCount = opts?.chapters ?? 4;
   const paras = opts?.paragraphsPerChapter ?? 18;
-  const lang = rtl ? 'ar' : 'en';
+  const lang = opts?.lang ?? (rtl ? 'ar' : 'en');
   const ppd = rtl ? 'rtl' : 'ltr';
   const imageFilename = opts?.imageFilename ?? 'plate.png';
 

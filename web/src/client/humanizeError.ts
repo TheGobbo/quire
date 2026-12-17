@@ -28,6 +28,22 @@ export interface HumanError {
   oversize?: OversizeErrorDetails;
 }
 
+/**
+ * A file or book size in the reader's number format: 0 KB only when there are no bytes, at least
+ * 1 KB otherwise, and MB with one decimal from 1 MiB.
+ */
+export function formatByteSize(
+  bytes: number,
+  t: Translate,
+  formatNumber: I18nContextValue['formatNumber'],
+): string {
+  if (bytes >= 1024 * 1024) {
+    return t('common.sizeMb', { size: formatNumber(bytes / (1024 * 1024), 1, 1) });
+  }
+  const kb = bytes <= 0 ? 0 : Math.max(1, Math.round(bytes / 1024));
+  return t('bookshelf.sizeKb', { size: formatNumber(kb, 0) });
+}
+
 /** A byte limit in whole KB below 1 MiB, else in MB with at most one decimal. */
 export function formatByteLimit(bytes: number, t: Translate): string {
   const mib = bytes / (1024 * 1024);
@@ -678,6 +694,12 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
       return t('warn.creepExcessive', {
         creep: f1(detail.creep_mm),
         margin: f1(detail.margin_inner_mm),
+      });
+    case 'caliper_preview_only':
+      return t('warn.caliperPreviewOnly', {
+        mm: fmt(detail.caliper_mm, 3, 2),
+        min: fmt(detail.min_mm, 2, 2),
+        max: fmt(detail.max_mm, 2, 2),
       });
     case 'page_range_selection':
       if (detail.only_blank) return t('warn.pageRangeBlank');

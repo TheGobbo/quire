@@ -20,6 +20,7 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 typst-svg.workspace = true
+hypher.workspace = true
 comemo = "0.5.1"
 schemars = { version = "1.2.3", optional = true }
 ts-rs = { version = "12.0.1", features = ["no-serde-warnings", "serde-compat"], optional = true }

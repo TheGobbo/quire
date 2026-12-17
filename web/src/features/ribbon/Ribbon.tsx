@@ -81,7 +81,7 @@ export function Ribbon() {
     capabilities,
     ribbonTab,
     ribbonCollapsed: foldedByUser,
-    editing,
+    sidePanel,
     ribbonSheetOpen,
     diagnostics,
     imposedOutput,
@@ -102,7 +102,7 @@ export function Ribbon() {
     capabilities: s.capabilities,
     ribbonTab: s.ribbonTab,
     ribbonCollapsed: s.ribbonCollapsed,
-    editing: s.canvasView === 'edit' && (s.editFindBarOpen || s.rightToolPanel !== null),
+    sidePanel: s.inspectorOpen || (s.canvasView === 'edit' && (s.editFindBarOpen || s.rightToolPanel !== null)),
     ribbonSheetOpen: s.ribbonSheetOpen,
     diagnostics: s.diagnostics,
     imposedOutput: selectCurrentSheets(s),
@@ -128,12 +128,13 @@ export function Ribbon() {
   const phoneJustSwitched = useRef(false);
   const compactTabs = useMediaQuery('(max-width: 560px)');
   const isPhone = usePhoneLayout();
-  // Leave room for both search rows and the manuscript in short landscape windows.
-  // A tab click can reveal the ribbon without saving this temporary fold as a preference.
-  const shortEditor = useMediaQuery('(max-height: 409px)') && editing;
+  // Leave room for both search rows and the manuscript, or for the Craft Inspector beside the
+  // guide, in short landscape windows. A tab click can reveal the ribbon without saving this
+  // temporary fold as a preference.
+  const shortWindow = useMediaQuery('(max-height: 409px)') && sidePanel;
   const [revealed, setRevealed] = useState(false);
-  if (revealed && !shortEditor) setRevealed(false);
-  const ribbonCollapsed = foldedByUser || (shortEditor && !revealed);
+  if (revealed && !shortWindow) setRevealed(false);
+  const ribbonCollapsed = foldedByUser || (shortWindow && !revealed);
 
   // Shell-mounted file inputs and Structure dialogs so closing a phone tab sheet never drops a pick or dialog.
   const bookInputRef = useRef<HTMLInputElement | null>(null);
@@ -339,7 +340,7 @@ export function Ribbon() {
                     }
                     if (clickCount > 1) return;
                     gestureExpanded.current = ribbonCollapsed;
-                    if (shortEditor) setRevealed(true);
+                    if (shortWindow) setRevealed(true);
                     if (foldedByUser) setRibbonCollapsed(false);
                   }}
                   onDoubleClick={() => {

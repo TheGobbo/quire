@@ -68,6 +68,8 @@ pub struct LayoutDiagnosticSummary {
     pub font_size_pt: f64,
     pub leading_pt: f64,
     pub indent_em: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
     pub text_direction: TextDirection,
     pub page_direction: PageDirection,
     pub chapter_start: ChapterStart,
@@ -109,6 +111,7 @@ impl From<&LayoutSpec> for LayoutDiagnosticSummary {
             font_size_pt: l.font_size_pt,
             leading_pt: l.leading_pt,
             indent_em: l.indent_em,
+            language: l.language.clone(),
             text_direction: l.text_direction,
             page_direction: l.page_direction,
             chapter_start: l.chapter_start,

@@ -355,6 +355,8 @@ export interface ImposePreviewRenderInput {
   summary: ImpositionSummary | null;
   sheetsPerSig: number[];
   caliperMm: number;
+  /** Stock the creep figure tries out in place of the saved caliper. */
+  trialCaliper: { mm: number; tip: string } | null;
   side: ImposePreviewSide;
   onSideChange: (side: ImposePreviewSide) => void;
   innerSheet: boolean;
@@ -379,6 +381,7 @@ export function renderImposeOptionsPreview({
   summary,
   sheetsPerSig,
   caliperMm,
+  trialCaliper,
   side,
   onSideChange,
   innerSheet,
@@ -529,7 +532,7 @@ export function renderImposeOptionsPreview({
       model,
       summary: effectiveSummary,
       ladder: preview?.bifolium_creep_mm ?? [],
-      caliperMm,
+      caliperMm: trialCaliper?.mm ?? caliperMm,
       creepView,
       rotated: creepView === 'sheet' && rotated,
       showGuides,
@@ -561,16 +564,31 @@ export function renderImposeOptionsPreview({
       caption: (
         <span data-testid="impose-preview-caption">{creepResult.caption}</span>
       ),
-      note: creepExcessive ? (
-        <span
-          className={styles.previewNoteWarn}
-          role="note"
-          tabIndex={0}
-          data-testid="impose-preview-creep-excessive"
-          data-q-tip={t('impose.preview.creepExcessiveTip')}
-        >
-          {t('impose.preview.creepExcessive')}
-        </span>
+      note: trialCaliper || creepExcessive ? (
+        <>
+          {trialCaliper && (
+            <span
+              className={styles.previewNoteWarn}
+              role="note"
+              tabIndex={0}
+              data-testid="impose-preview-trial-caliper"
+              data-q-tip={trialCaliper.tip}
+            >
+              {t('impose.preview.trialCaliper', { mm: formatNumber(trialCaliper.mm, 3, 2) })}
+            </span>
+          )}
+          {creepExcessive && (
+            <span
+              className={styles.previewNoteWarn}
+              role="note"
+              tabIndex={0}
+              data-testid="impose-preview-creep-excessive"
+              data-q-tip={t('impose.preview.creepExcessiveTip')}
+            >
+              {t('impose.preview.creepExcessive')}
+            </span>
+          )}
+        </>
       ) : undefined,
       legend: creepResult.showLegend ? (
         <DiagramLegend

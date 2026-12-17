@@ -21,12 +21,12 @@ use quire_core::library_rules::{
     CRAFT_CATEGORIES, font_removal_targets, normalized_asset_key, validate_asset_id,
     validate_craft_upload,
 };
-use quire_core::model::AssetId;
+use quire_core::model::{AssetId, NodeId};
 use quire_core::policy::MAX_ASSET_HISTORY_ENTRIES;
 use quire_core::session::{FontRemoval, QuireSession};
 use quire_core::typeset::{
-    FontAdmissionRecord, FontDecision, FontRegistry, QuarantinedFontEntry, font_bytes_digest,
-    font_family_names,
+    ActiveFontRef, FontAdmissionRecord, FontDecision, FontRegistry, QuarantinedFontEntry,
+    font_bytes_digest, font_family_names,
 };
 
 use self::history::AssetLibraryState;
@@ -352,11 +352,23 @@ impl AssetLibrary {
         volume_id: Option<u32>,
         extra_families: &[&str],
     ) -> CompileFontGuard<'_> {
-        let active = session.referenced_active_font_refs(volume_id, extra_families);
-        let token = self.quarantine.begin_compile(active);
+        self.guard_fonts(session.referenced_active_font_refs(volume_id, extra_families))
+    }
+
+    /// [`begin_compile_guard`](Self::begin_compile_guard) for a preview of one chapter.
+    pub fn begin_preview_guard(
+        &self,
+        session: &QuireSession,
+        volume_id: u32,
+        node_id: Option<NodeId>,
+    ) -> CompileFontGuard<'_> {
+        self.guard_fonts(session.preview_active_font_refs(volume_id, node_id))
+    }
+
+    fn guard_fonts(&self, active: Vec<ActiveFontRef>) -> CompileFontGuard<'_> {
         CompileFontGuard {
             library: self,
-            token,
+            token: self.quarantine.begin_compile(active),
         }
     }
 

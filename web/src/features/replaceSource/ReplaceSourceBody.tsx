@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState, type DragEvent } from 'react';
 import {
-  formatByteLimit,
+  formatByteSize,
   formatStructuredWarning,
   isInformationalWarning,
 } from '@/client/humanizeError';
@@ -240,7 +240,7 @@ export function ReplaceSourceBody({
           <p className={styles.dropzoneTitle}>
             {selectedFileName
               ? selectedFileBytes !== null
-                ? `${selectedFileName} (${formatByteLimit(selectedFileBytes, t)})`
+                ? `${selectedFileName} (${formatByteSize(selectedFileBytes, t, formatNumber)})`
                 : selectedFileName
               : t('replaceSource.dropzoneTitle')}
           </p>

@@ -2723,6 +2723,91 @@ fn preview_reports_creep_excessive_against_the_inner_margin() {
     );
 }
 
+/// A thickness a book refuses to save still previews with its own geometry, and is named as
+/// preview-only, whether the pages come from a book or from the query alone.
+#[test]
+fn a_preview_marks_exactly_the_paper_thickness_a_book_cannot_save() {
+    use quire_core::command::{CoreCommand, CoreOutput, PreviewImpositionArgs};
+    use quire_core::diagnostics::WarningDetail;
+    use quire_core::model::bounds::BOUNDS;
+    use quire_core::session::{ImpositionPatch, QuireSession};
+
+    let (saved, trial) = (
+        BOUNDS.imposition.paper_caliper_mm,
+        BOUNDS.imposition.preview_caliper_mm,
+    );
+    let mut session = QuireSession::new();
+    session
+        .import_pdf(Some("stock.pdf"), synthetic_pdf(32, 148.0, 210.0))
+        .expect("import");
+    let spec = ImpositionSpec {
+        creep_mode: CreepMode::Auto,
+        sheets_per_signature: 4,
+        ..Default::default()
+    };
+    let calipers = [
+        trial.min,
+        saved.min - 0.001,
+        saved.min,
+        saved.default,
+        saved.max,
+        saved.max + 0.001,
+        0.6,
+        trial.max,
+    ];
+    for caliper in calipers {
+        let refused = session
+            .set_imposition(
+                1,
+                ImpositionPatch {
+                    paper_caliper_mm: Some(caliper),
+                    ..Default::default()
+                },
+            )
+            .is_err();
+        for source_volume_id in [None, Some(1)] {
+            let args = PreviewImpositionArgs {
+                spec: spec.clone(),
+                query: ImpositionPreviewQuery {
+                    logical_pages: Some(32),
+                    caliper_mm: Some(caliper),
+                    ..Default::default()
+                },
+                source_volume_id,
+            };
+            let CoreOutput::ImpositionPreview(preview) = session
+                .execute(CoreCommand::PreviewImposition(Box::new(args)))
+                .expect("preview")
+            else {
+                panic!("preview_imposition returned another output");
+            };
+            let marked: Vec<_> = preview
+                .structured_warnings
+                .iter()
+                .filter_map(|w| match w.detail {
+                    Some(WarningDetail::CaliperPreviewOnly {
+                        caliper_mm,
+                        min_mm,
+                        max_mm,
+                    }) => Some((caliper_mm, min_mm, max_mm)),
+                    _ => None,
+                })
+                .collect();
+            let expected: Vec<_> = refused
+                .then_some((caliper, saved.min, saved.max))
+                .into_iter()
+                .collect();
+            let case = format!("{caliper} mm, source {source_volume_id:?}");
+            assert_eq!(marked, expected, "{case}");
+            assert!(
+                (preview.summary.effective_creep_mm - caliper * 3.0).abs() < 1e-9,
+                "{case}: {}",
+                preview.summary.effective_creep_mm
+            );
+        }
+    }
+}
+
 #[test]
 fn spine_tick_summary_flag_matches_the_ticks_the_outer_front_prints() {
     // A5 pages fill an A4 folio's height, so both trim edges sit on the sheet edge; on A3 they

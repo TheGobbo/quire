@@ -314,6 +314,29 @@ export async function expectStill(locator: Locator) {
     .toBe(true);
 }
 
+/**
+ * Lists every choice of a segmented control that loses part of its label, falls below a 24px
+ * tap target, or is cut by a scroller or the window edge, which would also cut its inset focus
+ * ring. An empty list means each choice is whole and reachable.
+ */
+export function segmentedChoiceFaults(choices: Locator) {
+  return choices.evaluateAll((nodes) => nodes.flatMap((choice) => {
+    const box = choice.getBoundingClientRect();
+    const text = choice.querySelector('[data-q-slot="segmented-label"]')!;
+    const problems: string[] = [];
+    if (text.scrollWidth - text.clientWidth > 1) problems.push('label cut');
+    if (box.height < 24 || box.width < 24) problems.push('small target');
+    for (let el = choice.parentElement; el; el = el.parentElement) {
+      const style = getComputedStyle(el);
+      if (style.overflowX === 'visible' && style.overflowY === 'visible') continue;
+      const clip = el.getBoundingClientRect();
+      if (box.left < clip.left - 0.5 || box.right > clip.right + 0.5) problems.push('clipped');
+    }
+    if (box.left < 0 || box.right > innerWidth) problems.push('offscreen');
+    return problems.length ? [`${choice.textContent}: ${problems.join(', ')}`] : [];
+  }));
+}
+
 /** All draft metadata snapshots kept in IndexedDB (both runtimes keep them in the browser). */
 export async function readDraftMetas(page: Page): Promise<Array<{ title: string; savedAtUnix: number }>> {
   return page.evaluate(async () => {

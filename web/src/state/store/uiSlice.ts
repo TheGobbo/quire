@@ -474,10 +474,7 @@ export function createUiSlice(
         }
 
         const nextReveal = reveal
-          ? {
-              section: reveal, token: (s.inspectorReveal?.token ?? 0) + 1,
-              changedOverrides: opts?.changedOverrides, keepFocus: opts?.keepFocus,
-            }
+          ? { section: reveal, token: (s.inspectorReveal?.token ?? 0) + 1, changedOverrides: opts?.changedOverrides }
           : s.inspectorReveal;
         return {
           inspectorOpen: true,

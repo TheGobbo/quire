@@ -984,9 +984,9 @@ impl QuireSession {
                 Ok(CoreOutput::PresetExported(self.export_preset(&args)?))
             }
             CoreCommand::InspectPreset(args) => {
-                let inspection = crate::export::preset::inspect_craft_preset(
+                let inspection = crate::export::preset::inspect_craft_preset_for(
+                    self.project()?,
                     &args.preset_json,
-                    self.project()?.is_pdf(),
                 )?;
                 Ok(CoreOutput::PresetInspected(Box::new(inspection)))
             }

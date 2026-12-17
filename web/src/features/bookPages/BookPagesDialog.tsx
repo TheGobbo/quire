@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { rangeFieldPath } from '@/client/humanizeError';
 import type { AddedPage, BookPageEntry, PageArtworkFraming } from '@/client/types';
-import { DEFAULT_PAGE_FRAMING } from '@/features/panels/artworkFraming';
+import { DEFAULT_PAGE_FRAMING, isDefaultPageFraming } from '@/features/panels/artworkFraming';
 import { useOptionDrafts } from '@/features/useOptionDrafts';
 import { useI18n } from '@/i18n';
 import { isCompileCurrent } from '@/state/store/helpers';
@@ -43,6 +43,7 @@ import {
   type BookPagesView,
   framingForBookPageTarget,
   framingPatchForTarget,
+  isArtworkOnAnotherPage,
   keyToRailId,
   moveAddedPage,
   pageArtworkMinZoom,
@@ -1028,12 +1029,19 @@ export function BookPagesDialog() {
         }
       >
         {pendingOverwrite && (
-          <p className={styles.overwriteText}>
-            {t(pendingOverwrite.inBook ? 'assets.overwriteInBook' : 'assets.overwriteSingle', {
-              id: pendingOverwrite.assetId,
-              file: pendingOverwrite.file.name,
-            })}
-          </p>
+          <div className={styles.overwriteText}>
+            <p>
+              {t(pendingOverwrite.inBook ? 'assets.overwriteInBook' : 'assets.overwriteSingle', {
+                id: pendingOverwrite.assetId,
+                file: pendingOverwrite.file.name,
+              })}
+            </p>
+            {!isDefaultPageFraming(currentFraming) && <p>{t('pageDesign.overwriteReset')}</p>}
+            {/* Another book's pages are not loaded here, so with several books the line always shows. */}
+            {(multiBook || (layout && isArtworkOnAnotherPage(layout, activeTarget, pendingOverwrite.assetId))) && (
+              <p>{t('pageDesign.overwriteOthers')}</p>
+            )}
+          </div>
         )}
       </QDialog>
     </>

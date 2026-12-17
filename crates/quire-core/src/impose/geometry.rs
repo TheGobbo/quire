@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::diagnostics::StructuredWarning;
+use crate::model::bounds::{BOUNDS, PREVIEW_CALIPER_MAX_MM, PREVIEW_CALIPER_MIN_MM};
 use crate::model::{
     CreepMode, DEFAULT_PAPER_CALIPER_MM, ImpositionFormat, ImpositionSpec, MAX_CREEP_MM,
     MAX_PREVIEW_LOGICAL_PAGES, MAX_SEWING_STATIONS, PagePositioning, ScalingMode, SewingMarksMode,
@@ -369,7 +370,7 @@ pub struct ImpositionPreviewQuery {
     #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
     pub upright_source: bool,
     #[serde(default)]
-    #[cfg_attr(feature = "schemars", schemars(range(min = 0.01, max = 2.0)))]
+    #[cfg_attr(feature = "schemars", schemars(range(min = PREVIEW_CALIPER_MIN_MM, max = PREVIEW_CALIPER_MAX_MM)))]
     pub caliper_mm: Option<f64>,
     /// Inner (gutter) margin of the typeset page. When set, the result reports `creep_excessive`
     /// against it. Leave unset for imported PDFs, whose margins are unknown.
@@ -1178,10 +1179,10 @@ fn preview_with_source(
         ));
     }
     if let Some(c) = query.caliper_mm
-        && (!c.is_finite() || !(0.01..=2.0).contains(&c))
+        && (!c.is_finite() || !(PREVIEW_CALIPER_MIN_MM..=PREVIEW_CALIPER_MAX_MM).contains(&c))
     {
         return Err(format!(
-            "caliper_mm must be between 0.01 and 2 mm (got {})",
+            "caliper_mm must be between {PREVIEW_CALIPER_MIN_MM} and {PREVIEW_CALIPER_MAX_MM} mm (got {})",
             crate::model::format_f64_compact(c)
         ));
     }
@@ -1203,6 +1204,10 @@ fn preview_with_source(
 
     let raw_pages = query.logical_pages;
     let mut structured_warnings = Vec::new();
+    let saved = BOUNDS.imposition.paper_caliper_mm;
+    if !(saved.min..=saved.max).contains(&caliper) {
+        structured_warnings.push(StructuredWarning::caliper_preview_only(caliper, &saved));
+    }
     let plan = match raw_pages {
         Some(total) if total > 0 => {
             let plan = plan_signatures_for_document(total, spec);

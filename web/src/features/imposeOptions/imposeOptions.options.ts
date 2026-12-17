@@ -44,6 +44,7 @@ import {
   PRESET_STANDARD_SHEETS,
   resolveSigPreset,
   type SigPresetId,
+  SOURCE_ROTATION_LABELS,
 } from './imposeOptionsModel';
 
 type Translate = I18nContextValue['t'];
@@ -59,7 +60,7 @@ export interface ImposeOptionsBuilderContext {
   customSheetForced: boolean;
   stackSheets: number;
   stackMm: number;
-  stackRangeError: string | null;
+  stackNote: { text: string; error: boolean } | null;
   customSigsField: TextCommitField;
   pageRangeField: TextCommitField;
   t: Translate;
@@ -103,7 +104,7 @@ export function buildImposeOptionsSections(
     customSheetForced,
     stackSheets,
     stackMm,
-    stackRangeError,
+    stackNote,
     customSigsField,
     pageRangeField,
     t,
@@ -416,13 +417,10 @@ export function buildImposeOptionsSections(
         testId: 'select-source-rotation',
         get: (v) => (uprightSource ? 'none' : (v.source_rotation ?? 'none')),
         off: () => (uprightSource ? t('impose.sourceRotationPdfOnly') : false),
-        options: [
-          { value: 'none', label: t('impose.rotNone') },
-          { value: 'cw90', label: t('impose.rotCw') },
-          { value: 'ccw90', label: t('impose.rotCcw') },
-          { value: 'odd_cw_even_ccw', label: t('impose.rotOddCw') },
-          { value: 'odd_ccw_even_cw', label: t('impose.rotOddCcw') },
-        ] satisfies readonly QSelectOption<SourceRotation>[],
+        options: (Object.keys(SOURCE_ROTATION_LABELS) as SourceRotation[]).map((value) => ({
+          value,
+          label: t(SOURCE_ROTATION_LABELS[value]),
+        })),
       },
     ],
   };
@@ -547,7 +545,7 @@ export function buildImposeOptionsSections(
                 ariaLabel: t('impose.caliperStackHeight'),
                 title: t('impose.caliperFromStackHint'),
                 unit: t('unit.mm'),
-                rangeError: stackRangeError,
+                note: stackNote,
                 onChange: (mm) => onEditStack(mm, stackSheets),
               }),
           },

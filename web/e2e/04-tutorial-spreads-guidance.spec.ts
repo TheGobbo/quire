@@ -893,6 +893,50 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-tutorial-step', '6');
   });
 
+  test('the Tune ring stays on a reachable control inside the Inspector wherever the reader scrolls', async ({ page }) => {
+    await openTutorialBook(page, { width: 1280, height: 800 });
+    await jumpToStep(page, 5);
+    await expectRingOn(page, 'status-inspector-toggle');
+    await page.getByTestId('status-inspector-toggle').click();
+    await expectRingOn(page, 'trailing-page-2');
+    await page.getByTestId('trailing-page-2').click();
+    await page.getByTestId('inspector-nudge-apply').click();
+    await expectRingOn(page, 'override-tune-6');
+    const body = page.getByTestId('craft-inspector-body');
+    // Collapsing a section above moves the changed chapters, and the reader then scrolls.
+    await page.getByTestId('inspector-tab-trailing').click();
+    const tune = page.locator('[data-tutorial-target="override-tune-6"]');
+    for (const shown of [-40, 12, 40]) {
+      const view = (await body.boundingBox())!;
+      await body.hover();
+      await page.mouse.wheel(0, (await tune.boundingBox())!.y - (view.y + view.height - shown));
+      await expect.poll(async () => Math.abs(Math.round((await tune.boundingBox())!.y + shown - view.y - view.height)))
+        .toBeLessThanOrEqual(1);
+      const scrollTop = await body.evaluate((el) => el.scrollTop);
+      const reachable = await tune.evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        const port = el.closest('[data-testid="craft-inspector-body"]')!.getBoundingClientRect();
+        return r.top >= port.top && r.bottom <= port.bottom &&
+          el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+      });
+      expect(reachable, `Tune with ${shown}px in view`).toBe(shown === 40);
+      await expectRingOn(page, reachable ? 'override-tune-6' : 'tutorial-next');
+      expect(await body.evaluate((el) => el.scrollTop), `the ring keeps the reader's scroll (${shown}px)`).toBe(scrollTop);
+      if (!reachable) continue;
+      // Its halo and ping may spread past the ring's box, but not past the Inspector.
+      const paint = await page.getByTestId('tutorial-ring').evaluate((ring) => {
+        const r = ring.getBoundingClientRect();
+        const inset = /^inset\((\S+)px (\S+)px (\S+)px (\S+)px\)$/.exec(ring.style.clipPath)?.slice(1).map(Number);
+        return inset && { top: r.top + inset[0], right: r.right - inset[1], bottom: r.bottom - inset[2], left: r.left + inset[3] };
+      });
+      expect(paint, 'the ring is clipped').toBeTruthy();
+      expect(paint!.top).toBeGreaterThanOrEqual(view.y - 0.5);
+      expect(paint!.bottom).toBeLessThanOrEqual(view.y + view.height + 0.5);
+      expect(paint!.left).toBeGreaterThanOrEqual(view.x - 0.5);
+      expect(paint!.right).toBeLessThanOrEqual(view.x + view.width + 0.5);
+    }
+  });
+
   test('Tighten spacing before seeing or previewing completes step 5 and leaves those two rows unticked', async ({
     page,
   }) => {

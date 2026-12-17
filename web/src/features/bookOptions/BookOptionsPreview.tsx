@@ -45,6 +45,7 @@ import {
   type BookPreviewTab,
   cutText,
   hasInlineChapterGap,
+  usesDefaultTocTitle,
   viewForBookLink,
 } from './bookOptionsModel';
 import {
@@ -157,15 +158,17 @@ export interface BookPreviewTexts {
   readonly inlineTitle: string;
   readonly partTitle: string | null;
   readonly labelWord: ChapterLabelWord;
+  readonly tocHeading: string;
   readonly sampleDropLetter: string;
 }
 
 /** Resolves sample strings from the active book's metadata/TOC with localized fallbacks. */
 export function resolveBookPreviewTexts(
-  layout: LayoutSpec,
+  layout: BookOptionsFormValues,
   tocPreview: readonly TocPreviewEntry[],
   titlePageLines: TitlePageLines | null,
   defaultChapterLabel: ChapterLabelWord,
+  defaultTocTitle: string,
   t: Translate,
 ): BookPreviewTexts {
   const isChapter = (entry: TocPreviewEntry) => !entry.is_divider && !entry.added_page_id;
@@ -186,6 +189,7 @@ export function resolveBookPreviewTexts(
     inlineTitle: cutText(following?.title || t('bookOpt.previewChapter'), 60),
     partTitle: part ? cutText(part.title, 40) : null,
     labelWord: labelWordFor(layout.chapter_label_text, defaultChapterLabel),
+    tocHeading: usesDefaultTocTitle(layout.toc.title) ? defaultTocTitle : layout.toc.title,
     sampleDropLetter,
   };
 }
@@ -1770,12 +1774,11 @@ function renderPagesDiagram({ ctx, texts, PW, t }: PagesDiagramArgs): ReactNode 
               </>
             );
           } else if (card.id === 'toc') {
-            const tocHeading = toc.title.trim() || t('bookOpt.previewTocHeading');
             inner = (
               <>
                 <DiagramWordOrBars
                   scale={scale}
-                  text={tocHeading}
+                  text={texts.tocHeading}
                   l={x + scale.u(5)}
                   t={y0 + g.top}
                   w={PW - scale.u(10)}
@@ -1893,6 +1896,7 @@ export interface BookOptionsPreviewRendererInput {
   bounds: ContractBounds['layout'];
   effectiveChapterBreakSpaceMm: number;
   defaultChapterLabel: ChapterLabelWord;
+  defaultTocTitle: string;
   titlePageLines: TitlePageLines | null;
   tocPreview: readonly TocPreviewEntry[];
   headingArtUrl: string | null;
@@ -1912,6 +1916,7 @@ export function renderBookOptionsPreview({
   bounds,
   effectiveChapterBreakSpaceMm,
   defaultChapterLabel,
+  defaultTocTitle,
   titlePageLines,
   tocPreview,
   headingArtUrl,
@@ -1923,7 +1928,14 @@ export function renderBookOptionsPreview({
 }: BookOptionsPreviewRendererInput): OptionsPreviewRenderResult {
   const layout = ctx.values;
   const specs = buildBookScaleSpecs(bounds);
-  const texts = resolveBookPreviewTexts(layout, tocPreview, titlePageLines, defaultChapterLabel, t);
+  const texts = resolveBookPreviewTexts(
+    layout,
+    tocPreview,
+    titlePageLines,
+    defaultChapterLabel,
+    defaultTocTitle,
+    t,
+  );
   const ratio = clamp(layout.trim_width_mm / Math.max(60, layout.trim_height_mm), 0.5, 1.42);
   const PW = Math.round(PAGE_H * ratio);
 
