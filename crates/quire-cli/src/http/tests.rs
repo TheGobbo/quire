@@ -3359,11 +3359,6 @@ fn streaming_file_download_returns_exact_bytes_and_headers_across_chunks() {
     );
     assert!(get_headers.contains("Connection: keep-alive\r\n"));
     assert_eq!(get_body, payload);
-    assert_eq!(
-        state.files.output_fetched(&tok),
-        Some(true),
-        "a full GET frees the output for other sessions' eviction"
-    );
 
     // 3. Follow-up request proves stream framing remained aligned after streaming download.
     client
@@ -3373,6 +3368,13 @@ fn streaming_file_download_returns_exact_bytes_and_headers_across_chunks() {
     let (h3, _) = read_http_response(&mut reader);
     assert!(h3.starts_with("HTTP/1.1 200 OK\r\n"), "{h3}");
     assert!(h3.contains("Connection: close\r\n"), "{h3}");
+    // The server marks the download after the last body byte, so read it only once the next
+    // response on this connection proves that request finished.
+    assert_eq!(
+        state.files.output_fetched(&tok),
+        Some(true),
+        "a full GET frees the output for other sessions' eviction"
+    );
 
     let mut trailing = Vec::new();
     reader.read_to_end(&mut trailing).unwrap();
