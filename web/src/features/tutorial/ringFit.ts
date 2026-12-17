@@ -76,10 +76,13 @@ export function ringGeometry(shown: Edges, free: Free): RingBox | null {
   const room = roomAround(shown, free);
   const dx = room.left > LINE && room.right > LINE ? LINE : 0;
   const dy = room.top > LINE && room.bottom > LINE ? LINE : 0;
-  const left = Math.ceil(shown.left - dx);
-  const top = Math.ceil(shown.top - dy);
-  const right = Math.floor(shown.right + dx);
-  const bottom = Math.floor(shown.bottom + dy);
+  // Whole pixels: a side rounds out where its room allows, else in, so the box never leaves it.
+  const lower = (edge: number, space: number) => (edge - Math.floor(edge) <= space ? Math.floor(edge) : Math.ceil(edge));
+  const upper = (edge: number, space: number) => (Math.ceil(edge) - edge <= space ? Math.ceil(edge) : Math.floor(edge));
+  const left = lower(shown.left - dx, room.left - dx);
+  const top = lower(shown.top - dy, room.top - dy);
+  const right = upper(shown.right + dx, room.right - dx);
+  const bottom = upper(shown.bottom + dy, room.bottom - dy);
   if (right <= left || bottom <= top) return null;
   const reach = (space: number, line: number) => Math.max(0, Math.floor(space - line));
   return {
@@ -87,10 +90,10 @@ export function ringGeometry(shown: Edges, free: Free): RingBox | null {
     left,
     width: right - left,
     height: bottom - top,
-    reachTop: reach(room.top, dy),
-    reachRight: reach(room.right, dx),
-    reachBottom: reach(room.bottom, dy),
-    reachLeft: reach(room.left, dx),
+    reachTop: reach(room.top, shown.top - top),
+    reachRight: reach(room.right, right - shown.right),
+    reachBottom: reach(room.bottom, bottom - shown.bottom),
+    reachLeft: reach(room.left, shown.left - left),
   };
 }
 
