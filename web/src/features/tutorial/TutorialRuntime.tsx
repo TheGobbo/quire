@@ -16,7 +16,7 @@ import { type StudioStore, useStudioSelector, useStudioShallow, useStudioStoreAp
 import { findNodeSummary, nodeDisplayTitle } from '@/state/structureTree';
 import { modalDialogOpen, useCoarsePointer, useMediaQuery, usePhoneLayout } from '@/ui';
 import { prefersReducedMotion } from './confetti';
-import { preloadConfettiSound, primeConfettiSound, releaseConfettiSound } from './confettiSound';
+import { confettiSoundOn, preloadConfettiSound, primeConfettiSound, releaseConfettiSound } from './confettiSound';
 import { useGuideDialogs } from './dialogPresence';
 import { quoteExample } from './editEvidence';
 import { lessonResult } from './lessonResults';
@@ -329,7 +329,7 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
   // once the horn ends.
   const lastStep = active && index === STEPS.length - 1;
   useEffect(() => {
-    if (!lastStep || prefersReducedMotion()) return;
+    if (!lastStep || !confettiSoundOn()) return;
     preloadConfettiSound();
     if (navigator.userActivation?.hasBeenActive) primeConfettiSound();
     window.addEventListener('pointerdown', primeConfettiSound, true);

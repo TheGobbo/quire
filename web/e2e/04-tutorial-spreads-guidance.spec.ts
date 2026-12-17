@@ -640,10 +640,11 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     const sheetBar = page.getByTestId('imposed-toolbar');
     await expect(sheetBar).toHaveAttribute('data-quire-sheet-index', SAMPLE.centerfoldSheet);
     await expect(sheetBar).toHaveAttribute('data-quire-sheet-side', 'back');
-    // The last lesson preloads the horn, but the celebration waits for Next after the download.
-    const hornResponsePromise = page.waitForResponse((res) =>
-      /party-horn[^/]*\.mp3$/i.test(new URL(res.url()).pathname),
-    );
+    // The horn is switched off: the last lesson and the finish fetch no sound.
+    const hornRequests: string[] = [];
+    page.on('request', (req) => {
+      if (/party-horn.*\.mp3/i.test(req.url())) hornRequests.push(req.url());
+    });
     const markedFace = page.getByTestId('imposed-side-8');
     await expect(markedFace.locator('canvas')).toBeVisible({ timeout: 30_000 });
     await expect(markedFace.getByTestId('sheet-fold-guides')).toHaveCount(0);
@@ -696,9 +697,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expect(finish).toBeVisible();
     await expect(page.getByTestId('tutorial-title')).toHaveText('Sample complete');
     await expect(finish).toContainText('Your practice PDF is ready.');
-    const hornResponse = await hornResponsePromise;
-    expect(hornResponse.status()).toBe(200);
-    expect(hornResponse.headers()['content-type']).toMatch(/^audio\/mpeg\b/i);
+    expect(hornRequests).toEqual([]);
     await expect(page.getByTestId('tutorial-finish-burst')).toHaveCount(0, { timeout: 10_000 });
     // A button's hover transition may still run; a keyframe animation would be the card's own.
     const motion = await page.evaluate(() => ({
