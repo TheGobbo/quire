@@ -488,7 +488,7 @@
 
 /* Chapter Overrides editor block (fixed height so list under it never moves) */
 .overrideEditor {
-  min-height: 188px;
+  min-height: 196px;
   padding: 10px;
   border-radius: var(--q-radius-sm);
   border: 1px solid var(--q-border-subtle);
@@ -514,19 +514,17 @@
   white-space: nowrap;
 }
 
-.overrideNoteSlot {
-  min-height: 32px;
-  display: flex;
-  align-items: center;
-}
-
 .overrideMismatch {
+  flex: 1;
+  min-width: 0;
   font-size: var(--q-text-xs);
   line-height: 1.35;
   color: var(--q-warn);
 }
 
 .overrideFooter {
+  /* Two lines of note fit without moving the list. */
+  min-height: max(32px, 2.3rem);
   display: flex;
   align-items: center;
   justify-content: flex-end;
@@ -536,6 +534,13 @@
 .overrideResetHidden {
   visibility: hidden;
   pointer-events: none;
+}
+
+/* A narrow dock or larger text leaves no room for the note beside two worded buttons. */
+@container ci-dock (max-width: 23rem) {
+  .overrideResetLabel {
+    display: none;
+  }
 }
 
 .clearAllRow {
@@ -627,7 +632,7 @@
     gap: 12px;
   }
   .overrideEditor {
-    min-height: 214px;
+    min-height: 220px;
   }
   .showMoreBtn {
     min-height: 36px;

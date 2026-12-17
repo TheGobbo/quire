@@ -1496,7 +1496,7 @@
   "inspector.tab.overrides": "Kapitel-Abweichungen",
   "inspector.tab.warnings": "Satz & Bindung",
   "inspector.overridesEmpty": "Kapitel wählen, um es anzupassen.",
-  "inspector.overrideLeading": "Zeilenabstand Δ",
+  "inspector.overrideLeading": "Zeilenabstand",
   "inspector.overrideLeadingTip": "Abstand der Zeilen in diesem Kapitel, zusätzlich zum Zeilenabstand des Buchs. Negativ verengt, positiv weitet, 0 folgt dem Buch ({min} bis {max} {unit}).",
   "inspector.overrideTracking": "Laufweite",
   "inspector.overrideTrackingTip": "Abstand der Buchstaben in diesem Kapitel. Negativ verengt, positiv weitet, 0 ist normal ({min} bis {max} {unit}).",

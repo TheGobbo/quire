@@ -1496,7 +1496,7 @@
   "inspector.tab.overrides": "Réglages par chapitre",
   "inspector.tab.warnings": "Mise en page et reliure",
   "inspector.overridesEmpty": "Sélectionnez un chapitre pour l’ajuster.",
-  "inspector.overrideLeading": "Interlignage Δ",
+  "inspector.overrideLeading": "Interlignage",
   "inspector.overrideLeadingTip": "Espace entre les lignes de ce chapitre, ajouté à l’interlignage du livre. Négatif resserre, positif desserre, 0 suit le livre ({min} à {max} {unit}).",
   "inspector.overrideTracking": "Approche",
   "inspector.overrideTrackingTip": "Espace entre les lettres de ce chapitre. Négatif resserre, positif desserre, 0 est normal ({min} à {max} {unit}).",

@@ -1496,7 +1496,7 @@
   "inspector.tab.overrides": "Ajustes por capítulo",
   "inspector.tab.warnings": "Diseño y encuadernación",
   "inspector.overridesEmpty": "Selecciona un capítulo para ajustarlo.",
-  "inspector.overrideLeading": "Interlineado Δ",
+  "inspector.overrideLeading": "Interlineado",
   "inspector.overrideLeadingTip": "Espacio entre las líneas de este capítulo, sumado al interlineado del libro. Negativo aprieta, positivo abre, 0 sigue al libro ({min} a {max} {unit}).",
   "inspector.overrideTracking": "Interletraje",
   "inspector.overrideTrackingTip": "Espacio entre las letras de este capítulo. Negativo aprieta, positivo abre, 0 es lo normal ({min} a {max} {unit}).",

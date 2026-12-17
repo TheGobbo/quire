@@ -5,7 +5,7 @@ import { useStudioShallow } from '@/state/studioStore';
 import { collectLeafIds } from '@/state/structureTree';
 import { QBadge, QButton, QNumberInput, QPendingSpinner, QSelect } from '@/ui';
 import { Eraser, SlidersHorizontal, Trash2 } from '@/ui/icons';
-import { CappedSectionList, formatSignedDelta, InspectorRow } from './InspectorRow';
+import { CappedSectionList, formatSignedDelta, InspectorBrief, InspectorRow } from './InspectorRow';
 import type { overrideScope } from './overrideScope';
 import styles from './Inspector.module.css';
 
@@ -24,7 +24,7 @@ export interface InspectorOverridesSectionProps {
 /**
  * Craft Inspector "Chapter Overrides" section (`Inspector` spec 2.10):
  * - Follows left-pane `selectedNodeId` (no duplicate picker).
- * - Fixed-height editor block + 32px note slot so the list below never jumps.
+ * - The editor keeps its height, and a note shares the row with Apply, so the list below never jumps.
  * - Reads leading & tracking bounds from core `ContractBounds` and opening letter from core.
  */
 export function InspectorOverridesSection({
@@ -321,34 +321,32 @@ export function InspectorOverridesSection({
             onChange={(id) => updateDraft({ drop_cap_asset: id === '__default__' ? null : id })}
           />
 
-          <div className={styles.overrideNoteSlot}>
+          <div className={styles.overrideFooter}>
             {hasLetterMismatch && selectedAssetId && openingLetter && (
-              <span
-                className={styles.overrideMismatch}
-                role="note"
-                data-testid="override-letter-mismatch"
-              >
-                {t('inspector.overrideLetterMismatch', {
-                  chapterLetter: openingLetter,
-                  assetId: selectedAssetId,
-                })}
+              <span className={styles.overrideMismatch}>
+                <InspectorBrief
+                  text={t('inspector.overrideStartsWith', { letter: openingLetter })}
+                  tip={t('inspector.overrideLetterMismatch', {
+                    chapterLetter: openingLetter,
+                    assetId: selectedAssetId,
+                  })}
+                  testId="override-letter-mismatch"
+                />
               </span>
             )}
-          </div>
-
-          <div className={styles.overrideFooter}>
             <QButton
               variant="ghost"
               size="xs"
               icon={<Eraser size={12} />}
               busy={busyAction === 'reset'}
               held={busyAction !== 'reset' && (isBusy || held)}
-              title={isBusy || held ? holdTip : undefined}
+              title={isBusy || held ? holdTip : t('inspector.removeOverrideAria', { title: titleOf(activeNodeId) })}
+              ariaLabel={t('common.reset')}
               className={!savedOverride ? styles.overrideResetHidden : undefined}
               testId="override-reset-btn"
               onClick={() => void handleResetOne(activeNodeId)}
             >
-              {t('common.reset')}
+              <span className={styles.overrideResetLabel}>{t('common.reset')}</span>
             </QButton>
             <QButton
               variant="primary"
