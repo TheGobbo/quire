@@ -112,6 +112,10 @@
   --q-dur-spin: 800ms;
   --q-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
 
+  /* Reading time: how long a mark on the page or on a row stays. Equals READ_BASE_MS in
+     ui/readingTime.ts, which holds the rule for timed text. */
+  --q-read-mark: 5s;
+
   /* Shell Geometry & Control Sizes */
   /* Compact tools, normal form rows and prominent actions. Ribbon fields have their own grid. */
   --q-action-h-compact: 26px;

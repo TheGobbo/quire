@@ -1,7 +1,7 @@
 /**
  * Zero-dependency Canvas 2D confetti burst inspired by `canvas-confetti` physics.
  * Uses frame-rate-independent paper-ribbon wobble and tilt math so the burst feels crisp
- * across 60/120 Hz displays and finishes reliably within ~2.5 seconds.
+ * across 60/120 Hz displays and finishes reliably within a ceiling of a few seconds.
  */
 
 export type ConfettiShape = 'ribbon' | 'circle';
@@ -46,12 +46,20 @@ export interface ConfettiBurstOptions {
   colors: readonly string[];
   /** Hard wall-clock ceiling so throttled tabs never leave the overlay mounted. */
   maxDurationMs?: number;
+  /** Bursts fired `CONFETTI_VOLLEY_GAP_MS` apart from the same cannons. Default 1. */
+  volleys?: number;
   onComplete?: () => void;
 }
 
 const FRAME_MS = 1000 / 60;
 const MAX_STEP_MS = 100;
 export const DEFAULT_CONFETTI_MAX_DURATION_MS = 2_850;
+export const CONFETTI_VOLLEY_GAP_MS = 450;
+
+/** The wall-clock ceiling of a run of `volleys` bursts: each later volley starts one gap later. */
+export function confettiCeilingMs(volleys = 1): number {
+  return DEFAULT_CONFETTI_MAX_DURATION_MS + (Math.max(1, volleys) - 1) * CONFETTI_VOLLEY_GAP_MS;
+}
 
 const LIGHT_TOKENS = [
   '--q-accent',
@@ -284,8 +292,8 @@ function drawConfettiParticle(ctx: CanvasRenderingContext2D, p: ConfettiParticle
 }
 
 /**
- * Runs a single confetti burst on `canvas` and returns a `cancel` function that stops the
- * animation loop, detaches listeners, and clears the canvas cleanly.
+ * Runs `volleys` confetti bursts on `canvas` in one animation loop and returns a `cancel` function
+ * that stops the loop, detaches listeners, and clears the canvas cleanly.
  */
 export function runConfettiCanvas(
   canvas: HTMLCanvasElement,
@@ -293,7 +301,8 @@ export function runConfettiCanvas(
     colors?: readonly string[];
   } = {},
 ): () => void {
-  const maxDurationMs = options.maxDurationMs ?? DEFAULT_CONFETTI_MAX_DURATION_MS;
+  const volleys = Math.max(1, options.volleys ?? 1);
+  const maxDurationMs = options.maxDurationMs ?? confettiCeilingMs(volleys);
   const finishNow = () => {
     options.onComplete?.();
   };
@@ -328,11 +337,8 @@ export function runConfettiCanvas(
   }
   syncCanvasSize();
 
-  const particles = createConfettiParticles({
-    viewportWidth,
-    viewportHeight,
-    colors,
-  });
+  const particles: ConfettiParticle[] = [];
+  let fired = 0;
 
   let rafId = 0;
   let stopped = false;
@@ -374,8 +380,13 @@ export function runConfettiCanvas(
     lastTime = now;
 
     ctx.clearRect(0, 0, viewportWidth, viewportHeight);
-    const alive =
-      now - startTime < maxDurationMs && stepConfettiParticles(particles, dtMs, viewportHeight);
+    const elapsed = now - startTime;
+    while (fired < volleys && elapsed >= fired * CONFETTI_VOLLEY_GAP_MS) {
+      particles.push(...createConfettiParticles({ viewportWidth, viewportHeight, colors }));
+      fired += 1;
+    }
+    const flying = stepConfettiParticles(particles, dtMs, viewportHeight);
+    const alive = elapsed < maxDurationMs && (flying || fired < volleys);
 
     if (alive) {
       ctx.save();

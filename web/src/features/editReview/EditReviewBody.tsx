@@ -16,6 +16,7 @@ import type {
   TypographyCleanReport,
   TypographyDiffSample,
 } from '@/client/types';
+import { ToolIntro } from '@/features/panels/ToolIntro';
 import { useI18n } from '@/i18n';
 import { findNodeDisplayTitle } from '@/state/structureTree';
 import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
@@ -998,6 +999,7 @@ export function EditReviewBody({
         </div>
       )}
 
+      {mode === 'smart' && <ToolIntro tool="smart">{t('edit.smartIntro')}</ToolIntro>}
       <div className={styles.scopeRow}>
         <EditScope />
         {includesExcluded && (

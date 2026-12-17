@@ -138,6 +138,7 @@ export function QSelect<T extends string = string>({
       value={opt.value}
       disabled={opt.disabled}
       className={styles.selectItem}
+      data-testid={testId ? `${testId}-${String(opt.value)}` : undefined}
     >
       <SelectItemText>{opt.label}</SelectItemText>
       <SelectItemIndicator>

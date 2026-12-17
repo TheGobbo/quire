@@ -8,7 +8,8 @@ import { createTranslator, I18nProvider, type LocaleMessages } from '@/i18n';
 import enMessages from '@/i18n/locales/en.json';
 import { SAMPLE_MANIFEST } from './manifest';
 import { TUTORIAL_STEP_COUNT } from './progress';
-import { STEPS } from './steps';
+import { freshStudioSlice, rowSays, studioProbes } from './ledger';
+import { instructionFor, STEPS, type Say } from './steps';
 import {
   FinishCard,
   type GuideActions,
@@ -16,7 +17,6 @@ import {
   GuideBody,
   PinCard,
   RingFrame,
-  RowChecklist,
   RowPips,
   StepMark,
   StripBar,
@@ -47,8 +47,13 @@ function text(html: string): string {
   return html.replace(/<[^>]*>/g, '');
 }
 
+const FRESH = freshStudioSlice();
+
+/** The guide at a task, with the instruction its row gives in a fresh studio. */
 function state(index: number, latched: number, listOpen = false): GuideState {
-  return { index, latched, skipped: [], orientation: null, result: null, listOpen, coarse: false, mac: false };
+  const row = STEPS[index]?.rows[latched];
+  const instruction = row ? instructionFor(row.cues(FRESH, { phone: false, marker: true }), null) : null;
+  return { index, latched, skipped: [], orientation: null, result: null, listOpen, coarse: false, mac: false, instruction };
 }
 
 function flatKeys(obj: Record<string, unknown>, prefix = ''): Set<string> {
@@ -69,13 +74,12 @@ describe('tutorial steps', () => {
     expect(STEPS.length).toBe(TUTORIAL_STEP_COUNT);
   });
 
-  it('names every step and row with a key that exists in en.json', () => {
+  it('names every step with a key that exists in en.json', () => {
     const en = flatKeys(enMessages as Record<string, unknown>);
     const used = STEPS.flatMap((step) => [
       step.title,
       step.body,
       ...(step.bodyTouch ? [step.bodyTouch] : []),
-      ...step.rows.flatMap((row) => [row.label, ...Object.values(row.labelParams ?? {})]),
     ]);
     expect(used.filter((key) => !en.has(key))).toEqual([]);
   });
@@ -88,14 +92,9 @@ describe('tutorial marks', () => {
     }
   });
 
-  it('keeps row checklists, pips and the strip free of numerals at every latched count', () => {
+  it('keeps pips and the strip free of numerals at every latched count', () => {
     STEPS.forEach((step, index) => {
       for (let latched = 0; latched <= step.rows.length; latched += 1) {
-        const rows = render(createElement(RowChecklist, { step, state: state(index, latched), actions: ACTIONS }));
-        expect(text(rows), `${step.id} rows, ${latched} latched`).not.toMatch(NUMERAL);
-        const current = rows.match(/aria-current="step"/g) ?? [];
-        expect(current.length).toBe(latched < step.rows.length ? 1 : 0);
-
         expect(text(render(createElement(RowPips, { step, latched })))).toBe('');
 
         const strip = text(
@@ -112,6 +111,24 @@ describe('tutorial marks', () => {
         const stepText = t('tutorial.stepOf', { n: index + 1, total: STEPS.length });
         expect(strip.startsWith(stepText), strip).toBe(true);
         expect(strip.slice(stepText.length), `${step.id} strip`).not.toMatch(NUMERAL);
+      }
+    });
+  });
+});
+
+describe('the guide shows only the current task', () => {
+  it('gives each surface one instruction and the task\'s place among the step\'s tasks, read as a sentence', () => {
+    STEPS.forEach((step, index) => {
+      for (let latched = 0; latched < step.rows.length; latched += 1) {
+        const props = { state: state(index, latched), actions: ACTIONS };
+        for (const surface of [createElement(GuideBody, props), createElement(PinCard, props)]) {
+          const html = render(surface);
+          expect(html.match(/data-testid="tutorial-locate"/g) ?? [], step.id).toHaveLength(1);
+          const pips = html.match(/<span[^>]*data-testid="tutorial-pips"[^>]*>/g) ?? [];
+          expect(pips, step.id).toHaveLength(1);
+          expect(pips[0]).toContain(`role="img"`);
+          expect(pips[0]).toContain(`aria-label="${t('tutorial.taskOf', { n: latched + 1, total: step.rows.length })}"`);
+        }
       }
     });
   });
@@ -221,69 +238,57 @@ describe('tutorial pieces', () => {
   const locales = Object.entries(catalogs).map(([path, catalog]) => ({
     locale: path.split('/').at(-1)!.replace('.json', ''), messages: catalog.default,
   }));
-  it.each(locales)('quotes the requested text and setting exactly once in $locale', ({ locale, messages }) => {
-    const { t } = createTranslator(locale, messages);
+  const PROBES = studioProbes();
+  const SAYS = STEPS.flatMap((step, index) => step.rows.flatMap((row, latched) =>
+    rowSays(row, PROBES).map((say) => ({ index, latched, say }))));
+  const QUOTED = ['value', 'command', 'marker', 'chapter', 'from', 'to'];
+
+  it.each(locales)('says every instruction alike on every surface, quoting each named thing once, in $locale', ({ locale, messages }) => {
     const render = (children: ReactElement) => renderToStaticMarkup(
       createElement(I18nProvider, { initialLocale: locale, initialMessages: messages, children }),
     );
-    expect(t('palette.cmd.downloadSheets.label')).toContain(t('sig.pdf'));
     const values = (html: string) =>
       [...html.matchAll(/<strong class="[^"]*value[^"]*">([^<]*)<\/strong>/g)].map((m) => m[1]);
-    const targets: Record<string, string[]> = {
-      'edit.fixParagraph': ['PIZZA'],
-      'typeset.setPageNumbers': [t('typeset.pageNumberBottomOuter')],
-      'impose.setSewingMarks': [t('impose.sewingCenter')],
-      'export.downloadAnyway': [t('preflight.downloadAnyway')],
-      'export.chooseCommand': [t('sig.pdf'), t('palette.cmd.downloadSheets.label')],
-    };
-    STEPS.forEach((step, index) => {
-      const guide = render(createElement(GuideBody, { state: state(index, 0), actions: ACTIONS }));
-      expect(guide).toContain('aria-label="' + t('tutorial.yourTask') + '"');
-      const expected = step.rows.map((row) => (targets[row.id] ?? []).map((text) => t('tutorial.literal', { text })));
-      expect(values(guide), step.id).toEqual(expected.flat());
-      step.rows.forEach((row, latched) => {
-        const props = { state: state(index, latched), actions: ACTIONS };
-        expect(values(render(createElement(PinCard, props))), row.id).toEqual(expected[latched]);
-        for (const phone of [true, false]) {
-          const strip = render(
-            createElement(StripBar, { ...props, phone, expanded: false, onExpand: noop }),
-          );
-          expect(values(strip), row.id).toEqual(expected[latched]);
-        }
-      });
-    });
+    const locate = (html: string) => html.match(/<button[^>]*data-testid="tutorial-locate"[^>]*>(.*?)<\/button>/)![1];
+    const { t } = createTranslator(locale, messages);
+    for (const { index, latched, say } of SAYS) {
+      const template = messages[say.key] ?? '';
+      // The ringed control's own label fills `{command}` when the cue does not name it.
+      const command = template.includes('{command}') && !say.params?.command ? 'Label 3' : undefined;
+      const props = {
+        state: { ...state(index, latched), firstChapter: 'Chapter I', instruction: { say, command } },
+        actions: ACTIONS,
+      };
+      const seen = [
+        render(createElement(GuideBody, props)),
+        render(createElement(PinCard, props)),
+        ...[true, false].map((phone) => render(createElement(StripBar, { ...props, phone, expanded: false, onExpand: noop }))),
+      ].map(locate);
+      // A sentence with a symbol is said twice: once shown, once for a screen reader.
+      const spoken = say.spoken ? messages[say.spoken] ?? '' : '';
+      const quoted = QUOTED.filter((name) => template.includes(`{${name}}`) || spoken.includes(`{${name}}`))
+        .flatMap((name) => [template, spoken].filter((text) => text.includes(`{${name}}`)));
+      for (const button of seen) {
+        expect(text(button), say.key).not.toMatch(/[{}]/);
+        expect(values(button), say.key).toHaveLength(quoted.length);
+        expect(text(button).replace(t('tutorial.locate'), '')).toBe(text(seen[0]).replace(t('tutorial.locate'), ''));
+      }
+    }
   });
 
-  it.each(locales)('names the action the ring asks for while a row is off its path in $locale', ({ locale, messages }) => {
-    const { t } = createTranslator(locale, messages);
-    const literal = (key: string) => t('tutorial.literal', { text: key });
-    const asks = (id: string, extra: Partial<GuideState>) => {
-      const index = STEPS.findIndex((s) => s.rows.some((r) => r.id === id));
-      const latched = STEPS[index].rows.findIndex((r) => r.id === id);
-      const props = { state: { ...state(index, latched), ...extra }, actions: ACTIONS };
-      for (const surface of [createElement(GuideBody, props), createElement(PinCard, props)]) {
-        const html = renderToStaticMarkup(
-          createElement(I18nProvider, { initialLocale: locale, initialMessages: messages, children: surface }),
-        );
-        const button = html.match(/<button[^>]*data-testid="tutorial-locate"[^>]*>(.*?)<\/button>/)![1];
-        expect(text(button)).not.toMatch(/[{}]/);
-        seen.push(text(button).replace(t('tutorial.locate'), ''));
-      }
-      const [guide, pin] = seen.splice(0);
-      expect(pin).toBe(guide);
-      return guide;
-    };
-    const seen: string[] = [];
-    expect(asks('export.open', { reopen: 'tutorial.row.closeOtherReview' }))
-      .toBe(t('tutorial.row.closeOtherReview', { command: literal(t('palette.cmd.downloadSheets.label')) }));
-    const fix = 'edit.fixParagraph';
-    expect(asks(fix, { practice: 'open' })).toBe(t('tutorial.row.openText', { marker: literal('PIZZA') }));
-    expect(asks(fix, { practice: 'chapter', firstChapter: 'Chapter I' }))
-      .toBe(t('tutorial.row.openChapter', { chapter: literal('Chapter I') }));
-    expect(asks(fix, { practice: 'wrong' })).toBe(t('tutorial.wrongEdit', { marker: literal('PIZZA') }));
-    expect(asks(fix, { practice: 'undo' })).toBe(t('topbar.undo'));
-    expect(asks(fix, { practice: 'lost' })).toBe(t('tutorial.paragraphLost'));
-    expect(asks(fix, { practice: 'save' })).toBe(t('common.apply'));
+  it.each(locales)('reads a choice to a screen reader as a sentence, not an arrow, in $locale', ({ locale, messages }) => {
+    const choice = STEPS.flatMap((step) => step.rows).find((row) => row.id === 'typeset.setPageNumbers')!;
+    const say: Say = choice.cues({ ...PROBES[0], activeModal: { kind: 'bookOptions' } }, { phone: false })[0].say;
+    expect(say.spoken).toBeTruthy();
+    const index = STEPS.findIndex((step) => step.id === 'typeset');
+    const html = renderToStaticMarkup(createElement(I18nProvider, {
+      initialLocale: locale, initialMessages: messages,
+      children: createElement(GuideBody, { state: { ...state(index, 1), instruction: { say } }, actions: ACTIONS }),
+    }));
+    const shown = html.match(/<span aria-hidden="true">(.*?)<\/span><span class="q-sr-only">(.*?)<\/span>/)!;
+    expect(text(shown[1])).toContain('→');
+    expect(text(shown[2])).not.toContain('→');
+    expect(text(shown[2])).toMatch(/\p{L}/u);
   });
 
   it('reports actual ending counts on every surface and never claims a change on a clear revisit', () => {
@@ -308,17 +313,17 @@ describe('tutorial pieces', () => {
     }
   });
 
-  it('uses the same original marker in the instruction, checklist, and completed excerpt', () => {
+  it('uses the same original marker in the instruction, the excerpt and the completed excerpt', () => {
     const index = STEPS.findIndex((s) => s.id === 'edit');
     const sample = { ...SAMPLE_MANIFEST, markerText: 'REMOVE ME',
       markerParagraph: SAMPLE_MANIFEST.markerParagraph.replace(SAMPLE_MANIFEST.markerText, 'REMOVE ME') };
     for (const saved of [false, true]) {
       const current: GuideState = { ...state(index, saved ? 1 : 0), sample, hasMarker: !saved,
-        practice: saved ? 'saved' : 'open', result: saved ? 'tutorial.result.saved' : null };
+        practice: saved ? 'saved' : 'open', result: saved ? 'tutorial.result.edit' : null };
       const html = render(createElement(GuideBody, { state: current, actions: ACTIONS }));
       expect(html).not.toContain('PIZZA');
       expect(html).toContain(saved ? '<del>REMOVE ME</del>' : '<mark>REMOVE ME</mark>');
-      expect(html.match(/REMOVE ME/g)?.length).toBeGreaterThan(1);
+      expect(html.match(/REMOVE ME/g)?.length).toBe(saved ? 1 : 2);
     }
   });
 
@@ -328,7 +333,7 @@ describe('tutorial pieces', () => {
     const before = guide({ ...state(edit, 0), practice: 'open', hasMarker: true });
     expect(before).toContain('Otis, <mark>PIZZA</mark> the American Minister');
     expect(guide({ ...state(edit, 0), practice: 'open', hasMarker: false })).not.toContain('<blockquote');
-    const saved = guide({ ...state(edit, 1), result: 'tutorial.result.saved' });
+    const saved = guide({ ...state(edit, 1), result: 'tutorial.result.edit' });
     expect(saved.match(/<blockquote/g)).toHaveLength(1);
     expect(saved).toContain('Otis, <del>PIZZA</del> the American Minister');
   });
@@ -365,6 +370,25 @@ describe('tutorial pieces', () => {
         }));
         expect(html.match(/data-testid="tutorial-show-lines"/g)).toHaveLength(1);
         expect(html).toContain(t('tutorial.showLines'));
+      }
+    }
+  });
+
+  it('offers Repeat step with its tip on every surface exactly while the runtime allows it', () => {
+    const typeset = STEPS.findIndex((step) => step.id === 'typeset');
+    const current = { ...state(typeset, STEPS[typeset].rows.length), result: 'tutorial.result.typeset' as const };
+    for (const redoStep of [noop, undefined]) {
+      const props = { state: current, actions: { ...ACTIONS, redoStep } };
+      for (const html of [
+        render(createElement(GuideBody, props)),
+        render(createElement(PinCard, props)),
+        ...[false, true].map((phone) => render(createElement(StripBar, { ...props, phone, expanded: false, onExpand: noop }))),
+      ]) {
+        const button = html.match(/<button[^>]*data-testid="tutorial-redo-step"[^>]*>/g) ?? [];
+        expect(button).toHaveLength(redoStep ? 1 : 0);
+        if (redoStep) expect(html).toContain(t('tutorial.redoStepTip'));
+        // Next sits below Repeat step, so its tip opens above.
+        if (redoStep) expect(button[0]).toContain('data-q-tip-place="above"');
       }
     }
   });

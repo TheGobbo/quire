@@ -6,7 +6,7 @@ import type { ChapterView, PageNumberPosition, SewingMarksMode } from '@/client/
  * so a change to the sample or the engine fails that test instead of the tutorial.
  */
 export interface SampleManifest {
-  /** Literal planted in the first paragraph of Chapter I; step 2 asks the learner to delete it. */
+  /** Literal planted in the first paragraph of Chapter I; the `edit` step asks the learner to delete it. */
   markerText: string;
   markerParagraph: string;
   targets: {
@@ -14,21 +14,21 @@ export interface SampleManifest {
     markerBlock: number;
   };
   expected: {
-    /** Page numbers value step 3 sets (the core default is `bottom_center`). */
+    /** Page numbers value the `typeset` step sets (the core default is `bottom_center`). */
     pageNumberPosition: PageNumberPosition;
-    /** Short trailing pages after the first compile; Tighten spacing in step 5 resolves all of them. */
+    /** Short trailing pages after the first compile; Tighten spacing in the `endings` step resolves all of them. */
     shortTrailing: number;
-    /** After the paragraph edit and Smart Typography, with the guard temporarily off. */
+    /** The pair the `inspect` step shows: the sample opens with the guard off, so these hold after every earlier step. */
     widowPage: number;
     orphanPage: number;
-    /** Sewing station marks mode step 6 sets (the core default is `none`). */
+    /** Sewing station marks mode the `impose` step sets (the core default is `none`). */
     sewingMode: SewingMarksMode;
     /** 1-based sheet whose back holds signature 1's centre fold, where the sewing marks print. */
     centerfoldSheet: number;
     totalPages: number;
     totalSheets: number;
     blankPages: number;
-    /** Borderline-DPI illustrations, the only notes the step 7 export preflight lists. */
+    /** Borderline-DPI illustrations, the only notes the `export` step's preflight lists. */
     imageWarnings: number;
   };
 }

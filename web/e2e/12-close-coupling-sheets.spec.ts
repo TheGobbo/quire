@@ -429,7 +429,7 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     await importEpubFromWelcome(page, 'sigmap.epub', SAMPLE_EPUB, 'The Close Book Test');
     const sigMap = page.getByTestId('signatures-dialog');
 
-    // Status Bar "N sigs" works from the Spread view, without imposing.
+    // Status Bar "N signatures" works from the Spread view, without imposing.
     await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-canvas-view', 'spread');
     await page.getByTestId('status-open-signatures-map').click();
     await expect(sigMap).toBeVisible();
@@ -747,8 +747,8 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
       'tutorial-step-button',
       'tutorial-expand',
       'tutorial-close',
-      'tutorial-finish-shelf',
       'tutorial-finish-explore',
+      'tutorial-finish-shelf',
     ]);
   });
 });

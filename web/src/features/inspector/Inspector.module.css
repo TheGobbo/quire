@@ -207,7 +207,7 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .row[data-tutorial-change]::after { animation: change-wash 3.2s ease-out both; }
+  .row[data-tutorial-change]::after { animation: change-wash var(--q-read-mark) ease-out both; }
 }
 
 .rowMain {

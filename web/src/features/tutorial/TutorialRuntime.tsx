@@ -10,19 +10,25 @@ import {
   useState,
 } from 'react';
 import type { StoreApi } from 'zustand/vanilla';
+import { spreadStart } from '@/features/canvas/spreadMath';
 import { useNudgePreview } from '@/features/inspector/useNudgePreview';
 import { detectVisitorPlatform } from '@/features/panels/visitorPlatform';
+import { useI18n } from '@/i18n';
 import { type StudioStore, useStudioSelector, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import { findNodeSummary, nodeDisplayTitle } from '@/state/structureTree';
 import { modalDialogOpen, useCoarsePointer, useMediaQuery, usePhoneLayout } from '@/ui';
 import { prefersReducedMotion } from './confetti';
-import { preloadConfettiSound, primeConfettiSound, releaseConfettiSound } from './confettiSound';
+import { confettiSoundOn, preloadConfettiSound, primeConfettiSound, releaseConfettiSound } from './confettiSound';
 import { useGuideDialogs } from './dialogPresence';
 import { quoteExample } from './editEvidence';
 import { lessonResult } from './lessonResults';
 import { useParagraphPractice, type ParagraphPractice } from './useParagraphPractice';
 import { SAMPLE_MANIFEST, sampleFor, type SampleManifest } from './manifest';
-import { breakExamples, changedEndings, checkRows, firstChapterId, type RowProgress, sewingExample, showSewingMarks, STEPS, type TutorialStep } from './steps';
+import { settingsKey, StepCheckpoints } from './stepCheckpoints';
+import {
+  breakExamples, changedEndings, checkRows, type Cue, curledPassage, firstChapterId, instructionFor, type RingEnv, type RingFind,
+  type RowProgress, sewingExample, showSewingMarks, STEPS, type TutorialStep,
+} from './steps';
 import type { Orientation } from './Orientation';
 import type { GuideActions, GuideState } from './tutorialView';
 
@@ -130,6 +136,10 @@ interface Arrival extends RowProgress {
   spacing?: 'replay' | 'seen';
   /** Rows already reviewed on this visit, even if fresh proof is pending. */
   reviewedThrough: number;
+  /** Pages of the isolated lines the learner was shown, kept for the result after the fix. */
+  isolated?: readonly number[];
+  /** The step's first visit in this run, or a restart: the book is where the step began. */
+  fresh: boolean;
 }
 
 // Applying the exercise erases the one difference between the two sample editions.
@@ -150,6 +160,14 @@ function evidence({ starter, sample }: Pick<Arrival, 'starter' | 'sample'>) {
 }
 
 const NO_ROWS: readonly number[] = [];
+const NO_CUES: readonly Cue[] = [];
+const ALL_ROWS = (step: TutorialStep) => ({ latched: step.rows.length, skipped: NO_ROWS });
+
+/** True when every row passes as the step stands, so the arrival finds it done. */
+function walksThrough(step: TutorialStep, s: StudioStore): boolean {
+  const ctx = evidence({ starter: s, sample: visitSample(s, null) });
+  return checkRows(step, { latched: 0, skipped: NO_ROWS }, s, ctx).latched === step.rows.length;
+}
 const SEARCH_ROWS = STEPS.find((step) => step.id === 'export')!.rows
   .flatMap((row, i) => row.id === 'export.open' || row.id === 'export.chooseCommand' ? [i] : []);
 
@@ -182,6 +200,11 @@ export interface TutorialRuntime {
   expanded: boolean;
   /** Ring the control to touch next. */
   ringOn: boolean;
+  /** The current task's cues, in order of preference, and what they were read with. */
+  cues: readonly Cue[];
+  ringEnv: RingEnv;
+  /** The ring tells which control it found, so the guide names it. */
+  onRingFound: (found: RingFind) => void;
   orientation: Orientation;
   nextCue: boolean;
   locate: number;
@@ -227,6 +250,7 @@ export function useTutorial(): TutorialRuntime {
  */
 export function TutorialProvider({ children }: { children: ReactNode }) {
   const store = useStudioStoreApi();
+  const { t } = useI18n();
   const {
     tutorialStep,
     tutorialRunId,
@@ -329,7 +353,7 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
   // once the horn ends.
   const lastStep = active && index === STEPS.length - 1;
   useEffect(() => {
-    if (!lastStep || prefersReducedMotion()) return;
+    if (!lastStep || !confettiSoundOn()) return;
     preloadConfettiSound();
     if (navigator.userActivation?.hasBeenActive) primeConfettiSound();
     window.addEventListener('pointerdown', primeConfettiSound, true);
@@ -345,7 +369,15 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
   }, [active]);
   useEffect(() => () => releaseConfettiSound(), []);
 
-  const arrivalKey = `${tutorialRunId}:${openCount}:${index}`;
+  // Repeat step undoes the book to where a finished step began, then starts that step again.
+  const [checkpoints] = useState(() => new StepCheckpoints());
+  useEffect(() => {
+    checkpoints.observe(store.getState());
+    return store.subscribe((s) => checkpoints.observe(s));
+  }, [checkpoints, store]);
+  const [restarts, setRestarts] = useState(0);
+  const restartAt = useRef<number | null>(null);
+  const arrivalKey = `${tutorialRunId}:${openCount}:${index}:${restarts}`;
   const [arrival, setArrival] = useState<Arrival | null>(null);
   const current = arrival?.key === arrivalKey ? arrival : null;
   const starting = step !== null && current === null;
@@ -362,18 +394,35 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
       }
       if (!isCurrent()) return;
       const snapshot = store.getState();
+      const restart = restartAt.current === index;
+      restartAt.current = null;
+      // A step finished earlier in this history shows its result again while every row that
+      // rechecks the book still holds, though rows that open a dialog or panel no longer do.
+      const finished = !restart && checkpoints.get(index, snapshot)?.finished !== undefined &&
+        checkRows(step, ALL_ROWS(step), snapshot, evidence({ starter: snapshot, sample: visitSample(snapshot, null) }))
+          .latched === step.rows.length;
+      const fresh = checkpoints.arrive(index, snapshot, {
+        restart,
+        finished: finished || walksThrough(step, snapshot),
+      });
       setArrival((prev) => {
         const visit = { starter: snapshot, sample: visitSample(snapshot, prev) };
-        const progress = checkRows(step, { latched: 0, skipped: NO_ROWS }, snapshot, evidence(visit));
+        const progress = finished ? ALL_ROWS(step) : checkRows(step, { latched: 0, skipped: NO_ROWS }, snapshot, evidence(visit));
         return {
           key: arrivalKey, ...visit, ...progress,
           searched: snapshot.activeModal?.kind === 'commandPalette',
           reviewedThrough: progress.latched,
+          fresh,
         };
       });
     })();
     return cancel;
-  }, [arrivalKey, step, index, store]);
+  }, [arrivalKey, step, index, store, checkpoints]);
+
+  const finishedNow = !!step && !!current && current.latched === step.rows.length;
+  useEffect(() => {
+    if (finishedNow) checkpoints.finish(index, store.getState());
+  }, [finishedNow, checkpoints, index, store]);
 
   // Observe transitions, including short-lived events between React renders.
   const currentKey = current?.key ?? null;
@@ -402,7 +451,10 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
   const latched = needsCheck ? completed - 1 : completed;
   const skipped = step?.id === 'export' && completed > 0 && !current?.searched
     ? SEARCH_ROWS : current?.skipped ?? NO_ROWS;
-  const result = step && current ? lessonResult(step, current, current.reviewedThrough) : null;
+  const outcome = step && current ? lessonResult(step, current, current.reviewedThrough) : null;
+  // A pass can finish the quotes step with no curled passage to show, so say only what it did.
+  const curled = useStudioSelector((s) => outcome === 'tutorial.result.quotes' && curledPassage(s));
+  const result = outcome === 'tutorial.result.quotes' && !curled ? 'tutorial.result.quotesApplied' : outcome;
   const layout = useStudioShallow((s) => result === 'tutorial.result.endings' ? {
     diagnostics: s.diagnostics,
     volumeSettings: s.volumeSettings,
@@ -474,12 +526,29 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
   const breaks = useMemo(() => breakDiagnostics ? breakExamples(breakDiagnostics, breakPage) : undefined,
     [breakDiagnostics, breakPage]);
   const markedLine = breaks?.find((issue) => issue.bounds);
+  // Once the guard is back on, the engine reports no position for the lines it moved, so the
+  // result names their pages and the spread returns to view instead of marking them.
+  const shownPages = useMemo(() => breaks?.length
+    ? [...new Set(breaks.map((line) => line.page))].sort((a, b) => a - b) : undefined, [breaks]);
+  if (shownPages && current && current.isolated?.join() !== shownPages.join()) {
+    setArrival({ ...current, isolated: shownPages });
+  }
+  const isolated = current?.isolated;
+  const restored = result === 'tutorial.result.restored' && !!isolated?.length;
+  useLayoutEffect(() => {
+    if (!restored || !isolated) return;
+    const s = store.getState();
+    if (s.tutorialStep !== index || s.tutorialRunId !== tutorialRunId || s.canvasView !== 'spread') return;
+    const total = s.diagnostics?.total_pages ?? 0;
+    if (spreadStart(s.activeSpreadPage, total) !== spreadStart(isolated[0], total)) s.setActiveSpreadPage(isolated[0]);
+  }, [restored, isolated, store, index, tutorialRunId]);
   const { chapter, reviewing, options } = useStudioShallow((s) => ({
-    chapter: step?.id === 'edit' ? s.activeChapter : null,
-    reviewing: step?.id === 'edit' && s.canvasView === 'edit' && s.rightToolPanel === 'smart',
+    chapter: step?.id === 'edit' || step?.id === 'quotes' ? s.activeChapter : null,
+    reviewing: step?.id === 'quotes' && s.canvasView === 'edit' && s.rightToolPanel === 'smart',
     options: active ? s.activeModal?.kind : undefined,
   }));
-  const quotes = chapter && current ? quoteExample(current.starter.activeChapter, chapter, result === 'tutorial.result.edit') : undefined;
+  const quotes = step?.id === 'quotes' && chapter && current
+    ? quoteExample(current.starter.activeChapter, chapter, result === 'tutorial.result.quotes') : undefined;
 
   const sample = current?.sample ?? null;
   const hasMarker = !!sample && chapter?.blocks.some((block) =>
@@ -496,7 +565,20 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
   const nextCue = !!(orientation || result) && !listOpen && !changingBook;
   const practice = useParagraphPractice(!starting && step?.rows[latched]?.id === 'edit.fixParagraph', sample);
   const row = step?.rows[latched];
-  const reopen = useStudioSelector((s) => row?.reopen?.(s) ?? null);
+  const ringEnv = useMemo<RingEnv>(
+    () => ({ phone, practice: practice.phase, touch: coarse, marker: sample !== null }),
+    [phone, practice.phase, coarse, sample],
+  );
+  // Every consumer of the guide renders with this provider, and the Studio always mounts it. The
+  // cues are read on each store change but kept as text, so an edit renders the guide only when
+  // it changes what the task asks, and a closed guide reads nothing.
+  const cueText = useStudioSelector((s) => (row && !starting ? JSON.stringify(row.cues(s, ringEnv)) : ''));
+  const cues = useMemo<readonly Cue[]>(() => (cueText ? JSON.parse(cueText) : NO_CUES), [cueText]);
+  const [found, setFound] = useState<RingFind | null>(null);
+  const onRingFound = useCallback((next: RingFind) => {
+    setFound((prev) => (prev?.target === next.target && prev.label === next.label ? prev : next));
+  }, []);
+  const instruction = instructionFor(cues, found);
   const firstChapter = useStudioSelector((s) => {
     const node = practice.phase === 'chapter' && s.structure
       ? findNodeSummary(s.structure.tree, firstChapterId(s)) : null;
@@ -589,6 +671,36 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [active, listOpen, expanded, placement.surface, store, foldFromDock]);
 
+  const redoable = !!step?.changesBook && !!result && !!current && !current.fresh && !changingBook;
+  const undoDepth = useStudioSelector((s) => (redoable ? s.structure?.undo_depth ?? null : null));
+  const redoFrom = redoable
+    ? checkpoints.get(index, store.getState()) : null;
+  // Without a change of its own in history, a rewind would take back nothing of this step.
+  const canRedoStep = undoDepth !== null && redoFrom?.worked !== undefined && !modal;
+  const rewinding = useRef(false);
+  const redoStep = useCallback(async () => {
+    const s = store.getState();
+    const from = checkpoints.get(index, s);
+    if (rewinding.current || !from || !current || !sameVisit(s, current.starter) || bookChanging(s)) return;
+    rewinding.current = true;
+    try {
+      // A refused or failed rewind leaves the book where the engine says it is, and the step as it was.
+      if (await s.rewindHistory(from.depth) !== 'done') return;
+      const after = store.getState();
+      if (!sameVisit(after, current.starter)) return;
+      // Undo restores each change exactly, so anything else means history no longer held the start.
+      if (after.structure?.undo_depth !== from.depth || settingsKey(after) !== from.settings) {
+        after.pushToast('warn', t('toast.historyChanged'));
+        return;
+      }
+      keepGuideFocus();
+      restartAt.current = index;
+      setRestarts((n) => n + 1);
+    } finally {
+      rewinding.current = false;
+    }
+  }, [store, checkpoints, index, current, t]);
+
   const navigate = useCallback(
     (to: number | null) => {
       setOpening(null);
@@ -644,6 +756,7 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
         s.jumpToSpreadPage(markedLine.page, markedLine.node_id ?? undefined, markedLine.block_index ?? undefined);
         s.showBreakLines();
       } : undefined,
+      redoStep: canRedoStep ? () => void redoStep() : undefined,
       close: () => navigate(null),
       toggleList: () => setListOpen((open) => !open),
       jump: navigate,
@@ -658,7 +771,7 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
       },
     }),
     [index, navigate, finishTutorial, modal, canLeave, store, orientation, current, result, step, expanded, practice, breakDiagnostics, markedLine,
-      inspecting, spacingChapters, layout],
+      inspecting, spacingChapters, layout, canRedoStep, redoStep],
   );
 
   const unfoldable = folded && !modal && (phone || (!inspectorOpen && (!editReviewOpen || roomy)));
@@ -673,6 +786,9 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
     setShortInspector,
     expanded,
     ringOn,
+    cues,
+    ringEnv,
+    onRingFound,
     returnToSheet,
     spacingChapters: reviewingSpacing ? spacingChapters : undefined,
     onTuneOverride: reviewingSpacing ? onTuneOverride : undefined,
@@ -683,8 +799,9 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
     practice,
     state: {
       index, latched, skipped, listOpen, coarse, mac, orientation, result, breaks, endings, sewingSide,
+      isolatedPages: result === 'tutorial.result.restored' ? isolated : undefined,
       tuneChapter, spacingSeen: viewed && selectedOverride && !draft,
-      practice: practice.phase, changingBook, firstChapter, reopen, quotes, sample, hasMarker, reviewing, options, exported,
+      practice: practice.phase, changingBook, firstChapter, instruction, quotes, sample, hasMarker, reviewing, options, exported,
     },
     actions,
     expand: () => {

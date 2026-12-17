@@ -45,6 +45,7 @@ import {
   SlidersHorizontal,
   Split,
 } from '@/ui/icons';
+import { ToolIntro } from '@/features/panels/ToolIntro';
 import { InspectorImagesSection } from './InspectorImagesSection';
 import { InspectorOverridesSection } from './InspectorOverridesSection';
 import { CappedSectionList, InspectorBrief, InspectorRow } from './InspectorRow';
@@ -686,6 +687,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
 
   return (
     <div className={styles.bodyWrap}>
+      <ToolIntro tool="inspector">{t('inspector.intro')}</ToolIntro>
       <div
         ref={handleScrollerRef}
         className={styles.bodyScroller}

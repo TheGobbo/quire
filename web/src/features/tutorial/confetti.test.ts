@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  CONFETTI_VOLLEY_GAP_MS,
   computeSideCannons,
+  confettiCeilingMs,
   createConfettiParticles,
+  DEFAULT_CONFETTI_MAX_DURATION_MS,
   resolveConfettiColors,
   runConfettiCanvas,
   stepConfettiParticles,
@@ -289,5 +292,36 @@ describe('runConfettiCanvas', () => {
     expect(onComplete).not.toHaveBeenCalled();
     callbacks[1](1_600);
     expect(onComplete).toHaveBeenCalledTimes(1);
+  });
+
+  it('fires each later volley one gap after the last, in the same loop, and extends the ceiling by that gap', () => {
+    const callbacks: FrameRequestCallback[] = [];
+    vi.stubGlobal('window', {
+      innerWidth: 1000,
+      innerHeight: 700,
+      devicePixelRatio: 1,
+      matchMedia: vi.fn(() => ({ matches: false })),
+      requestAnimationFrame: vi.fn((cb: FrameRequestCallback) => {
+        callbacks.push(cb);
+        return callbacks.length;
+      }),
+      cancelAnimationFrame: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    });
+    expect(confettiCeilingMs(1)).toBe(DEFAULT_CONFETTI_MAX_DURATION_MS);
+    expect(confettiCeilingMs(2)).toBe(DEFAULT_CONFETTI_MAX_DURATION_MS + CONFETTI_VOLLEY_GAP_MS);
+
+    const { canvas, ctx } = makeFakeCanvas(true);
+    runConfettiCanvas(canvas, { colors: ['#b5832a', '#83291d', '#284d7a'], volleys: 2 });
+    callbacks[0](1_000);
+    const oneVolley = ctx.fill.mock.calls.length;
+    expect(oneVolley).toBeGreaterThan(0);
+    ctx.fill.mockClear();
+    callbacks[1](1_000 + CONFETTI_VOLLEY_GAP_MS - 1);
+    expect(ctx.fill.mock.calls.length).toBeLessThanOrEqual(oneVolley);
+    ctx.fill.mockClear();
+    callbacks[2](1_000 + CONFETTI_VOLLEY_GAP_MS);
+    expect(ctx.fill.mock.calls.length).toBeGreaterThan(oneVolley);
   });
 });

@@ -69,7 +69,11 @@ into the release tag, which is where the GitHub release notes come from.
 - The Studio works on phones and small screens.
 - Spanish, French and German join English and Brazilian Portuguese.
 - The dialogs share one layout, and their diagrams show what each setting does.
-- The tutorial now takes you from a sample book to a finished print file.
+- The tutorial now takes you from a sample book to a finished print file. It shows one task at a time,
+  points at the button it names, and lets you repeat a step.
+- Some labels use plainer words: Tracking is now Letter spacing, and Leading is Line spacing. Ctrl+K
+  still finds the trade words.
+- Messages stay on screen long enough to read.
 - Large books are much faster to open, split and edit.
 
 ### Safer with files from strangers

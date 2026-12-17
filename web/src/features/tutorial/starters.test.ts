@@ -37,7 +37,7 @@ async function openBook(triggerDownload = vi.fn()) {
 const always = () => true;
 
 describe('tutorial step starters on a real store', () => {
-  it('step 1 starts on the first spread with no page turn pending from Text view', async () => {
+  it('the spreads step starts on the first spread with no page turn pending from Text view', async () => {
     const { get } = await openBook();
     get().switchCanvasView('edit');
     get().setActiveSpreadPage(5);
@@ -98,6 +98,48 @@ describe('tutorial step starters on a real store', () => {
 
     await step(id).starter(get, M, always);
     expect(get().inspectorOpen).toBe(false);
+  });
+
+  it('the impose starter leaves the sheets only while they lack the step\'s marks', async () => {
+    const { handle, get } = await openBook();
+    await get().compileActiveVolume();
+    await get().imposeActiveVolume();
+    for (const marked of [false, true]) {
+      if (marked) {
+        const v = get().volumeSettings!;
+        const sewing_marks = { ...v.imposition.sewing_marks, mode: M.expected.sewingMode };
+        handle.store.setState({ volumeSettings: { ...v, imposition: { ...v.imposition, sewing_marks } } });
+      }
+      get().setCanvasView('imposed');
+      await step('impose').starter(get, M, always);
+      expect(get().canvasView, `marked ${marked}`).toBe(marked ? 'imposed' : 'spread');
+    }
+  });
+
+  it('a revisit restores the output Undo and Redo dropped, once the book holds the step\'s work', async () => {
+    const { handle, get, client } = await openBook();
+    // What Redo leaves: the step's settings in the book, no compile and no sheets.
+    const redone = (done: boolean) => {
+      const v = get().volumeSettings!;
+      handle.store.setState({
+        compileState: 'idle', diagnostics: null, imposedOutput: null,
+        volumeSettings: done ? {
+          ...v,
+          layout: { ...v.layout, page_number_position: M.expected.pageNumberPosition },
+          imposition: { ...v.imposition, sewing_marks: { ...v.imposition.sewing_marks, mode: M.expected.sewingMode } },
+        } : v,
+      });
+    };
+    for (const done of [false, true]) {
+      redone(done);
+      await step('typeset').starter(get, M, always);
+      expect(get().compileState, `typeset, done ${done}`).toBe(done ? 'ready' : 'idle');
+      redone(done);
+      get().setCanvasView('imposed');
+      await step('impose').starter(get, M, always);
+      expect(client.imposePdf, `impose, done ${done}`).toHaveBeenCalledTimes(done ? 1 : 0);
+      expect(get().canvasView).toBe(done ? 'imposed' : 'spread');
+    }
   });
 
   it('closing Options cannot latch the impose row before the staged edit reaches the sheets', async () => {

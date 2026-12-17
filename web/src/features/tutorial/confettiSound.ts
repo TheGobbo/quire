@@ -13,6 +13,8 @@ import partyHornUrl from './party-horn.mp3';
  *    `HTMLAudioElement.volume` fallback), landing around -19 dBFS peak / -28.6 LUFS integrated.
  */
 export const CONFETTI_SOUND_URL = partyHornUrl;
+// The owner turned the horn off. Set this to true to play it with the confetti again.
+export const CONFETTI_SOUND_ON = false;
 export const CONFETTI_SOUND_GAIN = 0.65;
 /**
  * Seconds between scheduling the horn and its first sample. A source started at `currentTime`
@@ -38,6 +40,12 @@ let stopActivePlayback: (() => void) | null = null;
 let playbackToken = 0;
 /** False once released: a resume that lands afterwards suspends the context again. */
 let audioWanted = false;
+let soundOn: boolean = CONFETTI_SOUND_ON;
+
+/** Off, the horn fetches nothing, opens no audio output and needs no gesture listeners. */
+export function confettiSoundOn(): boolean {
+  return soundOn && typeof window !== 'undefined' && !prefersReducedMotion();
+}
 
 function suspendIfReleased(ctx: AudioContext): void {
   if (audioWanted || ctx.state !== 'running' || typeof ctx.suspend !== 'function') return;
@@ -243,7 +251,7 @@ function playWithHtmlAudio(token: number): void {
  * gesture) so Finish-click playback starts in sync with the confetti burst.
  */
 export function preloadConfettiSound(): void {
-  if (typeof window === 'undefined' || prefersReducedMotion()) return;
+  if (!confettiSoundOn()) return;
   if (cachedBuffer) return;
   void fetchSoundBytes();
 }
@@ -255,7 +263,7 @@ export function preloadConfettiSound(): void {
  * audio only inside one.
  */
 export function primeConfettiSound(): void {
-  if (typeof window === 'undefined' || prefersReducedMotion()) return;
+  if (!confettiSoundOn()) return;
   // Invalidate any stale pending resume from an earlier run so priming never fires an old horn.
   playbackToken += 1;
   audioWanted = true;
@@ -296,7 +304,7 @@ export function stopConfettiSound(): void {
  * still cannot run falls back to the media element, which the page's earlier gestures allow.
  */
 export function playConfettiSound(): void {
-  if (typeof window === 'undefined' || prefersReducedMotion()) return;
+  if (!confettiSoundOn()) return;
   audioWanted = true;
   stopConfettiSound();
   const token = playbackToken;
@@ -329,8 +337,9 @@ export function playConfettiSound(): void {
   );
 }
 
-/** Resets cached audio state between unit tests. */
-export function resetConfettiSoundForTests(): void {
+/** Resets cached audio state between unit tests; `on` stands in for `CONFETTI_SOUND_ON`. */
+export function resetConfettiSoundForTests(on = true): void {
+  soundOn = on;
   stopConfettiSound();
   audioWanted = false;
   sharedContext = null;

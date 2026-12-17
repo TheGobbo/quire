@@ -1,12 +1,14 @@
 import { statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   CONFETTI_SOUND_COLD_LEAD_S,
   CONFETTI_SOUND_GAIN,
   CONFETTI_SOUND_LEAD_S,
+  CONFETTI_SOUND_ON,
   CONFETTI_SOUND_URL,
+  confettiSoundOn,
   playConfettiSound,
   preloadConfettiSound,
   primeConfettiSound,
@@ -82,9 +84,38 @@ function makeFakeAudioContext() {
   return { Ctor, ctx, sources, gains, fakeBuffer, resume, decodeAudioData };
 }
 
-describe('confettiSound invariants', () => {
+describe('the horn while it is switched off', () => {
   afterEach(() => {
-    resetConfettiSoundForTests();
+    resetConfettiSoundForTests(CONFETTI_SOUND_ON);
+    vi.unstubAllGlobals();
+  });
+
+  it('fetches nothing, opens no audio output and plays nothing', async () => {
+    resetConfettiSoundForTests(false);
+    const fetchSpy = vi.fn();
+    const audioCtor = vi.fn();
+    const { Ctor } = makeFakeAudioContext();
+    vi.stubGlobal('fetch', fetchSpy);
+    vi.stubGlobal('Audio', audioCtor);
+    vi.stubGlobal('window', { matchMedia: vi.fn(() => ({ matches: false })), AudioContext: Ctor });
+
+    expect(confettiSoundOn()).toBe(false);
+    preloadConfettiSound();
+    primeConfettiSound();
+    playConfettiSound();
+    releaseConfettiSound();
+    await flushMicrotasks();
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(Ctor).not.toHaveBeenCalled();
+    expect(audioCtor).not.toHaveBeenCalled();
+  });
+});
+
+describe('confettiSound invariants', () => {
+  beforeEach(() => resetConfettiSoundForTests(true));
+  afterEach(() => {
+    resetConfettiSoundForTests(CONFETTI_SOUND_ON);
     vi.unstubAllGlobals();
   });
 

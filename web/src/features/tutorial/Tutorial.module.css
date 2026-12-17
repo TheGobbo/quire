@@ -131,18 +131,8 @@
   line-height: var(--q-leading-md);
 }
 
-/* On phones the current instruction and its locator share one touch target. */
-.phoneDock .check {
-  min-height: calc(var(--q-leading-sm) + var(--q-space-3));
-}
-
 .phoneDock .foot {
   padding-block: var(--q-space-1);
-}
-
-.phoneDock .check[data-state='upcoming'],
-.phoneDock .check[data-state='done']:not(:last-child) {
-  display: none;
 }
 
 /* Pinned card: the top of the Craft Inspector column. */
@@ -335,33 +325,26 @@
   font-weight: var(--q-weight-strong);
 }
 
-/* Row checklist and marks */
+/* The current task and marks */
 
-.checks {
-  list-style: none;
-  margin: 0;
-  padding: 0;
+.task {
   display: flex;
   flex-direction: column;
-  gap: var(--q-space-05);
+  gap: var(--q-space-1);
 }
 
-.check {
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  min-height: var(--q-tree-row-h);
-  padding: 3px 8px;
-  margin-inline: -8px;
-  border-radius: var(--q-radius-sm);
-  font-size: var(--q-text-sm);
-  line-height: var(--q-leading-sm);
-  color: var(--q-ink-secondary);
+.task > .pips {
+  align-self: start;
 }
 
-.check[data-state='done'] {
-  color: var(--q-ok);
+/* A phone keeps its short dock for the book: the task's place is read out, not drawn. */
+.phoneDock .task > .pips {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .views {
@@ -458,11 +441,7 @@
   line-height: var(--q-leading-display);
 }
 
-.check[aria-current] {
-  padding: 0;
-}
-
-.check .locate,
+.task .locate,
 .stripTask .locate,
 .pinTask .locate {
   display: flex;
@@ -480,14 +459,16 @@
   line-height: var(--q-leading-md);
 }
 
-.check .locate {
+.task .locate {
+  width: auto;
+  margin-inline: calc(-1 * var(--q-space-2));
   flex-direction: column;
   align-items: start;
   padding-block: var(--q-space-2);
   border-color: var(--q-border-subtle);
 }
 
-.check .locate:hover:not(:disabled) {
+.task .locate:hover:not(:disabled) {
   background-color: var(--q-bg-hover);
 }
 
@@ -506,16 +487,14 @@
   gap: var(--q-space-1);
   padding-block: var(--q-space-1);
   min-height: var(--q-action-h);
-}
-
-.phoneDock .show {
-  flex-direction: column;
-  max-width: 35%;
+  /* A two-line instruction still fits a 320px phone's short dock. */
+  font-size: var(--q-text-sm);
   line-height: var(--q-leading-sm);
 }
 
-.checks[data-review] {
-  display: none;
+.phoneDock .show {
+  max-width: 35%;
+  line-height: var(--q-leading-sm);
 }
 
 .stripTask .locate,
@@ -526,10 +505,6 @@
 .strip .pips:has(> :nth-child(8)),
 .strip[data-phone] .pips {
   display: none;
-}
-
-.checkLabel {
-  min-width: 0;
 }
 
 /* 16px mark slot: upcoming ring in --q-border-strong, current solid --q-accent dot, done clean --q-ok check. */
@@ -875,21 +850,38 @@
   box-shadow: 0 0 0 var(--q-border-w-strong) var(--q-target-ring), 0 0 0 100vmax var(--q-bg-backdrop);
 }
 
-/* Only the cutout is feathered. The book, control and guide remain sharp. */
-.shade[data-mode='locate'] .window {
-  box-shadow: none;
+/*
+ * One dimmer with a feathered hole for each ringed control, so two holes never dim each other.
+ * Only the holes are feathered. The book, controls and guide remain sharp.
+ */
+.holes {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
 }
 
-.shade[data-mode='locate'] .window::before {
-  content: '';
-  position: absolute;
-  inset: calc(-1 * var(--q-space-3));
-  border-radius: var(--q-radius-lg);
-  box-shadow: 0 0 0 100vmax var(--q-bg-backdrop);
+/* Mask luminance, not colour: white keeps the dimmer, black cuts a hole. */
+.keep {
+  fill: white;
+}
+
+.hole {
+  fill: black;
+  stroke: black;
+  stroke-width: calc(2 * var(--q-space-3));
+  stroke-linejoin: round;
   filter: blur(var(--q-space-3));
 }
 
-/* The fitted line follows the target. The soft halo remains with motion off. */
+.dim {
+  fill: var(--q-bg-backdrop);
+}
+
+/*
+ * The fitted line follows the target. The soft halo remains with motion off. Nothing clips the
+ * ring: its halo and ping may pass over neighbours for a moment, and only the window edge cuts them.
+ */
 .ring {
   --ring-halo: 0 0 3px 1px var(--q-bg-surface),
     0 0 14px 4px color-mix(in oklch, var(--q-accent-fill) 48%, transparent);
@@ -917,7 +909,7 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .shade[data-mode='locate'] .window {
+  .holes {
     animation-name: shadeFade;
     animation-timing-function: var(--q-ease);
     animation-fill-mode: forwards;
@@ -942,8 +934,8 @@
   }
 }
 
+/* The dim holds at full dark through the animation's delay, then fades out. */
 @keyframes shadeFade {
-  85% { opacity: 1; }
   to { opacity: 0; }
 }
 

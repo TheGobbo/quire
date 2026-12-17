@@ -38,7 +38,7 @@ export async function openAssetsFromPalette(page: Page) {
  * The tutorial's step count, `TUTORIAL_STEP_COUNT` in the app: the specs read it from here, never
  * from app code. The finish card reports one past it as its step.
  */
-export const TUTORIAL_STEP_COUNT = 7;
+export const TUTORIAL_STEP_COUNT = 8;
 
 /**
  * Starts the sample tutorial from the empty shell. A first visit offers Start; once the shelf
@@ -55,7 +55,7 @@ export async function startTutorialFromWelcome(page: Page) {
     .or(page.getByTestId('welcome-tutorial-replay'))
     .click();
   if (tutorialRecorded) await page.getByTestId('confirm-open-tutorial').click();
-  // Local Native shows the book before the tutorial starts, and step 1's starter then resets the
+  // Local Native shows the book before the tutorial starts, and the `spreads` starter then resets the
   // view, so a caller acts only once the tutorial runs.
   await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-tutorial-step', '1', {
     timeout: 40_000,
@@ -85,7 +85,8 @@ export async function closeTutorialGuide(page: Page) {
 
 /**
  * Waits until the tutorial ring frames the shown control `testId` and holds nothing: no text and
- * no child elements.
+ * no child elements. While the guide shows an instruction, it names the control by its own
+ * visible label.
  */
 export async function expectRingOn(page: Page, testId: string) {
   await expect
@@ -118,7 +119,19 @@ export async function expectRingOn(page: Page, testId: string) {
             );
             return covered >= target * 0.95 && area(r.width, r.height) <= target * 2.5;
           });
-          return framed ? 'framed' : `ring at ${Math.round(r.left)},${Math.round(r.top)} misses ${id}`;
+          if (!framed) return `ring at ${Math.round(r.left)},${Math.round(r.top)} misses ${id}`;
+          // The instruction on screen names the ringed control by the label it shows.
+          const flat = (text: string) => text.replace(/\u00ad/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+          const instruction = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="tutorial-locate"]'))
+            .find((el) => el.getBoundingClientRect().width > 0);
+          const control = Array.from(document.querySelectorAll<HTMLElement>(`[data-testid="${id}"], [data-tutorial-target="${id}"]`))
+            .find((el) => el.getBoundingClientRect().width > 0);
+          const label = control && !control.matches('input, textarea')
+            ? (control.innerText.split('\n').map((line) => line.trim()).find(Boolean) ?? '') : '';
+          if (instruction && label && !flat(instruction.innerText).includes(flat(label))) {
+            return `instruction "${flat(instruction.innerText)}" does not name "${label}"`;
+          }
+          return 'framed';
         }, testId),
       { message: `ring on ${testId}` },
     )
@@ -493,16 +506,13 @@ export async function failNextWorkerCallWithOom(page: Page, method: string) {
 }
 
 /**
- * A completed step waits for the learner. The pinned card shows its result without row marks.
+ * A completed step waits for the learner: every task mark of the step is done.
  */
 export async function expectTutorialStepDone(page: Page, step: number) {
   const studio = page.locator('[data-quire-studio]');
   await expect(studio).toHaveAttribute('data-quire-tutorial-step', String(step));
-  const marks = page.locator(
-    '[data-testid="tutorial-dock"] [data-testid^="tutorial-row-"], [data-testid="tutorial-pips"] [data-state]',
-  );
-  const pinned = page.getByTestId('tutorial-pin').getByTestId('tutorial-result');
-  await expect.poll(async () => (await pinned.isVisible()) || marks.evaluateAll((nodes) =>
+  const marks = page.locator('[data-testid="tutorial-pips"] [data-state]');
+  await expect.poll(() => marks.evaluateAll((nodes) =>
     nodes.length > 0 && nodes.every((el) => el.getAttribute('data-state') === 'done'),
   ), { timeout: 30_000 }).toBe(true);
   await expectRingOn(page, 'tutorial-next');
@@ -551,7 +561,23 @@ function activeSpreadPage(page: Page) {
   });
 }
 
-/** Compare both page breaks, accept the repair, then start the separate chapter endings lesson. */
+/**
+ * Turns widow protection on by hand, as the `inspect` step would, for a test that skips it. The sample
+ * opens with it off, and without it Tighten spacing cannot fix both short endings.
+ */
+export async function turnOnWidowGuard(page: Page) {
+  const tab = page.getByTestId('ribbon-tab-typeset');
+  const guard = page.getByTestId('switch-widow-control');
+  if (!(await guard.isVisible())) await tab.click();
+  await guard.click();
+  await expect(guard).toBeChecked();
+  if (await page.getByTestId('phone-ribbon-sheet').isVisible()) await tab.click();
+}
+
+/**
+ * Compare both page breaks, turn widow protection on, then start the separate chapter endings
+ * lesson. The sample opens with protection off, so the Inspector already lists isolated lines.
+ */
 export async function exerciseWidows(page: Page, expectedPages?: readonly [number, number]) {
   const id = (name: string) => page.getByTestId(name);
   const studio = page.locator('[data-quire-studio]');
@@ -559,13 +585,10 @@ export async function exerciseWidows(page: Page, expectedPages?: readonly [numbe
     await expectRingOn(page, name);
     await id(name).click();
   };
-  await expect(studio).toHaveAttribute('data-quire-tutorial-step', '4');
+  await expect(studio).toHaveAttribute('data-quire-tutorial-step', '5');
   await expect(studio).toHaveAttribute('data-quire-compile-state', 'ready', { timeout: 40_000 });
-  if (!(await id('switch-widow-control').isVisible())) await follow('ribbon-tab-typeset');
-  const phone = await id('phone-ribbon-sheet').isVisible();
-  await follow('switch-widow-control');
-  await follow('ribbon-compile-book');
   await expect(studio).toHaveAttribute('data-quire-widows', /^[1-9]\d*$/, { timeout: 40_000 });
+  const phone = await page.evaluate(() => window.matchMedia('(max-width: 640px) and (min-height: 501px)').matches);
   await follow('status-inspector-toggle');
   await follow('inspector-tab-widows');
   if (expectedPages) {
@@ -594,14 +617,18 @@ export async function exerciseWidows(page: Page, expectedPages?: readonly [numbe
   if (phone) {
     await follow('craft-inspector-close');
     await follow('ribbon-tab-typeset');
+  } else if (!(await id('switch-widow-control').isVisible())) {
+    await follow('ribbon-tab-typeset');
   }
   await follow('switch-widow-control');
   await follow('ribbon-compile-book');
   await expect(studio).toHaveAttribute('data-quire-widows', '0', { timeout: 40_000 });
+  // The result names the pages and keeps the same spread in view.
   await expect.poll(spreadPage).toBe(affected);
   await expect(page.locator('[data-break-wash]')).toHaveCount(0);
   await expect(id('tutorial-result')).toBeVisible();
-  await expectTutorialStepDone(page, 4);
+  await expect(id('tutorial-result')).toContainText(String(affected));
+  await expectTutorialStepDone(page, 5);
   if (phone) await follow('status-inspector-toggle');
   await expectRingOn(page, 'inspector-tab-trailing');
 }

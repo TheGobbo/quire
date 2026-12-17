@@ -94,7 +94,7 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .breakWash { animation: break-wash 3.2s ease-out both; }
+  .breakWash { animation: break-wash var(--q-read-mark) ease-out both; }
 }
 
 /* Padding matches STAGE_PAD in canvasHooks.ts: the bottom keeps the canvas pill clear. */

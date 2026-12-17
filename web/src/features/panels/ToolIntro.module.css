@@ -1,0 +1,21 @@
+/* The intro line under a tool panel's title, above the body that scrolls. */
+.intro {
+  flex-shrink: 0;
+  margin: 0;
+  padding: var(--q-space-2) var(--q-space-3);
+  font-size: var(--q-text-sm);
+  line-height: var(--q-leading-sm);
+  color: var(--q-ink-secondary);
+  background: var(--q-bg-surface);
+  border-block-end: var(--q-border-w) solid var(--q-border-subtle);
+}
+
+/*
+ * A short panel keeps its height for the work, as its own sticky heads and totals give way:
+ * the intro yields where the nearest panel that measures its height is short.
+ */
+@container (max-height: 20rem) {
+  .intro {
+    display: none;
+  }
+}

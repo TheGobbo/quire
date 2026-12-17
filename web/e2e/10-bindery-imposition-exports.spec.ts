@@ -295,9 +295,9 @@ test.describe('Bindery Marks, Test Print, Signatures Map Dialog & Batch ZIP', ()
 
     await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible({ timeout: 30_000 });
 
-    // The Sheets view carries no signature strip; the Status Bar "N sigs" opens the XL Signatures Map
+    // The Sheets view carries no signature strip; the Status Bar "N signatures" opens the XL Signatures Map
     await expect(page.getByTestId('imposed-toolbar')).toBeVisible();
-    await expect(page.getByTestId('status-open-signatures-map')).toContainText('10 sigs');
+    await expect(page.getByTestId('status-open-signatures-map')).toContainText('10 signatures');
     await page.getByTestId('status-open-signatures-map').click();
 
     const sigDialog = page.getByTestId('signatures-dialog');
@@ -1816,16 +1816,16 @@ test.describe('Impose & Sewing Options figures', () => {
     // Even as a single-signature gathering (Quarto on tutorial book), the collation mark renders with the chosen tone.
     await expect(collationMark).toHaveAttribute('fill', 'rgb(158, 158, 158)');
 
-    // Front / Back: a switch marks its preview part while it holds focus, the mark rests once focus
-    // leaves, and clicking the mark itself focuses the switch and marks the part again.
+    // Front / Back: a switch turned on by mouse marks its preview part while the pointer stays on
+    // its row, the mark rests once the pointer leaves, and clicking the mark itself focuses the
+    // switch and marks the part again.
     await openOptionsSection(page, 'marks', 'impose-options-dialog');
     await page.getByTestId('impose-preview-sheet').click();
     await page.getByTestId('switch-fold-marks-dialog').click();
     const foldMarks = page.getByTestId('schematic-printed-fold-marks');
     await expect(foldMarks).toHaveCount(1);
-    await page.mouse.move(1, 1);
     await expect(foldMarks).toHaveAttribute('data-linked', '');
-    await page.getByTestId('switch-fold-marks-dialog').blur();
+    await page.mouse.move(1, 1);
     await expect(foldMarks).not.toHaveAttribute('data-linked', '');
     const mark = (await foldMarks.boundingBox())!;
     await page.mouse.click(mark.x + mark.width / 2, mark.y + mark.height / 2);

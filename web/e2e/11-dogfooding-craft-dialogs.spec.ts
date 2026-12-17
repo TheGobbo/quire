@@ -980,6 +980,54 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
     expect(text.x + text.width).toBeLessThan(band.x);
   });
 
+  test('a select field\'s help says what the field does, by focus, hover and long press, and stays quiet while the list is open', async ({
+    page,
+  }) => {
+    await openStudio(page, { width: 1366, height: 800 });
+    await importEpubFromWelcome(page, 'canterville-ghost.epub', TUTORIAL_EPUB, 'The Canterville Ghost');
+    await page.getByTestId('ribbon-tab-typeset').click();
+    await page.getByTestId('btn-more-typeset-options').click();
+    await expect(page.getByTestId('typeset-craft-dialog')).toBeVisible();
+    await openOptionsSection(page, 'heads');
+    const field = page.getByTestId('select-page-number-position');
+    const help = page.locator('[data-q-slot="select"]', { has: field });
+    const tip = page.getByTestId('hover-tooltip');
+    const fieldHelp = 'Where page numbers sit on the page. A page that opens a chapter always carries its number at the foot.';
+
+    await expect(field).toHaveText('Bottom center');
+    await expect(help).toHaveAttribute('data-q-tip', fieldHelp);
+    // Keyboard focus shows the help; opening the list silences it.
+    await field.focus();
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Tab');
+    await expect(field).toBeFocused();
+    await expect(tip).toHaveText(fieldHelp);
+    await page.keyboard.press('ArrowDown');
+    await expect(page.getByRole('option', { name: 'Top outer', exact: true })).toBeVisible();
+    await expect(tip).toHaveCount(0);
+    await page.getByRole('option', { name: 'Top outer', exact: true }).click();
+    await expect(field).toHaveText('Top outer');
+    // The help is the same for every option.
+    await expect(help).toHaveAttribute('data-q-tip', fieldHelp);
+    await page.mouse.move(0, 0);
+    await field.hover();
+    await expect(tip).toHaveText(fieldHelp);
+    // A long press on a touch screen reads the same help.
+    await page.mouse.move(0, 0);
+    await expect(tip).toHaveCount(0);
+    await field.evaluate((el) => {
+      const { x, y, width, height } = el.getBoundingClientRect();
+      el.dispatchEvent(new PointerEvent('pointerdown', {
+        pointerType: 'touch', pointerId: 7, isPrimary: true, bubbles: true,
+        clientX: x + width / 2, clientY: y + height / 2,
+      }));
+    });
+    await expect(tip).toHaveText(fieldHelp);
+    await field.evaluate((el) => el.dispatchEvent(new PointerEvent('pointercancel', {
+      pointerType: 'touch', pointerId: 7, isPrimary: true, bubbles: true,
+    })));
+  });
+
   test('Book Options & Images preview links and Ctrl+wheel on select and number fields', async ({
     page,
   }) => {

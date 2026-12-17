@@ -8,6 +8,7 @@ import {
   makeCustomAccent,
 } from '@/theme/accents';
 import { type ThemePreference, useTheme } from '@/theme/ThemeProvider';
+import { noticeReadMs, readingLetters } from '@/ui/readingTime';
 import {
   HoverTipLayer,
   QBadge,
@@ -65,7 +66,7 @@ export function KitchenSinkApp({ replay }: { replay?: KitchenCase }) {
   const raiseToast = useCallback(
     (tone: ToastNotice['tone'], message: string, withAction = false) => {
       const id = toastIdRef.current++;
-      // Match runtimeHelpers.ts: cap stack at 3, auto-dismiss 4.5s (ok/neutral) or 7s (warn/danger).
+      // Match runtimeHelpers.ts: cap the stack at 3 and dismiss after the shared reading time.
       setToasts((prev) => {
         const evicted = prev.slice(0, Math.max(0, prev.length - 2));
         for (const old of evicted) clearToastTimer(old.id);
@@ -84,7 +85,7 @@ export function KitchenSinkApp({ replay }: { replay?: KitchenCase }) {
           },
         ];
       });
-      const lifetimeMs = tone === 'danger' || tone === 'warn' ? 7000 : 4500;
+      const lifetimeMs = noticeReadMs(tone, readingLetters(message));
       const timer = window.setTimeout(() => {
         toastTimersRef.current.delete(id);
         setToasts((prev) => prev.filter((item) => item.id !== id));

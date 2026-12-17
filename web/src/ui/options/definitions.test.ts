@@ -147,6 +147,21 @@ describe('Options definition contract verifier (ui/options layer-pure)', () => {
     expect(verifyOptionsHelp(explained, DEMO_VALUES)).toEqual(['field "bare" has no help tip']);
     expect(verifyOptionsHelp(explained, DEMO_VALUES, ['bare'])).toEqual([]);
     expect(verifyOptionsHelp(explained, DEMO_VALUES, ['bare', 'tip'])).toHaveLength(1);
+    const naming = (title: string): readonly OptionsSectionDef<DemoSpec, string, DemoView>[] => [{
+      id: 's1',
+      label: 'One',
+      items: [{
+        id: 'pick',
+        label: 'Pick',
+        control: 'select',
+        title,
+        options: [{ value: 'off', label: 'Off' }, { value: 'top', label: 'Top outer' }],
+      }],
+    }];
+    expect(verifyOptionsHelp(naming('Where it sits. With top outer, it moves.'), DEMO_VALUES))
+      .toEqual(['field "pick" help names its option "Top outer"']);
+    expect(verifyOptionsHelp(naming('Turn it off to hide it.'), DEMO_VALUES)).toHaveLength(1);
+    expect(verifyOptionsHelp(naming('Where it sits, offset from the top.'), DEMO_VALUES)).toEqual([]);
 
     const sampleCore = `
       export type SampleStruct = {

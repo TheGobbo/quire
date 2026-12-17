@@ -18,7 +18,7 @@ const entry = (id: string): ShelfEntry => ({
 });
 const entries = (n: number) => Array.from({ length: n }, (_, i) => entry(`b${i + 1}`));
 const progress = (status: 'active' | 'done', bookId: string): TutorialProgress => ({
-  v: 2,
+  v: 3,
   bookId,
   step: 4,
   total: 10,

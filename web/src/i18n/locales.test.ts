@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { foldSearch } from '@/features/panels/CommandPalette';
+import { binderyMarkFor, foldSearch } from '@/features/panels/CommandPalette';
 import { formatHistoryAction, HISTORY_ACTION_KEYS } from '@/state/store/editorSlice';
 import {
   createTranslator,
@@ -611,6 +611,29 @@ describe('CommandPalette foldSearch', () => {
     expect(foldSearch('Ausschießen')).toBe('ausschiessen');
     expect(foldSearch('Satzprüfer & Stände')).toBe('satzprufer & stande');
   });
+});
+
+describe('CommandPalette bindery marks search', () => {
+  const terms = (query: string) => foldSearch(query).split(/\s+/).filter(Boolean);
+  const unaccented = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+
+  it.each(SUPPORTED_LOCALES.map((l) => l.code))(
+    'aims at the collation switch by its label or plain name, with and without accents, in %s',
+    (code) => {
+      const cat = studio.get(code) as Record<string, string>;
+      const names = {
+        fold: [cat['impose.foldMarks']],
+        trim: [cat['impose.trimMarks']],
+        collation: [cat['impose.collationMarks'], cat['impose.collationMarksPlain']],
+      };
+      for (const query of [cat['impose.collationMarks'], cat['impose.collationMarksPlain'], 'collation marks']) {
+        expect(binderyMarkFor(terms(query), names), query).toBe('collation');
+        expect(binderyMarkFor(terms(unaccented(query)), names), unaccented(query)).toBe('collation');
+      }
+      expect(binderyMarkFor(terms(cat['impose.foldMarks']), names)).toBe('fold');
+      expect(binderyMarkFor(terms(cat['impose.trimMarks']), names)).toBe('trim');
+    },
+  );
 });
 
 describe('locale resolution', () => {

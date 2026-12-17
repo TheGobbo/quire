@@ -127,6 +127,11 @@ async function mount(
   ));
   await render(true);
   await scan();
+  // The inline proof is the After view; a review opens on Now.
+  await act(async () => {
+    Array.from(host.querySelectorAll<HTMLElement>('[data-testid="text-result-view"] [role="radio"]'))
+      .find((radio) => radio.textContent === 'After')!.click();
+  });
   return { click, state, scan, proof, preview, reply, reads, onClose, render, totals, store };
 }
 

@@ -36,6 +36,8 @@ export interface QButtonProps {
   /** Open an external reference without navigating away from the current book. */
   newTab?: boolean;
   title?: string;
+  /** Show the `title` tip above the button, clear of the controls below it. */
+  tipAbove?: boolean;
   ariaLabel?: string;
   ariaDescribedBy?: string;
   ariaExpanded?: boolean;
@@ -67,6 +69,7 @@ export function QButton({
   href,
   newTab,
   title,
+  tipAbove = false,
   ariaLabel,
   ariaDescribedBy,
   ariaExpanded,
@@ -152,6 +155,7 @@ export function QButton({
       aria-busy={busy ? true : undefined}
       data-q-held={held && !busy ? '' : undefined}
       data-q-tip={title || undefined}
+      data-q-tip-place={title && tipAbove ? 'above' : undefined}
       aria-label={ariaLabel}
       aria-describedby={ariaDescribedBy}
       aria-expanded={ariaExpanded}

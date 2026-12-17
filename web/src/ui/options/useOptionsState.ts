@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMediaQuery } from '../useMediaQuery';
 import {
   isOptionsGroup,
@@ -364,6 +364,35 @@ export function useOptionsState<V, TPart extends string = string, TView extends 
 
   const [hoveredPart, setHoveredPart] = useState<TPart | null>(null);
   const [focusedPart, setFocusedPart] = useState<TPart | null>(null);
+  // The last press: a mouse press and where it landed, or a key, touch or pen, which have no hover.
+  const lastPress = useRef<{ mouse: boolean; target: EventTarget | null }>({ mouse: false, target: null });
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (ev: PointerEvent) => {
+      lastPress.current = { mouse: ev.pointerType === 'mouse', target: ev.target };
+    };
+    const onKeyDown = () => {
+      lastPress.current = { mouse: false, target: null };
+    };
+    // On the window (capture), so a click in a list that opens outside the dialog counts too.
+    window.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [open]);
+  /**
+   * True when the last press was a mouse press that landed outside this field's row. A select's
+   * open list sits inside the row in the DOM but floats away from it, so a press there counts
+   * as outside.
+   */
+  const pressedOutside = useCallback((fieldId: string) => {
+    const { mouse, target } = lastPress.current;
+    if (!mouse) return false;
+    if (!(target instanceof Element) || target.closest('[role="listbox"]')) return true;
+    return target.closest('[data-field]')?.getAttribute('data-field') !== fieldId;
+  }, []);
   const [foldedOverride, setFoldedOverride] = useState<boolean | null>(null);
   const [prevOpen, setPrevOpen] = useState(open);
   const [prevReveal, setPrevReveal] = useState(revealSelector);
@@ -423,12 +452,16 @@ export function useOptionsState<V, TPart extends string = string, TView extends 
       viewOverride?: OptionsViewResolver<V, TView>,
     ) => {
       const parts = normalizeLinkParts(field.part);
-      setHoveredPart(null);
-      setFocusedPart((prev) => {
-        if (partOverride !== undefined) return partOverride;
-        if (prev && parts.includes(prev)) return prev;
-        return parts[0] ?? null;
-      });
+      // A mouse links a part by hover alone, so the mark ends when the pointer leaves. Focus
+      // that follows a mouse press links nothing, nor ends a link a preview part's press made.
+      if (!lastPress.current.mouse) {
+        setHoveredPart(null);
+        setFocusedPart((prev) => {
+          if (partOverride !== undefined) return partOverride;
+          if (prev && parts.includes(prev)) return prev;
+          return parts[0] ?? null;
+        });
+      }
       if (viewOverride !== undefined) {
         followFieldView({ ...field, view: viewOverride }, section);
       } else {
@@ -444,9 +477,20 @@ export function useOptionsState<V, TPart extends string = string, TView extends 
       field: OptionsFieldDef<V, TPart, TView>,
       section: OptionsSectionDef<V, TPart, TView>,
     ) => {
-      // Steppers and discrete choices can commit without a native input event. Keep the
-      // locator on switches so tiny features like a newly enabled fold mark are easy to find.
-      if (field.control !== 'switch' && field.control !== 'chips' && field.control !== 'button') {
+      // After a mouse change the part stays linked only while the pointer is over the row, so a
+      // newly enabled fold mark is still easy to find and leaving the row unlinks it. A choice made
+      // in a list that opens outside the row leaves the pointer elsewhere.
+      const press = lastPress.current;
+      if (press.mouse) {
+        // The link stays with hover, on the part under the pointer (a chip carries its own), and
+        // a link left by focus or a preview part's press ends.
+        const pressed = press.target instanceof Element ? press.target : null;
+        const chipPart = pressed?.closest('[data-part]')?.getAttribute('data-part') as TPart | undefined;
+        setHoveredPart(pressedOutside(field.id) ? null : chipPart ?? normalizeLinkParts(field.part)[0] ?? null);
+        setFocusedPart(null);
+      } else if (field.control !== 'switch' && field.control !== 'chips' && field.control !== 'button') {
+        // Keys and touch have no hover. Switches, chips and buttons keep their link with focus;
+        // steppers and discrete choices can commit without a native input event, so drop it here.
         setHoveredPart(null);
         setFocusedPart(null);
       }
@@ -455,7 +499,7 @@ export function useOptionsState<V, TPart extends string = string, TView extends 
       const nextView = resolveTargetView(nextValues, activeView, section, field, availableViewIds);
       if (nextView && nextView !== activeView) updateView(nextView, 'follow');
     },
-    [onChange, values, activeView, availableViewIds, updateView],
+    [onChange, values, activeView, availableViewIds, updateView, pressedOutside],
   );
 
   const locatePartOwner = useCallback(

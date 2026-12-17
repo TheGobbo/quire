@@ -33,7 +33,8 @@ Design picks that apply across surfaces. Add a line when the owner decides one.
 - One rule, every surface: a pick applies everywhere and is defined once.
 - Previews are diagrams: readable schematics with bold labels, not realistic tiny type.
 - Direct manipulation over sliders for spatial edits.
-- UI copy is terse; explanations go in hover tips; every string costs a key in 5 locales.
+- UI copy is optimal, not minimal: short, and it still names the thing. Labels use hobby words; the
+  trade term goes in the hover help, and Ctrl+K finds both. Every string costs a key in 5 locales.
 - The Signatures diagram layout stays; only fix what is broken.
 - The landing page says what, not how.
 
@@ -66,7 +67,7 @@ One row per finding that settled a design question. A letter is the candidate th
 | FIELDS-5 | The Signatures Map dropped an unfinished Impose Options entry | B: it asks "Discard / Keep editing". There is no Save, because every valid change already applies when the field is left (`4439e4b`) |
 | FIELDS-6 | An error note pushed the next control away mid-click | E: the note comes after the click (`f09de57`) |
 | TYPO-1 | Smart Typography rules were too small to read | B: the examples are chips in the book face (`1045101`) |
-| TYPO-2 | The preview should show the text with the rule on | E: a Now / After switch, for Smart Typography and Find & Replace alike (`1045101`). Both open on After (`a468933`). C: change marks are red and green (`1d97a4c`) |
+| TYPO-2 | The preview should show the text with the rule on | E: a Now / After switch, for Smart Typography and Find & Replace alike (`1045101`). Both opened on After (`a468933`); since the tutorial user run they open on Now. C: change marks are red and green (`1d97a4c`) |
 | TYPO-3 | A paragraph's tools covered its first line | E: the tools stand in the right margin (`1d97a4c`). C: where two sets would overlap, only the one you point at is open (`9bcc6b1`) |
 | ILLUS-1 | Illustrations settings were split into thin sections | C: two sections, Page and Image (`120e657`). E: the resolution warning is a badge on the preview (`3660e2c`). B: no Align icons, and on phones the strip carries the readout (`51df988`, `0dcfbb1`) |
 | SETTINGS-1 | Studio Settings was split and narrow, and changed height | C: Appearance, Performance and Help, plus Advanced on Local Native (`61f9f6d`). D: one size, 800 × 560, for every section (`5afb2fc`) |
@@ -82,3 +83,21 @@ One row per finding that settled a design question. A letter is the candidate th
 | BOOKOPT-1 | Some preview parts led to no field | Every preview part leads to a shown field, in every options dialog (`7d22d3f`) |
 | BOOKOPT-2 | Nothing said the page was being redrawn after Close | The refresh shows the same busy signal as turning a page, after 220 ms so a quick one does not flash (`7cc92db`) |
 | BOOKOPT-3 | A 1 mm gap between art and title printed much larger | C: a true gap, and old books tighten too (`ec9a4f9`) |
+
+## Tutorial user run, December 2026
+
+A new user ran the tutorial unaided in Brazilian Portuguese, and the owner decided what to change.
+These hashes resolve on `main`.
+
+| Id | Finding | Decision |
+|---|---|---|
+| RUN-1 | The ring's halo and ping were cut at panel edges | The ring keeps its look and nothing clips it; only the window edge may cut it (`956c9dd4`) |
+| RUN-2 | The learner lost track of where to look | C: the page dims for 3 s as each step begins and after 9 s without input, never on Back (`084e3bef`) |
+| RUN-3 | Smart Typography and the Craft Inspector were met without an introduction | C: one line under the title until the tool is first used (`8228446e`) |
+| RUN-4 | No finish pop-up, and the horn startled | C: the card stays in the guide, with more confetti (`1b28aad3`). Keep exploring is the primary button (`09e48623`). The horn is off, not removed (`bfda1aa6`) |
+| RUN-5 | The list showed tasks already done | Only the current task shows (`f3f27465`), and it names the ringed control (`9b931998`) |
+| RUN-6 | Back left a finished step with no way to try it again | Back only navigates. A Repeat step button undoes and restarts a finished step; there is no automatic undo (`b29af87a`) |
+| RUN-7 | Help inside open lists, one note per option | One generic help per field, and nothing in the open list (`d9930edf`) |
+| RUN-8 | A preview mark stayed lit, or never came back after a choice | Marks follow the pointer over a field, switch or button, and end when it leaves (`786b5bcd`, `744c1caf`) |
+| RUN-9 | Notices and page marks left before they were read | Reading time: 5 s, plus 50 ms for each letter past 40, up to 10 s; warnings 2 s more; page marks 5 s (`32eadd45`) |
+| RUN-10 | Trade words in labels | Letter spacing and Line spacing replace Tracking and Leading (`dca4992d`, `2c6e3970`). Collation keeps its short trade word on the switch, with the plain words in its hover help and in Ctrl+K (`60c142d7`). Impose, Widows & Orphans, Drop Cap, Folio and Creep stay |
