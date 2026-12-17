@@ -735,7 +735,7 @@ function StudioOverlays() {
       {activeModal === 'exportManuscript' && (
         <LazyDialogSlot
           resetKey={activeModal}
-          title={t('exportManuscript.title')}
+          title={t('file.export')}
           onClose={() => store.getState().setExportManuscriptOpen(false)}
           onError={notifyLoadError}
         >
