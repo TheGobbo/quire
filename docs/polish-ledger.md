@@ -100,4 +100,4 @@ These hashes resolve on `main`.
 | RUN-7 | Help inside open lists, one note per option | One generic help per field, and nothing in the open list (`d9930edf`) |
 | RUN-8 | A preview mark stayed lit, or never came back after a choice | Marks follow the pointer over a field, switch or button, and end when it leaves (`786b5bcd`, `744c1caf`) |
 | RUN-9 | Notices and page marks left before they were read | Reading time: 5 s, plus 50 ms for each letter past 40, up to 10 s; warnings 2 s more; page marks 5 s (`32eadd45`) |
-| RUN-10 | Trade words in labels | Signature order, Letter spacing and Line spacing replace Collation, Tracking and Leading (`81d79c5f`, `dca4992d`, `2c6e3970`). Impose, Widows & Orphans, Drop Cap, Folio and Creep stay |
+| RUN-10 | Trade words in labels | Letter spacing and Line spacing replace Tracking and Leading (`dca4992d`, `2c6e3970`). Collation keeps its short trade word on the switch, with the plain words in its hover help and in Ctrl+K (`60c142d7`). Impose, Widows & Orphans, Drop Cap, Folio and Creep stay |

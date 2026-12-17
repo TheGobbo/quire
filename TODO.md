@@ -53,6 +53,10 @@ These add text in every locale or touch options dialogs, so they wait for the tu
   contents page with only the parts. Move the rule into the core.
 - **Replace by number without a version.** `replace_text` with `only` or `skip` should require
   `expected_state_version`, or an agent can replace the wrong match.
+- **A press on Print Sheets PDF can be lost.** The sheets refresh on their own after a settings change, and
+  the button turns disabled between press and release (`ImpositionTab.tsx`, `working`). No file is made and
+  nothing says so. `10-bindery-imposition-exports.spec.ts` "repairing a hidden page" fails now and then for
+  this reason.
 - **Tutorial: Skip step during a write.** A change still being written when the learner presses Skip step
   counts as the next step's work, so Repeat step there undoes both (`stepCheckpoints.ts`). The notice says
   so and Redo brings them back.
