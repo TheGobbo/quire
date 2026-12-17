@@ -1064,7 +1064,8 @@ export function renderImposeOptionsPreview({
       {showGuides
         ? t(side === 'back' ? 'impose.preview.captionSheetBack' : 'impose.preview.captionSheetFront')
         : sideLabel}
-      {showsInner ? ` · ${t('impose.preview.innerSheet')}` : ''}
+      {/* With a sheet to pick, the caption always names the one shown: the Inner button alone does not. */}
+      {hasInnerSheet ? ` · ${t(innerSheet ? 'impose.preview.innerSheet' : 'impose.preview.legendOuter')}` : ''}
     </span>
   );
 

@@ -174,7 +174,10 @@ function sheetTools(spec: ImposeOptionsFormValues, shown: ImposeSheetFace, part:
   host.innerHTML = renderToStaticMarkup(createElement(Fragment, null, rendered.tools));
   const marked = (testId: string) =>
     host.querySelector(`[data-testid="${testId}"]`)?.classList.contains(styles.offFace) ?? false;
+  const caption = document.createElement('div');
+  caption.innerHTML = renderToStaticMarkup(createElement(Fragment, null, rendered.caption));
   return {
+    caption: caption.textContent ?? '',
     sheetToggle: host.querySelector('[data-testid="impose-preview-inner-sheet"]'),
     sheetMarked: marked('impose-preview-inner-sheet'),
     sideMarked: marked('impose-preview-side'),
@@ -228,7 +231,20 @@ describe('Sheet layout shows every face a printed mark is on', () => {
   it('offers no inner sheet toggle when a signature has one sheet', () => {
     for (const format of FORMATS) {
       const spec = { ...bareSpec(format, 1), collation_marks: true };
-      expect(sheetTools(spec, { inner: false, side: 'front' }, 'collation').sheetToggle, format).toBeNull();
+      const tools = sheetTools(spec, { inner: false, side: 'front' }, 'collation');
+      expect(tools.sheetToggle, format).toBeNull();
+      // One sheet: there is no other to tell it from.
+      expect(tools.caption, format).not.toMatch(/impose\.preview\.(innerSheet|legendOuter)/);
+    }
+  });
+
+  it('names the sheet it shows whenever the user can pick one', () => {
+    for (const format of FORMATS) {
+      for (const face of FACES) {
+        const { caption } = sheetTools(bareSpec(format, 2), face, null);
+        const name = face.inner ? 'impose.preview.innerSheet' : 'impose.preview.legendOuter';
+        expect(caption, `${format} ${face.inner ? 'inner' : 'outer'} ${face.side}`).toContain(name);
+      }
     }
   });
 });
