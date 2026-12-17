@@ -16,8 +16,6 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
 - **Signature diagram text on phones.** Labels and numbers inside the drawing are 4 to 6 px tall at 390 px.
   Move the labels below the drawing as text that wraps, and make the numbers readable. Compare on `/polish`.
 
-These add text in every locale or touch options dialogs, so they wait for the tutorial branch to merge.
-
 ## Release checks
 
 - **Print the proof.** Calibration sheet, a Folio, and an Octavo on real printers.
@@ -53,10 +51,6 @@ These add text in every locale or touch options dialogs, so they wait for the tu
   contents page with only the parts. Move the rule into the core.
 - **Replace by number without a version.** `replace_text` with `only` or `skip` should require
   `expected_state_version`, or an agent can replace the wrong match.
-- **A press on Print Sheets PDF can be lost.** The sheets refresh on their own after a settings change, and
-  the button turns disabled between press and release (`ImpositionTab.tsx`, `working`). No file is made and
-  nothing says so. In `10-bindery-imposition-exports.spec.ts`, "repairing a hidden page" and "back
-  registration checks printed marks" fail now and then for this reason.
 - **Tutorial: Skip step during a write.** A change still being written when the learner presses Skip step
   counts as the next step's work, so Repeat step there undoes both (`stepCheckpoints.ts`). The notice says
   so and Redo brings them back.
