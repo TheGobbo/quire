@@ -1353,6 +1353,7 @@
   "tutorial.literal": "«{text}»",
   "tutorial.row.compare": "Compara {now} y {after}. Luego haz clic en {command}.",
   "tutorial.result.quotes": "El pasaje ahora usa comillas tipográficas.",
+  "tutorial.result.quotesApplied": "La Tipografía inteligente aplicó las reglas que dejaste activas.",
   "tutorial.widow": "Viuda · p. {page}",
   "tutorial.orphan": "Huérfana · p. {page}",
   "tutorial.widowLine": "La última línea del párrafo queda sola arriba.",

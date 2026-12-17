@@ -1353,6 +1353,7 @@
   "tutorial.literal": "“{text}”",
   "tutorial.row.compare": "Compare {now} and {after}, then click {command}.",
   "tutorial.result.quotes": "The passage now uses typographic quotes.",
+  "tutorial.result.quotesApplied": "Smart Typography applied the rules you left on.",
   "tutorial.widow": "Widow · p. {page}",
   "tutorial.orphan": "Orphan · p. {page}",
   "tutorial.widowLine": "The last line of a paragraph sits alone at the top.",

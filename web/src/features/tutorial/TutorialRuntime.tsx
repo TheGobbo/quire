@@ -26,7 +26,7 @@ import { useParagraphPractice, type ParagraphPractice } from './useParagraphPrac
 import { SAMPLE_MANIFEST, sampleFor, type SampleManifest } from './manifest';
 import { settingsKey, StepCheckpoints } from './stepCheckpoints';
 import {
-  breakExamples, changedEndings, checkRows, type Cue, firstChapterId, instructionFor, type RingEnv, type RingFind,
+  breakExamples, changedEndings, checkRows, type Cue, curledPassage, firstChapterId, instructionFor, type RingEnv, type RingFind,
   type RowProgress, sewingExample, showSewingMarks, STEPS, type TutorialStep,
 } from './steps';
 import type { Orientation } from './Orientation';
@@ -451,7 +451,10 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
   const latched = needsCheck ? completed - 1 : completed;
   const skipped = step?.id === 'export' && completed > 0 && !current?.searched
     ? SEARCH_ROWS : current?.skipped ?? NO_ROWS;
-  const result = step && current ? lessonResult(step, current, current.reviewedThrough) : null;
+  const outcome = step && current ? lessonResult(step, current, current.reviewedThrough) : null;
+  // A pass can finish the quotes step with no curled passage to show, so say only what it did.
+  const curled = useStudioSelector((s) => outcome === 'tutorial.result.quotes' && curledPassage(s));
+  const result = outcome === 'tutorial.result.quotes' && !curled ? 'tutorial.result.quotesApplied' : outcome;
   const layout = useStudioShallow((s) => result === 'tutorial.result.endings' ? {
     diagnostics: s.diagnostics,
     volumeSettings: s.volumeSettings,

@@ -1353,6 +1353,7 @@
   "tutorial.literal": "“{text}”",
   "tutorial.row.compare": "Compare {now} e {after}. Depois clique em {command}.",
   "tutorial.result.quotes": "O trecho agora usa aspas tipográficas.",
+  "tutorial.result.quotesApplied": "A Tipografia inteligente aplicou as regras que você deixou ligadas.",
   "tutorial.widow": "Viúva · p. {page}",
   "tutorial.orphan": "Órfã · p. {page}",
   "tutorial.widowLine": "A última linha do parágrafo ficou sozinha no alto.",

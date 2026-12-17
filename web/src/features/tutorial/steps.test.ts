@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CoreCommand } from '@/client/generated/core';
+import type { CoreCommand, SmartRule } from '@/client/generated/core';
 import type {
   BookDiagnostics,
   ChapterView,
@@ -31,6 +31,7 @@ import {
   breakExamples,
   changedEndings,
   checkRows,
+  curledPassage,
   firstChapterId,
   latchRows,
   rowsSkipped,
@@ -257,7 +258,7 @@ class Walk {
     });
   }
 
-  /** Save: `edit_block` with the draft, then the store drops the draft and reloads the chapter. */
+  /** Save: `edit_block` with the draft, then the store drops the draft and rereads the book and the chapter. */
   saveMarkerFix() {
     const { [this.markerKey()]: draft, ...rest } = this.s.textDrafts;
     if (!draft) throw new Error('nothing typed to save');
@@ -271,19 +272,33 @@ class Walk {
         },
       },
     });
-    this.set({ textDrafts: rest, activeChapter: this.book.chapter(this.firstChapter()) });
+    this.set({ textDrafts: rest, structure: this.book.structure(), activeChapter: this.book.chapter(this.firstChapter()) });
+    this.dropCompiled();
+  }
+
+  /** The learner types words before the quotation that opens the next paragraph, and saves. */
+  addWordsBeforeQuote() {
+    const index = M.targets.markerBlock + 1;
+    const block = this.s.activeChapter?.blocks.find((b) => b.index === index);
+    if (!block) throw new Error('the quoted paragraph is not loaded');
+    this.book.run({
+      edit_text: {
+        edit_block: { node_id: this.firstChapter(), block_index: index, new_text: `Then, ${block.markup ?? block.text}`, format: 'markup' },
+      },
+    });
+    this.set({ structure: this.book.structure(), activeChapter: this.book.chapter(this.firstChapter()) });
     this.dropCompiled();
   }
 
   /** Edit Review's Apply: a dry-run scan, then the real pass at that state version. */
-  applySmartTypography(): TypographyCleanReport {
+  applySmartTypography(rules?: SmartRule[]): TypographyCleanReport {
     const scan = this.book.run<TypographyCleanReport & { state_version: number }>({
-      edit_text: { smart_typography: { options: { samples: { limit: 0 } }, dry_run: true } },
+      edit_text: { smart_typography: { options: { rules, samples: { limit: 0 } }, dry_run: true } },
     });
     const report = this.book.run<TypographyCleanReport>({
       edit_text: {
         smart_typography: {
-          options: {},
+          options: { rules },
           dry_run: false,
           expected_state_version: scan.state_version,
         },
@@ -861,6 +876,36 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
       expect(quoteExample(again.s.activeChapter, again.s.activeChapter, true)).toBeUndefined();
     } finally {
       reopened?.free();
+    }
+  }, COMPILE_TIMEOUT_MS);
+
+  it('finishes the quotes step after a pass that leaves the passage straight, until Undo takes the pass back', () => {
+    const quotes = step('quotes');
+    const smart = row('quotes.applySmart');
+    const cases: [string, (w: Walk) => void][] = [
+      ['the double quotes rule off', (w) => w.applySmartTypography(['ellipsis', 'dashes', 'single_quotes', 'primes', 'hebrew', 'spaces'])],
+      ['words added before the quotation', (w) => w.applySmartTypography()],
+    ];
+    for (const [how, apply] of cases) {
+      const walk = new Walk(new SampleBook());
+      try {
+        walk.openFirstChapter();
+        if (how.startsWith('words')) walk.addWordsBeforeQuote();
+        const starter = begin(walk, 'quotes');
+        const ctx = walk.ctx(starter);
+        expect(smart.done(walk.s, ctx), how).toBe(false);
+        const before = walk.s;
+        apply(walk);
+        expect(walk.s.smartTypographyCount, how).toBe(starter.smartTypographyCount + 1);
+        expect(curledPassage(walk.s), how).toBe(false);
+        const progress = checkRows(quotes, { latched: 0, skipped: [] }, walk.s, ctx, before);
+        expect(progress.latched, how).toBeGreaterThan(0);
+        const done = walk.s;
+        walk.undo();
+        expect(checkRows(quotes, progress, walk.s, ctx, done).latched, how).toBe(0);
+      } finally {
+        walk.book.free();
+      }
     }
   }, COMPILE_TIMEOUT_MS);
 

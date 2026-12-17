@@ -1353,6 +1353,7 @@
   "tutorial.literal": "« {text} »",
   "tutorial.row.compare": "Comparez {now} et {after}, puis cliquez sur {command}.",
   "tutorial.result.quotes": "Le passage utilise maintenant des guillemets typographiques.",
+  "tutorial.result.quotesApplied": "La typographie fine a appliqué les règles que vous avez laissées actives.",
   "tutorial.widow": "Veuve · p. {page}",
   "tutorial.orphan": "Orpheline · p. {page}",
   "tutorial.widowLine": "La dernière ligne du paragraphe est seule en haut.",
