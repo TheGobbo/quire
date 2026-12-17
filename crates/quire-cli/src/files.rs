@@ -74,7 +74,11 @@ pub enum StreamStoreError<E> {
 }
 
 fn store_full() -> HostOpError {
-    HostOpError::Busy("server busy: temporary upload storage budget is full; retry shortly".into())
+    HostOpError::Busy(
+        "temporary file storage is full; a file leaves it one hour after its last use, or when its \
+         session closes"
+            .into(),
+    )
 }
 
 impl FileStore {
@@ -604,14 +608,15 @@ fn share(limit: usize) -> usize {
     limit - limit / 3
 }
 
-/// Picks the entries to evict so `incoming` fits, or `None` when it cannot fit without taking
-/// another session's unread upload or unfetched output. Expired entries are already gone.
+/// Picks the entries to evict so `incoming` fits, or `None` when it cannot fit without taking an
+/// unread upload or another session's unfetched output. An accepted upload is therefore still
+/// there when its import runs. Expired entries are already gone.
 ///
-/// The outputs of one session never hold more than their [`share`] of the store, so a session that does not
-/// fetch its outputs leaves room for the others: its own oldest outputs go first. Then, while
-/// the store is full, oldest first within each class:
+/// The outputs of one session never hold more than their [`share`] of the store, so a session
+/// that does not fetch its outputs leaves room for the others: its own oldest outputs go first.
+/// Then, while the store is full, oldest first within each class:
 /// 1. the caller's outputs, 2. the caller's consumed uploads, 3. other sessions' fetched outputs,
-/// 4. other sessions' consumed uploads, 5. the caller's unread uploads.
+/// 4. other sessions' consumed uploads.
 ///
 /// An abandoned session cannot block others for long: its entries expire after `MAX_FILE_AGE`
 /// (`evict_expired` runs before every commit), and `revoke_session` drops them when the session
@@ -655,12 +660,11 @@ fn select_eviction_victims(
     if fits(files, bytes) {
         return Some(victims);
     }
-    let classes: [&dyn Fn(&StoredFile) -> bool; 5] = [
+    let classes: [&dyn Fn(&StoredFile) -> bool; 4] = [
         &|e| e.session_id == session_id && is_output(e),
         &|e| e.session_id == session_id && e.role == FileRole::Upload { consumed: true },
         &|e| e.session_id != session_id && e.role == FileRole::Output { fetched: true },
         &|e| e.session_id != session_id && e.role == FileRole::Upload { consumed: true },
-        &|e| e.session_id == session_id && e.role == FileRole::Upload { consumed: false },
     ];
     for class in classes {
         for tok in &inner.order {
@@ -1570,14 +1574,15 @@ mod tests {
                     }
                     None => {}
                 }
-                // One session never makes another session's unread upload or unfetched
-                // output disappear.
+                // No write makes an unread upload or another session's unfetched output
+                // disappear. Closing a session drops its own files.
                 for (tok, (owner, role)) in &before {
                     let pending = matches!(
                         role,
                         FileRole::Upload { consumed: false } | FileRole::Output { fetched: false }
                     );
-                    if owner != sid && pending {
+                    let upload = matches!(role, FileRole::Upload { .. });
+                    if pending && (owner != sid || (upload && stored.is_some())) {
                         assert!(after.contains_key(tok), "{owner} lost {role:?} to {sid}");
                         assert!(store.root.join(tok).is_file());
                     }
