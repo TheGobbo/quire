@@ -19,6 +19,9 @@ async function startWorker() {
           headers: { 'Content-Type': 'application/wasm' },
         }),
   );
+  // Test files share one module graph. The worker binds to `self` as it loads, so a copy another
+  // file loaded first would answer elsewhere.
+  vi.resetModules();
   await import('./quire.worker');
   const call = async (method: string, ...args: unknown[]) => {
     await worker.onmessage({ data: { id: 1, method, args } });

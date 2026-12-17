@@ -89,23 +89,13 @@ describe('lesson results', () => {
       for (let latched = 0; latched <= end; latched++) {
         const progress = { latched, skipped: [] };
         expect(!!lessonResult(step, progress)).toBe(latched === end);
-        const checkpoint = ['edit.fixParagraph', 'inspect.showBreak']
-          .includes(step.rows[latched - 1]?.id);
+        const checkpoint = step.rows[latched - 1]?.id === 'inspect.showBreak';
         const reviewed = Math.max(0, latched - 1);
         expect(!!lessonResult(step, progress, reviewed)).toBe(latched === end || checkpoint);
         if (checkpoint) {
           expect(lessonResult(step, { latched, skipped: [latched - 1] }, reviewed)).toBeNull();
         }
       }
-    }
-  });
-
-  it('does not replay a saved paragraph when Smart Typography reloads its chapter', () => {
-    const edit = STEPS.find((s) => s.id === 'edit')!;
-    const saved = edit.rows.findIndex((row) => row.id === 'edit.fixParagraph') + 1;
-    expect(lessonResult(edit, { latched: saved, skipped: [] }, 0)).toBe('tutorial.result.saved');
-    for (const latched of [0, saved, saved + 1]) {
-      expect(lessonResult(edit, { latched, skipped: [] }, saved)).toBeNull();
     }
   });
 

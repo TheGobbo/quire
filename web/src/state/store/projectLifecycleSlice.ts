@@ -524,7 +524,8 @@ export function createProjectLifecycleSlice(
       selectResult: opts?.selectResult,
       fallbackNodeId: opts?.fallbackNodeId,
       removedNodeId: opts?.removedNodeId,
-      extra: structureSlicePatch(report),
+      // An unconfirmed write or a move another writer joined reads as a new change.
+      extra: structureSlicePatch(report, !!opts?.fromHistory && !opts.historyEvicted),
     });
     missingStructureGen = null;
     if (!opts?.recovery) {
@@ -752,15 +753,25 @@ export function createProjectLifecycleSlice(
       return ok === true;
     });
 
-  const importManuscriptDirect = (file: File, source: 'file' | 'tutorial') =>
+  const importManuscriptDirect = (file: File) =>
     importSingleFile(
       file,
-      source === 'tutorial'
-        ? deps.i18n.t('busy.tutorial')
-        : deps.i18n.t('busy.importEpub', { name: file.name }),
+      deps.i18n.t('busy.importEpub', { name: file.name }),
       (client, bytes) => client.importManuscript(file.name, bytes),
-      source === 'file' ? announceImportedReport : undefined,
+      announceImportedReport,
     );
+
+  // The page-break lesson starts from isolated lines, so the sample opens with the widow guard
+  // off. Writing the setting adds an Undo entry; reopening the book from its own archive keeps
+  // the setting and starts the history empty, as a saved book would.
+  const importTutorialBook = (file: File) =>
+    importSingleFile(file, deps.i18n.t('busy.tutorial'), async (client, bytes) => {
+      const imported = await client.importManuscript(file.name, bytes);
+      const volumeId = imported.volumes[0]?.volume_id;
+      if (volumeId === undefined) return imported;
+      await client.setTypography(volumeId, { widow_orphan_control: false });
+      return client.loadProjectArchive(file.name, await client.exportProjectArchive());
+    });
 
   const importManuscriptsDirect = (files: File[], options?: CombineInput) =>
     enqueueImport(async (isLatest) => {
@@ -842,7 +853,7 @@ export function createProjectLifecycleSlice(
         // switchCanvasView also leaves the Impose tab before import so ImposedSheetView
         // cannot trigger a competing auto-impose while the tutorial book loads.
         get().switchCanvasView('spread', { syncPosition: false });
-        if (await importManuscriptDirect(file, 'tutorial')) {
+        if (await importTutorialBook(file)) {
           const bookId = get().activeShelfDocId ?? '';
           const gen = get().projectGen;
           if (replacedDraftId && replacedDraftId !== bookId && get().tutorialProgress === replace) {
@@ -853,7 +864,7 @@ export function createProjectLifecycleSlice(
           }
           if (rt.disposed || get().projectGen !== gen) return;
           if (!h.tutorial.update({
-            v: 2,
+            v: 3,
             bookId,
             step: 1,
             total: TUTORIAL_STEP_COUNT,
@@ -980,7 +991,7 @@ export function createProjectLifecycleSlice(
     },
 
     importManuscript: (file: File) =>
-      guardReplaceOrRun(file.name, () => importManuscriptDirect(file, 'file')),
+      guardReplaceOrRun(file.name, () => importManuscriptDirect(file)),
 
     openCombineImport: (files: File[]) => {
       if (files.length === 0) return;
@@ -1069,7 +1080,7 @@ export function createProjectLifecycleSlice(
       await guardReplaceOrRun(file.name, () => {
         if (kind === 'archive') return loadArchiveDirect(file);
         if (kind === 'pdf') return importPdfDirect(file);
-        return importManuscriptDirect(file, 'file');
+        return importManuscriptDirect(file);
       }, { stillRequested: current });
     },
 

@@ -820,7 +820,8 @@
             ]
           }
         ]
-      }
+      },
+      "notes": "The switch keeps the short trade word, and sentences match it. Its hover help (tip.collationMarks) says what the marks do in plain words. impose.collationMarksPlain holds the plain name only for Ctrl+K, which finds the switch by either."
     },
     {
       "id": "fold-marks",
@@ -1918,7 +1919,7 @@
       "description": "Vertical distance from one line's baseline to the next line's baseline, measured in points.",
       "preferred": {
         "en": [
-          "Leading"
+          "Line spacing"
         ],
         "pt-BR": [
           "Entrelinha"
@@ -1934,6 +1935,26 @@
         ]
       },
       "forbidden": {
+        "en": [
+          {
+            "pattern": "leading",
+            "match": "wordRegex",
+            "reason": "Trade term: English labels and prose say 'Line spacing'; 'leading' stays in the controls' hover help and the Ctrl+K keywords.",
+            "allowKeys": [
+              "tip.leading",
+              "inspector.overrideLeadingTip"
+            ],
+            "allowPhrases": {
+              "assets.invalidOrnamentId": [
+                "leading hyphen"
+              ]
+            },
+            "rejects": [
+              "Leading (pt)",
+              "leading +0.25 pt"
+            ]
+          }
+        ],
         "fr": [
           {
             "pattern": "interlignes?",
@@ -1946,7 +1967,7 @@
           }
         ]
       },
-      "notes": "In German, 'Zeilenabstand' is preferred over metal-type 'Durchschuss' because Quire sets baseline-to-baseline height (line height) rather than extra lead strip thickness."
+      "notes": "Hobby term first in English: labels and sentences say 'line spacing', and 'leading' appears only in the controls' hover help and the English Ctrl+K keywords. The other languages already name it in plain words (Entrelinha, Interlineado, Interlignage, Zeilenabstand). In German, 'Zeilenabstand' is preferred over metal-type 'Durchschuss' because Quire sets baseline-to-baseline height (line height) rather than extra lead strip thickness."
     },
     {
       "id": "tracking",
@@ -1956,33 +1977,61 @@
       "description": "Uniform horizontal spacing adjustment across all letters in a run, heading, or chapter (positive to open up, negative to tighten). Distinct from kerning (pair spacing) and word spacing.",
       "preferred": {
         "en": [
-          "Tracking"
+          "Letter spacing"
         ],
         "pt-BR": [
-          "Tracking"
+          "Espaço entre letras"
         ],
         "es": [
-          "Interletraje"
+          "Espacio entre letras"
         ],
         "fr": [
-          "Approche"
+          "Espace entre lettres"
         ],
         "de": [
-          "Laufweite"
+          "Zeichenabstand"
         ]
       },
       "forbidden": {
+        "en": [
+          {
+            "pattern": "tracking",
+            "match": "wordRegex",
+            "reason": "Trade term: labels and prose say 'Letter spacing'; the trade term stays in the controls' hover help (and in the Ctrl+K hint where the English keyword does not cover it).",
+            "allowKeys": [
+              "bookOpt.trackingHint",
+              "inspector.overrideTrackingTip"
+            ],
+            "rejects": [
+              "Tracking",
+              "Chapter title tracking"
+            ]
+          }
+        ],
         "pt-BR": [
           {
+            "pattern": "tracking",
+            "match": "wordRegex",
+            "reason": "Trade term: labels and prose say 'Espaço entre letras'; the trade term stays in the controls' hover help (and in the Ctrl+K hint where the English keyword does not cover it).",
+            "allowKeys": [
+              "bookOpt.trackingHint",
+              "inspector.overrideTrackingTip"
+            ],
+            "rejects": [
+              "Tracking",
+              "Tracking do cabeçalho"
+            ]
+          },
+          {
             "pattern": "espacejamento",
-            "reason": "'Espacejamento' is ambiguous (used for both word spacing and letterspacing); Quire standardizes on 'tracking'.",
+            "reason": "'Espacejamento' is ambiguous (used for both word spacing and letterspacing); Quire says 'espaço entre letras'.",
             "rejects": [
               "Ajustar espacejamento"
             ]
           },
           {
             "pattern": "espaçamento extra",
-            "reason": "Use 'tracking extra' consistently in Brazilian Portuguese typography hints.",
+            "reason": "Use 'espaço extra entre letras' consistently in Brazilian Portuguese typography hints.",
             "rejects": [
               "mantêm espaçamento extra zero"
             ]
@@ -1999,18 +2048,46 @@
           },
           {
             "pattern": "espaciado extra",
-            "reason": "Use 'interletraje extra' consistently in Spanish typography hints.",
+            "reason": "Use 'espacio extra entre letras' consistently in Spanish typography hints.",
             "rejects": [
               "mantienen espaciado extra cero"
+            ]
+          },
+          {
+            "pattern": "interletraje",
+            "match": "wordRegex",
+            "reason": "Trade term: labels and prose say 'Espacio entre letras'; the trade term stays in the controls' hover help (and in the Ctrl+K hint where the English keyword does not cover it).",
+            "allowKeys": [
+              "bookOpt.trackingHint",
+              "inspector.overrideTrackingTip",
+              "palette.cmd.chapterOverrides.hint"
+            ],
+            "rejects": [
+              "Interletraje",
+              "interletraje de la cornisa"
             ]
           }
         ],
         "fr": [
           {
             "pattern": "interlettrage",
-            "reason": "Use the standard French typographic term 'approche' consistently.",
+            "reason": "Use 'espace entre lettres' in labels and 'approche' in help, never 'interlettrage'.",
             "rejects": [
               "Modifier l'interlettrage"
+            ]
+          },
+          {
+            "pattern": "approche",
+            "match": "wordRegex",
+            "reason": "Trade term: labels and prose say 'Espace entre lettres'; the trade term stays in the controls' hover help (and in the Ctrl+K hint where the English keyword does not cover it).",
+            "allowKeys": [
+              "bookOpt.trackingHint",
+              "inspector.overrideTrackingTip",
+              "palette.cmd.chapterOverrides.hint"
+            ],
+            "rejects": [
+              "Approche",
+              "approche du titre courant"
             ]
           }
         ],
@@ -2018,15 +2095,30 @@
           {
             "pattern": "(?:Zusatz)?sperrung(?:en)?",
             "match": "wordRegex",
-            "reason": "Use 'Laufweite' for tracking (proportional letter-spacing), reserving 'Sperrung' for historical Fraktur/emphasis spacing.",
+            "reason": "Use 'Zeichenabstand' for tracking (proportional letter-spacing), reserving 'Sperrung' for historical Fraktur/emphasis spacing.",
             "rejects": [
               "Sperrung erhöhen",
               "Zusatzsperrung",
               "Sperrungen vermeiden"
             ]
+          },
+          {
+            "pattern": "Laufweite",
+            "match": "wordRegex",
+            "reason": "Trade term: labels and prose say 'Zeichenabstand'; the trade term stays in the controls' hover help (and in the Ctrl+K hint where the English keyword does not cover it).",
+            "allowKeys": [
+              "bookOpt.trackingHint",
+              "inspector.overrideTrackingTip",
+              "palette.cmd.chapterOverrides.hint"
+            ],
+            "rejects": [
+              "Laufweite",
+              "Laufweite der Kolumnentitel"
+            ]
           }
         ]
-      }
+      },
+      "notes": "Hobby term first: every label and sentence that names the control says letter spacing in plain words. The trade term (tracking, interletraje, approche, Laufweite) appears only in the controls' hover help, and in the Chapter Overrides Ctrl+K hint where the English search keyword 'tracking' does not already find it."
     },
     {
       "id": "indent",

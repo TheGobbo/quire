@@ -31,6 +31,17 @@ async function setNumber(page: Page, testId: string, value: string) {
   await input.press('Enter');
 }
 
+/** Book Options at Running Heads, with the page number select. */
+async function openHeads(page: Page) {
+  await openStudio(page, { width: 1366, height: 800 });
+  await importEpubFromWelcome(page, 'chapter-craft.epub', CRAFT_EPUB, 'Chapter Craft');
+  await page.getByTestId('ribbon-tab-typeset').click();
+  await page.getByTestId('btn-more-typeset-options').click();
+  await openOptionsSection(page, 'heads');
+}
+
+const headsLink = (page: Page) => page.locator('[data-testid="book-options-preview"] [data-active-link]');
+
 async function expectAuditClean(page: Page) {
   await dismissVisibleNotices(page);
   const audit = await page.evaluate(() =>
@@ -84,6 +95,90 @@ test.describe('Book Options chapter craft', () => {
     }
     await page.getByTestId('book-options-close').click();
     await expect(page.getByTestId('typeset-craft-dialog')).toBeHidden();
+  });
+
+  test('after a choice, moving over the field links its preview part again and leaving unlinks it', async ({ page }) => {
+    await openStudio(page, { width: 1366, height: 800 });
+    await importEpubFromWelcome(page, 'chapter-craft.epub', CRAFT_EPUB, 'Chapter Craft');
+    await page.getByTestId('ribbon-tab-typeset').click();
+    await page.getByTestId('btn-more-typeset-options').click();
+    await openOptionsSection(page, 'heads');
+    const linked = page.locator('[data-testid="book-options-preview"] [data-active-link]');
+    const select = page.getByTestId('select-page-number-position');
+    const away = (await page.getByTestId('typeset-craft-dialog').getByRole('heading').first().boundingBox())!;
+    for (const choice of ['Top outer', 'Bottom center']) {
+      await select.hover();
+      await expect(linked).toHaveAttribute('data-active-link', 'pageNumbers');
+      await select.click();
+      await page.getByRole('option', { name: choice, exact: true }).click();
+      await expect(select).toBeFocused();
+      await page.mouse.move(away.x + 4, away.y + 4, { steps: 3 });
+      await expect(linked).toHaveCount(0);
+      await select.hover();
+      await expect(linked).toHaveAttribute('data-active-link', 'pageNumbers');
+      await page.mouse.move(away.x + 4, away.y + 4, { steps: 3 });
+      await expect(linked).toHaveCount(0);
+    }
+  });
+
+  test('a preview mark follows the mouse alone and ends when the pointer leaves, whatever it pressed', async ({ page }) => {
+    await openHeads(page);
+    const select = page.getByTestId('select-page-number-position');
+    const chosen = (await select.innerText()).trim();
+    const away = (await page.getByTestId('typeset-craft-dialog').getByRole('heading').first().boundingBox())!;
+    const presses: [string, () => Promise<void>][] = [
+      ['open a list and press Escape', async () => {
+        await select.click();
+        await expect(page.getByRole('listbox')).toBeVisible();
+        await page.keyboard.press('Escape');
+        await expect(page.getByRole('listbox')).toBeHidden();
+      }],
+      ['pick the option already chosen', async () => {
+        await select.click();
+        await page.getByRole('option', { name: chosen, exact: true }).click();
+        await expect(page.getByRole('listbox')).toBeHidden();
+      }],
+      ['click a number field and change nothing', () => page.getByTestId('input-running-head-size').click()],
+      ['press the segment already chosen', () => page.getByTestId('case-running-head-as_written').click()],
+    ];
+    for (const [does, press] of presses) {
+      await press();
+      await page.mouse.move(away.x + 4, away.y + 4, { steps: 3 });
+      await expect(headsLink(page), does).toHaveCount(0);
+    }
+  });
+
+  test('keyboard focus lights a preview mark, and a choice by key clears it', async ({ page }) => {
+    await openHeads(page);
+    const select = page.getByTestId('select-page-number-position');
+    const chosen = (await select.innerText()).trim();
+    await page.getByTestId('toggle-running-head-italic').focus();
+    await page.keyboard.press('Tab');
+    await expect(select).toBeFocused();
+    await expect(headsLink(page)).toHaveAttribute('data-active-link', 'pageNumbers');
+    await page.keyboard.press('ArrowDown');
+    await expect(page.getByRole('listbox')).toBeVisible();
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Enter');
+    await expect(select).not.toHaveText(chosen);
+    await expect(select).toBeFocused();
+    await expect(headsLink(page)).toHaveCount(0);
+  });
+
+  test.describe('on a touch screen', () => {
+    test.use({ hasTouch: true });
+
+    test('a choice in a list clears the preview mark the tap lit', async ({ page }) => {
+      await openHeads(page);
+      const linked = headsLink(page);
+      const select = page.getByTestId('select-page-number-position');
+      const chosen = (await select.innerText()).trim();
+      await select.tap();
+      await expect(linked).toHaveAttribute('data-active-link', 'pageNumbers');
+      await page.getByRole('option').filter({ hasNotText: chosen }).first().tap();
+      await expect(select).not.toHaveText(chosen);
+      await expect(linked).toHaveCount(0);
+    });
   });
 
   test('a corrected heading leaves Customize reachable on a phone', async ({ page }) => {

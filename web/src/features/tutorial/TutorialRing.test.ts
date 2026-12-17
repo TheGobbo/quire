@@ -2,16 +2,25 @@
 import { act, createElement, lazy, type ReactNode, useRef } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { I18nProvider } from '@/i18n';
+import { createStudioStore, StudioStoreContext } from '@/state/studioStore';
+import { createMockClient, makeEpubReport } from '@/state/store/testHarness';
 import { LazyDialogSlot, QButton, QDialog, type TrackedBox } from '@/ui';
+import { SAMPLE_MANIFEST } from './manifest';
 import { STEPS, type TutorialSlice } from './steps';
 import {
   chooseRing,
   commandRunning,
   resolveRingTarget,
   type RingModal,
+  DIM_IDLE_MS,
+  DIM_MS,
   ringRadius,
   useRingGlide,
+  useStepDim,
 } from './TutorialRing';
+import { TutorialProvider } from './TutorialRuntime';
+import { TutorialLayer } from './TutorialStrip';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -346,5 +355,122 @@ describe('ringRadius', () => {
     // grow vertically.
     const clamped = { left: 100, top: 46, width: 124, height: 40 };
     expect(corners(ringRadius(target, clamped, ['8px', '8px', '8px', '8px']))[0]).toEqual([8, 12]);
+  });
+});
+
+describe('useStepDim', () => {
+  function setup(reduced = false) {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => ({
+      matches: reduced && query.includes('reduce'),
+      media: query,
+    }) as MediaQueryList);
+    const render = mount();
+    const seen: { on: boolean } = { on: false };
+    function Dim({ arrival, index, task }: { arrival: string; index: number; task: boolean }) {
+      seen.on = useStepDim(arrival, index, task).on;
+      return null;
+    }
+    const show = (arrival: string, index: number, task = true) =>
+      render(createElement(Dim, { arrival, index, task }));
+    const wait = (ms: number) => act(() => vi.advanceTimersByTime(ms));
+    return { seen, show, wait };
+  }
+
+  it('dims as each step begins, holds for the dim time, and dims again after the idle time', () => {
+    const { seen, show, wait } = setup();
+    show('run:0', 0);
+    expect(seen.on).toBe(true);
+    wait(DIM_MS - 10);
+    expect(seen.on).toBe(true);
+    wait(10);
+    expect(seen.on).toBe(false);
+    wait(DIM_IDLE_MS - DIM_MS + 250);
+    expect(seen.on).toBe(true);
+    show('run:1', 1);
+    wait(DIM_MS);
+    expect(seen.on).toBe(false);
+    show('run:2', 2);
+    expect(seen.on).toBe(true);
+  });
+
+  it('ends a dim on any input, and the idle time starts over from that input', () => {
+    const { seen, show, wait } = setup();
+    show('run:0', 0);
+    act(() => window.dispatchEvent(new Event('keydown')));
+    expect(seen.on).toBe(false);
+    wait(DIM_IDLE_MS - 500);
+    act(() => window.dispatchEvent(new Event('pointerdown')));
+    wait(DIM_IDLE_MS - 500);
+    expect(seen.on).toBe(false);
+    wait(750);
+    expect(seen.on).toBe(true);
+  });
+
+  it('never dims on Back, on a finished step, or with reduced motion', () => {
+    const back = setup();
+    back.show('run:3', 3);
+    back.wait(DIM_MS);
+    back.show('run:2', 2);
+    expect(back.seen.on).toBe(false);
+    back.show('run:4', 4, false);
+    expect(back.seen.on).toBe(false);
+    back.wait(DIM_IDLE_MS + 500);
+    expect(back.seen.on).toBe(false);
+
+    const still = setup(true);
+    still.show('run:0', 0);
+    still.wait(DIM_IDLE_MS + 500);
+    expect(still.seen.on).toBe(false);
+  });
+});
+
+describe('the ring on an equal control', () => {
+  it('leaves an equal of the task with the task, once the ring moves to Next', async () => {
+    const render = mount();
+    const client = createMockClient();
+    const handle = createStudioStore({ createClient: async () => client, localStorage: null, sessionStorage: null });
+    onTestFinished(() => handle.dispose());
+    const { store } = handle;
+    await store.getState().connectClient();
+    const settings = await client.getVolumeSettings(1);
+    const imposition = { ...settings.imposition, sewing_marks: { ...settings.imposition.sewing_marks, mode: SAMPLE_MANIFEST.expected.sewingMode } };
+    const compiled = await client.compileBook(1);
+    store.setState({
+      structure: makeEpubReport(), tutorialBookOpen: true, volumeSettings: { ...settings, imposition },
+      compileState: 'ready', diagnostics: compiled.diagnostics, ribbonTab: 'impose',
+      activeModal: { kind: 'imposeOptions' }, tutorialStep: STEPS.findIndex((step) => step.id === 'impose'),
+    });
+    // Both copies share one box here; the canvas copy is the one on top.
+    const fromPoint = document.elementFromPoint;
+    document.elementFromPoint = () => byId('btn-impose-from-canvas');
+    onTestFinished(() => {
+      document.elementFromPoint = fromPoint;
+    });
+    const frames = async () => {
+      for (let i = 0; i < 4; i += 1) await act(() => new Promise((done) => window.requestAnimationFrame(() => done(null))));
+    };
+    const page = createElement(TutorialProvider, null,
+      createElement('button', { 'data-testid': 'ribbon-impose-view' }, 'Impose Sheets'),
+      createElement('button', { 'data-testid': 'btn-impose-from-canvas' }, 'Impose Sheets'),
+      createElement(TutorialLayer));
+    await render(createElement(I18nProvider, {
+      initialLocale: 'en',
+      children: createElement(StudioStoreContext.Provider, { value: store }, page),
+    }));
+    await frames();
+    act(() => store.setState({ activeModal: null }));
+    await frames();
+    expect(byId('tutorial-ring-equal')).not.toBeNull();
+
+    // A jump to a step whose result shows: the ring moves to Next, and the equal leaves with the task.
+    await act(async () => store.setState({ tutorialStep: STEPS.findIndex((step) => step.id === 'spreads') }));
+    await frames();
+    act(() => store.setState({ activeSpreadPage: 2 }));
+    await frames();
+    expect(byId('tutorial-ring-equal')).toBeNull();
   });
 });

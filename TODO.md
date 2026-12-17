@@ -53,6 +53,18 @@ These add text in every locale or touch options dialogs, so they wait for the tu
   contents page with only the parts. Move the rule into the core.
 - **Replace by number without a version.** `replace_text` with `only` or `skip` should require
   `expected_state_version`, or an agent can replace the wrong match.
+- **A press on Print Sheets PDF can be lost.** The sheets refresh on their own after a settings change, and
+  the button turns disabled between press and release (`ImpositionTab.tsx`, `working`). No file is made and
+  nothing says so. In `10-bindery-imposition-exports.spec.ts`, "repairing a hidden page" and "back
+  registration checks printed marks" fail now and then for this reason.
+- **Tutorial: Skip step during a write.** A change still being written when the learner presses Skip step
+  counts as the next step's work, so Repeat step there undoes both (`stepCheckpoints.ts`). The notice says
+  so and Redo brings them back.
+- **Tutorial: Repeat step after work done early.** Skip Fix the quotes, apply Smart Typography on Number the
+  pages, go Back and edit a paragraph: Repeat step undoes both changes (`stepCheckpoints.ts`).
+- **Tutorial: a stale quotes result.** Add words before the quotation, apply, then press Undo once; or apply,
+  press Undo, then edit another paragraph. The step still says the pass was applied, because it compares
+  Undo depths (`steps.ts`). The store would have to record the depth the pass produced.
 - **`data-testid` in production code.** About 35 lookups use it, against AGENTS.md. Use refs or semantic
   attributes and add a lint rule.
 - **EPUB notes and contents splits on the tree.** Decide them before lowering, so `sections.rs` stops

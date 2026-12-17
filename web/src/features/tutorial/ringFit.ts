@@ -1,5 +1,5 @@
 import { type RefObject, useEffect, useRef } from 'react';
-import { clipRectToScrollAncestors, isInScrollport, type TrackedBox, visibleScrollport } from '@/ui';
+import { clipRectToScrollAncestors, isInScrollport, type TrackedBox } from '@/ui';
 
 /** The ring's line width: `--q-border-w-strong`. */
 const LINE = 2;
@@ -37,7 +37,9 @@ function crowded(target: Element, raw: DOMRect, shown: Edges, side: Side): boole
 /**
  * The ring's box, which is the outer edge of its line: the line hugs the target from outside,
  * moving both edges of an axis inside together when either would cross a neighbour,
- * panel or the window. This keeps the frame centred on controls at the end of a row.
+ * panel or the window. This keeps the frame centred on controls at the end of a row. The box
+ * frames only the part of the target its scrollports show, and none shows when nothing does.
+ * Nothing clips the ring: its halo and ping may pass over neighbours, and only the window cuts them.
  */
 export function fitRing(target: Element): TrackedBox | null {
   const raw = target.getBoundingClientRect();
@@ -61,20 +63,6 @@ export function reachable(target: Element): boolean {
   const r = target.getBoundingClientRect();
   const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
   return !!hit && (hit === target || target.contains(hit));
-}
-
-/**
- * The ring's `clip-path`, relative to its `box`: its halo and ping may spread past the box but
- * never past the scrollports of `target`, so they never paint over a neighbouring bar or panel.
- */
-export function ringClip(target: Element, box: TrackedBox): string {
-  const port = visibleScrollport(target);
-  if (!port) return '';
-  const top = port.top - box.top;
-  const right = box.left + box.width - port.right;
-  const bottom = box.top + box.height - port.bottom;
-  const left = port.left - box.left;
-  return `inset(${top}px ${right}px ${bottom}px ${left}px)`;
 }
 
 /** How long the ring waits for the learner, with no input, before it pings again. */

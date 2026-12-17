@@ -1,4 +1,4 @@
-import { createContext, type ReactNode, useContext } from 'react';
+import { createContext, type MouseEvent, type ReactNode, useContext } from 'react';
 import { useUiLabels } from '../labels';
 import { QButton } from '../QButton';
 import { QInput } from '../QInput';
@@ -40,6 +40,21 @@ export const OptionsDialogActionsContext = createContext<QDialogActions>(UNGUARD
 
 /** Id of the field a preview part click led to, shown linked until focus or a press lands outside its row. */
 export const OptionsLinkedFieldContext = createContext<string | null>(null);
+
+let pointerSeen = false;
+
+/**
+ * True for a pointer move that links a row's part to the preview. Scrolling or a layout shift can
+ * send a move under a still pointer, and that must not replace the keyboard's link, so a move
+ * counts only when the pointer travelled (a page's first move reports no distance, so it counts). A
+ * focused control does not block it: after a choice the control keeps focus while the change has
+ * cleared the link, and moving over the row must show the link again.
+ */
+function deliberatePointerMove(event: MouseEvent): boolean {
+  const travelled = event.movementX !== 0 || event.movementY !== 0 || !pointerSeen;
+  pointerSeen = true;
+  return travelled && !event.buttons;
+}
 
 export interface QOptionsNoteProps {
   note: OptionsNote;
@@ -347,7 +362,7 @@ export function QOptionsField<
                   }
                   data-part={chip.part}
                   onMouseMove={chip.part && onPartHover ? (event) => {
-                    if (!event.buttons) onPartHover(chip.part!);
+                    if (deliberatePointerMove(event)) onPartHover(chip.part!);
                   } : undefined}
                   onMouseLeave={chip.part && onPartHover ? () => onPartHover(null) : undefined}
                   onFocus={
@@ -456,18 +471,22 @@ export function QOptionsField<
       onMouseMove={
         primaryPart && onPartHover && field.control !== 'chips'
           ? (event) => {
-              // Layout and scrolling can fire mouseenter under a stationary pointer.
-              // Only a deliberate move should replace the keyboard's preview link.
-              if (!event.buttons && !event.currentTarget.contains(document.activeElement)) {
-                onPartHover(primaryPart);
-              }
+              if (deliberatePointerMove(event)) onPartHover(primaryPart);
             }
           : undefined
       }
       onMouseLeave={
         primaryPart && onPartHover ? () => onPartHover(null) : undefined
       }
-      onFocus={onFieldFocus ? () => onFieldFocus(field) : undefined}
+      onFocus={
+        onFieldFocus
+          ? (ev) => {
+              // Focus that moves inside the row, as back from a select's open list, does not
+              // arrive at the field again.
+              if (!ev.currentTarget.contains(ev.relatedTarget as Node | null)) onFieldFocus(field);
+            }
+          : undefined
+      }
       onBlur={
         onFieldBlur
           ? (ev) => {

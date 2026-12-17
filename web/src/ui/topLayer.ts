@@ -147,11 +147,14 @@ function teardownObserverIfEmpty(): void {
  * and keeps it stacked above `@ui-sdk/react` modal dialogs and their backdrops.
  * Higher `priority` values always paint above lower ones
  * (tutorial guide: 0 < tutorial ring: 1 < Spotlight: 2 < HoverTip: 3 < toasts: 4).
+ * A list or menu opened later paints above it. A change of `raiseOn` lifts it above those again,
+ * for an overlay that now points into such a list.
  */
 export function useTopLayer(
   ref: RefObject<HTMLElement | null>,
   active: boolean,
   priority = 1,
+  raiseOn?: unknown,
 ): void {
   useLayoutEffect(() => {
     const el = ref.current;
@@ -175,5 +178,5 @@ export function useTopLayer(
       if (el.isConnected) el.removeAttribute('popover');
       teardownObserverIfEmpty();
     };
-  }, [ref, active, priority]);
+  }, [ref, active, priority, raiseOn]);
 }

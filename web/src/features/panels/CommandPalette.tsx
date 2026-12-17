@@ -34,6 +34,21 @@ export function foldSearch(s: string): string {
     .replace(/œ/g, 'oe');
 }
 
+export type BinderyMark = 'fold' | 'trim' | 'collation';
+
+/**
+ * The bindery mark a search names: by its English name, or by a word its names in the locale
+ * start with (the switch's label, and for collation its plain name). Trim when
+ * the search names none.
+ */
+export function binderyMarkFor(terms: readonly string[], names: Record<BinderyMark, readonly string[]>): BinderyMark {
+  return (['fold', 'trim', 'collation'] as const).find((mark) => {
+    const folded = names[mark].map(foldSearch);
+    return terms.some((term) =>
+      mark.startsWith(term) || folded.some((name) => name.startsWith(term) || term.startsWith(name)));
+  }) ?? 'trim';
+}
+
 /**
  * Ctrl+K / Cmd+K Quick Find palette: searches every setting, dialog, and bindery workflow
  * by plain-language synonyms and jumps directly there with the shared spotlight beacon.
@@ -494,14 +509,16 @@ export function CommandPalette() {
         label: t('palette.cmd.marks.label'),
         group: gImpose,
         hint: t('palette.cmd.marks.hint'),
-        keywords: 'fold marks trim marks collation marks bindery crop cut guides',
+        // The collation switch keeps its short trade word; its plain name finds it too.
+        keywords: `fold marks trim marks collation marks bindery crop cut guides ${t('impose.collationMarksPlain')}`,
         requiresBook: true,
         run: (terms) => {
           // Keep a single Bindery marks result, but aim it at the mark the user named.
-          const mark = (['fold', 'trim', 'collation'] as const).find((name) => {
-            const label = foldSearch(t(`impose.${name}Marks`));
-            return terms.some((term) => name.startsWith(term) || label.startsWith(term) || term.startsWith(label));
-          }) ?? 'trim';
+          const mark = binderyMarkFor(terms, {
+            fold: [t('impose.foldMarks')],
+            trim: [t('impose.trimMarks')],
+            collation: [t('impose.collationMarks'), t('impose.collationMarksPlain')],
+          });
           const selectors = {
             fold: '[data-testid="switch-fold-marks-dialog"]',
             trim: '[data-testid="switch-trim-marks-dialog"]',
@@ -942,6 +959,9 @@ export function CommandPalette() {
     // A full word in the title wins over a partial match ("In-folio" vs "Folios" in French).
     const exact: CommandItem[] = [];
     const named: CommandItem[] = [];
+    // The words as typed, together, win over the same words scattered through the help.
+    const phrase = terms.join(' ');
+    const phrased: CommandItem[] = [];
     const related: CommandItem[] = [];
     for (const { cmd, label, words, text } of haystacks) {
       if (cmd.requiresBook && !hasBook) continue;
@@ -949,9 +969,10 @@ export function CommandPalette() {
       if (cmd.requiresCapability && !capabilities[cmd.requiresCapability]) continue;
       if (terms.every((term) => words.includes(term))) exact.push(cmd);
       else if (terms.every((term) => label.includes(term))) named.push(cmd);
+      else if (text.includes(phrase)) phrased.push(cmd);
       else if (terms.every((term) => text.includes(term))) related.push(cmd);
     }
-    return exact.concat(named, related);
+    return exact.concat(named, phrased, related);
   }, [haystacks, terms, hasBook, hasPdf, capabilities]);
 
   const clampedIdx = Math.min(activeIdx, Math.max(0, filtered.length - 1));
