@@ -178,6 +178,32 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     setScrollerEl(el);
   }, []);
   const { canScrollBottom } = useVerticalScrollEdges(scrollerEl);
+  // A value must never change out of sight: the dock can shrink around a field, and typing or
+  // stepping also works on one that was scrolled away.
+  useEffect(() => {
+    if (!scrollerEl) return;
+    const showField = () => {
+      const field = document.activeElement;
+      if (!(field instanceof HTMLInputElement) || !scrollerEl.contains(field)) return;
+      const section = field.closest('[data-q-slot="panel-section"]');
+      scrollElementIntoContainer(field, {
+        container: scrollerEl,
+        stickyHeader: section?.querySelector<HTMLElement>('[data-q-slot="panel-section-head"]'),
+      });
+    };
+    const showSteppedField = (e: KeyboardEvent) => {
+      if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'].includes(e.key)) showField();
+    };
+    const resized = new ResizeObserver(showField);
+    resized.observe(scrollerEl);
+    scrollerEl.addEventListener('input', showField);
+    scrollerEl.addEventListener('keydown', showSteppedField);
+    return () => {
+      resized.disconnect();
+      scrollerEl.removeEventListener('input', showField);
+      scrollerEl.removeEventListener('keydown', showSteppedField);
+    };
+  }, [scrollerEl]);
   const headRefs = useRef<Partial<Record<InspectorTabId, HTMLButtonElement | null>>>({});
   const stateCardRef = useRef<HTMLDivElement | null>(null);
   const restoredScrollRef = useRef(false);
@@ -392,7 +418,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
       const target = link || head;
       clearInspectorReveal();
       if (!target) return;
-      target.focus({ preventScroll: true });
+      if (!inspectorReveal.keepFocus) target.focus({ preventScroll: true });
       // A pinned heading no longer marks the start of its section. Only scroll the
       // Inspector body, never the clipped dock that also holds the tutorial controls.
       const container = scrollerRef.current;
@@ -437,9 +463,9 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
           trackingEm: seed.trackingEm,
         });
       }
-      openInspector({ addSections: ['overrides'] });
+      openInspector({ addSections: ['overrides'], keepFocus: seed && !phoneMode ? true : undefined });
     },
-    [selectNode, seedInspectorOverride, openInspector],
+    [selectNode, seedInspectorOverride, openInspector, phoneMode],
   );
 
   // A quick preview is paginated independently. Only a compiled book (or a source

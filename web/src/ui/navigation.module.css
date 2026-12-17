@@ -578,7 +578,7 @@
 }
 
 .panelSectionBody :focus {
-  scroll-margin-block-start: calc(var(--panel-head-h) + var(--q-space-2));
+  scroll-margin-block-start: calc(var(--panel-head-h) + var(--q-space-3));
 }
 
 /* Disabled collapsible section head (e.g. uncompiled Inspector categories on phone). */
