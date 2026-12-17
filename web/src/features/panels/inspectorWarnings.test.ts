@@ -181,7 +181,7 @@ describe('inspectorWarnings', () => {
   it('sends a missing heading level to the heading policy of a new reading of the file', () => {
     for (const format of ['markdown', 'epub'] as const) {
       for (const policy of ['h1_parts_h2_chapters', 'h1_chapters', 'h2_chapters'] as const) {
-        const detail = { kind: 'import_policy_levels_missing', format, policy, present_levels: [3] } as const;
+        const detail: WarningDetail = { kind: 'import_policy_levels_missing', format, policy, present_levels: [3] };
         const parsed = warningActionsFor({ code: 'general', message: '', detail }, enI18n);
         expect(parsed.actions).toEqual([{
           label: t('import.structurePolicyLabel'),
@@ -201,9 +201,9 @@ describe('inspectorWarnings', () => {
 
   it('opens the settings of an added page whose text runs into the margin', () => {
     for (const kind of ['half_title', 'dedication', 'epigraph', 'credits'] as const) {
-      const detail = {
+      const detail: WarningDetail = {
         kind: 'added_page_text_overflow', added_page_id: `id-${kind}`, page_kind: kind, sample: 'Line', signatures: [],
-      } as const;
+      };
       const label = t(ADDED_KIND_LABEL_KEYS[kind]);
       expect(warningActionsFor({ code: 'line_overflow', message: '', detail }, enI18n).actions).toEqual([{
         label, tab: 'edit', selector: '[data-testid="page-design-added-text"]', beaconLabel: label,
