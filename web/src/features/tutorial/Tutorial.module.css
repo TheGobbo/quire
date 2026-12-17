@@ -940,8 +940,8 @@
   }
 }
 
+/* The dim holds at full dark through the animation's delay, then fades out. */
 @keyframes shadeFade {
-  85% { opacity: 1; }
   to { opacity: 0; }
 }
 

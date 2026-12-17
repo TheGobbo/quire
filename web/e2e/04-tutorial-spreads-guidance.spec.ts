@@ -222,6 +222,8 @@ async function ringFit(page: Page, testId: string) {
 
 /** `RING_REPEAT_MS`: how long the ring waits, with no input, before it pings again. */
 const RING_REPEAT_MS = 3000;
+/** `DIM_MS`: how long a dim holds the page, on "Show me where" and as each step begins. */
+const DIM_MS = 3000;
 /** The ring checks for a repeat every 250 ms; the paused page clock runs in steps that long. */
 const CLOCK_STEP_MS = 250;
 
@@ -1196,7 +1198,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     expect(await ring.getAttribute('data-ping-cycle')).not.toBe(cycle);
     await expectUncovered(page, 'ribbon-impose-options', 'ribbon-impose-options');
     await expectUncovered(page, 'tutorial-locate', 'tutorial-locate');
-    await page.clock.runFor(1200);
+    await page.clock.runFor(DIM_MS - 1200);
     await expect(shade).toHaveCount(0);
     await expectRingOn(page, 'ribbon-impose-options');
     const pings = await pingsOver(page, 10_000);
