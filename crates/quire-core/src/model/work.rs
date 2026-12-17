@@ -959,29 +959,39 @@ fn chapter_word_parts(lang: Option<&str>) -> Option<(&'static str, &'static str)
         .map(|&(_, before, after)| (before, after))
 }
 
-/// The fallback title of an untitled chapter that prints in no volume and so has no number: the
-/// language's chapter word alone (`Chapter`, `章`).
-fn unnumbered_chapter_label(lang: Option<&str>) -> String {
-    let word = ChapterLabelWord::for_language(lang);
-    let after = word.after.trim();
-    if after.is_empty() {
-        word.before.trim()
-    } else {
-        after
+/// The fallback title of an untitled node that prints in no volume and so has no number: the
+/// language's word for its kind alone (`Chapter`, `Part`, `章`).
+fn unnumbered_untitled_label(lang: Option<&str>, kind: NodeKind) -> String {
+    let numbered = localized_untitled_label(lang, kind, 1);
+    let (before, after) = numbered.split_once('1').unwrap_or((&numbered, ""));
+    match (before.trim(), after.trim()) {
+        // A language with no word for the kind shows the bare number, so it borrows English.
+        ("", "") => unnumbered_untitled_label(None, kind),
+        (word, "") | (_, word) => word.to_string(),
     }
-    .to_string()
 }
 
 /// The number each chapter prints with: its 1-based place among the chapters that print, in
 /// reading order and across every volume. A chapter that no volume holds (left out by the binder,
 /// left out by default on import, or inside a left-out part) takes no number, so the printed
-/// chapters always read 1..n with no gap.
+/// chapters always read 1..n with no gap. A part, volume, or book, and an untitled front or back
+/// matter section, is numbered by the same rule within its own kind.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ChapterNumbers(HashMap<NodeId, usize>);
+pub struct ChapterNumbers {
+    chapters: HashMap<NodeId, usize>,
+    /// Parts, volumes, books, and untitled front or back matter. They print no chapter label.
+    others: HashMap<NodeId, usize>,
+}
 
 impl ChapterNumbers {
+    /// The number a chapter prints with. `None` for any other kind of node.
     pub fn get(&self, id: NodeId) -> Option<usize> {
-        self.0.get(&id).copied()
+        self.chapters.get(&id).copied()
+    }
+
+    /// The number in the fallback title of an untitled node of any kind.
+    pub(crate) fn of_any_kind(&self, id: NodeId) -> Option<usize> {
+        self.get(id).or_else(|| self.others.get(&id).copied())
     }
 }
 
@@ -1104,26 +1114,48 @@ impl Work {
             }
             prints
         }
+        #[derive(Default)]
+        struct Counters {
+            chapter: usize,
+            part: usize,
+            volume: usize,
+            book: usize,
+            matter: usize,
+        }
         fn number(
             nodes: &[LiteraryNode],
             prints: &HashSet<NodeId>,
-            out: &mut HashMap<NodeId, usize>,
+            counters: &mut Counters,
+            out: &mut ChapterNumbers,
         ) {
             for node in nodes {
-                if node.kind == NodeKind::Chapter && prints.contains(&node.id) {
-                    let next = out.len() + 1;
-                    out.insert(node.id, next);
+                let counter = match node.kind {
+                    NodeKind::Chapter => Some(&mut counters.chapter),
+                    NodeKind::Part => Some(&mut counters.part),
+                    NodeKind::Volume => Some(&mut counters.volume),
+                    NodeKind::Book => Some(&mut counters.book),
+                    NodeKind::FrontMatter | NodeKind::BackMatter => {
+                        node.title.trim().is_empty().then_some(&mut counters.matter)
+                    }
+                };
+                if let Some(counter) = counter.filter(|_| prints.contains(&node.id)) {
+                    *counter += 1;
+                    match node.kind {
+                        NodeKind::Chapter => &mut out.chapters,
+                        _ => &mut out.others,
+                    }
+                    .insert(node.id, *counter);
                 }
-                number(&node.children, prints, out);
+                number(&node.children, prints, counters, out);
             }
         }
         let mut prints = HashSet::new();
         for node in &self.tree {
             mark(node, printed, &mut prints);
         }
-        let mut out = HashMap::new();
-        number(&self.tree, &prints, &mut out);
-        ChapterNumbers(out)
+        let mut out = ChapterNumbers::default();
+        number(&self.tree, &prints, &mut Counters::default(), &mut out);
+        out
     }
 
     /// [`ChapterNumbers`] when every chapter of the manuscript prints: a work read on its own,
@@ -1193,71 +1225,29 @@ impl Work {
         overrides: &HashMap<NodeId, &str>,
         numbers: &ChapterNumbers,
     ) -> HashMap<NodeId, String> {
-        #[derive(Default)]
-        struct Counters {
-            part: usize,
-            volume: usize,
-            book: usize,
-            matter: usize,
-        }
         fn walk(
             nodes: &[LiteraryNode],
             base: Option<&str>,
             overrides: &HashMap<NodeId, &str>,
             numbers: &ChapterNumbers,
-            counters: &mut Counters,
             out: &mut HashMap<NodeId, String>,
         ) {
             for node in nodes {
-                let is_untitled = node.title.trim().is_empty();
-                let ord = match node.kind {
-                    NodeKind::Part => {
-                        counters.part += 1;
-                        counters.part
-                    }
-                    NodeKind::Volume => {
-                        counters.volume += 1;
-                        counters.volume
-                    }
-                    NodeKind::Book => {
-                        counters.book += 1;
-                        counters.book
-                    }
-                    NodeKind::Chapter => numbers.get(node.id).unwrap_or(0),
-                    NodeKind::FrontMatter | NodeKind::BackMatter => {
-                        if is_untitled {
-                            counters.matter += 1;
-                            counters.matter
-                        } else {
-                            0
-                        }
-                    }
-                };
-                let resolved = if is_untitled {
+                let resolved = if node.title.trim().is_empty() {
                     let lang = overrides.get(&node.id).copied().or(base);
-                    if node.kind == NodeKind::Chapter && ord == 0 {
-                        unnumbered_chapter_label(lang)
-                    } else {
-                        localized_untitled_label(lang, node.kind, ord)
+                    match numbers.of_any_kind(node.id) {
+                        Some(ordinal) => localized_untitled_label(lang, node.kind, ordinal),
+                        None => unnumbered_untitled_label(lang, node.kind),
                     }
                 } else {
                     node.title.clone()
                 };
                 out.insert(node.id, resolved);
-                if !node.children.is_empty() {
-                    walk(&node.children, base, overrides, numbers, counters, out);
-                }
+                walk(&node.children, base, overrides, numbers, out);
             }
         }
         let mut out = HashMap::new();
-        walk(
-            &self.tree,
-            base,
-            overrides,
-            numbers,
-            &mut Counters::default(),
-            &mut out,
-        );
+        walk(&self.tree, base, overrides, numbers, &mut out);
         out
     }
 
