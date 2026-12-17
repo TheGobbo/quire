@@ -121,6 +121,33 @@ test.describe('Book Options chapter craft', () => {
     }
   });
 
+  test('a preview mark follows the mouse alone and ends when the pointer leaves, whatever it pressed', async ({ page }) => {
+    await openHeads(page);
+    const select = page.getByTestId('select-page-number-position');
+    const chosen = (await select.innerText()).trim();
+    const away = (await page.getByTestId('typeset-craft-dialog').getByRole('heading').first().boundingBox())!;
+    const presses: [string, () => Promise<void>][] = [
+      ['open a list and press Escape', async () => {
+        await select.click();
+        await expect(page.getByRole('listbox')).toBeVisible();
+        await page.keyboard.press('Escape');
+        await expect(page.getByRole('listbox')).toBeHidden();
+      }],
+      ['pick the option already chosen', async () => {
+        await select.click();
+        await page.getByRole('option', { name: chosen, exact: true }).click();
+        await expect(page.getByRole('listbox')).toBeHidden();
+      }],
+      ['click a number field and change nothing', () => page.getByTestId('input-running-head-size').click()],
+      ['press the segment already chosen', () => page.getByTestId('case-running-head-as_written').click()],
+    ];
+    for (const [does, press] of presses) {
+      await press();
+      await page.mouse.move(away.x + 4, away.y + 4, { steps: 3 });
+      await expect(headsLink(page), does).toHaveCount(0);
+    }
+  });
+
   test('keyboard focus lights a preview mark, and a choice by key clears it', async ({ page }) => {
     await openHeads(page);
     const select = page.getByTestId('select-page-number-position');
