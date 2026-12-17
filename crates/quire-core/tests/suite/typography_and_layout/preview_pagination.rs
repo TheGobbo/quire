@@ -674,6 +674,7 @@ fn volume_pagination_estimate_matches_compiled_breaks_dividers_and_toc() {
                     project.volume(volume_id).unwrap(),
                     1.0,
                     &project.containers_continued_in(volume_id),
+                    &project.chapter_numbers(),
                 );
                 assert_eq!(direct.estimated_pages, summary, "{case}");
                 assert_eq!(direct.toc_preview, estimated.toc_preview, "{case}");
@@ -778,7 +779,13 @@ fn volume_pagination_adds_no_blank_after_last_chapter_or_end_page() {
             imposition: ImpositionSpec::default(),
             paper_caliper_mm: DEFAULT_PAPER_CALIPER_MM,
         };
-        let est = estimate_volume_pagination(&work, &book, 1.0, &Default::default());
+        let est = estimate_volume_pagination(
+            &work,
+            &book,
+            1.0,
+            &Default::default(),
+            &work.whole_work_chapter_numbers(),
+        );
         (
             est.estimated_pages,
             est.toc_preview.iter().map(|e| e.page).collect::<Vec<_>>(),
