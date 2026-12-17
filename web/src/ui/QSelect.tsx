@@ -24,10 +24,10 @@ export interface QSelectOption<T extends string = string> {
   disabled?: boolean;
   group?: string;
   /**
-   * A short note on what this option gives, drawn as a quiet second line in the open list and
-   * read as the option's description. Only for an option whose label and preview leave it unclear.
+   * What choosing this option does beyond its label. The field's help adds it while this option
+   * is selected; the open list shows labels only.
    */
-  hint?: string;
+  note?: string;
 }
 
 interface QSelectSection<T extends string> {
@@ -104,20 +104,25 @@ export function QSelect<T extends string = string>({
   userText = false,
 }: QSelectProps<T>) {
   const [controller] = useState(() => createSelectController<T>());
-  const hintIdBase = useId();
   const [triggerEl, setTriggerEl] = useState<HTMLButtonElement | null>(null);
   const { variant: toolbarVariant } = useToolbarContext();
   const inSheet = toolbarVariant === 'sheet';
   const visibleLabel = label ?? (inSheet ? ariaLabel : undefined);
   const effectiveCompact = inSheet ? false : compact;
   const effectiveMinWidth = inSheet ? undefined : minWidth;
-  const selectedLabel = options.find((opt) => opt.value === value)?.label;
-  const tip =
+  const selected = options.find((opt) => opt.value === value);
+  const selectedLabel = selected?.label;
+  const fieldTip =
     userText && selectedLabel
       ? title
         ? `${title} · ${selectedLabel}`
         : selectedLabel
       : title;
+  // The help says what the field does, then what the selected option does. It never describes
+  // another option. A screen reader hears the note as the trigger's description.
+  const note = selected?.note;
+  const noteId = useId();
+  const tip = note ? (fieldTip ? `${fieldTip} ${note}` : note) : fieldTip;
 
   // Ctrl + wheel steps one enabled option per notch (up = previous, down = next) without wrap-around,
   // only while the pointer is on the trigger and the select is enabled.
@@ -138,34 +143,19 @@ export function QSelect<T extends string = string>({
       ? section.options.map(toItem)
       : [{ type: 'group' as const, label: section.group, items: section.options.map(toItem) }],
   );
-  const renderItem = (opt: QSelectOption<T>) => {
-    // The hint describes the option and stays out of its name, which remains the label.
-    const hintId = opt.hint ? `${hintIdBase}-hint-${options.indexOf(opt)}` : undefined;
-    return (
-      <SelectItem
-        key={opt.value}
-        value={opt.value}
-        disabled={opt.disabled}
-        className={styles.selectItem}
-        aria-label={hintId ? opt.label : undefined}
-        aria-describedby={hintId}
-      >
-        {hintId ? (
-          <span className={styles.selectItemBody}>
-            <SelectItemText>{opt.label}</SelectItemText>
-            <span id={hintId} className={styles.selectItemHint}>
-              {opt.hint}
-            </span>
-          </span>
-        ) : (
-          <SelectItemText>{opt.label}</SelectItemText>
-        )}
-        <SelectItemIndicator>
-          <Check size={13} aria-hidden="true" />
-        </SelectItemIndicator>
-      </SelectItem>
-    );
-  };
+  const renderItem = (opt: QSelectOption<T>) => (
+    <SelectItem
+      key={opt.value}
+      value={opt.value}
+      disabled={opt.disabled}
+      className={styles.selectItem}
+    >
+      <SelectItemText>{opt.label}</SelectItemText>
+      <SelectItemIndicator>
+        <Check size={13} aria-hidden="true" />
+      </SelectItemIndicator>
+    </SelectItem>
+  );
 
   return (
     <div
@@ -189,6 +179,7 @@ export function QSelect<T extends string = string>({
         <SelectTrigger
           ref={setTriggerEl}
           aria-label={ariaLabel ?? label}
+          aria-describedby={note ? noteId : undefined}
           data-testid={testId}
           data-q-user-text={userText ? '' : undefined}
           className={`${styles.selectTrigger} ${effectiveCompact ? styles.selectTriggerSm : ''}`}
@@ -207,10 +198,10 @@ export function QSelect<T extends string = string>({
           )}
           <ChevronDown size={13} aria-hidden="true" />
         </SelectTrigger>
+        {note && <span id={noteId} className="q-sr-only">{note}</span>}
         <SelectContent
           className={styles.selectContent}
           data-q-slot="select-content"
-          data-q-hinted={options.some((opt) => opt.hint) ? '' : undefined}
           sideOffset={4}
         >
           {sections.map((section, i) =>

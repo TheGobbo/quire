@@ -188,11 +188,11 @@ export function buildImposeOptionsSections(
           options.push({
             value: 'booklet',
             label: t('impose.presetBooklet'),
-            hint: t('impose.presetBookletHint'),
+            note: t('impose.presetBookletHint'),
             disabled: bookletDisabled,
           });
           if (bookletDisabled || minimumSheets !== PRESET_PERFECT_SHEETS) {
-            options.push({ value: 'perfect', label: t('impose.presetPerfect'), hint: t('impose.presetPerfectHint') });
+            options.push({ value: 'perfect', label: t('impose.presetPerfect'), note: t('impose.presetPerfectHint') });
           }
           if (activePreset === 'custom') options.push({ value: 'custom', label: t('impose.presetCustom') });
           return options;
@@ -410,7 +410,7 @@ export function buildImposeOptionsSections(
         part: 'cells',
         testId: 'select-page-positioning',
         options: [
-          { value: 'spine_aligned', label: t('impose.posSpine'), hint: t('impose.posSpineHint') },
+          { value: 'spine_aligned', label: t('impose.posSpine'), note: t('impose.posSpineHint') },
           { value: 'centered', label: t('impose.posCentered') },
         ] satisfies readonly QSelectOption<PagePositioning>[],
       },
@@ -706,7 +706,7 @@ export function buildImposeOptionsSections(
         set: (next, v) => ({ sewing_marks: { ...sewingOf(v), mode: next as SewingMarksMode } }),
         options: [
           { value: 'none', label: t('impose.sewingNone') },
-          { value: 'spine_outside', label: t('impose.sewingOutside'), hint: t('impose.sewingOutsideHint') },
+          { value: 'spine_outside', label: t('impose.sewingOutside'), note: t('impose.sewingOutsideHint') },
           { value: 'signature_center', label: t('impose.sewingCenter') },
           { value: 'all_folios', label: t('impose.sewingAll') },
         ] satisfies readonly QSelectOption<SewingMarksMode>[],
