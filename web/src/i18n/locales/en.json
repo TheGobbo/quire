@@ -698,6 +698,7 @@
   "impose.preview.front": "Front",
   "impose.preview.back": "Back",
   "impose.preview.innerSheet": "Inner sheet",
+  "impose.preview.sheetInner": "Inner",
   "impose.preview.creepViewLabel": "Creep view",
   "impose.preview.creepViewSheet": "Sheet",
   "impose.preview.creepViewStacked": "Stacked",

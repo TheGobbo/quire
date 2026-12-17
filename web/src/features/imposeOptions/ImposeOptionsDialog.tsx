@@ -5,11 +5,7 @@ import {
   toStructuredList,
 } from '@/client/humanizeError';
 import { matchedSheetPresetId, SHEET_PRESETS } from '@/client/sheetPresets';
-import type {
-  ImpositionFormat,
-  ImpositionPreviewQuery,
-  SewingMarksMode,
-} from '@/client/types';
+import type { ImpositionFormat, ImpositionPreviewQuery } from '@/client/types';
 import { isSheetImpositionOnlyWarning } from '@/features/panels/inspectorWarnings';
 import { STEPS } from '@/features/tutorial/steps';
 import { useDirtyGuard, useDirtyState } from '@/features/useDirtyGuard';
@@ -47,7 +43,7 @@ import {
   type SigPresetId,
   viewForImposeLink,
 } from './imposeOptionsModel';
-import { type CreepView, renderImposeOptionsPreview, sheetPickerCandidate } from './ImposePreview';
+import { type CreepView, renderImposeOptionsPreview } from './ImposePreview';
 import { useImpositionPreview } from './useImpositionPreview';
 import styles from './ImposeOptions.module.css';
 
@@ -148,7 +144,7 @@ export function ImposeOptionsDialog() {
   if (wasOpen !== imposeOptionsOpen) {
     setWasOpen(imposeOptionsOpen);
     // Each opening starts on the face its section is about, not where the last one left off.
-    if (imposeOptionsOpen && sheetPickerCandidate()) {
+    if (imposeOptionsOpen) {
       setSide('front');
       setInnerSheet(false);
     }
@@ -301,11 +297,8 @@ export function ImposeOptionsDialog() {
     margin_outer_mm: capabilities.can_typeset && layout ? layout.margin_outer_mm : null,
     ...(isCreep
       ? { is_back: false, sheet_target: 'innermost_of_largest' }
-      : sheetFaceQuery({
-          side,
-          // With the sheet picker, only Sheet layout says which sheet it draws.
-          inner: innerSheet && (renderedView === 'sheet' || !sheetPickerCandidate()),
-        })),
+      : // Only Sheet layout has the sheet switch, so only it draws the inner sheet.
+        sheetFaceQuery({ side, inner: innerSheet && renderedView === 'sheet' })),
     include_light_table: renderedView === 'duplex',
   };
   // Only the compiled book knows which versos and inserted leaves are blank.
@@ -330,24 +323,11 @@ export function ImposeOptionsDialog() {
   const minimumSheets = compiledTotalPages ? livePreview.preview?.plan.minimum_sheets ?? 0 : 0;
   const summary = livePreview.preview?.summary ?? volumeSettings?.imposition_summary ?? null;
 
-  const focusSewing = useCallback(
-    (mode: SewingMarksMode) => {
-      if (mode === 'signature_center') {
-        setSide(summary?.centerfold_is_back ? 'back' : 'front');
-        setInnerSheet(true);
-      } else {
-        setSide('front');
-        setInnerSheet(false);
-      }
-    },
-    [summary?.centerfold_is_back],
-  );
-
   const centerfoldIsBack = summary?.centerfold_is_back ?? false;
 
   /**
-   * With the sheet picker, a change to a setting whose marks print on one face brings up that
-   * face. Marks that print on every sheet keep the face in view.
+   * A change to a setting whose marks print on one face brings up that face. Marks that print on
+   * every sheet keep the face in view.
    */
   const followMarkFace = useCallback(
     (patch: Partial<ImposeOptionsFormValues>) => {
@@ -369,23 +349,7 @@ export function ImposeOptionsDialog() {
     (patch: Partial<ImposeOptionsFormValues>) => {
       if (Object.keys(patch).length === 0) return;
       invalidate();
-      if (sheetPickerCandidate()) {
-        followMarkFace(patch);
-      } else if (patch.sewing_marks) {
-        focusSewing(patch.sewing_marks.mode);
-      } else if (patch.mark_tone !== undefined && imp?.sewing_marks?.mode === 'signature_center') {
-        focusSewing('signature_center');
-      } else if (
-        patch.fold_marks !== undefined ||
-        patch.trim_marks !== undefined ||
-        patch.collation_marks !== undefined ||
-        patch.spine_bounds_marks !== undefined ||
-        patch.mark_tone !== undefined ||
-        patch.mark_line_style !== undefined
-      ) {
-        setSide('front');
-        setInnerSheet(false);
-      }
+      followMarkFace(patch);
       if (
         patch.format !== undefined ||
         patch.sheet_width_mm !== undefined ||
@@ -401,7 +365,7 @@ export function ImposeOptionsDialog() {
       if (canStageImposition(patch)) stageImposition(patch);
       else void updateImposition(patch);
     },
-    [invalidate, followMarkFace, focusSewing, imp?.sewing_marks?.mode, stageImposition, updateImposition],
+    [invalidate, followMarkFace, stageImposition, updateImposition],
   );
 
   // A picked sheet opens on the side that carries its own marks, if one does.
@@ -414,10 +378,10 @@ export function ImposeOptionsDialog() {
     [imp, centerfoldIsBack],
   );
 
-  // With the sheet picker, a press in a setting whose marks print on one face brings up that face.
-  // Keys only point at a setting: they bring it up by changing it.
+  // A press in a setting whose marks print on one face brings up that face. Keys only point at a
+  // setting: they bring it up by changing it.
   const pressSetting = useEffectEvent((target: EventTarget | null) => {
-    if (!sheetPickerCandidate() || !imp || !(target instanceof Element)) return;
+    if (!imp || !(target instanceof Element)) return;
     const field = target.closest('[data-field]')?.getAttribute('data-field');
     const link = field ? markLinkOfField(field) : null;
     const face = link ? faceForImposeLink(link, imp, centerfoldIsBack) : null;
@@ -693,15 +657,15 @@ export function ImposeOptionsDialog() {
                     const left = shownSection.current;
                     shownSection.current = id;
                     // Other sections are about the outer sheet. Printed marks may have turned it over.
-                    if (!sheetPickerCandidate() || id === 'marks') return;
+                    if (id === 'marks') return;
                     setInnerSheet(false);
                     if (left === 'marks') setSide('front');
                   }}
                   inspectingMarks={inspectingMarks}
                   onEnterMarks={() => {
-                    if (imp.sewing_marks?.mode === 'signature_center' && (!ctx.activePart || ctx.isLinked('sewing'))) {
-                      focusSewing('signature_center');
-                    }
+                    // Centerfold sewing marks print on the inner sheet alone.
+                    const sewn = faceForImposeLink('sewing', imp, centerfoldIsBack);
+                    if (sewn?.inner && (!ctx.activePart || ctx.isLinked('sewing'))) showFace(sewn);
                   }}
                 />
                 {rendered.figure}

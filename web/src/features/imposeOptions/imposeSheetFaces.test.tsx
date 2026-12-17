@@ -25,6 +25,7 @@ import {
   sheetFaceQuery,
 } from './imposeOptionsModel';
 import { renderImposeOptionsPreview } from './ImposePreview';
+import styles from './ImposeOptions.module.css';
 
 const WEB_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const bounds = TEST_CONTRACT_BOUNDS.imposition;
@@ -65,12 +66,10 @@ let session: WasmQuireSession;
 beforeAll(() => {
   initSync({ module: readFileSync(path.join(WEB_ROOT, 'src/wasm-pkg/quire_wasm_bg.wasm')) });
   session = new WasmQuireSession();
-  document.documentElement.setAttribute('data-polish-sheet-marks', 'b');
 });
 
 afterAll(() => {
   session.free();
-  document.documentElement.removeAttribute('data-polish-sheet-marks');
 });
 
 function corePreview(spec: ImpositionSpec, query: ImpositionPreviewQuery): ImpositionPreviewResult {
@@ -173,10 +172,12 @@ function sheetTools(spec: ImposeOptionsFormValues, shown: ImposeSheetFace, part:
   });
   const host = document.createElement('div');
   host.innerHTML = renderToStaticMarkup(createElement(Fragment, null, rendered.tools));
+  const marked = (testId: string) =>
+    host.querySelector(`[data-testid="${testId}"]`)?.classList.contains(styles.offFace) ?? false;
   return {
-    sheetPick: host.querySelector('[data-testid="impose-preview-sheet-pick"]'),
-    linkedSheet: host.querySelector('[data-linked-offview]')?.getAttribute('data-testid') ?? null,
-    sideMarked: host.querySelector('[data-testid="impose-preview-side"]')?.classList.contains('impose-off-face') ?? false,
+    sheetToggle: host.querySelector('[data-testid="impose-preview-inner-sheet"]'),
+    sheetMarked: marked('impose-preview-inner-sheet'),
+    sideMarked: marked('impose-preview-side'),
   };
 }
 
@@ -204,17 +205,14 @@ describe('Sheet layout shows every face a printed mark is on', () => {
               }
 
               const otherSheet = sheetTools(spec, { ...face, inner: !face.inner }, part);
-              if (!otherSheet.sheetPick) problems.push(`${where}: no switch offers the other sheet`);
-              const wanted = face.inner ? 'impose-preview-sheet-inner' : 'impose-preview-sheet-outer';
-              if (otherSheet.linkedSheet !== wanted) {
-                problems.push(`${where}: pointing at it on the other sheet marks ${otherSheet.linkedSheet ?? 'nothing'}`);
-              }
+              if (!otherSheet.sheetToggle) problems.push(`${where}: no toggle offers the other sheet`);
+              if (!otherSheet.sheetMarked) problems.push(`${where}: pointing at it on the other sheet leaves Inner unmarked`);
 
               const otherSide = sheetTools(spec, { ...face, side: face.side === 'back' ? 'front' : 'back' }, part);
               if (!otherSide.sideMarked) problems.push(`${where}: pointing at it on the other side leaves Back unmarked`);
 
               const onFace = sheetTools(spec, face, part);
-              if (onFace.linkedSheet !== null || onFace.sideMarked) {
+              if (onFace.sheetMarked || onFace.sideMarked) {
                 problems.push(`${where}: a face control is marked while the face shows`);
               }
             }
@@ -227,10 +225,10 @@ describe('Sheet layout shows every face a printed mark is on', () => {
     expect(checked).toBe(FORMATS.length * 2 * 4);
   });
 
-  it('offers no sheet switch when a signature has one sheet', () => {
+  it('offers no inner sheet toggle when a signature has one sheet', () => {
     for (const format of FORMATS) {
       const spec = { ...bareSpec(format, 1), collation_marks: true };
-      expect(sheetTools(spec, { inner: false, side: 'front' }, 'collation').sheetPick, format).toBeNull();
+      expect(sheetTools(spec, { inner: false, side: 'front' }, 'collation').sheetToggle, format).toBeNull();
     }
   });
 });

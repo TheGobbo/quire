@@ -529,6 +529,13 @@
   gap: var(--q-space-1);
 }
 
+/* Back or Inner, while the pointed setting's marks print on the face a press would show. The same
+   off-view outline a segmented control draws on its `linkedValue` option. */
+.offFace {
+  outline: 1.5px dashed var(--q-guide-nonprint-bench);
+  outline-offset: 1px;
+}
+
 @media (forced-colors: active) {
   .dgCellOne .dgCellNo > b {
     background-color: Highlight;
