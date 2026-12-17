@@ -1000,7 +1000,7 @@ export function EditReviewBody({
       )}
 
       {/* data-polish-tool-intro hook */}
-      {mode === 'smart' && <ToolIntroCandidate tool="smart" />}
+      {import.meta.env.DEV && mode === 'smart' && <ToolIntroCandidate tool="smart" />}
       <div className={styles.scopeRow}>
         <EditScope />
         {includesExcluded && (
