@@ -396,7 +396,7 @@ export interface StudioState {
   /** True once the inspector has been opened in this project (preserves user's open set). */
   inspectorHasOpened: boolean;
   /** One-shot reveal target scrolled and focused when an opener jumps to a section. */
-  inspectorReveal: { section: InspectorTabId; token: number; item?: InspectorPeekItem; changedOverrides?: true; keepFocus?: true } | null;
+  inspectorReveal: { section: InspectorTabId; token: number; item?: InspectorPeekItem; changedOverrides?: true } | null;
   inspectorPrintReport: (InspectorPrintReport & { volumeId: number; version: number }) | null;
   /** Persisted nudge limits (null = use `ContractBounds` default). */
   inspectorNudgeMaxLeading: number | null;
@@ -601,8 +601,6 @@ export interface StudioActions {
     reveal?: InspectorTabId;
     /** Scroll to the changed rows without moving focus into a chapter editor. */
     changedOverrides?: true;
-    /** Scroll to the section and leave focus to the field that a Tune action fills. */
-    keepFocus?: true;
     printReport?: InspectorPrintReport;
   }) => void;
   toggleInspectorSection: (section: InspectorTabId) => void;

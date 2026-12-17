@@ -74,6 +74,8 @@ it('gives a rarer warning its subject and its whole sentence', () => {
   expect(rowOf(warn({ kind: 'static_index_pages', node_id: 4, title: 'Index A' }, 'static_index_pages')).title).toBe('Index A');
   expect(rowOf(warn({ kind: 'source_pdf_damaged', page: 18 }, 'source_pdf_damaged')).title).toBe('Source PDF');
   expect(rowOf(warn({ kind: 'body_font_no_coverage', font_family: 'Folio' } as WarningDetail)).title).toBe('Body typeface');
+  const language = rowOf(warn({ kind: 'epub_language_mismatch', opf_lang: 'en', xhtml_lang: 'fr' }));
+  expect(language).toMatchObject({ title: 'Language', text: expect.stringContaining('fr') });
   // Neither a setting nor the import: the sentence stands alone instead of borrowing a wrong subject.
   expect(rowOf(warn({ kind: 'undo_budget_exceeded' } as WarningDetail)).title).toBeUndefined();
   expect(rowOf(warn({ kind: 'dropped_content', detail: 'Table' }, 'dropped_content')).title).toBeUndefined();

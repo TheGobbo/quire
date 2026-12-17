@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import type { PresetApplied } from '@/client/types';
+import type { PresetApplied, PresetKeptSettings } from '@/client/types';
 import { testCatalogs } from '@/i18n/testCatalogs';
 import {
   buildApplyPresetOptions,
   buildExportPresetArgs,
   formatPresetReportText,
+  keptFacts,
+  keptForTarget,
   localizePresetReportLines,
 } from './PresetBody';
 import { exportTextDiffers } from './PresetDialog';
@@ -74,6 +76,7 @@ describe('PresetBody helpers', () => {
       direction_applied: false,
       pdf_imposition_only: false,
       state_version: 3,
+      kept: [],
       warnings: [],
       structured_warnings: [
         {
@@ -145,6 +148,39 @@ describe('PresetBody helpers', () => {
       expect(reportText).toContain('ornaments/fleuron.svg');
       expect(reportText).toContain('ornaments/shadow.svg');
       expect(reportText).toContain('Cormorant Garamond');
+    }
+  });
+
+  it('names each kept setting of the target books and cuts a long schedule in every locale', () => {
+    const schedule: PresetKeptSettings = {
+      volume_id: 1,
+      custom_signatures: Array.from({ length: 60 }, () => 2),
+      artwork_framing: false,
+    };
+    const everything: PresetKeptSettings = {
+      volume_id: 2,
+      custom_signatures: [2, 3],
+      page_range: '5-12',
+      source_rotation: 'odd_cw_even_ccw',
+      artwork_framing: true,
+    };
+    const kept = [schedule, everything];
+    expect(keptForTarget(kept, null)).toEqual(kept);
+    expect(keptForTarget(kept, 2)).toEqual([everything]);
+    expect(keptForTarget(kept, 3)).toEqual([]);
+
+    for (const { i18n } of testCatalogs) {
+      const [cut] = keptFacts(schedule, i18n);
+      expect(keptFacts(schedule, i18n)).toHaveLength(1);
+      expect(cut).toMatch(/2, 2.*…$/);
+      expect(cut.length).toBeLessThan(100);
+
+      const facts = keptFacts(everything, i18n);
+      expect(facts).toHaveLength(4);
+      expect(facts[0]).toContain('2, 3');
+      expect(facts[1]).toContain('5-12');
+      expect(facts[2]).toContain(i18n.t('impose.rotOddCw'));
+      expect(facts[3]).toBe(i18n.t('preset.keptFraming'));
     }
   });
 });

@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { formatByteLimit } from '@/client/humanizeError';
+import { formatByteLimit, formatByteSize } from '@/client/humanizeError';
 import type {
   AssetBatchRow,
   AssetBatchRowStatus,
@@ -371,7 +371,7 @@ export function ReplaceAllDialog({ batch, bounds, onDownloadAll }: ReplaceAllDia
                     <span role="gridcell" className={`${styles.raMetaCell} ${styles.raRightCol} q-mono`}>
                       {entry.size_bytes < 1024
                         ? t('common.sizeBytes', { size: formatNumber(entry.size_bytes, 0) })
-                        : formatByteLimit(entry.size_bytes, t)}
+                        : formatByteSize(entry.size_bytes, t, formatNumber)}
                     </span>
                   </div>
                 );

@@ -228,7 +228,7 @@ fn extend_archive_fallbacks(
     families: &mut HashSet<String>,
 ) {
     let node_map = work.node_map();
-    let titles = work.resolved_titles();
+    let titles = work.resolved_titles_across(volumes);
     let text = crate::typeset::FontScanText::new(work, &titles, overrides, true, artwork);
     for book in volumes {
         let nodes = volume_font_nodes(book, &node_map);
@@ -242,6 +242,7 @@ struct CachedFontRefs {
     state_version: u64,
     font_rev: u64,
     volume_id: Option<u32>,
+    chapter: Option<NodeId>,
     refs: Vec<ActiveFontRef>,
 }
 
@@ -267,7 +268,8 @@ pub struct QuireSession {
     /// Monotonic revision bumped whenever `rebuild_fonts()` updates `self.fonts`.
     font_rev: u64,
     /// Cached `referenced_active_font_refs` for `extra_families.is_empty()`, keyed by
-    /// `(state_version, font_rev, volume_id)` so repeated previews avoid rescanning full volumes.
+    /// `(state_version, font_rev, volume_id, chapter)` so repeated previews and exports of the same
+    /// text skip the scan.
     font_refs_cache: std::sync::Mutex<Option<CachedFontRefs>>,
     compiled_cache: BTreeMap<u32, CompiledBook>,
     /// `compile_limits_rev` active when each `compiled_cache` entry passed pre-compile guardrails.
@@ -922,6 +924,26 @@ impl QuireSession {
         volume_id: Option<u32>,
         extra_families: &[&str],
     ) -> Vec<ActiveFontRef> {
+        self.active_font_refs(volume_id, None, extra_families)
+    }
+
+    /// [`referenced_active_font_refs`](Self::referenced_active_font_refs) for a chapter preview.
+    /// The preview typesets only that chapter, so a long book's other chapters are not read again
+    /// after every edit. A title, divider or unnamed chapter keeps the whole volume's fonts.
+    pub fn preview_active_font_refs(
+        &self,
+        volume_id: u32,
+        node_id: Option<NodeId>,
+    ) -> Vec<ActiveFontRef> {
+        self.active_font_refs(Some(volume_id), node_id, &[])
+    }
+
+    fn active_font_refs(
+        &self,
+        volume_id: Option<u32>,
+        chapter: Option<NodeId>,
+        extra_families: &[&str],
+    ) -> Vec<ActiveFontRef> {
         let Some(project) = self.project.as_ref() else {
             return Vec::new();
         };
@@ -934,10 +956,11 @@ impl QuireSession {
             && cached.state_version == self.state_version
             && cached.font_rev == self.font_rev
             && cached.volume_id == volume_id
+            && cached.chapter == chapter
         {
             return cached.refs.clone();
         }
-        let target_volumes: Vec<&PhysicalBook> = match volume_id {
+        let mut target_volumes: Vec<&PhysicalBook> = match volume_id {
             Some(vid) => project.volumes.iter().filter(|v| v.id == vid).collect(),
             None => project.volumes.iter().collect(),
         };
@@ -947,12 +970,24 @@ impl QuireSession {
 
         let mut needed: HashSet<String> = HashSet::new();
         let node_map = work.node_map();
-        let titles = work.resolved_titles();
+        let previewed = chapter
+            .filter(|id| node_map.get(id).is_some_and(|node| !node.blocks.is_empty()))
+            .map(|id| crate::typeset::chapter_preview_book(target_volumes[0], id));
+        if let Some(book) = &previewed {
+            target_volumes = vec![book];
+        }
+        // A preview prints generated titles in its volume's language, even for a chapter that no
+        // volume holds.
+        let titles = match &previewed {
+            Some(book) => work.resolved_titles_for(&book.layout),
+            None => work.resolved_titles_across(&project.volumes),
+        };
         let text = crate::typeset::FontScanText::new(
             work,
             &titles,
             &project.image_overrides,
-            true,
+            // A chapter preview prints no divider pages.
+            previewed.is_none(),
             crate::typeset::SceneArtwork::Project(&project.custom_assets),
         );
         for book in target_volumes {
@@ -1015,6 +1050,7 @@ impl QuireSession {
                 state_version: self.state_version,
                 font_rev: self.font_rev,
                 volume_id,
+                chapter,
                 refs: out.clone(),
             });
         }
@@ -2151,6 +2187,7 @@ fn summarize_siblings(
     preceding_sibling: Option<&LiteraryNode>,
     owner_volumes: &HashMap<NodeId, usize>,
     resolved_titles: &HashMap<NodeId, String>,
+    own_words: &HashMap<NodeId, usize>,
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
 ) -> Vec<NodeSummary> {
     nodes
@@ -2172,23 +2209,26 @@ fn summarize_siblings(
                 .is_empty()
                 .then(|| resolved_titles.get(&node.id).cloned())
                 .flatten();
+            let children = summarize_siblings(
+                &node.children,
+                None,
+                owner_volumes,
+                resolved_titles,
+                own_words,
+                image_overrides,
+            );
             NodeSummary {
                 id: node.id,
                 kind: node.kind,
                 title: node.title.clone(),
                 display_title,
-                word_count: node.word_count(),
+                word_count: own_words.get(&node.id).copied().unwrap_or(0)
+                    + children.iter().map(|child| child.word_count).sum::<usize>(),
                 block_count: node.blocks.len(),
                 opening_letter: crate::typeset::markup::opening_letter(node, image_overrides)
                     .map(|ch| ch.to_string()),
                 can_merge_with_previous: can_merge,
-                children: summarize_siblings(
-                    &node.children,
-                    None,
-                    owner_volumes,
-                    resolved_titles,
-                    image_overrides,
-                ),
+                children,
             }
         })
         .collect()
@@ -2255,6 +2295,68 @@ mod tests {
         let mut session = QuireSession::new();
         session.load_project_archive(&archive).unwrap();
         session
+    }
+
+    /// One reading of the text feeds the book total, the volume estimates and the tree.
+    #[test]
+    fn structure_report_word_counts_match_the_manuscript() {
+        let chapter = |id: u32, words: usize, children: Vec<LiteraryNode>| LiteraryNode {
+            id: NodeId(id),
+            kind: NodeKind::Chapter,
+            title: format!("Chapter {id}"),
+            blocks: vec![Block::paragraph(vec![Inline::Text("word ".repeat(words))])],
+            children,
+        };
+        let work = Work {
+            tree: vec![
+                chapter(
+                    1,
+                    40,
+                    vec![chapter(2, 30, Vec::new()), chapter(3, 7, Vec::new())],
+                ),
+                chapter(4, 25, Vec::new()),
+            ],
+            ..Default::default()
+        };
+        let mut session = QuireSession::new();
+        session.replace_project(Project::from_work(work), AssetStore::default());
+        session
+            .set_physical_splits(
+                [vec![NodeId(1), NodeId(2), NodeId(3)], vec![NodeId(4)]]
+                    .into_iter()
+                    .map(|node_ids| crate::structure::PhysicalSplitSpec {
+                        title: "Book".into(),
+                        subtitle: None,
+                        author_line: None,
+                        node_ids,
+                        include_toc: None,
+                        toc: None,
+                    })
+                    .collect(),
+            )
+            .unwrap();
+
+        for words in [25usize, 60] {
+            if words != 25 {
+                session
+                    .edit_block(NodeId(4), 0, "word ".repeat(words))
+                    .unwrap();
+            }
+            let report = session.inspect_structure(0, 10).unwrap();
+            let work = session.project().unwrap().work().unwrap();
+            assert_eq!(report.total_words, 77 + words);
+            assert_eq!(report.total_words, work.total_words());
+            let tree: Vec<_> = report.tree.iter().map(|n| n.word_count).collect();
+            assert_eq!(tree, [77, words]);
+            let children: Vec<_> = report.tree[0]
+                .children
+                .iter()
+                .map(|n| n.word_count)
+                .collect();
+            assert_eq!(children, [30, 7]);
+            let volumes: Vec<_> = report.volumes.iter().map(|v| v.word_count).collect();
+            assert_eq!(volumes, [77, words]);
+        }
     }
 
     #[test]

@@ -1395,7 +1395,7 @@ fn export_docx_with_budget(
         selection.title
     };
     let lang = work
-        .effective_language()
+        .language_for(selection.layout)
         .map(str::trim)
         .filter(|s| !s.is_empty());
     let is_rtl = is_export_horizontal_rtl(work, selection.layout, lang);

@@ -24,9 +24,10 @@ use crate::images::{
 };
 use crate::impose::{PageSource, book_print_preflight, plan_signatures_for_document};
 use crate::model::{
-    AddedPagePosition, Asset, AssetId, ContractBounds, ImageSpec, LayoutSpec, LiteraryNode, NodeId,
-    NodeKind, PageDirection, PhysicalBook, ProjectSource, QUIRE_VERSION, SourceKind,
-    SourceWritingMode, TextDirection, Work, bounds::BOUNDS, is_cjk_traditionally_vertical_language,
+    AddedPagePosition, Asset, AssetId, BookLanguage, ChapterLabelWord, ContractBounds, ImageSpec,
+    LayoutSpec, LiteraryNode, NodeId, NodeKind, PageDirection, PhysicalBook, ProjectSource,
+    QUIRE_VERSION, SourceKind, SourceWritingMode, TextDirection, Work, bounds::BOUNDS,
+    is_cjk_traditionally_vertical_language, layout::default_toc_title_for_language,
 };
 use crate::structure::{
     PhysicalSplitSpec, SplitPreviewReport, VolumeEstimate,
@@ -36,8 +37,8 @@ use crate::structure::{
     preview_auto_splits_from_table_with_exclusions,
     preview_explicit_splits_from_table_with_exclusions,
     set_physical_splits_with_pattern_and_exclusions, split_literary_at_heading_with_kind,
-    summarize_volumes, unassigned_non_boilerplate_nodes_excluding, ungroup_literary_node,
-    update_node_metadata_with_detail,
+    summarize_volumes, summarize_volumes_counted, unassigned_non_boilerplate_nodes_excluding,
+    ungroup_literary_node, update_node_metadata_with_detail,
 };
 use crate::trace::Stopwatch;
 use crate::typeset::{
@@ -142,11 +143,6 @@ impl QuireSession {
         tree_limit: usize,
     ) -> StructureReport {
         let mut structured_warnings: Vec<StructuredWarning> = Vec::new();
-        let any_vol_is_ltr_cjk = project.volumes.iter().any(|v| {
-            v.layout.page_direction == PageDirection::Ltr
-                && v.layout.text_direction == TextDirection::Ltr
-        });
-
         match &project.source {
             ProjectSource::PreTypesetPdf(pdf) => {
                 let warnings = structured_warnings
@@ -213,26 +209,42 @@ impl QuireSession {
                     ));
                 }
 
-                let eff_lang = work.effective_language().unwrap_or("");
+                let volume_lang = |vol| work.language_for(vol).unwrap_or("");
                 structured_warnings.extend(project.volumes.iter().filter_map(|vol| {
-                    StructuredWarning::book_rtl_direction_mismatch(eff_lang, vol)
+                    StructuredWarning::book_rtl_direction_mismatch(volume_lang(&vol.layout), vol)
                 }));
-                if is_cjk_traditionally_vertical_language(eff_lang)
+                let ltr_cjk_lang = project
+                    .volumes
+                    .iter()
+                    .map(|vol| &vol.layout)
+                    .filter(|layout| {
+                        layout.page_direction == PageDirection::Ltr
+                            && layout.text_direction == TextDirection::Ltr
+                    })
+                    .map(volume_lang)
+                    .find(|lang| is_cjk_traditionally_vertical_language(lang));
+                if let Some(lang) = ltr_cjk_lang
                     && work.source_writing_mode != Some(SourceWritingMode::VerticalRl)
                     && work.source_page_direction.is_none()
-                    && any_vol_is_ltr_cjk
                 {
-                    structured_warnings.push(StructuredWarning::book_cjk_default_ltr(
-                        eff_lang.to_string(),
-                    ));
+                    structured_warnings
+                        .push(StructuredWarning::book_cjk_default_ltr(lang.to_string()));
                 }
+                let every_language_chosen = project
+                    .volumes
+                    .iter()
+                    .all(|vol| vol.layout.language().is_some());
 
                 let structured_import_warnings: Vec<StructuredWarning> = work
                     .structured_import_warnings
                     .iter()
-                    .filter(|w| {
-                        !(matches!(w.detail, Some(WarningDetail::BookCjkDefaultLtr { .. }))
-                            && !any_vol_is_ltr_cjk)
+                    .filter(|w| match w.detail {
+                        Some(WarningDetail::BookCjkDefaultLtr { .. }) => ltr_cjk_lang.is_some(),
+                        Some(
+                            WarningDetail::EpubLanguageMismatch { .. }
+                            | WarningDetail::CombineLanguageMismatch { .. },
+                        ) => !every_language_chosen,
+                        _ => true,
                     })
                     .cloned()
                     .collect();
@@ -245,7 +257,8 @@ impl QuireSession {
                     .map(|w| w.message.clone())
                     .collect();
 
-                let resolved_titles = work.resolved_titles();
+                let resolved_titles = work.resolved_titles_across(&project.volumes);
+                let own_words = work.own_word_counts();
                 let node_map = work.node_map();
                 // Archived IDs are unique but need not follow book order.
                 let mut owner_volumes = HashMap::new();
@@ -283,7 +296,7 @@ impl QuireSession {
                         .iter()
                         .filter(|node| !owner_volumes.contains_key(&node.id))
                         .count(),
-                    total_words: work.total_words(),
+                    total_words: own_words.values().sum(),
                     asset_count: work.assets.len(),
                     asset_bytes: work.assets.total_bytes(),
                     loaded_font_families: self.fonts.families(),
@@ -291,7 +304,7 @@ impl QuireSession {
                     redo_depth: self.redo_stack.len(),
                     undo_scope: self.undo_stack.back().map(|e| e.snap.scope.clone()),
                     redo_scope: self.redo_stack.back().map(|e| e.snap.scope.clone()),
-                    volumes: summarize_volumes(project),
+                    volumes: summarize_volumes_counted(project, 1.0, &own_words),
                     excluded_openers: excluded_openers(
                         &leaves,
                         &project.volumes,
@@ -309,6 +322,7 @@ impl QuireSession {
                         preceding_top,
                         &owner_volumes,
                         &resolved_titles,
+                        &own_words,
                         &project.image_overrides,
                     ),
                     structure_decision: work.structure_decision.as_deref().cloned(),
@@ -432,9 +446,12 @@ impl QuireSession {
         let end_page_lines = project
             .work()
             .map(|work| resolve_end_page_lines_for_work(work, vol));
-        let default_chapter_label = crate::model::ChapterLabelWord::for_language(
-            project.work().and_then(|work| work.effective_language()),
-        );
+        let book_language = project
+            .work()
+            .and_then(|work| work.language_for(&vol.layout));
+        let language = project
+            .work()
+            .map(|work| BookLanguage::new(work.effective_language(), book_language));
         let book_pages = project.work().map_or_else(Vec::new, |work| {
             build_book_pages_sequence(
                 work,
@@ -502,7 +519,9 @@ impl QuireSession {
             effective_chapter_break_space_mm: effective_chapter_break_space_mm(&vol.layout),
             title_page_lines,
             end_page_lines,
-            default_chapter_label,
+            language,
+            default_chapter_label: ChapterLabelWord::for_language(book_language),
+            default_toc_title: default_toc_title_for_language(book_language).to_string(),
             book_pages,
             state_version: self.state_version,
         })
@@ -1476,6 +1495,12 @@ impl QuireSession {
             options,
         )
         .ok_or(SessionError::NodeNotFound(node_id.0))?;
+        // An untitled chapter is named in the language of the book that prints it.
+        if view.display_title.is_some() {
+            view.display_title = work
+                .resolved_titles_across(&project.volumes)
+                .remove(&node_id);
+        }
         view.state_version = Some(self.state_version);
         Ok(view)
     }
@@ -1851,7 +1876,7 @@ impl QuireSession {
             return Ok(Vec::new());
         };
         let node_map = work.node_map();
-        let resolved_titles = work.resolved_titles();
+        let resolved_titles = work.resolved_titles_across(&project.volumes);
         let mut image_usages = BTreeMap::new();
         let mut image_occurrences = BTreeMap::new();
         for node in work.reading_order_nodes() {

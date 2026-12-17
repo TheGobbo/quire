@@ -92,6 +92,7 @@ export const TEST_CONTRACT_BOUNDS: ContractBounds = {
     front_flyleaves: { min: 0, max: 8, default: 0 },
     back_flyleaves: { min: 0, max: 8, default: 0 },
     paper_caliper_mm: { min: 0.04, max: 0.4, default: 0.105 },
+    preview_caliper_mm: { min: 0.01, max: 2, default: 0.105 },
     default_sewing_mode: 'none',
     default_sewing_style: 'ring',
     sewing_stations: { min: 2, max: 12, default: 5 },
@@ -237,6 +238,14 @@ export function makeTestVolumeSettings(): VolumeSettingsView {
     bounds: TEST_CONTRACT_BOUNDS,
     effective_chapter_break_space_mm: 12,
     default_chapter_label: { before: 'Chapter ', after: '' },
+    default_toc_title: 'Contents',
+    language: {
+      automatic: 'en',
+      detected: true,
+      typeset: 'en',
+      hyphenates: true,
+      choices: ['en', 'pt', 'vi', 'zh-Hant'],
+    },
   };
 }
 

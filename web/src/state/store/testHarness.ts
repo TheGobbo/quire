@@ -219,6 +219,7 @@ export function createMockClient(
     applyPreset: async (_presetJson, applyOpts) => ({
       preset_name: 'Craft Preset',
       volumes_updated: applyOpts?.volumeId ? [applyOpts.volumeId] : [1],
+      kept: [],
       direction_applied: Boolean(applyOpts?.applyDirection),
       pdf_imposition_only: false,
       state_version: 2,

@@ -235,6 +235,52 @@ test.describe('Book Options chapter craft', () => {
     }
   });
 
+  test('the book language is named, corrected, shown in the preview, and returned to Auto', async ({ page }) => {
+    await openStudio(page, { width: 1366, height: 768 });
+    const epub = buildSampleEpub({ title: 'Chapter Craft', chapters: 3, lang: 'vi' });
+    await importEpubFromWelcome(page, 'chapter-craft.epub', epub, 'Chapter Craft');
+    await page.getByTestId('ribbon-tab-typeset').click();
+    await page.getByTestId('btn-more-typeset-options').click();
+    await pickNth(page, 'select-chapter-label-mode', 3);
+    const label = page.getByTestId('book-preview-chapter-label');
+    await expect(label).toBeVisible();
+    const sourceLabel = await label.textContent();
+
+    await openOptionsSection(page, 'pages');
+    await page.getByTestId('switch-toc-enabled').click();
+    const heading = page.getByTestId('book-preview-toc-heading');
+    await expect(heading).toBeVisible();
+    const sourceHeading = await heading.textContent();
+    const language = page.getByTestId('select-book-language');
+    const unbroken = page.getByTestId('book-opt-reason-language-hyphens');
+    await expect(language).toHaveText('Auto (Vietnamese)');
+    await expect(unbroken).toBeVisible();
+
+    await language.click();
+    await page.getByRole('option', { name: 'Portuguese', exact: true }).click();
+    await expect(language).toHaveText('Portuguese');
+    await expect(unbroken).toHaveCount(0);
+    await expect(heading).toHaveText('Sumário');
+    await page.getByTestId('book-preview-chapter').click();
+    await expect(label).toHaveText('CAPÍTULO 12');
+    await page.getByTestId('book-options-close').click();
+    await page.getByTestId('ribbon-compile-book').click();
+    await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-compile-state', 'ready', {
+      timeout: 40_000,
+    });
+
+    await page.getByTestId('btn-more-typeset-options').click();
+    await openOptionsSection(page, 'pages');
+    await expect(language).toHaveText('Portuguese');
+    await pickNth(page, 'select-book-language', 0);
+    await expect(language).toHaveText('Auto (Vietnamese)');
+    await expect(unbroken).toBeVisible();
+    await page.getByTestId('book-preview-toc').click();
+    await expect(heading).toHaveText(sourceHeading!);
+    await page.getByTestId('book-preview-chapter').click();
+    await expect(label).toHaveText(sourceLabel!);
+  });
+
   test('search opens each page margin beside its band, and an edit reaches the preview and the ribbon', async ({
     page,
   }) => {

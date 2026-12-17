@@ -2,8 +2,8 @@ use std::collections::HashMap;
 
 use crate::error::SpecError;
 use crate::model::{
-    NodeId, PhysicalBook, Project, ProjectSource, Work, bounds::MAX_PAGE_SUBTITLE_CHARS,
-    validate_text_field,
+    LayoutSpec, NodeId, PhysicalBook, Project, ProjectSource, Work,
+    bounds::MAX_PAGE_SUBTITLE_CHARS, validate_text_field,
 };
 
 pub(crate) fn active_pattern(books: &[PhysicalBook]) -> Option<&str> {
@@ -13,26 +13,29 @@ pub(crate) fn active_pattern(books: &[PhysicalBook]) -> Option<&str> {
 }
 
 /// A partition has one pattern and any number of literal overrides. Resolve group
-/// names once for the whole partition, only for patterns that use them.
+/// names once for each book language, only for patterns that use them.
 pub(super) struct Pattern<'a> {
+    work: &'a Work,
     text: &'a str,
     total: String,
     groups: HashMap<NodeId, NodeId>,
-    titles: HashMap<NodeId, String>,
+    edited_titles: HashMap<NodeId, String>,
+    titles: HashMap<Option<String>, HashMap<NodeId, String>>,
 }
 
 impl<'a> Pattern<'a> {
-    pub(super) fn new(work: &Work, text: &'a str, total: usize) -> Result<Self, SpecError> {
+    pub(super) fn new(work: &'a Work, text: &'a str, total: usize) -> Result<Self, SpecError> {
         validate_text_field(text, "split.subtitle_pattern", MAX_PAGE_SUBTITLE_CHARS)?;
         let mut pattern = Self {
+            work,
             text,
             total: total.to_string(),
             groups: HashMap::new(),
+            edited_titles: HashMap::new(),
             titles: HashMap::new(),
         };
         if text.contains("{volume}") {
-            pattern.titles = work.resolved_titles();
-            for (id, trail) in work.resolved_ancestor_containers_map(&pattern.titles) {
+            for (id, trail) in work.ancestor_containers_map() {
                 if let Some((outer, _)) = trail.first() {
                     pattern.groups.insert(id, *outer);
                 }
@@ -45,12 +48,24 @@ impl<'a> Pattern<'a> {
         Ok(pattern)
     }
 
-    pub(super) fn render(&self, index: usize, ids: &[NodeId]) -> Result<Option<String>, SpecError> {
-        let group = ids
-            .iter()
-            .find_map(|id| self.groups.get(id))
-            .and_then(|id| self.titles.get(id))
-            .map_or("", String::as_str);
+    pub(super) fn render(
+        &mut self,
+        index: usize,
+        ids: &[NodeId],
+        layout: &LayoutSpec,
+    ) -> Result<Option<String>, SpecError> {
+        let group = match ids.iter().find_map(|id| self.groups.get(id)) {
+            Some(id) => match self.edited_titles.get(id) {
+                Some(title) => title,
+                None => self
+                    .titles
+                    .entry(layout.language().map(str::to_owned))
+                    .or_insert_with(|| self.work.resolved_titles_for(layout))
+                    .get(id)
+                    .map_or("", String::as_str),
+            },
+            None => "",
+        };
         // Bound archived titles before a repeated {volume} can multiply their size.
         validate_text_field(group, "split.subtitle", MAX_PAGE_SUBTITLE_CHARS)?;
         let line = self
@@ -75,7 +90,7 @@ pub(crate) fn revised_lines(
         return Ok(Vec::new());
     };
     let mut pattern = Pattern::new(work, text, books.len())?;
-    pattern.titles.extend(edited_titles);
+    pattern.edited_titles = edited_titles;
     let mut lines = Vec::new();
     for (index, book) in books.iter().enumerate() {
         if let Some(source) = &book.subtitle_pattern {
@@ -84,10 +99,27 @@ pub(crate) fn revised_lines(
                     "physical books must share one subtitle pattern".into(),
                 ));
             }
-            lines.push((index, pattern.render(index, &book.node_ids)?));
+            lines.push((index, pattern.render(index, &book.node_ids, &book.layout)?));
         }
     }
     Ok(lines)
+}
+
+/// One book's generated line after its settings change, or `None` when its subtitle is its own.
+pub(crate) fn line_after(
+    work: &Work,
+    books: &[PhysicalBook],
+    changed: &PhysicalBook,
+) -> Result<Option<Option<String>>, SpecError> {
+    let (Some(text), Some(index)) = (
+        changed.subtitle_pattern.as_deref(),
+        books.iter().position(|book| book.id == changed.id),
+    ) else {
+        return Ok(None);
+    };
+    Pattern::new(work, text, books.len())?
+        .render(index, &changed.node_ids, &changed.layout)
+        .map(Some)
 }
 
 pub(crate) fn refresh(work: &Work, books: &mut [PhysicalBook]) -> Result<(), SpecError> {

@@ -94,6 +94,7 @@ export type AccentTargetLink = keyof typeof ACCENT_TARGET_LINKS;
  * // AccentTargets::default)
  */
 export const BOOK_OPTIONS_ENUM_DEFAULTS = {
+  language: null,
   chapter_start: 'recto',
   chapter_heading_style: 'centered',
   chapter_heading_font: null,
@@ -352,6 +353,15 @@ export function hasBookContainers(nodes: readonly NodeSummary[]): boolean {
     if (n.children.length > 0 && hasBookContainers(n.children)) return true;
   }
   return false;
+}
+
+/**
+ * True while the Contents heading is the default, which core prints in the book's language.
+ * // mirrors crates/quire-core/src/model/layout.rs (TocConfig::effective_title)
+ */
+export function usesDefaultTocTitle(title: string): boolean {
+  const text = title.trim();
+  return !text || text === BOOK_OPTIONS_ENUM_DEFAULTS.toc.title;
 }
 
 /** Highest outline level present in `toc_preview` (0 when empty). */

@@ -193,6 +193,9 @@ pub const SHEET_MARGIN_MAX_MM: f64 = 40.0;
 
 pub const PAPER_CALIPER_MIN_MM: f64 = 0.04;
 pub const PAPER_CALIPER_MAX_MM: f64 = 0.4;
+/// Stock a preview can try out. It is wider than what a book stores, for paper still being chosen.
+pub const PREVIEW_CALIPER_MIN_MM: f64 = 0.01;
+pub const PREVIEW_CALIPER_MAX_MM: f64 = 2.0;
 
 pub const SEWING_STATIONS_MIN: usize = 2;
 pub const SEWING_STATIONS_DEFAULT: usize = 5;
@@ -379,6 +382,8 @@ pub struct ImpositionBounds {
     pub front_flyleaves: IntBound,
     pub back_flyleaves: IntBound,
     pub paper_caliper_mm: NumericBound,
+    /// Range `preview_imposition` accepts. Only `paper_caliper_mm` can be saved.
+    pub preview_caliper_mm: NumericBound,
     pub default_sewing_mode: super::SewingMarksMode,
     pub default_sewing_style: super::SewingMarkStyle,
     pub sewing_stations: IntBound,
@@ -733,6 +738,11 @@ impl ContractBounds {
                 paper_caliper_mm: NumericBound {
                     min: PAPER_CALIPER_MIN_MM,
                     max: PAPER_CALIPER_MAX_MM,
+                    default: DEFAULT_PAPER_CALIPER_MM,
+                },
+                preview_caliper_mm: NumericBound {
+                    min: PREVIEW_CALIPER_MIN_MM,
+                    max: PREVIEW_CALIPER_MAX_MM,
                     default: DEFAULT_PAPER_CALIPER_MM,
                 },
                 default_sewing_mode: super::SewingMarksMode::None,

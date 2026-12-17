@@ -547,13 +547,13 @@ pub(super) fn collect_content_warnings(
         scan.scan_str(author, false);
     }
     if book.toc.enabled {
-        let toc_title = book.toc.effective_title(work.effective_language());
+        let toc_title = book.toc.effective_title(work.language_for(&book.layout));
         scan.scan_str(toc_title, false);
         if let Some(ref mut hg) = heading_glyphs {
             hg.scan_str(fonts, toc_title);
         }
     }
-    let resolved_titles = work.resolved_titles();
+    let resolved_titles = work.resolved_titles_for(&book.layout);
     let text = FontScanText::new(
         work,
         &resolved_titles,
@@ -675,7 +675,7 @@ pub(super) fn collect_content_warnings(
         }
     }
 
-    let eff_lang = work.effective_language().unwrap_or("");
+    let eff_lang = work.language_for(layout).unwrap_or("");
     if !is_rtl_language(eff_lang)
         && layout.text_direction == TextDirection::Ltr
         && scan.rtl_letters >= 50

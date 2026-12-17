@@ -70,9 +70,6 @@ function warningTopic(warn: InspectorWarning, { t }: WarningI18n): string | unde
     case 'svg_ignores_raster_settings':
     case 'plate_caption_long':
       return t('images.openGallery');
-    case 'epub_language_mismatch':
-    case 'combine_language_mismatch':
-      return t('settings.language');
     case 'book_rtl_direction_mismatch':
       return t('palette.cmd.textDirection.beacon');
     case 'split_container_exceeded':

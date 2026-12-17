@@ -5,7 +5,13 @@ import { warningActionsFor } from '@/features/panels/inspectorWarnings';
 import { defaultTranslator } from '@/i18n';
 import { walkShownFields } from '@/ui/options/useOptionsState';
 import { makeTestVolumeSettings, TEST_CONTRACT_BOUNDS } from '@/state/store/testFixtures';
-import { type BookOptionsField, toTypographyPatch } from './bookOptions.options';
+import {
+  AUTO_LANGUAGE,
+  type BookOptionsField,
+  languageOptions,
+  toTypographyPatch,
+} from './bookOptions.options';
+import type { BookLanguage } from '@/client/types';
 import {
   extractCoreStructKeys,
   verifyOptionsBounds,
@@ -30,7 +36,7 @@ const noopText = {
   cancel: () => {},
 };
 
-function makeBookSections(bookHasGroups = false) {
+function makeBookSections(bookHasGroups = false, language = makeTestVolumeSettings().language ?? null) {
   const settings = makeTestVolumeSettings();
   const values: BookOptionsFormValues = { ...settings.layout, toc: settings.toc };
   const sections = buildBookOptionsSections({
@@ -40,6 +46,9 @@ function makeBookSections(bookHasGroups = false) {
     initialsByLetter: { A: 'initial-A' },
     artworkDiagnostics: [],
     defaultChapterLabel: { before: 'Chapter ', after: '' },
+    defaultTocTitle: 'Contents',
+    language,
+    locale: 'en',
     bookHasGroups,
     maxTocLevel: 2,
     customPageCount: 1,
@@ -56,6 +65,9 @@ function makeBookSections(bookHasGroups = false) {
   walkShownFields(sections, values, ({ field }) => fields.set(field.id, field));
   return { sections, values, fields };
 }
+
+const languageField = (language: BookLanguage) =>
+  makeBookSections(false, language).fields.get('language')!;
 
 describe('Book Options definition contract', () => {
   it.each([false, true])('keeps a pending heading out of independent Contents choices (groups %s)', (grouped) => {
@@ -150,6 +162,56 @@ describe('Book Options definition contract', () => {
     expect(violations).toEqual([]);
   });
 
+  it('names every offered language, keeps a stored tag, and returns Auto to core as null', () => {
+    const language = makeTestVolumeSettings().language!;
+    for (const locale of ['en', 'pt-BR', 'es', 'fr', 'de']) {
+      const options = languageOptions(language, 'grc', locale, (k) => k);
+      expect(options[0].value).toBe(AUTO_LANGUAGE);
+      expect(options.slice(1).map((o) => o.value).sort()).toEqual(['grc', ...language.choices].sort());
+      expect(options.filter((o) => o.label === o.value)).toEqual([]);
+      const labels = options.slice(1).map((o) => String(o.label));
+      expect(labels).toEqual([...labels].sort((a, b) => a.localeCompare(b, locale)));
+    }
+    const { values, fields } = makeBookSections();
+    const field = fields.get('language')!;
+    expect(field.nullOptionValue).toBe(AUTO_LANGUAGE);
+    expect(toTypographyPatch(values, { language: null })).toEqual({ language: null });
+  });
+
+  it('says when the language is a guess, has no word breaks, or changes nothing in the preview', () => {
+    const base = { ...makeTestVolumeSettings().language! };
+    const { values } = makeBookSections();
+    const contents = { ...values.toc, enabled: true, title: 'Contents' };
+    const notes = (language: BookLanguage, change: Partial<BookOptionsFormValues>) => {
+      const field = languageField(language);
+      return [field.note!({ ...values, ...change }) ?? []]
+        .flat()
+        .map((n) => n.testId!.replace('book-opt-reason-language-', ''));
+    };
+    const still = { toc: { ...contents, enabled: false } };
+    const unnamed = { ...base, detected: false };
+    const unbroken = { ...base, hyphenates: false };
+    expect(notes(base, still)).toEqual(['preview']);
+    expect(notes(unnamed, still)).toEqual(['unnamed', 'preview']);
+    expect(notes(unnamed, { ...still, language: 'pt' })).toEqual(['preview']);
+    expect(notes(unbroken, { ...still, hyphenate: true })).toEqual(['hyphens', 'preview']);
+    expect(notes(unbroken, { ...still, hyphenate: false })).toEqual(['preview']);
+    expect(notes(base, { toc: contents })).toEqual([]);
+    expect(notes(base, { toc: { ...contents, title: 'Stories' } })).toEqual(['preview']);
+    expect(notes(base, { ...still, chapter_label_mode: 'labeled_number' })).toEqual([]);
+    expect(notes(base, { ...still, chapter_label_mode: 'labeled_number', chapter_label_text: 'Tale' }))
+      .toEqual(['preview']);
+
+    const view = languageField(base).view as (v: BookOptionsFormValues, cur: string) => string | null;
+    const label = { chapter_label_mode: 'labeled_number' } as const;
+    expect(view({ ...values, ...still }, 'body')).toBeNull();
+    expect(view({ ...values, toc: contents }, 'chapter')).toBe('pages');
+    expect(view({ ...values, ...still, ...label }, 'pages')).toBe('chapter');
+    for (const cur of ['pages', 'chapter']) {
+      expect(view({ ...values, toc: contents, ...label }, cur)).toBeNull();
+    }
+  });
+
   it('matches every static enum select/segment option set against generated core enum unions', () => {
     const { sections, values } = makeBookSections();
     expect(
@@ -216,6 +278,7 @@ describe('Book Options definition contract', () => {
         ['[data-testid="select-page-direction"]', 'pages', 'pages'],
         ['[data-testid="switch-toc-enabled"]', 'pages', 'pages'],
         ['[data-testid="select-text-direction"]', 'pages', 'chapter'],
+        ['[data-testid="select-book-language"]', 'pages', 'pages'],
       ]),
     ).toEqual([]);
   });

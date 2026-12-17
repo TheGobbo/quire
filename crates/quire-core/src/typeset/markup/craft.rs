@@ -306,8 +306,8 @@ fn spelled_chapter_forms(lang: Option<&str>, ordinal: usize) -> Vec<String> {
     let mut out = Vec::new();
     let primary = lang.map(primary_lang_subtag).unwrap_or_default();
     match primary.as_str() {
-        "" | "en" | "eng" => english_spelled_forms(ordinal, &mut out),
-        "pt" | "por" => {
+        "" | "en" => english_spelled_forms(ordinal, &mut out),
+        "pt" => {
             const PT: &[&[&str]] = &[
                 &["um", "uma", "primeiro", "primeira", "1º", "1°"],
                 &["dois", "duas", "segundo", "segunda", "2º", "2°"],
@@ -332,7 +332,7 @@ fn spelled_chapter_forms(lang: Option<&str>, ordinal: usize) -> Vec<String> {
             ];
             push_small_table(PT, ordinal, &mut out);
         }
-        "es" | "spa" => {
+        "es" => {
             const ES: &[&[&str]] = &[
                 &["uno", "una", "primero", "primera", "primer", "1º", "1°"],
                 &["dos", "segundo", "segunda", "2º", "2°"],
@@ -357,7 +357,7 @@ fn spelled_chapter_forms(lang: Option<&str>, ordinal: usize) -> Vec<String> {
             ];
             push_small_table(ES, ordinal, &mut out);
         }
-        "fr" | "fra" | "fre" => {
+        "fr" => {
             const FR: &[&[&str]] = &[
                 &["un", "une", "premier", "première", "premiere", "1er"],
                 &["deux", "deuxième", "deuxieme", "second", "seconde", "2e"],
@@ -382,7 +382,7 @@ fn spelled_chapter_forms(lang: Option<&str>, ordinal: usize) -> Vec<String> {
             ];
             push_small_table(FR, ordinal, &mut out);
         }
-        "de" | "deu" | "ger" => {
+        "de" => {
             const DE: &[&[&str]] = &[
                 &["eins", "ein", "erste", "erstes", "erster"],
                 &["zwei", "zweite", "zweites", "zweiter"],
@@ -407,7 +407,7 @@ fn spelled_chapter_forms(lang: Option<&str>, ordinal: usize) -> Vec<String> {
             ];
             push_small_table(DE, ordinal, &mut out);
         }
-        "it" | "ita" => {
+        "it" => {
             const IT: &[&[&str]] = &[
                 &["uno", "una", "primo", "prima"],
                 &["due", "secondo", "seconda"],
@@ -432,7 +432,7 @@ fn spelled_chapter_forms(lang: Option<&str>, ordinal: usize) -> Vec<String> {
             ];
             push_small_table(IT, ordinal, &mut out);
         }
-        "nl" | "nld" | "dut" => {
+        "nl" => {
             const NL: &[&[&str]] = &[
                 &["een", "één", "eerste"],
                 &["twee", "tweede"],
@@ -457,7 +457,7 @@ fn spelled_chapter_forms(lang: Option<&str>, ordinal: usize) -> Vec<String> {
             ];
             push_small_table(NL, ordinal, &mut out);
         }
-        "ar" | "ara" => {
+        "ar" => {
             const AR: &[&[&str]] = &[
                 &["الأول", "الأولى", "أول", "واحد"],
                 &["الثاني", "الثانية", "ثاني", "اثنان"],
@@ -482,7 +482,7 @@ fn spelled_chapter_forms(lang: Option<&str>, ordinal: usize) -> Vec<String> {
             ];
             push_small_table(AR, ordinal, &mut out);
         }
-        "ru" | "rus" => {
+        "ru" => {
             const RU: &[&[&str]] = &[
                 &["первая", "первый", "один", "одна"],
                 &["вторая", "второй", "два", "две"],
@@ -507,7 +507,7 @@ fn spelled_chapter_forms(lang: Option<&str>, ordinal: usize) -> Vec<String> {
             ];
             push_small_table(RU, ordinal, &mut out);
         }
-        "pl" | "pol" => {
+        "pl" => {
             const PL: &[&[&str]] = &[
                 &["pierwszy", "pierwsza", "jeden"],
                 &["drugi", "druga", "dwa"],
@@ -532,7 +532,7 @@ fn spelled_chapter_forms(lang: Option<&str>, ordinal: usize) -> Vec<String> {
             ];
             push_small_table(PL, ordinal, &mut out);
         }
-        "he" | "heb" | "iw" => {
+        "he" => {
             const HE: &[&[&str]] = &[
                 &["ראשון", "הראשון", "א", "א'"],
                 &["שני", "השני", "ב", "ב'"],
@@ -557,12 +557,12 @@ fn spelled_chapter_forms(lang: Option<&str>, ordinal: usize) -> Vec<String> {
             ];
             push_small_table(HE, ordinal, &mut out);
         }
-        "ja" | "jpn" | "zh" | "zho" | "chi" => {
+        "ja" | "zh" => {
             if let Some(cjk) = cjk_numeral(ordinal) {
                 out.push(cjk);
             }
         }
-        "ko" | "kor" => {
+        "ko" => {
             const KO: &[&[&str]] = &[
                 &["일", "하나", "첫"],
                 &["이", "둘"],

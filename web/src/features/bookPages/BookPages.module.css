@@ -495,9 +495,14 @@
 }
 
 .overwriteText {
-  margin: 0;
+  display: grid;
+  gap: var(--q-space-2);
   font-size: var(--q-text-sm);
   color: var(--q-ink-secondary);
+}
+
+.overwriteText p {
+  margin: 0;
 }
 
 /* Footer */

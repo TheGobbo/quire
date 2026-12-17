@@ -1253,6 +1253,7 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
         return {
           preset_name: 'House Style',
           volumes_updated: [1],
+          kept: [],
           direction_applied: false,
           pdf_imposition_only: false,
           state_version: 2,

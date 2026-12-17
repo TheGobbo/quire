@@ -13,11 +13,12 @@ use crate::impose::{
 };
 pub use crate::model::layout::TocPatch;
 use crate::model::{
-    AccentTargetsPatch, AddedPage, AssetId, ChapterHeadingOrnamentPosition, ChapterHeadingStyle,
-    ChapterLabelMode, ChapterLabelWord, ChapterStart, ContractBounds, DropCapStyle, LayoutSpec,
-    NodeId, NodeKind, OpeningLeadIn, OpeningLeadInStyle, PageArtworkFramingPatch, PageDirection,
-    PageNumberPosition, PdfSourceInfo, ProjectCapabilities, RunningHeadRecto, SourceFormat,
-    SourceKind, SourceWritingMode, TextCase, TextDirection, TocConfig,
+    AccentTargetsPatch, AddedPage, AssetId, BookLanguage, ChapterHeadingOrnamentPosition,
+    ChapterHeadingStyle, ChapterLabelMode, ChapterLabelWord, ChapterStart, ContractBounds,
+    DropCapStyle, LayoutSpec, NodeId, NodeKind, OpeningLeadIn, OpeningLeadInStyle,
+    PageArtworkFramingPatch, PageDirection, PageNumberPosition, PdfSourceInfo, ProjectCapabilities,
+    RunningHeadRecto, SourceFormat, SourceKind, SourceWritingMode, TextCase, TextDirection,
+    TocConfig,
 };
 use crate::structure::{BookPageEntry, TocPreviewEntry, VolumeEstimate};
 use crate::typeset::{EndPageLines, TitlePageLines};
@@ -209,10 +210,17 @@ pub struct VolumeSettingsView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub end_page_lines: Option<EndPageLines>,
+    /// What sets this volume's language. Absent for PDF projects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub language: Option<BookLanguage>,
     /// The words the chapter label line prints around its numeral when no label text is set,
     /// in the book's language.
     #[serde(default = "default_chapter_label_word")]
     pub default_chapter_label: ChapterLabelWord,
+    /// Contents heading printed while `toc.title` is the default, in the book's language.
+    #[serde(default)]
+    pub default_toc_title: String,
     /// Ordered sequence of book pages (front blanks, title, contents, dividers, added pages, end,
     /// trailing blanks) in physical book order. Empty for PDF projects.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -372,6 +380,14 @@ pub struct TypographyPatch {
     pub leading_pt: Option<f64>,
     #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 10.0)))]
     pub indent_em: Option<f64>,
+    /// Book language as a BCP-47 tag (`null` uses the manuscript's own language).
+    #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(with = "Option<String>", description = "BCP-47 (null = source).")
+    )]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "string | null"))]
+    pub language: Option<Option<String>>,
     /// Base horizontal text direction (`"ltr"` or `"rtl"`).
     #[cfg_attr(feature = "schemars", schemars(description = ""))]
     pub text_direction: Option<TextDirection>,
@@ -388,19 +404,13 @@ pub struct TypographyPatch {
     /// Vertical padding in mm before chapters when `chapter_start='same_page'` (default: 12).
     #[cfg_attr(
         feature = "schemars",
-        schemars(
-            range(min = 0.0, max = 100.0),
-            description = "Same-page chapter gap in mm."
-        )
+        schemars(range(min = 0.0, max = 100.0), description = "Same-page chapter gap.")
     )]
     pub chapter_break_space_mm: Option<f64>,
     /// Top sink above chapter heading on fresh pages in mm (default: 14).
     #[cfg_attr(
         feature = "schemars",
-        schemars(
-            range(min = 0.0, max = 120.0),
-            description = "Top sink above heading in mm."
-        )
+        schemars(range(min = 0.0, max = 120.0), description = "Top sink above heading.")
     )]
     pub chapter_top_space_mm: Option<f64>,
     pub chapter_heading_style: Option<ChapterHeadingStyle>,
@@ -408,7 +418,7 @@ pub struct TypographyPatch {
     #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
     #[cfg_attr(
         feature = "schemars",
-        schemars(with = "Option<String>", description = "Heading font (null = body).")
+        schemars(with = "Option<String>", description = "null = body.")
     )]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "string | null"))]
     pub chapter_heading_font: Option<Option<String>>,
@@ -555,7 +565,7 @@ pub struct TypographyPatch {
     #[serde(default)]
     #[cfg_attr(
         feature = "schemars",
-        schemars(description = "Container NodeId -> framing patch (null resets).")
+        schemars(description = "Container NodeId -> patch (null resets).")
     )]
     #[cfg_attr(
         feature = "ts-rs",
@@ -598,7 +608,7 @@ pub struct TypographyPatch {
     #[serde(default)]
     #[cfg_attr(
         feature = "schemars",
-        schemars(description = "NodeId -> chapter override patch (null removes).")
+        schemars(description = "NodeId -> patch (null removes).")
     )]
     #[cfg_attr(
         feature = "ts-rs",

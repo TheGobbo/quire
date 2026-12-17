@@ -146,7 +146,7 @@ const SCRIPTS: &[ScriptProfile] = &[
             &[(0x0590, 0x05FF), (0xFB1D, 0xFB4F)],
             'ש',
         )),
-        &["he", "heb", "iw", "yi", "yid"],
+        &["he", "yi"],
         &[
             "Noto Serif Hebrew",
             "Noto Sans Hebrew",
@@ -166,7 +166,7 @@ const SCRIPTS: &[ScriptProfile] = &[
             ],
             'ب',
         ))),
-        &["ar", "ara", "fa", "fas", "per", "ur", "urd"],
+        &["ar", "fa", "ur"],
         &[
             "Noto Naskh Arabic",
             "Noto Kufi Arabic",
@@ -191,7 +191,7 @@ const SCRIPTS: &[ScriptProfile] = &[
             &[(0x0900, 0x097F), (0xA8E0, 0xA8FF), (0x11B00, 0x11B5F)],
             'क',
         )),
-        &["hi", "hin", "mr", "mar", "sa", "san", "ne", "nep"],
+        &["hi", "mr", "sa", "ne", "nep"],
         &[
             "Noto Serif Devanagari",
             "Noto Sans Devanagari",
@@ -200,7 +200,7 @@ const SCRIPTS: &[ScriptProfile] = &[
     ),
     langs(
         connected(profile(Script::Bengali, &[(0x0980, 0x09FF)], 'ক')),
-        &["bn", "ben"],
+        &["bn"],
         &[
             "Noto Serif Bengali",
             "Noto Sans Bengali",
@@ -211,7 +211,7 @@ const SCRIPTS: &[ScriptProfile] = &[
     connected(profile(Script::Gurmukhi, &[(0x0A00, 0x0A7F)], 'ਕ')),
     langs(
         profile(Script::Thai, &[(0x0E00, 0x0E7F)], 'ก'),
-        &["th", "tha"],
+        &["th"],
         &[
             "Noto Serif Thai",
             "Noto Looped Thai",
@@ -227,7 +227,7 @@ const SCRIPTS: &[ScriptProfile] = &[
             &[(0x1100, 0x11FF), (0x3130, 0x318F), (0xAC00, 0xD7AF)],
             '한',
         ),
-        &["ko", "kor"],
+        &["ko"],
         &[
             "Noto Serif CJK KR",
             "Noto Sans CJK KR",
@@ -303,7 +303,7 @@ const SCRIPTS: &[ScriptProfile] = &[
                 ],
                 '中',
             ),
-            &["zh", "zho", "chi"],
+            &["zh"],
             &[
                 "Noto Serif CJK SC",
                 "Noto Serif CJK JP",
@@ -320,7 +320,7 @@ const SCRIPTS: &[ScriptProfile] = &[
             &[(0x3040, 0x309F), (0x30A0, 0x30FF), (0x31F0, 0x31FF)],
             'あ',
         ),
-        &["ja", "jpn"],
+        &["ja"],
         &[
             "Noto Serif CJK JP",
             "Noto Sans CJK JP",
@@ -719,7 +719,7 @@ impl<'a> FontScanText<'a> {
         let ordinals = self.ordinals.get_or_init(|| chapter_ordinals(self.work));
         chapter_label(
             layout,
-            self.work.effective_language(),
+            self.work.language_for(layout),
             *ordinals.get(&node.id)?,
             self.title(node),
         )
@@ -737,7 +737,7 @@ pub(crate) fn volume_archive_fallbacks(
 ) -> Vec<String> {
     let base = resolve_font_list_families(
         &[book.layout.font_family.trim()],
-        text.work.effective_language(),
+        text.work.language_for(&book.layout),
         Some(fonts),
         &ext_b_samples(nodes, summary.map(|s| &s.raw_ext_b)),
     );
@@ -765,7 +765,7 @@ fn scan_volume_fallbacks(
     include_used_base_fallbacks: bool,
 ) -> Vec<String> {
     let work = text.work;
-    let variant = work.effective_language().and_then(cjk_variant);
+    let variant = work.language_for(&book.layout).and_then(cjk_variant);
     fn add_covered_family(
         fonts: &FontRegistry,
         fam_lower: &str,
@@ -956,7 +956,7 @@ fn scan_volume_fallbacks(
         scan_str(a);
     }
     if book.toc.enabled {
-        scan_str(book.toc.effective_title(work.effective_language()));
+        scan_str(book.toc.effective_title(work.language_for(&book.layout)));
     }
     if book.layout.include_end_page {
         let end_lines = resolve_end_page_lines_for_work(work, book);
@@ -1360,7 +1360,7 @@ pub(crate) fn resolve_volume_font_stack<'a>(
     fonts: Option<&FontRegistry>,
     extra_primaries: &[&str],
 ) -> VolumeFontStack<'a> {
-    let eff_lang = text.work.effective_language();
+    let eff_lang = text.work.language_for(&book.layout);
     let printed_layout = with_loaded_optional_fonts(&book.layout, fonts);
     let body = printed_layout.font_family.trim();
     let ext_b_chars = collect_cjk_ext_b_chars(nodes);
@@ -1428,7 +1428,14 @@ pub fn str_contains_cjk(s: &str) -> bool {
     if s.is_ascii() {
         return false;
     }
-    s.chars().any(|ch| {
+    // Every range below starts at or above U+1100, whose UTF-8 form opens with 0xE1. A whole
+    // manuscript is checked after each settings change, so accented letters are never decoded.
+    let mut candidates = s
+        .bytes()
+        .enumerate()
+        .filter(|&(_, byte)| byte >= 0xE1)
+        .filter_map(|(at, _)| s[at..].chars().next());
+    candidates.any(|ch| {
         matches!(
             ch as u32,
             0x1100..=0x11FF
@@ -1598,7 +1605,8 @@ pub fn project_needs_cjk_fonts(project: &Project) -> bool {
         if str_contains_cjk(&vol.title)
             || vol.subtitle.as_deref().is_some_and(str_contains_cjk)
             || vol.author_line.as_deref().is_some_and(str_contains_cjk)
-            || str_contains_cjk(vol.toc.effective_title(work.effective_language()))
+            || vol.layout.language().is_some_and(is_cjk_language)
+            || str_contains_cjk(vol.toc.effective_title(work.language_for(&vol.layout)))
             || font_family_hints_cjk(&vol.layout.font_family)
             || vol
                 .layout
@@ -1662,6 +1670,11 @@ pub fn typography_patch_needs_cjk_fonts(patch: &TypographyPatch) -> bool {
         .font_family
         .as_deref()
         .is_some_and(font_family_hints_cjk)
+        || patch
+            .language
+            .as_ref()
+            .and_then(|o| o.as_deref())
+            .is_some_and(is_cjk_language)
         || patch
             .chapter_heading_font
             .as_ref()
@@ -2667,6 +2680,9 @@ mod tests {
         });
         check_mutation("layout.chapter_heading_font", |p| {
             p.volumes[0].layout.chapter_heading_font = Some("Yu Mincho".into());
+        });
+        check_mutation("layout.language", |p| {
+            p.volumes[0].layout.language = Some("zh-Hant".into());
         });
         check_mutation("layout.monospace_font", |p| {
             p.volumes[0].layout.monospace_font = Some("Noto Sans CJK SC".into());

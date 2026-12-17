@@ -936,21 +936,41 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await openOptionsSection(page, 'creep', 'impose-options-dialog');
     await expect(caliper).toHaveValue('0.107');
 
-    // Stack fields and caliper stay linked both ways; an out-of-range stack only alerts.
+    // Stack fields and caliper stay linked both ways. Stock a book cannot save is drawn as a trial.
     const stackSheets = page.getByTestId('input-caliper-stack-sheets');
     const stackMm = page.getByTestId('input-caliper-stack-mm');
     await expect(stackMm).toHaveValue('53.5');
+    await page.getByTestId('creep-mode-auto').click();
+    const creep = page.getByTestId('input-creep-mm');
+    const warnings = page.getByTestId('impose-options-warnings');
+    const figure = page.getByTestId('impose-options-preview').locator('[aria-busy="true"]');
+    await expect(creep).not.toHaveValue('0');
+    await expect(figure).toHaveCount(0);
+    const settled = async () => [await creep.inputValue(), await warnings.allInnerTexts()];
+    const book = await settled();
     await stackSheets.fill('100');
     await stackSheets.blur();
     await stackMm.fill('60');
     await stackMm.blur();
-    await expect(page.getByTestId('caliper-stack-error')).toBeVisible();
+    await expect(page.getByTestId('caliper-stack-note')).toContainText('0.04 to 0.40 mm');
     await expect(caliper).toHaveValue('0.107');
+    const trial = page.getByTestId('impose-preview-trial-caliper');
+    const creepCaption = page.getByTestId('impose-preview-caption');
+    await expect(trial).toContainText('0.60 mm');
+    const trialCreep = await creepCaption.innerText();
+    // The settings keep describing the book, whose paper has not changed.
+    expect(await settled()).toEqual(book);
+    await page.getByTestId('impose-preview-duplex').click();
+    await expect(trial).toBeHidden();
+    await page.getByTestId('impose-preview-creep-tab').click();
+    await expect(creepCaption).toHaveText(trialCreep);
     await stackSheets.fill('500');
     await stackSheets.blur();
     await stackMm.fill('51.5');
     await stackMm.blur();
-    await expect(page.getByTestId('caliper-stack-error')).toBeHidden();
+    await expect(page.getByTestId('caliper-stack-note')).toBeHidden();
+    await expect(trial).toBeHidden();
+    await expect(creepCaption).not.toHaveText(trialCreep);
     await expect(caliper).toHaveValue('0.103');
     await caliper.fill('0.104');
     await caliper.blur();

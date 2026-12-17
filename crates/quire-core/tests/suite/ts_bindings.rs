@@ -32,7 +32,8 @@ use quire_core::export::{
     ApplyPresetArgs, CraftPreset, ExportManuscriptArgs, ExportManuscriptFormat, ExportPresetArgs,
     ExportScope, InspectPresetArgs, ManuscriptExportReport, PresetAccentTargets, PresetApplied,
     PresetAssetRef, PresetDirectionSpec, PresetDropCapSpec, PresetExported, PresetImpositionSpec,
-    PresetInspection, PresetLayoutSpec, PresetPageArtworkFraming, PresetTocConfig,
+    PresetInspection, PresetKeptSettings, PresetLayoutSpec, PresetPageArtworkFraming,
+    PresetTocConfig,
 };
 use quire_core::images::{
     AssetBatchApplyReport, AssetBatchFileRange, AssetBatchRow, AssetBatchRowStatus,
@@ -53,7 +54,7 @@ use quire_core::impose::{
 use quire_core::library_rules::FontRemovalTargets;
 use quire_core::model::{
     AccentTargets, AccentTargetsPatch, AddedPage, AddedPageKind, AddedPagePosition, AddedPageStart,
-    AssetId, ChapterHeadingOrnamentPosition, ChapterHeadingStyle, ChapterLabelMode,
+    AssetId, BookLanguage, ChapterHeadingOrnamentPosition, ChapterHeadingStyle, ChapterLabelMode,
     ChapterLabelWord, ChapterOverride, ChapterOverrideBounds, ChapterStart, CompileBounds,
     CompileLimits, ContractBounds, DropCapStyle, EditBounds, ImageAlignment, ImageBounds,
     ImagePlacement, ImageRotation, ImageSpec, ImageSpecPatch, ImportBounds, ImpositionBounds,
@@ -134,6 +135,7 @@ fn render_core_ts() -> String {
     export_decl::<TitlePageLines>(&cfg, &mut out);
     export_decl::<EndPageLines>(&cfg, &mut out);
     export_decl::<ChapterLabelWord>(&cfg, &mut out);
+    export_decl::<BookLanguage>(&cfg, &mut out);
 
     // Layout & typography specs
     export_decl::<PageDirection>(&cfg, &mut out);
@@ -305,6 +307,7 @@ fn render_core_ts() -> String {
     export_decl::<ExportPresetArgs>(&cfg, &mut out);
     export_decl::<InspectPresetArgs>(&cfg, &mut out);
     export_decl::<PresetInspection>(&cfg, &mut out);
+    export_decl::<PresetKeptSettings>(&cfg, &mut out);
     export_decl::<ApplyPresetArgs>(&cfg, &mut out);
     export_decl::<PresetExported>(&cfg, &mut out);
     export_decl::<PresetApplied>(&cfg, &mut out);

@@ -2242,6 +2242,7 @@ impl QuireSession {
                 return Ok(PresetApplied {
                     preset_name: prepared.preset_name,
                     volumes_updated: Vec::new(),
+                    kept: prepared.kept,
                     direction_applied: prepared.direction_applied,
                     pdf_imposition_only: prepared.pdf_imposition_only,
                     state_version: self.state_version,
@@ -2279,6 +2280,7 @@ impl QuireSession {
             Ok(PresetApplied {
                 preset_name: prepared.preset_name,
                 volumes_updated: prepared.volumes_updated,
+                kept: prepared.kept,
                 direction_applied: prepared.direction_applied,
                 pdf_imposition_only: prepared.pdf_imposition_only,
                 state_version: self.state_version,

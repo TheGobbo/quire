@@ -7,6 +7,7 @@ import {
 import { matchedSheetPresetId, SHEET_PRESETS } from '@/client/sheetPresets';
 import type {
   ImpositionFormat,
+  ImpositionPreviewQuery,
   SewingMarksMode,
 } from '@/client/types';
 import { isSheetImpositionOnlyWarning } from '@/features/panels/inspectorWarnings';
@@ -20,6 +21,7 @@ import { QOptionsDialog, type QDialogActions, useBlurCommitField } from '@/ui';
 import { RotateCcw } from '@/ui/icons';
 import {
   caliperFromStack,
+  caliperStackNote,
   DEFAULT_PAPER_CALIPER_MM,
   DEFAULT_STACK_SHEETS,
   stackHeightForCaliper,
@@ -159,11 +161,15 @@ export function ImposeOptionsDialog() {
     }
     if (
       reset ||
-      caliperFromStack(stackMm, sheets, bounds.paper_caliper_mm)?.caliperMm !== caliperMm
+      caliperFromStack(stackMm, sheets, bounds)?.caliperMm !== caliperMm
     ) {
       setStackMm(stackHeightForCaliper(caliperMm, sheets, defaultCaliperMm));
     }
   }
+
+  // The creep figure can try out stock that a book cannot save. Every other view keeps the saved one.
+  const stackCalc = bounds ? caliperFromStack(stackMm, stackSheets, bounds) : null;
+  const trialCaliperMm = stackCalc?.range === 'preview' ? stackCalc.caliperMm : null;
 
   // Dirty guard intercepts close/Escape when either blur-commit field holds an invalid or refused
   // draft (valid drafts commit automatically on blur, Enter, section switch, and close).
@@ -257,23 +263,31 @@ export function ImposeOptionsDialog() {
   const [renderedView, setRenderedView] = useState<ImposePreviewTab>('signatures');
 
   const isCreep = renderedView === 'creep';
-  const livePreview = useImpositionPreview(
-    imposeOptionsOpen ? imp ?? null : null,
-    {
-      logical_pages: logicalPages,
-      source_page_w_mm: sourcePage?.trim_width_mm ?? null,
-      source_page_h_mm: sourcePage?.trim_height_mm ?? null,
-      upright_source: uprightSource,
-      caliper_mm: caliperMm,
-      margin_inner_mm: marginInnerMm,
-      margin_outer_mm: capabilities.can_typeset && layout ? layout.margin_outer_mm : null,
-      is_back: !isCreep && side === 'back',
-      sheet_target: isCreep ? 'innermost_of_largest' : innerSheet ? 'innermost' : undefined,
-      include_light_table: renderedView === 'duplex',
-    },
-    // Only the compiled book knows which versos and inserted leaves are blank.
-    pdf || compiledTotalPages ? activeVolumeId : undefined,
+  const previewQuery: ImpositionPreviewQuery = {
+    logical_pages: logicalPages,
+    source_page_w_mm: sourcePage?.trim_width_mm ?? null,
+    source_page_h_mm: sourcePage?.trim_height_mm ?? null,
+    upright_source: uprightSource,
+    caliper_mm: caliperMm,
+    margin_inner_mm: marginInnerMm,
+    margin_outer_mm: capabilities.can_typeset && layout ? layout.margin_outer_mm : null,
+    is_back: !isCreep && side === 'back',
+    sheet_target: isCreep ? 'innermost_of_largest' : innerSheet ? 'innermost' : undefined,
+    include_light_table: renderedView === 'duplex',
+  };
+  // Only the compiled book knows which versos and inserted leaves are blank.
+  const previewSource = pdf || compiledTotalPages ? activeVolumeId : undefined;
+  const livePreview = useImpositionPreview(imposeOptionsOpen ? imp ?? null : null, previewQuery, previewSource);
+  // Paper on trial changes only the Creep figure. Settings and warnings keep describing the book.
+  const onTrial = isCreep && trialCaliperMm !== null;
+  const trialPreview = useImpositionPreview(
+    imposeOptionsOpen && onTrial ? imp ?? null : null,
+    { ...previewQuery, caliper_mm: trialCaliperMm ?? caliperMm },
+    previewSource,
   );
+  const figurePreview = onTrial
+    ? { ...trialPreview, preview: trialPreview.preview ?? livePreview.preview }
+    : livePreview;
 
   const sheetsPerSig = livePreview.preview?.plan.sheets_per_sig.length
     ? livePreview.preview.plan.sheets_per_sig
@@ -395,8 +409,8 @@ export function ImposeOptionsDialog() {
       setStackMm(mm);
       setStackSheets(sheets);
       if (!bounds) return;
-      const calc = caliperFromStack(mm, sheets, bounds.paper_caliper_mm);
-      if (calc?.inRange && calc.caliperMm !== caliperMm) {
+      const calc = caliperFromStack(mm, sheets, bounds);
+      if (calc?.range === 'saved' && calc.caliperMm !== caliperMm) {
         stageImposition({ paper_caliper_mm: calc.caliperMm });
       }
     },
@@ -424,15 +438,7 @@ export function ImposeOptionsDialog() {
 
   const customSheetForced = editedPreset !== null && editedPreset === sheetPreset;
 
-  const stackCalc = caliperFromStack(stackMm, stackSheets, bounds.paper_caliper_mm);
-  const stackRangeError =
-    stackCalc && !stackCalc.inRange
-      ? t('impose.caliperStackRange', {
-          mm: formatNumber(stackCalc.caliperMm, 3, 3),
-          min: formatNumber(bounds.paper_caliper_mm.min, 2, 2),
-          max: formatNumber(bounds.paper_caliper_mm.max, 2, 2),
-        })
-      : null;
+  const stackNote = stackCalc && stackCalc.range !== 'saved' ? caliperStackNote(stackCalc, bounds, i18n) : null;
 
   const maxSewingStations = summary?.max_sewing_stations ?? bounds.sewing_stations.max;
   const effectiveBounds = {
@@ -459,7 +465,7 @@ export function ImposeOptionsDialog() {
     customSheetForced,
     stackSheets,
     stackMm,
-    stackRangeError,
+    stackNote,
     customSigsField,
     pageRangeField,
     t,
@@ -492,7 +498,7 @@ export function ImposeOptionsDialog() {
   const tutorialWantsMarks =
     tutorialStep !== null && STEPS[tutorialStep]?.id === 'impose';
 
-  const stale = renderedView !== 'signatures' && !livePreview.fresh && !livePreview.error;
+  const stale = renderedView !== 'signatures' && !figurePreview.fresh && !figurePreview.error;
 
   return (
     <QOptionsDialog<ImposeOptionsFormValues, ImposePreviewLink, ImposePreviewTab>
@@ -567,12 +573,15 @@ export function ImposeOptionsDialog() {
             ctx,
             imp,
             bounds: effectiveBounds,
-            preview: livePreview.preview,
-            previewError: livePreview.error,
-            onRetry: livePreview.retry,
+            preview: figurePreview.preview,
+            previewError: figurePreview.error,
+            onRetry: figurePreview.retry,
             summary,
             sheetsPerSig,
             caliperMm,
+            trialCaliper: trialCaliperMm !== null && stackNote
+              ? { mm: trialCaliperMm, tip: stackNote.text }
+              : null,
             side,
             onSideChange: setSide,
             innerSheet,

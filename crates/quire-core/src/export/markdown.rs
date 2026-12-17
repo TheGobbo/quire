@@ -745,7 +745,7 @@ fn export_markdown_with_budget(
         selection.title
     };
     let lang = work
-        .effective_language()
+        .language_for(selection.layout)
         .map(str::trim)
         .filter(|s| !s.is_empty());
     let containerized = has_containers(&selection.nodes);

@@ -643,6 +643,25 @@ pub fn preview_chapter_window(
     )
 }
 
+/// The book a chapter preview typesets: `node_id` alone, in `book`'s settings. The crash record of
+/// a preview reads its fonts from the same book, so it names every font the preview can use.
+pub(crate) fn chapter_preview_book(book: &PhysicalBook, node_id: NodeId) -> PhysicalBook {
+    let mut layout = book.layout.clone();
+    layout.include_title_page = false;
+    PhysicalBook {
+        id: book.id,
+        title: book.title.clone(),
+        subtitle: book.subtitle.clone(),
+        subtitle_pattern: book.subtitle_pattern.clone(),
+        author_line: book.author_line.clone(),
+        node_ids: vec![node_id],
+        toc: Default::default(),
+        layout,
+        imposition: book.imposition.clone(),
+        paper_caliper_mm: book.paper_caliper_mm,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn preview_chapter_window_with_cache(
     work: &Work,
@@ -662,21 +681,7 @@ pub(crate) fn preview_chapter_window_with_cache(
         return Err(TypesetError::NoFonts);
     }
 
-    let mut preview_layout = book.layout.clone();
-    preview_layout.include_title_page = false;
-
-    let mut preview_book = PhysicalBook {
-        id: book.id,
-        title: book.title.clone(),
-        subtitle: book.subtitle.clone(),
-        subtitle_pattern: book.subtitle_pattern.clone(),
-        author_line: book.author_line.clone(),
-        node_ids: vec![node.id],
-        toc: Default::default(),
-        layout: preview_layout,
-        imposition: book.imposition.clone(),
-        paper_caliper_mm: book.paper_caliper_mm,
-    };
+    let mut preview_book = chapter_preview_book(book, node.id);
 
     // Guard against giant monolithic single-chapter EPUBs (e.g. a 2.7M-word XHTML or a paragraph
     // packed with 10,000-character words) so `preview_chapter` never OOMs, while preserving exact
@@ -846,7 +851,7 @@ pub(crate) fn preview_chapter_window_with_cache(
         asset_cache,
     );
 
-    let display_title = work.resolved_node_title(node.id);
+    let display_title = work.resolved_node_title(node.id, work.language_for(&book.layout));
     // Never spend preview pages on outer Volume/Part half-title dividers; preview the chapter itself.
     let zero_heading_tracking = volume_zero_heading_tracking(work, book)
         || display_title.chars().any(is_cursive_joining_char);
@@ -1089,7 +1094,8 @@ pub(crate) fn preview_divider_page_with_cache(
         asset_cache,
     );
 
-    let container_display_title = work.resolved_node_title(container.id);
+    let container_display_title =
+        work.resolved_node_title(container.id, work.language_for(&book.layout));
     let depth = (work.ancestor_containers(container.id).len() + 1).min(2);
     let zero_heading_tracking = volume_zero_heading_tracking(work, book)
         || container_display_title.chars().any(is_cursive_joining_char);
@@ -1694,7 +1700,7 @@ fn compile_document_with_cache(
     }
 
     let node_map = work.node_map();
-    let resolved_titles = work.resolved_titles();
+    let resolved_titles = work.resolved_titles_for(&book.layout);
     let expanded_ids = crate::model::Work::expand_node_ids_with_map(&book.node_ids, &node_map)
         .unwrap_or_else(|_| book.node_ids.clone());
     let mut titles_by_id: HashMap<NodeId, String> = HashMap::with_capacity(expanded_ids.len());

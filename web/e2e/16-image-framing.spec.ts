@@ -358,6 +358,57 @@ test('a drag belongs to the artwork in view even if a peer replaces it before co
   await peer.close();
 });
 
+test('replacing artwork two pages share says which framing resets, and Undo brings it back', async ({ page }) => {
+  const id = (name: string) => page.getByTestId(name);
+  const framings = async () => {
+    await id('book-pages-close').click();
+    await id('ribbon-tab-file').click();
+    const [archive] = await Promise.all([page.waitForEvent('download'), id('ribbon-export-archive').click()]);
+    const files = extractZipEntries(await readDownloadBuffer(archive));
+    const { title_page_framing, end_page_framing } =
+      JSON.parse(files.find((f) => f.name === 'project.json')!.data.toString()).volumes[0].layout;
+    return { title: title_page_framing?.zoom ?? 1, end: end_page_framing?.zoom ?? 1 };
+  };
+  const openPages = async (card: 'title' | 'end') => {
+    await id('ribbon-tab-edit').click();
+    await id('ribbon-book-pages').click();
+    await id(`book-pages-card-${card}`).click();
+    await id('book-pages-tab-artwork').click();
+  };
+  const plate = { name: 'shared.png', mimeType: 'image/png', buffer: buildSamplePng(640, 320) };
+  const scale = id('page-design-scale-input');
+  const prompt = id('page-design-overwrite-confirm');
+
+  await openStudio(page);
+  await importEpubFromWelcome(page, 'shared.epub', buildSampleEpub({ title: 'Shared plate' }), 'Shared plate');
+  await openPages('title');
+  await id('page-design-file-input').setInputFiles(plate);
+  await expect(scale).toHaveValue('100');
+  // Neither a saved framing nor another page is affected yet, so the prompt names neither.
+  await id('page-design-file-input').setInputFiles(plate);
+  await expect(prompt.locator('p')).toHaveCount(1);
+  await prompt.getByRole('button', { name: 'Cancel' }).click();
+  await expect(prompt).toBeHidden();
+  await scale.fill('150');
+  await scale.press('Enter');
+  await id('book-pages-card-end').click();
+  await id('page-design-artwork-select').click();
+  await page.getByRole('option', { name: /shared/ }).click();
+  await scale.fill('130');
+  await scale.press('Enter');
+  expect(await framings()).toEqual({ title: 1.5, end: 1.3 });
+
+  await openPages('title');
+  await id('page-design-file-input').setInputFiles(plate);
+  await expect(prompt).toContainText('This page\'s framing resets, even for the same image.');
+  await expect(prompt).toContainText('Other pages with this image keep their framing.');
+  await id('confirm-page-design-overwrite').click();
+  await expect(scale).toHaveValue('100');
+  expect(await framings()).toEqual({ title: 1, end: 1.3 });
+  await id('btn-undo').click();
+  expect(await (async () => { await openPages('title'); return framings(); })()).toEqual({ title: 1.5, end: 1.3 });
+});
+
 test('page artwork uses the printed SVG ratio for fields, frame and drag at every preview scale', async ({ page }) => {
   const id = (name: string) => page.getByTestId(name);
   await openStudio(page);
@@ -443,8 +494,226 @@ test('a narrow plate crop moves in opposite directions on the source and the pri
   expect(await savedOffset()).toMatchObject({ offset_x: 0, offset_y: -1 });
 });
 
+test('zooming an illustration scrolls it under its tools and never changes the printed crop', async ({ page }) => {
+  const id = (name: string) => page.getByTestId(name);
+  await openStudio(page, { width: 1366, height: 768 });
+  await importEpubFromWelcome(page, 'zoom.epub', buildSampleEpub({
+    illustration: buildSamplePng(900, 700),
+  }), 'The Bindery Chronicles');
+  await id('ribbon-tab-edit').click();
+  await id('ribbon-open-images').click();
+  await dismissVisibleNotices(page);
+  const viewport = id('image-viewport');
+  const pill = id('image-preview-zoom-pill');
+  const readout = pill.getByTestId('zoom-readout');
+  const crop = id('image-crop-px');
+  // Each tool around the figure must receive a press at its centre, whatever the artwork does.
+  const coveredTools = () => id('image-stage-surface').evaluate((figure) => {
+    const stage = figure.closest('[data-q-slot="options-stage"]')!;
+    return Array.from(stage.querySelectorAll<HTMLElement>('button')).filter((tool) => {
+      const r = tool.getBoundingClientRect();
+      if (!r.width) return false;
+      const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+      return !tool.contains(hit);
+    }).map((tool) => tool.getAttribute('aria-label') ?? tool.innerText);
+  });
+
+  for (const view of ['image', 'page'] as const) {
+    await id(`image-tab-${view}`).click();
+    const art = id(view === 'image' ? 'image-crop-frame' : 'image-page-preview');
+    await expect(readout).toHaveText('100%');
+    await expect(viewport).not.toHaveAttribute('data-can-pan');
+    const printed = view === 'image' ? await crop.innerText() : null;
+
+    // Ctrl + wheel keeps the point under the pointer, as on the Spread and Sheets canvases.
+    const fitted = (await art.boundingBox())!;
+    const x = Math.round(fitted.x + fitted.width * 0.4);
+    const y = Math.round(fitted.y + fitted.height * 0.45);
+    await page.mouse.move(x, y);
+    await page.keyboard.down('Control');
+    for (let i = 0; i < 4; i++) {
+      const before = await readout.innerText();
+      await page.mouse.wheel(0, -120);
+      await expect(readout).not.toHaveText(before);
+    }
+    await page.keyboard.up('Control');
+    await expect(viewport).toHaveAttribute('data-can-pan', '');
+    const zoomed = (await art.boundingBox())!;
+    expect((x - zoomed.x) / zoomed.width).toBeCloseTo(0.4, 1);
+    expect((y - zoomed.y) / zoomed.height).toBeCloseTo(0.45, 1);
+    expect(await coveredTools()).toEqual([]);
+
+    // A drag on paper, or on a crop with nowhere to go, moves the viewport and nothing else.
+    const free = view === 'image' ? { x, y } : await art.evaluate((paper) => {
+      const clip = paper.closest('[data-testid="image-viewport"]')!.getBoundingClientRect();
+      const p = paper.getBoundingClientRect();
+      for (let y = clip.top + 40; y < clip.bottom - 70; y += 6) {
+        for (let x = Math.max(clip.left, p.left) + 60; x < Math.min(clip.right, p.right) - 60; x += 6) {
+          const hit = document.elementFromPoint(x, y);
+          if (hit && paper.contains(hit) && !hit.closest('[data-link="crop"]')) return { x, y };
+        }
+      }
+      throw new Error('no bare paper in view');
+    });
+    await page.mouse.move(free.x, free.y);
+    await page.mouse.down();
+    await page.mouse.move(free.x + 24, free.y + 18, { steps: 4 });
+    await expect(viewport).toHaveAttribute('data-panning', '');
+    await page.mouse.up();
+    const panned = (await art.boundingBox())!;
+    expect(panned.x - zoomed.x).toBeCloseTo(24, 0);
+    expect(panned.y - zoomed.y).toBeCloseTo(18, 0);
+    if (printed !== null) await expect(crop).toHaveText(printed);
+
+    // The buttons zoom about the middle and stop at the largest step.
+    while (await pill.getByTestId('btn-zoom-in').isEnabled()) await pill.getByTestId('btn-zoom-in').click();
+    expect(await coveredTools()).toEqual([]);
+    await pill.getByTestId('btn-zoom-width').click();
+    expect(await viewport.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    await pill.getByTestId('btn-zoom-fit').click();
+    await expect(viewport).not.toHaveAttribute('data-can-pan');
+    const refitted = (await art.boundingBox())!;
+    for (const side of ['x', 'y', 'width', 'height'] as const) {
+      expect(refitted[side]).toBeCloseTo(fitted[side], 0);
+    }
+  }
+
+  // Every side handle can scroll clear of the page thumbnail, and the thumbnail of the scrollbar.
+  await id('image-tab-image').click();
+  const inset = id('image-page-inset');
+  const east = id('image-crop-handle-e');
+  while (await pill.getByTestId('btn-zoom-in').isEnabled()) {
+    await pill.getByTestId('btn-zoom-in').click();
+    await viewport.evaluate((el) => { el.scrollLeft = el.scrollWidth; });
+    const [handle, thumb, clip] = [await east.boundingBox(), await inset.boundingBox(), await viewport.boundingBox()];
+    expect(handle!.x + handle!.width).toBeLessThanOrEqual(thumb!.x);
+    expect(thumb!.x + thumb!.width).toBeLessThanOrEqual(clip!.x + clip!.width - 7);
+  }
+
+  // Turning the picture while zoomed keeps its middle in the middle.
+  const offCentre = () => viewport.evaluate((el) => [
+    el.scrollLeft - (el.scrollWidth - el.clientWidth) / 2, el.scrollTop - (el.scrollHeight - el.clientHeight) / 2,
+  ]);
+  const turned = async () => {
+    const box = (await id('image-crop-frame').boundingBox())!;
+    return box.width < box.height;
+  };
+  await pill.getByTestId('btn-zoom-fit').click();
+  for (let i = 0; i < 4; i++) await pill.getByTestId('btn-zoom-in').click();
+  await page.getByRole('button', { name: 'Rotate 90° right' }).click();
+  await expect.poll(turned).toBe(true);
+  for (const off of await offCentre()) expect(Math.abs(off)).toBeLessThanOrEqual(2);
+  await page.getByRole('button', { name: 'Rotate 90° left' }).click();
+  await expect.poll(turned).toBe(false);
+  for (const off of await offCentre()) expect(Math.abs(off)).toBeLessThanOrEqual(2);
+  await pill.getByTestId('btn-zoom-fit').click();
+
+  // The same zoomed picture: dragging a corner crops, dragging the crop moves it, neither scrolls.
+  await pill.getByTestId('btn-zoom-in').click();
+  await pill.getByTestId('btn-zoom-in').click();
+  const scroll = () => viewport.evaluate((el) => [el.scrollLeft, el.scrollTop]);
+  await viewport.evaluate((el) => { el.scrollTo(el.scrollWidth, el.scrollHeight); });
+  const atCorner = await scroll();
+  const corner = (await id('image-crop-handle-se').boundingBox())!;
+  const full = await crop.innerText();
+  await page.mouse.move(corner.x + corner.width / 2, corner.y + corner.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(corner.x - 80, corner.y - 60, { steps: 5 });
+  await page.mouse.up();
+  await expect(crop).not.toHaveText(full);
+  expect(await scroll()).toEqual(atCorner);
+  const size = await crop.innerText();
+  const frame = (await id('image-crop-frame').boundingBox())!;
+  const inside = (await viewport.boundingBox())!;
+  const grab = { x: inside.x + inside.width / 2, y: inside.y + inside.height / 2 };
+  await page.mouse.move(grab.x, grab.y);
+  await page.mouse.down();
+  await page.mouse.move(grab.x + 20, grab.y + 15, { steps: 4 });
+  await page.mouse.up();
+  const moved = (await id('image-crop-frame').boundingBox())!;
+  expect(moved.x - frame.x).toBeGreaterThan(10);
+  expect(moved.y - frame.y).toBeGreaterThan(5);
+  await expect(crop).toHaveText(size);
+  expect(await scroll()).toEqual(atCorner);
+});
+
 test.describe('Illustrations on a short touch screen', () => {
   test.use({ hasTouch: true });
+
+  test('a fitted picture keeps its corner grips clear of the tools on every phone', async ({ page }) => {
+    const id = (name: string) => page.getByTestId(name);
+    await openStudio(page, { width: 320, height: 568 });
+    await importEpubFromWelcome(page, 'plate.epub', buildSampleEpub({
+      illustration: buildSamplePng(900, 700), chapters: 1, paragraphsPerChapter: 2,
+    }));
+    await id('ribbon-tab-edit').click();
+    await id('ribbon-open-images').click();
+    await id('image-tab-image').click();
+    for (const [width, height] of [[320, 568], [360, 640], [375, 667], [390, 844]]) {
+      await page.setViewportSize({ width, height });
+      for (const corner of ['nw', 'ne', 'sw', 'se']) {
+        const grip = id(`image-crop-handle-${corner}`);
+        await expect(grip, `${width}x${height}`).toBeVisible();
+        await expect.poll(() => grip.evaluate((el) => {
+          const b = el.getBoundingClientRect();
+          return [[1, 1], [b.width - 1, 1], [1, b.height - 1], [b.width - 1, b.height - 1]].every(([x, y]) =>
+            el.contains(document.elementFromPoint(b.x + x, b.y + y)));
+        }), `${corner} at ${width}x${height}`).toBe(true);
+      }
+    }
+  });
+
+  test('two fingers move the zoomed view where one finger moves the crop', async ({ page }) => {
+    const id = (name: string) => page.getByTestId(name);
+    await openStudio(page, { width: 390, height: 844 });
+    await importEpubFromWelcome(page, 'plate.epub', buildSampleEpub({
+      illustration: buildSamplePng(900, 700), chapters: 1, paragraphsPerChapter: 2,
+    }));
+    await id('ribbon-tab-edit').click();
+    await id('ribbon-open-images').click();
+    await id('image-tab-image').click();
+    const frame = id('image-crop-frame');
+    const viewport = id('image-viewport');
+    await frame.press('-');
+    await frame.press('-');
+    const zoomIn = id('image-preview-zoom-pill').getByTestId('btn-zoom-in');
+    for (let i = 0; i < 5; i++) await zoomIn.click();
+    await expect(viewport).toHaveAttribute('data-can-pan', '');
+
+    const scroll = () => viewport.evaluate((el) => ({ x: el.scrollLeft, y: el.scrollTop }));
+    // Where the crop sits on the picture, whatever part of it is in view.
+    const crop = () => frame.evaluate((el) => [el.style.left, el.style.top, el.style.width, el.style.height]);
+    const cdp = await page.context().newCDPSession(page);
+    type Finger = { x: number; y: number; id: number };
+    const touch = (type: 'touchStart' | 'touchMove' | 'touchEnd', touchPoints: Finger[]) =>
+      cdp.send('Input.dispatchTouchEvent', { type, touchPoints });
+    const port = (await viewport.boundingBox())!;
+    const one = { x: port.x + port.width / 2 - 20, y: port.y + port.height / 2, id: 1 };
+    const two = { ...one, x: one.x + 45, id: 2 };
+    const by = (finger: Finger, dx: number, dy: number) => ({ ...finger, x: finger.x + dx, y: finger.y + dy });
+    const [scrolled, cropped] = [await scroll(), await crop()];
+
+    // The first finger has begun to move the crop when the second lands. That move is undone.
+    await touch('touchStart', [one]);
+    await touch('touchMove', [by(one, 12, 0)]);
+    await expect.poll(crop).not.toEqual(cropped);
+    await touch('touchStart', [by(one, 12, 0), two]);
+    await expect.poll(crop).toEqual(cropped);
+    await touch('touchMove', [by(one, 42, -20), by(two, 30, -20)]);
+    await expect.poll(scroll).toEqual({ x: scrolled.x - 30, y: scrolled.y + 20 });
+    // Either finger alone does nothing more until both have lifted.
+    await touch('touchEnd', [by(two, 30, -20)]);
+    await touch('touchMove', [by(two, 60, -40)]);
+    await touch('touchEnd', []);
+    expect(await scroll()).toEqual({ x: scrolled.x - 30, y: scrolled.y + 20 });
+    expect(await crop()).toEqual(cropped);
+
+    await touch('touchStart', [one]);
+    await touch('touchMove', [by(one, 12, 0)]);
+    await touch('touchEnd', []);
+    await expect.poll(crop).not.toEqual(cropped);
+    expect(await scroll()).toEqual({ x: scrolled.x - 30, y: scrolled.y + 20 });
+  });
 
   test('both grips and the pan target stay reachable at either end of a narrow crop', async ({ page }) => {
     const id = (name: string) => page.getByTestId(name);

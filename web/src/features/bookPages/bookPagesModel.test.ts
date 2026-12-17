@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import type { AddedPage, BookPageEntry } from '@/client/types';
+import type { AddedPage, BookPageEntry, LayoutSpec } from '@/client/types';
 import { defaultTranslator } from '@/i18n';
 import {
   buildAddedPagePositionOptions,
   generateAddedPageId,
   halfTitleFallbackText,
   halfTitlePrintedText,
+  isArtworkOnAnotherPage,
   makeNewAddedPage,
   optionValueToPosition,
   pageArtworkMinZoom,
@@ -50,6 +51,22 @@ describe('bookPagesModel', () => {
     expect(draft.enabled).toBe(true);
     expect(draft.position).toEqual({ slot: 'after_title' });
     expect(draft.starts_on).toBe('recto');
+  });
+
+  it('finds an image on another page wherever the book shows it, and never counts the page itself', () => {
+    const dedication = { ...makeNewAddedPage({
+      id: 'dedication-1', kind: 'dedication', name: 'Dedication', position: { slot: 'after_title' },
+    }), asset_id: 'plate' };
+    const title = { kind: 'title_page' } as const;
+    const shared = (layout: Partial<LayoutSpec>) =>
+      isArtworkOnAnotherPage({ title_page_asset: 'plate', ...layout } as LayoutSpec, title, 'plate');
+    expect(shared({})).toBe(false);
+    expect(shared({ end_page_asset: 'other' })).toBe(false);
+    expect(shared({ end_page_asset: 'plate' })).toBe(true);
+    expect(shared({ divider_page_assets: { 7: 'plate' } })).toBe(true);
+    expect(shared({ added_pages: [dedication] })).toBe(true);
+    // Replacing a library image that only the other page shows still changes that page.
+    expect(shared({ title_page_asset: null, end_page_asset: 'plate' })).toBe(true);
   });
 
   it('resolves pageArtworkMinZoom strictly from ContractBounds and builds shared position options with before_contents', () => {

@@ -35,10 +35,14 @@ import studioStyles from '@/components/studio.module.css';
 import styles from './SpreadView.module.css';
 import {
   type FitZoomState,
+  PX_PER_PT,
   SINGLE_PAGE_MAX_STAGE_WIDTH,
   STAGE_PAD,
   STAGE_PAD_COMPACT,
+  type StageView,
+  centerStageView,
   fitScale,
+  stageView,
   svgPageSize,
   useElementSize,
   useFitZoom,
@@ -107,21 +111,6 @@ interface SpreadBookProps {
   measureRef?: (el: HTMLElement | null) => void;
   /** Quiet note laid over a page that prints empty (e.g. an intentional blank verso). Not printed. */
   captionFor?: (page: number) => string | null;
-}
-
-interface StageView {
-  /** Viewport centre as a fraction of the scrolled content. */
-  cx: number;
-  cy: number;
-  overflowing: boolean;
-}
-
-function stageView(el: HTMLElement): StageView {
-  return {
-    cx: (el.scrollLeft + el.clientWidth / 2) / Math.max(1, el.scrollWidth),
-    cy: (el.scrollTop + el.clientHeight / 2) / Math.max(1, el.scrollHeight),
-    overflowing: el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1,
-  };
 }
 
 function centerScrollX(el: HTMLElement): void {
@@ -221,8 +210,7 @@ const SpreadBook = memo(function SpreadBook({
       centerScrollX(el);
     } else if (prev.scale !== scale) {
       if (view?.overflowing && prev.collapse === collapseSpacer) {
-        el.scrollLeft = Math.round(view.cx * el.scrollWidth - el.clientWidth / 2);
-        el.scrollTop = Math.round(view.cy * el.scrollHeight - el.clientHeight / 2);
+        centerStageView(el, view);
       } else {
         centerScrollX(el);
       }
@@ -731,7 +719,7 @@ function CompiledSpread({
         <PillDivider />
         <ZoomControls
           zoomState={zoomState}
-          scale={scale}
+          shown={scale / PX_PER_PT}
           relative={relative}
           fitLabel={t('canvas.zoomFitLabel')}
           fitWidth={!isPhone}
@@ -1343,7 +1331,7 @@ function PreviewSpread({ location, isExcluded }: {
         <PillDivider />
         <ZoomControls
           zoomState={zoomState}
-          scale={scale}
+          shown={scale / PX_PER_PT}
           relative={relative}
           fitLabel={t('canvas.zoomFitLabel')}
           fitWidth={!isPhone}

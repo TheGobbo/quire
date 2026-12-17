@@ -452,7 +452,10 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
     };
   });
   const selectedOverride = selected !== null && !!spacingChapters?.includes(selected);
-  const viewed = current?.spacing === 'seen' || (selectedOverride && selected !== starter?.selectedNodeId);
+  // Remember that visit just like Tune, so returning to the first chapter does not ask again.
+  const visitedOther = !!inspecting && selectedOverride && selected !== starter?.selectedNodeId;
+  if (visitedOther && current && current.spacing !== 'seen') setArrival({ ...current, spacing: 'seen' });
+  const viewed = current?.spacing === 'seen' || visitedOther;
   const reviewingSpacing = inspecting && !viewed;
   const tuneId = reviewingSpacing && spacingChapters
     ? spacingChapters.find((id) => id !== selected) ?? spacingChapters[0]

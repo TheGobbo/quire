@@ -288,7 +288,7 @@ pub fn read_chapter_with(
         .title
         .trim()
         .is_empty()
-        .then(|| work.resolved_node_title(node.id));
+        .then(|| work.resolved_node_title(node.id, work.effective_language()));
     Some(ChapterView {
         state_version: None,
         node_id: node.id,
@@ -1077,7 +1077,7 @@ fn is_title_page_title(title: &str) -> bool {
 fn suspected_boilerplate_reason(node: &LiteraryNode) -> Option<&'static str> {
     let title_low = node.title.trim().to_ascii_lowercase();
     let sample = boilerplate_sample(node);
-    if (title_low == "information" || title_low == "notes" || node.word_count() < 200)
+    if (title_low == "information" || title_low == "notes" || node.has_fewer_words_than(200))
         && (sample.contains("9kafe.com")
             || sample.contains("ebook from ")
             || sample.contains("previous index next"))
@@ -1085,7 +1085,7 @@ fn suspected_boilerplate_reason(node: &LiteraryNode) -> Option<&'static str> {
         return Some("E-book scraper colophon / notes");
     }
     if title_low == "notes"
-        && node.word_count() < 120
+        && node.has_fewer_words_than(120)
         && (sample.contains("transcrib")
             || sample.contains("gutenberg")
             || sample.contains("ebook")

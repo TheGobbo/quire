@@ -24,8 +24,16 @@ import { useImposeOptionsSpotlight, useRibbonSpotlight } from '@/features/ribbon
 import { useTutorialSpacing } from '@/features/tutorial/TutorialRuntime';
 import { useI18n } from '@/i18n';
 import { nodeDisplayTitle } from '@/state/structureTree';
-import { type InspectorPeekItem, type InspectorTabId, useStudioShallow } from '@/state/studioStore';
-import { QBadge, QButton, QCollapsibleSection, QScrollCue, scrollElementIntoContainer, useVerticalScrollEdges } from '@/ui';
+import { type InspectorPeekItem, type InspectorTabId, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
+import {
+  QBadge,
+  QButton,
+  QCollapsibleSection,
+  QScrollCue,
+  scrollElementIntoContainer,
+  useKeepInView,
+  useVerticalScrollEdges,
+} from '@/ui';
 import {
   Assets,
   Check,
@@ -178,33 +186,12 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     setScrollerEl(el);
   }, []);
   const { canScrollBottom } = useVerticalScrollEdges(scrollerEl);
-  // A value must never change out of sight: the dock can shrink around a field, and typing or
-  // stepping also works on one that was scrolled away.
-  useEffect(() => {
-    if (!scrollerEl) return;
-    const showField = () => {
-      const field = document.activeElement;
-      if (!(field instanceof HTMLInputElement) || !scrollerEl.contains(field)) return;
-      const section = field.closest('[data-q-slot="panel-section"]');
-      scrollElementIntoContainer(field, {
-        container: scrollerEl,
-        stickyHeader: section?.querySelector<HTMLElement>('[data-q-slot="panel-section-head"]'),
-      });
-    };
-    const showSteppedField = (e: KeyboardEvent) => {
-      if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'].includes(e.key)) showField();
-    };
-    const resized = new ResizeObserver(showField);
-    resized.observe(scrollerEl);
-    scrollerEl.addEventListener('input', showField);
-    scrollerEl.addEventListener('keydown', showSteppedField);
-    return () => {
-      resized.disconnect();
-      scrollerEl.removeEventListener('input', showField);
-      scrollerEl.removeEventListener('keydown', showSteppedField);
-    };
-  }, [scrollerEl]);
   const headRefs = useRef<Partial<Record<InspectorTabId, HTMLButtonElement | null>>>({});
+  // A focused control stays clear of its own section's pinned heading.
+  const focusPlacement = useCallback((focused: Element) => ({
+    stickyHeader: Object.values(headRefs.current).find((head) => head !== focused && head?.parentElement?.contains(focused)),
+  }), []);
+  const holdInView = useKeepInView(scrollerEl, focusPlacement);
   const stateCardRef = useRef<HTMLDivElement | null>(null);
   const restoredScrollRef = useRef(false);
   const [nudgeBusyMode, setNudgeBusyMode] = useState<'preview' | 'apply' | null>(null);
@@ -389,8 +376,10 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
 
   // A phone sheet takes initial focus on mount. Reveal the requested row after that,
   // keeping the focused link and its warning clear of the sticky heading.
+  const storeApi = useStudioStoreApi();
   useEffect(() => {
     if (!inspectorReveal) return;
+    const seeding = storeApi.getState().inspectorSeedOverride !== null;
     const frame = window.requestAnimationFrame(() => {
       const { section, item } = inspectorReveal;
       const head = headRefs.current[section];
@@ -399,9 +388,12 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
         const changes = head?.parentElement?.querySelectorAll('[data-tutorial-change]');
         if (changes?.length) {
           clearInspectorReveal();
-          scrollElementIntoContainer(changes[0], {
-            block: 'center', centerThrough: changes[changes.length - 1], container: scrollerRef.current,
-          });
+          const placement = {
+            block: 'center' as const, centerThrough: changes[changes.length - 1], container: scrollerRef.current,
+          };
+          scrollElementIntoContainer(changes[0], placement);
+          // The guide beside the Inspector can still grow with the result it explains.
+          holdInView(changes[0], placement);
           return;
         }
       }
@@ -418,7 +410,11 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
       const target = link || head;
       clearInspectorReveal();
       if (!target) return;
-      if (!inspectorReveal.keepFocus) target.focus({ preventScroll: true });
+      // A seeded Tune has already focused the first field it filled in. On a phone that field
+      // would open the keyboard over the suggested values, so the heading takes focus there.
+      if (link || phoneMode || !seeding || !head?.parentElement?.contains(document.activeElement)) {
+        target.focus({ preventScroll: true });
+      }
       // A pinned heading no longer marks the start of its section. Only scroll the
       // Inspector body, never the clipped dock that also holds the tutorial controls.
       const container = scrollerRef.current;
@@ -429,7 +425,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
       }
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [inspectorReveal, clearInspectorReveal, changedChapters]);
+  }, [inspectorReveal, clearInspectorReveal, changedChapters, holdInView, storeApi, phoneMode]);
 
   const handleRunNudge = useCallback(
     async (dryRun: boolean) => {
@@ -463,9 +459,9 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
           trackingEm: seed.trackingEm,
         });
       }
-      openInspector({ addSections: ['overrides'], keepFocus: seed && !phoneMode ? true : undefined });
+      openInspector({ addSections: ['overrides'] });
     },
-    [selectNode, seedInspectorOverride, openInspector, phoneMode],
+    [selectNode, seedInspectorOverride, openInspector],
   );
 
   // A quick preview is paginated independently. Only a compiled book (or a source

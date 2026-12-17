@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -223,6 +223,7 @@ fn smart_pass(
     };
 
     let lang = work.effective_language().map(str::to_string);
+    let overrides = work.language_overrides(budget.books);
     let mut pass = SmartPass::new_with_filter(
         lang.as_deref(),
         RuleMask::from_rules(opts.rules.as_deref()),
@@ -235,6 +236,7 @@ fn smart_pass(
     fn walk(
         nodes: &mut [LiteraryNode],
         scope: Option<&HashSet<NodeId>>,
+        languages: (Option<&str>, &HashMap<NodeId, &str>),
         image_overrides: &mut BTreeMap<AssetId, ImageSpec>,
         captions: &mut CaptionScope,
         pass: &mut SmartPass,
@@ -251,6 +253,8 @@ fn smart_pass(
             let mut node_blocks = 0usize;
 
             if in_scope && pass.filter.allows_node(node.id) {
+                let (book, overrides) = languages;
+                pass.set_language(overrides.get(&node.id).copied().or(book));
                 pass.begin(node.id, None, cursor.wants(node.id, None));
                 let n = if !pass.write && !node.children.is_empty() {
                     let mut candidate = String::new();
@@ -338,6 +342,7 @@ fn smart_pass(
             let (child_blocks, child_subs) = walk(
                 &mut node.children,
                 scope,
+                languages,
                 image_overrides,
                 captions,
                 pass,
@@ -357,6 +362,7 @@ fn smart_pass(
     walk(
         &mut work.tree,
         expanded_scope.as_ref(),
+        (lang.as_deref(), &overrides),
         image_overrides,
         &mut captions,
         &mut pass,
@@ -463,6 +469,11 @@ impl SmartPass {
             leaf_path: Vec::new(),
             leaf_utf16_pos: 0,
         }
+    }
+
+    /// Curls quotes in the style of `lang` from here on.
+    fn set_language(&mut self, lang: Option<&str>) {
+        (self.open_dq, self.close_dq) = quote_pair_for_lang(lang);
     }
 
     /// Starts a new block (or title), tracing its text when it may become a sample.
@@ -1224,10 +1235,9 @@ fn smarten_inlines_with_context(
 fn quote_pair_for_lang(lang: Option<&str>) -> (char, char) {
     let primary = lang.map(primary_lang_subtag).unwrap_or_default();
     match primary.as_str() {
-        "el" | "ell" | "gre" | "ar" | "ara" | "fa" | "fas" | "per" | "fr" | "fra" | "fre"
-        | "ru" | "rus" => ('«', '»'),
-        "pl" | "pol" => ('„', '”'),
-        "de" | "deu" | "ger" | "cs" | "ces" | "cze" | "sk" | "slk" | "slo" => ('„', '“'),
+        "el" | "ar" | "fa" | "fr" | "ru" => ('«', '»'),
+        "pl" => ('„', '”'),
+        "de" | "cs" | "sk" => ('„', '“'),
         _ => ('“', '”'),
     }
 }
