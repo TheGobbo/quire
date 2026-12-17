@@ -1,8 +1,9 @@
-import { useId, type ReactNode } from 'react';
+import { type ReactNode, type RefObject, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ImpositionFormat, SewingLayout } from '@/client/types';
-import { useI18n } from '@/i18n';
+import { type I18nContextValue, useI18n } from '@/i18n';
 import type { GatheringMode } from './imposeOptionsModel';
 import type { ImposePreviewLink } from './imposePreviewStage';
+import styles from './ImposeOptions.module.css';
 
 export interface SignatureDiagram3DProps {
   /** Total signatures in the volume. */
@@ -261,6 +262,10 @@ interface GatheringSpec {
   linked: ImposePreviewLink | null;
   /** Single-booklet stage: there is margin on both sides for notes. */
   wide: boolean;
+  /** Font size of the sheet numerals, in drawing units. */
+  labelSize: number;
+  /** The words sit under the drawing: the bolt note goes there, and numerals too close to read are left out. */
+  compact: boolean;
 }
 
 interface Leaf {
@@ -427,6 +432,28 @@ function Gathering({ spec, ids }: { spec: GatheringSpec; ids: PaintIds }) {
   /** One numeral per printed sheet, on the right leaf of its outer bifolium. */
   const rightLeaves = leaves.filter((l) => l.side === 'R' && l.bifolium % per === 0);
   const badge = project(-0.44 * W, 0, 0);
+  const grow = spec.labelSize / 7;
+  const numerals = rightLeaves.map((leaf, i) => {
+    const corner = edge(leaf, H)[3];
+    const g0 = leaf.curve[0];
+    const g3 = leaf.curve[3];
+    const len = Math.hypot(g3[0] - g0[0], g3[1] - g0[1]) || 1;
+    const dx = ((g3[0] - g0[0]) / len) * 7.5 * grow;
+    const dy = (-(g3[1] - g0[1]) / len) * CD * 7.5 * grow - 3.4 * grow;
+    return { leaf, i, x: corner[0] + dx, y: corner[1] + dy + 2.4 * grow };
+  });
+  // Large numerals on a small stage can crowd. Then only the outer and the centre sheet keep
+  // theirs: a gap in the count would read as sheets that are not there.
+  const crowded =
+    spec.compact && numerals.some((n, i) => i > 0 && Math.abs(numerals[i - 1].y - n.y) < spec.labelSize * 1.1);
+  const shownNumerals = crowded ? numerals.filter((n) => n.i === 0 || n.i === numerals.length - 1) : numerals;
+  // The count badge keeps its right and top edges, so a larger badge grows away from the fold.
+  const badgeBox = {
+    x: badge[0] + 19 - 38 * grow,
+    y: badge[1] - 9,
+    w: 38 * grow,
+    h: 12 * grow,
+  };
 
   return (
     <g>
@@ -583,9 +610,8 @@ function Gathering({ spec, ids }: { spec: GatheringSpec; ids: PaintIds }) {
       )}
 
       {/* Sheet numerals at the head fore-edge corners: 1 is the outer printed sheet. */}
-      <g fontSize={7} fontWeight={600} fill={BENCH_INK_2} textAnchor={spec.wide ? 'start' : 'middle'}>
-        {rightLeaves.map((leaf, i) => {
-          const corner = edge(leaf, H)[3];
+      <g fontSize={spec.labelSize} fontWeight={600} fill={BENCH_INK_2} textAnchor={spec.wide ? 'start' : 'middle'}>
+        {shownNumerals.map(({ i, x, y }) => {
           const last = i === rightLeaves.length - 1;
           const label =
             clamped && last
@@ -593,11 +619,6 @@ function Gathering({ spec, ids }: { spec: GatheringSpec; ids: PaintIds }) {
               : clamped && drawnSheets > 2 && i === drawnSheets - 2
                 ? '···'
                 : String(i + 1);
-          const g0 = leaf.curve[0];
-          const g3 = leaf.curve[3];
-          const len = Math.hypot(g3[0] - g0[0], g3[1] - g0[1]) || 1;
-          const dx = ((g3[0] - g0[0]) / len) * 7.5;
-          const dy = (-(g3[1] - g0[1]) / len) * CD * 7.5 - 3.4;
           const note =
             !spec.wide || drawnSheets < 2
               ? null
@@ -607,10 +628,10 @@ function Gathering({ spec, ids }: { spec: GatheringSpec; ids: PaintIds }) {
                   ? t('impose.preview.diagram.centreSheet')
                   : null;
           return (
-            <text key={i} x={corner[0] + dx} y={corner[1] + dy + 2.4}>
+            <text key={i} x={x} y={y}>
               {label}
               {note && (
-                <tspan dx={5} fontWeight={500} fill={BENCH_INK_3}>
+                <tspan dx={5 * grow} fontWeight={500} fill={BENCH_INK_3}>
                   {note}
                 </tspan>
               )}
@@ -622,22 +643,29 @@ function Gathering({ spec, ids }: { spec: GatheringSpec; ids: PaintIds }) {
       {clamped && (
         <g>
           <rect
-            x={badge[0] - 19}
-            y={badge[1] - 9}
-            width={38}
-            height={12}
-            rx={6}
+            x={badgeBox.x}
+            y={badgeBox.y}
+            width={badgeBox.w}
+            height={badgeBox.h}
+            rx={6 * grow}
             fill="var(--q-accent-subtle)"
             stroke={BENCH_ACCENT}
             strokeWidth={0.7}
           />
-          <text x={badge[0]} y={badge[1]} textAnchor="middle" fontSize={7.2} fontWeight={650} fill={BENCH_ACCENT}>
+          <text
+            x={badgeBox.x + badgeBox.w / 2}
+            y={badgeBox.y + 9 * grow}
+            textAnchor="middle"
+            fontSize={7.2 * grow}
+            fontWeight={650}
+            fill={BENCH_ACCENT}
+          >
             {tp('impose.preview.sheetCount', spec.sheets)}
           </text>
         </g>
       )}
 
-      {hasBolt && (
+      {hasBolt && !spec.compact && (
         <g>
           <path
             d={
@@ -686,6 +714,8 @@ interface BookblockSpec {
   collation: boolean;
   collationInk: string;
   linked: ImposePreviewLink | null;
+  /** Font size of the signature labels under the ribs, in drawing units. */
+  labelSize: number;
 }
 
 interface Rib {
@@ -763,7 +793,8 @@ function Bookblock({ spec, ids }: { spec: BookblockSpec; ids: PaintIds }) {
   const markHits: ReactNode[] = [];
   const labels: ReactNode[] = [];
   const sheetsLinked = spec.linked === 'gathering';
-  const labelEvery = ribs.every((r) => (r.to - r.from) * SPINE_X >= 10.5);
+  const lift = spec.labelSize / 7.2;
+  const labelEvery = ribs.every((r) => (r.to - r.from) * SPINE_X >= 10.5 * lift);
 
   ribs.forEach((rib, i) => {
     const { from, to, mid, half, bulge } = rib;
@@ -943,15 +974,16 @@ function Bookblock({ spec, ids }: { spec: BookblockSpec; ids: PaintIds }) {
       // Ribs too thin to carry a label each keep only the first and last, pushed apart.
       const anchor = labelEvery || ribs.length === 1 ? 'middle' : i === 0 ? 'end' : 'start';
       labels.push(
-        <text key={`s-${i}`} x={foot[0] + 0.6} y={foot[1] + 10.5} textAnchor={anchor}>
+        <text key={`s-${i}`} x={foot[0] + 0.6} y={foot[1] + 3.3 + 7.2 * lift} textAnchor={anchor}>
           {t('impose.preview.diagram.sigLabel', { n: rib.index + 1 })}
         </text>,
       );
     }
-    if (broken && i === ribs.length - 2) {
+    // Enlarged labels on only the first and last rib leave the dots no room.
+    if (broken && (labelEvery || lift <= 1) && i === ribs.length - 2) {
       const dots = project(to + gap / 2, -bulge, 0);
       labels.push(
-        <text key="ellipsis" x={dots[0]} y={dots[1] + 9.5} fill={BENCH_INK_3}>
+        <text key="ellipsis" x={dots[0]} y={dots[1] + 2.3 + 7.2 * lift} fill={BENCH_INK_3}>
           ···
         </text>,
       );
@@ -983,7 +1015,7 @@ function Bookblock({ spec, ids }: { spec: BookblockSpec; ids: PaintIds }) {
         {/* After the thread, so a mark wins where the two bands cross. */}
         {markHits}
       </g>
-      <g fontSize={7.2} fontWeight={600} fill={BENCH_INK_2} textAnchor="middle">
+      <g fontSize={spec.labelSize} fontWeight={600} fill={BENCH_INK_2} textAnchor="middle">
         {labels}
       </g>
     </g>
@@ -999,32 +1031,59 @@ const MODE_LABEL_KEY = {
   custom: 'impose.preview.gatheringCustom',
 } as const satisfies Record<SignatureDiagram3DProps['gatheringMode'], string>;
 
-export function SignatureDiagram3D({
-  sigCount,
-  sheetsPerSig,
-  sheetsPerSigList,
-  totalSheets,
-  format,
-  pagesPerSheet,
-  spineFoldLayers,
-  gatheringMode,
-  sewingLayout,
-  collationMarks,
-  collationInk = PAPER_INK,
-  creepMm = 0,
-  linked = null,
-  className,
-}: SignatureDiagram3DProps) {
-  const { t, tp } = useI18n();
-  const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '');
-  const ids: PaintIds = {
-    leafRight: `${uid}-leaf-r`,
-    leafLeft: `${uid}-leaf-l`,
-    fold: `${uid}-fold`,
-    boardFace: `${uid}-board`,
-    headFace: `${uid}-head`,
-  };
+/** Smallest size, in CSS px, of a number drawn inside the figure when the words sit below it. */
+const LABEL_PX = 11;
+/** Sheet numerals at the figure's own scale, in drawing units. */
+const NUMERAL_SIZE = 7;
+/** Signature labels under the ribs at the figure's own scale, in drawing units. */
+const SIG_LABEL_SIZE = 7.2;
 
+/**
+ * How the figure fits a stage too small for its words: `one` keeps both figures in one drawing,
+ * `two` gives each figure a drawing of its own. Either way the words leave the drawing for text
+ * that wraps, and the numbers left in the drawing measure at least `LABEL_PX`.
+ */
+export type SignatureFit = 'one' | 'two';
+
+/** True when the figure's words, drawn at its own scale in `box` (CSS px), would measure under 10 px. */
+export function signatureWordsTooSmall(box: { w: number; h: number }): boolean {
+  return Math.min(box.w / VIEW_W, box.h / VIEW_H) * NUMERAL_SIZE < 10;
+}
+
+interface Rect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+const rect = (x0: number, y0: number, x1: number, y1: number): Rect => ({ x: x0, y: y0, w: x1 - x0, h: y1 - y0 });
+const union = (a: Rect, b: Rect): Rect =>
+  rect(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.max(a.x + a.w, b.x + b.w), Math.max(a.y + a.h, b.y + b.h));
+
+interface DiagramPart {
+  name: string;
+  notes: string[];
+}
+
+interface DiagramWords {
+  title: string;
+  subtitle: string;
+  parts: DiagramPart[];
+}
+
+/** Everything both figures and their words are drawn from. */
+function diagramModel(props: SignatureDiagram3DProps, t: I18nContextValue['t'], tp: I18nContextValue['tp']) {
+  const {
+    sigCount,
+    sheetsPerSig,
+    sheetsPerSigList,
+    totalSheets,
+    pagesPerSheet,
+    spineFoldLayers,
+    gatheringMode,
+    sewingLayout,
+  } = props;
   const sigs = Math.max(1, Math.round(sigCount) || 1);
   const defaultSheets = Math.max(1, Math.round(sheetsPerSig) || 1);
   const sheetsOf = (index: number) => {
@@ -1052,19 +1111,253 @@ export function SignatureDiagram3D({
       : t('impose.preview.diagram.titleMixed', { sigs, fewest, most });
   // Format, pages per sheet and the sheet total are in the chips under every preview tab.
   const subtitle = t(MODE_LABEL_KEY[gatheringMode]);
-  const nestedNote = ` · ${t('impose.preview.diagram.nested', {
+  const nested = t('impose.preview.diagram.nested', {
     sheets: tp('impose.preview.sheetCount', heroSheets),
     pages: heroSheets * pagesPerSheet,
-  })}`;
+  });
+
+  const heroLeafH = single ? 146 : 136;
+  const sewing = sewingLayout ? projectSewing(sewingLayout, heroLeafH) : null;
+  const hidden = sigs > MAX_RIBS ? sigs - (MAX_RIBS - 1) : 0;
+  const bolt =
+    bifoliaPerSheet >= 4
+      ? t('impose.preview.diagram.uncutBolts')
+      : bifoliaPerSheet > 1
+        ? t('impose.preview.diagram.uncutHeadBolt')
+        : null;
+
   // A uniform title already gives the sheets per gathering, so the caption only names the drawing.
+  const gatheringNotes = single
+    ? [nested, ...(sewing ? [t('impose.preview.diagram.sewnAt', { stations: sewing.stations.length })] : [])]
+    : fewest === most
+      ? []
+      : [nested];
+  const words: DiagramWords = {
+    title,
+    subtitle,
+    parts: [
+      {
+        name: t(single ? 'impose.preview.diagram.oneFoldedGathering' : 'impose.preview.diagram.oneGathering'),
+        notes: gatheringNotes,
+      },
+      ...(single
+        ? []
+        : [
+            {
+              name: t('impose.preview.diagram.bookblockSpine'),
+              notes: hidden > 0 ? [t('impose.preview.diagram.moreSigs', { count: hidden })] : [],
+            },
+          ]),
+    ],
+  };
+  return { sigs, sheetsOf, single, heroSheets, bifoliaPerSheet, drawnSheets, heroLeafH, sewing, words, bolt };
+}
+
+/** The paints every drawing of the figure shares. */
+function PaintDefs({ ids }: { ids: PaintIds }) {
+  return (
+    <defs>
+      {/* Leaves: shadow pooling in the gutter, light opening toward the fore-edge. */}
+      <linearGradient id={ids.leafRight} x1="0" y1="0" x2="1" y2="0">
+        <stop offset="0" stopColor={PAPER_DEEP} />
+        <stop offset="0.16" stopColor={PAPER_EDGE} />
+        <stop offset="0.55" stopColor={PAPER} />
+        <stop offset="1" stopColor={PAPER} />
+      </linearGradient>
+      <linearGradient id={ids.leafLeft} x1="1" y1="0" x2="0" y2="0">
+        <stop offset="0" stopColor={PAPER_DEEP} />
+        <stop offset="0.16" stopColor={PAPER_EDGE} />
+        <stop offset="0.55" stopColor={PAPER} />
+        <stop offset="1" stopColor={PAPER} />
+      </linearGradient>
+      {/* A folded spine is a half-round: groove, highlight, body, groove. */}
+      <linearGradient id={ids.fold} x1="0" y1="0" x2="1" y2="0">
+        <stop offset="0" stopColor={PAPER_SHADE} />
+        <stop offset="0.14" stopColor={PAPER_EDGE} />
+        <stop offset="0.34" stopColor={PAPER} />
+        <stop offset="0.62" stopColor={PAPER_EDGE} />
+        <stop offset="1" stopColor={PAPER_SHADE} />
+      </linearGradient>
+      <linearGradient id={ids.boardFace} x1="0" y1="0" x2="1" y2="0">
+        <stop offset="0" stopColor={PAPER_DEEP} />
+        <stop offset="1" stopColor={PAPER_SHADE} />
+      </linearGradient>
+      <linearGradient id={ids.headFace} x1="0" y1="1" x2="0" y2="0">
+        <stop offset="0" stopColor={PAPER} />
+        <stop offset="1" stopColor={PAPER_EDGE} />
+      </linearGradient>
+    </defs>
+  );
+}
+
+function paintIds(prefix: string): PaintIds {
+  return {
+    leafRight: `${prefix}-leaf-r`,
+    leafLeft: `${prefix}-leaf-l`,
+    fold: `${prefix}-fold`,
+    boardFace: `${prefix}-board`,
+    headFace: `${prefix}-head`,
+  };
+}
+
+/** The rendered size of `ref`, in CSS px, once it has one. */
+function useRenderedSize(ref: RefObject<Element | null>): { w: number; h: number } | null {
+  const [size, setSize] = useState<{ w: number; h: number } | null>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const measure = () => {
+      const { width: w, height: h } = el.getBoundingClientRect();
+      if (w < 1 || h < 1) return;
+      setSize((prev) => (prev && Math.abs(prev.w - w) < 0.5 && Math.abs(prev.h - h) < 0.5 ? prev : { w, h }));
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [ref]);
+  return size;
+}
+
+/**
+ * One drawing cropped to its figures, with its caption under it when it has one. Its numbers grow
+ * in drawing units as the drawing shrinks, so on screen they keep `LABEL_PX`; the crop makes room.
+ */
+function FitDrawing({
+  crop,
+  ids,
+  caption,
+  children,
+}: {
+  crop: (labelSize: number) => Rect;
+  ids: PaintIds;
+  caption?: DiagramPart;
+  children: (labelSize: number) => ReactNode;
+}) {
+  const ref = useRef<SVGSVGElement>(null);
+  const size = useRenderedSize(ref);
+  let labelSize = NUMERAL_SIZE;
+  let box = crop(labelSize);
+  for (let pass = 0; size && pass < 3; pass++) {
+    labelSize = Math.max(NUMERAL_SIZE, LABEL_PX / Math.min(size.w / box.w, size.h / box.h));
+    box = crop(labelSize);
+  }
+  const svg = (
+    <svg
+      ref={ref}
+      viewBox={`${num(box.x)} ${num(box.y)} ${num(box.w)} ${num(box.h)}`}
+      className={styles.sigFitSvg}
+      aria-hidden="true"
+      style={{ fontVariantNumeric: 'tabular-nums' }}
+    >
+      <PaintDefs ids={ids} />
+      {children(labelSize)}
+    </svg>
+  );
+  if (!caption) return svg;
+  return (
+    <div className={styles.sigFitCell}>
+      {svg}
+      <p className={styles.sigFitCaption}>
+        <PartWords part={caption} />
+      </p>
+    </div>
+  );
+}
+
+/** A separator that may end a wrapped line but never start one. */
+const SEP = '\u00a0· ';
+
+function PartWords({ part }: { part: DiagramPart }) {
+  return (
+    <span>
+      <strong>{part.name}</strong>
+      {part.notes.map((note) => `${SEP}${note}`).join('')}
+    </span>
+  );
+}
+
+/** The captions of the figures. The bolt note pointed at a leaf; out of the drawing it joins the gathering's caption. */
+function captionsOf(words: DiagramWords, bolt: string | null): DiagramPart[] {
+  return bolt
+    ? words.parts.map((part, i) => (i === 0 ? { ...part, notes: [...part.notes, bolt] } : part))
+    : words.parts;
+}
+
+/** Which of the figure's words the stage shows itself, outside the figure: see `SignatureDiagramWords`. */
+export type SignatureWordsOutside = 'all' | 'head';
+
+/** The title and the gathering mode, then (`all`) the captions of the figures, as text that wraps. */
+function Words({
+  words,
+  bolt,
+  show,
+  place,
+}: {
+  words: DiagramWords;
+  bolt: string | null;
+  show: SignatureWordsOutside;
+  place: 'figure' | 'stage';
+}) {
+  return (
+    <div className={styles.sigWords} data-place={place} data-testid="impose-preview-signatures-words">
+      <p className={styles.sigWordsRow}>
+        <strong>{words.title}</strong>
+        <span>{words.subtitle}</span>
+      </p>
+      {show === 'all' && (
+        <p className={styles.sigWordsRow}>
+          {captionsOf(words, bolt).map((part) => (
+            <PartWords key={part.name} part={part} />
+          ))}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** The figure's words for the stage to show beside the drawing, when the figure leaves them out. */
+export function SignatureDiagramWords({
+  show,
+  ...props
+}: SignatureDiagram3DProps & { show: SignatureWordsOutside }) {
+  const { t, tp } = useI18n();
+  const model = diagramModel(props, t, tp);
+  return <Words words={model.words} bolt={model.bolt} show={show} place="stage" />;
+}
+
+export function SignatureDiagram3D(
+  props: SignatureDiagram3DProps & {
+    /** Set on a stage too small for the words: see `SignatureFit`. */
+    fit?: SignatureFit | null;
+    /** The words the stage shows itself with `SignatureDiagramWords`. */
+    wordsOutside?: SignatureWordsOutside | null;
+  },
+) {
+  const {
+    format,
+    sewingLayout,
+    collationMarks,
+    collationInk = PAPER_INK,
+    creepMm = 0,
+    linked = null,
+    className,
+    fit = null,
+    wordsOutside = null,
+  } = props;
+  const { t, tp } = useI18n();
+  const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '');
+  const ids = paintIds(uid);
+  const model = diagramModel(props, t, tp);
+  const { sigs, sheetsOf, single, heroSheets, bifoliaPerSheet, drawnSheets, heroLeafH, sewing, words } = model;
+  const { title, subtitle } = words;
 
   const pageW = 93;
   const pageH = 136;
-  const heroLeafH = single ? 146 : pageH;
-  const sewing = sewingLayout ? projectSewing(sewingLayout, heroLeafH) : null;
   const stair = collationStair(sigs, heroLeafH);
   const heroCollation = collationMarks ? { centre: stair.centre(0), height: stair.markHeight } : null;
-  const hero: GatheringSpec = {
+  const hero = (labelSize: number, compact: boolean): GatheringSpec => ({
     ox: single ? 170 : 80,
     oy: single ? 215 : 210,
     leafW: single ? 100 : pageW,
@@ -1078,9 +1371,95 @@ export function SignatureDiagram3D({
     format,
     linked,
     wide: single,
+    labelSize,
+    compact,
+  });
+  const bookblock = (labelSize: number, shift = 0) => (
+    <Bookblock
+      spec={{
+        centreX: 288 + shift,
+        baseY: 218,
+        pageW,
+        pageH,
+        maxSpine: 114,
+        sigCount: sigs,
+        sheetsOf,
+        bifoliaPerSheet,
+        sewing,
+        collation: collationMarks,
+        collationInk,
+        linked,
+        labelSize,
+      }}
+      ids={ids}
+    />
+  );
+
+  const data = {
+    'data-bifolia-per-sheet': bifoliaPerSheet,
+    'data-gathering-bifolia': heroSheets * bifoliaPerSheet,
+    'data-drawn-sheets': drawnSheets,
+    'data-drawn-bifolia': drawnSheets * bifoliaPerSheet,
+    'data-sewing-margin': sewingLayout?.station_centres_mm[0],
+    'data-sewing-tape': sewingLayout?.tape_width_mm,
+    'data-testid': 'impose-preview-signatures',
+    'data-linked': linked === 'gathering' ? '' : undefined,
   };
 
-  const hidden = sigs > MAX_RIBS ? sigs - (MAX_RIBS - 1) : 0;
+  if (fit) {
+    const clamped = heroSheets > drawnSheets;
+    // Figure bounds in drawing units, measured at the figure's own scale, plus room for the
+    // numbers at `labelSize`. Notes beside a single gathering may run into the stage's spare width.
+    const gatheringCrop = (labelSize: number) => {
+      const grow = labelSize / NUMERAL_SIZE;
+      const base = single
+        ? rect(100, 40 - 1.1 * labelSize, 282 + 0.6 * labelSize, 225)
+        : rect(12, 40 - 1.1 * labelSize, 178 + 1.4 * labelSize, 226);
+      const badgeRight = single ? 146 : 59;
+      const badgeTop = single ? 206 : 201;
+      return clamped ? union(base, rect(badgeRight - 39 * grow, badgeTop, badgeRight, badgeTop + 1 + 12 * grow)) : base;
+    };
+    const bookblockCrop = (labelSize: number, shift = 0) =>
+      rect(214 - 0.8 * labelSize + shift, 34, 367 + shift, 226 + 1.05 * labelSize);
+    // In one drawing, large sheet numerals need the bookblock moved away from the gathering, or
+    // the numeral of the outer sheet would read as a label of the first signature.
+    const apart = (labelSize: number) => Math.max(0, 3 * labelSize - 38);
+    const gathering = (labelSize: number) => <Gathering spec={hero(labelSize, true)} ids={ids} />;
+    // `two`: each drawing carries its own caption, so only the head can be left to the stage.
+    const two = fit === 'two';
+    const captions = captionsOf(words, model.bolt);
+    const inside: SignatureWordsOutside | null =
+      wordsOutside === 'all' || (two && wordsOutside === 'head') ? null : two ? 'head' : 'all';
+    return (
+      <div className={styles.sigFit} data-fit={fit} {...data}>
+        <div className={styles.sigFitDrawings}>
+          {two || single ? (
+            <FitDrawing ids={ids} crop={gatheringCrop} caption={two ? captions[0] : undefined}>
+              {gathering}
+            </FitDrawing>
+          ) : (
+            <FitDrawing ids={ids} crop={(size) => union(gatheringCrop(size), bookblockCrop(size, apart(size)))}>
+              {(size) => (
+                <>
+                  {gathering(size)}
+                  {bookblock(size, apart(size))}
+                </>
+              )}
+            </FitDrawing>
+          )}
+          {two && !single && (
+            <FitDrawing ids={paintIds(`${uid}-b`)} crop={bookblockCrop} caption={captions[1]}>
+              {(size) => bookblock(size)}
+            </FitDrawing>
+          )}
+        </div>
+        {inside && <Words words={words} bolt={model.bolt} show={inside} place="figure" />}
+      </div>
+    );
+  }
+
+  const nestedNote = words.parts[0].notes.map((note) => ` · ${note}`).join('');
+  const moreNote = words.parts[1]?.notes.map((note) => ` · ${note}`).join('') ?? '';
 
   return (
     <svg
@@ -1089,46 +1468,9 @@ export function SignatureDiagram3D({
       role="img"
       aria-label={`${title}. ${subtitle}.`}
       style={{ fontVariantNumeric: 'tabular-nums' }}
-      data-bifolia-per-sheet={bifoliaPerSheet}
-      data-gathering-bifolia={heroSheets * bifoliaPerSheet}
-      data-drawn-sheets={drawnSheets}
-      data-drawn-bifolia={drawnSheets * bifoliaPerSheet}
-      data-sewing-margin={sewingLayout?.station_centres_mm[0]}
-      data-sewing-tape={sewingLayout?.tape_width_mm}
-      data-testid="impose-preview-signatures"
-      data-linked={linked === 'gathering' ? '' : undefined}
+      {...data}
     >
-      <defs>
-        {/* Leaves: shadow pooling in the gutter, light opening toward the fore-edge. */}
-        <linearGradient id={ids.leafRight} x1="0" y1="0" x2="1" y2="0">
-          <stop offset="0" stopColor={PAPER_DEEP} />
-          <stop offset="0.16" stopColor={PAPER_EDGE} />
-          <stop offset="0.55" stopColor={PAPER} />
-          <stop offset="1" stopColor={PAPER} />
-        </linearGradient>
-        <linearGradient id={ids.leafLeft} x1="1" y1="0" x2="0" y2="0">
-          <stop offset="0" stopColor={PAPER_DEEP} />
-          <stop offset="0.16" stopColor={PAPER_EDGE} />
-          <stop offset="0.55" stopColor={PAPER} />
-          <stop offset="1" stopColor={PAPER} />
-        </linearGradient>
-        {/* A folded spine is a half-round: groove, highlight, body, groove. */}
-        <linearGradient id={ids.fold} x1="0" y1="0" x2="1" y2="0">
-          <stop offset="0" stopColor={PAPER_SHADE} />
-          <stop offset="0.14" stopColor={PAPER_EDGE} />
-          <stop offset="0.34" stopColor={PAPER} />
-          <stop offset="0.62" stopColor={PAPER_EDGE} />
-          <stop offset="1" stopColor={PAPER_SHADE} />
-        </linearGradient>
-        <linearGradient id={ids.boardFace} x1="0" y1="0" x2="1" y2="0">
-          <stop offset="0" stopColor={PAPER_DEEP} />
-          <stop offset="1" stopColor={PAPER_SHADE} />
-        </linearGradient>
-        <linearGradient id={ids.headFace} x1="0" y1="1" x2="0" y2="0">
-          <stop offset="0" stopColor={PAPER} />
-          <stop offset="1" stopColor={PAPER_EDGE} />
-        </linearGradient>
-      </defs>
+      <PaintDefs ids={ids} />
 
       <text x={VIEW_W / 2} y={15} textAnchor="middle" fontSize={11} fontWeight={650} fill={BENCH_INK}>
         {title}
@@ -1137,46 +1479,29 @@ export function SignatureDiagram3D({
         {subtitle}
       </text>
 
-      <Gathering spec={hero} ids={ids} />
+      <Gathering spec={hero(NUMERAL_SIZE, false)} ids={ids} />
 
       {single ? (
         <text x={VIEW_W / 2} y={246} textAnchor="middle" fontSize={8.6} fill={BENCH_INK_2}>
           <tspan fontWeight={650} fill={BENCH_INK}>
-            {t('impose.preview.diagram.oneFoldedGathering')}
+            {words.parts[0].name}
           </tspan>
           {nestedNote}
-          {sewing ? ` · ${t('impose.preview.diagram.sewnAt', { stations: sewing.stations.length })}` : ''}
         </text>
       ) : (
         <>
-          <Bookblock
-            spec={{
-              centreX: 288,
-              baseY: 218,
-              pageW,
-              pageH,
-              maxSpine: 114,
-              sigCount: sigs,
-              sheetsOf,
-              bifoliaPerSheet,
-              sewing,
-              collation: collationMarks,
-              collationInk,
-              linked,
-            }}
-            ids={ids}
-          />
+          {bookblock(SIG_LABEL_SIZE)}
           <text x={96} y={246} textAnchor="middle" fontSize={8.6} fill={BENCH_INK_2}>
             <tspan fontWeight={650} fill={BENCH_INK}>
-              {t('impose.preview.diagram.oneGathering')}
+              {words.parts[0].name}
             </tspan>
-            {fewest === most ? '' : nestedNote}
+            {nestedNote}
           </text>
           <text x={288} y={246} textAnchor="middle" fontSize={8.6} fill={BENCH_INK_2}>
             <tspan fontWeight={650} fill={BENCH_INK}>
-              {t('impose.preview.diagram.bookblockSpine')}
+              {words.parts[1].name}
             </tspan>
-            {hidden > 0 ? ` · ${t('impose.preview.diagram.moreSigs', { count: hidden })}` : ''}
+            {moreNote}
           </text>
         </>
       )}

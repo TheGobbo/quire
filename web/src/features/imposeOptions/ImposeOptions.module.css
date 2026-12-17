@@ -87,6 +87,99 @@
   cursor: pointer;
 }
 
+/* A stage too small for the words at the figure's own scale: cropped drawings, words below. */
+.sigFit {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--q-space-1);
+}
+
+.sigFitDrawings {
+  flex: 1 1 0;
+  min-height: 0;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: var(--q-space-2);
+}
+
+.sigFitSvg {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  display: block;
+  overflow: visible;
+}
+
+.sigFitCell {
+  display: flex;
+  flex-direction: column;
+  gap: var(--q-space-1);
+  min-width: 0;
+  min-height: 0;
+}
+
+.sigFitCell > .sigFitSvg {
+  flex: 1 1 0;
+  height: auto;
+}
+
+.sigFitCaption {
+  flex: none;
+  margin: 0;
+  font-size: var(--q-text-sm);
+  line-height: var(--q-leading-sm);
+  color: var(--q-ink-secondary);
+  text-align: center;
+  text-wrap: balance;
+}
+
+.sigFitCaption strong,
+.sigWords strong {
+  font-weight: var(--q-weight-strong);
+  color: var(--q-ink-primary);
+}
+
+.sigWords {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--q-space-05);
+  font-size: var(--q-text-sm);
+  line-height: var(--q-leading-sm);
+  font-weight: var(--q-weight-regular);
+  color: var(--q-ink-secondary);
+  text-align: center;
+  text-wrap: balance;
+}
+
+/* In the stage's foot, beside "Not to scale". */
+.sigWords[data-place='stage'] {
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: start;
+  text-wrap: pretty;
+}
+
+.sigWords p {
+  margin: 0;
+}
+
+.sigWordsRow {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0 var(--q-space-3);
+}
+
+.sigWords[data-place='stage'] .sigWordsRow {
+  justify-content: flex-start;
+}
+
 /* Non-printing fold guide overlay (guide ink). */
 .guideSvg {
   position: absolute;

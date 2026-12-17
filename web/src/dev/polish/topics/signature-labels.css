@@ -1,0 +1,24 @@
+.sigl-bar {
+  position: fixed;
+  inset: 8px 8px auto;
+  inline-size: auto;
+  block-size: auto;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  overflow: visible;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  pointer-events: auto;
+}
+
+
+/* On a phone the dialog's title and the stage sit at the top: keep the switches above the footer. */
+@media (max-width: 640px) {
+  .sigl-bar {
+    inset: auto 8px 76px;
+  }
+}
