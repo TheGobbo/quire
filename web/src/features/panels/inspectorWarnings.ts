@@ -3,6 +3,7 @@ import {
   formatSourceFormatLabel,
   formatStructuredWarning,
   isInformationalWarning,
+  STRUCTURE_POLICY_KEYS,
   toStructuredList,
   type WarningI18n,
 } from '@/client/humanizeError';
@@ -37,7 +38,7 @@ export interface GuidedWarningAction {
   tab: RibbonTabId;
   selector: string;
   beaconLabel: string;
-  dialog?: 'imposeOptions' | 'bookOptions' | 'assets' | 'signatures';
+  dialog?: 'imposeOptions' | 'bookOptions' | 'assets' | 'signatures' | 'replaceSource';
 }
 
 export interface ParsedWarning {
@@ -275,6 +276,14 @@ export function warningActionsFor(
         case 'combine_direction_mismatch':
         case 'text_page_direction_mismatch':
           return guided(textDirection(), pageDirection());
+        case 'import_policy_levels_missing': {
+          // The policy is chosen when the file is read, so it changes by reading the file again.
+          const label = t('import.structurePolicyLabel');
+          return guided({
+            label, tab: 'file', selector: '[data-testid="replace-opt-structure-policy"]', beaconLabel: label,
+            dialog: 'replaceSource',
+          });
+        }
       }
       const text = formatStructuredWarning(warn, i18n);
       if (
@@ -739,13 +748,6 @@ export interface StructureDecisionRow {
   label: string;
   value: string;
 }
-
-const STRUCTURE_POLICY_KEYS = {
-  h1_parts_h2_chapters: 'import.structurePolicy.h1_parts_h2_chapters',
-  h1_chapters: 'import.structurePolicy.h1_chapters',
-  h2_chapters: 'import.structurePolicy.h2_chapters',
-  single_chapter: 'import.structurePolicy.single_chapter',
-} as const satisfies Record<Exclude<StructurePolicy, 'auto'>, string>;
 
 /**
  * Picker options for the import structure policy, `auto` first. The labels are the ones the

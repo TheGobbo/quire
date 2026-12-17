@@ -5,9 +5,6 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
 
 ## Before release
 
-- **Heading policy without its level.** Keep the chosen policy and add a counted warning that names the
-  levels the file has. Plain text and Markdown must treat `h1_parts_h2_chapters` alike, and
-  `every_importer_applies_or_reports_the_structure_policy` needs a file without the chosen level.
 - **Text too long for an added page.** A long dedication prints into the bottom margin with no warning;
   only text past the trim edge is caught. Add a counted warning that opens the page's settings.
 - **Title pages left out without a reason.** List them in the structure report with the reason. Leaving out

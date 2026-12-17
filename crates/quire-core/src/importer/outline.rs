@@ -40,6 +40,41 @@ pub enum StructurePolicy {
     SingleChapter,
 }
 
+impl StructurePolicy {
+    /// The levels this policy splits at: heading levels, or contents-list levels in an EPUB.
+    /// `Auto` picks its own and `SingleChapter` splits at none.
+    pub const fn split_levels(self) -> &'static [u8] {
+        match self {
+            Self::H1PartsH2Chapters => &[1, 2],
+            Self::H1Chapters => &[1],
+            Self::H2Chapters => &[2],
+            Self::Auto | Self::SingleChapter => &[],
+        }
+    }
+}
+
+/// The notice for a chosen policy that splits at a level the source has nothing at, given how
+/// many headings (in an EPUB, contents-list entries) sit at each level. The policy stays as
+/// chosen. A level is missing when nothing sits at it, so `H1PartsH2Chapters` warns when either
+/// of its two levels is missing: the book then has no parts, or no chapters inside them. A
+/// source with no headings at all already gets `import_no_headings_single_chapter` and gets no
+/// second notice.
+pub fn policy_levels_notice(
+    format: SourceFormat,
+    policy: StructurePolicy,
+    level_counts: &[usize; 6],
+) -> Option<StructuredWarning> {
+    let present: Vec<u8> = (1..=6u8)
+        .filter(|&level| level_counts[usize::from(level - 1)] > 0)
+        .collect();
+    let lacks_one = policy
+        .split_levels()
+        .iter()
+        .any(|level| !present.contains(level));
+    (lacks_one && !present.is_empty())
+        .then(|| StructuredWarning::import_policy_levels_missing(format, policy, present))
+}
+
 /// How preamble blocks preceding the first split heading were classified.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
@@ -205,7 +240,8 @@ pub fn extract_footnotes(inlines: &[Inline]) -> Vec<Inline> {
     out
 }
 
-/// Emits the standard structured import summary, untitled-heading notice, and no-heading notice.
+/// Emits the standard structured import summary, untitled-heading notice, missing-level notice,
+/// and no-heading notice.
 pub fn emit_structure_decision_warnings(
     format: SourceFormat,
     decision: &StructureDecision,
@@ -224,6 +260,9 @@ pub fn emit_structure_decision_warnings(
         decision.part_count,
         decision.chapter_count,
     ));
+    if let Some(notice) = policy_levels_notice(format, decision.policy, &decision.heading_counts) {
+        warnings.push_structured_summary(notice);
+    }
     if no_headings {
         warnings
             .push_structured_summary(StructuredWarning::import_no_headings_single_chapter(format));
@@ -817,15 +856,16 @@ pub fn build_outline_tree(
         StructurePolicy::SingleChapter => {
             (SplitMode::Single, policy == StructurePolicy::SingleChapter)
         }
-        StructurePolicy::H1PartsH2Chapters => {
-            if !counts.h1_positions.is_empty() {
-                (SplitMode::TwoTier, false)
-            } else if counts.h2_count > 0 {
-                (SplitMode::FlatH2, false)
+        // A chosen policy keeps its own levels; a level the file lacks is reported, never
+        // replaced by another (`policy_levels_notice`).
+        StructurePolicy::H1PartsH2Chapters => (
+            if counts.h1_positions.is_empty() && counts.h2_count == 0 {
+                SplitMode::Single
             } else {
-                (SplitMode::Single, false)
-            }
-        }
+                SplitMode::TwoTier
+            },
+            false,
+        ),
         StructurePolicy::H1Chapters => (
             if !counts.h1_positions.is_empty() {
                 SplitMode::FlatH1

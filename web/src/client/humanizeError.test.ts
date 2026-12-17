@@ -832,6 +832,10 @@ describe('humanizeError', () => {
       { kind: 'markdown_unresolved_footnote', label: 'note-1' },
       { kind: 'markdown_malformed_frontmatter' },
       { kind: 'import_no_headings_single_chapter', format: 'plain_text' },
+      { kind: 'import_policy_levels_missing', format: 'markdown', policy: 'h2_chapters', present_levels: [1] },
+      { kind: 'import_policy_levels_missing', format: 'plain_text', policy: 'h1_parts_h2_chapters', present_levels: [1, 3] },
+      { kind: 'import_policy_levels_missing', format: 'epub', policy: 'h2_chapters', present_levels: [1] },
+      { kind: 'import_policy_levels_missing', format: 'epub', policy: 'h1_parts_h2_chapters', present_levels: [2, 3] },
       { kind: 'import_no_headings_single_chapter', format: 'markdown' },
       {
         kind: 'import_structure_summary',

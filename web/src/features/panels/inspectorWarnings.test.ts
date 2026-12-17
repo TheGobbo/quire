@@ -178,6 +178,27 @@ describe('inspectorWarnings', () => {
       .toMatchObject({ switchToVolume: 1, actions: [] });
   });
 
+  it('sends a missing heading level to the heading policy of a new reading of the file', () => {
+    for (const format of ['markdown', 'epub'] as const) {
+      for (const policy of ['h1_parts_h2_chapters', 'h1_chapters', 'h2_chapters'] as const) {
+        const detail = { kind: 'import_policy_levels_missing', format, policy, present_levels: [3] } as const;
+        const parsed = warningActionsFor({ code: 'general', message: '', detail }, enI18n);
+        expect(parsed.actions).toEqual([{
+          label: t('import.structurePolicyLabel'),
+          tab: 'file',
+          selector: '[data-testid="replace-opt-structure-policy"]',
+          beaconLabel: t('import.structurePolicyLabel'),
+          dialog: 'replaceSource',
+        }]);
+        for (const i18n of [enI18n, ptI18n, esI18n, frI18n, deI18n]) {
+          const text = warningActionsFor({ code: 'general', message: '', detail }, i18n).text;
+          expect(text).toContain(i18n.t(`import.structurePolicy.${policy}`));
+          expect(text).toContain('3');
+        }
+      }
+    }
+  });
+
   it('names unavailable families and offers font upload for the affected role or style', () => {
     const family = 'Folio Serif';
     for (const detail of [
