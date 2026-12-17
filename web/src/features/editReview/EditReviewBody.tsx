@@ -16,7 +16,7 @@ import type {
   TypographyCleanReport,
   TypographyDiffSample,
 } from '@/client/types';
-import { ToolIntroCandidate } from '@/features/panels/ToolIntroCandidate';
+import { ToolIntro } from '@/features/panels/ToolIntro';
 import { useI18n } from '@/i18n';
 import { findNodeDisplayTitle } from '@/state/structureTree';
 import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
@@ -999,8 +999,7 @@ export function EditReviewBody({
         </div>
       )}
 
-      {/* data-polish-tool-intro hook */}
-      {import.meta.env.DEV && mode === 'smart' && <ToolIntroCandidate tool="smart" />}
+      {mode === 'smart' && <ToolIntro tool="smart">{t('edit.smartIntro')}</ToolIntro>}
       <div className={styles.scopeRow}>
         <EditScope />
         {includesExcluded && (
