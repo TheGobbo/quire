@@ -531,7 +531,6 @@ export function TutorialRing() {
   );
   // Only a task's own control is named to the guide; Next and Return speak for themselves.
   // While the ring is off, the guide keeps the last control it named.
-  const [equalIds, setEqualIds] = useState('');
   const [found, setFound] = useState('');
   const naming = !!row && !nextCue && !returnToSheet;
   useLayoutEffect(() => {
@@ -541,9 +540,9 @@ export function TutorialRing() {
     const target = foundId(el, ids);
     onRingFound({ target, label: visibleLabel(el) });
     setFound(target);
-    setEqualIds((cues.find((cue) => cue.target === target)?.equals ?? NO_EQUALS).join(' '));
   }, [shown, naming, cues, onRingFound, key]);
-  const equals = equalIds ? equalIds.split(' ') : NO_EQUALS;
+  // The equals of the task's own control: Next or Return has none.
+  const equals = (naming && cues.find((cue) => cue.target === found)?.equals) || NO_EQUALS;
   const { ringRef: equalRingRef, targetRef: equalTargetRef, box: equalBox } = useEqualRing(key, equals);
   // An option in a list opened after the ring needs the ring lifted above the list.
   useTopLayer(ringRef, shown !== null, 1, found);

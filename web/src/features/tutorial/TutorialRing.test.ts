@@ -2,7 +2,11 @@
 import { act, createElement, lazy, type ReactNode, useRef } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { I18nProvider } from '@/i18n';
+import { createStudioStore, StudioStoreContext } from '@/state/studioStore';
+import { createMockClient, makeEpubReport } from '@/state/store/testHarness';
 import { LazyDialogSlot, QButton, QDialog, type TrackedBox } from '@/ui';
+import { SAMPLE_MANIFEST } from './manifest';
 import { STEPS, type TutorialSlice } from './steps';
 import {
   chooseRing,
@@ -15,6 +19,8 @@ import {
   useRingGlide,
   useStepDim,
 } from './TutorialRing';
+import { TutorialProvider } from './TutorialRuntime';
+import { TutorialLayer } from './TutorialStrip';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -419,5 +425,52 @@ describe('useStepDim', () => {
     still.show('run:0', 0);
     still.wait(DIM_IDLE_MS + 500);
     expect(still.seen.on).toBe(false);
+  });
+});
+
+describe('the ring on an equal control', () => {
+  it('leaves an equal of the task with the task, once the ring moves to Next', async () => {
+    const render = mount();
+    const client = createMockClient();
+    const handle = createStudioStore({ createClient: async () => client, localStorage: null, sessionStorage: null });
+    onTestFinished(() => handle.dispose());
+    const { store } = handle;
+    await store.getState().connectClient();
+    const settings = await client.getVolumeSettings(1);
+    const imposition = { ...settings.imposition, sewing_marks: { ...settings.imposition.sewing_marks, mode: SAMPLE_MANIFEST.expected.sewingMode } };
+    const compiled = await client.compileBook(1);
+    store.setState({
+      structure: makeEpubReport(), tutorialBookOpen: true, volumeSettings: { ...settings, imposition },
+      compileState: 'ready', diagnostics: compiled.diagnostics, ribbonTab: 'impose',
+      activeModal: { kind: 'imposeOptions' }, tutorialStep: STEPS.findIndex((step) => step.id === 'impose'),
+    });
+    // Both copies share one box here; the canvas copy is the one on top.
+    const fromPoint = document.elementFromPoint;
+    document.elementFromPoint = () => byId('btn-impose-from-canvas');
+    onTestFinished(() => {
+      document.elementFromPoint = fromPoint;
+    });
+    const frames = async () => {
+      for (let i = 0; i < 4; i += 1) await act(() => new Promise((done) => window.requestAnimationFrame(() => done(null))));
+    };
+    const page = createElement(TutorialProvider, null,
+      createElement('button', { 'data-testid': 'ribbon-impose-view' }, 'Impose Sheets'),
+      createElement('button', { 'data-testid': 'btn-impose-from-canvas' }, 'Impose Sheets'),
+      createElement(TutorialLayer));
+    await render(createElement(I18nProvider, {
+      initialLocale: 'en',
+      children: createElement(StudioStoreContext.Provider, { value: store }, page),
+    }));
+    await frames();
+    act(() => store.setState({ activeModal: null }));
+    await frames();
+    expect(byId('tutorial-ring-equal')).not.toBeNull();
+
+    // A jump to a step whose result shows: the ring moves to Next, and the equal leaves with the task.
+    await act(async () => store.setState({ tutorialStep: STEPS.findIndex((step) => step.id === 'spreads') }));
+    await frames();
+    act(() => store.setState({ activeSpreadPage: 2 }));
+    await frames();
+    expect(byId('tutorial-ring-equal')).toBeNull();
   });
 });
