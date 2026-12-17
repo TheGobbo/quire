@@ -659,7 +659,12 @@ export function selectedExclusionWarning(
   const { summary, volumeId, container } = chapterLocation(structure, selectedNodeId);
   if (container || volumeId !== null || !structure.volumes.some((v) => v.node_ids?.length)) return null;
   const title = (summary && nodeDisplayTitle(summary)) || t('structure.sectionFallback', { id: selectedNodeId });
-  return { code: 'general', uiKind: 'excluded', message: t('inspector.excludedWarn', { title }) };
+  // A title page from the source is left out for a reason the user should see: Quire prints its own.
+  const titlePage = structure.boilerplate_candidates.some(
+    (c) => c.node_id === selectedNodeId && c.skip_in_bulk_exclusion,
+  );
+  const key = titlePage ? 'inspector.excludedTitlePageWarn' : 'inspector.excludedWarn';
+  return { code: 'general', uiKind: 'excluded', message: t(key, { title }) };
 }
 
 /**
