@@ -517,7 +517,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expect(page.getByTestId('tutorial-result')).toBeVisible();
     await expect(page.getByTestId('tutorial-result').locator('blockquote mark')).toHaveCount(0);
     await expect(page.getByTestId('btn-redo')).toBeDisabled();
-    // Redo step undoes the quotes with one notice and starts the step again; Redo brings them back.
+    // Repeat step undoes the quotes with one notice and starts the step again; Redo brings them back.
     const redoStep = page.getByTestId('tutorial-redo-step');
     await expect(redoStep).toBeVisible();
     await redoStep.click();

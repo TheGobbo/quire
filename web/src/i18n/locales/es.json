@@ -1340,7 +1340,7 @@
   "oversize.reopen": "Libro muy grueso",
   "tutorial.start": "Empezar",
   "tutorial.skip": "Saltar paso",
-  "tutorial.redoStep": "Rehacer paso",
+  "tutorial.redoStep": "Repetir paso",
   "tutorial.redoStepTip": "Deshace todos los cambios hechos desde el inicio de este paso, incluidos los tuyos, y Rehacer los recupera.",
   "tutorial.locate": "Mostrar dónde",
   "tutorial.intro.title": "Del texto a la impresión",

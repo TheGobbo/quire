@@ -369,7 +369,7 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
   }, [active]);
   useEffect(() => () => releaseConfettiSound(), []);
 
-  // Redo step undoes the book to where a finished step began, then starts that step again.
+  // Repeat step undoes the book to where a finished step began, then starts that step again.
   const [checkpoints] = useState(() => new StepCheckpoints());
   useEffect(() => {
     checkpoints.observe(store.getState());
