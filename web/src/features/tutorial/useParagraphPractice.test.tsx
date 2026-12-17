@@ -63,7 +63,7 @@ function GuidedEdit() {
   const target = step?.rows[state.latched]?.ring(slice, { phone: false, practice: state.practice })[0];
   return (
     <div data-target={target}>
-      <GuideBody state={state} actions={actions} />
+      <section data-testid="guide"><GuideBody state={state} actions={actions} /></section>
       <TextEditView practice={practice} />
     </div>
   );
@@ -75,7 +75,7 @@ describe('tutorial paragraph editor', () => {
     const damaged = sample.markerParagraph.replace('PIZZA', 'REMOVE');
     chapter.blocks[0].text = damaged;
     await guide();
-    const row = () => host.querySelector('[data-testid="tutorial-row-edit.fixParagraph"]')!.textContent!;
+    const row = () => host.querySelector('[data-testid="guide"]')!.textContent!;
     expect(row()).not.toMatch(/PIZZA|REMOVE ME/);
     await act(async () => store.setState({ canvasView: 'edit' }));
     expect(row()).toContain('Restore paragraph');
@@ -98,7 +98,7 @@ describe('tutorial paragraph editor', () => {
     const original = sample.markerParagraph.replace(sample.markerText, marker);
     const corrected = original.replace(marker + ' ', '');
     const withText = (text: string) => ({ ...chapter, blocks: [{ ...chapter.blocks[0], text }, chapter.blocks[1]] });
-    const lesson = () => host.querySelector('[data-testid="tutorial-row-edit.fixParagraph"]')!.textContent!;
+    const lesson = () => host.querySelector('[data-testid="guide"]')!.textContent!;
     const target = () => host.querySelector('[data-target]')?.getAttribute('data-target');
     const selected = () => {
       const field = host.querySelector('textarea')!;

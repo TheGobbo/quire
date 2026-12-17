@@ -217,7 +217,7 @@ test.describe('Mobile & phone UX invariants', () => {
     const step = (n: number) => expect(studio).toHaveAttribute('data-quire-tutorial-step', String(n));
     const rows = () =>
       page
-        .locator('[data-testid="tutorial-dock"] [data-testid^="tutorial-row-"]')
+        .locator('[data-testid="tutorial-dock"] [data-testid="tutorial-pips"] [data-state]')
         .evaluateAll((els) => els.map((el) => el.getAttribute('data-state')));
 
     // The guide is a full-width bottom dock resting on the status bar, its close on the header row.
@@ -1547,9 +1547,8 @@ for (const locale of ['fr', 'de']) {
       const next = dock.getByTestId('tutorial-next');
       for (let i = 1; i <= TUTORIAL_STEP_COUNT; i++) {
         await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-tutorial-step', String(i));
-        const visible = dock.locator('[data-testid^="tutorial-row-"]:visible');
+        const visible = dock.getByTestId('tutorial-locate');
         await expect(visible).toHaveCount(1);
-        await expect(visible).toHaveAttribute('aria-current', 'step');
         await expect(visible).toBeInViewport({ ratio: 1 });
         const title = dock.getByTestId('tutorial-title');
         await expect(title).toBeInViewport({ ratio: 1 });

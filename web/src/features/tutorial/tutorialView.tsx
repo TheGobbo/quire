@@ -1,4 +1,4 @@
-import { type ReactNode, type Ref, useLayoutEffect, useRef } from 'react';
+import { type ReactNode, type Ref } from 'react';
 import type { ChapterMetrics, WidowOrphanIssue } from '@/client/types';
 import { type MessageKey, type Translate, useI18n } from '@/i18n';
 import { QButton, type TrackedBox } from '@/ui';
@@ -301,50 +301,7 @@ function LessonResult({ state, compact = false, strip = false, actions }: {
   );
 }
 
-/** Keep the active instruction in view even when the inspector lesson fills a short rail. */
-export function RowChecklist({ step, state, actions }: {
-  step: TutorialStep;
-  state: GuideState;
-  actions: GuideActions;
-}) {
-  const { t } = useI18n();
-  const { latched, skipped, result, listOpen } = state;
-  const states = markStates(step.rows.length, latched, skipped);
-  const list = useRef<HTMLUListElement>(null);
-  useLayoutEffect(() => {
-    if (listOpen) return;
-    const current = list.current?.querySelector('[aria-current]');
-    if (result) list.current?.parentElement?.scrollTo({ top: 0 });
-    else current?.scrollIntoView({ block: 'nearest' });
-  }, [latched, result, listOpen]);
-  return (
-    <ul ref={list} className={styles.checks} aria-label={t('tutorial.yourTask')} data-review={result ? '' : undefined}>
-      {step.rows.map((row, i) => {
-        const active = states[i] === 'current' && !result;
-        return (
-          <li
-            key={row.id}
-            className={styles.check}
-            data-state={states[i]}
-            data-testid={`tutorial-row-${row.id}`}
-            aria-current={active ? 'step' : undefined}
-          >
-            {active ? (
-              <Instruction row={row} state={state} locate={actions.locate} />
-            ) : (
-              <>
-                <StepMark state={states[i]} />
-                <span className={styles.checkLabel}><RowText sample={state.sample} row={row} /></span>
-                {states[i] === 'done' && <span className="q-sr-only">{t('tutorial.rowDone')}</span>}
-              </>
-            )}
-          </li>
-        );
-      })}
-    </ul>
-  );
-}
-
+/** The step's progress dots, read aloud as "task n of m". */
 export function RowPips({
   step,
   latched,
@@ -354,12 +311,30 @@ export function RowPips({
   latched: number;
   skipped?: readonly number[];
 }) {
+  const { t } = useI18n();
+  const total = step.rows.length;
   return (
-    <span className={styles.pips} data-testid="tutorial-pips" aria-hidden="true">
-      {markStates(step.rows.length, latched, skipped).map((state, i) => (
+    <span
+      className={styles.pips}
+      data-testid="tutorial-pips"
+      role="img"
+      aria-label={t('tutorial.taskOf', { n: Math.min(latched + 1, total), total })}
+    >
+      {markStates(total, latched, skipped).map((state, i) => (
         <StepMark key={i} state={state} small />
       ))}
     </span>
+  );
+}
+
+/** The current task alone: its place among the step's tasks, then its one instruction. */
+function TaskLine({ step, state, actions }: { step: TutorialStep; state: GuideState; actions: GuideActions }) {
+  const row = step.rows[state.latched];
+  return (
+    <div className={styles.task}>
+      <RowPips step={step} latched={state.latched} skipped={state.skipped} />
+      {!state.result && row && <Instruction row={row} state={state} locate={actions.locate} />}
+    </div>
   );
 }
 
@@ -563,7 +538,7 @@ function FoldButton({ onFold }: { onFold: () => void }) {
 }
 
 /**
- * The full guide: header, cue, checklist and the Back / Next foot. `onFold` adds the
+ * The full guide: header, title, context or result, the current task and the Back / Next foot. `onFold` adds the
  * fold control where the body is the dock itself, not a sheet raised from the strip.
  */
 export function GuideBody({
@@ -610,7 +585,7 @@ export function GuideBody({
                 ) : (
                   <LessonContext step={step} state={state} />
                 )}
-                <RowChecklist step={step} state={state} actions={actions} />
+                <TaskLine step={step} state={state} actions={actions} />
               </>
             )}
           </>
@@ -653,6 +628,7 @@ export function PinCard({ state, actions }: { state: GuideState; actions: GuideA
           <span className={styles.pinTask}>
             <CurrentTask step={step} state={state} actions={actions} pin />
           </span>
+          <RowPips step={step} latched={state.latched} skipped={state.skipped} />
         </div>
       )}
       <div className={styles.pinFoot} data-finish={step ? undefined : ''}>
@@ -699,7 +675,7 @@ export function StripBar({
       <span className={styles.stripTask}>
         {step ? <CurrentTask step={step} state={state} actions={actions} expanded={expanded} /> : t('tutorial.finish.title')}
       </span>
-      {step && <RowPips step={step} latched={state.latched} skipped={state.skipped} />}
+      {step && !expanded && <RowPips step={step} latched={state.latched} skipped={state.skipped} />}
       {!expanded && (
         <span className={styles.stripNav} data-finish={!step ? '' : undefined}>
           {step ? (

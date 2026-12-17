@@ -110,7 +110,7 @@ async function expectQuietGuide(page: Page, where: string) {
     );
     const marks = Array.from(
       document.querySelectorAll(
-        '[data-testid^="tutorial-row-"], [data-testid="tutorial-pips"], [data-testid="tutorial-step-list"] [role="option"] > [data-state]',
+        '[data-testid="tutorial-pips"], [data-testid="tutorial-step-list"] [role="option"] > [data-state]',
       ),
     )
       .map((el) => el.textContent ?? '')
@@ -151,12 +151,12 @@ async function expectRingShaped(page: Page, testId: string) {
     .toBe('');
 }
 
-/** The current step's checklist rows, in order, by `data-state`. */
+/** The current step's task marks in the guide, in order, by `data-state`. */
 async function expectRows(page: Page, states: string[]) {
   await expect
     .poll(() =>
       page
-        .locator('[data-testid="tutorial-dock"] [data-testid^="tutorial-row-"]')
+        .locator('[data-testid="tutorial-dock"] [data-testid="tutorial-pips"] [data-state]')
         .evaluateAll((els) => els.map((el) => el.getAttribute('data-state'))),
     )
     .toEqual(states);
@@ -164,7 +164,7 @@ async function expectRows(page: Page, states: string[]) {
 
 async function expectPinnedTask(page: Page, label: string) {
   const pin = page.getByTestId('tutorial-pin');
-  await expect(pin.getByTestId('tutorial-pips')).toHaveCount(0);
+  await expect(pin.getByTestId('tutorial-pips')).toHaveCount(1);
   await expect(pin.getByTestId('tutorial-step-button')).toHaveText(`Step 6 of ${TUTORIAL_STEP_COUNT}`);
   await expect(pin.getByTestId('tutorial-locate')).toContainText(label);
 }
