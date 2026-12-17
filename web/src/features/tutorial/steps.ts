@@ -207,6 +207,13 @@ export function firstChapterId(s: Pick<StudioStore, 'structure'>): number | null
   return s.structure?.volumes[0]?.first_node ?? s.structure?.tree[0]?.id ?? null;
 }
 
+/** The first chapter is open and its passage shows typographic quotes. */
+export function curledPassage(s: Pick<StudioStore, 'structure' | 'activeChapter'>): boolean {
+  return s.activeChapter?.node_id === firstChapterId(s) && hasTypographicQuotes(s.activeChapter);
+}
+
+const undoDepth = (s: Pick<StudioStore, 'structure'>) => s.structure?.undo_depth ?? 0;
+
 /**
  * `chapter`: another chapter is loaded. `undo`: the marked paragraph is gone and history may hold
  * it. `lost`: nothing the lesson can offer would bring it back safely, so the learner skips.
@@ -557,14 +564,13 @@ export const STEPS: readonly TutorialStep[] = [
     rows: [
       {
         id: 'quotes.applySmart',
-        // The passage in the first chapter shows the result, so curled quotes count when the
-        // learner comes back and straight ones after an Undo. The bundled book starts with
-        // straight quotes and needs a pass. Another chapter shows no passage: there a pass made
-        // on this visit counts.
-        done: (s, { starter }) => s.activeChapter?.node_id === firstChapterId(s)
-          ? hasTypographicQuotes(s.activeChapter)
-          : s.smartTypographyCount > starter.smartTypographyCount,
-        recheck: (s) => s.activeChapter?.node_id === firstChapterId(s),
+        // Curled quotes in the first chapter's passage show the result, also when the learner
+        // comes back. A pass made on this visit counts too while Undo has not taken it back below
+        // the visit's start: rules turned off, words added before the quotation or another chapter
+        // can leave no curled passage to see. The bundled book starts with straight quotes.
+        done: (s, { starter }) => curledPassage(s) ||
+          (s.smartTypographyCount > starter.smartTypographyCount && undoDepth(s) > undoDepth(starter)),
+        recheck: (s, previous) => s.activeChapter?.node_id === firstChapterId(s) || undoDepth(s) < undoDepth(previous),
         cues: (s, env) =>
           s.rightToolPanel === 'smart' && s.canvasView === 'edit'
             ? [{

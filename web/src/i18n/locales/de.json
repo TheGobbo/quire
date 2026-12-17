@@ -1353,6 +1353,7 @@
   "tutorial.literal": "„{text}“",
   "tutorial.row.compare": "Vergleiche {now} und {after}. Klicke dann auf {command}.",
   "tutorial.result.quotes": "Die Textstelle hat jetzt typografische Anführungszeichen.",
+  "tutorial.result.quotesApplied": "Die Feintypografie hat die Regeln angewendet, die du aktiv gelassen hast.",
   "tutorial.widow": "Hurenkind · S. {page}",
   "tutorial.orphan": "Schusterjunge · S. {page}",
   "tutorial.widowLine": "Die letzte Absatzzeile steht allein oben.",
