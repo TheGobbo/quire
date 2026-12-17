@@ -313,6 +313,17 @@ pub(crate) fn build_replace_plan(
         &node_map,
         &mut report,
     );
+    // Added chapters read as the tree will name them once the plan applies.
+    let planned_titles = incoming.resolved_titles_across(&planned_volumes);
+    for leaf in incoming.reading_order_nodes() {
+        if !node_map.matched_leaves.contains(&leaf.id) {
+            push_capped(
+                &mut report.added_chapters,
+                &mut report.added_chapters_omitted,
+                planned_titles[&leaf.id].clone(),
+            );
+        }
+    }
     let asset_mig = assets::plan_assets(
         project,
         old_work,
