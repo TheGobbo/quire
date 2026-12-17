@@ -9,8 +9,11 @@ import {
   commandRunning,
   resolveRingTarget,
   type RingModal,
+  DIM_IDLE_MS,
+  DIM_MS,
   ringRadius,
   useRingGlide,
+  useStepDim,
 } from './TutorialRing';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -346,5 +349,75 @@ describe('ringRadius', () => {
     // grow vertically.
     const clamped = { left: 100, top: 46, width: 124, height: 40 };
     expect(corners(ringRadius(target, clamped, ['8px', '8px', '8px', '8px']))[0]).toEqual([8, 12]);
+  });
+});
+
+describe('useStepDim', () => {
+  function setup(reduced = false) {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => ({
+      matches: reduced && query.includes('reduce'),
+      media: query,
+    }) as MediaQueryList);
+    const render = mount();
+    const seen: { on: boolean } = { on: false };
+    function Dim({ arrival, index, task }: { arrival: string; index: number; task: boolean }) {
+      seen.on = useStepDim(arrival, index, task).on;
+      return null;
+    }
+    const show = (arrival: string, index: number, task = true) =>
+      render(createElement(Dim, { arrival, index, task }));
+    const wait = (ms: number) => act(() => vi.advanceTimersByTime(ms));
+    return { seen, show, wait };
+  }
+
+  it('dims as each step begins, holds for the dim time, and dims again after the idle time', () => {
+    const { seen, show, wait } = setup();
+    show('run:0', 0);
+    expect(seen.on).toBe(true);
+    wait(DIM_MS - 10);
+    expect(seen.on).toBe(true);
+    wait(10);
+    expect(seen.on).toBe(false);
+    wait(DIM_IDLE_MS - DIM_MS + 250);
+    expect(seen.on).toBe(true);
+    show('run:1', 1);
+    wait(DIM_MS);
+    expect(seen.on).toBe(false);
+    show('run:2', 2);
+    expect(seen.on).toBe(true);
+  });
+
+  it('ends a dim on any input, and the idle time starts over from that input', () => {
+    const { seen, show, wait } = setup();
+    show('run:0', 0);
+    act(() => window.dispatchEvent(new Event('keydown')));
+    expect(seen.on).toBe(false);
+    wait(DIM_IDLE_MS - 500);
+    act(() => window.dispatchEvent(new Event('pointerdown')));
+    wait(DIM_IDLE_MS - 500);
+    expect(seen.on).toBe(false);
+    wait(750);
+    expect(seen.on).toBe(true);
+  });
+
+  it('never dims on Back, on a finished step, or with reduced motion', () => {
+    const back = setup();
+    back.show('run:3', 3);
+    back.wait(DIM_MS);
+    back.show('run:2', 2);
+    expect(back.seen.on).toBe(false);
+    back.show('run:4', 4, false);
+    expect(back.seen.on).toBe(false);
+    back.wait(DIM_IDLE_MS + 500);
+    expect(back.seen.on).toBe(false);
+
+    const still = setup(true);
+    still.show('run:0', 0);
+    still.wait(DIM_IDLE_MS + 500);
+    expect(still.seen.on).toBe(false);
   });
 });
