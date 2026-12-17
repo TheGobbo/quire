@@ -4,9 +4,10 @@ import studioStyles from '@/components/studio.module.css';
 import { CanvasPill, PillDivider, ZoomControls } from '@/features/canvas/CanvasPill';
 import { useFitZoom } from '@/features/canvas/canvasHooks';
 import { FormatGuide } from '@/features/landing/FormatGuide';
-import { MarkSwitches } from '@/features/ribbon/MarkSwitches';
 import optStyles from '@/ui/options/options.module.css';
+import { PrinterControls } from '@/features/ribbon/PrinterControls';
 import { SheetControls } from '@/features/ribbon/SheetControls';
+import { trimClearanceLabels } from '@/features/printSummary';
 import { useDirtyGuard, useDirtyState } from '@/features/useDirtyGuard';
 import { useI18n } from '@/i18n';
 import {
@@ -142,6 +143,9 @@ export function PatternsAndBehaviorSection({ onRaiseToast, replay }: PatternsAnd
   const [pillGuides, setPillGuides] = useState(true);
   const zoomState = useFitZoom();
 
+  const trimWhy = imp.trim_marks && DEMO_IMP_SUMMARY.trim_suppressed
+    ? t('impose.trimSuppressed', trimClearanceLabels(formatNumber, DEMO_IMP_SUMMARY))
+    : null;
   const patchImp = (patch: ImpositionPatch) => {
     setImp((prev) => ({
       ...prev,
@@ -341,7 +345,7 @@ export function PatternsAndBehaviorSection({ onRaiseToast, replay }: PatternsAnd
               </QTabs>
             </div>
 
-            {/* Real production QToolbar + SheetControls + MarkSwitches + pinned trailing Output group */}
+            {/* Real production QToolbar + SheetControls + PrinterControls + pinned trailing Output group */}
             <div
               className={styles.ribbonWrap}
               data-testid="ks-ribbon-toolbar-wrap"
@@ -357,15 +361,8 @@ export function PatternsAndBehaviorSection({ onRaiseToast, replay }: PatternsAnd
                   <SheetControls variant="ribbon" imp={imp} onPatch={patchImp} />
                 </QToolbarGroup>
                 <QToolbarSeparator />
-                <QToolbarGroup label={t('impose.group.marks')}>
-                  <div id="ribbon" className={studioStyles.ribbonStack}>
-                    <MarkSwitches
-                      variant="ribbon"
-                      imp={imp}
-                      summary={DEMO_IMP_SUMMARY}
-                      onPatch={patchImp}
-                    />
-                  </div>
+                <QToolbarGroup label={t('impose.group.printer')}>
+                  <PrinterControls imp={imp} onPatch={patchImp} />
                 </QToolbarGroup>
                 <QToolbarSeparator />
                 <QToolbarGroup label={t('impose.group.output')} pinned>
@@ -548,21 +545,38 @@ export function PatternsAndBehaviorSection({ onRaiseToast, replay }: PatternsAnd
           </div>
         </div>
 
-        {/* Warning-Bar Switches: Real MarkSwitches (variant="form") */}
+        {/* Warning-Bar Switches: a QSwitch with `warn` beside plain ones */}
         <div className={styles.patternBox}>
           <div className={styles.kicker}>
-            <span>Warning-Bar Switches (MarkSwitches)</span>
+            <span>Warning-Bar Switches</span>
             <span className={styles.kickerNote}>
               2px gutter warn bar adds zero horizontal shift; trim note explains suppression
             </span>
           </div>
           <div className={optStyles.bookOptSwitchGrid}>
-            <MarkSwitches
-              variant="form"
-              imp={imp}
-              summary={DEMO_IMP_SUMMARY}
-              onPatch={patchImp}
-            />
+            <div className={optStyles.markCell}>
+              <QSwitch
+                label={t('impose.foldMarks')}
+                checked={imp.fold_marks}
+                testId="ks-switch-fold"
+                onChange={(fold_marks) => patchImp({ fold_marks })}
+              />
+            </div>
+            <div className={optStyles.markCell}>
+              <QSwitch
+                label={t('impose.trimMarks')}
+                title={trimWhy ?? undefined}
+                checked={imp.trim_marks}
+                warn={Boolean(trimWhy)}
+                testId="ks-switch-warn"
+                onChange={(trim_marks) => patchImp({ trim_marks })}
+              />
+              {trimWhy && (
+                <span className={optStyles.bookOptNote} role="note" data-q-tip={trimWhy}>
+                  {t('impose.trimSuppressedShort')}
+                </span>
+              )}
+            </div>
             <div className={optStyles.markCell}>
               <QSwitch
                 label={t('impose.sourceRotationPdfOnly')}

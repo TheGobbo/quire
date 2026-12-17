@@ -485,9 +485,9 @@ export function CommandPalette() {
         label: t('palette.cmd.duplex.label'),
         group: gImpose,
         hint: t('palette.cmd.duplex.hint'),
-        keywords: 'duplex flip short long edge alignment back',
+        keywords: 'duplex both sides printer flip short long edge alignment back',
         requiresBook: true,
-        run: () => goImposeOpt('[data-testid="select-flip-edge"]', t('palette.cmd.duplex.beacon')),
+        run: () => goImposeOpt('[data-testid="select-flip-edge-dialog"]', t('palette.cmd.duplex.beacon')),
       },
       setting('impose', '[data-testid="input-caliper"]', {
         id: 'paper-caliper',
@@ -559,9 +559,9 @@ export function CommandPalette() {
         label: t('palette.cmd.manualDuplex.label'),
         group: gImpose,
         hint: t('palette.cmd.manualDuplex.hint'),
-        keywords: 'manual duplex single sided fronts only backs only reverse stack simplex',
+        keywords: 'manual duplex both sides by hand printer mode single sided fronts only backs only reverse stack simplex',
         requiresBook: true,
-        run: () => goImposeOpt('[data-testid="select-duplex-mode"]', t('palette.cmd.manualDuplex.beacon')),
+        run: () => goImposeOpt('[data-testid="select-duplex-mode-dialog"]', t('palette.cmd.manualDuplex.beacon')),
       },
       {
         id: 'custom-signatures',

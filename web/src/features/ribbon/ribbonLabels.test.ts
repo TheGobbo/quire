@@ -43,7 +43,6 @@ const RIBBON_KEYS = [
   'typeset.compiling',
   'impose.optionsButton',
   'impose.signaturesMap',
-  'impose.calibrationSheet',
   'impose.imposeAndView',
   'impose.downloadImposed',
 ] as const;

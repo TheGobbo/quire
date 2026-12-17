@@ -11,7 +11,7 @@ import { STEPS } from '@/features/tutorial/steps';
 import { useDirtyGuard, useDirtyState } from '@/features/useDirtyGuard';
 import { useOptionDrafts } from '@/features/useOptionDrafts';
 import { useI18n } from '@/i18n';
-import { selectCurrentSheets, suspendedModalOf } from '@/state/store/helpers';
+import { holdsOutputButtons, selectCurrentSheets, suspendedModalOf } from '@/state/store/helpers';
 import { useStudioSelector, useStudioShallow } from '@/state/studioStore';
 import { QOptionsDialog, type QDialogActions, useBlurCommitField } from '@/ui';
 import { RotateCcw } from '@/ui/icons';
@@ -106,6 +106,8 @@ export function ImposeOptionsDialog() {
     setSignaturesDialogOpen,
     updateImposition,
     stageImposition,
+    outputHeld,
+    downloadCalibrationSheet,
   } = useStudioShallow((s) => ({
     structure: s.structure,
     capabilities: s.capabilities,
@@ -121,6 +123,8 @@ export function ImposeOptionsDialog() {
     setSignaturesDialogOpen: s.setSignaturesDialogOpen,
     updateImposition: s.updateImposition,
     stageImposition: s.stageImposition,
+    outputHeld: holdsOutputButtons(s),
+    downloadCalibrationSheet: s.downloadCalibrationSheet,
   }));
 
   const showPrintGuides = useStudioSelector((s) => s.showPrintGuides);
@@ -527,6 +531,8 @@ export function ImposeOptionsDialog() {
       setCustomSigsInvalid(Boolean(customSigsError(next)));
     },
     onOpenSignaturesMap: flushAllTextDrafts,
+    outputHeld,
+    onDownloadCalibrationSheet: () => void downloadCalibrationSheet(),
   });
 
   const formValues: ImposeOptionsFormValues = {

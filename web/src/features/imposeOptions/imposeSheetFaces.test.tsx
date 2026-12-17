@@ -59,6 +59,8 @@ const marksSection = buildImposeOptionsSections({
   onCaliperChange: () => {},
   onCustomSigsDraftChange: () => {},
   onOpenSignaturesMap: () => {},
+  outputHeld: false,
+  onDownloadCalibrationSheet: () => {},
 }).filter((section) => section.id === 'marks');
 
 let session: WasmQuireSession;

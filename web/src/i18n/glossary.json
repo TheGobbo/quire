@@ -1289,8 +1289,8 @@
       "preferred": {
         "en": [
           "duplex",
-          "Auto duplex",
-          "Manual duplex"
+          "Both sides",
+          "Both sides by hand"
         ],
         "pt-BR": [
           "frente e verso",
@@ -1308,7 +1308,7 @@
           "beidseitig"
         ]
       },
-      "notes": "In pt-BR and fr, 'frente e verso' / 'recto verso' are standard in prose and menus; compact 'Duplex' is retained in the 4-tab imposition preview switcher where 'Frente / Verso' / 'Recto / Verso' is the adjacent tab."
+      "notes": "The printer mode choices use the plain 'Both sides' and 'Both sides by hand' (the same words on the Impose ribbon and in Impose Options); 'duplex' stays in section titles, hints and Ctrl+K. In pt-BR and fr, 'frente e verso' / 'recto verso' are standard in prose and menus; compact 'Duplex' is retained in the 4-tab imposition preview switcher where 'Frente / Verso' / 'Recto / Verso' is the adjacent tab."
     },
     {
       "id": "flip-edge",

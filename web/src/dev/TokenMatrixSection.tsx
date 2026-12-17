@@ -444,12 +444,12 @@ function ButtonSpecimens({ replay }: { replay?: KitchenCase }) {
           style={toolbarStyle(replay?.width)}
         >
           <QToolbar
-            ariaLabel={t('impose.group.marks')}
+            ariaLabel={t('impose.section.signatures')}
             testId="ks-commands"
             scrollLeftLabel={t('ribbon.scrollLeft')}
             scrollRightLabel={t('ribbon.scrollRight')}
           >
-            <QToolbarGroup label={t('impose.group.marks')}>
+            <QToolbarGroup label={t('impose.section.signatures')}>
               <QButton
                 variant="ribbon"
                 icon={<QBadgedIcon icon={<Layers size={20} />} count={120} tone="accent" />}
