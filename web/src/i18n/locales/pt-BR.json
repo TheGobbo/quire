@@ -575,6 +575,8 @@
   "impose.formatQuartoShort": "Quarto (4 por folha)",
   "impose.formatOctavoShort": "Oitavo (8 por folha)",
   "impose.formatSextodecimoShort": "Dezesseis-avos (16 por folha)",
+  "impose.pagesFit": "Suas páginas cabem na folha {sheet} em {fold}.",
+  "impose.pagesScaled": "Suas páginas são impressas a {scale}% na folha {sheet} em {fold}.",
   "impose.sigPresets": "Predefinições de cadernos",
   "impose.sigPresetsHint": "Quantas folhas se dobram juntas em cada caderno. Um caderno sozinho é grampeado ou costurado na dobra, e vários cadernos são costurados ou colados na lombada.",
   "impose.customSigs": "Sequência de cadernos personalizada",

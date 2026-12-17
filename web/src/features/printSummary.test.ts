@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { createTranslator, defaultTranslator } from '@/i18n';
 import { BASE_SIGNATURE_PLAN, makeTestVolumeSettings } from '@/state/store/testFixtures';
 import type { ExportPreflightState } from '@/state/store/types';
-import { exportFileLine, printMm, printPaper, printSides, printSize, trimClearanceLabels } from './printSummary';
+import {
+  exportFileLine, pageFit, pageFitLine, printMm, printPaper, printSides, printSize, trimClearanceLabels,
+} from './printSummary';
 
 describe('the check before a download names the requested file and the print choices', () => {
   const plan = { ...BASE_SIGNATURE_PLAN, total_sheets: 7, sheets_per_sig: [4, 3] };
@@ -45,6 +47,41 @@ describe('the check before a download names the requested file and the print cho
       .toBe('A4 portrait (210\u00a0×\u00a0297\u00a0mm)');
     expect(printPaper(defaultTranslator, { ...imposition, sheet_width_mm: 300, sheet_height_mm: 200 }))
       .toBe('300\u00a0×\u00a0200\u00a0mm');
+  });
+});
+
+describe('the fit line says how the pages land on the sheet at the core scale', () => {
+  const { imposition } = makeTestVolumeSettings();
+  const line = (page_scale: number, scaling_mode: 'original' | 'fit', sheet = imposition) =>
+    pageFitLine(defaultTranslator, { ...sheet, scaling_mode }, { page_scale });
+
+  it('says the pages fit, or the scale they print at, on the named sheet and fold', () => {
+    expect(line(1, 'original')).toEqual({
+      text: 'Your pages fit on A4 in Folio (2 pages per side).', tone: 'muted', testId: 'page-fit-line',
+    });
+    expect(line(0.946, 'original')).toMatchObject({
+      text: 'Your pages print at 94% on A4 in Folio (2 pages per side).', tone: 'warn',
+    });
+    expect(line(1, 'original', { ...imposition, sheet_width_mm: 300, sheet_height_mm: 200, format: 'quarto' }).text)
+      .toBe('Your pages fit on 300\u00a0×\u00a0200\u00a0mm in Quarto (4 pages per side).');
+  });
+
+  it('warns only when Original scaling shrinks the pages, and Fit states the real scale either way', () => {
+    expect(line(0.946, 'fit')).toMatchObject({ text: expect.stringContaining('94%'), tone: 'muted' });
+    expect(line(1.124, 'fit')).toMatchObject({ text: expect.stringContaining('112%'), tone: 'muted' });
+    expect(line(1.004, 'fit').text).toContain('fit on');
+  });
+
+  it('never calls a shrunk page full size, nor a page at full size shrunk', () => {
+    for (const scale of [0.2, 0.5, 0.94, 0.99, 0.999, 0.99999]) {
+      for (const mode of ['original', 'fit'] as const) {
+        const fit = pageFit(scale, mode);
+        expect(fit.percent, `${scale}`).not.toBeNull();
+        expect(fit.percent!, `${scale}`).toBeLessThan(100);
+        expect(fit.shrunk).toBe(mode === 'original');
+      }
+    }
+    expect(pageFit(1, 'original')).toEqual({ percent: null, shrunk: false });
   });
 });
 
