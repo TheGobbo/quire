@@ -39,6 +39,11 @@ These add text in every locale or touch options dialogs, so they wait for the tu
 - **Automatic split misses some books.** In Markdown, Word, and HTML files, a cover image or a byline around
   a lone level 1 title keeps all the level 2 chapters in one. Images should not count as prose there, as they
   already do not for Parts (`leading_h1_allows_h2_split`). EPUB already falls back to its level 2 headings.
+- **Subheadings bury chapters in a one-file EPUB.** With two or more level 2 headings anywhere, the level 2
+  split wins, so eight level 1 chapters with two subheadings become three sections. The same text as HTML
+  gives eight chapters. Comparing how many sections each split starts is not enough: it still fails with one
+  subheading in each chapter. A title page, ten level 2 chapters, and a level 1 afterword must keep the ten
+  (`split_lone_chapter_at_headings`).
 - **A contents page hides the text after it.** When headings split a one-file EPUB, a contents section takes
   a following level 1 heading with its text, and is then left out of print. Seen only in a book merged by
   hand. The split that follows a contents list already avoids this.
