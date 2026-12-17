@@ -75,7 +75,7 @@ export function readTutorialProgress(storage: StorageLike | null): StoredProgres
     if ((p.v !== 1 && p.v !== 2 && p.v !== 3) || typeof p.bookId !== 'string') return null;
     if (p.bookKey !== undefined && (typeof p.bookKey !== 'string' || !p.bookKey || !p.bookId)) return null;
     const total = p.v === 3 ? TUTORIAL_STEP_COUNT : OLD_STEP_COUNT;
-    if (p.total !== total || !isPositiveInteger(p.step) || p.step > p.total) return null;
+    if (p.total !== total || !isPositiveInteger(p.step) || p.step > total) return null;
     if (p.status !== 'active' && p.status !== 'done') return null;
     if (typeof p.updatedAt !== 'number' || !Number.isFinite(p.updatedAt)) return null;
     return {
