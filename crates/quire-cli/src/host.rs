@@ -133,6 +133,8 @@ pub enum HostOpError {
     Conflict(String),
     Io(String),
     RecoveryRequired(String),
+    /// A shared budget is full of entries that belong to someone else; retrying later can work.
+    Busy(String),
 }
 
 impl HostOpError {
@@ -150,9 +152,11 @@ impl HostOpError {
 
     pub fn message(&self) -> &str {
         match self {
-            Self::InvalidInput(m) | Self::Conflict(m) | Self::Io(m) | Self::RecoveryRequired(m) => {
-                m
-            }
+            Self::InvalidInput(m)
+            | Self::Conflict(m)
+            | Self::Io(m)
+            | Self::RecoveryRequired(m)
+            | Self::Busy(m) => m,
             Self::FontAdmission { message, .. } => message,
             Self::Session(se) => &se.message,
             Self::AssetLibraryChanged => {
