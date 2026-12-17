@@ -109,6 +109,7 @@ const DEMO_IMP_SUMMARY: ImpositionSummary = {
   suggested_creep_mm: 0.63,
   effective_creep_mm: 0.45,
   creep_step_mm: 0.15,
+  page_scale: 1,
   source_turn_suggestion: null,
 };
 

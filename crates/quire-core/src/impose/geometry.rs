@@ -322,6 +322,9 @@ pub struct ImpositionSummary {
     pub effective_creep_mm: f64,
     /// Shift (mm) between two adjacent bifolia at `effective_creep_mm`.
     pub creep_step_mm: f64,
+    /// Scale the imposer applies to the book's pages on this sheet and fold, as the PDF prints
+    /// them: `1.0` when they keep their own size. With mixed page sizes, the page that shrinks most.
+    pub page_scale: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub source_turn_suggestion: Option<SourceTurnSuggestion>,
@@ -612,6 +615,7 @@ pub fn compute_imposition_summary(
         suggested_creep_mm: suggested_creep_mm(caliper_mm, max_sheets_in_sig, spec.format),
         effective_creep_mm: total_creep,
         creep_step_mm: creep_step(total_creep, max_sheets_in_sig, spec.format),
+        page_scale: fit.scale,
         source_turn_suggestion,
     }
 }

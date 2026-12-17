@@ -696,7 +696,12 @@ effective_creep_mm: number,
 /**
  * Shift (mm) between two adjacent bifolia at `effective_creep_mm`.
  */
-creep_step_mm: number, source_turn_suggestion?: SourceTurnSuggestion | null, sewing_layout?: SewingLayout | null, };
+creep_step_mm: number, 
+/**
+ * Scale the imposer applies to the book's pages on this sheet and fold, as the PDF prints
+ * them: `1.0` when they keep their own size. With mixed page sizes, the page that shrinks most.
+ */
+page_scale: number, source_turn_suggestion?: SourceTurnSuggestion | null, sewing_layout?: SewingLayout | null, };
 
 export type PreviewSheetTarget = "innermost" | "innermost_of_largest";
 

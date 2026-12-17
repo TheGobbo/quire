@@ -485,6 +485,7 @@ export function createMockClient(
         suggested_creep_mm: 0,
         effective_creep_mm: 0,
         creep_step_mm: 0,
+        page_scale: 1,
       },
       structured_warnings: [],
     }),
