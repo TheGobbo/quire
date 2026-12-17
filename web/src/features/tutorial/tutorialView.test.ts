@@ -16,7 +16,6 @@ import {
   GuideBody,
   PinCard,
   RingFrame,
-  RowChecklist,
   RowPips,
   StepMark,
   StripBar,
@@ -88,14 +87,9 @@ describe('tutorial marks', () => {
     }
   });
 
-  it('keeps row checklists, pips and the strip free of numerals at every latched count', () => {
+  it('keeps pips and the strip free of numerals at every latched count', () => {
     STEPS.forEach((step, index) => {
       for (let latched = 0; latched <= step.rows.length; latched += 1) {
-        const rows = render(createElement(RowChecklist, { step, state: state(index, latched), actions: ACTIONS }));
-        expect(text(rows), `${step.id} rows, ${latched} latched`).not.toMatch(NUMERAL);
-        const current = rows.match(/aria-current="step"/g) ?? [];
-        expect(current.length).toBe(latched < step.rows.length ? 1 : 0);
-
         expect(text(render(createElement(RowPips, { step, latched })))).toBe('');
 
         const strip = text(
@@ -112,6 +106,24 @@ describe('tutorial marks', () => {
         const stepText = t('tutorial.stepOf', { n: index + 1, total: STEPS.length });
         expect(strip.startsWith(stepText), strip).toBe(true);
         expect(strip.slice(stepText.length), `${step.id} strip`).not.toMatch(NUMERAL);
+      }
+    });
+  });
+});
+
+describe('the guide shows only the current task', () => {
+  it('gives each surface one instruction and the task\'s place among the step\'s tasks, read as a sentence', () => {
+    STEPS.forEach((step, index) => {
+      for (let latched = 0; latched < step.rows.length; latched += 1) {
+        const props = { state: state(index, latched), actions: ACTIONS };
+        for (const surface of [createElement(GuideBody, props), createElement(PinCard, props)]) {
+          const html = render(surface);
+          expect(html.match(/data-testid="tutorial-locate"/g) ?? [], step.id).toHaveLength(1);
+          const pips = html.match(/<span[^>]*data-testid="tutorial-pips"[^>]*>/g) ?? [];
+          expect(pips, step.id).toHaveLength(1);
+          expect(pips[0]).toContain(`role="img"`);
+          expect(pips[0]).toContain(`aria-label="${t('tutorial.taskOf', { n: latched + 1, total: step.rows.length })}"`);
+        }
       }
     });
   });
@@ -239,9 +251,8 @@ describe('tutorial pieces', () => {
     };
     STEPS.forEach((step, index) => {
       const guide = render(createElement(GuideBody, { state: state(index, 0), actions: ACTIONS }));
-      expect(guide).toContain('aria-label="' + t('tutorial.yourTask') + '"');
       const expected = step.rows.map((row) => (targets[row.id] ?? []).map((text) => t('tutorial.literal', { text })));
-      expect(values(guide), step.id).toEqual(expected.flat());
+      expect(values(guide), step.id).toEqual(expected[0]);
       step.rows.forEach((row, latched) => {
         const props = { state: state(index, latched), actions: ACTIONS };
         expect(values(render(createElement(PinCard, props))), row.id).toEqual(expected[latched]);
@@ -309,7 +320,7 @@ describe('tutorial pieces', () => {
     }
   });
 
-  it('uses the same original marker in the instruction, checklist, and completed excerpt', () => {
+  it('uses the same original marker in the instruction, the excerpt and the completed excerpt', () => {
     const index = STEPS.findIndex((s) => s.id === 'edit');
     const sample = { ...SAMPLE_MANIFEST, markerText: 'REMOVE ME',
       markerParagraph: SAMPLE_MANIFEST.markerParagraph.replace(SAMPLE_MANIFEST.markerText, 'REMOVE ME') };
@@ -319,7 +330,7 @@ describe('tutorial pieces', () => {
       const html = render(createElement(GuideBody, { state: current, actions: ACTIONS }));
       expect(html).not.toContain('PIZZA');
       expect(html).toContain(saved ? '<del>REMOVE ME</del>' : '<mark>REMOVE ME</mark>');
-      expect(html.match(/REMOVE ME/g)?.length).toBeGreaterThan(1);
+      expect(html.match(/REMOVE ME/g)?.length).toBe(saved ? 1 : 2);
     }
   });
 

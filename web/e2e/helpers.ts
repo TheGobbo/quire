@@ -493,16 +493,13 @@ export async function failNextWorkerCallWithOom(page: Page, method: string) {
 }
 
 /**
- * A completed step waits for the learner. The pinned card shows its result without row marks.
+ * A completed step waits for the learner: every task mark of the step is done.
  */
 export async function expectTutorialStepDone(page: Page, step: number) {
   const studio = page.locator('[data-quire-studio]');
   await expect(studio).toHaveAttribute('data-quire-tutorial-step', String(step));
-  const marks = page.locator(
-    '[data-testid="tutorial-dock"] [data-testid^="tutorial-row-"], [data-testid="tutorial-pips"] [data-state]',
-  );
-  const pinned = page.getByTestId('tutorial-pin').getByTestId('tutorial-result');
-  await expect.poll(async () => (await pinned.isVisible()) || marks.evaluateAll((nodes) =>
+  const marks = page.locator('[data-testid="tutorial-pips"] [data-state]');
+  await expect.poll(() => marks.evaluateAll((nodes) =>
     nodes.length > 0 && nodes.every((el) => el.getAttribute('data-state') === 'done'),
   ), { timeout: 30_000 }).toBe(true);
   await expectRingOn(page, 'tutorial-next');

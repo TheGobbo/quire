@@ -131,18 +131,8 @@
   line-height: var(--q-leading-md);
 }
 
-/* On phones the current instruction and its locator share one touch target. */
-.phoneDock .check {
-  min-height: calc(var(--q-leading-sm) + var(--q-space-3));
-}
-
 .phoneDock .foot {
   padding-block: var(--q-space-1);
-}
-
-.phoneDock .check[data-state='upcoming'],
-.phoneDock .check[data-state='done']:not(:last-child) {
-  display: none;
 }
 
 /* Pinned card: the top of the Craft Inspector column. */
@@ -335,33 +325,16 @@
   font-weight: var(--q-weight-strong);
 }
 
-/* Row checklist and marks */
+/* The current task and marks */
 
-.checks {
-  list-style: none;
-  margin: 0;
-  padding: 0;
+.task {
   display: flex;
   flex-direction: column;
-  gap: var(--q-space-05);
+  gap: var(--q-space-1);
 }
 
-.check {
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  min-height: var(--q-tree-row-h);
-  padding: 3px 8px;
-  margin-inline: -8px;
-  border-radius: var(--q-radius-sm);
-  font-size: var(--q-text-sm);
-  line-height: var(--q-leading-sm);
-  color: var(--q-ink-secondary);
-}
-
-.check[data-state='done'] {
-  color: var(--q-ok);
+.task > .pips {
+  align-self: start;
 }
 
 .views {
@@ -458,11 +431,7 @@
   line-height: var(--q-leading-display);
 }
 
-.check[aria-current] {
-  padding: 0;
-}
-
-.check .locate,
+.task .locate,
 .stripTask .locate,
 .pinTask .locate {
   display: flex;
@@ -480,14 +449,16 @@
   line-height: var(--q-leading-md);
 }
 
-.check .locate {
+.task .locate {
+  width: auto;
+  margin-inline: calc(-1 * var(--q-space-2));
   flex-direction: column;
   align-items: start;
   padding-block: var(--q-space-2);
   border-color: var(--q-border-subtle);
 }
 
-.check .locate:hover:not(:disabled) {
+.task .locate:hover:not(:disabled) {
   background-color: var(--q-bg-hover);
 }
 
@@ -514,10 +485,6 @@
   line-height: var(--q-leading-sm);
 }
 
-.checks[data-review] {
-  display: none;
-}
-
 .stripTask .locate,
 .pinTask .locate {
   padding-inline: var(--q-space-1);
@@ -526,10 +493,6 @@
 .strip .pips:has(> :nth-child(8)),
 .strip[data-phone] .pips {
   display: none;
-}
-
-.checkLabel {
-  min-width: 0;
 }
 
 /* 16px mark slot: upcoming ring in --q-border-strong, current solid --q-accent dot, done clean --q-ok check. */
