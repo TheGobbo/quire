@@ -394,19 +394,26 @@
   font-weight: var(--q-weight-strong);
 }
 
+/* A list with hints keeps its trigger's width, or a readable minimum, and wraps each hint. */
+.selectContent[data-q-hinted] {
+  inline-size: max(var(--anchor-width, 0px), 15rem);
+  max-inline-size: var(--available-width, 100vw);
+}
+
 /* An option with a hint: its label, then a quiet line that wraps instead of widening the list. */
 .selectItemBody {
   display: grid;
+  flex: 1 1 auto;
   gap: 1px;
   min-width: 0;
 }
 
 .selectItemHint {
-  max-inline-size: min(18rem, calc(var(--available-width, 100vw) - 48px));
   font-size: var(--q-text-sm);
   font-weight: var(--q-weight-regular);
   line-height: var(--q-leading-sm);
   color: var(--q-ink-muted);
+  overflow-wrap: break-word;
 }
 
 .selectItem[data-disabled] {
