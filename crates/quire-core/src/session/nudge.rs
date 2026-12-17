@@ -353,6 +353,7 @@ impl QuireSession {
             .work()
             .ok_or(SessionError::UnsupportedForPdf("nudge_trailing_pages"))?;
         let continued = project.containers_continued_in(volume_id);
+        let numbers = project.chapter_numbers();
         let mut book = compile_book_with_cache(
             work,
             &candidate,
@@ -365,6 +366,7 @@ impl QuireSession {
                 memory_profile: self.memory_profile,
                 max_actual_pages_override: self.effective_compile_limits().2,
                 continued_containers: &continued,
+                chapter_numbers: &numbers,
             },
             Some(&mut self.prepared_asset_cache),
         )?;

@@ -8,8 +8,8 @@ use crate::diagnostics::StructuredWarning;
 use crate::error::SessionError;
 use crate::images::ImageRole;
 use crate::model::{
-    AssetId, AssetStore, Block, DropCapStyle, ImagePlacement, LiteraryNode, NodeId, PhysicalBook,
-    Project, QUIRE_VERSION, Work,
+    AssetId, AssetStore, Block, ChapterNumbers, DropCapStyle, ImagePlacement, LiteraryNode, NodeId,
+    PhysicalBook, Project, QUIRE_VERSION, Work,
 };
 use crate::typeset::{
     FontRegistry, collect_book_needed_assets, font_family_names,
@@ -204,6 +204,7 @@ fn collect_bundle_asset_warnings(
     book: &PhysicalBook,
     nodes: &[&LiteraryNode],
     bad_assets: &HashMap<AssetId, String>,
+    chapter_numbers: &ChapterNumbers,
 ) -> Vec<StructuredWarning> {
     let layout = &book.layout;
     let mut out = Vec::new();
@@ -358,7 +359,7 @@ fn collect_bundle_asset_warnings(
     let mut scanner = BundleAssetScanner {
         work,
         project,
-        resolved_titles: work.resolved_titles_for(&book.layout),
+        resolved_titles: work.resolved_titles_for(&book.layout, chapter_numbers),
         bad_assets,
         warned_bad: HashSet::new(),
         warned_missing: HashSet::new(),
@@ -397,7 +398,9 @@ pub(crate) fn prepare_typst_volume(
         Some(&needed_assets),
         "assets/",
     );
-    let mut warnings = collect_bundle_asset_warnings(work, project, book, &nodes, &bad_assets);
+    let chapter_numbers = project.chapter_numbers();
+    let mut warnings =
+        collect_bundle_asset_warnings(work, project, book, &nodes, &bad_assets, &chapter_numbers);
 
     let continued_containers = project
         .containers_continued_all()
@@ -414,6 +417,7 @@ pub(crate) fn prepare_typst_volume(
         Some(fonts),
         &continued_containers,
         zero_heading_tracking,
+        &chapter_numbers,
     );
     let main_typ = source.markup;
     warnings.extend(source.warnings);
@@ -426,10 +430,11 @@ pub(crate) fn prepare_typst_volume(
     let font_stack = resolve_volume_font_stack(
         &crate::typeset::FontScanText::new(
             work,
-            &work.resolved_titles_for(&book.layout),
+            &work.resolved_titles_for(&book.layout, &chapter_numbers),
             &project.image_overrides,
             true,
             crate::typeset::SceneArtwork::Prepared(&prepared_assets),
+            &chapter_numbers,
         ),
         book,
         &nodes,

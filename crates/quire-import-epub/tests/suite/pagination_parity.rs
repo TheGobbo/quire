@@ -48,6 +48,7 @@ fn run_parity(session: &mut QuireSession) -> Parity {
             vol,
             1.0,
             &project.containers_continued_in(1),
+            &project.chapter_numbers(),
         );
         assert_eq!(direct.estimated_pages, estimate.estimated_pages);
         assert_eq!(direct.toc_preview, before.toc_preview);

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
@@ -959,6 +959,42 @@ fn chapter_word_parts(lang: Option<&str>) -> Option<(&'static str, &'static str)
         .map(|&(_, before, after)| (before, after))
 }
 
+/// The fallback title of an untitled node that prints in no volume and so has no number: the
+/// language's word for its kind alone (`Chapter`, `Part`, `章`).
+fn unnumbered_untitled_label(lang: Option<&str>, kind: NodeKind) -> String {
+    let numbered = localized_untitled_label(lang, kind, 1);
+    let (before, after) = numbered.split_once('1').unwrap_or((&numbered, ""));
+    match (before.trim(), after.trim()) {
+        // A language with no word for the kind shows the bare number, so it borrows English.
+        ("", "") => unnumbered_untitled_label(None, kind),
+        (word, "") | (_, word) => word.to_string(),
+    }
+}
+
+/// The number each chapter prints with: its 1-based place among the chapters that print, in
+/// reading order and across every volume. A chapter that no volume holds (left out by the binder,
+/// left out by default on import, or inside a left-out part) takes no number, so the printed
+/// chapters always read 1..n with no gap. A part, volume, or book, and an untitled front or back
+/// matter section, is numbered by the same rule within its own kind.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChapterNumbers {
+    chapters: HashMap<NodeId, usize>,
+    /// Parts, volumes, books, and untitled front or back matter. They print no chapter label.
+    others: HashMap<NodeId, usize>,
+}
+
+impl ChapterNumbers {
+    /// The number a chapter prints with. `None` for any other kind of node.
+    pub fn get(&self, id: NodeId) -> Option<usize> {
+        self.chapters.get(&id).copied()
+    }
+
+    /// The number in the fallback title of an untitled node of any kind.
+    pub(crate) fn of_any_kind(&self, id: NodeId) -> Option<usize> {
+        self.get(id).or_else(|| self.others.get(&id).copied())
+    }
+}
+
 /// Derives a language-localized fallback display/typeset label for an untitled literary node
 /// (`node.title.trim().is_empty()`) without mutating the canonical AST (`DA-12`).
 pub fn localized_untitled_label(lang: Option<&str>, kind: NodeKind, ordinal: usize) -> String {
@@ -1064,106 +1100,171 @@ impl Work {
             .collect()
     }
 
+    /// [`ChapterNumbers`] when `printed` holds the leaves that some volume prints. A chapter that
+    /// holds other nodes prints when one of its leaves does.
+    pub(crate) fn chapter_numbers(&self, printed: &HashSet<NodeId>) -> ChapterNumbers {
+        fn mark(node: &LiteraryNode, printed: &HashSet<NodeId>, out: &mut HashSet<NodeId>) -> bool {
+            let is_leaf = !node.blocks.is_empty() || node.children.is_empty();
+            let mut prints = is_leaf && printed.contains(&node.id);
+            for child in &node.children {
+                prints |= mark(child, printed, out);
+            }
+            if prints {
+                out.insert(node.id);
+            }
+            prints
+        }
+        #[derive(Default)]
+        struct Counters {
+            chapter: usize,
+            part: usize,
+            volume: usize,
+            book: usize,
+            matter: usize,
+        }
+        fn number(
+            nodes: &[LiteraryNode],
+            prints: &HashSet<NodeId>,
+            counters: &mut Counters,
+            out: &mut ChapterNumbers,
+        ) {
+            for node in nodes {
+                let counter = match node.kind {
+                    NodeKind::Chapter => Some(&mut counters.chapter),
+                    NodeKind::Part => Some(&mut counters.part),
+                    NodeKind::Volume => Some(&mut counters.volume),
+                    NodeKind::Book => Some(&mut counters.book),
+                    NodeKind::FrontMatter | NodeKind::BackMatter => {
+                        node.title.trim().is_empty().then_some(&mut counters.matter)
+                    }
+                };
+                if let Some(counter) = counter.filter(|_| prints.contains(&node.id)) {
+                    *counter += 1;
+                    match node.kind {
+                        NodeKind::Chapter => &mut out.chapters,
+                        _ => &mut out.others,
+                    }
+                    .insert(node.id, *counter);
+                }
+                number(&node.children, prints, counters, out);
+            }
+        }
+        let mut prints = HashSet::new();
+        for node in &self.tree {
+            mark(node, printed, &mut prints);
+        }
+        let mut out = ChapterNumbers::default();
+        number(&self.tree, &prints, &mut Counters::default(), &mut out);
+        out
+    }
+
+    /// [`ChapterNumbers`] when every chapter of the manuscript prints: a work read on its own,
+    /// outside any project's volumes.
+    pub fn whole_work_chapter_numbers(&self) -> ChapterNumbers {
+        let leaves = self
+            .reading_order_nodes()
+            .into_iter()
+            .map(|n| n.id)
+            .collect();
+        self.chapter_numbers(&leaves)
+    }
+
+    /// [`ChapterNumbers`] for the chapters these volumes print. A chapter belongs to no volume
+    /// exactly when it is left out, whether by the binder or by default on import, so the volumes
+    /// are the one record of what prints. Before any volume exists the whole work counts.
+    pub(crate) fn chapter_numbers_in(&self, volumes: &[PhysicalBook]) -> ChapterNumbers {
+        if volumes.is_empty() {
+            return self.whole_work_chapter_numbers();
+        }
+        let node_map = self.node_map();
+        let printed = volumes
+            .iter()
+            .flat_map(|v| {
+                Self::expand_node_ids_with_map(&v.node_ids, &node_map)
+                    .unwrap_or_else(|_| v.node_ids.clone())
+            })
+            .collect();
+        self.chapter_numbers(&printed)
+    }
+
     /// Resolves display/typeset titles for every node in `self.tree` in a single `O(N)` pass.
     /// Titled nodes keep their exact `node.title`; untitled nodes (`node.title.trim().is_empty()`)
-    /// receive sequential language-localized fallback labels (`"Chapter 1"`, `"Part 1"`, etc.).
+    /// receive sequential language-localized fallback labels (`"Chapter 1"`, `"Part 1"`, etc.),
+    /// numbered as if every chapter of the manuscript prints.
     pub fn resolved_titles(&self) -> HashMap<NodeId, String> {
-        self.titles_in(self.effective_language(), &HashMap::new())
+        let numbers = self.whole_work_chapter_numbers();
+        self.titles_in(self.effective_language(), &HashMap::new(), &numbers)
     }
 
-    /// [`Self::resolved_titles`] as one volume prints them, in that volume's language.
-    pub(crate) fn resolved_titles_for(&self, layout: &LayoutSpec) -> HashMap<NodeId, String> {
-        self.titles_in(self.language_for(layout), &HashMap::new())
+    /// [`Self::resolved_titles`] as one volume prints them, in that volume's language, numbered
+    /// as `numbers` says.
+    pub(crate) fn resolved_titles_for(
+        &self,
+        layout: &LayoutSpec,
+        numbers: &ChapterNumbers,
+    ) -> HashMap<NodeId, String> {
+        self.titles_in(self.language_for(layout), &HashMap::new(), numbers)
     }
 
-    /// [`Self::resolved_titles`] for the whole work, each node in the language of its volume.
+    /// [`Self::resolved_titles`] for the whole work as `volumes` print it, each node in the
+    /// language of its volume.
     pub(crate) fn resolved_titles_across(
         &self,
         volumes: &[PhysicalBook],
     ) -> HashMap<NodeId, String> {
-        self.titles_in(self.effective_language(), &self.language_overrides(volumes))
+        self.titles_in(
+            self.effective_language(),
+            &self.language_overrides(volumes),
+            &self.chapter_numbers_in(volumes),
+        )
     }
 
     fn titles_in(
         &self,
         base: Option<&str>,
         overrides: &HashMap<NodeId, &str>,
+        numbers: &ChapterNumbers,
     ) -> HashMap<NodeId, String> {
-        #[derive(Default)]
-        struct Counters {
-            part: usize,
-            volume: usize,
-            book: usize,
-            chapter: usize,
-            matter: usize,
-        }
         fn walk(
             nodes: &[LiteraryNode],
             base: Option<&str>,
             overrides: &HashMap<NodeId, &str>,
-            counters: &mut Counters,
+            numbers: &ChapterNumbers,
             out: &mut HashMap<NodeId, String>,
         ) {
             for node in nodes {
-                let is_untitled = node.title.trim().is_empty();
-                let ord = match node.kind {
-                    NodeKind::Part => {
-                        counters.part += 1;
-                        counters.part
-                    }
-                    NodeKind::Volume => {
-                        counters.volume += 1;
-                        counters.volume
-                    }
-                    NodeKind::Book => {
-                        counters.book += 1;
-                        counters.book
-                    }
-                    NodeKind::Chapter => {
-                        counters.chapter += 1;
-                        counters.chapter
-                    }
-                    NodeKind::FrontMatter | NodeKind::BackMatter => {
-                        if is_untitled {
-                            counters.matter += 1;
-                            counters.matter
-                        } else {
-                            0
-                        }
-                    }
-                };
-                let resolved = if is_untitled {
+                let resolved = if node.title.trim().is_empty() {
                     let lang = overrides.get(&node.id).copied().or(base);
-                    localized_untitled_label(lang, node.kind, ord)
+                    match numbers.of_any_kind(node.id) {
+                        Some(ordinal) => localized_untitled_label(lang, node.kind, ordinal),
+                        None => unnumbered_untitled_label(lang, node.kind),
+                    }
                 } else {
                     node.title.clone()
                 };
                 out.insert(node.id, resolved);
-                if !node.children.is_empty() {
-                    walk(&node.children, base, overrides, counters, out);
-                }
+                walk(&node.children, base, overrides, numbers, out);
             }
         }
         let mut out = HashMap::new();
-        walk(
-            &self.tree,
-            base,
-            overrides,
-            &mut Counters::default(),
-            &mut out,
-        );
+        walk(&self.tree, base, overrides, numbers, &mut out);
         out
     }
 
     /// Resolves the display/typeset title for a single node (empty string if not found), with the
     /// fallback label of an untitled node in `lang`.
-    pub(crate) fn resolved_node_title(&self, node_id: NodeId, lang: Option<&str>) -> String {
+    pub(crate) fn resolved_node_title(
+        &self,
+        node_id: NodeId,
+        lang: Option<&str>,
+        numbers: &ChapterNumbers,
+    ) -> String {
         if let Some(node) = self.find_node(node_id)
             && !node.title.trim().is_empty()
         {
             return node.title.clone();
         }
-        self.titles_in(lang, &HashMap::new())
+        self.titles_in(lang, &HashMap::new(), numbers)
             .remove(&node_id)
             .unwrap_or_default()
     }

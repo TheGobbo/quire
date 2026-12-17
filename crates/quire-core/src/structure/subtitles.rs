@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use crate::error::SpecError;
 use crate::model::{
-    LayoutSpec, NodeId, PhysicalBook, Project, ProjectSource, Work,
+    ChapterNumbers, LayoutSpec, NodeId, PhysicalBook, Project, ProjectSource, Work,
     bounds::MAX_PAGE_SUBTITLE_CHARS, validate_text_field,
 };
 
@@ -21,10 +21,17 @@ pub(super) struct Pattern<'a> {
     groups: HashMap<NodeId, NodeId>,
     edited_titles: HashMap<NodeId, String>,
     titles: HashMap<Option<String>, HashMap<NodeId, String>>,
+    numbers: ChapterNumbers,
 }
 
 impl<'a> Pattern<'a> {
-    pub(super) fn new(work: &'a Work, text: &'a str, total: usize) -> Result<Self, SpecError> {
+    /// `numbers` are the chapter numbers of the books this pattern names.
+    pub(super) fn new(
+        work: &'a Work,
+        text: &'a str,
+        total: usize,
+        numbers: ChapterNumbers,
+    ) -> Result<Self, SpecError> {
         validate_text_field(text, "split.subtitle_pattern", MAX_PAGE_SUBTITLE_CHARS)?;
         let mut pattern = Self {
             work,
@@ -33,6 +40,7 @@ impl<'a> Pattern<'a> {
             groups: HashMap::new(),
             edited_titles: HashMap::new(),
             titles: HashMap::new(),
+            numbers,
         };
         if text.contains("{volume}") {
             for (id, trail) in work.ancestor_containers_map() {
@@ -60,7 +68,7 @@ impl<'a> Pattern<'a> {
                 None => self
                     .titles
                     .entry(layout.language().map(str::to_owned))
-                    .or_insert_with(|| self.work.resolved_titles_for(layout))
+                    .or_insert_with(|| self.work.resolved_titles_for(layout, &self.numbers))
                     .get(id)
                     .map_or("", String::as_str),
             },
@@ -89,7 +97,7 @@ pub(crate) fn revised_lines(
     let Some(text) = active_pattern(books) else {
         return Ok(Vec::new());
     };
-    let mut pattern = Pattern::new(work, text, books.len())?;
+    let mut pattern = Pattern::new(work, text, books.len(), work.chapter_numbers_in(books))?;
     pattern.edited_titles = edited_titles;
     let mut lines = Vec::new();
     for (index, book) in books.iter().enumerate() {
@@ -117,7 +125,7 @@ pub(crate) fn line_after(
     ) else {
         return Ok(None);
     };
-    Pattern::new(work, text, books.len())?
+    Pattern::new(work, text, books.len(), work.chapter_numbers_in(books))?
         .render(index, &changed.node_ids, &changed.layout)
         .map(Some)
 }

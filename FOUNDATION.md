@@ -192,7 +192,10 @@ multi-alternative writeup (or this list grows past ~15 entries), graduate it to
   hiding validity behind flat bags of optionals and runtime `reject_some` checks), strips fields
   that are illegal on the active transport (`path`/`output_path` over HTTP; `upload_id` over
   stdio), standardizes I/O field names (`output_path`, `combine_mode`, `bytes`, `download_url`),
-  and gates `tools/list` on a serialized byte-budget ratchet rather than raw tool count. *Revisit
+  and gates `tools/list` on a serialized byte-budget ratchet rather than raw tool count. One
+  exception: a tool that takes exactly one of several input sources (a path, inline bytes, or an
+  upload) keeps a flat schema and refuses a missing or second source with a message that names the
+  choices, because splitting it would repeat the whole schema per source. *Revisit
   when:* MCP clients universally support root-level `oneOf` / `$ref` schemas without wire
   flattening.
 

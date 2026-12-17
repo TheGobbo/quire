@@ -52,11 +52,11 @@ pub use lines::{
 };
 pub(crate) use page_range::{PageRangeSegment, RangeLimit, expand_page_range};
 pub use work::{
-    Asset, AssetId, AssetStore, Block, Caption, ChapterLabelWord, Inline, LiteraryNode,
-    MAX_TREE_DEPTH, NodeId, NodeKind, OrderedListStyle, PlainInlineSpan, PlainSpanKind,
-    SourceFormat, TextAlign, Work, WorkMetadata, auto_exclusion_reason, collect_plain_inline_spans,
-    count_inline_words, count_script_words, has_visible_text, image_source_caption,
-    is_auto_excluded_boilerplate, is_short_figure_caption,
+    Asset, AssetId, AssetStore, Block, Caption, ChapterLabelWord, ChapterNumbers, Inline,
+    LiteraryNode, MAX_TREE_DEPTH, NodeId, NodeKind, OrderedListStyle, PlainInlineSpan,
+    PlainSpanKind, SourceFormat, TextAlign, Work, WorkMetadata, auto_exclusion_reason,
+    collect_plain_inline_spans, count_inline_words, count_script_words, has_visible_text,
+    image_source_caption, is_auto_excluded_boilerplate, is_short_figure_caption,
 };
 pub(crate) use work::{boilerplate_sample, format_image_plain_text};
 
@@ -897,6 +897,14 @@ impl Project {
     pub(crate) fn included_leaf_set(&self, work: &Work) -> HashSet<NodeId> {
         let node_map = work.node_map();
         self.included_leaf_set_with_map(&node_map)
+    }
+
+    /// The number each chapter prints with across this project's volumes
+    /// ([`Work::chapter_numbers_in`]).
+    pub fn chapter_numbers(&self) -> ChapterNumbers {
+        self.work()
+            .map(|work| work.chapter_numbers_in(&self.volumes))
+            .unwrap_or_default()
     }
 
     /// Computes [`Self::containers_continued_in`] for every physical volume in one `O(N)` tree

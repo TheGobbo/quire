@@ -7,7 +7,7 @@ use quire_core::diagnostics::{ImportSplitRule, StructuredWarning};
 use quire_core::importer::budget::{ImportContentBudget, short_path};
 use quire_core::importer::outline::{
     OutlineItem, OutlineMeta, PreambleDecision, StructureDecision, build_outline_tree,
-    emit_structure_decision_warnings, split_heading_title_and_footnotes,
+    emit_structure_decision_warnings,
 };
 use quire_core::importer::postprocess::classify_node;
 use quire_core::importer::zip_io::{
@@ -15,7 +15,7 @@ use quire_core::importer::zip_io::{
 };
 use quire_core::importer::{ImportContext, ImportError, Importer, looks_like_html_bytes};
 use quire_core::model::{
-    AssetId, Block, LiteraryNode, NodeId, NodeKind, PageDirection, SourceFormat, SourceWritingMode,
+    AssetId, LiteraryNode, NodeId, NodeKind, PageDirection, SourceFormat, SourceWritingMode,
     TextDirection, Work, WorkMetadata, is_rtl_language,
 };
 use quire_core::pdf::is_pdf_bytes;
@@ -25,7 +25,8 @@ use crate::css::{CssRules, OriginAllocator};
 use crate::opf::{format_xml_error, local_name};
 use crate::xhtml::{
     ComplexCssRuleCache, ImageSource, PendingNode, SectionToc, SpineDoc,
-    finalize_pending_nodes_with_alignment, parse_xhtml_sections, strip_duplicate_leading_headings,
+    finalize_pending_nodes_with_alignment, parse_xhtml_sections, push_outline_items,
+    strip_duplicate_leading_headings,
 };
 
 const MAX_ECHOED_TAG_CHARS: usize = 32;
@@ -197,56 +198,7 @@ impl Importer for HtmlImporter {
                     suffix_nodes.push(node);
                 }
                 HtmlSectionSlot::Body => {
-                    let lead_set: HashSet<usize> = lead_indices.into_iter().collect();
-                    let mut deferred_lead_images: Vec<Block> = Vec::new();
-                    for (blk_idx, block) in node.blocks.into_iter().enumerate() {
-                        if lead_set.contains(&blk_idx) {
-                            deferred_lead_images.push(block);
-                            continue;
-                        }
-                        match block {
-                            Block::Heading {
-                                level,
-                                content,
-                                align,
-                            } => {
-                                let (heading_title, footnotes) =
-                                    split_heading_title_and_footnotes(&content);
-                                body_items.push(OutlineItem::Heading {
-                                    level,
-                                    title: heading_title,
-                                    inlines: content,
-                                    align,
-                                    explicit_kind: None,
-                                    footnotes,
-                                });
-                                for img in deferred_lead_images.drain(..) {
-                                    body_items.push(OutlineItem::Block {
-                                        block: img,
-                                        align_explicit: false,
-                                    });
-                                }
-                            }
-                            other => {
-                                for img in deferred_lead_images.drain(..) {
-                                    body_items.push(OutlineItem::Block {
-                                        block: img,
-                                        align_explicit: false,
-                                    });
-                                }
-                                body_items.push(OutlineItem::Block {
-                                    block: other,
-                                    align_explicit: false,
-                                });
-                            }
-                        }
-                    }
-                    for img in deferred_lead_images {
-                        body_items.push(OutlineItem::Block {
-                            block: img,
-                            align_explicit: false,
-                        });
-                    }
+                    push_outline_items(node.blocks, &lead_indices, &mut body_items);
                 }
             }
         }

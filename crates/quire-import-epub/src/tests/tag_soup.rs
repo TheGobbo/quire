@@ -75,10 +75,6 @@ const OPENABLE: &[(&str, &str)] = &[
 /// Parts that open only inside their own parent.
 const PARTS: &[&str] = &["tbody", "tr", "td", "caption", "dt", "dd"];
 
-/// Reserve slots for `</body></html>` in the XML reader. The generator can leave other
-/// elements open inside the body, so these end tags need not match the current HTML element.
-const RESERVED_DEPTH: usize = 2;
-
 struct Writer<'r> {
     rng: &'r mut SeededRng,
     html: String,
@@ -87,15 +83,14 @@ struct Writer<'r> {
     containers: usize,
     anchors: usize,
     stack: Vec<&'static str>,
-    /// Elements the XML reader holds open: start tags minus end tags.
-    xml_depth: usize,
     refs_to_write: Vec<usize>,
     defs_to_write: Vec<usize>,
-    /// Headings may be left open. Such a soup starts with prose: a single-chapter book that
-    /// splits on headings drops a part before the first split that holds only one heading.
+    /// Headings may be left open.
     open_headings: bool,
     /// Notes written inside another note left open, which therefore define nothing themselves.
     absorbed: Vec<bool>,
+    /// Notes whose definition stands: a later element with the same id defines nothing.
+    defined: Vec<usize>,
     /// The label token of each note's reference, once written.
     labels: Vec<Option<usize>>,
     /// Inside a hidden element left open: the start tags written in it, plus one for the hidden
@@ -148,19 +143,15 @@ impl Writer<'_> {
         };
         self.html.push_str(&format!("<{start}>"));
         self.stack.push(name);
-        self.xml_depth += 1;
         if let Some(depth) = self.hidden_depth.as_mut() {
             *depth += 1;
         }
     }
 
     fn end_tag(&mut self, tag: &str) {
-        if self.xml_depth > RESERVED_DEPTH {
-            self.xml_depth -= 1;
-            self.html.push_str(&format!("</{tag}>"));
-            if let Some(depth) = self.hidden_depth {
-                self.hidden_depth = depth.checked_sub(1).filter(|&d| d > 0);
-            }
+        self.html.push_str(&format!("</{tag}>"));
+        if let Some(depth) = self.hidden_depth {
+            self.hidden_depth = depth.checked_sub(1).filter(|&d| d > 0);
         }
     }
 
@@ -177,22 +168,24 @@ impl Writer<'_> {
         self.end_tag(name);
     }
 
-    /// A heading, in some soups sometimes left open, so the text after it joins it until a block
-    /// ends it. An open one is an `<h3>`: a single-chapter book splits on `<h1>` or `<h2>`
-    /// headings and takes their text, notes included, as chapter titles.
+    /// A heading, sometimes holding a note reference, in some soups sometimes left open, so
+    /// the text after it joins it until a block ends it. A single-chapter book splits at `<h1>`
+    /// and `<h2>` headings, so headings fall before, between and after its splits.
     fn heading(&mut self) {
         let open = self.open_headings && self.rng.bool_pct(25);
-        let tag = if open { "h3" } else { "h1" };
+        let tag = *self.rng.choose(&["h1", "h2", "h3"]);
         self.html.push_str(&format!("<{tag}>"));
         if self.rng.bool_pct(30) {
             self.anchor();
         }
         self.token(Fate::Shown);
+        if self.hidden_depth.is_none() && !self.refs_to_write.is_empty() && self.rng.bool_pct(40) {
+            self.noteref();
+        }
         if open {
             self.stack.push(tag);
-            self.xml_depth += 1;
         } else {
-            self.html.push_str("</h1>");
+            self.html.push_str(&format!("</{tag}>"));
         }
     }
 
@@ -209,7 +202,6 @@ impl Writer<'_> {
         if name != "script" && self.hidden_depth.is_none() && self.rng.bool_pct(30) {
             self.hidden_depth = Some(1);
             self.stack.push(name);
-            self.xml_depth += 1;
         } else {
             self.html.push_str(close);
         }
@@ -243,8 +235,9 @@ impl Writer<'_> {
     /// A closed notes container. A paragraph, a ruby, or a `<div>` inside a definition may be
     /// left open, and so may a definition: the definitions after it in the container then sit
     /// inside it, and their text shares its fate. A definition written as a paragraph may leave
-    /// out its `</p>` and still ends at the next definition, as sibling paragraphs do.
-    /// `</section>` closes them all.
+    /// out its `</p>` and still ends at the next definition, as sibling paragraphs do. After a
+    /// definition may come another element with the id of a note already defined, which
+    /// defines nothing and reads in place. `</section>` closes them all.
     fn notes_container(&mut self) {
         self.containers += 1;
         self.html.push_str(r#"<section epub:type="footnotes">"#);
@@ -268,9 +261,11 @@ impl Writer<'_> {
                 self.html
                     .push_str(&format!(r#"<aside id="n{note}" epub:type="footnote"><p>"#));
             }
+            if owner == note {
+                self.defined.push(note);
+            }
             if self.rng.bool_pct(30) {
                 self.html.push_str("<ruby>");
-                self.xml_depth += 1;
                 self.token(Fate::InNote(owner));
                 self.html.push_str("<rt>r</rt>");
             }
@@ -278,28 +273,28 @@ impl Writer<'_> {
             if paragraph {
                 if self.rng.bool_pct(50) {
                     self.html.push_str("</p>");
-                } else {
-                    self.xml_depth += 1;
                 }
                 continue;
             }
-            // `</aside>` pops whatever the definition left open, so the definition itself
-            // stays open in the reader for each child it leaves unclosed.
             if self.rng.bool_pct(50) {
                 self.html.push_str("</p>");
-            } else {
-                self.xml_depth += 1;
             }
             if self.rng.bool_pct(30) {
                 self.html.push_str("<div>");
-                self.xml_depth += 1;
                 self.token(Fate::InNote(owner));
             }
             if open_def.is_none() && self.rng.bool_pct(15) {
                 open_def = Some(note);
-                self.xml_depth += 1;
             } else {
                 self.html.push_str("</aside>");
+            }
+            if !self.defined.is_empty() && self.rng.bool_pct(25) {
+                let repeated = *self.rng.choose(&self.defined);
+                self.html.push_str(&format!(
+                    r#"<aside id="n{repeated}" epub:type="footnote"><p>"#
+                ));
+                self.token(open_def.map_or(Fate::Shown, Fate::InNote));
+                self.html.push_str("</p></aside>");
             }
         }
         self.html.push_str("</section>");
@@ -346,36 +341,27 @@ fn generate(rng: &mut SeededRng, steps: usize) -> Soup {
         containers: 0,
         anchors: 0,
         stack: Vec::new(),
-        xml_depth: 0,
         refs_to_write,
         defs_to_write: (0..note_count).collect(),
         hidden_depth: None,
         open_headings,
         absorbed: vec![false; note_count],
+        defined: Vec::new(),
         labels: vec![None; note_count],
     };
     w.html.push_str(
         r#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">"#,
     );
     // A head that closes, a head that `<body>` ends, a head that body content ends, or none.
-    w.xml_depth = 1;
     if head_shape < 3 {
-        w.xml_depth += 1;
         w.html.push_str("<head><title>Doc</title><script>");
         w.token(Fate::Dropped);
         w.html.push_str("</script>");
     }
     match head_shape {
-        // `</head>` and `<body>` leave the reader depth as it was.
         0 => w.html.push_str("</head><body>"),
         2 => {}
-        _ => {
-            w.xml_depth += 1;
-            w.html.push_str("<body>");
-        }
-    }
-    if w.open_headings {
-        w.token(Fate::Shown);
+        _ => w.html.push_str("<body>"),
     }
     for _ in 0..steps {
         w.step();
@@ -400,6 +386,11 @@ fn generate(rng: &mut SeededRng, steps: usize) -> Soup {
         w.html.push_str("</body>");
     }
     w.html.push_str("</html>");
+    // End tags with nothing left to close.
+    for _ in 0..w.rng.range(3) {
+        let (_, name) = *w.rng.choose(OPENABLE);
+        w.html.push_str(&format!("</{name}>"));
+    }
     Soup {
         html: w.html,
         fates: w.fates,

@@ -1567,7 +1567,7 @@ fn handle_upload(
             write_structured_error(stream, *se, Some(sid), cors_origin)?;
             Ok(ConnAction::Close)
         }
-        Err(StreamStoreError::Busy(msg)) => {
+        Err(StreamStoreError::Host(HostOpError::Busy(msg))) => {
             write_json(
                 stream,
                 "503 Service Unavailable",
@@ -1656,6 +1656,7 @@ fn handle_download_file(
             Ok((mut file, len)) => {
                 write_stream_response(stream, "200 OK", &mut file, len, opts)
                     .map_err(|e| e.to_string())?;
+                state.files.mark_fetched(token, sid);
                 Ok(reply.ok_action())
             }
             Err(_) => {

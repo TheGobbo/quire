@@ -10,10 +10,15 @@ use std::io::Cursor;
 
 use zip::ZipArchive;
 
-use quire_core::diagnostics::StructuredWarning;
+use quire_core::diagnostics::{ImportSplitRule, StructuredWarning};
 use quire_core::importer::budget::{ImportContentBudget, short_path};
+use quire_core::importer::outline::{
+    OutlineMeta, PreambleDecision, StructureDecision, StructurePolicy, build_outline_tree,
+    split_heading_title_and_footnotes,
+};
 use quire_core::importer::postprocess::{
-    classify_node, is_toc_title, normalize_heading_compare, split_single_file_heading_chapters,
+    classify_node, duplicate_leading_heading_range, is_toc_title, normalize_heading_compare,
+    remove_title_repeat, strip_duplicate_leading_heading,
 };
 use quire_core::importer::zip_io::{
     ZipBudget, ZipIndex, decode_xml_bytes, is_xhtml_media_type, parent_dir, read_zip_into,
@@ -33,8 +38,8 @@ use opf::{check_drm_encryption, load_toc, parse_container_opf_path, parse_opf};
 use toc_plan::{ContainerNode, fill_container_chain, plan_toc, scan_toc_files, spine_file_indices};
 use xhtml::{
     ComplexCssRuleCache, CrossFileFootnotes, ImageSource, PendingNode, SectionToc, SpineDoc,
-    finalize_pending_nodes_with_alignment, parse_xhtml_sections, strip_duplicate_leading_headings,
-    upgrade_lightbox_thumbnails,
+    finalize_pending_nodes_with_alignment, parse_xhtml_sections, push_outline_items,
+    strip_duplicate_leading_headings, upgrade_lightbox_thumbnails,
 };
 
 /// v1 EPUB importer (supports EPUB 2 NCX and EPUB 3 Nav, per-file chapters and fragment-split multi-chapter XHTML).
@@ -557,9 +562,29 @@ impl Importer for EpubImporter {
             }
         }
 
+        let node_containers: Vec<(Option<usize>, Option<usize>)> = pending_nodes
+            .iter()
+            .map(|pn| (pn.container_id, pn.self_container_id))
+            .collect();
+        let has_nav_containers = node_containers
+            .iter()
+            .any(|(c, sc)| c.is_some() || sc.is_some());
+
+        // A book whose body is one chapter, with no Quire chapter titles, no TOC containers, and
+        // no headings the TOC kept in-text, may split at its own headings below. That chapter
+        // keeps its leading heading until the split decides, so the heading is never lost.
+        let lone_chapter =
+            (!any_quire_chapter_title && !has_nav_containers && !toc_plan.keeps_in_text_headings())
+                .then(|| lone_leaf_chapter(&pending_nodes))
+                .flatten();
+
         // Strip duplicate leading title blocks before counting surviving body paragraphs so
         // stripped title paragraphs never inflate dominant-class suppression thresholds.
-        strip_duplicate_leading_headings(&mut pending_nodes);
+        for (idx, pn) in pending_nodes.iter_mut().enumerate() {
+            if Some(idx) != lone_chapter {
+                strip_duplicate_leading_headings(std::slice::from_mut(pn));
+            }
+        }
 
         // Strict majority-RTL spine signal: untagged prose chapters in a standard LTR EPUB count
         // against minority or 50/50 tied `dir="rtl"` appendices so an LTR book never flips to RTL.
@@ -574,14 +599,6 @@ impl Importer for EpubImporter {
             || opf.primary_writing_mode == Some(SourceWritingMode::HorizontalRtl)
             || opf_is_rtl
             || is_rtl_language(&eff_lang);
-        let node_containers: Vec<(Option<usize>, Option<usize>)> = pending_nodes
-            .iter()
-            .map(|pn| (pn.container_id, pn.self_container_id))
-            .collect();
-        let has_nav_containers = node_containers
-            .iter()
-            .any(|(c, sc)| c.is_some() || sc.is_some());
-
         let heading_lead_images = finalize_pending_nodes_with_alignment(
             pending_nodes,
             origin_alloc.len(),
@@ -589,15 +606,21 @@ impl Importer for EpubImporter {
             &mut work.tree,
         );
 
-        // Single-file EPUB fallback: when the entire book landed inside a single Chapter node
-        // (no TOC fragment splits and no Quire chapter title / nav containers) with multiple
-        // `<h2>` (or `<h1>`) chapter headings, split it cleanly into separate LiteraryNodes.
-        // Headings the TOC kept in-text stay in-text.
-        let nodes_before_heading_split = work.tree.len();
-        if !any_quire_chapter_title && !has_nav_containers && !toc_plan.keeps_in_text_headings() {
-            split_single_file_heading_chapters(&mut work, &heading_lead_images);
+        let heading_split = match lone_chapter {
+            Some(idx) => split_lone_chapter_at_headings(
+                &mut work,
+                idx,
+                &heading_lead_images[idx],
+                content_budget,
+            )?,
+            None => None,
+        };
+        if let Some(split) = &heading_split {
+            untitled_chapter_count = untitled_chapter_count
+                .saturating_sub(split.lone_chapter_untitled)
+                .saturating_add(split.decision.untitled_chapters);
+            untitled_part_count = untitled_part_count.saturating_add(split.decision.untitled_parts);
         }
-        let split_at_headings = work.tree.len() != nodes_before_heading_split;
         ImportContentBudget::check_node_total(work.tree.len())?;
 
         // Upgrade inline thumbnails wrapped in `<a href="wrapper.xhtml"><img src="thumb"/></a>`
@@ -617,7 +640,7 @@ impl Importer for EpubImporter {
 
         let decision = toc_plan.decision(
             &work.tree,
-            split_at_headings,
+            heading_split.as_ref().map(|split| &split.decision),
             untitled_chapter_count,
             untitled_part_count,
             TocResolution {
@@ -741,6 +764,160 @@ impl Importer for EpubImporter {
     }
 }
 
+fn assign_preorder_ids(nodes: &mut [LiteraryNode], next_id: &mut u32) {
+    for node in nodes {
+        node.id = NodeId(*next_id);
+        *next_id = next_id.saturating_add(1);
+        assign_preorder_ids(&mut node.children, next_id);
+    }
+}
+
+/// The index of the only chapter among `pending_nodes`, when there is exactly one.
+fn lone_leaf_chapter(pending_nodes: &[PendingNode]) -> Option<usize> {
+    let mut chapters = pending_nodes
+        .iter()
+        .enumerate()
+        .filter(|(_, pn)| pn.kind == NodeKind::Chapter)
+        .map(|(idx, _)| idx);
+    let first = chapters.next()?;
+    chapters.next().is_none().then_some(first)
+}
+
+/// What splitting the lone chapter at its headings ran.
+struct HeadingSplit {
+    decision: StructureDecision,
+    /// The lone chapter had no title, and was counted as an untitled chapter before the split.
+    lone_chapter_untitled: usize,
+}
+
+/// Splits the lone chapter `work.tree[idx]` at its own headings through the shared Outline IR
+/// (`DA-12`). Each heading becomes its chapter's or part's title with its notes kept as text, and
+/// nothing before, between, or after the splits is dropped. A leading heading that repeats the
+/// book's title is the book's title, not text.
+///
+/// The flat level is 2 when the chapter has two `<h2>` headings with a title, else 1 when it has
+/// two such `<h1>`. `StructurePolicy::Auto` runs first, as HTML and Markdown imports run it, and
+/// its split stands when every heading of the flat level starts a node in it (so it may add Parts
+/// above them, never fold them into one node). Otherwise the flat level's own policy runs
+/// (`H2Chapters` or `H1Chapters`). Either split applies only when at least two nodes the headings
+/// start hold text, so a list of bare headings (an in-text contents page) never splits the book.
+/// When neither applies the chapter stays as imported, with a leading heading that repeats its
+/// title stripped as every other chapter's is.
+///
+/// The attempts run on a spare budget; only the split that applies is charged, once.
+fn split_lone_chapter_at_headings(
+    work: &mut Work,
+    idx: usize,
+    lead_images: &[usize],
+    content_budget: &mut ImportContentBudget,
+) -> Result<Option<HeadingSplit>, ImportError> {
+    let book_title = work.metadata.title.as_str();
+    let node = &mut work.tree[idx];
+    let titled = |level: u8| {
+        node.blocks
+            .iter()
+            .filter(|b| match b {
+                Block::Heading {
+                    level: l, content, ..
+                } => *l == level && !split_heading_title_and_footnotes(content).0.is_empty(),
+                _ => false,
+            })
+            .count()
+    };
+    let flat_level = [2u8, 1].into_iter().find(|&level| titled(level) >= 2);
+    let attempt = |policy: StructurePolicy| {
+        let mut items = Vec::new();
+        push_outline_items(node.blocks.clone(), lead_images, &mut items);
+        let built = build_outline_tree(
+            items,
+            OutlineMeta {
+                // The split rule reports "HTML headings": the headings of the book's XHTML.
+                source_format: SourceFormat::Html,
+                explicit_title: Some(book_title),
+                fallback_title: &node.title,
+                format_policy_hint: None,
+            },
+            policy,
+            &mut ImportContentBudget::new(),
+        )?;
+        let headed_with_text = built
+            .tree
+            .iter()
+            .filter(|n| !n.blocks.is_empty() || !n.children.is_empty())
+            .count()
+            - usize::from(built.decision.preamble != PreambleDecision::None);
+        Ok::<_, ImportError>((headed_with_text >= 2).then_some(built))
+    };
+    let mut chosen = None;
+    if may_split_at_headings(&node.blocks) {
+        chosen = attempt(StructurePolicy::Auto)?
+            .filter(|built| flat_level.is_none_or(|level| splits_at_level(&built.decision, level)));
+        if chosen.is_none()
+            && let Some(level) = flat_level
+        {
+            let policy = if level == 2 {
+                StructurePolicy::H2Chapters
+            } else {
+                StructurePolicy::H1Chapters
+            };
+            chosen = attempt(policy)?;
+        }
+    }
+    let Some(built) = chosen else {
+        node.blocks =
+            strip_duplicate_leading_heading(std::mem::take(&mut node.blocks), &node.title);
+        return Ok(None);
+    };
+    fn count(nodes: &[LiteraryNode]) -> usize {
+        nodes.iter().map(|n| 1 + count(&n.children)).sum()
+    }
+    content_budget.add_nodes(count(&built.tree))?;
+    let lone_chapter_untitled = usize::from(node.title.is_empty());
+    let mut split = built.tree;
+    strip_title_repeats(&mut split);
+    work.tree.splice(idx..=idx, split);
+    let mut next_id = 1u32;
+    assign_preorder_ids(&mut work.tree, &mut next_id);
+    Ok(Some(HeadingSplit {
+        decision: built.decision,
+        lone_chapter_untitled,
+    }))
+}
+
+/// Whether every heading of `level` starts a node in the split `decision` records: it splits
+/// at that level as chapters or as parts, or it mixes both tiers (no levels recorded).
+fn splits_at_level(decision: &StructureDecision, level: u8) -> bool {
+    decision.split_rule != ImportSplitRule::SingleChapter
+        && (decision.chapter_level.is_none_or(|c| c == level) || decision.part_level == Some(level))
+}
+
+/// Strips the block that repeats a node's title right after its heading (`<h2>Chapter One</h2>
+/// <p>Chapter One</p>`), as every other EPUB chapter strips it, past the images that opened the
+/// heading.
+fn strip_title_repeats(nodes: &mut [LiteraryNode]) {
+    for node in nodes {
+        let lead = node
+            .blocks
+            .iter()
+            .take_while(|b| matches!(b, Block::Image { .. }))
+            .count();
+        if let Some(range) = duplicate_leading_heading_range(&node.blocks[lead..], &node.title) {
+            remove_title_repeat(&mut node.blocks, range.start + lead..range.end + lead);
+        }
+        strip_title_repeats(&mut node.children);
+    }
+}
+
+/// Whether the shared Outline IR could start two nodes in `blocks`: it splits only at level 1
+/// and 2 headings, so it needs two of them.
+fn may_split_at_headings(blocks: &[Block]) -> bool {
+    blocks
+        .iter()
+        .filter(|b| matches!(b, Block::Heading { level: 1 | 2, .. }))
+        .nth(1)
+        .is_some()
+}
+
 /// Nests the flat nodes in the containers the TOC opened: each node names its enclosing
 /// container, and a node that is a container's own content (`self_container_id`) becomes that
 /// container. Bills container nodes against `content_budget` and reassigns
@@ -764,14 +941,6 @@ fn reconstruct_container_tree(
                     root.push(finished);
                 }
             }
-        }
-    }
-
-    fn assign_preorder_ids(nodes: &mut [LiteraryNode], next_id: &mut u32) {
-        for node in nodes {
-            node.id = NodeId(*next_id);
-            *next_id = next_id.saturating_add(1);
-            assign_preorder_ids(&mut node.children, next_id);
         }
     }
 

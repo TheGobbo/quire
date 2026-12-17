@@ -674,7 +674,7 @@ pub(crate) fn plan_nodes(
         raw_pos_cands,
     ) = {
         let new_leaves = incoming.reading_order_nodes();
-        let new_resolved = incoming.resolved_titles();
+        let new_resolved = super::incoming_titles(project, incoming);
         report.before_chapters = old_leaves.len();
         report.after_chapters = new_leaves.len();
 
@@ -915,15 +915,6 @@ pub(crate) fn plan_nodes(
             matched_leaves.insert(oid);
         }
         report.matched_chapters = matched_leaves.len();
-        for (ni, n) in new_leaves.iter().enumerate() {
-            if !leaf_bij.is_new_matched(ni) {
-                push_capped(
-                    &mut report.added_chapters,
-                    &mut report.added_chapters_omitted,
-                    label(&new_resolved, n),
-                );
-            }
-        }
         for (oi, n) in old_leaves.iter().enumerate() {
             if !leaf_bij.is_old_matched(oi) {
                 push_capped(
