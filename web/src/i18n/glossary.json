@@ -781,26 +781,72 @@
       "description": "Stepped black bars printed across the outer spine folds of signatures so a binder can verify gathering order at a glance.",
       "preferred": {
         "en": [
-          "collation marks",
-          "Collation"
+          "Signature order",
+          "signature order marks"
         ],
         "pt-BR": [
-          "marcas de alceamento",
-          "Alceamento"
+          "Ordem dos cadernos",
+          "marcas de ordem dos cadernos"
         ],
         "es": [
-          "marcas de alzado",
-          "Alzado"
+          "Orden de cuadernillos",
+          "marcas de orden de cuadernillos"
         ],
         "fr": [
-          "indices de collationnement",
-          "Collationnement"
+          "Ordre des cahiers",
+          "repères d’ordre des cahiers"
         ],
         "de": [
-          "Flattermarken"
+          "Lagen-Reihenfolge",
+          "Marken der Lagen-Reihenfolge"
         ]
       },
       "forbidden": {
+        "en": [
+          {
+            "pattern": "collation(?: marks?)?",
+            "match": "wordRegex",
+            "reason": "Trade term: label and prose say 'Signature order'; 'collation marks' stays in the switch's hover help and Ctrl+K term.",
+            "allowKeys": [
+              "tip.collationMarks",
+              "impose.collationMarksTerm"
+            ],
+            "rejects": [
+              "Collation",
+              "collation marks may be hard to read"
+            ]
+          }
+        ],
+        "pt-BR": [
+          {
+            "pattern": "(?:marcas de )?alceamento",
+            "match": "wordRegex",
+            "reason": "Trade term: label and prose say 'Ordem dos cadernos'; 'alceamento' stays in the switch's hover help and Ctrl+K term.",
+            "allowKeys": [
+              "tip.collationMarks",
+              "impose.collationMarksTerm"
+            ],
+            "rejects": [
+              "Alceamento",
+              "marcas de alceamento"
+            ]
+          }
+        ],
+        "es": [
+          {
+            "pattern": "(?:marcas de )?alzado",
+            "match": "wordRegex",
+            "reason": "Trade term: label and prose say 'Orden de cuadernillos'; 'alzado' stays in the switch's hover help and Ctrl+K term.",
+            "allowKeys": [
+              "tip.collationMarks",
+              "impose.collationMarksTerm"
+            ],
+            "rejects": [
+              "Alzado",
+              "marcas de alzado"
+            ]
+          }
+        ],
         "fr": [
           {
             "pattern": "collation",
@@ -818,9 +864,38 @@
               "Témoin de collation",
               "Témoins de collation"
             ]
+          },
+          {
+            "pattern": "(?:indices? de )?collationnement",
+            "match": "wordRegex",
+            "reason": "Trade term: label and prose say 'Ordre des cahiers'; 'collationnement' stays in the switch's hover help and Ctrl+K term.",
+            "allowKeys": [
+              "tip.collationMarks",
+              "impose.collationMarksTerm"
+            ],
+            "rejects": [
+              "Collationnement",
+              "indices de collationnement"
+            ]
+          }
+        ],
+        "de": [
+          {
+            "pattern": "Flattermarken?",
+            "match": "wordRegex",
+            "reason": "Trade term: label and prose say 'Lagen-Reihenfolge'; 'Flattermarken' stays in the switch's hover help and Ctrl+K term.",
+            "allowKeys": [
+              "tip.collationMarks",
+              "impose.collationMarksTerm"
+            ],
+            "rejects": [
+              "Flattermarken",
+              "Flattermarke der Lage"
+            ]
           }
         ]
-      }
+      },
+      "notes": "Hobby term first: the switch and every sentence that names it use the plain words for signature order. The trade term appears only in the switch's hover help (tip.collationMarks) and in impose.collationMarksTerm, which Ctrl+K searches and uses to aim at the switch."
     },
     {
       "id": "fold-marks",
