@@ -1127,7 +1127,7 @@ test.describe('Impose & Sewing Options figures', () => {
     await pickOption(page, 'select-sewing-style', 'Hairline tick');
     await setField(page, 'input-sewing-margin', '13');
     await setField(page, 'input-sewing-stations', '11');
-    const warning = 'Sewing marks obscure the collation bar on signature 6';
+    const warning = 'Sewing marks cover the signature order mark on signature 6';
     await expect(id('impose-options-warnings')).toContainText(warning);
     await id('impose-options-close').click();
     await id('status-open-signatures-map').click();
@@ -1319,7 +1319,7 @@ test.describe('Impose & Sewing Options figures', () => {
       expect(gap).toBeGreaterThan(0);
       await page.mouse.click(block.x, block.y);
       await expect(collation).toBeFocused();
-      // Focusing Collation can scroll the whole dialog body, including the printed marks.
+      // Focusing Signature order can scroll the whole dialog body, including the printed marks.
       const { tick } = await measure();
       await page.mouse.click(tick.x, tick.y);
       await expect(fold).toBeFocused();

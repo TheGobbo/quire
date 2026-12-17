@@ -434,6 +434,40 @@ test.describe('Locale: Studio Settings and Command Palette', () => {
     await expect(settings).toBeHidden();
   };
 
+  test('a control renamed in hobby words is found by its label and its trade term in every locale', async ({ page }) => {
+    test.setTimeout(120_000);
+    await page.goto('/studio');
+    await startTutorialFromWelcome(page);
+    await closeTutorialGuide(page);
+    const input = page.getByTestId('command-palette-input');
+    const unaccented = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    for (const [label, code, catalog] of [
+      ['English', 'en', en], ['Português (Brasil)', 'pt-BR', pt], ['Español', 'es', es],
+      ['Français', 'fr', fr], ['Deutsch', 'de', de],
+    ] as const) {
+      await switchInSettings(page, label, code, catalog);
+      const searches = [
+        { item: 'marks', terms: [catalog['impose.collationMarks'], catalog['impose.collationMarksTerm']] },
+      ];
+      for (const { item, terms } of searches) {
+        for (const term of terms.flatMap((t) => [t, unaccented(t)])) {
+          await page.keyboard.press('Control+k');
+          await input.fill(term);
+          await expect(page.getByTestId(`palette-item-${item}`), `${code}: ${term}`).toBeVisible();
+          if (item !== 'marks') {
+            await page.keyboard.press('Escape');
+            continue;
+          }
+          // The marks command aims at the switch the search named.
+          await input.press('Enter');
+          await expect(page.getByTestId('switch-collation-marks-dialog'), `${code}: ${term}`).toBeFocused();
+          await page.keyboard.press('Escape');
+          await expect(page.getByTestId('impose-options-dialog')).toBeHidden();
+        }
+      }
+    }
+  });
+
   test('Download follows locale changes during and after an update check without another request', async ({ page }) => {
     let requests = 0;
     let pending = Promise.resolve();
