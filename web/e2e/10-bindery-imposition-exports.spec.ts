@@ -295,9 +295,9 @@ test.describe('Bindery Marks, Test Print, Signatures Map Dialog & Batch ZIP', ()
 
     await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible({ timeout: 30_000 });
 
-    // The Sheets view carries no signature strip; the Status Bar "N sigs" opens the XL Signatures Map
+    // The Sheets view carries no signature strip; the Status Bar "N signatures" opens the XL Signatures Map
     await expect(page.getByTestId('imposed-toolbar')).toBeVisible();
-    await expect(page.getByTestId('status-open-signatures-map')).toContainText('10 sigs');
+    await expect(page.getByTestId('status-open-signatures-map')).toContainText('10 signatures');
     await page.getByTestId('status-open-signatures-map').click();
 
     const sigDialog = page.getByTestId('signatures-dialog');
