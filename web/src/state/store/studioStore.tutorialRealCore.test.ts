@@ -66,6 +66,40 @@ describe('the tutorial sample on the real engine', () => {
     expectFreshSample();
   }, TIMEOUT_MS);
 
+  it('reports Undo and Redo as history moves, and each other rise in depth as one new change', async () => {
+    const handle = await realStore();
+    dispose = handle.dispose;
+    const state = handle.store.getState;
+    await state().startTutorial();
+    const first = state().structure!.volumes[0].first_node!;
+    const moves: string[] = [];
+    let depth = state().structure!.undo_depth;
+    const stop = handle.store.subscribe((s) => {
+      const next = s.structure?.undo_depth;
+      if (next === undefined || next === depth) return;
+      moves.push(next < depth ? 'undo' : s.structureFromHistory ? 'redo' : 'edit');
+      depth = next;
+    });
+    try {
+      expect(await state().editBlock(first, M.targets.markerBlock, M.markerParagraph.replace(`${M.markerText} `, ''))).toBeTruthy();
+      // A layout write that leaves pagination alone shows its depth before the engine confirms it.
+      expect(await state().updateTypography({ page_number_position: M.expected.pageNumberPosition }, false)).toBe(true);
+      await state().undo();
+      await state().redo();
+      await state().undo();
+      await state().undo();
+      await state().redo();
+      // One step below the top, as before the Redo above: only the store tells the two apart.
+      expect(await state().updateTypography({ widow_orphan_control: true }, false)).toBe(true);
+      expect(state().structure!.redo_depth).toBe(0);
+      await state().redo();
+      expect(await state().rewindHistory(0)).toBe('done');
+      expect(moves).toEqual(['edit', 'edit', 'undo', 'redo', 'undo', 'undo', 'redo', 'edit', 'undo']);
+    } finally {
+      stop();
+    }
+  }, TIMEOUT_MS);
+
   describe('rewinding history to where a step began', () => {
     type State = ReturnType<Awaited<ReturnType<typeof realStore>>['store']['getState']>;
     interface Snapshot { depth: number; settings: string; text: string }
