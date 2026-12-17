@@ -3,8 +3,6 @@ import { inchesFromMm, matchedSheetPresetId, SHEET_PRESETS } from '@/client/shee
 import type {
   ContractBounds,
   CreepMode,
-  DuplexMode,
-  FlipEdge,
   ImpositionFormat,
   ImpositionSummary,
   MarkLineStyle,
@@ -16,7 +14,13 @@ import type {
   SewingMarksMode,
   SourceRotation,
 } from '@/client/types';
-import { pageFitLine, printMmPrecision, trimClearanceLabels } from '@/features/printSummary';
+import {
+  DUPLEX_MODES,
+  FLIP_EDGES,
+  pageFitLine,
+  printMmPrecision,
+  trimClearanceLabels,
+} from '@/features/printSummary';
 import type { I18nContextValue, MessageKey } from '@/i18n';
 import type {
   OptionsFieldDef,
@@ -26,7 +30,7 @@ import type {
   QSegmentedOption,
   TextCommitField,
 } from '@/ui';
-import { Creep, CropMarks, Layers, Printer, SheetFold } from '@/ui/icons';
+import { Creep, CropMarks, Layers, Printer, Ruler, SheetFold } from '@/ui/icons';
 import {
   CreepMmInput,
   ImposeBlurCommitInput,
@@ -81,6 +85,9 @@ export interface ImposeOptionsBuilderContext {
   onCustomSigsDraftChange: (next: string) => void;
   /** Opens the Signatures Map, which replaces this dialog, through the dialog's guard. */
   onOpenSignaturesMap: (dialog: QDialogActions) => void;
+  /** True while another command holds the output buttons. */
+  outputHeld: boolean;
+  onDownloadCalibrationSheet: () => void;
 }
 
 export type ImposeOptionsSection = OptionsSectionDef<
@@ -124,6 +131,8 @@ export function buildImposeOptionsSections(
     onCaliperChange,
     onCustomSigsDraftChange,
     onOpenSignaturesMap,
+    outputHeld,
+    onDownloadCalibrationSheet,
   } = ctx;
 
   const stayOnSignaturesOrSheet = (
@@ -448,13 +457,8 @@ export function buildImposeOptionsSections(
         control: 'select',
         part: 'printer',
         partTarget: true,
-        testId: 'select-duplex-mode',
-        options: [
-          { value: 'duplex', label: t('impose.duplexAuto') },
-          { value: 'manual_duplex', label: t('impose.duplexManual') },
-          { value: 'fronts_only', label: t('impose.duplexFronts') },
-          { value: 'backs_only', label: t('impose.duplexBacks') },
-        ] satisfies readonly QSelectOption<DuplexMode>[],
+        testId: 'select-duplex-mode-dialog',
+        options: DUPLEX_MODES.map(({ value, label }) => ({ value, label: t(label) })),
         sub: [
           {
             id: 'reverse_manual_backs',
@@ -474,11 +478,12 @@ export function buildImposeOptionsSections(
         control: 'segment',
         part: 'flip',
         partTarget: true,
-        testId: 'select-flip-edge',
-        options: [
-          { value: 'short_edge', label: t('impose.flipShort'), testId: 'flip-edge-short' },
-          { value: 'long_edge', label: t('impose.flipLong'), testId: 'flip-edge-long' },
-        ] satisfies readonly QSegmentedOption<FlipEdge>[],
+        testId: 'select-flip-edge-dialog',
+        options: FLIP_EDGES.map(({ value, label }) => ({
+          value,
+          label: t(label),
+          testId: `flip-edge-${value === 'short_edge' ? 'short' : 'long'}-dialog`,
+        })),
       },
       {
         id: 'back_offset_x_mm',
@@ -504,6 +509,19 @@ export function buildImposeOptionsSections(
         unit: t('unit.mm'),
         part: 'registration',
         testId: 'input-offset-y',
+      },
+      {
+        id: 'calibration_sheet',
+        label: t('impose.calibrationNote'),
+        title: t('tip.calibrationSheet'),
+        control: 'button',
+        wide: true,
+        buttonLabel: t('impose.calibrationSheet'),
+        buttonIcon: createElement(Ruler, { size: 12, 'aria-hidden': true }),
+        buttonHeld: () => outputHeld,
+        part: 'registration',
+        testId: 'impose-options-calibration',
+        onAction: onDownloadCalibrationSheet,
       },
     ],
   };

@@ -1,6 +1,8 @@
 import { matchedSheetPresetId, SHEET_PRESETS } from '@/client/sheetPresets';
 import type {
   BookDiagnostics,
+  DuplexMode,
+  FlipEdge,
   ImpositionFormat,
   ImpositionSpec,
   ImpositionSummary,
@@ -9,7 +11,7 @@ import type {
   VolumeSettingsView,
 } from '@/client/types';
 import styles from '@/components/studio.module.css';
-import type { I18nContextValue, Translate } from '@/i18n';
+import type { I18nContextValue, MessageKey, Translate } from '@/i18n';
 import type { ExportPreflightState } from '@/state/store/types';
 import type { OptionsNote } from '@/ui';
 
@@ -71,6 +73,20 @@ export function printSize(
 export function flipInstruction(t: Translate, imp: Pick<ImpositionSpec, 'flip_edge'>) {
   return t(imp.flip_edge === 'short_edge' ? 'print.flipShort' : 'print.flipLong');
 }
+
+/** The printer passes, named alike on the Impose ribbon and in Impose Options. */
+export const DUPLEX_MODES = [
+  { value: 'duplex', label: 'impose.duplexAuto' },
+  { value: 'manual_duplex', label: 'impose.duplexManual' },
+  { value: 'fronts_only', label: 'impose.duplexFronts' },
+  { value: 'backs_only', label: 'impose.duplexBacks' },
+] as const satisfies readonly { value: DuplexMode; label: MessageKey }[];
+
+/** The edges a duplex printer turns the sheet on, named alike on the ribbon and in Impose Options. */
+export const FLIP_EDGES = [
+  { value: 'short_edge', label: 'impose.flipShort' },
+  { value: 'long_edge', label: 'impose.flipLong' },
+] as const satisfies readonly { value: FlipEdge; label: MessageKey }[];
 
 export function printPass(t: Translate, mode?: ImpositionSpec['duplex_mode']) {
   switch (mode) {

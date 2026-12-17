@@ -194,7 +194,7 @@ export function ExportPreflightDialog() {
           <section className={styles.section} data-testid="preflight-choices">
             {head(t('preflight.choices'))}
             <dl className={styles.rows}>
-              {choice('sides', t('preflight.sides'), printSides(t, imposition), '[data-testid="select-duplex-mode"]')}
+              {choice('sides', t('preflight.sides'), printSides(t, imposition), '[data-testid="select-duplex-mode-dialog"]')}
               {choice('paper', t('preflight.paper'), printPaper(i18n, imposition), '[data-testid="select-sheet-preset-dialog"]')}
               {choice('fold', t('impose.format'), printFold(t, imposition), '[data-testid="select-impose-format-dialog"]')}
             </dl>

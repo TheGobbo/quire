@@ -370,7 +370,7 @@ export function warningActionsFor(
       }
       return {
         text: formatStructuredWarning(warn, i18n),
-        actions: [imposeOption(t('impose.duplexMode'), 'select-duplex-mode')],
+        actions: [imposeOption(t('impose.duplexMode'), 'select-duplex-mode-dialog')],
       };
     case 'uniform_signature_padding':
       return {
