@@ -34,6 +34,7 @@ allow = [
 
 # One crate per entry, so the next crate under the same license is looked at too.
 exceptions = [
+    # Build tool only, through Typst's stack growth (psm); nothing of it ships.
     { crate = "ar_archive_writer", allow = ["Apache-2.0 WITH LLVM-exception"] },
 ]
 
