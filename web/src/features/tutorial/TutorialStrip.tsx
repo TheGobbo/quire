@@ -1,6 +1,7 @@
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { useI18n } from '@/i18n';
 import { useTopLayer } from '@/ui';
+import { FinishDialogCandidate } from './FinishDialogCandidate';
 import { TutorialBurst } from './TutorialBurst';
 import { TutorialPhoneDock } from './TutorialDock';
 import { TutorialRing } from './TutorialRing';
@@ -110,6 +111,8 @@ export function TutorialLayer() {
     <>
       <TutorialRing />
       {burst !== null && <TutorialBurst key={burst} onDone={endBurst} />}
+      {/* data-polish-tutorial-finish hook */}
+      <FinishDialogCandidate />
       {placement.surface === 'strip' && placement.stripLayer && <TutorialStrip layered />}
     </>
   );
