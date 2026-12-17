@@ -1300,12 +1300,13 @@ impl Lowerer<'_, '_> {
     }
 
     /// A note definition leaves the flow only when a reference in this file or an earlier one
-    /// consumes it; other notes and `epub:type="note"` sidebars read in place.
+    /// consumes it; other notes, a later element that repeats a note's id, and
+    /// `epub:type="note"` sidebars read in place.
     fn skip_consumed_note(&mut self, n: NodeId, tag: Tag, ctx: Ctx) -> bool {
         let dom = self.dom;
         if (dom.marked(n, mark::NOTE_DEF) || (tag == Tag::Li && ctx.html_notes))
             && let Some(id) = dom.attr(n, "id")
-            && self.notes.defs.contains_key(id)
+            && self.notes.defs.get(id).is_some_and(|def| def.node == n)
             && (self.notes.same_file_referenced.contains(id)
                 || self.notes.cross_file_referenced.contains(id))
         {

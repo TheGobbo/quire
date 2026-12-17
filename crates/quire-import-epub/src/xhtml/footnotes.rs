@@ -21,6 +21,9 @@ use super::{TextStyle, push_styled_text};
 
 #[derive(Clone)]
 pub(super) struct FootnoteDef {
+    /// The element that defines the note: the first indexed one with its id. A later element
+    /// with the same id defines nothing, so no reference consumes it and it reads in place.
+    pub(super) node: NodeId,
     pub(super) inlines: Vec<Inline>,
     pub(super) inline_count: usize,
     pub(super) word_count: usize,
@@ -311,7 +314,9 @@ struct Indexer<'d, 'b> {
     content_budget: &'b mut ImportContentBudget,
     defs: BTreeMap<String, FootnoteDef>,
     referenced: BTreeSet<String>,
-    note_refs_order: Vec<(String, Vec<String>)>,
+    /// The same-file references inside each note definition, keyed by the note's id, or by
+    /// `None` for an element whose id an earlier definition took, which always reads in place.
+    note_refs_order: Vec<(Option<String>, Vec<String>)>,
     unclosed_eof_defs: usize,
 }
 
@@ -401,31 +406,34 @@ pub(super) fn index_footnotes(
     // by it. Roots (notes no other unconsumed note cites) go first, so a chain `[C, B->C, A->B]`
     // consumes only `B` (rendered inside `A`) and keeps `C` in place.
     if !note_refs_order.is_empty() {
+        let in_place = |src: &Option<String>, referenced: &BTreeSet<String>| {
+            src.as_ref().is_none_or(|id| !referenced.contains(id))
+        };
+        let cites = |src: &Option<String>, target: &String| {
+            src.as_ref() != Some(target) && defs.contains_key(target.as_str())
+        };
         let mut targeted_by_unskipped: BTreeSet<String> = BTreeSet::new();
         for (src, targets) in &note_refs_order {
-            if !referenced.contains(src) {
-                for target in targets {
-                    if target != src && defs.contains_key(target.as_str()) {
-                        targeted_by_unskipped.insert(target.clone());
-                    }
+            if in_place(src, &referenced) {
+                for target in targets.iter().filter(|t| cites(src, t)) {
+                    targeted_by_unskipped.insert(target.clone());
                 }
             }
         }
-        for (src_id, targets) in &note_refs_order {
-            if !referenced.contains(src_id) && !targeted_by_unskipped.contains(src_id) {
-                for target in targets {
-                    if target != src_id && defs.contains_key(target.as_str()) {
-                        referenced.insert(target.clone());
-                    }
+        for (src, targets) in &note_refs_order {
+            let is_root = src
+                .as_ref()
+                .is_none_or(|id| !targeted_by_unskipped.contains(id));
+            if in_place(src, &referenced) && is_root {
+                for target in targets.iter().filter(|t| cites(src, t)) {
+                    referenced.insert(target.clone());
                 }
             }
         }
-        for (src_id, targets) in &note_refs_order {
-            if !referenced.contains(src_id) {
-                for target in targets {
-                    if target != src_id && defs.contains_key(target.as_str()) {
-                        referenced.insert(target.clone());
-                    }
+        for (src, targets) in &note_refs_order {
+            if in_place(src, &referenced) {
+                for target in targets.iter().filter(|t| cites(src, t)) {
+                    referenced.insert(target.clone());
                 }
             }
         }
@@ -512,9 +520,14 @@ impl Indexer<'_, '_> {
             },
             &mut def,
         )?;
+        let defined_earlier = self.defs.contains_key(&id);
         if !def.refs.is_empty() {
+            let src = (!defined_earlier).then(|| id.clone());
             self.note_refs_order
-                .push((id.clone(), std::mem::take(&mut def.refs)));
+                .push((src, std::mem::take(&mut def.refs)));
+        }
+        if defined_earlier {
+            return Ok(());
         }
         if self.dom.open_at_eof(n) {
             self.unclosed_eof_defs = self.unclosed_eof_defs.saturating_add(1);
@@ -537,6 +550,7 @@ impl Indexer<'_, '_> {
             self.defs.insert(
                 id,
                 FootnoteDef {
+                    node: n,
                     inlines: cleaned,
                     inline_count,
                     word_count,
