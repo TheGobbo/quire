@@ -242,7 +242,7 @@ describe('Sheet layout shows every face a printed mark is on', () => {
     for (const format of FORMATS) {
       for (const face of FACES) {
         const { caption } = sheetTools(bareSpec(format, 2), face, null);
-        const name = face.inner ? 'impose.preview.innerSheet' : 'impose.preview.legendOuter';
+        const name = face.inner ? 'impose.preview.legendInner' : 'impose.preview.legendOuter';
         expect(caption, `${format} ${face.inner ? 'inner' : 'outer'} ${face.side}`).toContain(name);
       }
     }
