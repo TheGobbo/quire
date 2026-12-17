@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::diagnostics::{ImportSplitRule, StructuredWarning};
 use crate::importer::budget::{ImportContentBudget, ImportWarningLog};
-use crate::importer::postprocess::classify_node;
+use crate::importer::postprocess::{classify_node, normalize_heading_compare};
 use crate::importer::{ImportError, ImportStructureReason};
 use crate::model::{Block, Inline, LiteraryNode, NodeId, NodeKind, SourceFormat, TextAlign};
 
@@ -433,6 +433,40 @@ impl NodeBlocks {
         false
     }
 
+    /// Takes the heading that opens these blocks, past any images, as their section title when
+    /// something follows it and it does not only repeat `book_title`. Its notes stay as text in
+    /// its place. A heading on its own names no section and stays where it is.
+    fn take_opening_title(&mut self, book_title: &str) -> Option<String> {
+        let at = self
+            .blocks
+            .iter()
+            .position(|b| !matches!(b, Block::Image { .. }))?;
+        if at + 1 == self.blocks.len() {
+            return None;
+        }
+        let Block::Heading { content, .. } = &self.blocks[at] else {
+            return None;
+        };
+        let (title, footnotes) = split_heading_title_and_footnotes(content);
+        if title.is_empty()
+            || normalize_heading_compare(&title) == normalize_heading_compare(book_title)
+        {
+            return None;
+        }
+        if footnotes.is_empty() {
+            self.blocks.remove(at);
+            for index in &mut self.explicit_align_indices {
+                *index -= usize::from(*index > at);
+            }
+        } else {
+            self.blocks[at] = Block::Paragraph {
+                content: footnotes,
+                align: None,
+            };
+        }
+        Some(title)
+    }
+
     fn finish(
         self,
         id: NodeId,
@@ -599,11 +633,15 @@ impl<'a> TreeBuilder<'a> {
             return Ok(());
         }
         let id = self.alloc_id()?;
+        let mut title = self.fallback_title.to_string();
+        if !single_chapter && let Some(own) = self.preamble.take_opening_title(&title) {
+            title = own;
+        }
         let blocks = std::mem::take(&mut self.preamble).finish(id, &mut self.explicit_align);
         let kind = if single_chapter {
             NodeKind::Chapter
         } else {
-            let (k, dec) = classify_preamble_kind(&blocks, self.fallback_title);
+            let (k, dec) = classify_preamble_kind(&blocks, &title);
             self.decision.preamble = dec;
             k
         };
@@ -611,7 +649,7 @@ impl<'a> TreeBuilder<'a> {
         self.tree.push(LiteraryNode {
             id,
             kind,
-            title: self.fallback_title.to_string(),
+            title,
             blocks,
             children: Vec::new(),
         });
@@ -1142,5 +1180,45 @@ mod tests {
         );
         assert_eq!(mixed.decision.part_level, None);
         assert_eq!(mixed.decision.chapter_level, None);
+    }
+
+    #[test]
+    fn a_heading_over_the_opening_text_titles_that_section_unless_it_is_the_book_title() {
+        let build = |opening: Vec<OutlineItem>| {
+            let mut items = opening;
+            for title in ["Chapter One", "Chapter Two"] {
+                items.extend([heading(2, title), para("Body.")]);
+            }
+            build_outline_tree(
+                items,
+                OutlineMeta {
+                    source_format: SourceFormat::Markdown,
+                    explicit_title: Some("The Long Walk"),
+                    fallback_title: "file",
+                    format_policy_hint: None,
+                },
+                StructurePolicy::H2Chapters,
+                &mut ImportContentBudget::new(),
+            )
+            .unwrap()
+            .tree
+        };
+        let long: Vec<OutlineItem> = (0..30).map(|_| para("It was dark.")).collect();
+        for level in [1, 3] {
+            for body in [vec![para("It was dark.")], long.clone()] {
+                let mut opening = vec![heading(level, "Prologue")];
+                opening.extend(body.clone());
+                let tree = build(opening);
+                assert_eq!(tree.len(), 3);
+                assert_eq!(tree[0].title, "Prologue");
+                assert_eq!(tree[0].blocks.len(), body.len(), "the title prints once");
+            }
+        }
+        // The book's own title, and a heading with nothing under it, stay in the text.
+        let tree = build(vec![heading(1, "The Long Walk."), para("by A. Writer")]);
+        assert_eq!(tree[0].title, "The Long Walk");
+        let tree = build(vec![heading(1, "Another Title")]);
+        assert_eq!(tree[0].title, "The Long Walk");
+        assert_eq!(tree[0].blocks[0].plain_text(), "Another Title");
     }
 }
