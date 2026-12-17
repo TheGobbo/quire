@@ -2,6 +2,7 @@ import { createTutorialSession } from './tutorialSession';
 import { humanizeError } from '@/client/humanizeError';
 import { type ChapterView, type QuireClient, QuireError, type VolumeSettingsView } from '@/client/types';
 import type { ToastNotice } from '@/ui';
+import { noticeReadMs, readingLetters } from '@/ui/readingTime';
 import { createDraftPersistence } from './draftPersistence';
 import {
   applyOptimisticImposition,
@@ -283,7 +284,9 @@ export function createRuntimeHelpers(
       }
       rt.toastDeadlines.delete(oldId);
     }
-    scheduleToastTimer(id, tone === 'danger' || tone === 'warn' ? 7000 : 4500);
+    // The stack shows the message, or the summary where only a compact row fits.
+    const letters = Math.max(readingLetters(message), readingLetters(summary?.label, summary?.subject));
+    scheduleToastTimer(id, noticeReadMs(tone, letters));
   };
 
   const reportProblem = (
