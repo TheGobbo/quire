@@ -201,7 +201,7 @@ async function ringFit(page: Page, testId: string) {
       top: Math.round(t.top - ring.top),
       right: Math.round(ring.right - t.right),
       bottom: Math.round(ring.bottom - t.bottom),
-      left: Math.round(ring.left - t.left),
+      left: Math.round(t.left - ring.left),
     };
     const crossed: string[] = [];
     const probe = (side: string, x: number, y: number) => {
@@ -954,13 +954,15 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
       await expectRingOn(page, reachable ? 'override-tune-6' : 'tutorial-next');
       expect(await body.evaluate((el) => el.scrollTop), `the ring keeps the reader's scroll (${shown}px)`).toBe(scrollTop);
       if (!reachable) continue;
-      // Its halo and ping may spread past the ring's box, but not past the Inspector.
+      // Its halo and ping may spread past the ring's box, as far as its reach, but not past the Inspector.
       const paint = await page.getByTestId('tutorial-ring').evaluate((ring) => {
         const r = ring.getBoundingClientRect();
-        const inset = /^inset\((\S+)px (\S+)px (\S+)px (\S+)px\)$/.exec(ring.style.clipPath)?.slice(1).map(Number);
-        return inset && { top: r.top + inset[0], right: r.right - inset[1], bottom: r.bottom - inset[2], left: r.left + inset[3] };
+        const reach = (side: string) => Number.parseFloat(ring.style.getPropertyValue(`--ring-reach-${side}`));
+        const [top, right, bottom, left] = ['top', 'right', 'bottom', 'left'].map(reach);
+        return [top, right, bottom, left].every(Number.isFinite)
+          ? { top: r.top - top!, right: r.right + right!, bottom: r.bottom + bottom!, left: r.left - left! } : null;
       });
-      expect(paint, 'the ring is clipped').toBeTruthy();
+      expect(paint, 'the ring has a reach on every side').toBeTruthy();
       expect(paint!.top).toBeGreaterThanOrEqual(view.y - 0.5);
       expect(paint!.bottom).toBeLessThanOrEqual(view.y + view.height + 0.5);
       expect(paint!.left).toBeGreaterThanOrEqual(view.x - 0.5);

@@ -75,7 +75,8 @@ describe('the tutorial ring', () => {
       // The ring frames what shows of the target, give or take the rounding to whole pixels.
       expect(box.left).toBeLessThanOrEqual(shown.left + 1);
       expect(box.right).toBeGreaterThanOrEqual(shown.right - 1);
-      if (Math.min(ring!.reachTop, ring!.reachRight, ring!.reachBottom, ring!.reachLeft) >= RING_REACH - 2) roomy += 1;
+      // The whole reach, less the line and the pixel a side may round out by.
+      if (Math.min(ring!.reachTop, ring!.reachRight, ring!.reachBottom, ring!.reachLeft) >= RING_REACH - 3) roomy += 1;
     }
     expect(roomy, 'some targets have the whole reach').toBeGreaterThan(0);
   });
@@ -95,5 +96,14 @@ describe('the tutorial ring', () => {
     expect(ring.top).toBe(100);
     expect(ring.height).toBe(56);
     expect([ring.reachTop, ring.reachBottom]).toEqual([0, RING_REACH]);
+  });
+
+  it('covers a target at a fractional pixel between lines of text by rounding out into the gap', () => {
+    // A link in a list, with text a pixel above and below it.
+    const shown = { left: 1040, top: 446.125, right: 1119, bottom: 462.125 };
+    const ring = ringGeometry(shown, (_, y) => y > 445 && y < 463.5)!;
+    expect(ring.top).toBe(446);
+    expect(ring.top + ring.height).toBe(463);
+    expect([ring.reachTop, ring.reachBottom]).toEqual([0, 0]);
   });
 });
