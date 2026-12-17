@@ -146,6 +146,7 @@ impl McpServer {
                             vol,
                             1.0,
                             &project.containers_continued_in(volume_id),
+                            &project.chapter_numbers(),
                         )
                         .estimated_pages
                     },

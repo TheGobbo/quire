@@ -147,7 +147,7 @@ When your diff touches an area below, verify every listed lens before reporting 
   `pt-BR`, `es`, `fr`, `de`); consult [web/src/i18n/glossary.json](web/src/i18n/glossary.json)
   before adding or editing strings to match each locale's register and craft terms (enforced by
   `locales.test.ts`). Every new layer, dependency, control, or string must justify itself;
-  defer extras to [TODO.md](TODO.md).
+  defer needed work to [TODO.md](TODO.md) and new features to [docs/IDEAS.md](docs/IDEAS.md).
 - **Cohesion-first modularization (L2).** Split a file or function when it bundles distinct
   responsibilities that hurt reading or maintenance, never to reach a line or byte count. Keep a
   large Rust integration suite as `tests/<suite>/main.rs` plus modules: one binary, one Typst

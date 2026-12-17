@@ -21,6 +21,8 @@ export interface QBadgeProps {
   title?: string;
   /** Make tip-carrying badges keyboard focusable (`role="note"`, `tabIndex={0}`). */
   focusable?: boolean;
+  /** `false` inside a grid or other composite whose arrow keys reach the badge instead of Tab. */
+  tabStop?: boolean;
   ariaLabel?: string;
 }
 
@@ -32,6 +34,7 @@ export function QBadge({
   testId,
   title,
   focusable = false,
+  tabStop = true,
   ariaLabel,
 }: QBadgeProps) {
   return (
@@ -41,7 +44,7 @@ export function QBadge({
       data-q-variant={variant === 'plain' ? 'plain' : undefined}
       data-q-tip={title || undefined}
       role={focusable ? 'note' : undefined}
-      tabIndex={focusable ? 0 : undefined}
+      tabIndex={focusable ? (tabStop ? 0 : -1) : undefined}
       aria-label={ariaLabel}
       className={`${styles.badge} ${styles[`badge-${tone}`]} ${variant === 'plain' ? styles.badgePlain : ''} ${focusable ? styles.badgeFocusable : ''} ${className ?? ''}`}
     >

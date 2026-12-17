@@ -2728,9 +2728,19 @@ fn http_header_line_trickle_deadline_error_codes_and_midcall_delete_revocation()
         resp_buf.contains("\"code\":\"session_expired\""),
         "expected session_expired code, got: {resp_buf}"
     );
+    let stored = fs::read_dir(state.files.root_dir())
+        .unwrap()
+        .filter(|entry| {
+            !entry
+                .as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with('.')
+        })
+        .count();
     assert_eq!(
-        fs::read_dir(state.files.root_dir()).unwrap().count(),
-        0,
+        stored, 0,
         "files stored during a deleted-mid-call tool invocation must be revoked immediately"
     );
 
@@ -3322,6 +3332,11 @@ fn streaming_file_download_returns_exact_bytes_and_headers_across_chunks() {
     );
     assert!(head_headers.contains("Cache-Control: no-store\r\n"));
     assert!(head_headers.contains("Connection: keep-alive\r\n"));
+    assert_eq!(
+        state.files.output_fetched(&tok),
+        Some(false),
+        "HEAD does not count as a download"
+    );
 
     // 2. GET /api/files/<tok> on the same connection streams exact multi-chunk bytes.
     client
@@ -3353,6 +3368,13 @@ fn streaming_file_download_returns_exact_bytes_and_headers_across_chunks() {
     let (h3, _) = read_http_response(&mut reader);
     assert!(h3.starts_with("HTTP/1.1 200 OK\r\n"), "{h3}");
     assert!(h3.contains("Connection: close\r\n"), "{h3}");
+    // The server marks the download after the last body byte, so read it only once the next
+    // response on this connection proves that request finished.
+    assert_eq!(
+        state.files.output_fetched(&tok),
+        Some(true),
+        "a full GET frees the output for other sessions' eviction"
+    );
 
     let mut trailing = Vec::new();
     reader.read_to_end(&mut trailing).unwrap();

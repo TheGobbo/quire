@@ -29,6 +29,10 @@ struct StoreInner {
     inflight_bytes: usize,
 }
 
+/// The owner holds an exclusive lock on this file inside its folder for its whole life, so a
+/// sibling process can tell a live folder from an abandoned one in any PID namespace.
+const OWNER_LOCK_FILE: &str = ".owner.lock";
+
 /// Disk-backed temporary file store for HTTP uploads (`POST /api/upload`)
 /// and downloadable artifacts (`GET /api/files/<token>`).
 /// Uses OS CSPRNG 128-bit hex capability tokens, `0700` temp directories,
@@ -37,6 +41,10 @@ pub struct FileStore {
     root: PathBuf,
     max_files: usize,
     max_total_bytes: usize,
+    /// Lock on `<root>/.owner.lock`. Taken before `inner`, never while holding it.
+    owner_lock: Mutex<fs::File>,
+    #[cfg(unix)]
+    owner_uid: u32,
     inner: Mutex<StoreInner>,
 }
 
@@ -45,7 +53,7 @@ enum FileRole {
     /// User-uploaded input (`POST /api/upload`, e.g. Combine sources, fonts, artwork).
     Upload { consumed: bool },
     /// Generated output artifact downloadable via `GET /api/files/<token>`.
-    Output,
+    Output { fetched: bool },
 }
 
 #[derive(Clone)]
@@ -62,8 +70,15 @@ pub struct StoredFile {
 #[derive(Debug)]
 pub enum StreamStoreError<E> {
     Host(HostOpError),
-    Busy(String),
     Source(E),
+}
+
+fn store_full() -> HostOpError {
+    HostOpError::Busy(
+        "temporary file storage is full; a file leaves it one hour after its last use, or when its \
+         session closes"
+            .into(),
+    )
 }
 
 impl FileStore {
@@ -72,14 +87,23 @@ impl FileStore {
     }
 
     fn with_limits(max_files: usize, max_total_bytes: usize) -> Result<Self, String> {
-        prune_stale_temp_dirs();
         let nonce = generate_opaque_token()?;
         let root = std::env::temp_dir().join(format!("quire-srv-{}-{nonce}", std::process::id()));
         create_private_dir(&root)?;
+        let owner_lock = create_owner_lock(&root)?;
+        prune_stale_temp_dirs(&root);
         Ok(Self {
+            #[cfg(unix)]
+            owner_uid: {
+                use std::os::unix::fs::MetadataExt;
+                fs::symlink_metadata(&root)
+                    .map_err(|e| format!("inspect file store dir: {e}"))?
+                    .uid()
+            },
             root,
             max_files,
             max_total_bytes,
+            owner_lock: Mutex::new(owner_lock),
             inner: Mutex::new(StoreInner {
                 entries: HashMap::new(),
                 order: VecDeque::new(),
@@ -105,6 +129,65 @@ impl FileStore {
     /// Removes the backing temporary directory immediately (safe to call on shutdown before drop).
     pub fn cleanup(&self) {
         let _ = fs::remove_dir_all(&self.root);
+    }
+
+    /// Makes sure the private folder and its owner lock exist before a write, so a running server
+    /// can always accept a file after a temp cleaner or another process removed its folder. A path
+    /// that is not a private folder of this user is refused, never followed or adopted.
+    fn ensure_root(&self) -> Result<(), HostOpError> {
+        let mut lock = self
+            .owner_lock
+            .lock()
+            .map_err(|_| HostOpError::io("file store lock poisoned"))?;
+        let meta = match fs::symlink_metadata(&self.root) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                create_private_dir(&self.root).map_err(HostOpError::io)?;
+                fs::symlink_metadata(&self.root)
+            }
+            other => other,
+        }
+        .map_err(|e| HostOpError::io(format!("inspect file store dir: {e}")))?;
+        if !self.is_private_dir(&meta) {
+            return Err(HostOpError::io(format!(
+                "file store dir {} is not a private folder of this user",
+                self.root.display()
+            )));
+        }
+        if !holds_lock_file(&lock, &self.root.join(OWNER_LOCK_FILE)) {
+            *lock = create_owner_lock(&self.root).map_err(HostOpError::io)?;
+        }
+        Ok(())
+    }
+
+    fn is_private_dir(&self, meta: &fs::Metadata) -> bool {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            meta.file_type().is_dir() && meta.uid() == self.owner_uid && meta.mode() & 0o077 == 0
+        }
+        #[cfg(not(unix))]
+        {
+            meta.file_type().is_dir()
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn output_fetched(&self, token: &str) -> Option<bool> {
+        match self.inner.lock().ok()?.entries.get(token)?.role {
+            FileRole::Output { fetched } => Some(fetched),
+            FileRole::Upload { .. } => None,
+        }
+    }
+
+    /// Marks a downloaded output as fetched, so another session may evict it when space runs out.
+    pub fn mark_fetched(&self, token: &str, session_id: &str) {
+        if let Ok(mut inner) = self.inner.lock()
+            && let Some(stored) = inner.entries.get_mut(token)
+            && stored.session_id == session_id
+            && let FileRole::Output { fetched } = &mut stored.role
+        {
+            *fetched = true;
+        }
     }
 
     pub fn put(
@@ -153,9 +236,7 @@ impl FileStore {
                 for path in &evicted_paths {
                     let _ = fs::remove_file(path);
                 }
-                return Err(StreamStoreError::Busy(
-                    "server busy: temporary upload storage budget is full; retry shortly".into(),
-                ));
+                return Err(StreamStoreError::Host(store_full()));
             }
             inner.inflight_bytes = inner.inflight_bytes.saturating_add(declared_len);
         }
@@ -192,6 +273,7 @@ impl FileStore {
             }
         }
 
+        self.ensure_root().map_err(StreamStoreError::Host)?;
         let safe_name = sanitize_download_filename(filename);
         let token = generate_opaque_token()
             .map_err(HostOpError::io)
@@ -278,6 +360,7 @@ impl FileStore {
             )));
         }
 
+        self.ensure_root()?;
         let safe_name = sanitize_download_filename(filename);
         let token = generate_opaque_token().map_err(HostOpError::io)?;
         let disk_path = self.root.join(&token);
@@ -301,7 +384,7 @@ impl FileStore {
                 path: disk_path,
                 size: bytes.len(),
                 created_at: now,
-                role: FileRole::Output,
+                role: FileRole::Output { fetched: false },
             },
         )
     }
@@ -321,7 +404,6 @@ impl FileStore {
         inflight_reserved: usize,
     ) -> Result<(String, StoredFile), HostOpError> {
         let now = entry.created_at;
-        let session_id = entry.session_id.as_str();
         let mut removed_paths = Vec::new();
         {
             let mut inner = match self.inner.lock() {
@@ -333,18 +415,29 @@ impl FileStore {
             };
             inner.inflight_bytes = inner.inflight_bytes.saturating_sub(inflight_reserved);
             evict_expired(&mut inner, now, &mut removed_paths);
-            while inner.entries.len() >= self.max_files
-                || inner.total_bytes.saturating_add(entry.size) > self.max_total_bytes
-            {
-                let Some(victim_idx) = select_eviction_victim(&inner, session_id) else {
-                    break;
-                };
-                if let Some(victim_tok) = inner.order.remove(victim_idx)
-                    && let Some(removed) = inner.entries.remove(&victim_tok)
-                {
+            let limits = (self.max_files, self.max_total_bytes);
+            let mut victims = select_eviction_victims(&inner, limits, &entry);
+            if victims.as_ref().is_none_or(|v| !v.is_empty()) {
+                forget_missing(&mut inner);
+                victims = select_eviction_victims(&inner, limits, &entry);
+            }
+            let Some(victims) = victims else {
+                drop(inner);
+                let _ = fs::remove_file(&entry.path);
+                for path in &removed_paths {
+                    let _ = fs::remove_file(path);
+                }
+                return Err(store_full());
+            };
+            for victim in &victims {
+                if let Some(removed) = inner.entries.remove(victim) {
                     inner.total_bytes = inner.total_bytes.saturating_sub(removed.size);
                     removed_paths.push(removed.path);
                 }
+            }
+            if !victims.is_empty() {
+                let StoreInner { entries, order, .. } = &mut *inner;
+                order.retain(|tok| entries.contains_key(tok));
             }
             inner.total_bytes = inner.total_bytes.saturating_add(entry.size);
             inner.order.push_back(token.clone());
@@ -401,6 +494,10 @@ impl FileStore {
                         false
                     } else {
                         entry.created_at = now;
+                        // The caller hands the token out again, so it waits for a new download.
+                        if let FileRole::Output { fetched } = &mut entry.role {
+                            *fetched = false;
+                        }
                         inner.order.retain(|t| t != token);
                         inner.order.push_back(token.to_string());
                         true
@@ -506,32 +603,105 @@ impl Drop for FileStore {
     }
 }
 
-fn select_eviction_victim(inner: &StoreInner, session_id: &str) -> Option<usize> {
-    // Eviction priority:
-    // 1. Expired entries (pruned by `evict_expired` before selecting a victim).
-    // 2. Same-session generated outputs (oldest first), preserving per-session fairness.
-    // 3. Same-session already-consumed uploads (oldest first), reclaiming caller's own spent
-    //    uploads before touching another session's generated outputs.
-    // 4. Other-session generated outputs (oldest first), so stale preview/export outputs make room
-    //    before ANY session's active unread upload tokens (such as multi-file Combine inputs).
-    // 5. Other-session already-consumed uploads (oldest first).
-    // 6. Unread uploads (last resort: same-session first, then oldest remaining fallback).
-    let find_first = |pred: &dyn Fn(&StoredFile) -> bool| {
-        inner
+/// The most of a store limit that one session's outputs may hold: two thirds, rounded up.
+fn share(limit: usize) -> usize {
+    limit - limit / 3
+}
+
+/// Picks the entries to evict so `incoming` fits, or `None` when it cannot fit without taking an
+/// unread upload or another session's unfetched output. An accepted upload is therefore still
+/// there when its import runs. Expired entries are already gone.
+///
+/// The outputs of one session never hold more than their [`share`] of the store, so a session
+/// that does not fetch its outputs leaves room for the others: its own oldest outputs go first.
+/// Then, while the store is full, oldest first within each class:
+/// 1. the caller's outputs, 2. the caller's consumed uploads, 3. other sessions' fetched outputs,
+/// 4. other sessions' consumed uploads.
+///
+/// An abandoned session cannot block others for long: its entries expire after `MAX_FILE_AGE`
+/// (`evict_expired` runs before every commit), and `revoke_session` drops them when the session
+/// closes or the session table reaps it.
+fn select_eviction_victims(
+    inner: &StoreInner,
+    (max_files, max_total_bytes): (usize, usize),
+    incoming: &StoredFile,
+) -> Option<Vec<String>> {
+    let session_id = incoming.session_id.as_str();
+    let mut files = inner.entries.len();
+    let mut bytes = inner.total_bytes;
+    let fits = |files: usize, bytes: usize| {
+        files < max_files && bytes.saturating_add(incoming.size) <= max_total_bytes
+    };
+    let is_output = |e: &StoredFile| matches!(e.role, FileRole::Output { .. });
+    let mut victims = Vec::new();
+    if is_output(incoming) {
+        let own_outputs: Vec<(&String, usize)> = inner
             .order
             .iter()
-            .position(|tok| inner.entries.get(tok).is_some_and(pred))
-    };
-    find_first(&|e| e.session_id == session_id && e.role == FileRole::Output)
-        .or_else(|| {
-            find_first(&|e| {
-                e.session_id == session_id && e.role == FileRole::Upload { consumed: true }
-            })
-        })
-        .or_else(|| find_first(&|e| e.role == FileRole::Output))
-        .or_else(|| find_first(&|e| e.role == FileRole::Upload { consumed: true }))
-        .or_else(|| find_first(&|e| e.session_id == session_id))
-        .or_else(|| (!inner.order.is_empty()).then_some(0))
+            .filter_map(|tok| Some((tok, inner.entries.get(tok)?)))
+            .filter(|(_, e)| e.session_id == session_id && is_output(e))
+            .map(|(tok, e)| (tok, e.size))
+            .collect();
+        let mut own_files = own_outputs.len();
+        let mut own_bytes: usize = own_outputs.iter().map(|(_, size)| size).sum();
+        for (tok, size) in own_outputs {
+            if own_files < share(max_files)
+                && own_bytes.saturating_add(incoming.size) <= share(max_total_bytes)
+            {
+                break;
+            }
+            victims.push(tok.clone());
+            own_files -= 1;
+            own_bytes -= size;
+            files -= 1;
+            bytes = bytes.saturating_sub(size);
+        }
+    }
+    if fits(files, bytes) {
+        return Some(victims);
+    }
+    let classes: [&dyn Fn(&StoredFile) -> bool; 4] = [
+        &|e| e.session_id == session_id && is_output(e),
+        &|e| e.session_id == session_id && e.role == FileRole::Upload { consumed: true },
+        &|e| e.session_id != session_id && e.role == FileRole::Output { fetched: true },
+        &|e| e.session_id != session_id && e.role == FileRole::Upload { consumed: true },
+    ];
+    for class in classes {
+        for tok in &inner.order {
+            let Some(entry) = inner.entries.get(tok).filter(|e| class(e)) else {
+                continue;
+            };
+            if victims.contains(tok) {
+                continue;
+            }
+            victims.push(tok.clone());
+            files -= 1;
+            bytes = bytes.saturating_sub(entry.size);
+            if fits(files, bytes) {
+                return Some(victims);
+            }
+        }
+    }
+    None
+}
+
+/// Drops entries whose file is gone (for example after the folder was removed), so they no
+/// longer count against the store's limits.
+fn forget_missing(inner: &mut StoreInner) {
+    let StoreInner {
+        entries,
+        order,
+        total_bytes,
+        ..
+    } = inner;
+    entries.retain(|_, entry| {
+        let present = fs::symlink_metadata(&entry.path).is_ok();
+        if !present {
+            *total_bytes = total_bytes.saturating_sub(entry.size);
+        }
+        present
+    });
+    order.retain(|tok| entries.contains_key(tok));
 }
 
 fn evict_expired(inner: &mut StoreInner, now: Instant, removed_paths: &mut Vec<PathBuf>) {
@@ -553,56 +723,122 @@ fn evict_expired(inner: &mut StoreInner, now: Instant, removed_paths: &mut Vec<P
     }
 }
 
+/// Creates a new `0700` folder. Fails if anything already sits at `path`, so a path someone
+/// else created is never adopted.
 fn create_private_dir(path: &Path) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
         fs::DirBuilder::new()
-            .recursive(true)
             .mode(0o700)
             .create(path)
             .map_err(|e| format!("create file store dir: {e}"))
     }
     #[cfg(not(unix))]
     {
-        fs::create_dir_all(path).map_err(|e| format!("create file store dir: {e}"))
+        fs::create_dir(path).map_err(|e| format!("create file store dir: {e}"))
     }
 }
 
-/// Removes orphaned `quire-srv-<pid>-*` directories left behind by dead processes
-/// (e.g. `SIGKILL` or power loss), while leaving all live servers untouched.
-fn prune_stale_temp_dirs() {
-    #[cfg(target_os = "linux")]
+/// Creates and locks `<dir>/.owner.lock`. The file is locked under a private name first and then
+/// renamed, so a pruner never finds the owner lock file unlocked while its owner lives.
+fn create_owner_lock(dir: &Path) -> Result<fs::File, String> {
+    let staging = dir.join(format!("{OWNER_LOCK_FILE}.{}", generate_opaque_token()?));
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&staging)
+        .map_err(|e| format!("create file store lock: {e}"))?;
+    let locked = file
+        .try_lock()
+        .map_err(|e| format!("lock file store: {e}"))
+        .and_then(|()| {
+            fs::rename(&staging, dir.join(OWNER_LOCK_FILE))
+                .map_err(|e| format!("publish file store lock: {e}"))
+        });
+    if let Err(e) = locked {
+        let _ = fs::remove_file(&staging);
+        return Err(e);
+    }
+    Ok(file)
+}
+
+/// Whether `path` is still the file behind the held `lock` handle.
+fn holds_lock_file(lock: &fs::File, path: &Path) -> bool {
+    let Ok(on_disk) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    #[cfg(unix)]
     {
-        let Ok(entries) = fs::read_dir(std::env::temp_dir()) else {
-            return;
+        use std::os::unix::fs::MetadataExt;
+        lock.metadata()
+            .is_ok_and(|held| held.dev() == on_disk.dev() && held.ino() == on_disk.ino())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = lock;
+        on_disk.file_type().is_file()
+    }
+}
+
+/// Removes `quire-srv-*` folders left behind by dead servers (e.g. `SIGKILL` or power loss). A
+/// folder is abandoned when nobody holds its owner lock; this holds across PID namespaces.
+fn prune_stale_temp_dirs(own_root: &Path) {
+    let Ok(entries) = fs::read_dir(std::env::temp_dir()) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let Some(name) = name.to_str().filter(|n| n.starts_with("quire-srv-")) else {
+            continue;
         };
-        let my_pid = std::process::id();
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if !path.is_dir() {
-                continue;
-            }
-            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-                continue;
-            };
-            let Some(rest) = name.strip_prefix("quire-srv-") else {
-                continue;
-            };
-            let Some((pid_str, _nonce)) = rest.split_once('-') else {
-                continue;
-            };
-            let Ok(pid) = pid_str.parse::<u32>() else {
-                continue;
-            };
-            if pid == 0 || pid == my_pid {
-                continue;
-            }
-            if !Path::new(&format!("/proc/{pid}")).exists() {
-                let _ = fs::remove_dir_all(&path);
-            }
+        if path == own_root {
+            continue;
+        }
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_dir() && is_abandoned(&path, name, &meta) {
+            let _ = fs::remove_dir_all(&path);
         }
     }
+}
+
+fn is_abandoned(dir: &Path, name: &str, meta: &fs::Metadata) -> bool {
+    let path = dir.join(OWNER_LOCK_FILE);
+    // Anyone can put a folder here, and opening a pipe named like the lock would wait forever.
+    if fs::symlink_metadata(&path).is_ok_and(|lock| !lock.file_type().is_file()) {
+        return false;
+    }
+    match fs::File::open(path) {
+        Ok(lock) => lock.try_lock().is_ok(),
+        // Folders from servers that predate the owner lock: fall back to the PID, but only for
+        // folders untouched for longer than any entry can live.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let idle = meta
+                .modified()
+                .ok()
+                .and_then(|m| m.elapsed().ok())
+                .is_some_and(|age| age >= MAX_FILE_AGE);
+            idle && legacy_owner_is_gone(name)
+        }
+        Err(_) => false,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn legacy_owner_is_gone(name: &str) -> bool {
+    name.strip_prefix("quire-srv-")
+        .and_then(|rest| rest.split_once('-'))
+        .and_then(|(pid, _)| pid.parse::<u32>().ok())
+        .is_some_and(|pid| pid != 0 && !Path::new(&format!("/proc/{pid}")).exists())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn legacy_owner_is_gone(_name: &str) -> bool {
+    false
 }
 
 /// Generates an unguessable 128-bit lowercase hex capability token from the OS CSPRNG.
@@ -814,8 +1050,27 @@ mod tests {
                 .is_some()
         );
 
-        // 2. Fallback: a single 90 B write from sid-a exceeds remaining capacity even after
-        //    evicting all of sid-a's entries (a3, a4), so it falls back to evicting sid-b.
+        // 2. A single 90 B write from sid-a does not fit even after evicting all of sid-a's
+        //    entries. While sid-b has not fetched its output the write is refused and nothing
+        //    moves; once sid-b fetched it, the output may go.
+        let refused = store.put_at(
+            "sid-a",
+            "big.pdf",
+            "application/pdf",
+            &[b'X'; 90],
+            t0 + Duration::from_secs(5),
+        );
+        assert!(matches!(refused, Err(HostOpError::Busy(_))));
+        for (tok, sid) in [(&tok_a3, "sid-a"), (&tok_a4, "sid-a"), (&tok_b, "sid-b")] {
+            assert!(
+                store
+                    .get_for_session_at(tok, sid, t0 + Duration::from_secs(5))
+                    .is_some(),
+                "a refused write leaves the store unchanged"
+            );
+        }
+        assert_eq!(fs::read_dir(store.root_dir()).unwrap().count(), 4);
+        store.mark_fetched(&tok_b, "sid-b");
         let (tok_big, _) = store
             .put_at(
                 "sid-a",
@@ -913,7 +1168,10 @@ mod tests {
             101,
             |_| Ok::<usize, &'static str>(101),
         );
-        assert!(matches!(refused, Err(StreamStoreError::Busy(_))));
+        assert!(matches!(
+            refused,
+            Err(StreamStoreError::Host(HostOpError::Busy(_)))
+        ));
         assert!(
             store.get_for_session(&tok_a, "sid-a").is_some(),
             "refused upload must not evict committed artifacts"
@@ -951,7 +1209,10 @@ mod tests {
             store.put_from_writer("sid-c", "more.epub", "application/octet-stream", 40, |_| {
                 Ok::<usize, &'static str>(40)
             });
-        assert!(matches!(too_big_concurrent, Err(StreamStoreError::Busy(_))));
+        assert!(matches!(
+            too_big_concurrent,
+            Err(StreamStoreError::Host(HostOpError::Busy(_)))
+        ));
         assert!(store.get_for_session(&tok_a, "sid-a").is_some());
 
         let (tok_c, _) = store
@@ -971,6 +1232,7 @@ mod tests {
             "tok_a must NOT be evicted while bg's 70-byte upload is still unproven/in-flight"
         );
         assert!(store.get_for_session(&tok_c, "sid-c").is_some());
+        store.mark_fetched(&tok_a, "sid-a");
         release.wait();
         let (tok_b, _) = bg.join().unwrap().expect("in-flight upload finishes");
         assert!(
@@ -1133,6 +1395,11 @@ mod tests {
             .put("sid-a", "preview-4.svg", "image/svg+xml", b"<svg>4</svg>")
             .expect("output a4");
 
+        // Session A downloaded its outputs, so another session may evict them.
+        for tok in [&out_a1, &out_a2, &out_a3, &out_a4] {
+            store.mark_fetched(tok, "sid-a");
+        }
+
         // Session B uploads file 1 (evicts out_a1) and file 2 (evicts out_a2, NOT up_b1!).
         let (up_b1, _) = store
             .put_from_writer("sid-b", "ch1.md", "text/markdown", 10, |f| {
@@ -1198,5 +1465,237 @@ mod tests {
         assert!(store.get_for_session(&up_b4, "sid-b").is_some());
         assert!(store.get_for_session(&up_b5, "sid-b").is_some());
         store.cleanup();
+    }
+
+    /// Tokens whose file is on disk, with their session and role, read straight from the store.
+    fn snapshot(store: &FileStore) -> HashMap<String, (String, FileRole)> {
+        let inner = store.inner.lock().unwrap();
+        assert_eq!(inner.order.len(), inner.entries.len());
+        assert_eq!(
+            inner.total_bytes,
+            inner.entries.values().map(|e| e.size).sum::<usize>()
+        );
+        inner
+            .entries
+            .iter()
+            .filter(|(_, e)| e.path.is_file())
+            .map(|(tok, e)| (tok.clone(), (e.session_id.clone(), e.role)))
+            .collect()
+    }
+
+    #[test]
+    fn store_keeps_other_sessions_pending_files_and_survives_folder_removal() {
+        use quire_core::testkit::run_seeded;
+        const SESSIONS: [&str; 3] = ["sid-a", "sid-b", "sid-c"];
+        const MAX_FILES: usize = 6;
+        const MAX_BYTES: usize = 120;
+        run_seeded("file store sessions", 64, |_, rng| {
+            let store = FileStore::with_limits(MAX_FILES, MAX_BYTES).unwrap();
+            for _ in 0..60 {
+                let sid = *rng.choose(&SESSIONS);
+                let before = snapshot(&store);
+                let own: Vec<&String> = before
+                    .iter()
+                    .filter(|(_, (owner, _))| owner == sid)
+                    .map(|(tok, _)| tok)
+                    .collect();
+                let mut folder_removed = false;
+                let stored = match rng.range(8) {
+                    0 | 1 => {
+                        let size = 1 + rng.range(50);
+                        Some(store.put(sid, "out.pdf", "application/pdf", &vec![b'o'; size]))
+                    }
+                    2 | 3 => {
+                        let size = 1 + rng.range(50);
+                        Some(
+                            store
+                                .put_from_writer(
+                                    sid,
+                                    "in.epub",
+                                    "application/epub+zip",
+                                    size,
+                                    |f| f.write_all(&vec![b'u'; size]).map(|()| size),
+                                )
+                                .map_err(|e| match e {
+                                    StreamStoreError::Host(err) => err,
+                                    StreamStoreError::Source(err) => panic!("writer failed: {err}"),
+                                }),
+                        )
+                    }
+                    4 if !own.is_empty() => {
+                        let tok = (*rng.choose(&own)).clone();
+                        match before[&tok].1 {
+                            FileRole::Upload { .. } => {
+                                store.read_bytes_for_session(&tok, sid).unwrap();
+                            }
+                            FileRole::Output { .. } => store.mark_fetched(&tok, sid),
+                        }
+                        None
+                    }
+                    5 if !own.is_empty() => {
+                        assert!(store.touch_for_session(&(*rng.choose(&own)).clone(), sid));
+                        None
+                    }
+                    6 if rng.bool_pct(30) => {
+                        let _ = fs::remove_dir_all(store.root_dir());
+                        folder_removed = true;
+                        None
+                    }
+                    7 if rng.bool_pct(30) => {
+                        store.revoke_session(sid);
+                        None
+                    }
+                    _ => None,
+                };
+                let after = snapshot(&store);
+                {
+                    let inner = store.inner.lock().unwrap();
+                    assert!(inner.entries.len() <= MAX_FILES);
+                    // A session that fetches nothing still leaves room for the others.
+                    let outputs = || {
+                        inner.entries.values().filter(|e| {
+                            e.session_id == sid && matches!(e.role, FileRole::Output { .. })
+                        })
+                    };
+                    assert!(outputs().count() <= share(MAX_FILES));
+                    assert!(outputs().map(|e| e.size).sum::<usize>() <= share(MAX_BYTES));
+                }
+                if folder_removed {
+                    continue;
+                }
+                match &stored {
+                    Some(Err(HostOpError::Busy(_))) => {
+                        assert_eq!(after, before, "a refused write leaves the store unchanged");
+                    }
+                    Some(Err(err)) => panic!("write failed: {err}"),
+                    Some(Ok((tok, entry))) => {
+                        assert!(entry.path.is_file());
+                        assert!(after.contains_key(tok));
+                    }
+                    None => {}
+                }
+                // No write makes an unread upload or another session's unfetched output
+                // disappear. Closing a session drops its own files.
+                for (tok, (owner, role)) in &before {
+                    let pending = matches!(
+                        role,
+                        FileRole::Upload { consumed: false } | FileRole::Output { fetched: false }
+                    );
+                    let upload = matches!(role, FileRole::Upload { .. });
+                    if pending && (owner != sid || (upload && stored.is_some())) {
+                        assert!(after.contains_key(tok), "{owner} lost {role:?} to {sid}");
+                        assert!(store.root.join(tok).is_file());
+                    }
+                }
+            }
+            // Entries whose file is gone never hold space: after a folder removal, writes that
+            // fit the limits on their own always land.
+            let gone_before = snapshot(&store).len();
+            let _ = fs::remove_dir_all(store.root_dir());
+            let fill = MAX_BYTES / MAX_FILES;
+            for i in 0..MAX_FILES {
+                let sid = SESSIONS[i % SESSIONS.len()];
+                store
+                    .put_from_writer(sid, "in.epub", "application/epub+zip", fill, |f| {
+                        f.write_all(&vec![b'u'; fill]).map(|()| fill)
+                    })
+                    .unwrap_or_else(|_| {
+                        panic!("upload {i} after folder removal ({gone_before} stale)")
+                    });
+            }
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn removed_folder_is_recreated_private_and_never_adopted() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let store = FileStore::new().unwrap();
+        let root = store.root_dir().to_path_buf();
+        for _ in 0..2 {
+            fs::remove_dir_all(&root).unwrap();
+            let (tok, entry) = store
+                .put("sid", "a.pdf", "application/pdf", b"pdf")
+                .unwrap();
+            assert!(entry.path.is_file());
+            assert_eq!(
+                fs::metadata(&root).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+            let lock = fs::File::open(root.join(OWNER_LOCK_FILE)).unwrap();
+            assert!(lock.try_lock().is_err(), "the owner lock is held again");
+            assert_eq!(store.read_bytes_for_session(&tok, "sid").unwrap().1, b"pdf");
+        }
+
+        // A folder or link someone else put at the path is refused, not used.
+        let elsewhere =
+            std::env::temp_dir().join(format!("quire-test-{}", generate_opaque_token().unwrap()));
+        fs::create_dir(&elsewhere).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        symlink(&elsewhere, &root).unwrap();
+        assert!(matches!(
+            store.put("sid", "b.pdf", "application/pdf", b"x"),
+            Err(HostOpError::Io(_))
+        ));
+        assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
+        fs::remove_file(&root).unwrap();
+        fs::create_dir(&root).unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(matches!(
+            store.put("sid", "b.pdf", "application/pdf", b"x"),
+            Err(HostOpError::Io(_))
+        ));
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+        let _ = fs::remove_dir_all(&elsewhere);
+    }
+
+    #[test]
+    fn pruning_keeps_folders_whose_owner_lock_is_held() {
+        // A PID that no process can have stands in for an owner in another PID namespace.
+        let dir = |tag: &str| {
+            let path = std::env::temp_dir().join(format!(
+                "quire-srv-4294967295-{tag}{}",
+                generate_opaque_token().unwrap()
+            ));
+            create_private_dir(&path).unwrap();
+            path
+        };
+        let live = dir("live");
+        let held = create_owner_lock(&live).unwrap();
+        let killed = dir("killed");
+        drop(create_owner_lock(&killed).unwrap());
+        let unlocked_fresh = dir("fresh");
+        // Another user can put anything here: opening a pipe would wait for a writer forever.
+        #[cfg(unix)]
+        let piped = {
+            let piped = dir("piped");
+            let made = std::process::Command::new("mkfifo")
+                .arg(piped.join(OWNER_LOCK_FILE))
+                .status();
+            assert!(made.is_ok_and(|status| status.success()));
+            piped
+        };
+
+        let store = FileStore::new().unwrap();
+        assert!(
+            live.is_dir(),
+            "a folder whose owner holds the lock survives"
+        );
+        assert!(!killed.exists(), "a folder whose owner died is removed");
+        assert!(
+            unlocked_fresh.is_dir(),
+            "a folder too new to have its lock is kept"
+        );
+        assert!(store.root_dir().is_dir());
+        #[cfg(unix)]
+        {
+            assert!(piped.is_dir(), "a folder with no real lock is left alone");
+            let _ = fs::remove_dir_all(&piped);
+        }
+
+        drop(held);
+        prune_stale_temp_dirs(store.root_dir());
+        assert!(!live.exists());
+        let _ = fs::remove_dir_all(&unlocked_fresh);
     }
 }

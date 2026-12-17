@@ -360,6 +360,21 @@ export function VolumeBar({
 
   const getBarLeft = useCallback(() => barRef.current?.getBoundingClientRect().left ?? 0, []);
 
+  // A handle deleted from the keyboard hands focus to the handle now in its place, else the one
+  // before it, so focus never falls back to the page.
+  const refocusRef = useRef<{ handleIdx: number; handles: number } | null>(null);
+  const removeHandle = (handleIdx: number) => {
+    refocusRef.current = { handleIdx, handles: draft.splitIndices.length };
+    onRemoveHandle(handleIdx);
+  };
+  useLayoutEffect(() => {
+    const refocus = refocusRef.current;
+    refocusRef.current = null;
+    if (!refocus || draft.splitIndices.length !== refocus.handles - 1) return;
+    const handles = barRef.current?.querySelectorAll<HTMLElement>('[role="slider"]');
+    if (handles?.length) handles[Math.min(refocus.handleIdx, handles.length - 1)].focus();
+  }, [draft.splitIndices]);
+
   useLayoutEffect(() => {
     const el = barRef.current;
     if (!el) return;
@@ -704,7 +719,7 @@ export function VolumeBar({
                   leafCenterX={layout.leafXStart}
                   getBarLeft={getBarLeft}
                   onMoveHandle={onMoveHandle}
-                  onRemoveHandle={onRemoveHandle}
+                  onRemoveHandle={removeHandle}
                   onReadoutChange={setReadout}
                   onAnnounce={onAnnounce}
                   onPointerEnter={() => onHover(null, null)}
