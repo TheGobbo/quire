@@ -32,6 +32,7 @@ something it should not trust:
 ## Not a vulnerability here
 
 - Anyone who can already run programs as you can read your books.
+- The local server has no login, so while it runs, another account on the same computer can reach it.
 - A tunnel you open yourself, with SSH or `adb`, gives whoever can use it the same access you have.
 - The desktop builds are not signed. Check a download against `SHA256SUMS.txt` in its release.
 
