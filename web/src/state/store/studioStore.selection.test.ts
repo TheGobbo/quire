@@ -48,7 +48,7 @@ const FIXTURE_TREE = ALL_FIXTURE_IDS.map((id) => ({
   can_merge_with_previous: id > 1,
 }));
 const FIXTURE_BOILERPLATE = [
-  { node_id: 3, title: 'Chapter 3', kind: 'chapter' as const, word_count: 20, reason: 'copyright' },
+  { node_id: 3, title: 'Chapter 3', kind: 'chapter' as const, word_count: 20, reason: 'copyright', skip_in_bulk_exclusion: false },
 ];
 const EMPTY_SET = new Set<number>();
 const DEFAULT_FIXTURE_REPORT = buildFixtureReport(BOOKS);

@@ -5,7 +5,7 @@ import type { NodeSummary, StructureReport, VolumeEstimate } from '@/client/type
 import { buildSignatureRuns } from '@/features/canvas/signatureRuns';
 import { revealCurrentSignature, useActiveSignature } from '@/features/canvas/useActiveSignature';
 import { pageRefFormatter, useI18n } from '@/i18n';
-import { findAncestorIds, nodeDisplayTitle } from '@/state/structureTree';
+import { bulkBoilerplateIds, findAncestorIds, nodeDisplayTitle } from '@/state/structureTree';
 import { type LeftPaneTab, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import { LazySlot, QBadge, QButton, QPendingSpinner, QSegmentedControl, QTree, QTreeItem } from '@/ui';
 import styles from './LeftPane.module.css';
@@ -705,7 +705,7 @@ function ChaptersView({
   const pendingExcludeRef = useRef(new Set<number>());
 
   const boilerplateIds = useMemo(
-    () => new Set(structure.boilerplate_candidates.map((b) => b.node_id)),
+    () => bulkBoilerplateIds(structure.boilerplate_candidates),
     [structure.boilerplate_candidates],
   );
   const assignedNodeIds = useMemo(() => {

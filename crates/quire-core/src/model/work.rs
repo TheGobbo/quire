@@ -1606,6 +1606,14 @@ fn is_cover_title(title_low: &str) -> bool {
         || trimmed.ends_with("_cover")
 }
 
+/// Whether `title` names a half title or title page. Quire prints its own title page.
+pub(crate) fn is_title_page_title(title: &str) -> bool {
+    matches!(
+        title.trim().to_ascii_lowercase().as_str(),
+        "half title" | "title page"
+    )
+}
+
 fn is_sparse_front_boilerplate(title_low: &str, sample: &str) -> bool {
     let trimmed = title_low.trim_matches(|c: char| matches!(c, '"' | '\'' | '“' | '”'));
     is_cover_title(title_low)
@@ -1680,6 +1688,11 @@ pub fn auto_exclusion_reason(node: &LiteraryNode) -> Option<&'static str> {
                 && (node.has_fewer_words_than(1)
                     || is_sparse_front_boilerplate(&title_low, &sample))))
     {
+        if is_title_page_title(&title_low) {
+            return Some(
+                "Title page or half title from the source (Quire prints its own title page)",
+            );
+        }
         return Some("Sparse front-matter wrapper (e.g. cover image wrapper)");
     }
     if title_low.contains("transcriber") {

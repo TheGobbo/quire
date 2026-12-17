@@ -2,6 +2,7 @@ import { BookMarked, EyeOff, FolderPlus, FolderMinus, Merge, Pencil, Split } fro
 import { memo, useCallback, useMemo, useRef, useState } from 'react';
 import type { NodeKind, NodeSummary, StructureReport } from '@/client/types';
 import {
+  bulkBoilerplateIds,
   chapterLocation,
   collectSiblingGroups,
   findNodeSummary,
@@ -549,10 +550,9 @@ export function StructureTab({
   }, [structure]);
 
   const boilerplateCount = useMemo(() => {
-    const candidates = structure?.boilerplate_candidates ?? [];
-    if (candidates.length === 0) return 0;
+    const candidates = [...bulkBoilerplateIds(structure?.boilerplate_candidates ?? [])];
     if (volumeIndexByNode.size === 0) return candidates.length;
-    return candidates.filter((c) => volumeIndexByNode.has(c.node_id)).length;
+    return candidates.filter((id) => volumeIndexByNode.has(id)).length;
   }, [structure, volumeIndexByNode]);
 
   // A chapter that already opens its book has nothing to split.

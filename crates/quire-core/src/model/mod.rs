@@ -58,7 +58,7 @@ pub use work::{
     auto_exclusion_reason, collect_plain_inline_spans, count_inline_words, count_script_words,
     has_visible_text, image_source_caption, is_auto_excluded_boilerplate, is_short_figure_caption,
 };
-pub(crate) use work::{boilerplate_sample, format_image_plain_text};
+pub(crate) use work::{boilerplate_sample, format_image_plain_text, is_title_page_title};
 
 /// ISO CalVer display version (`YYYY.MM.DD` or `YYYY.MM.DD.N`), derived by `build.rs` from the
 /// workspace `Cargo.toml` version (`YYYY.M.D` or `YYYY.M.D+N`).

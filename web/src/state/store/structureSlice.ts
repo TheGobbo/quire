@@ -11,6 +11,7 @@ import {
 import { pruneSkippedKeysForNodes } from '@/features/editReview/editReviewModel';
 import { currentBookSpecs, splitImpact } from '@/features/splits/splitsModel';
 import {
+  bulkBoilerplateIds,
   chapterLocation,
   collectLeafIds,
   findNodeDisplayTitle,
@@ -240,10 +241,8 @@ export function createStructureSlice(
     excludeBoilerplate: async () => {
       const state = get();
       const cur = state.structure;
-      if (!cur || !state.capabilities.can_split_volumes || cur.boilerplate_candidates.length === 0) {
-        return;
-      }
-      const bp = new Set(cur.boilerplate_candidates.map((b) => b.node_id));
+      const bp = bulkBoilerplateIds(cur?.boilerplate_candidates ?? []);
+      if (!cur || !state.capabilities.can_split_volumes || bp.size === 0) return;
       // Work from each volume's complete node_ids, never the (possibly truncated) tree, so chapters
       // beyond the tree window, manual exclusions and volume titles all survive.
       let removed = 0;

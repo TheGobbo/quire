@@ -5,7 +5,7 @@ import type {
   StructuredWarning,
   VolumeEstimate,
 } from '@/client/types';
-import type { LeafNodeEntry } from '@/state/structureTree';
+import { bulkBoilerplateIds, type LeafNodeEntry } from '@/state/structureTree';
 
 /** A change to the whole partition travels with the first volume in the core report. */
 export function isSplitImpact(w: StructuredWarning): boolean {
@@ -115,7 +115,7 @@ export function buildInitialSplitDraft(
   const leafIndexById = new Map<number, number>();
   leaves.forEach((l, i) => leafIndexById.set(l.node.id, i));
 
-  const boilerplate = new Set(structure.boilerplate_candidates.map((b) => b.node_id));
+  const boilerplate = bulkBoilerplateIds(structure.boilerplate_candidates);
   const assignedIds = new Set<number>();
   const rawBooks: Array<{
     firstIdx: number;
