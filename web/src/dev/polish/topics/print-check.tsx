@@ -3,7 +3,7 @@ import { createStore } from 'zustand/vanilla';
 import { formatStructuredWarningAtPage } from '@/client/humanizeError';
 import { matchedSheetPresetId, SHEET_PRESETS } from '@/client/sheetPresets';
 import type { StructuredWarning } from '@/client/types';
-import studio from '@/components/studio.module.css';
+import studioStyles from '@/components/studio.module.css';
 import { ExportPreflightDialog } from '@/features/panels/ExportPreflightDialog';
 import { preflightSources, printPreflight } from '@/features/panels/printPreflight';
 import { printSize } from '@/features/printSummary';
@@ -175,7 +175,7 @@ function PrintCheck({ short }: { short: boolean }) {
       <div className="ppc-body">
         {blocked && list(c.blockedHead, problems)}
         {fronts && (
-          <p role="note" className={`ppc-strong ${studio.optHint} ${studio.optHintWarn}`}>{c.frontsNote}</p>
+          <p role="note" className={`ppc-strong ${studioStyles.optHint} ${studioStyles.optHintWarn}`}>{c.frontsNote}</p>
         )}
         {!blocked && (
           <section className="ppc-section">
