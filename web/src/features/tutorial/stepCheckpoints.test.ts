@@ -90,6 +90,22 @@ describe('step checkpoints', () => {
     }
   });
 
+  it('forgets that a step was finished once Undo takes history back to where it began', () => {
+    const cps = new StepCheckpoints();
+    cps.observe(at(2));
+    cps.arrive(1, at(2));
+    // Finished with no change of its own: nothing to take back.
+    cps.finish(1, at(2));
+    cps.observe(at(2));
+    expect(cps.get(1, at(2))?.finished).toBe(true);
+    cps.observe(at(3));
+    cps.observe(at(4));
+    cps.observe(at(3));
+    expect(cps.get(1, at(3))?.finished).toBe(true);
+    cps.observe(at(2));
+    expect(cps.get(1, at(2))?.finished).toBeUndefined();
+  });
+
   it('keeps a finished mark only with the checkpoint it was made on', () => {
     const cps = new StepCheckpoints();
     cps.arrive(1, at(2));
