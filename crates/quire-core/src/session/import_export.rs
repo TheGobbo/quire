@@ -41,7 +41,7 @@ use crate::model::{
     Asset, AssetId, AssetStore, ChapterExclusions, ImagePlacement, NodeId, NodeKind, PhysicalBook,
     Project, ProjectSource,
 };
-use crate::structure::estimate_volume_pagination_numbered;
+use crate::structure::estimate_volume_pagination;
 use crate::trace::Stopwatch;
 use crate::typeset::fonts::{
     FontShadowState, Os2EmbedPolicy, font_file_embed_policy, font_mime_for_name,
@@ -2032,7 +2032,7 @@ impl QuireSession {
                     }
                     (ProjectSource::Literary(work), Some(_)) => {
                         plan_signatures_for_document(
-                            estimate_volume_pagination_numbered(
+                            estimate_volume_pagination(
                                 work,
                                 vol,
                                 1.0,

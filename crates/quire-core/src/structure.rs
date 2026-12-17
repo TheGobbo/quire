@@ -2148,25 +2148,10 @@ fn toc_lines_per_entry(style: TocStyle) -> f64 {
 /// compile. It follows the page-break rules of `typeset::markup::generate_typst_source`: title
 /// page, recto TOC, divider pages for containers the volume opens, each chapter's
 /// `chapter_start` break, and a recto end page with no blank after it. `continued_containers`
-/// are the containers an earlier volume opened (`Project::containers_continued_in`).
+/// are the containers an earlier volume opened (`Project::containers_continued_in`), and
+/// `chapter_numbers` the project's numbers (`Project::chapter_numbers`), so untitled chapters read
+/// as the compiled book prints them.
 pub fn estimate_volume_pagination(
-    work: &Work,
-    vol: &PhysicalBook,
-    scale: f64,
-    continued_containers: &BTreeSet<NodeId>,
-) -> VolumePaginationEstimate {
-    estimate_volume_pagination_numbered(
-        work,
-        vol,
-        scale,
-        continued_containers,
-        &work.whole_work_chapter_numbers(),
-    )
-}
-
-/// [`estimate_volume_pagination`] with the project's chapter numbers
-/// (`Project::chapter_numbers`), so untitled chapters read as the compiled book prints them.
-pub fn estimate_volume_pagination_numbered(
     work: &Work,
     vol: &PhysicalBook,
     scale: f64,

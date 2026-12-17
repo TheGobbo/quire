@@ -32,8 +32,8 @@ use crate::model::{
 use crate::structure::{
     PhysicalSplitSpec, SplitPreviewReport, VolumeEstimate,
     auto_split_physical_books_with_exclusions, build_book_pages_sequence,
-    build_compiled_toc_preview, estimate_volume_pagination_numbered,
-    group_literary_nodes_with_detail, merge_literary_with_previous, preceding_leaf_sibling_id,
+    build_compiled_toc_preview, estimate_volume_pagination, group_literary_nodes_with_detail,
+    merge_literary_with_previous, preceding_leaf_sibling_id,
     preview_auto_splits_from_table_with_exclusions,
     preview_explicit_splits_from_table_with_exclusions,
     set_physical_splits_with_pattern_and_exclusions, split_literary_at_heading_with_kind,
@@ -397,9 +397,7 @@ impl QuireSession {
                         None,
                     ),
                     None => {
-                        let est = estimate_volume_pagination_numbered(
-                            work, vol, 1.0, &continued, &numbers,
-                        );
+                        let est = estimate_volume_pagination(work, vol, 1.0, &continued, &numbers);
                         (
                             est.estimated_pages,
                             est.toc_preview,

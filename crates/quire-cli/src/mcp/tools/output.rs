@@ -141,7 +141,7 @@ impl McpServer {
             quire_core::model::ProjectSource::Literary(work) => {
                 let pages = compiled.map_or_else(
                     || {
-                        quire_core::structure::estimate_volume_pagination_numbered(
+                        quire_core::structure::estimate_volume_pagination(
                             work,
                             vol,
                             1.0,
