@@ -382,12 +382,16 @@ export function useOptionsState<V, TPart extends string = string, TView extends 
       window.removeEventListener('keydown', onKeyDown, true);
     };
   }, [open]);
-  /** True when the last press was a mouse press that landed outside this field's row. */
+  /**
+   * True when the last press was a mouse press that landed outside this field's row. A select's
+   * open list sits inside the row in the DOM but floats away from it, so a press there counts
+   * as outside.
+   */
   const pressedOutside = useCallback((fieldId: string) => {
     const { mouse, target } = lastPress.current;
     if (!mouse) return false;
-    const row = target instanceof Element ? target.closest('[data-field]') : null;
-    return row?.getAttribute('data-field') !== fieldId;
+    if (!(target instanceof Element) || target.closest('[role="listbox"]')) return true;
+    return target.closest('[data-field]')?.getAttribute('data-field') !== fieldId;
   }, []);
   const [foldedOverride, setFoldedOverride] = useState<boolean | null>(null);
   const [prevOpen, setPrevOpen] = useState(open);
