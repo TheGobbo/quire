@@ -567,6 +567,16 @@ mod tests {
                     .expect("stage");
                 assert_eq!(stage.removed_chapters, [tree[&NodeId(removed)].clone()]);
             }
+            // An added chapter is named as the tree names it once the replacement applies.
+            let stage = session
+                .stage_replace_manuscript(
+                    &reg,
+                    Some("next.md"),
+                    markdown(&[1, 2, 3, 4, 5, 6]),
+                    ReplaceManuscriptStageOptions::default(),
+                )
+                .expect("stage");
+            assert_eq!(stage.added_chapters, ["Chapter 5"]);
         }
     }
 

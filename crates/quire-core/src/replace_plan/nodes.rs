@@ -915,15 +915,6 @@ pub(crate) fn plan_nodes(
             matched_leaves.insert(oid);
         }
         report.matched_chapters = matched_leaves.len();
-        for (ni, n) in new_leaves.iter().enumerate() {
-            if !leaf_bij.is_new_matched(ni) {
-                push_capped(
-                    &mut report.added_chapters,
-                    &mut report.added_chapters_omitted,
-                    label(&new_resolved, n),
-                );
-            }
-        }
         for (oi, n) in old_leaves.iter().enumerate() {
             if !leaf_bij.is_old_matched(oi) {
                 push_capped(
