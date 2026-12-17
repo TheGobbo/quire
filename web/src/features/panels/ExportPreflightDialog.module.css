@@ -45,10 +45,18 @@
 }
 
 .rows dd {
+  display: flex;
+  align-items: center;
+  gap: var(--q-space-2);
   margin: 0;
   font-size: var(--q-text-sm);
   font-weight: var(--q-weight-strong);
   color: var(--q-ink-primary);
+}
+
+.rows dd > span {
+  flex: 1 1 auto;
+  min-width: 0;
   overflow-wrap: anywhere;
 }
 

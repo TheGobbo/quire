@@ -881,9 +881,21 @@ test('Change on the print check comes back to it with the new choices, and Downl
   await id('ribbon-impose-download').click();
   await expect(id('preflight-choices')).toContainText(/Both sides, flip on (?:short|long) edge/);
   await expect(id('preflight-highlight')).toHaveCount(0);
-  await id('preflight-change').click();
-  await expect(id('export-preflight-dialog')).toHaveCount(0);
-  await openOptionsSection(page, 'duplex', 'impose-options-dialog');
+  // Each Change opens the section that holds its own setting, and closing comes back to the check.
+  for (const [row, section, control] of [
+    ['paper', 'layout', 'select-sheet-preset-dialog'],
+    ['fold', 'layout', 'select-impose-format-dialog'],
+    ['sides', 'duplex', 'select-duplex-mode'],
+  ]) {
+    await id(`preflight-change-${row}`).click();
+    await expect(id('export-preflight-dialog')).toHaveCount(0);
+    const dialog = id('impose-options-dialog');
+    await expect(dialog.getByTestId(`options-section-${section}`)).toHaveAttribute('aria-selected', 'true');
+    await expect(dialog.getByTestId(control)).toBeInViewport();
+    if (row === 'sides') break;
+    await id('impose-options-close').click();
+    await expect(id('preflight-choices')).toBeVisible({ timeout: 60_000 });
+  }
   await pickOption(page, 'select-duplex-mode', 'Fronts only');
   const download = page.waitForEvent('download');
   await id('impose-options-close').click();

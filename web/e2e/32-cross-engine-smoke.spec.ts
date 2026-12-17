@@ -96,8 +96,8 @@ test.describe('Cross-engine Studio smoke', () => {
     const pdf = buildSamplePdf({ pages: 8, missingStampPages: [1, 2, 3, 4, 5, 6] });
     await importPdfFromWelcome(page, 'stamps.pdf', pdf, 'The Typeset Monograph');
     await expect(id('imposed-sheet-stage')).toBeVisible({ timeout: 40_000 });
-    // Change, beside the print choices, is the first action in the check's body.
-    await checkReadingOrder(id('ribbon-impose-download'), id('export-preflight-dialog'), id('preflight-change'));
+    // Change, beside the first print choice, is the first action in the check's body.
+    await checkReadingOrder(id('ribbon-impose-download'), id('export-preflight-dialog'), id('preflight-change-sides'));
   });
 
   test('holding Enter or Escape cannot activate the next dialog or its opener', async ({ page }) => {

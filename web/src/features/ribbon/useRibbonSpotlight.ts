@@ -24,10 +24,10 @@ export function useRibbonSpotlight() {
 export function useImposeOptionsSpotlight() {
   const store = useStudioStoreApi();
   return useCallback(
-    (selector: string, label: string) => {
+    (selector: string, label: string, options?: { returnToPrintCheck?: boolean }) => {
       const studio = store.getState();
       studio.setRibbonTab('impose');
-      studio.setImposeOptionsOpen(true);
+      studio.setImposeOptionsOpen(true, options);
       studio.pulseSpotlight(selector, label);
     },
     [store],

@@ -94,7 +94,7 @@ async function openBook(findings: Findings, imposition: Partial<ImpositionSpec> 
   const read = () => {
     const el = dialog();
     if (!el) return null;
-    const rows = [...el.querySelectorAll('dt')].map((dt) => [dt.textContent, dt.nextElementSibling?.textContent]);
+    const rows = [...el.querySelectorAll('dt')].map((dt) => [dt.textContent, dt.nextElementSibling?.firstElementChild?.textContent]);
     return {
       title: document.getElementById(el.getAttribute('aria-labelledby') ?? '')?.textContent,
       file: document.getElementById(el.getAttribute('aria-describedby') ?? '')?.textContent,
@@ -103,7 +103,8 @@ async function openBook(findings: Findings, imposition: Partial<ImpositionSpec> 
       highlight: text('preflight-highlight'),
       findings: [...(byTestId('preflight-findings')?.querySelectorAll('li') ?? [])].map((li) => li.textContent),
       problems: [...(byTestId('preflight-problems')?.querySelectorAll('li') ?? [])].map((li) => li.textContent),
-      change: byTestId('preflight-change') !== null,
+      change: [...el.querySelectorAll<HTMLElement>('[data-testid^="preflight-change-"]')]
+        .map((b) => b.dataset.testid?.replace('preflight-change-', '')),
       inspect: text('preflight-inspect'),
       download: text('preflight-download-anyway'),
     };
@@ -136,7 +137,7 @@ describe('the check before a Print Sheets PDF', () => {
       highlight: null,
       findings: USUAL_FINDINGS,
       problems: [],
-      change: true,
+      change: ['sides', 'paper', 'fold'],
       inspect: 'Open Craft Inspector',
       download: 'Download',
     });
@@ -156,7 +157,7 @@ describe('the check before a Print Sheets PDF', () => {
       rows: SHEET_ROWS,
       highlight: null,
       findings: [],
-      change: true,
+      change: ['sides', 'paper', 'fold'],
       inspect: null,
       download: 'Download',
     });
@@ -193,7 +194,7 @@ describe('the check before a Print Sheets PDF', () => {
       rows: {},
       highlight: null,
       findings: USUAL_FINDINGS,
-      change: false,
+      change: [],
       inspect: 'Open Craft Inspector',
       download: null,
     });
@@ -201,10 +202,25 @@ describe('the check before a Print Sheets PDF', () => {
     expect(check?.problems[0]).toContain('For everyone who read the first drafts');
   });
 
+  it.each([
+    ['sides', 'Sides', 'select-duplex-mode'],
+    ['paper', 'Paper', 'select-sheet-preset-dialog'],
+    ['fold', 'Fold', 'select-impose-format-dialog'],
+  ])('Change beside %s points Impose & Sewing Options at that setting and keeps the way back', async (row, label, control) => {
+    const book = await openBook(USUAL);
+    await book.request((s) => s.requestExportPdf('imposed'));
+    const button = book.byTestId(`preflight-change-${row}`)!;
+    expect(document.getElementById(button.getAttribute('aria-describedby') ?? '')?.textContent).toBe(label);
+    await act(async () => button.click());
+    expect(book.read()).toBeNull();
+    expect(book.store.getState().spotlight?.selector).toBe(`[data-testid="${control}"]`);
+    expect(book.store.getState().activeModal).toEqual({ kind: 'imposeOptions', returnToPrintCheck: true });
+  });
+
   it('comes back with the new choices after Change and Impose & Sewing Options close', async () => {
     const book = await openBook(USUAL);
     await book.request((s) => s.requestExportPdf('imposed'));
-    await act(async () => book.byTestId('preflight-change')!.click());
+    await act(async () => book.byTestId('preflight-change-sides')!.click());
     expect(book.read()).toBeNull();
     expect(book.store.getState().ribbonTab).toBe('impose');
     expect(book.store.getState().activeModal).toEqual({ kind: 'imposeOptions', returnToPrintCheck: true });
@@ -245,7 +261,7 @@ describe('the check before a Signatures Map download', () => {
       sections: ['Your print choices', 'Craft Inspector still shows'],
       rows: SHEET_ROWS,
       findings: USUAL_FINDINGS,
-      change: false,
+      change: [],
       download: 'Download',
     });
     // A single signature's findings also come from the rest of the book.
@@ -273,7 +289,7 @@ describe('the check before a Reading PDF', () => {
       highlight: null,
       findings: USUAL_FINDINGS,
       problems: [],
-      change: false,
+      change: [],
       inspect: 'Open Craft Inspector',
       download: 'Download',
     });
