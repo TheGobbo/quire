@@ -365,14 +365,14 @@ export function changedEndings(
 }
 
 /**
- * Steps 6 and 7 and the finish card need the full guide, which the Craft Inspector folds into a
- * card pinned above it.
+ * The `impose` and `export` steps and the finish card need the full guide, which the Craft
+ * Inspector folds into a card pinned above it.
  */
 function closeInspector(get: () => StudioStore) {
   if (get().inspectorOpen) get().setInspectorOpen(false);
 }
 
-/** Compiles when the shown diagnostics are missing or stale; steps 4 to 7 read them. */
+/** Compiles when the shown diagnostics are missing or stale; the steps from `inspect` on read them. */
 async function ensureCompiled(get: () => StudioStore) {
   const s = get();
   if (s.compileState !== 'ready' || s.diagnostics === null) {
@@ -472,7 +472,7 @@ export const STEPS: readonly TutorialStep[] = [
     teaches: ['spread', 'text_view'],
     requires: [],
     // Both page counters start at 1 with no position carried over from Text view, so a return
-    // from step 2 cannot leave a page turn pending that ticks the first row by itself.
+    // from the `edit` step cannot leave a page turn pending that ticks the first row by itself.
     starter: async (get) => {
       get().switchCanvasView('spread', { syncPosition: false });
       get().setActiveSpreadPage(1);

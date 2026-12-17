@@ -389,27 +389,27 @@ previews, and anything a bookbinder would not trust.
    cards should keep page turns and keyboard shortcuts out of the book. Check the step count
    throughout. The guide shows only the current task: one instruction that names the ringed
    control by its own label. Use Show me where to locate it, then use the control itself.
-   In step 2 find PIZZA in the first sentence on Spread, discard a mistaken edit in Text and
-   apply just the deletion. In step 3 compare the real quotes before and after Smart
+   In the `edit` step find PIZZA in the first sentence on Spread, discard a mistaken edit in Text and
+   apply just the deletion. In the `quotes` step compare the real quotes before and after Smart
    Typography, then return to Spread. Each change waits for Next. Go Back and check that the
    guide shows the applied edit as done without repeating it and that Back never changes the
    book. On a finished step that changed the book, Repeat step (`tutorial-redo-step`) undoes
    every change since that step began, with one notice, and starts the step again; Redo in the
    top bar brings the changes back. With a text draft waiting, Repeat step asks for the draft
-   first. The sample opens with widow protection off and nothing to undo. In step 5 open the
+   first. The sample opens with widow protection off and nothing to undo. In the `inspect` step open the
    Inspector, find a real widow and orphan on one spread, replay the marks, turn protection on
    and compile. The result names the pages and the same spread stays in view. On a copy that
    already has protection on, the guide asks to turn it off only to show the lines. Verify the
-   marks never enter print output. Press Next to start step 6. Check
+   marks never enter print output. Press Next to start the `endings` step. Check
    the short chapter endings and preview the spacing changes. After Tighten spacing, verify
    that Chapter Overrides opens, the affected rows come into view and the values match the
    preview. Compare the before and after counts with the Inspector. On a short phone, check
    that no notice covers the highlighted rows. Choose Tune for the other chapter. Check that
    the editor and the canvas both follow that chapter without changing the saved values.
    Next and Back must offer the saved overrides again without claiming a new adjustment.
-   In step 7 find the printed sewing marks at
+   In the `impose` step find the printed sewing marks at
    fit zoom. The fold guide should clear that face until Next and respect the Guides setting
-   afterwards. In step 8 search for PDF. Choose the reading PDF first and follow the ring back
+   afterwards. In the `export` step search for PDF. Choose the reading PDF first and follow the ring back
    to Search. Choose Print Sheets PDF and cancel the notes. Confirm the guide still asks
    for the download. Retry, inspect the downloaded PDF and check that the finish waits for
    Next. Repeat by downloading directly from the ribbon, then by skipping the download. The
