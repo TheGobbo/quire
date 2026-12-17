@@ -185,9 +185,14 @@ export function buildImposeOptionsSections(
           if (bookletDisabled || minimumSheets !== PRESET_STANDARD_SHEETS) {
             options.push({ value: 'standard', label: t('impose.presetStandard') });
           }
-          options.push({ value: 'booklet', label: t('impose.presetBooklet'), disabled: bookletDisabled });
+          options.push({
+            value: 'booklet',
+            label: t('impose.presetBooklet'),
+            hint: t('impose.presetBookletHint'),
+            disabled: bookletDisabled,
+          });
           if (bookletDisabled || minimumSheets !== PRESET_PERFECT_SHEETS) {
-            options.push({ value: 'perfect', label: t('impose.presetPerfect') });
+            options.push({ value: 'perfect', label: t('impose.presetPerfect'), hint: t('impose.presetPerfectHint') });
           }
           if (activePreset === 'custom') options.push({ value: 'custom', label: t('impose.presetCustom') });
           return options;
@@ -405,7 +410,7 @@ export function buildImposeOptionsSections(
         part: 'cells',
         testId: 'select-page-positioning',
         options: [
-          { value: 'spine_aligned', label: t('impose.posSpine') },
+          { value: 'spine_aligned', label: t('impose.posSpine'), hint: t('impose.posSpineHint') },
           { value: 'centered', label: t('impose.posCentered') },
         ] satisfies readonly QSelectOption<PagePositioning>[],
       },
@@ -701,7 +706,7 @@ export function buildImposeOptionsSections(
         set: (next, v) => ({ sewing_marks: { ...sewingOf(v), mode: next as SewingMarksMode } }),
         options: [
           { value: 'none', label: t('impose.sewingNone') },
-          { value: 'spine_outside', label: t('impose.sewingOutside') },
+          { value: 'spine_outside', label: t('impose.sewingOutside'), hint: t('impose.sewingOutsideHint') },
           { value: 'signature_center', label: t('impose.sewingCenter') },
           { value: 'all_folios', label: t('impose.sewingAll') },
         ] satisfies readonly QSelectOption<SewingMarksMode>[],
