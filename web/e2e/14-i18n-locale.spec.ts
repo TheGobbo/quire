@@ -434,7 +434,7 @@ test.describe('Locale: Studio Settings and Command Palette', () => {
     await expect(settings).toBeHidden();
   };
 
-  test('a control renamed in hobby words is found by its label and its trade term in every locale', async ({ page }) => {
+  test('a control is found by its plain name and its trade term in every locale', async ({ page }) => {
     test.setTimeout(120_000);
     await page.goto('/studio');
     await startTutorialFromWelcome(page);
@@ -447,7 +447,7 @@ test.describe('Locale: Studio Settings and Command Palette', () => {
     ] as const) {
       await switchInSettings(page, label, code, catalog);
       const searches = [
-        { item: 'marks', terms: [catalog['impose.collationMarks'], catalog['impose.collationMarksTerm']] },
+        { item: 'marks', terms: [catalog['impose.collationMarks'], catalog['impose.collationMarksPlain']] },
         { item: 'chapter-overrides', terms: [catalog['inspector.overrideTracking'], tracking] },
         // Leading was renamed in English only; every language still finds it by the English word.
         { item: 'leading', terms: [catalog['errors.field.leading'], 'leading'] },

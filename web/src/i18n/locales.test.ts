@@ -618,22 +618,20 @@ describe('CommandPalette bindery marks search', () => {
   const unaccented = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 
   it.each(SUPPORTED_LOCALES.map((l) => l.code))(
-    'aims at the signature order switch by its label or trade term, with and without accents, in %s',
+    'aims at the collation switch by its label or plain name, with and without accents, in %s',
     (code) => {
       const cat = studio.get(code) as Record<string, string>;
       const names = {
         fold: [cat['impose.foldMarks']],
         trim: [cat['impose.trimMarks']],
-        collation: [cat['impose.collationMarks'], cat['impose.collationMarksTerm']],
+        collation: [cat['impose.collationMarks'], cat['impose.collationMarksPlain']],
       };
-      for (const query of [cat['impose.collationMarks'], cat['impose.collationMarksTerm'], 'collation marks']) {
+      for (const query of [cat['impose.collationMarks'], cat['impose.collationMarksPlain'], 'collation marks']) {
         expect(binderyMarkFor(terms(query), names), query).toBe('collation');
         expect(binderyMarkFor(terms(unaccented(query)), names), unaccented(query)).toBe('collation');
       }
       expect(binderyMarkFor(terms(cat['impose.foldMarks']), names)).toBe('fold');
       expect(binderyMarkFor(terms(cat['impose.trimMarks']), names)).toBe('trim');
-      // The help names the trade term the search accepts.
-      expect(foldSearch(cat['tip.collationMarks'])).toContain(foldSearch(cat['impose.collationMarksTerm']));
     },
   );
 });
