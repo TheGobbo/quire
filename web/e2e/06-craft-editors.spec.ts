@@ -718,6 +718,8 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await importEpubFromWelcome(page, 'formatted.epub', buildFormattedInlineEpub(), 'Typesetter Proof');
     const id = (name: string) => page.getByTestId(name);
     const text = id('text-edit-view');
+    const view = (name: 'After' | 'Now') =>
+      id('text-result-view').getByRole('radio', { name, exact: true });
     await id('view-mode-edit').click();
     await id('ribbon-tab-edit').click();
     await id('ribbon-find-replace').click();
@@ -725,11 +727,11 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await id('input-replace-text').fill('X');
     await id('find-include-titles').click();
     await id('btn-quick-find-review').click();
+    await expect(view('Now')).toBeChecked();
+    await view('After').click();
     const title = text.locator('h2 mark').first();
     const quote = text.locator('blockquote mark').first();
     const list = text.locator('li strong mark').last();
-    const view = (name: 'After' | 'Now') =>
-      id('text-result-view').getByRole('radio', { name, exact: true });
 
     await expect(title).toHaveText('X');
     await expect(quote).toHaveText('X');
@@ -776,19 +778,15 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     const viewOption = (name: 'Now' | 'After') => resultView.getByRole('radio', { name, exact: true });
     await expect(resultView).toHaveCount(0);
 
-    // Smart Typography opens on After: the chapter reads as the core will leave it.
+    // Smart Typography opens on Now: the current text, where every paragraph with a straight
+    // quote carries a mark, the ones past the review list's first page included.
     await page.getByTestId('ribbon-tab-edit').click();
     await page.getByTestId('ribbon-smart-typography').click();
     const smart = page.getByTestId('smart-typography-dialog');
     await expect(smart.getByTestId('edit-totals')).toContainText(/changes/, { timeout: 20_000 });
-    await expect(viewOption('After')).toBeChecked();
-    await expect(lateBlock).toContainText(/“Precision,” she noted —/, { timeout: 20_000 });
-    await expect(lateBlock.locator('mark[data-ed-result]').first()).toBeVisible();
-
-    // Now shows the current text, and every paragraph with a straight quote carries a mark, the
-    // ones past the review list's first page included.
-    await viewOption('Now').click();
+    await expect(viewOption('Now')).toBeChecked();
     await expect(lateBlock).toContainText(/"Precision," she noted --/);
+    await expect(lateBlock.locator('mark[data-ed-mark-key]').first()).toBeVisible({ timeout: 20_000 });
     const unmarked = await page.locator('[data-testid^="block-prose-1-"]').evaluateAll((blocks) =>
       blocks
         .filter((b) => /["']/.test(b.textContent ?? '') && !b.querySelector('mark[data-ed-mark-key]'))
@@ -796,7 +794,12 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     );
     expect(unmarked).toEqual([]);
 
-    // Find & Replace review opens on After as well, with the replacement drawn in place.
+    // After reads the chapter as the core will leave it.
+    await viewOption('After').click();
+    await expect(lateBlock).toContainText(/“Precision,” she noted —/, { timeout: 20_000 });
+    await expect(lateBlock.locator('mark[data-ed-result]').first()).toBeVisible();
+
+    // Find & Replace review opens on Now as well; After draws the replacement in place.
     await page.getByTestId('ribbon-find-replace').click();
     await expect(page.getByTestId('quick-find-bar')).toBeVisible();
     await page.getByTestId('btn-quick-find-review').click();
@@ -854,7 +857,8 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await rulesPane.getByTestId('input-find-text').fill('craftsperson');
     await rulesPane.getByTestId('input-replace-text').fill('bookbinder');
     await expect(find.getByTestId('edit-totals')).toContainText(/changes/, { timeout: 20_000 });
-    await expect(viewOption('After')).toBeChecked();
+    await expect(viewOption('Now')).toBeChecked();
+    await viewOption('After').click();
     await expect(lateBlock.locator('mark[data-ed-result]')).toContainText('bookbinder', { timeout: 20_000 });
     await expect(lateBlock).not.toContainText('craftsperson');
     // Review marks take the rules' colours, whatever the accent: green for what comes in.
