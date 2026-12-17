@@ -116,6 +116,32 @@ describe('tutorial step starters on a real store', () => {
     }
   });
 
+  it('a revisit restores the output Undo and Redo dropped, once the book holds the step\'s work', async () => {
+    const { handle, get, client } = await openBook();
+    // What Redo leaves: the step's settings in the book, no compile and no sheets.
+    const redone = (done: boolean) => {
+      const v = get().volumeSettings!;
+      handle.store.setState({
+        compileState: 'idle', diagnostics: null, imposedOutput: null,
+        volumeSettings: done ? {
+          ...v,
+          layout: { ...v.layout, page_number_position: M.expected.pageNumberPosition },
+          imposition: { ...v.imposition, sewing_marks: { ...v.imposition.sewing_marks, mode: M.expected.sewingMode } },
+        } : v,
+      });
+    };
+    for (const done of [false, true]) {
+      redone(done);
+      await step('typeset').starter(get, M, always);
+      expect(get().compileState, `typeset, done ${done}`).toBe(done ? 'ready' : 'idle');
+      redone(done);
+      get().setCanvasView('imposed');
+      await step('impose').starter(get, M, always);
+      expect(client.imposePdf, `impose, done ${done}`).toHaveBeenCalledTimes(done ? 1 : 0);
+      expect(get().canvasView).toBe(done ? 'imposed' : 'spread');
+    }
+  });
+
   it('closing Options cannot latch the impose row before the staged edit reaches the sheets', async () => {
     const { handle, get, client } = await openBook();
     await get().imposeActiveVolume();
