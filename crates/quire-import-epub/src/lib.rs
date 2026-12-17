@@ -17,7 +17,7 @@ use quire_core::importer::outline::{
 };
 use quire_core::importer::postprocess::{
     classify_node, duplicate_leading_heading_range, is_toc_title, normalize_heading_compare,
-    strip_duplicate_leading_heading,
+    remove_title_repeat, strip_duplicate_leading_heading,
 };
 use quire_core::importer::zip_io::{
     ZipBudget, ZipIndex, decode_xml_bytes, is_xhtml_media_type, parent_dir, read_zip_into,
@@ -859,7 +859,7 @@ fn strip_title_repeats(nodes: &mut [LiteraryNode]) {
             .take_while(|b| matches!(b, Block::Image { .. }))
             .count();
         if let Some(range) = duplicate_leading_heading_range(&node.blocks[lead..], &node.title) {
-            node.blocks.drain(range.start + lead..range.end + lead);
+            remove_title_repeat(&mut node.blocks, range.start + lead..range.end + lead);
         }
         strip_title_repeats(&mut node.children);
     }

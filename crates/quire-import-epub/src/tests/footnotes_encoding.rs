@@ -1140,8 +1140,9 @@ fn same_file_heading_with_noteref_preserves_part_divider_section() {
         work.tree
     );
     let part = work.tree.iter().find(|n| n.title == "Part One").unwrap();
+    // The heading repeats the title, so it goes; its note stays as text of the part.
     let has_note = part.blocks.iter().any(|b| match b {
-        Block::Heading { content, .. } => content.iter().any(|inl| match inl {
+        Block::Paragraph { content, .. } => content.iter().any(|inl| match inl {
             Inline::Footnote(inner) => {
                 let mut s = String::new();
                 for c in inner {
@@ -1155,7 +1156,7 @@ fn same_file_heading_with_noteref_preserves_part_divider_section() {
     });
     assert!(
         has_note,
-        "Part One heading must retain inlined same-file footnote: {:?}",
+        "Part One must retain the same-file footnote of its heading: {:?}",
         part.blocks
     );
 }

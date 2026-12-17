@@ -1,3 +1,4 @@
+use crate::importer::outline::{extract_footnotes, split_heading_title_and_footnotes};
 use crate::model::{Block, Inline, NodeKind};
 
 pub fn normalize_inlines(mut inlines: Vec<Inline>) -> Vec<Inline> {
@@ -31,24 +32,22 @@ pub fn strip_leading_list_bullet(inlines: &mut Vec<Inline>) {
     inlines.retain(|i| !matches!(i, Inline::Text(s) if s.is_empty()));
 }
 
+/// The text a heading or short paragraph shows as a title: its words without its notes, the
+/// rule [`split_heading_title_and_footnotes`] gives every heading that becomes a title.
 pub fn block_heading_plain_text(block: &Block, max_paragraph_chars: usize) -> Option<String> {
     match block {
-        Block::Heading { content, .. } => {
-            let mut h = String::new();
-            for i in content {
-                i.plain_text(&mut h);
-            }
-            Some(h)
-        }
+        Block::Heading { content, .. } => Some(split_heading_title_and_footnotes(content).0),
         Block::Paragraph { content, .. } => {
-            let mut h = String::new();
-            for i in content {
-                i.plain_text(&mut h);
-            }
-            (h.chars().count() <= max_paragraph_chars).then_some(h)
+            let title = split_heading_title_and_footnotes(content).0;
+            (title.chars().count() <= max_paragraph_chars).then_some(title)
         }
         _ => None,
     }
+}
+
+/// The title text of heading `content`, without its notes.
+fn heading_title_text(content: &[Inline]) -> String {
+    split_heading_title_and_footnotes(content).0
 }
 
 pub fn looks_like_section_heading(title: &str) -> bool {
@@ -123,10 +122,7 @@ pub fn duplicate_leading_heading_range(
                 || heading_matches_numbered_title_suffix(&norm_title, &first));
         if is_exact || is_label_variant || is_heading_suffix {
             if let Some(Block::Heading { content, .. }) = blocks.get(1) {
-                let mut h = String::new();
-                for i in content {
-                    i.plain_text(&mut h);
-                }
+                let h = heading_title_text(content);
                 let norm_next = normalize_heading_compare(&h);
                 if !norm_next.is_empty()
                     && (norm_next == norm_title
@@ -150,10 +146,7 @@ pub fn duplicate_leading_heading_range(
         && idx > 0
         && let Block::Heading { content, .. } = &blocks[idx]
     {
-        let mut h = String::new();
-        for i in content {
-            i.plain_text(&mut h);
-        }
+        let h = heading_title_text(content);
         let norm_h = normalize_heading_compare(&h);
         if !norm_h.is_empty()
             && (norm_h == norm_title
@@ -169,9 +162,33 @@ pub fn duplicate_leading_heading_range(
 
 pub fn strip_duplicate_leading_heading(mut blocks: Vec<Block>, title: &str) -> Vec<Block> {
     if let Some(range) = duplicate_leading_heading_range(&blocks, title) {
-        blocks.drain(range);
+        remove_title_repeat(&mut blocks, range);
     }
     blocks
+}
+
+/// Removes the blocks in `range` that repeat a node's title, keeping their notes in a paragraph
+/// in their place, as the Outline builder keeps the notes of a heading that becomes a title.
+/// Returns whether that paragraph was inserted.
+pub fn remove_title_repeat(blocks: &mut Vec<Block>, range: std::ops::Range<usize>) -> bool {
+    let notes: Vec<Inline> = blocks[range.clone()]
+        .iter()
+        .flat_map(|b| match b {
+            Block::Heading { content, .. } | Block::Paragraph { content, .. } => {
+                extract_footnotes(content)
+            }
+            _ => Vec::new(),
+        })
+        .collect();
+    let keeps_notes = !notes.is_empty();
+    blocks.splice(
+        range,
+        keeps_notes.then_some(Block::Paragraph {
+            content: notes,
+            align: None,
+        }),
+    );
+    keeps_notes
 }
 
 pub fn heading_matches_numbered_title_suffix(norm_heading: &str, toc_title: &str) -> bool {

@@ -10,6 +10,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use quire_core::importer::ImportError;
 use quire_core::importer::budget::ImportContentBudget;
+use quire_core::importer::outline::split_heading_title_and_footnotes;
 use quire_core::importer::postprocess::{
     collapse_ws, looks_like_section_heading, normalize_heading_compare,
 };
@@ -614,11 +615,7 @@ impl Sections {
             // block; a real chapter heading or substantial prose keeps its heading.
             let leading_heading = match self.blocks.first() {
                 Some(Block::Heading { content, .. }) => {
-                    let mut h = String::new();
-                    for i in content {
-                        i.plain_text(&mut h);
-                    }
-                    let cleaned = collapse_ws(&h);
+                    let cleaned = split_heading_title_and_footnotes(content).0;
                     (!cleaned.is_empty()).then_some(cleaned)
                 }
                 _ => None,
