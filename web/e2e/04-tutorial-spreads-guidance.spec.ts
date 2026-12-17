@@ -92,14 +92,14 @@ async function expectLayoutClean(page: Page, where: string) {
 }
 
 /**
- * The guide adds no callout: its layer holds only the ring, the strip and the shade, no
+ * The guide adds no callout: its layer holds only the rings, the strip and the shade, no
  * note or callout shows anywhere, and no row mark, pip or step-list mark carries a digit.
  */
 async function expectQuietGuide(page: Page, where: string) {
   const found = await page.evaluate((surfaces) => {
     const host = document.querySelector('[data-testid="tutorial-layer-host"]');
     const strays = Array.from(host?.children ?? [])
-      .filter((el) => !el.matches('[data-testid="tutorial-shade"], [data-testid="tutorial-ring"], [data-testid="tutorial-strip"]'))
+      .filter((el) => !el.matches('[data-testid="tutorial-shade"], [data-testid^="tutorial-ring"], [data-testid="tutorial-strip"]'))
       .map((el) => el.outerHTML.slice(0, 80));
     const guide = Array.from(document.querySelectorAll(surfaces));
     const notes = guide.flatMap((el) =>
@@ -549,7 +549,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expect(dock).toBeVisible();
     await expectRows(page, ['done', 'current', 'upcoming']);
     await expectRingOn(page, 'btn-more-typeset-options');
-    await expect(locate).toContainText('Open Book Options');
+    await expect(locate).toContainText('Open Book Options.');
     await page.getByTestId('btn-more-typeset-options').click();
     await expectRingOn(page, 'options-section-heads');
     await page.getByTestId('options-section-heads').click();
@@ -558,7 +558,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await pickOption(page, 'select-page-number-position', 'Bottom outer');
     await expectRows(page, ['done', 'done', 'current']);
     await expectRingOn(page, 'book-options-close');
-    await expect(page.getByTestId('tutorial-locate')).toContainText('Close Book Options');
+    await expect(page.getByTestId('tutorial-locate')).toContainText('Click “Close”.');
     await page.getByTestId('book-options-close').click();
     await expect(bookOptions).toHaveCount(0);
     await expectRingOn(page, 'ribbon-compile-book');
@@ -589,7 +589,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expectInside(pin, inspector);
     const trailingHead = page.getByTestId('inspector-tab-trailing');
     await expect(trailingHead).toHaveAttribute('aria-expanded', 'false');
-    await expectPinnedTask(page, 'Expand Short Trailing Pages');
+    await expectPinnedTask(page, 'Open Short Trailing Pages.');
     await expectRingOn(page, 'inspector-tab-trailing');
     await expectQuietGuide(page, 'step 6 pinned card');
     await expectLayoutClean(page, 'step 6 pinned card at 1366');
@@ -645,10 +645,19 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await pickOption(page, 'select-sewing-mode', 'Signature centerfold');
     await expectRows(page, ['done', 'done', 'current']);
     await expectRingOn(page, 'impose-options-close');
-    await expect(page.getByTestId('tutorial-locate')).toContainText('Close Impose Options');
+    await expect(page.getByTestId('tutorial-locate')).toContainText('Click “Close”.');
     await page.getByTestId('impose-options-close').click();
     await expect(imposeOptions).toHaveCount(0);
     await expectRingOn(page, 'ribbon-impose-view');
+    // The empty canvas offers the same command, so it is ringed too.
+    await expect.poll(async () => {
+      const [ring, twin] = await Promise.all([
+        page.getByTestId('tutorial-ring-equal').boundingBox(),
+        page.getByTestId('btn-impose-from-canvas').boundingBox(),
+      ]);
+      return !!ring && !!twin && Math.abs(ring.x - twin.x) <= 6 && Math.abs(ring.y - twin.y) <= 6 &&
+        Math.abs(ring.width - twin.width) <= 12 && Math.abs(ring.height - twin.height) <= 12;
+    }, { message: 'equal ring on the canvas command' }).toBe(true);
     await page.getByTestId('ribbon-impose-view').click();
     const sheetBar = page.getByTestId('imposed-toolbar');
     await expect(sheetBar).toHaveAttribute('data-quire-sheet-index', SAMPLE.centerfoldSheet);
@@ -1321,7 +1330,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expect(strip).toHaveCount(0);
     await expect(dock).toHaveCount(0);
     await expectInside(pin, inspector);
-    await expectPinnedTask(page, 'Expand Short Trailing Pages');
+    await expectPinnedTask(page, 'Open Short Trailing Pages.');
     await expectRingOn(page, 'inspector-tab-trailing');
     await page.getByTestId('inspector-tab-trailing').click();
     await expectRingOn(page, await firstShortPageLink(page));

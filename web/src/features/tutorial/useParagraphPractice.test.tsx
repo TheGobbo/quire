@@ -60,7 +60,7 @@ function mountLesson() {
 function GuidedEdit() {
   const { step, state, actions, practice } = useTutorial();
   const slice = useStudioSelector((s) => s);
-  const target = step?.rows[state.latched]?.ring(slice, { phone: false, practice: state.practice })[0];
+  const target = step?.rows[state.latched]?.cues(slice, { phone: false, practice: state.practice })[0]?.target;
   return (
     <div data-target={target}>
       <section data-testid="guide"><GuideBody state={state} actions={actions} /></section>

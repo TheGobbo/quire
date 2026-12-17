@@ -4,6 +4,8 @@ import type { ChapterView } from '@/client/types';
 import type { MessageKey } from '@/i18n';
 import type { RibbonTabId, StudioStore } from '@/state/studioStore';
 import { draftLostTarget } from '@/state/store/textWrites';
+import { PAGE_NUMBER_POSITIONS } from '@/features/bookOptions/bookOptions.options';
+import { SEWING_MODES } from '@/features/imposeOptions/imposeOptions.options';
 import { hasTypographicQuotes } from './editEvidence';
 import { SAMPLE_MANIFEST, type SampleManifest } from './manifest';
 
@@ -66,20 +68,100 @@ export interface CheckContext {
   manifest: SampleManifest;
 }
 
+/** The store fields a row reads, from the whole store. */
+export function tutorialSlice(s: StudioStore): TutorialSlice {
+  return {
+    structure: s.structure,
+    activeSpreadPage: s.activeSpreadPage,
+    previewSpreadPage: s.previewSpreadPage,
+    canvasView: s.canvasView,
+    activeChapter: s.activeChapter,
+    textDrafts: s.textDrafts,
+    savingText: s.savingText,
+    smartTypographyCount: s.smartTypographyCount,
+    rightToolPanel: s.rightToolPanel,
+    ribbonTab: s.ribbonTab,
+    ribbonSheetOpen: s.ribbonSheetOpen,
+    activeModal: s.activeModal,
+    volumeSettings: s.volumeSettings,
+    printPreparations: s.printPreparations,
+    compileState: s.compileState,
+    diagnostics: s.diagnostics,
+    typographyPending: s.typographyPending,
+    inspectorOpen: s.inspectorOpen,
+    inspectorOpenSections: s.inspectorOpenSections,
+    inspectorNudgeState: s.inspectorNudgeState,
+    imposedOutput: s.imposedOutput,
+    impositionPending: s.impositionPending,
+    reimposeOwed: s.reimposeOwed,
+    exportPreflight: s.exportPreflight,
+    exportedImposedPdfCount: s.exportedImposedPdfCount,
+  };
+}
+
 export interface RingEnv {
   /** Portrait phone: ribbon commands live in a tab sheet that opens from the ribbon tab. */
   phone: boolean;
   practice?: ParagraphPhase;
+  /** Touch input: a key to press is named only where a keyboard can be assumed. */
+  touch?: boolean;
+  /** The sample's marked phrase is known, so the instructions may quote it. */
+  marker?: boolean;
+}
+
+/** A sentence from the catalogs. */
+export interface Say {
+  key: MessageKey;
+  /** Placeholders filled from studio keys, so a renamed control renames the sentence. */
+  params?: Readonly<Record<string, MessageKey>>;
+  /** What a screen reader hears instead, where `key` shows a symbol. */
+  spoken?: MessageKey;
+}
+
+/**
+ * One instruction and the one control it is about. The ring and the guide read the same cue, so
+ * the sentence shown always names the control that is ringed.
+ */
+export interface Cue {
+  /** The control, by `data-tutorial-target` or `data-testid`; null while there is nothing to touch. */
+  target: string | null;
+  say: Say;
+  /** Said instead once the ring has found the control: `{command}` is its own label, which can carry a count. */
+  named?: MessageKey;
+  /** Controls that do exactly the same, ringed too while they show. */
+  equals?: readonly string[];
+}
+
+/** What the ring found for the guide: a cue's control, or `RING_EXIT` for a dialog's exit. */
+export interface RingFind {
+  target: string;
+  /** The control's own label, as the learner reads it. */
+  label: string;
+}
+
+/** The control the ring found was no cue's: the exit of a dialog in front of them. */
+export const RING_EXIT = 'exit';
+
+/** The sentence the guide shows: `command`, when set, is the ringed control's own label. */
+export interface Instruction {
+  say: Say;
+  command?: string;
+}
+
+const EXIT = press(RING_EXIT, 'common.close');
+
+/** The instruction for the control the ring found, else for the first cue, which it looks for first. */
+export function instructionFor(cues: readonly Cue[], found: RingFind | null): Instruction | null {
+  const match = found && (found.target === RING_EXIT ? EXIT
+    : cues.find((cue) => cue.target === found.target || cue.equals?.includes(found.target)));
+  if (match && match.named && found.label) return { say: { ...match.say, key: match.named }, command: found.label };
+  if (match) return { say: match.say };
+  return cues[0] ? { say: cues[0].say } : null;
 }
 
 export interface TutorialRow {
   /** Stable id, `<step>.<row>`. */
   id: string;
-  label: MessageKey;
-  /** Placeholders filled from studio keys, so a renamed control renames the row. */
-  labelParams?: Readonly<Record<string, MessageKey>>;
-  /** The action needed to reach this control when its dialog, panel or section is closed. */
-  reopen?: (s: TutorialSlice) => MessageKey | null;
   /** Reads store state only, never click counts. */
   done: (s: TutorialSlice, ctx: CheckContext) => boolean;
   /** Events stay earned. A required result must still pass while the lesson is open. */
@@ -89,10 +171,12 @@ export interface TutorialRow {
     earned: (id: string) => boolean,
   ) => boolean);
   /**
-   * Target names in order of preference. The ring waits when a visible control is busy.
-   * For a control behind an open modal it points at the modal's exit.
+   * Cues in order of preference: the ring takes the first control on screen, and the guide says
+   * its instruction. Each later cue reveals an earlier one (its tab, its dialog, its section).
+   * The ring waits when a visible control is busy. For a control behind an open modal it points
+   * at the modal's exit, which the guide names by its own label.
    */
-  ring: (s: TutorialSlice, env: RingEnv) => readonly string[];
+  cues: (s: TutorialSlice, env: RingEnv) => readonly Cue[];
   /** The last row may bypass actions made impossible by its result. */
   completesStep?: true;
 }
@@ -200,15 +284,57 @@ export function markerRemoved(s: TutorialSlice, m: SampleManifest): boolean {
   return paragraphPhase(s, m) === 'saved';
 }
 
+function cue(target: string | null, key: MessageKey, params?: Say['params']): Cue {
+  return { target, say: { key, params } };
+}
+
+/** A button, named by its own label once the ring finds it. */
+export function press(target: string, command: MessageKey, equals?: readonly string[]): Cue {
+  return { target, say: { key: 'tutorial.row.press', params: { command } }, named: 'tutorial.row.press', equals };
+}
+
+function open(target: string, name: MessageKey): Cue {
+  return cue(target, 'tutorial.row.open', { name });
+}
+
+function tabCue(tab: RibbonTabId): Cue {
+  return cue(`ribbon-tab-${tab}`, 'tutorial.row.openTab', { name: `ribbon.tab.${tab}` });
+}
+
 /** A ribbon command, or its tab until the tab (on a phone, the tab's sheet) shows it. */
-function ribbonCommand(
-  s: TutorialSlice,
-  env: RingEnv,
-  tab: RibbonTabId,
-  testId: string,
-): readonly string[] {
+function ribbonCommand(s: TutorialSlice, env: RingEnv, tab: RibbonTabId, command: Cue): readonly Cue[] {
   const shown = s.ribbonTab === tab && (!env.phone || s.ribbonSheetOpen);
-  return shown ? [testId, `ribbon-tab-${tab}`] : [`ribbon-tab-${tab}`];
+  return shown ? [command, tabCue(tab)] : [tabCue(tab)];
+}
+
+/**
+ * A choice in a select: from the value it holds now to `to`, named by the select's own labels.
+ * The option to pick takes the ring while the list is open.
+ */
+function choice<V extends string>(
+  select: string,
+  field: MessageKey,
+  options: readonly { value: V; label: MessageKey }[],
+  now: V | undefined,
+  to: V,
+): Cue[] {
+  const label = (value: V | undefined) => options.find((o) => o.value === value)?.label;
+  const from = label(now);
+  const target = label(to)!;
+  const say: Say = from
+    ? { key: 'tutorial.row.choose', params: { field, from, to: target }, spoken: 'tutorial.row.chooseSpoken' }
+    : { key: 'tutorial.row.chooseValue', params: { field, to: target } };
+  return [{ target: `${select}-${to}`, say }, { target: select, say }];
+}
+
+const BOOK_OPTIONS = open('btn-more-typeset-options', 'typeset.bookOptions');
+const IMPOSE_OPTIONS = open('ribbon-impose-options', 'impose.optionsButton');
+
+const COMPILE_EQUALS = ['ribbon-compile-book', 'inspector-compile-btn'] as const;
+
+/** Compile the book: the ribbon and the Inspector's not-compiled card do exactly the same. */
+function compile(target: (typeof COMPILE_EQUALS)[number]): Cue {
+  return press(target, 'typeset.compileBook', COMPILE_EQUALS.filter((t) => t !== target));
 }
 
 /** Compare the two compiled layouts. A Check preview, a pending reflow, or an unrelated
@@ -254,30 +380,23 @@ async function ensureCompiled(get: () => StudioStore) {
   }
 }
 
-// Closing the Inspector or a section changes both what to ask for and where to point.
-function inspectorAction(
+// Closing the Inspector or a section changes what to ask for and where to point alike.
+function inspectorCues(
   section: 'trailing' | 'widows',
-  targets?: (s: TutorialSlice) => readonly string[],
-): Pick<TutorialRow, 'reopen' | 'labelParams' | 'ring'> {
-  const tab = [`inspector-tab-${section}`];
-  const next = (s: TutorialSlice): { label: MessageKey; targets: readonly string[] } | null => {
-    if (!s.inspectorOpen) return { label: 'tutorial.row.openInspector', targets: ['status-inspector-toggle'] };
-    if (!s.diagnostics) return { label: 'typeset.compileBook', targets: ['inspector-compile-btn'] };
-    if (targets && !s.inspectorOpenSections.includes(section)) {
-      return { label: 'tutorial.row.expandTrailing', targets: tab };
-    }
-    return null;
+  targets?: (s: TutorialSlice) => readonly Cue[],
+): (s: TutorialSlice, env: RingEnv) => readonly Cue[] {
+  const tab = open(`inspector-tab-${section}`, section === 'widows' ? 'inspector.tab.widows' : 'inspector.tab.trailing');
+  return (s, env) => {
+    if (section === 'widows' && targets && s.volumeSettings?.layout.widow_orphan_control) return guardCues(s, env, false);
+    if (!s.inspectorOpen) return [cue('status-inspector-toggle', 'tutorial.row.openInspector')];
+    if (!s.diagnostics) return [compile('inspector-compile-btn')];
+    return targets && s.inspectorOpenSections.includes(section) ? targets(s) : [tab];
   };
-  const needsGuardOff = (s: TutorialSlice) =>
-    section === 'widows' && targets && s.volumeSettings?.layout.widow_orphan_control;
-  return {
-    labelParams: {
-      section: section === 'widows' ? 'inspector.tab.widows' : 'inspector.tab.trailing',
-      value: 'typeset.widowControl',
-    },
-    reopen: (s) => needsGuardOff(s) ? 'tutorial.row.disableWidowControl' : next(s)?.label ?? null,
-    ring: (s, env) => needsGuardOff(s) ? guardRing(s, env, false) : next(s)?.targets ?? targets?.(s) ?? tab,
-  };
+}
+
+/** A row link in an Inspector list, named by its own label once the ring finds it. */
+function rowLink(target: string, key: MessageKey, named: MessageKey): Cue {
+  return { target, say: { key }, named };
 }
 
 function showsFinding(s: TutorialSlice, findings: readonly { page: number }[]): boolean {
@@ -312,9 +431,11 @@ export function comparingPageBreaks(tutorialStep: number | null): boolean {
   return tutorialStep !== null && STEPS[tutorialStep]?.id === 'inspect';
 }
 
-function guardRing(s: TutorialSlice, env: RingEnv, enabled: boolean): readonly string[] {
+function guardCues(s: TutorialSlice, env: RingEnv, enabled: boolean): readonly Cue[] {
   const ready = s.volumeSettings?.layout.widow_orphan_control === enabled;
-  return ribbonCommand(s, env, 'typeset', ready ? 'ribbon-compile-book' : 'switch-widow-control');
+  const toggle = cue('switch-widow-control', enabled ? 'tutorial.row.enableWidowControl' : 'tutorial.row.disableWidowControl',
+    { value: 'typeset.widowControl' });
+  return ribbonCommand(s, env, 'typeset', ready ? compile('ribbon-compile-book') : toggle);
 }
 
 // The core chooses which face carries the centre fold. A one-sided print pass can omit it.
@@ -360,12 +481,13 @@ export const STEPS: readonly TutorialStep[] = [
     rows: [
       {
         id: 'spreads.turnPage',
-        label: 'tutorial.row.turnPage',
         // An uncompiled book turns pages in Quick Preview, a compiled one in its spreads.
         done: (s, { starter }) =>
           s.activeSpreadPage !== starter.activeSpreadPage ||
           s.previewSpreadPage !== starter.previewSpreadPage,
-        ring: (s) => (s.canvasView === 'spread' ? ['btn-next-spread'] : ['view-mode-spread']),
+        cues: (s) => [s.canvasView === 'spread'
+          ? cue('btn-next-spread', 'tutorial.row.turnPage')
+          : open('view-mode-spread', 'topbar.viewSpread')],
       },
     ],
   },
@@ -385,25 +507,36 @@ export const STEPS: readonly TutorialStep[] = [
     rows: [
       {
         id: 'edit.fixParagraph',
-        label: 'edit.removeMeHint',
         done: (s, { manifest }) => markerRemoved(s, manifest),
         // Reading another chapter does not undo the saved fix. A text revision needs fresh proof.
         recheck: (s, previous) =>
           s.activeChapter?.node_id === firstChapterId(s) ||
           s.structure?.review_version !== previous.structure?.review_version,
-        ring: (s, { practice }) => {
-          if (s.canvasView !== 'edit') return ['view-mode-edit'];
+        cues: (s, { practice, touch, marker }) => {
+          const openText = marker
+            ? cue('view-mode-edit', 'tutorial.row.openText', { name: 'topbar.viewEdit' })
+            : open('view-mode-edit', 'topbar.viewEdit');
+          if (s.canvasView !== 'edit') return [openText];
           const first = firstChapterId(s);
-          if (first === null) return [];
+          if (first === null) return [{ ...openText, target: null }];
           const suffix = `${first}-${SAMPLE_MANIFEST.targets.markerBlock}`;
+          const restore = 'tutorial.restoreParagraph';
           switch (practice ?? paragraphPhase(s, SAMPLE_MANIFEST)) {
-            case 'chapter': return [`tree-node-${first}`, 'left-tab-literary', 'toggle-left-pane'];
-            case 'remove': return [`block-editor-${suffix}`];
-            case 'wrong': return ['tutorial-restore-paragraph'];
-            case 'save': return [`save-block-${suffix}`];
-            case 'undo': return ['btn-undo'];
-            case 'lost': return ['skip'];
-            default: return [];
+            case 'chapter': {
+              const back = (target: string) => cue(target, 'tutorial.row.openChapter');
+              return [back(`tree-node-${first}`), open('left-tab-literary', 'pane.literary'), back('toggle-left-pane')];
+            }
+            case 'remove': return [marker
+              ? cue(`block-editor-${suffix}`, touch ? 'edit.removeMeHint' : 'tutorial.deleteSelection')
+              : cue(`block-editor-${suffix}`, 'tutorial.step.edit.body')];
+            case 'wrong': return [marker
+              ? { ...cue('tutorial-restore-paragraph', 'tutorial.wrongEdit', { command: restore }), named: 'tutorial.wrongEdit' }
+              : press('tutorial-restore-paragraph', restore)];
+            case 'save':
+            case 'saving': return [press(`save-block-${suffix}`, 'common.apply')];
+            case 'undo': return [press('btn-undo', 'topbar.undo')];
+            case 'lost': return [{ ...cue('skip', 'tutorial.paragraphLost', { command: 'tutorial.skip' }), named: 'tutorial.paragraphLost' }];
+            default: return [{ ...openText, target: null }];
           }
         },
       },
@@ -424,22 +557,24 @@ export const STEPS: readonly TutorialStep[] = [
     rows: [
       {
         id: 'quotes.applySmart',
-        label: 'tutorial.row.openSmart',
-        labelParams: { tool: 'edit.smartTypography', tab: 'ribbon.tab.edit' },
         // A finished lesson leaves nothing to apply, so curled quotes count when the learner
         // comes back. The bundled book starts with straight quotes and needs a pass.
         done: (s, { starter }) =>
           s.smartTypographyCount > starter.smartTypographyCount || hasTypographicQuotes(s.activeChapter),
-        ring: (s, env) =>
+        cues: (s, env) =>
           s.rightToolPanel === 'smart' && s.canvasView === 'edit'
-            ? ['btn-smart-apply']
-            : ribbonCommand(s, env, 'edit', 'ribbon-smart-typography'),
+            ? [{
+                ...cue('btn-smart-apply', 'tutorial.row.compare', {
+                  now: 'edit.resultViewNow', after: 'edit.resultViewAfter', command: 'edit.applySmart',
+                }),
+                named: 'tutorial.row.compare',
+              }]
+            : ribbonCommand(s, env, 'edit', open('ribbon-smart-typography', 'edit.smartTypography')),
       },
       {
         id: 'quotes.backToSpread',
-        label: 'tutorial.row.backToSpread',
         done: (s) => s.canvasView === 'spread',
-        ring: () => ['view-mode-spread'],
+        cues: () => [cue('view-mode-spread', 'tutorial.row.backToSpread', { name: 'topbar.viewSpread' })],
       },
     ],
   },
@@ -448,40 +583,39 @@ export const STEPS: readonly TutorialStep[] = [
     changesBook: true,
     title: 'tutorial.step.typeset.title',
     body: 'tutorial.step.typeset.body',
-    teaches: ['book_options', 'compile'],
+    teaches: ['book_options', 'running_head', 'compile'],
     requires: ['ribbon_tab'],
     starter: async () => {},
     rows: [
       {
         id: 'typeset.openBookOptions',
-        label: 'tutorial.row.openBookOptions',
         done: (s) => s.activeModal?.kind === 'bookOptions',
-        ring: (s, env) => ribbonCommand(s, env, 'typeset', 'btn-more-typeset-options'),
+        cues: (s, env) => ribbonCommand(s, env, 'typeset', BOOK_OPTIONS),
       },
       {
         id: 'typeset.setPageNumbers',
         recheck: true,
-        label: 'tutorial.row.setPageNumbers',
-        reopen: (s) => s.activeModal?.kind === 'bookOptions' ? null : 'tutorial.row.openBookOptions',
-        labelParams: { field: 'typeset.pageNumberPosition', value: 'typeset.pageNumberBottomOuter' },
         done: (s, { manifest }) =>
           s.volumeSettings?.layout.page_number_position === manifest.expected.pageNumberPosition,
-        ring: (s, env) =>
+        cues: (s, env) =>
           s.activeModal?.kind === 'bookOptions'
-            ? ['select-page-number-position', 'options-section-heads']
-            : ribbonCommand(s, env, 'typeset', 'btn-more-typeset-options'),
+            ? [
+                ...choice('select-page-number-position', 'typeset.pageNumberPosition', PAGE_NUMBER_POSITIONS,
+                  s.volumeSettings?.layout.page_number_position, SAMPLE_MANIFEST.expected.pageNumberPosition),
+                open('options-section-heads', 'bookOpt.sectionRunningHeads'),
+              ]
+            : ribbonCommand(s, env, 'typeset', BOOK_OPTIONS),
       },
       {
         // A layout change clears `diagnostics`, so diagnostics present after row 2 latched come
         // from a compile of the current layout.
         id: 'typeset.compile',
         recheck: true,
-        label: 'typeset.compileBook',
         done: (s) => s.activeModal === null && isCompileCurrent(s),
-        ring: (s, env) =>
+        cues: (s, env) =>
           s.activeModal?.kind === 'bookOptions'
-            ? ['book-options-close']
-            : ribbonCommand(s, env, 'typeset', 'ribbon-compile-book'),
+            ? [press('book-options-close', 'common.close')]
+            : ribbonCommand(s, env, 'typeset', compile('ribbon-compile-book')),
       },
     ],
   },
@@ -503,47 +637,42 @@ export const STEPS: readonly TutorialStep[] = [
     rows: [
       {
         id: 'inspect.openInspector',
-        label: 'tutorial.row.openInspector',
         done: (s) => s.inspectorOpen,
-        ring: () => ['status-inspector-toggle'],
+        cues: () => [cue('status-inspector-toggle', 'tutorial.row.openInspector')],
       },
       {
         id: 'inspect.expandWidows',
-        label: 'tutorial.row.expandTrailing',
-        ...inspectorAction('widows'),
+        cues: inspectorCues('widows'),
         done: (s) => s.inspectorOpen && s.inspectorOpenSections.includes('widows'),
       },
       {
         // The sample opens with the guard off. An older copy, or a learner who turned it on,
         // is asked to turn it off here first.
         id: 'inspect.showBreak',
-        label: 'tutorial.row.showBreak',
         done: (s) => {
           const issues = s.diagnostics?.widows_and_orphans;
           // A different font or prior edits can leave this list empty even with the guard off.
           return s.volumeSettings?.layout.widow_orphan_control === false && isCompileCurrent(s) &&
             !!issues && (!issues.length || showsFinding(s, issues));
         },
-        ...inspectorAction('widows', (s) => {
+        cues: inspectorCues('widows', (s) => {
           // The list can be capped before the preferred pair in an extensively edited sample.
           const index = breakIndex(s.diagnostics);
-          return index ? [`widow-page-${index}`, 'widow-page-0'] : ['widow-page-0'];
+          const line = (i: number) => rowLink(`widow-page-${i}`, 'tutorial.row.showBreak', 'tutorial.row.showBreakAt');
+          return index ? [line(index), line(0)] : [line(0)];
         }),
       },
       {
         id: 'inspect.enableWidowControl',
         recheck: (s) => s.volumeSettings?.layout.widow_orphan_control === false && !s.diagnostics,
-        label: 'tutorial.row.enableWidowControl',
-        labelParams: { value: 'typeset.widowControl' },
         done: (s) => s.volumeSettings?.layout.widow_orphan_control === true && !s.diagnostics,
-        ring: (s, env) => guardRing(s, env, true),
+        cues: (s, env) => guardCues(s, env, true),
       },
       {
         id: 'inspect.compileRestored',
         recheck: true,
-        label: 'typeset.compileBook',
         done: (s) => s.volumeSettings?.layout.widow_orphan_control === true && isCompileCurrent(s),
-        ring: (s, env) => guardRing(s, env, true),
+        cues: (s, env) => guardCues(s, env, true),
       },
     ],
   },
@@ -561,22 +690,21 @@ export const STEPS: readonly TutorialStep[] = [
     rows: [
       {
         id: 'endings.expandTrailing',
-        label: 'tutorial.row.expandTrailing',
-        ...inspectorAction('trailing'),
+        cues: inspectorCues('trailing'),
         done: (s) => s.inspectorOpen && s.inspectorOpenSections.includes('trailing'),
       },
       {
         id: 'endings.showShortPage',
-        label: 'tutorial.row.showShortPage',
         done: (s) => showsFinding(s, s.diagnostics?.short_trailing_pages ?? []),
-        ...inspectorAction('trailing', (s) => {
+        cues: inspectorCues('trailing', (s) => {
           const first = s.diagnostics?.short_trailing_pages[0];
-          return first ? [`trailing-page-${first.node_id}`] : ['inspector-tab-trailing'];
+          return first
+            ? [rowLink(`trailing-page-${first.node_id}`, 'tutorial.row.showShortPage', 'tutorial.row.showShortPageAt')]
+            : [open('inspector-tab-trailing', 'inspector.tab.trailing')];
         }),
       },
       {
         id: 'endings.previewTighten',
-        label: 'inspector.nudgePreview',
         // A preview made in this visit that resolves at least one chapter.
         done: (s, { starter }) => {
           const report = s.inspectorNudgeState?.report;
@@ -587,18 +715,17 @@ export const STEPS: readonly TutorialStep[] = [
             report.actions.some((a) => a.resolved)
           );
         },
-        ...inspectorAction('trailing', () => ['inspector-nudge-preview']),
+        cues: inspectorCues('trailing', () => [press('inspector-nudge-preview', 'inspector.nudgePreview')]),
       },
       {
         id: 'endings.tightenSpacing',
         recheck: true,
-        label: 'inspector.nudgeApply',
         done: (s, { starter }) => {
           if (!isCompileCurrent(s) || !s.diagnostics) return false;
           // A revisit can already be clear. A partial fix must affect a chapter we inspected.
           return s.diagnostics.short_trailing_pages.length === 0 || changedEndings(starter, s) !== undefined;
         },
-        ...inspectorAction('trailing', () => ['inspector-nudge-apply-previewed']),
+        cues: inspectorCues('trailing', () => [press('inspector-nudge-apply-previewed', 'inspector.nudgeApply')]),
         completesStep: true,
       },
     ],
@@ -620,35 +747,34 @@ export const STEPS: readonly TutorialStep[] = [
     rows: [
       {
         id: 'impose.openImposeOptions',
-        label: 'tutorial.row.openImposeOptions',
         done: (s) => s.activeModal?.kind === 'imposeOptions',
-        ring: (s, env) => ribbonCommand(s, env, 'impose', 'ribbon-impose-options'),
+        cues: (s, env) => ribbonCommand(s, env, 'impose', IMPOSE_OPTIONS),
       },
       {
         id: 'impose.setSewingMarks',
         recheck: true,
-        label: 'tutorial.row.setSewingMarks',
-        reopen: (s) => s.activeModal?.kind === 'imposeOptions' ? null : 'tutorial.row.openImposeOptions',
-        labelParams: { field: 'impose.sewingMarks', value: 'impose.sewingCenter' },
         done: (s, { manifest }) =>
           s.volumeSettings?.imposition.sewing_marks.mode === manifest.expected.sewingMode,
-        ring: (s, env) =>
+        cues: (s, env) =>
           s.activeModal?.kind === 'imposeOptions'
-            ? ['select-sewing-mode', 'options-section-marks']
-            : ribbonCommand(s, env, 'impose', 'ribbon-impose-options'),
+            ? [
+                ...choice('select-sewing-mode', 'impose.sewingMarks', SEWING_MODES,
+                  s.volumeSettings?.imposition.sewing_marks.mode, SAMPLE_MANIFEST.expected.sewingMode),
+                open('options-section-marks', 'impose.section.marks'),
+              ]
+            : ribbonCommand(s, env, 'impose', IMPOSE_OPTIONS),
       },
       {
         id: 'impose.imposeSheets',
         recheck: true,
-        label: 'impose.imposeAndView',
         done: (s) =>
           s.activeModal === null &&
           isImposedViewCurrent(s) &&
           s.imposedOutput?.imposition.sewing_marks.mode === s.volumeSettings?.imposition.sewing_marks.mode,
-        ring: (s, env) =>
+        cues: (s, env) =>
           s.activeModal?.kind === 'imposeOptions'
-            ? ['impose-options-close']
-            : ribbonCommand(s, env, 'impose', 'ribbon-impose-view'),
+            ? [press('impose-options-close', 'common.close')]
+            : ribbonCommand(s, env, 'impose', press('ribbon-impose-view', 'impose.imposeAndView', ['btn-impose-from-canvas'])),
       },
     ],
   },
@@ -670,28 +796,26 @@ export const STEPS: readonly TutorialStep[] = [
     rows: [
       {
         id: 'export.open',
-        label: 'tutorial.row.openSearch',
-        labelParams: { command: 'palette.cmd.downloadSheets.label' },
         recheck: true,
         done: (s, ctx) => s.activeModal?.kind === 'commandPalette' || sheetsRequested(s, ctx),
         // A different PDF's confirmation blocks Search. Only point at its safe dismissal.
-        reopen: (s) => s.exportPreflight ? 'tutorial.row.closeOtherReview' : null,
-        ring: (s) => s.exportPreflight ? ['preflight-dismiss'] : ['btn-command-palette'],
+        cues: (s) => [s.exportPreflight
+          ? cue('preflight-dismiss', 'tutorial.row.closeOtherReview', { command: 'palette.cmd.downloadSheets.label' })
+          : cue('btn-command-palette', 'tutorial.row.openSearch')],
       },
       {
         id: 'export.chooseCommand',
-        label: 'tutorial.row.chooseCommand',
-        labelParams: { value: 'sig.pdf', command: 'palette.cmd.downloadSheets.label' },
         recheck: true,
         done: sheetsRequested,
-        ring: () => ['palette-item-download-sheets', 'command-palette-input'],
+        cues: () => [
+          press('palette-item-download-sheets', 'palette.cmd.downloadSheets.label'),
+          cue('command-palette-input', 'tutorial.row.typeQuery', { value: 'sig.pdf' }),
+        ],
       },
       {
         id: 'export.downloadAnyway',
-        label: 'tutorial.row.downloadAnyway',
-        labelParams: { command: 'preflight.downloadAnyway' },
         done: (s, { starter }) => s.exportedImposedPdfCount > starter.exportedImposedPdfCount,
-        ring: () => ['preflight-download-anyway'],
+        cues: () => [cue('preflight-download-anyway', 'tutorial.row.downloadAnyway', { command: 'preflight.downloadAnyway' })],
       },
     ],
   },

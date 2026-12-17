@@ -39,9 +39,11 @@ import {
   paragraphPhase,
   STEPS,
   type CheckContext,
+  type RingEnv,
   type RowProgress,
   type StepId,
   type TutorialSlice,
+  type TutorialRow,
   type TutorialStep,
 } from './steps';
 
@@ -460,6 +462,11 @@ const row = (id: string) => {
   return found;
 };
 
+/** The controls a row's cues point at, in the order the ring looks for them. */
+const targets = (r: TutorialRow, s: TutorialSlice, env: RingEnv = { phone: false }) => r.cues(s, env).map((c) => c.target);
+/** The sentences a row's cues say. */
+const says = (r: TutorialRow, s: TutorialSlice, env: RingEnv = { phone: false }) => r.cues(s, env).map((c) => c.say.key);
+
 /** Each step's starter, applied to the walk as `STEPS[i].starter` applies it to the store. */
 const STARTERS: Record<StepId, (w: Walk) => void> = {
   spreads: (w) => w.set({ canvasView: 'spread', activeSpreadPage: 1 }),
@@ -632,7 +639,7 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
     w.openFirstChapter();
     w.view('edit');
     const key = `${firstChapterId(w.s)}:${M.targets.markerBlock}`;
-    const target = () => row('edit.fixParagraph').ring(w.s, { phone: false });
+    const target = () => targets(row('edit.fixParagraph'), w.s);
     const edit = (value: string) => w.set({ textDrafts: { [key]: { value, format: 'plain' } } });
     expect(paragraphPhase(w.s, M)).toBe('remove');
     const corrected = M.markerParagraph.replace(M.markerText, '');
@@ -678,7 +685,7 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
       const s: TutorialSlice = {
         ...w.s, activeChapter: reindex(blocks), structure: structure(undo), textDrafts: draft ? { [key]: draft } : {},
       };
-      return [paragraphPhase(s, M), row('edit.fixParagraph').ring(s, { phone: false })];
+      return [paragraphPhase(s, M), targets(row('edit.fixParagraph'), s)];
     };
     const restore = ['wrong', ['tutorial-restore-paragraph']];
     const undo = ['undo', ['btn-undo']];
@@ -734,7 +741,7 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
     ]) {
       const s = { ...w.s, structure: { ...w.s.structure!, undo_scope } };
       expect(paragraphPhase(s, M)).toBe('lost');
-      expect(row('edit.fixParagraph').ring(s, { phone: false })).toEqual(['skip']);
+      expect(targets(row('edit.fixParagraph'), s)).toEqual(['skip']);
     }
     // In the same session and after reopening, Undo would now revert page numbers.
     const reopened = new SampleBook(w.book.session.export_project_archive());
@@ -763,7 +770,7 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
         const s = { ...w.s, canvasView, activeChapter };
         const away = id !== first;
         expect(paragraphPhase(s, M) === 'chapter').toBe(away);
-        const ring = fix.ring(s, { phone: false });
+        const ring = targets(fix, s);
         if (canvasView === 'spread') expect(ring).toEqual(['view-mode-edit']);
         else if (away) expect(ring).toEqual([`tree-node-${first}`, 'left-tab-literary', 'toggle-left-pane']);
         else expect(ring).toEqual([`block-editor-${first}-${M.targets.markerBlock}`]);
@@ -976,14 +983,15 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
       // A book that already has the guard on is asked to turn it off only to show the lines.
       const show = row('inspect.showBreak');
       expect(show.done(w.s, ctx)).toBe(false);
-      expect(show.reopen!(w.s)).toBe('tutorial.row.disableWidowControl');
+      const onTab = { ...w.s, ribbonTab: 'typeset' as const, ribbonSheetOpen: true };
       for (const phone of [false, true]) {
-        const ring = show.ring(w.s, { phone });
+        expect(says(show, onTab, { phone })[0]).toBe('tutorial.row.disableWidowControl');
+        const ring = targets(show, w.s, { phone });
         expect(ring).toContain('ribbon-tab-typeset');
         expect(ring).not.toContain('ribbon-compile-book');
       }
       for (const earlier of ['inspect.openInspector', 'inspect.expandWidows']) {
-        expect(row(earlier).reopen?.(w.s) ?? null).not.toBe('tutorial.row.disableWidowControl');
+        expect(says(row(earlier), onTab)).not.toContain('tutorial.row.disableWidowControl');
       }
       expect(restored.widows_and_orphans).toEqual([]);
       // The guard can move a line onto a short ending, but each one stays on its page.
@@ -992,7 +1000,11 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
       expect(restored.total_pages).toBe(M.expected.totalPages);
       expect(restored.signature_plan.total_sheets).toBe(M.expected.totalSheets);
       w.setWidowControl(false);
-      expect(show.reopen!(w.s)).toBe('typeset.compileBook');
+      expect(show.cues(w.s, { phone: false })).toEqual([expect.objectContaining({
+        target: 'inspector-compile-btn',
+        say: expect.objectContaining({ params: { command: 'typeset.compileBook' } }),
+        equals: ['ribbon-compile-book'],
+      })]);
       w.compile();
       w.showBreak();
       expect(show.done(w.s, ctx)).toBe(true);
@@ -1007,24 +1019,27 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
     w.openInspector();
     w.expandWidows();
     const issues = diagnostics.widows_and_orphans;
-    const inspector = [...step('inspect').rows, ...step('endings').rows].filter((r) => r.reopen);
+    const inspector = [...step('inspect').rows, ...step('endings').rows]
+      .filter((r) => !['inspect.openInspector', 'inspect.enableWidowControl', 'inspect.compileRestored'].includes(r.id));
+    expect(inspector).toHaveLength(6);
     for (const action of inspector) {
-      const section = action.labelParams?.section === 'inspector.tab.trailing' ? 'trailing' : 'widows';
+      const section = action.id.startsWith('endings.') ? 'trailing' : 'widows';
       const closed = { ...w.s, inspectorOpen: false };
       const collapsed = { ...w.s, inspectorOpenSections: [] };
       const stale = { ...w.s, diagnostics: null };
       for (const phone of [true, false]) {
-        expect(action.reopen!(closed)).toBe('tutorial.row.openInspector');
-        expect(action.ring(closed, { phone })).toEqual(['status-inspector-toggle']);
-        expect(action.reopen!(stale)).toBe('typeset.compileBook');
-        expect(action.ring(stale, { phone })).toEqual(['inspector-compile-btn']);
-        expect(action.reopen!(collapsed) ?? action.label).toBe('tutorial.row.expandTrailing');
-        expect(action.ring(collapsed, { phone })).toEqual([`inspector-tab-${section}`]);
+        expect(says(action, closed, { phone })).toEqual(['tutorial.row.openInspector']);
+        expect(targets(action, closed, { phone })).toEqual(['status-inspector-toggle']);
+        expect(targets(action, stale, { phone })).toEqual(['inspector-compile-btn']);
+        expect(action.cues(collapsed, { phone })).toEqual([expect.objectContaining({
+          target: `inspector-tab-${section}`,
+          say: { key: 'tutorial.row.open', params: { name: `inspector.tab.${section}` } },
+        })]);
       }
     }
     const pair = breakExamples(diagnostics, 1);
     expect(pair.map((line) => line.kind)).toEqual(['widow', 'orphan']);
-    expect(row('inspect.showBreak').ring(w.s, { phone: false })[0]).toBe(`widow-page-${issues.indexOf(pair[0])}`);
+    expect(targets(row('inspect.showBreak'), w.s)[0]).toBe(`widow-page-${issues.indexOf(pair[0])}`);
     for (const line of issues) {
       const visible = breakExamples(diagnostics, line.page);
       expect(visible).toContain(line);
@@ -1345,32 +1360,30 @@ it('leaves a different PDF review via its dismiss button before asking to reopen
   ] as const) {
     const wrong = { ...base, exportPreflight };
     expect(open.done(wrong, ctx)).toBe(false);
-    expect(open.reopen!(wrong)).toBe('tutorial.row.closeOtherReview');
     for (const phone of [true, false]) {
-      expect(open.ring(wrong, { phone })).toEqual(['preflight-dismiss']);
-      expect(open.ring(base, { phone })).toEqual(['btn-command-palette']);
+      expect(says(open, wrong, { phone })).toEqual(['tutorial.row.closeOtherReview']);
+      expect(targets(open, wrong, { phone })).toEqual(['preflight-dismiss']);
+      expect(targets(open, base, { phone })).toEqual(['btn-command-palette']);
     }
   }
-  expect(open.reopen!(base)).toBeNull();
+  expect(says(open, base)).toEqual(['tutorial.row.openSearch']);
 });
 
-it('asks to reopen the dialog a row works in exactly while its ring points outside that dialog', () => {
+it('leads back through the row that opened a dialog while the dialog a row works in is closed', () => {
   const base = freshStudioSlice();
-  const inside: Record<string, Partial<TutorialSlice>> = {
-    'typeset.setPageNumbers': { activeModal: { kind: 'bookOptions' } },
-    'impose.setSewingMarks': { activeModal: { kind: 'imposeOptions' } },
+  const inside: Record<string, [string, Partial<TutorialSlice>]> = {
+    'typeset.setPageNumbers': ['typeset.openBookOptions', { activeModal: { kind: 'bookOptions' } }],
+    'impose.setSewingMarks': ['impose.openImposeOptions', { activeModal: { kind: 'imposeOptions' } }],
   };
-  const rows = STEPS.flatMap((st) => st.rows.map((r, i) => ({ r, opener: st.rows[i - 1] }))).filter(({ r }) => r.reopen);
-  const dialogs = rows.filter(({ r, opener }) => opener && !r.id.startsWith('inspect.') && !r.id.startsWith('endings.'));
-  expect(dialogs.map(({ r }) => r.id)).toEqual(Object.keys(inside));
-  for (const { r, opener } of dialogs) {
-    // Cancelling leads back through the row that opened the dialog.
+  for (const [id, [opener, open]] of Object.entries(inside)) {
     for (const phone of [false, true]) {
-      expect(r.reopen!(base)).toBe(opener.label);
-      expect(r.ring(base, { phone })).toEqual(opener.ring(base, { phone }));
-      const open = { ...base, ...inside[r.id] };
-      expect(r.reopen!(open)).toBeNull();
-      expect(r.ring(open, { phone })).not.toEqual(opener.ring(open, { phone }));
+      for (const ribbonTab of ['edit', 'typeset', 'impose'] as const) {
+        const closed = { ...base, ribbonTab, ribbonSheetOpen: true };
+        expect(row(id).cues(closed, { phone })).toEqual(row(opener).cues(closed, { phone }));
+      }
+      const select = targets(row(id), { ...base, ...open }, { phone });
+      expect(select[0]).toMatch(/^select-.+-.+/);
+      expect(select).not.toContain(targets(row(opener), base, { phone })[0]);
     }
   }
 });

@@ -387,7 +387,8 @@ previews, and anything a bookbinder would not trust.
    phone dock, the pinned card above the Craft Inspector at 1280px and up (`tutorial-pin`), and
    the one-line strip (`tutorial-strip`) layered at the foot of an open dialog. The first two
    cards should keep page turns and keyboard shortcuts out of the book. Check the step count
-   throughout. Activate the current row to locate its control, then use the control itself.
+   throughout. The guide shows only the current task: one instruction that names the ringed
+   control by its own label. Use Show me where to locate it, then use the control itself.
    In step 2 find PIZZA in the first sentence on Spread, discard a mistaken edit in Text and
    apply just the deletion. In step 3 compare the real quotes before and after Smart
    Typography, then return to Spread. Each change waits for Next. Go Back and check that the
