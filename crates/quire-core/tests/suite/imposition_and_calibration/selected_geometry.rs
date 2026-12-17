@@ -390,3 +390,69 @@ fn mixed_size_examples_follow_the_printed_pages_across_passes_and_reprints() {
     };
     assert_eq!(mixed_page(&structured_warnings), Some(5));
 }
+
+#[test]
+fn the_summary_page_scale_is_the_scale_the_sheets_print_at() {
+    // The third page is the largest, so it sets the scale for every page.
+    let pdf = synthetic_pdf_with_sizes(8, |i| if i == 2 { (160., 230.) } else { (140., 200.) });
+    let mut session = QuireSession::new();
+    session.import_pdf(Some("mixed.pdf"), pdf).unwrap();
+    for format in [ImpositionFormat::Folio, ImpositionFormat::Quarto] {
+        for scaling_mode in [ScalingMode::Original, ScalingMode::Fit] {
+            let settings = session
+                .set_imposition(
+                    1,
+                    ImpositionPatch {
+                        format: Some(format),
+                        scaling_mode: Some(scaling_mode),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let view = preview(
+                &mut session,
+                &settings.imposition,
+                ImpositionPreviewQuery::default(),
+            );
+            let out = session.impose_volume(1).unwrap();
+            near(settings.imposition_summary.page_scale, out.scale_factor);
+            near(view.summary.page_scale, out.scale_factor);
+        }
+    }
+}
+
+#[test]
+fn a_page_that_fits_its_cell_keeps_scale_one_unless_fit_mode_resizes_it() {
+    let scale = |format, scaling_mode, (w, h): (f64, f64)| {
+        let spec = ImpositionSpec {
+            format,
+            scaling_mode,
+            ..Default::default()
+        };
+        let query = ImpositionPreviewQuery {
+            source_page_w_mm: Some(w),
+            source_page_h_mm: Some(h),
+            upright_source: true,
+            ..Default::default()
+        };
+        let (cell_w, cell_h) = spec.cell_available_mm();
+        let summary = preview_imposition(&spec, &query).unwrap().summary;
+        (summary.page_scale, (cell_w / w).min(cell_h / h))
+    };
+    // An A5 page on an A4 folio fills its cell exactly; a smaller page keeps its size.
+    for page in [(148.5, 210.), (120., 180.)] {
+        let (kept, _) = scale(ImpositionFormat::Folio, ScalingMode::Original, page);
+        assert_eq!(kept, 1.0);
+    }
+    // Too big for the cell: both modes shrink to the tighter side.
+    let a5 = (148.5, 210.);
+    let (shrunk, ratio) = scale(ImpositionFormat::Quarto, ScalingMode::Original, a5);
+    assert!(shrunk < 1.0);
+    near(shrunk, ratio);
+    let (fit, ratio) = scale(ImpositionFormat::Quarto, ScalingMode::Fit, a5);
+    near(fit, ratio);
+    // Fit mode also enlarges a small page to its cell.
+    let (grown, ratio) = scale(ImpositionFormat::Folio, ScalingMode::Fit, (120., 180.));
+    assert!(grown > 1.0);
+    near(grown, ratio);
+}

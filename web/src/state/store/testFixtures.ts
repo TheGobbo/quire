@@ -147,6 +147,7 @@ export function makeTestVolumeSettings(): VolumeSettingsView {
       suggested_creep_mm: 0,
       effective_creep_mm: 0,
       creep_step_mm: 0,
+      page_scale: 1,
     },
     layout: {
       trim_width_mm: 140,
