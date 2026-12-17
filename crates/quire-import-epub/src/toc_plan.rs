@@ -320,50 +320,59 @@ impl TocPlan<'_> {
             .is_some_and(|s| s.count(Role::InText) > 0)
     }
 
-    /// The decision record for the finished tree.
+    /// The decision record for the finished tree. `heading_split` is what splitting a lone
+    /// chapter at its headings decided, when that ran: its split rule, levels, and heading
+    /// counts replace what the TOC or the spine files would report.
     pub(crate) fn decision(
         &self,
         tree: &[LiteraryNode],
-        split_at_headings: bool,
+        heading_split: Option<&StructureDecision>,
         untitled_chapters: usize,
         untitled_parts: usize,
         mut toc: TocResolution,
     ) -> StructureDecision {
         let (part_count, chapter_count) = count_nodes(tree);
         let level = |depth: usize| Some(u8::try_from(depth).unwrap_or(u8::MAX));
-        let (policy, split_rule, part_level, chapter_level, heading_counts) = match &self.structure
-        {
-            Some(s) => {
-                toc.in_text_entries = s.count(Role::InText);
-                toc.alias_entries = s.count(Role::Alias);
-                toc.dangling_entries += s.count(Role::Dangling);
-                toc.entries_over_limit += s.entries_over_limit;
-                toc.lone_chapter_unwrapped = s.lone_chapter_unwrapped;
-                let split_rule = if part_count > 0 {
-                    ImportSplitRule::EpubTocPartsAndChapters
-                } else {
-                    ImportSplitRule::EpubTocChapters
-                };
-                (
-                    s.applied_policy,
-                    split_rule,
-                    s.part_depth.and_then(level),
-                    level(s.chapter_depth),
-                    s.depth_counts,
-                )
-            }
-            None => (
-                StructurePolicy::Auto,
-                if split_at_headings {
-                    ImportSplitRule::HtmlHeadings
-                } else {
-                    ImportSplitRule::EpubSpineFiles
-                },
-                None,
-                None,
-                [0; 6],
-            ),
-        };
+        let (policy, mut split_rule, mut part_level, mut chapter_level, mut heading_counts) =
+            match &self.structure {
+                Some(s) => {
+                    toc.in_text_entries = s.count(Role::InText);
+                    toc.alias_entries = s.count(Role::Alias);
+                    toc.dangling_entries += s.count(Role::Dangling);
+                    toc.entries_over_limit += s.entries_over_limit;
+                    toc.lone_chapter_unwrapped = s.lone_chapter_unwrapped;
+                    let split_rule = if part_count > 0 {
+                        ImportSplitRule::EpubTocPartsAndChapters
+                    } else {
+                        ImportSplitRule::EpubTocChapters
+                    };
+                    (
+                        s.applied_policy,
+                        split_rule,
+                        s.part_depth.and_then(level),
+                        level(s.chapter_depth),
+                        s.depth_counts,
+                    )
+                }
+                None => (
+                    StructurePolicy::Auto,
+                    ImportSplitRule::EpubSpineFiles,
+                    None,
+                    None,
+                    [0; 6],
+                ),
+            };
+        let (mut dropped_empty_subheadings, mut dropped_empty_sections, mut preamble) =
+            (0, 0, PreambleDecision::None);
+        if let Some(split) = heading_split {
+            split_rule = split.split_rule;
+            part_level = split.part_level;
+            chapter_level = split.chapter_level;
+            heading_counts = split.heading_counts;
+            dropped_empty_subheadings = split.dropped_empty_subheadings;
+            dropped_empty_sections = split.dropped_empty_sections;
+            preamble = split.preamble;
+        }
         StructureDecision {
             policy,
             split_rule,
@@ -374,9 +383,9 @@ impl TocPlan<'_> {
             chapter_count,
             untitled_chapters,
             untitled_parts,
-            dropped_empty_subheadings: 0,
-            dropped_empty_sections: 0,
-            preamble: PreambleDecision::None,
+            dropped_empty_subheadings,
+            dropped_empty_sections,
+            preamble,
             toc: (toc != TocResolution::default()).then_some(toc),
         }
     }

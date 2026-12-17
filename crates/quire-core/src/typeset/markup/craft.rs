@@ -1,11 +1,9 @@
 //! Book-design styling shared by the chapter opener, running heads, and opening paragraph:
 //! letter case, the accent ink, derived chapter labels, and the opening lead-in.
 
-use std::collections::HashMap;
-
 use crate::model::{
-    ChapterLabelMode, ChapterLabelWord, LayoutSpec, LiteraryNode, NodeId, NodeKind, OpeningLeadIn,
-    OpeningLeadInStyle, TextCase, Work, primary_lang_subtag,
+    ChapterLabelMode, ChapterLabelWord, LayoutSpec, OpeningLeadIn, OpeningLeadInStyle, TextCase,
+    primary_lang_subtag,
 };
 use crate::typeset::fonts::FontRegistry;
 
@@ -102,24 +100,6 @@ fn to_roman(mut n: usize) -> String {
             n -= value;
         }
     }
-    out
-}
-
-/// 1-based position of every `Chapter` node in the work's reading order. Front matter, back
-/// matter, and containers are not counted, and the numbering runs across volumes so a split book
-/// keeps counting.
-pub(crate) fn chapter_ordinals(work: &Work) -> HashMap<NodeId, usize> {
-    fn walk(nodes: &[LiteraryNode], next: &mut usize, out: &mut HashMap<NodeId, usize>) {
-        for node in nodes {
-            if node.kind == NodeKind::Chapter {
-                *next += 1;
-                out.insert(node.id, *next);
-            }
-            walk(&node.children, next, out);
-        }
-    }
-    let mut out = HashMap::new();
-    walk(&work.tree, &mut 0, &mut out);
     out
 }
 
@@ -824,6 +804,7 @@ mod tests {
 
     #[test]
     fn the_label_line_and_the_untitled_chapter_title_share_one_word_per_language() {
+        use crate::model::NodeKind;
         use crate::model::work::localized_untitled_label;
         let layout = LayoutSpec {
             chapter_label_mode: ChapterLabelMode::LabeledNumber,

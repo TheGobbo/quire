@@ -3,22 +3,19 @@
 //! eligibility, and heading tracking all read it.
 
 use std::borrow::Cow;
-use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::export::{CraftPreset, MAX_PRESET_JSON_BYTES, PresetDropCapSpec};
 use crate::model::layout::BUNDLED_DEFAULT_FONT;
 use crate::model::{
-    AddedPage, Asset, AssetId, AssetStore, Block, Caption, ChapterLabelMode, DropCapStyle,
-    ImageSpec, Inline, LayoutSpec, LiteraryNode, NodeId, PhysicalBook, Project, ProjectSource,
-    Work, primary_lang_subtag,
+    AddedPage, Asset, AssetId, AssetStore, Block, Caption, ChapterLabelMode, ChapterNumbers,
+    DropCapStyle, ImageSpec, Inline, LayoutSpec, LiteraryNode, NodeId, PhysicalBook, Project,
+    ProjectSource, Work, primary_lang_subtag,
 };
 use crate::session::TypographyPatch;
 
 use super::fonts::FontRegistry;
-use super::markup::{
-    chapter_label, chapter_ordinals, escape_typst_string, resolve_end_page_lines_for_work,
-};
+use super::markup::{chapter_label, escape_typst_string, resolve_end_page_lines_for_work};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Script {
@@ -652,7 +649,7 @@ pub(crate) struct FontScanText<'a> {
     image_overrides: &'a BTreeMap<AssetId, ImageSpec>,
     artwork: SceneArtwork<'a>,
     ancestors: Option<HashMap<NodeId, Vec<(NodeId, &'a str)>>>,
-    ordinals: OnceCell<HashMap<NodeId, usize>>,
+    numbers: &'a ChapterNumbers,
 }
 
 impl<'a> FontScanText<'a> {
@@ -662,6 +659,7 @@ impl<'a> FontScanText<'a> {
         image_overrides: &'a BTreeMap<AssetId, ImageSpec>,
         dividers: bool,
         artwork: SceneArtwork<'a>,
+        numbers: &'a ChapterNumbers,
     ) -> Self {
         Self {
             work,
@@ -669,7 +667,7 @@ impl<'a> FontScanText<'a> {
             image_overrides,
             artwork,
             ancestors: dividers.then(|| work.resolved_ancestor_containers_map(titles)),
-            ordinals: OnceCell::new(),
+            numbers,
         }
     }
 
@@ -716,11 +714,10 @@ impl<'a> FontScanText<'a> {
         if layout.chapter_label_mode == ChapterLabelMode::None || self.opens_divider(node) {
             return None;
         }
-        let ordinals = self.ordinals.get_or_init(|| chapter_ordinals(self.work));
         chapter_label(
             layout,
             self.work.language_for(layout),
-            *ordinals.get(&node.id)?,
+            self.numbers.get(node.id)?,
             self.title(node),
         )
     }
@@ -2069,6 +2066,7 @@ mod tests {
                 &BTreeMap::new(),
                 &HashMap::new(),
                 &HashMap::new(),
+                &work.whole_work_chapter_numbers(),
             );
             let skipped = warnings
                 .iter()
@@ -2186,6 +2184,7 @@ mod tests {
                 &proj.image_overrides,
                 true,
                 super::SceneArtwork::Project(&proj.custom_assets),
+                &work_ref.whole_work_chapter_numbers(),
             ),
             &proj.volumes[0],
             &nodes,
@@ -2245,6 +2244,7 @@ mod tests {
                 &multi_proj.image_overrides,
                 true,
                 super::SceneArtwork::Project(&multi_proj.custom_assets),
+                &multi_work_ref.whole_work_chapter_numbers(),
             ),
             &multi_proj.volumes[0],
             &multi_nodes,
@@ -2456,6 +2456,7 @@ mod tests {
                                 &BTreeMap::new(),
                                 true,
                                 super::SceneArtwork::Prepared(&Default::default()),
+                                &work.whole_work_chapter_numbers(),
                             ),
                             &book,
                             &nodes,
@@ -2491,6 +2492,7 @@ mod tests {
                                 Some(reg),
                                 &BTreeSet::new(),
                                 false,
+                                &work.whole_work_chapter_numbers(),
                             )
                             .markup;
                             let cap_font = markup

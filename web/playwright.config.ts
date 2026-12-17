@@ -6,6 +6,10 @@ const defaultWorkers = Math.min(6, Math.max(2, Math.floor(os.cpus().length / 2))
 const workers = process.env.QUIRE_E2E_WORKERS
   ? Math.max(1, Number.parseInt(process.env.QUIRE_E2E_WORKERS, 10) || 1)
   : defaultWorkers;
+// A preview server already on this port is reused, whichever checkout started it. Give each
+// worktree that runs at the same time its own port, or the tests read another checkout's build.
+const previewPort = process.env.QUIRE_E2E_PORT || '4173';
+const previewURL = `http://127.0.0.1:${previewPort}`;
 
 export default defineConfig({
   testDir: './e2e',
@@ -32,7 +36,7 @@ export default defineConfig({
       name: 'browser-wasm',
       use: {
         ...devices['Desktop Chrome'],
-        baseURL: 'http://127.0.0.1:4173',
+        baseURL: previewURL,
       },
     },
     {
@@ -50,7 +54,7 @@ export default defineConfig({
       testMatch: /32-cross-engine-smoke\.spec\.ts/,
       use: {
         ...devices['Desktop Firefox'],
-        baseURL: 'http://127.0.0.1:4173',
+        baseURL: previewURL,
       },
     },
     {
@@ -58,14 +62,14 @@ export default defineConfig({
       testMatch: /32-cross-engine-smoke\.spec\.ts/,
       use: {
         ...devices['Desktop Safari'],
-        baseURL: 'http://127.0.0.1:4173',
+        baseURL: previewURL,
       },
     },
   ],
   webServer: [
     {
-      command: 'pnpm preview --host 127.0.0.1 --port 4173 --strictPort',
-      url: 'http://127.0.0.1:4173',
+      command: `pnpm preview --host 127.0.0.1 --port ${previewPort} --strictPort`,
+      url: previewURL,
       reuseExistingServer: !process.env.CI,
       timeout: 30_000,
     },

@@ -518,7 +518,7 @@ fn epub_export_round_trips_rich_corpus_hierarchy_heuristics_and_images() {
 #[test]
 fn epub_export_preserves_single_chapter_subheadings_vertical_rl_and_volume_scope() {
     // 1. Single-chapter book with h2..h6 aligned + unaligned subheadings must NOT be split by
-    //    `split_single_file_heading_chapters`, and VerticalRl + Rtl page direction must survive.
+    //    the lone-chapter heading split, and VerticalRl + Rtl page direction must survive.
     let single_work = Work {
         metadata: WorkMetadata {
             title: "縦書き単章".into(),

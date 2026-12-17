@@ -30,8 +30,8 @@ use crate::diagnostics::{
 };
 use crate::impose::ImpositionSpec;
 use crate::model::{
-    AddedPage, AssetId, AssetStore, ImageSpec, LayoutSpec, LiteraryNode, MM_TO_PT, NodeId,
-    PhysicalBook, TextCase, Work,
+    AddedPage, AssetId, AssetStore, ChapterNumbers, ImageSpec, LayoutSpec, LiteraryNode, MM_TO_PT,
+    NodeId, PhysicalBook, TextCase, Work,
 };
 
 pub use font_validate::{
@@ -569,6 +569,8 @@ pub struct CompileOptions<'a> {
     pub max_actual_pages_override: Option<usize>,
     /// Literary containers opened in an earlier physical volume whose half-title divider is suppressed here.
     pub continued_containers: &'a BTreeSet<NodeId>,
+    /// Chapter numbers for the whole project, so a left-out chapter takes no number.
+    pub chapter_numbers: &'a ChapterNumbers,
 }
 
 /// Compiles a `PhysicalBook` directly via embedded Rust `typst`, extracts exact
@@ -581,6 +583,7 @@ pub fn compile_book(
     imposition: &ImpositionSpec,
 ) -> Result<CompiledBook, TypesetError> {
     let continued = BTreeSet::new();
+    let numbers = work.whole_work_chapter_numbers();
     compile_book_with_options(
         work,
         book,
@@ -593,6 +596,7 @@ pub fn compile_book(
             memory_profile: MemoryProfile::Balanced,
             max_actual_pages_override: None,
             continued_containers: &continued,
+            chapter_numbers: &numbers,
         },
     )
 }
@@ -639,6 +643,7 @@ pub fn preview_chapter_window(
         page_offset,
         format,
         memory_profile,
+        &work.whole_work_chapter_numbers(),
         None,
     )
 }
@@ -675,6 +680,7 @@ pub(crate) fn preview_chapter_window_with_cache(
     page_offset: usize,
     format: PreviewFormat,
     memory_profile: MemoryProfile,
+    chapter_numbers: &ChapterNumbers,
     asset_cache: Option<&mut PreparedAssetCache>,
 ) -> Result<ChapterPreview, TypesetError> {
     if fonts.face_count() == 0 {
@@ -851,7 +857,8 @@ pub(crate) fn preview_chapter_window_with_cache(
         asset_cache,
     );
 
-    let display_title = work.resolved_node_title(node.id, work.language_for(&book.layout));
+    let display_title =
+        work.resolved_node_title(node.id, work.language_for(&book.layout), chapter_numbers);
     // Never spend preview pages on outer Volume/Part half-title dividers; preview the chapter itself.
     let zero_heading_tracking = volume_zero_heading_tracking(work, book)
         || display_title.chars().any(is_cursive_joining_char);
@@ -865,6 +872,7 @@ pub(crate) fn preview_chapter_window_with_cache(
         Some(fonts),
         &BTreeSet::new(),
         zero_heading_tracking,
+        chapter_numbers,
     );
     let world = QuireWorld::new_with_bytes(library, source.markup, fonts, virtual_files);
     let warned = typst::compile::<PagedDocument>(&world);
@@ -877,6 +885,7 @@ pub(crate) fn preview_chapter_window_with_cache(
         effective_image_overrides,
         &prepared_assets,
         &bad_assets,
+        chapter_numbers,
     );
     structured_warnings.extend(source.warnings);
     if was_truncated {
@@ -1044,6 +1053,7 @@ pub fn preview_divider_page(
         format,
         1,
         memory_profile,
+        &work.whole_work_chapter_numbers(),
         None,
     )
 }
@@ -1060,6 +1070,7 @@ pub(crate) fn preview_divider_page_with_cache(
     format: PreviewFormat,
     max_pages: usize,
     memory_profile: MemoryProfile,
+    chapter_numbers: &ChapterNumbers,
     asset_cache: Option<&mut PreparedAssetCache>,
 ) -> Result<ChapterPreview, TypesetError> {
     if fonts.face_count() == 0 {
@@ -1094,8 +1105,11 @@ pub(crate) fn preview_divider_page_with_cache(
         asset_cache,
     );
 
-    let container_display_title =
-        work.resolved_node_title(container.id, work.language_for(&book.layout));
+    let container_display_title = work.resolved_node_title(
+        container.id,
+        work.language_for(&book.layout),
+        chapter_numbers,
+    );
     let depth = (work.ancestor_containers(container.id).len() + 1).min(2);
     let zero_heading_tracking = volume_zero_heading_tracking(work, book)
         || container_display_title.chars().any(is_cursive_joining_char);
@@ -1109,6 +1123,7 @@ pub(crate) fn preview_divider_page_with_cache(
         Some(fonts),
         &BTreeSet::new(),
         zero_heading_tracking,
+        chapter_numbers,
     )
     .markup;
     emit_divider_page(
@@ -1256,6 +1271,7 @@ pub(crate) fn preview_special_page_with_cache(
         Some(fonts),
         &BTreeSet::new(),
         zero_heading_tracking,
+        &ChapterNumbers::default(),
     )
     .markup;
     let title = match kind {
@@ -1404,6 +1420,7 @@ pub(crate) fn preview_added_page_with_cache(
         Some(fonts),
         &BTreeSet::new(),
         zero_heading_tracking,
+        &ChapterNumbers::default(),
     )
     .markup;
     emit_added_page(
@@ -1642,6 +1659,7 @@ pub fn compile_document_with_library(
     imposition: &ImpositionSpec,
 ) -> Result<(PagedDocument, BookDiagnostics, Vec<String>), TypesetError> {
     let continued = BTreeSet::new();
+    let numbers = work.whole_work_chapter_numbers();
     compile_document_with_options(
         work,
         book,
@@ -1654,6 +1672,7 @@ pub fn compile_document_with_library(
             memory_profile: MemoryProfile::Balanced,
             max_actual_pages_override: None,
             continued_containers: &continued,
+            chapter_numbers: &numbers,
         },
     )
 }
@@ -1700,7 +1719,7 @@ fn compile_document_with_cache(
     }
 
     let node_map = work.node_map();
-    let resolved_titles = work.resolved_titles_for(&book.layout);
+    let resolved_titles = work.resolved_titles_for(&book.layout, options.chapter_numbers);
     let expanded_ids = crate::model::Work::expand_node_ids_with_map(&book.node_ids, &node_map)
         .unwrap_or_else(|_| book.node_ids.clone());
     let mut titles_by_id: HashMap<NodeId, String> = HashMap::with_capacity(expanded_ids.len());
@@ -1737,6 +1756,7 @@ fn compile_document_with_cache(
         Some(fonts),
         continued_containers,
         zero_heading_tracking,
+        options.chapter_numbers,
     );
     let world = QuireWorld::new_with_bytes(library, source.markup, fonts, virtual_files);
     let warned = typst::compile::<PagedDocument>(&world);
@@ -1750,6 +1770,7 @@ fn compile_document_with_cache(
         image_overrides,
         &prepared_assets,
         &bad_assets,
+        options.chapter_numbers,
     );
     structured_warnings.extend(source.warnings);
     structured_warnings.extend(
@@ -2811,6 +2832,7 @@ mod tests {
             None,
             &BTreeSet::new(),
             volume_zero_heading_tracking(&work, &vol1),
+            &work.whole_work_chapter_numbers(),
         )
         .markup;
         let rules_start = preview_markup
@@ -2907,6 +2929,7 @@ mod tests {
                 &BTreeMap::new(),
                 true,
                 super::SceneArtwork::Prepared(&Default::default()),
+                &work.whole_work_chapter_numbers(),
             ),
             &book,
             &nodes,
@@ -2927,5 +2950,151 @@ mod tests {
             "unloaded optional fonts must be filtered out of all_families: {:?}",
             stack.all_families
         );
+    }
+
+    /// The number a chapter heading prints: its label line, or the generated title of an untitled
+    /// chapter, which prints no separate label.
+    fn printed_chapter_numbers(markup: &str) -> Vec<usize> {
+        /// The markup from the start of `text` up to its closing bracket.
+        fn until_bracket(text: &str) -> &str {
+            text.split_once(']').map_or(text, |(inside, _)| inside)
+        }
+        fn trailing_number(text: &str) -> usize {
+            let digits: String = text.chars().filter(char::is_ascii_digit).collect();
+            digits
+                .parse()
+                .unwrap_or_else(|_| panic!("heading {text:?} prints no number"))
+        }
+        markup
+            .lines()
+            .filter(|line| line.starts_with("#heading(") && line.contains("<quire-chapter-heading"))
+            .map(|line| match line.split_once("supplement: [") {
+                Some((_, label)) => trailing_number(until_bracket(label)),
+                None => trailing_number(until_bracket(line.split_once(")[").expect("title").1)),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn printed_chapters_read_one_to_n_across_books_whatever_is_left_out() {
+        use crate::model::{ChapterLabelMode, NodeKind, Project};
+        crate::testkit::run_seeded("chapter_numbers_skip_left_out", 64, |_, rng| {
+            let mut next_id = 1u32;
+            let mut chapter = |rng: &mut crate::testkit::SeededRng| {
+                let id = NodeId(next_id);
+                next_id += 1;
+                LiteraryNode {
+                    id,
+                    kind: NodeKind::Chapter,
+                    // Untitled chapters print their number in the generated title instead.
+                    title: if rng.bool_pct(50) {
+                        String::new()
+                    } else {
+                        "The Storm".into()
+                    },
+                    blocks: vec![Block::paragraph(vec![Inline::Text("Text.".into())])],
+                    children: Vec::new(),
+                }
+            };
+            let mut tree = Vec::new();
+            for _ in 0..1 + rng.range(6) {
+                if rng.bool_pct(40) {
+                    let children = (0..1 + rng.range(3)).map(|_| chapter(rng)).collect();
+                    tree.push(LiteraryNode {
+                        id: NodeId(1000 + tree.len() as u32),
+                        kind: NodeKind::Part,
+                        title: String::new(),
+                        blocks: Vec::new(),
+                        children,
+                    });
+                } else {
+                    tree.push(chapter(rng));
+                }
+            }
+            let work = Work {
+                tree,
+                ..Default::default()
+            };
+            let mut project = Project::from_work(work.clone());
+            let mut template = project.volumes[0].clone();
+            template.layout.chapter_label_mode = ChapterLabelMode::LabeledNumber;
+            template.layout.language = Some("en".into());
+
+            // Leave out single chapters and whole parts, then split what prints into books.
+            let mut printed: Vec<NodeId> = Vec::new();
+            for node in &work.tree {
+                let part_left_out = !node.children.is_empty() && rng.bool_pct(25);
+                for leaf in work.expand_node_ids(&[node.id]).unwrap() {
+                    if !part_left_out && !rng.bool_pct(30) {
+                        printed.push(leaf);
+                    }
+                }
+            }
+            if printed.is_empty() {
+                printed.push(work.reading_order_nodes()[0].id);
+            }
+            let books = 1 + rng.range(printed.len().min(3));
+            let mut cuts: Vec<usize> = (1..printed.len()).collect();
+            rng.shuffle(&mut cuts);
+            let mut cuts: Vec<usize> = cuts.into_iter().take(books - 1).collect();
+            cuts.sort_unstable();
+            cuts.insert(0, 0);
+            cuts.push(printed.len());
+            project.volumes = cuts
+                .windows(2)
+                .enumerate()
+                .map(|(i, range)| PhysicalBook {
+                    id: i as u32 + 1,
+                    node_ids: printed[range[0]..range[1]].to_vec(),
+                    ..template.clone()
+                })
+                .collect();
+
+            let numbers = project.chapter_numbers();
+            let across = work.resolved_titles_across(&project.volumes);
+            let mut read = Vec::new();
+            for book in &project.volumes {
+                let nodes: Vec<&LiteraryNode> = book
+                    .node_ids
+                    .iter()
+                    .map(|id| work.find_node(*id).unwrap())
+                    .collect();
+                let markup = generate_typst_source_with_options(
+                    &work,
+                    book,
+                    &nodes,
+                    &HashMap::new(),
+                    &BTreeMap::new(),
+                    true,
+                    None,
+                    &project.containers_continued_in(book.id),
+                    false,
+                    &numbers,
+                )
+                .markup;
+                read.extend(printed_chapter_numbers(&markup));
+                // The Studio tree names each untitled chapter as the book prints it.
+                for node in &nodes {
+                    if node.title.is_empty() {
+                        assert_eq!(
+                            across[&node.id],
+                            format!("Chapter {}", numbers.get(node.id).unwrap())
+                        );
+                    }
+                }
+            }
+            assert_eq!(read, (1..=printed.len()).collect::<Vec<_>>());
+            // Parts follow the same rule: one with nothing in print takes no number.
+            let mut parts = 0;
+            for part in work.tree.iter().filter(|n| n.kind == NodeKind::Part) {
+                let label = if part.children.iter().any(|c| printed.contains(&c.id)) {
+                    parts += 1;
+                    format!("Part {parts}")
+                } else {
+                    "Part".into()
+                };
+                assert_eq!(across[&part.id], label);
+            }
+        });
     }
 }

@@ -162,9 +162,10 @@ test('merging by handle keeps an open rename with its original book', async ({ p
     await id(`split-rename-${book}`).click();
     await id(`split-book-${book}`).getByRole('textbox', { name: 'Book title' }).fill(name);
   };
+  // Focus stays in the bar, on the handle that took the deleted one's place.
   const merge = async (key: string) => {
     await id('split-handle-2').press(key);
-    await expect(id('split-book-1')).toBeFocused();
+    await expect(id('split-handle-2')).toBeFocused();
   };
   await rename(4, 'Final folio');
   await merge('Delete');

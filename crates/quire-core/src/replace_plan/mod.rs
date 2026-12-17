@@ -14,7 +14,9 @@ use crate::diagnostics::StructuredWarning;
 use crate::error::SessionError;
 use crate::importer::StructurePolicy;
 use crate::importer::postprocess::collapse_ws;
-use crate::model::{Asset, AssetId, Block, ImageSpec, LiteraryNode, PhysicalBook, Project, Work};
+use crate::model::{
+    Asset, AssetId, Block, ImageSpec, LiteraryNode, NodeId, PhysicalBook, Project, Work,
+};
 
 pub(crate) const MAX_DISPLAY_ITEMS: usize = 50;
 
@@ -263,6 +265,16 @@ pub(crate) struct ReplacePlanRequest {
     pub(crate) max_undo_asset_bytes: usize,
 }
 
+/// Titles of the incoming manuscript, numbered as a fresh import of it prints.
+pub(crate) fn incoming_titles(project: &Project, incoming: &Work) -> HashMap<NodeId, String> {
+    let printed = incoming.default_book_node_ids().into_iter().collect();
+    let numbers = incoming.chapter_numbers(&printed);
+    match project.volumes.first() {
+        Some(vol) => incoming.resolved_titles_for(&vol.layout, &numbers),
+        None => incoming.resolved_titles_for(&Default::default(), &numbers),
+    }
+}
+
 /// Pure planning entry point: runs `nodes -> volumes -> assets -> occurrences -> validate`.
 pub(crate) fn build_replace_plan(
     project: &Project,
@@ -281,7 +293,9 @@ pub(crate) fn build_replace_plan(
         ..Default::default()
     };
 
-    let old_resolved = old_work.resolved_titles();
+    // The old side reads as the Studio tree names it. The incoming side is numbered as a fresh
+    // import of it prints, which no match decision changes, so review row ids stay stable.
+    let old_resolved = old_work.resolved_titles_across(&project.volumes);
     let mut hashes = AssetHashCaches::default();
     let node_map = nodes::plan_nodes(
         project,
@@ -299,6 +313,17 @@ pub(crate) fn build_replace_plan(
         &node_map,
         &mut report,
     );
+    // Added chapters read as the tree will name them once the plan applies.
+    let planned_titles = incoming.resolved_titles_across(&planned_volumes);
+    for leaf in incoming.reading_order_nodes() {
+        if !node_map.matched_leaves.contains(&leaf.id) {
+            push_capped(
+                &mut report.added_chapters,
+                &mut report.added_chapters_omitted,
+                planned_titles[&leaf.id].clone(),
+            );
+        }
+    }
     let asset_mig = assets::plan_assets(
         project,
         old_work,

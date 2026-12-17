@@ -68,4 +68,4 @@ Stab binding, overcast, Keith Smith single-sheet structures, and screw-post bind
 leaves through the inner margin, not through a fold. Print the Reading PDF duplex and trim to
 the leaf. Widen the **Inner** margin (Typeset) by the depth the holes or posts take, so text
 clears them: about 10 to 15 mm for stab holes, 15 to 20 mm for screw posts, a few mm for
-overcasting. Quire prints no punching guide for these yet (see [TODO.md](../TODO.md)).
+overcasting. Quire prints no punching guide for these yet (see [IDEAS.md](IDEAS.md)).

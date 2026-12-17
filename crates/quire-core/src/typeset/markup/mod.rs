@@ -24,9 +24,9 @@ use crate::model::bounds::{
 };
 use crate::model::{
     AddedPage, AddedPageKind, AddedPagePosition, AddedPageStart, AssetId, Block, Caption,
-    ChapterHeadingOrnamentPosition, ChapterHeadingStyle, ChapterLabelMode, ChapterStart,
-    DropCapStyle, ImageAlignment, ImagePlacement, ImageRotation, ImageSpec, Inline, LayoutSpec,
-    LiteraryNode, MM_TO_PT, NodeId, OpeningLeadIn, OpeningLeadInStyle, PageArtworkFit,
+    ChapterHeadingOrnamentPosition, ChapterHeadingStyle, ChapterLabelMode, ChapterNumbers,
+    ChapterStart, DropCapStyle, ImageAlignment, ImagePlacement, ImageRotation, ImageSpec, Inline,
+    LayoutSpec, LiteraryNode, MM_TO_PT, NodeId, OpeningLeadIn, OpeningLeadInStyle, PageArtworkFit,
     PageArtworkFraming, PageDirection, PageNumberPosition, PhysicalBook, RunningHeadRecto,
     TextAlign, TextCase, TextDirection, TocStyle, Work, has_visible_text, is_verse_paragraph,
     primary_lang_subtag, split_inline_lines, trim_blank_edge_lines, typst_lang,
@@ -45,10 +45,10 @@ pub(crate) use assets::{
     prepare_virtual_assets_with_prefix,
 };
 use assets::{format_framed_image_box, format_page_art_content};
+pub(super) use craft::chapter_label;
 use craft::{
     Opening, SmallCaps, accent_paint, case_expr, fill_arg, rule_stroke, small_caps_preamble,
 };
-pub(super) use craft::{chapter_label, chapter_ordinals};
 pub use drop_cap::chapter_opening_letter;
 use drop_cap::render_opening;
 pub(crate) use drop_cap::{opening_letter, printed_initial};
@@ -260,6 +260,7 @@ pub fn generate_typst_source(
         None,
         &BTreeSet::new(),
         zero_heading_tracking,
+        &work.whole_work_chapter_numbers(),
     )
     .markup
 }
@@ -337,6 +338,7 @@ pub(crate) fn generate_typst_source_with_options(
     fonts: Option<&FontRegistry>,
     continued_containers: &BTreeSet<NodeId>,
     zero_heading_tracking: bool,
+    chapter_numbers: &ChapterNumbers,
 ) -> VolumeSource {
     // Determine whether this book spans literary containers (Volume / Part / Book).
     // When containers exist, they print as divider pages at heading level 1..depth,
@@ -344,10 +346,13 @@ pub(crate) fn generate_typst_source_with_options(
     // Single-chapter or empty-node previews skip resolving titles across the entire work.
     let lang = work.language_for(&book.layout);
     let resolved_titles: HashMap<NodeId, String> = if emit_dividers || nodes.len() > 1 {
-        work.resolved_titles_for(&book.layout)
+        work.resolved_titles_for(&book.layout, chapter_numbers)
     } else if let Some(single) = nodes.first() {
         let mut map = HashMap::with_capacity(1);
-        map.insert(single.id, work.resolved_node_title(single.id, lang));
+        map.insert(
+            single.id,
+            work.resolved_node_title(single.id, lang, chapter_numbers),
+        );
         map
     } else {
         HashMap::new()
@@ -358,6 +363,7 @@ pub(crate) fn generate_typst_source_with_options(
         image_overrides,
         emit_dividers,
         super::SceneArtwork::Prepared(prepared_assets),
+        chapter_numbers,
     );
     let font_stack = resolve_volume_font_stack(&text, book, nodes, fonts, &[]);
     let l: &LayoutSpec = &font_stack.printed_layout;

@@ -523,14 +523,16 @@
   flex-shrink: 0;
 }
 
-.estPagesBtn {
-  border: 0;
-  padding: 0;
-  background: transparent;
+.estPages {
   color: var(--q-accent);
   font-family: var(--q-font-ui);
   font-size: var(--q-text-xs);
   cursor: help;
+}
+
+/* A grid cell that groups a row's flex items without a box of its own. */
+.cell {
+  display: contents;
 }
 
 .editInlineRow {

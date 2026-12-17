@@ -1,4 +1,5 @@
-use crate::model::{Block, Inline, LiteraryNode, NodeId, NodeKind, Work};
+use crate::importer::outline::{extract_footnotes, split_heading_title_and_footnotes};
+use crate::model::{Block, Inline, NodeKind};
 
 pub fn normalize_inlines(mut inlines: Vec<Inline>) -> Vec<Inline> {
     if let Some(Inline::Text(first)) = inlines.first_mut() {
@@ -31,24 +32,22 @@ pub fn strip_leading_list_bullet(inlines: &mut Vec<Inline>) {
     inlines.retain(|i| !matches!(i, Inline::Text(s) if s.is_empty()));
 }
 
+/// The text a heading or short paragraph shows as a title: its words without its notes, the
+/// rule [`split_heading_title_and_footnotes`] gives every heading that becomes a title.
 pub fn block_heading_plain_text(block: &Block, max_paragraph_chars: usize) -> Option<String> {
     match block {
-        Block::Heading { content, .. } => {
-            let mut h = String::new();
-            for i in content {
-                i.plain_text(&mut h);
-            }
-            Some(h)
-        }
+        Block::Heading { content, .. } => Some(split_heading_title_and_footnotes(content).0),
         Block::Paragraph { content, .. } => {
-            let mut h = String::new();
-            for i in content {
-                i.plain_text(&mut h);
-            }
-            (h.chars().count() <= max_paragraph_chars).then_some(h)
+            let title = split_heading_title_and_footnotes(content).0;
+            (title.chars().count() <= max_paragraph_chars).then_some(title)
         }
         _ => None,
     }
+}
+
+/// The title text of heading `content`, without its notes.
+fn heading_title_text(content: &[Inline]) -> String {
+    split_heading_title_and_footnotes(content).0
 }
 
 pub fn looks_like_section_heading(title: &str) -> bool {
@@ -123,10 +122,7 @@ pub fn duplicate_leading_heading_range(
                 || heading_matches_numbered_title_suffix(&norm_title, &first));
         if is_exact || is_label_variant || is_heading_suffix {
             if let Some(Block::Heading { content, .. }) = blocks.get(1) {
-                let mut h = String::new();
-                for i in content {
-                    i.plain_text(&mut h);
-                }
+                let h = heading_title_text(content);
                 let norm_next = normalize_heading_compare(&h);
                 if !norm_next.is_empty()
                     && (norm_next == norm_title
@@ -150,10 +146,7 @@ pub fn duplicate_leading_heading_range(
         && idx > 0
         && let Block::Heading { content, .. } = &blocks[idx]
     {
-        let mut h = String::new();
-        for i in content {
-            i.plain_text(&mut h);
-        }
+        let h = heading_title_text(content);
         let norm_h = normalize_heading_compare(&h);
         if !norm_h.is_empty()
             && (norm_h == norm_title
@@ -169,9 +162,33 @@ pub fn duplicate_leading_heading_range(
 
 pub fn strip_duplicate_leading_heading(mut blocks: Vec<Block>, title: &str) -> Vec<Block> {
     if let Some(range) = duplicate_leading_heading_range(&blocks, title) {
-        blocks.drain(range);
+        remove_title_repeat(&mut blocks, range);
     }
     blocks
+}
+
+/// Removes the blocks in `range` that repeat a node's title, keeping their notes in a paragraph
+/// in their place, as the Outline builder keeps the notes of a heading that becomes a title.
+/// Returns whether that paragraph was inserted.
+pub fn remove_title_repeat(blocks: &mut Vec<Block>, range: std::ops::Range<usize>) -> bool {
+    let notes: Vec<Inline> = blocks[range.clone()]
+        .iter()
+        .flat_map(|b| match b {
+            Block::Heading { content, .. } | Block::Paragraph { content, .. } => {
+                extract_footnotes(content)
+            }
+            _ => Vec::new(),
+        })
+        .collect();
+    let keeps_notes = !notes.is_empty();
+    blocks.splice(
+        range,
+        keeps_notes.then_some(Block::Paragraph {
+            content: notes,
+            align: None,
+        }),
+    );
+    keeps_notes
 }
 
 pub fn heading_matches_numbered_title_suffix(norm_heading: &str, toc_title: &str) -> bool {
@@ -273,159 +290,6 @@ pub fn normalize_heading_compare(s: &str) -> String {
         })
         .collect();
     collapse_ws(&unified).to_lowercase()
-}
-
-/// Splits a single-file EPUB whose entire prose landed in one `NodeKind::Chapter` node
-/// (because the TOC had no fragment anchors) on `<h2>` headings (or `<h1>` if <2 `<h2>`s).
-/// Multi-chapter EPUBs (`chapter_count != 1`) are left completely untouched so subheadings
-/// inside normal chapters are never falsely split.
-///
-/// `heading_lead_images[i]` lists the blocks of `work.tree[i]` that are images sitting inside
-/// the heading right after them (`<h2><img/>Title</h2>`). A split takes them into the chapter
-/// of that heading. Any other image before a heading stays at the end of the previous chapter.
-pub fn split_single_file_heading_chapters(work: &mut Work, heading_lead_images: &[Vec<usize>]) {
-    let chapter_positions: Vec<usize> = work
-        .tree
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, n)| {
-            (n.kind == NodeKind::Chapter && n.children.is_empty()).then_some(idx)
-        })
-        .collect();
-    if chapter_positions.len() != 1 {
-        return;
-    }
-
-    let target_idx = chapter_positions[0];
-    let find_split_indices = |blocks: &[Block], target_level: u8| -> Vec<usize> {
-        blocks
-            .iter()
-            .enumerate()
-            .filter_map(|(i, b)| match b {
-                Block::Heading { level, content, .. } if *level == target_level => {
-                    let mut h = String::new();
-                    for inl in content {
-                        inl.plain_text(&mut h);
-                    }
-                    (!collapse_ws(&h).is_empty()).then_some(i)
-                }
-                _ => None,
-            })
-            .collect()
-    };
-
-    let split_indices = {
-        let blocks = &work.tree[target_idx].blocks;
-        let h2 = find_split_indices(blocks, 2);
-        if h2.len() >= 2 {
-            h2
-        } else {
-            let h1 = find_split_indices(blocks, 1);
-            if h1.len() >= 2 { h1 } else { return }
-        }
-    };
-
-    // A chapter slice starts at its heading, or at the first image that opens that heading.
-    let blocks_len = work.tree[target_idx].blocks.len();
-    let mut is_lead_image = vec![false; blocks_len];
-    if let Some(indices) = heading_lead_images.get(target_idx) {
-        for &idx in indices {
-            if let Some(slot) = is_lead_image.get_mut(idx) {
-                *slot = true;
-            }
-        }
-    }
-    let slice_start = |heading_idx: usize| {
-        let mut start = heading_idx;
-        while start > 0 && is_lead_image[start - 1] {
-            start -= 1;
-        }
-        start
-    };
-
-    // Require at least 2 heading slices to contain actual non-heading body blocks so a
-    // bare list of headings / TOC outline is never shattered into empty chapters.
-    let blocks_ref = &work.tree[target_idx].blocks;
-    let substantive_slices = split_indices
-        .iter()
-        .enumerate()
-        .filter(|(k, start)| {
-            let end = split_indices
-                .get(k + 1)
-                .map_or(blocks_ref.len(), |next| slice_start(*next));
-            blocks_ref[*start + 1..end]
-                .iter()
-                .any(|b| !matches!(b, Block::Heading { .. }))
-        })
-        .count();
-    if substantive_slices < 2 {
-        return;
-    }
-
-    let original = work.tree.remove(target_idx);
-    let mut blocks = original.blocks;
-    let mut replacement: Vec<LiteraryNode> = Vec::with_capacity(split_indices.len() + 1);
-
-    // Slice from back to front using `split_off` so zero blocks are cloned.
-    let mut tail_slices: Vec<(String, Vec<Block>)> = Vec::with_capacity(split_indices.len());
-    for &heading_idx in split_indices.iter().rev() {
-        let start = slice_start(heading_idx);
-        let lead_count = heading_idx - start;
-        let mut chunk = blocks.split_off(start);
-        let heading_block = chunk.remove(lead_count);
-        let heading_title = collapse_ws(&heading_block.plain_text());
-        let body = chunk.split_off(lead_count);
-        chunk.extend(strip_duplicate_leading_heading(body, &heading_title));
-        tail_slices.push((heading_title, chunk));
-    }
-    tail_slices.reverse();
-
-    // Handle preamble blocks appearing before the first split heading.
-    if !blocks.is_empty() {
-        let preamble_title = match blocks.first() {
-            Some(Block::Heading { .. }) => {
-                let t = collapse_ws(&blocks[0].plain_text());
-                if !t.is_empty() { t } else { original.title }
-            }
-            _ => original.title,
-        };
-        let (preamble_kind, _) =
-            crate::importer::outline::classify_preamble_kind(&blocks, &preamble_title);
-        let cleaned_pre = strip_duplicate_leading_heading(blocks, &preamble_title);
-        if !cleaned_pre.is_empty() {
-            replacement.push(LiteraryNode {
-                id: NodeId(0),
-                kind: preamble_kind,
-                title: preamble_title,
-                blocks: cleaned_pre,
-                children: Vec::new(),
-            });
-        }
-    }
-
-    for (title, sec_blocks) in tail_slices {
-        let kind = classify_node("", &title, false);
-        replacement.push(LiteraryNode {
-            id: NodeId(0),
-            kind,
-            title,
-            blocks: sec_blocks,
-            children: Vec::new(),
-        });
-    }
-
-    work.tree.splice(target_idx..target_idx, replacement);
-
-    // Re-number node IDs sequentially in tree order.
-    fn assign_ids(nodes: &mut [LiteraryNode], next: &mut u32) {
-        for n in nodes {
-            n.id = NodeId(*next);
-            *next += 1;
-            assign_ids(&mut n.children, next);
-        }
-    }
-    let mut seq = 1u32;
-    assign_ids(&mut work.tree, &mut seq);
 }
 
 /// Recognizes standalone typographic scene-break paragraphs such as `* * *`, `***`,
@@ -772,58 +636,6 @@ mod tests {
                 "{back_path} must classify as BackMatter"
             );
         }
-    }
-
-    #[test]
-    fn single_file_heading_split_assigns_lead_images_across_large_chapter_count() {
-        use super::split_single_file_heading_chapters;
-        use crate::model::{AssetId, Block, Inline, LiteraryNode, NodeId, NodeKind, Work};
-
-        const CHAPTERS: usize = 2_500;
-        let mut blocks = Vec::with_capacity(CHAPTERS * 3);
-        let mut lead_images = Vec::with_capacity(CHAPTERS);
-        for i in 0..CHAPTERS {
-            lead_images.push(blocks.len());
-            blocks.push(Block::Image {
-                asset_id: AssetId(format!("img-{i}.png")),
-                alt: format!("Ornament {i}"),
-                caption: None,
-            });
-            blocks.push(Block::Heading {
-                level: 2,
-                content: vec![Inline::Text(format!("Chapter {}", i + 1))],
-                align: None,
-            });
-            blocks.push(Block::paragraph(vec![Inline::Text(format!(
-                "Body of chapter {}.",
-                i + 1
-            ))]));
-        }
-        let mut work = Work {
-            tree: vec![LiteraryNode {
-                id: NodeId(1),
-                kind: NodeKind::Chapter,
-                title: "Whole Book".into(),
-                blocks,
-                children: Vec::new(),
-            }],
-            ..Work::default()
-        };
-
-        split_single_file_heading_chapters(&mut work, &[lead_images]);
-
-        assert_eq!(work.tree.len(), CHAPTERS);
-        assert_eq!(work.tree[0].title, "Chapter 1");
-        assert!(matches!(
-            &work.tree[0].blocks[0],
-            Block::Image { asset_id, .. } if asset_id.0 == "img-0.png"
-        ));
-        assert_eq!(work.tree[0].blocks[1].plain_text(), "Body of chapter 1.");
-        assert_eq!(work.tree[CHAPTERS - 1].title, format!("Chapter {CHAPTERS}"));
-        assert!(matches!(
-            &work.tree[CHAPTERS - 1].blocks[0],
-            Block::Image { asset_id, .. } if asset_id.0 == format!("img-{}.png", CHAPTERS - 1)
-        ));
     }
 
     #[test]
