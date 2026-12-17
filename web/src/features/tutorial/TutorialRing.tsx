@@ -1,5 +1,5 @@
 import { type RefObject, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import { useStudioShallow } from '@/state/studioStore';
+import { useStudioSelector } from '@/state/studioStore';
 import {
   dialogExitButton,
   isDialogPlaceholder,
@@ -11,7 +11,7 @@ import {
 import { prefersReducedMotion } from './confetti';
 import { topModalDialog } from './dialogPresence';
 import { fitRing, RING_REPEAT_MS, reachable, useRingRepeat } from './ringFit';
-import { RING_EXIT, type RingEnv, type TutorialRow, type TutorialSlice, tutorialSlice } from './steps';
+import { RING_EXIT, type RingEnv, type TutorialRow, type TutorialSlice } from './steps';
 import { useTutorial } from './TutorialRuntime';
 import { RingFrame } from './tutorialView';
 import styles from './Tutorial.module.css';
@@ -482,14 +482,13 @@ export function TutorialRing() {
   const {
     step, index, state, ringOn, returnToSheet, arrivalKey, orientation, nextCue, locate, cues, ringEnv, onRingFound,
   } = useTutorial();
-  const slice = useStudioShallow(tutorialSlice);
   const row = ringOn && step ? (step.rows[state.latched] ?? null) : null;
   const targets = returnToSheet ? ['phone-return-back']
     : !nextCue ? (row ? cues.flatMap((cue) => (cue.target ? [cue.target] : [])) : [])
     : state.tuneChapter ? [`override-tune-${state.tuneChapter.node_id}`, 'next'] : ['next'];
   const key = ringOn && targets.length ? `${arrivalKey}:${orientation ?? state.latched}:${targets.join(' ')}` : null;
   const locating = useLocate(locate, key);
-  const running = !returnToSheet && !nextCue && row !== null && commandRunning(row, slice, ringEnv);
+  const running = useStudioSelector((s) => !returnToSheet && !nextCue && row !== null && commandRunning(row, s, ringEnv));
   const ringRef = useRef<HTMLDivElement | null>(null);
   const targetRef = useRef<Element | null>(null);
   // The ring keeps its target scrolled into view inside its own scroller (a dialog that opens
