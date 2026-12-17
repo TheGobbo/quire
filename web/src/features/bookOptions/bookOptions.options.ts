@@ -830,7 +830,7 @@ export function buildBookOptionsSections(
           options: [
             { value: 'bottom_center', label: t('typeset.pageNumberBottomCenter') },
             { value: 'bottom_outer', label: t('typeset.pageNumberBottomOuter') },
-            { value: 'top_outer', label: t('typeset.pageNumberTopOuter'), hint: t('bookOpt.pageNumberTopOuterHint') },
+            { value: 'top_outer', label: t('typeset.pageNumberTopOuter'), note: t('bookOpt.pageNumberTopOuterHint') },
           ],
         },
       ],
