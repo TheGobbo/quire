@@ -1108,12 +1108,20 @@ function inspectRibbon(page: Page, tab: string) {
       .filter((el) => !el.parentElement!.closest(selector) && el.getClientRects().length > 0);
     const name = (el: HTMLElement) =>
       el.dataset.testid ?? el.querySelector('[data-testid]')?.getAttribute('data-testid') ?? el.textContent ?? '';
-    const boxes = controls.map((el) => ({ name: name(el), el, box: el.getBoundingClientRect() }));
+    const frame = panel.getBoundingClientRect();
+    const boxes = controls.map((el) => {
+      const full = el.getBoundingClientRect();
+      const view = el.closest('[data-q-slot="ribbon-track"]')?.getBoundingClientRect() ?? frame;
+      // Only what shows counts: the track clips a control scrolled past its edge.
+      const box = { left: Math.max(full.left, view.left), right: Math.min(full.right, view.right), top: full.top, bottom: full.bottom };
+      const shown = box.right - box.left > 1;
+      const whole = full.left >= view.left - 1 && full.right <= view.right + 1;
+      return { name: name(el), box, shown, whole };
+    });
     const overlaps: string[] = [];
     boxes.forEach((a, i) => {
       for (const b of boxes.slice(i + 1)) {
-        // What has scrolled out of the track lies under the output group, where nobody sees it.
-        if (a.el.closest('[data-q-slot="ribbon-track"]') !== b.el.closest('[data-q-slot="ribbon-track"]')) continue;
+        if (!a.shown || !b.shown) continue;
         const across = Math.min(a.box.right, b.box.right) - Math.max(a.box.left, b.box.left);
         const down = Math.min(a.box.bottom, b.box.bottom) - Math.max(a.box.top, b.box.top);
         if (across > 1 && down > 1) overlaps.push(`${a.name} / ${b.name}`);
@@ -1136,11 +1144,7 @@ function inspectRibbon(page: Page, tab: string) {
       }
       return [];
     });
-    const frame = panel.getBoundingClientRect();
-    const inView = boxes.filter(({ el, box }) => {
-      const view = el.closest('[data-q-slot="ribbon-track"]')?.getBoundingClientRect() ?? frame;
-      return box.left >= view.left - 1 && box.right <= view.right + 1;
-    });
+    const inView = boxes.filter((b) => b.whole);
     return { all: boxes.map((b) => b.name), inView: inView.map((b) => b.name), overlaps, spilled };
   });
 }
@@ -1157,6 +1161,7 @@ for (const viewport of [{ width: 1366, height: 768 }, { width: 1024, height: 768
       await settle();
       const next = panel.locator('[data-q-slot="ribbon-scroll-next"]');
       const seen = new Set<string>();
+      let lastScroll = -1;
       for (;;) {
         const now = await inspectRibbon(page, tab);
         expect(now.overlaps, `${tab}: controls that overlap`).toEqual([]);
@@ -1166,6 +1171,10 @@ for (const viewport of [{ width: 1366, height: 768 }, { width: 1024, height: 768
           expect(now.all.filter((name) => !seen.has(name)), `${tab}: never in view`).toEqual([]);
           break;
         }
+        // An arrow that no longer moves the track would loop forever: fail on it instead.
+        const scroll = await track.evaluate((el) => Math.abs(el.scrollLeft));
+        expect(scroll, `${tab}: the scroll arrow moves the track`).toBeGreaterThan(lastScroll);
+        lastScroll = scroll;
         await next.click();
         await settle();
       }
