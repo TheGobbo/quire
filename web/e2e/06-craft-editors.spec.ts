@@ -1064,6 +1064,8 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await expect(page.getByRole('option', { name: 'Quire Book Serif' })).toHaveCount(0);
     await page.getByRole('option', { name: 'Quire Test Serif' }).click();
     await expect(page.getByTestId('select-font-family')).toContainText('Quire Test Serif');
+    // Removal refuses until the font choice, this book's first edit, has reached the engine.
+    await expect(page.getByTestId('btn-undo')).toBeEnabled();
 
     await page.getByTestId('ribbon-tab-file').click();
     await page.getByTestId('ribbon-manage-assets').click();
