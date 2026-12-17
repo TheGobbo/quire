@@ -1,4 +1,5 @@
 import {
+  ADDED_KIND_LABEL_KEYS,
   formatImportSplitRule,
   formatSourceFormatLabel,
   formatStructuredWarning,
@@ -30,16 +31,19 @@ import type {
 } from '@/client/types';
 import type { I18nContextValue } from '@/i18n';
 import { chapterLocation, nodeDisplayTitle } from '@/state/structureTree';
-import type { ExportPreflightDelivery, InspectorPrintReport } from '@/state/store/types';
+import type { ExportPreflightDelivery, InspectorPrintReport, PageDesignTarget } from '@/state/store/types';
 import type { RibbonTabId } from '@/state/studioStore';
 
-export interface GuidedWarningAction {
+export type GuidedWarningAction = {
   label: string;
   tab: RibbonTabId;
   selector: string;
   beaconLabel: string;
-  dialog?: 'imposeOptions' | 'bookOptions' | 'assets' | 'signatures' | 'replaceSource';
-}
+} & (
+  | { dialog?: 'imposeOptions' | 'bookOptions' | 'assets' | 'signatures' | 'replaceSource' }
+  /** Book Pages opens on `bookPage`. */
+  | { dialog: 'bookPages'; bookPage: PageDesignTarget }
+);
 
 export interface ParsedWarning {
   text: string;
@@ -124,6 +128,15 @@ export function warningActionsFor(
       return guided(imposeOption(t('impose.scalingMode'), 'select-scaling-mode'));
     case 'vertical_writing_fallback':
       return guided(pageDirection());
+    case 'line_overflow':
+      if (warn.detail?.kind === 'added_page_text_overflow') {
+        const label = t(ADDED_KIND_LABEL_KEYS[warn.detail.page_kind]);
+        return guided({
+          label, tab: 'edit', selector: '[data-testid="page-design-added-text"]', beaconLabel: label,
+          dialog: 'bookPages', bookPage: { kind: 'added_page', id: warn.detail.added_page_id },
+        });
+      }
+      return guided();
     case 'chapter_folio_overlap':
       return guided(
         bookOption(t('errors.field.chapterTitleSize'), 'input-chapter-title-size'),
@@ -677,7 +690,10 @@ export function exportPreflightEngineWarnings(
 /** Keep the same groups as a full export, narrowing a reprint to its own signature. */
 function imposedWarningForDelivery(warning: InspectorWarning, delivery?: ExportPreflightDelivery): InspectorWarning[] {
   const { detail } = warning;
-  if (detail?.kind === 'text_outside_trim' || detail?.kind === 'chapter_folio_overlap') {
+  if (
+    detail?.kind === 'text_outside_trim' || detail?.kind === 'chapter_folio_overlap'
+    || detail?.kind === 'added_page_text_overflow'
+  ) {
     return includesSignature(detail.signatures, delivery) ? [warning] : [];
   }
   if (delivery?.type !== 'signature') return [warning];

@@ -49,6 +49,12 @@ const MEASURED: [InspectorWarning, { title: string; brief: string; quote?: strin
     warn({ kind: 'line_overflow', page: 4, overflow_mm: 12, clipped: true, side: 'right', snippet: 'wide' }, 'line_overflow'),
     { title: 'Text overflow', brief: '12.0 mm past the right margin and cut off', quote: 'wide' },
   ],
+  [
+    warn({
+      kind: 'added_page_text_overflow', added_page_id: 'p1', page_kind: 'epigraph', sample: 'And then', signatures: [],
+    }, 'line_overflow'),
+    { title: 'Epigraph', brief: 'Too long for its page', quote: 'And then' },
+  ],
 ];
 
 it('names the setting to change and gives the measurement in a few words', () => {

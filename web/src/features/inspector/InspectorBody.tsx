@@ -129,6 +129,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     selectVolume,
     setBookOptionsOpen,
     setReplaceSourceOpen,
+    setPageDesignTarget,
     setRibbonTab,
     pulseSpotlight,
     openSplitEditor,
@@ -175,6 +176,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     selectVolume: s.selectVolume,
     setBookOptionsOpen: s.setBookOptionsOpen,
     setReplaceSourceOpen: s.setReplaceSourceOpen,
+    setPageDesignTarget: s.setPageDesignTarget,
     setRibbonTab: s.setRibbonTab,
     pulseSpotlight: s.pulseSpotlight,
     openSplitEditor: s.openSplitEditor,
@@ -548,6 +550,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
       if (act.dialog === 'signatures') setSignaturesDialogOpen(true);
       else if (act.dialog === 'bookOptions') setBookOptionsOpen(true);
       else if (act.dialog === 'replaceSource') setReplaceSourceOpen(true);
+      else if (act.dialog === 'bookPages') setPageDesignTarget(act.bookPage);
       else setAssetsOpen(true);
       pulseSpotlight(act.selector, act.beaconLabel);
     } else {
