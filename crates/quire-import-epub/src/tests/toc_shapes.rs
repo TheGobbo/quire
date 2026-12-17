@@ -1,8 +1,9 @@
 //! Chapter boundaries from the table of contents, checked on small synthetic EPUBs of each TOC
 //! shape real books use, plus a seeded generator over random TOC trees.
 
-use quire_core::diagnostics::WarningDetail;
+use quire_core::diagnostics::{ImportSplitRule, WarningDetail};
 use quire_core::importer::StructurePolicy;
+use quire_core::importer::outline::split_heading_title_and_footnotes;
 use quire_core::model::{Block, Inline, LiteraryNode, NodeKind, Work};
 use quire_core::testkit::{SeededRng, run_seeded};
 
@@ -228,21 +229,39 @@ fn inline_text(inlines: &[Inline]) -> String {
     out
 }
 
+/// The words `inlines` show, a note's words included, without the brackets plain text puts
+/// around a note.
+fn inline_words(inlines: &[Inline], out: &mut Vec<String>) {
+    for inline in inlines {
+        match inline {
+            Inline::Emphasis(children) | Inline::Strong(children) | Inline::Footnote(children) => {
+                inline_words(children, out)
+            }
+            other => {
+                let mut text = String::new();
+                other.plain_text(&mut text);
+                out.extend(text.split_whitespace().map(str::to_string));
+            }
+        }
+    }
+}
+
 fn block_words(block: &Block, out: &mut Vec<String>) {
-    let mut push = |s: &str| out.extend(s.split_whitespace().map(str::to_string));
     match block {
         Block::Paragraph { content, .. }
         | Block::Heading { content, .. }
-        | Block::Preformatted { content, .. } => {
-            push(&inline_text(content));
-        }
-        Block::List { items, .. } => items.iter().for_each(|i| push(&inline_text(i))),
+        | Block::Preformatted { content, .. } => inline_words(content, out),
+        Block::List { items, .. } => items.iter().for_each(|i| inline_words(i, out)),
         Block::Table { headers, rows } => {
             for cell in headers.iter().chain(rows.iter().flatten()) {
-                push(&inline_text(cell));
+                inline_words(cell, out);
             }
         }
-        Block::Image { caption, .. } => push(caption.as_deref().unwrap_or("")),
+        Block::Image { caption, .. } => out.extend(
+            caption
+                .iter()
+                .flat_map(|c| c.split_whitespace().map(str::to_string)),
+        ),
         Block::SceneBreak => {}
         Block::BlockQuote(inner) => inner.iter().for_each(|b| block_words(b, out)),
     }
@@ -263,7 +282,8 @@ fn work_words(work: &Work) -> Vec<String> {
     out
 }
 
-/// Every word of visible text in the book's content files, sorted.
+/// Every word of visible text in the book's content files, sorted. A note reference's label
+/// (`NOTE_LABEL`) is no word: the note it opens shows instead.
 fn source_words(book: &Book) -> Vec<String> {
     let mut out = Vec::new();
     let mut strip = |html: &str| {
@@ -280,7 +300,11 @@ fn source_words(book: &Book) -> Vec<String> {
                 _ => {}
             }
         }
-        out.extend(text.split_whitespace().map(str::to_string));
+        out.extend(
+            text.split_whitespace()
+                .filter(|w| *w != NOTE_LABEL)
+                .map(str::to_string),
+        );
     };
     for (_, body) in &book.files {
         strip(body);
@@ -320,7 +344,7 @@ fn headings(work: &Work) -> Vec<String> {
         for n in nodes {
             for b in &n.blocks {
                 if let Block::Heading { content, .. } = b {
-                    out.push(inline_text(content));
+                    out.push(split_heading_title_and_footnotes(content).0);
                 }
             }
             walk(&n.children, out);
@@ -1313,9 +1337,11 @@ fn one_chapter_with_an_in_text_entry_among_others_keeps_it_in_text() {
 }
 
 /// A random book whose reading order follows the TOC: every entry is a heading carrying its
-/// label, opening a new file or continuing the current one, with optional prose after it.
+/// label, opening a new file or continuing the current one, with optional prose after it. Some
+/// headings carry a note, defined at the end of the heading's file.
 fn random_book(rng: &mut SeededRng) -> Book {
     let mut files: Vec<(String, String)> = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
     let mut toc = Vec::new();
     let count = 2 + rng.range(9);
     let mut depth = 1usize;
@@ -1327,7 +1353,15 @@ fn random_book(rng: &mut SeededRng) -> Book {
         let label = format!("E{i}");
         let id = format!("e{i}");
         let level = depth.min(6);
-        let heading = format!(r#"<h{level} id="{id}">{label}</h{level}>"#);
+        let (noteref, note) = if rng.bool_pct(30) {
+            (
+                format!(r##"<a epub:type="noteref" href="#n{i}">{NOTE_LABEL}</a>"##),
+                format!(r#"<aside epub:type="footnote" id="n{i}"><p>note{i} text.</p></aside>"#),
+            )
+        } else {
+            (String::new(), String::new())
+        };
+        let heading = format!(r#"<h{level} id="{id}">{label}{noteref}</h{level}>"#);
         let prose = if rng.bool_pct(55) {
             format!("<p>prose{i} words{i}.</p>")
         } else {
@@ -1347,16 +1381,19 @@ fn random_book(rng: &mut SeededRng) -> Book {
                 format!("{path}#{id}")
             };
             files.push((path, format!("{lead}{heading}{prose}")));
+            notes.push(note);
             toc.push(e(depth, &label, &href));
         } else {
             let (path, html) = files.last_mut().unwrap();
             html.push_str(&format!("{heading}{prose}"));
+            notes.last_mut().unwrap().push_str(&note);
             toc.push(e(depth, &label, &format!("{path}#{id}")));
         }
     }
     let files: Vec<(String, String)> = files
         .into_iter()
-        .map(|(p, html)| (p, body(&html)))
+        .zip(notes)
+        .map(|((p, html), notes)| (p, body(&format!("{html}{notes}"))))
         .collect();
     Book {
         files,
@@ -1453,6 +1490,132 @@ fn random_toc_trees_keep_every_word_and_split_only_at_toc_entries() {
             let same = import(&book, policy);
             assert_eq!(outline(&same), shape, "Auto differs from {policy:?}; {ctx}");
         }
+    });
+}
+
+/// The label of every generated note reference.
+const NOTE_LABEL: &str = "*";
+
+/// A random single-file book with no usable contents list (no entries, or one entry for the
+/// whole file), so the importer splits it at its own headings. It holds headings of levels 1 to
+/// 3 before, between and after the splits, some carrying a note; paragraphs, some carrying a
+/// note; end tags with nothing to close; and note definitions, some followed later by another
+/// element with the same id. Note words start with `note`, so a title that took a note's text
+/// shows.
+fn random_lone_chapter_book(rng: &mut SeededRng) -> Book {
+    let mut html = String::new();
+    let mut pending_notes: Vec<usize> = Vec::new();
+    let mut defined: Vec<usize> = Vec::new();
+    let mut notes = 0usize;
+    let mut noteref = |rng: &mut SeededRng, pending: &mut Vec<usize>| {
+        if rng.bool_pct(35) {
+            pending.push(notes);
+            notes += 1;
+            format!(
+                r##"<a epub:type="noteref" href="#n{}">{NOTE_LABEL}</a>"##,
+                notes - 1
+            )
+        } else {
+            String::new()
+        }
+    };
+    let count = 1 + rng.range(10);
+    for i in 0..count {
+        match rng.range(10) {
+            0..=3 => {
+                let level = 1 + rng.range(3);
+                let note = noteref(rng, &mut pending_notes);
+                html.push_str(&format!("<h{level}>head{i} w{i}{note}</h{level}>"));
+            }
+            4..=7 => {
+                let note = noteref(rng, &mut pending_notes);
+                html.push_str(&format!("<p>para{i} w{i}{note} more{i}.</p>"));
+            }
+            8 => html.push_str(rng.choose(&["</div>", "</p></span>", "</section></em>"])),
+            _ => {
+                html.push_str(r#"<section epub:type="footnotes">"#);
+                for note in pending_notes.drain(..) {
+                    html.push_str(&format!(
+                        r#"<aside epub:type="footnote" id="n{note}"><p>note{note} words.</p></aside>"#
+                    ));
+                    defined.push(note);
+                }
+                if !defined.is_empty() && rng.bool_pct(50) {
+                    let note = *rng.choose(&defined);
+                    html.push_str(&format!(
+                        r#"<aside epub:type="footnote" id="n{note}"><p>again{note} {i}.</p></aside>"#
+                    ));
+                }
+                html.push_str("</section>");
+            }
+        }
+    }
+    for note in pending_notes {
+        html.push_str(&format!(
+            r#"<aside epub:type="footnote" id="n{note}"><p>note{note} words.</p></aside>"#
+        ));
+    }
+    let toc = if rng.bool_pct(50) {
+        Vec::new()
+    } else {
+        vec![e(1, "Whole", "book.xhtml")]
+    };
+    Book {
+        files: vec![("book.xhtml".to_string(), body(&html))],
+        toc,
+        doc: if rng.bool_pct(50) {
+            TocDoc::Ncx
+        } else {
+            TocDoc::Nav
+        },
+        non_linear: Vec::new(),
+        assets: Vec::new(),
+    }
+}
+
+#[test]
+fn a_lone_chapter_split_at_its_headings_keeps_every_word_once() {
+    run_seeded("epub_lone_chapter_headings", 128, |seed, rng| {
+        let book = random_lone_chapter_book(rng);
+        let work = import(&book, StructurePolicy::Auto);
+        let ctx = format!("seed {seed:#x}: {:?}\n{:#?}", book.files, outline(&work));
+
+        // The text before the first split is titled by the book's title or the contents entry,
+        // which are labels, not words of the file.
+        let mut shown = work_words(&work);
+        shown.retain(|w| w != "Shapes" && w != "Whole");
+        assert_eq!(shown, source_words(&book), "{ctx}");
+
+        for title in node_titles(&work) {
+            assert!(
+                !title.contains("note"),
+                "title {title:?} holds note text; {ctx}"
+            );
+        }
+
+        let d = decision(&work);
+        if d.split_rule == ImportSplitRule::HtmlHeadings {
+            let html = &book.files[0].1;
+            let source_counts: Vec<usize> = (1..=6)
+                .map(|level| html.matches(&format!("<h{level}>")).count())
+                .collect();
+            assert_eq!(d.heading_counts.to_vec(), source_counts, "{ctx}");
+        }
+        let (parts, chapters) = (d.part_count, d.chapter_count);
+        let leaves = |kind: NodeKind| {
+            fn walk(nodes: &[LiteraryNode], kind: NodeKind) -> usize {
+                nodes
+                    .iter()
+                    .map(|n| usize::from(n.kind == kind) + walk(&n.children, kind))
+                    .sum()
+            }
+            walk(&work.tree, kind)
+        };
+        assert_eq!(
+            (parts, chapters),
+            (leaves(NodeKind::Part), leaves(NodeKind::Chapter)),
+            "{ctx}"
+        );
     });
 }
 
