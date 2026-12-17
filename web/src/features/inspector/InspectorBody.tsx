@@ -45,7 +45,7 @@ import {
   SlidersHorizontal,
   Split,
 } from '@/ui/icons';
-import { ToolIntroCandidate } from '@/features/panels/ToolIntroCandidate';
+import { ToolIntro } from '@/features/panels/ToolIntro';
 import { InspectorImagesSection } from './InspectorImagesSection';
 import { InspectorOverridesSection } from './InspectorOverridesSection';
 import { CappedSectionList, InspectorBrief, InspectorRow } from './InspectorRow';
@@ -687,8 +687,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
 
   return (
     <div className={styles.bodyWrap}>
-      {/* data-polish-tool-intro hook */}
-      {import.meta.env.DEV && <ToolIntroCandidate tool="inspector" />}
+      <ToolIntro tool="inspector">{t('inspector.intro')}</ToolIntro>
       <div
         ref={handleScrollerRef}
         className={styles.bodyScroller}
