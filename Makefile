@@ -8,7 +8,7 @@ ARGS ?=
 VERSION ?=
 DAYS ?= 7
 
-.PHONY: help list install wasm front back native build all dev serve serve-web dev-web ts-bindings verify-imposition check check-rust check-web check-scripts prune-target bench e2e e2e-smoke e2e-record report release
+.PHONY: help list install wasm front back native build all dev serve serve-web dev-web ts-bindings verify-imposition check check-rust check-web check-scripts audit prune-target bench e2e e2e-smoke e2e-record report release
 
 help: ## Show available build, serve, and test targets
 	@awk 'BEGIN {FS = ":.*##"; printf "\n\033[1mQuire Makefile\033[0m\n\n"} \
@@ -78,6 +78,12 @@ check-scripts: ## Run Node tests for repository maintenance scripts
 	node --test scripts/*.test.mjs
 
 check: check-rust check-web check-scripts ## Run all Rust, Web, and script checks (bootstraps dev WASM bindings if missing; CI also builds web/dist and gates the release WASM size)
+
+audit: web/node_modules ## Check dependencies for security advisories and licenses (needs cargo-deny and the network; policy in deny.toml)
+	cargo deny --locked check advisories licenses sources
+	cd web && pnpm audit --prod
+	cd web && pnpm audit --audit-level=high
+	cd web && pnpm licenses list --prod --json | jq -e 'keys - ["Apache-2.0", "MIT"] | if . == [] then true else error("licenses to review: \(.)") end'
 
 prune-target: ## Prune Cargo target caches unused for DAYS (default: 7; DRY_RUN=1 to preview; run with no active cargo build)
 	node scripts/prune-target.mjs --days $(DAYS) $(if $(filter 1 true yes,$(DRY_RUN)),--dry-run)
