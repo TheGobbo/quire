@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Cut a Quire release: stamp the CalVer version into the workspace, run `make check`, commit and
-// tag. Zero dependencies, Node 22+.
+// Cut a Quire release: stamp the CalVer version into the workspace and CHANGELOG.md, run
+// `make check`, commit and tag. Zero dependencies, Node 22+.
 //
 //   node scripts/release.mjs [YYYY.MM.DD[.N]] [--push] [--dry-run] [--no-check]
 //
@@ -11,6 +11,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { calVerToSemVer, repoRoot } from '../web/scripts/workspace-meta.mjs';
+import { stampChangelog } from './changelog.mjs';
 
 const USAGE = `Usage: node scripts/release.mjs [YYYY.MM.DD[.N]] [options]
 
@@ -135,9 +136,22 @@ function manifestEdit(version) {
   });
 }
 
+function changelogEdit(version) {
+  let notes = '';
+  const planned = edit('CHANGELOG.md', (text) => {
+    const stamped = stampChangelog(text, version);
+    notes = stamped.notes;
+    return [stamped.text, 'Unreleased', version];
+  });
+  return { ...planned, notes };
+}
+
 /** Run a mutating command, or only print it in dry-run. Throws on failure. */
 function run(dryRun, cmd, args) {
-  const shown = [cmd, ...args.map((a) => (/[\s"]/.test(a) ? JSON.stringify(a) : a))].join(' ');
+  const shown = [cmd, ...args]
+    .map((a) => (a.length > 80 ? `${a.slice(0, 60)}...` : a))
+    .map((a) => (/[\s"]/.test(a) ? JSON.stringify(a) : a))
+    .join(' ');
   log(`${dryRun ? 'would run' : 'run'}: ${shown}`);
   if (dryRun) return;
   const r = spawnSync(cmd, args, { cwd: repoRoot, stdio: 'inherit' });
@@ -161,7 +175,13 @@ function main() {
   checkTagFree(version);
   checkTree(dryRun, opts.push);
 
-  const edits = [cargoEdit(semVer), sitemapEdit(date), manifestEdit(version)];
+  let changelog;
+  try {
+    changelog = changelogEdit(version);
+  } catch (err) {
+    fail(err instanceof Error ? err.message : String(err));
+  }
+  const edits = [cargoEdit(semVer), sitemapEdit(date), manifestEdit(version), changelog];
   const tracked = [...edits.map((e) => e.file), 'Cargo.lock'];
   let committed = false;
 
@@ -176,7 +196,10 @@ function main() {
     run(dryRun, 'git', ['add', ...tracked]);
     run(dryRun, 'git', ['commit', '-m', `release: ${version}`]);
     committed = true;
-    run(dryRun, 'git', ['tag', '-a', version, '-m', `Quire ${version}`]);
+    // Verbatim: git's default cleanup drops lines that start with `#`, the headings of the notes.
+    run(dryRun, 'git', [
+      'tag', '-a', version, '--cleanup=verbatim', '-m', `Quire ${version}`, '-m', changelog.notes,
+    ]);
 
     const pushArgs = ['push', '--atomic', 'origin', 'main', `refs/tags/${version}`];
     if (opts.push) run(dryRun, 'git', pushArgs);
