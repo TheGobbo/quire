@@ -1317,50 +1317,82 @@ fn font_attribution_covers_body_script_fallback_even_when_heading_font_covers_sa
     assert!(after_digests.contains(&fallback_digest.as_str()));
 }
 
-/// A preview typesets one chapter, so its crash record names that chapter's fonts. Anything that
-/// is not a chapter with text keeps the whole volume's fonts.
-#[test]
-fn preview_font_attribution_follows_the_previewed_chapter() {
-    use quire_core::archive::export_project_archive;
-    use quire_core::model::{
-        Block, Inline, LiteraryNode, NodeId, NodeKind, Project, Work, WorkMetadata,
-    };
-    use quire_core::session::QuireSession;
-    use quire_core::typeset::font_bytes_digest;
+/// Opens `tree` as an English book in the bundled font, beside a user font that only Thai text
+/// needs. Returns the session and that font's digest.
+fn session_with_thai_fallback(
+    tree: Vec<quire_core::model::LiteraryNode>,
+    set_layout: impl FnOnce(&mut quire_core::model::LayoutSpec),
+) -> (quire_core::session::QuireSession, String) {
+    use quire_core::model::{Project, Work, WorkMetadata};
 
     let base = common::load_test_font_bytes().expect("bundled Liberation Serif");
     let thai = rename_liberation_family_16(&with_thai_sample_cmap(&base), "Noto Looped Thai");
-    let thai_digest = font_bytes_digest(&thai);
-    let chapter = |id: u32, text: &str| LiteraryNode {
-        id: NodeId(id),
-        kind: NodeKind::Chapter,
-        title: format!("Chapter {id}"),
-        blocks: vec![Block::paragraph(vec![Inline::Text(text.into())])],
-        children: Vec::new(),
-    };
-    let work = Work {
+    let thai_digest = quire_core::typeset::font_bytes_digest(&thai);
+    let mut project = Project::from_work(Work {
         metadata: WorkMetadata {
             title: "Two scripts".into(),
             language: Some("en".into()),
             ..Default::default()
         },
-        tree: vec![LiteraryNode {
-            id: NodeId(1),
-            kind: NodeKind::Part,
-            title: "Part".into(),
-            blocks: Vec::new(),
-            children: vec![chapter(2, "Plain English."), chapter(3, "ก")],
-        }],
+        tree,
         ..Default::default()
-    };
-    let mut project = Project::from_work(work);
-    project.volumes[0].layout.font_family = "Liberation Serif".into();
-    let mut session = QuireSession::new();
+    });
+    let layout = &mut project.volumes[0].layout;
+    layout.font_family = "Liberation Serif".into();
+    set_layout(layout);
+    let mut session = quire_core::session::QuireSession::new();
     session.add_font_bytes(base);
     assert!(session.add_user_font_bytes("NotoLoopedThai.ttf", thai) > 0);
     session
-        .load_project_archive(&export_project_archive(&project).unwrap())
+        .load_project_archive(&quire_core::archive::export_project_archive(&project).unwrap())
         .unwrap();
+    (session, thai_digest)
+}
+
+fn text_chapter(
+    id: u32,
+    text: &str,
+    children: Vec<quire_core::model::LiteraryNode>,
+) -> quire_core::model::LiteraryNode {
+    use quire_core::model::{Block, Inline, LiteraryNode, NodeId, NodeKind};
+    LiteraryNode {
+        id: NodeId(id),
+        kind: NodeKind::Chapter,
+        // Not "Chapter N": such a title is its own label, so no label prints.
+        title: "Opening".into(),
+        blocks: vec![Block::paragraph(vec![Inline::Text(text.into())])],
+        children,
+    }
+}
+
+fn part(
+    id: u32,
+    title: &str,
+    children: Vec<quire_core::model::LiteraryNode>,
+) -> quire_core::model::LiteraryNode {
+    use quire_core::model::{LiteraryNode, NodeId, NodeKind};
+    LiteraryNode {
+        id: NodeId(id),
+        kind: NodeKind::Part,
+        title: title.into(),
+        blocks: Vec::new(),
+        children,
+    }
+}
+
+/// A preview typesets one chapter, so its crash record names that chapter's fonts. Anything that
+/// is not a chapter with text keeps the whole volume's fonts.
+#[test]
+fn preview_font_attribution_follows_the_previewed_chapter() {
+    use quire_core::model::NodeId;
+    use quire_core::session::QuireSession;
+
+    let chapters = vec![
+        text_chapter(2, "Plain English.", Vec::new()),
+        text_chapter(3, "ก", Vec::new()),
+    ];
+    let (mut session, thai_digest) =
+        session_with_thai_fallback(vec![part(1, "Part", chapters)], |_| {});
 
     let names_thai = |session: &QuireSession, node: Option<u32>| {
         session
@@ -1386,50 +1418,43 @@ fn preview_font_attribution_follows_the_previewed_chapter() {
     assert!(names_thai(&session, Some(2)));
 }
 
+/// A part title prints only on its divider page. The crash record of the book and of the divider's
+/// own preview must name the font it needs, although no chapter uses that font.
+#[test]
+fn font_attribution_includes_a_font_only_a_part_title_needs() {
+    use quire_core::model::NodeId;
+
+    let chapter = text_chapter(2, "Plain English.", Vec::new());
+    let (session, thai_digest) =
+        session_with_thai_fallback(vec![part(1, "ก", vec![chapter])], |_| {});
+    let names_thai = |refs: Vec<quire_core::typeset::ActiveFontRef>| {
+        refs.iter().any(|font| font.digest == thai_digest)
+    };
+
+    assert!(names_thai(
+        session.referenced_active_font_refs(Some(1), &[])
+    ));
+    assert!(names_thai(
+        session.preview_active_font_refs(1, Some(NodeId(1)))
+    ));
+    // The chapter's preview prints no divider, so the title is the only reason for the font.
+    assert!(!names_thai(
+        session.preview_active_font_refs(1, Some(NodeId(2)))
+    ));
+}
+
 /// A chapter with sub-chapters opens a divider page in the printed book, where it has no label. Its
 /// preview prints the label, so the label's font belongs in the crash record.
 #[test]
 fn preview_font_attribution_includes_the_label_of_a_chapter_with_subchapters() {
-    use quire_core::archive::export_project_archive;
-    use quire_core::model::{
-        Block, ChapterLabelMode, Inline, LiteraryNode, NodeId, NodeKind, Project, Work,
-        WorkMetadata,
-    };
-    use quire_core::session::QuireSession;
-    use quire_core::typeset::font_bytes_digest;
+    use quire_core::model::{ChapterLabelMode, NodeId};
 
-    let base = common::load_test_font_bytes().expect("bundled Liberation Serif");
-    let thai = rename_liberation_family_16(&with_thai_sample_cmap(&base), "Noto Looped Thai");
-    let thai_digest = font_bytes_digest(&thai);
-    let chapter = |id: u32, children: Vec<LiteraryNode>| LiteraryNode {
-        id: NodeId(id),
-        kind: NodeKind::Chapter,
-        title: "Opening".into(),
-        blocks: vec![Block::paragraph(vec![Inline::Text(
-            "Plain English.".into(),
-        )])],
-        children,
-    };
-    let work = Work {
-        metadata: WorkMetadata {
-            title: "Labels".into(),
-            language: Some("en".into()),
-            ..Default::default()
-        },
-        tree: vec![chapter(1, vec![chapter(2, Vec::new())])],
-        ..Default::default()
-    };
-    let mut project = Project::from_work(work);
-    let layout = &mut project.volumes[0].layout;
-    layout.font_family = "Liberation Serif".into();
-    layout.chapter_label_mode = ChapterLabelMode::LabeledNumber;
-    layout.chapter_label_text = Some("ก".into());
-    let mut session = QuireSession::new();
-    session.add_font_bytes(base);
-    assert!(session.add_user_font_bytes("NotoLoopedThai.ttf", thai) > 0);
-    session
-        .load_project_archive(&export_project_archive(&project).unwrap())
-        .unwrap();
+    let inner = text_chapter(2, "Plain English.", Vec::new());
+    let outer = text_chapter(1, "Plain English.", vec![inner]);
+    let (session, thai_digest) = session_with_thai_fallback(vec![outer], |layout| {
+        layout.chapter_label_mode = ChapterLabelMode::LabeledNumber;
+        layout.chapter_label_text = Some("ก".into());
+    });
 
     for id in [1, 2] {
         let refs = session.preview_active_font_refs(1, Some(NodeId(id)));
