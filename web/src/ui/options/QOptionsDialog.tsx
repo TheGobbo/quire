@@ -836,8 +836,10 @@ export function QOptionsDialog<
           data-q-slot="options-scroll"
           onInput={(event) => {
             // Wait for the control to read its draft before a render can restore its old value.
+            // A select's hidden input also fires here on a choice; only the field being typed in counts.
             const el = event.target;
-            if (el instanceof HTMLTextAreaElement || (el instanceof HTMLInputElement && el.type === 'text')) {
+            const typed = el instanceof HTMLTextAreaElement || (el instanceof HTMLInputElement && el.type === 'text');
+            if (typed && el === document.activeElement) {
               state.setHoveredPart(null);
               state.setFocusedPart(null);
             }
