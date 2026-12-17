@@ -38,7 +38,7 @@ export async function openAssetsFromPalette(page: Page) {
  * The tutorial's step count, `TUTORIAL_STEP_COUNT` in the app: the specs read it from here, never
  * from app code. The finish card reports one past it as its step.
  */
-export const TUTORIAL_STEP_COUNT = 7;
+export const TUTORIAL_STEP_COUNT = 8;
 
 /**
  * Starts the sample tutorial from the empty shell. A first visit offers Start; once the shelf
@@ -551,7 +551,10 @@ function activeSpreadPage(page: Page) {
   });
 }
 
-/** Compare both page breaks, accept the repair, then start the separate chapter endings lesson. */
+/**
+ * Compare both page breaks, turn widow protection on, then start the separate chapter endings
+ * lesson. The sample opens with protection off, so the Inspector already lists isolated lines.
+ */
 export async function exerciseWidows(page: Page, expectedPages?: readonly [number, number]) {
   const id = (name: string) => page.getByTestId(name);
   const studio = page.locator('[data-quire-studio]');
@@ -559,13 +562,10 @@ export async function exerciseWidows(page: Page, expectedPages?: readonly [numbe
     await expectRingOn(page, name);
     await id(name).click();
   };
-  await expect(studio).toHaveAttribute('data-quire-tutorial-step', '4');
+  await expect(studio).toHaveAttribute('data-quire-tutorial-step', '5');
   await expect(studio).toHaveAttribute('data-quire-compile-state', 'ready', { timeout: 40_000 });
-  if (!(await id('switch-widow-control').isVisible())) await follow('ribbon-tab-typeset');
-  const phone = await id('phone-ribbon-sheet').isVisible();
-  await follow('switch-widow-control');
-  await follow('ribbon-compile-book');
   await expect(studio).toHaveAttribute('data-quire-widows', /^[1-9]\d*$/, { timeout: 40_000 });
+  const phone = await page.evaluate(() => window.matchMedia('(max-width: 640px) and (min-height: 501px)').matches);
   await follow('status-inspector-toggle');
   await follow('inspector-tab-widows');
   if (expectedPages) {
@@ -594,14 +594,18 @@ export async function exerciseWidows(page: Page, expectedPages?: readonly [numbe
   if (phone) {
     await follow('craft-inspector-close');
     await follow('ribbon-tab-typeset');
+  } else if (!(await id('switch-widow-control').isVisible())) {
+    await follow('ribbon-tab-typeset');
   }
   await follow('switch-widow-control');
   await follow('ribbon-compile-book');
   await expect(studio).toHaveAttribute('data-quire-widows', '0', { timeout: 40_000 });
+  // The result names the pages and keeps the same spread in view.
   await expect.poll(spreadPage).toBe(affected);
   await expect(page.locator('[data-break-wash]')).toHaveCount(0);
   await expect(id('tutorial-result')).toBeVisible();
-  await expectTutorialStepDone(page, 4);
+  await expect(id('tutorial-result')).toContainText(String(affected));
+  await expectTutorialStepDone(page, 5);
   if (phone) await follow('status-inspector-toggle');
   await expectRingOn(page, 'inspector-tab-trailing');
 }
