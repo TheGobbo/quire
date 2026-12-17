@@ -1598,6 +1598,17 @@ fn import_time_grows_linearly_with_every_hostile_shape() {
                 &format!("<p>x{}{}</p>", "<span>".repeat(n), "</q>".repeat(n)),
             )
         }),
+        (
+            "end tags past every open element and after the document",
+            &[],
+            |n| {
+                let stray = "</div></p></span>".repeat(n);
+                format!(
+                    "{}{stray}<p>y</p>{stray}",
+                    hostile_doc("", &format!("<p>x</p>{stray}"))
+                )
+            },
+        ),
         ("a head, then html start tags", &[], |n| {
             format!(
                 r#"<html xmlns="http://www.w3.org/1999/xhtml"><head>{}<p>x</p>"#,
