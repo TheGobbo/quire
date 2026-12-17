@@ -1,80 +1,63 @@
 # Todo
 
-Remove an item when it is done. Do not keep a record of completed work here.
+Work that Quire needs, most important first. Remove an item in the commit that finishes it, and keep no
+record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
 
-## Release follow-ups
+## Before release
 
-- **PDF copy and search (Medium, L1/L3/L4).** Combining marks in Bengali `বুক` or Thai `เช้า` can print correctly yet duplicate text or break search. Track [Typst 4225](https://github.com/typst/typst/issues/4225) and PDF.js. Check exact paste and search counts, including genuine repeated words, in Poppler and PDF.js on reading and imposed PDFs from both runtimes. Preserve glyph positions and ink.
-- **Chapter spacing test under load (Low, L8).** With Playwright and other builds running, `spacingPractice.test.tsx` exceeded its 15-second limit. Profile the repeated edits and renders, then verify the test under load with the same timeout and coverage for resets, partial fixes and equal counts.
+- **EPUB import loses words.** A heading before the first chapter disappears, a later part heading lands
+  in the previous chapter, a note inside a chapter heading prints in the title, and a repeated note id
+  loses the earlier note. Extra end tags can fail the whole import. The cause of most of it is a second
+  heading splitter beside the shared Outline IR (`DA-12`).
+- **The local server loses its upload folder.** If something cleans the temp folder, every import fails
+  until a restart. One session can also evict another session's unread upload or unfetched output
+  (`crates/quire-cli/src/files.rs`).
+- **Left-out chapters use up a number.** Leaving out a translator's note makes the first chapter "2". A
+  left-out chapter, also inside a left-out Part, uses no number; later volumes keep counting.
+- **Split into Books by keyboard.** After a mouse scroll, Tab can skip the list. The grid has no cells for
+  a screen reader, the page estimate is a button that does nothing, and focus is lost when a handle is
+  deleted.
+- **Hidden text after an unclosed `<script>` or `<style>`.** Warn; do not change where the hidden text ends.
+- **Heading policy without its level.** Keep the chosen policy and add a counted warning that names the
+  levels the file has. Plain text and Markdown must treat `h1_parts_h2_chapters` alike, and
+  `every_importer_applies_or_reports_the_structure_policy` needs a file without the chosen level.
+- **Text too long for an added page.** A long dedication prints into the bottom margin with no warning;
+  only text past the trim edge is caught. Add a counted warning that opens the page's settings.
+- **Title pages left out without a reason.** List them in the structure report with the reason. Leaving out
+  all listed boilerplate must not remove a title page the user put back (`detect_boilerplate`).
+- **Signature diagram text on phones.** Labels and numbers inside the drawing are 4 to 6 px tall at 390 px.
+  Move the labels below the drawing as text that wraps, and make the numbers readable. Compare on `/polish`.
 
-## Level 3 Convergence Residuals
+The last five add text in every locale, so they wait for the tutorial branch to merge.
 
-Medium and Low findings that the blind audits of the release candidate raised and the fix cycles left open, plus limits of the fixes it made. All of them predate the audit; none blocks a release.
+## Release checks
 
-- **Signature diagram on phones, owner decision (Medium, L6, `web/src/features/imposeOptions/ImposePreview.tsx`)** At 390 px the scaled drawing has 4 to 6 px text. Larger labels inside the drawing clip or collide in French and German. Decide whether to move captions outside the drawing so they can wrap.
-- **Remaining UI defaults (Low, L3).** Source pre-connect fallback limits, the default font family and the Imposition Reset choices from the core. Check startup before connection and Reset after connection against the same defaults.
-- **MCP multi-source schema `required` / `oneOf`, owner decision (Medium, L3/L5, `crates/quire-cli/src/mcp/`):** Nine tools whose input is one of several sources list an empty or partial `required` with no `oneOf` and refuse at run time (`import_source`, `import_manuscripts`, `stage_asset_batch`, `apply_preset`, `load_project_archive`, `register_font`, `append_manuscript`, `stage_replace_manuscript`, `replace_book_asset`), plus conditional fields on `preview_chapter` and `impose_pdf`. `DA-15` currently forbids root `oneOf` and `tools/list` sits near the `41,600 B` ceiling. Decide whether to keep `DA-15`'s flat schemas or revisit `oneOf` / tool splitting.
-- **Navigation pane reopen after phone-width initial load, owner decision (Low, L7, `web/src/App.tsx`):** Decide whether a page loaded initially at phone width should automatically open the navigation pane when resized up to desktop width (today it stays closed unless it was open before narrowing).
+- **Print the proof.** Calibration sheet, a Folio, and an Octavo on real printers.
+- **Back on Android.** In Chrome on a real phone, press Back while a dialog refuses to close, then again.
+  `useBackDismiss.ts` adds the history entry back without a tap, which Chrome may skip.
+- **Changelog, security contact, dependency checks, and the old polish ledger.** `CHANGELOG.md`,
+  `SECURITY.md`, advisory and licence checks in CI, and `docs/polish-ledger.md`.
+- **Chapter spacing test under load.** `spacingPractice.test.tsx` passed its 15-second limit while other
+  builds ran. Profile it, and keep the same limit and coverage.
 
-## Theme Slice 7 Polish Residuals
+## After release
 
-Items the polish pass left open when it closed. They were listed in `docs/polish-ledger.md` until this file became the one place for open work.
-
-- **Smart Typography review marks, owner decision (Low, L6, `web/src/features/editReview/`):** The review marks are red and green only while a review is open, and a deletion stays red in the After view. An agent made both calls during the pass; they wait for the owner's confirmation.
-- **Notice over a full footer on a phone, owner decision (Medium, L6, `web/src/ui/QPrimitives.tsx`):** A notice that finds the footer row full falls back to the body edge (Theme Slice 7 Pick B) and can cover a control (the Book Options group title, a Smart Typography change card at 390 px). No layout audit measures these two.
-
-## Wave 5 Round 6 Residuals
-
-Non-blocking findings from the Round 6 live QA run, plus known limits of the preformatted text change. Evidence is in that run's report.
-
-- **Short title pages left out unlisted, owner decision (Medium, L1/L6, `crates/quire-core/src/edit/mod.rs`):** A title page under fifteen words, or an empty half title, is left out of the default volume, but the structure report never lists it as a boilerplate candidate, so the Studio gives no reason for the exclusion. Decide whether to list it or to keep it in print.
-- **Verse per-block opt-out, owner decision (Low, L1, `crates/quire-core/src/model/lines.rs`):** The verse rule has no per-block override, so a short line-broken paragraph that is not verse cannot opt out (Markdown indented code blocks stay prose by design).
-- **Drop cap on a verse opening, owner decision (Low, L1, `crates/quire-core/src/typeset/markup/`):** A chapter's first paragraph takes the drop cap path even when it is verse (an epigraph), so it prints as prose with a drop cap. Decide whether a verse opening gets a drop cap.
-
-## Wave 5 Round 5 Residuals (pre-release polish)
-
-Non-blocking findings from the Round 5 live QA run on real books. Evidence and repro steps are in that run's report; fix each at its root with an invariant test.
-
-- **Studio Import and Append options dialogs, visual candidate / owner decision (Medium, L4/L6, `web/src/features/`):** The Studio offers `structure_policy` only in Replace Source and Combine: single-file import has no options step, and Append (`FileTab.tsx`) is a bare file input with no `combine_mode`, `target_volume_id`, or `new_volume_title` (the store already accepts them); both need a new dialog, compared as visual candidates on `/polish` first.
-- **EPUB non-linear spine items, owner decision (Medium, L1, `crates/quire-import-epub/src/lib.rs`):** `linear="no"` items import and print like linear ones; they are only counted in the `StructureDecision`. Some books ship real illustration plates as non-linear pages (Velveteen Rabbit, 7 plates), others ship covers, footnote files, or answer keys. Decide whether any non-linear item should be excluded from the default book, and by which reversible control.
-- **Chapter numbers of excluded and later-volume chapters, owner decision (Medium, L1, `crates/quire-core/src/structure.rs`):** Decide whether an excluded chapter, or a chapter in a later volume, uses up a chapter number (and whether individual chapters can opt out of chapter labels). Today every `Chapter` node in reading order counts.
-- **EPUB TOC structure model owner decisions (Low, L1/L6, `crates/quire-import-epub/src/toc_structure.rs`):** Page-anchor TOC entries without a heading (fluent-forever appendices) cannot be split back with Split at Heading, only re-imported with `h2_chapters` (single-file import has no policy step yet, see the parity wave item). When a parent entry and its first child link the same file, the first entry in TOC order owns the node (for example "Part One" and "Chapter 1" both on `ch1.xhtml` give one node titled "Part One" with chapter evidence, and no Parts); decide whether the deeper entry should own it. Two older edges, owner decisions: a fragment-only nav link (`<a href="#ch1">`) resolves to no file and is never a TOC entry (resolving it against the nav document's own path is a small change in `push_toc_link`); and lead text in a file that continues the TOC after a back-matter or other matter node (other than a Prologue, Epilogue, Afterword, or About the Author) cannot merge, because only a Chapter or one of those titles accepts a leading continuation, so it becomes its own node.
-- **EPUB `white-space` follow-ups, owner decisions (Low, L1, `crates/quire-import-epub/src/css.rs`, `xhtml/white_space.rs`, `xhtml/footnotes.rs`):** `white-space` from descendant or multi-class selectors (`.poem p`) is not read; footnote definitions ignore `white-space` and `<pre>`; a blank line inside a cell or list item becomes one line break, not two; tabs use 8 columns; kept spaces in `pre-wrap` and `pre-line` prose become no-break spaces; `<br/>` followed by a newline under `pre-wrap` gives one break where a browser shows a blank line; `white-space-collapse` is not read; inline `<svg>` counts as a block and now separates the words around it.
-- **Heading policy with an absent level, owner decision (Medium, L1/L7, `crates/quire-core/src/importer/outline.rs`):** A Markdown or plain text file with only level 1 headings imported under `h2_chapters` becomes one chapter; the decision records `h2_chapters` with `split_rule: single_chapter`, and only the (uncounted) structure summary says so. Under `h1_parts_h2_chapters` with no parts, plain text keeps its rule while Markdown downgrades it. Decide between a counted notice when the chosen level has no headings and a recorded downgrade to the nearest level present; either way, give `every_importer_applies_or_reports_the_structure_policy` a fixture that lacks the chosen level.
-- **Malformed-XHTML error location** (Low, L3, `crates/quire-import-epub/src/xhtml/dom.rs`) can point past the first stray tag when the XML reader runs out of open elements and the next end tag skips an open HTML child. For example, `<section><p>a</span></em></section>` reports `</section>`. See the EPUB XHTML importer decisions below for the case with nothing open.
-
-## Wave 5 Round 4 Audit Residuals & Architectural Pass Queue
-
-Held while pausing Wave 5 Round 5 to execute the architectural, de-bloating, and user-autonomy refactor stages. Address these structurally rather than stacking local heuristics.
-
-- **MCP plural output field names, owner decision (Low, L2/L3, `crates/quire-cli/src/mcp/`):** Rename the remaining plural output fields (`saved_paths` on `register_font` / `register_local_asset`, `svg_byte_lengths` and `written_paths` on `preview_chapter`) or record why plural arrays differ from singular `output_path` / `bytes`.
-- **Font quarantine remaining hardware/conditional notes (Low, L5/L8, `DA-11`):** Eliminate the `ping`-to-lock-grant window only if pure JSON transitions ever move off the compile worker; and record the enforced-metric COLR v1 peak against a real vector COLR v1 `Noto Color Emoji` binary when available (this host ships only the bitmap `CBDT`/`CBLC` build).
-- **Toast desktop lift review, owner decision (Low, L6, `web/src/ui/QPrimitives.tsx`, `web/src/ui/overlays.module.css`):** Review the desktop lift above the bottom canvas pill: a centred stack shares columns with the pill on desktop and rides above it, which can put a 3-notice stack over the page at `1024px`.
-- **EPUB XHTML importer owner decisions (Medium/Low, L1, `crates/quire-import-epub/src/xhtml/`):** Decide whether a body `<h1>` imports at level 1 (today, so the tag-soup suite allows `1..=6`) or is clamped to 2 at import (changes `lotm`, `gutenberg-pt`, `gutenberg-illustrated`); which definition wins when a note id repeats (today the last one, and the earlier text is lost); whether one stray end tag with nothing open should still fail the whole import (quick-xml `allow_unmatched_ends`); and whether an unclosed `<script>` or `<style>` in the body should keep hiding text up to its end tag or the end of the file. Also decide two legacy behaviors: a noteref inside a heading that becomes a chapter title is flattened into the title text, and a lone heading before the first heading split is dropped.
-- **EPUB XHTML tree-level TOC split and notes-corpus follow-up (Low, L1/L2/L8, `crates/quire-import-epub/src/xhtml/`):** Move TOC fragment splits from lowering onto the tree and decide all-consumed notes containers before lowering, so `sections.rs` stops buffering notes chunks and `lower.rs` shrinks (both change output for anchors inside open paragraphs, lists, and unclosed tables, so they need a differential review); and widen the corpus with real books that have cross-file notes and endnotes.
-- **Theme Refresh Slices 2-4 narrow-phone recovery actions, owner decision (Low, L6, `web/src/features/landing/`, `web/e2e/27-browser-shelf-and-recovery.spec.ts`):** Decide whether narrow-phone recovery actions (`<= 560px`) should stay stacked vertically (matching `e2e/27`) or switch to a single row alongside an updated `e2e/27`.
-- **Theme Refresh Slice 5 `DiagramPart` focusability, owner decision (Low, L6, `web/src/ui/diagram/`):** Decide whether `DiagramPart` regions need keyboard focusability in addition to `role="img"` and form controls.
-- **Theme Refresh Slice 6b design decisions, owner decision (Medium/Low, L6, `web/src/features/`):** Decide on Split into Books `xl` vs `lg` height, Bookshelf carmine-text ghost Delete `QButton` variant and ink badges, and Illustrations phone figure height (`116-138px`) / desktop rail thumbnails and Plate tag.
-
-## Deferred Ideas & Enhancements
-
-Hold until after public launch and real bookbinder feedback. Each needs a decision before work starts.
-
-- **Global contact sheet, v1.1.** A virtualized grid of low-resolution spread and sheet thumbnails for scrolling through the whole book. Build it after the performance and virtualization work, and keep rendered pages within the WASM memory limits.
-- **Remaining heirloom craft enhancements (plate flow, folio vignette, inline monospace).** Evaluate adding `plate_flow` (`in_place | defer`) so full-page illustration plates can float past the current paragraph without awkward page gaps, an optional footer folio vignette ornament plus inner-footer binder credit, and inline monospace spans (`<code>` / `<tt>` / Markdown backticks) reusing `monospace_font`. Check new `set_typography` fields against the `DA-15` schema budget test for both transports.
-- **Per-chapter typography overrides.** Evaluate supporting per-chapter typography overrides beyond leading and tracking nudges (for example a different font family or an italic chapter).
-- **Scene breaks at page edges.** Add a core diagnostic for a scene break that lands at the top or bottom of a body page, weighting a break at the bottom of a recto highest (page side follows `page_direction`), and surface it in `compile_book`, the status bar, the Craft Inspector (with page jump and Text view jump), and the export preflight. Also lift the hard-coded `sticky: false` on scene breaks inside block quotes (`crates/quire-core/src/typeset/markup/mod.rs:1405`).
-- **Split image-sheet export for hybrid printers.** Evaluate an optional export mode that separates text-only sheets (for a B&W laser printer) from image sheets (for a color inkjet printer), with a prototype to validate a clean, optional workflow.
-- **Direct text-only typo fix inside nested blocks.** Deferred behind external manuscript bridges (`DA-09`); if real users still hit friction, allow text-only spot fixes inside blockquote children or list items without adding list/table structure editing.
-- **Direct `.odt` import.** Deferred behind `.docx` import; evaluate only if LibreOffice users stumble on Save As `.docx`.
-- **Opt-in imperial display units (`mm | in`).** A per-device Settings preference, `mm` by default. Caliper and creep always stay in `mm`, and the core, archives, and MCP stay canonical `mm`. One `QLengthInput` wrapper converts at the edge, round-trips a value it did not change to the identical `mm`, and clamps in `mm`. Skip `cm` and physical `pt`.
-- **Unified `QNotice` primitive, three-tier severity, and `detail.kind` warning actions.** Start from candidates on the dev polish page. Then add `QNotice` to the Kitchen Sink and retire the six bespoke warning-banner CSS copies. Then add core `WarningDetail::severity()` (`Note | Advisory | Risk`) with an optional setting key, route every warning action through one `detail.kind` table shared by the Craft Inspector, Export Preflight, and dialogs, and type the 14 remaining raw English warning emitters.
-- **Extended imposition format (`Small book`, 6 pages per side, `1_3rd`).** Evaluate after launch on binder demand. Needs per-row anchors in `FoldLayout` and `cell_origin`, the 3D signature diagram, the Signatures Map, a compile-time checked `KNOWN_IMPOSE_FORMATS`, 5 locales, and E2E. Single-sheet zines and ganged multi-signature layouts (`Petite`, `Small`, `Little`, `Tiny`) stay out of scope (`DA-09`).
-- **Standalone punching-template PDF for single-leaf bindings.** A pure-vector `lopdf` template, like `generate_calibration_sheet` (`DA-03`), for stab, overcast, Keith Smith single-sheet, and screw-post bindings. Preferred over printing permanent spine-margin ink marks on every leaf. Optional paired end stations for Retchoso or Caterpillar if binders ask.
-- **Preview-to-setting links in `SignaturesMapDialog.tsx`.** Evaluate adopting `usePreviewLinks` without conflicting with signature-row actions.
-- **Deferred pre-existing polish backlog (from blind release audits):**
-  - Close remaining minor cross-layer polish follow-ups: tighten Markdown importer low edge cases (mirror `**bold *italic***` / `***a** b*`, preserve two-space hard breaks on list continuation lines); verify Android Chrome hardware Back on refused-Back re-push (`useBackDismiss.ts`); anchor sibling slices in `artworkFraming.test.ts`; address `QuireClient` minor edge asymmetries; tighten Wave 1B low a11y/mirror polish (Split Books `role="grid"` `gridcell` semantics, roving tab stop across windowed scroll, non-button `estPages` readout, focus restoration after handle Delete, post-update Suggest announcement, `BookOptionsPreview` behavioral parity test vs `// mirrors` anchor check, derive TOC depth options from `bounds.toc_depth`, and align pre-existing UI-only TOC depth-2 default on grouped books); and evaluate remaining low pre-existing core/UI items (align missing-image paired-caption consumption with edit tools, evaluate whether `OS/2.fsType` Preview & Print (`0x0004`, used by URW Linux book serifs) should remain permitted when auto-embedding OS system fonts into editable `.quire` archives and whether a higher-tier single-weight static face should shadow a lower-tier variable font of the same `(family, style)` (Typst `FontBook` tie-break tradeoff), preserve OS discovery order when two overlapping same-family OS `.ttc` collections both embed into an archive, refine the caption-length toast phrasing for Find/Replace dry-runs in `humanizeError.ts`, prevent a leading empty paragraph from blocking drop caps in `typeset/markup/mod.rs`, and deduplicate the inline-visibility walk across `quire-core` and `quire-import-epub`).
-  - Batch 1 / Pass 1.5 / Batch 5 / Wave 1A / Wave 2A backend, CI, and client-contract deferrals: verify the new `rust-cross` (`macos-15`, `windows-latest`) CI job via `workflow_dispatch` before tagging a release; guard `buildStoredZip` against >65,535 entries or >4 GiB; drop superseded staged batch on stale / require `expected_state_version` with `skip`/`only` (`W2A-13`), emit an overflow warning when single-page `AddedPage` text exceeds its page area (`W2A-14`), and avoid double-decoding images across WASM/CLI intake (`W2A-15`); collapse minor linear re-walks (`LeafEstimateTable::build`, `diagnostics.rs` per-chapter lookup & widow normalization, single-image `export_name` walk); stream `POST /mcp` envelopes with `params: &RawValue` to reduce peak JSON tree RAM (`crates/quire-cli/src/http/router.rs`); give remaining non-upload HTTP error responses (411/431/405/404) structured `code` fields; do a bounded drain + `shutdown(Write)` before closing on early HTTP error responses; avoid evicting other sessions' files during streamed-upload reservation (`files.rs`), and shorten idle-socket header timeout below 10 s (`http/session_table.rs`); localize Typst `dropped_content` detail text, and convert remaining legacy pseudo-plural keys (`bookshelf.deleteConfirmBody`, `assets.overwriteBulk`, `toast.assetsBatch*`, `structure.splitsUnassigned`) to `.one`/`.other`; skip parsing quarantined font digests inside uploaded font ZIPs in both runtimes (`font_zip.rs`); and add `FIELD_LABELS` entries for range fields that still show raw names (image zoom, offset, contrast, and brightness, `drop_cap.gap_mm`, `toc.depth`, `scene_break_height_mm`, `scene_break_glyph`, `front_flyleaves`, `chapter_overrides[i].*`).
-- **Dependency security and license checks (`L5`, `ci`).** Add `cargo-deny` or `cargo-audit` and `pnpm audit` to `.github/workflows/ci.yml` so downloadable native binaries and web assets get automated CVE and license checks.
-- **Parser fuzzing (`L5`, `L8`).** Add `cargo-fuzz` targets for untrusted intake parsers (EPUB XHTML, DOCX XML, Markdown, PDF via `lopdf`, `.quire` ZIP archives, and font pre-checks) to catch panics, hangs, and OOMs on real-world files.
-- **Pre-release hygiene and public launch readiness (`L2`, `L6`, `docs`).** After merging `qa/release-ui`, run a behavior-preserving hygiene pass to consolidate accumulated CSS `@media`/`@container` breakpoints, replace production `data-testid` focus queries with refs or semantic attributes, prune stale historical docs (`docs/polish-ledger.md`) and resolved backlog text in `TODO.md`, add `CHANGELOG.md` and `SECURITY.md`, and complete a physical paper proof run (calibration sheet, Folio, and Octavo) on real printers.
+- **Fuzz the importers.** Use `cargo-fuzz` (needs nightly) on `.quire`, EPUB, and fonts first, then DOCX and
+  PDF. Confirm each crash in a release build (`DA-11`).
+- **Text that stays English or reads badly.** 18 warnings built with `StructuredWarning::general`, the Typst
+  text inside the dropped content message, four strings with "(s)", field names without a label (image
+  framing, `drop_cap.gap_mm`, `front_flyleaves`, `chapter_overrides`), and "entered" in the caption
+  length message.
+- **Markdown gaps.** `**bold *italic***` and `***a** b*` print stray asterisks, a two-space break after the
+  second line of a list item is lost, and an unindented line after a list item becomes its own paragraph.
+- **An emptied first paragraph removes the drop cap.** `opening_paragraph` should skip invisible
+  paragraphs. Share the visibility walk between `quire-core` and the EPUB importer.
+- **Contents depth for books with parts.** The Studio picks depth 2 and the core picks 1, so an agent gets a
+  contents page with only the parts. Move the rule into the core.
+- **Replace by number without a version.** `replace_text` with `only` or `skip` should require
+  `expected_state_version`, or an agent can replace the wrong match.
+- **`data-testid` in production code.** About 35 lookups use it, against AGENTS.md. Use refs or semantic
+  attributes and add a lint rule.
+- **EPUB notes and contents splits on the tree.** Decide them before lowering, so `sections.rs` stops
+  buffering and `lower.rs` shrinks. Needs a before and after run on the corpus, and books with notes in
+  other files.
