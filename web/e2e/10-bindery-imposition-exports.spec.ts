@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { expect, type Locator, type Page, test } from './test';
 import { buildLayeredPdf, buildSampleEpub, buildSamplePdf, loadGrandChronicleEpub } from './fixtures';
 import {
+  chooseExport,
   closeTutorialGuide,
   confirmPrintCheck,
   dismissVisibleNotices,
@@ -2096,8 +2097,11 @@ const MISSING_GLYPH_EPUB = buildSampleEpub({
 
 test.describe('Export preflight decides from a compile of the current state', () => {
   const EXPORTS = {
-    reading: { tab: 'ribbon-tab-file', button: 'ribbon-export-reading-pdf' },
-    imposed: { tab: 'ribbon-tab-impose', button: 'ribbon-impose-download' },
+    reading: async (page: Page) => (await chooseExport(page, 'reading_pdf')).click(),
+    imposed: async (page: Page) => {
+      await page.getByTestId('ribbon-tab-impose').click();
+      await page.getByTestId('ribbon-impose-download').click();
+    },
   } as const;
 
   test('a chapter heading beyond the trim stops both exports and links to its page', async ({ page }) => {
@@ -2112,9 +2116,8 @@ test.describe('Export preflight decides from a compile of the current state', ()
     await setField(page, 'input-chapter-top-space', '90');
     await page.keyboard.press('Escape');
     await expect(id('typeset-craft-dialog')).toBeHidden();
-    for (const [kind, { tab, button }] of Object.entries(EXPORTS)) {
-      await id(tab).click();
-      await id(button).click();
+    for (const [kind, requestExport] of Object.entries(EXPORTS)) {
+      await requestExport(page);
       await expect(id('export-preflight-dialog')).toContainText('Text would be cut off');
       await expect(id('export-preflight-dialog')).toContainText(/p\. \d+ · .+ crosses the trim edge/);
       await expect(id('preflight-download-anyway')).toHaveCount(0);
@@ -2136,10 +2139,7 @@ test.describe('Export preflight decides from a compile of the current state', ()
         downloads += 1;
       });
       const preflight = page.getByTestId('export-preflight-dialog');
-      const requestExport = async () => {
-        await page.getByTestId(EXPORTS[kind].tab).click();
-        await page.getByTestId(EXPORTS[kind].button).click();
-      };
+      const requestExport = () => EXPORTS[kind](page);
 
       // Cold: Compile was never pressed, so the export compiles before it decides.
       await expect
@@ -2220,8 +2220,7 @@ test.describe('Export preflight says an unsaved text draft is left out of the PD
     const preflight = page.getByTestId('export-preflight-dialog');
     const note = page.getByTestId('export-preflight-drafts-note');
     const requestReadingPdf = async () => {
-      await page.getByTestId('ribbon-tab-file').click();
-      await page.getByTestId('ribbon-export-reading-pdf').click();
+      await (await chooseExport(page, 'reading_pdf')).click();
       await expect(preflight).toBeVisible({ timeout: 60_000 });
     };
 

@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import type { Page } from '@playwright/test';
 import { expect, test } from './test';
 import { buildSampleEpub } from './fixtures';
-import { openOptionsSection, openStudio, startTutorialFromWelcome, waitForDraftSaved } from './helpers';
+import { chooseExport, openOptionsSection, openStudio, startTutorialFromWelcome, waitForDraftSaved } from './helpers';
 
 const SAMPLE_EPUB = buildSampleEpub();
 
@@ -192,9 +192,8 @@ test.describe('Craft Bookbinding Workflow (Dual Runtime)', () => {
     expect(calBytes.subarray(0, 5).toString('ascii')).toBe('%PDF-');
 
     // 8. Export portable .quire archive
-    await page.getByTestId('ribbon-tab-file').click();
     const archiveDownloadPromise = page.waitForEvent('download');
-    await page.getByTestId('ribbon-export-archive').click();
+    await (await chooseExport(page, 'quire')).click();
     const archiveDownload = await archiveDownloadPromise;
     expect(archiveDownload.suggestedFilename()).toMatch(/\.quire$/);
     const archiveBytes = await readFile((await archiveDownload.path())!);

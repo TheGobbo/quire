@@ -1,5 +1,6 @@
 import { buildMonochromePng, buildSampleEpub, buildSamplePdf, buildSamplePng } from './fixtures';
 import {
+  chooseExport,
   confirmPrintCheck, importEpubFromWelcome, importPdfFromWelcome, openOptionsSection, openStudio, readDownloadBuffer,
 } from './helpers';
 import { expect, type Page, test } from './test';
@@ -134,8 +135,7 @@ test('a small compressed scan over the pixel budget stays recoverable and blocks
   await openStudio(page);
   const id = (name: string) => page.getByTestId(name);
   await importEpubFromWelcome(page, 'scan.epub', buildSampleEpub({ illustration }), 'The Bindery Chronicles');
-  await id('ribbon-tab-file').click();
-  await id('ribbon-export-reading-pdf').click();
+  await (await chooseExport(page, 'reading_pdf')).click();
   const preflight = id('export-preflight-dialog');
   await expect(preflight).toBeVisible();
   await expect(id('preflight-problems')).toContainText('64 MP');
@@ -158,9 +158,8 @@ test('a small compressed scan over the pixel budget stays recoverable and blocks
   await expect(id('image-hidden-pill')).toBeVisible();
   await id('images-close').click();
   await expect(dialog).toBeHidden();
-  await id('ribbon-tab-file').click();
   const output = page.waitForEvent('download');
-  await id('ribbon-export-reading-pdf').click();
+  await (await chooseExport(page, 'reading_pdf')).click();
   expect((await readDownloadBuffer(await output)).subarray(0, 5).toString()).toBe('%PDF-');
   await expect(preflight).toBeHidden();
 });

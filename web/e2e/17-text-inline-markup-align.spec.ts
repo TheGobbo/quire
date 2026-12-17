@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import type { Page } from '@playwright/test';
 import { expect, test } from './test';
 import { buildFormattedInlineEpub, extractZipEntries } from './fixtures';
-import { importEpubFromWelcome, openStudio } from './helpers';
+import { chooseExport, importEpubFromWelcome, openStudio } from './helpers';
 
 const FORMATTED_EPUB = buildFormattedInlineEpub();
 
@@ -418,10 +418,9 @@ test.describe('Text View Inline Formatting, Canonical Markup & Block Alignment',
       { timeout: 40_000 },
     );
 
-    await page.getByTestId('ribbon-tab-file').click();
     const [download] = await Promise.all([
       page.waitForEvent('download'),
-      page.getByTestId('ribbon-export-archive').click(),
+      (await chooseExport(page, 'quire')).click(),
     ]);
     const archivePath = test.info().outputPath('typesetter-proof.quire');
     await download.saveAs(archivePath);
