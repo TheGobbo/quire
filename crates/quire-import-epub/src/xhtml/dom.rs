@@ -872,9 +872,11 @@ impl Builder {
         let rule = tag.close();
         let item = matches!(rule, Close::Item | Close::DefItem);
         if note_def {
+            // A text style between two definitions does not keep the first one open, whether
+            // it was written inside the note or reopened there from outside the notes.
             let (target, barrier, _) = rule.sets();
             let ends = if item { Ends::Any } else { Ends::Note };
-            self.close_nearest(target, barrier, ends);
+            self.close_nearest(target, barrier & !STYLES, ends);
             return;
         }
         match rule {
@@ -1203,6 +1205,13 @@ mod tests {
                 r#"<aside epub:type="footnote" id="a"><p>A<p epub:type="footnote" id="b">B</aside>"#
             ),
             "<aside><p~>A<p~>B</></></>"
+        );
+        // A style between them, written in the note or reopened there, changes nothing.
+        assert_eq!(
+            tree(
+                r#"<ruby><em><p epub:type="footnote" id="a">A<aside epub:type="footnote" id="b">B"#
+            ),
+            "<ruby~><em~></></><p~><em~>A</></><aside~><em~>B</></>"
         );
     }
 
