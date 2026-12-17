@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ImpositionSpec } from '@/client/types';
-import { createTranslator } from '@/i18n';
+import { createTranslator, type LocaleMessages } from '@/i18n';
 import { makeTestVolumeSettings, TEST_CONTRACT_BOUNDS } from '@/state/store/testFixtures';
 import {
   findOwnerForSelector,
@@ -46,7 +46,7 @@ function defaultSpec(): ImpositionSpec {
   } as ImpositionSpec;
 }
 
-function buildTestSections(uprightSource = true) {
+function buildTestSections(uprightSource = true, translate: (key: string, params?: Record<string, string | number>) => string = t) {
   return buildImposeOptionsSections({
     bounds,
     summary: null,
@@ -59,7 +59,7 @@ function buildTestSections(uprightSource = true) {
     stackNote: null,
     customSigsField: noopTextField,
     pageRangeField: noopTextField,
-    t,
+    t: translate,
     formatNumber: (n) => String(n),
     onSelectPreset: () => {},
     onSelectSheetPreset: () => {},
@@ -230,6 +230,16 @@ describe('Impose Options presets, snapping, and section contracts', () => {
       expect(formatDimMm(size, 'mm', formatNumber)).toBe(`${formatNumber(size, 4)} mm`);
     }
   });
+
+  const catalogs = import.meta.glob<{ default: LocaleMessages }>('../../i18n/locales/*.json', { eager: true });
+  it.each(Object.entries(catalogs).map(([file, catalog]) => [file.split('/').at(-1)!.replace('.json', ''), catalog.default] as const))(
+    'keeps each select help free of its own option names in %s',
+    (locale, messages) => {
+      const sections = buildTestSections(false, createTranslator(locale, messages).t);
+      const values: ImposeOptionsFormValues = { ...defaultSpec(), paper_caliper_mm: bounds.paper_caliper_mm.default };
+      expect(verifyOptionsHelp(sections, values, ['sheet_orientation', 'source_rotation'])).toEqual([]);
+    },
+  );
 
   it('covers every preview link part, binds every numeric field to ContractBounds, and routes every Command Palette spotlight', () => {
     const sections = buildTestSections(false);

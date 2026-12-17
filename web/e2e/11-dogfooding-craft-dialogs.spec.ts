@@ -980,7 +980,7 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
     expect(text.x + text.width).toBeLessThan(band.x);
   });
 
-  test('a select field\'s help adds the selected option\'s note, by focus and hover, and stays quiet while the list is open', async ({
+  test('a select field\'s help says what the field does, by focus, hover and long press, and stays quiet while the list is open', async ({
     page,
   }) => {
     await openStudio(page, { width: 1366, height: 800 });
@@ -992,16 +992,10 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
     const field = page.getByTestId('select-page-number-position');
     const help = page.locator('[data-q-slot="select"]', { has: field });
     const tip = page.getByTestId('hover-tooltip');
-    const fieldHelp = 'Where page numbers sit.';
-    const note = 'A page that opens a chapter carries its number at the bottom center.';
-    const description = () => field.evaluate((el) => {
-      const id = el.getAttribute('aria-describedby');
-      return id ? document.getElementById(id)?.textContent ?? null : null;
-    });
+    const fieldHelp = 'Where page numbers sit on the page. A page that opens a chapter always carries its number at the foot.';
 
     await expect(field).toHaveText('Bottom center');
     await expect(help).toHaveAttribute('data-q-tip', fieldHelp);
-    expect(await description()).toBeNull();
     // Keyboard focus shows the help; opening the list silences it.
     await field.focus();
     await page.keyboard.press('Shift+Tab');
@@ -1013,11 +1007,11 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
     await expect(tip).toHaveCount(0);
     await page.getByRole('option', { name: 'Top outer', exact: true }).click();
     await expect(field).toHaveText('Top outer');
-    await expect(help).toHaveAttribute('data-q-tip', `${fieldHelp} ${note}`);
-    expect(await description()).toBe(note);
+    // The help is the same for every option.
+    await expect(help).toHaveAttribute('data-q-tip', fieldHelp);
     await page.mouse.move(0, 0);
     await field.hover();
-    await expect(tip).toHaveText(`${fieldHelp} ${note}`);
+    await expect(tip).toHaveText(fieldHelp);
     // A long press on a touch screen reads the same help.
     await page.mouse.move(0, 0);
     await expect(tip).toHaveCount(0);
@@ -1028,16 +1022,10 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
         clientX: x + width / 2, clientY: y + height / 2,
       }));
     });
-    await expect(tip).toHaveText(`${fieldHelp} ${note}`);
+    await expect(tip).toHaveText(fieldHelp);
     await field.evaluate((el) => el.dispatchEvent(new PointerEvent('pointercancel', {
       pointerType: 'touch', pointerId: 7, isPrimary: true, bubbles: true,
     })));
-    // Another option drops the note again.
-    await field.click();
-    await expect(tip).toHaveCount(0);
-    await page.getByRole('option', { name: 'Bottom outer', exact: true }).click();
-    await expect(help).toHaveAttribute('data-q-tip', fieldHelp);
-    expect(await description()).toBeNull();
   });
 
   test('Book Options & Images preview links and Ctrl+wheel on select and number fields', async ({

@@ -127,6 +127,12 @@ export function verifyOptionsStructure<
   return violations;
 }
 
+// A whole word or phrase, in any case, so "Off" does not match "offset".
+function namesWord(text: string, phrase: string): boolean {
+  const escaped = phrase.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return escaped !== '' && new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, 'iu').test(text);
+}
+
 /** Controls that hold a setting and have no built-in choice tips (`case` buttons name their case). */
 const HELP_CONTROLS: ReadonlySet<string> = new Set([
   'number', 'slider', 'select', 'segment', 'switch', 'text', 'chips',
@@ -136,7 +142,8 @@ const HELP_CONTROLS: ReadonlySet<string> = new Set([
  * Verifies every setting drawn by a built-in control explains itself: a `title` tip on the field,
  * or on each of its choices. A `custom` control draws its own help, which a definition cannot show.
  * `selfEvident` lists the ids whose label alone says it all; listing a field that has a tip is a
- * violation too.
+ * violation too. A select's help stays the same whichever option is chosen, so it never names one
+ * of its own options.
  */
 export function verifyOptionsHelp<
   V,
@@ -155,9 +162,14 @@ export function verifyOptionsHelp<
   walkSectionFields(sections, ({ field }) => {
     if (!HELP_CONTROLS.has(field.control)) return;
     const title = typeof field.title === 'function' ? field.title(values, false) : field.title;
-    if (title?.trim()) return explained(field);
     const chips = typeof field.chips === 'function' ? field.chips(values) : field.chips;
     const options = typeof field.options === 'function' ? field.options(values) : field.options;
+    if (field.control === 'select' && title) {
+      for (const { label } of options ?? []) {
+        if (namesWord(title, label)) violations.push(`field "${field.id}" help names its option "${label}"`);
+      }
+    }
+    if (title?.trim()) return explained(field);
     const choices: readonly object[] = chips ?? options ?? [];
     if (choices.length > 0 && choices.every((choice) => 'title' in choice && choice.title)) {
       return explained(field);
