@@ -68,9 +68,7 @@ import { linkOf } from './imposePreviewStage';
 import {
   SignatureDiagram3D,
   type SignatureDiagram3DProps,
-  SignatureDiagramWords,
-  type SignatureFit,
-  type SignatureWordsOutside,
+  SignatureDiagramHead,
   signatureWordsTooSmall,
 } from './SignatureDiagram3D';
 import styles from './ImposeOptions.module.css';
@@ -324,23 +322,6 @@ function ToolRow({ children }: { children: ReactNode }) {
 }
 
 /**
- * Open polish decision `signature-labels` (the dev polish topic of that name):
- * how the Signatures figure fits a stage too small for its words. Remove with the topic.
- */
-function signatureFitCandidate(): { fit: SignatureFit; outside: SignatureWordsOutside | null } | null {
-  switch (document.documentElement.getAttribute('data-polish-signature-labels')) {
-    case 'b':
-      return { fit: 'one', outside: 'all' };
-    case 'c':
-      return { fit: 'two', outside: 'head' };
-    case 'd':
-      return { fit: 'one', outside: null };
-    default:
-      return null;
-  }
-}
-
-/**
  * Open polish decision `sheet-marks` (the dev polish topic of that name): true when the user picks
  * the outer or inner sheet the Sheet layout figure shows, and each section and setting brings up
  * the face it is about. Read at the moment of use. Remove with the topic.
@@ -573,10 +554,9 @@ export function renderImposeOptionsPreview({
       collationInk: markInk(imp.mark_tone ?? 'black'),
       creepMm: effectiveSummary?.effective_creep_mm ?? 0,
     };
-    const candidate = signatureFitCandidate();
-    const fit = candidate && signatureWordsTooSmall(ctx.box) ? candidate.fit : null;
-    // On a phone the stage's foot always shows (for "Not to scale"), so words there cost little height.
-    const outside = fit && ctx.phone ? (candidate?.outside ?? null) : null;
+    const fit = signatureWordsTooSmall(ctx.box);
+    // On a phone the stage's foot always shows (for "Not to scale"), so the title there costs little height.
+    const headOutside = fit && ctx.phone;
 
     return {
       figure: (
@@ -587,12 +567,12 @@ export function renderImposeOptionsPreview({
               linked={linked}
               className={styles.sig3dSvg}
               fit={fit}
-              wordsOutside={outside}
+              headOutside={headOutside}
             />
           )}
         </SignaturesFigure>
       ),
-      note: outside ? <SignatureDiagramWords {...diagram} show={outside} /> : undefined,
+      note: headOutside ? <SignatureDiagramHead {...diagram} /> : undefined,
       notToScale: true,
       notToScaleLabel: t('impose.preview.notToScale'),
       notToScaleTestId: 'impose-preview-not-to-scale',

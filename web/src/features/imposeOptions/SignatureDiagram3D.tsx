@@ -1031,19 +1031,12 @@ const MODE_LABEL_KEY = {
   custom: 'impose.preview.gatheringCustom',
 } as const satisfies Record<SignatureDiagram3DProps['gatheringMode'], string>;
 
-/** Smallest size, in CSS px, of a number drawn inside the figure when the words sit below it. */
+/** Smallest size, in CSS px, of a number drawn inside the figure when its words sit outside it. */
 const LABEL_PX = 11;
 /** Sheet numerals at the figure's own scale, in drawing units. */
 const NUMERAL_SIZE = 7;
 /** Signature labels under the ribs at the figure's own scale, in drawing units. */
 const SIG_LABEL_SIZE = 7.2;
-
-/**
- * How the figure fits a stage too small for its words: `one` keeps both figures in one drawing,
- * `two` gives each figure a drawing of its own. Either way the words leave the drawing for text
- * that wraps, and the numbers left in the drawing measure at least `LABEL_PX`.
- */
-export type SignatureFit = 'one' | 'two';
 
 /** True when the figure's words, drawn at its own scale in `box` (CSS px), would measure under 10 px. */
 export function signatureWordsTooSmall(box: { w: number; h: number }): boolean {
@@ -1285,54 +1278,34 @@ function captionsOf(words: DiagramWords, bolt: string | null): DiagramPart[] {
     : words.parts;
 }
 
-/** Which of the figure's words the stage shows itself, outside the figure: see `SignatureDiagramWords`. */
-export type SignatureWordsOutside = 'all' | 'head';
-
-/** The title and the gathering mode, then (`all`) the captions of the figures, as text that wraps. */
-function Words({
-  words,
-  bolt,
-  show,
-  place,
-}: {
-  words: DiagramWords;
-  bolt: string | null;
-  show: SignatureWordsOutside;
-  place: 'figure' | 'stage';
-}) {
+/** The figure's title and gathering mode, as text that wraps. */
+function Head({ words, place }: { words: DiagramWords; place: 'figure' | 'stage' }) {
   return (
     <div className={styles.sigWords} data-place={place} data-testid="impose-preview-signatures-words">
       <p className={styles.sigWordsRow}>
         <strong>{words.title}</strong>
         <span>{words.subtitle}</span>
       </p>
-      {show === 'all' && (
-        <p className={styles.sigWordsRow}>
-          {captionsOf(words, bolt).map((part) => (
-            <PartWords key={part.name} part={part} />
-          ))}
-        </p>
-      )}
     </div>
   );
 }
 
-/** The figure's words for the stage to show beside the drawing, when the figure leaves them out. */
-export function SignatureDiagramWords({
-  show,
-  ...props
-}: SignatureDiagram3DProps & { show: SignatureWordsOutside }) {
+/** The figure's title and gathering mode for the stage to show beside the drawings (`headOutside`). */
+export function SignatureDiagramHead(props: SignatureDiagram3DProps) {
   const { t, tp } = useI18n();
-  const model = diagramModel(props, t, tp);
-  return <Words words={model.words} bolt={model.bolt} show={show} place="stage" />;
+  return <Head words={diagramModel(props, t, tp).words} place="stage" />;
 }
 
 export function SignatureDiagram3D(
   props: SignatureDiagram3DProps & {
-    /** Set on a stage too small for the words: see `SignatureFit`. */
-    fit?: SignatureFit | null;
-    /** The words the stage shows itself with `SignatureDiagramWords`. */
-    wordsOutside?: SignatureWordsOutside | null;
+    /**
+     * Set on a stage too small for the words at the figure's own scale: each figure becomes a
+     * drawing of its own with its caption under it as text that wraps, and the numbers left in the
+     * drawings measure at least `LABEL_PX`.
+     */
+    fit?: boolean;
+    /** With `fit`, the stage shows the title and mode itself with `SignatureDiagramHead`. */
+    headOutside?: boolean;
   },
 ) {
   const {
@@ -1343,8 +1316,8 @@ export function SignatureDiagram3D(
     creepMm = 0,
     linked = null,
     className,
-    fit = null,
-    wordsOutside = null,
+    fit = false,
+    headOutside = false,
   } = props;
   const { t, tp } = useI18n();
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '');
@@ -1374,10 +1347,10 @@ export function SignatureDiagram3D(
     labelSize,
     compact,
   });
-  const bookblock = (labelSize: number, shift = 0) => (
+  const bookblock = (labelSize: number, bookIds = ids) => (
     <Bookblock
       spec={{
-        centreX: 288 + shift,
+        centreX: 288,
         baseY: 218,
         pageW,
         pageH,
@@ -1391,11 +1364,12 @@ export function SignatureDiagram3D(
         linked,
         labelSize,
       }}
-      ids={ids}
+      ids={bookIds}
     />
   );
 
   const data = {
+    'data-signatures': sigs,
     'data-bifolia-per-sheet': bifoliaPerSheet,
     'data-gathering-bifolia': heroSheets * bifoliaPerSheet,
     'data-drawn-sheets': drawnSheets,
@@ -1419,41 +1393,21 @@ export function SignatureDiagram3D(
       const badgeTop = single ? 206 : 201;
       return clamped ? union(base, rect(badgeRight - 39 * grow, badgeTop, badgeRight, badgeTop + 1 + 12 * grow)) : base;
     };
-    const bookblockCrop = (labelSize: number, shift = 0) =>
-      rect(214 - 0.8 * labelSize + shift, 34, 367 + shift, 226 + 1.05 * labelSize);
-    // In one drawing, large sheet numerals need the bookblock moved away from the gathering, or
-    // the numeral of the outer sheet would read as a label of the first signature.
-    const apart = (labelSize: number) => Math.max(0, 3 * labelSize - 38);
-    const gathering = (labelSize: number) => <Gathering spec={hero(labelSize, true)} ids={ids} />;
-    // `two`: each drawing carries its own caption, so only the head can be left to the stage.
-    const two = fit === 'two';
+    const bookblockCrop = (labelSize: number) => rect(214 - 0.8 * labelSize, 34, 367, 226 + 1.05 * labelSize);
     const captions = captionsOf(words, model.bolt);
-    const inside: SignatureWordsOutside | null =
-      wordsOutside === 'all' || (two && wordsOutside === 'head') ? null : two ? 'head' : 'all';
     return (
-      <div className={styles.sigFit} data-fit={fit} {...data}>
+      <div className={styles.sigFit} data-fit="" {...data}>
         <div className={styles.sigFitDrawings}>
-          {two || single ? (
-            <FitDrawing ids={ids} crop={gatheringCrop} caption={two ? captions[0] : undefined}>
-              {gathering}
-            </FitDrawing>
-          ) : (
-            <FitDrawing ids={ids} crop={(size) => union(gatheringCrop(size), bookblockCrop(size, apart(size)))}>
-              {(size) => (
-                <>
-                  {gathering(size)}
-                  {bookblock(size, apart(size))}
-                </>
-              )}
-            </FitDrawing>
-          )}
-          {two && !single && (
+          <FitDrawing ids={ids} crop={gatheringCrop} caption={captions[0]}>
+            {(size) => <Gathering spec={hero(size, true)} ids={ids} />}
+          </FitDrawing>
+          {!single && (
             <FitDrawing ids={paintIds(`${uid}-b`)} crop={bookblockCrop} caption={captions[1]}>
-              {(size) => bookblock(size)}
+              {(size) => bookblock(size, paintIds(`${uid}-b`))}
             </FitDrawing>
           )}
         </div>
-        {inside && <Words words={words} bolt={model.bolt} show={inside} place="figure" />}
+        {!headOutside && <Head words={words} place="figure" />}
       </div>
     );
   }

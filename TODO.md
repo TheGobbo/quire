@@ -5,9 +5,6 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
 
 ## Before release
 
-- **Signature diagram text on phones.** Labels and numbers inside the drawing are 4 to 6 px tall at 390 px.
-  Move the labels below the drawing as text that wraps, and make the numbers readable. Compare on `/polish`.
-
 ## Release checks
 
 - **Print the proof.** Calibration sheet, a Folio, and an Octavo on real printers.

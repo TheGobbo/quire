@@ -1063,6 +1063,51 @@ async function nextFrames(page: Page) {
   await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 }
 
+/**
+ * Every word and number the Signatures figure shows, in the drawing and as text: the ones under
+ * 10 CSS px and the pairs whose boxes overlap.
+ */
+async function figureWords(page: Page) {
+  return page.getByTestId('impose-preview-signatures').evaluate((figure) => {
+    const pieces: { text: string; px: number; box: DOMRect }[] = [];
+    for (const text of figure.querySelectorAll('text')) {
+      const box = text.getBoundingClientRect();
+      const ctm = text.getScreenCTM();
+      if (!text.textContent?.trim() || box.width === 0 || !ctm) continue;
+      pieces.push({ text: text.textContent, px: parseFloat(getComputedStyle(text).fontSize) * Math.hypot(ctm.a, ctm.b), box });
+    }
+    // Words outside the drawing: captions under it, and the title in the stage's foot on a phone.
+    const prose = [figure, ...document.querySelectorAll('[data-testid="impose-preview-signatures-words"]')];
+    const seen = new Set<Node>();
+    for (const root of prose) {
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+        acceptNode: (node) => (node.parentElement?.closest('svg') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
+      });
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (seen.has(node) || !node.textContent?.trim()) continue;
+        seen.add(node);
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        const px = parseFloat(getComputedStyle(node.parentElement!).fontSize);
+        for (const box of range.getClientRects()) pieces.push({ text: node.textContent, px, box });
+      }
+    }
+    const overlaps: string[] = [];
+    pieces.forEach((a, i) => {
+      for (const b of pieces.slice(i + 1)) {
+        const x = Math.min(a.box.right, b.box.right) - Math.max(a.box.left, b.box.left);
+        const y = Math.min(a.box.bottom, b.box.bottom) - Math.max(a.box.top, b.box.top);
+        if (x > 0.5 && y > 0.5) overlaps.push(`${a.text} / ${b.text}`);
+      }
+    });
+    return {
+      count: pieces.length,
+      small: pieces.filter(({ px }) => px < 10).map(({ text, px }) => `${text} ${px.toFixed(1)} px`),
+      overlaps,
+    };
+  });
+}
+
 test.describe('Impose & Sewing Options figures', () => {
   const preview = (page: Page) => page.getByTestId('impose-options-preview');
   const figure = (page: Page) => preview(page).locator('[data-tab]');
@@ -1504,6 +1549,48 @@ test.describe('Impose & Sewing Options figures', () => {
       const overlap = c.x < f.x + f.width && f.x < c.x + c.width && c.y < f.y + f.height && f.y < c.y + c.height;
       expect(overlap, `${tab}: corner control over the figure`).toBe(false);
     }
+  });
+
+  test('at 390 every word and number the Signatures figure shows measures 10 px or more and none overlap, in German', async ({
+    page,
+  }) => {
+    // German has the longest figure words.
+    await page.addInitScript(() => window.localStorage.setItem('quire.locale', 'de'));
+    await openTutorialImpose(page, { width: 390, height: 844 });
+    const signatures = page.getByTestId('impose-preview-signatures');
+    const expectReadable = async (sigs: number) => {
+      await page.getByTestId('impose-preview-folding').click();
+      await expect(signatures).toHaveAttribute('data-signatures', String(sigs));
+      // The figure fits its words to the stage once it has measured it, so the sizes are polled.
+      await expect.poll(async () => (await figureWords(page)).small, `${sigs} signatures: words under 10 px`).toEqual([]);
+      const words = await figureWords(page);
+      expect(words.count, `${sigs} signatures: words shown`).toBeGreaterThan(2);
+      expect(words.overlaps, `${sigs} signatures: words over each other`).toEqual([]);
+    };
+
+    await openOptionsSection(page, 'signatures', 'impose-options-dialog');
+    await setField(page, 'input-custom-signatures', '10');
+    await expectReadable(1);
+    await setField(page, 'input-custom-signatures', '4, 4, 4, 4');
+    await expectReadable(4);
+    await setField(page, 'input-custom-signatures', '4, 4, 4, 4, 4, 4, 4, 4, 4, 3, 3, 3');
+    await expectReadable(12);
+
+    // Octavo, sewn through the centerfold, with collation marks.
+    await openOptionsSection(page, 'layout', 'impose-options-dialog');
+    await page.getByTestId('select-impose-format-dialog').click();
+    await page.getByTestId('select-impose-format-dialog-octavo').click();
+    await openOptionsSection(page, 'marks', 'impose-options-dialog');
+    await page.getByTestId('select-sewing-mode').click();
+    await page.getByTestId('select-sewing-mode-signature_center').click();
+    const collation = page.getByTestId('switch-collation-marks-dialog');
+    if (!(await collation.isChecked())) await collation.click();
+    await expect(collation).toBeChecked();
+    await openOptionsSection(page, 'signatures', 'impose-options-dialog');
+    await setField(page, 'input-custom-signatures', '2, 2, 2, 2, 2');
+    await expect(signatures).toHaveAttribute('data-bifolia-per-sheet', '4');
+    await expect(signatures).toHaveAttribute('data-sewing-margin', /\d/);
+    await expectReadable(5);
   });
 
   test('linked dimensions fit beside the page numbers without moving the paper', async ({ page }) => {
