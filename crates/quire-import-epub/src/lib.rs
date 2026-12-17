@@ -13,8 +13,8 @@ use zip::ZipArchive;
 use quire_core::diagnostics::{ImportSplitRule, StructuredWarning};
 use quire_core::importer::budget::{ImportContentBudget, short_path};
 use quire_core::importer::outline::{
-    OutlineMeta, OutlineTreeResult, PreambleDecision, StructureDecision, StructurePolicy,
-    build_outline_tree, split_heading_title_and_footnotes,
+    OutlineMeta, PreambleDecision, StructureDecision, StructurePolicy, build_outline_tree,
+    split_heading_title_and_footnotes,
 };
 use quire_core::importer::postprocess::{
     classify_node, duplicate_leading_heading_range, is_toc_title, normalize_heading_compare,
@@ -799,13 +799,10 @@ struct HeadingSplit {
 /// two such `<h1>`. `StructurePolicy::Auto` runs first, as HTML and Markdown imports run it, and
 /// its split stands when every heading of the flat level starts a node in it (so it may add Parts
 /// above them, never fold them into one node). Otherwise the flat level's own policy runs
-/// (`H2Chapters` or `H1Chapters`), and its split replaces Auto's unless Auto's starts more nodes
-/// that hold text: a few subheadings in one chapter never bury the chapters above them.
-///
-/// Either split applies only when at least two nodes the headings start hold text, so a list of
-/// bare headings (an in-text contents page) never splits the book. When neither applies the
-/// chapter stays as imported, with a leading heading that repeats its title stripped as every
-/// other chapter's is.
+/// (`H2Chapters` or `H1Chapters`). Either split applies only when at least two nodes the headings
+/// start hold text, so a list of bare headings (an in-text contents page) never splits the book.
+/// When neither applies the chapter stays as imported, with a leading heading that repeats its
+/// title stripped as every other chapter's is.
 ///
 /// The attempts run on a spare budget; only the split that applies is charged, once.
 fn split_lone_chapter_at_headings(
@@ -851,33 +848,19 @@ fn split_lone_chapter_at_headings(
             - usize::from(built.decision.preamble != PreambleDecision::None);
         Ok::<_, ImportError>((headed_with_text >= 2).then_some(built))
     };
-    fn nodes_with_text(nodes: &[LiteraryNode]) -> usize {
-        nodes
-            .iter()
-            .map(|n| usize::from(!n.blocks.is_empty()) + nodes_with_text(&n.children))
-            .sum()
-    }
-    let starts = |built: &OutlineTreeResult| {
-        nodes_with_text(&built.tree)
-            - usize::from(built.decision.preamble != PreambleDecision::None)
-    };
     let mut chosen = None;
     if may_split_at_headings(&node.blocks) {
-        chosen = attempt(StructurePolicy::Auto)?;
-        if let Some(level) = flat_level
-            && !chosen
-                .as_ref()
-                .is_some_and(|auto| splits_at_level(&auto.decision, level))
+        chosen = attempt(StructurePolicy::Auto)?
+            .filter(|built| flat_level.is_none_or(|level| splits_at_level(&built.decision, level)));
+        if chosen.is_none()
+            && let Some(level) = flat_level
         {
             let policy = if level == 2 {
                 StructurePolicy::H2Chapters
             } else {
                 StructurePolicy::H1Chapters
             };
-            let flat = attempt(policy)?;
-            if chosen.as_ref().map_or(0, &starts) <= flat.as_ref().map_or(0, &starts) {
-                chosen = flat;
-            }
+            chosen = attempt(policy)?;
         }
     }
     let Some(built) = chosen else {
