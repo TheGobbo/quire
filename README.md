@@ -107,6 +107,8 @@ make help    # every target
 - [docs/BINDING_STRUCTURES.md](docs/BINDING_STRUCTURES.md): hand-binding structures and the Quire settings for each.
 - [TODO.md](TODO.md): work that is still needed.
 - [docs/IDEAS.md](docs/IDEAS.md): possible features, not promised.
+- [CHANGELOG.md](CHANGELOG.md): what changed in each release.
+- [SECURITY.md](SECURITY.md): how to report a vulnerability, and what Quire protects.
 
 ## Inspiration & Thanks
 

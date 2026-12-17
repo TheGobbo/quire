@@ -200,27 +200,44 @@ fn collect_spans(
     }
 }
 
-/// Check actual PDF text and positioning when Poppler is installed.
+/// Read the text and positions in a real PDF, or `None` without Poppler.
 pub fn pdftotext(pdf: &[u8], flags: &[&str]) -> Option<String> {
-    use std::io::Write;
+    poppler("pdftotext", &[flags, &["-", "-"]].concat(), pdf)
+}
+
+/// Run a Poppler tool with a PDF on standard input, or return `None` when Poppler is absent.
+///
+/// Xpdf ships tools with the same names that cannot read standard input, and Git for Windows puts
+/// one on PATH, so a tool that does not name Poppler in its version counts as absent.
+/// `QUIRE_REQUIRE_POPPLER=1` makes absence a failure, so CI cannot skip these checks unseen.
+pub fn poppler(tool: &str, args: &[&str], pdf: &[u8]) -> Option<String> {
+    use std::io::{ErrorKind, Write};
     use std::process::{Command, Stdio};
-    let mut child = match Command::new("pdftotext")
-        .args(flags)
-        .args(["-", "-"])
+    let is_poppler = match Command::new(tool).arg("-v").output() {
+        Err(err) if err.kind() == ErrorKind::NotFound => false,
+        version => {
+            let version = version.unwrap_or_else(|err| panic!("start {tool}: {err}"));
+            String::from_utf8_lossy(&version.stderr).contains("Poppler")
+        }
+    };
+    if !is_poppler {
+        let required = std::env::var_os("QUIRE_REQUIRE_POPPLER").is_some_and(|v| v == "1");
+        assert!(!required, "{tool} from Poppler is required");
+        return None;
+    }
+    let mut child = Command::new(tool)
+        .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-    {
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
-        child => child.expect("start pdftotext"),
-    };
+        .unwrap_or_else(|err| panic!("start {tool}: {err}"));
     child.stdin.take().unwrap().write_all(pdf).unwrap();
-    let out = child.wait_with_output().expect("wait pdftotext");
+    let out = child.wait_with_output().expect("wait for Poppler");
     assert!(
         out.status.success(),
-        "pdftotext {flags:?} failed: {}",
+        "{tool} {args:?} failed: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    Some(String::from_utf8(out.stdout).expect("PDF text is UTF-8"))
+    Some(String::from_utf8(out.stdout).expect("Poppler output is UTF-8"))
 }

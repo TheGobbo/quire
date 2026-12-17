@@ -116,8 +116,22 @@ describe('L3 CI, toolchain, and workflow contracts', () => {
     const crossBlock = ci.slice(crossStart, crossEnd);
     expect(crossBlock).toMatch(/timeout-minutes:\s*\d+/);
     expect(crossBlock).toMatch(/os:\s*\[[^\]]*macos-\d+[^\]]*windows-latest[^\]]*\]/);
-    expect(crossBlock).toContain('cargo test --locked --all --workspace');
+    expect(crossBlock).toContain('cargo test --locked --workspace --no-fail-fast');
     expect(ci).toContain('rust-toolchain.toml');
+  });
+
+  it('installs web packages everywhere with the one pnpm version that package.json pins', () => {
+    const pkg = JSON.parse(readFileSync(path.join(REPO_ROOT, 'web/package.json'), 'utf8'));
+    expect(pkg.packageManager).toMatch(/^pnpm@\d+\.\d+\.\d+$/);
+    for (const rel of ['ci.yml', 'pages.yml', 'release.yml']) {
+      const text = readFileSync(path.join(REPO_ROOT, '.github/workflows', rel), 'utf8');
+      const steps = text.split(/^\s*- /m).filter((step) => step.startsWith('uses: pnpm/action-setup@'));
+      expect(steps.length, rel).toBeGreaterThan(0);
+      for (const step of steps) {
+        expect(step, rel).toContain('package_json_file: web/package.json');
+        expect(step, rel).not.toMatch(/^\s*version:/m);
+      }
+    }
   });
 });
 

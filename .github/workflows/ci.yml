@@ -16,6 +16,8 @@ env:
   # Same Binaryen pin as pages.yml, so the size measured here is the size that deploys.
   BINARYEN_VERSION: version_133
   BINARYEN_SHA256: 2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489
+  CARGO_DENY_VERSION: 0.22.3
+  CARGO_DENY_SHA256: f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c
 
 jobs:
   rust:
@@ -28,7 +30,12 @@ jobs:
           components: rustfmt, clippy
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Install Poppler
+        # Tests that read text back from real PDFs skip themselves where it is not required.
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends poppler-utils
       - name: Format, Clippy, Tests, TS Contracts & WASM Check
+        env:
+          QUIRE_REQUIRE_POPPLER: 1
         run: |
           cargo fmt --all -- --check
           cargo clippy --locked --workspace --all-targets --features quire-core/ts-rs,quire-core/schemars -- -D warnings
@@ -72,7 +79,8 @@ jobs:
           toolchain: 1.100.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Run Rust workspace tests
-        run: cargo test --locked --all --workspace
+        # Nothing else runs on these platforms, so one run reports every failure.
+        run: cargo test --locked --workspace --no-fail-fast
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
@@ -86,7 +94,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
-          version: 10
+          # The version that wrote pnpm-lock.yaml: another major may refuse it.
+          package_json_file: web/package.json
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
@@ -117,24 +126,59 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       wasm: ${{ steps.diff.outputs.wasm }}
+      deps: ${{ steps.diff.outputs.deps }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           # A pull_request run checks out the merge commit; its first parent is the base branch.
           fetch-depth: 2
-      - name: Detect changes that can move the release WASM size
+      - name: Detect changes that can move the release WASM size or the dependencies
         id: diff
         env:
           EVENT_NAME: ${{ github.event_name }}
         run: |
-          if [ "$EVENT_NAME" != "pull_request" ]; then
-            echo "wasm=true" >> "$GITHUB_OUTPUT"
-          elif git diff --quiet HEAD^1 HEAD -- crates Cargo.toml Cargo.lock rust-toolchain.toml \
-              web/scripts/build-wasm.mjs .github/workflows/ci.yml; then
-            echo "wasm=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "wasm=true" >> "$GITHUB_OUTPUT"
-          fi
+          changed() {
+            if [ "$EVENT_NAME" = "pull_request" ] && git diff --quiet HEAD^1 HEAD -- "$@"; then
+              echo false
+            else
+              echo true
+            fi
+          }
+          {
+            echo "wasm=$(changed crates Cargo.toml Cargo.lock rust-toolchain.toml \
+              web/scripts/build-wasm.mjs .github/workflows/ci.yml)"
+            echo "deps=$(changed Cargo.lock deny.toml web/pnpm-lock.yaml web/pnpm-workspace.yaml \
+              Makefile .github/workflows/ci.yml)"
+          } >> "$GITHUB_OUTPUT"
+
+  # A new advisory must not fail a pull request that leaves the dependencies alone, so this runs on
+  # pull requests that change them or the rules here, on manual runs, and before every release.
+  audit:
+    needs: changes
+    if: needs.changes.outputs.deps == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: 1.100.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - name: Install cargo-deny
+        run: |
+          NAME="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
+          curl -fsSL -o "$RUNNER_TEMP/$NAME.tar.gz" \
+            "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/${NAME}.tar.gz"
+          echo "${CARGO_DENY_SHA256}  $RUNNER_TEMP/$NAME.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$NAME.tar.gz" -C ~/.cargo/bin --strip-components=1 "$NAME/cargo-deny"
+      - name: Security advisories and licenses
+        run: make audit
 
   wasm-budget:
     needs: changes
