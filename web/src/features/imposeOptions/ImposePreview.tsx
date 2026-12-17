@@ -64,7 +64,14 @@ import {
   type ImposePreviewTab,
 } from './imposeOptionsModel';
 import { linkOf } from './imposePreviewStage';
-import { SignatureDiagram3D } from './SignatureDiagram3D';
+import {
+  SignatureDiagram3D,
+  type SignatureDiagram3DProps,
+  SignatureDiagramWords,
+  type SignatureFit,
+  type SignatureWordsOutside,
+  signatureWordsTooSmall,
+} from './SignatureDiagram3D';
 import styles from './ImposeOptions.module.css';
 
 export type { CreepView };
@@ -316,6 +323,23 @@ function ToolRow({ children }: { children: ReactNode }) {
 }
 
 /**
+ * Open polish decision `signature-labels` (the dev polish topic of that name):
+ * how the Signatures figure fits a stage too small for its words. Remove with the topic.
+ */
+function signatureFitCandidate(): { fit: SignatureFit; outside: SignatureWordsOutside | null } | null {
+  switch (document.documentElement.getAttribute('data-polish-signature-labels')) {
+    case 'b':
+      return { fit: 'one', outside: 'all' };
+    case 'c':
+      return { fit: 'two', outside: 'head' };
+    case 'd':
+      return { fit: 'one', outside: null };
+    default:
+      return null;
+  }
+}
+
+/**
  * The Signatures figure. The part under the pointer takes the accent, as a field's parts do while
  * the field is hovered or focused, and a click on it takes the user to its field.
  */
@@ -494,30 +518,40 @@ export function renderImposeOptionsPreview({
     const numSigs = Math.max(1, sheetsPerSig.length);
     const firstSigSheets = Math.max(1, sheetsPerSig[0] ?? imp.sheets_per_signature);
     const totalSheets = sheetsPerSig.reduce((a, b) => a + b, 0) || firstSigSheets;
+    const diagram: SignatureDiagram3DProps = {
+      sigCount: numSigs,
+      sheetsPerSig: imp.sheets_per_signature,
+      sheetsPerSigList: sheetsPerSig,
+      totalSheets,
+      format,
+      pagesPerSheet: effectiveSummary?.pages_per_sheet ?? 4,
+      spineFoldLayers: effectiveSummary?.spine_fold_layers ?? 1,
+      gatheringMode: gatheringMode(imp),
+      sewingLayout,
+      collationMarks: imp.collation_marks,
+      collationInk: markInk(imp.mark_tone ?? 'black'),
+      creepMm: effectiveSummary?.effective_creep_mm ?? 0,
+    };
+    const candidate = signatureFitCandidate();
+    const fit = candidate && signatureWordsTooSmall(ctx.box) ? candidate.fit : null;
+    // On a phone the stage's foot always shows (for "Not to scale"), so words there cost little height.
+    const outside = fit && ctx.phone ? (candidate?.outside ?? null) : null;
 
     return {
       figure: (
         <SignaturesFigure activePart={ctx.activePart} onPartClick={ctx.onPartClick}>
           {(linked) => (
             <SignatureDiagram3D
-              sigCount={numSigs}
-              sheetsPerSig={imp.sheets_per_signature}
-              sheetsPerSigList={sheetsPerSig}
-              totalSheets={totalSheets}
-              format={format}
-              pagesPerSheet={effectiveSummary?.pages_per_sheet ?? 4}
-              spineFoldLayers={effectiveSummary?.spine_fold_layers ?? 1}
-              gatheringMode={gatheringMode(imp)}
-              sewingLayout={sewingLayout}
-              collationMarks={imp.collation_marks}
-              collationInk={markInk(imp.mark_tone ?? 'black')}
-              creepMm={effectiveSummary?.effective_creep_mm ?? 0}
+              {...diagram}
               linked={linked}
               className={styles.sig3dSvg}
+              fit={fit}
+              wordsOutside={outside}
             />
           )}
         </SignaturesFigure>
       ),
+      note: outside ? <SignatureDiagramWords {...diagram} show={outside} /> : undefined,
       notToScale: true,
       notToScaleLabel: t('impose.preview.notToScale'),
       notToScaleTestId: 'impose-preview-not-to-scale',
