@@ -172,6 +172,7 @@ export type EditorSliceActions = Pick<
   | 'toggleKeepWithNext'
   | 'undo'
   | 'redo'
+  | 'rewindHistory'
   | 'configureImage'
   | 'setImageDpiCaps'
   | 'replaceBookAsset'
@@ -537,6 +538,21 @@ export function createEditorSlice(
     });
   };
 
+  // Timers and follow-ups scheduled against the state a history move is about to replace.
+  const dropLayoutFollowUps = () => {
+    if (rt.imposeTimer !== null) {
+      globalThis.clearTimeout(rt.imposeTimer);
+      rt.imposeTimer = null;
+    }
+    if (rt.previewDebounceTimer !== null) {
+      globalThis.clearTimeout(rt.previewDebounceTimer);
+      rt.previewDebounceTimer = null;
+    }
+    rt.imposeSeq += 1;
+    rt.previewFollowUp = null;
+    rt.pendingReimpose = false;
+  };
+
   const runHistoryStep = (direction: 'undo' | 'redo'): Promise<void> => {
     // Serialize Ctrl+Z / Ctrl+Y: a press made while a step is in flight runs once that step
     // settles, so a quick Undo-then-Redo is never dropped. Presses from an earlier book are skipped.
@@ -568,17 +584,7 @@ export function createEditorSlice(
         }
         expectedVersion = live.state_version;
       }
-      if (rt.imposeTimer !== null) {
-        globalThis.clearTimeout(rt.imposeTimer);
-        rt.imposeTimer = null;
-      }
-      if (rt.previewDebounceTimer !== null) {
-        globalThis.clearTimeout(rt.previewDebounceTimer);
-        rt.previewDebounceTimer = null;
-      }
-      rt.imposeSeq += 1;
-      rt.previewFollowUp = null;
-      rt.pendingReimpose = false;
+      dropLayoutFollowUps();
 
       const gen = get().projectGen;
       const prevUndoDepth = get().structure?.undo_depth ?? null;
@@ -647,6 +653,71 @@ export function createEditorSlice(
     return h.whileBooksChange(async () => {
       await h.textWrites.rewrite('all', step);
     });
+  };
+
+  const rewindHistory = (depth: number): Promise<'done' | 'refused' | 'failed'> => {
+    const gen = get().projectGen;
+    let outcome: 'done' | 'refused' | 'failed' = 'refused';
+    const rewind = async () => {
+      if (!get().structure || gen !== get().projectGen) return;
+      await h.waitForPendingPatches();
+      if (gen !== get().projectGen) return;
+      // A draft is text the learner has not applied yet. Undo would leave it describing a
+      // paragraph that no longer exists, so ask for it first instead of dropping it.
+      if (Object.keys(get().textDrafts).length) {
+        h.pushToast('warn', deps.i18n.t('toast.undoBlockedByDrafts'));
+        return;
+      }
+      let undone = 0;
+      let textChanged = false;
+      const finished = await h.runAction(async (client) => {
+        const start = await client.inspectStructure(0, 0);
+        const count = start.undo_depth - depth;
+        if (gen !== get().projectGen || count <= 0 || !Number.isSafeInteger(start.state_version)) return false;
+        dropLayoutFollowUps();
+        let version = start.state_version;
+        for (let i = 0; i < count; i += 1) {
+          // Each move names the state it expects, so a writer between moves stops the rewind.
+          const result = await client.undo(version).catch(async (error: unknown) => {
+            if (outcomeUnknown(error)) {
+              await h.reconcileUnconfirmedWrite(client, gen, version);
+              throw unconfirmedWrite(error);
+            }
+            if (!(error instanceof QuireError && error.code === 'stale_preview')) throw error;
+            return null;
+          });
+          if (!result) return 'moved';
+          undone += 1;
+          if (result.scope.affects_text) {
+            textChanged = true;
+            h.invalidateReviewTargets(result.scope);
+          }
+          if (i + 1 < count) {
+            const live = await client.inspectStructure(0, 0);
+            if (live.undo_depth !== start.undo_depth - undone) return 'moved';
+            version = live.state_version;
+          }
+        }
+        return true;
+      });
+      if (gen !== get().projectGen || rt.disposed) return;
+      if (undone > 0) {
+        if (textChanged) set({ textSelection: null });
+        await internals.refreshStructureAndSettings(undefined, get().treeLimit, { fromHistory: true });
+        if (gen !== get().projectGen) return;
+        if (textChanged) {
+          const cur = get();
+          if (cur.rightToolPanel !== null || cur.editFindBarOpen) cur.triggerEditToolRescan(null);
+        }
+        if (!get().isPdfProject) await internals.invalidateCompiled(true);
+        h.pushToast('neutral', deps.i18n.tp('toast.undidSince', undone, { count: undone }));
+      }
+      if (finished === 'moved') h.pushToast('warn', deps.i18n.t('toast.historyChanged'));
+      outcome = finished === true ? 'done' : finished === false ? 'refused' : 'failed';
+    };
+    return h.whileBooksChange(async () => {
+      await h.textWrites.rewrite('all', rewind);
+    }).then(() => outcome);
   };
 
   // Keep the exact source of a printed finding for the next switch to Text.
@@ -1560,6 +1631,7 @@ export function createEditorSlice(
 
     undo: () => runHistoryStep('undo'),
     redo: () => runHistoryStep('redo'),
+    rewindHistory,
 
     configureImage: async (assetId: string, patch: ImageSpecPatch): Promise<boolean> => {
       const ok = await h.runAction(async (client) => {

@@ -13,6 +13,7 @@ import type { StoreApi } from 'zustand/vanilla';
 import { spreadStart } from '@/features/canvas/spreadMath';
 import { useNudgePreview } from '@/features/inspector/useNudgePreview';
 import { detectVisitorPlatform } from '@/features/panels/visitorPlatform';
+import { useI18n } from '@/i18n';
 import { type StudioStore, useStudioSelector, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import { findNodeSummary, nodeDisplayTitle } from '@/state/structureTree';
 import { modalDialogOpen, useCoarsePointer, useMediaQuery, usePhoneLayout } from '@/ui';
@@ -23,6 +24,7 @@ import { quoteExample } from './editEvidence';
 import { lessonResult } from './lessonResults';
 import { useParagraphPractice, type ParagraphPractice } from './useParagraphPractice';
 import { SAMPLE_MANIFEST, sampleFor, type SampleManifest } from './manifest';
+import { settingsKey, StepCheckpoints } from './stepCheckpoints';
 import { breakExamples, changedEndings, checkRows, firstChapterId, type RowProgress, sewingExample, showSewingMarks, STEPS, type TutorialStep } from './steps';
 import type { Orientation } from './Orientation';
 import type { GuideActions, GuideState } from './tutorialView';
@@ -133,6 +135,8 @@ interface Arrival extends RowProgress {
   reviewedThrough: number;
   /** Pages of the isolated lines the learner was shown, kept for the result after the fix. */
   isolated?: readonly number[];
+  /** The step's first visit in this run, or a restart: the book is where the step began. */
+  fresh: boolean;
 }
 
 // Applying the exercise erases the one difference between the two sample editions.
@@ -230,6 +234,7 @@ export function useTutorial(): TutorialRuntime {
  */
 export function TutorialProvider({ children }: { children: ReactNode }) {
   const store = useStudioStoreApi();
+  const { t } = useI18n();
   const {
     tutorialStep,
     tutorialRunId,
@@ -348,7 +353,15 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
   }, [active]);
   useEffect(() => () => releaseConfettiSound(), []);
 
-  const arrivalKey = `${tutorialRunId}:${openCount}:${index}`;
+  // Redo step undoes the book to where a finished step began, then starts that step again.
+  const [checkpoints] = useState(() => new StepCheckpoints());
+  useEffect(() => {
+    checkpoints.observe(store.getState());
+    return store.subscribe((s) => checkpoints.observe(s));
+  }, [checkpoints, store]);
+  const [restarts, setRestarts] = useState(0);
+  const restartAt = useRef<number | null>(null);
+  const arrivalKey = `${tutorialRunId}:${openCount}:${index}:${restarts}`;
   const [arrival, setArrival] = useState<Arrival | null>(null);
   const current = arrival?.key === arrivalKey ? arrival : null;
   const starting = step !== null && current === null;
@@ -365,6 +378,9 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
       }
       if (!isCurrent()) return;
       const snapshot = store.getState();
+      const restart = restartAt.current === index;
+      restartAt.current = null;
+      const fresh = checkpoints.arrive(index, snapshot, restart);
       setArrival((prev) => {
         const visit = { starter: snapshot, sample: visitSample(snapshot, prev) };
         const progress = checkRows(step, { latched: 0, skipped: NO_ROWS }, snapshot, evidence(visit));
@@ -372,11 +388,12 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
           key: arrivalKey, ...visit, ...progress,
           searched: snapshot.activeModal?.kind === 'commandPalette',
           reviewedThrough: progress.latched,
+          fresh,
         };
       });
     })();
     return cancel;
-  }, [arrivalKey, step, index, store]);
+  }, [arrivalKey, step, index, store, checkpoints]);
 
   // Observe transitions, including short-lived events between React renders.
   const currentKey = current?.key ?? null;
@@ -609,6 +626,34 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [active, listOpen, expanded, placement.surface, store, foldFromDock]);
 
+  const undoDepth = useStudioSelector((s) => s.structure?.undo_depth ?? null);
+  const redoFrom = step?.changesBook && result && current && !current.fresh && !changingBook
+    ? checkpoints.get(index, store.getState()) : null;
+  const canRedoStep = !!redoFrom && undoDepth !== null && undoDepth > redoFrom.depth && !modal;
+  const rewinding = useRef(false);
+  const redoStep = useCallback(async () => {
+    const s = store.getState();
+    const from = checkpoints.get(index, s);
+    if (rewinding.current || !from || !current || !sameVisit(s, current.starter) || bookChanging(s)) return;
+    rewinding.current = true;
+    try {
+      // A refused or failed rewind leaves the book where the engine says it is, and the step as it was.
+      if (await s.rewindHistory(from.depth) !== 'done') return;
+      const after = store.getState();
+      if (!sameVisit(after, current.starter)) return;
+      // Undo restores each change exactly, so anything else means history no longer held the start.
+      if (after.structure?.undo_depth !== from.depth || settingsKey(after) !== from.settings) {
+        after.pushToast('warn', t('toast.historyChanged'));
+        return;
+      }
+      keepGuideFocus();
+      restartAt.current = index;
+      setRestarts((n) => n + 1);
+    } finally {
+      rewinding.current = false;
+    }
+  }, [store, checkpoints, index, current, t]);
+
   const navigate = useCallback(
     (to: number | null) => {
       setOpening(null);
@@ -664,6 +709,7 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
         s.jumpToSpreadPage(markedLine.page, markedLine.node_id ?? undefined, markedLine.block_index ?? undefined);
         s.showBreakLines();
       } : undefined,
+      redoStep: canRedoStep ? () => void redoStep() : undefined,
       close: () => navigate(null),
       toggleList: () => setListOpen((open) => !open),
       jump: navigate,
@@ -678,7 +724,7 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
       },
     }),
     [index, navigate, finishTutorial, modal, canLeave, store, orientation, current, result, step, expanded, practice, breakDiagnostics, markedLine,
-      inspecting, spacingChapters, layout],
+      inspecting, spacingChapters, layout, canRedoStep, redoStep],
   );
 
   const unfoldable = folded && !modal && (phone || (!inspectorOpen && (!editReviewOpen || roomy)));

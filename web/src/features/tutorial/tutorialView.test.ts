@@ -370,6 +370,23 @@ describe('tutorial pieces', () => {
     }
   });
 
+  it('offers Redo step with its tip on every surface exactly while the runtime allows it', () => {
+    const typeset = STEPS.findIndex((step) => step.id === 'typeset');
+    const current = { ...state(typeset, STEPS[typeset].rows.length), result: 'tutorial.result.typeset' as const };
+    for (const redoStep of [noop, undefined]) {
+      const props = { state: current, actions: { ...ACTIONS, redoStep } };
+      for (const html of [
+        render(createElement(GuideBody, props)),
+        render(createElement(PinCard, props)),
+        ...[false, true].map((phone) => render(createElement(StripBar, { ...props, phone, expanded: false, onExpand: noop }))),
+      ]) {
+        const button = html.match(/<button[^>]*data-testid="tutorial-redo-step"[^>]*>/g) ?? [];
+        expect(button).toHaveLength(redoStep ? 1 : 0);
+        if (redoStep) expect(html).toContain(t('tutorial.redoStepTip'));
+      }
+    }
+  });
+
   it('shows both exits on every surface and mentions a PDF only after an export', () => {
     for (const exported of [true, false]) {
       const props = { state: { ...state(STEPS.length, 0), exported }, actions: ACTIONS };
