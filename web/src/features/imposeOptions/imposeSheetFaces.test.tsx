@@ -1,0 +1,236 @@
+// @vitest-environment happy-dom
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createElement, Fragment } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type {
+  ImpositionFormat,
+  ImpositionPreviewQuery,
+  ImpositionPreviewResult,
+  ImpositionSpec,
+  SheetMarksGeometry,
+} from '@/client/types';
+import { makeTestVolumeSettings, TEST_CONTRACT_BOUNDS } from '@/state/store/testFixtures';
+import { normalizeLinkParts, walkSectionFields } from '@/ui';
+import { initSync, WasmQuireSession } from '@/wasm-pkg/quire_wasm.js';
+import { buildImposeOptionsSections, type ImposeOptionsField } from './imposeOptions.options';
+import {
+  buildDefaultSewing,
+  faceForImposeLink,
+  type ImposeOptionsFormValues,
+  type ImposePreviewLink,
+  type ImposeSheetFace,
+  sheetFaceQuery,
+} from './imposeOptionsModel';
+import { renderImposeOptionsPreview } from './ImposePreview';
+
+const WEB_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+const bounds = TEST_CONTRACT_BOUNDS.imposition;
+const FORMATS: ImpositionFormat[] = ['folio', 'quarto', 'octavo', 'sextodecimo'];
+const FACES: ImposeSheetFace[] = [
+  { inner: false, side: 'front' },
+  { inner: false, side: 'back' },
+  { inner: true, side: 'front' },
+  { inner: true, side: 'back' },
+];
+const noopText = { draft: null, error: null, setDraft: () => {}, commit: async () => {}, cancel: () => {} };
+
+const marksSection = buildImposeOptionsSections({
+  bounds,
+  summary: null,
+  minimumSheets: 8,
+  previewFresh: true,
+  uprightSource: true,
+  customSheetForced: false,
+  stackSheets: 500,
+  stackMm: 52.5,
+  stackNote: null,
+  customSigsField: noopText,
+  pageRangeField: noopText,
+  t: (key) => key,
+  formatNumber: (n) => String(n),
+  onSelectPreset: () => {},
+  onSelectSheetPreset: () => {},
+  onSelectOrientation: () => {},
+  onEditStack: () => {},
+  onCaliperChange: () => {},
+  onCustomSigsDraftChange: () => {},
+  onOpenSignaturesMap: () => {},
+}).filter((section) => section.id === 'marks');
+
+let session: WasmQuireSession;
+
+beforeAll(() => {
+  initSync({ module: readFileSync(path.join(WEB_ROOT, 'src/wasm-pkg/quire_wasm_bg.wasm')) });
+  session = new WasmQuireSession();
+  document.documentElement.setAttribute('data-polish-sheet-marks', 'b');
+});
+
+afterAll(() => {
+  session.free();
+  document.documentElement.removeAttribute('data-polish-sheet-marks');
+});
+
+function corePreview(spec: ImpositionSpec, query: ImpositionPreviewQuery): ImpositionPreviewResult {
+  return JSON.parse(
+    session.execute_command(
+      JSON.stringify({
+        preview_imposition: {
+          spec,
+          query: { logical_pages: 128, source_page_w_mm: 105, source_page_h_mm: 148, ...query },
+        },
+      }),
+    ),
+  ) as ImpositionPreviewResult;
+}
+
+/** The ink the core prints for one linked part of the Sheet layout figure. */
+function inkOf(marks: SheetMarksGeometry, part: ImposePreviewLink): number {
+  switch (part) {
+    case 'foldMarks':
+      return marks.fold.length;
+    case 'trimMarks':
+      return marks.trim.length;
+    case 'spineTicks':
+      return marks.spine_bounds.length;
+    case 'collation':
+      return marks.collation.length;
+    case 'sewing':
+      return marks.sewing_lines.length + marks.sewing_dots.length;
+    default:
+      return 0;
+  }
+}
+
+/** A book with every printed mark off, so each setting is judged on its own ink. */
+function bareSpec(format: ImpositionFormat, sheets: number): ImposeOptionsFormValues {
+  return {
+    ...makeTestVolumeSettings().imposition,
+    format,
+    sheets_per_signature: sheets,
+    custom_signatures: null,
+    fold_marks: false,
+    trim_marks: false,
+    collation_marks: false,
+    spine_bounds_marks: false,
+    sewing_marks: { ...buildDefaultSewing(bounds), mode: 'none' },
+    paper_caliper_mm: bounds.paper_caliper_mm.default,
+  };
+}
+
+/** Every value a Printed marks switch or list can be set to, as the patch the sheet sends. */
+function settingsOf(field: ImposeOptionsField, values: ImposeOptionsFormValues) {
+  const choices =
+    field.control === 'switch'
+      ? [true]
+      : field.control === 'select' && Array.isArray(field.options)
+        ? (field.options as readonly { value: string }[]).map((o) => o.value)
+        : [];
+  return choices.map((choice) => ({
+    label: `${field.id}=${String(choice)}`,
+    patch: field.set ? field.set(choice, values) : ({ [field.id]: choice } as Partial<ImposeOptionsFormValues>),
+  }));
+}
+
+/** The Sheet layout tools for `shown`, with the user pointing at `part`. */
+function sheetTools(spec: ImposeOptionsFormValues, shown: ImposeSheetFace, part: ImposePreviewLink | null) {
+  const preview = corePreview(spec, sheetFaceQuery(shown));
+  const rendered = renderImposeOptionsPreview({
+    ctx: {
+      view: 'sheet',
+      sectionId: 'marks',
+      values: spec,
+      box: { w: 640, h: 440 },
+      phone: false,
+      activePart: part,
+      isLinked: (p) => part !== null && normalizeLinkParts(p).includes(part),
+      onPartClick: () => {},
+      linkPartProps: (p) => ({ 'data-part': p, 'data-link': p, onClick: () => {} }),
+    },
+    imp: spec,
+    bounds,
+    preview,
+    previewError: null,
+    onRetry: () => {},
+    summary: preview.summary,
+    sheetsPerSig: preview.plan.sheets_per_sig,
+    caliperMm: spec.paper_caliper_mm,
+    trialCaliper: null,
+    side: shown.side,
+    onSideChange: () => {},
+    innerSheet: shown.inner,
+    onInnerSheetChange: () => {},
+    rotated: false,
+    onToggleRotated: () => {},
+    showGuides: false,
+    onToggleGuides: () => {},
+    creepView: 'sheet',
+    onCreepViewChange: () => {},
+    t: (key) => key,
+    formatNumber: (n) => String(n),
+  });
+  const host = document.createElement('div');
+  host.innerHTML = renderToStaticMarkup(createElement(Fragment, null, rendered.tools));
+  return {
+    sheetPick: host.querySelector('[data-testid="impose-preview-sheet-pick"]'),
+    linkedSheet: host.querySelector('[data-linked-offview]')?.getAttribute('data-testid') ?? null,
+    sideMarked: host.querySelector('[data-testid="impose-preview-side"]')?.classList.contains('impose-off-face') ?? false,
+  };
+}
+
+describe('Sheet layout shows every face a printed mark is on', () => {
+  it('offers, and while pointed at marks, the one face each single-face setting prints on', () => {
+    const problems: string[] = [];
+    let checked = 0;
+    for (const format of FORMATS) {
+      for (const sheets of [2, 4]) {
+        const base = bareSpec(format, sheets);
+        walkSectionFields(marksSection, ({ field }) => {
+          for (const { label, patch } of settingsOf(field, base)) {
+            const spec = { ...base, ...patch };
+            for (const part of normalizeLinkParts(field.part)) {
+              const carrying = FACES.filter((face) => inkOf(corePreview(spec, sheetFaceQuery(face)).sheet.marks, part) > 0);
+              if (carrying.length !== 1) continue;
+              const [face] = carrying;
+              const where = `${format} x${sheets} ${label} (${part}) on ${face.inner ? 'inner' : 'outer'} ${face.side}`;
+              checked += 1;
+
+              const centerfoldIsBack = corePreview(spec, {}).summary.centerfold_is_back;
+              const said = faceForImposeLink(part, spec, centerfoldIsBack);
+              if (JSON.stringify(said) !== JSON.stringify(face)) {
+                problems.push(`${where}: the dialog expects ${JSON.stringify(said)}`);
+              }
+
+              const otherSheet = sheetTools(spec, { ...face, inner: !face.inner }, part);
+              if (!otherSheet.sheetPick) problems.push(`${where}: no switch offers the other sheet`);
+              const wanted = face.inner ? 'impose-preview-sheet-inner' : 'impose-preview-sheet-outer';
+              if (otherSheet.linkedSheet !== wanted) {
+                problems.push(`${where}: pointing at it on the other sheet marks ${otherSheet.linkedSheet ?? 'nothing'}`);
+              }
+
+              const otherSide = sheetTools(spec, { ...face, side: face.side === 'back' ? 'front' : 'back' }, part);
+              if (!otherSide.sideMarked) problems.push(`${where}: pointing at it on the other side leaves Back unmarked`);
+
+              const onFace = sheetTools(spec, face, part);
+              if (onFace.linkedSheet !== null || onFace.sideMarked) {
+                problems.push(`${where}: a face control is marked while the face shows`);
+              }
+            }
+          }
+        });
+      }
+    }
+    expect(problems).toEqual([]);
+    // Collation, spine ticks, and two sewing modes, in four formats at two sheet counts.
+    expect(checked).toBe(FORMATS.length * 2 * 4);
+  });
+
+  it('offers no sheet switch when a signature has one sheet', () => {
+    for (const format of FORMATS) {
+      const spec = { ...bareSpec(format, 1), collation_marks: true };
+      expect(sheetTools(spec, { inner: false, side: 'front' }, 'collation').sheetPick, format).toBeNull();
+    }
+  });
+});

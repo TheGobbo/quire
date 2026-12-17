@@ -7,6 +7,11 @@ import styles from '@/ui/options/options.module.css';
 
 export type ImposePreviewTab = 'signatures' | 'sheet' | 'duplex' | 'creep';
 export type ImposePreviewSide = 'front' | 'back';
+/** One printed face of a signature's sheet: the outermost or the innermost sheet, front or back. */
+export interface ImposeSheetFace {
+  inner: boolean;
+  side: ImposePreviewSide;
+}
 /**
  * A form field and the figure parts that show its effect: hovering either accents those parts, and
  * clicking a part takes the user to its field.
