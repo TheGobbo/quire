@@ -89,20 +89,22 @@ export class StepCheckpoints {
 
   /**
    * Retires every checkpoint history no longer reaches, and notes which step each new change was
-   * made on. Back at a checkpoint, no change made since it remains. Call on each store change.
+   * made on. Undo back to a checkpoint takes away everything done since, so the step is neither
+   * finished nor worked on there. Call on each store change.
    */
   observe(s: CheckpointSource) {
     this.sync(s);
     const depth = s.structure?.undo_depth;
-    const added = depth !== undefined && this.depth !== undefined && depth > this.depth;
+    const moved = depth !== undefined && this.depth !== undefined ? depth - this.depth : 0;
     this.depth = depth;
     for (const [index, cp] of this.at) {
       if (!cp) continue;
       if (!reaches(cp, s)) {
         this.at.set(index, null);
-      } else if (depth === cp.depth) {
+      } else if (moved < 0 && depth === cp.depth) {
+        delete cp.finished;
         delete cp.worked;
-      } else if (added && s.tutorialStep === index) {
+      } else if (moved > 0 && s.tutorialStep === index) {
         cp.worked = true;
       }
     }

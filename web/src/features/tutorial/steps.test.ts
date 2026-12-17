@@ -308,6 +308,18 @@ class Walk {
     this.set({ activeModal: null });
   }
 
+  /** Undo: the store rereads the book and the open chapter, and drops the compiled output. */
+  undo() {
+    this.book.run('undo');
+    const chapter = this.s.activeChapter;
+    this.set({
+      structure: this.book.structure(),
+      volumeSettings: this.book.settings(),
+      activeChapter: chapter && this.book.chapter(chapter.node_id),
+    });
+    this.dropCompiled();
+  }
+
   /** Book Options writes the layout without a recompile, so the compile is dropped. */
   setPageNumbers(): VolumeSettingsView {
     const settings = this.book.setPageNumbers();
@@ -759,6 +771,45 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
     w.set({ structure: structure(0) });
     expect(paragraphPhase(w.s, M)).toBe('lost');
   }, COMPILE_TIMEOUT_MS);
+
+  it(
+    'takes back a step\'s result once Undo takes back its work, on the same visit and on return, and its tasks finish it again',
+    () => {
+      const finished = (st: TutorialStep) => ({ latched: st.rows.length, skipped: [] });
+      for (const st of STEPS) {
+        const starter = begin(w, st.id);
+        const start = book.structure().undo_depth;
+        let progress: RowProgress = { latched: 0, skipped: [] };
+        for (const action of ACTIONS[st.id]) {
+          const previous = w.s;
+          action.run(w);
+          progress = checkRows(st, progress, w.s, w.ctx(starter), previous);
+        }
+        expect(progress, st.id).toEqual(finished(st));
+        const changes = book.structure().undo_depth - start;
+        expect(changes > 0, st.id).toBe(!!st.changesBook);
+        if (!changes) continue;
+
+        const done = w.s;
+        for (let i = 0; i < changes; i += 1) w.undo();
+        expect(checkRows(st, progress, w.s, w.ctx(starter), done).latched, `${st.id}, same visit`)
+          .toBeLessThan(st.rows.length);
+        // On return, neither a finished mark nor the rows walked from the start may show the result.
+        const back = begin(w, st.id);
+        expect(checkRows(st, finished(st), back, w.ctx(back)).latched, `${st.id}, finished mark`)
+          .toBeLessThan(st.rows.length);
+        progress = checkRows(st, { latched: 0, skipped: [] }, back, w.ctx(back));
+        expect(progress.latched, `${st.id}, on return`).toBeLessThan(st.rows.length);
+        for (const action of ACTIONS[st.id]) {
+          const previous = w.s;
+          action.run(w);
+          progress = checkRows(st, progress, w.s, w.ctx(back), previous);
+        }
+        expect(progress, `${st.id}, done again`).toEqual(finished(st));
+      }
+    },
+    COMPILE_TIMEOUT_MS,
+  );
 
   it('sends the learner back to the first chapter from any other one, and to Text from any other view', () => {
     w.openFirstChapter();

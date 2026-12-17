@@ -557,10 +557,14 @@ export const STEPS: readonly TutorialStep[] = [
     rows: [
       {
         id: 'quotes.applySmart',
-        // A finished lesson leaves nothing to apply, so curled quotes count when the learner
-        // comes back. The bundled book starts with straight quotes and needs a pass.
-        done: (s, { starter }) =>
-          s.smartTypographyCount > starter.smartTypographyCount || hasTypographicQuotes(s.activeChapter),
+        // The passage in the first chapter shows the result, so curled quotes count when the
+        // learner comes back and straight ones after an Undo. The bundled book starts with
+        // straight quotes and needs a pass. Another chapter shows no passage: there a pass made
+        // on this visit counts.
+        done: (s, { starter }) => s.activeChapter?.node_id === firstChapterId(s)
+          ? hasTypographicQuotes(s.activeChapter)
+          : s.smartTypographyCount > starter.smartTypographyCount,
+        recheck: (s) => s.activeChapter?.node_id === firstChapterId(s),
         cues: (s, env) =>
           s.rightToolPanel === 'smart' && s.canvasView === 'edit'
             ? [{
