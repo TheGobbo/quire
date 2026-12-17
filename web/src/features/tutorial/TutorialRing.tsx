@@ -8,8 +8,9 @@ import {
   useTopLayer,
   useTrackedRect,
 } from '@/ui';
+import { prefersReducedMotion } from './confetti';
 import { topModalDialog } from './dialogPresence';
-import { fitRing, reachable, type RingBox, useRingRepeat } from './ringFit';
+import { fitRing, RING_REPEAT_MS, reachable, type RingBox, useRingRepeat } from './ringFit';
 import { RING_EXIT, type RingEnv, type TutorialRow, type TutorialSlice, tutorialSlice } from './steps';
 import { useTutorial } from './TutorialRuntime';
 import { RingFrame } from './tutorialView';
@@ -337,6 +338,65 @@ function useLocate(locate: number, key: string | null) {
   return request.key !== null;
 }
 
+// Candidate code for the open `tutorial-dim` decision on the dev polish board. Delete it with the topic.
+// Two ring reminders went unanswered (one each `RING_REPEAT_MS`), so the third one dims the page.
+const DIM_IDLE_MS = 3 * RING_REPEAT_MS;
+const DIM_END_EVENTS = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
+
+/**
+ * Dims the page around a task's ring on its own, as `data-polish-tutorial-dim` asks: `b` once as
+ * the guide opens, `c` as each step begins and again after `DIM_IDLE_MS` without input. Back or a
+ * jump to an earlier step never dims. Returns how many dims have played and whether one shows.
+ */
+function useDimCandidate(arrivalKey: string, index: number, task: boolean) {
+  const [dim, setDim] = useState({ count: 0, on: false });
+  const arrival = useRef<{ key: string; index: number } | null>(null);
+  const due = useRef(false);
+  const played = useRef(false);
+  useEffect(() => {
+    const prev = arrival.current;
+    if (prev?.key === arrivalKey) return;
+    arrival.current = { key: arrivalKey, index };
+    due.current = !prev || index >= prev.index;
+  }, [arrivalKey, index]);
+  useEffect(() => {
+    const pick = document.documentElement.getAttribute('data-polish-tutorial-dim');
+    if (!task || (pick !== 'b' && pick !== 'c') || prefersReducedMotion()) return;
+    const play = () => setDim((d) => ({ count: d.count + 1, on: true }));
+    if (due.current && (pick === 'c' || !played.current)) play();
+    due.current = false;
+    played.current = true;
+    if (pick !== 'c') return;
+    let last = performance.now();
+    let armed = true;
+    const input = () => {
+      last = performance.now();
+      armed = true;
+    };
+    for (const type of DIM_END_EVENTS) window.addEventListener(type, input, { capture: true, passive: true });
+    const timer = window.setInterval(() => {
+      if (!armed || performance.now() - last < DIM_IDLE_MS) return;
+      armed = false;
+      play();
+    }, 250);
+    return () => {
+      window.clearInterval(timer);
+      for (const type of DIM_END_EVENTS) window.removeEventListener(type, input, { capture: true });
+    };
+  }, [task, arrivalKey]);
+  useEffect(() => {
+    if (!dim.on) return;
+    const end = () => setDim((d) => ({ ...d, on: false }));
+    const timer = window.setTimeout(end, LOCATE_MS);
+    for (const type of DIM_END_EVENTS) window.addEventListener(type, end, { capture: true, passive: true });
+    return () => {
+      window.clearTimeout(timer);
+      for (const type of DIM_END_EVENTS) window.removeEventListener(type, end, { capture: true });
+    };
+  }, [dim]);
+  return { count: dim.count, on: dim.on && task };
+}
+
 /**
  * One hole for the guide itself and one for each control. No changes to the controls' stacking
  * or focus. "Show me where" feathers its holes; the orientation's hole is sharp.
@@ -416,7 +476,7 @@ function useEqualRing(key: string | null, equals: readonly string[]) {
  */
 export function TutorialRing() {
   const {
-    step, state, ringOn, returnToSheet, arrivalKey, orientation, nextCue, locate, cues, ringEnv, onRingFound,
+    step, index, state, ringOn, returnToSheet, arrivalKey, orientation, nextCue, locate, cues, ringEnv, onRingFound,
   } = useTutorial();
   const slice = useStudioShallow(tutorialSlice);
   const row = ringOn && step ? (step.rows[state.latched] ?? null) : null;
@@ -488,13 +548,14 @@ export function TutorialRing() {
   useRingGlide(ringRef, shown, key, targetRef);
   useRingShape(ringRef, targetRef, shown);
   useRingShape(equalRingRef, equalTargetRef, equalBox);
-  useRingRepeat(ringRef, targetRef, key, shown !== null, locate);
-  useRingRepeat(equalRingRef, equalTargetRef, key, equalBox !== null, locate);
-  const mode = orientation ?? (locating ? 'locate' : null);
+  const dim = useDimCandidate(arrivalKey, index, !!row && !nextCue && !returnToSheet && shown !== null);
+  useRingRepeat(ringRef, targetRef, key, shown !== null, locate + dim.count);
+  useRingRepeat(equalRingRef, equalTargetRef, key, equalBox !== null, locate + dim.count);
+  const mode = orientation ?? (locating || dim.on ? 'locate' : null);
   const holes = [shown, equalBox].filter((box): box is RingBox => box !== null);
   return (
     <>
-      {mode && <TutorialShade locate={locate} mode={mode} targets={holes} />}
+      {mode && <TutorialShade locate={locate + dim.count} mode={mode} targets={holes} />}
       {shown && <RingFrame ref={ringRef} box={shown} />}
       {equalBox && <RingFrame ref={equalRingRef} box={equalBox} equal />}
     </>
