@@ -1,0 +1,42 @@
+# Rust dependency policy for `make audit` (cargo-deny): security advisories, licenses and sources.
+# The web side of the same target uses `pnpm audit` and the license list in the Makefile.
+
+[graph]
+# The platforms Quire ships: the release.yml matrix and the browser.
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+    "wasm32-unknown-unknown",
+]
+all-features = true
+
+[advisories]
+# A vulnerability fails anywhere in the tree. An unmaintained notice fails only for a crate Quire
+# depends on directly: Typst chooses the rest.
+unmaintained = "workspace"
+# Every exception needs a reason and the condition that ends it.
+ignore = [
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser is unmaintained, with no known vulnerability. Quire checks fonts with the parser Typst 0.15 itself renders them with (DA-11), so it moves when Typst does." },
+]
+
+[licenses]
+# Permissive licenses that allow shipping inside an MIT binary. Add one only after reading it.
+allow = [
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "MIT",
+    "Unicode-3.0",
+    "Zlib",
+]
+
+# One crate per entry, so the next crate under the same license is looked at too.
+exceptions = [
+    { crate = "ar_archive_writer", allow = ["Apache-2.0 WITH LLVM-exception"] },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
