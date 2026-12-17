@@ -799,6 +799,12 @@ export interface StudioActions {
 
   undo: () => Promise<void>;
   redo: () => Promise<void>;
+  /**
+   * Undoes every change above Undo history depth `depth`, as one operation with one notice, so
+   * Redo brings each change back. Refuses while text drafts wait or history no longer reaches
+   * that depth. `failed` leaves the book at whatever state the engine reports.
+   */
+  rewindHistory: (depth: number) => Promise<'done' | 'refused' | 'failed'>;
 
   checkSplitSource: (sourceVersion: number) => Promise<void>;
   setPhysicalSplits: (

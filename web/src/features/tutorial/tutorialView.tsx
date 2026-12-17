@@ -10,6 +10,7 @@ import {
   Eye,
   Fleuron,
   GraduationCap,
+  RotateCcw,
   X,
 } from '@/ui/icons';
 import { TutorialRemoval } from '@/features/landing/TutorialRemoval';
@@ -110,6 +111,8 @@ export interface GuideActions {
   locate: () => void;
   showLines?: () => void;
   showOverrides?: () => void;
+  /** Undoes the book back to where this finished step began and starts it again. */
+  redoStep?: () => void;
   close: () => void;
   toggleList: () => void;
   jump: (index: number) => void;
@@ -285,6 +288,13 @@ function LessonResult({ state, compact = false, strip = false, actions }: {
           ariaLabel={strip ? replayLabel : undefined} title={strip ? replayLabel : undefined}
           className={styles.replay} onClick={replay}>
           {strip ? undefined : replayLabel}
+        </QButton>
+      )}
+      {actions.redoStep && (
+        <QButton variant="ghost" size="xs" icon={<RotateCcw size={14} />} testId="tutorial-redo-step"
+          ariaLabel={strip ? t('tutorial.redoStep') : undefined} title={t('tutorial.redoStepTip')}
+          className={styles.replay} onClick={actions.redoStep}>
+          {strip ? undefined : t('tutorial.redoStep')}
         </QButton>
       )}
     </Container>

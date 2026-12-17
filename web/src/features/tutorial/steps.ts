@@ -107,6 +107,8 @@ export interface TutorialStep {
   teaches: readonly ConceptKey[];
   requires: readonly ConceptKey[];
   rows: readonly TutorialRow[];
+  /** The learner's task writes to the book, so a finished visit can be undone and done again. */
+  changesBook?: true;
   /**
    * Puts the studio where the step begins. Runs on arrival (also when the learner jumps to the
    * step), before the `starter` snapshot is taken. Changes views, inspector sections and compiled
@@ -369,6 +371,7 @@ export const STEPS: readonly TutorialStep[] = [
   },
   {
     id: 'edit',
+    changesBook: true,
     title: 'tutorial.step.edit.title',
     body: 'tutorial.step.edit.body',
     teaches: ['paragraph_edit'],
@@ -408,6 +411,7 @@ export const STEPS: readonly TutorialStep[] = [
   },
   {
     id: 'quotes',
+    changesBook: true,
     title: 'tutorial.step.quotes.title',
     body: 'tutorial.step.quotes.body',
     teaches: ['ribbon_tab', 'smart_typography'],
@@ -441,6 +445,7 @@ export const STEPS: readonly TutorialStep[] = [
   },
   {
     id: 'typeset',
+    changesBook: true,
     title: 'tutorial.step.typeset.title',
     body: 'tutorial.step.typeset.body',
     teaches: ['book_options', 'compile'],
@@ -482,6 +487,7 @@ export const STEPS: readonly TutorialStep[] = [
   },
   {
     id: 'inspect',
+    changesBook: true,
     title: 'tutorial.step.inspect.title',
     body: 'tutorial.step.inspect.body',
     teaches: ['craft_inspector', 'widows_orphans'],
@@ -543,6 +549,7 @@ export const STEPS: readonly TutorialStep[] = [
   },
   {
     id: 'endings',
+    changesBook: true,
     title: 'tutorial.step.endings.title',
     body: 'tutorial.step.endings.body',
     teaches: ['short_trailing_page', 'tighten_spacing'],
@@ -598,6 +605,7 @@ export const STEPS: readonly TutorialStep[] = [
   },
   {
     id: 'impose',
+    changesBook: true,
     title: 'tutorial.step.impose.title',
     body: 'tutorial.step.impose.body',
     teaches: ['signature', 'sewing_marks', 'imposition'],
