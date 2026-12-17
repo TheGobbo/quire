@@ -46,7 +46,7 @@ function defaultSpec(): ImpositionSpec {
   } as ImpositionSpec;
 }
 
-function buildTestSections(uprightSource = true, translate: (key: string, params?: Record<string, string | number>) => string = t) {
+function buildTestSections(uprightSource = true, translate: Parameters<typeof buildImposeOptionsSections>[0]['t'] = t) {
   return buildImposeOptionsSections({
     bounds,
     summary: null,
