@@ -5,10 +5,6 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
 
 ## Before release
 
-- **EPUB import loses words.** A heading before the first chapter disappears, a later part heading lands
-  in the previous chapter, a note inside a chapter heading prints in the title, and a repeated note id
-  loses the earlier note. Extra end tags can fail the whole import. The cause of most of it is a second
-  heading splitter beside the shared Outline IR (`DA-12`).
 - **The local server loses its upload folder.** If something cleans the temp folder, every import fails
   until a restart. One session can also evict another session's unread upload or unfetched output
   (`crates/quire-cli/src/files.rs`).
@@ -50,6 +46,12 @@ The last five add text in every locale, so they wait for the tutorial branch to 
   length message.
 - **Markdown gaps.** `**bold *italic***` and `***a** b*` print stray asterisks, a two-space break after the
   second line of a list item is lost, and an unindented line after a list item becomes its own paragraph.
+- **Automatic split misses some books.** In Markdown, Word, and HTML files, a cover image or a byline around
+  a lone level 1 title keeps all the level 2 chapters in one. Images should not count as prose there, as they
+  already do not for Parts (`leading_h1_allows_h2_split`). EPUB already falls back to its level 2 headings.
+- **A contents page hides the text after it.** When headings split a one-file EPUB, a contents section takes
+  a following level 1 heading with its text, and is then left out of print. Seen only in a book merged by
+  hand. The split that follows a contents list already avoids this.
 - **An emptied first paragraph removes the drop cap.** `opening_paragraph` should skip invisible
   paragraphs. Share the visibility walk between `quire-core` and the EPUB importer.
 - **Contents depth for books with parts.** The Studio picks depth 2 and the core picks 1, so an agent gets a
