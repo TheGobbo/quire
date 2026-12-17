@@ -186,10 +186,11 @@ export function isImposedViewCurrent(
 /**
  * Whether work the user started holds the buttons that make a file. The sheets and previews also
  * refresh on their own: a button that turned off for that would drop a press already under way.
- * An export asked for during a refresh waits for it or joins it, so only named work counts here.
+ * An export asked for during a refresh waits for it or joins it, so only work the user started
+ * counts here, named or not: a press during a regroup or a text rewrite would be dropped.
  */
-export function holdsOutputButtons(s: Pick<StudioState, 'structuralBusyLabel'>): boolean {
-  return s.structuralBusyLabel !== null;
+export function holdsOutputButtons(s: Pick<StudioState, 'structuralBusy'>): boolean {
+  return s.structuralBusy;
 }
 
 /** Closes `kind` only while it is the active dialog, so a late close never closes its replacement. */
