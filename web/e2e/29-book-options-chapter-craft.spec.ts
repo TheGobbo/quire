@@ -31,6 +31,17 @@ async function setNumber(page: Page, testId: string, value: string) {
   await input.press('Enter');
 }
 
+/** Book Options at Running Heads, with the page number select. */
+async function openHeads(page: Page) {
+  await openStudio(page, { width: 1366, height: 800 });
+  await importEpubFromWelcome(page, 'chapter-craft.epub', CRAFT_EPUB, 'Chapter Craft');
+  await page.getByTestId('ribbon-tab-typeset').click();
+  await page.getByTestId('btn-more-typeset-options').click();
+  await openOptionsSection(page, 'heads');
+}
+
+const headsLink = (page: Page) => page.locator('[data-testid="book-options-preview"] [data-active-link]');
+
 async function expectAuditClean(page: Page) {
   await dismissVisibleNotices(page);
   const audit = await page.evaluate(() =>
@@ -108,6 +119,39 @@ test.describe('Book Options chapter craft', () => {
       await page.mouse.move(away.x + 4, away.y + 4, { steps: 3 });
       await expect(linked).toHaveCount(0);
     }
+  });
+
+  test('keyboard focus lights a preview mark, and a choice by key clears it', async ({ page }) => {
+    await openHeads(page);
+    const select = page.getByTestId('select-page-number-position');
+    const chosen = (await select.innerText()).trim();
+    await page.getByTestId('toggle-running-head-italic').focus();
+    await page.keyboard.press('Tab');
+    await expect(select).toBeFocused();
+    await expect(headsLink(page)).toHaveAttribute('data-active-link', 'pageNumbers');
+    await page.keyboard.press('ArrowDown');
+    await expect(page.getByRole('listbox')).toBeVisible();
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Enter');
+    await expect(select).not.toHaveText(chosen);
+    await expect(select).toBeFocused();
+    await expect(headsLink(page)).toHaveCount(0);
+  });
+
+  test.describe('on a touch screen', () => {
+    test.use({ hasTouch: true });
+
+    test('a choice in a list clears the preview mark the tap lit', async ({ page }) => {
+      await openHeads(page);
+      const linked = headsLink(page);
+      const select = page.getByTestId('select-page-number-position');
+      const chosen = (await select.innerText()).trim();
+      await select.tap();
+      await expect(linked).toHaveAttribute('data-active-link', 'pageNumbers');
+      await page.getByRole('option').filter({ hasNotText: chosen }).first().tap();
+      await expect(select).not.toHaveText(chosen);
+      await expect(linked).toHaveCount(0);
+    });
   });
 
   test('a corrected heading leaves Customize reachable on a phone', async ({ page }) => {
