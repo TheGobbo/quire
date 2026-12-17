@@ -478,7 +478,15 @@ export function QOptionsField<
       onMouseLeave={
         primaryPart && onPartHover ? () => onPartHover(null) : undefined
       }
-      onFocus={onFieldFocus ? () => onFieldFocus(field) : undefined}
+      onFocus={
+        onFieldFocus
+          ? (ev) => {
+              // Focus that moves inside the row, as back from a select's open list, does not
+              // arrive at the field again.
+              if (!ev.currentTarget.contains(ev.relatedTarget as Node | null)) onFieldFocus(field);
+            }
+          : undefined
+      }
       onBlur={
         onFieldBlur
           ? (ev) => {
