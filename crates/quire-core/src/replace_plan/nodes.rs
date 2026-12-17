@@ -674,7 +674,7 @@ pub(crate) fn plan_nodes(
         raw_pos_cands,
     ) = {
         let new_leaves = incoming.reading_order_nodes();
-        let new_resolved = incoming.resolved_titles();
+        let new_resolved = super::incoming_titles(project, incoming);
         report.before_chapters = old_leaves.len();
         report.after_chapters = new_leaves.len();
 

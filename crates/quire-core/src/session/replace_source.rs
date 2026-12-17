@@ -525,6 +525,52 @@ mod tests {
     }
 
     #[test]
+    fn replace_report_names_untitled_chapters_as_the_tree_does() {
+        let reg = text_registry();
+        let leaf = |id: u32| LiteraryNode {
+            id: NodeId(id),
+            kind: NodeKind::Chapter,
+            title: String::new(),
+            blocks: vec![Block::paragraph(vec![Inline::Text(format!(
+                "Opening of chapter number {id}, unlike any other, closes with word{id}."
+            ))])],
+            children: Vec::new(),
+        };
+        let markdown = |ids: &[u32]| {
+            ids.iter()
+                .map(|&id| format!("#\n\n{}\n\n", leaf(id).blocks[0].plain_text()))
+                .collect::<String>()
+                .into_bytes()
+        };
+        for left_out in 1..=3u32 {
+            let work = Work {
+                tree: (1..=5).map(leaf).collect(),
+                ..Default::default()
+            };
+            let mut project = Project::from_work(work);
+            project.volumes[0].node_ids.retain(|id| id.0 != left_out);
+            let tree = project
+                .work()
+                .unwrap()
+                .resolved_titles_across(&project.volumes);
+            let mut session = QuireSession::new();
+            session.replace_project(project, AssetStore::default());
+            for removed in (1..=5u32).filter(|&id| id != left_out) {
+                let kept: Vec<u32> = (1..=5).filter(|&id| id != removed).collect();
+                let stage = session
+                    .stage_replace_manuscript(
+                        &reg,
+                        Some("next.md"),
+                        markdown(&kept),
+                        ReplaceManuscriptStageOptions::default(),
+                    )
+                    .expect("stage");
+                assert_eq!(stage.removed_chapters, [tree[&NodeId(removed)].clone()]);
+            }
+        }
+    }
+
+    #[test]
     fn replace_source_preserves_multi_volume_splits_reviewable_positional_match_and_nudge_policy() {
         let reg = text_registry();
         let mut session = make_two_volume_session();
