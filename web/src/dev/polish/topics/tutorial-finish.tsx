@@ -1,4 +1,5 @@
 import type { PolishTopic } from '../topic';
+import './tutorial-finish.css';
 
 const topic: PolishTopic = {
   id: 'tutorial-finish',

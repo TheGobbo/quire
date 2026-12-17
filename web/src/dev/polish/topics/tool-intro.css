@@ -21,9 +21,9 @@
 }
 
 [data-tool-intro='inspector']::before {
-  content: 'Check these points before you print. The number shows how many warnings were found.';
+  content: 'Check these points before you print. Each number shows how many cases were found.';
 }
 
 [data-tool-intro='inspector']:lang(pt)::before {
-  content: 'Confira estes pontos antes de imprimir. O número mostra quantos alertas foram encontrados.';
+  content: 'Confira estes pontos antes de imprimir. Cada número mostra quantos casos foram encontrados.';
 }

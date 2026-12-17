@@ -1,0 +1,4 @@
+/* The pop-up stands in for the guide's card while it is open, so nothing on screen shows twice. */
+[data-polish-tutorial-finish='b']:has([data-testid='tutorial-finish-dialog']) [data-tutorial-dock] {
+  visibility: hidden;
+}
