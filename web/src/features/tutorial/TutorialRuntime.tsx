@@ -672,7 +672,9 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
   const undoDepth = useStudioSelector((s) => (redoable ? s.structure?.undo_depth ?? null : null));
   const redoFrom = redoable
     ? checkpoints.get(index, store.getState()) : null;
-  const canRedoStep = !!redoFrom && undoDepth !== null && undoDepth > redoFrom.depth && !modal;
+  // A step finished before its checkpoint was taken has none of its own work above it, so a
+  // rewind there would undo only later steps.
+  const canRedoStep = !!redoFrom?.worked && undoDepth !== null && undoDepth > redoFrom.depth && !modal;
   const rewinding = useRef(false);
   const redoStep = useCallback(async () => {
     const s = store.getState();
