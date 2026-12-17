@@ -683,6 +683,8 @@
   "impose.presetStandard": "Estándar",
   "impose.presetBooklet": "Folleto único",
   "impose.presetPerfect": "Rústica fresada",
+  "impose.presetBookletHint": "Todos los pliegos van en un solo cuadernillo, cosido o grapado por el pliegue.",
+  "impose.presetPerfectHint": "Un pliego doblado por cuadernillo, para un lomo encolado.",
   "impose.presetCustom": "Personalizado",
   "impose.preview.tabsLabel": "Vista previa",
   "impose.preview.tabSheet": "Anverso / Reverso",

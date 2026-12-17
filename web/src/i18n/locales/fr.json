@@ -683,6 +683,8 @@
   "impose.presetStandard": "Standard",
   "impose.presetBooklet": "Cahier unique",
   "impose.presetPerfect": "Dos carré collé",
+  "impose.presetBookletHint": "Toutes les feuilles s'emboîtent dans un seul cahier, cousu ou agrafé au pli.",
+  "impose.presetPerfectHint": "Une feuille pliée par cahier, pour un dos collé.",
   "impose.presetCustom": "Personnalisé",
   "impose.preview.tabsLabel": "Aperçu",
   "impose.preview.tabSheet": "Recto / Verso",

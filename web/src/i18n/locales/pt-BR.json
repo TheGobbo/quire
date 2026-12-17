@@ -683,6 +683,8 @@
   "impose.presetStandard": "Padrão",
   "impose.presetBooklet": "Livreto único",
   "impose.presetPerfect": "Lombada quadrada",
+  "impose.presetBookletHint": "Todas as folhas ficam num só caderno, costurado ou grampeado na dobra.",
+  "impose.presetPerfectHint": "Uma folha dobrada por caderno, para lombada colada.",
   "impose.presetCustom": "Personalizado",
   "impose.preview.tabsLabel": "Prévia",
   "impose.preview.tabSheet": "Frente / Verso",

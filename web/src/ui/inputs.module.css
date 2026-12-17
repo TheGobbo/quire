@@ -394,6 +394,21 @@
   font-weight: var(--q-weight-strong);
 }
 
+/* An option with a hint: its label, then a quiet line that wraps instead of widening the list. */
+.selectItemBody {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+
+.selectItemHint {
+  max-inline-size: min(18rem, calc(var(--available-width, 100vw) - 48px));
+  font-size: var(--q-text-sm);
+  font-weight: var(--q-weight-regular);
+  line-height: var(--q-leading-sm);
+  color: var(--q-ink-muted);
+}
+
 .selectItem[data-disabled] {
   opacity: var(--q-disabled-opacity);
   cursor: not-allowed;
