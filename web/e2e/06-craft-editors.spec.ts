@@ -1728,6 +1728,8 @@ test('Quick Find and Review keep Unicode filters reversible and apply only the m
   await expect(count).toHaveText('1 of 2');
   await id('input-replace-text').fill('ink');
   await id('btn-quick-find-review').click();
+  await expect(quote).toHaveText('📚 ΦΩΣ και φως.');
+  await id('text-result-view').getByRole('radio', { name: 'After', exact: true }).click();
   await expect(quote).toHaveText('📚 ink και ink.');
   await id('edit-occ-check-1-1-1').click();
   await expect(quote).toHaveText('📚 ink και φως.');
