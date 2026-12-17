@@ -1616,7 +1616,8 @@ fn a_lone_chapter_split_at_its_headings_keeps_every_word_once() {
 
         // The flat level is 2 with two `<h2>`, else 1 with two `<h1>`. When two headings of that
         // level are each followed by a paragraph, the book splits; once it splits, every heading
-        // of that level titles its own node, so no two of them share one.
+        // of that level titles its own node, so no two of them share one. The exception is a
+        // split at the other level that starts more chapters than the flat level would.
         let html = &book.files[0].1;
         let (h2, h1) = (level_headings(html, 2), level_headings(html, 1));
         let flat = if h2.len() >= 2 { &h2 } else { &h1 };
@@ -1627,7 +1628,15 @@ fn a_lone_chapter_split_at_its_headings_keeps_every_word_once() {
                 "two headings with text did not split the book; {ctx}"
             );
         }
-        if split && flat.len() >= 2 {
+        let flat_level = if h2.len() >= 2 { 2 } else { 1 };
+        let d = decision(&work);
+        if split && flat_level == 2 && (d.part_level, d.chapter_level) == (None, Some(1)) {
+            let with_text = h2.iter().filter(|(_, text)| *text).count();
+            assert!(
+                d.chapter_count > with_text,
+                "h2 chapters were buried; {ctx}"
+            );
+        } else if split && flat.len() >= 2 {
             for (title, _) in flat {
                 assert!(
                     titles.contains(title),
@@ -1636,9 +1645,7 @@ fn a_lone_chapter_split_at_its_headings_keeps_every_word_once() {
             }
         }
 
-        let d = decision(&work);
         if d.split_rule == ImportSplitRule::HtmlHeadings {
-            let html = &book.files[0].1;
             let source_counts: Vec<usize> = (1..=6)
                 .map(|level| html.matches(&format!("<h{level}>")).count())
                 .collect();
@@ -1659,6 +1666,34 @@ fn a_lone_chapter_split_at_its_headings_keeps_every_word_once() {
             (leaves(NodeKind::Part), leaves(NodeKind::Chapter)),
             "{ctx}"
         );
+    });
+}
+
+#[test]
+fn subheadings_in_a_few_chapters_never_bury_the_chapters_of_a_single_file_book() {
+    run_seeded("epub_lone_chapter_subheadings", 64, |seed, rng| {
+        let chapters = 3 + rng.range(8);
+        // Fewer subheadings than chapters, each with text, anywhere in the book.
+        let subheads: Vec<usize> = (0..2 + rng.range(chapters - 2))
+            .map(|_| rng.range(chapters))
+            .collect();
+        let mut html = String::new();
+        for c in 0..chapters {
+            html.push_str(&format!("<h1>head{c}</h1><p>para{c}.</p>"));
+            for s in (0..subheads.len()).filter(|&s| subheads[s] == c) {
+                html.push_str(&format!("<h2>sub{s}</h2><p>text{s}.</p>"));
+            }
+        }
+        let book = Book {
+            files: vec![("book.xhtml".to_string(), body(&html))],
+            toc: Vec::new(),
+            doc: TocDoc::Nav,
+            non_linear: Vec::new(),
+            assets: Vec::new(),
+        };
+        let titles: Vec<String> = (0..chapters).map(|c| format!("head{c}")).collect();
+        let work = import(&book, StructurePolicy::Auto);
+        assert_eq!(node_titles(&work), titles, "seed {seed:#x}: {html}");
     });
 }
 
