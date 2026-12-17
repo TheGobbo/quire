@@ -308,6 +308,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
 
       ...INITIAL_SELECTION,
       structure: null,
+      structureFromHistory: false,
       isPdfProject: false,
       capabilities: EMPTY_CAPABILITIES,
       treeLimit: 200,

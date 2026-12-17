@@ -201,10 +201,14 @@ export function currentReport(current: StructureReport | null, next: StructureRe
   return next;
 }
 
-/** Keeps `structure`, `isPdfProject`, and `capabilities` strictly in lockstep on every write. */
-export function structureSlicePatch(report: StructureReport | null) {
+/**
+ * Keeps `structure`, `isPdfProject`, `capabilities`, and `structureFromHistory` strictly in
+ * lockstep on every write.
+ */
+export function structureSlicePatch(report: StructureReport | null, fromHistory = false) {
   return {
     structure: report,
+    structureFromHistory: fromHistory,
     isPdfProject: report?.source_kind === 'pdf',
     capabilities: deriveCapabilities(report),
   };

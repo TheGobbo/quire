@@ -438,6 +438,11 @@ export interface StudioState {
   assetVersion: number;
 
   structure: StructureReport | null;
+  /**
+   * Undo or Redo alone wrote `structure`. An Undo depth that rises without it is a new change,
+   * from this client or another.
+   */
+  structureFromHistory: boolean;
   isPdfProject: boolean;
   /** Engine-declared capabilities for the open project (all false when no book is open). */
   capabilities: ProjectCapabilities;
@@ -1065,7 +1070,9 @@ export interface StoreInternals {
     volId?: number,
     limit?: number,
     opts?: {
+      /** The write moved through history, or its outcome is unknown: the dirty flag follows the depth. */
       fromHistory?: boolean;
+      /** The depth may not match the saved one: an unconfirmed write, or another writer joined the move. */
       historyEvicted?: boolean;
       /** Re-read a failed structural refresh without counting the same edit twice. */
       recovery?: boolean;

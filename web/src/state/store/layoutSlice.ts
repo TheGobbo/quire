@@ -208,6 +208,7 @@ export function createLayoutSlice(
         redo_depth: 0,
         redo_scope: null,
       },
+      structureFromHistory: false,
     });
   };
 

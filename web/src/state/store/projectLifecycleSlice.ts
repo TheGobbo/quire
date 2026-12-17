@@ -524,7 +524,8 @@ export function createProjectLifecycleSlice(
       selectResult: opts?.selectResult,
       fallbackNodeId: opts?.fallbackNodeId,
       removedNodeId: opts?.removedNodeId,
-      extra: structureSlicePatch(report),
+      // An unconfirmed write or a move another writer joined reads as a new change.
+      extra: structureSlicePatch(report, !!opts?.fromHistory && !opts.historyEvicted),
     });
     missingStructureGen = null;
     if (!opts?.recovery) {

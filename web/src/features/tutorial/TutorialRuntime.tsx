@@ -398,7 +398,7 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
       restartAt.current = null;
       // A step finished earlier in this history shows its result again while every row that
       // rechecks the book still holds, though rows that open a dialog or panel no longer do.
-      const finished = !restart && !!checkpoints.get(index, snapshot)?.finished &&
+      const finished = !restart && checkpoints.get(index, snapshot)?.finished !== undefined &&
         checkRows(step, ALL_ROWS(step), snapshot, evidence({ starter: snapshot, sample: visitSample(snapshot, null) }))
           .latched === step.rows.length;
       const fresh = checkpoints.arrive(index, snapshot, {
@@ -672,9 +672,8 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
   const undoDepth = useStudioSelector((s) => (redoable ? s.structure?.undo_depth ?? null : null));
   const redoFrom = redoable
     ? checkpoints.get(index, store.getState()) : null;
-  // A step finished before its checkpoint was taken has none of its own work above it, so a
-  // rewind there would undo only later steps.
-  const canRedoStep = !!redoFrom?.worked && undoDepth !== null && undoDepth > redoFrom.depth && !modal;
+  // Without a change of its own in history, a rewind would take back nothing of this step.
+  const canRedoStep = undoDepth !== null && redoFrom?.worked !== undefined && !modal;
   const rewinding = useRef(false);
   const redoStep = useCallback(async () => {
     const s = store.getState();
