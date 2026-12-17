@@ -459,6 +459,7 @@ const row = (id: string) => {
 const STARTERS: Record<StepId, (w: Walk) => void> = {
   spreads: (w) => w.set({ canvasView: 'spread', activeSpreadPage: 1 }),
   edit: (w) => w.openFirstChapter(),
+  quotes: (w) => w.openFirstChapter(),
   typeset: () => {},
   inspect: (w) => {
     w.set({ inspectorOpen: false, inspectorOpenSections: [], canvasView: 'spread', activeSpreadPage: 1 });
@@ -496,8 +497,10 @@ const ACTIONS: Record<StepId, readonly LearnerAction[]> = {
     { does: 'open Text view', run: (w) => w.view('edit'), latched: 0 },
     { does: 'type the fix without saving', run: (w) => w.draftMarkerFix(), latched: 0 },
     { does: 'save the paragraph', run: (w) => w.saveMarkerFix(), latched: 1 },
-    { does: 'apply Smart Typography', run: (w) => w.applySmartTypography(), latched: 2 },
-    { does: 'proof the correction in Spread', run: (w) => w.view('spread'), latched: 3 },
+  ],
+  quotes: [
+    { does: 'apply Smart Typography', run: (w) => w.applySmartTypography(), latched: 1 },
+    { does: 'proof the quotes in Spread', run: (w) => w.view('spread'), latched: 2 },
   ],
   typeset: [
     { does: 'open Book Options', run: (w) => w.openModal('bookOptions'), latched: 1 },
@@ -755,12 +758,12 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
     }
   }, COMPILE_TIMEOUT_MS);
 
-  it.each(['Back', 'reload'])('accepts the finished paragraph lesson again after %s, but never a fresh book', (how) => {
-    const edit = step('edit');
+  it.each(['Back', 'reload'])('accepts the finished quotes lesson again after %s, and never a book with straight quotes', (how) => {
+    const quotes = step('quotes');
     const arrive = (walk: Walk) => {
-      begin(walk, 'edit');
+      begin(walk, 'quotes');
       walk.view('spread');
-      return checkRows(edit, { latched: 0, skipped: [] }, walk.s, walk.ctx(walk.s));
+      return checkRows(quotes, { latched: 0, skipped: [] }, walk.s, walk.ctx(walk.s));
     };
     expect(arrive(w).latched).toBe(0);
     expect(hasTypographicQuotes(w.s.activeChapter)).toBe(false);
@@ -768,8 +771,7 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
     w.draftMarkerFix();
     w.saveMarkerFix();
     // The corrected paragraph alone still needs a pass.
-    const halfway = arrive(w);
-    expect(edit.rows[halfway.latched].id).toBe('edit.applySmart');
+    expect(quotes.rows[arrive(w).latched].id).toBe('quotes.applySmart');
     w.applySmartTypography();
 
     const reopened = how === 'reload' ? new SampleBook(w.book.session.export_project_archive()) : null;
@@ -779,20 +781,13 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
       if (reopened) expect(count).toBe(0);
       const progress = arrive(again);
       // No row is left to ring, so nothing points at an Apply with no changes to make.
-      expect(progress).toEqual({ latched: edit.rows.length, skipped: [] });
+      expect(progress).toEqual({ latched: quotes.rows.length, skipped: [] });
       const report = again.applySmartTypography();
       expect(report.blocks_modified + report.titles_modified).toBe(0);
       expect(again.s.smartTypographyCount).toBe(count);
-      // The result is the corrected sentence. This visit changed no quotes, so it claims none.
-      expect(lessonResult(edit, progress)).toBe('tutorial.result.edit');
+      // This visit changed no quotes, so the result shows no before and after.
+      expect(lessonResult(quotes, progress)).toBe('tutorial.result.quotes');
       expect(quoteExample(again.s.activeChapter, again.s.activeChapter, true)).toBeUndefined();
-
-      // Curled quotes never stand in for the paragraph itself.
-      const wrong = { ...again.s, textDrafts: {
-        [`${firstChapterId(again.s)}:${M.targets.markerBlock}`]: { value: 'x', format: 'plain' as const },
-      } };
-      expect(checkRows(edit, { latched: 0, skipped: [] }, wrong, again.ctx(wrong)).latched).toBe(0);
-      expect(row('edit.applySmart').done(wrong, again.ctx(wrong))).toBe(false);
     } finally {
       reopened?.free();
     }
@@ -804,7 +799,7 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
       const starter = begin(w, 'edit');
       const ctx = w.ctx(starter);
       const fix = row('edit.fixParagraph');
-      const smart = row('edit.applySmart');
+      const smart = row('quotes.applySmart');
 
       expect(markerRemoved(w.s, M)).toBe(false);
       expect(fix.done(w.s, ctx)).toBe(false);
@@ -912,6 +907,7 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
     () => {
       begin(w, 'edit');
       for (const action of ACTIONS.edit) action.run(w);
+      for (const action of ACTIONS.quotes) action.run(w);
       w.setPageNumbers();
       const starter = begin(w, 'inspect');
       const ctx = w.ctx(starter);

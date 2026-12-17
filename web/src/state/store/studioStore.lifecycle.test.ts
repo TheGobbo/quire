@@ -2828,7 +2828,7 @@ describe('createStudioStore (guided tutorial progress)', () => {
     storage.setItem(
       TUTORIAL_PROGRESS_KEY,
       JSON.stringify({
-        v: 1,
+        v: 3,
         bookId: 'tutorial-doc',
         step: 4,
         total: TUTORIAL_STEP_COUNT,
@@ -2863,7 +2863,7 @@ describe('createStudioStore (guided tutorial progress)', () => {
         v: 1,
         bookId: 'gone',
         step: 6,
-        total: TUTORIAL_STEP_COUNT,
+        total: 7,
         status: 'active',
         updatedAt: 1,
       }),
@@ -2924,7 +2924,7 @@ describe('createStudioStore (guided tutorial progress)', () => {
     storage.setItem(
       TUTORIAL_PROGRESS_KEY,
       JSON.stringify({
-        v: 1,
+        v: 3,
         bookId: 'tutorial-draft',
         step: 3,
         total: TUTORIAL_STEP_COUNT,
@@ -3061,13 +3061,13 @@ describe('createStudioStore (guided tutorial progress)', () => {
       if (library) await library.client.saveToBookshelf!();
       else browser.idb.seedEntry(SLUG, 'Tutorial Book', new Uint8Array([1]), 1_700_000_000);
       await state().connectClient();
-      expect(state().tutorialProgress).toMatchObject({ v: 2, step: 6, updatedAt: 1 });
+      expect(state().tutorialProgress).toMatchObject({ v: 3, step: 7, updatedAt: 1 });
       expect(await state().resumeTutorial()).toBe(true);
-      expect(state().tutorialStep).toBe(5);
+      expect(state().tutorialStep).toBe(6);
       expect(storage.map.get(TUTORIAL_PROGRESS_KEY)).toBe(legacy);
 
       state().setTutorialStep(4);
-      expect(readTutorialProgress(storage)).toMatchObject({ v: 2, bookId: SLUG, bookKey, step: 5 });
+      expect(readTutorialProgress(storage)).toMatchObject({ v: 3, bookId: SLUG, bookKey, step: 5 });
       await state().closeProject();
       expect(await state().resumeTutorial()).toBe(true);
       expect(state().tutorialStep).toBe(4);
@@ -3182,7 +3182,7 @@ describe('createStudioStore (guided tutorial progress)', () => {
       const storage = memoryStorage();
       const draft = 'earlier-sample';
       storage.setItem(TUTORIAL_PROGRESS_KEY, JSON.stringify({
-        v: 1, bookId: draft, step: 3, total: TUTORIAL_STEP_COUNT, status: 'active', updatedAt: 1,
+        v: 1, bookId: draft, step: 3, total: 7, status: 'active', updatedAt: 1,
       }));
       const { browser, browserDraftStore } = browserStorage();
       browser.idb.seedEntry(draft, 'Tutorial Book', new Uint8Array([1]), 1_700_000_000);
@@ -3487,7 +3487,7 @@ describe('createStudioStore (guided tutorial progress)', () => {
 
   describe('removeTutorial', () => {
     const record = (bookId: string, over: Record<string, unknown> = {}) => JSON.stringify({
-      v: 2, bookId, step: 1, total: TUTORIAL_STEP_COUNT, status: 'active', updatedAt: 1, ...over,
+      v: 3, bookId, step: 1, total: TUTORIAL_STEP_COUNT, status: 'active', updatedAt: 1, ...over,
     });
     const seeded = (over?: Record<string, unknown>) => {
       const storage = memoryStorage();
@@ -3559,21 +3559,21 @@ describe('createStudioStore (guided tutorial progress)', () => {
       }
     });
 
-    it.each([{ v: 1, step: 7 }, { v: 2, step: 6 }])(
+    it.each([{ v: 1, step: 7, total: 7, live: 8 }, { v: 2, step: 6, total: 7, live: 7 }])(
       'a peer change to v$v step $step invalidates removal even with a shared timestamp',
-      async (peer) => {
-        const { storage, browser, browserDraftStore } = seeded({ v: 1, step: 6 });
+      async ({ live, ...peer }) => {
+        const { storage, browser, browserDraftStore } = seeded({ v: 1, step: 6, total: 7 });
         const handle = tutorialStore(storage, browserDraftStore);
         const state = handle.store.getState;
         try {
           await state().connectClient();
-          expect(state().tutorialProgress?.step).toBe(7);
+          expect(state().tutorialProgress?.step).toBe(8);
           const newer = record('sample', peer);
           storage.setItem(TUTORIAL_PROGRESS_KEY, newer);
           expect(await state().removeTutorial()).toBe(false);
           expect(browser.idb.ids()).toContain('sample');
           expect(storage.map.get(TUTORIAL_PROGRESS_KEY)).toBe(newer);
-          expect(state().tutorialProgress).toMatchObject({ v: 2, step: peer.step });
+          expect(state().tutorialProgress).toMatchObject({ v: 3, step: live });
           expect(state().toasts.at(-1)?.tone).toBe('warn');
         } finally {
           handle.dispose();
@@ -3911,7 +3911,7 @@ describe('createStudioStore (guided tutorial progress)', () => {
 
     it.each(['new', 'migrated'])('keeps a %s lesson resumable when writing progress is blocked', async (kind) => {
       const { storage, browserDraftStore } = kind === 'migrated'
-        ? seeded({ v: 1, step: 5 })
+        ? seeded({ v: 1, step: 5, total: 7 })
         : { storage: memoryStorage(), ...browserStorage() };
       const original = storage.map.get(TUTORIAL_PROGRESS_KEY);
       storage.setItem = () => { throw new Error('quota'); };
@@ -3926,7 +3926,7 @@ describe('createStudioStore (guided tutorial progress)', () => {
         await state().closeProject();
         expect(await state().resumeTutorial()).toBe(true);
         expect(state().tutorialStep).toBe(4);
-        expect(state().tutorialProgress).toMatchObject({ v: 2, step: 5 });
+        expect(state().tutorialProgress).toMatchObject({ v: 3, step: 5 });
         expect(storage.map.get(TUTORIAL_PROGRESS_KEY)).toBe(original);
       } finally {
         handle.dispose();
@@ -4194,7 +4194,7 @@ describe('createStudioStore (guided tutorial progress)', () => {
   ])('discarding the native %s tutorial draft (%s) leaves no record of a missing book', async (status, kind, expected) => {
     const storage = memoryStorage();
     storage.setItem(TUTORIAL_PROGRESS_KEY, JSON.stringify({
-      v: 1, bookId: 'draft', step: 2, total: TUTORIAL_STEP_COUNT, status, updatedAt: 1,
+      v: 1, bookId: 'draft', step: 2, total: 7, status, updatedAt: 1,
     }));
     const { browser, browserDraftStore } = browserStorage();
     browser.idb.seedEntry('draft', 'Tutorial Book', new Uint8Array([1]), 1_700_000_000);

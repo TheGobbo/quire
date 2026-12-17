@@ -152,7 +152,7 @@ function Instruction({ row, state, locate, compact }: {
     if (row.id === 'impose.imposeSheets' && state.options === 'imposeOptions') {
       return t('tutorial.row.closeOptions', { name: t('impose.optionsButton') });
     }
-    if (row.id === 'edit.applySmart' && state.reviewing) {
+    if (row.id === 'quotes.applySmart' && state.reviewing) {
       return compact ? t('edit.applySmart') : t('tutorial.row.compare', {
         now: t('edit.resultViewNow'), after: t('edit.resultViewAfter'),
       });
@@ -218,22 +218,14 @@ function LessonContext({ step, state }: { step: TutorialStep; state: GuideState 
   const { t } = useI18n();
   if (step.id === 'inspect' && state.latched > 0) return null;
   if (step.id === 'export' && state.latched > 0) return null;
-  if (step.id === 'edit') {
-    if (state.practice === 'open' && !state.latched && state.hasMarker && state.sample !== null) return (
-      <>
-        <p className={styles.excerptLead}>{t('tutorial.strayWord')}</p>
-        <MarkerExcerpt sample={state.sample} />
-      </>
-    );
-    if (step.rows[state.latched]?.id !== 'edit.applySmart' || state.reviewing || !state.quotes) return null;
-    return (
-      <>
-        <p className={styles.text}>{stepBody(t, step, state)}</p>
-        <QuoteExcerpt quote={state.quotes} />
-      </>
-    );
+  const body = <p className={styles.text}>{stepBody(t, step, state)}</p>;
+  if (step.id === 'edit' && state.practice === 'open' && !state.latched && state.hasMarker && state.sample !== null) {
+    return <>{body}<MarkerExcerpt sample={state.sample} /></>;
   }
-  return <p className={styles.text}>{stepBody(t, step, state)}</p>;
+  if (step.id === 'quotes' && !state.latched && !state.reviewing && state.quotes) {
+    return <>{body}<QuoteExcerpt quote={state.quotes} /></>;
+  }
+  return body;
 }
 
 function LessonResult({ state, compact = false, strip = false, actions }: {
@@ -249,12 +241,11 @@ function LessonResult({ state, compact = false, strip = false, actions }: {
   const { endings, tuneChapter, spacingSeen } = state;
   const replay = spacing ? actions.showOverrides : result === 'tutorial.result.break' ? actions.showLines : undefined;
   const replayLabel = spacing ? t('inspector.tab.overrides') : t('tutorial.showLines');
-  const changedQuotes = result === 'tutorial.result.edit' && quotes;
+  const changedQuotes = result === 'tutorial.result.quotes' && quotes;
   const lines = result === 'tutorial.result.break' && breaks;
   const widow = lines && lines.find((issue) => issue.kind === 'widow');
   const orphan = lines && lines.find((issue) => issue.kind === 'orphan');
-  const summary = changedQuotes ? t('tutorial.result.quotes')
-    : result === 'tutorial.result.impose' && state.sewingSide === null ? t('tutorial.result.omittedFold')
+  const summary = result === 'tutorial.result.impose' && state.sewingSide === null ? t('tutorial.result.omittedFold')
     : lines && !lines.length ? t('inspector.noWidows') : t(result);
   const Container = compact ? 'span' : 'div';
   return (
@@ -272,7 +263,7 @@ function LessonResult({ state, compact = false, strip = false, actions }: {
         </>
       )}
       {!spacing && !widow && !orphan && summary}
-      {!compact && state.sample !== null && result === 'tutorial.result.saved' && <MarkerExcerpt sample={state.sample} saved />}
+      {!compact && state.sample !== null && result === 'tutorial.result.edit' && <MarkerExcerpt sample={state.sample} saved />}
       {!compact && changedQuotes && <QuoteExcerpt quote={quotes} applied />}
       {replay && (
         <QButton variant="ghost" size="xs" icon={<Eye size={14} />}
