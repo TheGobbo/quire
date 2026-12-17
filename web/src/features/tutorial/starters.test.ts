@@ -100,6 +100,22 @@ describe('tutorial step starters on a real store', () => {
     expect(get().inspectorOpen).toBe(false);
   });
 
+  it('the impose starter leaves the sheets only while they lack the step\'s marks', async () => {
+    const { handle, get } = await openBook();
+    await get().compileActiveVolume();
+    await get().imposeActiveVolume();
+    for (const marked of [false, true]) {
+      if (marked) {
+        const v = get().volumeSettings!;
+        const sewing_marks = { ...v.imposition.sewing_marks, mode: M.expected.sewingMode };
+        handle.store.setState({ volumeSettings: { ...v, imposition: { ...v.imposition, sewing_marks } } });
+      }
+      get().setCanvasView('imposed');
+      await step('impose').starter(get, M, always);
+      expect(get().canvasView, `marked ${marked}`).toBe(marked ? 'imposed' : 'spread');
+    }
+  });
+
   it('closing Options cannot latch the impose row before the staged edit reaches the sheets', async () => {
     const { handle, get, client } = await openBook();
     await get().imposeActiveVolume();
