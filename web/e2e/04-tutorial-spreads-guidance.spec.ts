@@ -670,6 +670,14 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await step(8);
     await expect(sheetBar).toHaveAttribute('data-quire-sheet-index', SAMPLE.centerfoldSheet);
     await expect(sheetBar).toHaveAttribute('data-quire-sheet-side', 'back');
+    // Back shows the finished sheets lesson as it ended, though its first row opens a dialog.
+    await page.getByTestId('tutorial-prev').click();
+    await step(7);
+    await expect(page.getByTestId('tutorial-result')).toBeVisible();
+    await expect(page.getByTestId('tutorial-redo-step')).toBeVisible();
+    await expect(studio).toHaveAttribute('data-quire-canvas-view', 'imposed');
+    await page.getByTestId('tutorial-next').click();
+    await step(8);
     await expectRows(page, ['current', 'upcoming', 'upcoming']);
     await expectRingOn(page, 'btn-command-palette');
     await page.getByTestId('btn-command-palette').click();

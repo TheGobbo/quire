@@ -12,6 +12,8 @@ export interface StepCheckpoint {
   depth: number;
   /** The book's settings at that point, to confirm a rewind arrived there. */
   settings: string;
+  /** The learner finished the step after it began here. */
+  finished?: true;
 }
 
 type CheckpointSource = Pick<StudioStore, 'projectGen' | 'tutorialRunId' | 'structure' | 'volumeSettings'>;
@@ -47,8 +49,9 @@ export function reaches(cp: StepCheckpoint, s: CheckpointSource): boolean {
 
 /**
  * Each step's checkpoint in one tutorial run, taken the first time the learner arrives there.
- * A retired checkpoint stays `null`: a later visit starts partway through the work, so it is not
- * a step's start.
+ * A retired checkpoint is taken again on a later arrival only while the step is unfinished, as
+ * after an earlier step was undone: a finished step's work is already in history, so that
+ * arrival is not the step's start.
  */
 export class StepCheckpoints {
   private run = '';
@@ -62,14 +65,22 @@ export class StepCheckpoints {
   }
 
   /**
-   * Records `index`'s start on its first arrival, or again when the step restarts from it, and
-   * says whether it did: the book is then where the step begins.
+   * Records `index`'s start on its first arrival, on an arrival to an unfinished step whose
+   * checkpoint retired, or when the step restarts from it, and says whether it did: the book is
+   * then where the step begins.
    */
-  arrive(index: number, s: CheckpointSource, restart = false): boolean {
+  arrive(index: number, s: CheckpointSource, { restart = false, finished = false } = {}): boolean {
     this.sync(s);
-    if (!restart && this.at.has(index)) return false;
+    const retired = this.at.has(index) && !this.get(index, s);
+    if (!restart && this.at.has(index) && !(retired && !finished)) return false;
     this.at.set(index, stepCheckpoint(s));
     return true;
+  }
+
+  /** Marks `index` finished since its checkpoint, so a revisit shows its result. */
+  finish(index: number, s: CheckpointSource) {
+    const cp = this.get(index, s);
+    if (cp) cp.finished = true;
   }
 
   /** Retires every checkpoint history no longer reaches. Call on each store change. */

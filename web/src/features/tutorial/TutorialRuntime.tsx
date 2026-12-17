@@ -157,6 +157,13 @@ function evidence({ starter, sample }: Pick<Arrival, 'starter' | 'sample'>) {
 }
 
 const NO_ROWS: readonly number[] = [];
+const ALL_ROWS = (step: TutorialStep) => ({ latched: step.rows.length, skipped: NO_ROWS });
+
+/** True when every row passes as the step stands, so the arrival finds it done. */
+function walksThrough(step: TutorialStep, s: StudioStore): boolean {
+  const ctx = evidence({ starter: s, sample: visitSample(s, null) });
+  return checkRows(step, { latched: 0, skipped: NO_ROWS }, s, ctx).latched === step.rows.length;
+}
 const SEARCH_ROWS = STEPS.find((step) => step.id === 'export')!.rows
   .flatMap((row, i) => row.id === 'export.open' || row.id === 'export.chooseCommand' ? [i] : []);
 
@@ -380,10 +387,18 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
       const snapshot = store.getState();
       const restart = restartAt.current === index;
       restartAt.current = null;
-      const fresh = checkpoints.arrive(index, snapshot, restart);
+      // A step finished earlier in this history shows its result again while every row that
+      // rechecks the book still holds, though rows that open a dialog or panel no longer do.
+      const finished = !restart && !!checkpoints.get(index, snapshot)?.finished &&
+        checkRows(step, ALL_ROWS(step), snapshot, evidence({ starter: snapshot, sample: visitSample(snapshot, null) }))
+          .latched === step.rows.length;
+      const fresh = checkpoints.arrive(index, snapshot, {
+        restart,
+        finished: finished || walksThrough(step, snapshot),
+      });
       setArrival((prev) => {
         const visit = { starter: snapshot, sample: visitSample(snapshot, prev) };
-        const progress = checkRows(step, { latched: 0, skipped: NO_ROWS }, snapshot, evidence(visit));
+        const progress = finished ? ALL_ROWS(step) : checkRows(step, { latched: 0, skipped: NO_ROWS }, snapshot, evidence(visit));
         return {
           key: arrivalKey, ...visit, ...progress,
           searched: snapshot.activeModal?.kind === 'commandPalette',
@@ -394,6 +409,11 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
     })();
     return cancel;
   }, [arrivalKey, step, index, store, checkpoints]);
+
+  const finishedNow = !!step && !!current && current.latched === step.rows.length;
+  useEffect(() => {
+    if (finishedNow) checkpoints.finish(index, store.getState());
+  }, [finishedNow, checkpoints, index, store]);
 
   // Observe transitions, including short-lived events between React renders.
   const currentKey = current?.key ?? null;

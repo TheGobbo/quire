@@ -610,9 +610,11 @@ export const STEPS: readonly TutorialStep[] = [
     body: 'tutorial.step.impose.body',
     teaches: ['signature', 'sewing_marks', 'imposition'],
     requires: ['ribbon_tab', 'compile'],
-    starter: async (get) => {
+    starter: async (get, m) => {
       closeInspector(get);
-      if (get().canvasView === 'imposed') get().switchCanvasView('spread');
+      // Sheets that already carry the step's marks are its result, so a revisit keeps them in view.
+      const marked = get().volumeSettings?.imposition.sewing_marks.mode === m.expected.sewingMode;
+      if (get().canvasView === 'imposed' && !marked) get().switchCanvasView('spread');
       await ensureCompiled(get);
     },
     rows: [

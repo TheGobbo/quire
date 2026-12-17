@@ -36,12 +36,14 @@ describe('step checkpoints', () => {
     expect(cps.arrive(1, at(2))).toBe(true);
     expect(cps.arrive(1, at(4))).toBe(false);
     expect(cps.get(1, at(4))?.depth).toBe(2);
-    expect(cps.arrive(1, at(3), true)).toBe(true);
+    expect(cps.arrive(1, at(3), { restart: true })).toBe(true);
     expect(cps.get(1, at(4))?.depth).toBe(3);
-    // A retired start stays retired: a later visit begins partway through the work.
+    // A retired start comes back only with an unfinished step: a finished one's work is in history.
     cps.observe(at(1));
-    expect(cps.arrive(1, at(5))).toBe(false);
+    expect(cps.arrive(1, at(5), { finished: true })).toBe(false);
     expect(cps.get(1, at(5))).toBeNull();
+    expect(cps.arrive(1, at(1))).toBe(true);
+    expect(cps.get(1, at(1))?.depth).toBe(1);
     for (const other of [at(5, 2), at(5, 1, 2)]) {
       const fresh = new StepCheckpoints();
       fresh.arrive(1, at(2));
@@ -49,6 +51,19 @@ describe('step checkpoints', () => {
       expect(fresh.arrive(1, other)).toBe(true);
       expect(fresh.get(1, other)?.depth).toBe(5);
     }
+  });
+
+  it('keeps a finished mark only with the checkpoint it was made on', () => {
+    const cps = new StepCheckpoints();
+    cps.arrive(1, at(2));
+    cps.finish(1, at(3));
+    expect(cps.get(1, at(3))?.finished).toBe(true);
+    cps.arrive(1, at(2), { restart: true });
+    expect(cps.get(1, at(2))?.finished).toBeUndefined();
+    cps.finish(1, at(3));
+    cps.observe(at(1));
+    cps.arrive(1, at(1));
+    expect(cps.get(1, at(1))?.finished).toBeUndefined();
   });
 
   it('compares the settings without the version every write moves', () => {
