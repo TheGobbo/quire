@@ -467,8 +467,8 @@ export function renderImposeOptionsPreview({
     <QButton
       variant="ghost"
       size="xs"
-      ariaLabel={t('impose.preview.innerSheet')}
-      title={t('impose.preview.innerSheet')}
+      ariaLabel={t('impose.preview.legendInner')}
+      title={t('impose.preview.legendInner')}
       pressed={innerSheet}
       active={innerSheet}
       testId="impose-preview-inner-sheet"
@@ -1065,7 +1065,7 @@ export function renderImposeOptionsPreview({
         ? t(side === 'back' ? 'impose.preview.captionSheetBack' : 'impose.preview.captionSheetFront')
         : sideLabel}
       {/* With a sheet to pick, the caption always names the one shown: the Inner button alone does not. */}
-      {hasInnerSheet ? ` · ${t(innerSheet ? 'impose.preview.innerSheet' : 'impose.preview.legendOuter')}` : ''}
+      {hasInnerSheet ? ` · ${t(innerSheet ? 'impose.preview.legendInner' : 'impose.preview.legendOuter')}` : ''}
     </span>
   );
 

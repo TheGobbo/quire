@@ -697,7 +697,6 @@
   "impose.preview.rotateViewHint": "Pivote seulement le dessin ; la feuille ne change pas",
   "impose.preview.front": "Recto",
   "impose.preview.back": "Verso",
-  "impose.preview.innerSheet": "Feuille interne",
   "impose.preview.sheetInner": "Interne",
   "impose.preview.creepViewLabel": "Vue de la chasse",
   "impose.preview.creepViewSheet": "Feuille",
