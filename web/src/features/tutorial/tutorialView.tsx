@@ -272,7 +272,7 @@ function LessonResult({ state, compact = false, strip = false, actions }: {
       {actions.redoStep && (
         <QButton variant="ghost" size="xs" icon={<RotateCcw size={14} />} testId="tutorial-redo-step"
           ariaLabel={strip ? t('tutorial.redoStep') : undefined} title={t('tutorial.redoStepTip')}
-          className={styles.replay} onClick={actions.redoStep}>
+          tipAbove className={styles.replay} onClick={actions.redoStep}>
           {strip ? undefined : t('tutorial.redoStep')}
         </QButton>
       )}
