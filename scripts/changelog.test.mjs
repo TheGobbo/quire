@@ -21,6 +21,18 @@ test('the last section of the file ends at the end of the file', () => {
 test('a release without notes is refused', () => {
   assert.throws(() => stampChangelog('# Changelog\n\n## 2026.11.29\n\nFirst.\n', '2026.12.20'), /no "## Unreleased"/);
   assert.throws(() => stampChangelog('## Unreleased\n\n## 2026.11.29\n\nFirst.\n', '2026.12.20'), /empty/);
+  assert.throws(() => stampChangelog('## Unreleased\n\n### New\n\n### Fixed\n', '2026.12.20'), /empty/);
+});
+
+test('a second Unreleased section is refused, so no notes are left behind', () => {
+  assert.throws(() => stampChangelog(`${FILE}\n## Unreleased\n\n- Two.\n`, '2026.12.20'), /more than one/);
+});
+
+test('wrapped lines are joined in the notes and kept in the file', () => {
+  const file = '## Unreleased\n\nA long\nintro.\n\n### New\n\n- **One**\n  goes on.\n- Two.\n  - Nested\n    too.\n';
+  const { text, notes } = stampChangelog(file, '2026.12.20');
+  assert.equal(notes, 'A long intro.\n\n### New\n\n- **One** goes on.\n- Two.\n  - Nested too.');
+  assert.equal(text, file.replace('## Unreleased', '## 2026.12.20'));
 });
 
 test('git keeps the headings of the notes in the tag body that release.yml reads', () => {
