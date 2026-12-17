@@ -132,9 +132,9 @@ impl PendingNode {
     }
 }
 
-/// Strips duplicate leading heading blocks from each pending node, keeping their notes, while keeping parallel
-/// `align_origins` synchronized and clearing any `HeadingLeadImage` markers that belonged to a
-/// removed heading.
+/// Strips duplicate leading heading blocks from each pending node, keeping their notes, while
+/// keeping parallel `align_origins` synchronized and clearing any `HeadingLeadImage` markers
+/// that belonged to a removed heading.
 pub(crate) fn strip_duplicate_leading_headings(pending_nodes: &mut [PendingNode]) {
     for pn in pending_nodes {
         if pn.has_quire_chapter_title {

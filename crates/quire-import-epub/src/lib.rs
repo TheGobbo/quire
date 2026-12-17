@@ -10,10 +10,11 @@ use std::io::Cursor;
 
 use zip::ZipArchive;
 
-use quire_core::diagnostics::StructuredWarning;
+use quire_core::diagnostics::{ImportSplitRule, StructuredWarning};
 use quire_core::importer::budget::{ImportContentBudget, short_path};
 use quire_core::importer::outline::{
     OutlineMeta, PreambleDecision, StructureDecision, StructurePolicy, build_outline_tree,
+    split_heading_title_and_footnotes,
 };
 use quire_core::importer::postprocess::{
     classify_node, duplicate_leading_heading_range, is_toc_title, normalize_heading_compare,
@@ -790,52 +791,87 @@ struct HeadingSplit {
 }
 
 /// Splits the lone chapter `work.tree[idx]` at its own headings through the shared Outline IR
-/// (`DA-12`), the rule HTML and Markdown imports use, under `StructurePolicy::Auto`. Each heading
-/// becomes its chapter's or part's title with its notes kept as text, and nothing before, between,
-/// or after the splits is dropped. A leading heading that repeats the book's title is the book's
-/// title, not text.
+/// (`DA-12`). Each heading becomes its chapter's or part's title with its notes kept as text, and
+/// nothing before, between, or after the splits is dropped. A leading heading that repeats the
+/// book's title is the book's title, not text.
 ///
-/// The split applies when at least two nodes the headings start hold text, so a list of bare
-/// headings (an in-text contents page) or one heading after an opening never splits the book.
-/// Otherwise the chapter stays as imported, with a leading heading that repeats its title
-/// stripped as every other chapter's is.
+/// The flat level is 2 when the chapter has two `<h2>` headings with a title, else 1 when it has
+/// two such `<h1>`. `StructurePolicy::Auto` runs first, as HTML and Markdown imports run it, and
+/// its split stands when every heading of the flat level starts a node in it (so it may add Parts
+/// above them, never fold them into one node). Otherwise the flat level's own policy runs
+/// (`H2Chapters` or `H1Chapters`). Either split applies only when at least two nodes the headings
+/// start hold text, so a list of bare headings (an in-text contents page) never splits the book.
+/// When neither applies the chapter stays as imported, with a leading heading that repeats its
+/// title stripped as every other chapter's is.
+///
+/// The attempts run on a spare budget; only the split that applies is charged, once.
 fn split_lone_chapter_at_headings(
     work: &mut Work,
     idx: usize,
     lead_images: &[usize],
     content_budget: &mut ImportContentBudget,
 ) -> Result<Option<HeadingSplit>, ImportError> {
+    let book_title = work.metadata.title.as_str();
     let node = &mut work.tree[idx];
-    if !may_split_at_headings(&node.blocks) {
+    let titled = |level: u8| {
+        node.blocks
+            .iter()
+            .filter(|b| match b {
+                Block::Heading {
+                    level: l, content, ..
+                } => *l == level && !split_heading_title_and_footnotes(content).0.is_empty(),
+                _ => false,
+            })
+            .count()
+    };
+    let flat_level = [2u8, 1].into_iter().find(|&level| titled(level) >= 2);
+    let attempt = |policy: StructurePolicy| {
+        let mut items = Vec::new();
+        push_outline_items(node.blocks.clone(), lead_images, &mut items);
+        let built = build_outline_tree(
+            items,
+            OutlineMeta {
+                // The split rule reports "HTML headings": the headings of the book's XHTML.
+                source_format: SourceFormat::Html,
+                explicit_title: Some(book_title),
+                fallback_title: &node.title,
+                format_policy_hint: None,
+            },
+            policy,
+            &mut ImportContentBudget::new(),
+        )?;
+        let headed_with_text = built
+            .tree
+            .iter()
+            .filter(|n| !n.blocks.is_empty() || !n.children.is_empty())
+            .count()
+            - usize::from(built.decision.preamble != PreambleDecision::None);
+        Ok::<_, ImportError>((headed_with_text >= 2).then_some(built))
+    };
+    let mut chosen = None;
+    if may_split_at_headings(&node.blocks) {
+        chosen = attempt(StructurePolicy::Auto)?
+            .filter(|built| flat_level.is_none_or(|level| splits_at_level(&built.decision, level)));
+        if chosen.is_none()
+            && let Some(level) = flat_level
+        {
+            let policy = if level == 2 {
+                StructurePolicy::H2Chapters
+            } else {
+                StructurePolicy::H1Chapters
+            };
+            chosen = attempt(policy)?;
+        }
+    }
+    let Some(built) = chosen else {
         node.blocks =
             strip_duplicate_leading_heading(std::mem::take(&mut node.blocks), &node.title);
         return Ok(None);
+    };
+    fn count(nodes: &[LiteraryNode]) -> usize {
+        nodes.iter().map(|n| 1 + count(&n.children)).sum()
     }
-    let mut items = Vec::new();
-    push_outline_items(node.blocks.clone(), lead_images, &mut items);
-    let built = build_outline_tree(
-        items,
-        OutlineMeta {
-            // The split rule reports "HTML headings": the headings of the book's XHTML.
-            source_format: SourceFormat::Html,
-            explicit_title: Some(&work.metadata.title),
-            fallback_title: &node.title,
-            format_policy_hint: None,
-        },
-        StructurePolicy::Auto,
-        content_budget,
-    )?;
-    let headed_with_body = built
-        .tree
-        .iter()
-        .filter(|n| !n.blocks.is_empty() || !n.children.is_empty())
-        .count()
-        - usize::from(built.decision.preamble != PreambleDecision::None);
-    if headed_with_body < 2 {
-        node.blocks =
-            strip_duplicate_leading_heading(std::mem::take(&mut node.blocks), &node.title);
-        return Ok(None);
-    }
+    content_budget.add_nodes(count(&built.tree))?;
     let lone_chapter_untitled = usize::from(node.title.is_empty());
     let mut split = built.tree;
     strip_title_repeats(&mut split);
@@ -846,6 +882,13 @@ fn split_lone_chapter_at_headings(
         decision: built.decision,
         lone_chapter_untitled,
     }))
+}
+
+/// Whether every heading of `level` starts a node in the split `decision` records: it splits
+/// at that level as chapters or as parts, or it mixes both tiers (no levels recorded).
+fn splits_at_level(decision: &StructureDecision, level: u8) -> bool {
+    decision.split_rule != ImportSplitRule::SingleChapter
+        && (decision.chapter_level.is_none_or(|c| c == level) || decision.part_level == Some(level))
 }
 
 /// Strips the block that repeats a node's title right after its heading (`<h2>Chapter One</h2>
