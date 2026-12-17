@@ -86,6 +86,30 @@ test.describe('Book Options chapter craft', () => {
     await expect(page.getByTestId('typeset-craft-dialog')).toBeHidden();
   });
 
+  test('after a choice, moving over the field links its preview part again and leaving unlinks it', async ({ page }) => {
+    await openStudio(page, { width: 1366, height: 800 });
+    await importEpubFromWelcome(page, 'chapter-craft.epub', CRAFT_EPUB, 'Chapter Craft');
+    await page.getByTestId('ribbon-tab-typeset').click();
+    await page.getByTestId('btn-more-typeset-options').click();
+    await openOptionsSection(page, 'heads');
+    const linked = page.locator('[data-testid="book-options-preview"] [data-active-link]');
+    const select = page.getByTestId('select-page-number-position');
+    const away = (await page.getByTestId('typeset-craft-dialog').getByRole('heading').first().boundingBox())!;
+    for (const choice of ['Top outer', 'Bottom center']) {
+      await select.hover();
+      await expect(linked).toHaveAttribute('data-active-link', 'pageNumbers');
+      await select.click();
+      await page.getByRole('option', { name: choice, exact: true }).click();
+      await expect(select).toBeFocused();
+      await page.mouse.move(away.x + 4, away.y + 4, { steps: 3 });
+      await expect(linked).toHaveCount(0);
+      await select.hover();
+      await expect(linked).toHaveAttribute('data-active-link', 'pageNumbers');
+      await page.mouse.move(away.x + 4, away.y + 4, { steps: 3 });
+      await expect(linked).toHaveCount(0);
+    }
+  });
+
   test('a corrected heading leaves Customize reachable on a phone', async ({ page }) => {
     const id = (name: string) => page.getByTestId(name);
     await openStudio(page, { width: 390, height: 844 });
