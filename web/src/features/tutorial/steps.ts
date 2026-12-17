@@ -589,7 +589,10 @@ export const STEPS: readonly TutorialStep[] = [
     body: 'tutorial.step.typeset.body',
     teaches: ['book_options', 'running_head', 'compile'],
     requires: ['ribbon_tab'],
-    starter: async () => {},
+    // Undo and Redo drop the compile. Back to a step whose page numbers are set shows its result.
+    starter: async (get, m) => {
+      if (get().volumeSettings?.layout.page_number_position === m.expected.pageNumberPosition) await ensureCompiled(get);
+    },
     rows: [
       {
         id: 'typeset.openBookOptions',
@@ -741,12 +744,16 @@ export const STEPS: readonly TutorialStep[] = [
     body: 'tutorial.step.impose.body',
     teaches: ['signature', 'sewing_marks', 'imposition'],
     requires: ['ribbon_tab', 'compile'],
-    starter: async (get, m) => {
+    starter: async (get, m, isCurrent) => {
       closeInspector(get);
-      // Sheets that already carry the step's marks are its result, so a revisit keeps them in view.
+      // Sheets that already carry the step's marks are its result, so a revisit keeps them in view,
+      // imposed again if Undo and Redo dropped them.
       const marked = get().volumeSettings?.imposition.sewing_marks.mode === m.expected.sewingMode;
       if (get().canvasView === 'imposed' && !marked) get().switchCanvasView('spread');
       await ensureCompiled(get);
+      if (marked && isCurrent() && get().canvasView === 'imposed' && !selectCurrentSheets(get())) {
+        await get().imposeActiveVolume();
+      }
     },
     rows: [
       {
