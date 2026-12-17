@@ -24,16 +24,16 @@ use crate::images::{
 };
 use crate::impose::{PageSource, book_print_preflight, plan_signatures_for_document};
 use crate::model::{
-    AddedPagePosition, Asset, AssetId, BookLanguage, ChapterLabelWord, ContractBounds, ImageSpec,
-    LayoutSpec, LiteraryNode, NodeId, NodeKind, PageDirection, PhysicalBook, ProjectSource,
-    QUIRE_VERSION, SourceKind, SourceWritingMode, TextDirection, Work, bounds::BOUNDS,
-    is_cjk_traditionally_vertical_language, layout::default_toc_title_for_language,
+    AddedPagePosition, Asset, AssetId, BookLanguage, ChapterLabelWord, ChapterNumbers,
+    ContractBounds, ImageSpec, LayoutSpec, LiteraryNode, NodeId, NodeKind, PageDirection,
+    PhysicalBook, ProjectSource, QUIRE_VERSION, SourceKind, SourceWritingMode, TextDirection, Work,
+    bounds::BOUNDS, is_cjk_traditionally_vertical_language, layout::default_toc_title_for_language,
 };
 use crate::structure::{
     PhysicalSplitSpec, SplitPreviewReport, VolumeEstimate,
     auto_split_physical_books_with_exclusions, build_book_pages_sequence,
-    build_compiled_toc_preview, estimate_volume_pagination, group_literary_nodes_with_detail,
-    merge_literary_with_previous, preceding_leaf_sibling_id,
+    build_compiled_toc_preview, estimate_volume_pagination_numbered,
+    group_literary_nodes_with_detail, merge_literary_with_previous, preceding_leaf_sibling_id,
     preview_auto_splits_from_table_with_exclusions,
     preview_explicit_splits_from_table_with_exclusions,
     set_physical_splits_with_pattern_and_exclusions, split_literary_at_heading_with_kind,
@@ -84,6 +84,7 @@ enum ExclusionChange {
     Book {
         id: u32,
         continuations: Vec<(u32, BTreeSet<NodeId>)>,
+        numbers: ChapterNumbers,
     },
 }
 
@@ -386,16 +387,19 @@ impl QuireSession {
                     .collect();
                 let chapter_count = nodes.iter().filter(|n| n.kind == NodeKind::Chapter).count();
                 let continued = project.containers_continued_in(volume_id);
+                let numbers = project.chapter_numbers();
                 let artwork_diagnostics =
                     inspect_layout_artwork(work, &project.custom_assets, vol, &nodes, &continued);
                 let (page_basis, toc_preview, est_positions) = match compiled {
                     Some(c) => (
                         c.diagnostics.total_pages,
-                        build_compiled_toc_preview(work, vol, &c.diagnostics, &continued),
+                        build_compiled_toc_preview(work, vol, &c.diagnostics, &continued, &numbers),
                         None,
                     ),
                     None => {
-                        let est = estimate_volume_pagination(work, vol, 1.0, &continued);
+                        let est = estimate_volume_pagination_numbered(
+                            work, vol, 1.0, &continued, &numbers,
+                        );
                         (
                             est.estimated_pages,
                             est.toc_preview,
@@ -457,6 +461,7 @@ impl QuireSession {
                 work,
                 vol,
                 &continued_containers,
+                &project.chapter_numbers(),
                 active_plan,
                 compiled.map(|c| &c.diagnostics),
                 est_positions.as_ref(),
@@ -732,11 +737,17 @@ impl QuireSession {
             }
             self.finish_edit(pending, result)?;
             if !metadata_changed
-                && let Some(ExclusionChange::Book { id, continuations }) = &exclusion_change
+                && let Some(ExclusionChange::Book {
+                    id,
+                    continuations,
+                    numbers,
+                }) = &exclusion_change
             {
                 self.invalidate_compiled_volume(*id);
                 // A neighbour can now open a group that used to start in the edited book.
                 self.evict_changed_continuations(continuations);
+                // Every later chapter moves up or down one number, in any book.
+                self.evict_renumbered_volumes(numbers);
                 self.review_version = self.state_version;
             } else {
                 self.invalidate_compiled_all();
@@ -812,6 +823,7 @@ impl QuireSession {
             return Ok(None);
         }
         let continuations = Self::continuation_snapshot(project);
+        let numbers = project.chapter_numbers();
 
         let id = if let Some((v_idx, at)) = owner {
             let siblings = &mut vol_leaves[v_idx];
@@ -871,7 +883,11 @@ impl QuireSession {
             }
             id
         };
-        Ok(Some(ExclusionChange::Book { id, continuations }))
+        Ok(Some(ExclusionChange::Book {
+            id,
+            continuations,
+            numbers,
+        }))
     }
 
     /// Merges a leaf chapter onto the end of its immediately preceding leaf sibling (`DA-09`),

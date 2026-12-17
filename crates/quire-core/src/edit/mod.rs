@@ -284,11 +284,13 @@ pub fn read_chapter_with(
         })
         .collect();
 
-    let display_title = node
-        .title
-        .trim()
-        .is_empty()
-        .then(|| work.resolved_node_title(node.id, work.effective_language()));
+    let display_title = node.title.trim().is_empty().then(|| {
+        work.resolved_node_title(
+            node.id,
+            work.effective_language(),
+            &work.whole_work_chapter_numbers(),
+        )
+    });
     Some(ChapterView {
         state_version: None,
         node_id: node.id,
