@@ -992,7 +992,7 @@ describe('a chapter left out of print', () => {
     volumes: makeEpubReport().volumes.map((v) => ({ ...v, node_ids: [1], last_node: 1 })),
     boilerplate_candidates: [{
       node_id: 2, title: 'Chapter 2', kind: 'chapter', word_count: 7,
-      reason: 'Title page or half title from the source (Quire prints its own title page)',
+      reason: 'Title page or half title from the source (Quire can print its own title page)',
       skip_in_bulk_exclusion: skip,
     }],
   });
