@@ -442,8 +442,8 @@ test.describe('Locale: Studio Settings and Command Palette', () => {
     const input = page.getByTestId('command-palette-input');
     const unaccented = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
     for (const [label, code, catalog, tracking] of [
-      ['English', 'en', en, 'tracking'], ['Português (Brasil)', 'pt-BR', pt, 'tracking'],
-      ['Español', 'es', es, 'interletraje'], ['Français', 'fr', fr, 'approche'], ['Deutsch', 'de', de, 'Laufweite'],
+      ['Português (Brasil)', 'pt-BR', pt, 'tracking'], ['Español', 'es', es, 'interletraje'],
+      ['Français', 'fr', fr, 'approche'], ['Deutsch', 'de', de, 'Laufweite'], ['English', 'en', en, 'tracking'],
     ] as const) {
       await switchInSettings(page, label, code, catalog);
       const searches = [
