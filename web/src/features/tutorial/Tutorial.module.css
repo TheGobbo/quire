@@ -337,6 +337,16 @@
   align-self: start;
 }
 
+/* A phone keeps its short dock for the book: the task's place is read out, not drawn. */
+.phoneDock .task > .pips {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 .views {
   display: grid;
   margin: 0;
@@ -477,10 +487,12 @@
   gap: var(--q-space-1);
   padding-block: var(--q-space-1);
   min-height: var(--q-action-h);
+  /* A two-line instruction still fits a 320px phone's short dock. */
+  font-size: var(--q-text-sm);
+  line-height: var(--q-leading-sm);
 }
 
 .phoneDock .show {
-  flex-direction: column;
   max-width: 35%;
   line-height: var(--q-leading-sm);
 }
