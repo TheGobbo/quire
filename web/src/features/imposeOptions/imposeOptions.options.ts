@@ -17,7 +17,7 @@ import type {
   SourceRotation,
 } from '@/client/types';
 import { printMmPrecision, trimClearanceLabels } from '@/features/printSummary';
-import type { I18nContextValue } from '@/i18n';
+import type { I18nContextValue, MessageKey } from '@/i18n';
 import type {
   OptionsFieldDef,
   OptionsSectionDef,
@@ -49,6 +49,14 @@ import {
 
 type Translate = I18nContextValue['t'];
 type FormatNumber = I18nContextValue['formatNumber'];
+
+/** The sewing mark choices and their labels, also named by the tutorial. */
+export const SEWING_MODES = [
+  { value: 'none', label: 'impose.sewingNone' },
+  { value: 'spine_outside', label: 'impose.sewingOutside' },
+  { value: 'signature_center', label: 'impose.sewingCenter' },
+  { value: 'all_folios', label: 'impose.sewingAll' },
+] as const satisfies readonly { value: SewingMarksMode; label: MessageKey }[];
 
 export interface ImposeOptionsBuilderContext {
   bounds: ContractBounds['imposition'];
@@ -699,12 +707,7 @@ export function buildImposeOptionsSections(
         testId: 'select-sewing-mode',
         get: (v) => sewingOf(v).mode,
         set: (next, v) => ({ sewing_marks: { ...sewingOf(v), mode: next as SewingMarksMode } }),
-        options: [
-          { value: 'none', label: t('impose.sewingNone') },
-          { value: 'spine_outside', label: t('impose.sewingOutside') },
-          { value: 'signature_center', label: t('impose.sewingCenter') },
-          { value: 'all_folios', label: t('impose.sewingAll') },
-        ] satisfies readonly QSelectOption<SewingMarksMode>[],
+        options: SEWING_MODES.map(({ value, label }) => ({ value, label: t(label) })) satisfies readonly QSelectOption<SewingMarksMode>[],
         subOff: (v) => sewingOf(v).mode === 'none',
         sub: [
           {
