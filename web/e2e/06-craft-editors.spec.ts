@@ -144,7 +144,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
 
     await expect(overridesHead).toContainText('1');
     const firstOverrideRow = page.locator('[data-testid^="override-row-"]').first();
-    await expect(firstOverrideRow).toContainText('leading +0.25 pt');
+    await expect(firstOverrideRow).toContainText('line spacing +0.25 pt');
     await expect(firstOverrideRow).toContainText(/letter spacing [-−]0\.010 em/);
     await expect(firstOverrideRow).toContainText('initial init-a');
 

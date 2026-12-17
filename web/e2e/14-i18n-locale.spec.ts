@@ -449,6 +449,8 @@ test.describe('Locale: Studio Settings and Command Palette', () => {
       const searches = [
         { item: 'marks', terms: [catalog['impose.collationMarks'], catalog['impose.collationMarksTerm']] },
         { item: 'chapter-overrides', terms: [catalog['inspector.overrideTracking'], tracking] },
+        // Leading was renamed in English only; every language still finds it by the English word.
+        { item: 'leading', terms: [catalog['errors.field.leading'], 'leading'] },
       ];
       for (const { item, terms } of searches) {
         for (const term of terms.flatMap((t) => [t, unaccented(t)])) {
