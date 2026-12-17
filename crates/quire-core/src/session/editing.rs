@@ -312,7 +312,13 @@ impl QuireSession {
                         &owner_volumes,
                         &self.exclusions.anchors,
                     ),
-                    boilerplate_candidates: detect_boilerplate(work),
+                    // A title page the user put back is printed, so it is not listed as left out.
+                    boilerplate_candidates: detect_boilerplate(work)
+                        .into_iter()
+                        .filter(|c| {
+                            !c.skip_in_bulk_exclusion || !owner_volumes.contains_key(&c.node_id)
+                        })
+                        .collect(),
                     import_warnings,
                     structured_import_warnings,
                     warnings,

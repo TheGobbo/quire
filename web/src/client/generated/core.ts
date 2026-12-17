@@ -868,7 +868,14 @@ chapters_after: number,
  */
 inactive_reason?: BookPageInactiveReason | null, };
 
-export type BoilerplateCandidate = { node_id: NodeId, title: string, kind: NodeKind, word_count: number, reason: string, };
+export type BoilerplateCandidate = { node_id: NodeId, title: string, kind: NodeKind, word_count: number, reason: string, 
+/**
+ * True for a title page or half title from the source. Leaving out every listed node in one
+ * go must leave this one alone: Quire leaves it out of a new book only because Quire prints
+ * its own title page, and a user who puts it back wants it printed. The structure report
+ * lists it only while it is out of every book.
+ */
+skip_in_bulk_exclusion: boolean, };
 
 export type NodeSummary = { id: NodeId, kind: NodeKind, title: string, 
 /**

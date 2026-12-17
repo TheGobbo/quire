@@ -1,4 +1,4 @@
-import type { NodeSummary, StructureReport } from '@/client/types';
+import type { BoilerplateCandidate, NodeSummary, StructureReport } from '@/client/types';
 
 export interface LeafNodeEntry {
   node: NodeSummary;
@@ -10,6 +10,15 @@ export interface SiblingGroup {
   parentId: number | null;
   label: string;
   children: NodeSummary[];
+}
+
+/**
+ * The listed boilerplate that leaving out everything listed in one go may take. A title page from
+ * the source (`skip_in_bulk_exclusion`) is left alone: a user who put it back wants it printed.
+ * Every count, tag and draft that stands for that action reads this set.
+ */
+export function bulkBoilerplateIds(candidates: readonly BoilerplateCandidate[]): Set<number> {
+  return new Set(candidates.filter((c) => !c.skip_in_bulk_exclusion).map((c) => c.node_id));
 }
 
 /**

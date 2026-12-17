@@ -5,8 +5,6 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
 
 ## Before release
 
-- **Title pages left out without a reason.** List them in the structure report with the reason. Leaving out
-  all listed boilerplate must not remove a title page the user put back (`detect_boilerplate`).
 - **Signature diagram text on phones.** Labels and numbers inside the drawing are 4 to 6 px tall at 390 px.
   Move the labels below the drawing as text that wraps, and make the numbers readable. Compare on `/polish`.
 
