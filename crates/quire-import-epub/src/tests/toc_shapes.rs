@@ -1521,7 +1521,7 @@ fn random_lone_chapter_book(rng: &mut SeededRng) -> Book {
     };
     let count = 1 + rng.range(10);
     for i in 0..count {
-        match rng.range(10) {
+        match rng.range(11) {
             0..=3 => {
                 let level = 1 + rng.range(3);
                 let note = noteref(rng, &mut pending_notes);
@@ -1532,6 +1532,8 @@ fn random_lone_chapter_book(rng: &mut SeededRng) -> Book {
                 html.push_str(&format!("<p>para{i} w{i}{note} more{i}.</p>"));
             }
             8 => html.push_str(rng.choose(&["</div>", "</p></span>", "</section></em>"])),
+            // A cover or plate, which may open the book before its first heading.
+            9 => html.push_str(r#"<p><img src="fig.png" alt=""/></p>"#),
             _ => {
                 html.push_str(r#"<section epub:type="footnotes">"#);
                 for note in pending_notes.drain(..) {
@@ -1555,6 +1557,10 @@ fn random_lone_chapter_book(rng: &mut SeededRng) -> Book {
             r#"<aside epub:type="footnote" id="n{note}"><p>note{note} words.</p></aside>"#
         ));
     }
+    // A book with no text at all is rejected as empty, which is not what this suite tests.
+    if !html.contains("head") && !html.contains("para") {
+        html.push_str("<p>only words.</p>");
+    }
     let toc = if rng.bool_pct(50) {
         Vec::new()
     } else {
@@ -1569,13 +1575,27 @@ fn random_lone_chapter_book(rng: &mut SeededRng) -> Book {
             TocDoc::Nav
         },
         non_linear: Vec::new(),
-        assets: Vec::new(),
+        assets: vec![("fig.png", MINIMAL_PNG_BYTES)],
     }
+}
+
+/// The `<h{level}>` headings of generated `html` as (title without its note, whether a paragraph
+/// follows right after it).
+fn level_headings(html: &str, level: usize) -> Vec<(String, bool)> {
+    let (open, close) = (format!("<h{level}>"), format!("</h{level}>"));
+    html.match_indices(&open)
+        .map(|(at, _)| {
+            let rest = &html[at + open.len()..];
+            let title = rest[..rest.find('<').unwrap()].to_string();
+            let after = &rest[rest.find(&close).unwrap() + close.len()..];
+            (title, after.starts_with("<p>para"))
+        })
+        .collect()
 }
 
 #[test]
 fn a_lone_chapter_split_at_its_headings_keeps_every_word_once() {
-    run_seeded("epub_lone_chapter_headings", 128, |seed, rng| {
+    run_seeded("epub_lone_chapter_headings", 512, |seed, rng| {
         let book = random_lone_chapter_book(rng);
         let work = import(&book, StructurePolicy::Auto);
         let ctx = format!("seed {seed:#x}: {:?}\n{:#?}", book.files, outline(&work));
@@ -1586,11 +1606,34 @@ fn a_lone_chapter_split_at_its_headings_keeps_every_word_once() {
         shown.retain(|w| w != "Shapes" && w != "Whole");
         assert_eq!(shown, source_words(&book), "{ctx}");
 
-        for title in node_titles(&work) {
+        let titles = node_titles(&work);
+        for title in &titles {
             assert!(
                 !title.contains("note"),
                 "title {title:?} holds note text; {ctx}"
             );
+        }
+
+        // The flat level is 2 with two `<h2>`, else 1 with two `<h1>`. When two headings of that
+        // level are each followed by a paragraph, the book splits; once it splits, every heading
+        // of that level titles its own node, so no two of them share one.
+        let html = &book.files[0].1;
+        let (h2, h1) = (level_headings(html, 2), level_headings(html, 1));
+        let flat = if h2.len() >= 2 { &h2 } else { &h1 };
+        let split = work.tree.len() > 1;
+        if flat.len() >= 2 && flat.iter().filter(|(_, text)| *text).count() >= 2 {
+            assert!(
+                split,
+                "two headings with text did not split the book; {ctx}"
+            );
+        }
+        if split && flat.len() >= 2 {
+            for (title, _) in flat {
+                assert!(
+                    titles.contains(title),
+                    "heading {title:?} does not title its own node; {ctx}"
+                );
+            }
         }
 
         let d = decision(&work);
