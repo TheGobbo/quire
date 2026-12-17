@@ -19,6 +19,7 @@ use quire_core::importer::budget::{ImportContentBudget, ImportWarningLog};
 use quire_core::importer::outline::{OutlineItem, split_heading_title_and_footnotes};
 use quire_core::importer::postprocess::{
     collapse_inline_ws, collapse_ws, duplicate_leading_heading_range, names_prose_matter,
+    remove_title_repeat,
 };
 use quire_core::model::{
     AssetId, Block, Inline, LiteraryNode, NodeId, NodeKind, TextAlign, TextDirection,
@@ -131,7 +132,7 @@ impl PendingNode {
     }
 }
 
-/// Strips duplicate leading heading blocks from each pending node while keeping parallel
+/// Strips duplicate leading heading blocks from each pending node, keeping their notes, while keeping parallel
 /// `align_origins` synchronized and clearing any `HeadingLeadImage` markers that belonged to a
 /// removed heading.
 pub(crate) fn strip_duplicate_leading_headings(pending_nodes: &mut [PendingNode]) {
@@ -150,10 +151,13 @@ pub(crate) fn strip_duplicate_leading_headings(pending_nodes: &mut [PendingNode]
                 pn.align_origins[prev - 1] = BlockAlignOrigin::None;
                 prev -= 1;
             }
-            pn.blocks.drain(range.clone());
+            let kept_notes = remove_title_repeat(&mut pn.blocks, range.clone());
             if range.start < pn.align_origins.len() {
                 let end = range.end.min(pn.align_origins.len());
-                pn.align_origins.drain(range.start..end);
+                pn.align_origins.splice(
+                    range.start..end,
+                    kept_notes.then_some(BlockAlignOrigin::None),
+                );
             }
         }
     }
