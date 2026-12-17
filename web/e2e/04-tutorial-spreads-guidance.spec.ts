@@ -164,7 +164,7 @@ async function expectRows(page: Page, states: string[]) {
 async function expectPinnedTask(page: Page, label: string) {
   const pin = page.getByTestId('tutorial-pin');
   await expect(pin.getByTestId('tutorial-pips')).toHaveCount(0);
-  await expect(pin.getByTestId('tutorial-step-button')).toHaveText(`Step 5 of ${TUTORIAL_STEP_COUNT}`);
+  await expect(pin.getByTestId('tutorial-step-button')).toHaveText(`Step 6 of ${TUTORIAL_STEP_COUNT}`);
   await expect(pin.getByTestId('tutorial-locate')).toContainText(label);
 }
 
@@ -440,7 +440,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
 
     // Step 2: Fix a paragraph. The starter opens Chapter I; Text view opens on its marked paragraph.
     await step(2);
-    await expectRows(page, ['current', 'upcoming', 'upcoming']);
+    await expectRows(page, ['current']);
     await expectRingOn(page, 'view-mode-edit');
     await expect(dock.locator('blockquote mark')).toHaveText(MARKER_TEXT);
     await expect(page.getByTestId('preview-svg-page-1')).toBeVisible();
@@ -466,13 +466,15 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expectRingOn(page, saveId);
     await expect(page.getByTestId(saveId)).toHaveText('Apply');
     await page.getByTestId(saveId).click();
-    await expectRows(page, ['done', 'current', 'upcoming']);
+    await expectRows(page, ['done']);
     await expect(firstCard).not.toContainText(MARKER_TEXT);
     await expectRingOn(page, 'tutorial-next');
     await expect(page.getByTestId('tutorial-result').locator('del')).toHaveText(MARKER_TEXT);
     await acknowledgeWithHeldEnter(page);
-    await step(2);
-    // Text view brings the Edit tab forward, so the ring goes straight to its command.
+
+    // Step 3: Fix the quotes. Text view brings the Edit tab forward, so the ring goes straight to its command.
+    await step(3);
+    await expectRows(page, ['current', 'upcoming']);
     await expect(page.getByTestId('ribbon-tab-edit')).toHaveAttribute('aria-selected', 'true');
     await expectRingOn(page, 'ribbon-smart-typography');
     await expect(dock.locator('blockquote mark')).toHaveText(['"', '"']);
@@ -497,17 +499,27 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expectRingOn(page, 'view-mode-spread');
     await page.getByTestId('view-mode-spread').click();
     await expect(page.getByTestId('tutorial-result').locator('blockquote mark')).toHaveText(['“', '”']);
-    await expectTutorialStepDone(page, 2);
+    await expectTutorialStepDone(page, 3);
 
-    // Back reads the saved passage. There is no second Smart Typography pass to apply.
+    // Back reads the saved passage and changes nothing. There is no second Smart Typography pass to apply.
     await page.getByTestId('tutorial-prev').click();
-    await step(2);
+    await step(3);
     await expect(page.getByTestId('tutorial-result')).toBeVisible();
     await expect(page.getByTestId('tutorial-result').locator('blockquote mark')).toHaveCount(0);
-    await expectTutorialStepDone(page, 2);
+    await expect(page.getByTestId('btn-redo')).toBeDisabled();
+    // Redo step undoes the quotes with one notice and starts the step again; Redo brings them back.
+    const redoStep = page.getByTestId('tutorial-redo-step');
+    await expect(redoStep).toBeVisible();
+    await redoStep.click();
+    await expect(page.getByTestId('toast-stack')).toContainText('Undid 1 change. Redo brings it back.');
+    await expectRows(page, ['current', 'upcoming']);
+    await expect(dock.locator('blockquote mark')).toHaveText(['"', '"']);
+    await expect(redoStep).toHaveCount(0);
+    await page.getByTestId('btn-redo').click();
+    await expectTutorialStepDone(page, 3);
 
-    // Step 3: Style and compile.
-    await step(3);
+    // Step 4: Style and compile.
+    await step(4);
     await expectRows(page, ['current', 'upcoming', 'upcoming']);
     await expectRingOn(page, 'ribbon-tab-typeset');
     await page.getByTestId('ribbon-tab-typeset').click();
@@ -526,13 +538,13 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     expect(dialogBox.x + dialogBox.width).toBeLessThanOrEqual(railBox.x + 1);
     await expectUncovered(page, 'tutorial-next', 'tutorial-dock');
     await expectUncovered(page, 'tutorial-step-button', 'tutorial-dock');
-    await expectQuietGuide(page, 'step 3 Book Options');
-    await expectLayoutClean(page, 'step 3 Book Options at 1366');
+    await expectQuietGuide(page, 'step 4 Book Options');
+    await expectLayoutClean(page, 'step 4 Book Options at 1366');
 
     // Escape inside Book Options closes the dialog only; the opened row stays ticked.
     await page.keyboard.press('Escape');
     await expect(bookOptions).toHaveCount(0);
-    await step(3);
+    await step(4);
     await expect(dock).toBeVisible();
     await expectRows(page, ['done', 'current', 'upcoming']);
     await expectRingOn(page, 'btn-more-typeset-options');
@@ -552,18 +564,18 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     const guideRing = page.getByTestId('tutorial-ring');
     await expect(guideRing).toHaveCSS('box-shadow', /inset/);
     await page.getByTestId('ribbon-compile-book').click();
-    await expectTutorialStepDone(page, 3);
+    await expectTutorialStepDone(page, 4);
     await expect(studio).toHaveAttribute('data-quire-compile-state', 'ready');
     // Bottom outer moves the folio without changing the page count.
     await expect(studio).toHaveAttribute('data-quire-pages', SAMPLE.totalPages);
 
-    // Step 4: expose both isolated lines, review them, then turn protection back on.
-    await step(4);
+    // Step 5: the sample opens with protection off. Review both isolated lines, then turn it on.
+    await step(5);
     await expect(studio).toHaveAttribute('data-quire-short-trailing', SAMPLE.shortTrailing);
     await exerciseWidows(page, [26, 27]);
 
-    // Step 5 keeps the inspector open for the separate chapter endings lesson.
-    await step(5);
+    // Step 6 keeps the inspector open for the separate chapter endings lesson.
+    await step(6);
     const inspector = page.getByTestId('craft-inspector');
     await expect(inspector).toBeVisible();
     // At 1280px and up the guide shares the inspector's column as a compact card above its header.
@@ -578,13 +590,13 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expect(trailingHead).toHaveAttribute('aria-expanded', 'false');
     await expectPinnedTask(page, 'Expand Short Trailing Pages');
     await expectRingOn(page, 'inspector-tab-trailing');
-    await expectQuietGuide(page, 'step 5 pinned card');
-    await expectLayoutClean(page, 'step 5 pinned card at 1366');
+    await expectQuietGuide(page, 'step 6 pinned card');
+    await expectLayoutClean(page, 'step 6 pinned card at 1366');
 
     // Escape with the inspector open closes the inspector only.
     await page.keyboard.press('Escape');
     await expect(inspector).toHaveCount(0);
-    await step(5);
+    await step(6);
     await expect(dock).toBeVisible();
     await expectRingOn(page, 'status-inspector-toggle');
     await page.getByTestId('status-inspector-toggle').click();
@@ -607,13 +619,13 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     );
     await applyPreviewedEndings(page);
     await inspectOtherChapter(page);
-    await expectTutorialStepDone(page, 5);
+    await expectTutorialStepDone(page, 6);
     await expect(studio).toHaveAttribute('data-quire-short-trailing', '0');
     await expect(studio).toHaveAttribute('data-quire-pages', SAMPLE.totalPages);
     await expect(studio).toHaveAttribute('data-quire-sheets', SAMPLE.totalSheets);
 
-    // Step 6 closes the inspector and brings back the full rail to prepare sheets for folding.
-    await step(6);
+    // Step 7 closes the inspector and brings back the full rail to prepare sheets for folding.
+    await step(7);
     await expect(inspector).toHaveCount(0);
     await expect(dock).toBeVisible();
     await expect(page.getByTestId('tutorial-pin')).toHaveCount(0);
@@ -627,8 +639,8 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expectRows(page, ['done', 'current', 'upcoming']);
     await expectRingOn(page, 'select-sewing-mode');
     await expect(dock).toHaveAttribute('data-lit', '');
-    await expectQuietGuide(page, 'step 6 Impose Options');
-    await expectLayoutClean(page, 'step 6 Impose Options at 1366');
+    await expectQuietGuide(page, 'step 7 Impose Options');
+    await expectLayoutClean(page, 'step 7 Impose Options at 1366');
     await pickOption(page, 'select-sewing-mode', 'Signature centerfold');
     await expectRows(page, ['done', 'done', 'current']);
     await expectRingOn(page, 'impose-options-close');
@@ -648,13 +660,13 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     const markedFace = page.getByTestId('imposed-side-8');
     await expect(markedFace.locator('canvas')).toBeVisible({ timeout: 30_000 });
     await expect(markedFace.getByTestId('sheet-fold-guides')).toHaveCount(0);
-    await expectTutorialStepDone(page, 6);
+    await expectTutorialStepDone(page, 7);
     await expect(markedFace.getByTestId('sheet-fold-guides')).toBeVisible();
     await expect(studio).toHaveAttribute('data-quire-canvas-view', 'imposed');
     await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible();
 
-    // Step 7 keeps the centre fold in view and uses Search to download these sheets.
-    await step(7);
+    // Step 8 keeps the centre fold in view and uses Search to download these sheets.
+    await step(8);
     await expect(sheetBar).toHaveAttribute('data-quire-sheet-index', SAMPLE.centerfoldSheet);
     await expect(sheetBar).toHaveAttribute('data-quire-sheet-side', 'back');
     await expectRows(page, ['current', 'upcoming', 'upcoming']);
@@ -666,7 +678,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expectRingOn(page, 'command-palette-input');
     await page.getByTestId('command-palette-input').fill('PDF');
     await expectRingOn(page, 'palette-item-download-sheets');
-    await expectQuietGuide(page, 'step 7 search');
+    await expectQuietGuide(page, 'step 8 search');
     await page.getByTestId('palette-item-download-sheets').click();
     await expect(palette).toHaveCount(0);
     const preflight = page.getByTestId('export-preflight-dialog');
@@ -676,8 +688,8 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expect(studio).toHaveAttribute('data-quire-image-warnings', String(SAMPLE.imageWarnings));
     await expectRows(page, ['done', 'done', 'current']);
     await expectRingOn(page, 'preflight-download-anyway');
-    await expectQuietGuide(page, 'step 7 preflight');
-    await expectLayoutClean(page, 'step 7 preflight at 1366');
+    await expectQuietGuide(page, 'step 8 preflight');
+    await expectLayoutClean(page, 'step 8 preflight at 1366');
     const download = page.waitForEvent('download');
     await page.getByTestId('preflight-download-anyway').click();
     const pdf = await readDownloadBuffer(await download);
@@ -688,7 +700,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expect(page.getByTestId('tutorial-finish-burst')).toHaveCount(0);
 
     // Acknowledging the result opens the finish card with one burst and no dialog in the way.
-    await expectTutorialStepDone(page, 7);
+    await expectTutorialStepDone(page, 8);
     await step(TUTORIAL_STEP_COUNT + 1);
     await expect(page.getByTestId('tutorial-finish-burst')).toHaveCount(1);
     await expect(page.locator('[role="dialog"]:visible, [role="alertdialog"]:visible')).toHaveCount(0);
@@ -712,9 +724,9 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     expect(motion).toEqual({ animations: 0, fixedCanvases: 0 });
     await expectQuietGuide(page, 'finish');
     await expectLayoutClean(page, 'finish card at 1366');
-    // Reaching the card finishes the tutorial; a reload or a close here never offers step 7 again.
+    // Reaching the card finishes the tutorial; a reload or a close here never offers step 8 again.
     const reached = await page.evaluate(() => JSON.parse(window.localStorage.getItem('quire.tutorial') ?? 'null'));
-    expect(reached).toMatchObject({ v: 2, status: 'done', step: TUTORIAL_STEP_COUNT, total: TUTORIAL_STEP_COUNT });
+    expect(reached).toMatchObject({ v: 3, status: 'done', step: TUTORIAL_STEP_COUNT, total: TUTORIAL_STEP_COUNT });
 
     if (testInfo.project.name === 'local-native') {
       await page.getByTestId('tutorial-finish-shelf').click();
@@ -730,7 +742,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expect(page.locator(TUTORIAL_GUIDE_SURFACES)).toHaveCount(0);
     await expect(page.getByTestId('btn-tutorial')).toHaveCount(0);
     const progress = await page.evaluate(() => JSON.parse(window.localStorage.getItem('quire.tutorial') ?? 'null'));
-    expect(progress).toMatchObject({ v: 2, status: 'done', step: TUTORIAL_STEP_COUNT, total: TUTORIAL_STEP_COUNT });
+    expect(progress).toMatchObject({ v: 3, status: 'done', step: TUTORIAL_STEP_COUNT, total: TUTORIAL_STEP_COUNT });
 
     await page.getByTestId('ribbon-tab-file').click();
     await page.getByTestId('ribbon-close-book').click();
@@ -753,7 +765,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
   test('reversing a required choice restores its guide and withdraws the result', async ({ page }) => {
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await openTutorialBook(page, { width: 1366, height: 768 });
-    await jumpToStep(page, 6);
+    await jumpToStep(page, 7);
     await expectRingOn(page, 'ribbon-tab-impose');
     await page.getByTestId('ribbon-tab-impose').click();
     await page.getByTestId('ribbon-impose-options').click();
@@ -775,7 +787,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expectRows(page, ['done', 'done', 'done']);
     await whilePending(page, 'undo', () => page.getByTestId('btn-undo').press('Enter'), async () => {
       await page.clock.runFor(2_000);
-      await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-tutorial-step', '6');
+      await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-tutorial-step', '7');
     });
     await expectRows(page, ['done', 'current', 'upcoming']);
     await page.clock.runFor(2_000);
@@ -805,7 +817,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expect(resume).toBeFocused();
     expect(await resume.evaluate((button) => button.matches(':focus-visible'))).toBe(false);
     const progress = await page.evaluate(() => JSON.parse(window.localStorage.getItem('quire.tutorial') ?? 'null'));
-    expect(progress).toMatchObject({ v: 2, status: 'active', step: 2, total: TUTORIAL_STEP_COUNT });
+    expect(progress).toMatchObject({ v: 3, status: 'active', step: 2, total: TUTORIAL_STEP_COUNT });
 
     await page.getByTestId('btn-tutorial').click();
     await expect(studio).toHaveAttribute('data-quire-tutorial-step', '2');
@@ -843,7 +855,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     page,
   }) => {
     await openTutorialBook(page, { width: 1366, height: 850 });
-    await jumpToStep(page, 4);
+    await jumpToStep(page, 5);
     await exerciseWidows(page);
     await page.getByTestId('inspector-tab-trailing').click();
     const links = page.locator('[data-testid^="trailing-page-"]');
@@ -877,7 +889,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
 
   test('Tune keeps the editor and Next reachable and follows the chapter from empty Sheets', async ({ page }) => {
     await openTutorialBook(page, { width: 1366, height: 768 });
-    await jumpToStep(page, 5);
+    await jumpToStep(page, 6);
     await expectRingOn(page, 'status-inspector-toggle');
     await page.getByTestId('status-inspector-toggle').click();
     // Opening the Inspector here leaves the image findings expanded above Chapter Overrides.
@@ -889,12 +901,12 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-canvas-view', 'spread');
     await expect(page.getByTestId('craft-inspector-close')).toBeInViewport({ ratio: 1 });
     await page.getByTestId('tutorial-next').click();
-    await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-tutorial-step', '6');
+    await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-tutorial-step', '7');
   });
 
   test('the Tune ring stays on a reachable control inside the Inspector wherever the reader scrolls', async ({ page }) => {
     await openTutorialBook(page, { width: 1280, height: 800 });
-    await jumpToStep(page, 5);
+    await jumpToStep(page, 6);
     await expectRingOn(page, 'status-inspector-toggle');
     await page.getByTestId('status-inspector-toggle').click();
     await expectRingOn(page, 'trailing-page-2');
@@ -936,12 +948,12 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     }
   });
 
-  test('Tighten spacing before seeing or previewing completes step 5 and leaves those two rows unticked', async ({
+  test('Tighten spacing before seeing or previewing completes step 6 and leaves those two rows unticked', async ({
     page,
   }) => {
     await openTutorialBook(page, { width: 1366, height: 768 });
     const studio = page.locator('[data-quire-studio]');
-    await jumpToStep(page, 4);
+    await jumpToStep(page, 5);
     await exerciseWidows(page);
     await page.getByTestId('inspector-tab-trailing').click();
     await expect(page.getByTestId('inspector-nudge-apply')).toBeEnabled();
@@ -952,11 +964,11 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expectRows(page, ['done', 'upcoming', 'upcoming', 'done']);
     await expectRingOn(page, 'tutorial-next');
     await page.getByTestId('tutorial-next').click();
-    await expect(studio).toHaveAttribute('data-quire-tutorial-step', '6');
+    await expect(studio).toHaveAttribute('data-quire-tutorial-step', '7');
 
     // Returning to an already repaired book must not claim a fresh change or reopen the panel.
     await page.getByTestId('tutorial-prev').click();
-    await expect(studio).toHaveAttribute('data-quire-tutorial-step', '5');
+    await expect(studio).toHaveAttribute('data-quire-tutorial-step', '6');
     await expect(page.getByTestId('tutorial-result')).toContainText('No short chapter endings remain.');
     await expect(page.getByTestId('tutorial-result')).not.toContainText('→');
     await expectRingOn(page, 'tutorial-next');
@@ -1001,7 +1013,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     const download = page.waitForEvent('download');
     await page.getByTestId('preflight-download-anyway').press('Enter');
     await download;
-    await expectTutorialStepDone(page, 7);
+    await expectTutorialStepDone(page, 8);
     await expect(studio).toHaveAttribute('data-quire-tutorial-step', String(TUTORIAL_STEP_COUNT + 1));
     await expect(page.getByTestId('tutorial-finish')).toBeVisible();
     await expect(page.getByTestId('tutorial-title')).toBeFocused();
@@ -1013,7 +1025,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
 
   test('a ribbon download completes the final lesson only after confirming the notes', async ({ page }) => {
     await openTutorialBook(page, { width: 1366, height: 768 });
-    await jumpToStep(page, 7);
+    await jumpToStep(page, 8);
     await expectRingOn(page, 'btn-command-palette');
     await page.getByTestId('ribbon-tab-impose').click();
     const downloadButton = page.getByTestId('ribbon-impose-download');
@@ -1060,7 +1072,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await closeTutorialGuide(page);
     await expect(page.getByTestId('btn-tutorial')).toHaveCount(0);
     const progress = await page.evaluate(() => JSON.parse(window.localStorage.getItem('quire.tutorial') ?? 'null'));
-    expect(progress).toMatchObject({ v: 2, status: 'done', step: TUTORIAL_STEP_COUNT, total: TUTORIAL_STEP_COUNT });
+    expect(progress).toMatchObject({ v: 3, status: 'done', step: TUTORIAL_STEP_COUNT, total: TUTORIAL_STEP_COUNT });
   });
 
   test('returning to the bookshelf waits for busy work and yields to open dialogs', async ({ page }, testInfo) => {
@@ -1114,7 +1126,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
   }) => {
     test.setTimeout(150_000);
     await openTutorialBook(page, { width: 1366, height: 768 });
-    await jumpToStep(page, 6);
+    await jumpToStep(page, 7);
     for (const viewport of [
       { width: 1366, height: 768 },
       { width: 1024, height: 768 },
@@ -1142,7 +1154,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     test.setTimeout(120_000);
     await page.clock.install();
     await openTutorialBook(page, { width: 1366, height: 768 });
-    await jumpToStep(page, 6);
+    await jumpToStep(page, 7);
     await page.getByTestId('ribbon-tab-impose').click();
     await expectRingOn(page, 'ribbon-impose-options');
     const ring = page.getByTestId('tutorial-ring');
@@ -1269,7 +1281,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expectLayoutClean(page, 'step 1 rail at 1024');
 
     // Too narrow to keep a dialog beside the rail: the strip sits at the dialog's foot.
-    await jumpToStep(page, 3);
+    await jumpToStep(page, 4);
     await page.getByTestId('ribbon-tab-typeset').click();
     await page.getByTestId('btn-more-typeset-options').click();
     const bookOptions = page.getByTestId('typeset-craft-dialog');
@@ -1283,13 +1295,13 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expectRingOn(page, 'options-section-heads');
     await page.getByTestId('options-section-heads').click();
     await expectRingOn(page, 'select-page-number-position');
-    await expectQuietGuide(page, 'step 3 Book Options at 1024');
-    await expectLayoutClean(page, 'step 3 Book Options at 1024');
+    await expectQuietGuide(page, 'step 4 Book Options at 1024');
+    await expectLayoutClean(page, 'step 4 Book Options at 1024');
     await page.getByTestId('book-options-close').click();
     await expect(dock).toBeVisible();
 
     // The inspector takes the right of the canvas; the guide stays docked as a card pinned above it.
-    await jumpToStep(page, 4);
+    await jumpToStep(page, 5);
     await exerciseWidows(page);
     const inspector = page.getByTestId('craft-inspector');
     await expect(inspector).toBeVisible();
@@ -1302,15 +1314,15 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expectRingOn(page, 'inspector-tab-trailing');
     await page.getByTestId('inspector-tab-trailing').click();
     await expectRingOn(page, await firstShortPageLink(page));
-    await expectQuietGuide(page, 'step 5 pin at 1024');
-    await expectLayoutClean(page, 'step 5 pin at 1024');
+    await expectQuietGuide(page, 'step 6 pin at 1024');
+    await expectLayoutClean(page, 'step 6 pin at 1024');
     await pin.getByTestId('tutorial-next').press('Enter');
     await expect(dock.getByTestId('tutorial-title')).toBeFocused();
   });
 
   test('guided inspector actions stay reachable as the dock moves below the book', async ({ page }) => {
     await openTutorialBook(page, { width: 1024, height: 768 });
-    await jumpToStep(page, 4);
+    await jumpToStep(page, 5);
     await exerciseWidows(page);
     await expect(page.getByTestId('tutorial-pin')).toBeVisible();
     await page.setViewportSize({ width: 760, height: 700 });
@@ -1327,7 +1339,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await followRing('inspector-nudge-apply-previewed');
     await expect(page.locator('[data-testid^="override-row-"][data-tutorial-change]').first()).toBeInViewport();
     await inspectOtherChapter(page);
-    await expectTutorialStepDone(page, 5);
+    await expectTutorialStepDone(page, 6);
     await expect(page.getByTestId('tutorial-dock')).toBeVisible();
   });
 
@@ -1354,7 +1366,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expect(marker.locator('textarea')).toBeFocused();
     await marker.locator('textarea').blur();
 
-    await jumpToStep(page, 6);
+    await jumpToStep(page, 7);
     await expectRingOn(page, 'ribbon-tab-impose');
     await page.getByTestId('ribbon-tab-impose').click();
     await page.getByTestId('ribbon-impose-options').click();
@@ -1401,7 +1413,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     }
 
     // A phone ribbon command rings its tab until the tab's sheet shows it.
-    await jumpToStep(page, 3);
+    await jumpToStep(page, 4);
     await expectRingOn(page, 'ribbon-tab-typeset');
     await page.getByTestId('ribbon-tab-typeset').click();
     await expect(page.getByTestId('phone-ribbon-sheet')).toBeVisible();
@@ -1425,7 +1437,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await heads.click();
     await expectRingOn(page, 'select-page-number-position');
     await expectQuietGuide(page, 'phone Book Options sheet');
-    await expectLayoutClean(page, 'step 3 Book Options sheet at 390');
+    await expectLayoutClean(page, 'step 4 Book Options sheet at 390');
   });
 
   test('the preview, compiled spread and imposed sheet zoom at the pointer and drag without turning a page', async ({ page }) => {
@@ -1898,7 +1910,7 @@ test.describe('The ring waits for a control that is on its way', () => {
 
       try {
         await openTutorialBook(page, viewport);
-        await jumpToStep(page, 3);
+        await jumpToStep(page, 4);
         await id('ribbon-tab-typeset').click();
         await expectRingOn(page, 'btn-more-typeset-options');
         const opening = await traceRing(page);
