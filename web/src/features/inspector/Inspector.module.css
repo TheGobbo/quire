@@ -430,22 +430,50 @@
 }
 
 .nudgeResult {
-  /* Reserve the two summary lines so Check never shifts the page links below it. */
-  min-height: calc(2lh + var(--q-space-2) + var(--q-border-w));
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 3px;
-  font-size: var(--q-text-md);
+  display: grid;
+  font-size: var(--q-text-xs);
   line-height: 1.35;
   color: var(--q-ink-primary);
   font-variant-numeric: tabular-nums;
 }
 
-.nudgeResultShown {
-  border-block-start: var(--q-border-w) solid var(--q-border-subtle);
+/* Once nothing is left to tighten the result stands alone, with no controls to part it from. */
+.nudgeBlock > .nudgeResult {
+  border-block-start: var(--q-border-w) solid transparent;
   padding-block-start: var(--q-space-2);
-  white-space: pre-line;
+}
+
+.nudgeBlock > .nudgeResultShown {
+  border-color: var(--q-border-subtle);
+}
+
+/* A hidden copy of the longest summary holds its place, so Check does not shift the rows below. */
+.nudgeResult > * {
+  grid-area: 1 / 1;
+}
+
+.nudgeResult [data-caption]::before {
+  content: attr(data-caption);
+  visibility: hidden;
+}
+
+.nudgeResultText {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+/* The totals share the line with the result where both fit. */
+.nudgeResultLine {
+  display: flex;
+  flex-wrap: wrap;
+  align-content: start;
+  justify-content: space-between;
+  column-gap: var(--q-space-2);
+}
+
+.nudgeTotals {
+  color: var(--q-ink-secondary);
 }
 
 .nudgeResultLabel {

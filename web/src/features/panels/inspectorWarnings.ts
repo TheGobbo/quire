@@ -15,6 +15,7 @@ import type {
   ImageRole,
   ImposedOutput,
   ImpositionSpec,
+  NudgeReport,
   PrintExport,
   PreambleDecision,
   SourceFormat,
@@ -716,6 +717,18 @@ export function statusWarningTally(
     sections,
     reveal: engineCount > 0 ? 'warnings' : 'images',
   };
+}
+
+/** How many short pages a tightening run fixed. The core keeps a run only if it leaves fewer of them. */
+export function shortPagesFixed(
+  report: Pick<NudgeReport, 'before_short_trailing' | 'after_short_trailing'>,
+  { tp, formatNumber = (n) => String(n) }: WarningI18n,
+): string {
+  const { before_short_trailing: total, after_short_trailing: left } = report;
+  const fixed = total - left;
+  return tp(left === 0 ? 'inspector.nudgeFixedAll' : 'inspector.nudgeFixed', fixed, {
+    count: formatNumber(fixed, 0), total: formatNumber(total, 0),
+  });
 }
 
 export interface StructureDecisionRow {

@@ -1,6 +1,6 @@
 import { humanizeError, toStructuredList } from '@/client/humanizeError';
 import { BeforeCommandError, QuireError } from '@/client/types';
-import { isPrintedBindingWarning } from '@/features/panels/inspectorWarnings';
+import { isPrintedBindingWarning, shortPagesFixed } from '@/features/panels/inspectorWarnings';
 import { changedEndings } from '@/features/tutorial/steps';
 import type {
   ImpositionPatch,
@@ -798,10 +798,7 @@ export function createLayoutSlice(
             }
             h.pushToast(
               'ok',
-              deps.i18n.t('toast.nudgeResult', {
-                before: report.before_short_trailing,
-                after: report.after_short_trailing,
-              }),
+              deps.i18n.t('toast.nudgeResult', { result: shortPagesFixed(report, deps.i18n) }),
             );
           }
           return report;

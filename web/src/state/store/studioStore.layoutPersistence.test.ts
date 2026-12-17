@@ -3,7 +3,6 @@ import { createBrowserDraftStore } from '@/client/draftStore';
 import { createVirtualBrowser } from '@/client/testBrowserStorage';
 import { QuireError, type NudgeReport } from '@/client/types';
 import { STEPS } from '@/features/tutorial/steps';
-import { defaultTranslator } from '@/i18n';
 import { applyOptimisticImposition, applyOptimisticTypography } from './helpers';
 import { createStudioStore } from './createStudioStore';
 import { createMockClient, makeEpubReport } from './testHarness';
@@ -271,9 +270,9 @@ describe('spacing feedback', () => {
           ? vi.fn() : undefined;
         expect(await state().nudgeTrailingPages(nudge, onApplied)).toEqual(report);
         if (onApplied) expect(onApplied.mock.calls[0][0].diagnostics).toBe(before.diagnostics);
-        const notice = defaultTranslator.t('toast.nudgeResult', {
-          before: report.before_short_trailing, after: report.after_short_trailing,
-        });
+        const notice = `Tighten spacing: ${
+          scenario === 'different counts' ? '2 short pages fixed' : '1 short page fixed'
+        }`;
         expect(state().toasts.some((toast) => toast.message === notice)).toBe(scenario !== 'same result');
       } finally {
         dispose();

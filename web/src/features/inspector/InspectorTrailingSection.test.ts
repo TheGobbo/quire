@@ -44,6 +44,7 @@ function renderSection(nudgePreview: NudgeReport | null, items: ShortTrailingPag
   });
   const section = createElement(InspectorTrailingSection, {
     items,
+    totalPages: 22,
     bounds: TEST_CONTRACT_BOUNDS.nudge,
     maxLeading: 0.05,
     maxTracking: 0,
@@ -98,7 +99,7 @@ describe('InspectorTrailingSection chapter outcomes', () => {
       [SHORT, second],
     );
     expect(mixed).toMatch(/trailing-outcome-4"[^>]*role="note"[^>]*badge-warn[^>]*>Unchanged</);
-    expect(mixed).toMatch(/trailing-outcome-6"[^>]*role="note"[^>]*badge-ok[^>]*>Resolved</);
+    expect(mixed).toMatch(/trailing-outcome-6"[^>]*role="note"[^>]*badge-ok[^>]*>Fixed</);
 
     const noAdjustment = renderSection(report(true, [], 1), [SHORT]);
     expect(noAdjustment).toMatch(/trailing-outcome-4"[^>]*badge-warn[^>]*>Unchanged</);
@@ -112,8 +113,8 @@ describe('InspectorTrailingSection result line', () => {
     for (const actions of [[], [UNRESOLVED]]) {
       for (const dryRun of [true, false]) {
         const summary = renderSummary(report(dryRun, actions, 1));
-        expect(summary).toContain(dryRun ? 'Dry-run:' : 'Applied:');
-        expect(summary).toContain('None resolved at these limits.');
+        expect(summary).toContain(dryRun ? 'Preview:' : 'Done:');
+        expect(summary).toContain('None fixed at these limits.');
         expect(summary).not.toContain('→');
       }
     }
@@ -121,8 +122,21 @@ describe('InspectorTrailingSection result line', () => {
 
   it('keeps the note off a run that resolved a chapter', () => {
     const resolved = { ...UNRESOLVED, resolved: true };
-    expect(renderSummary(report(true, [resolved], 0))).not.toContain('None resolved');
-    expect(renderSummary(report(false, [resolved], 0))).not.toContain('None resolved');
+    expect(renderSummary(report(true, [resolved], 0))).not.toContain('None fixed');
+    expect(renderSummary(report(false, [resolved], 0))).not.toContain('None fixed');
+  });
+
+  it('counts the short pages it fixed and gives only the totals that changed', () => {
+    const resolved = { ...UNRESOLVED, resolved: true };
+    const text = (changes: Partial<NudgeReport>) => {
+      const run = { ...report(false, [resolved], 0), before_short_trailing: 3, ...changes };
+      return renderSection(run, [SHORT]).split('data-testid="nudge-preview-summary"')[1].split('data-testid=')[0]
+        .replace(/^[^>]*>/, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').replace(/ <div.*$/, '').trim();
+    };
+    expect(text({ after_short_trailing: 2, after_pages: 21 })).toBe('Done: 1 of 3 short pages fixed 22 → 21 pages');
+    expect(text({ after_pages: 1021, before_pages: 1024, after_sheets: 5 }))
+      .toBe('Done: 3 short pages fixed 1,024 → 1,021 pages 6 → 5 sheets');
+    expect(text({ before_short_trailing: 1 })).toBe('Done: 1 short page fixed');
   });
 
   it('names the dry run Check and sets a run\'s result apart as a line of its own', () => {
