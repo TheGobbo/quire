@@ -1,6 +1,7 @@
-import type { ReactNode } from 'react';
+import { type ReactNode, useId } from 'react';
 import { formatStructuredWarningAtPage } from '@/client/humanizeError';
 import { exportFileLine, printFold, printPaper, printSides, printSize } from '@/features/printSummary';
+import { useImposeOptionsSpotlight } from '@/features/ribbon/useRibbonSpotlight';
 import { useI18n } from '@/i18n';
 import { preflightSources, printPreflight } from './printPreflight';
 import { type InspectorTabId, useStudioShallow } from '@/state/studioStore';
@@ -18,20 +19,19 @@ import { blocksPrint, imageWarningHint, isOversizedImage } from './inspectorWarn
 export function ExportPreflightDialog() {
   const i18n = useI18n();
   const { t, tp, formatNumber } = i18n;
+  const rowId = useId();
+  const showImposeControl = useImposeOptionsSpotlight();
   const sources = useStudioShallow((s) => ({
     ...preflightSources(s),
     exportPreflight: s.exportPreflight,
     confirmExportPreflight: s.confirmExportPreflight,
     cancelExportPreflight: s.cancelExportPreflight,
     setSignaturesDialogOpen: s.setSignaturesDialogOpen,
-    setImposeOptionsOpen: s.setImposeOptionsOpen,
-    setRibbonTab: s.setRibbonTab,
     openInspector: s.openInspector,
   }));
   const {
     exportPreflight, diagnostics, structure, volumeSettings, textDraftCount,
-    confirmExportPreflight, cancelExportPreflight, setSignaturesDialogOpen, setImposeOptionsOpen,
-    setRibbonTab, openInspector,
+    confirmExportPreflight, cancelExportPreflight, setSignaturesDialogOpen, openInspector,
   } = sources;
   if (!exportPreflight) return null;
   const {
@@ -87,20 +87,29 @@ export function ExportPreflightDialog() {
       {aside}
     </div>
   );
-  // Only the whole sheets PDF comes back here after Impose & Sewing Options close.
-  const change = !delivery && imposition && (
-    <QButton
-      variant="secondary"
-      size="xs"
-      testId="preflight-change"
-      onClick={() => {
-        cancelExportPreflight();
-        setRibbonTab('impose');
-        setImposeOptionsOpen(true, { returnToPrintCheck: true });
-      }}
-    >
-      {t('preflight.change')}
-    </QButton>
+  // Each Change opens Impose & Sewing Options on the section that holds its setting. Only the
+  // whole sheets PDF comes back here after they close.
+  const choice = (row: string, label: string, value: string, selector: string) => (
+    <>
+      <dt id={`${rowId}-${row}`}>{label}</dt>
+      <dd>
+        <span>{value}</span>
+        {!delivery && (
+          <QButton
+            variant="secondary"
+            size="xs"
+            testId={`preflight-change-${row}`}
+            ariaDescribedBy={`${rowId}-${row}`}
+            onClick={() => {
+              cancelExportPreflight();
+              showImposeControl(selector, label, { returnToPrintCheck: true });
+            }}
+          >
+            {t('preflight.change')}
+          </QButton>
+        )}
+      </dd>
+    </>
   );
 
   return (
@@ -183,11 +192,11 @@ export function ExportPreflightDialog() {
         )}
         {!blocked && imposition && (
           <section className={styles.section} data-testid="preflight-choices">
-            {head(t('preflight.choices'), change)}
+            {head(t('preflight.choices'))}
             <dl className={styles.rows}>
-              <dt>{t('preflight.sides')}</dt><dd>{printSides(t, imposition)}</dd>
-              <dt>{t('preflight.paper')}</dt><dd>{printPaper(i18n, imposition)}</dd>
-              <dt>{t('impose.format')}</dt><dd>{printFold(t, imposition)}</dd>
+              {choice('sides', t('preflight.sides'), printSides(t, imposition), '[data-testid="select-duplex-mode"]')}
+              {choice('paper', t('preflight.paper'), printPaper(i18n, imposition), '[data-testid="select-sheet-preset-dialog"]')}
+              {choice('fold', t('impose.format'), printFold(t, imposition), '[data-testid="select-impose-format-dialog"]')}
             </dl>
             <p className={styles.quiet}>{t('preflight.printerNote')}</p>
           </section>
@@ -195,7 +204,7 @@ export function ExportPreflightDialog() {
         {!blocked && kind === 'reading' && volumeSettings && (
           <section className={styles.section} data-testid="preflight-choices">
             <dl className={styles.rows}>
-              <dt>{t('preflight.pageSize')}</dt><dd>{printSize(i18n, volumeSettings.layout)}</dd>
+              <dt>{t('preflight.pageSize')}</dt><dd><span>{printSize(i18n, volumeSettings.layout)}</span></dd>
             </dl>
           </section>
         )}
