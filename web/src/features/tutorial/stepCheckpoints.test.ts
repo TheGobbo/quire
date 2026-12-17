@@ -5,10 +5,11 @@ import { settingsKey, StepCheckpoints } from './stepCheckpoints';
 
 const settings = { title: 'Book', layout: { widow_orphan_control: false }, state_version: 1 } as unknown as VolumeSettingsView;
 
-function at(depth: number, run = 1, projectGen = 1) {
+function at(depth: number, run = 1, projectGen = 1, tutorialStep: number | null = 1) {
   return {
     projectGen,
     tutorialRunId: run,
+    tutorialStep,
     structure: { undo_depth: depth } as StructureReport,
     volumeSettings: { ...settings, state_version: depth + 1 },
   };
@@ -50,6 +51,42 @@ describe('step checkpoints', () => {
       expect(fresh.get(1, other)).toBeNull();
       expect(fresh.arrive(1, other)).toBe(true);
       expect(fresh.get(1, other)?.depth).toBe(5);
+    }
+  });
+
+  it('takes no checkpoint on an arrival that finds the step finished, since its work is already in the book', () => {
+    const cps = new StepCheckpoints();
+    expect(cps.arrive(1, at(2), { finished: true })).toBe(false);
+    expect(cps.get(1, at(2))).toBeNull();
+    expect(cps.arrive(1, at(2), { restart: true, finished: true })).toBe(true);
+    expect(cps.get(1, at(2))?.depth).toBe(2);
+  });
+
+  it('counts a change as the step\'s own work only when it was made on that step and history still holds it', () => {
+    const step = (depth: number, tutorialStep: number | null) => at(depth, 1, 1, tutorialStep);
+    // Each path walks the Undo depth with the step the learner was on, from a checkpoint at depth 2 for step 1.
+    const paths: [number, number | null][][] = [
+      [[3, 2]],
+      [[3, null]],
+      [[3, 1]],
+      [[3, 1], [4, 2]],
+      [[3, 1], [2, 1]],
+      [[3, 1], [2, 1], [3, 2]],
+      [[3, 2], [2, 2], [3, 1]],
+      [[3, 1], [4, 2], [3, 2]],
+    ];
+    for (const path of paths) {
+      const cps = new StepCheckpoints();
+      cps.observe(step(2, 1));
+      cps.arrive(1, step(2, 1));
+      const own: number[] = [];
+      for (const [depth, on] of path) {
+        cps.observe(step(depth, on));
+        while (own.length && own.at(-1)! > depth) own.pop();
+        if (on === 1 && depth > 2 && !own.includes(depth)) own.push(depth);
+      }
+      const [depth, on] = path.at(-1)!;
+      expect(cps.get(1, step(depth, on))?.worked ?? false, JSON.stringify(path)).toBe(own.length > 0);
     }
   });
 

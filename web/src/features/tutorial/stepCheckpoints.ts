@@ -14,9 +14,11 @@ export interface StepCheckpoint {
   settings: string;
   /** The learner finished the step after it began here. */
   finished?: true;
+  /** History above this point holds a change made while the learner was on this step. */
+  worked?: true;
 }
 
-type CheckpointSource = Pick<StudioStore, 'projectGen' | 'tutorialRunId' | 'structure' | 'volumeSettings'>;
+type CheckpointSource = Pick<StudioStore, 'projectGen' | 'tutorialRunId' | 'tutorialStep' | 'structure' | 'volumeSettings'>;
 
 /**
  * The book's own settings. The view also carries what the last compile measured and a version that
@@ -49,30 +51,32 @@ export function reaches(cp: StepCheckpoint, s: CheckpointSource): boolean {
 
 /**
  * Each step's checkpoint in one tutorial run, taken the first time the learner arrives there.
- * A retired checkpoint is taken again on a later arrival only while the step is unfinished, as
- * after an earlier step was undone: a finished step's work is already in history, so that
- * arrival is not the step's start.
+ * An arrival that finds the step finished takes none: its work is already in the book, so that
+ * arrival is not the step's start. A retired checkpoint is taken again on a later arrival to the
+ * unfinished step, as after an earlier step was undone.
  */
 export class StepCheckpoints {
   private run = '';
+  private depth: number | undefined;
   private readonly at = new Map<number, StepCheckpoint | null>();
 
   private sync(s: CheckpointSource) {
     const run = `${s.projectGen}:${s.tutorialRunId}`;
     if (run === this.run) return;
     this.run = run;
+    this.depth = undefined;
     this.at.clear();
   }
 
   /**
-   * Records `index`'s start on its first arrival, on an arrival to an unfinished step whose
-   * checkpoint retired, or when the step restarts from it, and says whether it did: the book is
-   * then where the step begins.
+   * Records `index`'s start on its first arrival or an arrival after its checkpoint retired,
+   * either one only while the step is unfinished, or when the step restarts from it, and says
+   * whether it did: the book is then where the step begins.
    */
   arrive(index: number, s: CheckpointSource, { restart = false, finished = false } = {}): boolean {
     this.sync(s);
     const retired = this.at.has(index) && !this.get(index, s);
-    if (!restart && this.at.has(index) && !(retired && !finished)) return false;
+    if (!restart && (finished || (this.at.has(index) && !retired))) return false;
     this.at.set(index, stepCheckpoint(s));
     return true;
   }
@@ -83,11 +87,24 @@ export class StepCheckpoints {
     if (cp) cp.finished = true;
   }
 
-  /** Retires every checkpoint history no longer reaches. Call on each store change. */
+  /**
+   * Retires every checkpoint history no longer reaches, and notes which step each new change was
+   * made on. Back at a checkpoint, no change made since it remains. Call on each store change.
+   */
   observe(s: CheckpointSource) {
     this.sync(s);
+    const depth = s.structure?.undo_depth;
+    const added = depth !== undefined && this.depth !== undefined && depth > this.depth;
+    this.depth = depth;
     for (const [index, cp] of this.at) {
-      if (cp && !reaches(cp, s)) this.at.set(index, null);
+      if (!cp) continue;
+      if (!reaches(cp, s)) {
+        this.at.set(index, null);
+      } else if (depth === cp.depth) {
+        delete cp.worked;
+      } else if (added && s.tutorialStep === index) {
+        cp.worked = true;
+      }
     }
   }
 
