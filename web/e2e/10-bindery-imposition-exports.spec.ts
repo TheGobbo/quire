@@ -1941,6 +1941,11 @@ test.describe('Export preflight decides from a compile of the current state', ()
       const fontSize = page.getByTestId('input-font-size');
       await fontSize.fill('12.5');
       await fontSize.press('Enter');
+      if (kind === 'imposed') {
+        // The Sheets view rebuilds by itself after the edit and disables the export meanwhile.
+        await page.getByTestId('ribbon-tab-impose').click();
+        await expect(page.getByTestId('ribbon-impose-view')).toHaveAttribute('data-q-tip', 'Up to date', { timeout: 60_000 });
+      }
       await requestExport();
       await expect(preflight).toBeVisible({ timeout: 60_000 });
       await expect(preflight).toContainText('U+E000');
