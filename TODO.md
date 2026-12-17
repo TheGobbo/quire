@@ -51,6 +51,9 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
 - **Tutorial: a stale quotes result.** Add words before the quotation, apply, then press Undo once; or apply,
   press Undo, then edit another paragraph. The step still says the pass was applied, because it compares
   Undo depths (`steps.ts`). The store would have to record the depth the pass produced.
+- **A preview view that hides a setting.** In Illustrations, after a click on the Image tab, a change to
+  Alignment or Fit stays on Image, which does not draw them, and nothing points to Page. Book Options and
+  Book Pages outline the other view's tab on hover but not on keyboard focus (`QOptionsDialog.tsx`).
 - **`data-testid` in production code.** About 35 lookups use it, against AGENTS.md. Use refs or semantic
   attributes and add a lint rule.
 - **EPUB notes and contents splits on the tree.** Decide them before lowering, so `sections.rs` stops
