@@ -575,6 +575,8 @@
   "impose.formatQuartoShort": "Quart (4-fach)",
   "impose.formatOctavoShort": "Oktav (8-fach)",
   "impose.formatSextodecimoShort": "Sedez (16-fach)",
+  "impose.pagesFit": "Deine Seiten passen auf {sheet} im {fold}.",
+  "impose.pagesScaled": "Deine Seiten werden auf {sheet} im {fold} mit {scale} % gedruckt.",
   "impose.sigPresets": "Lagen-Vorlagen",
   "impose.sigPresetsHint": "Wie viele Bogen zusammen zu einer Lage gefalzt werden. Eine einzelne Lage wird im Falz geheftet oder genäht, mehrere Lagen werden am Rücken genäht oder geklebt.",
   "impose.customSigs": "Eigene Lagenfolge",

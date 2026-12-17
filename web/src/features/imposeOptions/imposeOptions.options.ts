@@ -16,7 +16,7 @@ import type {
   SewingMarksMode,
   SourceRotation,
 } from '@/client/types';
-import { printMmPrecision, trimClearanceLabels } from '@/features/printSummary';
+import { pageFitLine, printMmPrecision, trimClearanceLabels } from '@/features/printSummary';
 import type { I18nContextValue, MessageKey } from '@/i18n';
 import type {
   OptionsFieldDef,
@@ -360,6 +360,8 @@ export function buildImposeOptionsSections(
         partTarget: true,
         view: stayOnSignaturesOrSheet,
         testId: 'select-impose-format-dialog',
+        notePlacement: 'below',
+        note: (v) => (summary ? pageFitLine({ t, formatNumber }, v, summary) : null),
         options: [
           { value: 'folio', label: t('impose.formatFolioShort') },
           { value: 'quarto', label: t('impose.formatQuartoShort') },
