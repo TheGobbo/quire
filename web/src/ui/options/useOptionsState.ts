@@ -364,21 +364,22 @@ export function useOptionsState<V, TPart extends string = string, TView extends 
 
   const [hoveredPart, setHoveredPart] = useState<TPart | null>(null);
   const [focusedPart, setFocusedPart] = useState<TPart | null>(null);
-  // The last press: a mouse press and where it landed, or a key or touch, which have no hover.
+  // The last press: a mouse press and where it landed, or a key, touch or pen, which have no hover.
   const lastPress = useRef<{ mouse: boolean; target: EventTarget | null }>({ mouse: false, target: null });
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (ev: PointerEvent) => {
-      lastPress.current = { mouse: ev.pointerType === 'mouse' || ev.pointerType === 'pen', target: ev.target };
+      lastPress.current = { mouse: ev.pointerType === 'mouse', target: ev.target };
     };
     const onKeyDown = () => {
       lastPress.current = { mouse: false, target: null };
     };
-    document.addEventListener('pointerdown', onPointerDown, true);
-    document.addEventListener('keydown', onKeyDown, true);
+    // On the window (capture), so a click in a list that opens outside the dialog counts too.
+    window.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('keydown', onKeyDown, true);
     return () => {
-      document.removeEventListener('pointerdown', onPointerDown, true);
-      document.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown, true);
     };
   }, [open]);
   /** True when the last press was a mouse press that landed outside this field's row. */

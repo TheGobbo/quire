@@ -254,6 +254,7 @@ describe('L7 dialog dirty-guard and window/document keydown modal-guard contract
     'ui/HoverTipLayer.tsx': 'Clears transient hover tooltip on any keypress',
     'ui/useDragFrame.ts': 'Cancels an active direct-manipulation drag on Escape before enclosing modal handles Escape',
     'ui/usePreviewLinks.ts': 'Passively records keyboard input so focus inside a dialog keeps its preview link',
+    'ui/options/useOptionsState.ts': 'Passively records whether a key or a mouse made the last change, so a mouse change keeps its preview link only under the pointer',
   };
 
   it('requires every <QDialog> file to call useDirtyState/useDirtyGuard or be in the non-draft allowlist', () => {
