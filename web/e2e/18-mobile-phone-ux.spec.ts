@@ -1487,11 +1487,12 @@ for (const locale of ['de', 'es']) {
         expect(box!.y + box!.height).toBeLessThanOrEqual((await status.boundingBox())!.y + 1);
       }
       await expect(status).toBeInViewport({ ratio: 1 });
-      const row = (await page.locator('[data-tutorial-change]').first().boundingBox())!;
-      expect((await body.boundingBox())!.height, 'a changed chapter fits in the Inspector').toBeGreaterThanOrEqual(row.height);
-      const tune = page.locator('[data-tutorial-change]:not([aria-current]) [data-tutorial-target^="override-tune-"]').first();
+      // A changed chapter's summary may wrap past the Inspector's height, which then scrolls; the
+      // row's own buttons stay in view and take a press where they are.
+      const change = page.locator('[data-tutorial-change]:not([aria-current])').first();
+      const tune = change.locator('[data-tutorial-target^="override-tune-"]');
       await expectRingOn(page, (await tune.getAttribute('data-tutorial-target'))!);
-      for (const control of [tune, page.getByTestId('tutorial-next')]) {
+      for (const control of [tune, change.locator('[data-testid^="override-delete-"]'), page.getByTestId('tutorial-next')]) {
         const reached = await control.evaluate((el) => {
           const r = el.getBoundingClientRect();
           return el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));

@@ -144,8 +144,8 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
 
     await expect(overridesHead).toContainText('1');
     const firstOverrideRow = page.locator('[data-testid^="override-row-"]').first();
-    await expect(firstOverrideRow).toContainText('leading +0.25 pt');
-    await expect(firstOverrideRow).toContainText(/tracking [-−]0\.010 em/);
+    await expect(firstOverrideRow).toContainText('line spacing +0.25 pt');
+    await expect(firstOverrideRow).toContainText(/letter spacing [-−]0\.010 em/);
     await expect(firstOverrideRow).toContainText('initial init-a');
 
     // A mismatched illustration preserves the text and leads back to the affected chapter.
@@ -463,7 +463,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     }
     await apply.click();
     await expect(id('override-row-1')).toContainText('+1.00 pt');
-    await expect(id('override-row-1')).not.toContainText('tracking');
+    await expect(id('override-row-1')).not.toContainText('letter spacing');
     await leading.fill('0');
     await apply.click();
     await expect(id('override-row-1')).toHaveCount(0);

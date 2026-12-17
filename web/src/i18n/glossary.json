@@ -2016,8 +2016,7 @@
             "reason": "Trade term: English labels and prose say 'Line spacing'; 'leading' stays in the controls' hover help and the Ctrl+K keywords.",
             "allowKeys": [
               "tip.leading",
-              "inspector.overrideLeadingTip",
-              "inspector.overrideLeadingVal"
+              "inspector.overrideLeadingTip"
             ],
             "allowPhrases": {
               "assets.invalidOrnamentId": [
@@ -2042,7 +2041,7 @@
           }
         ]
       },
-      "notes": "Hobby term first in English: labels and sentences say 'line spacing', and 'leading' appears only in the controls' hover help and the English Ctrl+K keywords. The Inspector's override row summary (inspector.overrideLeadingVal) keeps 'leading' for now, for the same fit reason as tracking. The other languages already name it in plain words (Entrelinha, Interlineado, Interlignage, Zeilenabstand). In German, 'Zeilenabstand' is preferred over metal-type 'Durchschuss' because Quire sets baseline-to-baseline height (line height) rather than extra lead strip thickness."
+      "notes": "Hobby term first in English: labels and sentences say 'line spacing', and 'leading' appears only in the controls' hover help and the English Ctrl+K keywords. The other languages already name it in plain words (Entrelinha, Interlineado, Interlignage, Zeilenabstand). In German, 'Zeilenabstand' is preferred over metal-type 'Durchschuss' because Quire sets baseline-to-baseline height (line height) rather than extra lead strip thickness."
     },
     {
       "id": "tracking",
@@ -2075,8 +2074,7 @@
             "reason": "Trade term: labels and prose say 'Letter spacing'; the trade term stays in the controls' hover help (and in the Ctrl+K hint where the English keyword does not cover it).",
             "allowKeys": [
               "bookOpt.trackingHint",
-              "inspector.overrideTrackingTip",
-              "inspector.overrideTrackingVal"
+              "inspector.overrideTrackingTip"
             ],
             "rejects": [
               "Tracking",
@@ -2091,8 +2089,7 @@
             "reason": "Trade term: labels and prose say 'Espaço entre letras'; the trade term stays in the controls' hover help (and in the Ctrl+K hint where the English keyword does not cover it).",
             "allowKeys": [
               "bookOpt.trackingHint",
-              "inspector.overrideTrackingTip",
-              "inspector.overrideTrackingVal"
+              "inspector.overrideTrackingTip"
             ],
             "rejects": [
               "Tracking",
@@ -2137,8 +2134,7 @@
             "allowKeys": [
               "bookOpt.trackingHint",
               "inspector.overrideTrackingTip",
-              "palette.cmd.chapterOverrides.hint",
-              "inspector.overrideTrackingVal"
+              "palette.cmd.chapterOverrides.hint"
             ],
             "rejects": [
               "Interletraje",
@@ -2161,8 +2157,7 @@
             "allowKeys": [
               "bookOpt.trackingHint",
               "inspector.overrideTrackingTip",
-              "palette.cmd.chapterOverrides.hint",
-              "inspector.overrideTrackingVal"
+              "palette.cmd.chapterOverrides.hint"
             ],
             "rejects": [
               "Approche",
@@ -2188,8 +2183,7 @@
             "allowKeys": [
               "bookOpt.trackingHint",
               "inspector.overrideTrackingTip",
-              "palette.cmd.chapterOverrides.hint",
-              "inspector.overrideTrackingVal"
+              "palette.cmd.chapterOverrides.hint"
             ],
             "rejects": [
               "Laufweite",
@@ -2198,7 +2192,7 @@
           }
         ]
       },
-      "notes": "Hobby term first: every label and sentence that names the control says letter spacing in plain words. The trade term (tracking, interletraje, approche, Laufweite) appears only in the controls' hover help, and in the Chapter Overrides Ctrl+K hint where the English search keyword 'tracking' does not already find it. The Inspector's override row summary (inspector.overrideTrackingVal) keeps the trade term for now: with the new words the row no longer fits a short landscape phone, and the owner decides that spot."
+      "notes": "Hobby term first: every label and sentence that names the control says letter spacing in plain words. The trade term (tracking, interletraje, approche, Laufweite) appears only in the controls' hover help, and in the Chapter Overrides Ctrl+K hint where the English search keyword 'tracking' does not already find it."
     },
     {
       "id": "indent",

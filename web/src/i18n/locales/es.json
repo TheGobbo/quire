@@ -1525,7 +1525,7 @@
   "inspector.overrideMatches": "{id} (coincide con «{letter}»)",
   "inspector.overrideFallbackTitle": "Sección #{id}",
   "inspector.overrideLeadingVal": "interlineado {delta} pt",
-  "inspector.overrideTrackingVal": "interletraje {delta} em",
+  "inspector.overrideTrackingVal": "espacio entre letras {delta} em",
   "inspector.overrideInitialVal": "capitular {id}",
   "inspector.removeOverrideAria": "Quitar ajuste de {title}",
   "inspector.closeAria": "Cerrar Inspector de acabado",

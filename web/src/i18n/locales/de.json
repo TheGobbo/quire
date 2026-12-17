@@ -1525,7 +1525,7 @@
   "inspector.overrideMatches": "{id} (passt zu „{letter}“)",
   "inspector.overrideFallbackTitle": "Abschnitt #{id}",
   "inspector.overrideLeadingVal": "Zeilenabstand {delta} pt",
-  "inspector.overrideTrackingVal": "Laufweite {delta} em",
+  "inspector.overrideTrackingVal": "Zeichenabstand {delta} em",
   "inspector.overrideInitialVal": "Initiale {id}",
   "inspector.removeOverrideAria": "Abweichung für {title} entfernen",
   "inspector.closeAria": "Satzprüfer schließen",
