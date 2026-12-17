@@ -975,6 +975,17 @@ fn craft_asset_and_font_collisions_fold_case_and_unicode_normalization() {
         font_err.contains(&stored_font_name),
         "font collision error should name the existing file {stored_font_name:?}: {font_err:?}"
     );
+    // Overwriting with another spelling leaves one file, listed under the name the report gives.
+    let (saved_path, ..) = lib
+        .install_font_bytes(&mut session, "CAF\u{00C9}.ttf", regular, true)
+        .expect("overwrite font case variant");
+    let listed = lib.list().fonts;
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(
+        Path::new(&saved_path).file_name(),
+        Some(listed[0].as_ref()),
+        "the library must list the name it reported"
+    );
     let (removed, _) = lib
         .remove_asset(
             &mut session,

@@ -31,8 +31,6 @@ The last five add text in every locale, so they wait for the tutorial branch to 
 - **Print the proof.** Calibration sheet, a Folio, and an Octavo on real printers.
 - **Back on Android.** In Chrome on a real phone, press Back while a dialog refuses to close, then again.
   `useBackDismiss.ts` adds the history entry back without a tap, which Chrome may skip.
-- **Changelog, security contact, dependency checks, and the old polish ledger.** `CHANGELOG.md`,
-  `SECURITY.md`, advisory and licence checks in CI, and `docs/polish-ledger.md`.
 - **Chapter spacing test under load.** `spacingPractice.test.tsx` passed its 15-second limit while other
   builds ran. Profile it, and keep the same limit and coverage.
 

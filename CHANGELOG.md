@@ -1,0 +1,83 @@
+# Changelog
+
+What changed for people who use Quire, newest first. Write under `## Unreleased` when a change is
+one a binder would notice. `make release` renames that heading to the version and copies the section
+into the release tag, which is where the GitHub release notes come from.
+
+## Unreleased
+
+### Before you update
+
+- **Finish a book you are halfway through printing from the PDF you started with.** Line breaks, page
+  counts and signatures can differ when this version typesets the same book. Keep that PDF, or keep the
+  old desktop app until the book is done.
+- **`quire serve --lan` and its access token are gone.** The local server now answers only on your own
+  computer. To use it from another device, open an SSH tunnel or use `adb reverse`. "Run it" in the
+  README links the commands.
+- **MCP tools changed.** Several tools were split or renamed, and their fields are stricter. Let your
+  client read the tool list again.
+- A `.quire` file saved here may not open in an older Quire. From now on, when Quire cannot read a file
+  because it comes from a newer version, it says so.
+
+### Bring in more kinds of manuscript
+
+- Open Word (`.docx`), Markdown, plain text and HTML files as well as EPUB and PDF.
+- Combine several files into one book, or add a file to the end of the book you have open.
+- Replace the manuscript with a corrected copy and keep your settings, pictures and captions. Quire
+  shows what it can carry over and asks about anything it is unsure of.
+- Fix chapters that came in wrong: merge one into the chapter before it, or split it at a heading.
+- EPUB import copes with more real books: damaged markup, footnotes, cover pictures, aligned text,
+  verse and preformatted text.
+- Export the edited manuscript as EPUB, Word, Markdown or Typst source.
+
+### Shape the page
+
+- Choose the language each book is set in. It sets hyphenation, quotation marks and automatic titles.
+- Pick a font and an ornament for chapter headings, chapter labels, an accent ink, running head
+  styles and a code font.
+- Edit page margins beside a live diagram.
+- Add your own pages, such as a dedication, credits or a note on the back of the title page.
+- Save your style and print settings as a preset and use them on another book.
+- Edit bold, italic and alignment in the Text view, and review Find & Replace and Smart Typography
+  changes in place before you accept them.
+
+### Work on the pictures
+
+- Crop and place a picture by dragging it. The original stays untouched.
+- See the resolution a picture really prints at, and set the limit for many pictures at once.
+- Download all pictures, fix them elsewhere and bring them back together, with a review first.
+- Very large scans no longer stop an import. Quire keeps the original and marks its place.
+
+### Check it before you print
+
+- See the front and back of a sheet side by side, and how creep builds up inside a signature.
+- Let Quire work out creep from your paper's thickness.
+- Warnings now say where the problem is and take you there: widows and orphans, cut-off text, low
+  resolution, characters a font lacks, and marks that do not fit.
+- Quire warns you when pages are hidden, chapters belong to no book, or only part of a book is
+  selected.
+- Many fixes to imported PDFs: page size, rotation, mixed paper sizes and form fields.
+
+### Save and come back
+
+- Books you work on in the browser now have a shelf, like the one in the desktop app.
+- Saving in two tabs no longer overwrites newer work, and unsaved text is offered back to you.
+
+### A clearer Studio
+
+- A new look, with a choice of accent colours and light and dark rooms around the paper.
+- The Studio works on phones and small screens.
+- Spanish, French and German join English and Brazilian Portuguese.
+- The dialogs share one layout, and their diagrams show what each setting does.
+- The tutorial now takes you from a sample book to a finished print file.
+- Large books are much faster to open, split and edit.
+
+### Safer with files from strangers
+
+- A font that crashes Quire is set aside the next time you open it, and you can turn it back on.
+- Damaged or oversized files are refused with a reason instead of filling the memory.
+
+## 2026.11.29
+
+The first release: EPUB typesetting, PDF imposition into Folio, Quarto, Octavo and Sextodecimo
+signatures, in the browser or as a desktop app.
