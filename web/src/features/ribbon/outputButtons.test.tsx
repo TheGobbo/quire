@@ -98,3 +98,30 @@ describe('buttons that make a file while the sheets refresh on their own', () =>
     expect(pressedDuringRefresh, 'a press landed while the sheets were refreshing').toBe(true);
   });
 });
+
+describe('buttons that make a file while the user changes the book', () => {
+  it.each(BUTTONS)('%s waits for a change that shows no busy label, then makes one file', async (id) => {
+    const { store, queue, button, triggerDownload } = await mount();
+    if (id !== RIBBON) await act(async () => store.getState().setSignaturesDialogOpen(true));
+    const chapter = store.getState().structure!.tree[0]!.id;
+    let grouped: Promise<boolean> | undefined;
+    await act(async () => {
+      grouped = store.getState().organizeGroup('part', 'Part', [chapter]);
+    });
+    expect(store.getState()).toMatchObject({ structuralBusy: true, structuralBusyLabel: null });
+    expect(off(button(id))).toBe(true);
+    await act(async () => button(id).click());
+    await act(() => queue.drain());
+    await act(async () => void await grouped);
+    expect(triggerDownload).not.toHaveBeenCalled();
+    expect(store.getState().exportPreflight).toBeNull();
+    expect(off(button(id))).toBe(false);
+    await act(async () => button(id).click());
+    await act(() => queue.drain());
+    if (store.getState().exportPreflight) {
+      await act(async () => void store.getState().confirmExportPreflight());
+      await act(() => queue.drain());
+    }
+    expect(triggerDownload).toHaveBeenCalledTimes(1);
+  });
+});
