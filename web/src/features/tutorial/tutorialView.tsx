@@ -474,12 +474,12 @@ function FinishButtons({ actions }: { actions: GuideActions }) {
   const { t } = useI18n();
   return (
     <>
-      <QButton variant="primary" size="sm" testId="tutorial-finish-shelf"
+      <QButton variant="primary" size="sm" testId="tutorial-finish-explore" onClick={actions.done}>
+        {t('tutorial.finish.explore')}
+      </QButton>
+      <QButton variant="ghost" size="sm" testId="tutorial-finish-shelf"
         disabled={!actions.bookshelf} onClick={actions.bookshelf}>
         {t('tutorial.finish.shelf')}
-      </QButton>
-      <QButton variant="ghost" size="sm" testId="tutorial-finish-explore" onClick={actions.done}>
-        {t('tutorial.finish.explore')}
       </QButton>
     </>
   );
