@@ -210,6 +210,7 @@ export function QSelect<T extends string = string>({
         <SelectContent
           className={styles.selectContent}
           data-q-slot="select-content"
+          data-q-hinted={options.some((opt) => opt.hint) ? '' : undefined}
           sideOffset={4}
         >
           {sections.map((section, i) =>

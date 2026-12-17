@@ -206,6 +206,38 @@ test('Property-sheet choices stay whole and reachable as language, width and tex
   }
 });
 
+test('A select list with hints stays as wide as its trigger, or a readable minimum, in every language', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.goto(new URL('kitchen-sink', server.resolvedUrls!.local[0]).href);
+  const trigger = page.getByTestId('ks-select-hints');
+  for (const { code, label } of SUPPORTED_LOCALES) {
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await page.getByTestId('ks-locale-select').click();
+    await page.getByRole('option', { name: label, exact: true }).click();
+    await expect(page.locator('html')).toHaveAttribute('lang', code);
+    for (const width of [1366, 390]) {
+      await page.setViewportSize({ width, height: width > 400 ? 768 : 844 });
+      await trigger.scrollIntoViewIfNeeded();
+      await trigger.click();
+      const list = page.locator('[data-q-slot="select-content"][data-q-hinted]');
+      await expect(list).toBeVisible();
+      const fit = await list.evaluate((el, triggerBox) => {
+        const box = el.getBoundingClientRect();
+        const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+        const wraps = [...el.querySelectorAll('[role="option"]')].every((row) => row.scrollWidth <= row.clientWidth + 1);
+        return {
+          narrow: box.width <= Math.max(triggerBox, 15 * rem) + 1,
+          inside: box.left >= 0 && box.right <= innerWidth,
+          wraps,
+        };
+      }, (await trigger.boundingBox())!.width);
+      expect(fit, `${code} at ${width}px`).toEqual({ narrow: true, inside: true, wraps: true });
+      await page.keyboard.press('Escape');
+      await expect(list).toBeHidden();
+    }
+  }
+});
+
 function catalog(locale: string): Record<string, string> {
   return JSON.parse(readFileSync(new URL(`../src/i18n/locales/${locale}.json`, import.meta.url), 'utf8'));
 }
