@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { QuireError, type LiteraryMergeResult, type QuireClient } from '@/client/types';
 import { bulkBoilerplateIds } from '@/state/structureTree';
 import { createStudioStore } from './createStudioStore';
-import { createMockClient, createReplyQueue, makeFile } from './testHarness';
+import { answerPrintCheck, createMockClient, createReplyQueue, makeFile } from './testHarness';
 import type { StudioStore } from './types';
 
 async function openStore(overrides?: Partial<QuireClient>, filename = 'book.epub') {
@@ -177,6 +177,7 @@ describe('structural writes', () => {
         expect(state().activeVolumeId).toBe(2);
         expect(triggerDownload).not.toHaveBeenCalled();
         await state().requestExportPdf(kind);
+        await answerPrintCheck(state);
         expect(triggerDownload).toHaveBeenCalledTimes(1);
         expect(vi.mocked(client.compileBook).mock.calls.map(([id]) => id)).toEqual([2]);
         expect(client.setPhysicalSplits).toHaveBeenCalledTimes(1);

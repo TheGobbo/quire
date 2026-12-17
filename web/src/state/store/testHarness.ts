@@ -7,6 +7,7 @@ import type {
   VolumeSettingsView,
 } from '@/client/types';
 import { applyOptimisticTypography } from './helpers';
+import type { StudioStore } from './types';
 import {
   BASE_SIGNATURE_PLAN,
   makeTestImageDiagnostic,
@@ -546,6 +547,12 @@ export function setInputValue(input: HTMLInputElement, value: string) {
   proto?.set?.call(input, value);
   input.dispatchEvent(new Event('input', { bubbles: true }));
   input.dispatchEvent(new Event('change', { bubbles: true }));
+}
+
+/** Print Sheets PDF stops at its check every time. Answers an open one with Download. */
+export async function answerPrintCheck(get: () => StudioStore) {
+  const check = get().exportPreflight;
+  if (check?.kind === 'imposed' && !check.delivery) await get().confirmExportPreflight();
 }
 
 export function makeFile(name: string, bytes: number[] | string): File {

@@ -72,25 +72,29 @@ async function openStudio(withDraft: boolean): Promise<Studio & { dispose: () =>
  */
 type Surface = (studio: Studio, withDraft: boolean) => Promise<void>;
 
-/** The print exports ask through the export preflight, which opens for an open draft alone. */
+/**
+ * The print exports ask through the export preflight. An open draft alone opens it for the Reading
+ * PDF; Print Sheets PDF opens it every time, and shows the note only with a draft.
+ */
 const printExport =
   (kind: 'reading' | 'imposed'): Surface =>
   async ({ store, triggerDownload, render, byTestId }, withDraft) => {
     render(<ExportPreflightDialog />);
     await act(() => store.getState().requestExportPdf(kind));
-    if (withDraft) {
+    if (withDraft || kind === 'imposed') {
       expect(store.getState().exportPreflight?.kind).toBe(kind);
       expect(triggerDownload).not.toHaveBeenCalled();
-      expect(byTestId('export-preflight-drafts-note')?.textContent).toContain(NOTE);
-      // Drafts-only preflight uses its dedicated title and omits empty craft warning chip rows.
-      const dialogEl = byTestId('export-preflight-dialog');
-      expect(dialogEl?.textContent).toContain('Unsaved Text Drafts Before Export');
-      expect(dialogEl?.textContent).not.toContain('Review Before Download');
-      // The draft alone opened it: Craft Inspector has nothing to show.
+      const note = byTestId('export-preflight-drafts-note');
+      if (withDraft) expect(note?.textContent).toContain(NOTE);
+      else expect(note).toBeNull();
+      expect(byTestId('export-preflight-dialog')?.textContent).toContain(
+        kind === 'reading' ? 'Check before you download' : 'Check before you print',
+      );
+      // Craft Inspector has nothing to show.
       expect(byTestId('preflight-inspect')).toBeNull();
       await act(() => store.getState().confirmExportPreflight());
     } else {
-      // No warning and no draft: the export downloads without a preflight, as before.
+      // No warning and no draft: the Reading PDF downloads without a preflight.
       expect(store.getState().exportPreflight).toBeNull();
       expect(byTestId('export-preflight-dialog')).toBeNull();
     }

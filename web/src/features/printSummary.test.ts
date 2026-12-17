@@ -2,46 +2,50 @@ import { describe, expect, it } from 'vitest';
 import { createTranslator, defaultTranslator } from '@/i18n';
 import { BASE_SIGNATURE_PLAN, makeTestVolumeSettings } from '@/state/store/testFixtures';
 import type { ExportPreflightState } from '@/state/store/types';
-import { exportDetails, flipInstruction, printMm, printSize, trimClearanceLabels } from './printSummary';
+import { exportFileLine, printMm, printPaper, printSides, printSize, trimClearanceLabels } from './printSummary';
 
-describe('download details describe the requested file', () => {
+describe('the check before a download names the requested file and the print choices', () => {
   const plan = { ...BASE_SIGNATURE_PLAN, total_sheets: 7, sheets_per_sig: [4, 3] };
   const diagnostics = { total_pages: 27, signature_plan: plan };
 
   it('distinguishes reading order, imposed output, individual signatures and the ZIP', () => {
     const settings = makeTestVolumeSettings();
-    const describeDownload = (request: ExportPreflightState) =>
-      exportDetails(defaultTranslator, request, diagnostics, settings, 3).filter(Boolean).join(' · ');
-    const reading = describeDownload({ kind: 'reading' });
-    expect(reading).toContain('Reading PDF · Book 1 of 3 · 27 pp');
-    expect(reading).not.toMatch(/sheet|flip/i);
-    expect(describeDownload({ kind: 'imposed' })).toContain('Print Sheets PDF · Book 1 of 3 · 7 sheets');
-    expect(describeDownload({ kind: 'imposed', delivery: { type: 'all_signatures_zip' } }))
-      .toContain('All signatures (ZIP) · Book 1 of 3 · 7 sheets');
+    const line = (request: ExportPreflightState, volumes = 3) =>
+      exportFileLine(defaultTranslator, request, diagnostics, settings, volumes);
+    expect(line({ kind: 'reading' })).toBe('Reading PDF, Book 1 of 3, 27 pp');
+    expect(line({ kind: 'imposed' })).toBe('Print Sheets PDF, Book 1 of 3, 7 sheets');
+    expect(line({ kind: 'imposed' }, 1)).toBe('Print Sheets PDF, 7 sheets');
+    expect(line({ kind: 'imposed', delivery: { type: 'all_signatures_zip' } }))
+      .toBe('All signatures (ZIP), Book 1 of 3, 7 sheets');
     for (const [index, sheets] of plan.sheets_per_sig.entries()) {
       const signatureIndex = index + 1;
-      expect(describeDownload({ kind: 'imposed', delivery: { type: 'signature', signatureIndex } }))
-        .toContain(`Signature ${signatureIndex} PDF · Book 1 of 3 · ${sheets} sheets`);
+      expect(line({ kind: 'imposed', delivery: { type: 'signature', signatureIndex } }))
+        .toBe(`Signature ${signatureIndex} PDF, Book 1 of 3, ${sheets} sheets`);
     }
   });
 
-  it.each(['duplex', 'fronts_only', 'backs_only', 'manual_duplex'] as const)(
-    'only a duplex export uses the two-sided proof instructions (%s)',
-    (mode) => {
-      const settings = makeTestVolumeSettings();
-      for (const edge of ['long_edge', 'short_edge'] as const) {
-        settings.imposition.flip_edge = edge;
-        settings.imposition.duplex_mode = mode;
-        settings.imposition.sheet_height_mm = 215.9;
-        const description = exportDetails(defaultTranslator, { kind: 'imposed' }, diagnostics, settings, 1).filter(Boolean).join(' · ');
-        const proof = flipInstruction(defaultTranslator.t, settings.imposition);
-        expect(proof).toContain(edge === 'long_edge' ? 'long edge' : 'short edge');
-        expect(description.includes(proof)).toBe(mode === 'duplex');
-        expect(description).toContain('215.9\u00a0mm');
-        expect(description).not.toContain('Book 1 of 1');
+  it('gives every printer pass and flip edge its own words', () => {
+    const { imposition } = makeTestVolumeSettings();
+    const said = new Set<string>();
+    for (const duplex_mode of ['duplex', 'fronts_only', 'backs_only', 'manual_duplex'] as const) {
+      for (const flip_edge of ['long_edge', 'short_edge'] as const) {
+        said.add(printSides(defaultTranslator.t, { ...imposition, duplex_mode, flip_edge }));
       }
-    },
-  );
+    }
+    // Fronts only and Backs only print one side, so the flip edge does not change them.
+    expect(said.size).toBe(6);
+    expect(printSides(defaultTranslator.t, { duplex_mode: 'duplex', flip_edge: 'short_edge' }))
+      .toBe('Both sides, flip on short edge');
+  });
+
+  it('names a known sheet with its turn and shows only the measurements of a custom one', () => {
+    const { imposition } = makeTestVolumeSettings();
+    expect(printPaper(defaultTranslator, imposition)).toBe('A4 landscape (297\u00a0×\u00a0210\u00a0mm)');
+    expect(printPaper(defaultTranslator, { ...imposition, sheet_width_mm: 210, sheet_height_mm: 297 }))
+      .toBe('A4 portrait (210\u00a0×\u00a0297\u00a0mm)');
+    expect(printPaper(defaultTranslator, { ...imposition, sheet_width_mm: 300, sheet_height_mm: 200 }))
+      .toBe('300\u00a0×\u00a0200\u00a0mm');
+  });
 });
 
 describe.each(['en', 'de', 'es', 'fr', 'pt-BR'])('print measurements in %s', (locale) => {

@@ -5,7 +5,7 @@ import { QuireError, type NudgeReport } from '@/client/types';
 import { STEPS } from '@/features/tutorial/steps';
 import { applyOptimisticImposition, applyOptimisticTypography } from './helpers';
 import { createStudioStore } from './createStudioStore';
-import { createMockClient, makeEpubReport } from './testHarness';
+import { answerPrintCheck, createMockClient, makeEpubReport } from './testHarness';
 
 const nudge = { maxLeadingDeltaPt: 0.5, maxTrackingEm: 0.01, dryRun: false };
 const nudgeReport = (resolved: boolean, dryRun = false): NudgeReport => ({
@@ -85,6 +85,7 @@ describe('saving accepted edits independently of their readback', () => {
         read.mockResolvedValue(next);
       }
       await request();
+      await answerPrintCheck(state);
       expect(state().volumeSettings).toEqual(next);
       expect(triggerDownload).toHaveBeenCalledTimes(1);
       if (kind === 'typography') expect(client.compileBook).toHaveBeenCalledTimes(2);
