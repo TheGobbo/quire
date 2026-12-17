@@ -79,7 +79,7 @@ describe('InspectorTrailingSection chapter outcomes', () => {
     const trial = { ...UNRESOLVED, leading_delta_pt: -0.035, tracking_em: 0.0135 };
     const html = renderSection(report(true, [trial], 1), [SHORT]);
     expect(html).toContain('−0.035 pt · +0.0135 em');
-    expect(html).toContain('tracking +0.0135 em');
+    expect(html).toContain('letter spacing +0.0135 em');
   });
 
   it('marks a short page without implying a result before Check or after Apply', () => {
