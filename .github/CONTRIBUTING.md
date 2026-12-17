@@ -11,7 +11,7 @@ for the architecture boundaries and engineering rules. Both apply to people and 
 | `wasm-bindgen-cli` | `cargo install wasm-bindgen-cli --version <version> --locked` | Must match the `wasm-bindgen` version in `Cargo.lock`. `make wasm` prints the exact command when the CLI is missing. |
 | `binaryen` (`wasm-opt`) | Your package manager, or a [Binaryen release](https://github.com/WebAssembly/binaryen/releases) | CI, release tags, and Pages deploys need it. Without it, `make wasm` skips `wasm-opt -Oz --converge` and the release WASM may not fit the size budget. |
 | Node.js 22+ | [nodejs.org](https://nodejs.org/) | |
-| pnpm 10+ | [pnpm.io](https://pnpm.io/installation) | |
+| pnpm 11 | [pnpm.io](https://pnpm.io/installation) | `packageManager` in `web/package.json` pins the version. CI installs the same one. |
 
 ```bash
 make install   # frontend dependencies
