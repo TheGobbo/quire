@@ -575,6 +575,20 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
   const mergeBook = (bookIdx: number) =>
     editFromHeader(bookIdx, (base) => mergeBookIntoPrev(base, bookIdx));
 
+  /**
+   * Deletes split handle `handleIdx` from the bar. While another handle remains, focus stays in the
+   * bar (`VolumeBar` moves it to a neighbour) and the list only scrolls to the merged book; the
+   * last handle hands focus to that book's header, as a merge from the list does.
+   */
+  const removeHandle = (handleIdx: number) => {
+    if (draft.splitIndices.length <= 1) {
+      mergeBook(handleIdx + 1);
+      return;
+    }
+    edit((base) => mergeBookIntoPrev(base, handleIdx + 1));
+    requestReveal({ kind: 'book', bookIdx: handleIdx });
+  };
+
   const setSubtitlePattern = (subtitlePattern: string) =>
     edit((base) => ({ ...base, subtitlePattern }));
 
@@ -634,7 +648,7 @@ export function useSplitsEditor({ structure, initialTargetPages, onApplied }: Us
     editFromChapter,
     editFromHeader,
     mergeBook,
-    removeHandle: (handleIdx: number) => mergeBook(handleIdx + 1),
+    removeHandle,
     scrollToBook,
     scrollToLeaf,
     toggleCollapsed,
