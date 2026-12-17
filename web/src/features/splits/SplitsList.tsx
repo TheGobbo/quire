@@ -34,6 +34,7 @@ const COARSE_ROW_HEIGHT = 42;
 /**
  * The books and their chapters as one windowed grid: rename, exclude, merge and split from each
  * row. Rows report hover and focus to the editor so the volume bar marks the same book or chapter.
+ * The grid has one Tab stop, the focused row; arrow keys reach the other rows and a row's controls.
  */
 export function SplitsList({ editor }: { editor: SplitsEditor }) {
   const i18n = useI18n();
@@ -143,6 +144,7 @@ export function SplitsList({ editor }: { editor: SplitsEditor }) {
   };
 
   const commitEditing = () => editor.edit(() => null);
+  const tabStopIdx = Math.min(focusedRowIdx, flatRows.length - 1);
 
   return (
     <div className={styles.listWrap}>
@@ -151,8 +153,10 @@ export function SplitsList({ editor }: { editor: SplitsEditor }) {
         rowHeight={rowHeight}
         getRowHeight={getRowHeight}
         initialHeight={316}
+        keepMounted={tabStopIdx}
         listRef={listRef}
         role="grid"
+        ariaRowCount={flatRows.length}
         ariaLabel={t('pane.literary')}
         className={styles.listScroller}
         testId="split-chapters-list"
@@ -163,7 +167,7 @@ export function SplitsList({ editor }: { editor: SplitsEditor }) {
           row.kind === 'book' ? `book-${row.bookIdx}` : `leaf-${leaves[row.leafIdx].node.id}`
         }
         renderItem={(row, rowIndex) => {
-          const isTabStop = rowIndex === Math.min(focusedRowIdx, flatRows.length - 1);
+          const isTabStop = rowIndex === tabStopIdx;
 
           if (row.kind === 'book') {
             const b = row.bookIdx;
@@ -181,6 +185,7 @@ export function SplitsList({ editor }: { editor: SplitsEditor }) {
             return (
               <div
                 role="row"
+                aria-rowindex={rowIndex + 1}
                 tabIndex={isEditingThis ? -1 : isTabStop ? 0 : -1}
                 data-row-index={rowIndex}
                 data-testid={`split-book-${bookNum}`}
@@ -200,21 +205,24 @@ export function SplitsList({ editor }: { editor: SplitsEditor }) {
                   }
                 }}
               >
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  className={styles.bookChevron}
-                  aria-expanded={!collapsed}
-                  aria-label={badgeText}
-                  onClick={() => editor.toggleCollapsed(b)}
-                >
-                  {collapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
-                </button>
+                <span role="gridcell" className={styles.cell}>
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    className={styles.bookChevron}
+                    aria-expanded={!collapsed}
+                    aria-label={badgeText}
+                    onClick={() => editor.toggleCollapsed(b)}
+                  >
+                    {collapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+                  </button>
 
-                <QBadge tone="accent">{badgeText}</QBadge>
+                  <QBadge tone="accent">{badgeText}</QBadge>
+                </span>
 
                 {isEditingThis ? (
                   <div
+                    role="gridcell"
                     className={styles.editInlineRow}
                     onKeyDown={(e) => {
                       if (e.key !== 'Enter' && e.key !== 'Escape') return;
@@ -262,36 +270,37 @@ export function SplitsList({ editor }: { editor: SplitsEditor }) {
                   </div>
                 ) : (
                   <>
-                    <span className={styles.bookName} onDoubleClick={() => editor.startEditing(b)}>
-                      <span className={styles.bookTitleText}>{shownTitle}</span>
-                      {showSub && <span className={styles.bookSubtitleText}>{` · ${shownSub}`}</span>}
+                    <span role="gridcell" className={styles.cell}>
+                      <span className={styles.bookName} onDoubleClick={() => editor.startEditing(b)}>
+                        <span className={styles.bookTitleText}>{shownTitle}</span>
+                        {showSub && <span className={styles.bookSubtitleText}>{` · ${shownSub}`}</span>}
+                      </span>
+
+                      {bookWarns.length > 0 && (
+                        <QBadge
+                          tone="warn"
+                          focusable
+                          tabStop={false}
+                          ariaLabel={tp('status.warnings', bookWarns.length)}
+                          title={formatBookWarningsTip(bookWarns)}
+                          testId={`split-book-warn-${bookNum}`}
+                        >
+                          <TriangleAlert size={12} aria-hidden="true" />
+                        </QBadge>
+                      )}
                     </span>
 
-                    {bookWarns.length > 0 && (
-                      <QBadge
-                        tone="warn"
-                        focusable
-                        ariaLabel={tp('status.warnings', bookWarns.length)}
-                        title={formatBookWarningsTip(bookWarns)}
-                        testId={`split-book-warn-${bookNum}`}
-                      >
-                        <TriangleAlert size={12} aria-hidden="true" />
-                      </QBadge>
-                    )}
-
                     {vol && (
-                      <span className={styles.bookStats}>
+                      <span role="gridcell" className={styles.bookStats}>
                         <span>{tp('pane.chaptersCount', vol.chapter_count)}</span>
                         <span aria-hidden="true">·</span>
-                        <button
-                          type="button"
-                          tabIndex={-1}
-                          className={`${styles.estPagesBtn} ${styles.pendingText}`}
+                        <span
+                          className={`${styles.estPages} ${styles.pendingText}`}
                           data-pending={draftPending ? '' : undefined}
                           data-q-tip={t('status.estimatedTip')}
                         >
                           {t('pane.estPages', { pages: formatNumber(vol.estimated_pages, 0) })}
-                        </button>
+                        </span>
                         <span aria-hidden="true">·</span>
                         <span>{tp('status.sigs', vol.estimated_signature_plan.sheets_per_sig.length)}</span>
                         <span aria-hidden="true">·</span>
@@ -301,7 +310,7 @@ export function SplitsList({ editor }: { editor: SplitsEditor }) {
                       </span>
                     )}
 
-                    <span className={styles.rowBtns}>
+                    <span role="gridcell" className={styles.rowBtns}>
                       <QButton
                         variant="ghost"
                         size="xs"
@@ -309,6 +318,7 @@ export function SplitsList({ editor }: { editor: SplitsEditor }) {
                         ariaLabel={t('structure.renameNode')}
                         title={t('structure.renameNode')}
                         held={applying}
+                        tabStop={false}
                         testId={`split-rename-${bookNum}`}
                         onClick={() => editor.startEditing(b)}
                       />
@@ -320,6 +330,7 @@ export function SplitsList({ editor }: { editor: SplitsEditor }) {
                           ariaLabel={t('pane.excludeChapterAria', { title: badgeText })}
                           title={t('pane.excludeChapterTip')}
                           held={applying}
+                          tabStop={false}
                           testId={`split-exclude-book-${bookNum}`}
                           onClick={() => editor.editFromHeader(b, (base) => excludeBookFromDraft(base, b, leaves))}
                         />
@@ -332,6 +343,7 @@ export function SplitsList({ editor }: { editor: SplitsEditor }) {
                           ariaLabel={t('structure.splitMerge', { prev: b })}
                           title={t('structure.splitMerge', { prev: b })}
                           held={applying}
+                          tabStop={false}
                           testId={`split-merge-${bookNum}`}
                           onClick={() => editor.mergeBook(b)}
                         />
@@ -356,6 +368,7 @@ export function SplitsList({ editor }: { editor: SplitsEditor }) {
           return (
             <div
               role="row"
+              aria-rowindex={rowIndex + 1}
               tabIndex={isTabStop ? 0 : -1}
               data-row-index={rowIndex}
               data-testid={`split-node-${leafId}`}
@@ -369,11 +382,14 @@ export function SplitsList({ editor }: { editor: SplitsEditor }) {
                 editor.setLinked(row.bookIdx, row.leafIdx);
               }}
             >
-              <span className={styles.chapterTitle}>{chapterTitle}</span>
-              {groupTitle && <span className={styles.chapterGroup}>{groupTitle}</span>}
-              {isBp && <QBadge tone="warn">{t('pane.boilerplateTag')}</QBadge>}
-              {excluded && <QBadge tone="neutral">{t('pane.excludedTag')}</QBadge>}
+              <span role="gridcell" className={styles.cell}>
+                <span className={styles.chapterTitle}>{chapterTitle}</span>
+                {groupTitle && <span className={styles.chapterGroup}>{groupTitle}</span>}
+                {isBp && <QBadge tone="warn">{t('pane.boilerplateTag')}</QBadge>}
+                {excluded && <QBadge tone="neutral">{t('pane.excludedTag')}</QBadge>}
+              </span>
               <span
+                role="gridcell"
                 className={`${styles.chapterPages} ${styles.pendingText}`}
                 data-pending={draftPending ? '' : undefined}
               >
@@ -381,44 +397,48 @@ export function SplitsList({ editor }: { editor: SplitsEditor }) {
                   ? t('pane.estPages', { pages: formatNumber(estPages, 0) })
                   : ''}
               </span>
-              <SplitsEdgeArrows editor={editor} leafIdx={row.leafIdx} />
-              <span className={styles.splitSlot}>
-                {canSplitHere && (
-                  <QButton
-                    variant="ghost"
-                    size="xs"
-                    icon={<BookMarked size={12} />}
-                    ariaLabel={t('structure.splitAtCurrent')}
-                    title={t('structure.splitAtCurrent')}
-                    held={applying}
-                    testId={`split-here-${leafId}`}
-                    onClick={() =>
-                      editor.editFromChapter(row.leafIdx, (base) => splitAtLeaf(base, row.leafIdx, structure.title))
-                    }
-                  />
-                )}
+              <span role="gridcell" className={styles.cell}>
+                <SplitsEdgeArrows editor={editor} leafIdx={row.leafIdx} />
+                <span className={styles.splitSlot}>
+                  {canSplitHere && (
+                    <QButton
+                      variant="ghost"
+                      size="xs"
+                      icon={<BookMarked size={12} />}
+                      ariaLabel={t('structure.splitAtCurrent')}
+                      title={t('structure.splitAtCurrent')}
+                      held={applying}
+                      tabStop={false}
+                      testId={`split-here-${leafId}`}
+                      onClick={() =>
+                        editor.editFromChapter(row.leafIdx, (base) => splitAtLeaf(base, row.leafIdx, structure.title))
+                      }
+                    />
+                  )}
+                </span>
+                <QButton
+                  variant="ghost"
+                  size="xs"
+                  icon={excluded ? <EyeOff size={12} /> : <Eye size={12} />}
+                  ariaLabel={
+                    excluded
+                      ? t('pane.includeChapterAria', { title: chapterTitle })
+                      : t('pane.excludeChapterAria', { title: chapterTitle })
+                  }
+                  title={
+                    isSolePrinted
+                      ? t('structure.splitMinOne')
+                      : excluded
+                        ? t('pane.includeChapterTip')
+                        : t('pane.excludeChapterTip')
+                  }
+                  disabled={isSolePrinted}
+                  held={!isSolePrinted && applying}
+                  tabStop={false}
+                  testId={`split-toggle-${leafId}`}
+                  onClick={() => editor.editFromChapter(row.leafIdx, (base) => toggleLeafPrint(base, row.leafIdx, leaves))}
+                />
               </span>
-              <QButton
-                variant="ghost"
-                size="xs"
-                icon={excluded ? <EyeOff size={12} /> : <Eye size={12} />}
-                ariaLabel={
-                  excluded
-                    ? t('pane.includeChapterAria', { title: chapterTitle })
-                    : t('pane.excludeChapterAria', { title: chapterTitle })
-                }
-                title={
-                  isSolePrinted
-                    ? t('structure.splitMinOne')
-                    : excluded
-                      ? t('pane.includeChapterTip')
-                      : t('pane.excludeChapterTip')
-                }
-                disabled={isSolePrinted}
-                held={!isSolePrinted && applying}
-                testId={`split-toggle-${leafId}`}
-                onClick={() => editor.editFromChapter(row.leafIdx, (base) => toggleLeafPrint(base, row.leafIdx, leaves))}
-              />
             </div>
           );
         }}
@@ -450,6 +470,7 @@ function SplitsEdgeArrows({ editor, leafIdx }: { editor: SplitsEditor; leafIdx: 
           ariaLabel={label}
           title={label}
           held={applying}
+          tabStop={false}
           testId={`split-edge-${dir}-${leaves[leafIdx].node.id}`}
           onClick={() => editor.moveEdge(leafIdx, dir)}
         />

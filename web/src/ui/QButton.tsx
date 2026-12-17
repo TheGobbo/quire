@@ -48,6 +48,8 @@ export interface QButtonProps {
   /** Marks a pure dialog close or cancel control (eligible for tutorial/guidance exit ringing). */
   dialogDismiss?: boolean;
   className?: string;
+  /** `false` inside a grid or other composite whose arrow keys reach the button instead of Tab. */
+  tabStop?: boolean;
   onClick?: () => unknown;
 }
 
@@ -77,6 +79,7 @@ export function QButton({
   agentConfirm,
   dialogDismiss = false,
   className,
+  tabStop = true,
   onClick,
 }: QButtonProps) {
   const { variant: toolbarVariant, onSheetAction } = useToolbarContext();
@@ -148,6 +151,7 @@ export function QButton({
       }
       disabled={isDisabled}
       focusableWhenDisabled
+      tabIndex={tabStop ? undefined : -1}
       aria-busy={busy ? true : undefined}
       data-q-held={held && !busy ? '' : undefined}
       data-q-tip={title || undefined}

@@ -84,6 +84,9 @@ line are in [FOUNDATION.md](FOUNDATION.md#6-deliberate-tradeoffs--decision-ancho
 - **No telemetry or silent updates.** The desktop app checks for updates only when you ask.
 - **Browser Mode is not for very large books.** Use the desktop app for 3,000+ chapters.
 
+Known limit: Bengali and Thai print correctly, but copying or searching that text in a PDF can give
+doubled or missing letters. The cause is in Typst ([issue 4225](https://github.com/typst/typst/issues/4225)).
+
 ## Build from source
 
 You need Rust (pinned by `rust-toolchain.toml`), Node.js, pnpm, `wasm-bindgen-cli`, and
@@ -102,7 +105,8 @@ make help    # every target
 - [CONTRIBUTING.md](.github/CONTRIBUTING.md): setup, make targets, contract changes, debugging, and scope.
 - [AGENTS.md](AGENTS.md): rules for coding and QA agents.
 - [docs/BINDING_STRUCTURES.md](docs/BINDING_STRUCTURES.md): hand-binding structures and the Quire settings for each.
-- [TODO.md](TODO.md): deferred work and known gaps.
+- [TODO.md](TODO.md): work that is still needed.
+- [docs/IDEAS.md](docs/IDEAS.md): possible features, not promised.
 - [CHANGELOG.md](CHANGELOG.md): what changed in each release.
 - [SECURITY.md](SECURITY.md): how to report a vulnerability, and what Quire protects.
 

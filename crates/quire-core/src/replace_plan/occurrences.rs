@@ -332,7 +332,7 @@ pub(crate) fn plan_image_overrides(
         (
             old_work.node_map(),
             incoming.node_map(),
-            incoming.resolved_titles(),
+            super::incoming_titles(project, incoming),
         )
     } else {
         (HashMap::new(), HashMap::new(), HashMap::new())

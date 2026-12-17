@@ -31,7 +31,8 @@
 //!   never reaches past a block. A block end tag that finds nothing closes nothing but stays
 //!   in the tree as a stray end marker, because the end of a block still ends the paragraph
 //!   that is open there. Only lowering reads the markers; `Dom::children` skips them. An
-//!   inline end tag that finds nothing leaves no trace.
+//!   inline end tag that finds nothing leaves no trace. This holds for end tags that outnumber
+//!   every open element and for end tags after `</html>`: none of them fails the document.
 //! - Formatting (`em`, `i`, `strong`, `b`, `sup`, `sub`, and an `<a>` that links to a file)
 //!   that a block boundary or another element's end closes is remembered and reopens, as a
 //!   copy without its `id`, at the next visible text or phrasing start tag. Its own end tag
@@ -59,8 +60,7 @@
 use std::collections::BTreeMap;
 
 use quick_xml::Reader;
-use quick_xml::errors::IllFormedError;
-use quick_xml::events::{BytesEnd, BytesStart, Event};
+use quick_xml::events::{BytesStart, Event};
 
 use quire_core::importer::ImportError;
 use quire_core::importer::budget::ImportContentBudget;
@@ -522,22 +522,14 @@ impl Builder {
         budget: &mut ImportContentBudget,
     ) -> Result<Option<String>, ImportError> {
         let mut reader = Reader::from_str(xhtml);
-        reader.config_mut().check_end_names = false;
+        // End tags pair with open elements here, not in the reader: `end` closes what an end
+        // tag names and ignores one with nothing to close, as HTML does, even past `</html>`.
+        let config = reader.config_mut();
+        config.check_end_names = false;
+        config.allow_unmatched_ends = true;
         loop {
             let event = match reader.read_event() {
                 Ok(event) => event,
-                // A stray end consumes a slot in the XML reader even when it closes
-                // nothing in HTML. Recover only an exact close of the current element.
-                Err(quick_xml::Error::IllFormed(IllFormedError::UnmatchedEndTag(name)))
-                    if self.overflow == 0
-                        && self.stack.last().is_some_and(|open| {
-                            self.dom
-                                .name(open.node)
-                                .eq_ignore_ascii_case(local_name(&name))
-                        }) =>
-                {
-                    Event::End(BytesEnd::new(name))
-                }
                 Err(err) => return Ok(Some(format_xml_error(source_path, &err))),
             };
             match event {
@@ -880,9 +872,11 @@ impl Builder {
         let rule = tag.close();
         let item = matches!(rule, Close::Item | Close::DefItem);
         if note_def {
+            // A text style between two definitions does not keep the first one open, whether
+            // it was written inside the note or reopened there from outside the notes.
             let (target, barrier, _) = rule.sets();
             let ends = if item { Ends::Any } else { Ends::Note };
-            self.close_nearest(target, barrier, ends);
+            self.close_nearest(target, barrier & !STYLES, ends);
             return;
         }
         match rule {
@@ -1212,6 +1206,13 @@ mod tests {
             ),
             "<aside><p~>A<p~>B</></></>"
         );
+        // A style between them, written in the note or reopened there, changes nothing.
+        assert_eq!(
+            tree(
+                r#"<ruby><em><p epub:type="footnote" id="a">A<aside epub:type="footnote" id="b">B"#
+            ),
+            "<ruby~><em~></></><p~><em~>A</></><aside~><em~>B</></>"
+        );
     }
 
     #[test]
@@ -1364,29 +1365,39 @@ mod tests {
     }
 
     #[test]
-    fn an_exhausted_xml_reader_can_still_close_the_current_html_element() {
-        assert_eq!(
-            tree("<section>a</span></SECTION><p>b</p>"),
-            "<section>a</><p>b</>"
-        );
-        assert_eq!(
-            tree("<x:html><body>a</em></b></body></x:html>"),
-            "<html><body>a</></>"
-        );
+    fn end_tags_with_nothing_to_close_never_fail_the_document() {
+        for (xhtml, expected) in [
+            (
+                "<section>a</span></SECTION><p>b</p>",
+                "<section>a</><p>b</>",
+            ),
+            (
+                "<x:html><body>a</em></b></body></x:html>",
+                "<html><body>a</></>",
+            ),
+            ("<p>a</p></div><p>b</p>", "<p>a</></Div?><p>b</>"),
+            ("<p>a</span></div><p>b</p>", "<p~>a</Div?></><p>b</>"),
+            (
+                "<section><p>a</span></em></section><p>b</p>",
+                "<section><p~>a</></><p>b</>",
+            ),
+            (
+                "<html><body><p>a</p></body></html></div></span><p>b</p>",
+                "<html><body><p>a</></></></Div?><p>b</>",
+            ),
+        ] {
+            let built = build(xhtml, "t.xhtml", &mut ImportContentBudget::new()).unwrap();
+            assert_eq!(built.error, None, "{xhtml}");
+            assert_eq!(tree(xhtml), expected, "{xhtml}");
+        }
     }
 
     #[test]
     fn malformed_xml_keeps_the_tree_before_the_error() {
-        for xhtml in [
-            "<p>a</p></div><p>b</p>",
-            "<p>a</span></div><p>b</p>",
-            "<section><p>a</span></em></section><p>b</p>",
-            "<p>a</span></p><!--",
-        ] {
-            let built = build(xhtml, "t.xhtml", &mut ImportContentBudget::new()).unwrap();
-            assert!(built.error.is_some(), "{xhtml}");
-            assert_eq!(built.dom.children(ROOT).count(), 1, "{xhtml}");
-        }
+        let xhtml = "<p>a</span></p><!--";
+        let built = build(xhtml, "t.xhtml", &mut ImportContentBudget::new()).unwrap();
+        assert!(built.error.is_some(), "{xhtml}");
+        assert_eq!(built.dom.children(ROOT).count(), 1, "{xhtml}");
     }
 
     #[test]

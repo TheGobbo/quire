@@ -219,6 +219,7 @@ impl From<HostOpError> for McpToolError {
             HostOpError::Conflict(message) => Self::conflict(message),
             HostOpError::Io(message) => Self::io_error(message),
             HostOpError::RecoveryRequired(message) => Self::plain("recovery_required", message),
+            HostOpError::Busy(message) => Self::plain("server_busy", message),
         }
     }
 }

@@ -1,5 +1,4 @@
 import React, {
-  Fragment,
   useCallback,
   useEffect,
   useImperativeHandle,
@@ -27,6 +26,11 @@ export interface QWindowedListProps<T> {
   initialHeight?: number;
   /** Row scrolled to the top on mount. */
   initialIndex?: number;
+  /**
+   * A row that stays mounted while scrolled out of view: a list with a roving tab stop passes that
+   * row, so Tab can always reach the list and focus inside the row survives a scroll.
+   */
+  keepMounted?: number;
   itemKey: (item: T, index: number) => React.Key;
   renderItem: (item: T, index: number) => React.ReactNode;
   /** Called whenever the visible `[first, last]` item index range (exclusive of `last`) changes. */
@@ -34,6 +38,8 @@ export interface QWindowedListProps<T> {
   /** Imperative scroll handle (`scrollToIndex` and underlying scroll element). */
   listRef?: React.Ref<QWindowedListHandle>;
   role?: React.AriaRole;
+  /** `aria-rowcount` for a grid, whose rows give their own `aria-rowindex`. */
+  ariaRowCount?: number;
   ariaLabel?: string;
   onKeyDown?: React.KeyboardEventHandler<HTMLDivElement>;
   onPointerLeave?: React.PointerEventHandler<HTMLDivElement>;
@@ -52,11 +58,13 @@ export function QWindowedList<T>({
   overscan = 8,
   initialHeight = 240,
   initialIndex = 0,
+  keepMounted,
   itemKey,
   renderItem,
   onVisibleRangeChange,
   listRef,
   role,
+  ariaRowCount,
   ariaLabel,
   onKeyDown,
   onPointerLeave,
@@ -179,8 +187,12 @@ export function QWindowedList<T>({
   );
 
   const { visibleFirst, visibleLast, first, last } = windowRange(offsets, scrollTop, height, overscan);
-  const rows = items.slice(first, last);
   const translateY = offsetFor(first);
+  const mounted: number[] = [];
+  const pinned = keepMounted !== undefined && keepMounted >= 0 && keepMounted < items.length;
+  if (pinned && keepMounted < first) mounted.push(keepMounted);
+  for (let i = first; i < last; i += 1) mounted.push(i);
+  if (pinned && keepMounted >= last) mounted.push(keepMounted);
 
   const rangeCbRef = useRef(onVisibleRangeChange);
   useEffect(() => {
@@ -194,6 +206,7 @@ export function QWindowedList<T>({
     <div
       ref={ref}
       role={role}
+      aria-rowcount={ariaRowCount}
       aria-label={ariaLabel}
       className={className}
       data-testid={testId}
@@ -203,8 +216,19 @@ export function QWindowedList<T>({
     >
       <div style={{ height: totalHeight, flexShrink: 0 }}>
         <div style={{ transform: `translateY(${translateY}px)` }}>
-          {rows.map((item, i) => (
-            <Fragment key={itemKey(item, first + i)}>{renderItem(item, first + i)}</Fragment>
+          {/* Every row keeps one wrapper whether in the window or kept outside it, so moving
+              between the two never remounts the row and drops its focus. */}
+          {mounted.map((i) => (
+            <div
+              key={itemKey(items[i], i)}
+              style={
+                i < first || i >= last
+                  ? { position: 'absolute', insetInline: 0, top: offsetFor(i) - translateY }
+                  : { display: 'contents' }
+              }
+            >
+              {renderItem(items[i], i)}
+            </div>
           ))}
         </div>
       </div>
