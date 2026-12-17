@@ -16,6 +16,7 @@ use quick_xml::escape::unescape;
 
 use quire_core::importer::ImportError;
 use quire_core::importer::budget::{ImportContentBudget, ImportWarningLog};
+use quire_core::importer::outline::{OutlineItem, split_heading_title_and_footnotes};
 use quire_core::importer::postprocess::{
     collapse_inline_ws, collapse_ws, duplicate_leading_heading_range, names_prose_matter,
 };
@@ -276,6 +277,53 @@ pub(crate) fn finalize_pending_nodes_with_alignment(
         });
     }
     heading_lead_images
+}
+
+/// Turns a node's blocks into the shared Outline IR (`DA-12`): each heading becomes an
+/// [`OutlineItem::Heading`] with its notes kept apart from its title, and an image that opens a
+/// heading (`lead_images`, as [`finalize_pending_nodes_with_alignment`] returns them) follows
+/// that heading, so a split at the heading takes the image into the heading's chapter.
+pub(crate) fn push_outline_items(
+    blocks: Vec<Block>,
+    lead_images: &[usize],
+    items: &mut Vec<OutlineItem>,
+) {
+    let plain = |block| OutlineItem::Block {
+        block,
+        align_explicit: false,
+    };
+    let mut lead = lead_images.iter().copied().peekable();
+    let mut deferred: Vec<Block> = Vec::new();
+    for (idx, block) in blocks.into_iter().enumerate() {
+        while lead.next_if(|&l| l < idx).is_some() {}
+        if lead.next_if_eq(&idx).is_some() {
+            deferred.push(block);
+            continue;
+        }
+        match block {
+            Block::Heading {
+                level,
+                content,
+                align,
+            } => {
+                let (title, footnotes) = split_heading_title_and_footnotes(&content);
+                items.push(OutlineItem::Heading {
+                    level,
+                    title,
+                    inlines: content,
+                    align,
+                    explicit_kind: None,
+                    footnotes,
+                });
+                items.extend(deferred.drain(..).map(plain));
+            }
+            other => {
+                items.extend(deferred.drain(..).map(plain));
+                items.push(plain(other));
+            }
+        }
+    }
+    items.extend(deferred.into_iter().map(plain));
 }
 
 /// What the TOC decided for one spine document.
