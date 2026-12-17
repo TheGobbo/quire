@@ -1611,8 +1611,8 @@ test.describe('French on a narrow touch screen', () => {
         await id('btn-toggle-options-preview').tap();
       }
       await id('impose-preview-turn-edge').tap();
-      await expect(id('select-flip-edge').locator(':focus')).toHaveCount(1);
-      await expectReachableField(page, 'select-flip-edge');
+      await expect(id('select-flip-edge-dialog').locator(':focus')).toHaveCount(1);
+      await expectReachableField(page, 'select-flip-edge-dialog');
       await registration.tap();
       await expect(id('input-offset-x')).toBeFocused();
       await expectReachableField(page, 'input-offset-x');
@@ -1636,7 +1636,7 @@ test.describe('French on a narrow touch screen', () => {
     await registration.tap();
     await expect(id('input-offset-x')).toBeFocused();
     await id('impose-preview-turn-edge').tap();
-    await expect(id('select-flip-edge').locator(':focus')).toHaveCount(1);
+    await expect(id('select-flip-edge-dialog').locator(':focus')).toHaveCount(1);
   });
 
   test('dense folds keep page numbers separate or make both sides available on focus', async ({ page }) => {

@@ -119,7 +119,7 @@ test.describe('Style & Imposition Presets and Staged Replace Manuscript Source',
     await select({ schema_version: 1, imposition: { format: 'quarto' } });
     await expect(summary).toContainText('Quarto');
     await expect(summary).toContainText(/Sheet .+ mm/);
-    await expect(summary).toContainText('Auto duplex');
+    await expect(summary).toContainText('Both sides');
     await expect(summary).toContainText('Back ΔX 0 mm');
     await expect(id('preset-apply-dropzone')).toContainText('defaults');
     await expect(apply).toBeEnabled();

@@ -6,6 +6,7 @@ import {
   chooseExport,
   closeTutorialGuide,
   dismissVisibleNotices,
+  downloadCalibrationSheet,
   importEpubFromWelcome,
   openOptionsSection,
   openStudio,
@@ -909,9 +910,8 @@ test.describe('sheet orientation pair', () => {
     await expect(height).toHaveValue('209.8');
     await page.getByTestId('impose-options-close').click();
     await expect(page.getByTestId('input-sheet-height')).toHaveValue('209.8');
-    const download = page.waitForEvent('download');
-    await page.getByTestId('ribbon-calibration-btn').click();
-    expect((await download).suggestedFilename()).toBe('quire-calibration-297.4x209.8mm.pdf');
+    const download = await downloadCalibrationSheet(page);
+    expect(download.suggestedFilename()).toBe('quire-calibration-297.4x209.8mm.pdf');
 
     await page.getByTestId('ribbon-impose-options').click();
     await openOptionsSection(page, 'layout', 'impose-options-dialog');
