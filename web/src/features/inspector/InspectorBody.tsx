@@ -45,6 +45,7 @@ import {
   SlidersHorizontal,
   Split,
 } from '@/ui/icons';
+import { ToolIntroCandidate } from '@/features/panels/ToolIntroCandidate';
 import { InspectorImagesSection } from './InspectorImagesSection';
 import { InspectorOverridesSection } from './InspectorOverridesSection';
 import { CappedSectionList, InspectorBrief, InspectorRow } from './InspectorRow';
@@ -691,6 +692,8 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
         className={styles.bodyScroller}
         data-testid="craft-inspector-body"
       >
+        {/* data-polish-tool-intro hook */}
+        <ToolIntroCandidate tool="inspector" />
         {/* State block: Not compiled / Compile failed / Compiled & clean */}
         {canTypeset && !isCompiled && (
           <div

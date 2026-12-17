@@ -1,0 +1,29 @@
+/* The intro line under the Smart Typography and Craft Inspector titles. Unpicked copy lives here. */
+[data-polish-tool-intro='b'] [data-tool-intro],
+[data-polish-tool-intro='c'] [data-tool-intro]:not([data-used]) {
+  display: block;
+  flex-shrink: 0;
+  margin: 0;
+  padding: var(--q-space-2) var(--q-space-3);
+  font-size: var(--q-text-sm);
+  line-height: var(--q-leading-sm);
+  color: var(--q-ink-secondary);
+  background: var(--q-bg-surface);
+  border-block-end: var(--q-border-w) solid var(--q-border-subtle);
+}
+
+[data-tool-intro='smart']::before {
+  content: 'Lists quotes, dashes and other marks it can set the typographic way. Nothing changes until you apply.';
+}
+
+[data-tool-intro='smart']:lang(pt)::before {
+  content: 'Lista aspas, travessões e outros sinais que podem ficar no padrão tipográfico. Nada muda até você aplicar.';
+}
+
+[data-tool-intro='inspector']::before {
+  content: 'Check these points before you print. The number shows how many warnings were found.';
+}
+
+[data-tool-intro='inspector']:lang(pt)::before {
+  content: 'Confira estes pontos antes de imprimir. O número mostra quantos alertas foram encontrados.';
+}
