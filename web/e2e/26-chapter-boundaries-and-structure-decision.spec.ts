@@ -820,3 +820,88 @@ test('Split into Books keeps actions in the list and gives Enter to the focused 
   await page.keyboard.press('Enter');
   await expect(first.getByRole('textbox').first()).toBeFocused();
 });
+
+test('Split into Books keeps one Tab stop in its grid through a scroll and keeps focus on a handle when one is deleted', async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await openStudio(page, { width: 1366, height: 768 });
+  const title = 'Tab Stops';
+  await importEpubFromWelcome(
+    page,
+    'tab-stops.epub',
+    buildSampleEpub({ title, chapters: 240, paragraphsPerChapter: 2 }),
+    title,
+  );
+  await page.getByTestId('ribbon-tab-structure').click();
+  await page.getByTestId('ribbon-split-books').click();
+  const dialog = page.getByTestId('split-books-dialog');
+  await expect(page.getByTestId('splits-summary')).toContainText('240 ch', { timeout: 30_000 });
+  const list = dialog.getByTestId('split-chapters-list');
+  const tabStops = () =>
+    list.evaluate((el) =>
+      [...el.querySelectorAll<HTMLElement>('button, input, [tabindex]')]
+        .filter((node) => node.tabIndex >= 0)
+        .map((node) => node.dataset.testid),
+    );
+
+  // One Tab stop, the focused row, even after a wheel scroll takes that row far out of view.
+  const rowId = (await list.locator('[data-testid^="split-node-"]').first().getAttribute('data-testid'))!;
+  const row = list.getByTestId(rowId);
+  await row.focus();
+  expect(await tabStops()).toEqual([rowId]);
+  await list.hover();
+  await page.mouse.wheel(0, 4000);
+  await expect.poll(() => list.evaluate((el) => el.scrollTop)).toBeGreaterThan(2000);
+  await expect(row).not.toBeInViewport();
+  await expect(row).toBeFocused();
+  expect(await tabStops()).toEqual([rowId]);
+  await page.keyboard.press('Shift+Tab');
+  await expect(row).not.toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(row).toBeFocused();
+
+  // A grid whose rows hold only cells and say where they sit in the whole list; the page
+  // estimate is text with a tip, not a button.
+  expect(
+    await list.evaluate((grid) => {
+      const rows = [...grid.querySelectorAll<HTMLElement>('[role="row"]')];
+      return {
+        rowCount: grid.getAttribute('aria-rowcount'),
+        onlyCells: rows.every((r) => [...r.children].every((c) => c.getAttribute('role') === 'gridcell')),
+        indexed: rows.every((r) => Number(r.getAttribute('aria-rowindex')) === Number(r.dataset.rowIndex) + 1),
+      };
+    }),
+  ).toEqual({ rowCount: '241', onlyCells: true, indexed: true });
+  const estimate = list.getByTestId('split-book-1').getByText(/pp/).first();
+  await expect(estimate).toHaveAttribute('data-q-tip', /.+/);
+  await expect(list.getByTestId('split-book-1').getByRole('button', { name: /pp/ })).toHaveCount(0);
+
+  // Deleting a handle moves focus to the handle now in its place, else the one before it; the
+  // last handle hands focus to the merged book's header.
+  const target = dialog.getByTestId('split-target-pages');
+  await target.fill('48');
+  await target.blur();
+  const suggest = page.getByTestId('split-suggest');
+  await expect(suggest).toBeEnabled({ timeout: 30_000 });
+  await suggest.click();
+  await expect(page.getByTestId('split-segment-3')).toBeVisible();
+  const handles = dialog.getByRole('slider');
+  let count = await handles.count();
+  expect(count).toBeGreaterThanOrEqual(3);
+  await handles.first().press('Delete');
+  await expect(handles).toHaveCount(count - 1);
+  await expect(handles.first()).toBeFocused();
+  await handles.last().press('Delete');
+  await expect(handles).toHaveCount(count - 2);
+  await expect(handles.last()).toBeFocused();
+  for (count -= 2; count > 1; count -= 1) {
+    await page.keyboard.press('Delete');
+    await expect(handles).toHaveCount(count - 1);
+    await expect(handles.last()).toBeFocused();
+  }
+  await page.keyboard.press('Delete');
+  await expect(handles).toHaveCount(0);
+  await expect(list.getByTestId('split-book-1')).toBeFocused();
+  expect(await tabStops()).toEqual(['split-book-1']);
+});
