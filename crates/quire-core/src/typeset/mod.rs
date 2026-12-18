@@ -970,7 +970,7 @@ pub(crate) fn preview_chapter_window_with_cache(
         approx_page_base,
         &mut structured_warnings,
     );
-    let edge_art_pages = edge_art_pages(&document, &preview_book.layout, window, approx_page_base);
+    let edge_art_pages = edge_art_pages(&document, &preview_book.layout, window);
 
     let res = match format {
         PreviewFormat::Svg => {
@@ -1496,7 +1496,7 @@ fn render_named_preview(
 ) -> Result<ChapterPreview, TypesetError> {
     let total_chapter_pages = document.pages().len();
     let rendered_pages = total_chapter_pages.min(max_pages);
-    let edge_art_pages = edge_art_pages(&document, layout, 0..rendered_pages, 0);
+    let edge_art_pages = edge_art_pages(&document, layout, 0..rendered_pages);
     text_bounds::check_text_bounds(
         &document,
         layout,
@@ -2758,6 +2758,80 @@ mod tests {
         let remapped =
             remap_keep_with_next_indices(&BTreeSet::from([1, target_block, 549]), slice_start, 25);
         assert_eq!(remapped, BTreeSet::from([5]));
+    }
+
+    /// Typst numbers a sliced preview's pages from 1, whatever book page the
+    /// window starts at, so each page's text block follows that number. A figure
+    /// as wide as the text block then never counts as edge art.
+    #[test]
+    fn sliced_preview_reads_each_page_text_block_from_its_own_page_number() {
+        let regular = load_bundled_test_font("LiberationSerif-Regular.ttf");
+        let mut fonts = FontRegistry::new();
+        assert!(fonts.add_font_bytes(regular) > 0);
+        let library = new_library();
+
+        let figure = br#"<svg xmlns="http://www.w3.org/2000/svg" width="3000" height="600"><rect width="3000" height="600" fill="black"/></svg>"#;
+        let mut work = Work::default();
+        let asset_id = work
+            .assets
+            .insert("figure", "image/svg+xml", figure.to_vec());
+        let filler =
+            "Bookbinding typography aligns baseline grids across recto and verso spreads. "
+                .repeat(3);
+        // Over `MAX_PREVIEW_BLOCKS` blocks, so a later window is a slice.
+        let blocks = (0..550)
+            .map(|i| {
+                if i % 6 == 0 {
+                    Block::Image {
+                        asset_id: asset_id.clone(),
+                        alt: "Figure".into(),
+                        caption: None,
+                    }
+                } else {
+                    Block::paragraph(vec![Inline::Text(format!("Block {i:03}: {filler}"))])
+                }
+            })
+            .collect();
+        work.tree = vec![LiteraryNode {
+            id: NodeId(1),
+            kind: crate::model::NodeKind::Chapter,
+            title: "Long Chapter".into(),
+            blocks,
+            children: Vec::new(),
+        }];
+        let mut book = crate::model::Project::from_work(work.clone()).volumes[0].clone();
+        book.layout.margin_inner_mm = 30.0;
+        book.layout.margin_outer_mm = 10.0;
+        let preview = |page_offset| {
+            preview_chapter_window(
+                &work,
+                &book,
+                &work.tree[0],
+                &fonts,
+                &library,
+                &AssetStore::default(),
+                &BTreeMap::new(),
+                4,
+                page_offset,
+                PreviewFormat::Svg,
+                MemoryProfile::Balanced,
+            )
+            .expect("sliced preview")
+        };
+        // Neighbouring offsets start their slices on book pages of both parities.
+        for page_offset in [20, 21, 22, 23] {
+            let window = preview(page_offset);
+            assert!(window.truncated, "offset {page_offset} must slice");
+            assert!(
+                !window.image_pages.is_empty(),
+                "offset {page_offset} shows figures"
+            );
+            assert_eq!(
+                window.edge_art_pages,
+                Vec::<usize>::new(),
+                "offset {page_offset}"
+            );
+        }
     }
 
     #[test]

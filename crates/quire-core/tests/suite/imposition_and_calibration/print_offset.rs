@@ -905,12 +905,9 @@ fn front_only_marks_warn_when_the_print_correction_moves_them_off_the_sheet() {
 #[test]
 fn chapter_test_prints_warn_only_when_printed_ink_leaves_the_sheet() {
     use quire_core::command::{CoreCommand, CoreOutput, ExportTestPrintArgs};
-    let Some(mut session) = common::make_session(long_book(false), true) else {
-        return;
-    };
-    session.compile_and_inspect(1).unwrap();
-    let mut warns = |centre_y: f64, back_y: f64| {
-        let book = compiled_edge_warning(&mut session, (0.0, centre_y), (0.0, back_y));
+    type Warning = Option<(ClipSide, bool, bool)>;
+    fn warns(session: &mut QuireSession, centre_y: f64, back_y: f64) -> (Warning, [Warning; 2]) {
+        let book = compiled_edge_warning(session, (0.0, centre_y), (0.0, back_y));
         let sample = [None, Some(NodeId(1))].map(|node_id| {
             let CoreOutput::TestPrintPdf {
                 structured_warnings,
@@ -929,9 +926,43 @@ fn chapter_test_prints_warn_only_when_printed_ink_leaves_the_sheet() {
             edge_warning(&structured_warnings)
         });
         (book.map(|w| (w.0, w.1, w.2)), sample)
+    }
+    let Some(mut session) = common::make_session(long_book(false), true) else {
+        return;
     };
-    assert_eq!(warns(3.0, 0.0), (None, [None, None]));
+    session.compile_and_inspect(1).unwrap();
+    assert_eq!(warns(&mut session, 3.0, 0.0), (None, [None, None]));
     // A back offset that moves the running heads past the top edge warns on every print.
     let vertical = Some((ClipSide::Back, false, true));
-    assert_eq!(warns(0.0, 10.0), (vertical, [vertical, vertical]));
+    assert_eq!(
+        warns(&mut session, 0.0, 10.0),
+        (vertical, [vertical, vertical])
+    );
+
+    // A plate that bleeds to the trim warns on any shift past its edge, in
+    // the book and in each sample that prints it.
+    let Some(mut session) = common::make_session(long_book(true), true) else {
+        return;
+    };
+    session
+        .configure_image(
+            AssetId("plate.png".into()),
+            ImageSpecPatch {
+                placement: Some(ImagePlacement::FullPagePlate),
+                plate_fit: Some(PageArtworkFit::Cover),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    session.compile_and_inspect(1).unwrap();
+    assert_eq!(warns(&mut session, 0.0, 0.0), (None, [None, None]));
+    // Each sample's first sheet carries the plate, on the face its page lands on.
+    let face = |side| Some((side, false, true));
+    assert_eq!(
+        warns(&mut session, 1.0, 0.0),
+        (
+            face(ClipSide::Back),
+            [face(ClipSide::Front), face(ClipSide::Back)]
+        )
+    );
 }
