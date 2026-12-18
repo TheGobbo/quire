@@ -1,5 +1,6 @@
-import { useContext, useLayoutEffect, useState, type CSSProperties } from 'react';
-import { ChangeCuesContext, ChangeNote } from './ChangeMarks';
+import { useContext, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
+import { isInScrollport, scrollElementIntoContainer, visibleScrollport } from '@/ui';
+import { ChangeCuesContext, ChangeNote, type NotePlace } from './ChangeMarks';
 import type { ChangeCue } from './steps';
 import styles from './ChangeMarks.module.css';
 
@@ -11,6 +12,14 @@ const STRAIGHT = /["']/u;
 const CURLED = /[‘’“”]/u;
 /** The frame stands this far outside the paragraph, in px. */
 const OUTSET = 4;
+
+/**
+ * A note under a paragraph taller than half the visible Text view would start out of sight, so
+ * it goes over the paragraph instead.
+ */
+export function textNotePlace(paragraphHeight: number, viewHeight: number): NotePlace {
+  return paragraphHeight > viewHeight / 2 ? 'above' : 'below';
+}
 
 interface Box {
   top: number;
@@ -55,7 +64,7 @@ function BeforeText({ text, font, box }: { text: string; font: CSSProperties; bo
 
 function TextMark({ cue, layer }: { cue: BlockCue; layer: HTMLElement }) {
   const [before, setBefore] = useState(false);
-  const [found, setFound] = useState<{ target: HTMLElement; box: Box; font: CSSProperties } | null>(null);
+  const [found, setFound] = useState<{ target: HTMLElement; box: Box; font: CSSProperties; place: NotePlace } | null>(null);
   const { block } = cue.anchor;
 
   // Follow the paragraph as the Text view lays it out, loads more blocks or opens its editor.
@@ -77,8 +86,10 @@ function TextMark({ cue, layer }: { cue: BlockCue; layer: HTMLElement }) {
         lineHeight: style.lineHeight, letterSpacing: style.letterSpacing, textAlign: style.textAlign as CSSProperties['textAlign'],
         padding: style.padding, direction: style.direction as CSSProperties['direction'],
       };
-      setFound((prev) => prev && prev.target === target && prev.box.top === box.top && prev.box.left === box.left &&
-        prev.box.width === box.width && prev.box.height === box.height ? prev : { target, box, font });
+      const place = textNotePlace(rect.height, visibleScrollport(target)?.height ?? window.innerHeight);
+      setFound((prev) => prev && prev.target === target && prev.place === place && prev.box.top === box.top &&
+        prev.box.left === box.left && prev.box.width === box.width && prev.box.height === box.height
+        ? prev : { target, box, font, place });
     };
     const later = () => {
       if (!frame) frame = requestAnimationFrame(measure);
@@ -114,8 +125,18 @@ function TextMark({ cue, layer }: { cue: BlockCue; layer: HTMLElement }) {
     };
   }, [before, target]);
 
+  // Bring the note into view once as it arrives: the review can leave the paragraph half
+  // scrolled away. After that the learner scrolls freely.
+  const note = useRef<HTMLDivElement | null>(null);
+  const revealed = useRef(false);
+  useLayoutEffect(() => {
+    if (!found || revealed.current || !note.current) return;
+    revealed.current = true;
+    if (!isInScrollport(note.current)) scrollElementIntoContainer(note.current, { block: 'nearest' });
+  }, [found]);
+
   if (!found) return null;
-  const { box, font } = found;
+  const { box, font, place } = found;
   return (
     <>
       {before && cue.before && <BeforeText text={cue.before} font={font} box={box} />}
@@ -127,7 +148,7 @@ function TextMark({ cue, layer }: { cue: BlockCue; layer: HTMLElement }) {
         data-compare=""
         style={{ top: box.top - OUTSET, left: box.left - OUTSET, width: box.width + OUTSET * 2, height: box.height + OUTSET * 2 }}
       >
-        <ChangeNote cue={cue} place="below" compare={cue.before ? { before, setBefore } : undefined} />
+        <ChangeNote cue={cue} place={place} noteRef={note} compare={cue.before ? { before, setBefore } : undefined} />
       </span>
     </>
   );
