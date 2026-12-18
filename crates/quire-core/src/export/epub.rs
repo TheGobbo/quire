@@ -51,8 +51,8 @@ enum NavItem {
 
 /// The class on the `<section>` and the contents entry of a node with no title of its own. Its
 /// `<title>` and contents label hold a display fallback such as "Chapter 2", which an import
-/// must not take as the node's title (`DA-12`).
-const UNTITLED_CLASS: &str = "quire-untitled";
+/// must not take as the node's title (`DA-12`). The EPUB importer reads it from here.
+pub const UNTITLED_CLASS: &str = "quire-untitled";
 
 struct EpubBuildCtx<'a> {
     work: &'a Work,
