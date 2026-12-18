@@ -689,6 +689,29 @@ describe('A refused margin offers the margins that fit', () => {
   );
 });
 
+describe('Page & Paper reset', () => {
+  it('does nothing when the volume changes while earlier edits land', async () => {
+    const { handle, client, state, calls } = await openTypographyQueue(() => false);
+    try {
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      calls.mockImplementationOnce(async (_id, patch) => {
+        await held;
+        return { ...applyOptimisticTypography(state().volumeSettings!, patch), state_version: state().volumeSettings!.state_version + 1 };
+      });
+      const edit = state().updateTypography({ margin_inner_mm: 21 }, false);
+      const reset = state().resetPagePaper();
+      handle.store.setState({ activeVolumeId: state().activeVolumeId + 1 });
+      release();
+      await edit;
+      expect(await reset).toBe(false);
+      expect(client.resetPagePaper).not.toHaveBeenCalled();
+    } finally {
+      handle.dispose();
+    }
+  });
+});
+
 describe('Impose Options preview edits', () => {
   it('groups continuous adjustments into one undo step and leaves a saved book clean after Undo', async () => {
     const { handle, client, state } = await openImposeOptions();
