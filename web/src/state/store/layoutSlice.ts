@@ -745,7 +745,7 @@ export function createLayoutSlice(
     resetPagePaper: async () => {
       const { projectGen: gen, activeVolumeId: volId } = get();
       await h.waitForPendingPatches();
-      if (gen !== get().projectGen || !get().volumeSettings) return false;
+      if (!h.isStillActive(gen, volId) || !get().volumeSettings) return false;
       const ok = await h.runAction(async (client) => {
         const before = get().volumeSettings;
         const updated = await h.writeBook(client, () => client.resetPagePaper(volId));
