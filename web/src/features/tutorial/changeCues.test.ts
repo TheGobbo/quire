@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { BookDiagnostics, ChapterView, LineBounds, WidowOrphanIssue } from '@/client/types';
+import { movedEndings, pageToReveal, sameBreaks, shownCues } from './changeCues';
 import { SAMPLE_MANIFEST as M } from './manifest';
 import { type ChangeCue, type CueContext, STEPS, type StepId, type TutorialSlice } from './steps';
 
@@ -125,5 +126,58 @@ describe('change cues', () => {
     const seen: WidowOrphanIssue[] = [26, 26, 27].map((page, i) => ({ page, kind: i === 1 ? 'orphan' : 'widow', snippet: '', bounds: BOX }));
     const keys = cues('inspect', slice({ volumeSettings: settings(true) }), ctx(slice(), { seenBreaks: seen })).map((c) => c.key);
     expect(new Set(keys).size).toBe(keys.length);
+  });
+});
+
+describe('change cue lifetime', () => {
+  const at = (key: string, page: number): ChangeCue => ({ key, kind: 'folio', mode: 'here', anchor: { page } });
+  const block: ChangeCue = { key: 'quotes', kind: 'quotes', mode: 'here', anchor: { nodeId: FIRST, block: 2 } };
+
+  it('hides only the cues the learner dismissed', () => {
+    const all = [at('a', 3), at('b', 9)];
+    expect(shownCues(all, [])).toBe(all);
+    expect(shownCues(all, ['a']).map((c) => c.key)).toEqual(['b']);
+  });
+
+  it('turns to the first new page cue once, and never away from one already in view', () => {
+    // Step 4: the canvas sits on the title page; the first number prints on page 3.
+    expect(pageToReveal([at('folio', 3)], new Set(), 1, 32)).toBe(3);
+    expect(pageToReveal([at('folio', 3)], new Set(['folio']), 1, 32)).toBeNull();
+    // Page 3 shares the 2-3 spread with page 2: no turn.
+    expect(pageToReveal([at('folio', 3)], new Set(), 2, 32)).toBeNull();
+    expect(pageToReveal([at('a', 26), at('b', 12)], new Set(), 12, 32)).toBeNull();
+    expect(pageToReveal([at('a', 26), at('b', 12)], new Set(), 1, 32)).toBe(26);
+    // A cue in the Text view has no page to turn to.
+    expect(pageToReveal([block], new Set(), 1, 32)).toBeNull();
+  });
+
+  it('treats the same isolated lines on the same pages as the ones already seen', () => {
+    const line = (page: number, kind: 'widow' | 'orphan' = 'widow'): WidowOrphanIssue => ({ page, kind, snippet: String(page) });
+    expect(sameBreaks(undefined, [])).toBe(false);
+    expect(sameBreaks([line(26)], [{ ...line(26), snippet: 'other' }])).toBe(true);
+    expect(sameBreaks([line(26)], [line(26, 'orphan')])).toBe(false);
+    expect(sameBreaks([line(26)], [line(26), line(27)])).toBe(false);
+  });
+
+  it('puts the chapter whose short page was in view first and says when its old page stays blank', () => {
+    const short = (node_id: number, page: number) =>
+      ({ node_id, title: `Ch ${node_id}`, page, trailing_lines: 3, trailing_fill_ratio: 0.1 });
+    const metrics = (node_id: number, end_page: number) =>
+      ({ node_id, title: `Ch ${node_id}`, start_page: 1, end_page, page_span: 1, trailing_lines: 20, trailing_fill_ratio: 1 });
+    const starter = {
+      activeSpreadPage: 20,
+      diagnostics: diagnostics({ short_trailing_pages: [short(4, 10), short(6, 21)] }),
+    };
+    const after = (recto: boolean) => ({
+      diagnostics: diagnostics({ chapters: [metrics(4, 9), metrics(6, 20)], blank_verso_pages: [21] }),
+      volumeSettings: { layout: { chapter_start: recto ? 'recto' : 'next_page' } } as unknown as TutorialSlice['volumeSettings'],
+    });
+    const fixed = { chapters: [4, 6] } as Parameters<typeof movedEndings>[2];
+    expect(movedEndings(starter, after(true), fixed)).toEqual([
+      { nodeId: 6, chapter: 'Ch 6', from: 21, to: 20, blank: true },
+      { nodeId: 4, chapter: 'Ch 4', from: 10, to: 9, blank: false },
+    ]);
+    // Without right-hand openings a blank page is not this chapter's doing.
+    expect(movedEndings(starter, after(false), fixed).map((m) => m.blank)).toEqual([false, false]);
   });
 });

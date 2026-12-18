@@ -25,8 +25,10 @@ import { lessonResult } from './lessonResults';
 import { useParagraphPractice, type ParagraphPractice } from './useParagraphPractice';
 import { SAMPLE_MANIFEST, sampleFor, type SampleManifest } from './manifest';
 import { settingsKey, StepCheckpoints } from './stepCheckpoints';
+import type { WidowOrphanIssue } from '@/client/types';
+import { pageToReveal, sameBreaks, shownCues } from './changeCues';
 import {
-  breakExamples, changedEndings, checkRows, type Cue, curledPassage, firstChapterId, instructionFor, type RingEnv, type RingFind,
+  breakExamples, type ChangeCue, changedEndings, checkRows, type Cue, curledPassage, firstChapterId, instructionFor, type RingEnv, type RingFind,
   type RowProgress, sewingExample, showSewingMarks, STEPS, type TutorialStep,
 } from './steps';
 import type { Orientation } from './Orientation';
@@ -136,8 +138,10 @@ interface Arrival extends RowProgress {
   spacing?: 'replay' | 'seen';
   /** Rows already reviewed on this visit, even if fresh proof is pending. */
   reviewedThrough: number;
-  /** Pages of the isolated lines the learner was shown, kept for the result after the fix. */
-  isolated?: readonly number[];
+  /** The isolated lines the learner was shown, kept for the result and its marks after the fix. */
+  seenBreaks?: readonly WidowOrphanIssue[];
+  /** Change cues the learner hid on this visit, by key. */
+  dismissed?: readonly string[];
   /** The step's first visit in this run, or a restart: the book is where the step began. */
   fresh: boolean;
 }
@@ -161,6 +165,9 @@ function evidence({ starter, sample }: Pick<Arrival, 'starter' | 'sample'>) {
 
 const NO_ROWS: readonly number[] = [];
 const NO_CUES: readonly Cue[] = [];
+const NO_CHANGES: readonly ChangeCue[] = [];
+const NO_BREAKS: readonly WidowOrphanIssue[] = [];
+const NO_KEYS: readonly string[] = [];
 const ALL_ROWS = (step: TutorialStep) => ({ latched: step.rows.length, skipped: NO_ROWS });
 
 /** True when every row passes as the step stands, so the arrival finds it done. */
@@ -205,6 +212,10 @@ export interface TutorialRuntime {
   ringEnv: RingEnv;
   /** The ring tells which control it found, so the guide names it. */
   onRingFound: (found: RingFind) => void;
+  /** The spots that show what the learner's change did on this visit, less those hidden. */
+  changeCues: readonly ChangeCue[];
+  /** Hides one change cue until the learner leaves the step. */
+  dismissChangeCue: (key: string) => void;
   orientation: Orientation;
   nextCue: boolean;
   locate: number;
@@ -526,14 +537,14 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
   const breaks = useMemo(() => breakDiagnostics ? breakExamples(breakDiagnostics, breakPage) : undefined,
     [breakDiagnostics, breakPage]);
   const markedLine = breaks?.find((issue) => issue.bounds);
-  // Once the guard is back on, the engine reports no position for the lines it moved, so the
-  // result names their pages and the spread returns to view instead of marking them.
-  const shownPages = useMemo(() => breaks?.length
-    ? [...new Set(breaks.map((line) => line.page))].sort((a, b) => a - b) : undefined, [breaks]);
-  if (shownPages && current && current.isolated?.join() !== shownPages.join()) {
-    setArrival({ ...current, isolated: shownPages });
+  // Once the guard is back on, the lines it moved are no longer isolated, so the result names
+  // the pages and the change cues mark where the lines were from what the learner saw here.
+  if (breaks?.length && current && !sameBreaks(current.seenBreaks, breaks)) {
+    setArrival({ ...current, seenBreaks: breaks });
   }
-  const isolated = current?.isolated;
+  const seenBreaks = current?.seenBreaks;
+  const isolated = useMemo(() => seenBreaks?.length
+    ? [...new Set(seenBreaks.map((line) => line.page))].sort((a, b) => a - b) : undefined, [seenBreaks]);
   const restored = result === 'tutorial.result.restored' && !!isolated?.length;
   useLayoutEffect(() => {
     if (!restored || !isolated) return;
@@ -561,6 +572,36 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
     const s = store.getState();
     if (s.tutorialStep === index && s.tutorialRunId === tutorialRunId) showSewingMarks(s, SAMPLE_MANIFEST);
   }, [result, store, index, tutorialRunId]);
+
+  // What the learner's change did, read like the ring's cues: as text, so an unrelated store
+  // change renders nothing new.
+  const changeText = useStudioSelector((s) => {
+    if (!step?.changeCues || !current || starting) return '';
+    const done = current.latched === step.rows.length;
+    const found = step.changeCues(s, { ...evidence(current), latched: current.latched, done, seenBreaks: seenBreaks ?? NO_BREAKS });
+    return found.length ? JSON.stringify(found) : '';
+  });
+  const dismissed = current?.dismissed ?? NO_KEYS;
+  const changeCues = useMemo(
+    () => shownCues(changeText ? JSON.parse(changeText) as ChangeCue[] : NO_CHANGES, dismissed),
+    [changeText, dismissed],
+  );
+  const dismissChangeCue = useCallback((key: string) => {
+    setArrival((prev) => prev?.key === arrivalKey && !prev.dismissed?.includes(key)
+      ? { ...prev, dismissed: [...(prev.dismissed ?? []), key] } : prev);
+  }, [arrivalKey]);
+  // Turn to each change once, as it arrives. The learner may turn away from it after that.
+  const revealedCues = useRef(new Set<string>());
+  useLayoutEffect(() => { revealedCues.current = new Set(); }, [arrivalKey]);
+  const onSpread = useStudioSelector((s) => s.canvasView === 'spread' && s.diagnostics !== null);
+  useLayoutEffect(() => {
+    if (!onSpread || !changeCues.length) return;
+    const s = store.getState();
+    if (s.tutorialStep !== index || s.tutorialRunId !== tutorialRunId || !s.diagnostics) return;
+    const page = pageToReveal(changeCues, revealedCues.current, s.activeSpreadPage, s.diagnostics.total_pages);
+    for (const cue of changeCues) if ('page' in cue.anchor) revealedCues.current.add(cue.key);
+    if (page !== null) s.setActiveSpreadPage(page);
+  }, [changeCues, onSpread, store, index, tutorialRunId]);
 
   const nextCue = !!(orientation || result) && !listOpen && !changingBook;
   const practice = useParagraphPractice(!starting && step?.rows[latched]?.id === 'edit.fixParagraph', sample);
@@ -789,6 +830,8 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
     cues,
     ringEnv,
     onRingFound,
+    changeCues,
+    dismissChangeCue,
     returnToSheet,
     spacingChapters: reviewingSpacing ? spacingChapters : undefined,
     onTuneOverride: reviewingSpacing ? onTuneOverride : undefined,

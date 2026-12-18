@@ -6,6 +6,7 @@ import type { RibbonTabId, StudioStore } from '@/state/studioStore';
 import { draftLostTarget } from '@/state/store/textWrites';
 import { PAGE_NUMBER_POSITIONS } from '@/features/bookOptions/bookOptions.options';
 import { SEWING_MODES } from '@/features/imposeOptions/imposeOptions.options';
+import { movedEndings } from './changeCues';
 import { hasTypographicQuotes, quoteExample } from './editEvidence';
 import { SAMPLE_MANIFEST, type SampleManifest } from './manifest';
 
@@ -540,18 +541,17 @@ function breakCues(s: TutorialSlice, { seenBreaks }: CueContext): readonly Chang
 function endingCues(s: TutorialSlice, { starter, latched }: CueContext): readonly ChangeCue[] {
   const fixed = changedEndings(starter, s);
   if (fixed) {
-    const before = new Map(starter.diagnostics?.short_trailing_pages.map((p) => [p.node_id, p]));
-    return fixed.chapters.flatMap((id) => {
-      const end = s.diagnostics?.chapters.find((c) => c.node_id === id)?.end_page;
-      const was = before.get(id);
-      return end && was ? [{
-        key: `ending-${id}`,
-        kind: 'ending_moved' as const,
-        mode: 'here' as const,
-        anchor: { page: end },
-        facts: { lines: was.trailing_lines, from: was.page, to: end },
-      }] : [];
-    });
+    return movedEndings(starter, s, fixed).map(({ nodeId, from, to }) => ({
+      key: `ending-${nodeId}`,
+      kind: 'ending_moved' as const,
+      mode: 'here' as const,
+      anchor: { page: to },
+      facts: {
+        lines: starter.diagnostics?.short_trailing_pages.find((p) => p.node_id === nodeId)?.trailing_lines ?? 0,
+        from,
+        to,
+      },
+    }));
   }
   if (latched < 2 || !isCompileCurrent(s)) return [];
   return (s.diagnostics?.short_trailing_pages ?? []).flatMap(({ node_id: id, page, bounds, trailing_lines: lines }) =>
