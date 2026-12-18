@@ -78,6 +78,8 @@ function TextMark({ cue, layer }: { cue: BlockCue; layer: HTMLElement }) {
         setFound(null);
         return;
       }
+      // An open editor ends the comparison, so closing it shows the live paragraph, not a stale Before.
+      if (!target.hasAttribute('data-block-prose')) setBefore(false);
       const base = layer.getBoundingClientRect();
       const rect = target.getBoundingClientRect();
       const box = { top: rect.top - base.top, left: rect.left - base.left, width: rect.width, height: rect.height };
