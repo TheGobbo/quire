@@ -912,6 +912,32 @@ test('Change on the print check comes back to it with the new choices, and Downl
   expect((await download).suggestedFilename()).toContain('-fronts-');
 });
 
+test('the print check names an unchecked printer, and one calibration value checks it', async ({ page }) => {
+  const id = (name: string) => page.getByTestId(name);
+  await openStudio(page);
+  await importPdfFromWelcome(page, 'unchecked.pdf', buildSamplePdf({ pages: 16, title: 'Unchecked' }), 'Unchecked');
+  await expect(id('imposed-sheet-stage')).toBeVisible();
+  await id('ribbon-impose-download').click();
+  await expect(id('preflight-choices')).toContainText('Not checked');
+  // The Printer row is its one mention: the findings do not count it again.
+  await expect(id('preflight-findings')).toHaveCount(0);
+  const check = id('preflight-change-printer');
+  await expect(check).toHaveText('Check printer');
+  await check.click();
+  await expect(id('export-preflight-dialog')).toHaveCount(0);
+  const dialog = id('impose-options-dialog');
+  await expect(dialog.getByTestId('options-section-duplex')).toHaveAttribute('aria-selected', 'true');
+  await expect(id('input-print-offset-x')).toBeInViewport();
+  await setField(page, 'input-print-offset-x', '0.5');
+  await expect(id('impose-options-printer-true')).toHaveCount(0);
+  await id('impose-options-close').click();
+  await expect(id('preflight-choices')).toContainText('Paper middle +0.5 / 0 mm', { timeout: 60_000 });
+  await expect(id('preflight-change-printer')).toHaveText('Change');
+  await page.keyboard.press('Escape');
+  await expect(id('export-preflight-dialog')).toHaveCount(0);
+  await expect(id('status-warnings')).toHaveCount(0);
+});
+
 test('the active print pass is visible before the first sheet or one-click export', async ({ page }) => {
   const id = (name: string) => page.getByTestId(name);
   await openStudio(page);
