@@ -1,8 +1,10 @@
+use quire_core::diagnostics::{WarningCode, WarningDetail};
 use quire_core::error::{RoomShortfall, StructuredError};
 use quire_core::importer::{Importer, MarkdownImporter};
 use quire_core::impose::plan::SHEET_PRESETS;
 use quire_core::model::bounds::{TEXT_BLOCK_MIN_MM, TRIM_HEIGHT_MIN_MM, TRIM_WIDTH_MIN_MM};
-use quire_core::model::{ImpositionFormat, ImpositionSpec, LayoutSpec, PageSizeMode};
+use quire_core::model::{ImpositionFormat, ImpositionSpec, LayoutSpec, MM_TO_PT, PageSizeMode};
+use quire_core::policy::NARROW_MEASURE_MIN_EM;
 use quire_core::session::{ImpositionPatch, QuireSession, TypographyPatch, VolumeSettingsView};
 
 use crate::common;
@@ -382,4 +384,162 @@ fn a_book_saved_before_page_size_modes_keeps_its_typed_trim() {
             .contains("calibrated_portrait"),
         "an uncalibrated sheet stores no orientation"
     );
+}
+
+fn turned_warning(settings: &VolumeSettingsView) -> Option<bool> {
+    settings.structured_warnings.iter().find_map(|w| {
+        (w.code == WarningCode::CalibrationSheetTurned).then(|| match w.detail {
+            Some(WarningDetail::CalibrationSheetTurned {
+                calibrated_portrait,
+            }) => calibrated_portrait,
+            ref other => panic!("{other:?}"),
+        })
+    })
+}
+
+#[test]
+fn turning_a_calibrated_sheet_warns_until_it_turns_back_or_is_calibrated_again() {
+    let mut session = new_book();
+    let calibrated = session
+        .set_imposition(
+            1,
+            ImpositionPatch {
+                back_offset_x_mm: Some(1.5),
+                back_offset_y_mm: Some(-0.5),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(calibrated.imposition.calibrated_portrait, Some(false));
+    assert_eq!(turned_warning(&calibrated), None);
+
+    let turned = fold(&mut session, ImpositionFormat::Quarto).unwrap();
+    assert!(turned.imposition.is_portrait());
+    assert_eq!(
+        (
+            turned.imposition.back_offset_x_mm,
+            turned.imposition.back_offset_y_mm
+        ),
+        (1.5, -0.5),
+        "offsets stay as stored"
+    );
+    assert_eq!(turned_warning(&turned), Some(false));
+
+    let back = fold(&mut session, ImpositionFormat::Folio).unwrap();
+    assert_eq!(turned_warning(&back), None, "turned back");
+
+    fold(&mut session, ImpositionFormat::Quarto).unwrap();
+    let recalibrated = session
+        .set_imposition(
+            1,
+            ImpositionPatch {
+                back_offset_x_mm: Some(1.0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(recalibrated.imposition.calibrated_portrait, Some(true));
+    assert_eq!(turned_warning(&recalibrated), None, "calibrated again");
+
+    let cleared = session
+        .set_imposition(
+            1,
+            ImpositionPatch {
+                back_offset_x_mm: Some(0.0),
+                back_offset_y_mm: Some(0.0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(cleared.imposition.calibrated_portrait, None);
+}
+
+#[test]
+fn a_sheet_calibrated_before_the_record_keeps_the_orientation_it_turned_from() {
+    let mut session = new_book();
+    let mut project = session.project().unwrap().clone();
+    project.volumes[0].imposition.back_offset_y_mm = 2.0;
+    let archive = quire_core::archive::export_project_archive(&project).unwrap();
+    session.load_project_archive(&archive).unwrap();
+    assert_eq!(view(&session).imposition.calibrated_portrait, None);
+    let turned = fold(&mut session, ImpositionFormat::Quarto).unwrap();
+    assert_eq!(turned.imposition.calibrated_portrait, Some(false));
+    assert_eq!(turned_warning(&turned), Some(false));
+}
+
+#[test]
+fn a_compiled_fit_book_warns_of_a_narrow_column_exactly_below_the_measure_floor() {
+    let Some(mut session) =
+        common::make_session(MarkdownImporter.import(MANUSCRIPT).unwrap(), true)
+    else {
+        return;
+    };
+    let mut narrow_cases = Vec::new();
+    for (paper, width, height) in [("A4", 297.0, 210.0), ("Letter", 279.4, 215.9)] {
+        for format in FOLDS {
+            session
+                .set_imposition(
+                    1,
+                    ImpositionPatch {
+                        sheet_width_mm: Some(width),
+                        sheet_height_mm: Some(height),
+                        format: Some(ImpositionFormat::Folio),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let settings = fold(&mut session, format).unwrap();
+            assert_fits(&format!("{paper} {format:?}"), &settings);
+            let layout = &settings.layout;
+            let measure_em =
+                (layout.trim_width_mm - layout.margin_inner_mm - layout.margin_outer_mm) * MM_TO_PT
+                    / layout.font_size_pt;
+            let diagnostics = session.compile_and_inspect(1).unwrap();
+            let narrow = diagnostics
+                .structured_warnings
+                .iter()
+                .find(|w| w.code == WarningCode::NarrowTextColumn);
+            assert_eq!(
+                narrow.is_some(),
+                measure_em < NARROW_MEASURE_MIN_EM,
+                "{paper} {format:?}: {measure_em} em"
+            );
+            if let Some(WarningDetail::NarrowTextColumn { min_em, .. }) =
+                narrow.and_then(|w| w.detail.clone())
+            {
+                assert_eq!(min_em, NARROW_MEASURE_MIN_EM);
+            }
+            narrow_cases.push(narrow.is_some());
+        }
+    }
+    assert!(narrow_cases.contains(&true) && narrow_cases.contains(&false));
+}
+
+#[test]
+fn margins_held_for_the_text_block_are_reported_and_come_back_on_a_larger_page() {
+    let Some(mut session) =
+        common::make_session(MarkdownImporter.import(MANUSCRIPT).unwrap(), true)
+    else {
+        return;
+    };
+    session.set_typography(1, margins(62.0)).unwrap();
+    let held = fold(&mut session, ImpositionFormat::Quarto).unwrap();
+    assert_fits("held", &held);
+    assert_eq!(held.layout.margins_held_for_text(), Some((true, false)));
+    let diagnostics = session.compile_and_inspect(1).unwrap();
+    let detail = diagnostics
+        .structured_warnings
+        .iter()
+        .find(|w| w.code == WarningCode::MarginsHeldForText)
+        .and_then(|w| w.detail.clone());
+    assert_eq!(
+        detail,
+        Some(WarningDetail::MarginsHeldForText {
+            horizontal: true,
+            vertical: false,
+        })
+    );
+    let back = fold(&mut session, ImpositionFormat::Folio).unwrap();
+    assert_eq!(margins_of(&back.layout), [62.0; 4]);
+    assert_eq!(back.layout.margins_held_for_text(), Some((false, false)));
 }

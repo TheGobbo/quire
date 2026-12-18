@@ -26,6 +26,8 @@ pub enum WarningCode {
     PagesScaledDown,
     InnerGutterNarrow,
     OuterMarginsNarrow,
+    NarrowTextColumn,
+    MarginsHeldForText,
     MissingGlyphs,
     CreepExcessive,
     PageRangeApplied,
@@ -34,6 +36,7 @@ pub enum WarningCode {
     UniformSignaturePadding,
     EmptySignaturePass,
     SheetOrientationMismatch,
+    CalibrationSheetTurned,
     SpineThick,
     CollationMarksDense,
     CollationMarksObscured,
@@ -181,6 +184,17 @@ pub enum WarningDetail {
         top_mm: f64,
         bottom_mm: f64,
         min_mm: f64,
+    },
+    /// The text block is narrower than `min_em` body ems.
+    NarrowTextColumn {
+        measure_em: f64,
+        min_em: f64,
+    },
+    /// A Fit page keeps these margins below the proportions they were set in, to leave the text
+    /// block its smallest size.
+    MarginsHeldForText {
+        horizontal: bool,
+        vertical: bool,
     },
     MissingGlyphs {
         distinct_count: usize,
@@ -330,6 +344,10 @@ pub enum WarningDetail {
         sheet_h_mm: f64,
         page_w_mm: f64,
         page_h_mm: f64,
+    },
+    /// The sheet turned away from the orientation its printer corrections were measured on.
+    CalibrationSheetTurned {
+        calibrated_portrait: bool,
     },
     SpineThick {
         spine_mm: f64,
@@ -784,6 +802,8 @@ impl WarningDetail {
             | Self::InnerGutterNarrow { .. }
             | Self::PrintedGutterNarrow { .. }
             | Self::OuterMarginsNarrow { .. }
+            | Self::NarrowTextColumn { .. }
+            | Self::MarginsHeldForText { .. }
             | Self::MissingGlyphs { .. }
             | Self::FontFallback { .. }
             | Self::BodyFontNoCoverage { .. }
@@ -814,6 +834,7 @@ impl WarningDetail {
             | Self::EmptySignaturePass { .. }
             | Self::BlankSignatureSelection { .. }
             | Self::SheetOrientationMismatch { .. }
+            | Self::CalibrationSheetTurned { .. }
             | Self::SpineThick { .. }
             | Self::PrintedSpineThick { .. }
             | Self::CollationMarksDense { .. }
@@ -2092,6 +2113,35 @@ impl StructuredWarning {
         )
     }
 
+    pub(crate) fn narrow_text_column(measure_em: f64, min_em: f64) -> Self {
+        let measure_em = round1(measure_em);
+        Self::new(
+            WarningCode::NarrowTextColumn,
+            format!(
+                "The text block is {measure_em:.1} em wide, below {min_em} em. Justified lines this short open wide word gaps."
+            ),
+            Some(WarningDetail::NarrowTextColumn { measure_em, min_em }),
+        )
+    }
+
+    pub(crate) fn margins_held_for_text(horizontal: bool, vertical: bool) -> Self {
+        let edges = match (horizontal, vertical) {
+            (true, true) => "All margins are",
+            (true, false) => "The inner and outer margins are",
+            _ => "The top and bottom margins are",
+        };
+        Self::new(
+            WarningCode::MarginsHeldForText,
+            format!(
+                "{edges} smaller than their proportions on this page, to leave the text block its smallest size."
+            ),
+            Some(WarningDetail::MarginsHeldForText {
+                horizontal,
+                vertical,
+            }),
+        )
+    }
+
     pub(crate) fn missing_glyphs(distinct_count: usize, samples: String) -> Self {
         Self::new(
             WarningCode::MissingGlyphs,
@@ -2618,6 +2668,23 @@ impl StructuredWarning {
                 sheet_h_mm,
                 page_w_mm,
                 page_h_mm,
+            }),
+        )
+    }
+
+    pub(crate) fn calibration_sheet_turned(calibrated_portrait: bool) -> Self {
+        let (was, now) = if calibrated_portrait {
+            ("portrait", "landscape")
+        } else {
+            ("landscape", "portrait")
+        };
+        Self::new(
+            WarningCode::CalibrationSheetTurned,
+            format!(
+                "The printer corrections were measured on a {was} sheet and the sheet is now {now}. Print a calibration sheet to check them."
+            ),
+            Some(WarningDetail::CalibrationSheetTurned {
+                calibrated_portrait,
             }),
         )
     }
@@ -3469,6 +3536,9 @@ mod tests {
             ("mixed_page_sizes", false),
             ("nudge_same_page_skipped", false),
             ("outer_margins_narrow", false),
+            ("narrow_text_column", false),
+            ("margins_held_for_text", false),
+            ("calibration_sheet_turned", false),
             ("page_range_duplicates", false),
             ("page_range_selection", false),
             ("page_range_invalid", false),
@@ -3925,6 +3995,9 @@ mod tests {
         // `Work` never stores. `mixed_page_sizes` is stored but rebuilt from the PDF on load.
         const NOT_STORED: &[&str] = &[
             "body_font_no_coverage",
+            "calibration_sheet_turned",
+            "margins_held_for_text",
+            "narrow_text_column",
             "body_script_direction_mismatch",
             "book_cjk_default_ltr",
             "book_rtl_direction_mismatch",

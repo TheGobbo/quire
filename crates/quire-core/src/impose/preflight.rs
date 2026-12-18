@@ -350,6 +350,10 @@ pub(super) fn print_preflight<'a>(
                 .and_then(|(page, turned)| page.fit.turn_suggestion(spec, turned));
         }
     }
+    warnings.extend(
+        spec.calibration_turned_from()
+            .map(StructuredWarning::calibration_sheet_turned),
+    );
     warnings.extend(guides.warning);
     warnings.extend(mark_warnings(
         &guides.spec,
