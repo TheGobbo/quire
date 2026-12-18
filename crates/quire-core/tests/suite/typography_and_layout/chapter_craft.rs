@@ -852,6 +852,79 @@ fn first_folio_reports_the_page_and_box_of_the_first_printed_page_number() {
     }
 }
 
+/// The `<quire-folio>` record is invisible: the same book typeset with each folio as a bare
+/// number lays out, prints and extracts exactly the same, in every page-number position.
+#[test]
+fn the_folio_record_changes_nothing_that_prints() {
+    use quire_core::model::PageNumberPosition::{BottomCenter, BottomOuter, TopOuter};
+    use quire_core::typeset::compile_typst_source_with_files;
+    use typst_pdf::PdfOptions;
+
+    const MARKED: &str = "#let quire-folio(p) = [#metadata(str(p))<quire-folio>#p]";
+    const BARE: &str = "#let quire-folio(p) = [#p]";
+    let Some(fonts) = common::load_test_font() else {
+        return;
+    };
+    let work = work_of(
+        vec![chapter(1, "Dawn", 6), chapter(2, "Dusk", 4)],
+        AssetStore::default(),
+    );
+    for position in [TopOuter, BottomOuter, BottomCenter] {
+        for headers in [true, false] {
+            let case = format!("{position:?} heads {headers}");
+            let marked = source_of(&work, |layout| {
+                layout.font_family = BODY.into();
+                layout.include_title_page = true;
+                layout.page_number_position = position;
+                layout.running_headers = headers;
+            });
+            assert_eq!(
+                marked.matches(MARKED).count(),
+                1,
+                "{case}: one folio definition"
+            );
+            let bare = marked.replace(MARKED, BARE);
+            let compile = |source: String| {
+                let (doc, _) = compile_typst_source_with_files(source, &fonts, HashMap::new())
+                    .expect("compile");
+                let pdf = typst_pdf::pdf(&doc, &PdfOptions::default()).expect("pdf");
+                (doc, pdf)
+            };
+            let (with_record, with_pdf) = compile(marked);
+            let (without, without_pdf) = compile(bare);
+            assert_eq!(
+                with_record.pages().len(),
+                without.pages().len(),
+                "{case}: page count"
+            );
+            let (a, b) = (printed(&with_record), printed(&without));
+            assert!(
+                a.runs
+                    .iter()
+                    .any(|run| run.text.trim().parse::<u32>().is_ok()),
+                "{case}: a folio prints"
+            );
+            assert_eq!(
+                format!("{:?}", a.runs),
+                format!("{:?}", b.runs),
+                "{case}: text runs"
+            );
+            assert_eq!(
+                format!("{:?}", a.rules),
+                format!("{:?}", b.rules),
+                "{case}: rules"
+            );
+            assert_eq!(a.pictures.len(), b.pictures.len(), "{case}: pictures");
+            if let (Some(a), Some(b)) = (
+                common::pdftotext(&with_pdf, &["-layout"]),
+                common::pdftotext(&without_pdf, &["-layout"]),
+            ) {
+                assert_eq!(a, b, "{case}: extracted PDF text");
+            }
+        }
+    }
+}
+
 #[test]
 fn top_outer_first_folio_on_a_chapter_opening_is_the_centred_footer() {
     use quire_core::model::PageNumberPosition::TopOuter;
