@@ -394,7 +394,7 @@ export function PresetBody({
                   {canTypeset && (
                     <>
                       <QBadge tone="neutral">
-                        {t('preset.factTrim', {
+                        {t(summary.layout.page_size === 'fit_sheet' ? 'preset.factTrimFit' : 'preset.factTrim', {
                           w: mm(summary.layout.trim_width_mm),
                           h: mm(summary.layout.trim_height_mm),
                         })}

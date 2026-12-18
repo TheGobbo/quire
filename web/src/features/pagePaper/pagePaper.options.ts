@@ -1,19 +1,20 @@
 import { createElement } from 'react';
 import { inchesFromMm } from '@/client/sheetPresets';
+import { marginsHeldText } from '@/client/humanizeError';
 import type {
-  ContractBounds,
   ImpositionFormat,
   ImpositionSummary,
   LayoutSpec,
+  MarginsHeld,
   PageFitFixes,
   ScalingMode,
   TrimPreset,
   TrimPresetFit,
+  VolumeSettingsView,
 } from '@/client/types';
 import { type MarginLink, MARGIN_LINKS } from '@/features/bookOptions/bookOptionsModel';
 import {
   buildSheetFields,
-  buildSheetResetPatch,
   type SheetFieldPart,
   type SheetFieldsContext,
   type SheetFieldValues,
@@ -39,35 +40,61 @@ export type PagePaperValues = SheetFieldValues &
     | 'margin_outer_mm'
     | 'margin_top_mm'
     | 'margin_bottom_mm'
+    | 'page_size'
   >;
-
-/** Reset Defaults for every field Page & Paper shows: the paper, its fold, the page size and the margins. */
-export function buildPagePaperResetPatch(bounds: ContractBounds): Partial<PagePaperValues> {
-  const { layout } = bounds;
-  return {
-    ...buildSheetResetPatch(bounds.imposition),
-    trim_width_mm: layout.trim_width_mm.default,
-    trim_height_mm: layout.trim_height_mm.default,
-    margin_inner_mm: layout.margin_inner_mm.default,
-    margin_outer_mm: layout.margin_outer_mm.default,
-    margin_top_mm: layout.margin_top_mm.default,
-    margin_bottom_mm: layout.margin_bottom_mm.default,
-  };
-}
 
 const NUM_EPS = 1e-6;
 
-/** True while every field Page & Paper resets is at its default (disables Reset Defaults). */
-export function isPagePaperAtDefaults(values: PagePaperValues, bounds: ContractBounds): boolean {
-  return Object.entries(buildPagePaperResetPatch(bounds)).every(([key, expected]) => {
-    const actual = values[key as keyof PagePaperValues];
-    return typeof expected === 'number' && typeof actual === 'number'
-      ? Math.abs(actual - expected) <= NUM_EPS
-      : actual === expected;
-  });
+/**
+ * True while every setting the core's Page & Paper reset puts back is at a new book's value: the
+ * paper, fold and sheet margin of `imposition_defaults`, a Fit page and the default margins.
+ * Disables Reset Defaults. A Fit page's size follows the paper, so it is not compared.
+ */
+export function isPagePaperAtDefaults(
+  settings: Pick<VolumeSettingsView, 'layout' | 'imposition' | 'imposition_defaults' | 'bounds'>,
+): boolean {
+  const { layout, imposition, imposition_defaults: imp, bounds } = settings;
+  const same = (a: number, b: number) => Math.abs(a - b) <= NUM_EPS;
+  return (
+    same(imposition.sheet_width_mm, imp.sheet_width_mm) &&
+    same(imposition.sheet_height_mm, imp.sheet_height_mm) &&
+    same(imposition.sheet_margin_mm, imp.sheet_margin_mm) &&
+    imposition.format === imp.format &&
+    layout.page_size === 'fit_sheet' &&
+    MARGIN_FIELDS.every((id) => same(layout[id], bounds.layout[id].default))
+  );
+}
+
+const MARGIN_FIELDS = ['margin_inner_mm', 'margin_outer_mm', 'margin_top_mm', 'margin_bottom_mm'] as const;
+
+/**
+ * The bounds Page & Paper's fields step within. A page narrower than its margins and the text
+ * block is refused, so the page size fields stop at the core's page floor for these margins.
+ */
+export function pagePaperBounds(
+  settings: Pick<VolumeSettingsView, 'bounds' | 'page_floor_width_mm' | 'page_floor_height_mm'>,
+) {
+  const { imposition, layout } = settings.bounds;
+  return {
+    ...imposition,
+    ...layout,
+    trim_width_mm: {
+      ...layout.trim_width_mm,
+      min: Math.max(layout.trim_width_mm.min, settings.page_floor_width_mm),
+    },
+    trim_height_mm: {
+      ...layout.trim_height_mm,
+      min: Math.max(layout.trim_height_mm.min, settings.page_floor_height_mm),
+    },
+  };
 }
 
 export type PagePaperField = OptionsFieldDef<PagePaperValues, PagePaperPart, PagePaperView>;
+
+/** The page size option that follows the paper and fold. */
+export const FIT_PAGE_SIZE = 'fit';
+
+export type PageSizePick = TrimPreset | typeof FIT_PAGE_SIZE | 'custom';
 
 /** The page size choices; the core gives their sizes and how each lands on the sheet. */
 export const TRIM_PRESET_LABELS = {
@@ -98,18 +125,25 @@ export function trimFitWord({ t, formatNumber }: Labels, scale: number, mode: Sc
 }
 
 /**
- * Each page size with how it lands on this paper and fold. The current size reads the summary's
- * `page_scale`, so its option and the fold's fit line always agree.
+ * Fit paper & fold first, with the page this paper and fold give, then each page size with how it
+ * lands on them. The current size reads the summary's `page_scale`, so its option and the fold's
+ * fit line always agree.
  */
 export function trimPresetOptions(
   labels: Labels,
   presets: readonly TrimPresetFit[],
   values: PagePaperValues,
-  summary: Pick<ImpositionSummary, 'page_scale'> | null,
+  summary: Pick<ImpositionSummary, 'page_scale' | 'page_room_width_mm' | 'page_room_height_mm'> | null,
 ): QSelectOption[] {
   const { t, formatNumber } = labels;
-  const current = matchedTrimPreset(presets, values);
+  const current = values.page_size === 'fit_sheet' ? null : matchedTrimPreset(presets, values);
+  // Without a summary only a Fit page knows the room: it is the page.
+  const room = t('pane.pdfSize', {
+    w: printMm(formatNumber, summary?.page_room_width_mm ?? values.trim_width_mm),
+    h: printMm(formatNumber, summary?.page_room_height_mm ?? values.trim_height_mm),
+  });
   return [
+    { value: FIT_PAGE_SIZE, label: t('pagePaper.fitOption', { size: room }) },
     ...presets.map((p) => {
       const size = t(TRIM_PRESET_LABELS[p.preset], {
         w: formatNumber(p.width_mm),
@@ -153,6 +187,9 @@ export function pageRoomNote(
   fixes: PageFitFixes | null,
 ): OptionsNote {
   const { t, formatNumber } = labels;
+  if (values.page_size === 'fit_sheet') {
+    return { text: t('pagePaper.followsSheet'), tone: 'muted', testId: 'page-room-note' };
+  }
   const room = {
     w: printMm(formatNumber, summary.page_room_width_mm),
     h: printMm(formatNumber, summary.page_room_height_mm),
@@ -186,7 +223,32 @@ export interface PagePaperBuilderContext
   pageFitFixes: PageFitFixes | null;
   /** Custom stays picked, with its width and height, until the page size changes. */
   customTrimForced: boolean;
-  onSelectTrim: (preset: TrimPreset | 'custom') => void;
+  onSelectTrim: (pick: PageSizePick) => void;
+  /** The smallest page the current margins allow, from the core. */
+  pageFloor: { width_mm: number; height_mm: number };
+  /** The margin pairs a Fit page holds back for its text block, from the core. */
+  marginsHeld: MarginsHeld | null;
+}
+
+/**
+ * The note under a page side at the core's page floor: the smallest page these margins allow,
+ * with the margins and text block that add up to it.
+ */
+export function pageFloorNote(
+  { t, formatNumber }: Labels,
+  side: number,
+  floor: number,
+  margins: readonly [number, number],
+): OptionsNote | null {
+  if (side > floor + NUM_EPS) return null;
+  const [a, b] = margins;
+  const mm = (v: number) => formatNumber(v, 2);
+  return {
+    text: t('pagePaper.pageFloor', { n: mm(floor) }),
+    tip: t('pagePaper.pageFloorTip', { a: mm(a), b: mm(b), sum: mm(a + b), text: mm(floor - a - b) }),
+    tone: 'warn',
+    testId: 'page-floor-note',
+  };
 }
 
 interface MarginField {
@@ -224,8 +286,12 @@ const MARGINS: readonly MarginField[] = [
 export function buildPagePaperSections(
   ctx: PagePaperBuilderContext,
 ): readonly OptionsSectionDef<PagePaperValues, PagePaperPart, PagePaperView>[] {
-  const { t, formatNumber, summary, trimPresets, pageFitFixes, customTrimForced, onSelectTrim } = ctx;
-  const custom = (v: PagePaperValues) => customTrimForced || matchedTrimPreset(trimPresets, v) === null;
+  const {
+    t, formatNumber, summary, trimPresets, pageFitFixes, customTrimForced, onSelectTrim, pageFloor, marginsHeld,
+  } = ctx;
+  const fit = (v: PagePaperValues) => v.page_size === 'fit_sheet';
+  const custom = (v: PagePaperValues) =>
+    customTrimForced || (!fit(v) && matchedTrimPreset(trimPresets, v) === null);
   const trimSide = (
     id: 'trim_width_mm' | 'trim_height_mm',
     label: MessageKey,
@@ -241,7 +307,20 @@ export function buildPagePaperSections(
     part: 'cells',
     testId,
     show: custom,
+    notePlacement: 'below',
+    note: (v) => id === 'trim_width_mm'
+      ? pageFloorNote({ t, formatNumber }, v.trim_width_mm, pageFloor.width_mm, [v.margin_inner_mm, v.margin_outer_mm])
+      : pageFloorNote({ t, formatNumber }, v.trim_height_mm, pageFloor.height_mm, [v.margin_top_mm, v.margin_bottom_mm]),
   });
+  const heldNote = (v: PagePaperValues): OptionsNote | null =>
+    fit(v) && marginsHeld
+      ? {
+          text: marginsHeldText(marginsHeld, { t, formatNumber }),
+          tip: t('pagePaper.marginsHeldTip'),
+          tone: 'warn',
+          testId: 'margins-held-note',
+        }
+      : null;
   return [
     {
       id: 'page-paper',
@@ -271,9 +350,9 @@ export function buildPagePaperSections(
               testId: 'select-trim-preset-dialog',
               // The fit after each size changes its label's length.
               fitOptions: true,
-              get: (v) => (custom(v) ? 'custom' : matchedTrimPreset(trimPresets, v)),
+              get: (v) => (custom(v) ? 'custom' : fit(v) ? FIT_PAGE_SIZE : matchedTrimPreset(trimPresets, v)),
               set: (next) => {
-                onSelectTrim(next as TrimPreset | 'custom');
+                onSelectTrim(next as PageSizePick);
                 return {};
               },
               options: (v) => trimPresetOptions({ t, formatNumber }, trimPresets, v, summary),
@@ -291,7 +370,7 @@ export function buildPagePaperSections(
           kind: 'group',
           id: 'margins',
           label: t('pagePaper.margins'),
-          fields: MARGINS.map(({ id, part, label, title, ariaLabel, testId }): PagePaperField => ({
+          fields: MARGINS.map(({ id, part, label, title, ariaLabel, testId }, i): PagePaperField => ({
             id,
             label: t(label),
             ariaLabel: t(ariaLabel),
@@ -303,6 +382,7 @@ export function buildPagePaperSections(
             partTarget: true,
             view: 'pages',
             testId,
+            ...(i === MARGINS.length - 1 ? { note: heldNote, notePlacement: 'below' as const } : {}),
           })),
         },
       ],

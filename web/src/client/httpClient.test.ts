@@ -2124,6 +2124,36 @@ describe('LocalHttpQuireClient', () => {
     }
   });
 
+  it('resets page and paper through its own route in the current session', async () => {
+    const settings = makeTestVolumeSettings();
+    const resets: Array<{ sid: string | null; body: unknown }> = [];
+    let expire = false;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'DELETE') return new Response(null, { status: 204 });
+      if (url.endsWith('/api/page-paper/reset')) {
+        resets.push({ sid: new Headers(init?.headers).get('Mcp-Session-Id'), body: JSON.parse(String(init?.body)) });
+        if (expire) return sessionExpiredResponse();
+        return resets.length === 2
+          ? jsonResponse({ error: 'volume 9 does not exist', code: 'invalid_input' }, 400)
+          : jsonResponse(settings);
+      }
+      return jsonResponse({ result: {} }, 200, { 'Mcp-Session-Id': 'sid-1' });
+    });
+    const client = makeClient();
+    try {
+      await client.init();
+      expect(await client.resetPagePaper(2)).toEqual(settings);
+      expect(resets[0]).toEqual({ sid: 'sid-1', body: { volume_id: 2 } });
+      await expect(client.resetPagePaper(9)).rejects.toMatchObject({ code: 'invalid_input' });
+      expire = true;
+      await expect(client.resetPagePaper(2)).rejects.toMatchObject({ code: 'session_expired' });
+    } finally {
+      await client.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('rejects a limit change if its retry also expires', async () => {
     let sid = 0;
     vi.stubGlobal('fetch', async (_url: RequestInfo | URL, init?: RequestInit) => {

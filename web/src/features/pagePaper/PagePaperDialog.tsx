@@ -21,11 +21,13 @@ import {
 } from '@/ui';
 import { BookOpen, RotateCcw, SheetFold } from '@/ui/icons';
 import {
-  buildPagePaperResetPatch,
   buildPagePaperSections,
+  FIT_PAGE_SIZE,
   isPagePaperAtDefaults,
   matchedTrimPreset,
   PAGE_PAPER_PARTS,
+  type PageSizePick,
+  pagePaperBounds,
   type PagePaperPart,
   type PagePaperValues,
   type PagePaperView,
@@ -98,6 +100,7 @@ export function PagePaperDialog() {
     setPagePaperOpen,
     updateTypography,
     updateImposition,
+    resetPagePaper,
   } = useStudioShallow((s) => ({
     open: s.activeModal?.kind === 'pagePaper',
     projectGen: s.projectGen,
@@ -110,6 +113,7 @@ export function PagePaperDialog() {
     setPagePaperOpen: s.setPagePaperOpen,
     updateTypography: s.updateTypography,
     updateImposition: s.updateImposition,
+    resetPagePaper: s.resetPagePaper,
   }));
 
   const imp = volumeSettings?.imposition;
@@ -172,15 +176,24 @@ export function PagePaperDialog() {
     customSheetForced: sheetPicks.customSheetForced,
     onSelectSheetPreset: sheetPicks.onSelectSheetPreset,
     onSelectOrientation: sheetPicks.onSelectOrientation,
-    onSelectTrim: (preset: TrimPreset | 'custom') => {
-      if (preset === 'custom') {
+    onSelectTrim: (pick: PageSizePick) => {
+      if (pick === 'custom') {
         setCustomTrim({ projectGen, volumeId: activeVolumeId, preset: trimPreset });
         return;
       }
       setCustomTrim(null);
-      const size = volumeSettings.trim_presets.find((p) => p.preset === preset);
+      if (pick === FIT_PAGE_SIZE) {
+        void updateTypography({ page_size: 'fit_sheet' });
+        return;
+      }
+      const size = volumeSettings.trim_presets.find((p) => p.preset === pick);
       if (size) void updateTypography({ trim_width_mm: size.width_mm, trim_height_mm: size.height_mm });
     },
+    pageFloor: {
+      width_mm: volumeSettings.page_floor_width_mm,
+      height_mm: volumeSettings.page_floor_height_mm,
+    },
+    marginsHeld: volumeSettings.margins_held ?? null,
   });
 
   const values: PagePaperValues = {
@@ -194,6 +207,7 @@ export function PagePaperDialog() {
     margin_outer_mm: layout.margin_outer_mm,
     margin_top_mm: layout.margin_top_mm,
     margin_bottom_mm: layout.margin_bottom_mm,
+    page_size: layout.page_size,
   };
 
   const handleChange = (patch: Partial<PagePaperValues>) => {
@@ -207,7 +221,7 @@ export function PagePaperDialog() {
     if (Object.keys(typography).length) void updateTypography(typography);
   };
 
-  const bounds = { ...volumeSettings.bounds.imposition, ...volumeSettings.bounds.layout };
+  const bounds = pagePaperBounds(volumeSettings);
 
   const renderSheet = (ctx: PagePaperContext) => {
     const shown: ImposeOptionsFormValues = {
@@ -318,12 +332,12 @@ export function PagePaperDialog() {
         reset: {
           label: t('bookOpt.resetDefaults'),
           icon: <RotateCcw size={13} />,
-          atDefaults: isPagePaperAtDefaults(values, volumeSettings.bounds),
+          atDefaults: isPagePaperAtDefaults(volumeSettings),
           testId: 'page-paper-reset',
-          onReset: () => {
+          onReset: async () => {
+            if (!(await resetPagePaper())) return;
             sheetPicks.clearCustom();
             setCustomTrim(null);
-            handleChange(buildPagePaperResetPatch(volumeSettings.bounds));
           },
         },
         closeLabel: t('common.close'),

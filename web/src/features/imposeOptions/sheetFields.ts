@@ -1,7 +1,6 @@
 import { useCallback, useState } from 'react';
 import { inchesFromMm, matchedSheetPresetId, SHEET_PRESETS } from '@/client/sheetPresets';
 import type {
-  ContractBounds,
   ImpositionFormat,
   ImpositionPatch,
   ImpositionSpec,
@@ -164,16 +163,6 @@ export function buildSheetFields<V extends SheetFieldValues, TView extends strin
       ] satisfies readonly QSelectOption<ImpositionFormat>[],
     },
   ];
-}
-
-/** The paper and fold a new book starts with, for the Reset of each dialog that shows them. */
-export function buildSheetResetPatch(bounds: ContractBounds['imposition']) {
-  return {
-    sheet_width_mm: bounds.sheet_width_mm.default,
-    sheet_height_mm: bounds.sheet_height_mm.default,
-    // mirrors crates/quire-core/src/model/imposition.rs (ImpositionSpec::default)
-    format: 'folio',
-  } as const satisfies ImpositionPatch;
 }
 
 /**

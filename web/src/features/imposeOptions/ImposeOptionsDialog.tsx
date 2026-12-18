@@ -511,7 +511,7 @@ export function ImposeOptionsDialog() {
   };
 
   const hasTextDraft = customSigsField.draft !== null || pageRangeField.draft !== null;
-  const atDefaults = !hasTextDraft && isImposeOptionsAtDefaults(imp, caliperMm, bounds);
+  const atDefaults = !hasTextDraft && isImposeOptionsAtDefaults(imp, caliperMm, volumeSettings.imposition_defaults, bounds);
 
   const format = imp.format ?? 'folio';
   const defaultCreepView: CreepView = format === 'folio' ? 'edge' : 'sheet';
@@ -659,7 +659,7 @@ export function ImposeOptionsDialog() {
           onReset: () => {
             cancelPendingTextDrafts();
             setResetNonce((n) => n + 1);
-            void updateImposition(buildImposeDialogResetPatch(bounds));
+            void updateImposition(buildImposeDialogResetPatch(volumeSettings.imposition_defaults, bounds));
           },
         },
         closeLabel: t('common.close'),

@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import type { PageFitFixes, ScalingMode, TrimPresetFit } from '@/client/types';
 import { pageFitLine } from '@/features/printSummary';
 import { createTranslator, defaultTranslator, type LocaleMessages } from '@/i18n';
-import { makeTestVolumeSettings, TEST_CONTRACT_BOUNDS } from '@/state/store/testFixtures';
+import { makeTestVolumeSettings, TEST_CONTRACT_BOUNDS, TEST_IMPOSITION_DEFAULTS } from '@/state/store/testFixtures';
 import {
   extractCoreStructKeys,
   verifyOptionsBounds,
@@ -14,14 +14,16 @@ import {
   verifyOptionsRevealSelectors,
   verifyOptionsStructure,
 } from '@/ui/options/definitionContract';
-import { walkSectionFields, walkShownFields } from '@/ui/options/useOptionsState';
+import { walkShownFields } from '@/ui/options/useOptionsState';
 import {
-  buildPagePaperResetPatch,
   buildPagePaperSections,
+  FIT_PAGE_SIZE,
   isPagePaperAtDefaults,
   PAGE_PAPER_PARTS,
+  pagePaperBounds,
   type PagePaperField,
   type PagePaperValues,
+  pageFloorNote,
   pageRoomNote,
   trimFitWord,
   trimPresetOptions,
@@ -45,6 +47,8 @@ function build(overrides: Partial<Parameters<typeof buildPagePaperSections>[0]> 
     onSelectSheetPreset: () => {},
     onSelectOrientation: () => {},
     onSelectTrim: () => {},
+    pageFloor: { width_mm: settings.page_floor_width_mm, height_mm: settings.page_floor_height_mm },
+    marginsHeld: null,
     ...overrides,
   });
   const fields = new Map<string, PagePaperField>();
@@ -52,8 +56,9 @@ function build(overrides: Partial<Parameters<typeof buildPagePaperSections>[0]> 
   return { sections, fields };
 }
 
+const ROOM = { page_room_width_mm: 143.5, page_room_height_mm: 200 };
 const optionLabels = (values: PagePaperValues, presets: readonly TrimPresetFit[], pageScale: number) =>
-  trimPresetOptions(defaultTranslator, presets, values, { page_scale: pageScale }).map((o) => String(o.label));
+  trimPresetOptions(defaultTranslator, presets, values, { page_scale: pageScale, ...ROOM }).map((o) => String(o.label));
 
 const catalogs = import.meta.glob<{ default: LocaleMessages }>('../../i18n/locales/*.json', { eager: true });
 
@@ -121,7 +126,7 @@ describe('Page & Paper page sizes', () => {
         const values = { ...a5, scaling_mode };
         // The stored preset scale lags behind; the summary is the scale the sheets print at.
         const stale = settings.trim_presets.map((p) => ({ ...p, page_scale: 0.3 }));
-        const label = optionLabels(values, stale, pageScale)[0];
+        const label = optionLabels(values, stale, pageScale)[1];
         expect(label.startsWith('A5 (148 × 210 mm) · ')).toBe(true);
         const fit = label.split(' · ')[1];
         expect(fit).toBe(trimFitWord(defaultTranslator, pageScale, scaling_mode));
@@ -144,13 +149,14 @@ describe('Page & Paper page sizes', () => {
       { preset: 'royal', width_mm: 156, height_mm: 234, page_scale: 0.8549 },
     ];
     expect(optionLabels({ ...values, scaling_mode: 'original' }, presets, 0.2)).toEqual([
+      'Fit paper & fold · 143.5 × 200 mm',
       'A5 (148 × 210 mm) · fits',
       'Trade 6×9" (152.4 × 228.6 mm) · too big',
       'Pocket (110 × 178 mm) · prints at 110%',
       'Royal (156 × 234 mm) · too big',
       'Custom (mm)',
     ]);
-    expect(optionLabels({ ...values, scaling_mode: 'fit' }, presets, 0.2).slice(1, 4)).toEqual([
+    expect(optionLabels({ ...values, scaling_mode: 'fit' }, presets, 0.2).slice(2, 5)).toEqual([
       'Trade 6×9" (152.4 × 228.6 mm) · prints at 87%',
       'Pocket (110 × 178 mm) · prints at 110%',
       'Royal (156 × 234 mm) · prints at 85%',
@@ -245,33 +251,125 @@ describe('Page & Paper page sizes', () => {
   });
 });
 
-describe('Page & Paper Reset Defaults', () => {
-  const bounds = TEST_CONTRACT_BOUNDS;
-  const patch = buildPagePaperResetPatch(bounds);
-  const defaults: PagePaperValues = { ...VALUES, ...patch };
+describe('Page & Paper Fit paper & fold', () => {
+  const fit: PagePaperValues = { ...VALUES, page_size: 'fit_sheet' };
 
-  it('resets every value a field of the dialog edits, and nothing else', () => {
-    const edited = new Set<string>();
-    walkSectionFields(build().sections, ({ field }) => {
-      if (field.id in VALUES) edited.add(field.id);
-    });
-    expect(new Set(Object.keys(patch))).toEqual(edited);
-    for (const key of ['trim_width_mm', 'trim_height_mm', 'margin_inner_mm', 'margin_outer_mm'] as const) {
-      expect(patch[key], key).toBe(bounds.layout[key].default);
+  it('offers the page the paper and fold give first, and picks it while the page follows them', () => {
+    const options = trimPresetOptions(defaultTranslator, settings.trim_presets, fit, settings.imposition_summary);
+    expect(options[0]).toEqual({ value: FIT_PAGE_SIZE, label: 'Fit paper & fold · 143.5 × 200 mm' });
+    const field = build().fields.get('trim_preset')!;
+    for (const [w, h] of [[148, 210], [143.5, 200], [52.5, 74.25]] as const) {
+      const values = { ...fit, trim_width_mm: w, trim_height_mm: h };
+      // A Fit page that lands on a preset size is still a Fit page, and its width and height follow the sheet.
+      expect(field.get!(values), `${w}×${h}`).toBe(FIT_PAGE_SIZE);
+      const shown: string[] = [];
+      walkShownFields(build().sections, values, ({ field: f, shown: on }) => {
+        if (on) shown.push(f.id);
+      });
+      expect(shown).not.toContain('trim_width_mm');
+      expect(build().fields.get('trim_preset')!.get!({ ...values, page_size: 'fixed' })).not.toBe(FIT_PAGE_SIZE);
     }
-    expect(patch).toMatchObject({
-      sheet_width_mm: bounds.imposition.sheet_width_mm.default,
-      sheet_height_mm: bounds.imposition.sheet_height_mm.default,
-    });
+    // Custom picked on a Fit page shows the sizes to type.
+    expect(build({ customTrimForced: true }).fields.get('trim_preset')!.get!(fit)).toBe('custom');
   });
 
-  it('is at defaults only while every value it resets is at its default', () => {
-    expect(isPagePaperAtDefaults(defaults, bounds)).toBe(true);
-    for (const [key, value] of Object.entries(patch)) {
-      const changed = typeof value === 'number' ? value + 1 : 'quarto';
-      expect(isPagePaperAtDefaults({ ...defaults, [key]: changed }, bounds), key).toBe(false);
+  it('sends the Fit pick, a preset and Custom to the dialog as picked', () => {
+    const picks: string[] = [];
+    const field = build({ onSelectTrim: (pick) => picks.push(pick) }).fields.get('trim_preset')!;
+    for (const pick of [FIT_PAGE_SIZE, 'a5', 'custom']) expect(field.set!(pick, VALUES)).toEqual({});
+    expect(picks).toEqual([FIT_PAGE_SIZE, 'a5', 'custom']);
+  });
+
+  it('says the page follows the paper and fold instead of the room note while it fits', () => {
+    for (const page_scale of [0.5, 1]) {
+      const note = pageRoomNote(defaultTranslator, { ...fit, scaling_mode: 'original' }, { ...ROOM, page_scale }, [], null);
+      expect(note).toEqual({ text: 'The page follows the paper and fold.', tone: 'muted', testId: 'page-room-note' });
     }
-    // Scaling shows in Impose Options, not here.
-    expect(isPagePaperAtDefaults({ ...defaults, scaling_mode: 'fit' }, bounds)).toBe(true);
+  });
+
+  it('notes held margins under the margins of a Fit page only', () => {
+    const held = { horizontal: true, vertical: false, text_mm: 20 };
+    const note = build({ marginsHeld: held }).fields.get('margin_bottom_mm')!.note!;
+    expect(note(fit)).toEqual({
+      text: 'Side margins narrowed to keep 20 mm of text on this page.',
+      tip: 'Your margins come back on a page big enough for them.',
+      tone: 'warn',
+      testId: 'margins-held-note',
+    });
+    expect(note(VALUES)).toBeNull();
+    expect(build().fields.get('margin_bottom_mm')!.note!(fit)).toBeNull();
+    const ends = build({ marginsHeld: { ...held, horizontal: false, vertical: true } });
+    expect((ends.fields.get('margin_bottom_mm')!.note!(fit) as { text: string }).text).toBe(
+      'Top and bottom margins narrowed to keep 20 mm of text on this page.',
+    );
+  });
+});
+
+describe('Page & Paper page floor', () => {
+  it('stops each page side at the core page floor, never below the contract bound', () => {
+    const { layout } = TEST_CONTRACT_BOUNDS;
+    for (const [floorW, floorH] of [[10, 10], [layout.trim_width_mm.min, 60], [94, 130.5]] as const) {
+      const bounds = pagePaperBounds({ ...settings, page_floor_width_mm: floorW, page_floor_height_mm: floorH });
+      expect(bounds.trim_width_mm.min).toBe(Math.max(layout.trim_width_mm.min, floorW));
+      expect(bounds.trim_height_mm.min).toBe(Math.max(layout.trim_height_mm.min, floorH));
+      expect(bounds.trim_width_mm.max).toBe(layout.trim_width_mm.max);
+      expect(bounds.margin_inner_mm).toEqual(layout.margin_inner_mm);
+      expect(bounds.sheet_width_mm).toEqual(TEST_CONTRACT_BOUNDS.imposition.sheet_width_mm);
+    }
+  });
+
+  it('names the smallest page under a side at the floor, with the margins that make it', () => {
+    expect(pageFloorNote(defaultTranslator, 94.5, 94, [37, 37])).toBeNull();
+    expect(pageFloorNote(defaultTranslator, 94, 94, [37, 37])).toEqual({
+      text: 'Smallest page for these margins: 94 mm.',
+      tip: 'Margins 37 + 37 mm need 74 mm, and the text needs at least 20 mm.',
+      tone: 'warn',
+      testId: 'page-floor-note',
+    });
+    const { fields } = build({ customTrimForced: true, pageFloor: { width_mm: 53, height_mm: 56 } });
+    expect(fields.get('trim_width_mm')!.note!({ ...VALUES, trim_width_mm: 53 })).not.toBeNull();
+    expect(fields.get('trim_height_mm')!.note!({ ...VALUES, trim_height_mm: 56 })).not.toBeNull();
+    expect(fields.get('trim_height_mm')!.note!(VALUES)).toBeNull();
+  });
+});
+
+describe('Page & Paper Reset Defaults', () => {
+  const atDefaults = {
+    ...settings,
+    imposition: { ...settings.imposition, ...TEST_IMPOSITION_DEFAULTS },
+    layout: {
+      ...settings.layout,
+      page_size: 'fit_sheet' as const,
+      margin_inner_mm: TEST_CONTRACT_BOUNDS.layout.margin_inner_mm.default,
+      margin_outer_mm: TEST_CONTRACT_BOUNDS.layout.margin_outer_mm.default,
+      margin_top_mm: TEST_CONTRACT_BOUNDS.layout.margin_top_mm.default,
+      margin_bottom_mm: TEST_CONTRACT_BOUNDS.layout.margin_bottom_mm.default,
+    },
+  };
+
+  it('is at defaults only while every setting the core reset puts back is at a new book value', () => {
+    expect(isPagePaperAtDefaults(atDefaults)).toBe(true);
+    for (const key of ['sheet_width_mm', 'sheet_height_mm', 'sheet_margin_mm'] as const) {
+      const imposition = { ...atDefaults.imposition, [key]: atDefaults.imposition[key] + 1 };
+      expect(isPagePaperAtDefaults({ ...atDefaults, imposition }), key).toBe(false);
+    }
+    expect(isPagePaperAtDefaults({ ...atDefaults, imposition: { ...atDefaults.imposition, format: 'quarto' } })).toBe(false);
+    for (const key of ['margin_inner_mm', 'margin_outer_mm', 'margin_top_mm', 'margin_bottom_mm'] as const) {
+      const layout = { ...atDefaults.layout, [key]: atDefaults.layout[key] + 0.5 };
+      expect(isPagePaperAtDefaults({ ...atDefaults, layout }), key).toBe(false);
+    }
+    expect(isPagePaperAtDefaults({ ...atDefaults, layout: { ...atDefaults.layout, page_size: 'fixed' } })).toBe(false);
+  });
+
+  it('reads the defaults from the core, and ignores what the reset leaves alone', () => {
+    // A Fit page's size follows the paper; scaling and marks show in Impose Options.
+    const layout = { ...atDefaults.layout, trim_width_mm: 52.5, trim_height_mm: 74.25 };
+    const imposition = { ...atDefaults.imposition, scaling_mode: 'fit' as const, fold_marks: true };
+    expect(isPagePaperAtDefaults({ ...atDefaults, layout, imposition })).toBe(true);
+    const imposition_defaults = { ...TEST_IMPOSITION_DEFAULTS, format: 'quarto' as const };
+    expect(isPagePaperAtDefaults({ ...atDefaults, imposition_defaults })).toBe(false);
+    expect(isPagePaperAtDefaults({
+      ...atDefaults, imposition_defaults, imposition: { ...atDefaults.imposition, format: 'quarto' },
+    })).toBe(true);
   });
 });
