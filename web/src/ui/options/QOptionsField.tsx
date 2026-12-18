@@ -184,6 +184,7 @@ export function QOptionsField<
             options={opts}
             disabled={disabled}
             testId={field.testId}
+            fitOptions={field.fitOptions}
             onChange={(next) => {
               const mapped = sentinel !== undefined && next === sentinel ? null : next;
               commitValue(mapped);

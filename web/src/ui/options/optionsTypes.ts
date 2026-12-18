@@ -153,6 +153,8 @@ export interface OptionsFieldDef<
   displayValue?: (value: number, values: V) => string;
   /** For `control: 'select'`, maps `null` / `undefined` spec values to this sentinel option value. */
   nullOptionValue?: string;
+  /** For `control: 'select'`, reserve the widest option's width, so a pick never resizes the field. */
+  fitOptions?: boolean;
   /** For `control: 'button'`, visible text inside the button (defaults to `label ?? id`). */
   buttonLabel?: string;
   /** For `control: 'button'`, optional leading icon. */
