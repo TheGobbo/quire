@@ -657,9 +657,14 @@ export async function exerciseWidows(page: Page, expectedPages?: readonly [numbe
   await follow('status-inspector-toggle');
   await follow('inspector-tab-widows');
   if (expectedPages) {
-    await expect(studio).toHaveAttribute('data-quire-widows', String(expectedPages.length));
+    // Other isolated lines can come before the facing pair; the pair sits next to each other.
+    const rows = page.getByTestId(/^widow-page-/);
+    await expect(rows.nth(expectedPages.length - 1)).toBeVisible();
+    const texts = await rows.allTextContents();
+    const first = texts.findIndex((text) => new RegExp(`\\b${expectedPages[0]}\\b`).test(text));
+    expect(first, `isolated lines ${texts.join(' | ')}`).toBeGreaterThanOrEqual(0);
     for (const [i, expected] of expectedPages.entries()) {
-      await expect(id(`widow-page-${i}`)).toContainText(String(expected));
+      await expect(id(`widow-page-${first + i}`)).toContainText(String(expected));
     }
   }
   // The unedited sample has earlier isolated lines. The guided pair is the same on a direct jump.

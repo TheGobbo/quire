@@ -11,6 +11,7 @@ mod override_scope;
 mod preview_pagination;
 mod printed_code;
 mod scripts_bidi;
+mod setting_refusals;
 mod structure;
 mod text_bounds;
 mod typst_literals;

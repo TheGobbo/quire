@@ -535,7 +535,7 @@ pub(super) struct SetTypographyMcpArgs {
     pub(super) volume_id: Option<u32>,
     #[serde(default)]
     pub(super) patch: Option<TypographyPatch>,
-    /// Preview page/blank impact without mutating.
+    /// Preview the impact only.
     #[serde(default)]
     pub(super) dry_run: Option<bool>,
     #[serde(default)]
@@ -550,6 +550,9 @@ pub(super) struct SetImpositionMcpArgs {
     pub(super) volume_id: Option<u32>,
     #[serde(default)]
     pub(super) patch: Option<ImpositionPatch>,
+    /// Reset paper, fold, page size and margins first.
+    #[serde(default)]
+    pub(super) reset_page_paper: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]

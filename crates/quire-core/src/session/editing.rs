@@ -23,14 +23,16 @@ use crate::images::{
     inspect_layout_artwork, measure_batch_dpi, resolve_asset, validate_and_decode_image_asset,
 };
 use crate::impose::{
-    PageSource, book_print_preflight, page_fit_fixes, plan_signatures_for_document,
+    ImpositionSpec, PageSource, book_print_preflight, page_fit_fixes, plan_signatures_for_document,
     upright_page_scale,
 };
 use crate::model::{
     AddedPagePosition, Asset, AssetId, BookLanguage, ChapterLabelWord, ChapterNumbers,
     ContractBounds, ImageSpec, LayoutSpec, LiteraryNode, NodeId, NodeKind, PageDirection,
     PhysicalBook, ProjectSource, QUIRE_VERSION, SourceKind, SourceWritingMode, TextDirection,
-    TrimPreset, Work, bounds::BOUNDS, is_cjk_traditionally_vertical_language,
+    TrimPreset, Work,
+    bounds::{BOUNDS, TEXT_BLOCK_MIN_MM},
+    is_cjk_traditionally_vertical_language,
     layout::default_toc_title_for_language,
 };
 use crate::structure::{
@@ -50,8 +52,8 @@ use crate::typeset::{
 };
 
 use super::{
-    HistoryScope, LiteraryMergeReport, LiterarySplitReport, MAX_READ_CHAPTER_BLOCKS, QuireSession,
-    StructureReport, TreeSnapshot, TrimPresetFit, VolumeSettingsView,
+    HistoryScope, LiteraryMergeReport, LiterarySplitReport, MAX_READ_CHAPTER_BLOCKS, MarginsHeld,
+    QuireSession, StructureReport, TreeSnapshot, TrimPresetFit, VolumeSettingsView,
     prune_occurrence_caption_overrides_for_node, remap_keep_with_next_after_delete,
     remap_occurrence_caption_overrides_after_delete, summarize_siblings,
 };
@@ -524,6 +526,7 @@ impl QuireSession {
                 }
             }
         }
+        let (page_floor_width_mm, page_floor_height_mm) = vol.layout.page_floor_mm();
         let mut layout = vol.layout.clone();
         // Show the same assignment as the typesetter without rewriting an older project.
         for item in layout.chapter_overrides.values_mut() {
@@ -553,6 +556,19 @@ impl QuireSession {
             artwork_diagnostics,
             toc_preview,
             bounds: ContractBounds::current(),
+            imposition_defaults: ImpositionSpec::default(),
+            page_paper_at_defaults: super::layout_ops::page_paper_at_defaults(project, vol),
+            page_floor_width_mm,
+            page_floor_height_mm,
+            margins_held: vol
+                .layout
+                .margins_held_for_text()
+                .filter(|&(h, v)| h || v)
+                .map(|(horizontal, vertical)| MarginsHeld {
+                    horizontal,
+                    vertical,
+                    text_mm: TEXT_BLOCK_MIN_MM,
+                }),
             effective_chapter_break_space_mm: effective_chapter_break_space_mm(&vol.layout),
             title_page_lines,
             end_page_lines,

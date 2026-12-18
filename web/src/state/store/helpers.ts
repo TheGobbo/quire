@@ -511,6 +511,18 @@ export function mergeTypographyPatch(
   incoming: TypographyPatch,
 ): TypographyPatch {
   const merged: TypographyPatch = { ...base, ...incoming };
+  // The core refuses fit_sheet next to a typed trim, so the later of the two picks wins.
+  // Dropping fit_sheet is enough for a trim: a typed trim already makes the page fixed.
+  if (incoming.page_size === 'fit_sheet') {
+    if (incoming.trim_width_mm === undefined) delete merged.trim_width_mm;
+    if (incoming.trim_height_mm === undefined) delete merged.trim_height_mm;
+  } else if (
+    incoming.page_size === undefined &&
+    base.page_size === 'fit_sheet' &&
+    (incoming.trim_width_mm !== undefined || incoming.trim_height_mm !== undefined)
+  ) {
+    delete merged.page_size;
+  }
   if (base.toc || incoming.toc) {
     merged.toc = { ...(base.toc ?? {}), ...(incoming.toc ?? {}) };
   }
@@ -617,6 +629,11 @@ export function applyOptimisticTypography(
 
   if (patch.trim_width_mm !== undefined) nextLayout.trim_width_mm = patch.trim_width_mm;
   if (patch.trim_height_mm !== undefined) nextLayout.trim_height_mm = patch.trim_height_mm;
+  if (patch.page_size !== undefined) {
+    nextLayout.page_size = patch.page_size;
+  } else if (patch.trim_width_mm !== undefined || patch.trim_height_mm !== undefined) {
+    nextLayout.page_size = 'fixed';
+  }
   if (patch.margin_inner_mm !== undefined) nextLayout.margin_inner_mm = patch.margin_inner_mm;
   if (patch.margin_outer_mm !== undefined) nextLayout.margin_outer_mm = patch.margin_outer_mm;
   if (patch.margin_top_mm !== undefined) nextLayout.margin_top_mm = patch.margin_top_mm;
@@ -813,6 +830,9 @@ export function applyOptimisticTypography(
     nextLayout.keep_with_next_blocks = nextKwn;
   }
 
+  // The core's page floor is the margins plus its text block, so it moves by what the margins
+  // move until the reply brings the core's own floor.
+  const curLayout = cur.layout;
   return {
     ...cur,
     title: nextTitle,
@@ -821,6 +841,12 @@ export function applyOptimisticTypography(
     toc: nextToc,
     layout: nextLayout,
     imposition: nextImp,
+    page_floor_width_mm: cur.page_floor_width_mm +
+      (nextLayout.margin_inner_mm + nextLayout.margin_outer_mm) -
+      (curLayout.margin_inner_mm + curLayout.margin_outer_mm),
+    page_floor_height_mm: cur.page_floor_height_mm +
+      (nextLayout.margin_top_mm + nextLayout.margin_bottom_mm) -
+      (curLayout.margin_top_mm + curLayout.margin_bottom_mm),
   };
 }
 
@@ -899,6 +925,7 @@ export function applyOptimisticImposition(
 const STRUCTURE_AFFECTING_TYPO_KEYS = new Set<keyof TypographyPatch>([
   'trim_width_mm',
   'trim_height_mm',
+  'page_size',
   'margin_inner_mm',
   'margin_outer_mm',
   'margin_top_mm',

@@ -215,3 +215,12 @@ it('keeps a newer field visible when a previous section reports a refusal', asyn
   expect(modal()?.kind).toBe('bookOptions');
   expect(control('input-toc-title').value).toBe('Still typing');
 });
+
+it('cancels a pending Close when the paper is turned', async () => {
+  const { modal, release, close } = await open(routes[0]);
+  await click('options-section-layout');
+  await click(close);
+  await click('sheet-orientation-portrait-dialog');
+  await release();
+  expect(modal()?.kind).toBe('imposeOptions');
+});

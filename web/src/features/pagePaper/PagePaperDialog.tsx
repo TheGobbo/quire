@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import type {
   ImpositionPatch,
   ImpositionPreviewQuery,
@@ -13,19 +13,21 @@ import { useSheetPicks } from '@/features/imposeOptions/sheetFields';
 import { useImpositionPreview } from '@/features/imposeOptions/useImpositionPreview';
 import { useAssetObjectUrl } from '@/features/useAssetObjectUrl';
 import { useI18n } from '@/i18n';
-import { useStudioShallow } from '@/state/studioStore';
+import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import {
+  flushFocusedNumberInput,
   normalizeLinkParts,
   type OptionsPreviewRenderContext,
   QOptionsDialog,
 } from '@/ui';
 import { BookOpen, RotateCcw, SheetFold } from '@/ui/icons';
 import {
-  buildPagePaperResetPatch,
   buildPagePaperSections,
-  isPagePaperAtDefaults,
+  FIT_PAGE_SIZE,
   matchedTrimPreset,
   PAGE_PAPER_PARTS,
+  type PageSizePick,
+  pagePaperBounds,
   type PagePaperPart,
   type PagePaperValues,
   type PagePaperView,
@@ -98,6 +100,7 @@ export function PagePaperDialog() {
     setPagePaperOpen,
     updateTypography,
     updateImposition,
+    resetPagePaper,
   } = useStudioShallow((s) => ({
     open: s.activeModal?.kind === 'pagePaper',
     projectGen: s.projectGen,
@@ -110,6 +113,7 @@ export function PagePaperDialog() {
     setPagePaperOpen: s.setPagePaperOpen,
     updateTypography: s.updateTypography,
     updateImposition: s.updateImposition,
+    resetPagePaper: s.resetPagePaper,
   }));
 
   const imp = volumeSettings?.imposition;
@@ -118,7 +122,10 @@ export function PagePaperDialog() {
     (patch: ImpositionPatch) => void updateImposition(patch),
     [updateImposition],
   );
-  const sheetPicks = useSheetPicks(imp, patchImposition);
+  const storeApi = useStudioStoreApi();
+  const readSheet = useCallback(() => storeApi.getState().volumeSettings?.imposition, [storeApi]);
+  const sheetPicks = useSheetPicks(imp, patchImposition, readSheet);
+  const resetPending = useRef(false);
   // Custom shows the width and height of a preset size while the page size stays the one it was
   // chosen at, in the same book: an undo or any other change of size ends it, as on the sheet.
   const [customTrim, setCustomTrim] = useState<{
@@ -172,15 +179,24 @@ export function PagePaperDialog() {
     customSheetForced: sheetPicks.customSheetForced,
     onSelectSheetPreset: sheetPicks.onSelectSheetPreset,
     onSelectOrientation: sheetPicks.onSelectOrientation,
-    onSelectTrim: (preset: TrimPreset | 'custom') => {
-      if (preset === 'custom') {
+    onSelectTrim: (pick: PageSizePick) => {
+      if (pick === 'custom') {
         setCustomTrim({ projectGen, volumeId: activeVolumeId, preset: trimPreset });
         return;
       }
       setCustomTrim(null);
-      const size = volumeSettings.trim_presets.find((p) => p.preset === preset);
+      if (pick === FIT_PAGE_SIZE) {
+        void updateTypography({ page_size: 'fit_sheet' });
+        return;
+      }
+      const size = volumeSettings.trim_presets.find((p) => p.preset === pick);
       if (size) void updateTypography({ trim_width_mm: size.width_mm, trim_height_mm: size.height_mm });
     },
+    pageFloor: {
+      width_mm: volumeSettings.page_floor_width_mm,
+      height_mm: volumeSettings.page_floor_height_mm,
+    },
+    marginsHeld: volumeSettings.margins_held ?? null,
   });
 
   const values: PagePaperValues = {
@@ -194,6 +210,7 @@ export function PagePaperDialog() {
     margin_outer_mm: layout.margin_outer_mm,
     margin_top_mm: layout.margin_top_mm,
     margin_bottom_mm: layout.margin_bottom_mm,
+    page_size: layout.page_size,
   };
 
   const handleChange = (patch: Partial<PagePaperValues>) => {
@@ -207,7 +224,7 @@ export function PagePaperDialog() {
     if (Object.keys(typography).length) void updateTypography(typography);
   };
 
-  const bounds = { ...volumeSettings.bounds.imposition, ...volumeSettings.bounds.layout };
+  const bounds = pagePaperBounds(volumeSettings);
 
   const renderSheet = (ctx: PagePaperContext) => {
     const shown: ImposeOptionsFormValues = {
@@ -318,12 +335,22 @@ export function PagePaperDialog() {
         reset: {
           label: t('bookOpt.resetDefaults'),
           icon: <RotateCcw size={13} />,
-          atDefaults: isPagePaperAtDefaults(values, volumeSettings.bounds),
+          atDefaults: volumeSettings.page_paper_at_defaults,
           testId: 'page-paper-reset',
-          onReset: () => {
-            sheetPicks.clearCustom();
-            setCustomTrim(null);
-            handleChange(buildPagePaperResetPatch(volumeSettings.bounds));
+          onReset: async () => {
+            // One reset at a time. A size or margin still being typed is saved first: some
+            // browsers keep focus in the field when a button is pressed, and its later blur
+            // would write the typed value over the reset.
+            if (resetPending.current) return;
+            resetPending.current = true;
+            try {
+              flushFocusedNumberInput(document.activeElement?.closest('[role="dialog"]') ?? null);
+              if (!(await resetPagePaper())) return;
+              sheetPicks.clearCustom();
+              setCustomTrim(null);
+            } finally {
+              resetPending.current = false;
+            }
           },
         },
         closeLabel: t('common.close'),

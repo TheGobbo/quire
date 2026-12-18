@@ -1,7 +1,6 @@
 import { useCallback, useState } from 'react';
 import { inchesFromMm, matchedSheetPresetId, SHEET_PRESETS } from '@/client/sheetPresets';
 import type {
-  ContractBounds,
   ImpositionFormat,
   ImpositionPatch,
   ImpositionSpec,
@@ -9,11 +8,12 @@ import type {
 } from '@/client/types';
 import { pageFitLine } from '@/features/printSummary';
 import type { I18nContextValue } from '@/i18n';
-import type {
-  OptionsFieldDef,
-  OptionsViewResolver,
-  QSegmentedOption,
-  QSelectOption,
+import {
+  flushFocusedNumberInput,
+  type OptionsFieldDef,
+  type OptionsViewResolver,
+  type QSegmentedOption,
+  type QSelectOption,
 } from '@/ui';
 
 export type SheetFieldValues = Pick<
@@ -25,6 +25,29 @@ export type SheetFieldValues = Pick<
 export type SheetFieldPart = 'sheet' | 'format';
 
 type Orientation = 'portrait' | 'landscape';
+
+type SheetSize = Pick<ImpositionSpec, 'sheet_width_mm' | 'sheet_height_mm'>;
+
+/**
+ * The paper turned to `orientation`. A sheet width or height still being typed inside `root` is
+ * saved first: some browsers keep focus in the field when a button is pressed, so the turn would
+ * otherwise drop it. `readSheet` then reads the paper with that size saved. The Impose ribbon and
+ * both dialogs turn the paper through this.
+ */
+export function turnSheet(
+  orientation: Orientation,
+  root: Element | null,
+  readSheet: () => SheetSize,
+): ImpositionPatch {
+  flushFocusedNumberInput(root);
+  const { sheet_width_mm: w, sheet_height_mm: h } = readSheet();
+  const short = Math.min(w, h);
+  const long = Math.max(w, h);
+  return {
+    sheet_width_mm: orientation === 'portrait' ? short : long,
+    sheet_height_mm: orientation === 'portrait' ? long : short,
+  };
+}
 
 export interface SheetFieldsContext<V extends SheetFieldValues, TView extends string> {
   t: I18nContextValue['t'];
@@ -166,23 +189,15 @@ export function buildSheetFields<V extends SheetFieldValues, TView extends strin
   ];
 }
 
-/** The paper and fold a new book starts with, for the Reset of each dialog that shows them. */
-export function buildSheetResetPatch(bounds: ContractBounds['imposition']) {
-  return {
-    sheet_width_mm: bounds.sheet_width_mm.default,
-    sheet_height_mm: bounds.sheet_height_mm.default,
-    // mirrors crates/quire-core/src/model/imposition.rs (ImpositionSpec::default)
-    format: 'folio',
-  } as const satisfies ImpositionPatch;
-}
-
 /**
  * The sheet size and orientation picks behind `buildSheetFields`. Picking Custom shows the
  * current size's width and height until the paper changes; `onPatch` writes a new paper.
+ * `readSheet` reads the paper as saved, so a turn sees a size its field saved a moment before.
  */
 export function useSheetPicks(
   imp: SheetFieldValues | undefined,
   onPatch: (patch: ImpositionPatch) => void,
+  readSheet: () => SheetSize | undefined,
 ) {
   const [editedPreset, setEditedPreset] = useState<string | null>(null);
   const sheetPreset = imp ? matchedSheetPresetId(imp) : null;
@@ -208,14 +223,10 @@ export function useSheetPicks(
 
   const onSelectOrientation = useCallback(
     (orientation: Orientation, values: SheetFieldValues) => {
-      const short = Math.min(values.sheet_width_mm, values.sheet_height_mm);
-      const long = Math.max(values.sheet_width_mm, values.sheet_height_mm);
-      onPatch({
-        sheet_width_mm: orientation === 'portrait' ? short : long,
-        sheet_height_mm: orientation === 'portrait' ? long : short,
-      });
+      const dialog = document.activeElement?.closest('[role="dialog"]') ?? null;
+      onPatch(turnSheet(orientation, dialog, () => readSheet() ?? values));
     },
-    [onPatch],
+    [onPatch, readSheet],
   );
 
   return {

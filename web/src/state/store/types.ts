@@ -779,6 +779,11 @@ export interface StudioActions {
   ) => Promise<boolean>;
   stageImposition: (patch: ImpositionPatch) => void;
   updateImposition: (patch: ImpositionPatch, onInvalid?: (message: string) => void) => Promise<boolean>;
+  /**
+   * Puts the paper, fold, sheet margin, page size and margins back to a new book's in one core
+   * command and one undo step. True once the core confirmed it.
+   */
+  resetPagePaper: () => Promise<boolean>;
   compileActiveVolume: (opts?: { preservePage?: boolean }) => Promise<BookDiagnostics | null>;
   imposeActiveVolume: () => Promise<RenderedSheets | null>;
   downloadSignaturePdf: (signatureIndex: number) => Promise<void>;

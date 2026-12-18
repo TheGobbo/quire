@@ -358,7 +358,7 @@ export function CommandPalette() {
         label: t('pagePaper.pageSize'),
         group: gPagePaper,
         hint: t('palette.cmd.trim.hint'),
-        keywords: 'trim size page size a5 trade pocket royal custom mm width height page dimensions',
+        keywords: 'trim size page size fit paper fold a5 trade pocket royal custom mm width height page dimensions',
         requiresBook: true,
         requiresCapability: 'can_typeset',
         run: () => goPagePaper('[data-testid="select-trim-preset-dialog"]', t('pagePaper.pageSize')),

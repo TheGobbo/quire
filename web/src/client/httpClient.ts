@@ -117,8 +117,14 @@ async function request(input: string, init?: RequestInit): Promise<Response> {
   }
 }
 
+/** Imposition fields that move the typeset page: a Fit page follows the paper, fold and sheet margin. */
+const PAGE_MOVING_IMPOSITION_KEYS = [
+  'sheet_width_mm', 'sheet_height_mm', 'format', 'sheet_margin_mm', 'page_direction',
+] as const;
+
 // A successful HTTP status alone cannot confirm a write. Native JSON routes
 // return objects or arrays, with a second JSON document inside MCP tool text.
+
 async function readReply<T>(source: Response | string): Promise<T> {
   let value: unknown;
   try {
@@ -669,8 +675,11 @@ export class LocalHttpQuireClient implements QuireClient {
         if (args.memory_profile === 'low_memory') this.invalidateCompiledUrls();
         break;
       case 'set_imposition': {
+        // These change the typeset book like a page size or margin edit; so does a reset.
         const patch = args.patch as Record<string, unknown> | undefined;
-        if (patch?.page_direction !== undefined) this.invalidateCompiledUrls(args.volume_id);
+        const movesPage = args.reset_page_paper === true ||
+          PAGE_MOVING_IMPOSITION_KEYS.some((k) => patch?.[k] !== undefined);
+        if (movesPage) this.invalidateCompiledUrls(args.volume_id);
         break;
       }
       default:
@@ -1249,6 +1258,10 @@ export class LocalHttpQuireClient implements QuireClient {
 
   async setImposition(volumeId: number, patch: ImpositionPatch): Promise<VolumeSettingsView> {
     return this.callTool<VolumeSettingsView>('set_imposition', { volume_id: volumeId, patch });
+  }
+
+  async resetPagePaper(volumeId: number): Promise<VolumeSettingsView> {
+    return this.callTool<VolumeSettingsView>('set_imposition', { volume_id: volumeId, reset_page_paper: true });
   }
 
   async previewImposition(

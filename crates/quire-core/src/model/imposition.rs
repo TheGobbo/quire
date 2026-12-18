@@ -12,7 +12,7 @@ use super::bounds::{BOUNDS, SHEET_HEIGHT_DEFAULT_MM, SHEET_WIDTH_DEFAULT_MM};
 #[cfg(not(verus_keep_ghost))]
 use super::page_range::PageRangeSegment;
 #[cfg(not(verus_keep_ghost))]
-use crate::error::{RangeUnit, SpecError};
+use crate::error::{RangeUnit, RoomShortfall, SpecError};
 
 pub const MAX_SHEETS_PER_SIGNATURE: usize = 64;
 pub const MAX_CUSTOM_SIGNATURES: usize = 512;
@@ -437,6 +437,15 @@ pub struct ImpositionSpec {
     /// Quarter turn applied to imported PDF source pages before placement (ignored for EPUB).
     #[cfg_attr(not(verus_keep_ghost), serde(default))]
     pub source_rotation: SourceRotation,
+    /// Sheet orientation the calibration offsets were set on (`true` = portrait). Absent while
+    /// the sheet is not calibrated, or when it was calibrated before Quire recorded this.
+    #[cfg_attr(
+        not(verus_keep_ghost),
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    #[cfg_attr(feature = "schemars", schemars(skip))]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub calibrated_portrait: Option<bool>,
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -461,6 +470,48 @@ impl ImpositionSpec {
             (self.sheet_height_mm / rows as f64 - m).max(1.0)
         };
         (avail_w, avail_h)
+    }
+
+    /// Whether the sheet is taller than it is wide.
+    pub fn is_portrait(&self) -> bool {
+        self.sheet_height_mm > self.sheet_width_mm
+    }
+
+    /// The same sheet turned a quarter.
+    pub fn turned(&self) -> Self {
+        Self {
+            sheet_width_mm: self.sheet_height_mm,
+            sheet_height_mm: self.sheet_width_mm,
+            ..self.clone()
+        }
+    }
+
+    /// Whether the printer corrections differ from zero. The offsets stay as entered when the
+    /// sheet turns, since printer drivers rotate landscape pages in different ways.
+    pub fn is_calibrated(&self) -> bool {
+        self.back_offset_x_mm != 0.0 || self.back_offset_y_mm != 0.0
+    }
+
+    /// Keeps `calibrated_portrait` on the orientation the offsets were measured on, after a
+    /// change from `before`. Offsets just set record the current orientation; a sheet that turns
+    /// with offsets but no record keeps the orientation it turned from.
+    pub(crate) fn record_calibration(&mut self, before: &Self, offsets_set: bool) {
+        self.calibrated_portrait = if !self.is_calibrated() {
+            None
+        } else if offsets_set {
+            Some(self.is_portrait())
+        } else if self.calibrated_portrait.is_none() && self.is_portrait() != before.is_portrait() {
+            Some(before.is_portrait())
+        } else {
+            self.calibrated_portrait
+        };
+    }
+
+    /// The orientation the sheet was calibrated on (`true` = portrait), while the sheet has
+    /// turned away from it.
+    pub fn calibration_turned_from(&self) -> Option<bool> {
+        self.calibrated_portrait
+            .filter(|&portrait| self.is_calibrated() && portrait != self.is_portrait())
     }
 
     /// Whether the back PDF page must be pre-rotated 180° to come out upright after the printer's duplex flip.
@@ -518,11 +569,22 @@ impl ImpositionSpec {
         } else {
             self.sheet_height_mm / rows as f64
         };
-        if self.sheet_margin_mm >= min_cell_w.min(min_cell_h) - 5.0 {
-            return Err(SpecError::Settings(format!(
-                "sheet_margin_mm ({:.1} mm) leaves too little printable cell space on a {:.1}×{:.1} mm sheet",
-                self.sheet_margin_mm, self.sheet_width_mm, self.sheet_height_mm
-            )));
+        let margin_limit = min_cell_w.min(min_cell_h) - 5.0;
+        if self.sheet_margin_mm >= margin_limit {
+            return Err(SpecError::Room(RoomShortfall::SheetMargin {
+                fields: [
+                    "sheet_margin_mm",
+                    "format",
+                    "sheet_width_mm",
+                    "sheet_height_mm",
+                ]
+                .map(String::from)
+                .to_vec(),
+                value_mm: self.sheet_margin_mm,
+                max_mm: (((margin_limit * 10.0).ceil() - 1.0) / 10.0).max(0.0),
+                sheet_width_mm: self.sheet_width_mm,
+                sheet_height_mm: self.sheet_height_mm,
+            }));
         }
         self.sewing_marks.validate()?;
         b.front_flyleaves
@@ -573,6 +635,7 @@ impl Default for ImpositionSpec {
             back_flyleaves: 0,
             page_range: None,
             source_rotation: SourceRotation::None,
+            calibrated_portrait: None,
         }
     }
 }

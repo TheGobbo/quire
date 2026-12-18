@@ -143,6 +143,7 @@ fn is_imposition_dependent_warning(code: WarningCode) -> bool {
             | WarningCode::UniformSignaturePadding
             | WarningCode::EmptySignaturePass
             | WarningCode::SheetOrientationMismatch
+            | WarningCode::CalibrationSheetTurned
             | WarningCode::PagesScaledDown
             | WarningCode::SpineThick
             | WarningCode::InnerGutterNarrow
@@ -766,6 +767,30 @@ pub(crate) fn analyze_document_with_sources(
             book.layout.margin_top_mm,
             book.layout.margin_bottom_mm,
             5.0,
+        ));
+    }
+    let measure_em =
+        (book.layout.trim_width_mm - book.layout.margin_inner_mm - book.layout.margin_outer_mm)
+            * crate::model::MM_TO_PT
+            / book.layout.font_size_pt;
+    // The warning is about word gaps in justified lines of a spaced script.
+    if book.layout.justify
+        && !work
+            .language_for(&book.layout)
+            .is_some_and(crate::typeset::is_cjk_language)
+        && measure_em < crate::policy::NARROW_MEASURE_MIN_EM
+    {
+        structured_warnings.push(StructuredWarning::narrow_text_column(
+            measure_em,
+            crate::policy::NARROW_MEASURE_MIN_EM,
+            book.layout.font_size_pt,
+        ));
+    }
+    if let Some((horizontal, vertical)) = book.layout.margins_held_for_text()
+        && (horizontal || vertical)
+    {
+        structured_warnings.push(StructuredWarning::margins_held_for_text(
+            horizontal, vertical,
         ));
     }
     for node in nodes {

@@ -127,6 +127,20 @@ export function warningActionsFor(
       const edges = warn.detail?.kind === 'outer_margins_narrow' ? narrowMarginEdges(warn.detail) : MARGIN_EDGES;
       return guided(...edges.map((edge) => pagePaper(t(fields[edge][0]), fields[edge][1])));
     }
+    case 'narrow_text_column':
+      return guided(
+        typesetControl(t('errors.field.fontSize'), 'input-font-size'),
+        pagePaper(t('pagePaper.margins'), 'input-margin-inner-dialog'),
+      );
+    case 'margins_held_for_text': {
+      const held = warn.detail?.kind === 'margins_held_for_text' ? warn.detail : null;
+      return guided(pagePaper(
+        t('pagePaper.margins'),
+        held && !held.horizontal ? 'input-margin-top-dialog' : 'input-margin-inner-dialog',
+      ));
+    }
+    case 'calibration_sheet_turned':
+      return guided(imposeOption(t('inspector.actCheckSheet'), 'impose-options-calibration'));
     case 'mixed_page_sizes':
       return guided(imposeOption(t('impose.scalingMode'), 'select-scaling-mode'));
     case 'vertical_writing_fallback':
@@ -593,6 +607,8 @@ const SHEET_IMPOSITION_ONLY_WARNING_CODES: Record<WarningCode, boolean> = {
   pages_scaled_down: true,
   inner_gutter_narrow: false,
   outer_margins_narrow: false,
+  narrow_text_column: false,
+  margins_held_for_text: false,
   missing_glyphs: false,
   creep_excessive: true,
   page_range_applied: true,
@@ -601,6 +617,7 @@ const SHEET_IMPOSITION_ONLY_WARNING_CODES: Record<WarningCode, boolean> = {
   uniform_signature_padding: true,
   empty_signature_pass: true,
   sheet_orientation_mismatch: true,
+  calibration_sheet_turned: true,
   spine_thick: false,
   collation_marks_dense: true,
   collation_marks_obscured: true,

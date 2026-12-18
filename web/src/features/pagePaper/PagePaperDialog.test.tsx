@@ -28,7 +28,14 @@ async function mount() {
   });
   vi.mocked(client.setTypography).mockImplementation(async (_volume, patch) => {
     const saved = applyOptimisticTypography(store.getState().volumeSettings!, patch);
-    return { ...saved, state_version: saved.state_version + 1 };
+    // The core reports the smallest page the margins leave its 20 mm text block on.
+    const { layout } = saved;
+    return {
+      ...saved,
+      page_floor_width_mm: layout.margin_inner_mm + layout.margin_outer_mm + 20,
+      page_floor_height_mm: layout.margin_top_mm + layout.margin_bottom_mm + 20,
+      state_version: saved.state_version + 1,
+    };
   });
   await store.getState().connectClient();
   await store.getState().importManuscript(makeFile('book.md', '# Chapter\n\nText'));
@@ -202,10 +209,24 @@ it('offers the fold guides on the sheet, off at each opening, and no other sheet
   expect(guides()).toBeNull();
 });
 
-it('resets the paper, fold, page size and margins to the core defaults and nothing else', async () => {
-  const { store, byId, load } = await mount();
+it('stops the page size at the smallest page the margins allow', async () => {
+  const { store, byId, load, type } = await mount();
   const settings = () => store.getState().volumeSettings!;
-  const { imposition: impBounds, layout: layoutBounds } = settings().bounds;
+  await load({ trim_width_mm: 120, trim_height_mm: 200, margin_inner_mm: 37, margin_outer_mm: 37 });
+  expect(settings().page_floor_width_mm).toBe(94);
+  expect(byId('page-floor-note')).toBeNull();
+  // A size below the floor stops at it instead of reaching the core as a refused page.
+  await type('input-trim-width-dialog', 93);
+  expect(settings().layout.trim_width_mm).toBe(94);
+  expect(byId('page-floor-note')!.textContent).toBe('Smallest page for these margins: 94 mm.');
+  await type('input-trim-width-dialog', 95);
+  expect(settings().layout.trim_width_mm).toBe(95);
+  expect(byId('page-floor-note')).toBeNull();
+});
+
+it('resets page and paper with one core command', async () => {
+  const { store, client, byId, load } = await mount();
+  const settings = () => store.getState().volumeSettings!;
   const fontSize = settings().layout.font_size_pt + 1;
   await load({
     trim_width_mm: 150, trim_height_mm: 200, font_size_pt: fontSize,
@@ -214,29 +235,93 @@ it('resets the paper, fold, page size and margins to the core defaults and nothi
   await act(async () => void store.getState().updateImposition({
     sheet_width_mm: 420, sheet_height_mm: 297, format: 'quarto', duplex_mode: 'manual_duplex',
   }));
+  // What the core's reset returns: a new book's sheet, fold and margins on a Fit page.
+  vi.mocked(client.resetPagePaper).mockImplementation(async () => {
+    const current = store.getState().volumeSettings!;
+    const { layout: bounds } = current.bounds;
+    const defaults = current.imposition_defaults;
+    return {
+      ...current,
+      imposition: {
+        ...current.imposition,
+        sheet_width_mm: defaults.sheet_width_mm,
+        sheet_height_mm: defaults.sheet_height_mm,
+        format: defaults.format,
+        sheet_margin_mm: defaults.sheet_margin_mm,
+      },
+      layout: {
+        ...current.layout,
+        page_size: 'fit_sheet',
+        trim_width_mm: 148.5,
+        trim_height_mm: 210,
+        margin_inner_mm: bounds.margin_inner_mm.default,
+        margin_outer_mm: bounds.margin_outer_mm.default,
+        margin_top_mm: bounds.margin_top_mm.default,
+        margin_bottom_mm: bounds.margin_bottom_mm.default,
+      },
+      page_paper_at_defaults: true,
+      state_version: current.state_version + 1,
+    };
+  });
+  vi.mocked(client.setTypography).mockClear();
+  vi.mocked(client.setImposition).mockClear();
   const reset = () => byId('page-paper-reset')!;
   const resetDone = () => reset().getAttribute('aria-disabled') === 'true';
   expect(resetDone()).toBe(false);
 
   await act(async () => reset().click());
-  await vi.waitFor(() => {
-    expect(store.getState().typographyPending).toBe(false);
-    expect(settings().imposition.format).toBe('folio');
-  });
-  expect(settings().imposition).toMatchObject({
-    sheet_width_mm: impBounds.sheet_width_mm.default,
-    sheet_height_mm: impBounds.sheet_height_mm.default,
-    duplex_mode: 'manual_duplex',
-  });
-  for (const key of [
-    'trim_width_mm', 'trim_height_mm', 'margin_inner_mm', 'margin_outer_mm', 'margin_top_mm', 'margin_bottom_mm',
-  ] as const) {
-    expect(settings().layout[key], key).toBe(layoutBounds[key].default);
-  }
+  await vi.waitFor(() => expect(settings().layout.page_size).toBe('fit_sheet'));
+  expect(client.resetPagePaper).toHaveBeenCalledTimes(1);
+  expect(client.resetPagePaper).toHaveBeenCalledWith(1);
+  expect(client.setTypography).not.toHaveBeenCalled();
+  expect(client.setImposition).not.toHaveBeenCalled();
+  expect(settings().imposition).toMatchObject({ format: 'folio', duplex_mode: 'manual_duplex' });
   expect(settings().layout.font_size_pt).toBe(fontSize);
   expect(resetDone()).toBe(true);
+  expect(byId<HTMLElement>('select-trim-preset-dialog')!.textContent).toContain('Fit paper & fold');
+
+  // A refused reset reports false, so the dialog keeps its picks.
+  vi.mocked(client.resetPagePaper).mockRejectedValueOnce(new Error('refused'));
+  let ok: boolean | undefined;
+  await act(async () => {
+    ok = await store.getState().resetPagePaper();
+  });
+  expect(ok).toBe(false);
+  expect(client.resetPagePaper).toHaveBeenCalledTimes(2);
 });
 
+it('saves a margin still being typed before the reset, and resets once while one is pending', async () => {
+  const { store, client, byId, load } = await mount();
+  const settings = () => store.getState().volumeSettings!;
+  await load({ margin_inner_mm: 21 });
+  const waiting: (() => void)[] = [];
+  vi.mocked(client.resetPagePaper).mockImplementation(async () => {
+    await new Promise<void>((resolve) => waiting.push(resolve));
+    const current = store.getState().volumeSettings!;
+    const inner = current.bounds.layout.margin_inner_mm.default;
+    return { ...current, layout: { ...current.layout, margin_inner_mm: inner }, state_version: current.state_version + 1 };
+  });
+  vi.mocked(client.setTypography).mockClear();
+  const inner = byId<HTMLInputElement>('input-margin-inner-dialog')!;
+  // Some browsers leave focus in the field when a button is clicked, so no blur saves it first.
+  await act(async () => {
+    inner.focus();
+    setInputValue(inner, '30');
+  });
+  await act(async () => byId('page-paper-reset')!.click());
+  await act(async () => byId('page-paper-reset')!.click());
+  await vi.waitFor(() => expect(waiting.length).toBeGreaterThan(0));
+  expect(vi.mocked(client.setTypography).mock.calls.map((call) => call[1])).toEqual([{ margin_inner_mm: 30 }]);
+  await act(async () => {
+    for (const resolve of waiting) resolve();
+    await vi.waitFor(() => expect(settings().layout.margin_inner_mm).not.toBe(30));
+  });
+  await act(async () => inner.blur());
+  await vi.waitFor(() => expect(store.getState().typographyPending).toBe(false));
+  expect(client.resetPagePaper).toHaveBeenCalledTimes(1);
+  expect(client.setTypography).toHaveBeenCalledTimes(1);
+  expect(settings().layout.margin_inner_mm).toBe(settings().bounds.layout.margin_inner_mm.default);
+});
 
 it('shows Custom for a preset page size only while that size stays', async () => {
   const { byId, load } = await mount();
@@ -263,4 +348,19 @@ it('shows Custom for a preset page size only while that size stays', async () =>
   // And back to the first size: Custom was for the earlier visit.
   await load({ trim_width_mm: 148, trim_height_mm: 210 });
   expect(customShown()).toBe(false);
+});
+
+it('keeps the typed sheet size when the orientation flips before the field is left', async () => {
+  const { store, byId } = await mount();
+  const settings = () => store.getState().volumeSettings!;
+  await act(async () => void store.getState().updateImposition({ sheet_width_mm: 300, sheet_height_mm: 200 }));
+  const width = byId<HTMLInputElement>('input-sheet-width-dialog')!;
+  // Some browsers leave focus in the field when a button is clicked, so no blur saves it first.
+  await act(async () => {
+    width.focus();
+    setInputValue(width, '320');
+  });
+  await act(async () => byId('sheet-orientation-portrait-dialog')!.click());
+  await vi.waitFor(() => expect(store.getState().impositionPending).toBe(false));
+  expect(settings().imposition).toMatchObject({ sheet_width_mm: 200, sheet_height_mm: 320 });
 });

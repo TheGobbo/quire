@@ -369,6 +369,7 @@ export function createMockClient(
       book_pages: [],
     }),
     setImposition: async () => currentSettings,
+    resetPagePaper: async () => currentSettings,
     inspectImages: async () => [],
     configureImage: async () => ({ ...makeTestImageDiagnostic(), caption_override: null }),
     setImageDpiCaps: async () => ({ eligible: 0, changed: 0 }),

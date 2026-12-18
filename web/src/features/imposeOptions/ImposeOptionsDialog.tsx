@@ -11,7 +11,7 @@ import { useDirtyGuard, useDirtyState } from '@/features/useDirtyGuard';
 import { useOptionDrafts } from '@/features/useOptionDrafts';
 import { useI18n } from '@/i18n';
 import { holdsOutputButtons, selectCurrentSheets, suspendedModalOf } from '@/state/store/helpers';
-import { useStudioSelector, useStudioShallow } from '@/state/studioStore';
+import { useStudioSelector, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import { QOptionsDialog, type QDialogActions, useBlurCommitField } from '@/ui';
 import { RotateCcw } from '@/ui/icons';
 import {
@@ -158,11 +158,20 @@ export function ImposeOptionsDialog() {
   const [creepPick, setCreepPick] = useState<{ format: ImpositionFormat; view: CreepView } | null>(
     null,
   );
-  // A new paper leaves the inner sheet: its pages may land elsewhere.
-  const sheetPicks = useSheetPicks(imp, (patch) => {
-    setInnerSheet(false);
-    void updateImposition(patch);
-  });
+  const { flush, fieldOptions, invalidate } = useOptionDrafts('imposeOptions');
+  // A new paper leaves the inner sheet: its pages may land elsewhere. Like every edit, it cancels
+  // a Close still waiting on a write.
+  const storeApi = useStudioStoreApi();
+  const readSheet = useCallback(() => storeApi.getState().volumeSettings?.imposition, [storeApi]);
+  const sheetPicks = useSheetPicks(
+    imp,
+    (patch) => {
+      invalidate();
+      setInnerSheet(false);
+      void updateImposition(patch);
+    },
+    readSheet,
+  );
   const [resetNonce, setResetNonce] = useState(0);
 
   // Ruler calculator state for Paper caliper sub-settings (linked both ways to `caliperMm`).
@@ -227,7 +236,6 @@ export function ImposeOptionsDialog() {
   // PDF counts and page boxes come from the session. For manuscripts send the count before filtering.
   const logicalPages = pdf ? null : diagnostics?.total_pages ?? vol?.estimated_pages ?? null;
 
-  const { flush, fieldOptions, invalidate } = useOptionDrafts('imposeOptions');
   const fallbackFieldError = t('errors.invalidSettings');
   const customSigsError = (raw: string) =>
     bounds ? parseCustomSigDraft(raw, bounds.sheets_per_signature, t).error : null;
@@ -511,7 +519,7 @@ export function ImposeOptionsDialog() {
   };
 
   const hasTextDraft = customSigsField.draft !== null || pageRangeField.draft !== null;
-  const atDefaults = !hasTextDraft && isImposeOptionsAtDefaults(imp, caliperMm, bounds);
+  const atDefaults = !hasTextDraft && isImposeOptionsAtDefaults(imp, caliperMm, volumeSettings.imposition_defaults, bounds);
 
   const format = imp.format ?? 'folio';
   const defaultCreepView: CreepView = format === 'folio' ? 'edge' : 'sheet';
@@ -659,7 +667,7 @@ export function ImposeOptionsDialog() {
           onReset: () => {
             cancelPendingTextDrafts();
             setResetNonce((n) => n + 1);
-            void updateImposition(buildImposeDialogResetPatch(bounds));
+            void updateImposition(buildImposeDialogResetPatch(volumeSettings.imposition_defaults, bounds));
           },
         },
         closeLabel: t('common.close'),

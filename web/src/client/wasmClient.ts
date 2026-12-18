@@ -1287,7 +1287,11 @@ export class WasmWorkerQuireClient implements QuireClient {
   }
 
   setImposition(volumeId: number, patch: ImpositionPatch): Promise<VolumeSettingsView> {
-    return this.command({ set_imposition: { volume_id: volumeId, patch } });
+    return this.command({ set_imposition: { volume_id: volumeId, patch, reset_page_paper: false } });
+  }
+
+  resetPagePaper(volumeId: number): Promise<VolumeSettingsView> {
+    return this.command({ set_imposition: { volume_id: volumeId, patch: {}, reset_page_paper: true } });
   }
 
   previewImposition(

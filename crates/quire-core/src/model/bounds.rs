@@ -14,7 +14,8 @@ use super::layout::MAX_IMAGE_CAPTION_CHARS;
 // ---- Layout & Book Options bounds ----
 pub const TRIM_WIDTH_MIN_MM: f64 = 50.0;
 pub const TRIM_WIDTH_MAX_MM: f64 = 500.0;
-pub const TRIM_WIDTH_DEFAULT_MM: f64 = 148.0;
+/// Half the width of the default A4 landscape sheet: the page a new book's Folio fits.
+pub const TRIM_WIDTH_DEFAULT_MM: f64 = 148.5;
 
 pub const TRIM_HEIGHT_MIN_MM: f64 = 50.0;
 pub const TRIM_HEIGHT_MAX_MM: f64 = 600.0;
@@ -27,6 +28,8 @@ pub const MARGIN_INNER_DEFAULT_MM: f64 = 18.0;
 pub const MARGIN_OUTER_DEFAULT_MM: f64 = 14.0;
 pub const MARGIN_TOP_DEFAULT_MM: f64 = 16.0;
 pub const MARGIN_BOTTOM_DEFAULT_MM: f64 = 18.0;
+/// Text block width and height that opposite margins must leave on the page.
+pub const TEXT_BLOCK_MIN_MM: f64 = 20.0;
 
 pub const FONT_SIZE_MIN_PT: f64 = 4.0;
 pub const FONT_SIZE_MAX_PT: f64 = 72.0;
@@ -936,10 +939,15 @@ mod tests {
                     margin_top_mm: top,
                     ..page.clone()
                 };
-                assert!(matches!(
-                    overflow.validate(None, None),
-                    Err(SpecError::Settings(_))
-                ));
+                let Err(SpecError::Room(room)) = overflow.validate(None, None) else {
+                    panic!("{width}×{height}: margins past the text floor must name their room");
+                };
+                let edited = if inner > 10.0 {
+                    "margin_inner_mm"
+                } else {
+                    "margin_top_mm"
+                };
+                assert!(room.fields().iter().any(|f| f == edited), "{room:?}");
             }
         }
     }

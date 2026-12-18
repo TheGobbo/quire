@@ -408,6 +408,7 @@ class Walk {
       set_imposition: {
         volume_id: this.book.volumeId,
         patch: { sewing_marks: { mode: M.expected.sewingMode } },
+        reset_page_paper: false,
       },
     });
     this.set({ volumeSettings: settings, reimposeOwed: this.s.imposedOutput !== null });
@@ -1026,10 +1027,14 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
       // The sample opens with the guard off, so the lines are already isolated.
       expect(starter.volumeSettings!.layout.widow_orphan_control).toBe(false);
       const unguarded = starter.diagnostics!;
-      expect(unguarded.widows_and_orphans).toMatchObject([
+      // Other isolated lines can come before the pair; the inspect step points at the pair.
+      const pair = unguarded.widows_and_orphans.findIndex((line) => line.page === M.expected.widowPage);
+      expect(pair).toBeGreaterThanOrEqual(0);
+      expect(unguarded.widows_and_orphans.slice(pair, pair + 2)).toMatchObject([
         { kind: 'widow', page: M.expected.widowPage },
         { kind: 'orphan', page: M.expected.orphanPage },
       ]);
+      expect(breakExamples(unguarded, 1)).toEqual(unguarded.widows_and_orphans.slice(pair, pair + 2));
       for (const issue of unguarded.widows_and_orphans) {
         expect(issue.bounds).toBeTruthy();
         const { top, left, width, height } = issue.bounds!;
@@ -1051,7 +1056,7 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
       // No link to follow in an already clean layout. The learner can still turn the guard on.
       const clean = { ...beforeJump, diagnostics: { ...unguarded, widows_and_orphans: [] } };
       expect(latchRows(inspect, 2, clean, ctx)).toBe(3);
-      for (const index of [0, 1]) {
+      for (const index of [pair, pair + 1]) {
         w.showBreak(index);
         expect(latchRows(inspect, 2, w.s, ctx)).toBe(3);
         expect(latchRows(inspect, 2, { ...w.s, canvasView: 'edit' }, ctx)).toBe(2);

@@ -61,9 +61,9 @@ it('opens Page & Paper from a button that names the page size', async () => {
   const { store, host, settings } = await mount();
   const { trim_width_mm: w, trim_height_mm: h } = settings().layout;
   const button = host.querySelector<HTMLButtonElement>('[data-testid="ribbon-page-paper"]')!;
-  expect(button.dataset.qTip).toBe(
-    `${defaultTranslator.t('tip.pagePaper')} · ${defaultTranslator.t('pane.pdfSize', { w: String(w), h: String(h) })}`,
-  );
+  // The size reads as every print surface writes it, kept on one line.
+  const size = defaultTranslator.t('pane.pdfSize', { w: String(w), h: String(h) }).replaceAll(' ', '\u00a0');
+  expect(button.dataset.qTip).toBe(`${defaultTranslator.t('tip.pagePaper')} · ${size}`);
   expect(host.querySelector('[data-testid="select-trim-preset"], [data-testid^="input-margin-"]')).toBeNull();
   await act(async () => button.click());
   expect(store.getState().activeModal).toEqual({ kind: 'pagePaper' });

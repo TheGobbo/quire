@@ -1,6 +1,7 @@
-import { humanizeError, toStructuredList } from '@/client/humanizeError';
+import { fitMarginsPatch, humanizeError, toStructuredList } from '@/client/humanizeError';
 import { BeforeCommandError, QuireError } from '@/client/types';
 import { isPrintedBindingWarning, shortPagesFixed } from '@/features/panels/inspectorWarnings';
+import { fitPageNotice } from '@/features/printSummary';
 import { changedEndings } from '@/features/tutorial/steps';
 import type {
   ImpositionPatch,
@@ -76,7 +77,7 @@ function defersImposeWork(modal: StudioModalKind | undefined): boolean {
 
 export type LayoutSliceActions = Pick<
   StudioActions,
-  'updateTypography' | 'stageImposition' | 'updateImposition' | 'nudgeTrailingPages'
+  'updateTypography' | 'stageImposition' | 'updateImposition' | 'resetPagePaper' | 'nudgeTrailingPages'
 >;
 
 export function createLayoutSlice(
@@ -315,6 +316,13 @@ export function createLayoutSlice(
 
             publishSettings(volId, updated);
             if (prior && !impositionStateDiffers(prior, updated)) return true;
+            // A Fit page follows the paper and fold, so the core may have retypeset the book.
+            const layoutMoved = !prior || JSON.stringify(prior.layout) !== JSON.stringify(updated.layout);
+            // Page & Paper shows the new page itself.
+            const notice = prior && get().activeModal?.kind !== 'pagePaper' && get().activeVolumeId === volId
+              ? fitPageNotice(numberLabels(), prior, updated)
+              : null;
+            if (notice) h.pushToast('neutral', notice);
 
             const inspected = await inspectAfterWrite(client, entryGen);
             if (get().projectGen !== entryGen) return false;
@@ -328,7 +336,7 @@ export function createLayoutSlice(
             const modalDeferred = defersImposeWork(state.activeModal?.kind);
 
             if (
-              nextPatch.page_direction !== undefined &&
+              (nextPatch.page_direction !== undefined || layoutMoved) &&
               state.capabilities.can_preview_chapter
             ) {
               if (modalDeferred) {
@@ -408,6 +416,11 @@ export function createLayoutSlice(
       for (const w of waiters) w();
     }
   };
+
+  const numberLabels = () => ({
+    t: deps.i18n.t,
+    formatNumber: deps.i18n.formatNumber ?? ((value: number, max = 3) => String(Number(value.toFixed(max)))),
+  });
 
   const actions: LayoutSliceActions = {
     updateTypography: async (
@@ -689,7 +702,22 @@ export function createLayoutSlice(
               // The next queued write clears global error state before this caller resumes.
               if (refusal && !rt.disposed && get().projectGen === entryGen &&
                   get().client === refusal.client && !get().openingProject) {
-                h.reportFieldRefusal(refusal.error, (message, field) => settleTypography(entry, false, message, field));
+                const fit = fitMarginsPatch(refusal.error.detail);
+                // The toast outlives the book and volume it was raised for, so the fix runs
+                // once and only while both are still the active ones.
+                let fixUsed = false;
+                h.reportFieldRefusal(
+                  refusal.error,
+                  (message, field) => settleTypography(entry, false, message, field),
+                  fit ? {
+                    label: deps.i18n.t('errors.roomMarginsFix'),
+                    onClick: () => {
+                      if (fixUsed || !h.isStillActive(entryGen, volId)) return;
+                      fixUsed = true;
+                      void get().updateTypography({ ...entry.patch, ...fit });
+                    },
+                  } : undefined,
+                );
               } else {
                 settleTypography(entry, succeeded);
               }
@@ -712,6 +740,33 @@ export function createLayoutSlice(
       const result = new Promise<boolean>((resolve) => enqueueImposition(patch, resolve, onInvalid));
       flushImposition();
       return result;
+    },
+
+    resetPagePaper: async () => {
+      const { projectGen: gen, activeVolumeId: volId } = get();
+      await h.waitForPendingPatches();
+      if (!h.isStillActive(gen, volId) || !get().volumeSettings) return false;
+      const ok = await h.runAction(async (client) => {
+        const before = get().volumeSettings;
+        const updated = await h.writeBook(client, () => client.resetPagePaper(volId));
+        if (gen !== get().projectGen) return false;
+        publishSettings(volId, updated);
+        if (before?.volume_id === volId && before.state_version === updated.state_version) return true;
+        retireLayoutOutput(volId, 'idle');
+        rt.compiledByVol.delete(volId);
+        const inspected = await inspectAfterWrite(client, gen);
+        if (gen !== get().projectGen) return false;
+        if (!inspected) advanceLayoutHistory(updated.state_version);
+        markLayoutUnsaved();
+        if (get().activeVolumeId !== volId || !get().capabilities.can_preview_chapter) return true;
+        if (defersTypographyPreview(get().activeModal?.kind)) {
+          rt.pendingPreviewRefresh = true;
+        } else {
+          internals.scheduleQuickPreview(volId, get().selectedNodeId, 0);
+        }
+        return true;
+      });
+      return ok === true;
     },
 
     nudgeTrailingPages: async (opts: {
