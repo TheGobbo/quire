@@ -73,6 +73,8 @@ describe('Reset Defaults', () => {
     const patch = buildBookOptionsResetPatch(bounds, false);
     const notReset = new Set([
       ...PAGE_PAPER_LAYOUT_KEYS,
+      // Page & Paper also owns whether the page fits the paper and fold.
+      'page_size',
       // Body type and paragraph settings live only on the Typeset tab.
       'font_family',
       'font_size_pt',
