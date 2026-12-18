@@ -1706,6 +1706,8 @@ export type BreakIssueKind = "widow" | "orphan";
 
 export type LineBounds = { left: number, top: number, width: number, height: number, };
 
+export type FolioMark = { page: number, bounds: LineBounds, };
+
 export type WidowOrphanIssue = { page: number, kind: BreakIssueKind, snippet: string, 
 /**
  * Chapter node owning this page.
@@ -1952,6 +1954,10 @@ export type BookDiagnostics = { total_pages: number, blank_verso_pages: Array<nu
  * Auto-generated / customizable book chrome pages (Title page, Book/Part dividers, End page).
  */
 special_pages?: Array<SpecialPageMarker>, 
+/**
+ * The first page that prints a page number, and where the number prints.
+ */
+first_folio?: FolioMark | null, 
 /**
  * Multi-page chapters whose final page has 1..=4 trailing lines.
  */
