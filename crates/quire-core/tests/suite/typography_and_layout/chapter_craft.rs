@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use quire_core::diagnostics::{BookDiagnostics, LineBounds};
 use quire_core::model::{
     AccentTargets, AssetStore, Block, ChapterHeadingOrnamentPosition, ChapterHeadingStyle,
     ChapterLabelMode, DropCapStyle, Inline, LayoutSpec, LiteraryNode, NodeId, NodeKind,
@@ -78,6 +79,14 @@ fn compile(
     work: &Work,
     edit: impl FnOnce(&mut PhysicalBook),
 ) -> Option<(PagedDocument, LayoutSpec)> {
+    compile_with_diagnostics(work, edit).map(|(doc, _, layout)| (doc, layout))
+}
+
+/// `compile`, with the diagnostics the core reports for the same layout.
+fn compile_with_diagnostics(
+    work: &Work,
+    edit: impl FnOnce(&mut PhysicalBook),
+) -> Option<(PagedDocument, BookDiagnostics, LayoutSpec)> {
     let fonts = common::load_test_font()?;
     let library = new_library();
     let project = Project::from_work(work.clone());
@@ -86,7 +95,7 @@ fn compile(
     book.layout.font_family = BODY.into();
     edit(&mut book);
     book.layout.validate(None, None).expect("valid layout");
-    let (doc, _, _) = compile_document_with_library(
+    let (doc, diagnostics, _) = compile_document_with_library(
         project.work().unwrap(),
         &book,
         &fonts,
@@ -96,7 +105,7 @@ fn compile(
         &book.imposition,
     )
     .expect("compile");
-    Some((doc, book.layout))
+    Some((doc, diagnostics, book.layout))
 }
 
 fn source_of(work: &Work, edit: impl FnOnce(&mut LayoutSpec)) -> String {
@@ -782,6 +791,166 @@ fn top_outer_folios_move_to_the_centered_footer_on_every_contents_page() {
             "{direction:?} {style:?}"
         );
     }
+}
+
+/// True when the point `(x, y)` in page points lies inside `bounds` on a `layout` page,
+/// within `tol` points.
+fn contains(bounds: &LineBounds, layout: &LayoutSpec, x: f64, y: f64, tol: f64) -> bool {
+    let (w, h) = (layout.trim_width_mm * MM, layout.trim_height_mm * MM);
+    x >= bounds.left * w - tol
+        && x <= (bounds.left + bounds.width) * w + tol
+        && y >= bounds.top * h - tol
+        && y <= (bounds.top + bounds.height) * h + tol
+}
+
+/// The first run printed above or below the text block that reads its own page number.
+fn first_printed_folio<'a>(p: &'a Printed, layout: &LayoutSpec) -> Option<&'a Run> {
+    let top = layout.margin_top_mm * MM;
+    let bottom = (layout.trim_height_mm - layout.margin_bottom_mm) * MM;
+    p.runs
+        .iter()
+        .filter(|r| (r.y < top || r.y > bottom) && r.text.trim() == (r.page + 1).to_string())
+        .min_by_key(|r| r.page)
+}
+
+#[test]
+fn first_folio_reports_the_page_and_box_of_the_first_printed_page_number() {
+    use quire_core::model::{
+        PageDirection::{Ltr, Rtl},
+        PageNumberPosition::{BottomCenter, BottomOuter, TopOuter},
+    };
+
+    let work = work_of(vec![chapter(1, "Dawn", 6)], AssetStore::default());
+    for position in [TopOuter, BottomOuter, BottomCenter] {
+        for direction in [Ltr, Rtl] {
+            for headers in [true, false] {
+                for title in [true, false] {
+                    let case = format!("{position:?} {direction:?} heads {headers} title {title}");
+                    let Some((doc, diag, layout)) = compile_with_diagnostics(&work, |b| {
+                        b.toc.enabled = false;
+                        b.layout.include_title_page = title;
+                        b.layout.page_number_position = position;
+                        b.layout.page_direction = direction;
+                        b.layout.running_headers = headers;
+                    }) else {
+                        return;
+                    };
+                    let p = printed(&doc);
+                    let oracle = first_printed_folio(&p, &layout).expect("a printed folio");
+                    let folio = diag.first_folio.expect(&case);
+                    assert_eq!(folio.page, oracle.page + 1, "{case}");
+                    let b = &folio.bounds;
+                    assert!(
+                        contains(b, &layout, oracle.x, oracle.y, 1.0)
+                            && contains(b, &layout, oracle.x + oracle.width, oracle.y, 1.0),
+                        "{case}: {oracle:?} outside {b:?}"
+                    );
+                    assert!(b.width < 0.2 && b.height < 0.1, "{case}: {b:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn top_outer_first_folio_on_a_chapter_opening_is_the_centred_footer() {
+    use quire_core::model::PageNumberPosition::TopOuter;
+
+    let work = work_of(vec![chapter(1, "Dawn", 6)], AssetStore::default());
+    let Some((doc, diag, layout)) = compile_with_diagnostics(&work, |b| {
+        b.toc.enabled = false;
+        b.layout.page_number_position = TopOuter;
+        b.layout.running_headers = true;
+    }) else {
+        return;
+    };
+    let opening = printed(&doc)
+        .find("Dawn", layout.chapter_title_size_pt)
+        .page;
+    let folio = diag.first_folio.expect("first folio");
+    assert_eq!(folio.page, opening + 1);
+    let b = folio.bounds;
+    assert!(b.top > 0.8, "{b:?}");
+    assert!((b.left + b.width / 2.0 - 0.5).abs() < 0.05, "{b:?}");
+}
+
+#[test]
+fn first_folio_follows_a_title_that_spans_several_pages() {
+    let work = work_of(vec![chapter(1, "Dawn", 1)], AssetStore::default());
+    let Some((doc, diag, layout)) = compile_with_diagnostics(&work, |b| {
+        b.toc.enabled = false;
+        b.layout.include_title_page = true;
+        b.layout.trim_width_mm = 74.0;
+        b.layout.trim_height_mm = 105.0;
+        b.title = "A distant shore ".repeat(16);
+        b.subtitle = Some("Along the coast ".repeat(16));
+        b.author_line = Some("A travelling author ".repeat(12));
+    }) else {
+        return;
+    };
+    let opening = printed(&doc)
+        .find("Dawn", layout.chapter_title_size_pt)
+        .page;
+    assert!(
+        opening >= 3,
+        "exercise a title spanning at least three pages"
+    );
+    assert_eq!(diag.first_folio.expect("first folio").page, opening + 1);
+}
+
+#[test]
+fn first_folio_skips_an_added_page_before_the_first_chapter() {
+    use quire_core::diagnostics::SpecialPageKind;
+    use quire_core::model::{AddedPage, AddedPageKind, AddedPagePosition};
+
+    let work = work_of(vec![chapter(1, "Dawn", 2)], AssetStore::default());
+    let Some((doc, diag, layout)) = compile_with_diagnostics(&work, |b| {
+        b.toc.enabled = false;
+        b.layout.added_pages = vec![AddedPage {
+            id: "ded-1".into(),
+            name: "Dedication".into(),
+            kind: AddedPageKind::Dedication,
+            position: AddedPagePosition::BeforeTitle,
+            heading: None,
+            text: Some("For the binders".into()),
+            source: None,
+            asset_id: None,
+            framing: Default::default(),
+            starts_on: Default::default(),
+            list_in_contents: false,
+            enabled: true,
+        }];
+    }) else {
+        return;
+    };
+    let added = diag
+        .special_pages
+        .iter()
+        .find(|m| m.kind == SpecialPageKind::AddedPage)
+        .expect("added page")
+        .page;
+    let opening = printed(&doc)
+        .find("Dawn", layout.chapter_title_size_pt)
+        .page;
+    assert!(added <= opening, "the added page precedes the chapter");
+    assert_eq!(diag.first_folio.expect("first folio").page, opening + 1);
+}
+
+#[test]
+fn imported_pdf_diagnostics_report_no_printed_positions() {
+    use quire_core::diagnostics::analyze_pdf_document;
+    use quire_core::model::PdfSourceInfo;
+
+    let info: PdfSourceInfo = serde_json::from_value(serde_json::json!({
+        "page_count": 12,
+        "page_width_mm": 148.0,
+        "page_height_mm": 210.0,
+    }))
+    .expect("pdf info");
+    let work = work_of(vec![chapter(1, "Dawn", 1)], AssetStore::default());
+    let book = Project::from_work(work).volumes[0].clone();
+    let diag = analyze_pdf_document(&info, &book, &book.imposition, &[]);
+    assert!(diag.first_folio.is_none());
 }
 
 #[test]
