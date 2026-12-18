@@ -608,8 +608,8 @@ const CLIP_SIDE_KEYS = {
  * The advice for a print shift clip: move the fields the core names toward 0. A report from
  * before the core named them gets `undefined`, so the caller keeps its older wording.
  */
-function shiftFix(fields: readonly ImpositionShiftField[], t: Translate): string | undefined {
-  if (!fields.length) return undefined;
+function shiftFix(fields: readonly ImpositionShiftField[] | undefined, t: Translate): string | undefined {
+  if (!fields?.length) return undefined;
   return t('warn.shiftFixFields', { fields: fields.map((field) => t(FIELD_LABELS[field])).join(' / ') });
 }
 

@@ -737,6 +737,15 @@ describe('humanizeError', () => {
     expect(text).toContain('Back ΔX');
   });
 
+  it('keeps the axis advice for a shift clip report that names no fields', () => {
+    // Reports from before the core named the fields carry no list at all.
+    const detail = {
+      kind: 'back_page_clipped', side: 'back', horizontal: true, vertical: false, hidden_signatures: [],
+    } as unknown as WarningDetail;
+    const text = formatStructuredWarning({ code: 'back_page_clipped', message: '', detail }, en);
+    expect(text).toMatch(/Reduce .*ΔX\.$/);
+  });
+
   it('names every kind of clipped mark, front-only ones included, in every locale', () => {
     for (const { code, tr } of ALL) {
       const text = formatStructuredWarning({
