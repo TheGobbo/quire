@@ -1376,7 +1376,7 @@ pub struct AddedPage {
     /// Stable identifier within the volume (`1..=64` ASCII `[A-Za-z0-9_-]`; empty string auto-assigns on patch).
     #[cfg_attr(
         feature = "schemars",
-        schemars(description = "Stable ID (`[A-Za-z0-9_-]{1,64}`; empty auto-assigns).")
+        schemars(description = "ID `[A-Za-z0-9_-]{1,64}`; empty = auto.")
     )]
     pub id: String,
     pub kind: AddedPageKind,
