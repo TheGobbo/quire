@@ -377,7 +377,7 @@ fn run_calibrate(args: &[String]) -> Result<(), String> {
             }
             "--help" | "-h" => {
                 println!(
-                    "Usage: quire calibrate [--out FILE] [--flip short|long] [--offset-x MM] [--offset-y MM] [--center-x MM] [--center-y MM]\n\nOptions:\n  --out, -o FILE   Output PDF path (default: quire-calibration-a4.pdf)\n  --flip MODE      Duplex flip edge: short or long (default: short)\n  --offset-x MM    Back-side horizontal shift in mm\n  --offset-y MM    Back-side vertical shift in mm\n  --center-x MM    Whole-print horizontal shift in mm\n  --center-y MM    Whole-print vertical shift in mm"
+                    "Usage: quire calibrate [--out FILE] [--flip short|long] [--offset-x MM] [--offset-y MM] [--center-x MM] [--center-y MM]\n\nOptions:\n  --out, -o FILE   Output PDF path (default: quire-calibration-a4.pdf)\n  --flip MODE      Duplex flip edge: short or long (default: short)\n  --offset-x MM    Back-side horizontal shift in mm\n  --offset-y MM    Back-side vertical shift in mm\n  --center-x MM    Paper middle X: whole-print horizontal shift in mm\n  --center-y MM    Paper middle Y: whole-print vertical shift in mm"
                 );
                 return Ok(());
             }
