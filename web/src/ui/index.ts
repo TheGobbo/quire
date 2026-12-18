@@ -63,7 +63,17 @@ export {
 } from './useSingleFlightDryRun';
 export { isDialogPlaceholder } from './dialogFocus';
 export { useTopLayer } from './topLayer';
-export { useTrackedRect, type TrackedBox, type TrackedRectOptions } from './useTrackedRect';
+export {
+  boxAround,
+  type TrackedBaseOptions,
+  type TrackedBox,
+  type TrackedIgnore,
+  type TrackedMeasurement,
+  type TrackedRectOptions,
+  type TrackedRectsOptions,
+  useTrackedRect,
+  useTrackedRects,
+} from './useTrackedRect';
 export { QInput, QTextarea, type QInputProps, type QTextareaProps } from './QInput';
 export { QNumberInput, type QNumberInputProps } from './QNumberInput';
 export {

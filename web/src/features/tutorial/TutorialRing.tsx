@@ -1,4 +1,4 @@
-import { type RefObject, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { type RefObject, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { useStudioSelector } from '@/state/studioStore';
 import {
   dialogExitButton,
@@ -8,6 +8,8 @@ import {
   useTopLayer,
   useTrackedRect,
 } from '@/ui';
+import { ChangeCuesContext } from './ChangeMarks';
+import { DIM_END_EVENTS, DIM_MS, useChangeCueDim, useTimedDimEnd } from './changeCueDim';
 import { prefersReducedMotion } from './confetti';
 import { topModalDialog } from './dialogPresence';
 import { fitRing, RING_REPEAT_MS, reachable, useRingRepeat } from './ringFit';
@@ -319,11 +321,7 @@ function useRingShape(
   }, [ringRef, targetRef, box]);
 }
 
-/**
- * How long a dim holds the page, for "Show me where" and the timed dims alike. A request stays
- * with its instruction, including when the learner repeats it before it fades.
- */
-export const DIM_MS = 3000;
+export { DIM_MS } from './changeCueDim';
 /** The last part of `DIM_MS`, in which the dim fades out. Until then it holds at full dark. */
 const DIM_FADE_MS = 320;
 
@@ -342,7 +340,6 @@ function useLocate(locate: number, key: string | null) {
 
 /** Three ring reminders went by without input (one each `RING_REPEAT_MS`), so the page dims. */
 export const DIM_IDLE_MS = 3 * RING_REPEAT_MS;
-const DIM_END_EVENTS = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
 
 /**
  * Dims the page around a task's ring on its own: as a step begins, and again after `DIM_IDLE_MS`
@@ -382,16 +379,7 @@ export function useStepDim(arrivalKey: string, index: number, task: boolean) {
       for (const type of DIM_END_EVENTS) window.removeEventListener(type, input, { capture: true });
     };
   }, [task, arrivalKey]);
-  useEffect(() => {
-    if (!dim.on) return;
-    const end = () => setDim((d) => ({ ...d, on: false }));
-    const timer = window.setTimeout(end, DIM_MS);
-    for (const type of DIM_END_EVENTS) window.addEventListener(type, end, { capture: true, passive: true });
-    return () => {
-      window.clearTimeout(timer);
-      for (const type of DIM_END_EVENTS) window.removeEventListener(type, end, { capture: true });
-    };
-  }, [dim]);
+  useTimedDimEnd(dim.on, dim.count, () => setDim((d) => ({ ...d, on: false })));
   return { count: dim.count, on: dim.on && task };
 }
 
@@ -428,6 +416,7 @@ function TutorialShade({ mode, targets, dim }: {
       ref={ref}
       className={styles.shade}
       data-mode={mode}
+      data-tutorial-shade=""
       data-testid="tutorial-shade"
       aria-hidden="true"
       style={{
@@ -550,15 +539,20 @@ export function TutorialRing() {
   useRingGlide(ringRef, shown, key, targetRef);
   useRingShape(ringRef, targetRef, shown);
   useRingShape(equalRingRef, equalTargetRef, equalBox);
+  const { cues: changeCues } = useContext(ChangeCuesContext);
   // The ring keeps its own reminders; a timed dim falls in with them and replays nothing.
   const dim = useStepDim(arrivalKey, index, !!row && !nextCue && !returnToSheet && shown !== null);
+  const canCueDim = !orientation && !locating && !dim.on;
+  const cueDim = useChangeCueDim(arrivalKey, changeCues, canCueDim);
   useRingRepeat(ringRef, targetRef, key, shown !== null, locate);
   useRingRepeat(equalRingRef, equalTargetRef, key, equalBox !== null, locate);
-  const mode = orientation ?? (locating || dim.on ? 'locate' : null);
-  const holes = [shown, equalBox].filter((box): box is TrackedBox => box !== null);
+  const mode = orientation ?? (locating || dim.on || cueDim.on ? 'locate' : null);
+  const ringHoles = [shown, equalBox].filter((box): box is TrackedBox => box !== null);
+  const holes = cueDim.on ? [...cueDim.holes, ...ringHoles] : ringHoles;
+  const dimKey = cueDim.on ? `cue:${cueDim.count}` : `${locate}:${dim.count}`;
   return (
     <>
-      {mode && <TutorialShade dim={`${locate}:${dim.count}`} mode={mode} targets={holes} />}
+      {mode && <TutorialShade dim={dimKey} mode={mode} targets={holes} />}
       {shown && <RingFrame ref={ringRef} box={shown} />}
       {equalBox && <RingFrame ref={equalRingRef} box={equalBox} equal />}
     </>

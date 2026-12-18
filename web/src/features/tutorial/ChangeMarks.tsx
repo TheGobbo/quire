@@ -25,7 +25,7 @@ export const ChangeCuesContext = createContext<ChangeCuesValue>(NO_CHANGE_CUES);
 export type NotePlace = 'outside-left' | 'outside-right' | 'below' | 'above';
 
 /** The note's width beside a page and its gap to the mark, as `ChangeMarks.module.css` sets them. */
-const OUTSIDE_WIDTH = 150;
+const OUTSIDE_WIDTH = 180;
 const GAP = 10;
 /** A mark stands this far outside the measured box, in px, so a folio's few glyphs sit inside it. */
 const OUTSET = 3;
@@ -277,18 +277,20 @@ export function ChangeNote({ cue, place, shift, compare, noteRef }: {
       data-place={place}
       style={shift && (shift.dx || shift.dy) ? { transform: `translate(${shift.dx}px, ${shift.dy}px)` } : undefined}
     >
-      <span className={styles.noteText}>{text}</span>
-      {compare && (
-        <QSegmentedControl<'before' | 'after'>
-          value={compare.before ? 'before' : 'after'}
-          onChange={(value) => compare.setBefore(value === 'before')}
-          ariaLabel={t('tutorial.cue.compare')}
-          options={[
-            { value: 'before', label: t('tutorial.cue.before') },
-            { value: 'after', label: t('tutorial.cue.after') },
-          ]}
-        />
-      )}
+      <span className={styles.noteBody}>
+        <span className={styles.noteText}>{text}</span>
+        {compare && (
+          <QSegmentedControl<'before' | 'after'>
+            value={compare.before ? 'before' : 'after'}
+            onChange={(value) => compare.setBefore(value === 'before')}
+            ariaLabel={t('tutorial.cue.compare')}
+            options={[
+              { value: 'before', label: t('tutorial.cue.before') },
+              { value: 'after', label: t('tutorial.cue.after') },
+            ]}
+          />
+        )}
+      </span>
       <span ref={tools} className={styles.noteTools} data-change-tools="">
         {tip && <QButton variant="ghost" size="xs" icon={<Info size={15} />} ariaLabel={tip} title={tip} />}
         <QButton

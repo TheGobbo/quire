@@ -92,7 +92,7 @@ These hashes resolve on `main`.
 | Id | Finding | Decision |
 |---|---|---|
 | RUN-1 | The ring's halo and ping were cut at panel edges | The ring keeps its look and nothing clips it; only the window edge may cut it (`956c9dd4`) |
-| RUN-2 | The learner lost track of where to look | C: the page dims for 3 s as each step begins and after 9 s without input, never on Back (`084e3bef`) |
+| RUN-2 | The learner lost track of where to look | C: the page dims for 4 s as each step begins and after 9 s without input, never on Back (`084e3bef`, `e74bab91`) |
 | RUN-3 | Smart Typography and the Craft Inspector were met without an introduction | C: one line under the title until the tool is first used (`8228446e`) |
 | RUN-4 | No finish pop-up, and the horn startled | C: the card stays in the guide, with more confetti (`1b28aad3`). Keep exploring is the primary button (`09e48623`). The horn is off, not removed (`bfda1aa6`) |
 | RUN-5 | The list showed tasks already done | Only the current task shows (`f3f27465`), and it names the ringed control (`9b931998`) |
