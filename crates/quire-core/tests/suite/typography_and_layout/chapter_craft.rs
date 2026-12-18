@@ -895,6 +895,37 @@ fn first_folio_holds_with_a_contents_page_and_right_to_left_text() {
     }
 }
 
+/// Title, blank, plate, added and divider pages print no page number. A book with only such
+/// pages, here an empty work with a title page, has no first folio to report.
+#[test]
+fn first_folio_is_none_when_only_unnumbered_pages_print() {
+    use quire_core::model::PageNumberPosition::{BottomCenter, BottomOuter, TopOuter};
+
+    let work = work_of(vec![], AssetStore::default());
+    for position in [TopOuter, BottomOuter, BottomCenter] {
+        let Some((doc, diag, layout)) = compile_with_diagnostics(&work, |b| {
+            b.layout.include_title_page = true;
+            b.layout.page_number_position = position;
+            b.layout.running_headers = true;
+        }) else {
+            return;
+        };
+        assert!(
+            !doc.pages().is_empty(),
+            "{position:?}: the title page prints"
+        );
+        assert!(
+            first_printed_folio(&printed(&doc), &layout).is_none(),
+            "{position:?}: no page number prints"
+        );
+        assert!(
+            diag.first_folio.is_none(),
+            "{position:?}: {:?}",
+            diag.first_folio
+        );
+    }
+}
+
 /// The `<quire-folio>` record is invisible: the same book typeset with each folio as a bare
 /// number lays out, prints and extracts exactly the same, in every page-number position.
 #[test]
