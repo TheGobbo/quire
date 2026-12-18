@@ -174,8 +174,8 @@ describe('change cue lifetime', () => {
     });
     const fixed = { chapters: [4, 6] } as Parameters<typeof movedEndings>[2];
     expect(movedEndings(starter, after(true), fixed)).toEqual([
-      { nodeId: 6, chapter: 'Ch 6', lines: 3, from: 21, to: 20, blank: true },
-      { nodeId: 4, chapter: 'Ch 4', lines: 3, from: 10, to: 9, blank: false },
+      { nodeId: 6, chapter: 'Ch 6', from: 21, to: 20, blank: true },
+      { nodeId: 4, chapter: 'Ch 4', from: 10, to: 9, blank: false },
     ]);
     // Without right-hand openings a blank page is not this chapter's doing.
     expect(movedEndings(starter, after(false), fixed).map((m) => m.blank)).toEqual([false, false]);
