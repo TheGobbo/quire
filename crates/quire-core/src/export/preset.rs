@@ -1537,7 +1537,9 @@ pub(crate) fn inspect_craft_preset(
     let mut inspection = decode_recipe(json, is_pdf)?;
     let preset = &mut inspection.preset;
     validate_preset_caliper(preset.paper_caliper_mm)?;
-    if !is_pdf {
+    let layout = if is_pdf {
+        None
+    } else {
         normalize_preset_layout(&mut preset.layout);
         TocConfig::from(&preset.toc).validate()?;
         let mut layout = LayoutSpec::default();
@@ -1546,10 +1548,14 @@ pub(crate) fn inspect_craft_preset(
             Some(asset.asset_id.clone())
         });
         layout.validate(None, None)?;
-    }
+        Some(layout)
+    };
     let mut imposition = ImpositionSpec::default();
     apply_imposition_from_preset(&mut imposition, &preset.imposition);
     imposition.validate()?;
+    if let Some(mut layout) = layout {
+        layout.fit_to_sheet(&imposition)?;
+    }
     Ok(inspection)
 }
 
@@ -2271,6 +2277,17 @@ mod tests {
                 ),
                 (json!({"toc":{"depth": 77}}), true),
                 (json!({"layout":{"trim_height_mm": 3}}), true),
+                (
+                    json!({
+                        "layout":{"page_size":"fit_sheet"},
+                        "imposition":{
+                            "format":"sextodecimo",
+                            "sheet_width_mm":100,
+                            "sheet_height_mm":100
+                        }
+                    }),
+                    true,
+                ),
                 (json!({"layout":{"font_size_pt":14, "leading_pt":8}}), true),
                 (json!({"layout":{"accent_color":"blue"}}), true),
                 (json!({"layout":{"title_page_framing":{"zoom":0}}}), true),
