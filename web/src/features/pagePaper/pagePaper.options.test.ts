@@ -14,9 +14,11 @@ import {
   verifyOptionsRevealSelectors,
   verifyOptionsStructure,
 } from '@/ui/options/definitionContract';
-import { walkShownFields } from '@/ui/options/useOptionsState';
+import { walkSectionFields, walkShownFields } from '@/ui/options/useOptionsState';
 import {
+  buildPagePaperResetPatch,
   buildPagePaperSections,
+  isPagePaperAtDefaults,
   PAGE_PAPER_PARTS,
   type PagePaperField,
   type PagePaperValues,
@@ -179,5 +181,36 @@ describe('Page & Paper page sizes', () => {
       expect(ids.includes('trim_width_mm'), `${w}×${h}`).toBe(custom);
       expect(build().fields.get('trim_preset')!.get!(values)).toBe(custom ? 'custom' : 'a5');
     }
+  });
+});
+
+describe('Page & Paper Reset Defaults', () => {
+  const bounds = TEST_CONTRACT_BOUNDS;
+  const patch = buildPagePaperResetPatch(bounds);
+  const defaults: PagePaperValues = { ...VALUES, ...patch };
+
+  it('resets every value a field of the dialog edits, and nothing else', () => {
+    const edited = new Set<string>();
+    walkSectionFields(build().sections, ({ field }) => {
+      if (field.id in VALUES) edited.add(field.id);
+    });
+    expect(new Set(Object.keys(patch))).toEqual(edited);
+    for (const key of ['trim_width_mm', 'trim_height_mm', 'margin_inner_mm', 'margin_outer_mm'] as const) {
+      expect(patch[key], key).toBe(bounds.layout[key].default);
+    }
+    expect(patch).toMatchObject({
+      sheet_width_mm: bounds.imposition.sheet_width_mm.default,
+      sheet_height_mm: bounds.imposition.sheet_height_mm.default,
+    });
+  });
+
+  it('is at defaults only while every value it resets is at its default', () => {
+    expect(isPagePaperAtDefaults(defaults, bounds)).toBe(true);
+    for (const [key, value] of Object.entries(patch)) {
+      const changed = typeof value === 'number' ? value + 1 : 'quarto';
+      expect(isPagePaperAtDefaults({ ...defaults, [key]: changed }, bounds), key).toBe(false);
+    }
+    // Scaling shows in Impose Options, not here.
+    expect(isPagePaperAtDefaults({ ...defaults, scaling_mode: 'fit' }, bounds)).toBe(true);
   });
 });

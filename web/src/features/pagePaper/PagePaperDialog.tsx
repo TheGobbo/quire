@@ -19,9 +19,11 @@ import {
   type OptionsPreviewRenderContext,
   QOptionsDialog,
 } from '@/ui';
-import { BookOpen, SheetFold } from '@/ui/icons';
+import { BookOpen, RotateCcw, SheetFold } from '@/ui/icons';
 import {
+  buildPagePaperResetPatch,
   buildPagePaperSections,
+  isPagePaperAtDefaults,
   PAGE_PAPER_PARTS,
   type PagePaperPart,
   type PagePaperValues,
@@ -296,7 +298,21 @@ export function PagePaperDialog() {
         ],
         render: (ctx) => (ctx.view === 'pages' ? renderPages(ctx) : renderSheet(ctx)),
       }}
-      footer={{ closeLabel: t('common.close'), closeTestId: 'page-paper-close' }}
+      footer={{
+        reset: {
+          label: t('bookOpt.resetDefaults'),
+          icon: <RotateCcw size={13} />,
+          atDefaults: isPagePaperAtDefaults(values, volumeSettings.bounds),
+          testId: 'page-paper-reset',
+          onReset: () => {
+            sheetPicks.clearCustom();
+            setCustomTrim(null);
+            handleChange(buildPagePaperResetPatch(volumeSettings.bounds));
+          },
+        },
+        closeLabel: t('common.close'),
+        closeTestId: 'page-paper-close',
+      }}
     />
   );
 }
