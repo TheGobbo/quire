@@ -585,7 +585,8 @@ back_offset_x_mm: number, back_offset_y_mm: number,
  */
 print_offset_x_mm: number, print_offset_y_mm: number, 
 /**
- * Page inset from the sheet edge (mm) before back registration. Marks can print in it.
+ * Page inset from the sheet edge (mm), applied before the print correction moves
+ * either side. Marks can print in it.
  */
 sheet_margin_mm: number, 
 /**
@@ -1572,7 +1573,8 @@ print_offset_x_mm?: number,
  */
 print_offset_y_mm?: number, 
 /**
- * Page inset from the sheet edge (mm) before back registration. Marks can print in it.
+ * Page inset from the sheet edge (mm), applied before the print correction moves
+ * either side. Marks can print in it.
  */
 sheet_margin_mm?: number, 
 /**

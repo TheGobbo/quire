@@ -823,7 +823,8 @@ pub struct ImpositionPatch {
         schemars(range(min = -5, max = 5), description = "")
     )]
     pub print_offset_y_mm: Option<f64>,
-    /// Page inset from the sheet edge (mm) before back registration. Marks can print in it.
+    /// Page inset from the sheet edge (mm), applied before the print correction moves
+    /// either side. Marks can print in it.
     #[cfg_attr(
         feature = "schemars",
         schemars(
