@@ -1014,3 +1014,44 @@ fn the_settings_say_whether_a_page_and_paper_reset_would_change_anything() {
         "a PDF keeps its own page"
     );
 }
+
+/// What the core stores for a calibrated sheet that turned is what the Studio sends back for the
+/// sheet preview: the command the browser runtime parses takes it as stored.
+#[test]
+fn a_calibrated_turned_sheet_previews_from_its_stored_spec() {
+    let mut session = new_book();
+    let calibrate = ImpositionPatch {
+        print_offset_x_mm: Some(1.0),
+        ..Default::default()
+    };
+    session.set_imposition(1, calibrate).unwrap();
+    let flat = view(&session).imposition;
+    let turn = ImpositionPatch {
+        sheet_width_mm: Some(flat.sheet_height_mm),
+        sheet_height_mm: Some(flat.sheet_width_mm),
+        ..Default::default()
+    };
+    session.set_imposition(1, turn).unwrap();
+    let stored = view(&session).imposition;
+    let stored_json = serde_json::to_value(&stored).unwrap();
+    assert!(
+        stored_json.get("calibrated_portrait").is_some(),
+        "{stored_json}"
+    );
+    let command: CoreCommand = serde_json::from_value(serde_json::json!({
+        "preview_imposition": { "spec": stored_json, "source_volume_id": 1 }
+    }))
+    .unwrap();
+    let CoreOutput::ImpositionPreview(preview) = session.execute(command).unwrap() else {
+        panic!("preview_imposition returns a preview");
+    };
+    // The preview reads the field: the sheet was calibrated landscape and now prints portrait.
+    assert!(
+        preview
+            .structured_warnings
+            .iter()
+            .any(|w| w.code == WarningCode::CalibrationSheetTurned),
+        "{:?}",
+        preview.structured_warnings
+    );
+}
