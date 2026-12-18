@@ -1615,6 +1615,16 @@ export type TrimPresetFit = { preset: TrimPreset, width_mm: number, height_mm: n
  */
 page_scale: number, };
 
+export type MarginsHeld = { 
+/**
+ * Inner and outer.
+ */
+horizontal: boolean, 
+/**
+ * Top and bottom.
+ */
+vertical: boolean, };
+
 export type VolumeSettingsView = { volume_id: number, title: string, subtitle?: string | null, author_line?: string | null, chapter_count: number, node_count: number, toc: TocConfig, layout: LayoutSpec, imposition: ImpositionSpec, paper_caliper_mm: number, warnings?: Array<string>, structured_warnings?: Array<StructuredWarning>, 
 /**
  * Precomputed imposition geometry summary so UI controls read engine truth directly.
@@ -1677,6 +1687,11 @@ page_floor_width_mm: number,
  * The smallest page height the current margins allow: top + bottom + the 20 mm text block.
  */
 page_floor_height_mm: number, 
+/**
+ * For a Fit page whose margins sit below their share to leave the 20 mm text block: the
+ * pairs held. Absent while every margin keeps its share or the page is fixed.
+ */
+margins_held?: MarginsHeld | null, 
 /**
  * Effective vertical gap (mm) emitted between same-page chapters after applying the core floor.
  */

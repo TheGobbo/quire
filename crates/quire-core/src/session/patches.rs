@@ -154,6 +154,16 @@ pub struct TrimPresetFit {
     pub page_scale: f64,
 }
 
+/// The pairs of a Fit page's margins held below their share for the text block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct MarginsHeld {
+    /// Inner and outer.
+    pub horizontal: bool,
+    /// Top and bottom.
+    pub vertical: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct VolumeSettingsView {
@@ -228,6 +238,11 @@ pub struct VolumeSettingsView {
     /// The smallest page height the current margins allow: top + bottom + the 20 mm text block.
     #[serde(default)]
     pub page_floor_height_mm: f64,
+    /// For a Fit page whose margins sit below their share to leave the 20 mm text block: the
+    /// pairs held. Absent while every margin keeps its share or the page is fixed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub margins_held: Option<MarginsHeld>,
     /// Effective vertical gap (mm) emitted between same-page chapters after applying the core floor.
     #[serde(default)]
     pub effective_chapter_break_space_mm: f64,
