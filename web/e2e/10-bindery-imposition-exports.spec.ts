@@ -1370,7 +1370,21 @@ test.describe('Impose & Sewing Options figures', () => {
       await openOptionsSection(page, 'layout', 'impose-options-dialog');
       await pickOption(page, 'select-impose-format-dialog', `${fold} (${count}-up)`);
       await openOptionsSection(page, 'marks', 'impose-options-dialog');
-      await expect(pageLabels(face)).toHaveCount(count);
+      if (fold === 'Sextodecimo') {
+        // A4 turns portrait for sixteen pages. On a phone its pages are too small to number,
+        // so the sheet's keyboard tooltip lists them instead.
+        await expect(face).toHaveAttribute('data-sheet-portrait', 'true');
+        await expect(pageLabels(face)).toHaveCount(0);
+        const image = face.getByRole('img');
+        await image.press('Shift+Tab');
+        await page.keyboard.press('Tab');
+        await expect(image).toBeFocused();
+        const tip = page.getByRole('tooltip');
+        await expect(tip).toContainText(/\d/);
+        expect((await tip.innerText()).match(/\d+/g)).toHaveLength(count);
+      } else {
+        await expect(pageLabels(face)).toHaveCount(count);
+      }
       const stations = face.getByTestId('schematic-printed-ink').locator(':scope > i');
       await expect(stations).toHaveCount(5 * count / 2);
       await nextFrames(page);
