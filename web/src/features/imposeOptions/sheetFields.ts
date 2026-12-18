@@ -57,6 +57,7 @@ export function buildSheetFields<V extends SheetFieldValues, TView extends strin
       part: 'sheet',
       partTarget: true,
       testId: 'select-sheet-preset-dialog',
+      fitOptions: true,
       get: (v) => (customSheetForced ? 'custom' : matchedSheetPresetId(v)),
       set: (next, v) => {
         onSelectSheetPreset(String(next), v);
@@ -137,6 +138,7 @@ export function buildSheetFields<V extends SheetFieldValues, TView extends strin
       partTarget: true,
       view: formatView,
       testId: 'select-impose-format-dialog',
+      fitOptions: true,
       notePlacement: 'below',
       note: (v) => (summary ? pageFitLine({ t, formatNumber }, v, summary) : null),
       options: [
