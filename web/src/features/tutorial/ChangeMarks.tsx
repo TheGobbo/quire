@@ -148,15 +148,18 @@ export function ChangeAnnouncer({ visit }: { visit: string }) {
   const i18n = useI18n();
   const { cues } = useContext(ChangeCuesContext);
   const said = useRef({ visit, keys: new Set<string>() });
-  const [text, setText] = useState('');
+  const region = useRef<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
     if (said.current.visit !== visit) said.current = { visit, keys: new Set() };
     const fresh = cues.filter((cue) => !said.current.keys.has(cue.key));
-    if (!fresh.length) return;
+    if (!fresh.length || !region.current) return;
     for (const cue of fresh) said.current.keys.add(cue.key);
-    setText(fresh.map((cue) => noteText(cue, i18n).text).join(' '));
+    // The region speaks when its content changes, so it is emptied first: the same words on a
+    // new visit are said again.
+    region.current.textContent = '';
+    region.current.textContent = fresh.map((cue) => noteText(cue, i18n).text).join(' ');
   }, [cues, visit, i18n]);
-  return <div className="q-sr-only" aria-live="polite" data-testid="tutorial-change-announcer">{text}</div>;
+  return <div ref={region} className="q-sr-only" aria-live="polite" data-testid="tutorial-change-announcer" />;
 }
 
 type PageCue = ChangeCue & { anchor: Extract<ChangeCue['anchor'], { page: number }> };
