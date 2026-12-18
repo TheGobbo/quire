@@ -3042,6 +3042,7 @@ mod mixed_marks;
 mod placement;
 mod placement_warnings;
 mod print_offset;
+mod printer_check;
 mod selected_geometry;
 mod selection;
 mod units;

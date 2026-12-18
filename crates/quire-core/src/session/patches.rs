@@ -823,6 +823,9 @@ pub struct ImpositionPatch {
         schemars(range(min = -5, max = 5), description = "")
     )]
     pub print_offset_y_mm: Option<f64>,
+    /// Marks the printer position checked. Setting offsets alone never does.
+    #[cfg_attr(feature = "schemars", schemars(description = ""))]
+    pub printer_checked: Option<bool>,
     /// Page inset from the sheet edge (mm), applied before the print correction moves
     /// either side. Marks can print in it.
     #[cfg_attr(
