@@ -424,6 +424,37 @@ test.describe('Book Options chapter craft', () => {
     }
   });
 
+  test('a drawn part pressed again keeps its field focused with its own ring, and taking up the field ends the jump mark', async ({
+    page,
+  }) => {
+    await openStudio(page, { width: 1366, height: 768 });
+    await importEpubFromWelcome(page, 'chapter-craft.epub', CRAFT_EPUB, 'Chapter Craft');
+    const dialog = await openPagePaper(page);
+    const select = page.getByTestId('select-trim-preset-dialog');
+    const row = dialog.locator('[data-field="trim_preset"]');
+    const cell = page.getByTestId('page-paper-preview').locator('[data-part="cells"]');
+    // A choice by mouse leaves the select focused, with no ring.
+    await pickNth(page, 'select-trim-preset-dialog', 0);
+    await expect(select).toBeFocused();
+    for (let press = 0; press < 3; press += 1) {
+      await cell.click();
+      await expect(select).toBeFocused();
+      await expect(cell).toHaveAttribute('data-linked', '');
+      await expect(row).toHaveAttribute('data-linked', '');
+      await expect.poll(() => select.evaluate((el) => el.matches(':focus-visible'))).toBe(true);
+      await expect(row).toHaveCSS('outline-style', 'none');
+    }
+    // Opening the list takes up the field: the jump mark ends, and the part stays linked.
+    await select.click();
+    await expect(page.getByRole('listbox')).toBeVisible();
+    await expect(row).not.toHaveAttribute('data-linked', '');
+    await expect(row).toHaveCSS('outline-style', 'none');
+    await expect(cell).toHaveAttribute('data-linked', '');
+    await page.keyboard.press('Escape');
+    await expect(select).toBeFocused();
+    await expect(cell).toHaveAttribute('data-linked', '');
+  });
+
   for (const viewport of [{ width: 1366, height: 768 }, { width: 390, height: 844 }]) {
     test(`a narrow margin warning opens its Page Margins field beside the preview at ${viewport.width}x${viewport.height}`, async ({
       page,

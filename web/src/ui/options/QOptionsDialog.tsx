@@ -261,6 +261,10 @@ export function QOptionsDialog<
         );
         jumpingRef.current = true;
         try {
+          // A field a pointer focused shows no ring, and focusing it again would not add one.
+          if (focusable && focusable === document.activeElement && !focusable.matches(':focus-visible')) {
+            focusable.blur();
+          }
           focusable?.focus({ preventScroll: true, focusVisible: true } as FocusOptions);
         } finally {
           jumpingRef.current = false;
