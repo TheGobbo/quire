@@ -128,4 +128,18 @@ describe('change cues', () => {
       dispose();
     }
   });
+
+  it('renders nothing under the guide for canvas changes outside a tutorial', async () => {
+    const { store, seen, dispose } = await mount();
+    try {
+      const before = seen.renders;
+      const diagnostics = { total_pages: 32 } as unknown as StudioStore['diagnostics'];
+      for (const change of [
+        { diagnostics }, { canvasView: 'edit' }, { canvasView: 'spread' }, { diagnostics: null }, { diagnostics },
+      ] as Partial<StudioStore>[]) act(() => store.setState(change));
+      expect(seen.renders - before).toBe(0);
+    } finally {
+      dispose();
+    }
+  });
 });
