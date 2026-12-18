@@ -355,13 +355,13 @@ export function CommandPalette() {
       },
       {
         id: 'trim',
-        label: t('palette.cmd.trim.label'),
+        label: t('pagePaper.pageSize'),
         group: gPagePaper,
         hint: t('palette.cmd.trim.hint'),
         keywords: 'trim size page size a5 trade pocket royal custom mm width height page dimensions',
         requiresBook: true,
         requiresCapability: 'can_typeset',
-        run: () => goPagePaper('[data-testid="select-trim-preset-dialog"]', t('palette.cmd.trim.beacon')),
+        run: () => goPagePaper('[data-testid="select-trim-preset-dialog"]', t('pagePaper.pageSize')),
       },
       // After the fields it opens, so a search for one of them ("page size") lands on that field.
       {

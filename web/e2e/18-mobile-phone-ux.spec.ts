@@ -603,7 +603,7 @@ test.describe('Mobile & phone UX invariants', () => {
       await expect(options).toBeHidden();
     }
     for (const [query, target, view] of [
-      ['trim', 'select-trim-preset-dialog', 'sheet'],
+      ['trim size', 'select-trim-preset-dialog', 'sheet'],
       ['page size', 'select-trim-preset-dialog', 'sheet'],
       ['inner margin', 'input-margin-inner-dialog', 'pages'],
       ['bottom margin', 'input-margin-bottom-dialog', 'pages'],

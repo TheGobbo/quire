@@ -348,12 +348,12 @@ export function ImposedSheetView({ sewingSide }: { sewingSide?: number | null })
                 } else {
                   showPagePaperControl(
                     '[data-testid="select-trim-preset-dialog"]',
-                    t('inspector.beaconAdjustTrim'),
+                    t('pagePaper.adjustPageSize'),
                   );
                 }
               }}
             >
-              {isPdfProject ? t('warn.fixImpose') : t('warn.fixTrim')}
+              {isPdfProject ? t('warn.fixImpose') : t('pagePaper.adjustPageSize')}
             </QButton>
             <QButton
               variant="ghost"
