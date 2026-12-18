@@ -54,6 +54,10 @@ pub struct ShortTrailingPage {
     pub page: usize,
     pub trailing_lines: usize,
     pub trailing_fill_ratio: f64,
+    /// Union of the trailing lines on `page`, as fractions of the page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub bounds: Option<LineBounds>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -573,7 +577,7 @@ pub(crate) fn analyze_document_with_sources(
                 .is_some_and(|next_start| next_start.page.get() == end_page);
 
         let end_page_idx = end_page.saturating_sub(1);
-        let (trailing_lines, trailing_fill_ratio) =
+        let (trailing_lines, trailing_fill_ratio, trailing_bounds) =
             if let Some(summary) = page_summaries.get(end_page_idx) {
                 let min_y_pt = if start_page == end_page {
                     start_pos.point.y.to_pt() - 1.0
@@ -586,10 +590,10 @@ pub(crate) fn analyze_document_with_sources(
                 } else if let Some(page) = document.pages().get(end_page_idx) {
                     measure_page_body_lines(&page.frame, &book.layout, min_y_pt, max_y_pt)
                 } else {
-                    (0, 0.0)
+                    (0, 0.0, None)
                 }
             } else {
-                (0, 0.0)
+                (0, 0.0, None)
             };
 
         let title = titles_by_id
@@ -612,6 +616,7 @@ pub(crate) fn analyze_document_with_sources(
                 page: end_page,
                 trailing_lines,
                 trailing_fill_ratio,
+                bounds: trailing_bounds,
             });
         }
 
@@ -1535,29 +1540,49 @@ fn extract_page_summary<'a>(
     }
 }
 
+/// Counts the lines with a baseline in `min_y_pt..=max_y_pt`, the fill down to the last
+/// of them, and the union of their boxes as page fractions.
 fn measure_lines_in_range(
     lines: &[LineBox<'_>],
     layout: &LayoutSpec,
     min_y_pt: f64,
     max_y_pt: f64,
-) -> (usize, f64) {
+) -> (usize, f64, Option<LineBounds>) {
     let mut count = 0usize;
     let mut last_y = None;
+    let (mut min_x, mut top, mut max_x, mut bottom) = (
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    );
     for line in lines {
         if line.y >= min_y_pt && line.y <= max_y_pt {
             count += 1;
             last_y = Some(line.y);
+            min_x = min_x.min(line.min_x);
+            top = top.min(line.top);
+            max_x = max_x.max(line.max_x);
+            bottom = bottom.max(line.bottom);
         }
     }
     if count == 0 {
-        return (0, 0.0);
+        return (0, 0.0, None);
     }
     let body_top = layout.margin_top_mm * MM_TO_PT;
     let body_height = ((layout.trim_height_mm - layout.margin_top_mm - layout.margin_bottom_mm)
         * MM_TO_PT)
         .max(1.0);
     let fill = ((last_y.unwrap_or(body_top) - body_top) / body_height).clamp(0.0, 1.0);
-    (count, fill)
+    let bounds = LineBounds::from_points(
+        min_x,
+        top,
+        max_x,
+        bottom,
+        layout.trim_width_mm * MM_TO_PT,
+        layout.trim_height_mm * MM_TO_PT,
+    );
+    (count, fill, bounds)
 }
 
 fn measure_page_body_lines(
@@ -1565,7 +1590,7 @@ fn measure_page_body_lines(
     layout: &LayoutSpec,
     min_y_pt: f64,
     max_y_pt: f64,
-) -> (usize, f64) {
+) -> (usize, f64, Option<LineBounds>) {
     let summary = extract_page_summary(frame, min_y_pt, max_y_pt, &mut |_, _| false);
     measure_lines_in_range(&summary.body_lines, layout, min_y_pt, max_y_pt)
 }
