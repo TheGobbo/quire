@@ -1,13 +1,13 @@
 //! Measures every part of the round-trip guarantee on one book.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use quire_core::archive::export_project_archive;
 use quire_core::diagnostics::StructuredWarning;
-use quire_core::model::{AssetId, Block, ImageSpec, LiteraryNode, Project};
+use quire_core::model::{AssetId, Block, ImageSpec, LiteraryNode, NodeId, Project};
 use quire_core::session::ApplyReplaceManuscriptArgs;
-use quire_core::testkit::book_diff::{Change, Inventory, work_differences};
+use quire_core::testkit::book_diff::{Change, Inventory, printed_titles, work_differences};
 
 use crate::trip::{Chapters, Format, Trip, chain, export, open, registry};
 
@@ -310,19 +310,33 @@ pub fn warning_name(w: &StructuredWarning) -> String {
         .unwrap_or_else(|| format!("{:?}", w.code))
 }
 
-/// Titles of the nodes that hold other nodes.
+/// Printed titles of the nodes that hold other nodes, as the Replace report names them. A title
+/// that a chapter also prints is left out, so a question about that chapter is never taken for a
+/// question about a container.
 fn container_titles(project: &Project) -> BTreeSet<String> {
-    fn walk(nodes: &[LiteraryNode], out: &mut BTreeSet<String>) {
+    fn walk(
+        nodes: &[LiteraryNode],
+        titles: &HashMap<NodeId, String>,
+        containers: &mut BTreeSet<String>,
+        chapters: &mut BTreeSet<String>,
+    ) {
         for n in nodes {
-            if !n.children.is_empty() {
-                out.insert(n.title.clone());
-                walk(&n.children, out);
+            let title = titles
+                .get(&n.id)
+                .cloned()
+                .unwrap_or_else(|| n.title.clone());
+            if n.children.is_empty() {
+                chapters.insert(title);
+            } else {
+                containers.insert(title);
+                walk(&n.children, titles, containers, chapters);
             }
         }
     }
-    let mut out = BTreeSet::new();
+    let titles = printed_titles(project);
+    let (mut containers, mut chapters) = (BTreeSet::new(), BTreeSet::new());
     if let Some(work) = project.work() {
-        walk(&work.tree, &mut out);
+        walk(&work.tree, &titles, &mut containers, &mut chapters);
     }
-    out
+    containers.difference(&chapters).cloned().collect()
 }
