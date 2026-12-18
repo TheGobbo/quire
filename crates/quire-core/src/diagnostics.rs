@@ -773,7 +773,13 @@ pub(crate) fn analyze_document_with_sources(
         (book.layout.trim_width_mm - book.layout.margin_inner_mm - book.layout.margin_outer_mm)
             * crate::model::MM_TO_PT
             / book.layout.font_size_pt;
-    if measure_em < crate::policy::NARROW_MEASURE_MIN_EM {
+    // The warning is about word gaps in justified lines of a spaced script.
+    if book.layout.justify
+        && !work
+            .language_for(&book.layout)
+            .is_some_and(crate::typeset::is_cjk_language)
+        && measure_em < crate::policy::NARROW_MEASURE_MIN_EM
+    {
         structured_warnings.push(StructuredWarning::narrow_text_column(
             measure_em,
             crate::policy::NARROW_MEASURE_MIN_EM,
