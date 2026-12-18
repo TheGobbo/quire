@@ -53,7 +53,6 @@ export function ImpositionTab() {
     >
         <QToolbarGroup label={t('impose.group.sheet')} disabled={disabled}>
           <SheetControls
-            variant="ribbon"
             imp={imp}
             bounds={volumeSettings?.bounds.imposition}
             disabled={disabled}

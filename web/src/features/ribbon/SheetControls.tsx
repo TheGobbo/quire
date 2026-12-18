@@ -11,54 +11,41 @@ import studioStyles from '@/components/studio.module.css';
 import { useI18n } from '@/i18n';
 import { flushFocusedNumberInput, QNumberInput, QSegmentedControl, QSelect, useToolbarContext } from '@/ui';
 import { OrientLandscape, OrientPortrait } from '@/ui/icons';
-import styles from '@/ui/options/options.module.css';
 
 type Orientation = 'portrait' | 'landscape';
 
 export interface SheetControlsProps {
-  /** `ribbon`: compact fields named by tips; `form`: labelled fields for Impose & Sewing Options. */
-  variant: 'ribbon' | 'form';
   /** Undefined on the ribbon while no book is open. */
   imp: ImpositionSpec | undefined;
   /** Core imposition bounds; falls back to core's sheet range before a book loads. */
   bounds?: ImpositionBounds;
   disabled?: boolean;
   onPatch: (patch: ImpositionPatch) => void;
-  /** Called before every patch (the dialog brings its preview forward). */
-  onEdit?: () => void;
-  /** Extra attributes for the `form` fold field (the dialog's figure link). */
-  foldFieldProps?: Record<`data-${string}`, string | undefined>;
 }
 
 /**
- * Sheet size, orientation, custom width and height, and fold. The ribbon and Impose & Sewing
- * Options show the same controls; the dialog's copies carry a `-dialog` test id because the
- * ribbon stays mounted behind the modal.
+ * The Impose ribbon's sheet size, orientation, custom width and height, and fold. Impose Options
+ * and Page & Paper edit the same settings through the field definitions in
+ * `imposeOptions/sheetFields.ts`, which share this file's paper size list.
  */
 export function SheetControls({
-  variant,
   imp,
   bounds,
   disabled = false,
   onPatch,
-  onEdit,
-  foldFieldProps,
 }: SheetControlsProps) {
   const { t, formatNumber } = useI18n();
   const { variant: toolbarVariant } = useToolbarContext();
-  const inSheet = variant === 'ribbon' && toolbarVariant === 'sheet';
-  // Let Custom expose a preset's dimensions until the paper changes, including in the dialog.
+  const inSheet = toolbarVariant === 'sheet';
+  // Let Custom expose a preset's dimensions until the paper changes.
   const [editedPreset, setEditedPreset] = useState<string | null>(null);
   const preset = imp ? matchedSheetPresetId(imp) : 'custom';
   if (editedPreset !== null && editedPreset !== preset) setEditedPreset(null);
   const orientationWrapRef = useRef<HTMLDivElement | null>(null);
   const latestDimsRef = useRef({ w: 0, h: 0 });
-  const form = variant === 'form';
-  const id = (base: string) => (form ? `${base}-dialog` : base);
   const patch = (p: ImpositionPatch) => {
     if (p.sheet_width_mm !== undefined) latestDimsRef.current.w = p.sheet_width_mm;
     if (p.sheet_height_mm !== undefined) latestDimsRef.current.h = p.sheet_height_mm;
-    onEdit?.();
     onPatch(p);
   };
 
@@ -71,13 +58,12 @@ export function SheetControls({
 
   const sheetSelect = (
     <QSelect
-      compact={!form}
-      label={form ? t('impose.sheetPreset') : undefined}
+      compact
       ariaLabel={t('impose.sheetPreset')}
       title={t('tip.sheetPreset')}
       value={currentSheet}
       disabled={disabled}
-      testId={id('select-sheet-preset')}
+      testId="select-sheet-preset"
       fitOptions
       options={sheetOptions}
       onChange={(next) => {
@@ -102,20 +88,20 @@ export function SheetControls({
       ariaLabel={t('impose.orientation')}
       value={portrait ? 'portrait' : 'landscape'}
       disabled={disabled}
-      labels={form || inSheet ? 'fit' : 'hide'}
-      testId={id('sheet-orientation-control')}
+      labels={inSheet ? 'fit' : 'hide'}
+      testId="sheet-orientation-control"
       options={[
         {
           value: 'portrait',
           label: t('impose.orientationPortrait'),
           icon: <OrientPortrait size={15} />,
-          testId: id('sheet-orientation-portrait'),
+          testId: 'sheet-orientation-portrait',
         },
         {
           value: 'landscape',
           label: t('impose.orientationLandscape'),
           icon: <OrientLandscape size={15} />,
-          testId: id('sheet-orientation-landscape'),
+          testId: 'sheet-orientation-landscape',
         },
       ]}
       onChange={(next) => {
@@ -140,29 +126,27 @@ export function SheetControls({
   const dimensions = custom && (
     <>
       <QNumberInput
-        label={form ? t('impose.sheetWidth') : undefined}
         ariaLabel={t('impose.sheetWidth')}
         title={t('tip.sheetWidth')}
         value={imp?.sheet_width_mm ?? 297}
         min={sheetWidthMin}
         max={sheetWidthMax}
         step={1}
-        unit={form ? t('unit.mm') : t('unit.width')}
+        unit={t('unit.width')}
         disabled={disabled}
-        testId={id('input-sheet-width')}
+        testId="input-sheet-width"
         onChange={(sheet_width_mm) => patch({ sheet_width_mm })}
       />
       <QNumberInput
-        label={form ? t('impose.sheetHeight') : undefined}
         ariaLabel={t('impose.sheetHeight')}
         title={t('tip.sheetHeight')}
         value={imp?.sheet_height_mm ?? 210}
         min={sheetHeightMin}
         max={sheetHeightMax}
         step={1}
-        unit={form ? t('unit.mm') : t('unit.height')}
+        unit={t('unit.height')}
         disabled={disabled}
-        testId={id('input-sheet-height')}
+        testId="input-sheet-height"
         onChange={(sheet_height_mm) => patch({ sheet_height_mm })}
       />
     </>
@@ -170,13 +154,12 @@ export function SheetControls({
 
   const foldSelect = (
     <QSelect<ImpositionFormat>
-      compact={!form}
-      label={form ? t('impose.format') : undefined}
+      compact
       ariaLabel={t('impose.format')}
       title={t('tip.imposeFormat')}
       value={imp?.format ?? 'folio'}
       disabled={disabled}
-      testId={id('select-impose-format')}
+      testId="select-impose-format"
       options={[
         { value: 'folio', label: t('impose.formatFolioShort') },
         { value: 'quarto', label: t('impose.formatQuartoShort') },
@@ -201,28 +184,12 @@ export function SheetControls({
 
   // Ribbon: selects in the first column; a custom sheet puts W over H in the second, the
   // orientation pair beside W. DOM order is the tab order: size, W, H, orientation, fold.
-  if (!form) {
-    return (
-      <div className={`${studioStyles.ribbonGrid} ${custom ? studioStyles.ribbonGridWide : ''}`}>
-        {sheetSelect}
-        {custom && <div className={`${studioStyles.ribbonCol} ${studioStyles.ribbonGridSpan}`}>{dimensions}</div>}
-        <div ref={orientationWrapRef} className={studioStyles.ribbonRow}>{orientation}</div>
-        {foldSelect}
-      </div>
-    );
-  }
-
   return (
-    <>
+    <div className={`${studioStyles.ribbonGrid} ${custom ? studioStyles.ribbonGridWide : ''}`}>
       {sheetSelect}
-      <div ref={orientationWrapRef} className={styles.optField}>
-        <span className={studioStyles.optLabel}>{t('impose.orientation')}</span>
-        {orientation}
-      </div>
-      {dimensions}
-      <div className={styles.linkField} {...foldFieldProps}>
-        {foldSelect}
-      </div>
-    </>
+      {custom && <div className={`${studioStyles.ribbonCol} ${studioStyles.ribbonGridSpan}`}>{dimensions}</div>}
+      <div ref={orientationWrapRef} className={studioStyles.ribbonRow}>{orientation}</div>
+      {foldSelect}
+    </div>
   );
 }

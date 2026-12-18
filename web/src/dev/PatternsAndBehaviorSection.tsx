@@ -360,7 +360,7 @@ export function PatternsAndBehaviorSection({ onRaiseToast, replay }: PatternsAnd
                 scrollRightLabel={t('ribbon.scrollRight')}
               >
                 <QToolbarGroup label={t('impose.group.sheet')}>
-                  <SheetControls variant="ribbon" imp={imp} onPatch={patchImp} />
+                  <SheetControls imp={imp} onPatch={patchImp} />
                 </QToolbarGroup>
                 <QToolbarSeparator />
                 <QToolbarGroup label={t('impose.group.printer')}>
