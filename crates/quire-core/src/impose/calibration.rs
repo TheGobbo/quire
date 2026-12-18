@@ -114,10 +114,12 @@ const BACK_SCALE_LABELS: [(&str, f64, f64); 8] = [
 const TITLE_SEPARATOR: &str = "  |  ";
 
 fn side_title(spec: &ImpositionSpec, is_back: bool) -> String {
+    // Adding zero prints a negative zero as +0.00.
     if is_back {
         return format!(
             "QUIRE {QUIRE_VERSION}{TITLE_SEPARATOR}BACK{TITLE_SEPARATOR}X {:+.2} mm   Y {:+.2} mm",
-            spec.back_offset_x_mm, spec.back_offset_y_mm
+            spec.back_offset_x_mm + 0.0,
+            spec.back_offset_y_mm + 0.0
         );
     }
     let flip = match spec.flip_edge {
@@ -126,21 +128,35 @@ fn side_title(spec: &ImpositionSpec, is_back: bool) -> String {
     };
     format!(
         "QUIRE {QUIRE_VERSION} CALIBRATION{TITLE_SEPARATOR}{flip}{TITLE_SEPARATOR}CENTER X {:+.2}   Y {:+.2} mm",
-        // Adding zero prints a negative zero as +0.00.
         spec.print_offset_x_mm + 0.0,
         spec.print_offset_y_mm + 0.0
     )
 }
 
+/// Sheet sides closer than this read as equal, so the sheet has no long edge.
+const SQUARE_TOLERANCE_MM: f64 = 1.0;
+
 /// The two caption lines of a fold ruler. Folding the side edges together
-/// creases the vertical middle, which the Center X ruler crosses.
-fn fold_caption(vertical_crease: bool, landscape: bool) -> [&'static str; 2] {
-    match (vertical_crease, vertical_crease == landscape) {
-        (true, true) => ["FOLD SHORT EDGES TOGETHER:", "CENTER X"],
-        (true, false) => ["FOLD LONG EDGES TOGETHER:", "CENTER X"],
-        (false, true) => ["FOLD SHORT EDGES TOGETHER:", "CENTER Y"],
-        (false, false) => ["FOLD LONG EDGES TOGETHER:", "CENTER Y"],
-    }
+/// creases the vertical middle, which the Center X ruler crosses. Square
+/// stock has no long or short edge, so its captions name the direction.
+fn fold_caption(vertical_crease: bool, sheet_w_mm: f64, sheet_h_mm: f64) -> [&'static str; 2] {
+    let center = if vertical_crease {
+        "CENTER X"
+    } else {
+        "CENTER Y"
+    };
+    let fold = if (sheet_w_mm - sheet_h_mm).abs() < SQUARE_TOLERANCE_MM {
+        if vertical_crease {
+            "FOLD IN HALF, SIDE TO SIDE:"
+        } else {
+            "FOLD IN HALF, TOP TO BOTTOM:"
+        }
+    } else if vertical_crease == (sheet_w_mm > sheet_h_mm) {
+        "FOLD SHORT EDGES TOGETHER:"
+    } else {
+        "FOLD LONG EDGES TOGETHER:"
+    };
+    [fold, center]
 }
 
 /// Advance widths of standard Helvetica for ASCII 32..=126, in 1/1000 em.
@@ -410,17 +426,20 @@ fn side_ops(
         })
         .into_iter()
         .fold(bottom, f64::max);
-    let landscape = sheet_w >= sheet_h;
-    let x_caption = fold_caption(true, landscape);
-    let y_caption = fold_caption(false, landscape);
+    let x_caption = fold_caption(true, sheet_w / MM, sheet_h / MM);
+    let y_caption = fold_caption(false, sheet_w / MM, sheet_h / MM);
 
     let below_wedge = top - WEDGE_INSET - WEDGE_SIZE - CLEARANCE;
     let wedge_label_bottom = top - WEDGE_INSET - WEDGE_LABEL_DROP - 0.21 * WEDGE_LABEL_SIZE;
-    // The instruction may also break before its last word, to read larger
-    // in a narrow frame.
+    // The instruction may also break at its middle word gap, to read
+    // larger in a narrow frame.
     let x_caption_narrow: Vec<_> = x_caption[0]
-        .rsplit_once(' ')
-        .map_or(x_caption[0..1].to_vec(), |(a, b)| vec![a, b])
+        .match_indices(' ')
+        .map(|(i, _)| i)
+        .min_by_key(|&i| i.abs_diff(x_caption[0].len() / 2))
+        .map_or(x_caption[0..1].to_vec(), |i| {
+            vec![&x_caption[0][..i], &x_caption[0][i + 1..]]
+        })
         .into_iter()
         .chain([x_caption[1]])
         .collect();
@@ -1216,8 +1235,7 @@ mod tests {
                         .map(|t| t.text.as_str())
                         .collect();
                     assert_eq!(ruler_texts.len() - captions.len(), labels, "{ctx}");
-                    let landscape = w >= h;
-                    let wording = [true, false].map(|x| fold_caption(x, landscape).join(" "));
+                    let wording = [true, false].map(|x| fold_caption(x, w, h).join(" "));
                     let joined = captions.join(" ");
                     assert!(
                         wording.iter().all(|c| joined.contains(c.as_str()))
@@ -1363,11 +1381,53 @@ mod tests {
         }
     }
 
+    /// Square stock has no long or short edge, so its captions name the fold
+    /// by direction.
+    #[test]
+    fn fold_captions_on_square_stock_name_no_long_or_short_edge() {
+        for size in [100., 210.] {
+            let spec = spec(size, size, (0., 0.), (0., 0.));
+            let (_, texts) = face(&side_ops(&spec, false, size * MM, size * MM, true));
+            let words: Vec<_> = texts.iter().map(|t| t.text.as_str()).collect();
+            let all = words.join(" ");
+            assert!(
+                !all.contains("LONG") && !all.contains("SHORT EDGES"),
+                "{all}"
+            );
+            assert!(
+                all.contains("CENTER X") && all.contains("CENTER Y"),
+                "{all}"
+            );
+        }
+    }
+
+    /// A back offset of minus zero reads +0.00, like the front's correction.
+    #[test]
+    fn sheet_titles_print_a_negative_zero_as_plus_zero() {
+        let spec = spec(210., 297., (-0.0, -0.0), (-0.0, -0.0));
+        for is_back in [false, true] {
+            let title = side_title(&spec, is_back);
+            assert!(!title.contains("-0.00"), "{title}");
+        }
+    }
+
     #[test]
     fn fold_captions_name_the_edges_that_meet() {
-        assert_eq!(fold_caption(true, true)[0], "FOLD SHORT EDGES TOGETHER:");
-        assert_eq!(fold_caption(false, true)[0], "FOLD LONG EDGES TOGETHER:");
-        assert_eq!(fold_caption(true, false)[0], "FOLD LONG EDGES TOGETHER:");
-        assert_eq!(fold_caption(false, false)[0], "FOLD SHORT EDGES TOGETHER:");
+        assert_eq!(
+            fold_caption(true, 297., 210.)[0],
+            "FOLD SHORT EDGES TOGETHER:"
+        );
+        assert_eq!(
+            fold_caption(false, 297., 210.)[0],
+            "FOLD LONG EDGES TOGETHER:"
+        );
+        assert_eq!(
+            fold_caption(true, 210., 297.)[0],
+            "FOLD LONG EDGES TOGETHER:"
+        );
+        assert_eq!(
+            fold_caption(false, 210., 297.)[0],
+            "FOLD SHORT EDGES TOGETHER:"
+        );
     }
 }

@@ -374,7 +374,7 @@ fn calibration_labels_stay_inside_the_frame_and_clear_of_each_other() {
                 .collect();
             assert!(!words.is_empty());
             let front = words.iter().any(|w| w.4 == "TOP-LEFT");
-            for label in ["-3", "0", "+3", "TOGETHER:"] {
+            for label in ["-3", "0", "+3", "FOLD"] {
                 let count = words.iter().filter(|w| w.4 == label).count();
                 assert_eq!(count, if front { 2 } else { 0 }, "{w} x {h} mm: {label}");
             }
