@@ -774,7 +774,7 @@ test('inspect keeps the reprint page when the book clips a different page', asyn
   await id('preflight-inspect').click();
   const inspector = id('craft-inspector-body');
   await expect(inspector).toContainText('Signature 3 PDF');
-  await expect(inspector).toContainText('Back offset clips a page');
+  await expect(inspector).toContainText('The print shift clips a page on the back');
   const links = inspector.getByTestId('inspector-warning-page');
   await expect(links.filter({ hasText: /\b2$/ }).first()).toBeVisible();
   await links.filter({ hasText: /\b10$/ }).first().click();
@@ -1251,7 +1251,7 @@ test.describe('Impose & Sewing Options figures', () => {
     const table = id('impose-preview-light-table');
     await expect(table.locator('[data-part="registration"]')).toHaveAttribute('data-linked', '');
     await setField(page, 'input-offset-y', '9');
-    await expect(warning).toContainText(/Back offset clips marks.*fold.*trim/i);
+    await expect(warning).toContainText(/The print shift clips marks \(.*fold.*trim.*\) on the back/i);
     // A live notice must not put another stepper or preview link under a stationary pointer.
     expect(await offset.boundingBox()).toEqual(resting);
     await expect(table.locator('[data-linked]')).toHaveCount(0);
@@ -1260,14 +1260,14 @@ test.describe('Impose & Sewing Options figures', () => {
     await expect(id('preflight-findings')).toContainText(/1\s*layout or binding warning/);
     await id('preflight-inspect').click();
     const inspector = id('craft-inspector-body');
-    await expect(inspector).toContainText('Back offset clips marks');
+    await expect(inspector).toContainText('The print shift clips marks');
     await inspector.getByRole('button', { name: 'Back ΔY' }).click();
     await expect(id('input-offset-y')).toBeInViewport({ ratio: 1 });
     await setField(page, 'input-offset-y', '0');
     await expect(warning).toHaveCount(0);
     await id('impose-options-close').click();
     await expect(inspector).toBeVisible();
-    await expect(inspector).not.toContainText('Back offset clips marks');
+    await expect(inspector).not.toContainText('The print shift clips marks');
   });
 
   test('repairing a hidden page releases reprints even before the canvas redraws', async ({ page }) => {
