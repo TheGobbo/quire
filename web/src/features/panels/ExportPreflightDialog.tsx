@@ -51,10 +51,14 @@ export function ExportPreflightDialog() {
     : blocker ? 'preflight.titleHidden'
     : kind === 'reading' ? 'preflight.titleReading' : 'preflight.title';
 
-  // What stops the print is named in full. Every other finding is counted once, by kind. The
-  // Printer row is the one mention of an unchecked printer.
+  const imposition = kind === 'imposed' ? volumeSettings?.imposition : undefined;
+  const showChoices = !blocked && !!imposition;
+  // What stops the print is named in full. Every other finding is counted once, by kind. While
+  // the print choices show, their Printer row is the one mention of an unchecked printer.
   const stopping = engineWarnings.filter((w) => blocksPrint(w, delivery));
-  const printerRowWarnings = engineWarnings.filter((w) => w.code === 'printer_not_checked').length;
+  const printerRowWarnings = showChoices
+    ? engineWarnings.filter((w) => w.code === 'printer_not_checked').length
+    : 0;
   const problems = [
     ...oversized.map((img) => t('common.colonPair', {
       a: img.export_name || img.asset_id.split('/').pop() || img.asset_id,
@@ -69,7 +73,6 @@ export function ExportPreflightDialog() {
     [widowItems.length, 'preflight.gistLoneLines'],
   ] as const).filter(([n]) => n > 0);
 
-  const imposition = kind === 'imposed' ? volumeSettings?.imposition : undefined;
   const mode = imposition?.duplex_mode;
   const reversed = imposition?.reverse_manual_backs && (mode === 'manual_duplex' || mode === 'backs_only');
   const highlight = [
@@ -206,7 +209,7 @@ export function ExportPreflightDialog() {
             {highlight}
           </p>
         )}
-        {!blocked && imposition && (
+        {showChoices && (
           <section className={styles.section} data-testid="preflight-choices">
             {head(t('preflight.choices'))}
             <dl className={styles.rows}>

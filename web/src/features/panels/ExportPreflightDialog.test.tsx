@@ -224,6 +224,16 @@ describe('the check before a Print Sheets PDF', () => {
     expect(check?.problems[0]).toContain('For everyone who read the first drafts');
   });
 
+  it('counts an unchecked printer once among the findings when a blocker hides the Printer row', async () => {
+    const book = await openBook({ ...NONE, structured_warnings: [CLIPPED, UNCHECKED] }, { printer_checked: false });
+    await book.request((s) => s.requestExportPdf('imposed'));
+    expect(book.read()).toMatchObject({
+      title: 'Text would be cut off',
+      rows: {},
+      findings: ['1layout or binding warning'],
+    });
+  });
+
   it.each([
     ['sides', 'Sides', 'select-duplex-mode-dialog'],
     ['paper', 'Paper', 'select-sheet-preset-dialog'],
