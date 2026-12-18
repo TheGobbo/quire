@@ -1,9 +1,7 @@
 import { createElement } from 'react';
-import { inchesFromMm, matchedSheetPresetId, SHEET_PRESETS } from '@/client/sheetPresets';
 import type {
   ContractBounds,
   CreepMode,
-  ImpositionFormat,
   ImpositionSummary,
   MarkLineStyle,
   MarkTone,
@@ -17,7 +15,6 @@ import type {
 import {
   DUPLEX_MODES,
   FLIP_EDGES,
-  pageFitLine,
   printMmPrecision,
   trimClearanceLabels,
 } from '@/features/printSummary';
@@ -50,6 +47,7 @@ import {
   type SigPresetId,
   SOURCE_ROTATION_LABELS,
 } from './imposeOptionsModel';
+import { buildSheetFields } from './sheetFields';
 
 type Translate = I18nContextValue['t'];
 type FormatNumber = I18nContextValue['formatNumber'];
@@ -281,103 +279,15 @@ export function buildImposeOptionsSections(
     icon: createElement(SheetFold, { size: 15, 'aria-hidden': true }),
     view: 'sheet',
     items: [
-      {
-        id: 'sheet_preset',
-        label: t('impose.sheetPreset'),
-        title: t('tip.sheetPreset'),
-        control: 'select',
-        part: 'sheet',
-        partTarget: true,
-        testId: 'select-sheet-preset-dialog',
-        get: (v) => (customSheetForced ? 'custom' : matchedSheetPresetId(v)),
-        set: (next, v) => {
-          onSelectSheetPreset(String(next), v);
-          return {};
-        },
-        options: (v): readonly QSelectOption[] => {
-          const portrait = v.sheet_height_mm > v.sheet_width_mm;
-          return [
-            ...SHEET_PRESETS.map((p) => {
-              const w = portrait ? p.short : p.long;
-              const h = portrait ? p.long : p.short;
-              const inch = (mm: number) => formatNumber(inchesFromMm(mm), 2);
-              const size = p.inches
-                ? t('impose.sheetSizeIn', { w: inch(w), h: inch(h) })
-                : t('pane.pdfSize', { w: Math.round(w), h: Math.round(h) });
-              return { value: p.id, label: `${p.name} (${size})` };
-            }),
-            { value: 'custom', label: t('common.customMm') },
-          ];
-        },
-        sub: [
-          {
-            id: 'sheet_width_mm',
-            label: t('impose.sheetWidth'),
-            title: t('tip.sheetWidth'),
-            control: 'number',
-            boundKey: 'sheet_width_mm',
-            step: 1,
-            unit: t('unit.mm'),
-            part: 'sheet',
-            testId: 'input-sheet-width-dialog',
-            show: (v) => customSheetForced || matchedSheetPresetId(v) === 'custom',
-          },
-          {
-            id: 'sheet_height_mm',
-            label: t('impose.sheetHeight'),
-            title: t('tip.sheetHeight'),
-            control: 'number',
-            boundKey: 'sheet_height_mm',
-            step: 1,
-            unit: t('unit.mm'),
-            part: 'sheet',
-            testId: 'input-sheet-height-dialog',
-            show: (v) => customSheetForced || matchedSheetPresetId(v) === 'custom',
-          },
-        ],
-      },
-      {
-        id: 'sheet_orientation',
-        label: t('impose.orientation'),
-        control: 'segment',
-        part: 'sheet',
-        testId: 'sheet-orientation-control-dialog',
-        get: (v) => (v.sheet_height_mm > v.sheet_width_mm ? 'portrait' : 'landscape'),
-        set: (next, v) => {
-          onSelectOrientation(next as 'portrait' | 'landscape', v);
-          return {};
-        },
-        options: [
-          {
-            value: 'portrait',
-            label: t('impose.orientationPortrait'),
-            testId: 'sheet-orientation-portrait-dialog',
-          },
-          {
-            value: 'landscape',
-            label: t('impose.orientationLandscape'),
-            testId: 'sheet-orientation-landscape-dialog',
-          },
-        ] satisfies readonly QSegmentedOption[],
-      },
-      {
-        id: 'format',
-        label: t('impose.format'),
-        title: t('tip.imposeFormat'),
-        control: 'select',
-        part: 'format',
-        partTarget: true,
-        view: stayOnSignaturesOrSheet,
-        testId: 'select-impose-format-dialog',
-        notePlacement: 'below',
-        note: (v) => (summary ? pageFitLine({ t, formatNumber }, v, summary) : null),
-        options: [
-          { value: 'folio', label: t('impose.formatFolioShort') },
-          { value: 'quarto', label: t('impose.formatQuartoShort') },
-          { value: 'octavo', label: t('impose.formatOctavoShort') },
-          { value: 'sextodecimo', label: t('impose.formatSextodecimoShort') },
-        ] satisfies readonly QSelectOption<ImpositionFormat>[],
-      },
+      ...buildSheetFields({
+        t,
+        formatNumber,
+        summary,
+        customSheetForced,
+        onSelectSheetPreset,
+        onSelectOrientation,
+        formatView: stayOnSignaturesOrSheet,
+      }),
       {
         id: 'page_direction',
         label: t('impose.bindingDirection'),

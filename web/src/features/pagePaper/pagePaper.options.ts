@@ -1,0 +1,217 @@
+import { createElement } from 'react';
+import { inchesFromMm } from '@/client/sheetPresets';
+import type {
+  ImpositionSummary,
+  LayoutSpec,
+  ScalingMode,
+  TrimPreset,
+  TrimPresetFit,
+} from '@/client/types';
+import { type MarginLink, MARGIN_LINKS } from '@/features/bookOptions/bookOptionsModel';
+import {
+  buildSheetFields,
+  type SheetFieldPart,
+  type SheetFieldsContext,
+  type SheetFieldValues,
+} from '@/features/imposeOptions/sheetFields';
+import { pageFit, printMm } from '@/features/printSummary';
+import type { I18nContextValue, MessageKey } from '@/i18n';
+import type { OptionsFieldDef, OptionsNote, OptionsSectionDef, QSelectOption } from '@/ui';
+import { PageFrame } from '@/ui/icons';
+
+export type PagePaperView = 'sheet' | 'pages';
+
+/** The parts the fields light up: the paper and fold, the page in its cell, and the margins. */
+export type PagePaperPart = SheetFieldPart | 'cells' | MarginLink;
+
+export const PAGE_PAPER_PARTS: readonly PagePaperPart[] = ['sheet', 'format', 'cells', ...MARGIN_LINKS];
+
+export type PagePaperValues = SheetFieldValues &
+  Pick<
+    LayoutSpec,
+    | 'trim_width_mm'
+    | 'trim_height_mm'
+    | 'margin_inner_mm'
+    | 'margin_outer_mm'
+    | 'margin_top_mm'
+    | 'margin_bottom_mm'
+  >;
+
+export type PagePaperField = OptionsFieldDef<PagePaperValues, PagePaperPart, PagePaperView>;
+
+/** The page size choices; the core gives their sizes and how each lands on the sheet. */
+export const TRIM_PRESET_LABELS = {
+  a5: 'typeset.trimA5',
+  trade: 'typeset.trimTrade',
+  pocket: 'typeset.trimPocket',
+  royal: 'typeset.trimRoyal',
+} as const satisfies Record<TrimPreset, MessageKey>;
+
+type Labels = Pick<I18nContextValue, 't' | 'formatNumber'>;
+
+/** The preset a page size is, by its exact width and height; a turned size is custom. */
+export function matchedTrimPreset(
+  presets: readonly TrimPresetFit[],
+  size: Pick<LayoutSpec, 'trim_width_mm' | 'trim_height_mm'>,
+): TrimPreset | null {
+  return (
+    presets.find((p) => p.width_mm === size.trim_width_mm && p.height_mm === size.trim_height_mm)
+      ?.preset ?? null
+  );
+}
+
+/** "fits", "prints at 94%" (Fit scaling) or "too big" (Original scaling, which would shrink it). */
+export function trimFitWord({ t, formatNumber }: Labels, scale: number, mode: ScalingMode): string {
+  const { percent, shrunk } = pageFit(scale, mode);
+  if (percent === null) return t('pagePaper.fits');
+  return shrunk ? t('pagePaper.tooBig') : t('pagePaper.printsAt', { pct: formatNumber(percent, 0) });
+}
+
+/**
+ * Each page size with how it lands on this paper and fold. The current size reads the summary's
+ * `page_scale`, so its option and the fold's fit line always agree.
+ */
+export function trimPresetOptions(
+  labels: Labels,
+  presets: readonly TrimPresetFit[],
+  values: PagePaperValues,
+  summary: Pick<ImpositionSummary, 'page_scale'> | null,
+): QSelectOption[] {
+  const { t, formatNumber } = labels;
+  const current = matchedTrimPreset(presets, values);
+  return [
+    ...presets.map((p) => {
+      const size = t(TRIM_PRESET_LABELS[p.preset], {
+        w: formatNumber(p.width_mm),
+        h: formatNumber(p.height_mm),
+        inchW: formatNumber(inchesFromMm(p.width_mm), 2),
+        inchH: formatNumber(inchesFromMm(p.height_mm), 2),
+      });
+      const scale = p.preset === current && summary ? summary.page_scale : p.page_scale;
+      return { value: p.preset, label: `${size} · ${trimFitWord(labels, scale, values.scaling_mode)}` };
+    }),
+    { value: 'custom', label: t('common.customMm') },
+  ];
+}
+
+/** The largest page this paper and fold hold at its own size, from the core's cell. */
+export function pageRoomNote(
+  { t, formatNumber }: Labels,
+  values: Pick<PagePaperValues, 'scaling_mode'>,
+  summary: Pick<ImpositionSummary, 'page_scale' | 'page_room_width_mm' | 'page_room_height_mm'>,
+): OptionsNote {
+  return {
+    text: t('pagePaper.upTo', {
+      w: printMm(formatNumber, summary.page_room_width_mm),
+      h: printMm(formatNumber, summary.page_room_height_mm),
+    }),
+    tone: pageFit(summary.page_scale, values.scaling_mode).shrunk ? 'warn' : 'muted',
+    testId: 'page-room-note',
+  };
+}
+
+export interface PagePaperBuilderContext
+  extends Omit<SheetFieldsContext<PagePaperValues, PagePaperView>, 'summary' | 'formatView'> {
+  summary: Pick<ImpositionSummary, 'page_scale' | 'page_room_width_mm' | 'page_room_height_mm'> | null;
+  trimPresets: readonly TrimPresetFit[];
+  /** Custom stays picked, with its width and height, until the page size changes. */
+  customTrimForced: boolean;
+  onSelectTrim: (preset: TrimPreset | 'custom') => void;
+}
+
+const MARGINS = [
+  ['margin_inner_mm', 'marginInner', 'typeset.marginInner', 'tip.marginInner', 'palette.cmd.marginInner.beacon', 'inner'],
+  ['margin_outer_mm', 'marginOuter', 'typeset.marginOuter', 'tip.marginOuter', 'palette.cmd.marginOuter.beacon', 'outer'],
+  ['margin_top_mm', 'marginTop', 'typeset.marginTop', 'tip.marginTop', 'palette.cmd.marginTop.beacon', 'top'],
+  ['margin_bottom_mm', 'marginBottom', 'typeset.marginBottom', 'tip.marginBottom', 'palette.cmd.marginBottom.beacon', 'bottom'],
+] as const satisfies readonly (readonly [keyof PagePaperValues, MarginLink, MessageKey, MessageKey, MessageKey, string])[];
+
+/**
+ * Page & Paper: the paper and its fold, the page size on it, then the page's margins, in the
+ * order a binder decides them. Paper and page show the sheet; margins show the page spread.
+ */
+export function buildPagePaperSections(
+  ctx: PagePaperBuilderContext,
+): readonly OptionsSectionDef<PagePaperValues, PagePaperPart, PagePaperView>[] {
+  const { t, formatNumber, summary, trimPresets, customTrimForced, onSelectTrim } = ctx;
+  const custom = (v: PagePaperValues) => customTrimForced || matchedTrimPreset(trimPresets, v) === null;
+  const trimSide = (
+    id: 'trim_width_mm' | 'trim_height_mm',
+    label: MessageKey,
+    title: MessageKey,
+    testId: string,
+  ): PagePaperField => ({
+    id,
+    label: t(label),
+    title: t(title),
+    control: 'number',
+    step: 1,
+    unit: t('unit.mm'),
+    part: 'cells',
+    testId,
+    show: custom,
+  });
+  return [
+    {
+      id: 'page-paper',
+      label: t('typeset.pagePaper'),
+      icon: createElement(PageFrame, { size: 15, 'aria-hidden': true }),
+      view: 'sheet',
+      items: [
+        {
+          kind: 'group',
+          id: 'paper',
+          label: t('pagePaper.paper'),
+          fields: buildSheetFields<PagePaperValues, PagePaperView>({ ...ctx, formatView: 'sheet' }),
+        },
+        {
+          kind: 'group',
+          id: 'page',
+          label: t('pagePaper.page'),
+          fields: [
+            {
+              id: 'trim_preset',
+              label: t('pagePaper.pageSize'),
+              title: t('tip.trimPreset'),
+              control: 'select',
+              part: 'cells',
+              partTarget: true,
+              view: 'sheet',
+              testId: 'select-trim-preset-dialog',
+              get: (v) => (custom(v) ? 'custom' : matchedTrimPreset(trimPresets, v)),
+              set: (next) => {
+                onSelectTrim(next as TrimPreset | 'custom');
+                return {};
+              },
+              options: (v) => trimPresetOptions({ t, formatNumber }, trimPresets, v, summary),
+              notePlacement: 'below',
+              note: (v) => (summary ? pageRoomNote({ t, formatNumber }, v, summary) : null),
+              sub: [
+                trimSide('trim_width_mm', 'common.width', 'tip.trimWidth', 'input-trim-width-dialog'),
+                trimSide('trim_height_mm', 'typeset.trimHeight', 'tip.trimHeight', 'input-trim-height-dialog'),
+              ],
+            },
+          ],
+        },
+        {
+          kind: 'group',
+          id: 'margins',
+          label: t('pagePaper.margins'),
+          fields: MARGINS.map(([id, part, label, title, ariaLabel, side]): PagePaperField => ({
+            id,
+            label: t(label),
+            ariaLabel: t(ariaLabel),
+            title: t(title),
+            control: 'number',
+            step: 0.5,
+            unit: t('unit.mm'),
+            part,
+            partTarget: true,
+            view: 'pages',
+            testId: `input-margin-${side}-dialog`,
+          })),
+        },
+      ],
+    },
+  ];
+}

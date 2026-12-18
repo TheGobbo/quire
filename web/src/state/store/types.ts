@@ -129,6 +129,8 @@ export type StudioModal =
   | { kind: 'assets'; returnToBookOptions: boolean }
   | { kind: 'images'; target?: { assetId: string; occurrenceKey?: string } }
   | { kind: 'bookOptions' }
+  /** Page & Paper: the sheet, fold, page size and margins of a manuscript. */
+  | { kind: 'pagePaper' }
   /** `returnToPrintCheck` asks for Print Sheets PDF again, which opens its check, when it closes. */
   | { kind: 'imposeOptions'; returnToPrintCheck?: true }
   /**
@@ -635,6 +637,8 @@ export interface StudioActions {
   /** Opening the Illustrations gallery re-reads the image list first. */
   setImagesModalOpen: (open: boolean, focusAssetId?: string | null, focusOccurrenceKey?: string) => void;
   setBookOptionsOpen: (open: boolean) => void;
+  /** Manuscripts only: a PDF keeps its own page size. */
+  setPagePaperOpen: (open: boolean) => void;
   setImposeOptionsOpen: (open: boolean, options?: { returnToPrintCheck?: boolean }) => void;
   setSignaturesDialogOpen: (open: boolean, options?: { returnToImposeOptions?: boolean }) => void;
   setPageDesignTarget: (

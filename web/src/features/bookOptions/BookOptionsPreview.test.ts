@@ -329,6 +329,7 @@ describe('BookOptionsPreview schematic diagram', () => {
           headingAspect: null,
           sceneArtUrl: null,
           sceneAspect: null,
+          marginParts: true,
           t: fakeT,
           locale: 'en',
         }).figure,

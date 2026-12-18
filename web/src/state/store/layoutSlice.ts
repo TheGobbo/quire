@@ -66,7 +66,7 @@ function canCoalesceTypographyPatch(base: TypographyPatch, incoming: TypographyP
 }
 
 function defersTypographyPreview(modal: StudioModalKind | undefined): boolean {
-  return modal === 'bookOptions' || modal === 'pageDesign' || modal === 'assets';
+  return modal === 'bookOptions' || modal === 'pagePaper' || modal === 'pageDesign' || modal === 'assets';
 }
 
 export type LayoutSliceActions = Pick<

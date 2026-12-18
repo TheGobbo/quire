@@ -11,6 +11,10 @@ import type {
 
 export type BookPreviewTab = 'chapter' | 'body' | 'pages';
 
+/** The page margins, drawn as bands on the body spread with their measurements. */
+export const MARGIN_LINKS = ['marginInner', 'marginOuter', 'marginTop', 'marginBottom'] as const;
+export type MarginLink = (typeof MARGIN_LINKS)[number];
+
 export type BookPreviewLink =
   | 'chapterStart'
   | 'chapterHeading'
@@ -33,10 +37,7 @@ export type BookPreviewLink =
   | 'leadIn'
   | 'sceneBreak'
   | 'runningHeaders'
-  | 'marginInner'
-  | 'marginOuter'
-  | 'marginTop'
-  | 'marginBottom'
+  | MarginLink
   | 'titlePage'
   | 'toc'
   | 'tocTitle'

@@ -12,6 +12,7 @@ const OPEN: Record<StudioModalKind, (s: StudioStore) => void> = {
   assets: (s) => s.setAssetsOpen(true),
   images: (s) => s.setImagesModalOpen(true),
   bookOptions: (s) => s.setBookOptionsOpen(true),
+  pagePaper: (s) => s.setPagePaperOpen(true),
   imposeOptions: (s) => s.setImposeOptionsOpen(true),
   signatures: (s) => s.setSignaturesDialogOpen(true),
   pageDesign: (s) => s.setPageDesignTarget({ kind: 'title_page' }),
@@ -28,6 +29,7 @@ const CLOSE: Record<StudioModalKind, (s: StudioStore) => void> = {
   assets: (s) => s.setAssetsOpen(false),
   images: (s) => s.setImagesModalOpen(false),
   bookOptions: (s) => s.setBookOptionsOpen(false),
+  pagePaper: (s) => s.setPagePaperOpen(false),
   imposeOptions: (s) => s.setImposeOptionsOpen(false),
   signatures: (s) => s.setSignaturesDialogOpen(false),
   pageDesign: (s) => s.setPageDesignTarget(null),
@@ -84,6 +86,25 @@ describe('createStudioStore (workspace dialogs never stack)', () => {
       expect(store.getState().activeModal).toBeNull();
     }
     handle.dispose();
+  });
+
+  it('opens Page & Paper only for a manuscript and closes it on leaving Typeset', async () => {
+    const handle = await openBook();
+    const { store } = handle;
+    store.getState().setRibbonTab('typeset');
+    store.getState().setPagePaperOpen(true);
+    expect(store.getState().activeModal).toEqual({ kind: 'pagePaper' });
+    store.getState().setRibbonTab('impose');
+    expect(store.getState().activeModal).toBeNull();
+    handle.dispose();
+
+    const pdf = createStudioStore({ createClient: async () => createMockClient() });
+    await pdf.store.getState().connectClient();
+    await pdf.store.getState().importPdf(makeFile('book.pdf', [0x25, 0x50]));
+    expect(pdf.store.getState().capabilities.can_typeset).toBe(false);
+    pdf.store.getState().setPagePaperOpen(true);
+    expect(pdf.store.getState().activeModal).toBeNull();
+    pdf.dispose();
   });
 
   it('hands Book Options to Assets or Book Pages and gets it back on close', async () => {

@@ -345,6 +345,7 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
             headingAspect,
             sceneArtUrl,
             sceneAspect,
+            marginParts: true,
             t,
             locale,
           }),
