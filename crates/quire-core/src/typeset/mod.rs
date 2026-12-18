@@ -26,7 +26,7 @@ use typst_svg::SvgOptions;
 
 use crate::diagnostics::{
     BookDiagnostics, StructuredWarning, WarningCode, WarningDetail, analyze_document_with_sources,
-    detect_preview_warnings,
+    detect_preview_warnings, edge_art_pages,
 };
 use crate::impose::ImpositionSpec;
 use crate::model::{
@@ -545,6 +545,10 @@ pub struct ChapterPreview {
     pub image_pages: BTreeMap<String, usize>,
     #[serde(skip)]
     pub pdf_bytes: Option<Vec<u8>>,
+    /// Rendered pages, one-based from `page_offset`, whose artwork prints
+    /// outside the text block, as `BookDiagnostics::edge_art_pages`.
+    #[serde(skip)]
+    pub edge_art_pages: Vec<usize>,
     pub warnings: Vec<String>,
     /// Machine-readable counterpart to `warnings` with stable `WarningCode` tags.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -962,10 +966,11 @@ pub(crate) fn preview_chapter_window_with_cache(
             blocks: &source.blocks,
             block_base: slice_start_idx,
         },
-        window,
+        window.clone(),
         approx_page_base,
         &mut structured_warnings,
     );
+    let edge_art_pages = edge_art_pages(&document, &preview_book.layout, window, approx_page_base);
 
     let res = match format {
         PreviewFormat::Svg => {
@@ -1024,6 +1029,7 @@ pub(crate) fn preview_chapter_window_with_cache(
         image_pages,
         svgs,
         pdf_bytes,
+        edge_art_pages,
         warnings,
         structured_warnings,
     })
@@ -1490,6 +1496,7 @@ fn render_named_preview(
 ) -> Result<ChapterPreview, TypesetError> {
     let total_chapter_pages = document.pages().len();
     let rendered_pages = total_chapter_pages.min(max_pages);
+    let edge_art_pages = edge_art_pages(&document, layout, 0..rendered_pages, 0);
     text_bounds::check_text_bounds(
         &document,
         layout,
@@ -1550,6 +1557,7 @@ fn render_named_preview(
         image_pages: BTreeMap::new(),
         svgs,
         pdf_bytes,
+        edge_art_pages,
         warnings,
         structured_warnings,
     })

@@ -1585,6 +1585,29 @@ fn text_block_pt(layout: &LayoutSpec, page_number: usize) -> [f64; 4] {
     ]
 }
 
+/// The pages of `window` whose artwork prints outside the text block, one-based
+/// from the window's first page. `page_base` places the window in the book.
+pub(crate) fn edge_art_pages(
+    document: &PagedDocument,
+    layout: &LayoutSpec,
+    window: std::ops::Range<usize>,
+    page_base: usize,
+) -> Vec<usize> {
+    let start = window.start;
+    document
+        .pages()
+        .iter()
+        .enumerate()
+        .take(window.end)
+        .skip(start)
+        .filter(|(i, page)| {
+            let block = text_block_pt(layout, page_base.saturating_add(i + 1));
+            art_leaves_block(&page.frame, Transform::identity(), None, block)
+        })
+        .map(|(i, _)| i - start + 1)
+        .collect()
+}
+
 /// Whether an image or drawn shape shows outside `block`. A clipping group,
 /// such as a cropped picture's box, shows only what falls inside `clip`.
 fn art_leaves_block(

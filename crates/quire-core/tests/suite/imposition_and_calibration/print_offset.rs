@@ -898,3 +898,40 @@ fn front_only_marks_warn_when_the_print_correction_moves_them_off_the_sheet() {
         "collation bar"
     );
 }
+
+/// A chapter test print reads the same running-head and folio lines and the
+/// same edge art as the whole book, so a correction that keeps the book's
+/// ink on the sheet raises no edge warning on the chapter sample either.
+#[test]
+fn chapter_test_prints_warn_only_when_printed_ink_leaves_the_sheet() {
+    use quire_core::command::{CoreCommand, CoreOutput, ExportTestPrintArgs};
+    let Some(mut session) = common::make_session(long_book(false), true) else {
+        return;
+    };
+    session.compile_and_inspect(1).unwrap();
+    let mut warns = |centre_y: f64, back_y: f64| {
+        let book = compiled_edge_warning(&mut session, (0.0, centre_y), (0.0, back_y));
+        let sample = [None, Some(NodeId(1))].map(|node_id| {
+            let CoreOutput::TestPrintPdf {
+                structured_warnings,
+                ..
+            } = session
+                .execute(CoreCommand::ExportTestPrint(ExportTestPrintArgs {
+                    volume_id: 1,
+                    node_id,
+                    page: 1,
+                    imposed_sheet: true,
+                }))
+                .unwrap()
+            else {
+                panic!("missing test print")
+            };
+            edge_warning(&structured_warnings)
+        });
+        (book.map(|w| (w.0, w.1, w.2)), sample)
+    };
+    assert_eq!(warns(3.0, 0.0), (None, [None, None]));
+    // A back offset that moves the running heads past the top edge warns on every print.
+    let vertical = Some((ClipSide::Back, false, true));
+    assert_eq!(warns(0.0, 10.0), (vertical, [vertical, vertical]));
+}
