@@ -1055,6 +1055,8 @@ describe('quire-core mirror parity', () => {
         'sheet_width_mm',
         'sheet_height_mm',
         'sheet_margin_mm',
+        'print_offset_x_mm',
+        'print_offset_y_mm',
         'back_offset_x_mm',
         'back_offset_y_mm',
         'paper_caliper_mm',

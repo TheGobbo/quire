@@ -21,6 +21,7 @@ export type ImposePreviewLink =
   | 'sheetMargin'
   | 'cells'
   | 'creep'
+  | 'center'
   | 'registration'
   | 'flip'
   | 'printer'
@@ -37,6 +38,7 @@ export const IMPOSE_PREVIEW_LINKS: readonly ImposePreviewLink[] = [
   'sheetMargin',
   'cells',
   'creep',
+  'center',
   'registration',
   'flip',
   'printer',

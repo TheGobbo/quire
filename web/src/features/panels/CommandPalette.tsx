@@ -484,6 +484,18 @@ export function CommandPalette() {
         requiresBook: true,
         run: () => goSigMap('[data-testid="sig-map-blank-placement"]', t('palette.cmd.blanksFlyleaves.beacon')),
       },
+      setting('impose', '[data-testid="input-print-offset-x"]', {
+        id: 'print-offset-x',
+        label: t('impose.printOffsetX'),
+        hint: t('tip.printOffsetX'),
+        keywords: 'center centre centering print position image shift whole print delta x horizontal',
+      }),
+      setting('impose', '[data-testid="input-print-offset-y"]', {
+        id: 'print-offset-y',
+        label: t('impose.printOffsetY'),
+        hint: t('tip.printOffsetY'),
+        keywords: 'center centre centering print position image shift whole print delta y vertical',
+      }),
       setting('impose', '[data-testid="input-offset-x"]', {
         id: 'back-offset-x',
         label: t('impose.offsetX'),
@@ -673,7 +685,7 @@ export function CommandPalette() {
         label: t('palette.cmd.calibration.label'),
         group: gImpose,
         hint: t('palette.cmd.calibration.hint'),
-        keywords: 'calibration sheet printer test alignment ruler',
+        keywords: 'calibration sheet printer test alignment ruler fold center centering print position image shift',
         run: () => void downloadCalibrationSheet(),
       },
       {

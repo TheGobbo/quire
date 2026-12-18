@@ -885,6 +885,8 @@ export function applyOptimisticImposition(
   }
   if (patch.creep_mm !== undefined) nextImp.creep_mm = patch.creep_mm;
   if (patch.creep_mode !== undefined) nextImp.creep_mode = patch.creep_mode;
+  if (patch.print_offset_x_mm !== undefined) nextImp.print_offset_x_mm = patch.print_offset_x_mm;
+  if (patch.print_offset_y_mm !== undefined) nextImp.print_offset_y_mm = patch.print_offset_y_mm;
   if (patch.back_offset_x_mm !== undefined) nextImp.back_offset_x_mm = patch.back_offset_x_mm;
   if (patch.back_offset_y_mm !== undefined) nextImp.back_offset_y_mm = patch.back_offset_y_mm;
   if (patch.sheet_margin_mm !== undefined) nextImp.sheet_margin_mm = patch.sheet_margin_mm;

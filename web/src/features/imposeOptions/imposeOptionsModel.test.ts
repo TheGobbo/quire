@@ -347,6 +347,17 @@ describe('Impose Options presets, snapping, and section contracts', () => {
 });
 
 describe('the calibration sheet in Printer & duplex', () => {
+  it('lists Center before Back, both bound to the core bounds and previewed live', () => {
+    const duplex = buildImposeOptionsSections(buildTestSectionsContext()).find((section) => section.id === 'duplex')!;
+    const ids = duplex.items.map((item) => item.id);
+    const order = ['print_offset_x_mm', 'print_offset_y_mm', 'back_offset_x_mm', 'back_offset_y_mm', 'calibration_sheet'];
+    expect(ids.slice(ids.indexOf(order[0]), ids.indexOf(order[0]) + order.length)).toEqual(order);
+    for (const id of order.slice(0, 4)) {
+      expect(duplex.items.find((item) => item.id === id), id).toMatchObject({ control: 'number', boundKey: id, step: 0.25 });
+      expect(canStageImposition({ [id]: 1 }), id).toBe(true);
+    }
+  });
+
   it('sits right under the back shift it measures and downloads the sheet, held while output is', () => {
     let downloads = 0;
     for (const outputHeld of [false, true]) {
@@ -366,3 +377,4 @@ describe('the calibration sheet in Printer & duplex', () => {
     expect(downloads).toBe(2);
   });
 });
+

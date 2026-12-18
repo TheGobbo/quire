@@ -1389,6 +1389,35 @@
       }
     },
     {
+      "id": "print-offset",
+      "term": "print position correction",
+      "domain": "imposition",
+      "partOfSpeech": "noun",
+      "description": "Small horizontal (ΔX) or vertical (ΔY) shift of the whole print, front and back together, so the middle of the print lands on the middle of the paper. The visible field label lives only in impose.printOffsetX and impose.printOffsetY; the trade terms below belong in tips, help and Ctrl+K.",
+      "preferred": {
+        "en": [
+          "print position",
+          "image shift"
+        ],
+        "pt-BR": [
+          "posição de impressão",
+          "deslocamento da imagem"
+        ],
+        "es": [
+          "posición de impresión",
+          "desplazamiento de imagen"
+        ],
+        "fr": [
+          "position d'impression",
+          "décalage de l'image"
+        ],
+        "de": [
+          "Druckposition",
+          "Bildverschiebung"
+        ]
+      }
+    },
+    {
       "id": "calibration-sheet",
       "term": "calibration sheet",
       "domain": "imposition",
