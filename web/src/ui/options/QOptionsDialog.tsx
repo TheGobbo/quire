@@ -99,6 +99,19 @@ export type QOptionsDialogProps<
 > = OptionsDialogConfig<V, TPart, TView>;
 
 /**
+ * A press on a drawn part leads to its field, so it must not first move focus away from that
+ * field: to the dialog, or to a focusable figure around the part. Then a second press on the same
+ * part changes nothing. A part that takes focus itself (a crop frame) keeps its press.
+ */
+function keepFocusOnPartPress(ev: React.MouseEvent<HTMLElement>) {
+  const target = ev.target instanceof Element ? ev.target : null;
+  const part = target?.closest('[data-link]');
+  if (!part || !ev.currentTarget.contains(part)) return;
+  const focusable = target?.closest('a[href], button, input, select, textarea, [tabindex]');
+  if (!focusable || !part.contains(focusable)) ev.preventDefault();
+}
+
+/**
  * Shared options dialog shell (`Sections` pattern, `In the row, cut` long values).
  * Left 168px section/subject rail (collapsing to a horizontal strip at <= 1024px / phone),
  * middle preview stage with measured box and `Linked part` dimensions, and right 344px
@@ -173,14 +186,16 @@ export function QOptionsDialog<
 
   const [focusRequest, setFocusRequest] = useState<{ fieldId: string; seq: number } | null>(null);
   // The row a preview part click led to stays linked until focus leaves a row, a press or focus
-  // lands outside it, the section changes or the dialog closes, so the user sees where the click
-  // landed even on a control that draws no focus ring for a pointer, or on a row whose controls
-  // are all off and so never take focus.
+  // lands outside it, the user takes up the field itself, the section changes or the dialog
+  // closes, so the user sees where the click landed even on a control that draws no focus ring for
+  // a pointer, or on a row whose controls are all off and so never take focus.
   const [jump, setJump] = useState<{ fieldId: string; sectionId: string } | null>(null);
   if (!open && jump) setJump(null);
   /** Holds from a press on a preview part until its click has run: focus leaving a row then keeps the mark. */
   const partPressRef = useRef<PressTracker | null>(null);
   const handledFocusSeqRef = useRef(0);
+  /** True while a part click moves focus to its field: the field left behind keeps the new mark. */
+  const jumpingRef = useRef(false);
   const closeButtonRef = useRef<HTMLDivElement | null>(null);
   const resetBtnWrapRef = useRef<HTMLSpanElement | null>(null);
   const resetClickedRef = useRef(false);
@@ -244,7 +259,12 @@ export function QOptionsDialog<
         const focusable = row.querySelector<HTMLElement>(
           'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
         );
-        focusable?.focus({ preventScroll: true, focusVisible: true } as FocusOptions);
+        jumpingRef.current = true;
+        try {
+          focusable?.focus({ preventScroll: true, focusVisible: true } as FocusOptions);
+        } finally {
+          jumpingRef.current = false;
+        }
         return;
       }
     }
@@ -336,12 +356,15 @@ export function QOptionsDialog<
   // focus outside the row does. A press on a preview part keeps it (its click moves the mark to the
   // part's row, so the row does not blink), and so does a scroll: a press on the scroller itself
   // (its scrollbar) or a touch the browser turns into a scroll, which ends in `pointercancel`.
+  // A press in the row, or focus moving into its open list, means the user has reached the field:
+  // the mark gives way to the field's own focus cue, and its part stays linked while it has focus.
   useEffect(() => {
     if (!linkedFieldId) return;
     const endJump = () => {
       setJump(null);
       setFocusedPart(null);
     };
+    const reached = () => setJump(null);
     const outsideRow = (target: EventTarget | null) => {
       const row = scrollRef.current?.querySelector(`[data-field="${CSS.escape(linkedFieldId)}"]`);
       return !(row && target instanceof Node && row.contains(target));
@@ -355,24 +378,30 @@ export function QOptionsDialog<
     // click follows (a context menu, a key, the window losing focus).
     const partPress = createPressTracker(window, { startsHold: (ev) => onPart(ev.target) });
     partPressRef.current = partPress;
-    let touchPress = false;
+    // What a touch press ends, once it lifts as a tap rather than turning into a scroll.
+    let touchPress: (() => void) | null = null;
     const onPointerDown = (ev: PointerEvent) => {
-      if (!outsideRow(ev.target) || ev.target === scrollRef.current || onPart(ev.target)) return;
+      if (ev.target === scrollRef.current || onPart(ev.target)) return;
+      const end = outsideRow(ev.target) ? endJump : reached;
       if (ev.pointerType === 'touch') {
-        touchPress = true;
+        touchPress = end;
       } else {
-        endJump();
+        end();
       }
     };
     const onPointerUp = () => {
-      if (touchPress) endJump();
-      touchPress = false;
+      touchPress?.();
+      touchPress = null;
     };
     const onPointerCancel = () => {
-      touchPress = false;
+      touchPress = null;
     };
     const onFocusIn = (ev: FocusEvent) => {
-      if (outsideRow(ev.target) && !partPress.isPressing()) endJump();
+      if (!outsideRow(ev.target)) {
+        if (ev.target instanceof Element && ev.target.closest('[role="listbox"]')) reached();
+      } else if (!partPress.isPressing()) {
+        endJump();
+      }
     };
     document.addEventListener('pointerdown', onPointerDown, true);
     document.addEventListener('pointerup', onPointerUp, true);
@@ -746,6 +775,7 @@ export function QOptionsDialog<
           data-testid={preview.stageTestId}
           data-active-link={state.activePart ?? undefined}
           aria-busy={preview.pending ? true : undefined}
+          onMouseDown={keepFocusOnPartPress}
         >
           {previewResult.figure}
           {preview.pending !== undefined && (
@@ -861,6 +891,7 @@ export function QOptionsDialog<
               state.handleFieldFocus(field, state.activeSection, partOverride, viewOverride)
             }
             onFieldBlur={() => {
+              if (jumpingRef.current) return;
               state.setFocusedPart(null);
               if (!partPressRef.current?.isPressing()) setJump(null);
             }}
