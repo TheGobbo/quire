@@ -333,13 +333,14 @@ pub(crate) fn build_replace_plan(
         &mut incoming,
         &mut planned_volumes,
         &mut hashes,
-        &nodes::kept_leaf_assets(old_work, &node_map.kept_left_out),
+        &nodes::kept_leaf_assets(old_work, &node_map.kept_left_out, &node_map.kept_prose),
         (req.referenced_font_bytes, req.max_undo_asset_bytes),
         &mut report,
     )?;
-    // Kept leaves go back after the asset plan, so its renames of incoming pictures never touch
-    // the old pictures they show.
+    // Kept nodes and prose go back after the asset plan, so its renames of incoming pictures
+    // never touch the old pictures they show.
     nodes::restore_kept_leaves(old_work, &mut incoming, &node_map.kept_left_out);
+    nodes::restore_kept_prose(old_work, &mut incoming, &node_map.kept_prose);
     let mut selection_warnings = selection::reset_changed_selections(
         old_work,
         &project.volumes,
@@ -1051,6 +1052,50 @@ mod tests {
         assert_eq!(report.excluded_chapters_kept, 4, "{report:?}");
         assert!(report.removed_chapters.is_empty(), "{report:?}");
         assert!(report.lost_containers.is_empty(), "{report:?}");
+    }
+
+    #[test]
+    fn a_part_intro_left_out_of_print_stays_when_its_chapters_come_back() {
+        let old_work = Work {
+            tree: vec![
+                leaf(1, "Opening", vec![para("The first chapter of the book.")]),
+                LiteraryNode {
+                    id: NodeId(2),
+                    kind: NodeKind::Part,
+                    title: "Letters".into(),
+                    blocks: vec![para("An introduction to the letters, left out.")],
+                    children: vec![leaf(3, "First Letter", vec![para("Dear reader, printed.")])],
+                },
+            ],
+            next_node_id: Some(4),
+            ..Default::default()
+        };
+        let mut proj = Project::from_work(old_work.clone());
+        proj.volumes[0].node_ids = vec![NodeId(1), NodeId(3)];
+        // The default export writes the part without its intro, around its printed chapter.
+        let incoming = Work {
+            tree: vec![
+                leaf(10, "Opening", vec![para("The first chapter of the book.")]),
+                LiteraryNode {
+                    id: NodeId(11),
+                    kind: NodeKind::Part,
+                    title: "Letters".into(),
+                    blocks: Vec::new(),
+                    children: vec![leaf(
+                        12,
+                        "First Letter",
+                        vec![para("Dear reader, printed.")],
+                    )],
+                },
+            ],
+            ..Default::default()
+        };
+        let (staged, report) = plan(&proj, incoming, ReplaceManuscriptStageOptions::default());
+        let tree = |t: &[LiteraryNode]| serde_json::to_value(t).expect("tree as json");
+        assert_eq!(tree(&staged.incoming_work.tree), tree(&old_work.tree));
+        assert_eq!(report.excluded_chapters_kept, 1, "{report:?}");
+        assert!(report.removed_chapters.is_empty(), "{report:?}");
+        assert_eq!(staged.planned_volumes[0].node_ids, [NodeId(1), NodeId(3)]);
     }
 
     #[test]

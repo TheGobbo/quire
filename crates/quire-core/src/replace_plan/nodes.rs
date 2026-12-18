@@ -44,6 +44,10 @@ pub(crate) struct NodeMap {
     /// with nothing printed in it). They stay in the book, still left out, so their leaves count
     /// as matched leaves and those containers as matched containers.
     pub(crate) kept_left_out: Vec<NodeId>,
+    /// Matched containers whose own prose was left out of print: the default export writes them
+    /// without it, around their printed chapters, so the prose goes back into them, still left
+    /// out, and counts as a matched leaf.
+    pub(crate) kept_prose: Vec<NodeId>,
 }
 
 type AncestorEntry = (usize, NodeId, NodeKind, String);
@@ -764,6 +768,7 @@ pub(crate) fn plan_nodes(
         positional_review_kept,
         raw_pos_cands,
         kept_left_out,
+        kept_prose,
     ) = {
         let new_leaves = incoming.reading_order_nodes();
         let new_resolved = super::incoming_titles(project, incoming);
@@ -1183,10 +1188,22 @@ pub(crate) fn plan_nodes(
             .map(|cont| cont.id)
             .collect();
         matched_containers.extend(kept_containers.iter().copied());
-        let kept_prose = left_out_prose.intersection(&kept_containers).count();
+        let kept_prose: Vec<NodeId> = cont_bij
+            .pairs()
+            .filter_map(|(oi, ni)| {
+                let (old, new) = (old_cidx.containers[oi].0, new_cidx.containers[ni].0);
+                (left_out_prose.contains(&old.id)
+                    && !kept_containers.contains(&old.id)
+                    && matched_containers.contains(&old.id)
+                    && new.blocks.is_empty())
+                .then_some(old.id)
+            })
+            .collect();
+        let prose_kept = left_out_prose.intersection(&kept_containers).count() + kept_prose.len();
         matched_leaves.extend(left_out_prose.intersection(&kept_containers).copied());
-        report.after_chapters += kept_leaves.len() + kept_prose;
-        report.excluded_chapters_kept = kept_leaves.len() + kept_prose;
+        matched_leaves.extend(kept_prose.iter().copied());
+        report.after_chapters += kept_leaves.len() + prose_kept;
+        report.excluded_chapters_kept = kept_leaves.len() + prose_kept;
         for n in &old_leaves {
             if !matched_leaves.contains(&n.id) {
                 push_capped(
@@ -1220,6 +1237,7 @@ pub(crate) fn plan_nodes(
             positional_review_kept,
             raw_pos_cands,
             kept_left_out,
+            kept_prose,
         )
     };
 
@@ -1254,6 +1272,7 @@ pub(crate) fn plan_nodes(
         positional_review_kept,
         positional_boundary_anchors,
         kept_left_out,
+        kept_prose,
     })
 }
 
@@ -1304,7 +1323,7 @@ pub(crate) struct KeptAssets {
     pub(crate) only: BTreeSet<AssetId>,
 }
 
-pub(crate) fn kept_leaf_assets(old_work: &Work, kept: &[NodeId]) -> KeptAssets {
+pub(crate) fn kept_leaf_assets(old_work: &Work, kept: &[NodeId], prose: &[NodeId]) -> KeptAssets {
     fn walk(blocks: &[Block], out: &mut BTreeSet<AssetId>) {
         for b in blocks {
             match b {
@@ -1318,7 +1337,7 @@ pub(crate) fn kept_leaf_assets(old_work: &Work, kept: &[NodeId]) -> KeptAssets {
     }
     fn walk_node(
         node: &LiteraryNode,
-        kept: &HashSet<NodeId>,
+        (kept, prose): (&HashSet<NodeId>, &HashSet<NodeId>),
         in_kept: bool,
         shown: &mut BTreeSet<AssetId>,
         elsewhere: &mut BTreeSet<AssetId>,
@@ -1326,26 +1345,51 @@ pub(crate) fn kept_leaf_assets(old_work: &Work, kept: &[NodeId]) -> KeptAssets {
         let in_kept = in_kept || kept.contains(&node.id);
         walk(
             &node.blocks,
-            if in_kept {
+            if in_kept || prose.contains(&node.id) {
                 &mut *shown
             } else {
                 &mut *elsewhere
             },
         );
         for child in &node.children {
-            walk_node(child, kept, in_kept, shown, elsewhere);
+            walk_node(child, (kept, prose), in_kept, shown, elsewhere);
         }
     }
-    if kept.is_empty() {
+    if kept.is_empty() && prose.is_empty() {
         return KeptAssets::default();
     }
     let kept: HashSet<NodeId> = kept.iter().copied().collect();
+    let prose: HashSet<NodeId> = prose.iter().copied().collect();
     let (mut shown, mut elsewhere) = (BTreeSet::new(), BTreeSet::new());
     for node in &old_work.tree {
-        walk_node(node, &kept, false, &mut shown, &mut elsewhere);
+        walk_node(node, (&kept, &prose), false, &mut shown, &mut elsewhere);
     }
     let only = shown.difference(&elsewhere).cloned().collect();
     KeptAssets { shown, only }
+}
+
+/// Puts the left-out prose of each matched container back into it.
+pub(crate) fn restore_kept_prose(old_work: &Work, incoming: &mut Work, ids: &[NodeId]) {
+    fn walk(
+        nodes: &mut [LiteraryNode],
+        old: &HashMap<NodeId, &LiteraryNode>,
+        ids: &HashSet<NodeId>,
+    ) {
+        for node in nodes {
+            if ids.contains(&node.id)
+                && node.blocks.is_empty()
+                && let Some(old_node) = old.get(&node.id)
+            {
+                node.blocks = old_node.blocks.clone();
+            }
+            walk(&mut node.children, old, ids);
+        }
+    }
+    if ids.is_empty() {
+        return;
+    }
+    let ids: HashSet<NodeId> = ids.iter().copied().collect();
+    walk(&mut incoming.tree, &old_work.node_map(), &ids);
 }
 
 /// Puts each kept left-out node back where it stood: inside its nearest old container that the
