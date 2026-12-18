@@ -1,4 +1,4 @@
-use quire_core::error::{ErrorCode, ErrorReason, StructuredError};
+use quire_core::error::{ErrorCode, ErrorReason, RoomShortfall, StructuredError};
 use quire_core::importer::{Importer, MarkdownImporter};
 use quire_core::model::bounds::BOUNDS;
 use quire_core::session::{ImpositionPatch, QuireSession, TypographyPatch, VolumeSettingsView};
@@ -164,5 +164,42 @@ fn margins_and_sheet_margins_without_room_name_every_setting_of_that_room() {
                 "sheet_margin_mm": 30.0,
             }),
         ),
+    );
+}
+
+#[test]
+fn a_sheet_margin_without_room_names_the_fold_and_sheet_that_make_the_cell() {
+    let mut session = new_book();
+    // A typed page, so the sheet margin is refused for the cell and not for a Fit page.
+    typography(
+        &mut session,
+        json!({ "trim_width_mm": 100.0, "trim_height_mm": 150.0 }),
+    )
+    .unwrap()
+    .unwrap();
+    let err = imposition(
+        &mut session,
+        json!({
+            "sheet_width_mm": 100.0,
+            "sheet_height_mm": 100.0,
+            "format": "sextodecimo",
+            "sheet_margin_mm": 30.0,
+        }),
+    )
+    .unwrap()
+    .unwrap_err();
+    let Some(RoomShortfall::SheetMargin { fields, .. }) = &err.room else {
+        panic!("expected a sheet margin refusal: {err:?}");
+    };
+    let mut fields = fields.clone();
+    fields.sort();
+    assert_eq!(
+        fields,
+        [
+            "format",
+            "sheet_height_mm",
+            "sheet_margin_mm",
+            "sheet_width_mm"
+        ]
     );
 }
