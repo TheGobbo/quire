@@ -14,6 +14,7 @@ import {
 } from './helpers';
 import type { LayoutSpec, TypographyPatch } from '@/client/types';
 import { ornamentPositionPatch } from '@/features/bookOptions/bookOptionsModel';
+import { pagePaperBounds } from '@/features/pagePaper/pagePaper.options';
 import { remapDeletedBlockKey } from './runtimeHelpers';
 import { makeTestVolumeSettings, TEST_CONTRACT_BOUNDS } from './testFixtures';
 
@@ -308,5 +309,21 @@ describe('studioStore helpers', () => {
     expect(applyOptimisticTypography(fitted, { trim_width_mm: 148 }).layout.page_size).toBe('fixed');
 
     expect(typographyNeedsStructureInspect({ page_size: 'fit_sheet' })).toBe(true);
+  });
+  it('moves the page floor with the margins while a margin write is in flight', () => {
+    const base = makeTestVolumeSettings();
+    const saved = {
+      ...base,
+      layout: { ...base.layout, trim_width_mm: 94, trim_height_mm: 200, margin_inner_mm: 37, margin_outer_mm: 37 },
+      page_floor_width_mm: 94,
+      page_floor_height_mm: base.page_floor_height_mm,
+    };
+    const shown = applyOptimisticTypography(saved, { margin_inner_mm: 20 });
+    expect(shown.page_floor_width_mm).toBe(77);
+    expect(shown.page_floor_height_mm).toBe(saved.page_floor_height_mm);
+    expect(pagePaperBounds(shown).trim_width_mm.min).toBe(77);
+
+    const taller = applyOptimisticTypography(saved, { margin_top_mm: base.layout.margin_top_mm + 4, margin_bottom_mm: base.layout.margin_bottom_mm - 1 });
+    expect(taller.page_floor_height_mm).toBe(saved.page_floor_height_mm + 3);
   });
 });

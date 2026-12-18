@@ -830,6 +830,9 @@ export function applyOptimisticTypography(
     nextLayout.keep_with_next_blocks = nextKwn;
   }
 
+  // The core's page floor is the margins plus its text block, so it moves by what the margins
+  // move until the reply brings the core's own floor.
+  const curLayout = cur.layout;
   return {
     ...cur,
     title: nextTitle,
@@ -838,6 +841,12 @@ export function applyOptimisticTypography(
     toc: nextToc,
     layout: nextLayout,
     imposition: nextImp,
+    page_floor_width_mm: cur.page_floor_width_mm +
+      (nextLayout.margin_inner_mm + nextLayout.margin_outer_mm) -
+      (curLayout.margin_inner_mm + curLayout.margin_outer_mm),
+    page_floor_height_mm: cur.page_floor_height_mm +
+      (nextLayout.margin_top_mm + nextLayout.margin_bottom_mm) -
+      (curLayout.margin_top_mm + curLayout.margin_bottom_mm),
   };
 }
 
