@@ -757,9 +757,7 @@ pub struct ImpositionPatch {
     /// Folding layout: folio (2-up, 4 pp/sheet), quarto (4-up, 8 pp/sheet), octavo (8-up, 16 pp/sheet), or sextodecimo (16-up, 32 pp/sheet).
     #[cfg_attr(
         feature = "schemars",
-        schemars(
-            description = "Fold format (folio 2-up, quarto 4-up, octavo 8-up, sextodecimo 16-up)."
-        )
+        schemars(description = "Fold format (2, 4, 8 or 16 pages per side).")
     )]
     pub format: Option<ImpositionFormat>,
     /// Folded sheets per signature (default: 4).
@@ -778,7 +776,7 @@ pub struct ImpositionPatch {
         feature = "schemars",
         schemars(
             schema_with = "crate::model::imposition::custom_signatures_schema",
-            description = "Explicit sheets-per-signature list (null = auto)."
+            description = "Sheets per signature (null = auto)."
         )
     )]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "Array<number> | null"))]
@@ -802,7 +800,7 @@ pub struct ImpositionPatch {
     /// `manual` applies `creep_mm`; `auto` derives the total creep from `paper_caliper_mm` and the largest signature.
     #[cfg_attr(
         feature = "schemars",
-        schemars(description = "manual uses creep_mm; auto derives from paper_caliper_mm.")
+        schemars(description = "auto derives creep from paper_caliper_mm.")
     )]
     pub creep_mode: Option<CreepMode>,
     /// Duplex back-side horizontal registration offset (mm) measured upright on BACK (`-25..=25`).
@@ -817,6 +815,18 @@ pub struct ImpositionPatch {
         schemars(range(min = -25.0, max = 25.0), description = "")
     )]
     pub back_offset_y_mm: Option<f64>,
+    /// Whole-print horizontal correction (mm), `+` moves right on the front (`-5..=5`).
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(range(min = -5.0, max = 5.0), description = "")
+    )]
+    pub print_offset_x_mm: Option<f64>,
+    /// Whole-print vertical correction (mm), `+` moves up (`-5..=5`).
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(range(min = -5.0, max = 5.0), description = "")
+    )]
+    pub print_offset_y_mm: Option<f64>,
     /// Page inset from the sheet edge (mm) before back registration. Marks can print in it.
     #[cfg_attr(
         feature = "schemars",
@@ -872,7 +882,7 @@ pub struct ImpositionPatch {
         feature = "schemars",
         schemars(
             with = "Option<String>",
-            description = "Reimpose 1-based pages ('1-16, 25-32', null = all)."
+            description = "1-based pages ('1-16, 25-32', null = all)."
         )
     )]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "string | null"))]
