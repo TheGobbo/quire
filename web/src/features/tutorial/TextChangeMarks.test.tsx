@@ -1,11 +1,11 @@
 // @vitest-environment happy-dom
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '@/i18n';
 import { ChangeCuesContext } from './ChangeMarks';
 import type { ChangeCue } from './steps';
-import { TextChangeMarks, textNotePlace } from './TextChangeMarks';
+import { TextChangeMarks } from './TextChangeMarks';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -38,13 +38,18 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-/** A Text view column: the live paragraph, then the layer the view mounts after its blocks. */
-function show(nodeId: number, dismiss = vi.fn()) {
+/**
+ * A Text view column: the live paragraph, or its editor while it is open, then the layer the
+ * view mounts after its blocks.
+ */
+function show(nodeId: number, dismiss = vi.fn(), { editing = false, text = AFTER } = {}) {
   act(() => root.render(
     <I18nProvider initialLocale="en">
       <ChangeCuesContext.Provider value={{ cues: [CUE], dismiss }}>
         <div>
-          <div data-block-index="2"><div data-block-prose="">{AFTER}</div></div>
+          <div data-block-index="2">
+            {editing ? <textarea defaultValue={text} /> : <div data-block-prose="">{text}</div>}
+          </div>
           <TextChangeMarks nodeId={nodeId} />
         </div>
       </ChangeCuesContext.Provider>
@@ -90,8 +95,51 @@ it('hides the mark when the learner presses ×', () => {
   expect(dismiss).toHaveBeenCalledWith('quotes');
 });
 
-it('puts the note over a paragraph taller than half the visible Text view, else under it', () => {
-  expect(textNotePlace(400, 600)).toBe('above');
-  expect(textNotePlace(300, 600)).toBe('below');
-  expect(textNotePlace(120, 600)).toBe('below');
+it('offers no Before and After while the paragraph\'s editor is open, and drops a Before text shown', async () => {
+  show(7);
+  act(() => radio('Before').click());
+  expect(host.querySelector('[data-change-before]')).not.toBeNull();
+  show(7, vi.fn(), { editing: true });
+  // The layer follows the column on the next frame after it changes.
+  await act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+  expect(host.querySelector('[data-change-cue="quotes"]')).not.toBeNull();
+  expect(host.querySelector('[data-change-before]')).toBeNull();
+  expect(host.querySelectorAll('[role="radio"]')).toHaveLength(0);
+});
+
+it('colours the quotation marks the book\'s language uses, not only English ones', () => {
+  show(7, vi.fn(), { text: '„Wir haben nicht“, sagte er, «oui», ‚so‘ und ‹non›.' });
+  expect(glyphs()).toEqual(['„', '“', '«', '»', '‚', '‘', '‹', '›']);
+});
+
+describe('where the note sits in the Text view', () => {
+  /** Lays the live paragraph out this tall in a 768px window. */
+  function tall(height: number) {
+    const real = HTMLElement.prototype.getBoundingClientRect;
+    return vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return this.hasAttribute('data-block-prose')
+        ? { top: 100, left: 40, right: 640, bottom: 100 + height, width: 600, height, x: 40, y: 100, toJSON: () => ({}) }
+        : real.call(this);
+    });
+  }
+
+  it('sits over a paragraph taller than half the visible Text view, where it is seen first', () => {
+    const spy = tall(600);
+    try {
+      show(7);
+      expect(host.querySelector('[data-change-note]')?.getAttribute('data-place')).toBe('above');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('sits under a short paragraph', () => {
+    const spy = tall(120);
+    try {
+      show(7);
+      expect(host.querySelector('[data-change-note]')?.getAttribute('data-place')).toBe('below');
+    } finally {
+      spy.mockRestore();
+    }
+  });
 });

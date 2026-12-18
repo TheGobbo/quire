@@ -9,7 +9,8 @@ type BlockCue = ChangeCue & { anchor: Extract<ChangeCue['anchor'], { block: numb
 /** The highlight that colours the changed glyphs of the live paragraph. */
 const GLYPHS = 'quire-change-glyph';
 const STRAIGHT = /["']/u;
-const CURLED = /[‘’“”]/u;
+/** Any typographic quotation mark, whichever pair the engine chose for the book's language. */
+const curled = (glyph: string) => /\p{Quotation_Mark}/u.test(glyph) && !STRAIGHT.test(glyph);
 /** The frame stands this far outside the paragraph, in px. */
 const OUTSET = 4;
 
@@ -35,13 +36,13 @@ function findTarget(layer: HTMLElement, block: number): HTMLElement | null {
 }
 
 /** Ranges over each quote glyph in `root`'s text. */
-function glyphRanges(root: Node, glyph: RegExp): Range[] {
+function glyphRanges(root: Node, glyph: (char: string) => boolean): Range[] {
   const ranges: Range[] = [];
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     const text = node.textContent ?? '';
     for (let i = 0; i < text.length; i++) {
-      if (!glyph.test(text[i])) continue;
+      if (!glyph(text[i])) continue;
       const range = document.createRange();
       range.setStart(node, i);
       range.setEnd(node, i + 1);
@@ -114,7 +115,7 @@ function TextMark({ cue, layer }: { cue: BlockCue; layer: HTMLElement }) {
   const target = found?.target;
   useLayoutEffect(() => {
     if (before || !target?.hasAttribute('data-block-prose') || typeof CSS === 'undefined' || !CSS.highlights) return;
-    const paint = () => CSS.highlights.set(GLYPHS, new Highlight(...glyphRanges(target, CURLED)));
+    const paint = () => CSS.highlights.set(GLYPHS, new Highlight(...glyphRanges(target, curled)));
     paint();
     // A re-rendered run replaces the text nodes the ranges sit in.
     const mutation = new MutationObserver(paint);
@@ -137,9 +138,11 @@ function TextMark({ cue, layer }: { cue: BlockCue; layer: HTMLElement }) {
 
   if (!found) return null;
   const { box, font, place } = found;
+  // An open editor shows the paragraph's source, so there is nothing to lay the Before text over.
+  const comparable = !!cue.before && found.target.hasAttribute('data-block-prose');
   return (
     <>
-      {before && cue.before && <BeforeText text={cue.before} font={font} box={box} />}
+      {before && comparable && <BeforeText text={cue.before!} font={font} box={box} />}
       <span
         className={styles.mark}
         data-change-cue={cue.key}
@@ -148,7 +151,7 @@ function TextMark({ cue, layer }: { cue: BlockCue; layer: HTMLElement }) {
         data-compare=""
         style={{ top: box.top - OUTSET, left: box.left - OUTSET, width: box.width + OUTSET * 2, height: box.height + OUTSET * 2 }}
       >
-        <ChangeNote cue={cue} place={place} noteRef={note} compare={cue.before ? { before, setBefore } : undefined} />
+        <ChangeNote cue={cue} place={place} noteRef={note} compare={comparable ? { before, setBefore } : undefined} />
       </span>
     </>
   );
