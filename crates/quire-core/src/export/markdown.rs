@@ -9,7 +9,7 @@ use crate::error::SessionError;
 use crate::importer::postprocess::classify_node;
 use crate::model::{
     AssetId, Inline, NodeKind, PageDirection, Project, SourceWritingMode, Work,
-    is_cjk_traditionally_vertical_language, split_inline_lines,
+    is_cjk_traditionally_vertical_language, normalize_inlines, split_inline_lines,
 };
 
 use super::{
@@ -32,7 +32,7 @@ struct MdBuildCtx<'a> {
     include_hidden_images: bool,
     containerized: bool,
     out: String,
-    footnotes: Vec<&'a [Inline]>,
+    footnotes: Vec<Vec<Inline>>,
     images: Vec<MdImageEntry<'a>>,
     image_map: HashMap<AssetId, usize>,
     total_bytes_budget: usize,
@@ -606,21 +606,22 @@ fn escape_md_title(raw: &str) -> String {
     out
 }
 
-fn render_inlines<'a>(
-    inlines: &'a [Inline],
-    footnotes: &mut Vec<&'a [Inline]>,
-    in_table: bool,
-) -> String {
+/// Renders `inlines` as Markdown, collecting their footnotes into `footnotes`.
+///
+/// Neighbouring italic or bold runs are merged first: written apart, `*a**b*` reads back as
+/// `*a*` + stray text, so a Markdown round trip would change the styling.
+fn render_inlines(inlines: &[Inline], footnotes: &mut Vec<Vec<Inline>>, in_table: bool) -> String {
     let mut out = String::new();
-    render_inlines_into(&mut out, inlines, Some(footnotes), in_table);
+    let normalized = normalize_inlines(inlines.to_vec());
+    render_inlines_into(&mut out, &normalized, Some(footnotes), in_table);
     out
 }
 
-fn emit_wrapped_emphasis<'a>(
+fn emit_wrapped_emphasis(
     out: &mut String,
     marker: &str,
-    children: &'a [Inline],
-    footnotes: Option<&mut Vec<&'a [Inline]>>,
+    children: &[Inline],
+    footnotes: Option<&mut Vec<Vec<Inline>>>,
     in_table: bool,
 ) {
     let mut inner = String::new();
@@ -640,10 +641,10 @@ fn emit_wrapped_emphasis<'a>(
     out.push_str(&inner[trail_start..]);
 }
 
-fn render_inlines_into<'a>(
+fn render_inlines_into(
     out: &mut String,
-    inlines: &'a [Inline],
-    mut footnotes: Option<&mut Vec<&'a [Inline]>>,
+    inlines: &[Inline],
+    mut footnotes: Option<&mut Vec<Vec<Inline>>>,
     in_table: bool,
 ) {
     for inl in inlines {
@@ -677,7 +678,7 @@ fn render_inlines_into<'a>(
             }
             Inline::Footnote(children) => {
                 if let Some(ref mut fns) = footnotes {
-                    fns.push(children);
+                    fns.push(children.clone());
                     let id = fns.len();
                     let _ = write!(out, "[^{id}]");
                 } else {
@@ -800,10 +801,9 @@ fn export_markdown_with_budget(
 
     if !ctx.footnotes.is_empty() {
         for idx in 0..ctx.footnotes.len() {
-            let note = ctx.footnotes[idx];
             let n = idx + 1;
             let mut note_str = String::new();
-            render_inlines_into(&mut note_str, note, None, false);
+            render_inlines_into(&mut note_str, &ctx.footnotes[idx], None, false);
             let single_line = note_str.replace('\n', " ");
             let safe = escape_leading_block_syntax(&single_line);
             let before = ctx.out.len();

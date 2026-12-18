@@ -72,6 +72,21 @@ pub fn every_feature() -> Project {
             text("A second note at the end."),
             Inline::Footnote(vec![text("Second note.")]),
         ]),
+        // Neighbouring runs of one style, as EPUBs split them: `<em>Forbidden</em><em>Love:</em>`.
+        para(vec![
+            text("See "),
+            Inline::Emphasis(vec![text("Forbidden")]),
+            Inline::Emphasis(vec![text("Love:")]),
+            Inline::Emphasis(vec![text("Mysteries")]),
+            text(" and "),
+            Inline::Strong(vec![text("very")]),
+            Inline::Strong(vec![text("bold")]),
+            text("."),
+            Inline::Footnote(vec![
+                Inline::Emphasis(vec![text("Split")]),
+                Inline::Emphasis(vec![text("title")]),
+            ]),
+        ]),
         Block::Heading {
             level: 2,
             content: vec![text("A subheading")],
