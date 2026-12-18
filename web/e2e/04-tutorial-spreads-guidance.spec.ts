@@ -1023,7 +1023,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expectRingOn(page, 'btn-command-palette');
     await page.keyboard.press('Control+k');
     const query = page.getByTestId('command-palette-input');
-    await query.fill('trim');
+    await query.fill('trim size');
     await query.press('Enter');
     await expect(page.getByTestId('select-trim-preset-dialog')).toBeFocused();
     await page.keyboard.press('Escape');

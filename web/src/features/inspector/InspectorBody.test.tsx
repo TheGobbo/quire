@@ -266,7 +266,7 @@ it('offers the main fix as a button and every other setting in words', async () 
     const { title, main, others } = fixesOf(host);
     expect(title).toBe('Sheet size');
     expect(main).toEqual(['Sheet size']);
-    expect(others.join()).not.toContain('Trim size');
+    expect(others.join()).not.toContain('Page size');
   });
   await withWarnings({
     layout: [notice('outer_margins_narrow', { kind: 'outer_margins_narrow', outer_mm: 12, top_mm: 4, bottom_mm: 3, min_mm: 5 })],

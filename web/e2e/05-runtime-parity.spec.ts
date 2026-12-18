@@ -70,7 +70,7 @@ test.describe('Dual-Runtime Parity (Browser WASM vs Local Native)', () => {
     await page.keyboard.press('Escape');
     await expect(sheet).toBeHidden();
 
-    await page.getByRole('button', { name: 'Adjust Trim' }).click();
+    await page.getByRole('button', { name: 'Adjust page size' }).click();
     await expect(page.getByTestId('page-paper-dialog').getByTestId('select-trim-preset-dialog')).toBeInViewport();
     await expect(sheet).toBeHidden();
     await expect(page.getByTestId('spotlight-beacon')).toBeVisible();

@@ -1,0 +1,60 @@
+// @vitest-environment happy-dom
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { I18nProvider } from '@/i18n';
+import { createStudioStore } from '@/state/store/createStudioStore';
+import { createMockClient, makeFile } from '@/state/store/testHarness';
+import { StudioStoreContext } from '@/state/studioStore';
+import { ThemeProvider } from '@/theme/ThemeProvider';
+import { CommandPalette } from './CommandPalette';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+async function mountPalette() {
+  const { store, dispose } = createStudioStore({
+    createClient: async () => createMockClient(),
+    localStorage: null,
+    sessionStorage: null,
+    triggerDownload: vi.fn(),
+  });
+  await store.getState().connectClient();
+  await store.getState().importManuscript(makeFile('book.md', '# Chapter\n\nText'));
+  store.getState().setCommandPaletteOpen(true);
+  const host = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(host);
+  onTestFinished(() => {
+    act(() => root.unmount());
+    dispose();
+    host.remove();
+  });
+  await act(async () => root.render(
+    <I18nProvider initialLocale="en">
+      <StudioStoreContext.Provider value={store}>
+        <ThemeProvider>
+          <CommandPalette />
+        </ThemeProvider>
+      </StudioStoreContext.Provider>
+    </I18nProvider>,
+  ));
+  const input = document.querySelector<HTMLInputElement>('[data-testid="command-palette-input"]')!;
+  const search = async (query: string) => {
+    await act(async () => {
+      const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+      setValue.call(input, query);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const active = input.getAttribute('aria-activedescendant');
+    return active ? document.getElementById(active)?.textContent ?? null : null;
+  };
+  return { search };
+}
+
+describe('the command palette', () => {
+  it('names the page size as its field does and still finds it by its trade names', async () => {
+    const { search } = await mountPalette();
+    for (const query of ['page size', 'trim size', 'trade']) {
+      expect(await search(query), query).toMatch(/^Page size/);
+    }
+  });
+});
