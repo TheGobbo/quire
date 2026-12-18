@@ -115,6 +115,7 @@ export async function markPrinterChecked(page: Page) {
   if (await sheet.isVisible()) {
     await selectedTab.first().click();
     await expect(sheet).toBeHidden();
+    await expectBackLayerReleased(page);
   }
 }
 
