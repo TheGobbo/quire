@@ -138,6 +138,8 @@ export const TEST_IMPOSITION_DEFAULTS: ImpositionSpec = {
   reverse_manual_backs: true,
   creep_mm: 0,
   creep_mode: 'manual',
+  print_offset_x_mm: 0,
+  print_offset_y_mm: 0,
   back_offset_x_mm: 0,
   back_offset_y_mm: 0,
   sheet_margin_mm: 0,
