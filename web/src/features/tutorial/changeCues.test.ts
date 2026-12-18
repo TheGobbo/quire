@@ -86,6 +86,14 @@ describe('change cues', () => {
     expect(cues('typeset', { ...typeset, compileState: 'compiling' }, ctx(slice(), { latched: 3, done: true }))).toEqual([]);
   });
 
+  it('marks no page number and turns no page when the typeset book prints none', () => {
+    // A book of only title, blank, plate, added or divider pages: the core reports no first folio.
+    const unnumbered = slice({ diagnostics: diagnostics({ total_pages: 1, first_folio: null }) });
+    const shown = cues('typeset', unnumbered, ctx(slice(), { latched: 3, done: true }));
+    expect(shown).toEqual([]);
+    expect(pageToReveal(shown, new Set(), 1, 1)).toBeNull();
+  });
+
   it('marks where each isolated line printed once the guard has put it back', () => {
     const seen: WidowOrphanIssue[] = [
       { page: 26, kind: 'widow', snippet: 'a', bounds: BOX },
