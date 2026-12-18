@@ -7,7 +7,7 @@ import type {
 } from '@/client/types';
 import type { BookOptionsFormValues } from '@/features/bookOptions/bookOptionsModel';
 import { renderBookOptionsPreview } from '@/features/bookOptions/BookOptionsPreview';
-import { type ImposeOptionsFormValues, pageMarginsQuery } from '@/features/imposeOptions/imposeOptionsModel';
+import type { ImposeOptionsFormValues } from '@/features/imposeOptions/imposeOptionsModel';
 import { renderImposeOptionsPreview } from '@/features/imposeOptions/ImposePreview';
 import { useSheetPicks } from '@/features/imposeOptions/sheetFields';
 import { useImpositionPreview } from '@/features/imposeOptions/useImpositionPreview';
@@ -151,7 +151,8 @@ export function PagePaperDialog() {
     source_page_h_mm: layout?.trim_height_mm ?? null,
     upright_source: true,
     caliper_mm: caliperMm,
-    ...pageMarginsQuery(layout),
+    margin_inner_mm: layout?.margin_inner_mm ?? null,
+    margin_outer_mm: layout?.margin_outer_mm ?? null,
     include_light_table: false,
   };
   // Only the compiled book knows which versos and inserted leaves are blank.

@@ -1762,10 +1762,13 @@ impl QuireSession {
             .layout;
         let mut loaded = crate::pdf::prepare_pdf_for_imposition(&compiled.pdf_bytes)?;
         loaded.facing_margins_mm = Some((layout.margin_inner_mm, layout.margin_outer_mm));
-        loaded.head_foot_margins_mm = Some((layout.margin_top_mm, layout.margin_bottom_mm));
+        loaded.head_foot_clear_mm = Some(crate::typeset::markup::marginal_clearance_mm(layout));
         loaded
             .blank_pages
             .clone_from(&compiled.diagnostics.blank_verso_pages);
+        loaded
+            .edge_art_pages
+            .clone_from(&compiled.diagnostics.edge_art_pages);
         Ok(loaded)
     }
 
@@ -2023,7 +2026,7 @@ impl QuireSession {
             if node_id.is_none() && !is_pdf && !self.compiled_cache.contains_key(&volume_id) {
                 self.compile_and_inspect(volume_id)?;
             }
-            let (imp_spec, caliper_mm, real_max_sheets, margins, head_foot) = {
+            let (imp_spec, caliper_mm, real_max_sheets, margins) = {
                 let project = self.project()?;
                 let vol = project
                     .volume(volume_id)
@@ -2060,8 +2063,7 @@ impl QuireSession {
                 };
                 let real_max = sheets_per_sig.into_iter().max().unwrap_or(1).max(1);
                 let margins = (vol.layout.margin_inner_mm, vol.layout.margin_outer_mm);
-                let head_foot = (vol.layout.margin_top_mm, vol.layout.margin_bottom_mm);
-                (imp, vol.paper_caliper_mm, real_max, margins, head_foot)
+                (imp, vol.paper_caliper_mm, real_max, margins)
             };
             imp_spec.validate().map_err(SessionError::from)?;
 
@@ -2147,8 +2149,9 @@ impl QuireSession {
                     });
                 }
                 let mut loaded = crate::pdf::prepare_pdf_for_imposition(&sample)?;
+                // A sample window has no compile to tell where its pages
+                // print, so the edge check reads each page to its edge.
                 loaded.facing_margins_mm = Some(margins);
-                loaded.head_foot_margins_mm = Some(head_foot);
                 let mut imposed = crate::impose::render::impose_owned_pdf_with_options(
                     loaded, &test_imp, caliper_mm, None,
                 )?;

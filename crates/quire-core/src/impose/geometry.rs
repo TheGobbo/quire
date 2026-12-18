@@ -400,16 +400,6 @@ pub struct ImpositionPreviewQuery {
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     #[cfg_attr(feature = "schemars", schemars(range(min = 0.0)))]
     pub margin_outer_mm: Option<f64>,
-    /// Head and foot margins of the typeset page. With the side margins they bound the text
-    /// block that a print correction must keep on the sheet.
-    #[serde(default)]
-    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
-    #[cfg_attr(feature = "schemars", schemars(range(min = 0.0)))]
-    pub margin_top_mm: Option<f64>,
-    #[serde(default)]
-    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
-    #[cfg_attr(feature = "schemars", schemars(range(min = 0.0)))]
-    pub margin_bottom_mm: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sheet_target: Option<PreviewSheetTarget>,
 }
@@ -1114,7 +1104,7 @@ pub fn compute_sheet_geometry(
             nominal: source_page_mm,
             upright: upright_source,
             margins: None,
-            head_foot: None,
+            ink: None,
             sizes: &[],
             blank_pages: &[],
         },
@@ -1244,9 +1234,8 @@ pub fn preview_imposition(
         margins: query
             .margin_inner_mm
             .map(|inner| (inner, query.margin_outer_mm.unwrap_or(inner))),
-        head_foot: query
-            .margin_top_mm
-            .map(|top| (top, query.margin_bottom_mm.unwrap_or(top))),
+        // Only a compile knows the running heads and edge artwork.
+        ink: None,
         sizes: &[],
         blank_pages: &[],
     };
@@ -1312,8 +1301,6 @@ fn preview_with_source(
     for (name, margin) in [
         ("margin_inner_mm", query.margin_inner_mm),
         ("margin_outer_mm", query.margin_outer_mm),
-        ("margin_top_mm", query.margin_top_mm),
-        ("margin_bottom_mm", query.margin_bottom_mm),
     ] {
         if let Some(m) = margin
             && (!m.is_finite() || m < 0.0)

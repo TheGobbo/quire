@@ -1900,8 +1900,6 @@ fn preview_imposition_matches_imposed_pdf_cell_geometry_across_formats() {
                             caliper_mm: Some(0.105),
                             margin_inner_mm: None,
                             margin_outer_mm: None,
-                            margin_top_mm: None,
-                            margin_bottom_mm: None,
                             include_light_table: false,
                         },
                     )

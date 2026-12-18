@@ -183,8 +183,6 @@ impl McpServer {
             caliper_mm: Some(vol.paper_caliper_mm),
             margin_inner_mm,
             margin_outer_mm: margin_inner_mm.map(|_| vol.layout.margin_outer_mm),
-            margin_top_mm: margin_inner_mm.map(|_| vol.layout.margin_top_mm),
-            margin_bottom_mm: margin_inner_mm.map(|_| vol.layout.margin_bottom_mm),
             include_light_table: matches!(view, ImpositionPreviewView::LightTable),
         };
         let mut spec = vol.imposition.clone();

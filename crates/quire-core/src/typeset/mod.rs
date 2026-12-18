@@ -2988,6 +2988,104 @@ mod tests {
             .collect()
     }
 
+    /// The print-correction edge check reads a page's head and foot strips as
+    /// blank. Every glyph a running head or folio prints stays out of them.
+    #[test]
+    fn running_heads_and_folios_print_inside_their_clearance() {
+        use crate::model::{NodeKind, PageNumberPosition, Project};
+        use typst::layout::{Frame, FrameItem, Transform};
+        let mut fonts = FontRegistry::new();
+        fonts.add_font_bytes(load_bundled_test_font("LiberationSerif-Regular.ttf"));
+        let paragraph = "Quietly, the tide filled the harbour's deep channels by nightfall.";
+        let chapter = |id: u32, title: &str| LiteraryNode {
+            id: NodeId(id),
+            kind: NodeKind::Chapter,
+            title: title.into(),
+            blocks: vec![Block::paragraph(vec![Inline::Text(paragraph.repeat(40))]); 2],
+            children: Vec::new(),
+        };
+        let work = Work {
+            metadata: crate::model::WorkMetadata {
+                title: "Lights of Bygone Days".into(),
+                ..Default::default()
+            },
+            tree: vec![chapter(1, "Fjord"), chapter(2, "Gypsy Moth")],
+            ..Default::default()
+        };
+        let library = new_library();
+        for (size, position) in [
+            (8.0, PageNumberPosition::BottomCenter),
+            (11.0, PageNumberPosition::TopOuter),
+        ] {
+            let mut book = Project::from_work(work.clone()).volumes.remove(0);
+            book.layout.running_head_size_pt = size;
+            book.layout.page_number_position = position;
+            let (doc, _, _) = compile_document_with_library(
+                &work,
+                &book,
+                &fonts,
+                &library,
+                &AssetStore::default(),
+                &BTreeMap::new(),
+                &book.imposition,
+            )
+            .expect("compile");
+            let l = &book.layout;
+            let (top, bottom) = markup::marginal_clearance_mm(l);
+            let (head_edge, foot_edge) = (top * MM_TO_PT, (l.trim_height_mm - bottom) * MM_TO_PT);
+            // The highest and lowest ink in each margin, in pt from the trim's top.
+            let (mut head, mut foot) = (f64::INFINITY, f64::NEG_INFINITY);
+            fn walk(frame: &Frame, ts: Transform, ink: &mut impl FnMut(f64, f64)) {
+                for (pos, item) in frame.items() {
+                    let local = ts.pre_concat(Transform::translate(pos.x, pos.y));
+                    match item {
+                        FrameItem::Group(g) => walk(&g.frame, local.pre_concat(g.transform), ink),
+                        FrameItem::Text(run) => {
+                            let unit = run.size.to_pt() / run.font.units_per_em();
+                            for glyph in &run.glyphs {
+                                if let Some(b) = run
+                                    .font
+                                    .ttf()
+                                    .glyph_bounding_box(ttf_parser::GlyphId(glyph.id))
+                                {
+                                    let baseline = local.ty.to_pt();
+                                    ink(
+                                        baseline - f64::from(b.y_max) * unit,
+                                        baseline - f64::from(b.y_min) * unit,
+                                    );
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            let (margin_top, margin_bottom) = (
+                l.margin_top_mm * MM_TO_PT,
+                (l.trim_height_mm - l.margin_bottom_mm) * MM_TO_PT,
+            );
+            for page in doc.pages() {
+                walk(&page.frame, Transform::identity(), &mut |y0, y1| {
+                    if y1 <= margin_top {
+                        head = head.min(y0);
+                    } else if y0 >= margin_bottom {
+                        foot = foot.max(y1);
+                    }
+                });
+            }
+            let ctx = format!("{size} pt heads, {position:?}");
+            assert!(head.is_finite() && foot.is_finite(), "{ctx}");
+            assert!(
+                head >= head_edge,
+                "{ctx}: head ink at {head} pt, edge {head_edge} pt"
+            );
+            assert!(
+                foot <= foot_edge,
+                "{ctx}: folio ink at {foot} pt, edge {foot_edge} pt"
+            );
+        }
+    }
+
     #[test]
     fn printed_chapters_read_one_to_n_across_books_whatever_is_left_out() {
         use crate::model::{ChapterLabelMode, NodeKind, Project};

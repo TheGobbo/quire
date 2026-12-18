@@ -6,7 +6,13 @@ use super::{
 use lopdf::Document;
 use lopdf::content::Content;
 use quire_core::diagnostics::{ClipSide, StructuredWarning, WarningDetail};
-use quire_core::model::MM_TO_PT;
+use quire_core::model::{
+    AssetId, Block, ImagePlacement, ImageSpecPatch, Inline, LiteraryNode, MM_TO_PT, NodeId,
+    NodeKind, PageArtworkFit, Work, WorkMetadata,
+};
+use quire_core::session::{ImpositionPatch, QuireSession};
+
+use crate::common;
 
 const FORMATS: [ImpositionFormat; 4] = [
     ImpositionFormat::Folio,
@@ -514,61 +520,164 @@ fn imported_pages_warn_on_the_face_the_print_correction_pushes_past_the_edge() {
     }
 }
 
-/// A typeset page may lose blank margin to the shift. It warns exactly when
-/// the text block crosses the sheet edge. Head-to-head rows put the foot, not
-/// the head, at the sheet's top edge.
-#[test]
-fn typeset_pages_warn_only_when_the_text_block_leaves_the_sheet() {
-    let query = |format: ImpositionFormat, (top, bottom): (f64, f64), outer: f64| {
-        let (cols, rows) = format.grid_dims();
-        ImpositionPreviewQuery {
-            logical_pages: Some(format.pages_per_sheet()),
-            source_page_w_mm: Some(297.0 / cols as f64 - 0.5),
-            source_page_h_mm: Some(210.0 / rows as f64),
-            upright_source: true,
-            margin_inner_mm: Some(20.0),
-            margin_outer_mm: Some(outer),
-            margin_top_mm: Some(top),
-            margin_bottom_mm: Some(bottom),
+fn long_book(plate: bool) -> Work {
+    let prose = (0..40)
+        .map(|i| {
+            Block::paragraph(vec![Inline::Text(format!(
+                "Paragraph {i}: the tide came in over the flats while the lamps were lit."
+            ))])
+        })
+        .collect::<Vec<_>>();
+    let mut blocks = prose.clone();
+    if plate {
+        blocks.insert(
+            20,
+            Block::Image {
+                asset_id: AssetId("plate.png".into()),
+                alt: "Plate".into(),
+                caption: None,
+            },
+        );
+    }
+    let mut work = Work {
+        metadata: WorkMetadata {
+            title: "Harbour lights".into(),
+            language: Some("en".into()),
             ..Default::default()
-        }
+        },
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Low water".into(),
+            blocks,
+            children: vec![],
+        }],
+        ..Default::default()
     };
-    let warns = |format, centre: (f64, f64), head_foot, outer| {
-        let spec = ImpositionSpec {
-            format,
-            sheets_per_signature: 1,
-            print_offset_x_mm: centre.0,
-            print_offset_y_mm: centre.1,
-            back_offset_x_mm: centre.0,
-            back_offset_y_mm: -centre.1,
-            ..Default::default()
-        };
-        edge_warning(
-            &preview_imposition(&spec, &query(format, head_foot, outer))
-                .unwrap()
-                .structured_warnings,
+    if plate {
+        work.assets.insert(
+            "plate.png".to_string(),
+            "image/png",
+            common::make_png(600, 900),
+        );
+    }
+    work
+}
+
+/// The edge warning of a compiled book after a print correction, as the
+/// settings report it and as the imposed PDF reports it.
+fn compiled_edge_warning(
+    session: &mut QuireSession,
+    centre: (f64, f64),
+    back: (f64, f64),
+) -> Option<(ClipSide, bool, bool, Option<usize>)> {
+    session
+        .set_imposition(
+            1,
+            ImpositionPatch {
+                print_offset_x_mm: Some(centre.0),
+                print_offset_y_mm: Some(centre.1),
+                back_offset_x_mm: Some(back.0),
+                back_offset_y_mm: Some(back.1),
+                ..Default::default()
+            },
         )
+        .unwrap();
+    let page = |warnings: &[StructuredWarning]| {
+        edge_warning(warnings).map(|(side, h, v)| {
+            let page = warnings
+                .iter()
+                .find(|w| matches!(w.detail, Some(WarningDetail::BackPageClipped { .. })))
+                .and_then(|w| w.page);
+            (side, h, v, page)
+        })
     };
-    let folio = ImpositionFormat::Folio;
-    // The default book: A5 on A4 with ordinary margins and a small correction.
-    assert_eq!(warns(folio, (2.0, -2.0), (15.0, 18.0), 15.0), None);
-    // The left page's outer edge sits 0.5 mm in from the sheet edge.
-    assert_eq!(warns(folio, (-4.0, 0.0), (15.0, 15.0), 3.5), None);
-    assert_eq!(
-        warns(folio, (-4.0, 0.0), (15.0, 15.0), 3.4),
-        Some((ClipSide::Front, true, false))
+    let reported = page(&session.compiled_diagnostics(1).unwrap().structured_warnings);
+    let imposed = page(&session.impose_volume(1).unwrap().structured_warnings);
+    assert_eq!(reported, imposed, "centre {centre:?} back {back:?}");
+    reported
+}
+
+/// A compiled page prints its running head and folio inside the margins, on
+/// lines a set distance from the trim. A print correction warns exactly when
+/// one of those lines, the text block, or artwork that bleeds to the trim
+/// leaves the sheet.
+#[test]
+fn compiled_pages_warn_only_when_printed_ink_leaves_the_sheet() {
+    let Some(mut session) = common::make_session(long_book(false), true) else {
+        return;
+    };
+    assert!(
+        session
+            .compile_and_inspect(1)
+            .unwrap()
+            .edge_art_pages
+            .is_empty()
     );
-    assert_eq!(warns(folio, (0.0, 3.0), (3.0, 15.0), 15.0), None);
+    // The default book is A5 on A4, so each page fills the sheet's height.
+    // Typst sets the running head's 8 pt line in the top 72% of the 16 mm
+    // head margin, and the 8.5 pt folio below the top 32% of the 18 mm foot
+    // margin.
+    let head = 16.0 * 0.72 - 8.0 / MM_TO_PT;
+    let foot = 18.0 * 0.68 - 8.5 / MM_TO_PT;
+    // Spine-aligned pages leave the cell's 0.5 mm spare at the sheet edge,
+    // beside the 14 mm outer margin.
+    let outer = 14.0 + (297.0 / 2.0 - 148.0);
+    let mut warns =
+        |centre, back| compiled_edge_warning(&mut session, centre, back).map(|w| (w.0, w.1, w.2));
+    // No Center correction can push a head or folio off the sheet.
+    for centre in [(1.0, 1.0), (-2.0, 2.0), (5.0, -5.0), (-5.0, 5.0)] {
+        assert_eq!(warns(centre, (0.0, 0.0)), None, "centre {centre:?}");
+    }
+    let vertical = Some((ClipSide::Back, false, true));
+    // A back offset of +10 mm moves the running heads past the top edge.
+    assert_eq!(warns((0.0, 0.0), (0.0, 10.0)), vertical);
+    assert_eq!(warns((0.0, 0.0), (0.0, head - 0.01)), None);
+    assert_eq!(warns((0.0, 0.0), (0.0, head + 0.01)), vertical);
+    assert_eq!(warns((0.0, 0.0), (0.0, -foot + 0.01)), None);
+    assert_eq!(warns((0.0, 0.0), (0.0, -foot - 0.01)), vertical);
+    // The back also moves by Center Y.
+    assert_eq!(warns((0.0, 2.0), (0.0, head - 2.0 - 0.01)), None);
+    assert_eq!(warns((0.0, 2.0), (0.0, head - 2.0 + 0.01)), vertical);
+    let horizontal = Some((ClipSide::Back, true, false));
+    assert_eq!(warns((0.0, 0.0), (outer - 0.01, 0.0)), None);
+    assert_eq!(warns((0.0, 0.0), (outer + 0.01, 0.0)), horizontal);
+
+    // A full-page plate bleeds to the trim, so any shift past its edge warns.
+    let Some(mut session) = common::make_session(long_book(true), true) else {
+        return;
+    };
+    // The same plate fitted inside the margins stays inside the text block.
+    for (fit, bleeds) in [
+        (PageArtworkFit::Margins, false),
+        (PageArtworkFit::Cover, true),
+    ] {
+        session
+            .configure_image(
+                AssetId("plate.png".into()),
+                ImageSpecPatch {
+                    placement: Some(ImagePlacement::FullPagePlate),
+                    plate_fit: Some(fit),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let art = session.compile_and_inspect(1).unwrap().edge_art_pages;
+        assert_eq!(!art.is_empty(), bleeds, "{fit:?}");
+    }
+    let art = session
+        .compiled_diagnostics(1)
+        .unwrap()
+        .edge_art_pages
+        .clone();
+    let [plate] = art[..] else {
+        panic!("one plate page, got {art:?}");
+    };
+    let warning = compiled_edge_warning(&mut session, (0.0, 1.0), (0.0, 0.0)).unwrap();
+    assert_eq!((warning.2, warning.3), (true, Some(plate)));
     assert_eq!(
-        warns(folio, (0.0, 3.0), (2.9, 15.0), 15.0),
-        Some((ClipSide::Front, false, true))
-    );
-    // Quarto's sheet edges carry feet; the heads meet at the middle fold.
-    let quarto = ImpositionFormat::Quarto;
-    assert_eq!(warns(quarto, (0.0, 3.0), (1.0, 3.0), 15.0), None);
-    assert_eq!(
-        warns(quarto, (0.0, 3.0), (15.0, 2.9), 15.0),
-        Some((ClipSide::Front, false, true))
+        compiled_edge_warning(&mut session, (0.0, 0.0), (0.0, 0.0)),
+        None
     );
 }
 
