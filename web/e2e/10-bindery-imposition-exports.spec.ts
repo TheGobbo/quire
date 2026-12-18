@@ -11,6 +11,7 @@ import {
   expectValidSignaturesZip,
   importEpubFromWelcome,
   importPdfFromWelcome,
+  markPrinterChecked,
   openImposeOptions,
   openOptionsSection,
   openPagePaper,
@@ -215,6 +216,7 @@ test.describe('Bindery Marks, Test Print, Signatures Map Dialog & Batch ZIP', ()
     await importPdfFromWelcome(page, 'folio.pdf', buildSamplePdf({ pages: 56, title: 'Folio' }), 'Folio');
     await expect(id('imposed-sheet-stage')).toBeVisible();
     await dismissVisibleNotices(page);
+    await markPrinterChecked(page);
     await id('ribbon-impose-options').click();
     await openOptionsSection(page, 'signatures', 'impose-options-dialog');
     await setField(page, 'input-custom-signatures', '4, 3, 3, 4');
@@ -294,6 +296,7 @@ test.describe('Bindery Marks, Test Print, Signatures Map Dialog & Batch ZIP', ()
     );
 
     await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible({ timeout: 30_000 });
+    await markPrinterChecked(page);
 
     // The Sheets view carries no signature strip; the Status Bar "N signatures" opens the XL Signatures Map
     await expect(page.getByTestId('imposed-toolbar')).toBeVisible();
@@ -695,6 +698,7 @@ test('a uniform schedule shows its extra paper and leads straight back to the sw
   const pdf = buildSamplePdf({ pages: 17, widthMm: 128, heightMm: 190, title: 'Paper Cost' });
   await importPdfFromWelcome(page, 'cost.pdf', pdf, 'Paper Cost');
   await expect(id('imposed-sheet-stage')).toBeVisible();
+  await markPrinterChecked(page);
   await id('status-open-signatures-map').click();
   await id('sig-dialog-uniform-sigs').click();
   await expect(id('sig-dialog-uniform-sigs')).toBeChecked();
@@ -721,6 +725,7 @@ test('signature downloads review only the printable annotations in that file whi
   });
   await importPdfFromWelcome(page, 'stamps.pdf', pdf, 'Stamp collection');
   await expect(id('imposed-sheet-stage')).toBeVisible();
+  await markPrinterChecked(page);
   await id('status-open-signatures-map').click();
 
   // The new sheets are deferred until the dialog closes.
@@ -788,6 +793,7 @@ test('a blank print pass warns only on the affected reprint and locates its sour
   const pdf = buildSamplePdf({ pages: 9, widthMm: 128, heightMm: 190, title: 'Paired Pass' });
   await importPdfFromWelcome(page, 'paired.pdf', pdf, 'Paired Pass');
   await expect(id('imposed-sheet-stage')).toBeVisible();
+  await markPrinterChecked(page);
   await id('ribbon-impose-options').click();
   await openOptionsSection(page, 'signatures', 'impose-options-dialog');
   await setField(page, 'input-custom-signatures', '2, 1');
@@ -1161,6 +1167,7 @@ test.describe('Impose & Sewing Options figures', () => {
     await importPdfFromWelcome(page, 'sewing.pdf', buildSamplePdf({ pages: 56, title: 'Sewing' }), 'Sewing');
     await expect(id('imposed-sheet-stage')).toBeVisible();
     await dismissVisibleNotices(page);
+    await markPrinterChecked(page);
     await id('ribbon-tab-impose').click();
     await id('ribbon-impose-options').click();
     await openOptionsSection(page, 'marks', 'impose-options-dialog');
@@ -1278,6 +1285,7 @@ test.describe('Impose & Sewing Options figures', () => {
     await importPdfFromWelcome(page, 'pocket.pdf', pdf, 'Pocket');
     await expect(id('imposed-sheet-stage')).toBeVisible();
     await dismissVisibleNotices(page);
+    await markPrinterChecked(page);
     await id('ribbon-tab-impose').click();
     await id('ribbon-impose-options').click();
     await openOptionsSection(page, 'creep', 'impose-options-dialog');
