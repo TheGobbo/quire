@@ -191,6 +191,16 @@ fn report_rows(book: &str, audit: &Audit, out: &mut String) {
                 first.chars().take(300).collect::<String>()
             );
         }
+        if !t.exact.is_empty() {
+            let first = t.exact[0].replace(['\n', '\t'], " ");
+            let _ = writeln!(
+                out,
+                "{book}\tfirst trip {}\tnot exact\t{}\t0\t{}",
+                t.format.name(),
+                t.exact.len(),
+                first.chars().take(300).collect::<String>()
+            );
+        }
     }
     for c in &audit.chains {
         let scenario = format!(
