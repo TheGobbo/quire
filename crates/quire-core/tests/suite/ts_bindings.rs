@@ -47,9 +47,10 @@ use quire_core::importer::{
 use quire_core::impose::{
     BlankPlacement, CreepMode, DuplexMode, FlipEdge, ImpositionFormat, ImpositionPreviewQuery,
     ImpositionPreviewResult, ImpositionSpec, ImpositionSummary, LightTableGeometry, MarkBox,
-    MarkLine, MarkLineStyle, MarkTone, PagePositioning, PlacedCellGeometry, PreviewSheetTarget,
-    ScalingMode, SewingLayout, SewingMarkStyle, SewingMarksMode, SewingMarksSpec, SheetGeometry,
-    SheetMarksGeometry, SignaturePlan, SourceRotation, SourceTurnSuggestion, ThroughCellGeometry,
+    MarkLine, MarkLineStyle, MarkTone, PageFitFixes, PagePositioning, PlacedCellGeometry,
+    PreviewSheetTarget, ScalingMode, SewingLayout, SewingMarkStyle, SewingMarksMode,
+    SewingMarksSpec, SheetGeometry, SheetMarksGeometry, SheetPresetFit, SignaturePlan,
+    SourceRotation, SourceTurnSuggestion, ThroughCellGeometry,
 };
 use quire_core::library_rules::FontRemovalTargets;
 use quire_core::model::{
@@ -201,6 +202,8 @@ fn render_core_ts() -> String {
     export_decl::<SourceTurnSuggestion>(&cfg, &mut out);
     export_decl::<SewingLayout>(&cfg, &mut out);
     export_decl::<ImpositionSummary>(&cfg, &mut out);
+    export_decl::<SheetPresetFit>(&cfg, &mut out);
+    export_decl::<PageFitFixes>(&cfg, &mut out);
     export_decl::<PreviewSheetTarget>(&cfg, &mut out);
     export_decl::<ImpositionPreviewQuery>(&cfg, &mut out);
     export_decl::<ThroughCellGeometry>(&cfg, &mut out);

@@ -8,8 +8,8 @@ use crate::images::ImageDiagnostic;
 use crate::importer::StructureDecision;
 use crate::impose::{
     BlankPlacement, CreepMode, DuplexMode, FlipEdge, ImpositionFormat, ImpositionSpec,
-    ImpositionSummary, MarkLineStyle, MarkTone, PagePositioning, ScalingMode, SewingMarkStyle,
-    SewingMarksMode, SignaturePlan, SourceRotation,
+    ImpositionSummary, MarkLineStyle, MarkTone, PageFitFixes, PagePositioning, ScalingMode,
+    SewingMarkStyle, SewingMarksMode, SignaturePlan, SourceRotation,
 };
 pub use crate::model::layout::TocPatch;
 use crate::model::{
@@ -179,6 +179,11 @@ pub struct VolumeSettingsView {
     /// projects, whose page size is the source's.
     #[serde(default)]
     pub trim_presets: Vec<TrimPresetFit>,
+    /// For a manuscript whose page this sheet and fold shrink: the smaller fold and the listed
+    /// paper that would print it at its own size.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub page_fit_fixes: Option<PageFitFixes>,
     /// Signature plan of the compiled book under the current imposition, from the compiled page
     /// count. A PDF project always has one (its source page count is exact); an EPUB volume has
     /// `None` until it is compiled, and callers then fall back to the estimate.

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import type { ScalingMode, TrimPresetFit } from '@/client/types';
+import type { PageFitFixes, ScalingMode, TrimPresetFit } from '@/client/types';
 import { pageFitLine } from '@/features/printSummary';
 import { createTranslator, defaultTranslator, type LocaleMessages } from '@/i18n';
 import { makeTestVolumeSettings, TEST_CONTRACT_BOUNDS } from '@/state/store/testFixtures';
@@ -39,6 +39,7 @@ function build(overrides: Partial<Parameters<typeof buildPagePaperSections>[0]> 
     formatNumber: defaultTranslator.formatNumber,
     summary: settings.imposition_summary,
     trimPresets: settings.trim_presets,
+    pageFitFixes: null,
     customTrimForced: false,
     customSheetForced: false,
     onSelectSheetPreset: () => {},
@@ -54,6 +55,8 @@ function build(overrides: Partial<Parameters<typeof buildPagePaperSections>[0]> 
 const optionLabels = (values: PagePaperValues, presets: readonly TrimPresetFit[], pageScale: number) =>
   trimPresetOptions(defaultTranslator, presets, values, { page_scale: pageScale }).map((o) => String(o.label));
 
+const catalogs = import.meta.glob<{ default: LocaleMessages }>('../../i18n/locales/*.json', { eager: true });
+
 describe('Page & Paper definition contract', () => {
   it('reads paper, page and margins in that order over two drawings', () => {
     const { sections } = build();
@@ -68,7 +71,6 @@ describe('Page & Paper definition contract', () => {
     expect(verifyOptionsHelp(sections, VALUES, ['sheet_orientation'])).toEqual([]);
   });
 
-  const catalogs = import.meta.glob<{ default: LocaleMessages }>('../../i18n/locales/*.json', { eager: true });
   it.each(Object.entries(catalogs).map(([file, catalog]) => [file.split('/').at(-1)!.replace('.json', ''), catalog.default] as const))(
     'keeps each select help free of its own option names in %s',
     (locale, messages) => {
@@ -155,20 +157,79 @@ describe('Page & Paper page sizes', () => {
     ]);
   });
 
-  it('states the room the core gives one page, warning only when Original scaling would shrink it', () => {
+  it('states the room the core gives one page while the page keeps its own size', () => {
     const room = { page_room_width_mm: 143.5, page_room_height_mm: 69.25 };
     for (const scaling_mode of modes) {
       for (const page_scale of [0.9, 1]) {
-        const note = pageRoomNote(defaultTranslator, { scaling_mode }, { ...room, page_scale });
-        expect(note.text).toBe('This paper and fold give pages up to 143.5 × 69.25 mm.');
-        expect(note.tone).toBe(scaling_mode === 'original' && page_scale < 1 ? 'warn' : 'muted');
+        if (scaling_mode === 'original' && page_scale < 1) continue;
+        const note = pageRoomNote(defaultTranslator, { ...VALUES, scaling_mode }, { ...room, page_scale }, [], null);
+        expect(note).toEqual({
+          text: 'This paper and fold give pages up to 143.5 × 69.25 mm.',
+          tone: 'muted',
+          testId: 'page-room-note',
+        });
       }
     }
     const { fields } = build();
     expect(fields.get('trim_preset')!.note!(VALUES)).toEqual(
-      pageRoomNote(defaultTranslator, VALUES, settings.imposition_summary),
+      pageRoomNote(defaultTranslator, VALUES, settings.imposition_summary, settings.trim_presets, null),
     );
   });
+
+  it('names the fix the core found while Original scaling shrinks the page', () => {
+    const pocket: PagePaperValues = {
+      ...VALUES,
+      sheet_width_mm: 297,
+      sheet_height_mm: 210,
+      format: 'octavo',
+      scaling_mode: 'original',
+      trim_width_mm: 110,
+      trim_height_mm: 178,
+    };
+    const summary = { page_scale: 0.5899, page_room_width_mm: 74.25, page_room_height_mm: 105 };
+    const a3 = { name: 'A3', width_mm: 420, height_mm: 297 };
+    const note = (values: PagePaperValues, fixes: PageFitFixes | null) =>
+      pageRoomNote(defaultTranslator, values, summary, settings.trim_presets, fixes);
+    const shrunk = 'Pocket prints at 58% on A4 folded three times.';
+    for (const [fixes, fix] of [
+      [{ format: 'quarto', sheet: a3 }, 'To print it full size, fold it twice (Quarto) or use A3 paper.'],
+      [{ format: 'quarto' }, 'To print it full size, fold it twice (Quarto).'],
+      [{ sheet: a3 }, 'To print it full size, use A3 paper.'],
+      [{}, 'To print it full size, pick a page size up to 74.25 × 105 mm.'],
+      [null, 'To print it full size, pick a page size up to 74.25 × 105 mm.'],
+    ] as const) {
+      expect(note(pocket, fixes), JSON.stringify(fixes)).toEqual({
+        text: `${shrunk} ${fix}`,
+        tone: 'warn',
+        testId: 'page-room-note',
+      });
+    }
+    // A page size of its own, on a paper of its own.
+    const custom = { ...pocket, trim_width_mm: 111, sheet_width_mm: 290 };
+    expect(note(custom, { format: 'folio' }).text).toBe(
+      'Your page prints at 58% on 290\u00a0×\u00a0210\u00a0mm folded three times. To print it full size, fold it once (Folio).',
+    );
+    // Fit scaling resizes the page on purpose: no warning.
+    expect(note({ ...pocket, scaling_mode: 'fit' }, { format: 'quarto' }).tone).toBe('muted');
+  });
+
+  it.each(Object.entries(catalogs).map(([file, catalog]) => [file.split('/').at(-1)!.replace('.json', ''), catalog.default] as const))(
+    'says every fix in its own words in %s',
+    (locale, messages) => {
+      const translate = createTranslator(locale, messages);
+      const values: PagePaperValues = { ...VALUES, scaling_mode: 'original', format: 'sextodecimo' };
+      const summary = { page_scale: 0.5, page_room_width_mm: 52.5, page_room_height_mm: 74.25 };
+      const a3 = { name: 'A3', width_mm: 420, height_mm: 297 };
+      const texts = (['folio', 'quarto', 'octavo'] as const).flatMap((format) =>
+        [{ format, sheet: a3 }, { format }, { sheet: a3 }, {}].map(
+          (fixes) => pageRoomNote(translate, values, summary, settings.trim_presets, fixes).text,
+        ),
+      );
+      for (const text of texts) expect(text, locale).not.toMatch(/[{}]/);
+      // Each fold and each mix of fixes reads differently; the paper-only and size-only lines repeat per fold.
+      expect(new Set(texts).size, locale).toBe(3 * 2 + 2);
+    },
+  );
 
   it('shows width and height for a custom or turned page size only', () => {
     for (const [w, h, custom] of [[148, 210, false], [210, 148, true], [148.5, 210, true]] as const) {

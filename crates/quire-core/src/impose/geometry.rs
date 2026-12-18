@@ -633,6 +633,90 @@ pub fn upright_page_scale(spec: &ImpositionSpec, width_mm: f64, height_mm: f64) 
     SourceFit::new(spec, Some((width_mm, height_mm)), true).scale
 }
 
+/// A listed paper (`SHEET_PRESETS`) in the orientation the page needs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct SheetPresetFit {
+    pub name: String,
+    pub width_mm: f64,
+    pub height_mm: f64,
+}
+
+/// What would print a page at its own size when this sheet and fold shrink it, by the placement
+/// rule behind `page_scale` in Original scaling.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct PageFitFixes {
+    /// The fold with the most pages per sheet, among those with fewer folds than this one, that
+    /// holds the page at its own size on this paper.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub format: Option<ImpositionFormat>,
+    /// The smallest listed paper, in this sheet's orientation, that holds the page at its own size
+    /// with this fold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub sheet: Option<SheetPresetFit>,
+}
+
+/// `None` when an upright page of this size already prints at its own size on this sheet and
+/// fold; otherwise the smaller fold and the listed paper that would print it so, if any.
+pub fn page_fit_fixes(
+    spec: &ImpositionSpec,
+    width_mm: f64,
+    height_mm: f64,
+) -> Option<PageFitFixes> {
+    let full_size = |candidate: ImpositionSpec| {
+        let original = ImpositionSpec {
+            scaling_mode: ScalingMode::Original,
+            ..candidate
+        };
+        upright_page_scale(&original, width_mm, height_mm) >= 1.0
+    };
+    if full_size(spec.clone()) {
+        return None;
+    }
+    let format = [
+        ImpositionFormat::Sextodecimo,
+        ImpositionFormat::Octavo,
+        ImpositionFormat::Quarto,
+        ImpositionFormat::Folio,
+    ]
+    .into_iter()
+    .filter(|f| f.pages_per_sheet() < spec.format.pages_per_sheet())
+    .find(|&format| {
+        full_size(ImpositionSpec {
+            format,
+            ..spec.clone()
+        })
+    });
+    let landscape = spec.sheet_width_mm >= spec.sheet_height_mm;
+    let sheet = super::plan::SHEET_PRESETS
+        .iter()
+        .map(|&(name, long, short, _)| {
+            let (w, h) = if landscape {
+                (long, short)
+            } else {
+                (short, long)
+            };
+            (name, w, h)
+        })
+        .filter(|&(_, w, h)| {
+            full_size(ImpositionSpec {
+                sheet_width_mm: w,
+                sheet_height_mm: h,
+                ..spec.clone()
+            })
+        })
+        .min_by(|a, b| (a.1 * a.2).total_cmp(&(b.1 * b.2)))
+        .map(|(name, width_mm, height_mm)| SheetPresetFit {
+            name: name.to_owned(),
+            width_mm,
+            height_mm,
+        });
+    Some(PageFitFixes { format, sheet })
+}
+
 // PDF mark coordinates use thousandths of a point. A smaller round-trip
 // difference in nominally exact sheet margins must not change mark visibility.
 const MARK_PRECISION_MM: f64 = 0.001 / MM_TO_PT;

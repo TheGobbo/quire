@@ -180,6 +180,7 @@ export type {
   OverflowSide,
   OversizeErrorDetails,
   PageDirection,
+  PageFitFixes,
   PagePositioning,
   PageRangeErrorKind,
   PdfSourceInfo,

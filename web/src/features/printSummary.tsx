@@ -176,15 +176,22 @@ const FOLDED = {
   sextodecimo: 'impose.foldedSextodecimo',
 } as const satisfies Record<ImpositionFormat, string>;
 
+/** The sheet and its fold as the fit sentences name them: "A4" and "folded once". */
+export function sheetAndFold(
+  i18n: NumberLabels,
+  imp: Pick<ImpositionSpec, 'sheet_width_mm' | 'sheet_height_mm' | 'format'>,
+): { sheet: string; fold: string } {
+  const preset = SHEET_PRESETS.find((p) => p.id === matchedSheetPresetId(imp));
+  return { sheet: preset?.name ?? printSize(i18n, imp), fold: i18n.t(FOLDED[imp.format]) };
+}
+
 /** One sentence on how the book's pages land on this sheet and fold, as the sheets will print. */
 export function pageFitLine(
   i18n: NumberLabels,
   imp: Pick<ImpositionSpec, 'sheet_width_mm' | 'sheet_height_mm' | 'format' | 'scaling_mode'>,
   summary: Pick<ImpositionSummary, 'page_scale'>,
 ): OptionsNote {
-  const preset = SHEET_PRESETS.find((p) => p.id === matchedSheetPresetId(imp));
-  const sheet = preset?.name ?? printSize(i18n, imp);
-  const fold = i18n.t(FOLDED[imp.format]);
+  const { sheet, fold } = sheetAndFold(i18n, imp);
   const { percent, shrunk } = pageFit(summary.page_scale, imp.scaling_mode);
   return {
     text: percent === null

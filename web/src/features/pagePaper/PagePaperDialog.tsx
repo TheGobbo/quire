@@ -154,6 +154,7 @@ export function PagePaperDialog() {
     formatNumber,
     summary: volumeSettings.imposition_summary,
     trimPresets: volumeSettings.trim_presets,
+    pageFitFixes: volumeSettings.page_fit_fixes ?? null,
     customTrimForced,
     customSheetForced: sheetPicks.customSheetForced,
     onSelectSheetPreset: sheetPicks.onSelectSheetPreset,
