@@ -852,6 +852,49 @@ fn first_folio_reports_the_page_and_box_of_the_first_printed_page_number() {
     }
 }
 
+/// A contents page before the first chapter, and right-to-left text, move where the first folio
+/// prints; the record still names the page and box that print it.
+#[test]
+fn first_folio_holds_with_a_contents_page_and_right_to_left_text() {
+    use quire_core::model::{
+        PageNumberPosition::{BottomCenter, BottomOuter, TopOuter},
+        TextDirection,
+    };
+
+    let work = work_of(
+        vec![chapter(1, "Dawn", 6), chapter(2, "Dusk", 4)],
+        AssetStore::default(),
+    );
+    for position in [TopOuter, BottomOuter, BottomCenter] {
+        for (toc, text) in [
+            (true, TextDirection::Ltr),
+            (false, TextDirection::Rtl),
+            (true, TextDirection::Rtl),
+        ] {
+            let case = format!("{position:?} toc {toc} {text:?}");
+            let Some((doc, diag, layout)) = compile_with_diagnostics(&work, |b| {
+                b.toc.enabled = toc;
+                b.layout.include_title_page = true;
+                b.layout.page_number_position = position;
+                b.layout.text_direction = text;
+                b.layout.running_headers = true;
+            }) else {
+                return;
+            };
+            let p = printed(&doc);
+            let oracle = first_printed_folio(&p, &layout).expect("a printed folio");
+            let folio = diag.first_folio.expect(&case);
+            assert_eq!(folio.page, oracle.page + 1, "{case}");
+            let b = &folio.bounds;
+            assert!(
+                contains(b, &layout, oracle.x, oracle.y, 1.0)
+                    && contains(b, &layout, oracle.x + oracle.width, oracle.y, 1.0),
+                "{case}: {oracle:?} outside {b:?}"
+            );
+        }
+    }
+}
+
 /// The `<quire-folio>` record is invisible: the same book typeset with each folio as a bare
 /// number lays out, prints and extracts exactly the same, in every page-number position.
 #[test]
