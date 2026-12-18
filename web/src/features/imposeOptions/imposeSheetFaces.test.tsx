@@ -332,3 +332,97 @@ describe('Every page slot of Sheet layout', () => {
     }
   });
 });
+
+/** The Light table for `spec`, with the user pointing at `part`. */
+function lightTable(spec: ImposeOptionsFormValues, part: ImposePreviewLink | null) {
+  const preview = corePreview(spec, { include_light_table: true });
+  const rendered = renderImposeOptionsPreview({
+    ctx: {
+      view: 'duplex',
+      sectionId: 'duplex',
+      values: spec,
+      box: { w: 640, h: 440 },
+      phone: false,
+      activePart: part,
+      isLinked: (p) => part !== null && normalizeLinkParts(p).includes(part),
+      onPartClick: () => {},
+      partClick: () => () => {},
+      linkPartProps: (p) => ({ 'data-part': p, 'data-link': p, onClick: () => {} }),
+    },
+    imp: spec,
+    bounds,
+    preview,
+    previewError: null,
+    onRetry: () => {},
+    summary: preview.summary,
+    sheetsPerSig: preview.plan.sheets_per_sig,
+    caliperMm: spec.paper_caliper_mm,
+    trialCaliper: null,
+    side: 'front',
+    onSideChange: () => {},
+    innerSheet: false,
+    onInnerSheetChange: () => {},
+    rotated: false,
+    onToggleRotated: () => {},
+    showGuides: false,
+    onToggleGuides: () => {},
+    creepView: 'sheet',
+    onCreepViewChange: () => {},
+    t: (key) => key,
+    formatNumber: (n) => String(n),
+  });
+  const host = document.createElement('div');
+  host.innerHTML = renderToStaticMarkup(createElement(Fragment, null, rendered.figure));
+  const blocks = (face: 'front' | 'back') => host.querySelector(`[data-testid="impose-preview-${face}-blocks"]`);
+  return {
+    notToScale: rendered.notToScale,
+    shiftDrawn: host.querySelector('[data-shift-drawn]')?.getAttribute('data-shift-drawn'),
+    moved: (face: 'front' | 'back') => (blocks(face) as HTMLElement | null)?.style.transform ?? null,
+    linked: (face: 'front' | 'back') => blocks(face)?.hasAttribute('data-linked') ?? null,
+    center: host.querySelector('[data-testid="impose-preview-center"]'),
+  };
+}
+
+describe('The Light table draws only the faces that print', () => {
+  it('scales and moves the pages by the offsets of the printed face alone', () => {
+    // A sheet margin draws the figure not to scale on its own.
+    const base = { ...bareSpec('quarto', 2), sheet_margin_mm: 0 };
+    // A back offset only moves backs: printing fronts alone, nothing drawn moves.
+    const fronts = lightTable({ ...base, duplex_mode: 'fronts_only', back_offset_x_mm: 25 }, null);
+    expect(fronts.notToScale).toBe(false);
+    expect(fronts.shiftDrawn).toBe('1.00');
+    expect(fronts.moved('front')).toBe('translate(0.00px, 0.00px)');
+    expect(fronts.moved('back')).toBeNull();
+
+    // The front's large back offset does not squash the drawn Center shift.
+    const center = { ...base, print_offset_x_mm: 2 };
+    const alone = lightTable({ ...center, duplex_mode: 'fronts_only' }, null);
+    const hidden = lightTable({ ...center, duplex_mode: 'fronts_only', back_offset_x_mm: 25 }, null);
+    expect(hidden.moved('front')).toBe(alone.moved('front'));
+    expect(hidden.shiftDrawn).toBe(alone.shiftDrawn);
+
+    // Printing backs alone, the hidden fronts' move does not set the scale either. Both
+    // jobs move the back 2 mm (Back ΔX less Center ΔX); only the second moves the front.
+    const backs = lightTable({ ...base, duplex_mode: 'backs_only', back_offset_x_mm: 2 }, null);
+    const backsHiddenFront = lightTable(
+      { ...base, duplex_mode: 'backs_only', back_offset_x_mm: 5, print_offset_x_mm: 3 }, null,
+    );
+    expect(backs.moved('front')).toBeNull();
+    expect(backsHiddenFront.moved('back')).toBe(backs.moved('back'));
+    expect(backsHiddenFront.shiftDrawn).toBe(backs.shiftDrawn);
+  });
+
+  it('links Center to the pages that print, whichever faces they are', () => {
+    const base = bareSpec('quarto', 2);
+    const fronts = lightTable({ ...base, duplex_mode: 'fronts_only' }, 'center');
+    expect(fronts.center?.hasAttribute('data-linked')).toBe(true);
+    expect(fronts.linked('front')).toBe(true);
+
+    const backs = lightTable({ ...base, duplex_mode: 'backs_only' }, 'center');
+    expect(backs.linked('back')).toBe(true);
+
+    const both = lightTable({ ...base, duplex_mode: 'duplex' }, 'center');
+    expect(both.center?.hasAttribute('data-linked')).toBe(true);
+    expect([both.linked('front'), both.linked('back')]).toEqual([true, false]);
+  });
+});
