@@ -45,9 +45,42 @@ export function notePlace(room: {
   return room.below >= room.noteHeight + GAP || room.below >= room.above ? 'below' : 'above';
 }
 
-/** Measures the stage around a page mark and places its note, again whenever the stage resizes. */
-function usePagePlace(mark: RefObject<HTMLElement | null>, note: RefObject<HTMLElement | null>): NotePlace {
-  const [place, setPlace] = useState<NotePlace>('below');
+/** The least gap, in px, between a note and the edge of the stage it is kept inside. */
+const EDGE = 4;
+
+/**
+ * The shift that brings a note's box inside the stage, `margin` px from its edges. A box larger
+ * than the stage keeps its start in view, where its text begins.
+ */
+export function clampNote(
+  box: { left: number; top: number; width: number; height: number },
+  port: { left: number; top: number; right: number; bottom: number },
+  margin = EDGE,
+): { dx: number; dy: number } {
+  const shift = (start: number, size: number, min: number, max: number) => {
+    if (start < min + margin) return min + margin - start;
+    if (start + size > max - margin) return Math.max(max - margin - size, min + margin) - start;
+    return 0;
+  };
+  return {
+    dx: shift(box.left, box.width, port.left, port.right),
+    dy: shift(box.top, box.height, port.top, port.bottom),
+  };
+}
+
+interface PagePlace {
+  place: NotePlace;
+  dx: number;
+  dy: number;
+}
+
+/**
+ * Measures the stage around a page mark and places its note, then shifts the note inside the
+ * visible stage, above the canvas pill. It measures again whenever the stage resizes or scrolls.
+ */
+function usePagePlace(mark: RefObject<HTMLElement | null>, note: RefObject<HTMLElement | null>): PagePlace {
+  const [placed, setPlaced] = useState<PagePlace>({ place: 'below', dx: 0, dy: 0 });
+  const { place, dx, dy } = placed;
   useLayoutEffect(() => {
     const markEl = mark.current;
     const slot = markEl?.closest<HTMLElement>('[data-page-side]');
@@ -58,25 +91,52 @@ function usePagePlace(mark: RefObject<HTMLElement | null>, note: RefObject<HTMLE
       const page = slot.getBoundingClientRect();
       const box = markEl.getBoundingClientRect();
       const side = slot.dataset.pageSide === 'left' ? 'left' : 'right';
-      setPlace(notePlace({
+      const next = notePlace({
         side,
         outside: side === 'left' ? page.left - port.left : port.right - page.right,
         below: port.bottom - STAGE_PAD.bottom - box.bottom,
         above: box.top - port.top,
         noteHeight: note.current?.offsetHeight ?? 0,
-      }));
+      });
+      // A new place renders first; this effect then runs again and shifts the note there.
+      if (next !== place) {
+        setPlaced({ place: next, dx: 0, dy: 0 });
+        return;
+      }
+      const noteEl = note.current;
+      const markShown = box.bottom > port.top && box.top < port.bottom && box.right > port.left && box.left < port.right;
+      let shift = { dx: 0, dy: 0 };
+      if (noteEl && markShown) {
+        const now = noteEl.getBoundingClientRect();
+        shift = clampNote(
+          { left: now.left - dx, top: now.top - dy, width: now.width, height: now.height },
+          { left: port.left, top: port.top, right: port.right, bottom: port.bottom - STAGE_PAD.bottom },
+        );
+        shift = { dx: Math.round(shift.dx), dy: Math.round(shift.dy) };
+      }
+      if (shift.dx !== dx || shift.dy !== dy) setPlaced({ place, ...shift });
     };
     measure();
-    // A new fit resizes the page; a resized window can change the room beside it alone.
-    window.addEventListener('resize', measure);
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
+    let frame = 0;
+    const later = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(measure);
+    };
+    // A new fit resizes the page; a resized window can change the room beside it alone; a
+    // scrolled stage moves the edge the note is kept inside.
+    window.addEventListener('resize', later);
+    document.addEventListener('scroll', later, true);
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(later);
     observer?.observe(slot);
+    if (note.current) observer?.observe(note.current);
     return () => {
-      window.removeEventListener('resize', measure);
+      cancelAnimationFrame(frame);
+      window.removeEventListener('resize', later);
+      document.removeEventListener('scroll', later, true);
       observer?.disconnect();
     };
-  }, [mark, note]);
-  return place;
+  }, [mark, note, place, dx, dy]);
+  return placed;
 }
 
 const NOTE: Record<Exclude<ChangeCue['kind'], 'short_page' | 'ending_moved'>, { text: MessageKey; tip: MessageKey }> = {
@@ -165,9 +225,11 @@ export function ChangeAnnouncer({ visit }: { visit: string }) {
 type PageCue = ChangeCue & { anchor: Extract<ChangeCue['anchor'], { page: number }> };
 
 /** The short note beside a mark: what changed, its reason on hover, and a way to hide the mark. */
-export function ChangeNote({ cue, place, compare, noteRef }: {
+export function ChangeNote({ cue, place, shift, compare, noteRef }: {
   cue: ChangeCue;
   place: NotePlace;
+  /** Moves the note by this many px from its place, to keep it inside the stage. */
+  shift?: { dx: number; dy: number };
   compare?: NoteCompare;
   noteRef?: RefObject<HTMLDivElement | null>;
 }) {
@@ -177,7 +239,13 @@ export function ChangeNote({ cue, place, compare, noteRef }: {
   const hide = t('tutorial.cue.hide');
   const tools = useRef<HTMLSpanElement | null>(null);
   return (
-    <div ref={noteRef} className={styles.note} data-change-note="" data-place={place}>
+    <div
+      ref={noteRef}
+      className={styles.note}
+      data-change-note=""
+      data-place={place}
+      style={shift && (shift.dx || shift.dy) ? { transform: `translate(${shift.dx}px, ${shift.dy}px)` } : undefined}
+    >
       <span className={styles.noteText}>{text}</span>
       {compare && (
         <QSegmentedControl<'before' | 'after'>
@@ -211,7 +279,7 @@ export function ChangeNote({ cue, place, compare, noteRef }: {
 function PageMark({ cue }: { cue: PageCue }) {
   const mark = useRef<HTMLSpanElement | null>(null);
   const note = useRef<HTMLDivElement | null>(null);
-  const place = usePagePlace(mark, note);
+  const { place, dx, dy } = usePagePlace(mark, note);
   const { bounds } = cue.anchor;
   return (
     <span
@@ -228,7 +296,7 @@ function PageMark({ cue }: { cue: PageCue }) {
         height: `calc(${bounds.height * 100}% + ${OUTSET * 2}px)`,
       } : { inset: 0 }}
     >
-      <ChangeNote cue={cue} place={place} noteRef={note} />
+      <ChangeNote cue={cue} place={place} shift={{ dx, dy }} noteRef={note} />
     </span>
   );
 }
