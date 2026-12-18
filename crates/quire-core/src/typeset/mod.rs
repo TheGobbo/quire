@@ -3083,7 +3083,7 @@ mod tests {
             id: NodeId(id),
             kind: NodeKind::Chapter,
             title: title.into(),
-            blocks: vec![Block::paragraph(vec![Inline::Text(paragraph.repeat(40))]); 2],
+            blocks: vec![Block::paragraph(vec![Inline::Text(paragraph.repeat(40))]); 4],
             children: Vec::new(),
         };
         let work = Work {
@@ -3091,7 +3091,13 @@ mod tests {
                 title: "Lights of Bygone Days".into(),
                 ..Default::default()
             },
-            tree: vec![chapter(1, "Fjord"), chapter(2, "Gypsy Moth")],
+            // Each chapter runs to a recto past its opening, so each title
+            // prints as a running head. An accented capital rises past the cap height.
+            tree: vec![
+                chapter(1, "Fjord"),
+                chapter(2, "Gypsy Moth"),
+                chapter(3, "Écluse"),
+            ],
             ..Default::default()
         };
         let library = new_library();
