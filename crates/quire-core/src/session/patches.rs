@@ -234,6 +234,10 @@ pub struct VolumeSettingsView {
     /// The imposition a new book starts with, for the Studio's reset controls.
     #[serde(default)]
     pub imposition_defaults: ImpositionSpec,
+    /// Whether Page & Paper's reset would change nothing: the default paper, fold and sheet margin,
+    /// and for a manuscript a Fit page with the default margins.
+    #[serde(default)]
+    pub page_paper_at_defaults: bool,
     /// The smallest page width the current margins allow: inner + outer + the 20 mm text block.
     #[serde(default)]
     pub page_floor_width_mm: f64,

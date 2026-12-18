@@ -77,6 +77,20 @@ fn turned_for_page(imposition: ImpositionSpec, layout: &LayoutSpec) -> Impositio
 /// `vol` with the sheet size and orientation, fold and sheet margin at their defaults, and a
 /// manuscript's page at Fit with the default page and margins, anchored there. A PDF project keeps
 /// its page, which is the source's.
+/// Whether `vol` already holds everything Page & Paper's reset puts back: the default paper, fold
+/// and sheet margin, and for a manuscript a Fit page with the default margins. A Fit page's size
+/// follows the paper, so it is not compared.
+pub(super) fn page_paper_at_defaults(project: &Project, vol: &PhysicalBook) -> bool {
+    let reset = page_and_paper_defaults(project, vol);
+    reset.imposition == vol.imposition
+        && (project.is_pdf()
+            || (vol.layout.page_size == reset.layout.page_size
+                && vol.layout.margin_inner_mm == reset.layout.margin_inner_mm
+                && vol.layout.margin_outer_mm == reset.layout.margin_outer_mm
+                && vol.layout.margin_top_mm == reset.layout.margin_top_mm
+                && vol.layout.margin_bottom_mm == reset.layout.margin_bottom_mm))
+}
+
 fn page_and_paper_defaults(project: &Project, vol: &PhysicalBook) -> PhysicalBook {
     let defaults = ImpositionSpec::default();
     let mut reset = vol.clone();
