@@ -1906,6 +1906,60 @@ mod tests {
         );
     }
 
+    /// A picture's pixel digest is the hash of its size and RGBA pixels, whatever the file
+    /// format and channel layout: WebP and PNG of one picture, RGB or RGBA, digest alike. The
+    /// digest hashes the pixels where they lie; a copy for the hash would hold a third picture in
+    /// memory (measured on 12 MP: peak 8.09 bytes a pixel with the copy, 7.07 without).
+    #[test]
+    fn a_pixel_digest_is_the_hash_of_size_and_rgba_pixels_in_any_format() {
+        let (w, h) = (97_u32, 61_u32);
+        let rgb = image::RgbImage::from_fn(w, h, |x, y| {
+            image::Rgb([
+                (x * 7 % 251) as u8,
+                (y * 5 % 241) as u8,
+                ((x ^ y) % 7) as u8,
+            ])
+        });
+        let rgba = image::DynamicImage::ImageRgb8(rgb.clone()).into_rgba8();
+        let mut whole = Vec::new();
+        whole.extend_from_slice(&w.to_le_bytes());
+        whole.extend_from_slice(&h.to_le_bytes());
+        whole.extend_from_slice(rgba.as_raw());
+        let want = Some(crate::sha256::sha256_bytes(&whole));
+        for (img, format, mime) in [
+            (
+                image::DynamicImage::ImageRgb8(rgb.clone()),
+                image::ImageFormat::WebP,
+                "image/webp",
+            ),
+            (
+                image::DynamicImage::ImageRgba8(rgba.clone()),
+                image::ImageFormat::WebP,
+                "image/webp",
+            ),
+            (
+                image::DynamicImage::ImageRgb8(rgb.clone()),
+                image::ImageFormat::Png,
+                "image/png",
+            ),
+            (
+                image::DynamicImage::ImageRgba8(rgba.clone()),
+                image::ImageFormat::Png,
+                "image/png",
+            ),
+        ] {
+            let mut out = std::io::Cursor::new(Vec::new());
+            img.write_to(&mut out, format).expect("encode");
+            let asset = crate::model::Asset::new(mime, out.into_inner());
+            assert_eq!(
+                assets::pixels_digest(&asset),
+                want,
+                "{mime} {:?}",
+                img.color()
+            );
+        }
+    }
+
     /// Restoring left-out chapters puts them back in one pass. It must place every leaf
     /// where inserting them one at a time did, for any sibling order, with siblings the old
     /// book never had, and with leaves handed over in any order.
