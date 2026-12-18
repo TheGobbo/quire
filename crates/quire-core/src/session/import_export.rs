@@ -2026,7 +2026,7 @@ impl QuireSession {
             if node_id.is_none() && !is_pdf && !self.compiled_cache.contains_key(&volume_id) {
                 self.compile_and_inspect(volume_id)?;
             }
-            let (imp_spec, caliper_mm, real_max_sheets, margins) = {
+            let (imp_spec, caliper_mm, real_max_sheets, margins, head_foot) = {
                 let project = self.project()?;
                 let vol = project
                     .volume(volume_id)
@@ -2063,7 +2063,8 @@ impl QuireSession {
                 };
                 let real_max = sheets_per_sig.into_iter().max().unwrap_or(1).max(1);
                 let margins = (vol.layout.margin_inner_mm, vol.layout.margin_outer_mm);
-                (imp, vol.paper_caliper_mm, real_max, margins)
+                let head_foot = crate::typeset::markup::marginal_clearance_mm(&vol.layout);
+                (imp, vol.paper_caliper_mm, real_max, margins, head_foot)
             };
             imp_spec.validate().map_err(SessionError::from)?;
 
@@ -2149,9 +2150,11 @@ impl QuireSession {
                     });
                 }
                 let mut loaded = crate::pdf::prepare_pdf_for_imposition(&sample)?;
-                // A sample window has no compile to tell where its pages
-                // print, so the edge check reads each page to its edge.
+                // The edge check reads the sample's ink as a compile's: the
+                // running-head and folio lines, and the pages with edge art.
                 loaded.facing_margins_mm = Some(margins);
+                loaded.head_foot_clear_mm = Some(head_foot);
+                loaded.edge_art_pages = preview.edge_art_pages;
                 let mut imposed = crate::impose::render::impose_owned_pdf_with_options(
                     loaded, &test_imp, caliper_mm, None,
                 )?;
