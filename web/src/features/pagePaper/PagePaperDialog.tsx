@@ -142,6 +142,9 @@ export function PagePaperDialog() {
     compiledPages ? activeVolumeId : undefined,
   );
   const sceneArtUrl = useAssetObjectUrl(layout?.scene_break_asset ?? null, 'ornaments');
+  // Off at each opening: the sheet here shows the pages first, and the fold lines on request.
+  const [showGuides, setShowGuides] = useState(false);
+  if (!open && showGuides) setShowGuides(false);
 
   if (!imp || !layout || !volumeSettings) return null;
 
@@ -200,7 +203,7 @@ export function PagePaperDialog() {
       format: ctx.values.format,
       paper_caliper_mm: caliperMm,
     };
-    const rendered = renderImposeOptionsPreview({
+    return renderImposeOptionsPreview({
       ctx: drawingContext(ctx, 'sheet', shown),
       imp,
       bounds: volumeSettings.bounds.imposition,
@@ -217,15 +220,14 @@ export function PagePaperDialog() {
       onInnerSheetChange: noop,
       rotated: false,
       onToggleRotated: noop,
-      showGuides: false,
-      onToggleGuides: noop,
+      showGuides,
+      onToggleGuides: () => setShowGuides((on) => !on),
+      sheetTools: 'guides',
       creepView: 'sheet',
       onCreepViewChange: noop,
       t,
       formatNumber,
     });
-    // The face, guide and turn tools belong to Impose Options; this view shows the outer front.
-    return { ...rendered, tools: undefined, phoneTools: undefined };
   };
 
   const renderPages = (ctx: PagePaperContext) => {

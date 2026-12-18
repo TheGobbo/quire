@@ -372,6 +372,8 @@ export interface ImposePreviewRenderInput {
   onToggleRotated: () => void;
   showGuides: boolean;
   onToggleGuides: () => void;
+  /** The sheet view's tools. A view of the outer front alone offers only the guides. */
+  sheetTools?: 'all' | 'guides';
   creepView: CreepView;
   onCreepViewChange: (view: CreepView) => void;
   t: I18nContextValue['t'];
@@ -398,6 +400,7 @@ export function renderImposeOptionsPreview({
   onToggleRotated,
   showGuides,
   onToggleGuides,
+  sheetTools = 'all',
   creepView,
   onCreepViewChange,
   t,
@@ -1049,12 +1052,16 @@ export function renderImposeOptionsPreview({
     </>
   );
 
-  const sheetTools = (
+  const sheetToolRow = (
     <ToolRow>
       {guidesTool}
-      {sheetTool}
-      {backTool}
-      {rotateTool}
+      {sheetTools === 'all' && (
+        <>
+          {sheetTool}
+          {backTool}
+          {rotateTool}
+        </>
+      )}
     </ToolRow>
   );
 
@@ -1085,8 +1092,8 @@ export function renderImposeOptionsPreview({
         {sheetContent}
       </ImposeSheetFigure>
     ),
-    tools: sheetTools,
-    phoneTools: sheetTools,
+    tools: sheetToolRow,
+    phoneTools: sheetToolRow,
     caption: sheetCaption,
     legend: (
       <DiagramLegend
