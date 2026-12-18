@@ -1042,8 +1042,16 @@ fn a_calibrated_turned_sheet_previews_from_its_stored_spec() {
         "preview_imposition": { "spec": stored_json, "source_volume_id": 1 }
     }))
     .unwrap();
-    assert!(matches!(
-        session.execute(command).unwrap(),
-        CoreOutput::ImpositionPreview(_)
-    ));
+    let CoreOutput::ImpositionPreview(preview) = session.execute(command).unwrap() else {
+        panic!("preview_imposition returns a preview");
+    };
+    // The preview reads the field: the sheet was calibrated landscape and now prints portrait.
+    assert!(
+        preview
+            .structured_warnings
+            .iter()
+            .any(|w| w.code == WarningCode::CalibrationSheetTurned),
+        "{:?}",
+        preview.structured_warnings
+    );
 }

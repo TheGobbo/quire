@@ -1380,7 +1380,7 @@ test.describe('Impose & Sewing Options figures', () => {
         await page.keyboard.press('Tab');
         await expect(image).toBeFocused();
         const tip = page.getByRole('tooltip');
-        await expect(tip).toContainText(/\d/);
+        await expect(tip).toContainText(/^Front \d/);
         expect((await tip.innerText()).match(/\d+/g)).toHaveLength(count);
       } else {
         await expect(pageLabels(face)).toHaveCount(count);
