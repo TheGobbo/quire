@@ -119,12 +119,33 @@ export interface PagePaperBuilderContext
   onSelectTrim: (preset: TrimPreset | 'custom') => void;
 }
 
-const MARGINS = [
-  ['margin_inner_mm', 'marginInner', 'typeset.marginInner', 'tip.marginInner', 'palette.cmd.marginInner.beacon', 'inner'],
-  ['margin_outer_mm', 'marginOuter', 'typeset.marginOuter', 'tip.marginOuter', 'palette.cmd.marginOuter.beacon', 'outer'],
-  ['margin_top_mm', 'marginTop', 'typeset.marginTop', 'tip.marginTop', 'palette.cmd.marginTop.beacon', 'top'],
-  ['margin_bottom_mm', 'marginBottom', 'typeset.marginBottom', 'tip.marginBottom', 'palette.cmd.marginBottom.beacon', 'bottom'],
-] as const satisfies readonly (readonly [keyof PagePaperValues, MarginLink, MessageKey, MessageKey, MessageKey, string])[];
+interface MarginField {
+  id: keyof PagePaperValues;
+  part: MarginLink;
+  label: MessageKey;
+  title: MessageKey;
+  ariaLabel: MessageKey;
+  testId: string;
+}
+
+const MARGINS: readonly MarginField[] = [
+  {
+    id: 'margin_inner_mm', part: 'marginInner', label: 'typeset.marginInner', title: 'tip.marginInner',
+    ariaLabel: 'palette.cmd.marginInner.beacon', testId: 'input-margin-inner-dialog',
+  },
+  {
+    id: 'margin_outer_mm', part: 'marginOuter', label: 'typeset.marginOuter', title: 'tip.marginOuter',
+    ariaLabel: 'palette.cmd.marginOuter.beacon', testId: 'input-margin-outer-dialog',
+  },
+  {
+    id: 'margin_top_mm', part: 'marginTop', label: 'typeset.marginTop', title: 'tip.marginTop',
+    ariaLabel: 'palette.cmd.marginTop.beacon', testId: 'input-margin-top-dialog',
+  },
+  {
+    id: 'margin_bottom_mm', part: 'marginBottom', label: 'typeset.marginBottom', title: 'tip.marginBottom',
+    ariaLabel: 'palette.cmd.marginBottom.beacon', testId: 'input-margin-bottom-dialog',
+  },
+];
 
 /**
  * Page & Paper: the paper and its fold, the page size on it, then the page's margins, in the
@@ -197,7 +218,7 @@ export function buildPagePaperSections(
           kind: 'group',
           id: 'margins',
           label: t('pagePaper.margins'),
-          fields: MARGINS.map(([id, part, label, title, ariaLabel, side]): PagePaperField => ({
+          fields: MARGINS.map(({ id, part, label, title, ariaLabel, testId }): PagePaperField => ({
             id,
             label: t(label),
             ariaLabel: t(ariaLabel),
@@ -208,7 +229,7 @@ export function buildPagePaperSections(
             part,
             partTarget: true,
             view: 'pages',
-            testId: `input-margin-${side}-dialog`,
+            testId,
           })),
         },
       ],
