@@ -12,6 +12,7 @@ use quire_core::model::{
     PageDirection, Project, SourceWritingMode, TextAlign, Work, WorkMetadata,
 };
 use quire_core::session::QuireSession;
+use quire_core::testkit::book_diff::assert_same_book;
 use quire_import_epub::EpubImporter;
 use zip::ZipArchive;
 
@@ -41,104 +42,6 @@ fn make_webp(w: u32, h: u32, rgb: [u8; 3]) -> Vec<u8> {
 
 fn make_svg() -> Vec<u8> {
     br##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80" viewBox="0 0 120 80"><rect width="120" height="80" fill="#224466"/></svg>"##.to_vec()
-}
-
-/// Asserts structural equality between an expected `Work` and a re-imported `Work` across
-/// metadata, writing mode/page direction, nested `LiteraryNode` hierarchy, exact `NodeKind`,
-/// `Block` variants (comparing image payloads/MIME by content rather than internal asset ID),
-/// and all 8 `Inline` variants.
-fn assert_work_structurally_eq(expected: &Work, actual: &Work) {
-    assert_eq!(actual.metadata.title, expected.metadata.title, "title");
-    assert_eq!(
-        actual.metadata.authors, expected.metadata.authors,
-        "authors"
-    );
-    assert_eq!(
-        actual.metadata.language, expected.metadata.language,
-        "language"
-    );
-    assert_eq!(
-        actual.source_page_direction, expected.source_page_direction,
-        "source_page_direction"
-    );
-    assert_eq!(
-        actual.source_writing_mode, expected.source_writing_mode,
-        "source_writing_mode"
-    );
-
-    fn cmp_blocks(
-        exp_blocks: &[Block],
-        act_blocks: &[Block],
-        exp_w: &Work,
-        act_w: &Work,
-        ctx: &str,
-    ) {
-        assert_eq!(
-            act_blocks.len(),
-            exp_blocks.len(),
-            "{ctx}: block count mismatch\nactual: {act_blocks:#?}\nexpected: {exp_blocks:#?}"
-        );
-        for (i, (eb, ab)) in exp_blocks.iter().zip(act_blocks.iter()).enumerate() {
-            match (eb, ab) {
-                (
-                    Block::Image {
-                        asset_id: ea,
-                        alt: ealt,
-                        caption: ecap,
-                    },
-                    Block::Image {
-                        asset_id: aa,
-                        alt: aalt,
-                        caption: acap,
-                    },
-                ) => {
-                    assert_eq!(aalt, ealt, "{ctx} block[{i}] alt");
-                    assert_eq!(acap, ecap, "{ctx} block[{i}] caption");
-                    let e_asset = exp_w.assets.get(ea).expect("expected asset");
-                    let a_asset = act_w.assets.get(aa).expect("actual asset");
-                    assert_eq!(a_asset.mime, e_asset.mime, "{ctx} block[{i}] mime");
-                    assert_eq!(a_asset.bytes, e_asset.bytes, "{ctx} block[{i}] bytes");
-                }
-                (Block::BlockQuote(ei), Block::BlockQuote(ai)) => {
-                    cmp_blocks(ei, ai, exp_w, act_w, &format!("{ctx} block[{i}]/quote"));
-                }
-                _ => {
-                    assert_eq!(ab, eb, "{ctx} block[{i}]");
-                }
-            }
-        }
-    }
-
-    fn cmp_nodes(
-        exp_nodes: &[LiteraryNode],
-        act_nodes: &[LiteraryNode],
-        exp_w: &Work,
-        act_w: &Work,
-        path: &str,
-    ) {
-        assert_eq!(
-            act_nodes.len(),
-            exp_nodes.len(),
-            "{path}: node count mismatch\nactual: {:?}\nexpected: {:?}",
-            act_nodes
-                .iter()
-                .map(|n| (&n.kind, &n.title))
-                .collect::<Vec<_>>(),
-            exp_nodes
-                .iter()
-                .map(|n| (&n.kind, &n.title))
-                .collect::<Vec<_>>(),
-        );
-        for (i, (en, an)) in exp_nodes.iter().zip(act_nodes.iter()).enumerate() {
-            let here = format!("{path}/{i}:{}", en.title);
-            assert_eq!(an.kind, en.kind, "{here} kind");
-            assert_eq!(an.title, en.title, "{here} title");
-            cmp_blocks(&en.blocks, &an.blocks, exp_w, act_w, &here);
-            cmp_nodes(&en.children, &an.children, exp_w, act_w, &here);
-        }
-    }
-
-    cmp_nodes(&expected.tree, &actual.tree, expected, actual, "root");
 }
 
 fn export_epub_from_project(
@@ -496,7 +399,7 @@ fn epub_export_round_trips_rich_corpus_hierarchy_heuristics_and_images() {
     // Hidden image omitted (now at index 8)
     verse_blocks.remove(8);
 
-    assert_work_structurally_eq(&expected, &reimported);
+    assert_same_book(&expected, &reimported);
 
     // Now export with `include_hidden_images: true` and verify the hidden image IS included.
     let mut args_inc = ExportManuscriptArgs::new(ExportManuscriptFormat::Epub);
@@ -581,7 +484,7 @@ fn epub_export_preserves_single_chapter_subheadings_vertical_rl_and_volume_scope
     let reimported = EpubImporter
         .import(&bytes)
         .expect("reimport single chapter");
-    assert_work_structurally_eq(&single_work, &reimported);
+    assert_same_book(&single_work, &reimported);
 
     // 2. Single-Part hierarchy + ExportScope::Volume filtering.
     let mut multi_work = Work {
@@ -637,7 +540,7 @@ fn epub_export_preserves_single_chapter_subheadings_vertical_rl_and_volume_scope
     let reimp_single_part = EpubImporter
         .import(&single_part_epub)
         .expect("reimport single part");
-    assert_work_structurally_eq(&multi_work, &reimp_single_part);
+    assert_same_book(&multi_work, &reimp_single_part);
 
     // Split into 2 physical volumes and export Volume 2 only.
     let mut session = QuireSession::new();
@@ -1363,6 +1266,6 @@ fn epub_export_round_trips_preformatted_blocks() {
             ExportManuscriptArgs::new(ExportManuscriptFormat::Epub),
         );
         let reimported = EpubImporter.import(&bytes).expect("reimport");
-        assert_work_structurally_eq(&work, &reimported);
+        assert_same_book(&work, &reimported);
     });
 }
