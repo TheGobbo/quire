@@ -2,7 +2,7 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { BookDiagnostics, ImpositionSpec, StructuredWarning } from '@/client/types';
+import type { BookDiagnostics, ImpositionSpec, LayoutSpec, StructuredWarning } from '@/client/types';
 import { I18nProvider } from '@/i18n';
 import { createStudioStore } from '@/state/store/createStudioStore';
 import { applyOptimisticImposition } from '@/state/store/helpers';
@@ -46,10 +46,15 @@ afterEach(() => {
   while (cleanups.length) cleanups.pop()!();
 });
 
-/** A book with `findings`, printed with `imposition`, and the check mounted over it. */
-async function openBook(findings: Findings, imposition: Partial<ImpositionSpec> = {}) {
+/** A book with `findings`, printed with `imposition` on `layout`, and the check mounted over it. */
+async function openBook(
+  findings: Findings,
+  imposition: Partial<ImpositionSpec> = {},
+  layout: Partial<LayoutSpec> = {},
+) {
   let settings = makeTestVolumeSettings();
   settings.imposition = { ...settings.imposition, ...imposition };
+  settings.layout = { ...settings.layout, ...layout };
   const base = createMockClient();
   const client = createMockClient({
     getVolumeSettings: async () => settings,
@@ -293,6 +298,12 @@ describe('the check before a Reading PDF', () => {
       inspect: 'Open Craft Inspector',
       download: 'Download',
     });
+  });
+
+  it('names a Fit page by its printed size alone', async () => {
+    const book = await openBook(USUAL, {}, { page_size: 'fit_sheet', trim_width_mm: 148.5, trim_height_mm: 210 });
+    await book.request((s) => s.requestExportPdf('reading'));
+    expect(book.read()?.rows).toEqual({ 'Page size': '148.5\u00a0×\u00a0210\u00a0mm' });
   });
 
   it('does not open when there is nothing to show', async () => {

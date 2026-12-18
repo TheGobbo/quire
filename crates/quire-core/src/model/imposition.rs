@@ -447,12 +447,12 @@ pub struct ImpositionSpec {
     #[cfg_attr(not(verus_keep_ghost), serde(default))]
     pub source_rotation: SourceRotation,
     /// Sheet orientation the calibration offsets were set on (`true` = portrait). Absent while
-    /// the sheet is not calibrated, or when it was calibrated before Quire recorded this.
+    /// the sheet is not calibrated, or when it was calibrated before Quire recorded this. Kept in
+    /// the schema: a stored spec sent back, as to the imposition preview, must be accepted.
     #[cfg_attr(
         not(verus_keep_ghost),
         serde(default, skip_serializing_if = "Option::is_none")
     )]
-    #[cfg_attr(feature = "schemars", schemars(skip))]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub calibrated_portrait: Option<bool>,
 }

@@ -76,7 +76,8 @@ test.describe('Bindery Marks, Test Print, Signatures Map Dialog & Batch ZIP', ()
     await page.getByTestId('test-print-pick-p7').click();
     const proof = page.getByTestId('test-print-dialog');
     await expect(proof).toHaveAccessibleDescription(/Chapter preview.*Page 7.*100%/);
-    await expect(proof).toContainText('148 × 210 mm');
+    await expect(proof).toContainText('148.5 × 210 mm');
+    await expect(proof).not.toContainText('Fit ·');
     await expect(proof).toContainText('297 × 210 mm');
     await expect(proof).toContainText('Flip on the short edge');
     await expect(proof).not.toContainText('fold and trim marks');
@@ -1369,7 +1370,21 @@ test.describe('Impose & Sewing Options figures', () => {
       await openOptionsSection(page, 'layout', 'impose-options-dialog');
       await pickOption(page, 'select-impose-format-dialog', `${fold} (${count}-up)`);
       await openOptionsSection(page, 'marks', 'impose-options-dialog');
-      await expect(pageLabels(face)).toHaveCount(count);
+      if (fold === 'Sextodecimo') {
+        // A4 turns portrait for sixteen pages. On a phone its pages are too small to number,
+        // so the sheet's keyboard tooltip lists them instead.
+        await expect(face).toHaveAttribute('data-sheet-portrait', 'true');
+        await expect(pageLabels(face)).toHaveCount(0);
+        const image = face.getByRole('img');
+        await image.press('Shift+Tab');
+        await page.keyboard.press('Tab');
+        await expect(image).toBeFocused();
+        const tip = page.getByRole('tooltip');
+        await expect(tip).toContainText(/^Front \d/);
+        expect((await tip.innerText()).match(/\d+/g)).toHaveLength(count);
+      } else {
+        await expect(pageLabels(face)).toHaveCount(count);
+      }
       const stations = face.getByTestId('schematic-printed-ink').locator(':scope > i');
       await expect(stations).toHaveCount(5 * count / 2);
       await nextFrames(page);
@@ -2199,7 +2214,8 @@ test.describe('Export preflight decides from a compile of the current state', ()
         kind === 'reading' ? /^Reading PDF, \d+ pp$/ : /^Print Sheets PDF, \d+ sheets?$/,
       );
       await expect(page.getByTestId('preflight-choices')).toContainText(
-        kind === 'reading' ? /148\s×\s210\smm/ : /297\s×\s210\smm/,
+        // A new book's page fits A4 Folio; the check names the printed size alone.
+        kind === 'reading' ? /^Page size148\.5\s×\s210\smm$/ : /297\s×\s210\smm/,
       );
       await page.keyboard.press('Escape');
       await expect(preflight).toBeHidden();

@@ -640,7 +640,8 @@ page_range?: string | null,
 source_rotation: SourceRotation, 
 /**
  * Sheet orientation the calibration offsets were set on (`true` = portrait). Absent while
- * the sheet is not calibrated, or when it was calibrated before Quire recorded this.
+ * the sheet is not calibrated, or when it was calibrated before Quire recorded this. Kept in
+ * the schema: a stored spec sent back, as to the imposition preview, must be accepted.
  */
 calibrated_portrait?: boolean | null, };
 

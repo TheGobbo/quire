@@ -1,6 +1,6 @@
 import { type ReactNode, useId } from 'react';
 import { formatStructuredWarningAtPage } from '@/client/humanizeError';
-import { exportFileLine, pageSizeLabel, printFold, printPaper, printSides } from '@/features/printSummary';
+import { exportFileLine, printFold, printPaper, printSides, printSize } from '@/features/printSummary';
 import { useImposeOptionsSpotlight } from '@/features/ribbon/useRibbonSpotlight';
 import { useI18n } from '@/i18n';
 import { preflightSources, printPreflight } from './printPreflight';
@@ -204,7 +204,7 @@ export function ExportPreflightDialog() {
         {!blocked && kind === 'reading' && volumeSettings && (
           <section className={styles.section} data-testid="preflight-choices">
             <dl className={styles.rows}>
-              <dt>{t('preflight.pageSize')}</dt><dd><span>{pageSizeLabel(i18n, volumeSettings.layout)}</span></dd>
+              <dt>{t('preflight.pageSize')}</dt><dd><span>{printSize(i18n, volumeSettings.layout)}</span></dd>
             </dl>
           </section>
         )}
