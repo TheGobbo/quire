@@ -101,3 +101,17 @@ These hashes resolve on `main`.
 | RUN-8 | A preview mark stayed lit, or never came back after a choice | Marks follow the pointer over a field, switch or button, and end when it leaves (`786b5bcd`, `744c1caf`) |
 | RUN-9 | Notices and page marks left before they were read | Reading time: 5 s, plus 50 ms for each letter past 40, up to 10 s; warnings 2 s more; page marks 5 s (`32eadd45`) |
 | RUN-10 | Trade words in labels | Letter spacing and Line spacing replace Tracking and Leading (`dca4992d`, `2c6e3970`). Collation keeps its short trade word on the switch, with the plain words in its hover help and in Ctrl+K (`60c142d7`). Impose, Widows & Orphans, Drop Cap, Folio and Creep stay |
+
+## Ribbon arrangement, December 2026
+
+The owner compared ribbon arrangements on `/polish` and picked one per tab. These hashes resolve
+on `main`.
+
+| Id | Finding | Decision |
+|---|---|---|
+| RIB-1 | File had three separate download buttons for one action with different options | D: Start (Open File, Bookshelf, Tutorial), Save & Export (Save, Export), Book (Replace Source, Style Presets, Fonts & Ornaments, Close Book). One Export dialog offers the Quire book first, then Reading PDF, EPUB, Word, Markdown and Typst, as six cards of one size. An imported PDF can only be kept as a Quire book. No "several formats at once" (`000576af`, `8a53ac2e`) |
+| RIB-2 | Structure and Edit | Unchanged |
+| RIB-3 | Typeset asked for the page size first and the paper and fold last, on another tab | The Type group stays as it was (font over size, line spacing and indent) at every width. Page size and margins leave the ribbon for a Page & Paper dialog that asks in a binder's order: paper and fold, then page size (each marked fits, prints at N% or too big), then margins. "Page / & Paper" is two lines. Book Options keeps its other six sections (`146f1ffe`, `380ac3b0`, `db3f77da`) |
+| RIB-4 | Impose mixed marks, printer and output in one group | B, the same for manuscripts and PDFs: Sheet, Printer (both sides over short or long edge), Signatures (Impose Options, Signatures Map), Print Output. Marks and Calibration live in Impose Options; Sheet layout says how the pages fit ("Your pages print at 94% on A4 folded once") (`7cfbd1c9`, `9db07f17`, `c710d32e`) |
+| RIB-5 | Paper and fold now show in three places | It is one setting: Page & Paper, the Impose ribbon and Impose Options edit the same spec and read the same core numbers (`9c4b1a0b`) |
+| RIB-6 | The ribbon arrows skipped the printer fields at 760 px | An arrow click brings the nearest cut-off control fully into view (`aefc11aa`) |
