@@ -1586,12 +1586,12 @@ fn text_block_pt(layout: &LayoutSpec, page_number: usize) -> [f64; 4] {
 }
 
 /// The pages of `window` whose artwork prints outside the text block, one-based
-/// from the window's first page. `page_base` places the window in the book.
+/// from the window's first page. Typst numbers a sliced preview from 1, so the
+/// inside margin follows the page's number in `document`, not in the book.
 pub(crate) fn edge_art_pages(
     document: &PagedDocument,
     layout: &LayoutSpec,
     window: std::ops::Range<usize>,
-    page_base: usize,
 ) -> Vec<usize> {
     let start = window.start;
     document
@@ -1601,7 +1601,7 @@ pub(crate) fn edge_art_pages(
         .take(window.end)
         .skip(start)
         .filter(|(i, page)| {
-            let block = text_block_pt(layout, page_base.saturating_add(i + 1));
+            let block = text_block_pt(layout, i + 1);
             art_leaves_block(&page.frame, Transform::identity(), None, block)
         })
         .map(|(i, _)| i - start + 1)
