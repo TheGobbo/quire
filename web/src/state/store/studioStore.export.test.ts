@@ -1308,7 +1308,7 @@ describe('export retries, signature preflight, and no-op preset application', ()
       });
       const { getState, setState } = handle.store;
       const request = () => kind === 'signature'
-        ? getState().downloadSignaturePdf(2) : getState().downloadAllSignaturesZip();
+        ? getState().downloadSignaturePdf(1) : getState().downloadAllSignaturesZip();
       try {
         await getState().connectClient();
         await getState().importManuscript(makeFile('stamps.epub', [0x50, 0x4b, 0x03, 0x04]));
@@ -1346,11 +1346,14 @@ describe('export retries, signature preflight, and no-op preset application', ()
             : { kind: code, sample: 'Title', signatures: [2] },
       };
       const base = createMockClient();
+      // Two signatures: the warning hides a page of the second only.
+      const signature_plan = { ...BASE_SIGNATURE_PLAN, sheets_per_sig: [2, 2] };
       const client = createMockClient({
         compileBook: async () => {
           const out = await base.compileBook(1);
-          return { ...out, diagnostics: { ...out.diagnostics, structured_warnings: [warning] } };
+          return { ...out, diagnostics: { ...out.diagnostics, signature_plan, structured_warnings: [warning] } };
         },
+        imposePdf: async (volId, signature) => ({ ...await base.imposePdf(volId, signature), plan: signature_plan }),
       });
       const triggerDownload = vi.fn();
       const handle = createStudioStore({
