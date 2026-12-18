@@ -174,6 +174,14 @@ pub const MAX_UNDO_DEPTH: usize = 30;
 /// and split previews.
 pub const SPINE_THICKNESS_WARNING_MM: f64 = 40.0;
 
+/// Narrowest text block, in body ems, before a compile warns that the column is narrow.
+///
+/// Calibration: book faces set about 2 letters per em, so 15 em holds about 30 letters a line.
+/// Justified lines below about 30 letters open wide word gaps, and Bringhurst puts a comfortable
+/// measure at 45 to 75 characters. A new book's Octavo page on A4 sets about 16 em and its
+/// Sextodecimo page about 12 em, so the warning starts at the smallest fold.
+pub const NARROW_MEASURE_MIN_EM: f64 = 15.0;
+
 /// Maximum number of faces permitted inside a single TrueType / OpenType Collection (`.ttc`).
 ///
 /// Calibration: CJK Super OTC bundles (such as Noto Serif/Sans CJK) contain up to 40 faces;
