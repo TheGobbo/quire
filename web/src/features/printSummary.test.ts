@@ -56,6 +56,12 @@ describe('the check before a download names the requested file and the print cho
       .toBe('Paper middle 0 / +1.0 mm · Back +0.5 / \u22120.25 mm');
     expect(printPrinter(defaultTranslator, imposition)).toBe('Paper middle 0 / 0 mm · Back 0 / 0 mm');
   });
+
+  it('reads an offset too small to show as 0, with no sign', () => {
+    const { imposition } = makeTestVolumeSettings();
+    const tiny = { print_offset_x_mm: 0.00001, print_offset_y_mm: -0.00001, back_offset_x_mm: 0, back_offset_y_mm: 0 };
+    expect(printPrinter(defaultTranslator, { ...imposition, ...tiny })).toBe('Paper middle 0 / 0 mm · Back 0 / 0 mm');
+  });
 });
 
 describe('the fit line says how the pages land on the sheet at the core scale', () => {
