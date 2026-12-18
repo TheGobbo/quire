@@ -1293,9 +1293,13 @@ impl Lowerer<'_, '_> {
             && !self.out.has_blocks()
             && self.quote.is_none()
             && !sc.has_table()
-            && let Some(kind) = explicit_section_kind(dom, n)
         {
-            self.out.set_explicit_node_kind(kind);
+            if let Some(kind) = explicit_section_kind(dom, n) {
+                self.out.set_explicit_node_kind(kind);
+            }
+            if dom.marked(n, mark::UNTITLED) {
+                self.out.mark_untitled();
+            }
         }
     }
 
