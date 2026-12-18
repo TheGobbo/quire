@@ -15,7 +15,8 @@ use std::fmt;
 
 use crate::model::{
     Asset, AssetId, Block, Caption, ImageSpec, Inline, LiteraryNode, NodeId, NodeKind,
-    PageDirection, Project, SourceWritingMode, TextAlign, Work, image_source_caption,
+    OrderedListStyle, PageDirection, Project, SourceWritingMode, TextAlign, Work,
+    image_source_caption,
 };
 
 /// One countable thing a book can hold.
@@ -58,8 +59,11 @@ pub enum Feature {
     OrderedList,
     UnorderedList,
     ListItem,
+    /// Lists numbered other than 1, 2, 3: a start past 1, or letters or Roman numerals.
     ListNumbering,
     Table,
+    /// Tables with a header row.
+    TableHeader,
     TableCell,
     Image,
     ImageAlt,
@@ -297,7 +301,9 @@ impl Inventory {
                     self.add(
                         Feature::ListNumbering,
                         usize::from(start.is_some_and(|s| s != 1))
-                            + usize::from(list_style.is_some()),
+                            + usize::from(
+                                list_style.is_some_and(|s| s != OrderedListStyle::Decimal),
+                            ),
                     );
                     for item in items {
                         self.count_inlines(item);
@@ -308,6 +314,10 @@ impl Inventory {
                     let cells = headers.iter().chain(rows.iter().flatten());
                     let filled = cells.filter(|cell| has_visible_text(cell)).count();
                     self.add(Feature::Table, usize::from(filled > 0));
+                    self.add(
+                        Feature::TableHeader,
+                        usize::from(filled > 0 && headers.iter().any(|h| has_visible_text(h))),
+                    );
                     self.add(Feature::TableCell, filled);
                     for cell in headers.iter().chain(rows.iter().flatten()) {
                         self.count_inlines(cell);

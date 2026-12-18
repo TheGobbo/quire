@@ -139,6 +139,14 @@ pub fn every_feature() -> Project {
             headers: vec![vec![text("Name")], vec![text("Value")]],
             rows: vec![vec![vec![text("width")], vec![text("140 mm")]]],
         },
+        // A table with no header row.
+        Block::Table {
+            headers: Vec::new(),
+            rows: vec![
+                vec![vec![text("Monday")], vec![text("fold")]],
+                vec![vec![text("Tuesday")], vec![text("sew")]],
+            ],
+        },
     ];
 
     let work = Work {
