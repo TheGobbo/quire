@@ -160,6 +160,7 @@ export function makeTestVolumeSettings(): VolumeSettingsView {
     layout: {
       trim_width_mm: 140,
       trim_height_mm: 210,
+      page_size: 'fixed',
       margin_inner_mm: 18,
       margin_outer_mm: 15,
       margin_top_mm: 16,

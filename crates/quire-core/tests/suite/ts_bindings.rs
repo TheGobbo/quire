@@ -8,8 +8,8 @@ use quire_core::command::{
     DiscardBookAssetBatchCommand, DiscardReplaceManuscriptArgs, EditTextCommand, GetTracesArgs,
     GetVolumeSettingsArgs, ImposePdfArgs, InspectImagesArgs, InspectStructureArgs,
     NudgeTrailingPagesArgs, OrganizeLiteraryCommand, PhysicalSplitsCommand, PreviewChapterArgs,
-    PreviewImpositionArgs, ReadChapterArgs, SessionLimitsReport, SetImpositionArgs,
-    SetSessionLimitsArgs, SetTypographyArgs,
+    PreviewImpositionArgs, ReadChapterArgs, ResetPagePaperArgs, SessionLimitsReport,
+    SetImpositionArgs, SetSessionLimitsArgs, SetTypographyArgs,
 };
 use quire_core::diagnostics::{
     BookDiagnostics, BreakIssueKind, ChapterMetrics, FolioMark, ImportSplitRule, LineBounds,
@@ -25,8 +25,8 @@ use quire_core::edit::{
     TypographyDiffSample,
 };
 use quire_core::error::{
-    ErrorCode, ErrorReason, MarkupErrorDetail, OversizeErrorDetails, RangeUnit, RangeViolation,
-    StructuredError,
+    ErrorCode, ErrorReason, MarginAxis, MarkupErrorDetail, OversizeErrorDetails, RangeUnit,
+    RangeViolation, RoomShortfall, StructuredError,
 };
 use quire_core::export::{
     ApplyPresetArgs, CraftPreset, ExportManuscriptArgs, ExportManuscriptFormat, ExportPresetArgs,
@@ -59,12 +59,12 @@ use quire_core::model::{
     ChapterLabelWord, ChapterOverride, ChapterOverrideBounds, ChapterStart, CompileBounds,
     CompileLimits, ContractBounds, DropCapStyle, EditBounds, ImageAlignment, ImageBounds,
     ImagePlacement, ImageRotation, ImageSpec, ImageSpecPatch, ImportBounds, ImpositionBounds,
-    Inline, IntBound, LayoutBounds, LayoutSpec, NodeId, NodeKind, NudgeBounds, NumericBound,
-    OpeningLeadIn, OpeningLeadInStyle, PageArtworkBounds, PageArtworkFit, PageArtworkFraming,
-    PageArtworkFramingPatch, PageDesignBounds, PageDirection, PageNumberPosition, PdfSourceInfo,
-    PlainInlineSpan, PlainSpanKind, ProjectCapabilities, RunningHeadRecto, SourceFormat,
-    SourceKind, SourceWritingMode, TextAlign, TextCase, TextDirection, TocConfig, TocStyle,
-    TrimPreset,
+    Inline, IntBound, LayoutBounds, LayoutSpec, MarginAnchor, NodeId, NodeKind, NudgeBounds,
+    NumericBound, OpeningLeadIn, OpeningLeadInStyle, PageArtworkBounds, PageArtworkFit,
+    PageArtworkFraming, PageArtworkFramingPatch, PageDesignBounds, PageDirection,
+    PageNumberPosition, PageSizeMode, PdfSourceInfo, PlainInlineSpan, PlainSpanKind,
+    ProjectCapabilities, RunningHeadRecto, SourceFormat, SourceKind, SourceWritingMode, TextAlign,
+    TextCase, TextDirection, TocConfig, TocStyle, TrimPreset,
 };
 use quire_core::session::{
     ApplyReplaceManuscriptArgs, ChapterOverridePatch, ChromeAssetAction, ChromeAssetMigrationItem,
@@ -171,6 +171,8 @@ fn render_core_ts() -> String {
     export_decl::<AddedPagePosition>(&cfg, &mut out);
     export_decl::<AddedPage>(&cfg, &mut out);
     export_decl::<LayoutSpec>(&cfg, &mut out);
+    export_decl::<PageSizeMode>(&cfg, &mut out);
+    export_decl::<MarginAnchor>(&cfg, &mut out);
     export_decl::<TrimPreset>(&cfg, &mut out);
 
     // Imposition specs & preview geometry
@@ -339,6 +341,8 @@ fn render_core_ts() -> String {
     export_decl::<RangeUnit>(&cfg, &mut out);
     export_decl::<RangeViolation>(&cfg, &mut out);
     export_decl::<StructuredError>(&cfg, &mut out);
+    export_decl::<RoomShortfall>(&cfg, &mut out);
+    export_decl::<MarginAxis>(&cfg, &mut out);
     export_decl::<BookDiagnostics>(&cfg, &mut out);
     export_decl::<MemoryProfile>(&cfg, &mut out);
     export_decl::<PreviewFormat>(&cfg, &mut out);
@@ -368,6 +372,7 @@ fn render_core_ts() -> String {
     export_decl::<DiscardReplaceManuscriptArgs>(&cfg, &mut out);
     export_decl::<SetTypographyArgs>(&cfg, &mut out);
     export_decl::<SetImpositionArgs>(&cfg, &mut out);
+    export_decl::<ResetPagePaperArgs>(&cfg, &mut out);
     export_decl::<PreviewImpositionArgs>(&cfg, &mut out);
     export_decl::<NudgeTrailingPagesArgs>(&cfg, &mut out);
     export_decl::<PreviewChapterArgs>(&cfg, &mut out);
