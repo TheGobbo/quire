@@ -15,9 +15,6 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
 
 ## After release
 
-- **A preset resets the printer calibration.** A preset that supplies any imposition setting replaces the
-  whole imposition (`apply_imposition_from_preset`), so an older or sparse preset sets the back offset and
-  Center X and Y to 0. Keep those fields unless the preset supplies them, with `supplies_setting`.
 - **Fuzz the importers.** Use `cargo-fuzz` (needs nightly) on `.quire`, EPUB, and fonts first, then DOCX and
   PDF. Confirm each crash in a release build (`DA-11`).
 - **Text that stays English or reads badly.** 18 warnings built with `StructuredWarning::general`, the Typst
