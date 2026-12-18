@@ -603,3 +603,96 @@ fn front_marks_warn_when_the_print_correction_moves_them_off_the_sheet() {
     assert_eq!(marks(0.0, -1.0), Some((ClipSide::Back, true)));
     assert_eq!(marks(-1.0, 0.0), Some((ClipSide::Both, true)));
 }
+
+/// The first `cm` of each imposed page: the side's turn and translation.
+fn side_matrices(spec: &ImpositionSpec) -> Vec<[f64; 6]> {
+    let (page_w, page_h) = page_size(spec);
+    let imposed = impose_folio_pdf(&synthetic_pdf(4, page_w, page_h), spec).expect("impose");
+    let doc = Document::load_mem(&imposed.pdf_bytes).expect("parse imposed pdf");
+    doc.get_pages()
+        .into_values()
+        .map(|page_id| {
+            let bytes = doc.get_page_content(page_id);
+            let op = Content::decode(&bytes)
+                .expect("decode")
+                .operations
+                .into_iter()
+                .find(|op| op.operator == "cm")
+                .expect("side matrix");
+            let n: Vec<f64> = op
+                .operands
+                .iter()
+                .map(|o| f64::from(o.as_float().unwrap()))
+                .collect();
+            n.try_into().unwrap()
+        })
+        .collect()
+}
+
+// A driver's 90° turn moves a printer's shift in an unknown direction, so the
+// stored readings stay as they are and the user is asked to re-check.
+#[test]
+fn print_corrections_stay_as_stored_when_the_sheet_turns() {
+    let (cx, cy, bx, by) = (1.5, -0.75, 2.25, -1.25);
+    for flip_edge in [FlipEdge::ShortEdge, FlipEdge::LongEdge] {
+        let landscape = ImpositionSpec {
+            print_offset_x_mm: cx,
+            print_offset_y_mm: cy,
+            back_offset_x_mm: bx,
+            back_offset_y_mm: by,
+            ..base_spec(
+                ImpositionFormat::Folio,
+                (297.0, 210.0),
+                flip_edge,
+                DuplexMode::Duplex,
+            )
+        };
+        let portrait = ImpositionSpec {
+            sheet_width_mm: landscape.sheet_height_mm,
+            sheet_height_mm: landscape.sheet_width_mm,
+            ..landscape.clone()
+        };
+        for spec in [&landscape, &portrait] {
+            let ctx = format!(
+                "{flip_edge:?} {} x {}",
+                spec.sheet_width_mm, spec.sheet_height_mm
+            );
+            assert_eq!(
+                (
+                    spec.print_offset_x_mm,
+                    spec.print_offset_y_mm,
+                    spec.back_offset_x_mm,
+                    spec.back_offset_y_mm
+                ),
+                (cx, cy, bx, by),
+                "{ctx}"
+            );
+            assert_eq!(spec.side_offset_mm(false), (cx, cy), "{ctx}");
+            assert_eq!(spec.side_offset_mm(true), (bx - cx, by + cy), "{ctx}");
+
+            // The book turn is about the vertical axis: a landscape sheet turns
+            // over its short edge, a portrait one over its long edge. The other
+            // flip edge reaches the printer upside down.
+            let upright = spec.sheet_width_mm >= spec.sheet_height_mm;
+            let turned = (flip_edge == FlipEdge::LongEdge) == upright;
+            let (w, h) = (
+                spec.sheet_width_mm * MM_TO_PT,
+                spec.sheet_height_mm * MM_TO_PT,
+            );
+            let (ux, uy) = ((bx - cx) * MM_TO_PT, (by + cy) * MM_TO_PT);
+            let front = [1.0, 0.0, 0.0, 1.0, cx * MM_TO_PT, cy * MM_TO_PT];
+            let back = if turned {
+                [-1.0, 0.0, 0.0, -1.0, w - ux, h - uy]
+            } else {
+                [1.0, 0.0, 0.0, 1.0, ux, uy]
+            };
+            let matrices = side_matrices(spec);
+            assert_eq!(matrices.len(), 2, "{ctx}");
+            for (got, want) in matrices.iter().zip([front, back]) {
+                for (g, w) in got.iter().zip(want) {
+                    assert!((g - w).abs() < 1e-3, "{ctx}: {got:?} != {want:?}");
+                }
+            }
+        }
+    }
+}
