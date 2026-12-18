@@ -710,6 +710,20 @@ page_scale: number,
  */
 page_room_width_mm: number, page_room_height_mm: number, source_turn_suggestion?: SourceTurnSuggestion | null, sewing_layout?: SewingLayout | null, };
 
+export type SheetPresetFit = { name: string, width_mm: number, height_mm: number, };
+
+export type PageFitFixes = { 
+/**
+ * The fold with the most pages per sheet, among those with fewer folds than this one, that
+ * holds the page at its own size on this paper.
+ */
+format?: ImpositionFormat | null, 
+/**
+ * The smallest listed paper, in this sheet's orientation, that holds the page at its own size
+ * with this fold.
+ */
+sheet?: SheetPresetFit | null, };
+
 export type PreviewSheetTarget = "innermost" | "innermost_of_largest";
 
 export type ImpositionPreviewQuery = { is_back?: boolean, sheet_in_sig?: number, sig_index?: number, logical_pages?: number | null, source_page_w_mm?: number | null, source_page_h_mm?: number | null, upright_source?: boolean, caliper_mm?: number | null, 
@@ -1587,6 +1601,11 @@ imposition_summary: ImpositionSummary,
  * projects, whose page size is the source's.
  */
 trim_presets: Array<TrimPresetFit>, 
+/**
+ * For a manuscript whose page this sheet and fold shrink: the smaller fold and the listed
+ * paper that would print it at its own size.
+ */
+page_fit_fixes?: PageFitFixes | null, 
 /**
  * Signature plan of the compiled book under the current imposition, from the compiled page
  * count. A PDF project always has one (its source page count is exact); an EPUB volume has

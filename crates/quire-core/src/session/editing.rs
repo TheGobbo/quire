@@ -23,7 +23,8 @@ use crate::images::{
     inspect_layout_artwork, measure_batch_dpi, resolve_asset, validate_and_decode_image_asset,
 };
 use crate::impose::{
-    PageSource, book_print_preflight, plan_signatures_for_document, upright_page_scale,
+    PageSource, book_print_preflight, page_fit_fixes, plan_signatures_for_document,
+    upright_page_scale,
 };
 use crate::model::{
     AddedPagePosition, Asset, AssetId, BookLanguage, ChapterLabelWord, ChapterNumbers,
@@ -466,6 +467,13 @@ impl QuireSession {
         } else {
             Vec::new()
         };
+        let page_fit_fixes = project.work().and_then(|_| {
+            page_fit_fixes(
+                &vol.imposition,
+                vol.layout.trim_width_mm,
+                vol.layout.trim_height_mm,
+            )
+        });
         let title_page_lines = project
             .work()
             .map(|work| resolve_title_page_lines(work, vol));
@@ -536,6 +544,7 @@ impl QuireSession {
             structured_warnings,
             imposition_summary,
             trim_presets,
+            page_fit_fixes,
             compiled_signature_plan,
             compiled_spine_mm,
             compiled_warnings,

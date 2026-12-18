@@ -2,8 +2,10 @@ import { createElement } from 'react';
 import { inchesFromMm } from '@/client/sheetPresets';
 import type {
   ContractBounds,
+  ImpositionFormat,
   ImpositionSummary,
   LayoutSpec,
+  PageFitFixes,
   ScalingMode,
   TrimPreset,
   TrimPresetFit,
@@ -16,7 +18,7 @@ import {
   type SheetFieldsContext,
   type SheetFieldValues,
 } from '@/features/imposeOptions/sheetFields';
-import { pageFit, printMm } from '@/features/printSummary';
+import { pageFit, printMm, sheetAndFold } from '@/features/printSummary';
 import type { I18nContextValue, MessageKey } from '@/i18n';
 import type { OptionsFieldDef, OptionsNote, OptionsSectionDef, QSelectOption } from '@/ui';
 import { PageFrame } from '@/ui/icons';
@@ -122,26 +124,66 @@ export function trimPresetOptions(
   ];
 }
 
-/** The largest page this paper and fold hold at its own size, from the core's cell. */
+/** A page size's name in the fit note. */
+const TRIM_PRESET_NAMES = {
+  a5: 'pagePaper.pageA5',
+  trade: 'pagePaper.pageTrade',
+  pocket: 'pagePaper.pagePocket',
+  royal: 'pagePaper.pageRoyal',
+} as const satisfies Record<TrimPreset, MessageKey>;
+
+/** A fold with fewer folds than another, as the fix that folds the sheet so. */
+const FOLD_IT = {
+  folio: 'pagePaper.foldItFolio',
+  quarto: 'pagePaper.foldItQuarto',
+  octavo: 'pagePaper.foldItOctavo',
+} as const satisfies Record<Exclude<ImpositionFormat, 'sextodecimo'>, MessageKey>;
+
+/**
+ * The note under Page size. While the page keeps its own size: the largest page this paper and
+ * fold hold so, from the core's cell. While Original scaling shrinks it: how much, and the fixes
+ * the core found that print it at its own size, a smaller fold or a larger listed paper, or else
+ * the largest page size that fits.
+ */
 export function pageRoomNote(
-  { t, formatNumber }: Labels,
-  values: Pick<PagePaperValues, 'scaling_mode'>,
+  labels: Labels,
+  values: PagePaperValues,
   summary: Pick<ImpositionSummary, 'page_scale' | 'page_room_width_mm' | 'page_room_height_mm'>,
+  trimPresets: readonly TrimPresetFit[],
+  fixes: PageFitFixes | null,
 ): OptionsNote {
-  return {
-    text: t('pagePaper.upTo', {
-      w: printMm(formatNumber, summary.page_room_width_mm),
-      h: printMm(formatNumber, summary.page_room_height_mm),
-    }),
-    tone: pageFit(summary.page_scale, values.scaling_mode).shrunk ? 'warn' : 'muted',
-    testId: 'page-room-note',
+  const { t, formatNumber } = labels;
+  const room = {
+    w: printMm(formatNumber, summary.page_room_width_mm),
+    h: printMm(formatNumber, summary.page_room_height_mm),
   };
+  const { percent, shrunk } = pageFit(summary.page_scale, values.scaling_mode);
+  if (!shrunk) return { text: t('pagePaper.upTo', room), tone: 'muted', testId: 'page-room-note' };
+
+  const preset = matchedTrimPreset(trimPresets, values);
+  const shrunkLine = t('pagePaper.pageShrunk', {
+    page: t(preset ? TRIM_PRESET_NAMES[preset] : 'pagePaper.yourPage'),
+    pct: formatNumber(percent ?? 0, 0),
+    ...sheetAndFold(labels, values),
+  });
+  const fold = fixes?.format && fixes.format !== 'sextodecimo' ? t(FOLD_IT[fixes.format]) : null;
+  const paper = fixes?.sheet?.name ?? null;
+  const fix = fold && paper
+    ? t('pagePaper.fullSizeFoldOrPaper', { foldFix: fold, paper })
+    : fold
+      ? t('pagePaper.fullSizeFold', { foldFix: fold })
+      : paper
+        ? t('pagePaper.fullSizePaper', { paper })
+        : t('pagePaper.fullSizePageUpTo', room);
+  return { text: `${shrunkLine} ${fix}`, tone: 'warn', testId: 'page-room-note' };
 }
 
 export interface PagePaperBuilderContext
   extends Omit<SheetFieldsContext<PagePaperValues, PagePaperView>, 'summary' | 'formatView'> {
   summary: Pick<ImpositionSummary, 'page_scale' | 'page_room_width_mm' | 'page_room_height_mm'> | null;
   trimPresets: readonly TrimPresetFit[];
+  /** What the core found would print the current page at its own size, when it does not. */
+  pageFitFixes: PageFitFixes | null;
   /** Custom stays picked, with its width and height, until the page size changes. */
   customTrimForced: boolean;
   onSelectTrim: (preset: TrimPreset | 'custom') => void;
@@ -182,7 +224,7 @@ const MARGINS: readonly MarginField[] = [
 export function buildPagePaperSections(
   ctx: PagePaperBuilderContext,
 ): readonly OptionsSectionDef<PagePaperValues, PagePaperPart, PagePaperView>[] {
-  const { t, formatNumber, summary, trimPresets, customTrimForced, onSelectTrim } = ctx;
+  const { t, formatNumber, summary, trimPresets, pageFitFixes, customTrimForced, onSelectTrim } = ctx;
   const custom = (v: PagePaperValues) => customTrimForced || matchedTrimPreset(trimPresets, v) === null;
   const trimSide = (
     id: 'trim_width_mm' | 'trim_height_mm',
@@ -236,7 +278,8 @@ export function buildPagePaperSections(
               },
               options: (v) => trimPresetOptions({ t, formatNumber }, trimPresets, v, summary),
               notePlacement: 'below',
-              note: (v) => (summary ? pageRoomNote({ t, formatNumber }, v, summary) : null),
+              note: (v) =>
+                summary ? pageRoomNote({ t, formatNumber }, v, summary, trimPresets, pageFitFixes) : null,
               sub: [
                 trimSide('trim_width_mm', 'common.width', 'tip.trimWidth', 'input-trim-width-dialog'),
                 trimSide('trim_height_mm', 'typeset.trimHeight', 'tip.trimHeight', 'input-trim-height-dialog'),

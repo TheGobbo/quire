@@ -138,8 +138,30 @@ it('says how the current page fits under the page size and the fold', async () =
     },
   }));
   expect(byId('select-trim-preset-dialog')!.textContent).toContain('A5 (148 × 210 mm) · too big');
-  expect(byId('page-room-note')!.textContent).toBe('This paper and fold give pages up to 143.5 × 200 mm.');
+  expect(byId('page-room-note')!.textContent).toBe(
+    'A5 prints at 95% on A4 folded once. To print it full size, pick a page size up to 143.5 × 200 mm.',
+  );
   expect(byId('page-fit-line')!.textContent).toContain('95%');
+
+  // The fixes come from the core with the volume settings.
+  await act(async () => store.setState({
+    volumeSettings: {
+      ...store.getState().volumeSettings!,
+      page_fit_fixes: { sheet: { name: 'A3', width_mm: 420, height_mm: 297 } },
+    },
+  }));
+  expect(byId('page-room-note')!.textContent).toBe(
+    'A5 prints at 95% on A4 folded once. To print it full size, use A3 paper.',
+  );
+
+  await act(async () => store.setState({
+    volumeSettings: {
+      ...store.getState().volumeSettings!,
+      page_fit_fixes: null,
+      imposition_summary: { ...summary, page_scale: 1 },
+    },
+  }));
+  expect(byId('page-room-note')!.textContent).toBe('This paper and fold give pages up to 143.5 × 200 mm.');
 });
 
 it('marks as clickable only the drawn parts that lead to a field in this dialog', async () => {
