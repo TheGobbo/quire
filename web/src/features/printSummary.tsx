@@ -195,7 +195,8 @@ export function printFold(t: Translate, imp: Pick<ImpositionSpec, 'format'>) {
 
 /** A printer offset with its sign, as the calibration sheet reads it. Zero has none. */
 function signedMm(formatNumber: FormatNumber, mm: number) {
-  if (mm === 0) return formatNumber(0, 0);
+  // A shift that rounds to nothing reads as 0, not as a signed "more than zero".
+  if (Number(Math.abs(mm).toFixed(printMmPrecision(mm))) === 0) return formatNumber(0, 0);
   return `${mm > 0 ? '+' : '\u2212'}${printMm(formatNumber, Math.abs(mm), 1)}`;
 }
 
