@@ -214,28 +214,34 @@ describe('the live region for change notes', () => {
 
   it('says each note once per visit, not from the notes themselves', () => {
     const frame = holdFrames();
+    const settle = () => { frame(); frame(); };
     say(folio, 'v1', true);
-    frame();
+    settle();
     expect(region().getAttribute('aria-live')).toBe('polite');
     expect(region().textContent).toBe('Page number, now here.');
     expect(host.querySelectorAll('[aria-live], [role="status"]')).toHaveLength(1);
     // A recompile that hides and brings back the same cue says nothing new.
     say([], 'v1', true);
     say(folio, 'v1', true);
-    frame();
+    settle();
     expect(region().textContent).toBe('Page number, now here.');
     say(CUES.slice(0, 2), 'v1', true);
-    frame();
+    settle();
     expect(region().textContent).toBe('This line was alone at the top of the page. Now it’s with its paragraph.');
   });
 
-  it('empties the region, then says the same note again a frame later on a new visit', () => {
+  it('empties the region, then says the same note again two frames later on a new visit', () => {
     const frame = holdFrames();
     say(folio, 'v1');
     frame();
+    frame();
     expect(region().textContent).toBe('Page number, now here.');
-    // Screen readers merge an empty and a refill made in one task, so the refill waits a frame.
+    // Screen readers merge an empty and a refill that land in one rendering frame, and an update
+    // that starts from a click can share its first frame with the empty, so the refill waits for
+    // the frame after it.
     say(folio, 'v2');
+    expect(region().textContent).toBe('');
+    frame();
     expect(region().textContent).toBe('');
     frame();
     expect(region().textContent).toBe('Page number, now here.');
@@ -245,19 +251,26 @@ describe('the live region for change notes', () => {
     const frame = holdFrames();
     say(folio, 'v1');
     frame();
+    frame();
     say([], 'v2');
+    frame();
     frame();
     expect(region().textContent).toBe('');
   });
 
-  it('drops a pending note when the region unmounts', () => {
-    const frame = holdFrames();
-    say(folio, 'v1');
-    const stale = region();
-    act(() => root.unmount());
-    frame();
-    expect(stale.textContent).toBe('');
-    root = createRoot(host);
+  it('drops a pending note when the region unmounts, in either frame', () => {
+    for (const ranBefore of [0, 1]) {
+      const frame = holdFrames();
+      say(folio, `v${ranBefore}`);
+      const stale = region();
+      for (let i = 0; i < ranBefore; i++) frame();
+      act(() => root.unmount());
+      frame();
+      frame();
+      expect(stale.textContent).toBe('');
+      root = createRoot(host);
+      vi.restoreAllMocks();
+    }
   });
 });
 
