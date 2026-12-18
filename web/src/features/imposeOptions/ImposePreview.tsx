@@ -894,7 +894,7 @@ export function renderImposeOptionsPreview({
       legend: (
         <DiagramLegend
           mode="duplex"
-          showTurned={g.rows > 1 || Boolean(showBacks && backNeeds180)}
+          showTurned={showNumbers && faces.some((c) => c.label !== null && c.angle === 180)}
           t={t}
         />
       ),
