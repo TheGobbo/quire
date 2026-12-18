@@ -471,6 +471,54 @@ describe('quire-core mirror parity', () => {
     }
   });
 
+  it('resets page and paper through set_imposition as one undo step, the same call an MCP agent makes', () => {
+    initSync({ module: readFileSync(path.join(REPO_ROOT, 'web/src/wasm-pkg/quire_wasm_bg.wasm')) });
+    const fresh = new WasmQuireSession();
+    const s = new WasmQuireSession();
+    try {
+      const book = new TextEncoder().encode('# One\n\nPlain prose for the reset.\n');
+      fresh.import_source_named('book.md', book);
+      s.import_source_named('book.md', book);
+      const run = (session: WasmQuireSession, cmd: unknown) => JSON.parse(session.execute_command(JSON.stringify(cmd)));
+      const depth = (session: WasmQuireSession) =>
+        (run(session, { inspect_structure: { tree_offset: 0, tree_limit: 1 } }) as { undo_depth: number }).undo_depth;
+      // The fresh book, folded to quarto, is what a reset followed by the quarto patch gives.
+      const expected = run(fresh, {
+        set_imposition: { volume_id: 1, patch: { format: 'quarto' }, reset_page_paper: false },
+      }) as VolumeSettingsView;
+
+      run(s, {
+        set_imposition: {
+          volume_id: 1,
+          patch: { format: 'octavo', sheet_width_mm: 279.4, sheet_height_mm: 215.9, sheet_margin_mm: 8 },
+          reset_page_paper: false,
+        },
+      });
+      run(s, { set_typography: { volume_id: 1, patch: { margin_inner_mm: 12 } } });
+      const before = depth(s);
+      // The MCP tool's arguments, as the Local Native client sends them, run the same core command.
+      const reset = run(s, {
+        set_imposition: { volume_id: 1, patch: { format: 'quarto' }, reset_page_paper: true },
+      }) as VolumeSettingsView;
+      expect(depth(s)).toBe(before + 1);
+      expect(reset.imposition).toEqual(expected.imposition);
+      expect(reset.layout).toEqual(expected.layout);
+      expect(reset.layout.page_size).toBe('fit_sheet');
+      expect((run(s, 'undo') as { reverted_action: string }).reverted_action).toBe('reset_page_paper');
+      expect(depth(s)).toBe(before);
+    } finally {
+      fresh.free();
+      s.free();
+    }
+
+    // Both clients send that one call: the browser as a core command, Local Native as the MCP tool.
+    const wasmClientTs = readRust('web/src/client/wasmClient.ts');
+    const httpClientTs = readRust('web/src/client/httpClient.ts');
+    expect(wasmClientTs).toContain('set_imposition: { volume_id: volumeId, patch: {}, reset_page_paper: true }');
+    expect(httpClientTs).toContain("callTool<VolumeSettingsView>('set_imposition', { volume_id: volumeId, reset_page_paper: true })");
+    expect(readRust('crates/quire-cli/src/mcp/args.rs')).toMatch(/pub\(super\) reset_page_paper: bool,/);
+  });
+
   it('withholds oversized rasters from WASM previews while retaining the original files', () => {
     initSync({ module: readFileSync(path.join(REPO_ROOT, 'web/src/wasm-pkg/quire_wasm_bg.wasm')) });
     const s = new WasmQuireSession();

@@ -119,6 +119,11 @@ async function request(input: string, init?: RequestInit): Promise<Response> {
 
 // A successful HTTP status alone cannot confirm a write. Native JSON routes
 // return objects or arrays, with a second JSON document inside MCP tool text.
+/** Imposition fields that move the typeset page: a Fit page follows the paper, fold and sheet margin. */
+const PAGE_MOVING_IMPOSITION_KEYS = [
+  'sheet_width_mm', 'sheet_height_mm', 'format', 'sheet_margin_mm', 'page_direction',
+] as const;
+
 async function readReply<T>(source: Response | string): Promise<T> {
   let value: unknown;
   try {
@@ -669,8 +674,11 @@ export class LocalHttpQuireClient implements QuireClient {
         if (args.memory_profile === 'low_memory') this.invalidateCompiledUrls();
         break;
       case 'set_imposition': {
+        // These change the typeset book like a page size or margin edit; so does a reset.
         const patch = args.patch as Record<string, unknown> | undefined;
-        if (patch?.page_direction !== undefined) this.invalidateCompiledUrls(args.volume_id);
+        const movesPage = args.reset_page_paper === true ||
+          PAGE_MOVING_IMPOSITION_KEYS.some((k) => patch?.[k] !== undefined);
+        if (movesPage) this.invalidateCompiledUrls(args.volume_id);
         break;
       }
       default:
@@ -1248,35 +1256,11 @@ export class LocalHttpQuireClient implements QuireClient {
   }
 
   async setImposition(volumeId: number, patch: ImpositionPatch): Promise<VolumeSettingsView> {
-    const settings = await this.callTool<VolumeSettingsView>('set_imposition', { volume_id: volumeId, patch });
-    // A Fit page follows the sheet room, so a paper, fold or sheet margin change retypesets it.
-    if (
-      (['sheet_width_mm', 'sheet_height_mm', 'format', 'sheet_margin_mm'] as const).some((k) => patch[k] !== undefined) &&
-      settings.layout.page_size === 'fit_sheet'
-    ) {
-      this.invalidateCompiledUrls(volumeId);
-    }
-    return settings;
+    return this.callTool<VolumeSettingsView>('set_imposition', { volume_id: volumeId, patch });
   }
 
-  /** The reset has no MCP tool; its route runs the core command in this session. */
   async resetPagePaper(volumeId: number): Promise<VolumeSettingsView> {
-    const outcome = await this.sessionRequest<VolumeSettingsView>(this.commands, async () => {
-      const resp = await request(`${this.baseUrl}/api/page-paper/reset`, {
-        method: 'POST',
-        headers: this.headers({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ volume_id: volumeId }),
-      });
-      if (!resp.ok) {
-        const raw = await resp.text().catch(() => resp.statusText);
-        if (isSessionExpiredError(resp.status, raw)) return SESSION_EXPIRED;
-        throw buildHttpQuireError(raw, `Page and paper reset failed (${resp.status})`, undefined, resp.status);
-      }
-      return readReply<VolumeSettingsView>(resp);
-    });
-    if (outcome.sessionExpired) throw this.sessionLost(outcome.expiredSessionId);
-    this.invalidateCompiledUrls(volumeId);
-    return outcome.response;
+    return this.callTool<VolumeSettingsView>('set_imposition', { volume_id: volumeId, reset_page_paper: true });
   }
 
   async previewImposition(

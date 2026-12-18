@@ -2124,30 +2124,49 @@ describe('LocalHttpQuireClient', () => {
     }
   });
 
-  it('resets page and paper through its own route in the current session', async () => {
+  it('resets page and paper through the set_imposition tool and retypesets after a page-moving sheet edit', async () => {
     const settings = makeTestVolumeSettings();
-    const resets: Array<{ sid: string | null; body: unknown }> = [];
-    let expire = false;
+    const calls: Array<{ name?: string; arguments?: Record<string, unknown> }> = [];
+    let compileCalls = 0;
     vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (init?.method === 'DELETE') return new Response(null, { status: 204 });
-      if (url.endsWith('/api/page-paper/reset')) {
-        resets.push({ sid: new Headers(init?.headers).get('Mcp-Session-Id'), body: JSON.parse(String(init?.body)) });
-        if (expire) return sessionExpiredResponse();
-        return resets.length === 2
-          ? jsonResponse({ error: 'volume 9 does not exist', code: 'invalid_input' }, 400)
-          : jsonResponse(settings);
+      if (url.includes('/api/files/')) return new Response(new Uint8Array([compileCalls]));
+      const req = JSON.parse(String(init?.body ?? '{}'));
+      if (req.method === 'initialize') return jsonResponse({ result: {} }, 200, { 'Mcp-Session-Id': 'sid-1' });
+      calls.push(req.params);
+      if (req.params?.name === 'compile_book') {
+        compileCalls += 1;
+        return jsonResponse(toolReply({ total_pages: 8, download_url: `/api/files/c-${compileCalls}.pdf` }));
       }
-      return jsonResponse({ result: {} }, 200, { 'Mcp-Session-Id': 'sid-1' });
+      return jsonResponse(toolReply(settings));
     });
     const client = makeClient();
+    /** Whether the next PDF read had to typeset the book again. */
+    const retypesets = async () => {
+      const before = compileCalls;
+      await client.getCompiledPdf(1);
+      return compileCalls > before;
+    };
     try {
       await client.init();
-      expect(await client.resetPagePaper(2)).toEqual(settings);
-      expect(resets[0]).toEqual({ sid: 'sid-1', body: { volume_id: 2 } });
-      await expect(client.resetPagePaper(9)).rejects.toMatchObject({ code: 'invalid_input' });
-      expire = true;
-      await expect(client.resetPagePaper(2)).rejects.toMatchObject({ code: 'session_expired' });
+      await client.compileBook(1, { fetchPdf: false });
+
+      expect(await client.resetPagePaper(1)).toEqual(settings);
+      expect(calls.at(-1)).toEqual({
+        name: 'set_imposition',
+        arguments: { volume_id: 1, reset_page_paper: true },
+      });
+      expect(await retypesets()).toBe(true);
+
+      // A fold change can refit the page, whether or not the reply says Fit.
+      await client.setImposition(1, { format: 'quarto' });
+      expect(await retypesets()).toBe(true);
+      await client.setImposition(1, { sheet_margin_mm: 4 });
+      expect(await retypesets()).toBe(true);
+      // A mark leaves the typeset pages alone.
+      await client.setImposition(1, { fold_marks: true });
+      expect(await retypesets()).toBe(false);
     } finally {
       await client.dispose();
       vi.unstubAllGlobals();
