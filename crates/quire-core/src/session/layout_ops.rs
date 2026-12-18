@@ -74,9 +74,6 @@ fn turned_for_page(imposition: ImpositionSpec, layout: &LayoutSpec) -> Impositio
     if better { turned } else { imposition }
 }
 
-/// Fits a manuscript's Fit page to `candidate`'s sheet. Returns whether the page or its margins
-/// now differ from `vol`'s, so the book needs a new layout. A PDF page is the source's and never
-/// changes.
 /// `vol` with the sheet size and orientation, fold and sheet margin at their defaults, and a
 /// manuscript's page at Fit with the default page and margins, anchored there. A PDF project keeps
 /// its page, which is the source's.
@@ -104,6 +101,9 @@ fn page_and_paper_defaults(project: &Project, vol: &PhysicalBook) -> PhysicalBoo
     reset
 }
 
+/// Fits a manuscript's Fit page to `candidate`'s sheet. Returns whether the page or its margins
+/// now differ from `vol`'s, so the book needs a new layout. A PDF page is the source's and never
+/// changes.
 fn resolve_page(
     project: &Project,
     vol: &PhysicalBook,
@@ -1002,7 +1002,8 @@ impl QuireSession {
                 }
                 candidate.imposition = next_imp;
                 candidate.paper_caliper_mm = next_caliper;
-                let relayout = resolve_page(project, vol, &mut candidate)? || dir_sync;
+                let relayout =
+                    resolve_page(project, vol, &mut candidate)? || (dir_sync && !project.is_pdf());
                 if candidate == *vol {
                     return self.get_volume_settings(volume_id);
                 }

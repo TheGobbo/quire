@@ -418,9 +418,11 @@ impl Project {
     ) -> Self {
         let eff_dir = page_direction.unwrap_or(PageDirection::Ltr);
         // The source sets the page size.
+        // A fixed page keeps no margin anchor.
         let layout = LayoutSpec {
             page_direction: eff_dir,
             page_size: PageSizeMode::Fixed,
+            margin_anchor: None,
             ..LayoutSpec::default()
         };
         let imposition = ImpositionSpec {
