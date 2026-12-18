@@ -1417,6 +1417,56 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_picture_only_chapter_is_known_by_its_pixels_after_the_word_export() {
+        let plate = image::RgbaImage::from_pixel(6, 4, image::Rgba([200, 30, 30, 255]));
+        let mut old_assets = AssetStore::default();
+        old_assets.insert(
+            "images/plate.webp",
+            "image/webp",
+            encode(&plate, image::ImageFormat::WebP),
+        );
+        let chapters = |plate_id: &str, first: u32| {
+            vec![
+                leaf(
+                    first,
+                    "Opening",
+                    vec![para("The first chapter of the book.")],
+                ),
+                leaf(first + 1, "", vec![picture(plate_id)]),
+                leaf(
+                    first + 2,
+                    "Closing",
+                    vec![para("The last chapter of the book.")],
+                ),
+            ]
+        };
+        let proj = Project::from_work(Work {
+            tree: chapters("images/plate.webp", 1),
+            assets: old_assets,
+            next_node_id: Some(4),
+            ..Default::default()
+        });
+        let mut inc_assets = AssetStore::default();
+        inc_assets.insert(
+            "word/media/img-0001.png",
+            "image/png",
+            encode(&plate, image::ImageFormat::Png),
+        );
+        let incoming = Work {
+            tree: chapters("word/media/img-0001.png", 10),
+            assets: inc_assets,
+            source_format: Some(SourceFormat::Docx),
+            ..Default::default()
+        };
+        let (staged, report) = plan(&proj, incoming, ReplaceManuscriptStageOptions::default());
+        assert_eq!(report.matched_chapters, 3, "{report:?}");
+        assert!(report.review_rows.is_empty(), "{report:?}");
+        assert!(report.removed_chapters.is_empty(), "{report:?}");
+        assert!(report.added_chapters.is_empty(), "{report:?}");
+        assert_eq!(staged.incoming_work.tree[1].id, NodeId(2));
+    }
+
     /// Every arrangement of three pictures, each stored as WebP or PNG in a chapter that prints
     /// or is left out, replaced by the file the Word export writes: printed chapters only, each
     /// picture renamed `img-NNNN` by order of appearance and WebP written as PNG.

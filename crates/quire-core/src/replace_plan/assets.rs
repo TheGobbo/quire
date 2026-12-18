@@ -115,6 +115,30 @@ fn pair_hash_buckets(
     matched
 }
 
+/// A digest of a raster picture's decoded RGBA pixels and size, when its header fits the print
+/// pixel limit; two pictures with the same digest show the same thing in any file format.
+pub(super) fn pixels_digest(asset: &Asset) -> Option<[u8; 32]> {
+    let Ok(
+        dims @ ImageIntrinsicDims::Raster {
+            width_px,
+            height_px,
+        },
+    ) = probe_image_intrinsic_dims(&asset.mime, &asset.bytes)
+    else {
+        return None;
+    };
+    dims.check_pixels().ok()?;
+    let img = image::load_from_memory(&asset.bytes).ok()?;
+    if (img.width(), img.height()) != (width_px, height_px) {
+        return None;
+    }
+    let mut buf = Vec::with_capacity(8 + img.as_bytes().len());
+    buf.extend_from_slice(&width_px.to_le_bytes());
+    buf.extend_from_slice(&height_px.to_le_bytes());
+    buf.extend_from_slice(img.into_rgba8().as_raw());
+    Some(sha256_bytes(&buf))
+}
+
 /// Pairs a still-unmatched WebP picture with an incoming PNG of the same decoded pixels: the Word
 /// export writes WebP as a lossless PNG, the only format change an export makes. Other pairs are
 /// never decoded, since no export changes them without changing the bytes or the name. Headers
@@ -153,10 +177,6 @@ fn pair_identical_pixels(
         }
         out
     }
-    fn pixels(asset: &Asset, (w, h): (u32, u32)) -> Option<[u8; 32]> {
-        let img = image::load_from_memory(&asset.bytes).ok()?;
-        ((img.width(), img.height()) == (w, h)).then(|| sha256_bytes(img.into_rgba8().as_raw()))
-    }
 
     let old_sizes = by_size(old_ids, old_assets, "image/webp", |i| {
         bij.is_old_matched(i) || !claimable(i)
@@ -172,12 +192,12 @@ fn pair_identical_pixels(
         };
         let mut inc_by_pixels: BTreeMap<[u8; 32], Vec<usize>> = BTreeMap::new();
         for &ni in nis {
-            if let Some(d) = pixels(&inc_assets[&inc_ids[ni]], size) {
+            if let Some(d) = pixels_digest(&inc_assets[&inc_ids[ni]]) {
                 inc_by_pixels.entry(d).or_default().push(ni);
             }
         }
         for oi in ois {
-            if let Some(d) = pixels(&old_assets[&old_ids[oi]], size)
+            if let Some(d) = pixels_digest(&old_assets[&old_ids[oi]])
                 && let Some(&ni) = inc_by_pixels
                     .get(&d)
                     .and_then(|nis| nis.iter().find(|&&ni| !bij.is_new_matched(ni)))
