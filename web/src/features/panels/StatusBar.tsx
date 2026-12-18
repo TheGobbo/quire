@@ -12,6 +12,7 @@ import {
   collectCountedEngineWarnings,
   statusWarningTally,
 } from './inspectorWarnings';
+import { printerCheckWarning, usePrinterCheckPolish } from './printerCheckPolish';
 
 export function StatusBar() {
   const i18n = useI18n();
@@ -104,8 +105,10 @@ export function StatusBar() {
     isPdfProject,
     activeVolumeNodeIds,
   );
+  // polish candidate: printer-check (`printerCheckPolish.ts`).
+  const printerCheck = printerCheckWarning(usePrinterCheckPolish(), volumeSettings?.imposition);
   const engineWarnCount = collectCountedEngineWarnings(
-    { structure, volumeSettings, diagnostics, chapterPreview, imposedOutput, imageWarnings },
+    { structure, volumeSettings, diagnostics, chapterPreview, imposedOutput, imageWarnings, extra: printerCheck ? [printerCheck] : undefined },
     i18n,
   ).length;
   const warningTally = statusWarningTally(engineWarnCount, imageWarnings.length, tp);

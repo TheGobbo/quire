@@ -33,6 +33,7 @@ import type { I18nContextValue, MessageKey } from '@/i18n';
 import { chapterLocation, nodeDisplayTitle } from '@/state/structureTree';
 import type { ExportPreflightDelivery, InspectorPrintReport, PageDesignTarget } from '@/state/store/types';
 import type { RibbonTabId } from '@/state/studioStore';
+import { PRINTER_CHECK_COPY } from './printerCheckPolish';
 
 export type GuidedWarningAction = {
   label: string;
@@ -60,7 +61,8 @@ export interface InspectorWarning {
   page?: number | null;
   /** The core's `StructuredWarning.informational`; absent on warnings the Studio makes. */
   informational?: boolean;
-  uiKind?: 'oversize' | 'excluded' | 'preview';
+  /** `printerCheck`: polish candidate printer-check (`printerCheckPolish.ts`). */
+  uiKind?: 'oversize' | 'excluded' | 'preview' | 'printerCheck';
   printTarget?: InspectorPrintReport['target'];
 }
 
@@ -136,6 +138,11 @@ export function warningActionsFor(
   const textDirection = () => bookOption(t('palette.cmd.textDirection.beacon'), 'select-text-direction');
   const bookLanguage = () => bookOption(t('bookOpt.language'), 'select-book-language');
   const codeFont = () => bookOption(t('bookOpt.monospaceFont'), 'select-code-font');
+
+  // polish candidate: printer-check (`printerCheckPolish.ts`).
+  if (warn.uiKind === 'printerCheck') {
+    return guided(imposeOption(PRINTER_CHECK_COPY.button, 'input-print-offset-x', t('impose.printOffsetX')));
+  }
 
   switch (warn.code) {
     case 'outer_margins_narrow': {
