@@ -206,10 +206,12 @@ export function printPrinter(
   imp: Pick<ImpositionSpec, 'print_offset_x_mm' | 'print_offset_y_mm' | 'back_offset_x_mm' | 'back_offset_y_mm'>,
 ) {
   const pair = (x: number, y: number) => `${signedMm(formatNumber, x)} / ${signedMm(formatNumber, y)}`;
-  return t('preflight.printerSummary', {
+  const summary = t('preflight.printerSummary', {
     middle: pair(imp.print_offset_x_mm, imp.print_offset_y_mm),
     back: pair(imp.back_offset_x_mm, imp.back_offset_y_mm),
   });
+  // Each reading stays whole on a narrow screen: the line may wrap only at the ` · `.
+  return summary.split(' · ').map((part) => part.replaceAll(' ', '\u00a0')).join(' · ');
 }
 
 /**
