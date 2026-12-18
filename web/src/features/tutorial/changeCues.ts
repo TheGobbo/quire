@@ -1,4 +1,4 @@
-import type { WidowOrphanIssue } from '@/client/types';
+import type { LineBounds, WidowOrphanIssue } from '@/client/types';
 import { spreadStart } from '@/features/canvas/spreadMath';
 import type { ChangeCue, changedEndings, TutorialSlice } from './steps';
 
@@ -37,6 +37,10 @@ export interface EndingMove {
   to: number;
   /** The old page is left blank so the next chapter still opens on a right-hand page. */
   blank: boolean;
+  /** How many lines the short page held. */
+  lines: number;
+  /** Where those lines printed on the old page. */
+  bounds?: LineBounds;
 }
 
 /**
@@ -60,6 +64,8 @@ export function movedEndings(
       from: was.page,
       to: now.end_page,
       blank: recto && !!s.diagnostics?.blank_verso_pages.includes(was.page),
+      lines: was.trailing_lines,
+      ...(was.bounds ? { bounds: was.bounds } : {}),
     }] : [];
   });
   const first = moves.findIndex((move) => spreadStart(move.from, total) === seen);

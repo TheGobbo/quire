@@ -68,9 +68,10 @@ describe('change cues', () => {
     const curled = slice({ activeChapter: chapter('“”') });
     expect(cues('quotes', curled, ctx(starter, { latched: 0 }))).toEqual([]);
     expect(cues('quotes', starter, ctx(starter, { latched: 1 }))).toEqual([]);
-    expect(cues('quotes', curled, ctx(starter, { latched: 1 }))).toEqual([
-      { key: 'quotes', kind: 'quotes', mode: 'here', anchor: { nodeId: FIRST, block: M.targets.markerBlock + 1 } },
-    ]);
+    expect(cues('quotes', curled, ctx(starter, { latched: 1 }))).toEqual([{
+      key: 'quotes', kind: 'quotes', mode: 'here', anchor: { nodeId: FIRST, block: M.targets.markerBlock + 1 },
+      before: starter.activeChapter!.blocks[1].text,
+    }]);
   });
 
   it('marks the first printed page number where the core says it prints, once the step is done', () => {
@@ -103,23 +104,63 @@ describe('change cues', () => {
     expect(cues('inspect', still, ctx(slice(), { seenBreaks: seen })).map((c) => c.key)).toEqual(['orphan-27']);
   });
 
-  it('marks the short page before Tighten and the page the chapter now ends on after it, never both', () => {
+  describe('short chapter endings', () => {
     const short = { node_id: 4, title: 'Chapter II', page: 10, trailing_lines: 3, trailing_fill_ratio: 0.1, bounds: BOX };
     const metrics = (end: number) => ({
       node_id: 4, title: 'Chapter II', start_page: 4, end_page: end, page_span: end - 3, trailing_lines: 20, trailing_fill_ratio: 1,
     });
     const starter = slice({ diagnostics: diagnostics({ short_trailing_pages: [short], chapters: [metrics(10)] }) });
-    expect(cues('endings', starter, ctx(starter, { latched: 1 }))).toEqual([]);
-    expect(cues('endings', starter, ctx(starter, { latched: 2 }))).toEqual([
-      { key: 'short-4', kind: 'short_page', mode: 'here', anchor: { page: 10, bounds: BOX }, facts: { lines: 3 } },
-    ]);
-    const tightened = slice({
-      diagnostics: diagnostics({ chapters: [metrics(9)] }),
-      volumeSettings: settings(false, { 4: { leading_delta_pt: -0.5, tracking_em: -0.01 } }),
+    const tightened = (blank: boolean) => slice({
+      diagnostics: diagnostics({ chapters: [metrics(9)], blank_verso_pages: blank ? [10] : [] }),
+      volumeSettings: {
+        layout: { widow_orphan_control: false, chapter_start: 'recto', chapter_overrides: { 4: { leading_delta_pt: -0.5, tracking_em: -0.01 } } },
+      } as unknown as TutorialSlice['volumeSettings'],
     });
-    expect(cues('endings', tightened, ctx(starter, { latched: 4, done: true }))).toEqual([
-      { key: 'ending-4', kind: 'ending_moved', mode: 'here', anchor: { page: 9 }, facts: { lines: 3, from: 10, to: 9 } },
-    ]);
+
+    it('marks the short page and its lines before Tighten', () => {
+      expect(cues('endings', starter, ctx(starter, { latched: 1 }))).toEqual([]);
+      expect(cues('endings', starter, ctx(starter, { latched: 2 }))).toEqual([
+        { key: 'short-4', kind: 'short_page', mode: 'here', anchor: { page: 10, bounds: BOX }, facts: { lines: 3 } },
+      ]);
+    });
+
+    it('marks the lines that left an old page now printed blank, where they were', () => {
+      expect(cues('endings', tightened(true), ctx(starter, { latched: 4, done: true }))).toEqual([
+        { key: 'ending-4', kind: 'ending_moved', mode: 'gone', anchor: { page: 10, bounds: BOX }, facts: { lines: 3, from: 10, to: 9 } },
+      ]);
+    });
+
+    it('marks the page the chapter now ends on, never an old page that now holds other text', () => {
+      expect(cues('endings', tightened(false), ctx(starter, { latched: 4, done: true }))).toEqual([{
+        key: 'ending-4', kind: 'ending_moved', mode: 'here', anchor: { page: 9 }, facts: { lines: 3, from: 10, to: 9 },
+        chapter: 'Chapter II',
+      }]);
+    });
+  });
+
+  // A compile the learner started can be slow or cancelled. A page cue reads only the layout
+  // the canvas shows, so it waits for the fresh compile and never marks a stale or retired one.
+  describe('page cues follow only a current compile', () => {
+    const folio = { page: 3, bounds: BOX };
+    const seen: WidowOrphanIssue[] = [{ page: 26, kind: 'widow', snippet: 'a', bounds: BOX }];
+    const short = { node_id: 4, title: 'Chapter II', page: 10, trailing_lines: 3, trailing_fill_ratio: 0.1, bounds: BOX };
+    const cases = [
+      ['typeset', slice({ diagnostics: diagnostics({ first_folio: folio }) }), ctx(slice(), { latched: 3, done: true })],
+      ['inspect', slice({ volumeSettings: settings(true) }), ctx(slice(), { seenBreaks: seen })],
+      ['endings', slice({ diagnostics: diagnostics({ short_trailing_pages: [short] }) }), ctx(slice(), { latched: 2 })],
+    ] as const;
+    // Pending: compiling, or Smart Typography still owes a pass. Cancelled: the output was retired.
+    const pending: Partial<TutorialSlice>[] = [
+      { compileState: 'compiling' },
+      { typographyPending: true },
+      { compileState: 'idle', diagnostics: null },
+      { compileState: 'error' },
+    ];
+
+    it.each(cases)('%s: no mark while the compile is pending or after it was cancelled, one once it is current', (id, ready, c) => {
+      for (const over of pending) expect(cues(id, { ...ready, ...over }, c), JSON.stringify(over)).toEqual([]);
+      expect(cues(id, ready, c)).toHaveLength(1);
+    });
   });
 
   it('gives every cue of one step a unique key', () => {
@@ -161,7 +202,7 @@ describe('change cue lifetime', () => {
 
   it('puts the chapter whose short page was in view first and says when its old page stays blank', () => {
     const short = (node_id: number, page: number) =>
-      ({ node_id, title: `Ch ${node_id}`, page, trailing_lines: 3, trailing_fill_ratio: 0.1 });
+      ({ node_id, title: `Ch ${node_id}`, page, trailing_lines: 3, trailing_fill_ratio: 0.1, bounds: BOX });
     const metrics = (node_id: number, end_page: number) =>
       ({ node_id, title: `Ch ${node_id}`, start_page: 1, end_page, page_span: 1, trailing_lines: 20, trailing_fill_ratio: 1 });
     const starter = {
@@ -174,8 +215,8 @@ describe('change cue lifetime', () => {
     });
     const fixed = { chapters: [4, 6] } as Parameters<typeof movedEndings>[2];
     expect(movedEndings(starter, after(true), fixed)).toEqual([
-      { nodeId: 6, chapter: 'Ch 6', from: 21, to: 20, blank: true },
-      { nodeId: 4, chapter: 'Ch 4', from: 10, to: 9, blank: false },
+      { nodeId: 6, chapter: 'Ch 6', from: 21, to: 20, blank: true, lines: 3, bounds: BOX },
+      { nodeId: 4, chapter: 'Ch 4', from: 10, to: 9, blank: false, lines: 3, bounds: BOX },
     ]);
     // Without right-hand openings a blank page is not this chapter's doing.
     expect(movedEndings(starter, after(false), fixed).map((m) => m.blank)).toEqual([false, false]);
