@@ -1275,7 +1275,8 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     await titleInput.press('Enter');
     await expect(titleInput).toHaveValue(originalTitle);
 
-    // Upload a 2:1 wide landscape PNG (800x400) onto an A5 portrait Title Page (148x210 mm).
+    // Upload a 2:1 wide landscape PNG (800x400) onto the tutorial's Title Page: a Fit page, half an
+    // A4 sheet (148.5x210 mm).
     const widePng = buildSamplePng(800, 400);
     await page.getByTestId('page-design-file-input').setInputFiles({
       name: `wide-cover-${Date.now()}.png`,
@@ -1287,16 +1288,16 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     const uploadTelemetry = await page.evaluate(() => window.__quireAgent.getCraftTelemetry());
     expect(uploadTelemetry.lastToast).toMatch(/Registered/);
 
-    // Default Fit page (contain): 800px across 148mm -> ~137 DPI.
+    // Default Fit page (contain): 800px across 148.5mm -> 136.8, floored to 136 DPI.
     const dpiBadge = page.getByTestId('page-design-artwork-dpi');
-    await expect(dpiBadge).toHaveText('137 DPI', { timeout: 15_000 });
+    await expect(dpiBadge).toHaveText('136 DPI', { timeout: 15_000 });
 
     // Switch to Fill page (cover): 400px stretches across 210mm -> ~48 DPI, and X pan unlocks.
     await page.getByTestId('page-design-fit-control').getByRole('radio', { name: 'Fill page' }).click();
     await expect(dpiBadge).toHaveText('48 DPI', { timeout: 15_000 });
     await expect(page.getByTestId('page-design-reset-framing')).toBeEnabled();
 
-    // Rotate 90° clockwise: 400x800 portrait across 148mm -> ~68 DPI.
+    // Rotate 90° clockwise: 400x800 portrait across 148.5mm -> ~68 DPI.
     await page.getByTestId('page-design-rotate-cw').click();
     await expect(page.getByTestId('page-design-rotation-value')).toHaveText('90°');
     await expect(dpiBadge).toHaveText('68 DPI', { timeout: 15_000 });
@@ -1311,10 +1312,10 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     expect(audit.occludedControls).toEqual([]);
     expect(audit.contrastIssues).toEqual([]);
 
-    // Reset framing returns to 0° and Contain (~137 DPI).
+    // Reset framing returns to 0° and Contain (136 DPI).
     await page.getByTestId('page-design-reset-framing').click();
     await expect(page.getByTestId('page-design-rotation-value')).toHaveText('0°');
-    await expect(dpiBadge).toHaveText('137 DPI', { timeout: 15_000 });
+    await expect(dpiBadge).toHaveText('136 DPI', { timeout: 15_000 });
     await expect(page.getByTestId('page-design-reset-framing')).toBeDisabled();
 
     // Apply Fill page + 90°, close dialog, and compile cleanly.
