@@ -43,7 +43,8 @@ describe('artworkFraming', () => {
             visualWidthPct: pct, caption: null, rotation, plateFit: 'margins',
             zoom: 1, offsetX: 0, offsetY: 0,
           });
-          const expectedW = 116 * pct / 100;
+          const body = layout.trim_width_mm - layout.margin_inner_mm - layout.margin_outer_mm;
+          const expectedW = body * pct / 100;
           expect(frame.frameW / scale).toBeCloseTo(expectedW, 6);
           expect(frame.frameH / scale).toBeCloseTo(expectedW * h / w, 6);
           expect(frame.placement.visW).toBeCloseTo(frame.frameW, 6);
