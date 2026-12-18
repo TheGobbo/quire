@@ -80,7 +80,12 @@ interface PagePlace {
  */
 function usePagePlace(mark: RefObject<HTMLElement | null>, note: RefObject<HTMLElement | null>): PagePlace {
   const [placed, setPlaced] = useState<PagePlace>({ place: 'below', dx: 0, dy: 0 });
-  const { place, dx, dy } = placed;
+  // The placement on screen, read by the listeners, which stay subscribed while the note moves.
+  const shown = useRef(placed);
+  const measureNow = useRef<(() => void) | null>(null);
+  useLayoutEffect(() => {
+    shown.current = placed;
+  });
   useLayoutEffect(() => {
     const markEl = mark.current;
     const slot = markEl?.closest<HTMLElement>('[data-page-side]');
@@ -88,6 +93,7 @@ function usePagePlace(mark: RefObject<HTMLElement | null>, note: RefObject<HTMLE
     const measure = () => {
       const port = visibleScrollport(slot);
       if (!port) return;
+      const { place, dx, dy } = shown.current;
       const page = slot.getBoundingClientRect();
       const box = markEl.getBoundingClientRect();
       const side = slot.dataset.pageSide === 'left' ? 'left' : 'right';
@@ -98,7 +104,7 @@ function usePagePlace(mark: RefObject<HTMLElement | null>, note: RefObject<HTMLE
         above: box.top - port.top,
         noteHeight: note.current?.offsetHeight ?? 0,
       });
-      // A new place renders first; this effect then runs again and shifts the note there.
+      // A new place renders first; the effect below then measures again and shifts the note there.
       if (next !== place) {
         setPlaced({ place: next, dx: 0, dy: 0 });
         return;
@@ -116,6 +122,7 @@ function usePagePlace(mark: RefObject<HTMLElement | null>, note: RefObject<HTMLE
       }
       if (shift.dx !== dx || shift.dy !== dy) setPlaced({ place, ...shift });
     };
+    measureNow.current = measure;
     measure();
     let frame = 0;
     const later = () => {
@@ -130,12 +137,15 @@ function usePagePlace(mark: RefObject<HTMLElement | null>, note: RefObject<HTMLE
     observer?.observe(slot);
     if (note.current) observer?.observe(note.current);
     return () => {
+      measureNow.current = null;
       cancelAnimationFrame(frame);
       window.removeEventListener('resize', later);
       document.removeEventListener('scroll', later, true);
       observer?.disconnect();
     };
-  }, [mark, note, place, dx, dy]);
+  }, [mark, note]);
+  // The note has moved to a new place: shift it inside the stage from there.
+  useLayoutEffect(() => measureNow.current?.(), [placed.place]);
   return placed;
 }
 
