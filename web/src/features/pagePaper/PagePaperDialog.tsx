@@ -37,7 +37,8 @@ const isOwnPart = (part: string): part is PagePaperPart =>
 
 /**
  * The dialog's context, as one of the reused drawings expects it. The drawings name parts this
- * dialog has no field for; those never light up and do nothing when clicked.
+ * dialog has no field for; those never light up, carry no link and take no click, so nothing
+ * in the drawing looks clickable unless it leads to a field here.
  */
 function drawingContext<V, TPart extends string, TView extends string>(
   ctx: PagePaperContext,
@@ -59,12 +60,16 @@ function drawingContext<V, TPart extends string, TView extends string>(
     activePart: ctx.activePart as TPart | null,
     isLinked,
     onPartClick,
-    linkPartProps: (part) => ({
-      'data-part': part,
-      'data-link': part,
-      ...(isLinked(part) ? { 'data-linked': '' as const } : {}),
-      onClick: () => onPartClick(part),
-    }),
+    partClick: (part) => (isOwnPart(part) ? () => ctx.onPartClick(part) : undefined),
+    linkPartProps: (part) =>
+      isOwnPart(part)
+        ? {
+            'data-part': part,
+            'data-link': part,
+            ...(isLinked(part) ? { 'data-linked': '' as const } : {}),
+            onClick: () => ctx.onPartClick(part),
+          }
+        : { 'data-part': part },
   };
 }
 
