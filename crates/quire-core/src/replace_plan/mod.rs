@@ -1006,6 +1006,54 @@ mod tests {
     }
 
     #[test]
+    fn a_part_left_out_whole_comes_back_with_its_own_prose() {
+        let part = |id: u32, title: &str, prose: &str, children| LiteraryNode {
+            id: NodeId(id),
+            kind: NodeKind::Part,
+            title: title.into(),
+            blocks: vec![para(prose)],
+            children,
+        };
+        let old_work = Work {
+            tree: vec![
+                leaf(1, "Opening", vec![para("The first chapter of the book.")]),
+                part(
+                    2,
+                    "Letters",
+                    "An introduction to the letters, left out.",
+                    vec![
+                        leaf(3, "First Letter", vec![para("Dear reader, left out.")]),
+                        part(
+                            4,
+                            "Replies",
+                            "A note on the replies, left out.",
+                            vec![leaf(5, "First Reply", vec![para("Dear writer, left out.")])],
+                        ),
+                    ],
+                ),
+            ],
+            next_node_id: Some(6),
+            ..Default::default()
+        };
+        let mut proj = Project::from_work(old_work.clone());
+        proj.volumes[0].node_ids = vec![NodeId(1)];
+        let incoming = Work {
+            tree: vec![leaf(
+                10,
+                "Opening",
+                vec![para("The first chapter of the book.")],
+            )],
+            ..Default::default()
+        };
+        let (staged, report) = plan(&proj, incoming, ReplaceManuscriptStageOptions::default());
+        let tree = |t: &[LiteraryNode]| serde_json::to_value(t).expect("tree as json");
+        assert_eq!(tree(&staged.incoming_work.tree), tree(&old_work.tree));
+        assert_eq!(report.excluded_chapters_kept, 4, "{report:?}");
+        assert!(report.removed_chapters.is_empty(), "{report:?}");
+        assert!(report.lost_containers.is_empty(), "{report:?}");
+    }
+
+    #[test]
     fn pictures_kept_for_left_out_chapters_count_toward_the_archive_size() {
         let mut svg = b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 4 4'>".to_vec();
         svg.extend(std::iter::repeat_n(b' ', 4096));

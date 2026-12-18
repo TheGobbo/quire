@@ -1017,29 +1017,29 @@ pub(crate) fn plan_nodes(
         // leaf with a candidate in the file is handled as any other unmatched leaf, so an edited
         // copy never sits beside the old one.
         let old_inc = project.included_leaf_set(old_work);
-        let kept_leaves: HashSet<NodeId> = old_leaves
+        let unclaimed_left_out: Vec<&LiteraryNode> = old_leaves
             .iter()
             .enumerate()
             .filter(|&(oi, n)| {
                 !leaf_bij.is_old_matched(oi)
                     && !had_candidate.contains(&oi)
-                    && n.children.is_empty()
                     && !old_inc.contains(&n.id)
             })
-            .map(|(_, n)| n.id)
+            .map(|(_, n)| *n)
+            .collect();
+        let kept_leaves: HashSet<NodeId> = unclaimed_left_out
+            .iter()
+            .filter(|n| n.children.is_empty())
+            .map(|n| n.id)
+            .collect();
+        // A part's own prose that the file lacks in the same way stays only with the whole part,
+        // decided once the containers are matched below.
+        let left_out_prose: HashSet<NodeId> = unclaimed_left_out
+            .iter()
+            .filter(|n| !n.children.is_empty())
+            .map(|n| n.id)
             .collect();
         matched_leaves.extend(kept_leaves.iter().copied());
-        report.after_chapters += kept_leaves.len();
-        report.excluded_chapters_kept = kept_leaves.len();
-        for n in &old_leaves {
-            if !matched_leaves.contains(&n.id) {
-                push_capped(
-                    &mut report.removed_chapters,
-                    &mut report.removed_chapters_omitted,
-                    label(old_resolved, n),
-                );
-            }
-        }
 
         // Container matching: unique (title, matched leaves) -> unique (kind, matched leaves)
         // for renumbered containers -> uncontradicted unique title -> innermost-first descending
@@ -1167,21 +1167,35 @@ pub(crate) fn plan_nodes(
                 matched_containers.insert(oid);
             }
         }
-        // A container with no prose of its own that holds only kept leaves left the file with
-        // them, so it stays too. A container whose ID the incoming tree already uses (its prose
-        // came back as a chapter, or it paired by title) is never restored a second time.
+        // A container that holds only kept leaves, and whose prose (if any) was left out too, left
+        // the file with them, so it stays too. A container whose ID the incoming tree already
+        // uses (its prose came back as a chapter, or it paired by title) is never restored a
+        // second time.
         let kept_containers: HashSet<NodeId> = old_cidx
             .containers
             .iter()
             .map(|(cont, _)| *cont)
             .filter(|cont| {
-                keepable_whole(cont, &kept_leaves, &|id| {
+                keepable_whole(cont, &kept_leaves, &left_out_prose, &|id| {
                     used_final.contains(&id) || matched_containers.contains(&id)
                 })
             })
             .map(|cont| cont.id)
             .collect();
         matched_containers.extend(kept_containers.iter().copied());
+        let kept_prose = left_out_prose.intersection(&kept_containers).count();
+        matched_leaves.extend(left_out_prose.intersection(&kept_containers).copied());
+        report.after_chapters += kept_leaves.len() + kept_prose;
+        report.excluded_chapters_kept = kept_leaves.len() + kept_prose;
+        for n in &old_leaves {
+            if !matched_leaves.contains(&n.id) {
+                push_capped(
+                    &mut report.removed_chapters,
+                    &mut report.removed_chapters_omitted,
+                    label(old_resolved, n),
+                );
+            }
+        }
         let mut kept_left_out = Vec::new();
         kept_units(
             &old_work.tree,
@@ -1243,22 +1257,24 @@ pub(crate) fn plan_nodes(
     })
 }
 
-/// Whether a container can go back whole: every leaf under it is a kept leaf, and no container in
-/// it has prose of its own or an ID already in use.
+/// Whether a container can go back whole: every leaf under it is a kept leaf, the prose of every
+/// container in it was left out of the file as well, and no container in it has an ID already in
+/// use.
 fn keepable_whole(
     node: &LiteraryNode,
     kept_leaves: &HashSet<NodeId>,
+    left_out_prose: &HashSet<NodeId>,
     in_use: &dyn Fn(NodeId) -> bool,
 ) -> bool {
     if node.children.is_empty() {
         return kept_leaves.contains(&node.id);
     }
-    node.blocks.is_empty()
+    (node.blocks.is_empty() || left_out_prose.contains(&node.id))
         && !in_use(node.id)
         && node
             .children
             .iter()
-            .all(|child| keepable_whole(child, kept_leaves, in_use))
+            .all(|child| keepable_whole(child, kept_leaves, left_out_prose, in_use))
 }
 
 /// The kept nodes to put back, in old reading order: each kept container whole, and each kept
