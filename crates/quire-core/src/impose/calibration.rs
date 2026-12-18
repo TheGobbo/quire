@@ -2,6 +2,7 @@ use std::fmt::Write as _;
 
 use lopdf::{Dictionary, Document, Object, Stream};
 
+use crate::model::bounds::PRINT_OFFSET_MAX_MM;
 use crate::model::{FlipEdge, ImpositionSpec, QUIRE_VERSION};
 use crate::pdf::ImposeError;
 
@@ -19,14 +20,14 @@ pub fn generate_calibration_sheet_pdf(spec: &ImpositionSpec) -> Result<Vec<u8>, 
     let sheet_h = spec.sheet_height_mm * MM_TO_PT;
 
     // Built-in standard PDF Type1 Helvetica (zero external font bytes needed).
-    let mut font_dict = Dictionary::new();
-    font_dict.set("Type", Object::Name(b"Font".to_vec()));
-    font_dict.set("Subtype", Object::Name(b"Type1".to_vec()));
-    font_dict.set("BaseFont", Object::Name(b"Helvetica".to_vec()));
-    let font_id = doc.add_object(Object::Dictionary(font_dict));
-
     let mut fonts = Dictionary::new();
-    fonts.set("F1", Object::Reference(font_id));
+    for (name, base) in [("F1", "Helvetica"), ("F2", "Helvetica-Bold")] {
+        let mut font_dict = Dictionary::new();
+        font_dict.set("Type", Object::Name(b"Font".to_vec()));
+        font_dict.set("Subtype", Object::Name(b"Type1".to_vec()));
+        font_dict.set("BaseFont", Object::Name(base.as_bytes().to_vec()));
+        fonts.set(name, Object::Reference(doc.add_object(font_dict)));
+    }
     let mut resources = Dictionary::new();
     resources.set("Font", Object::Dictionary(fonts));
     let resources_id = doc.add_object(Object::Dictionary(resources));
@@ -173,10 +174,16 @@ fn registration_span(length: f64, front: f64, back: f64) -> (f64, f64) {
 
 const MM: f64 = MM_TO_PT;
 // Fold rulers: half-lengths of the half-millimetre, millimetre and zero
-// ticks, label and caption sizes, and the gaps between their parts.
+// ticks, label and caption sizes, and the gaps between their parts. A
+// ruler spans the whole correction range, so any crease within the
+// bounds lands on it.
 const TICK_HALF: [f64; 3] = [0.6 * MM, 1.1 * MM, 1.6 * MM];
-const RULER_HALF_SPAN: f64 = 3.0 * MM;
+const RULER_REACH_MM: i32 = PRINT_OFFSET_MAX_MM as i32;
+const RULER_HALF_SPAN: f64 = PRINT_OFFSET_MAX_MM * MM;
+// Every millimetre is numbered small; multiples of 5 are bold at full size.
+// Helvetica-Bold's digits, `+` and `-` share Helvetica's widths.
 const LABEL_SIZE: f64 = 4.5;
+const MINOR_LABEL_SIZE: f64 = 3.6;
 const CAPTION_SIZE: f64 = 5.0;
 const RULER_GAP: f64 = 0.4 * MM;
 const CLEARANCE: f64 = MM;
@@ -191,9 +198,21 @@ fn ruler_label(mm: i32) -> String {
     }
 }
 
+fn label_font(mm: i32) -> (&'static str, f64) {
+    if mm % 5 == 0 {
+        ("F2", LABEL_SIZE)
+    } else {
+        ("F1", MINOR_LABEL_SIZE)
+    }
+}
+
+fn label_width(mm: i32) -> f64 {
+    text_width(&ruler_label(mm), label_font(mm).1)
+}
+
 fn widest_label() -> f64 {
-    (-3..=3)
-        .map(|mm| text_width(&ruler_label(mm), LABEL_SIZE))
+    (-RULER_REACH_MM..=RULER_REACH_MM)
+        .map(label_width)
         .fold(0.0, f64::max)
 }
 
@@ -662,7 +681,7 @@ fn side_ops(
 /// label reads `v`. The crease falls at the paper's middle, so it crosses
 /// the ruler at minus the printed image's error: the amount to add.
 fn ruler_ticks() -> impl Iterator<Item = (f64, Option<i32>, f64)> {
-    (-6..=6).map(|half_mm: i32| {
+    (-2 * RULER_REACH_MM..=2 * RULER_REACH_MM).map(|half_mm: i32| {
         let label = (half_mm % 2 == 0).then_some(half_mm / 2);
         let reach = match label {
             Some(0) => TICK_HALF[2],
@@ -686,6 +705,7 @@ fn draw_x_ruler(ops: &mut String, r: &XRuler, caption: [&str; 2]) {
         let _ = writeln!(ops, "{x:.3} {:.3} m {x:.3} {:.3} l S", y - reach, y + reach);
         if let Some(mm) = label {
             let text = ruler_label(mm);
+            let (font, size) = label_font(mm);
             let base = if mm % 2 == 0 {
                 y + TICK_HALF[2] + RULER_GAP
             } else {
@@ -693,8 +713,8 @@ fn draw_x_ruler(ops: &mut String, r: &XRuler, caption: [&str; 2]) {
             };
             let _ = writeln!(
                 ops,
-                "BT /F1 {LABEL_SIZE} Tf {:.3} {base:.3} Td ({text}) Tj ET",
-                x - text_width(&text, LABEL_SIZE) * 0.5
+                "BT /{font} {size} Tf {:.3} {base:.3} Td ({text}) Tj ET",
+                x - label_width(mm) * 0.5
             );
         }
     }
@@ -718,23 +738,23 @@ fn draw_y_ruler(ops: &mut String, r: &YRuler, caption: [&str; 2]) {
         y0 - RULER_HALF_SPAN,
         y0 + RULER_HALF_SPAN
     );
-    let label_mid = LABEL_SIZE * CAP_HEIGHT * 0.5;
     for (dy, label, reach) in ruler_ticks() {
         let y = y0 + dy;
         let _ = writeln!(ops, "{:.3} {y:.3} m {:.3} {y:.3} l S", x - reach, x + reach);
         if let Some(mm) = label {
             let text = ruler_label(mm);
+            let (font, size) = label_font(mm);
             // Even labels, with the 0, sit outside the ruler; the half-height
             // line runs inward between the odd ones.
             let lx = if mm % 2 == 0 {
-                x - TICK_HALF[2] - RULER_GAP - text_width(&text, LABEL_SIZE)
+                x - TICK_HALF[2] - RULER_GAP - label_width(mm)
             } else {
                 x + TICK_HALF[1] + RULER_GAP
             };
             let _ = writeln!(
                 ops,
-                "BT /F1 {LABEL_SIZE} Tf {lx:.3} {:.3} Td ({text}) Tj ET",
-                y - label_mid
+                "BT /{font} {size} Tf {lx:.3} {:.3} Td ({text}) Tj ET",
+                y - size * CAP_HEIGHT * 0.5
             );
         }
     }
@@ -980,7 +1000,11 @@ mod tests {
                     let (other_texts, ruler_texts): (Vec<_>, Vec<_>) = texts
                         .iter()
                         .partition(|t| plain_texts.iter().any(|o| o.text == t.text));
-                    assert_eq!(ruler_texts.len(), 2 * (7 + 2), "{ctx}");
+                    assert_eq!(
+                        ruler_texts.len(),
+                        2 * (2 * RULER_REACH_MM as usize + 1 + 2),
+                        "{ctx}"
+                    );
                     for (i, t) in ruler_texts.iter().enumerate() {
                         let b = t.bounds();
                         for o in &others {
@@ -1028,7 +1052,7 @@ mod tests {
     fn the_label_under_each_crease_is_the_value_to_add() {
         for (w, h) in [(297., 210.), (210., 297.), (100., 100.), (279.4, 215.9)] {
             for centre in [(0., 0.), (1.5, -2.5), (-5., 5.), (2.5, 0.5)] {
-                for reading in -3..=3 {
+                for reading in -RULER_REACH_MM..=RULER_REACH_MM {
                     let reading = f64::from(reading);
                     // The printed image lands `error` mm off on the paper.
                     let error = (-reading - centre.0, -reading - centre.1);
