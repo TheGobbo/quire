@@ -901,6 +901,78 @@ mod tests {
     }
 
     #[test]
+    fn picture_only_chapters_match_by_the_picture_their_source_carries_whatever_the_caption() {
+        const SOURCE: &[u8] = b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 4 4'><rect width='4' height='4'/></svg>";
+        const REPLACED: &[u8] = b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'><rect width='8' height='8'/></svg>";
+        let plate = |id: u32, caption: Option<&str>| {
+            leaf(
+                id,
+                "",
+                vec![Block::Image {
+                    asset_id: AssetId("plate.svg".into()),
+                    alt: String::new(),
+                    caption: caption.map(str::to_string),
+                }],
+            )
+        };
+        let book = |old_bytes: &[u8], replaced: bool| {
+            let mut assets = AssetStore::default();
+            assets.insert("plate.svg", "image/svg+xml", old_bytes.to_vec());
+            let mut work = Work {
+                tree: vec![
+                    leaf(1, "Opening", vec![para("Before the plate.")]),
+                    plate(2, None),
+                    leaf(3, "Closing", vec![para("After the plate.")]),
+                ],
+                assets,
+                next_node_id: Some(4),
+                ..Default::default()
+            };
+            if replaced {
+                let id = AssetId("plate.svg".into());
+                work.replaced_asset_ids.insert(id.clone());
+                work.replaced_asset_source_hashes
+                    .insert(id, crate::sha256::sha256_hex(SOURCE));
+            }
+            let mut proj = Project::from_work(work);
+            proj.image_overrides.insert(
+                AssetId("plate.svg".into()),
+                ImageSpec {
+                    caption_override: Some("Captioned in Quire".into()),
+                    ..Default::default()
+                },
+            );
+            proj
+        };
+        let incoming = || {
+            let mut assets = AssetStore::default();
+            assets.insert("plate.svg", "image/svg+xml", SOURCE.to_vec());
+            Work {
+                tree: vec![
+                    leaf(10, "Opening", vec![para("Before the plate.")]),
+                    plate(11, Some("Captioned in Quire")),
+                    leaf(12, "Closing", vec![para("After the plate.")]),
+                ],
+                assets,
+                ..Default::default()
+            }
+        };
+        for (old_bytes, replaced) in [(SOURCE, false), (REPLACED, true)] {
+            let (staged, report) = plan(
+                &book(old_bytes, replaced),
+                incoming(),
+                ReplaceManuscriptStageOptions::default(),
+            );
+            let case = format!("replaced in Quire: {replaced}");
+            assert_eq!(report.matched_chapters, 3, "{case}: {report:?}");
+            assert!(report.removed_chapters.is_empty(), "{case}");
+            assert!(report.added_chapters.is_empty(), "{case}");
+            assert!(report.review_rows.is_empty(), "{case}");
+            assert_eq!(staged.incoming_work.tree[1].id, NodeId(2), "{case}");
+        }
+    }
+
+    #[test]
     fn lost_user_chapter_and_part_renames_are_reported_on_reimport() {
         let old_work = Work {
             metadata: WorkMetadata {

@@ -349,6 +349,59 @@ pub fn no_language() -> Project {
     Project::from_work(work)
 }
 
+/// A book with an untitled chapter that holds only a picture, captioned in Quire. Quire's own
+/// export writes that caption into the file, so the chapter comes back with caption text.
+pub fn untitled_picture_chapter() -> Project {
+    let mut assets = AssetStore::default();
+    let plate = assets.insert("frontispiece.png", "image/png", png(10, 14, [200, 180, 40]));
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "Untitled Plate".into(),
+            authors: vec!["Ada Lovelace".into()],
+            language: Some("en".into()),
+            identifier: None,
+        },
+        tree: vec![
+            node(
+                1,
+                NodeKind::Chapter,
+                "Opening",
+                vec![para(vec![text("Before the plate.")])],
+            ),
+            node(
+                2,
+                NodeKind::Chapter,
+                "",
+                vec![Block::Image {
+                    asset_id: plate.clone(),
+                    alt: "A frontispiece".into(),
+                    caption: None,
+                }],
+            ),
+            node(
+                3,
+                NodeKind::Chapter,
+                "Closing",
+                vec![para(vec![text("After the plate.")])],
+            ),
+        ],
+        assets,
+        source_page_direction: Some(PageDirection::Ltr),
+        source_writing_mode: Some(SourceWritingMode::HorizontalLtr),
+        next_node_id: Some(4),
+        ..Work::default()
+    };
+    let mut project = Project::from_work(work);
+    project.image_overrides.insert(
+        plate,
+        ImageSpec {
+            caption_override: Some("The frontispiece, captioned in Quire".into()),
+            ..ImageSpec::default()
+        },
+    );
+    project
+}
+
 pub const EVERY_FEATURE: &str = "every-feature";
 
 pub fn all() -> Vec<(&'static str, Project)> {
@@ -356,5 +409,6 @@ pub fn all() -> Vec<(&'static str, Project)> {
         (EVERY_FEATURE, every_feature()),
         ("right-to-left", right_to_left()),
         ("no-language", no_language()),
+        ("untitled-picture-chapter", untitled_picture_chapter()),
     ]
 }

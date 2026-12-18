@@ -151,7 +151,42 @@ fn img_hex_digest(
     Some(d)
 }
 
-/// Opening prose digest (falling back to image byte digests for image-only leaves).
+/// The digest of a picture as its manuscript carries it. A picture replaced in Quire keeps the
+/// digest of the bytes it replaced, so a picture-only leaf still matches its own source. The
+/// result stays out of `cache`, which the asset plan shares for current bytes.
+fn source_img_digest(
+    work: &Work,
+    aid: &AssetId,
+    cache: &mut HashMap<AssetId, String>,
+) -> Option<String> {
+    let source = work
+        .replaced_asset_source_hashes
+        .get(aid)
+        .filter(|_| work.replaced_asset_ids.contains(aid))
+        .map(|h| h.trim().to_ascii_lowercase())
+        .filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()));
+    source.or_else(|| img_hex_digest(work, aid, cache))
+}
+
+/// Whether a leaf holds pictures and no prose besides their captions. Such a leaf is known by its
+/// picture bytes alone (`DA-13` identity evidence): Quire's own export writes a caption set in
+/// Quire into the file as the caption, so the incoming copy has caption text the old leaf lacks.
+fn is_picture_only(blocks: &[Block]) -> bool {
+    fn walk(blocks: &[Block], seen_picture: &mut bool) -> bool {
+        blocks.iter().all(|b| match b {
+            Block::Image { .. } => {
+                *seen_picture = true;
+                true
+            }
+            Block::BlockQuote(inner) => walk(inner, seen_picture),
+            other => collapse_ws(&block_prose_text(other)).is_empty(),
+        })
+    }
+    let mut seen_picture = false;
+    walk(blocks, &mut seen_picture) && seen_picture
+}
+
+/// Opening prose digest, or the picture byte digests of a picture-only leaf.
 fn opening_content_fingerprint(
     node: &LiteraryNode,
     work: &Work,
@@ -166,7 +201,7 @@ fn opening_content_fingerprint(
         for b in blocks {
             match b {
                 Block::Image { asset_id, .. } => {
-                    if let Some(d) = img_hex_digest(work, asset_id, cache) {
+                    if let Some(d) = source_img_digest(work, asset_id, cache) {
                         buf.extend_from_slice(d.as_bytes());
                     }
                 }
@@ -175,19 +210,25 @@ fn opening_content_fingerprint(
             }
         }
     }
-    let text = node_opening_text(node, MAX_FINGERPRINT_CHARS);
-    if !text.is_empty() {
-        let mut buf = vec![b'P'];
-        buf.extend_from_slice(text.to_lowercase().as_bytes());
-        return Some(sha256_bytes(&buf));
+    if !is_picture_only(&node.blocks) {
+        let text = node_opening_text(node, MAX_FINGERPRINT_CHARS);
+        if !text.is_empty() {
+            let mut buf = vec![b'P'];
+            buf.extend_from_slice(text.to_lowercase().as_bytes());
+            return Some(sha256_bytes(&buf));
+        }
     }
     let mut buf = vec![b'I'];
     push_imgs(&node.blocks, work, cache, &mut buf);
     (buf.len() > 1).then(|| sha256_bytes(&buf))
 }
 
-/// Closing prose digest so opening-sentence edits still corroborate renumbered chapters.
+/// Closing prose digest so opening-sentence edits still corroborate renumbered chapters. A
+/// picture-only leaf has none, because its only text is captions.
 fn closing_content_fingerprint(node: &LiteraryNode) -> Option<[u8; 32]> {
+    if is_picture_only(&node.blocks) {
+        return None;
+    }
     let text = node_closing_text(node, MAX_FINGERPRINT_CHARS);
     if text.is_empty() {
         return None;
@@ -416,7 +457,8 @@ fn shared_prose_share(
     (2 * shared) as f64 / total as f64
 }
 
-/// Asset-ID-invariant SHA-256 digest of a leaf's normalized title and full block sequence.
+/// Asset-ID-invariant SHA-256 digest of a leaf's normalized title and full block sequence, leaving
+/// out the captions of a picture-only leaf.
 fn full_block_digest(
     node: &LiteraryNode,
     work: &Work,
@@ -424,6 +466,7 @@ fn full_block_digest(
 ) -> [u8; 32] {
     fn walk(
         blocks: &[Block],
+        with_captions: bool,
         work: &Work,
         cache: &mut HashMap<AssetId, String>,
         buf: &mut Vec<u8>,
@@ -437,14 +480,14 @@ fn full_block_digest(
                     if let Some(d) = img_hex_digest(work, asset_id, cache) {
                         buf.extend_from_slice(d.as_bytes());
                     }
-                    if let Some(cap) = caption {
+                    if let Some(cap) = caption.as_ref().filter(|_| with_captions) {
                         buf.push(0);
                         buf.extend_from_slice(normalize_heading_compare(cap).as_bytes());
                     }
                 }
                 Block::BlockQuote(inner) => {
                     buf.push(b'Q');
-                    walk(inner, work, cache, buf);
+                    walk(inner, with_captions, work, cache, buf);
                 }
                 Block::SceneBreak => buf.push(b'S'),
                 _ => {
@@ -461,7 +504,13 @@ fn full_block_digest(
     let title = normalize_heading_compare(&node.title);
     buf.extend_from_slice(&(title.len() as u64).to_le_bytes());
     buf.extend_from_slice(title.as_bytes());
-    walk(&node.blocks, work, cache, &mut buf);
+    walk(
+        &node.blocks,
+        !is_picture_only(&node.blocks),
+        work,
+        cache,
+        &mut buf,
+    );
     sha256_bytes(&buf)
 }
 
