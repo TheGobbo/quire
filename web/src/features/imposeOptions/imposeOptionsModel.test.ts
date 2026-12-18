@@ -115,18 +115,32 @@ describe('Impose Options Reset Defaults invariants', () => {
     }
   });
 
-  it('ignores non-reset ribbon/Signatures Map fields when checking at-defaults state', () => {
+  it('resets every setting a field of the dialog edits, and nothing else', () => {
+    const values = { ...defaultSpec(), paper_caliper_mm: bounds.paper_caliper_mm.default };
+    const edited = new Set<string>();
+    walkSectionFields(buildTestSections(), ({ field }) => {
+      const key = field.id.split('.')[0];
+      if (key in values) edited.add(key);
+    });
+    expect(new Set(Object.keys(buildImposeDialogResetPatch(bounds)))).toEqual(edited);
+    expect(buildImposeDialogResetPatch(bounds)).toMatchObject({
+      sheet_width_mm: bounds.sheet_width_mm.default,
+      sheet_height_mm: bounds.sheet_height_mm.default,
+      format: 'folio',
+      fold_marks: false,
+      trim_marks: false,
+      collation_marks: true,
+    });
+  });
+
+  it('ignores Signatures Map fields when checking at-defaults state', () => {
     const def = defaultSpec();
     const defCaliper = bounds.paper_caliper_mm.default;
     const mutated: ImpositionSpec = {
       ...def,
-      format: 'octavo',
-      sheet_width_mm: 420,
-      sheet_height_mm: 297,
-      fold_marks: true,
-      trim_marks: true,
-      collation_marks: false,
-      uniform_signatures: true,
+      uniform_signatures: !def.uniform_signatures,
+      balance_signatures: !def.balance_signatures,
+      blank_placement: 'all_at_front',
       front_flyleaves: 2,
       back_flyleaves: 2,
     };

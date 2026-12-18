@@ -416,9 +416,9 @@ describe('quire-core mirror parity', () => {
       `sheet_margin_mm: ${imposeReset.sheet_margin_mm}.0`,
     );
     expect(imposeDefault).toContain('source_rotation: SourceRotation::None');
-    expect(imposeDefault).toContain(
-      `spine_bounds_marks: ${imposeReset.spine_bounds_marks}`,
-    );
+    for (const key of ['fold_marks', 'trim_marks', 'collation_marks', 'spine_bounds_marks'] as const) {
+      expect(imposeDefault).toContain(`${key}: ${imposeReset[key]}`);
+    }
     expect(imposeDefault).toContain('mark_tone: MarkTone::Black');
     expect(imposeDefault).toContain('mark_line_style: MarkLineStyle::Solid');
     expect(buildSheetResetPatch(TEST_CONTRACT_BOUNDS.imposition).format).toBe('folio');
