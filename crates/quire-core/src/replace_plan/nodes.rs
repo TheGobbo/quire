@@ -266,6 +266,84 @@ fn opening_content_fingerprint(
     (buf.len() > 1).then(|| sha256_bytes(&buf))
 }
 
+fn picture_ids<'a>(blocks: &'a [Block], out: &mut Vec<&'a AssetId>) {
+    for b in blocks {
+        match b {
+            Block::Image { asset_id, .. } => out.push(asset_id),
+            Block::BlockQuote(inner) => picture_ids(inner, out),
+            _ => {}
+        }
+    }
+}
+
+/// Pairs still-unmatched picture-only leaves that show the same pixels: the Word export writes
+/// WebP pictures as PNG, so their bytes, and the opening digest of such a leaf, change. Only a
+/// leaf with a WebP picture on the old side and one with a PNG picture on the new side decode,
+/// and a pair needs a digest found once on each side.
+fn pair_picture_only_by_pixels(
+    bij: &mut Bijection,
+    (old_leaves, old_work): (&[&LiteraryNode], &Work),
+    (new_leaves, new_work): (&[&LiteraryNode], &Work),
+) {
+    fn candidates(
+        leaves: &[&LiteraryNode],
+        work: &Work,
+        mime: &str,
+        matched: impl Fn(usize) -> bool,
+    ) -> Vec<usize> {
+        (0..leaves.len())
+            .filter(|&i| !matched(i) && is_picture_only(&leaves[i].blocks))
+            .filter(|&i| {
+                let mut ids = Vec::new();
+                picture_ids(&leaves[i].blocks, &mut ids);
+                ids.iter().any(|id| {
+                    work.assets
+                        .get(id)
+                        .is_some_and(|a| a.mime.eq_ignore_ascii_case(mime))
+                })
+            })
+            .collect()
+    }
+    fn digests(leaves: &[&LiteraryNode], work: &Work, picked: &[usize]) -> Vec<Option<[u8; 32]>> {
+        let mut out = vec![None; leaves.len()];
+        for &i in picked {
+            let mut ids = Vec::new();
+            picture_ids(&leaves[i].blocks, &mut ids);
+            let mut buf = vec![b'X'];
+            for id in ids {
+                let Some(asset) = work.assets.get(id) else {
+                    continue;
+                };
+                let raster = ["image/webp", "image/png"]
+                    .iter()
+                    .any(|m| asset.mime.eq_ignore_ascii_case(m));
+                match raster
+                    .then(|| super::assets::pixels_digest(asset))
+                    .flatten()
+                {
+                    Some(d) => buf.extend_from_slice(&d),
+                    None => buf.extend_from_slice(&sha256_bytes(&asset.bytes)),
+                }
+            }
+            out[i] = Some(sha256_bytes(&buf));
+        }
+        out
+    }
+    let old_c = candidates(old_leaves, old_work, "image/webp", |i| {
+        bij.is_old_matched(i)
+    });
+    if old_c.is_empty() {
+        return;
+    }
+    let new_c = candidates(new_leaves, new_work, "image/png", |i| bij.is_new_matched(i));
+    if new_c.is_empty() {
+        return;
+    }
+    let old_d = digests(old_leaves, old_work, &old_c);
+    let new_d = digests(new_leaves, new_work, &new_c);
+    bij.pair_unique(&old_d, &new_d, |d| *d);
+}
+
 /// Closing prose digest so opening-sentence edits still corroborate renumbered chapters. A
 /// picture-only leaf has none, because its only text is captions.
 fn closing_content_fingerprint(node: &LiteraryNode) -> Option<[u8; 32]> {
@@ -801,6 +879,11 @@ pub(crate) fn plan_nodes(
         });
         leaf_bij.pair_unique(&old_k, &new_k, |k| k.1.filter(|d| unique_open.contains(d)));
         leaf_bij.pair_unique(&old_k, &new_k, |k| k.2.filter(|d| unique_close.contains(d)));
+        pair_picture_only_by_pixels(
+            &mut leaf_bij,
+            (&old_leaves, old_work),
+            (&new_leaves, incoming),
+        );
 
         let old_leaf_titles: Vec<Option<&str>> = old_k.iter().map(|k| k.0.as_deref()).collect();
         let new_leaf_titles: Vec<Option<&str>> = new_k.iter().map(|k| k.0.as_deref()).collect();
