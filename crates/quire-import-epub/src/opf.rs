@@ -43,7 +43,7 @@ const MAX_METADATA_AUTHORS: usize = 256;
 
 /// Appends `src` into `dst` while filtering invisible junk, collapsing repeated prose whitespace
 /// runs into a single ASCII space (typographic spaces such as NBSP stay, as in
-/// [`is_collapsible_ws`]), suppressing leading whitespace, and capping output at
+/// [`is_collapsible_ws`]), suppressing leading whitespace of every kind, and capping output at
 /// `max_bytes`. Keeps OPF metadata and NCX/Nav `<text>` collection strictly O(n) with zero
 /// quadratic re-collapse scans even across alternating whitespace/content chunks.
 fn push_bounded_collapsed_ws(dst: &mut String, src: &str, max_bytes: usize) {
@@ -51,11 +51,11 @@ fn push_bounded_collapsed_ws(dst: &mut String, src: &str, max_bytes: usize) {
         return;
     }
     for ch in src.chars() {
-        if is_invisible_junk(ch) {
+        if is_invisible_junk(ch) || (dst.is_empty() && ch.is_whitespace()) {
             continue;
         }
         if is_collapsible_ws(ch) {
-            if !dst.is_empty() && !dst.ends_with(' ') {
+            if !dst.ends_with(' ') {
                 if dst.len() >= max_bytes {
                     return;
                 }
