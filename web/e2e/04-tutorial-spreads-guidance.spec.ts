@@ -574,6 +574,12 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     const guideRing = page.getByTestId('tutorial-ring');
     await expect(guideRing).toHaveCSS('box-shadow', /inset/);
     await page.getByTestId('ribbon-compile-book').click();
+    // Before Next: the canvas turns to the first numbered page and marks its folio there. The
+    // note beside the mark leaves every control reachable.
+    const folioMark = page.locator('[data-canvas-page] [data-change-cue="folio"]');
+    await expect(folioMark).toBeVisible();
+    await expect(folioMark.locator('[data-change-note]')).toContainText('Page number, now here.');
+    await expectLayoutClean(page, 'step 4 folio mark');
     await expectTutorialStepDone(page, 4);
     await expect(studio).toHaveAttribute('data-quire-compile-state', 'ready');
     // Bottom outer moves the folio without changing the page count.

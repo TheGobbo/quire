@@ -14,6 +14,7 @@ import {
   X,
 } from '@/ui/icons';
 import { TutorialRemoval } from '@/features/landing/TutorialRemoval';
+import type { EndingMove } from './changeCues';
 import type { QuoteExample } from './editEvidence';
 import { SAMPLE_MANIFEST, type SampleManifest } from './manifest';
 import { OrientationCard, type Orientation } from './Orientation';
@@ -85,6 +86,8 @@ export interface GuideState {
   isolatedPages?: readonly number[];
   sewingSide?: number | null;
   endings?: ReturnType<typeof changedEndings>;
+  /** Where the chapter the learner was looking at ends after Tighten. */
+  endingMove?: EndingMove;
   tuneChapter?: Pick<ChapterMetrics, 'node_id' | 'title'>;
   spacingSeen?: boolean;
   practice?: ParagraphPractice['phase'];
@@ -232,7 +235,7 @@ function LessonResult({ state, compact = false, strip = false, actions }: {
   const { result, quotes, breaks, isolatedPages } = state;
   if (!result) return null;
   const spacing = result === 'tutorial.result.endings';
-  const { endings, tuneChapter, spacingSeen } = state;
+  const { endings, endingMove: move, tuneChapter, spacingSeen } = state;
   const replay = spacing ? actions.showOverrides : result === 'tutorial.result.break' ? actions.showLines : undefined;
   const replayLabel = spacing ? t('inspector.tab.overrides') : t('tutorial.showLines');
   const changedQuotes = result === 'tutorial.result.quotes' && quotes;
@@ -252,6 +255,13 @@ function LessonResult({ state, compact = false, strip = false, actions }: {
         <>
           {endings ? <span><strong>{t('tutorial.endings.count', { before: endings.before, after: endings.after })}</strong></span>
             : <span>{summary}</span>}
+          {endings && move && (
+            <span data-testid="tutorial-ending-move" data-q-tip={move.blank ? t('tutorial.endings.blankTip') : undefined}>
+              {t(move.blank ? 'tutorial.endings.movedBlank' : 'tutorial.endings.moved', {
+                chapter: t('tutorial.literal', { text: move.chapter }), to: move.to, from: move.from,
+              })}
+            </span>
+          )}
           {tuneChapter && <span>{t('tutorial.endings.tune', {
             action: t('inspector.overrideTune'), chapter: t('tutorial.literal', { text: tuneChapter.title }),
           })}</span>}

@@ -41,6 +41,7 @@ import type {
 import { QuickFindBar } from '@/features/editReview/QuickFindBar';
 import { detectVisitorPlatform } from '@/features/panels/visitorPlatform';
 import type { ParagraphPractice } from '@/features/tutorial/useParagraphPractice';
+import { TextChangeMarks } from '@/features/tutorial/TextChangeMarks';
 import { type MessageKey, numberFormat, type Translate, useI18n } from '@/i18n';
 import { blockEnd, firstBlock } from '@/state/store/chapterWindow';
 import { remapDeletedBlockKey } from '@/state/store/runtimeHelpers';
@@ -1111,6 +1112,7 @@ const BlockCard = memo(function BlockCard({
             } ${isPreformatted ? styles.msPre : ''}`}
             dir={bookDir}
             data-align={alignAttr(block.align)}
+            data-block-prose=""
             data-testid={`block-prose-${nodeId}-${block.index}`}
             onClick={() => {
               const sel = window.getSelection();
@@ -1803,7 +1805,7 @@ export function TextEditView({
         data-testid="text-edit-scroll"
         onScroll={handleStageScroll}
       >
-        <div className={styles.editorContainer} data-testid="manuscript-column">
+        <div className={`${styles.editorContainer} ${styles.manuscriptColumn}`} data-testid="manuscript-column">
           {chapterStart > 0 && (
             <QButton variant="secondary" size="sm" testId="btn-load-earlier-blocks" onClick={() => void loadMoreBlocks('before')}>
               {t('edit.loadEarlierBlocks')} ({formatNumber(chapterStart, 0)})
@@ -1885,6 +1887,7 @@ export function TextEditView({
               {t('edit.loadMoreBlocks')} ({formatNumber(blockEnd(activeChapter), 0)}/{formatNumber(activeChapter.total_blocks, 0)})
             </QButton>
           )}
+          <TextChangeMarks nodeId={activeChapter.node_id} />
         </div>
       </div>
     </div>

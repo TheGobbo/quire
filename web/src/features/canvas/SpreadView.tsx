@@ -56,6 +56,7 @@ import {
   usePillMoreSheet,
   ZoomControls,
 } from './CanvasPill';
+import { ChangeMarks } from '@/features/tutorial/ChangeMarks';
 import { BreakWash } from './BreakWash';
 import { PdfDocumentError, PdfPageCanvas, usePdfDocument, usePdfPageSize } from './PdfPageCanvas';
 import { PdfPreviewNotice } from './PdfPreviewNotice';
@@ -250,6 +251,7 @@ const SpreadBook = memo(function SpreadBook({
         style={{ width: pw, height: ph }}
         data-testid={pageTestId(p)}
         data-canvas-page={p}
+        data-page-side={side}
         onDoubleClick={onPageDoubleClick ? () => onPageDoubleClick(p) : undefined}
       >
         {scale > 0 && renderPage(p, scale)}
@@ -544,6 +546,16 @@ function specialPageDesignTarget(
   return { kind: 'title_page' };
 }
 
+/** Screen-only marks on a painted page: the widow and orphan wash, and the tutorial's change marks. */
+function PageMarks({ page }: { page: number }) {
+  return (
+    <>
+      <BreakWash page={page} />
+      <ChangeMarks page={page} />
+    </>
+  );
+}
+
 function CompiledSpread({
   doc, numPages, skippedImagePages, missingResource, reload, markBreaks,
 }: {
@@ -646,7 +658,7 @@ function CompiledSpread({
         scale={s}
         maxWidth={Math.round(pageSize.width * s)}
         maxHeight={Math.round(pageSize.height * s)}
-        overlay={BreakWash}
+        overlay={PageMarks}
       />
     ),
     [doc, pageSize, reload],

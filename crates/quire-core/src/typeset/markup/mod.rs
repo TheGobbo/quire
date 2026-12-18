@@ -561,6 +561,9 @@ pub(crate) fn generate_typst_source_with_options(
   else {{ "" }}
 }}
 
+// Prints the folio `p` with one `<quire-folio>` record, which diagnostics read to locate it.
+#let quire-folio(p) = [#metadata(str(p))<quire-folio>#p]
+
 // Fits a running head on one line of its column: a slightly long head shrinks down to 85%;
 // a longer one is truncated with an ellipsis and records `<quire-head-truncated>`.
 #let quire-fit-head(render, body) = layout(region => {{
@@ -1457,7 +1460,7 @@ fn build_header_snippet(
     if !l.running_headers {
         return if l.page_number_position == PageNumberPosition::TopOuter {
             format!(
-                "set text(size: 8.5pt)\n    if calc.even(p) {{ align({even_outer})[#p] }} else {{ align({odd_outer})[#p] }}"
+                "set text(size: 8.5pt)\n    if calc.even(p) {{ align({even_outer})[#quire-folio(p)] }} else {{ align({odd_outer})[#quire-folio(p)] }}"
             )
         } else {
             String::new()
@@ -1502,7 +1505,7 @@ fn build_header_snippet(
     let suppress_part_intro_guard = if l.running_head_recto != RunningHeadRecto::Book {
         if l.page_number_position == PageNumberPosition::TopOuter {
             format!(
-                "if quire-is-part-intro-page(pg) {{ set text(size: 8.5pt); if calc.even(p) {{ align({even_outer})[#p] }} else {{ align({odd_outer})[#p] }}; return }}\n    "
+                "if quire-is-part-intro-page(pg) {{ set text(size: 8.5pt); if calc.even(p) {{ align({even_outer})[#quire-folio(p)] }} else {{ align({odd_outer})[#quire-folio(p)] }}; return }}\n    "
             )
         } else {
             "if quire-is-part-intro-page(pg) { return }\n    ".to_string()
@@ -1516,14 +1519,14 @@ fn build_header_snippet(
         let even_folio_first = (even_outer == "left") != rtl_text;
         let odd_folio_first = (odd_outer == "left") != rtl_text;
         let even_row = if even_folio_first {
-            format!("grid(columns: (auto, 1fr), [#p], align({even_inner})[#{verso}])")
+            format!("grid(columns: (auto, 1fr), [#quire-folio(p)], align({even_inner})[#{verso}])")
         } else {
-            format!("grid(columns: (1fr, auto), align({even_inner})[#{verso}], [#p])")
+            format!("grid(columns: (1fr, auto), align({even_inner})[#{verso}], [#quire-folio(p)])")
         };
         let odd_row = if odd_folio_first {
-            format!("grid(columns: (auto, 1fr), [#p], align({odd_inner})[#{recto}])")
+            format!("grid(columns: (auto, 1fr), [#quire-folio(p)], align({odd_inner})[#{recto}])")
         } else {
-            format!("grid(columns: (1fr, auto), align({odd_inner})[#{recto}], [#p])")
+            format!("grid(columns: (1fr, auto), align({odd_inner})[#{recto}], [#quire-folio(p)])")
         };
         format!(
             r#"{suppress_part_intro_guard}set text(size: {size}pt)
@@ -1555,13 +1558,13 @@ pub(super) fn build_footer_snippet(l: &LayoutSpec) -> String {
     };
     match l.page_number_position {
         PageNumberPosition::BottomCenter => {
-            "set text(size: 8.5pt)\n    align(center)[#p]".to_string()
+            "set text(size: 8.5pt)\n    align(center)[#quire-folio(p)]".to_string()
         }
         PageNumberPosition::BottomOuter => format!(
-            "set text(size: 8.5pt)\n    if calc.even(p) {{ align({even_outer})[#p] }} else {{ align({odd_outer})[#p] }}"
+            "set text(size: 8.5pt)\n    if calc.even(p) {{ align({even_outer})[#quire-folio(p)] }} else {{ align({odd_outer})[#quire-folio(p)] }}"
         ),
         PageNumberPosition::TopOuter => {
-            "if not quire-footer-only-page(pg) { return }\n    set text(size: 8.5pt)\n    align(center)[#p]"
+            "if not quire-footer-only-page(pg) { return }\n    set text(size: 8.5pt)\n    align(center)[#quire-folio(p)]"
                 .to_string()
         }
     }
