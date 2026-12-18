@@ -65,10 +65,10 @@ export { isDialogPlaceholder } from './dialogFocus';
 export { useTopLayer } from './topLayer';
 export {
   boxAround,
-  sameBox,
-  sameBoxes,
+  type TrackedBaseOptions,
   type TrackedBox,
   type TrackedIgnore,
+  type TrackedMeasurement,
   type TrackedRectOptions,
   type TrackedRectsOptions,
   useTrackedRect,
