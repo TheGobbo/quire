@@ -20,6 +20,7 @@ import {
   warningActionsFor,
   warningChapter,
 } from '@/features/panels/inspectorWarnings';
+import { printerCheckWarning, usePrinterCheckPolish } from '@/features/panels/printerCheckPolish';
 import { useImposeOptionsSpotlight, useRibbonSpotlight } from '@/features/ribbon/useRibbonSpotlight';
 import { useTutorialSpacing } from '@/features/tutorial/TutorialRuntime';
 import { useI18n } from '@/i18n';
@@ -319,6 +320,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     return { pages: oversize.pages, target: targetPages };
   }, [oversize]);
 
+  const printerCheckPolish = usePrinterCheckPolish();
   const extraWarnings = useMemo<InspectorWarning[]>(() => {
     const out: InspectorWarning[] = [];
     if (oversizeInfo) {
@@ -333,8 +335,14 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     }
     const excluded = selectedExclusionWarning(structure, selectedNodeId, i18n);
     if (excluded) out.push(excluded);
+    // polish candidate: printer-check (`printerCheckPolish.ts`).
+    const printerCheck = printerCheckWarning(printerCheckPolish, volumeSettings?.imposition);
+    if (printerCheck) out.push(printerCheck);
     return out;
-  }, [oversizeInfo, activeVolumeId, selectedNodeId, structure, i18n, t, formatNumber]);
+  }, [
+    oversizeInfo, activeVolumeId, selectedNodeId, structure, i18n, t, formatNumber,
+    printerCheckPolish, volumeSettings?.imposition,
+  ]);
 
   const allWarnings = useMemo(
     () =>

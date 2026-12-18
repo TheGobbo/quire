@@ -1,6 +1,6 @@
 import { type ReactNode, useId } from 'react';
 import { formatStructuredWarningAtPage } from '@/client/humanizeError';
-import { exportFileLine, pageSizeLabel, printFold, printPaper, printSides } from '@/features/printSummary';
+import { exportFileLine, pageSizeLabel, printFold, printMm, printPaper, printSides } from '@/features/printSummary';
 import { useImposeOptionsSpotlight } from '@/features/ribbon/useRibbonSpotlight';
 import { useI18n } from '@/i18n';
 import { preflightSources, printPreflight } from './printPreflight';
@@ -9,6 +9,7 @@ import { QBadge, QButton, QDialog } from '@/ui';
 import studioStyles from '@/components/studio.module.css';
 import styles from './ExportPreflightDialog.module.css';
 import { blocksPrint, imageWarningHint, isOversizedImage } from './inspectorWarnings';
+import { PRINTER_CHECK_COPY, PRINTER_CHECK_SELECTOR, printerNotChecked, usePrinterCheckPolish } from './printerCheckPolish';
 
 /**
  * The last check before a PDF download. Print Sheets PDF always opens it, to confirm the print
@@ -21,6 +22,7 @@ export function ExportPreflightDialog() {
   const { t, tp, formatNumber } = i18n;
   const rowId = useId();
   const showImposeControl = useImposeOptionsSpotlight();
+  const printerCheck = usePrinterCheckPolish();
   const sources = useStudioShallow((s) => ({
     ...preflightSources(s),
     exportPreflight: s.exportPreflight,
@@ -89,7 +91,10 @@ export function ExportPreflightDialog() {
   );
   // Each Change opens Impose & Sewing Options on the section that holds its setting. Only the
   // whole sheets PDF comes back here after they close.
-  const choice = (row: string, label: string, value: string, selector: string) => (
+  const choice = (
+    row: string, label: string, value: string, selector: string,
+    { button = t('preflight.change'), beacon = label }: { button?: string; beacon?: string } = {},
+  ) => (
     <>
       <dt id={`${rowId}-${row}`}>{label}</dt>
       <dd>
@@ -102,14 +107,28 @@ export function ExportPreflightDialog() {
             ariaDescribedBy={`${rowId}-${row}`}
             onClick={() => {
               cancelExportPreflight();
-              showImposeControl(selector, label, { returnToPrintCheck: true });
+              showImposeControl(selector, beacon, { returnToPrintCheck: true });
             }}
           >
-            {t('preflight.change')}
+            {button}
           </QButton>
         )}
       </dd>
     </>
+  );
+
+  // polish candidate: printer-check (`printerCheckPolish.ts`). `b`, `c` and `d` add the Printer
+  // row; `b` also warns at the top of the body while the printer is unchecked.
+  const unchecked = printerNotChecked(imposition);
+  const printerRow = imposition && printerCheck && choice(
+    'printer',
+    PRINTER_CHECK_COPY.label,
+    unchecked ? PRINTER_CHECK_COPY.unchecked : PRINTER_CHECK_COPY.summary(
+      `${printMm(formatNumber, imposition.print_offset_x_mm)} / ${printMm(formatNumber, imposition.print_offset_y_mm)}`,
+      `${printMm(formatNumber, imposition.back_offset_x_mm)} / ${printMm(formatNumber, imposition.back_offset_y_mm)}`,
+    ),
+    PRINTER_CHECK_SELECTOR,
+    { button: unchecked ? PRINTER_CHECK_COPY.button : undefined, beacon: t('impose.printOffsetX') },
   );
 
   return (
@@ -164,6 +183,15 @@ export function ExportPreflightDialog() {
       }
     >
       <div className={styles.body}>
+        {printerCheck === 'b' && unchecked && (
+          <p
+            role="note"
+            data-testid="preflight-printer-check"
+            className={`${studioStyles.optHint} ${studioStyles.optHintWarn}`}
+          >
+            {PRINTER_CHECK_COPY.warn}
+          </p>
+        )}
         {blocked && (
           <section className={styles.section} data-testid="preflight-problems">
             {head(t('preflight.fixFirst'), gist.length === 0 && scope)}
@@ -197,6 +225,7 @@ export function ExportPreflightDialog() {
               {choice('sides', t('preflight.sides'), printSides(t, imposition), '[data-testid="select-duplex-mode-dialog"]')}
               {choice('paper', t('preflight.paper'), printPaper(i18n, imposition), '[data-testid="select-sheet-preset-dialog"]')}
               {choice('fold', t('impose.format'), printFold(t, imposition), '[data-testid="select-impose-format-dialog"]')}
+              {printerRow}
             </dl>
             <p className={styles.quiet}>{t('preflight.printerNote')}</p>
           </section>
