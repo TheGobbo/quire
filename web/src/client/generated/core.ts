@@ -1941,7 +1941,11 @@ export type PresetLayoutSpec = { trim_width_mm: number, trim_height_mm: number, 
  */
 page_size: PageSizeMode, font_family: string, font_size_pt: number, leading_pt: number, indent_em: number, chapter_start: ChapterStart, chapter_break_space_mm: number, chapter_top_space_mm: number, chapter_heading_style: ChapterHeadingStyle, chapter_heading_font?: string | null, monospace_font?: string | null, chapter_title_size_pt: number, chapter_title_case: TextCase, chapter_title_tracking_em: number, accent_color?: string | null, accent_targets: PresetAccentTargets, chapter_label_mode: ChapterLabelMode, chapter_label_text?: string | null, opening_lead_in: OpeningLeadIn, opening_lead_in_words: number, opening_lead_in_style: OpeningLeadInStyle, chapter_ornament_gap_mm: number, chapter_after_space_mm: number, chapter_heading_ornament_asset?: PresetAssetRef | null, chapter_heading_ornament_position: ChapterHeadingOrnamentPosition, chapter_heading_ornament_height_mm: number, chapter_heading_ornament_opacity: number, include_title_page: boolean, include_end_page: boolean, justify: boolean, hyphenate: boolean, widow_orphan_control: boolean, running_headers: boolean, page_number_position: PageNumberPosition, running_head_size_pt: number, running_head_case: TextCase, running_head_italic: boolean, running_head_tracking_em: number, running_head_recto: RunningHeadRecto, scene_break_glyph: string, scene_break_asset?: PresetAssetRef | null, scene_break_height_mm: number, drop_cap: PresetDropCapSpec, title_page_framing?: PresetPageArtworkFraming | null, end_page_framing?: PresetPageArtworkFraming | null, };
 
-export type PresetImpositionSpec = { sheet_width_mm: number, sheet_height_mm: number, format: ImpositionFormat, sheets_per_signature: number, balance_signatures: boolean, uniform_signatures: boolean, flip_edge: FlipEdge, duplex_mode: DuplexMode, reverse_manual_backs: boolean, creep_mm: number, creep_mode: CreepMode, back_offset_x_mm: number, back_offset_y_mm: number, print_offset_x_mm: number, print_offset_y_mm: number, sheet_margin_mm: number, scaling_mode: ScalingMode, page_positioning: PagePositioning, fold_marks: boolean, trim_marks: boolean, collation_marks: boolean, spine_bounds_marks: boolean, mark_tone: MarkTone, mark_line_style: MarkLineStyle, sewing_marks: SewingMarksSpec, blank_placement: BlankPlacement, front_flyleaves: number, back_flyleaves: number, };
+export type PresetImpositionSpec = { sheet_width_mm: number, sheet_height_mm: number, format: ImpositionFormat, sheets_per_signature: number, balance_signatures: boolean, uniform_signatures: boolean, flip_edge: FlipEdge, duplex_mode: DuplexMode, reverse_manual_backs: boolean, creep_mm: number, creep_mode: CreepMode, 
+/**
+ * The print offsets stay in the file for older readers. Applying a preset never uses them.
+ */
+back_offset_x_mm: number, back_offset_y_mm: number, print_offset_x_mm: number, print_offset_y_mm: number, sheet_margin_mm: number, scaling_mode: ScalingMode, page_positioning: PagePositioning, fold_marks: boolean, trim_marks: boolean, collation_marks: boolean, spine_bounds_marks: boolean, mark_tone: MarkTone, mark_line_style: MarkLineStyle, sewing_marks: SewingMarksSpec, blank_placement: BlankPlacement, front_flyleaves: number, back_flyleaves: number, };
 
 export type CraftPreset = { schema_version: number, quire_version: string, name: string, description?: string | null, layout: PresetLayoutSpec, toc: PresetTocConfig, imposition: PresetImpositionSpec, paper_caliper_mm: number, direction?: PresetDirectionSpec | null, };
 
@@ -1983,7 +1987,11 @@ source_rotation?: SourceRotation | null,
 /**
  * Whether Title, End, divider or added-page artwork keeps a framing the preset does not replace.
  */
-artwork_framing: boolean, };
+artwork_framing: boolean, 
+/**
+ * Whether the book keeps its own printer check and print offsets. A preset never applies them.
+ */
+printer_calibration: boolean, };
 
 export type ApplyPresetArgs = { 
 /**

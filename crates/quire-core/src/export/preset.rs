@@ -664,6 +664,7 @@ pub struct PresetImpositionSpec {
     pub creep_mm: f64,
     #[serde(deserialize_with = "de_creep_mode")]
     pub creep_mode: CreepMode,
+    /// The print offsets stay in the file for older readers. Applying a preset never uses them.
     pub back_offset_x_mm: f64,
     pub back_offset_y_mm: f64,
     pub print_offset_x_mm: f64,
@@ -861,6 +862,8 @@ pub struct PresetKeptSettings {
     pub source_rotation: Option<SourceRotation>,
     /// Whether Title, End, divider or added-page artwork keeps a framing the preset does not replace.
     pub artwork_framing: bool,
+    /// Whether the book keeps its own printer check and print offsets. A preset never applies them.
+    pub printer_calibration: bool,
 }
 
 impl PresetKeptSettings {
@@ -882,11 +885,13 @@ impl PresetKeptSettings {
                         .added_pages
                         .iter()
                         .any(|page| !page.framing.is_default())),
+            printer_calibration: imposition.printer_checked || imposition.is_calibrated(),
         };
         (kept.custom_signatures.is_some()
             || kept.page_range.is_some()
             || kept.source_rotation.is_some()
-            || kept.artwork_framing)
+            || kept.artwork_framing
+            || kept.printer_calibration)
             .then_some(kept)
     }
 }
@@ -1238,7 +1243,8 @@ fn resolve_preset_asset_ref(
 }
 
 fn apply_imposition_from_preset(target: &mut ImpositionSpec, preset_imp: &PresetImpositionSpec) {
-    // Leave the book's page range, custom signatures and source rotation untouched.
+    // Leave the book's page range, custom signatures and source rotation untouched, and its
+    // printer calibration: a preset's offsets were measured on someone else's printer.
     let before = target.clone();
     target.sheet_width_mm = preset_imp.sheet_width_mm;
     target.sheet_height_mm = preset_imp.sheet_height_mm;
@@ -1251,10 +1257,6 @@ fn apply_imposition_from_preset(target: &mut ImpositionSpec, preset_imp: &Preset
     target.reverse_manual_backs = preset_imp.reverse_manual_backs;
     target.creep_mm = preset_imp.creep_mm;
     target.creep_mode = preset_imp.creep_mode;
-    target.back_offset_x_mm = preset_imp.back_offset_x_mm;
-    target.back_offset_y_mm = preset_imp.back_offset_y_mm;
-    target.print_offset_x_mm = preset_imp.print_offset_x_mm;
-    target.print_offset_y_mm = preset_imp.print_offset_y_mm;
     target.sheet_margin_mm = preset_imp.sheet_margin_mm;
     target.scaling_mode = preset_imp.scaling_mode;
     target.page_positioning = preset_imp.page_positioning;
@@ -1268,8 +1270,7 @@ fn apply_imposition_from_preset(target: &mut ImpositionSpec, preset_imp: &Preset
     target.blank_placement = preset_imp.blank_placement;
     target.front_flyleaves = preset_imp.front_flyleaves;
     target.back_flyleaves = preset_imp.back_flyleaves;
-    // A preset's offsets were measured on its own sheet.
-    target.record_calibration(&before, true);
+    target.record_calibration(&before, false);
 }
 
 fn trimmed(value: &Option<String>) -> Option<String> {
@@ -1498,6 +1499,20 @@ fn validate_preset_caliper(mm: f64) -> Result<(), SessionError> {
     Ok(())
 }
 
+/// Apply never uses a preset's print offsets, but a file whose offsets are out of range is still
+/// refused, on inspection and on Apply alike.
+fn validate_preset_offsets(imp: &PresetImpositionSpec) -> Result<(), SessionError> {
+    ImpositionSpec {
+        back_offset_x_mm: imp.back_offset_x_mm,
+        back_offset_y_mm: imp.back_offset_y_mm,
+        print_offset_x_mm: imp.print_offset_x_mm,
+        print_offset_y_mm: imp.print_offset_y_mm,
+        ..Default::default()
+    }
+    .validate()?;
+    Ok(())
+}
+
 // Warn before Apply about settings that decode to a fallback. Asset checks need the target book.
 fn decode_recipe(json: &str, is_pdf: bool) -> Result<PresetInspection, SessionError> {
     let (preset, unknown) = collect_unknown_preset_enums(|| parse_craft_preset(json, is_pdf));
@@ -1547,6 +1562,7 @@ pub(crate) fn inspect_craft_preset(
     let mut inspection = decode_recipe(json, is_pdf)?;
     let preset = &mut inspection.preset;
     validate_preset_caliper(preset.paper_caliper_mm)?;
+    validate_preset_offsets(&preset.imposition)?;
     let layout = if is_pdf {
         None
     } else {
@@ -1592,6 +1608,7 @@ pub(crate) fn prepare_preset_application(
         mut structured_warnings,
         ..
     } = decode_recipe(&args.preset_json, is_pdf)?;
+    validate_preset_offsets(&preset.imposition)?;
     let mut omitted_warnings = 0usize;
 
     let opt_in_direction = if args.apply_direction {
@@ -2070,6 +2087,7 @@ mod tests {
                         page_range: on(1).then(|| "1-2".into()),
                         source_rotation: (pdf && on(2)).then_some(SourceRotation::Cw90),
                         artwork_framing: on(4) || on(5) || (on(3) && !reframes),
+                        printer_calibration: false,
                     };
                     let any = on(0) || on(1) || (pdf && on(2)) || kept.artwork_framing;
                     let kept: Vec<_> = any.then_some(kept).into_iter().collect();
@@ -3208,7 +3226,7 @@ mod tests {
     }
 
     #[test]
-    fn print_correction_travels_with_presets_and_older_presets_load_without_it() {
+    fn presets_still_write_the_print_correction_and_older_presets_load_without_it() {
         let source = ImpositionSpec {
             print_offset_x_mm: 1.5,
             print_offset_y_mm: -0.5,
@@ -3216,11 +3234,7 @@ mod tests {
             ..Default::default()
         };
         let mut json = serde_json::to_value(PresetImpositionSpec::from(&source)).unwrap();
-        let mut target = ImpositionSpec::default();
-        apply_imposition_from_preset(&mut target, &serde_json::from_value(json.clone()).unwrap());
-        assert_eq!(target.side_offset_mm(false), (1.5, -0.5));
-        assert_eq!(target.side_offset_mm(true), source.side_offset_mm(true));
-
+        assert_eq!(json["print_offset_x_mm"], 1.5, "older readers apply it");
         for key in ["print_offset_x_mm", "print_offset_y_mm"] {
             json.as_object_mut().unwrap().remove(key);
         }
@@ -3230,5 +3244,105 @@ mod tests {
             (0.0, 0.0)
         );
         assert_eq!(older.back_offset_x_mm, 0.75);
+    }
+
+    /// A preset comes from someone else's printer. It never changes the book's calibration, and
+    /// every book with a calibration of its own reports it kept.
+    #[test]
+    fn a_preset_never_changes_the_printer_calibration_and_reports_it_kept() {
+        use crate::command::{CoreCommand, CoreOutput};
+
+        let mut source = session_from_project(&make_two_volume_project());
+        source
+            .set_imposition(
+                1,
+                crate::session::ImpositionPatch {
+                    print_offset_x_mm: Some(1.5),
+                    print_offset_y_mm: Some(-0.5),
+                    back_offset_x_mm: Some(0.75),
+                    back_offset_y_mm: Some(0.25),
+                    printer_checked: Some(true),
+                    format: Some(ImpositionFormat::Quarto),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let preset_json = source
+            .export_preset(&ExportPresetArgs::default())
+            .unwrap()
+            .preset_json;
+        for checked in [false, true] {
+            for offsets in [[0.0; 4], [-0.25, 0.5, -1.0, 2.0]] {
+                let mut project = make_two_volume_project();
+                for book in &mut project.volumes {
+                    let imp = &mut book.imposition;
+                    [
+                        imp.print_offset_x_mm,
+                        imp.print_offset_y_mm,
+                        imp.back_offset_x_mm,
+                        imp.back_offset_y_mm,
+                    ] = offsets;
+                    imp.printer_checked = checked;
+                }
+                let mut session = session_from_project(&project);
+                let before = session.project().unwrap().volumes.clone();
+                let case = format!("checked={checked} offsets={offsets:?}");
+                let keeps = checked || offsets != [0.0; 4];
+
+                let CoreOutput::PresetInspected(inspected) = session
+                    .execute(CoreCommand::InspectPreset(InspectPresetArgs {
+                        preset_json: preset_json.clone(),
+                    }))
+                    .unwrap()
+                else {
+                    panic!("inspect_preset returned another output");
+                };
+                let applied = session
+                    .apply_preset(&ApplyPresetArgs {
+                        preset_json: preset_json.clone(),
+                        volume_id: None,
+                        apply_direction: false,
+                    })
+                    .unwrap();
+                for kept in [&inspected.kept, &applied.kept] {
+                    let calibrated: Vec<_> = kept
+                        .iter()
+                        .filter(|book| book.printer_calibration)
+                        .map(|book| book.volume_id)
+                        .collect();
+                    let expected: Vec<_> = if keeps {
+                        before.iter().map(|book| book.id).collect()
+                    } else {
+                        Vec::new()
+                    };
+                    assert_eq!(calibrated, expected, "kept {case}");
+                }
+                for book in &before {
+                    let after = &session
+                        .project()
+                        .unwrap()
+                        .volume(book.id)
+                        .unwrap()
+                        .imposition;
+                    assert_eq!(after.format, ImpositionFormat::Quarto, "applied {case}");
+                    let calibration = |imp: &ImpositionSpec| {
+                        (
+                            [
+                                imp.print_offset_x_mm,
+                                imp.print_offset_y_mm,
+                                imp.back_offset_x_mm,
+                                imp.back_offset_y_mm,
+                            ],
+                            imp.printer_checked,
+                        )
+                    };
+                    assert_eq!(
+                        calibration(after),
+                        calibration(&book.imposition),
+                        "calibration {case}"
+                    );
+                }
+            }
+        }
     }
 }

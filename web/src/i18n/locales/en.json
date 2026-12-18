@@ -2814,6 +2814,7 @@
   "preset.replaceHint": "Omitted settings will use Quire defaults.",
   "preset.keptHeading": "Kept from the book",
   "preset.keptFraming": "Page artwork framing",
+  "preset.keptPrinter": "Printer check: Paper middle and Back",
   "preset.targetScopeHeading": "Target Volumes",
   "preset.applyScopeAll": "All Volumes",
   "preset.applyScopeVolume": "Single Volume",

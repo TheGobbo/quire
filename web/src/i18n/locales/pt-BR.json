@@ -2814,6 +2814,7 @@
   "preset.replaceHint": "Os ajustes omitidos usarão os valores padrão do Quire.",
   "preset.keptHeading": "Mantido do livro",
   "preset.keptFraming": "Enquadramento da arte de página",
+  "preset.keptPrinter": "Teste da impressora: Meio do papel e Verso",
   "preset.targetScopeHeading": "Volumes de destino",
   "preset.applyScopeAll": "Todos os volumes",
   "preset.applyScopeVolume": "Volume único",
