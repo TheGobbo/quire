@@ -644,7 +644,7 @@ impl Default for ImpositionSpec {
             balance_signatures: true,
             uniform_signatures: false,
             custom_signatures: None,
-            flip_edge: FlipEdge::ShortEdge,
+            flip_edge: FlipEdge::LongEdge,
             duplex_mode: DuplexMode::Duplex,
             reverse_manual_backs: true,
             creep_mm: 0.0,
