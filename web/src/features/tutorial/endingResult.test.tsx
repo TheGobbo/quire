@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it } from 'vitest';
 import { I18nProvider } from '@/i18n';
 import { STEPS } from './steps';
-import { type GuideActions, type GuideState, PinCard, StripBar } from './tutorialView';
+import { GuideBody, type GuideActions, type GuideState, PinCard, StripBar } from './tutorialView';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -17,7 +17,7 @@ const actions: GuideActions = {
   back: none, next: none, locate: none, close: none, toggleList: none, jump: none, done: none, bookshelf: undefined,
 };
 const endingsStep = STEPS.findIndex((step) => step.id === 'endings');
-const state = {
+const state: GuideState = {
   index: endingsStep,
   orientation: null,
   result: 'tutorial.result.endings',
@@ -28,7 +28,7 @@ const state = {
   listOpen: false,
   coarse: false,
   mac: false,
-} as unknown as GuideState;
+};
 
 const move = () => host.querySelector('[data-testid="tutorial-ending-move"]');
 
@@ -50,4 +50,24 @@ it('keeps the moved ending on the card pinned above the Inspector', () => {
     </I18nProvider>,
   ));
   expect(move()?.textContent).toBe('“Chapter II” now ends on page 9, so page 10 stays blank.');
+});
+
+it('keeps the moved ending in the expanded guide: the rail, the phone dock and the raised sheet', () => {
+  act(() => root.render(
+    <I18nProvider initialLocale="en">
+      <GuideBody state={state} actions={actions} />
+    </I18nProvider>,
+  ));
+  expect(move()?.textContent).toBe('“Chapter II” now ends on page 9, so page 10 stays blank.');
+});
+
+it('says only where the chapter now ends when its old page does not print blank', () => {
+  const kept: GuideState = { ...state, endingMove: { ...state.endingMove!, blank: false } };
+  act(() => root.render(
+    <I18nProvider initialLocale="en">
+      <PinCard state={kept} actions={actions} />
+    </I18nProvider>,
+  ));
+  expect(move()?.textContent).toBe('“Chapter II” now ends on page 9.');
+  expect(move()?.getAttribute('data-q-tip')).toBeNull();
 });
