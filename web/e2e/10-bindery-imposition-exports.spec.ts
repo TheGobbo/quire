@@ -11,6 +11,7 @@ import {
   expectValidSignaturesZip,
   importEpubFromWelcome,
   importPdfFromWelcome,
+  markPrinterChecked,
   openImposeOptions,
   openOptionsSection,
   openPagePaper,
@@ -215,6 +216,7 @@ test.describe('Bindery Marks, Test Print, Signatures Map Dialog & Batch ZIP', ()
     await importPdfFromWelcome(page, 'folio.pdf', buildSamplePdf({ pages: 56, title: 'Folio' }), 'Folio');
     await expect(id('imposed-sheet-stage')).toBeVisible();
     await dismissVisibleNotices(page);
+    await markPrinterChecked(page);
     await id('ribbon-impose-options').click();
     await openOptionsSection(page, 'signatures', 'impose-options-dialog');
     await setField(page, 'input-custom-signatures', '4, 3, 3, 4');
@@ -294,6 +296,7 @@ test.describe('Bindery Marks, Test Print, Signatures Map Dialog & Batch ZIP', ()
     );
 
     await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible({ timeout: 30_000 });
+    await markPrinterChecked(page);
 
     // The Sheets view carries no signature strip; the Status Bar "N signatures" opens the XL Signatures Map
     await expect(page.getByTestId('imposed-toolbar')).toBeVisible();
@@ -695,6 +698,7 @@ test('a uniform schedule shows its extra paper and leads straight back to the sw
   const pdf = buildSamplePdf({ pages: 17, widthMm: 128, heightMm: 190, title: 'Paper Cost' });
   await importPdfFromWelcome(page, 'cost.pdf', pdf, 'Paper Cost');
   await expect(id('imposed-sheet-stage')).toBeVisible();
+  await markPrinterChecked(page);
   await id('status-open-signatures-map').click();
   await id('sig-dialog-uniform-sigs').click();
   await expect(id('sig-dialog-uniform-sigs')).toBeChecked();
@@ -721,6 +725,7 @@ test('signature downloads review only the printable annotations in that file whi
   });
   await importPdfFromWelcome(page, 'stamps.pdf', pdf, 'Stamp collection');
   await expect(id('imposed-sheet-stage')).toBeVisible();
+  await markPrinterChecked(page);
   await id('status-open-signatures-map').click();
 
   // The new sheets are deferred until the dialog closes.
@@ -788,6 +793,7 @@ test('a blank print pass warns only on the affected reprint and locates its sour
   const pdf = buildSamplePdf({ pages: 9, widthMm: 128, heightMm: 190, title: 'Paired Pass' });
   await importPdfFromWelcome(page, 'paired.pdf', pdf, 'Paired Pass');
   await expect(id('imposed-sheet-stage')).toBeVisible();
+  await markPrinterChecked(page);
   await id('ribbon-impose-options').click();
   await openOptionsSection(page, 'signatures', 'impose-options-dialog');
   await setField(page, 'input-custom-signatures', '2, 1');
@@ -904,6 +910,38 @@ test('Change on the print check comes back to it with the new choices, and Downl
   );
   await confirmPrintCheck(page);
   expect((await download).suggestedFilename()).toContain('-fronts-');
+});
+
+test('the print check names an unchecked printer, and one calibration value checks it', async ({ page }) => {
+  const id = (name: string) => page.getByTestId(name);
+  await openStudio(page);
+  await importPdfFromWelcome(page, 'unchecked.pdf', buildSamplePdf({ pages: 16, title: 'Unchecked' }), 'Unchecked');
+  await expect(id('imposed-sheet-stage')).toBeVisible();
+  await id('ribbon-impose-download').click();
+  await expect(id('preflight-choices')).toContainText('Not checked');
+  // The Printer row is its one mention: the findings do not count it again.
+  await expect(id('preflight-findings')).toHaveCount(0);
+  const check = id('preflight-change-printer');
+  await expect(check).toHaveText('Check printer');
+  await check.click();
+  await expect(id('export-preflight-dialog')).toHaveCount(0);
+  const dialog = id('impose-options-dialog');
+  await expect(dialog.getByTestId('options-section-duplex')).toHaveAttribute('aria-selected', 'true');
+  await expect(id('input-print-offset-x')).toBeInViewport();
+  await setField(page, 'input-print-offset-x', '0.5');
+  await expect(id('impose-options-printer-true')).toHaveCount(0);
+  await id('impose-options-close').click();
+  await expect(id('preflight-choices')).toContainText('Paper middle +0.5 / 0 mm', { timeout: 60_000 });
+  await expect(id('preflight-change-printer')).toHaveText('Change');
+  await page.keyboard.press('Escape');
+  await expect(id('export-preflight-dialog')).toHaveCount(0);
+  // The book stops counting the printer. The sample's pages fill the sheet, so the 0.5 mm shift
+  // itself clips them: that is the one warning left.
+  await expect(id('status-warnings')).toContainText('1');
+  await id('status-warnings').click();
+  const inspector = id('craft-inspector-body');
+  await expect(inspector).toContainText('The print shift clips a page');
+  await expect(inspector).not.toContainText('Printer not checked');
 });
 
 test('the active print pass is visible before the first sheet or one-click export', async ({ page }) => {
@@ -1161,6 +1199,7 @@ test.describe('Impose & Sewing Options figures', () => {
     await importPdfFromWelcome(page, 'sewing.pdf', buildSamplePdf({ pages: 56, title: 'Sewing' }), 'Sewing');
     await expect(id('imposed-sheet-stage')).toBeVisible();
     await dismissVisibleNotices(page);
+    await markPrinterChecked(page);
     await id('ribbon-tab-impose').click();
     await id('ribbon-impose-options').click();
     await openOptionsSection(page, 'marks', 'impose-options-dialog');
@@ -1278,6 +1317,7 @@ test.describe('Impose & Sewing Options figures', () => {
     await importPdfFromWelcome(page, 'pocket.pdf', pdf, 'Pocket');
     await expect(id('imposed-sheet-stage')).toBeVisible();
     await dismissVisibleNotices(page);
+    await markPrinterChecked(page);
     await id('ribbon-tab-impose').click();
     await id('ribbon-impose-options').click();
     await openOptionsSection(page, 'creep', 'impose-options-dialog');

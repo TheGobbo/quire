@@ -79,6 +79,7 @@ const INITIAL_IMP: ImpositionSpec = {
   back_offset_y_mm: 0,
   print_offset_x_mm: 0,
   print_offset_y_mm: 0,
+  printer_checked: false,
   sheet_margin_mm: 5,
   scaling_mode: 'fit',
   page_positioning: 'spine_aligned',

@@ -1291,6 +1291,7 @@ describe('fold fit warnings', () => {
   const NARROW = warn({ kind: 'narrow_text_column', measure_em: 9.4, min_em: 15, font_size_pt: 11, letters: 19 });
   const HELD = warn({ kind: 'margins_held_for_text', horizontal: true, vertical: false, text_mm: 20 });
   const TURNED = warn({ kind: 'calibration_sheet_turned', calibrated_portrait: false });
+  const UNCHECKED = warn({ kind: 'printer_not_checked' });
 
   it('reads in English with the numbers the core worked out', () => {
     expect(formatStructuredWarning(NARROW, en)).toBe(
@@ -1302,10 +1303,11 @@ describe('fold fit warnings', () => {
     expect(formatStructuredWarning(TURNED, en)).toMatch(/^Printer check: .*landscape.* portrait now/);
     expect(formatStructuredWarning(warn({ kind: 'calibration_sheet_turned', calibrated_portrait: true }), en))
       .toMatch(/^Printer check: .*portrait.* landscape now/);
+    expect(formatStructuredWarning(UNCHECKED, en)).toMatch(/^Printer not checked: /);
   });
 
   it('reads in every locale with no placeholder left and no English', () => {
-    for (const w of [NARROW, HELD, TURNED]) {
+    for (const w of [NARROW, HELD, TURNED, UNCHECKED]) {
       const english = formatStructuredWarning(w, en);
       for (const { code, tr } of NON_ENGLISH) {
         const text = formatStructuredWarning(w, tr);

@@ -1381,7 +1381,8 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
       expect(notes.shortTrailing).toBe(0);
       expect(notes.widows).toBe(0);
       expect(notes.images).toHaveLength(M.expected.imageWarnings);
-      expect(notes.engine).toEqual([]);
+      // The sample's printer is not checked: the check shows that in its own Printer row.
+      expect(notes.engine.map((n) => n.code)).toEqual(['printer_not_checked']);
       expect(w.s.exportPreflight?.kind).toBe('imposed');
       expect(download.done(w.s, ctx)).toBe(true);
       expect(anyway.done(w.s, ctx)).toBe(false);

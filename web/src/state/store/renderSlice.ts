@@ -622,6 +622,13 @@ export function createRenderSlice(
           (get().canvasView !== 'imposed' && get().memoryProfile !== 'low_memory');
         if (!(await ensureExportCompile(volId, current, fetchPdf)) || !current()) return;
         const preflight: ExportPreflightState = { kind, delivery };
+        // A changed setting can leave fewer signatures than when the download was asked for:
+        // the Signatures Map shows the ones the book has now.
+        const signatures = get().diagnostics?.signature_plan.sheets_per_sig.length;
+        if (delivery?.type === 'signature' && signatures !== undefined && delivery.signatureIndex > signatures) {
+          get().setSignaturesDialogOpen(true);
+          return;
+        }
         if (delivery) {
           if (reviewExport(preflight).blocked) {
             openPreflight(preflight, approval);

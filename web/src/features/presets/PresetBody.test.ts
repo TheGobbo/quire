@@ -156,6 +156,7 @@ describe('PresetBody helpers', () => {
       volume_id: 1,
       custom_signatures: Array.from({ length: 60 }, () => 2),
       artwork_framing: false,
+      printer_calibration: false,
     };
     const everything: PresetKeptSettings = {
       volume_id: 2,
@@ -163,6 +164,7 @@ describe('PresetBody helpers', () => {
       page_range: '5-12',
       source_rotation: 'odd_cw_even_ccw',
       artwork_framing: true,
+      printer_calibration: true,
     };
     const kept = [schedule, everything];
     expect(keptForTarget(kept, null)).toEqual(kept);
@@ -176,11 +178,12 @@ describe('PresetBody helpers', () => {
       expect(cut.length).toBeLessThan(100);
 
       const facts = keptFacts(everything, i18n);
-      expect(facts).toHaveLength(4);
+      expect(facts).toHaveLength(5);
       expect(facts[0]).toContain('2, 3');
       expect(facts[1]).toContain('5-12');
       expect(facts[2]).toContain(i18n.t('impose.rotOddCw'));
       expect(facts[3]).toBe(i18n.t('preset.keptFraming'));
+      expect(facts[4]).toBe(i18n.t('preset.keptPrinter'));
     }
   });
 });

@@ -121,6 +121,7 @@ describe('inspectorWarnings', () => {
       { code: 'uniform_signature_padding', expectedTabs: ['impose'], dialog: 'signatures' },
       { code: 'empty_signature_pass', expectedTabs: ['impose'], dialog: 'imposeOptions' },
       { code: 'sheet_orientation_mismatch', expectedTabs: ['impose'] },
+      { code: 'printer_not_checked', expectedTabs: ['impose'], dialog: 'imposeOptions' },
       { code: 'general', expectedTabs: [] },
     ];
 

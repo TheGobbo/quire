@@ -1,5 +1,6 @@
 import { useCallback } from 'react';
 import { type RibbonTabId, useStudioStoreApi } from '@/state/studioStore';
+import type { PrintCheckReturn } from '@/state/store/types';
 import { isPhoneLayout } from '@/ui';
 
 /** A tab selection alone leaves its controls unmounted on phones. */
@@ -24,7 +25,7 @@ export function useRibbonSpotlight() {
 export function useImposeOptionsSpotlight() {
   const store = useStudioStoreApi();
   return useCallback(
-    (selector: string, label: string, options?: { returnToPrintCheck?: boolean }) => {
+    (selector: string, label: string, options?: PrintCheckReturn) => {
       const studio = store.getState();
       studio.setRibbonTab('impose');
       studio.setImposeOptionsOpen(true, options);

@@ -9,6 +9,7 @@ import {
   dismissVisibleNotices,
   importEpubFromWelcome,
   importPdfFromWelcome,
+  markPrinterChecked,
   openOptionsSection,
   openStudio,
   startTutorialFromWelcome,
@@ -593,6 +594,7 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
       TUTORIAL_EPUB,
       'The Canterville Ghost',
     );
+    await markPrinterChecked(page);
 
     // Status Bar warning count matches Image DPI count when layout/binding warnings are 0.
     const statusWarnings = page.getByTestId('status-warnings');

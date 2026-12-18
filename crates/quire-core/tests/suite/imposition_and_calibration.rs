@@ -150,6 +150,7 @@ fn mixed_signature_creep_consistency_scaling_warnings_and_marks() {
         fold_marks: true,
         trim_marks: true,
         collation_marks: true,
+        printer_checked: true,
         ..Default::default()
     };
     let imposed = impose_folio_pdf(&a5_pdf, &spec).expect("impose A5 -> A4");
@@ -1071,6 +1072,7 @@ fn quarto_octavo_pdf_rendering_portrait_duplex_sewing_custom_sigs_and_per_sig_ex
             tape_width_mm: 10.0,
             style: quire_core::impose::SewingMarkStyle::Crosshair,
         },
+        printer_checked: true,
         ..Default::default()
     };
     let q_imp = impose_folio_pdf(&a6_pdf, &quarto_spec).expect("impose Quarto");
@@ -1301,6 +1303,7 @@ fn quarto_octavo_pdf_rendering_portrait_duplex_sewing_custom_sigs_and_per_sig_ex
             tape_width_mm: 0.0,
             ..Default::default()
         },
+        printer_checked: true,
         ..Default::default()
     };
     let o_imp = impose_folio_pdf(&tiny_pdf, &oct_fit).expect("impose Octavo Fit");
@@ -2707,6 +2710,7 @@ fn preview_reports_creep_excessive_against_the_inner_margin() {
         sheet_height_mm: 420.0,
         sheets_per_signature: 4,
         creep_mode: CreepMode::Auto,
+        printer_checked: true,
         ..Default::default()
     };
     let codes = |caliper_mm: f64, margin_inner_mm: Option<f64>| -> Vec<WarningCode> {
@@ -2864,6 +2868,7 @@ fn single_bifolium_manual_creep_reports_zero_effective_creep_and_no_warning() {
         sheets_per_signature: 1,
         creep_mode: CreepMode::Manual,
         creep_mm: 12.0,
+        printer_checked: true,
         ..Default::default()
     };
     let preview = preview_imposition(
@@ -2897,6 +2902,7 @@ fn whole_leaf_leading_blanks_and_landscape_quarto_structured_core_diagnostics() 
         format: ImpositionFormat::Folio,
         sheets_per_signature: 4,
         blank_placement: BlankPlacement::AllAtFront,
+        printer_checked: true,
         ..Default::default()
     };
     let plan = plan_signatures_for_document(9, &front_blank_spec);
@@ -3042,6 +3048,7 @@ mod mixed_marks;
 mod placement;
 mod placement_warnings;
 mod print_offset;
+mod printer_check;
 mod selected_geometry;
 mod selection;
 mod units;

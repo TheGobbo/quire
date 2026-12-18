@@ -753,7 +753,7 @@ pub struct ImpositionPatch {
     /// Folding layout: folio (2-up, 4 pp/sheet), quarto (4-up, 8 pp/sheet), octavo (8-up, 16 pp/sheet), or sextodecimo (16-up, 32 pp/sheet).
     #[cfg_attr(
         feature = "schemars",
-        schemars(description = "Fold format (2, 4, 8 or 16 pages per side).")
+        schemars(description = "2, 4, 8 or 16 pages per side.")
     )]
     pub format: Option<ImpositionFormat>,
     /// Folded sheets per signature (default: 4).
@@ -796,7 +796,7 @@ pub struct ImpositionPatch {
     /// `manual` applies `creep_mm`; `auto` derives the total creep from `paper_caliper_mm` and the largest signature.
     #[cfg_attr(
         feature = "schemars",
-        schemars(description = "auto derives creep from paper_caliper_mm.")
+        schemars(description = "auto uses paper_caliper_mm.")
     )]
     pub creep_mode: Option<CreepMode>,
     /// Duplex back-side horizontal registration offset (mm) measured upright on BACK (`-25..=25`).
@@ -823,6 +823,9 @@ pub struct ImpositionPatch {
         schemars(range(min = -5, max = 5), description = "")
     )]
     pub print_offset_y_mm: Option<f64>,
+    /// Marks the printer position checked. Setting offsets alone never does.
+    #[cfg_attr(feature = "schemars", schemars(description = ""))]
+    pub printer_checked: Option<bool>,
     /// Page inset from the sheet edge (mm), applied before the print correction moves
     /// either side. Marks can print in it.
     #[cfg_attr(
@@ -864,13 +867,13 @@ pub struct ImpositionPatch {
     /// Extra blank endleaves (1 leaf = 2 pages) before the first page (`0..=8`).
     #[cfg_attr(
         feature = "schemars",
-        schemars(range(min = 0, max = 8), description = "Blank leaves in front.")
+        schemars(range(min = 0, max = 8), description = "Blank leaves before.")
     )]
     pub front_flyleaves: Option<usize>,
     /// Extra blank endleaves (1 leaf = 2 pages) after the last page (`0..=8`).
     #[cfg_attr(
         feature = "schemars",
-        schemars(range(min = 0, max = 8), description = "Blank leaves at the back.")
+        schemars(range(min = 0, max = 8), description = "Blank leaves after.")
     )]
     pub back_flyleaves: Option<usize>,
     /// Rebuild signatures from a 1-based page selection. Pass `null` for all pages.
@@ -879,7 +882,7 @@ pub struct ImpositionPatch {
         feature = "schemars",
         schemars(
             with = "Option<String>",
-            description = "1-based pages ('1-16, 25-32', null = all)."
+            description = "1-based: '1-16,25-32'; null=all"
         )
     )]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "string | null"))]
@@ -890,7 +893,7 @@ pub struct ImpositionPatch {
     /// Single leaf thickness in mm (80gsm default: `0.105`; `0.04..=0.4`).
     #[cfg_attr(
         feature = "schemars",
-        schemars(range(min = 0.04, max = 0.4), description = "Single-leaf thickness.")
+        schemars(range(min = 0.04, max = 0.4), description = "Leaf thickness.")
     )]
     pub paper_caliper_mm: Option<f64>,
 }

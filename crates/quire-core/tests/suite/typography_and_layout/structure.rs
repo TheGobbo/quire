@@ -1100,7 +1100,10 @@ fn toc_pdf_text_layer_omits_invisible_joiners_and_bidi_controls_across_styles_an
                     depth: 2,
                 },
                 layout,
-                imposition: ImpositionSpec::default(),
+                imposition: ImpositionSpec {
+                    printer_checked: true,
+                    ..Default::default()
+                },
                 paper_caliper_mm: DEFAULT_PAPER_CALIPER_MM,
             };
 
@@ -1111,7 +1114,7 @@ fn toc_pdf_text_layer_omits_invisible_joiners_and_bidi_controls_across_styles_an
                 &library,
                 &AssetStore::default(),
                 &BTreeMap::new(),
-                &ImpositionSpec::default(),
+                &book.imposition,
             )
             .expect("compile document with TOC");
             let non_glyph_warnings: Vec<_> = diag
