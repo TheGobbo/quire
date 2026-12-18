@@ -1,7 +1,7 @@
 import { Download, Layers } from '@/ui/icons';
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import studioStyles from '@/components/studio.module.css';
-import { flipInstruction, pageSizeLabel, PrintDetails, printSize } from '@/features/printSummary';
+import { flipInstruction, PrintDetails, printSize } from '@/features/printSummary';
 import { useI18n } from '@/i18n';
 import { selectTextDraftCount } from '@/state/store/helpers';
 import type { TestPrintReport } from '@/state/store/types';
@@ -80,7 +80,8 @@ export function TestPrintDialog({
   const trimOmitted = volumeSettings.structured_warnings?.some((w) => w.code === 'trim_marks_suppressed');
   const sewingOmitted = volumeSettings.structured_warnings?.some((w) => w.code === 'sewing_marks_suppressed');
   // Imported PDFs keep each source page's own size, including mixed-size documents.
-  const pageSize = isPdfProject ? null : pageSizeLabel(i18n, layout);
+  // The printed page, named plainly: whether it follows the paper is Page & Paper's to say.
+  const pageSize = isPdfProject ? null : printSize(i18n, layout);
   const description = t('canvas.testPrintDesc', { page: activePage });
   return (
     <QDialog
