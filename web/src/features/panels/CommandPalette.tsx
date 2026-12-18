@@ -2,7 +2,7 @@ import { Search, X } from '@/ui/icons';
 import { useId, useMemo, useRef, useState } from 'react';
 import { hasInlineChapterGap } from '@/features/bookOptions/bookOptionsModel';
 import { resolveDefaultBookPagesTarget } from '@/features/bookPages/bookPagesModel';
-import { useImposeOptionsSpotlight, useRibbonSpotlight } from '@/features/ribbon/useRibbonSpotlight';
+import { useImposeOptionsSpotlight, usePagePaperSpotlight, useRibbonSpotlight } from '@/features/ribbon/useRibbonSpotlight';
 import { printPass } from '@/features/printSummary';
 import { useI18n } from '@/i18n';
 import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
@@ -59,6 +59,7 @@ export function CommandPalette() {
   const storeApi = useStudioStoreApi();
   const goTab = useRibbonSpotlight();
   const goImposeOpt = useImposeOptionsSpotlight();
+  const goPagePaper = usePagePaperSpotlight();
   const {
     commandPaletteOpen,
     savingProject,
@@ -158,6 +159,7 @@ export function CommandPalette() {
     };
 
     const gBookOptions = t('palette.group.bookOptions');
+    const gPagePaper = t('typeset.pagePaper');
     const gTypeset = t('palette.group.typeset');
     const gImpose = t('palette.group.impose');
     const gEdit = t('palette.group.edit');
@@ -310,46 +312,46 @@ export function CommandPalette() {
       {
         id: 'margin-inner',
         label: t('palette.cmd.marginInner.label'),
-        group: gBookOptions,
+        group: gPagePaper,
         hint: t('palette.cmd.marginInner.hint'),
         keywords: 'inside inner spine binding gutter margin margins mm page',
         requiresBook: true,
         requiresCapability: 'can_typeset',
         run: () =>
-          goBookOpt('[data-testid="input-margin-inner-dialog"]', t('palette.cmd.marginInner.beacon')),
+          goPagePaper('[data-testid="input-margin-inner-dialog"]', t('palette.cmd.marginInner.beacon')),
       },
       {
         id: 'margin-outer',
         label: t('palette.cmd.marginOuter.label'),
-        group: gBookOptions,
+        group: gPagePaper,
         hint: t('palette.cmd.marginOuter.hint'),
         keywords: 'outside outer fore-edge fore edge margin margins mm page',
         requiresBook: true,
         requiresCapability: 'can_typeset',
         run: () =>
-          goBookOpt('[data-testid="input-margin-outer-dialog"]', t('palette.cmd.marginOuter.beacon')),
+          goPagePaper('[data-testid="input-margin-outer-dialog"]', t('palette.cmd.marginOuter.beacon')),
       },
       {
         id: 'margin-top',
         label: t('palette.cmd.marginTop.label'),
-        group: gBookOptions,
+        group: gPagePaper,
         hint: t('palette.cmd.marginTop.hint'),
         keywords: 'top head upper header margin margins mm page',
         requiresBook: true,
         requiresCapability: 'can_typeset',
         run: () =>
-          goBookOpt('[data-testid="input-margin-top-dialog"]', t('palette.cmd.marginTop.beacon')),
+          goPagePaper('[data-testid="input-margin-top-dialog"]', t('palette.cmd.marginTop.beacon')),
       },
       {
         id: 'margin-bottom',
         label: t('palette.cmd.marginBottom.label'),
-        group: gBookOptions,
+        group: gPagePaper,
         hint: t('palette.cmd.marginBottom.hint'),
         keywords: 'bottom foot tail lower footer margin margins mm page',
         requiresBook: true,
         requiresCapability: 'can_typeset',
         run: () =>
-          goBookOpt('[data-testid="input-margin-bottom-dialog"]', t('palette.cmd.marginBottom.beacon')),
+          goPagePaper('[data-testid="input-margin-bottom-dialog"]', t('palette.cmd.marginBottom.beacon')),
       },
       {
         id: 'trim',
@@ -917,6 +919,7 @@ export function CommandPalette() {
     sewingEnabled,
     goTab,
     goImposeOpt,
+    goPagePaper,
     setRibbonTab,
     setBookOptionsOpen,
     setSignaturesDialogOpen,
