@@ -1,0 +1,5 @@
+/* Placement only: the mark's look comes with the chosen cue design. */
+.changeMark {
+  position: absolute;
+  pointer-events: none;
+}
