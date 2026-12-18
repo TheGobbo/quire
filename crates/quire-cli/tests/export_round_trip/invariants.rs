@@ -79,9 +79,11 @@ pub fn chains_lose_no_more_than_their_weakest_hop(audit: &Audit) -> Vec<String> 
 }
 
 /// Replacing the manuscript with Quire's own export keeps settings, pictures and captions,
-/// changes only what one trip through that format changes, and asks nothing unless that trip
-/// warned it dropped part of the book's structure. This holds for the default export too, which
-/// leaves out chapters left out of print: Replace keeps those chapters, still left out.
+/// changes only what one trip through that format changes, and asks nothing. The one exception
+/// is a question about a container (lost, or renamed), after a trip that warned it flattened
+/// nesting. This holds for the default
+/// export too, which leaves out chapters left out of print: Replace keeps those chapters, still
+/// left out.
 pub fn replacing_with_own_export_keeps_the_book(audit: &Audit) -> Vec<String> {
     let mut out = Vec::new();
     for r in &audit.replaced {
@@ -89,16 +91,20 @@ pub fn replacing_with_own_export_keeps_the_book(audit: &Audit) -> Vec<String> {
             Chapters::All => r.format.name().to_string(),
             Chapters::Printed => format!("{} printed only", r.format.name()),
         };
-        let warned_drop = audit.trips.iter().any(|t| {
+        let flattened = audit.trips.iter().any(|t| {
             t.format == r.format
                 && t.changes.iter().any(|c| {
-                    limits(r.format).iter().any(|l| {
-                        l.feature == c.feature && matches!(l.allowance, Allowance::Warned(_))
-                    })
+                    c.feature == Feature::NestedNode
+                        && limits(r.format).iter().any(|l| {
+                            l.feature == c.feature && matches!(l.allowance, Allowance::Warned(_))
+                        })
                 })
         });
-        if !warned_drop {
-            for q in &r.questions {
+        for q in &r.questions {
+            out.push(format!("replace {name}: asks {q}"));
+        }
+        if !flattened {
+            for q in &r.container_questions {
                 out.push(format!("replace {name}: asks {q}"));
             }
         }

@@ -218,6 +218,10 @@ fn report_rows(book: &str, audit: &Audit, out: &mut String) {
             let q = q.replace(['\n', '\t'], " ");
             let _ = writeln!(out, "{book}\t{scenario}\tquestion\t0\t0\t{q}");
         }
+        for q in &r.container_questions {
+            let q = q.replace(['\n', '\t'], " ");
+            let _ = writeln!(out, "{book}\t{scenario}\tcontainer question\t0\t0\t{q}");
+        }
         for s in &r.settings_lost {
             let _ = writeln!(out, "{book}\t{scenario}\tsetting lost\t0\t0\t{s}");
         }

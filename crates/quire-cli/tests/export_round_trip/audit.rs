@@ -43,8 +43,12 @@ pub struct ChainTrip {
 pub struct Replaced {
     pub format: Format,
     pub chapters: Chapters,
-    /// Questions the staged plan asks the user (review rows, removed or added chapters).
+    /// Questions the staged plan asks the user (review rows, removed or added chapters), apart
+    /// from those about containers.
     pub questions: Vec<String>,
+    /// Questions about the book's containers (parts, volumes): lost, or renamed. A format that
+    /// flattens nesting changes them.
+    pub container_questions: Vec<String>,
     /// Settings, framing and captions that differ after the replacement.
     pub settings_lost: Vec<String>,
     pub changes: Vec<Change>,
@@ -183,11 +187,18 @@ fn replace_with_own_export(
     for c in &report.added_chapters {
         questions.push(format!("added chapter {c:?}"));
     }
+    let containers = container_titles(project);
+    let mut container_questions = Vec::new();
     for c in &report.lost_containers {
-        questions.push(format!("lost container {c:?}"));
+        container_questions.push(format!("lost container {c:?}"));
     }
     for c in &report.lost_user_renames_or_exclusions {
-        questions.push(format!("lost rename or exclusion {c:?}"));
+        let q = format!("lost rename or exclusion {c:?}");
+        if containers.contains(c) {
+            container_questions.push(q);
+        } else {
+            questions.push(q);
+        }
     }
     if report.images_dropped_overrides > 0 {
         questions.push(format!(
@@ -210,6 +221,7 @@ fn replace_with_own_export(
         format,
         chapters,
         questions,
+        container_questions,
         settings_lost: settings_lost(project, &after),
         changes: before.changes_to(&Inventory::of_project(&after)),
     }
@@ -296,4 +308,21 @@ pub fn warning_name(w: &StructuredWarning) -> String {
         .and_then(|d| serde_json::to_value(d).ok())
         .and_then(|v| v.get("kind").and_then(|k| k.as_str()).map(str::to_string))
         .unwrap_or_else(|| format!("{:?}", w.code))
+}
+
+/// Titles of the nodes that hold other nodes.
+fn container_titles(project: &Project) -> BTreeSet<String> {
+    fn walk(nodes: &[LiteraryNode], out: &mut BTreeSet<String>) {
+        for n in nodes {
+            if !n.children.is_empty() {
+                out.insert(n.title.clone());
+                walk(&n.children, out);
+            }
+        }
+    }
+    let mut out = BTreeSet::new();
+    if let Some(work) = project.work() {
+        walk(&work.tree, &mut out);
+    }
+    out
 }
