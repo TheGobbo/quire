@@ -282,6 +282,7 @@ export function makeTestVolumeSettings(): VolumeSettingsView {
     },
     bounds: TEST_CONTRACT_BOUNDS,
     imposition_defaults: TEST_IMPOSITION_DEFAULTS,
+    page_paper_at_defaults: false,
     page_floor_width_mm: 18 + 15 + 20,
     page_floor_height_mm: 16 + 20 + 20,
     effective_chapter_break_space_mm: 12,

@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import type { PageFitFixes, ScalingMode, TrimPresetFit } from '@/client/types';
 import { pageFitLine } from '@/features/printSummary';
 import { createTranslator, defaultTranslator, type LocaleMessages } from '@/i18n';
-import { makeTestVolumeSettings, TEST_CONTRACT_BOUNDS, TEST_IMPOSITION_DEFAULTS } from '@/state/store/testFixtures';
+import { makeTestVolumeSettings, TEST_CONTRACT_BOUNDS } from '@/state/store/testFixtures';
 import {
   extractCoreStructKeys,
   verifyOptionsBounds,
@@ -18,7 +18,6 @@ import { walkShownFields } from '@/ui/options/useOptionsState';
 import {
   buildPagePaperSections,
   FIT_PAGE_SIZE,
-  isPagePaperAtDefaults,
   PAGE_PAPER_PARTS,
   pagePaperBounds,
   type PagePaperField,
@@ -333,43 +332,3 @@ describe('Page & Paper page floor', () => {
   });
 });
 
-describe('Page & Paper Reset Defaults', () => {
-  const atDefaults = {
-    ...settings,
-    imposition: { ...settings.imposition, ...TEST_IMPOSITION_DEFAULTS },
-    layout: {
-      ...settings.layout,
-      page_size: 'fit_sheet' as const,
-      margin_inner_mm: TEST_CONTRACT_BOUNDS.layout.margin_inner_mm.default,
-      margin_outer_mm: TEST_CONTRACT_BOUNDS.layout.margin_outer_mm.default,
-      margin_top_mm: TEST_CONTRACT_BOUNDS.layout.margin_top_mm.default,
-      margin_bottom_mm: TEST_CONTRACT_BOUNDS.layout.margin_bottom_mm.default,
-    },
-  };
-
-  it('is at defaults only while every setting the core reset puts back is at a new book value', () => {
-    expect(isPagePaperAtDefaults(atDefaults)).toBe(true);
-    for (const key of ['sheet_width_mm', 'sheet_height_mm', 'sheet_margin_mm'] as const) {
-      const imposition = { ...atDefaults.imposition, [key]: atDefaults.imposition[key] + 1 };
-      expect(isPagePaperAtDefaults({ ...atDefaults, imposition }), key).toBe(false);
-    }
-    expect(isPagePaperAtDefaults({ ...atDefaults, imposition: { ...atDefaults.imposition, format: 'quarto' } })).toBe(false);
-    for (const key of ['margin_inner_mm', 'margin_outer_mm', 'margin_top_mm', 'margin_bottom_mm'] as const) {
-      const layout = { ...atDefaults.layout, [key]: atDefaults.layout[key] + 0.5 };
-      expect(isPagePaperAtDefaults({ ...atDefaults, layout }), key).toBe(false);
-    }
-    expect(isPagePaperAtDefaults({ ...atDefaults, layout: { ...atDefaults.layout, page_size: 'fixed' } })).toBe(false);
-  });
-
-  it('reads the defaults from the core, and ignores what the reset leaves alone', () => {
-    // A Fit page's size follows the paper; scaling and marks show in Impose Options.
-    const layout = { ...atDefaults.layout, trim_width_mm: 52.5, trim_height_mm: 74.25 };
-    const imposition = { ...atDefaults.imposition, scaling_mode: 'fit' as const, fold_marks: true };
-    expect(isPagePaperAtDefaults({ ...atDefaults, layout, imposition })).toBe(true);
-    const imposition_defaults = { ...TEST_IMPOSITION_DEFAULTS, format: 'quarto' as const };
-    expect(isPagePaperAtDefaults({ ...atDefaults, imposition_defaults })).toBe(false);
-    expect(isPagePaperAtDefaults({
-      ...atDefaults, imposition_defaults, imposition: { ...atDefaults.imposition, format: 'quarto' },
-    })).toBe(true);
-  });
-});

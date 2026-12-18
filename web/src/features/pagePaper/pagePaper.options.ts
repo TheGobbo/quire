@@ -43,29 +43,8 @@ export type PagePaperValues = SheetFieldValues &
     | 'page_size'
   >;
 
+
 const NUM_EPS = 1e-6;
-
-/**
- * True while every setting the core's Page & Paper reset puts back is at a new book's value: the
- * paper, fold and sheet margin of `imposition_defaults`, a Fit page and the default margins.
- * Disables Reset Defaults. A Fit page's size follows the paper, so it is not compared.
- */
-export function isPagePaperAtDefaults(
-  settings: Pick<VolumeSettingsView, 'layout' | 'imposition' | 'imposition_defaults' | 'bounds'>,
-): boolean {
-  const { layout, imposition, imposition_defaults: imp, bounds } = settings;
-  const same = (a: number, b: number) => Math.abs(a - b) <= NUM_EPS;
-  return (
-    same(imposition.sheet_width_mm, imp.sheet_width_mm) &&
-    same(imposition.sheet_height_mm, imp.sheet_height_mm) &&
-    same(imposition.sheet_margin_mm, imp.sheet_margin_mm) &&
-    imposition.format === imp.format &&
-    layout.page_size === 'fit_sheet' &&
-    MARGIN_FIELDS.every((id) => same(layout[id], bounds.layout[id].default))
-  );
-}
-
-const MARGIN_FIELDS = ['margin_inner_mm', 'margin_outer_mm', 'margin_top_mm', 'margin_bottom_mm'] as const;
 
 /**
  * The bounds Page & Paper's fields step within. A page narrower than its margins and the text

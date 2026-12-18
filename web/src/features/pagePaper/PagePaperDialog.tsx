@@ -24,7 +24,6 @@ import { BookOpen, RotateCcw, SheetFold } from '@/ui/icons';
 import {
   buildPagePaperSections,
   FIT_PAGE_SIZE,
-  isPagePaperAtDefaults,
   matchedTrimPreset,
   PAGE_PAPER_PARTS,
   type PageSizePick,
@@ -336,7 +335,7 @@ export function PagePaperDialog() {
         reset: {
           label: t('bookOpt.resetDefaults'),
           icon: <RotateCcw size={13} />,
-          atDefaults: isPagePaperAtDefaults(volumeSettings),
+          atDefaults: volumeSettings.page_paper_at_defaults,
           testId: 'page-paper-reset',
           onReset: async () => {
             // One reset at a time. A size or margin still being typed is saved first: some
