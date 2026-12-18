@@ -379,25 +379,21 @@ fn epub_export_round_trips_rich_corpus_hierarchy_heuristics_and_images() {
 
     let reimported = EpubImporter.import(&epub_bytes).expect("reimport epub");
 
-    // Expected work after image overrides (replaced caption on png, paired caption attached on webp,
-    // cleared caption on svg, hidden image omitted).
+    // Expected work after image overrides (replaced caption on png, paired caption kept as the
+    // paragraph after the webp, cleared caption on svg, hidden image omitted).
     let mut expected = work.clone();
     let verse_blocks = &mut expected.tree[1].children[0].children[0].children[1].blocks;
     // Update png caption to override
     if let Block::Image { caption, .. } = &mut verse_blocks[5] {
         *caption = Some("Overridden print caption".into());
     }
-    // Webp consumes paired caption paragraph at index 7
-    if let Block::Image { caption, .. } = &mut verse_blocks[6] {
-        *caption = Some("Fig. 2: Field sketch".into());
-    }
-    verse_blocks.remove(7); // paired caption consumed
-    // SVG caption suppressed (now at index 7)
-    if let Block::Image { caption, .. } = &mut verse_blocks[7] {
+    // Webp (index 6) keeps its paired caption paragraph at index 7 unchanged.
+    // SVG caption suppressed (index 8)
+    if let Block::Image { caption, .. } = &mut verse_blocks[8] {
         *caption = None;
     }
-    // Hidden image omitted (now at index 8)
-    verse_blocks.remove(8);
+    // Hidden image omitted (index 9)
+    verse_blocks.remove(9);
 
     assert_same_book(&expected, &reimported);
 
