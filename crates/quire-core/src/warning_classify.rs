@@ -2860,7 +2860,7 @@ impl StructuredWarning {
     pub(crate) fn printer_not_checked() -> Self {
         Self::new(
             WarningCode::PrinterNotChecked,
-            "The printer position is not checked. Print a calibration sheet, set the print offsets from its readings, then set printer_checked to true.".into(),
+            "Printed sheets only: the printer position is not checked. Print a calibration sheet, set the print offsets from its readings, then set printer_checked to true.".into(),
             Some(WarningDetail::PrinterNotChecked),
         )
     }
