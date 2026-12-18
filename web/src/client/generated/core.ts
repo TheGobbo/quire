@@ -1341,11 +1341,11 @@ export type ChapterOverridePatch = { leading_delta_pt?: number, tracking_em?: nu
 
 export type TypographyPatch = { 
 /**
- * Page trim width in mm (A5 default: 148).
+ * Page trim width in mm.
  */
 trim_width_mm?: number, 
 /**
- * Page trim height in mm (A5 default: 210).
+ * Page trim height in mm.
  */
 trim_height_mm?: number, 
 /**

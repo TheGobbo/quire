@@ -381,13 +381,13 @@ pub struct RedoReport {
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
 #[serde(deny_unknown_fields)]
 pub struct TypographyPatch {
-    /// Page trim width in mm (A5 default: 148).
+    /// Page trim width in mm.
     #[cfg_attr(
         feature = "schemars",
         schemars(range(min = 50, max = 500), description = "")
     )]
     pub trim_width_mm: Option<f64>,
-    /// Page trim height in mm (A5 default: 210).
+    /// Page trim height in mm.
     #[cfg_attr(
         feature = "schemars",
         schemars(range(min = 50, max = 600), description = "")
