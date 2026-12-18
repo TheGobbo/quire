@@ -91,7 +91,7 @@ const FRONT_WEDGE_LABEL: &str = "FRONT TOP-LEFT";
 const BACK_WEDGE_LABEL: &str = "BACK: MUST OVERLAP FRONT WEDGE";
 const FRONT_HINTS: &[&str] = &[
     "Print at 100% (actual size).",
-    "1 Fold both ways, read the creases: Center X, Y.",
+    "1 Fold both ways, read the creases: Paper middle X, Y.",
     "2 Hold to light: Back X, Y.",
     "Add each reading to the value you have.",
 ];
@@ -127,7 +127,7 @@ fn side_title(spec: &ImpositionSpec, is_back: bool) -> String {
         FlipEdge::LongEdge => "LONG-EDGE DUPLEX",
     };
     format!(
-        "QUIRE {QUIRE_VERSION} CALIBRATION{TITLE_SEPARATOR}{flip}{TITLE_SEPARATOR}CENTER X {:+.2}   Y {:+.2} mm",
+        "QUIRE {QUIRE_VERSION} CALIBRATION{TITLE_SEPARATOR}{flip}{TITLE_SEPARATOR}PAPER MIDDLE X {:+.2}   Y {:+.2} mm",
         spec.print_offset_x_mm + 0.0,
         spec.print_offset_y_mm + 0.0
     )
@@ -137,13 +137,13 @@ fn side_title(spec: &ImpositionSpec, is_back: bool) -> String {
 const SQUARE_TOLERANCE_MM: f64 = 1.0;
 
 /// The two caption lines of a fold ruler. Folding the side edges together
-/// creases the vertical middle, which the Center X ruler crosses. Square
+/// creases the vertical middle, which the paper middle X ruler crosses. Square
 /// stock has no long or short edge, so its captions name the direction.
 fn fold_caption(vertical_crease: bool, sheet_w_mm: f64, sheet_h_mm: f64) -> [&'static str; 2] {
-    let center = if vertical_crease {
-        "CENTER X"
+    let field = if vertical_crease {
+        "PAPER MIDDLE X"
     } else {
-        "CENTER Y"
+        "PAPER MIDDLE Y"
     };
     let fold = if (sheet_w_mm - sheet_h_mm).abs() < SQUARE_TOLERANCE_MM {
         if vertical_crease {
@@ -156,7 +156,7 @@ fn fold_caption(vertical_crease: bool, sheet_w_mm: f64, sheet_h_mm: f64) -> [&'s
     } else {
         "FOLD LONG EDGES TOGETHER:"
     };
-    [fold, center]
+    [fold, field]
 }
 
 /// Advance widths of standard Helvetica for ASCII 32..=126, in 1/1000 em.
@@ -256,7 +256,7 @@ fn widest_label(reach: i32) -> f64 {
     (-reach..=reach).map(label_width).fold(0.0, f64::max)
 }
 
-/// The horizontal Center X ruler crossing the vertical fold, in the front's frame.
+/// The horizontal paper middle X ruler crossing the vertical fold, in the front's frame.
 /// Its caption sits on whichever side of the ruler has room for it.
 struct XRuler {
     reach: i32,
@@ -290,7 +290,7 @@ impl XRuler {
     }
 }
 
-/// The vertical Center Y ruler crossing the half-height line near the
+/// The vertical paper middle Y ruler crossing the half-height line near the
 /// front's left edge, with its caption turned to read bottom to top.
 struct YRuler {
     reach: i32,
@@ -476,7 +476,7 @@ fn side_ops(
     };
     let min_centre_arm = 11.0 * MM;
 
-    // The Center Y ruler runs along the left edge inside the frame. Title
+    // The paper middle Y ruler runs along the left edge inside the frame. Title
     // and hint lines beside it make way, and it moves past the corner
     // wedge when the half-height line comes near the top.
     let layout = |x_reach: i32, y_reach: i32| {
@@ -491,7 +491,7 @@ fn side_ops(
         let (y_low, y_high) = y_ruler.span();
         let y_box = [front_left, y_low, y_ruler.right(), y_high];
         // The caption goes right of the ruler in two lines. When that is
-        // too small to read, it goes left, where the Center Y ruler may
+        // too small to read, it goes left, where the paper middle Y ruler may
         // narrow the room, or breaks into three lines. It takes the first
         // place that reads, or the largest.
         let x_ruler_at = |base_y: f64| {
@@ -556,8 +556,8 @@ fn side_ops(
         }
         corners_fit &= !corner_hits(y_box);
 
-        // The centre target stops short of the Center X ruler, and of the
-        // Center Y ruler when its horizontal arm runs beside it.
+        // The centre target stops short of the paper middle X ruler, and of the
+        // paper middle Y ruler when its horizontal arm runs beside it.
         let mut arm_mm = 20.0_f64
             .min(room_x - 1.5)
             .min(room_y - 17.0)
@@ -784,7 +784,7 @@ fn side_ops(
     }
 
     let text_x = (left + right - inner_w) * 0.5;
-    // A line beside the Center Y ruler starts after it and shrinks to fit.
+    // A line beside the paper middle Y ruler starts after it and shrinks to fit.
     // Below the smallest readable size the title breaks at its middle
     // separator, and its first half moves up into the room below the wedge.
     let mut text_line = |line: &str, size: f64, y: f64| {
@@ -1131,8 +1131,8 @@ mod tests {
         )
     }
 
-    /// Whether a number is a Center X ruler label: those sit in rows across
-    /// the vertical crease, while Center Y labels sit in columns.
+    /// Whether a number is a paper middle X ruler label: those sit in rows across
+    /// the vertical crease, while paper middle Y labels sit in columns.
     fn in_x_ruler(t: &Text, texts: &[Text]) -> bool {
         let numbered = |o: &&Text| o.text.parse::<i32>().is_ok();
         texts
@@ -1143,7 +1143,7 @@ mod tests {
             > 2
     }
 
-    /// The millimetres the Center X and Center Y rulers reach, read from their labels.
+    /// The millimetres the paper middle X and Y rulers reach, read from their labels.
     fn ruler_reaches(texts: &[Text]) -> [i32; 2] {
         [true, false].map(|x_ruler| {
             texts
@@ -1228,7 +1228,7 @@ mod tests {
                     // stock is too small, and never less than the bound.
                     let reach = ruler_reaches(&texts);
                     let labels = reach.iter().map(|r| 2 * *r as usize + 1).sum::<usize>();
-                    // Each caption prints whole: the Center X one in two or three lines.
+                    // Each caption prints whole: the paper middle X one in two or three lines.
                     let captions: Vec<_> = ruler_texts
                         .iter()
                         .filter(|t| t.text.parse::<i32>().is_err())
@@ -1395,7 +1395,7 @@ mod tests {
                 "{all}"
             );
             assert!(
-                all.contains("CENTER X") && all.contains("CENTER Y"),
+                all.contains("PAPER MIDDLE X") && all.contains("PAPER MIDDLE Y"),
                 "{all}"
             );
         }
