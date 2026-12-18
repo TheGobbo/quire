@@ -207,6 +207,14 @@
   box-shadow: inset 0 0 0 var(--q-border-w) var(--q-paper-ink-muted);
 }
 
+/* A blank page (past the book's end, or padding) prints nothing: a faint outline still shows
+   where it falls, so the sheet always shows all its pages. */
+.dgCell[data-blank] {
+  outline: var(--q-guide-w) solid var(--q-guide-nonprint);
+  outline-offset: calc(-1 * var(--q-guide-w));
+  opacity: 0.5;
+}
+
 .dgCellNo {
   position: absolute;
   inset-inline: 0;

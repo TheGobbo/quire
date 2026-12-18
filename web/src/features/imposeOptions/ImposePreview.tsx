@@ -203,6 +203,7 @@ function SheetCell({ cell, g, showNumbers }: { cell: SheetDiagramCell; g: SheetD
       style={boxVars(rect.l, rect.t, rect.w, rect.h)}
       data-testid="impose-preview-page-block"
       data-compact={compact && label !== null ? '' : undefined}
+      data-blank={label === null ? '' : undefined}
       data-dense={smallPx < 24 ? '' : undefined}
       data-turn={angle}
     >
