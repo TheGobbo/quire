@@ -1891,7 +1891,7 @@
   "tip.trimMarks": "Guias de corte impressas nos cantos externos",
   "tip.collationMarks": "Marcas em escada impressas na lombada de cada caderno para conferir a ordem deles",
   "tip.calibrationSheet": "Baixar um PDF de teste para centralizar a impressão e medir o deslocamento frente e verso",
-  "tip.printerTrue": "Marca a impressora como testada quando a folha de calibração mostra 0 em Meio do papel X e Y e em Verso X e Y. Qualquer valor que você digitar nesses campos também marca a impressora como testada.",
+  "tip.printerTrue": "Marca a impressora como testada quando a folha de calibração mostra 0 em Meio do papel X e Y e em Verso X e Y. Um valor diferente de 0 nesses campos também marca a impressora como testada.",
   "tip.imposeView": "Dispor as páginas nas folhas da impressora",
   "tip.imposeDownload": "Baixar as folhas prontas para imprimir e dobrar",
   "tip.inspector": "Abrir o relatório de verificação de layout e impressão",

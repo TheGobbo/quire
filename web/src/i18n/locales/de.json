@@ -1891,7 +1891,7 @@
   "tip.trimMarks": "Gedruckte äußere Eck-Beschnittmarken",
   "tip.collationMarks": "Gestufte Marken auf dem Rücken jeder Lage, an denen du ihre Reihenfolge prüfst",
   "tip.calibrationSheet": "Test-PDF herunterladen, um den Druck zu zentrieren und den Duplex-Versatz zu messen",
-  "tip.printerTrue": "Markiert den Drucker als geprüft, wenn der Kalibrierungsbogen 0 für Papiermitte X und Y und für Rückseite X und Y zeigt. Jeder Wert, den du in diese Felder einträgst, markiert ihn ebenfalls als geprüft.",
+  "tip.printerTrue": "Markiert den Drucker als geprüft, wenn der Kalibrierungsbogen 0 für Papiermitte X und Y und für Rückseite X und Y zeigt. Ein anderer Wert als 0 in diesen Feldern markiert ihn ebenfalls als geprüft.",
   "tip.imposeView": "Seiten auf Druckbogen anordnen",
   "tip.imposeDownload": "Druckbogen zum Drucken und Falzen herunterladen",
   "tip.inspector": "Bericht zur Satz- und Druckprüfung öffnen",

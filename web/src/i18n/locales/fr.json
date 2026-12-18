@@ -1891,7 +1891,7 @@
   "tip.trimMarks": "Traits de coupe imprimés aux angles extérieurs",
   "tip.collationMarks": "Repères en escalier imprimés au dos de chaque cahier pour vérifier leur ordre",
   "tip.calibrationSheet": "Télécharger un PDF de test pour centrer l'impression et mesurer le décalage recto verso",
-  "tip.printerTrue": "Marque l’imprimante comme contrôlée quand la feuille de calibration indique 0 pour Milieu du papier X et Y et pour Verso X et Y. Toute valeur saisie dans ces champs la marque aussi comme contrôlée.",
+  "tip.printerTrue": "Marque l’imprimante comme contrôlée quand la feuille de calibration indique 0 pour Milieu du papier X et Y et pour Verso X et Y. Une valeur autre que 0 saisie dans ces champs la marque aussi comme contrôlée.",
   "tip.imposeView": "Disposer les pages sur les feuilles d'impression",
   "tip.imposeDownload": "Télécharger les feuilles prêtes à imprimer et à plier",
   "tip.inspector": "Ouvrir le bilan de contrôle de la mise en page et de l'impression",
