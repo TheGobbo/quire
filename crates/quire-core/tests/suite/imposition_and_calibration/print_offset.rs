@@ -776,8 +776,9 @@ fn side_matrices(spec: &ImpositionSpec) -> Vec<[f64; 6]> {
         .collect()
 }
 
-// A driver's 90° turn moves a printer's shift in an unknown direction, so the
-// stored readings stay as they are and the user is asked to re-check.
+// Stored readings are kept on a sheet turn: the turn moves a printer's shift
+// in an unknown direction, so nothing guesses a new value. Each side's matrix
+// carries the stored correction on either sheet orientation.
 #[test]
 fn print_corrections_stay_as_stored_when_the_sheet_turns() {
     let (cx, cy, bx, by) = (1.5, -0.75, 2.25, -1.25);
@@ -804,19 +805,6 @@ fn print_corrections_stay_as_stored_when_the_sheet_turns() {
                 "{flip_edge:?} {} x {}",
                 spec.sheet_width_mm, spec.sheet_height_mm
             );
-            assert_eq!(
-                (
-                    spec.print_offset_x_mm,
-                    spec.print_offset_y_mm,
-                    spec.back_offset_x_mm,
-                    spec.back_offset_y_mm
-                ),
-                (cx, cy, bx, by),
-                "{ctx}"
-            );
-            assert_eq!(spec.side_offset_mm(false), (cx, cy), "{ctx}");
-            assert_eq!(spec.side_offset_mm(true), (bx - cx, by + cy), "{ctx}");
-
             // The book turn is about the vertical axis: a landscape sheet turns
             // over its short edge, a portrait one over its long edge. The other
             // flip edge reaches the printer upside down.

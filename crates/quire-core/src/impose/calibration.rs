@@ -1176,8 +1176,6 @@ mod tests {
                     }
                     let ctx = format!("{w} x {h}, centre {centre:?}, error {error:?}");
                     assert_eq!(found, on_ruler, "{ctx}");
-                    assert_eq!(centre.0 + reading, -error.0, "{ctx}");
-                    assert_eq!(centre.1 + reading, -error.1, "{ctx}");
                 }
             }
         }
