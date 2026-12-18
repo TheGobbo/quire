@@ -933,15 +933,16 @@ test('the print check names an unchecked printer, and one calibration value chec
   await id('impose-options-close').click();
   await expect(id('preflight-choices')).toContainText('Paper middle +0.5 / 0 mm', { timeout: 60_000 });
   await expect(id('preflight-change-printer')).toHaveText('Change');
+  // The sample's pages fill the sheet, so the 0.5 mm shift moves their edges off it. Only the
+  // page box of an imported page is known, so that is a note, never a finding.
+  await expect(id('preflight-findings')).toHaveCount(0);
   await page.keyboard.press('Escape');
   await expect(id('export-preflight-dialog')).toHaveCount(0);
-  // The book stops counting the printer. The sample's pages fill the sheet, so the 0.5 mm shift
-  // itself clips them: that is the one warning left.
-  await expect(id('status-warnings')).toContainText('1');
-  await id('status-warnings').click();
-  const inspector = id('craft-inspector-body');
-  await expect(inspector).toContainText('The print shift clips a page');
-  await expect(inspector).not.toContainText('Printer not checked');
+  await expect(id('status-warnings')).toHaveCount(0);
+  await id('status-inspector-toggle').click();
+  await expect(id('inspector-tab-warnings')).toHaveAccessibleName(/, 0$/);
+  await expect(id('inspector-info-notes')).toContainText('The print shift clips a page');
+  await expect(id('craft-inspector-body')).not.toContainText('Printer not checked');
 });
 
 test('the active print pass is visible before the first sheet or one-click export', async ({ page }) => {

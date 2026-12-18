@@ -81,6 +81,7 @@ fn registration_checks_only_occupied_back_rectangles_in_the_requested_pass() {
                             .into_iter()
                             .flatten()
                             .collect(),
+                            ink_unknown: true,
                         })
                     );
                 }
