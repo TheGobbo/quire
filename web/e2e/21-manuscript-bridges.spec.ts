@@ -5,6 +5,7 @@ import {
   expectBackLayerReleased,
   importEpubFromWelcome,
   importPdfFromWelcome,
+  markPrinterChecked,
   openOptionsSection,
   openStudio,
   readDownloadBuffer,
@@ -438,6 +439,7 @@ test.describe('Style & Imposition Presets and Staged Replace Manuscript Source',
     await importMarkdownFromWelcome(page, 'v1.md', v1Md, 'Revision Chronicle');
     await expect(page.getByTestId('literary-tree')).toContainText('Chapter Two');
     await expect(page.getByTestId('literary-tree')).not.toContainText('Chapter Three');
+    await markPrinterChecked(page);
 
     // Customize typography so we verify settings survive Replace Source.
     await page.getByTestId('ribbon-tab-typeset').click();
