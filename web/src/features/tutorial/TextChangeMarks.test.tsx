@@ -107,6 +107,19 @@ it('offers no Before and After while the paragraph\'s editor is open, and drops 
   expect(host.querySelectorAll('[role="radio"]')).toHaveLength(0);
 });
 
+it('shows After again once the learner closes an editor opened while Before showed', async () => {
+  const frame = () => act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+  show(7);
+  act(() => radio('Before').click());
+  show(7, vi.fn(), { editing: true });
+  await frame();
+  show(7);
+  await frame();
+  expect(host.querySelector('[data-change-before]')).toBeNull();
+  expect(radio('After').getAttribute('aria-checked')).toBe('true');
+  expect(glyphs()).toHaveLength(5);
+});
+
 it('colours the quotation marks the book\'s language uses, not only English ones', () => {
   show(7, vi.fn(), { text: '„Wir haben nicht“, sagte er, «oui», ‚so‘ und ‹non›.' });
   expect(glyphs()).toEqual(['„', '“', '«', '»', '‚', '‘', '‹', '›']);
